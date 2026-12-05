@@ -1,13 +1,26 @@
-# hl2tool
+# hermeslite2
 
-Command-line tool to flash Hermes-Lite 2 gateware and set its MAC address and fixed IP
-over the network. It uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
+Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Hermes-Lite2) (HL2):
+
+| | |
+|---|---|
+| [`hl2tool`](#hl2tool) | flashes HL2 gateware over the network and sets the radio's MAC address and fixed IP |
+| [`gateware/`](gateware/README.md) | a receive-only gateware variant: 15 independent DDCs or the raw 76.8 MS/s ADC stream, in [kiwi-offload](#kiwi-offload-gateware-and-hl2relay)'s stream format |
+| [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
+| [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
+| `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the kiwi-offload build |
 
 ## Build
 
     cmake -S . -B build && cmake --build build
 
-## Usage
+This builds `build/hl2tool` and `build/hl2relay`. It needs a C++17 compiler and CMake 3.16 or later, and builds on
+macOS and Linux. The gateware is built separately, with Quartus: see [`gateware-build/`](gateware-build/README.md).
+
+## hl2tool
+
+A command-line tool that flashes HL2 gateware and sets the radio's MAC address and fixed IP over the network. It
+uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
 
     build/hl2tool info                                   # radio details (default IP 192.168.9.67)
     build/hl2tool discover                               # find all HL2s by broadcast
@@ -20,41 +33,76 @@ over the network. It uses the same UDP protocol as SparkSDR, Quisk and `hermesli
     build/hl2tool ip disable --reboot                    # back to DHCP, stored IP cleared
     build/hl2tool reboot
 
-Use `-i ADDR` for another radio and `-y` to skip the confirmation prompt. MAC/IP changes
-are stored in the EEPROM and only take effect when the radio restarts; `--reboot` restarts
-it and checks the result.
+Use `-i ADDR` for another radio and `-y` to skip the confirmation prompt. MAC/IP changes are stored in the EEPROM
+and only take effect when the radio restarts; `--reboot` restarts it and checks the result.
 
-## Receive-only kiwi-offload gateware and hl2relay
+Notes:
 
-[`gateware/`](gateware/README.md) is a receive-only gateware variant for the HL2. It has 15 independent DDCs (up
-to 768 kS/s each) or a full-band wideband stream (the ADC's raw 76.8 MS/s), sent in kiwi-offload's stream format.
-[`src/hl2relay/`](src/hl2relay/README.md) serves a radio running it to kiwi-offload hosts such as krec. It adds an
-LNA AGC, UTC timestamps, the external 10 MHz clock reference and the CL2 clock output. `cmake --build build` builds
-both `hl2tool` and `hl2relay`.
+- Flashing needs the radio idle. Close SparkSDR or any other SDR software first: while the radio is streaming to
+  them it doesn't even answer discovery.
+- Flashing writes the application image (flash 0x100000+); the factory image at 0x000000 is never touched. Once
+  programming starts the radio only accepts the rest of the image, so if an update fails partway, power-cycle it.
+  The incomplete image fails its check and the HL2 starts its factory gateware, which can be flashed again.
+- Powering up with both CW key contacts (tip and ring) grounded, like holding both paddles, forces the factory
+  gateware and makes the gateware ignore the EEPROM IP/MAC settings. Use it to recover from a bad image or an
+  unreachable static IP.
+- Only the last two MAC bytes can change. EEPROM (MCP4662) layout: reg 0x06 config (0x80 static IP, 0x40 alternate
+  MAC, 0x20 DHCP first), 0x08–0x0B static IP, 0x0C/0x0D MAC bytes. The HL2 has no netmask or gateway setting.
+- Gateware built without the extended responder (for example 72.x cicrx) carries out EEPROM writes but never
+  answers. There the tool can't read the EEPROM, so it checks the result from the discovery reply after a restart.
+
+## kiwi-offload gateware and hl2relay
+
+The gateware in [`gateware/`](gateware/README.md) turns the HL2 into a receive-only, 15-receiver or full-band
+receiver. Instead of the HPSDR protocol it sends kiwi-offload stream data, the format of the KiwiSDR's offload
+receivers. It has two modes:
+
+- **DDC**: 15 independent receivers, each at 768 kHz / R2 (R2 = 1..20, so 768 kHz down to 38.4 kHz), 8 to 16 bits.
+  Ten HF bands at 16 bits take about 107 Mbit/s.
+- **Wideband**: the ADC's own samples, 76.8 MS/s real, 0–38.4 MHz, 8 to 12 bits. At 12 bits that is about 990
+  Mbit/s, which nearly fills gigabit Ethernet.
+
+Every datagram also carries the ADC's peak and clip count, so a host can control the gain. The gateware keeps
+the HL2's discovery, network flashing (`hl2tool`) and EEPROM MAC/IP settings.
+
+[`hl2relay`](src/hl2relay/README.md) runs on a computer near the radio and makes it look like a KiwiSDR's
+`kbridge` to kiwi-offload hosts (krec, the HPSDR bridge, anything built on `ko-proto`). It adds what the radio
+doesn't do itself:
+
+- an AGC for the LNA that avoids flapping;
+- a tick-to-UTC time map, so recordings are timestamped (FT8 decodes with DT ≈ 0.1 s);
+- the external clock reference: 10 MHz, or another HL2's 76.8 MHz, on CL1;
+- the CL2 clock output for daisy-chaining;
+- checking of every datagram, because the HL2 sends UDP without a checksum.
+
+Quick start:
+
+    build/hl2tool flash firmware/hl2b5up_ko-test2.rbf    # then `hl2tool info` shows 74.201, 15 receivers
+    build/hl2relay -r 192.168.9.67                       # serves hosts on port 9073
+    krec record --kiwi 127.0.0.1 --bands "40 m,20 m" --secs 60 --dir rec
+
+`gateware/tools/kotest.py` tests the radio directly, without the relay. To go back to the stock gateware, flash
+`firmware/hl2b5up_cicrx.rbf`.
+
+Known issue: once, switching the radio to 12-bit wideband several times in quick succession left it answering
+ping but nothing else until it was power-cycled. The cause has not been found yet.
+
+## Gateware images
+
+| File | |
+|---|---|
+| `firmware/hl2b5up_cicrx.rbf` | the 20231230 (74.2) stable cicrx variant from softerhardware/Hermes-Lite2, SHA-256 `bce22597dfc063dd434a67de6ddd0390b4c8582a6bf6a5376e4e15c1c065917f` |
+| `firmware/archive/20201212_72p8/hl2b5up_cicrx.rbf` | the earlier 72.8 cicrx release |
+| `firmware/hl2b5up_ko-test2.rbf` | the kiwi-offload gateware (74.201) built from `gateware/`, SHA-256 `dc9d425f431433483f8efb47082ef19b99a0d6964de31cf551475b195087286c` |
 
 ## Building the gateware from source
 
-`gateware-build/` has a Dockerfile and scripts that compile the HL2 gateware with Quartus Prime
-Lite 20.1.1 on an x86_64 Linux host, reproducing the official `.rbf` files byte for byte. See
-[gateware-build/README.md](gateware-build/README.md).
+[`gateware-build/`](gateware-build/README.md) has a Dockerfile and scripts that compile the HL2 gateware with
+Quartus Prime Lite 20.1.1 on an x86_64 Linux host. Built from an official release, the result matches the
+official `.rbf` byte for byte. Its `build-ko.sh` builds this repo's kiwi-offload gateware.
 
-## Notes
+## Licence
 
-- Flashing needs the radio idle. Close SparkSDR or any other SDR software first (the radio
-  doesn't even answer discovery while it's streaming to them).
-- Flashing writes the application image (flash 0x100000+); the factory image at 0x000000 is
-  never touched. Once programming starts the radio only accepts the rest of the image, so if
-  an update fails partway: power-cycle it. The incomplete image fails its check and the HL2
-  starts its factory gateware, which can be flashed again.
-- Powering up with both CW key contacts (tip and ring) grounded, like holding both paddles,
-  forces the factory gateware and makes the gateware ignore the EEPROM IP/MAC settings. Use
-  it to recover from a bad image or an unreachable static IP.
-- Only the last two MAC bytes can change. EEPROM (MCP4662) layout: reg 0x06 config
-  (0x80 static IP, 0x40 alternate MAC, 0x20 DHCP first), 0x08–0x0B static IP,
-  0x0C/0x0D MAC bytes. The HL2 has no netmask or gateway setting.
-- Gateware built without the extended responder (for example 72.x cicrx) carries out EEPROM
-  writes but never answers. There the tool can't read the EEPROM, so it checks the result
-  from the discovery reply after a restart.
-
-`firmware/hl2b5up_cicrx.rbf` is the 20231230 (74.2) stable cicrx variant from
-softerhardware/Hermes-Lite2, SHA-256 `bce22597dfc063dd434a67de6ddd0390b4c8582a6bf6a5376e4e15c1c065917f`.
+The kiwi-offload gateware, `hl2relay` and their tools are GPL v3 or later, Copyright (c) 2026 madpsy. The stream
+format follows kiwi-offload (GPL v3). The files under `gateware/hl2/` and the stock images in `firmware/` are from
+the Hermes-Lite 2 project (GPL v2 or later).
