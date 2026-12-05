@@ -24,6 +24,20 @@ Use `-i ADDR` for another radio and `-y` to skip the confirmation prompt. MAC/IP
 are stored in the EEPROM and only take effect when the radio restarts; `--reboot` restarts
 it and checks the result.
 
+## Receive-only kiwi-offload gateware and hl2relay
+
+[`gateware/`](gateware/README.md) is a receive-only gateware variant for the HL2. It has 15 independent DDCs (up
+to 768 kS/s each) or a full-band wideband stream (the ADC's raw 76.8 MS/s), sent in kiwi-offload's stream format.
+[`src/hl2relay/`](src/hl2relay/README.md) serves a radio running it to kiwi-offload hosts such as krec. It adds an
+LNA AGC, UTC timestamps, the external 10 MHz clock reference and the CL2 clock output. `cmake --build build` builds
+both `hl2tool` and `hl2relay`.
+
+## Building the gateware from source
+
+`gateware-build/` has a Dockerfile and scripts that compile the HL2 gateware with Quartus Prime
+Lite 20.1.1 on an x86_64 Linux host, reproducing the official `.rbf` files byte for byte. See
+[gateware-build/README.md](gateware-build/README.md).
+
 ## Notes
 
 - Flashing needs the radio idle. Close SparkSDR or any other SDR software first (the radio

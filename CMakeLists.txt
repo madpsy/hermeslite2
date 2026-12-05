@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(hl2tool CXX)
+project(hermeslite2 CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,3 +10,10 @@ endif()
 
 add_executable(hl2tool src/hl2tool.cpp)
 target_compile_options(hl2tool PRIVATE -Wall -Wextra -Wpedantic)
+
+find_package(Threads REQUIRED)
+add_executable(hl2relay
+  src/hl2relay/main.cpp src/hl2relay/relay.cpp src/hl2relay/radio.cpp src/hl2relay/agc.cpp
+  src/hl2relay/timemap.cpp src/hl2relay/refclock.cpp src/hl2relay/util.cpp)
+target_compile_options(hl2relay PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(hl2relay PRIVATE Threads::Threads)
