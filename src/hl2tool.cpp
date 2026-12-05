@@ -818,7 +818,8 @@ void usage() {
       "      --force             Flash even if the file name doesn't match the board\n"
       "      --reboot            After a MAC/IP change, restart the radio and check it\n"
       "      --dhcp-first        With `ip set`: try DHCP first, use the fixed IP as fallback\n"
-      "  -h, --help              Show this help\n",
+      "  -h, --help              Show this help\n"
+      "      --version           Show the version\n",
       kDefaultIp);
 }
 
@@ -831,6 +832,9 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     if (a == "-h" || a == "--help") {
       usage();
+      return 0;
+    } else if (a == "--version") {
+      std::printf("hl2tool %s\n", HL2_VERSION);
       return 0;
     } else if (a == "-i" || a == "--ip") {
       if (++i >= argc) {

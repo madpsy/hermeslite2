@@ -9,6 +9,19 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
 | [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
 | `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the kiwi-offload build |
+| [`scripts/release.sh`](#making-a-release) | builds and publishes a GitHub release with all of the above |
+
+## Download
+
+Each [release](https://github.com/madpsy/hermeslite2/releases) has `hl2tool` and `hl2relay` for macOS (universal)
+and Linux (x86_64), the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at
+fixed URLs:
+
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-macos-universal.tar.gz
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-linux-x86_64.tar.gz
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_ko.rbf
+
+`hl2tool --version` and `hl2relay --version` show which release a binary is from.
 
 ## Build
 
@@ -77,7 +90,7 @@ doesn't do itself:
 
 Quick start:
 
-    build/hl2tool flash firmware/hl2b5up_ko-test2.rbf    # then `hl2tool info` shows 74.201, 15 receivers
+    build/hl2tool flash firmware/hl2b5up_ko.rbf    # then `hl2tool info` shows 74.201, 15 receivers
     build/hl2relay -r 192.168.9.67                       # serves hosts on port 9073
     krec record --kiwi 127.0.0.1 --bands "40 m,20 m" --secs 60 --dir rec
 
@@ -93,13 +106,22 @@ ping but nothing else until it was power-cycled. The cause has not been found ye
 |---|---|
 | `firmware/hl2b5up_cicrx.rbf` | the 20231230 (74.2) stable cicrx variant from softerhardware/Hermes-Lite2, SHA-256 `bce22597dfc063dd434a67de6ddd0390b4c8582a6bf6a5376e4e15c1c065917f` |
 | `firmware/archive/20201212_72p8/hl2b5up_cicrx.rbf` | the earlier 72.8 cicrx release |
-| `firmware/hl2b5up_ko-test2.rbf` | the kiwi-offload gateware (74.201) built from `gateware/`, SHA-256 `dc9d425f431433483f8efb47082ef19b99a0d6964de31cf551475b195087286c` |
+| `firmware/hl2b5up_ko.rbf` | the kiwi-offload gateware (74.201) built from `gateware/`, SHA-256 `dc9d425f431433483f8efb47082ef19b99a0d6964de31cf551475b195087286c` |
 
 ## Building the gateware from source
 
 [`gateware-build/`](gateware-build/README.md) has a Dockerfile and scripts that compile the HL2 gateware with
 Quartus Prime Lite 20.1.1 on an x86_64 Linux host. Built from an official release, the result matches the
 official `.rbf` byte for byte. Its `build-ko.sh` builds this repo's kiwi-offload gateware.
+
+## Making a release
+
+    scripts/release.sh 0.2.0 --linux-host HOST [--notes notes.md] [--dry-run]
+
+The script runs on a Mac with a clean `main` that matches `origin/main`. It builds both programs from a clean export:
+natively for macOS, and in an Ubuntu 20.04 container for Linux, on `HOST` over SSH or in the local Docker. It then
+tags `v0.2.0`, publishes the release with the binaries, `firmware/*.rbf` and checksums, and moves `latest` to it.
+`--dry-run` builds and shows the release notes without publishing anything.
 
 ## Licence
 

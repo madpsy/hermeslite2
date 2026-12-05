@@ -43,6 +43,7 @@ R"(usage: hl2relay [options]            serve the radio to kiwi-offload hosts
   --no-pilot             no slow DDC while the host has none (the AGC and time map pause then)
   --state-dir DIR        where the clock chip's crystal settings are kept (default ~/.local/state/hl2relay)
   -v                     more log
+  --version              the version
 )");
 }
 
@@ -85,6 +86,7 @@ int main(int argc, char **argv) {
             util::verbose += int(a.size()) - 1;
         else if (a == "clock") clock_dump = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
+        else if (a == "--version") { printf("hl2relay %s\n", HL2_VERSION); return 0; }
         else { fprintf(stderr, "hl2relay: unknown argument %s\n", a.c_str()); usage(); return 2; }
     }
     AgcParams &p = c.agc_params;

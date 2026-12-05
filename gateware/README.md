@@ -47,7 +47,7 @@ Tested on an HL2 with gigabit Ethernet to a Mac, using `tools/kotest.py`:
 | `clock_txoutputfast` | −0.257 ns | −0.257 ns |
 
 The only violation is the RGMII output constraint. The official release has the same one. The build is
-`firmware/hl2b5up_ko-test2.rbf` (SHA-256 `dc9d425f…087286c`).
+`firmware/hl2b5up_ko.rbf` (SHA-256 `dc9d425f…087286c`).
 
 Known issue: once, switching to 12-bit wideband for the third time in quick succession left the radio answering
 ping but nothing on UDP, even a stop command, until a power cycle. The cause has not been found yet.
