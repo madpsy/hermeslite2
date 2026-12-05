@@ -71,7 +71,9 @@ package() {     # package DIR-WITH-BINARIES PLATFORM
     cp "$1/hl2tool" "$1/hl2relay" "$d/"
     cp README.md "$d/README.md"
     cp src/hl2relay/README.md "$d/hl2relay-README.md"
-    tar -czf "$OUT/hermeslite2-$2.tar.gz" -C "$WORK/pkg-$2" "hermeslite2-$VERSION-$2"
+    # (no macOS extended attributes or ._ files: GNU tar warns about them)
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "$OUT/hermeslite2-$2.tar.gz" -C "$WORK/pkg-$2" \
+        "hermeslite2-$VERSION-$2"
 }
 
 # ---------------------------------------------------------------------------------------------------- macOS
