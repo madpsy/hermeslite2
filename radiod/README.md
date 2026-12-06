@@ -72,6 +72,15 @@ radiod has to see the radio's datagrams directly: run its container with host ne
 through Docker's address translation. The driver asks for a 64 MB socket buffer, which needs
 `net.core.rmem_max` raised or CAP_NET_ADMIN (a privileged container has it).
 
+At about 85,700 packets a second, a NIC with a small receive ring loses packets whenever the kernel is a few
+milliseconds late emptying it: an RTL8125's 256 slots last 3 ms. `ethtool -S` shows that as `rx_missed`, and
+the driver reports a gap, filled with zeros. Keep the port's interrupt off radiod's cores, and drain it in its
+own kernel thread at real-time priority, so nothing else on that core can delay it:
+
+    echo 7 > /proc/irq/<the port's IRQ>/smp_affinity_list
+    echo 1 > /sys/class/net/<port>/threaded
+    chrt -f -p 50 $(pgrep "^napi/<port>")
+
 ## CPU
 
 At 76.8 MS/s radiod's forward FFT is 1,920,000 points (`rof1920000`) every 20 ms. Without FFTW wisdom for
@@ -88,7 +97,7 @@ fetching `hl2.c` from this repository at the commit in its `HL2_REF`.
 
 ## Tested
 
-On a Rock 5 ITX (RK3588) with the HL2 on its second gigabit port, ka9q-radio 2026.08.20 with
-ubersdr-radiod's patches: 12 bits, 85,714 blocks a second, no gaps.
+On a Rock 5 ITX (RK3588) with the HL2 on its second gigabit port, with ka9q-radio 2026.08.20 and 486fca36
+(October 2026) and ubersdr-radiod's patches, running UberSDR: 12 bits, 85,714 blocks a second, no gaps.
 
 GPL v3 or later, Copyright (c) 2026 madpsy.

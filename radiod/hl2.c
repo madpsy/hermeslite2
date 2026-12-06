@@ -54,6 +54,12 @@
 #include "misc.h"
 #include "radio.h"
 #include "sched.h"
+#if __has_include("defaults.h")
+#include "defaults.h"            // ka9q-radio from October 2026: DEFAULT_PRIO replaced default_prio()
+#define HL2_PRIO (DEFAULT_PRIO)
+#else
+#define HL2_PRIO (default_prio())
+#endif
 
 // UberSDR's capture-time anchor (ubersdr-radiod patches/0003): used when this radiod has it
 #pragma weak capture_note
@@ -962,7 +968,7 @@ static void apply_gain(struct hl2 *sdr,int db,double now){
 static void *rx_thread(void *arg){
   struct hl2 * const sdr = arg;
   pthread_setname("hl2_rx");
-  realtime(2 + default_prio());
+  realtime(2 + HL2_PRIO);
   struct mmsghdr msgs[BATCH];
   struct iovec iov[BATCH];
   char cbuf[BATCH][64];
@@ -1021,7 +1027,7 @@ static void *rx_thread(void *arg){
 static void *rx_thread(void *arg){
   struct hl2 * const sdr = arg;
   pthread_setname("hl2_rx");
-  realtime(2 + default_prio());
+  realtime(2 + HL2_PRIO);
   static uint8_t scratch[SLOT_BYTES];
   while(atomic_load(&sdr->state) == RUNNING || atomic_load(&sdr->state) == STARTING){
     uint64_t const head = atomic_load_explicit(&sdr->ring_head,memory_order_relaxed);
@@ -1220,7 +1226,7 @@ static void process(struct hl2 *sdr,uint8_t const *d,int n,int64_t arrival_ns){
 static void *proc_thread(void *arg){
   struct hl2 * const sdr = arg;
   pthread_setname("proc_hl2");
-  realtime(2 + default_prio());
+  realtime(2 + HL2_PRIO);
   stick_core();
   while(atomic_load(&sdr->state) == RUNNING || atomic_load(&sdr->state) == STARTING){
     uint64_t const tail = atomic_load_explicit(&sdr->ring_tail,memory_order_relaxed);
