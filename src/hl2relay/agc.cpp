@@ -95,74 +95,79 @@ int Agc::step(const AdcBlock &b, double now, double utc) {
     if (!on_ || b.windows == 0) return gain_;
     if (now - t_change_ < 0.15) return gain_;               // (the block that straddles a change mixes two gains)
 
-    hist_.push_back({now, dbfs(b.peak) - gain_});
+    hist_.push_back({now, dbfs(b.peak) - gain_, b.clip_windows > 0});
     while (!hist_.empty() && now - hist_.front().t > 60) hist_.pop_front();
-    if (b.clip_windows) { clip_events_.push_back(now); last_clip_ = now; }
-    while (!clip_events_.empty() && now - clip_events_.front() > 10) clip_events_.pop_front();
+    if (b.clip_windows) last_clip_ = now;
 
-    // attack
+    // clipped blocks over the last 10 s at this gain and over the last 30 s; the band's level over 30 s
+    int clip10 = 0, clip30 = 0;
+    std::vector<double> v30;
+    for (const H &h : hist_) {
+        const double age = now - h.t;
+        if (age > 30) continue;
+        v30.push_back(h.in_db);
+        if (!h.clip) continue;
+        clip30++;
+        if (age <= 10 && h.t > t_change_) clip10++;
+    }
+    const double lvl90 = v30.size() >= 30 ? pct(v30, 0.9) + gain_ : 0;
+
+    // too much clipping. It counts against the budget only when the band itself is near full scale: with the band well
+    // under it, the clips are impulses (static crashes), which a lower gain would not stop.
     const bool severe = b.clip_windows >= std::max(2, b.windows / 5);
-    const bool sustained = b.clip_windows >= 2;            // (one window, however many samples: an impulse)
-    const bool repeated = clip_events_.size() >= 3;
-    if ((severe || sustained || repeated) && now - t_attack_ >= p_.attack_hold_s) {
+    const bool over = clip10 > p_.clip_budget && lvl90 >= p_.target_dbfs - 8;
+    if ((severe || over) && now - t_attack_ >= p_.attack_hold_s) {
         if (gain_ <= p_.min_db) {
             if (!warned_min_) util::log("AGC: clipping at the lowest gain allowed (%d dB)", p_.min_db);
             warned_min_ = true;
             return gain_;
         }
         warned_min_ = false;
-        int ceil = gain_ - p_.release_db;
-        if (now - t_increase_ < 60) ceil = std::min(ceil, gain_before_increase_);   // that release was a mistake
+        int ceil = gain_ - 1;
+        if (now - t_increase_ < 60) ceil = std::min(ceil, gain_before_increase_);   // that raise was a mistake
         const bool again = now < ceil_until_ + ceil_t_;     // clipping while (or soon after) a ceiling held
         ceil_t_ = again && ceil_t_ > 0 ? std::min(2 * ceil_t_, p_.ceiling_max_s) : p_.ceiling_s;
         ceiling_ = now < ceil_until_ ? std::min(ceiling_, ceil) : ceil;
         ceil_until_ = now + ceil_t_;
         t_attack_ = now;
-        std::string why = util::fmt("clipping (%s: %d of %d windows, %u samples); ceiling %d dB for %.0f s",
-                                    severe ? "severe" : sustained ? "sustained" : "repeated", b.clip_windows,
-                                    b.windows, b.clip_samples, ceiling_, ceil_t_);
+        std::string why = severe
+            ? util::fmt("heavy clipping (%d of %d windows, %u samples); ceiling %d dB for %.0f s", b.clip_windows,
+                        b.windows, b.clip_samples, ceiling_, ceil_t_)
+            : util::fmt("clipping in %d blocks within 10 s; ceiling %d dB for %.0f s", clip10, ceiling_, ceil_t_);
         return change(gain_ - (severe ? p_.severe_db : p_.attack_db), now, why);
     }
 
-    // pre-empt: close to full scale without clipping yet
+    // pre-empt: most of the blocks at full scale
     if (now - t_change_ >= 3 && now - t_attack_ >= 3) {
         std::vector<double> v;
         for (const H &h : hist_) if (now - h.t <= 3) v.push_back(h.in_db + gain_);
         if (v.size() >= 20) {
-            const double p90 = pct(v, 0.9);
-            if (p90 > p_.high_dbfs && gain_ > p_.min_db) {
+            const double p50 = pct(v, 0.5);
+            if (p50 > p_.high_dbfs && gain_ > p_.min_db) {
                 t_attack_ = now;
-                return change(gain_ - 3, now, util::fmt("peaks near full scale (%.1f dBFS, 90th percentile)", p90));
+                return change(gain_ - 3, now, util::fmt("peaks near full scale (%.1f dBFS, median over 3 s)", p50));
             }
         }
     }
 
-    // release
+    // raise: straight to the gain that brings the loudest blocks to the target
     bool aligned = true;
     if (p_.align_s > 0) {
         const double k = std::floor(utc / p_.align_s);
         aligned = utc - k * p_.align_s < 1.0 && k != last_align_;
     }
-    if (aligned && now - last_clip_ >= p_.quiet_s && now - t_change_ >= p_.release_interval_s) {
-        const double win = std::max(p_.quiet_s, 30.0);
-        std::vector<double> v;
-        double mx = -200;
-        for (const H &h : hist_)
-            if (now - h.t <= win) { v.push_back(h.in_db); mx = std::max(mx, h.in_db); }
-        if (double(v.size()) >= 0.8 * win / 0.1) {
-            const double p99 = pct(v, 0.99) + gain_;
-            if (p99 < p_.low_dbfs) {
-                int lim = std::min(p_.max_db, ceiling(now));
-                const double room = std::min(p_.target_dbfs - p99, -1.0 - (mx + gain_));
-                const int d = int(std::floor(std::min({room, double(p_.release_db), double(lim - gain_)})));
-                if (d >= 1) {
-                    if (p_.align_s > 0) last_align_ = std::floor(utc / p_.align_s);
-                    t_increase_ = now;
-                    gain_before_increase_ = gain_;
-                    return change(gain_ + d, now,
-                                  util::fmt("level low (%.1f dBFS, 99th percentile over %.0f s; loudest %.1f dBFS)",
-                                            p99, win, mx + gain_));
-                }
+    if (aligned && now - t_change_ >= p_.raise_hold_s && now - t_attack_ >= p_.raise_hold_s &&
+        clip30 <= p_.clip_budget && v30.size() >= 30) {
+        const double top = pct(v30, 0.995) + gain_;
+        const int lim = std::min(p_.max_db, ceiling(now));
+        if (top < p_.low_dbfs && lim > gain_) {
+            const int ng = std::min(lim, gain_ + int(std::floor(p_.target_dbfs - top)));
+            if (ng > gain_) {
+                if (p_.align_s > 0) last_align_ = std::floor(utc / p_.align_s);
+                t_increase_ = now;
+                gain_before_increase_ = gain_;
+                return change(ng, now, util::fmt("level low (loudest blocks %.1f dBFS over %.0f s)", top,
+                                                 double(v30.size()) * 0.1));
             }
         }
     }

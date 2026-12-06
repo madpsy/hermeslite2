@@ -32,7 +32,7 @@ Options (`hl2relay --help` lists them all):
 | `-p N`, `--bind ADDR` | the hosts' port (default 9073) and address |
 | `--lna DB` | a fixed LNA gain, −12..48 dB: no AGC |
 | `--agc-start`, `--agc-min`, `--agc-max` | the AGC's first gain and its range (defaults 20, −12, 48 dB) |
-| `--agc-target`, `--agc-low`, `--agc-high` | the AGC's levels (defaults −6, −15, −2 dBFS) |
+| `--agc-target`, `--agc-low`, `--agc-high` | the AGC's levels (defaults −0.5, −1.5, −0.3 dBFS) |
 | `--agc-align S` | AGC gain increases only just after UTC multiples of S seconds (15: between FT8 slots) |
 | `--ref-in crystal\|10m\|76.8m` | the ADC clock's reference |
 | `--ref-out off\|10m\|76.8m` | the CL2 output |
@@ -74,24 +74,24 @@ bytes the gateware puts its ADC status; they are rewritten to kiwi-offload's nch
 
 ## AGC
 
-The radio reports the ADC peak and the clipped-sample count for every 0.85 ms window. The AGC uses them as a
-front-end protection loop: it keeps the ADC out of clipping and otherwise changes the gain as little as possible.
-It doesn't follow the signal level. Every 100 ms:
+The radio reports the ADC peak and the clipped-sample count for every 0.85 ms window. The AGC runs the ADC the way
+the HL2 is meant to be run: as hot as it safely goes, so that the weak signals on the quiet upper bands sit above
+the ADC's own noise. The radio's D4 LED (75 % of full scale) is lit much of the time and D5 (clipping) flashes only
+occasionally. It looks at the windows in 100 ms blocks:
 
-- **Attack**: clipping that is sustained (2 or more clipped windows in the 100 ms), severe (20 % of the windows) or
-  repeated (3 blocks with clipping within 10 s) cuts the gain at once: 6 dB, or 12 dB if severe. A single
-  lightning crash or static pulse (one clipped window) does not. After a cut, 0.3 s passes before the next.
-- **Ceiling**: the gain that clipped, less the release step, becomes a ceiling for 5 minutes. If a gain increase
-  clipped within a minute, the gain before that increase becomes the ceiling. Clipping again while the ceiling
-  holds, or soon after it lapses, doubles its time, up to an hour.
-- **Pre-empt**: no clipping yet, but the 90th percentile of the 100 ms peaks over 3 s is above −2 dBFS: −3 dB.
-- **Release**: only after 30 s without clipping, 10 s after any change, and when the 99th percentile of the
-  peaks over the last 30 s is below −15 dBFS. It is by at most 3 dB, to bring that percentile no higher than −6
-  dBFS and the loudest peak no closer than 1 dB to full scale. With `--agc-align`, only just after the UTC
+- **Raise**: when the loudest blocks (the 99.5th percentile of the block peaks over the last 30 s) are below
+  `--agc-low` (−1.5 dBFS), it goes straight to the gain that brings them to `--agc-target` (−0.5 dBFS). It decides
+  again 2 s after any change, so it reaches its gain within seconds. With `--agc-align`, only just after the UTC
   boundary.
+- **Clipping**: up to 2 blocks with clipping in 10 s are tolerated. More than that takes 3 dB off, if the band
+  itself is near full scale. When the band is well under it, the clips are static crashes, which a lower gain would
+  not stop. A block with 20 % of its windows clipping takes 12 dB off at once (a strong local signal).
+- **Ceiling**: after a cut for clipping, the gain stays at least 1 dB under the gain that clipped for 5 minutes. If
+  a raise clipped within a minute, the gain before that raise becomes the ceiling. Clipping again while the ceiling
+  holds, or soon after it lapses, doubles its time, up to an hour.
+- **Pre-empt**: the median of the block peaks over 3 s above `--agc-high` (−0.3 dBFS): −3 dB.
 
-The gap between −15 and −2 dBFS is the hysteresis: a change never leaves the level where it would trigger the
-opposite change. The history is kept input-referred (peak minus gain), so it stays valid across gain changes.
+The history is kept input-referred (peak minus gain), so it stays valid across gain changes.
 While the host has no slices, a pilot DDC (DDC 14, 38.4 kS/s, 8 bits, not forwarded) keeps the status windows
 coming, so the AGC and the time map run all the time.
 

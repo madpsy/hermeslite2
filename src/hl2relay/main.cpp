@@ -28,10 +28,10 @@ R"(usage: hl2relay [options]            serve the radio to kiwi-offload hosts
   --agc-start DB         the AGC's first gain (default 20)
   --agc-min DB           the AGC's range (default -12..48)
   --agc-max DB
-  --agc-target DBFS      where the release brings the loudest regular peaks (default -6)
-  --agc-low DBFS         release only below this (default -15)
-  --agc-high DBFS        pre-emptive cut above this (default -2)
-  --agc-align S          releases only just after UTC multiples of S seconds (e.g. 15: between FT8 slots)
+  --agc-target DBFS      where a raise brings the loudest blocks, just under full scale (default -0.5)
+  --agc-low DBFS         raise only when the loudest blocks are below this (default -1.5)
+  --agc-high DBFS        cut when the median peak is above this (default -0.3)
+  --agc-align S          raises only just after UTC multiples of S seconds (e.g. 15: between FT8 slots)
 
   clock:
   --ref-in SRC           crystal (default), 10m (10 MHz on CL1), 76.8m (another HL2's CL2 on CL1)

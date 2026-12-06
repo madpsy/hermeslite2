@@ -1,23 +1,24 @@
 // hl2relay: the LNA's automatic gain control.
 //
 // The radio reports, for every 0.85 ms window, the ADC's peak magnitude and the clipped samples counted. The AGC sets
-// the AD9866's LNA (-12..48 dB, 1 dB steps) from them, as a front-end protection loop rather than a level follower:
+// the AD9866's LNA (-12..48 dB, 1 dB steps) from them. It runs the ADC the way the HL2 is meant to be run: as hot as it
+// safely goes, so that the weak signals on the quiet upper bands sit above the ADC's own noise, with the ADC clipping
+// only occasionally (the radio's D5 LED flashing now and then, D4, 75 % of full scale, lit much of the time). Every
+// 100 ms block:
 //
-//   attack    clipping that is sustained (2+ clipped windows in a 100 ms block), severe (20 % of the windows) or
-//             repeated (3 blocks with clipping within 10 s) cuts the gain at once: 6 dB, 12 dB if severe; then 0.3 s
-//             for the measurement to settle before the next cut. A single lightning crash or static pulse (one clipped
-//             window, however many samples) does not.
-//   ceiling   the gain that clipped, less the release step (or the gain before a release that clipped within a
-//             minute), becomes a ceiling for 5 minutes: releases stop under it. Clipping again while the ceiling holds,
-//             or soon after it lapsed, doubles its time (up to an hour); a quiet spell resets it.
-//   pre-empt  no clipping, but the 90th percentile of the 100 ms peaks over 3 s above -2 dBFS: -3 dB.
-//   release   only after 30 s without clipping and 10 s after any change; only when the 99th percentile of the 100 ms
-//             peaks over the last 30 s is below -15 dBFS; by at most 3 dB, to bring it no higher than -6 dBFS and the
-//             loudest peak of those 30 s no closer than 1 dB to full scale. Optionally only just after UTC multiples of
-//             `align_s` (e.g. 15: between FT8 slots).
+//   raise     2 s after any change: straight to the gain that brings the loudest blocks (the 99.5th percentile of the
+//             block peaks over 30 s) to the target (-0.5 dBFS), when they are below the low level (-1.5 dBFS).
+//             Optionally only just after UTC multiples of `align_s` (e.g. 15: between FT8 slots).
+//   budget    up to 2 blocks with clipping in 10 s are tolerated. More than that: -3 dB, at most every 0.5 s, if the
+//             band is near full scale (the 90th percentile within 8 dB of the target); with the band well under it the
+//             clips are impulses (static crashes), which a lower gain would not stop. A block with 20 % of its windows
+//             clipping: -12 dB at once.
+//   ceiling   a cut for clipping caps the gain 1 dB under the gain that clipped (or at the gain before a raise that
+//             clipped within a minute) for 5 minutes, doubling up to an hour if it clips again; a quiet spell resets
+//             it.
+//   pre-empt  the median of the block peaks over 3 s above the high level (-0.3 dBFS): -3 dB.
 //
-// The dead band between -15 and -2 dBFS is the hysteresis: a gain change never lands the level where it would trigger
-// the opposite change. The history is kept input-referred (peak dBFS less the gain), so it survives gain changes.
+// The history is kept input-referred (peak dBFS less the gain), so it survives gain changes.
 //
 // Copyright (c) 2026 madpsy. GPL v3 or later.
 #pragma once
@@ -57,9 +58,10 @@ class AdcMeter {
 
 struct AgcParams {
     int min_db = -12, max_db = 48;
-    double target_dbfs = -6, low_dbfs = -15, high_dbfs = -2;
-    int attack_db = 6, severe_db = 12, release_db = 3;
-    double attack_hold_s = 0.3, release_interval_s = 10, quiet_s = 30;
+    double target_dbfs = -0.5, low_dbfs = -1.5, high_dbfs = -0.3;
+    int attack_db = 3, severe_db = 12;
+    int clip_budget = 2;                // blocks with clipping tolerated in 10 s
+    double attack_hold_s = 0.5, raise_hold_s = 2;
     double ceiling_s = 300, ceiling_max_s = 3600;
     double align_s = 0;
 };
@@ -81,13 +83,12 @@ class Agc {
     int ceiling(double now) const { return now < ceil_until_ ? ceiling_ : 99; }
 
   private:
-    struct H { double t, in_db; };
+    struct H { double t, in_db; bool clip; };
     int change(int ng, double now, const std::string &why);
     AgcParams p_;
     bool on_ = true;
     int gain_;
     std::deque<H> hist_;
-    std::deque<double> clip_events_;
     double t_change_ = -1e9, t_attack_ = -1e9, t_increase_ = -1e9, last_clip_ = -1e9;
     int gain_before_increase_ = 0;
     int ceiling_ = 99;
