@@ -81,11 +81,11 @@ static int const DEFAULT_LNA = 20;            // dB
 static char const *Hl2_keys[] = {
   "address",            // the radio: a name or address (default: broadcast discovery)
   "agc",                // LNA gain control, default on unless gain is given
-  "agc-high",           // dBFS: peaks above this (90th percentile over 3 s) take 3 dB off; default -2
-  "agc-low",            // dBFS: a release needs the 99th percentile over 30 s below this; default -15
+  "agc-high",           // dBFS: peaks above this (the median over 3 s) take 3 dB off; default -0.3
+  "agc-low",            // dBFS: a raise needs the loudest blocks (99.5th percentile over 30 s) below this; default -1.5
   "agc-max",            // dB: the AGC's highest gain; default 48
   "agc-min",            // dB: its lowest; default -12
-  "agc-target",         // dBFS: where a release aims the 99th percentile; default -6
+  "agc-target",         // dBFS: where a raise brings the loudest blocks; default -0.5
   "bits",               // 8, 10, 11 or 12; default 12
   "description",
   "device",
@@ -109,27 +109,31 @@ enum ref_out { OUT_OFF, OUT_10M, OUT_76M };
 enum run_state { STOPPED, STARTING, RUNNING, STOPPING };
 
 // ---------------------------------------------------------------------------------------------------- AGC
-// The LNA's gain control, a front-end protection loop rather than a level follower (hl2relay's, see
-// src/hl2relay/agc.h for the reasoning). The radio reports the ADC's peak and clipped samples for every 0.85 ms
-// window; every 100 ms:
-//   attack    clipping that is sustained (2+ clipped windows), severe (20 % of them) or repeated (3 blocks within
-//             10 s): -6 dB, -12 if severe, at most every 0.3 s. A single clipped window (lightning) doesn't count.
-//   ceiling   the gain that clipped less 3 dB (or the gain before a release that clipped within a minute) holds for
-//             5 minutes, doubling up to an hour if it clips again.
-//   pre-empt  the 90th percentile of the 100 ms peaks over 3 s above agc-high: -3 dB.
-//   release   after 30 s without clipping and 10 s after any change, if the 99th percentile over 30 s is below
-//             agc-low: up to +3 dB, aiming at agc-target, the loudest peak kept 1 dB from full scale.
+// The LNA's gain control. It runs the ADC the way the HL2 is meant to be run: as hot as it safely goes, so that the
+// weak signals on the quiet upper bands sit above the ADC's own noise, with the ADC clipping only occasionally (the
+// radio's D5 LED flashing now and then). The radio reports the ADC's peak and clipped samples for every 0.85 ms
+// window; every 100 ms block:
+//   raise     2 s after any change: straight to the gain that brings the loudest blocks (the 99.5th percentile of the
+//             block peaks over 30 s) to agc-target, just under full scale, when they are below agc-low.
+//   budget    up to 2 blocks with clipping in 10 s are tolerated. More than that: -3 dB, at most every 0.5 s, if the
+//             band is near full scale (the 90th percentile within 8 dB of agc-target); with the band well under it the
+//             clips are impulses (static crashes), which a lower gain would not stop. A block with 20 % of its windows
+//             clipping: -12 dB at once.
+//   ceiling   a cut for clipping caps the gain 1 dB under the gain that clipped (or at the gain before a raise that
+//             clipped within a minute) for 5 minutes, doubling up to an hour if it clips again.
+//   pre-empt  the median of the block peaks over 3 s above agc-high: -3 dB.
 #define AGC_HIST 600
+#define AGC_TOP_Q 0.995                       // the percentile of the block peaks brought to agc-target
+#define AGC_CLIP_BUDGET 2                     // blocks with clipping tolerated in 10 s
+#define ADC_75 1536                           // 75 % of full scale: the radio's D4 LED
 struct agc_block { int windows; unsigned peak, clip_samples; int clip_windows; };
 struct agc {
   int min_db, max_db;
   double target, low, high;
   bool on;
   int gain;
-  struct { double t, in_db; } hist[AGC_HIST];
+  struct { double t, in_db; bool clip; } hist[AGC_HIST];
   int nhist, hist0;
-  double clip_ev[8];
-  int nclip;
   double t_change, t_attack, t_increase, last_clip;
   int gain_before_increase;
   int ceiling;
@@ -198,6 +202,8 @@ struct hl2 {
   double peaks[10];
   int npeaks;
   struct agc agc;
+  unsigned sum_blocks, sum_hot, sum_clip;     // 100 ms blocks over the 10-minute summary: all, 75 %, clipping
+  uint64_t sum_clip_samples;
 
   // the ADC clock's rate against the host's clock: the per-second least-delayed (tick, arrival) pairs
   pthread_mutex_t rate_mutex;
@@ -827,29 +833,44 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
   int const k = (a->hist0 + a->nhist) % AGC_HIST;
   a->hist[k].t = now;
   a->hist[k].in_db = peak_dbfs(b->peak) - a->gain;
+  a->hist[k].clip = b->clip_windows > 0;
   if(a->nhist < AGC_HIST)
     a->nhist++;
   else
     a->hist0 = (a->hist0 + 1) % AGC_HIST;
-  if(b->clip_windows){
-    if(a->nclip == 8){
-      memmove(a->clip_ev,a->clip_ev + 1,7 * sizeof *a->clip_ev);
-      a->nclip--;
-    }
-    a->clip_ev[a->nclip++] = now;
+  if(b->clip_windows)
     a->last_clip = now;
-  }
-  while(a->nclip > 0 && now - a->clip_ev[0] > 10){
-    memmove(a->clip_ev,a->clip_ev + 1,(a->nclip - 1) * sizeof *a->clip_ev);
-    a->nclip--;
+
+  // clipped blocks: over the last 10 s at this gain, and over the last 30 s
+  int clip10 = 0, clip30 = 0;
+  for(int i = 0; i < a->nhist; i++){
+    int const j = (a->hist0 + i) % AGC_HIST;
+    if(!a->hist[j].clip)
+      continue;
+    double const age = now - a->hist[j].t;
+    if(age <= 10 && a->hist[j].t > a->t_change)
+      clip10++;
+    if(age <= 30)
+      clip30++;
   }
 
-  // attack
+  // the block peaks over the last 30 s (input-referred)
+  static double v[AGC_HIST];
+  int n30 = 0;
+  for(int i = 0; i < a->nhist; i++){
+    int const j = (a->hist0 + i) % AGC_HIST;
+    if(now - a->hist[j].t <= 30)
+      v[n30++] = a->hist[j].in_db;
+  }
+  double const lvl90 = n30 >= 30 ? percentile(v,n30,0.9) + a->gain : 0;
+
+  // too much clipping. Clipping counts against the budget only when the band itself is near full scale (its 90th
+  // percentile within 8 dB of the target); with the band well under that, the clips are impulses (static crashes),
+  // which a lower gain would not stop.
   int const sev_n = b->windows / 5 > 2 ? b->windows / 5 : 2;
   bool const severe = b->clip_windows >= sev_n;
-  bool const sustained = b->clip_windows >= 2;
-  bool const repeated = a->nclip >= 3;
-  if((severe || sustained || repeated) && now - a->t_attack >= 0.3){
+  bool const over = clip10 > AGC_CLIP_BUDGET && lvl90 >= a->target - 8;
+  if((severe || over) && now - a->t_attack >= 0.5){
     if(a->gain <= a->min_db){
       if(!a->warned_min)
         fprintf(stderr,"hl2: AGC: clipping at the lowest gain allowed (%d dB)\n",a->min_db);
@@ -857,23 +878,25 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
       return a->gain;
     }
     a->warned_min = false;
-    int ceil = a->gain - 3;
+    int ceil = a->gain - 1;
     if(now - a->t_increase < 60 && a->gain_before_increase < ceil)
-      ceil = a->gain_before_increase;   // that release was a mistake
+      ceil = a->gain_before_increase;   // that raise was a mistake
     bool const again = now < a->ceil_until + a->ceil_t;
     a->ceil_t = again && a->ceil_t > 0 ? fmin(2 * a->ceil_t,3600) : 300;
     a->ceiling = now < a->ceil_until && a->ceiling < ceil ? a->ceiling : ceil;
     a->ceil_until = now + a->ceil_t;
     a->t_attack = now;
     char why[160];
-    snprintf(why,sizeof why,"clipping (%s: %d of %d windows, %u samples); ceiling %d dB for %.0f s",
-             severe ? "severe" : sustained ? "sustained" : "repeated",b->clip_windows,b->windows,b->clip_samples,
-             a->ceiling,a->ceil_t);
-    return agc_change(a,a->gain - (severe ? 12 : 6),why);
+    if(severe)
+      snprintf(why,sizeof why,"heavy clipping (%d of %d windows, %u samples); ceiling %d dB for %.0f s",
+               b->clip_windows,b->windows,b->clip_samples,a->ceiling,a->ceil_t);
+    else
+      snprintf(why,sizeof why,"clipping in %d blocks within 10 s; ceiling %d dB for %.0f s",clip10,a->ceiling,
+               a->ceil_t);
+    return agc_change(a,a->gain - (severe ? 12 : 3),why);
   }
 
-  static double v[AGC_HIST];
-  // pre-empt: close to full scale without clipping yet
+  // pre-empt: most of the blocks close to full scale
   if(now - a->t_change >= 3 && now - a->t_attack >= 3){
     int n = 0;
     for(int i = 0; i < a->nhist; i++){
@@ -882,43 +905,38 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
         v[n++] = a->hist[j].in_db + a->gain;
     }
     if(n >= 20){
-      double const p90 = percentile(v,n,0.9);
-      if(p90 > a->high && a->gain > a->min_db){
+      double const p50 = percentile(v,n,0.5);
+      if(p50 > a->high && a->gain > a->min_db){
         a->t_attack = now;
         char why[96];
-        snprintf(why,sizeof why,"peaks near full scale (%.1f dBFS, 90th percentile)",p90);
+        snprintf(why,sizeof why,"peaks near full scale (%.1f dBFS, median over 3 s)",p50);
         return agc_change(a,a->gain - 3,why);
       }
     }
   }
 
-  // release
-  if(now - a->last_clip >= 30 && now - a->t_change >= 10){
+  // raise: straight to the gain that brings the loudest blocks (the 99.5th percentile over 30 s, input-referred, so it
+  // holds across changes) to agc-target, just under full scale: the ADC then clips only occasionally
+  if(now - a->t_change >= 2 && now - a->t_attack >= 2 && clip30 <= AGC_CLIP_BUDGET){
     int n = 0;
-    double mx = -200;
     for(int i = 0; i < a->nhist; i++){
       int const j = (a->hist0 + i) % AGC_HIST;
-      if(now - a->hist[j].t <= 30){
+      if(now - a->hist[j].t <= 30)
         v[n++] = a->hist[j].in_db;
-        if(a->hist[j].in_db > mx)
-          mx = a->hist[j].in_db;
-      }
     }
-    if(n >= 240){
-      double const p99 = percentile(v,n,0.99) + a->gain;
-      if(p99 < a->low){
+    if(n >= 30){
+      double const top = percentile(v,n,AGC_TOP_Q) + a->gain;
+      if(top < a->low){
         int lim = a->max_db;
         if(now < a->ceil_until && a->ceiling < lim)
           lim = a->ceiling;
-        double const room = fmin(a->target - p99,-1.0 - (mx + a->gain));
-        int const d = (int)floor(fmin(fmin(room,3.0),(double)(lim - a->gain)));
-        if(d >= 1){
+        int const ng = a->gain + (int)floor(a->target - top);
+        if(ng > a->gain && lim > a->gain){
           a->t_increase = now;
           a->gain_before_increase = a->gain;
           char why[128];
-          snprintf(why,sizeof why,"level low (%.1f dBFS, 99th percentile over 30 s; loudest %.1f dBFS)",p99,
-                   mx + a->gain);
-          return agc_change(a,a->gain + d,why);
+          snprintf(why,sizeof why,"level low (loudest blocks %.1f dBFS over %.0f s)",top,n * 0.1);
+          return agc_change(a,ng < lim ? ng : lim,why);
         }
       }
     }
@@ -1269,7 +1287,7 @@ static void stream_stop(struct hl2 *sdr){
 static void *ctl_thread(void *arg){
   struct hl2 * const sdr = arg;
   pthread_setname("hl2_ctl");
-  double t_sec = mono(), t_status = t_sec, t_restart = 0, restart_wait = 1;
+  double t_sec = mono(), t_status = t_sec, t_summary = t_sec, t_restart = 0, restart_wait = 1;
   unsigned n_sec = 0;
   uint64_t last_gaps = 0, last_lost = 0, last_drops = 0, last_dg = 0, last_bad = 0, last_full = 0;
   while(atomic_load(&sdr->state) == RUNNING || atomic_load(&sdr->state) == STARTING){
@@ -1284,6 +1302,12 @@ static void *ctl_thread(void *arg){
     sdr->blk_peak = 0;
     pthread_mutex_unlock(&sdr->meter_mutex);
     sdr->peaks[sdr->npeaks++ % 10] = bp;
+    if(b.windows){
+      sdr->sum_blocks++;
+      sdr->sum_hot += b.peak >= ADC_75;
+      sdr->sum_clip += b.clip_windows > 0;
+      sdr->sum_clip_samples += b.clip_samples;
+    }
     int const g = agc_step(&sdr->agc,&b,now);
     if(g != sdr->agc.gain)
       apply_gain(sdr,g,now);
@@ -1310,6 +1334,17 @@ static void *ctl_thread(void *arg){
       t_restart = now + 5 * restart_wait;
     }
     clock_supervise(sdr,now,age);
+
+    // every 10 minutes: the ADC's level, as the radio's LEDs show it (D4: 75 % of full scale, D5: clipping)
+    if(now - t_summary >= 600){
+      t_summary = now;
+      if(sdr->sum_blocks)
+        fprintf(stderr,"hl2: ADC over 10 min: 75 %% in %.1f %% of the 100 ms blocks, clipping in %u (%" PRIu64
+                " samples); LNA %d dB (%s)\n",100.0 * sdr->sum_hot / sdr->sum_blocks,sdr->sum_clip,
+                sdr->sum_clip_samples,sdr->agc.gain,sdr->agc.on ? "AGC" : "fixed");
+      sdr->sum_blocks = sdr->sum_hot = sdr->sum_clip = 0;
+      sdr->sum_clip_samples = 0;
+    }
 
     // every minute: a status line (when verbose, or when something went wrong)
     if(now - t_status >= 60){
@@ -1556,9 +1591,9 @@ int hl2_setup(struct frontend * const frontend,dictionary const * const dictiona
     if(a->min_db < -12) a->min_db = -12;
     if(a->max_db > 48) a->max_db = 48;
     if(a->max_db < a->min_db) a->max_db = a->min_db;
-    a->target = config_getdouble(dictionary,section,"agc-target",-6);
-    a->low = config_getdouble(dictionary,section,"agc-low",-15);
-    a->high = config_getdouble(dictionary,section,"agc-high",-2);
+    a->target = config_getdouble(dictionary,section,"agc-target",-0.5);
+    a->low = config_getdouble(dictionary,section,"agc-low",-1.5);
+    a->high = config_getdouble(dictionary,section,"agc-high",-0.3);
     a->on = config_getboolean(dictionary,section,"agc",!fixed);
     a->gain = fixed ? (int)lrint(gain) : DEFAULT_LNA;
     if(a->gain < -12) a->gain = -12;
@@ -1656,12 +1691,12 @@ double hl2_tune(struct frontend * const frontend,double const freq){
 }
 
 // a gain command (RF_GAIN): the LNA, -12..48 dB; turns the AGC off
-double hl2_gain(struct frontend * const frontend,double const gain){
+float hl2_gain(struct frontend * const frontend,float const gain){
   struct hl2 * const sdr = (struct hl2 *)frontend->context;
   if(sdr->agc.on)
     fprintf(stderr,"hl2: manual gain setting, turning off the AGC\n");
   sdr->agc.on = false;
   frontend->rf_agc = false;
-  apply_gain(sdr,(int)lrint(gain),mono());
+  apply_gain(sdr,(int)lrintf(gain),mono());
   return frontend->rf_gain;
 }

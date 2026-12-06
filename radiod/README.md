@@ -12,7 +12,7 @@ The driver:
 - fills lost blocks with exactly the right number of zeros, from the ADC tick in each block, so later
   samples keep their timing;
 - gives radiod a capture time for its samples (UberSDR's `capture_note()`, when radiod has it);
-- controls the LNA with hl2relay's AGC, or sets a fixed gain;
+- controls the LNA with an AGC that runs the ADC hot, as the HL2 is meant to be run, or sets a fixed gain;
 - can lock the ADC clock to a 10 MHz reference on CL1 and drive CL2, checking the lock from the tick rate;
 - keeps the radio's watchdog fed, so the radio stops by itself a few seconds after radiod goes away;
 - restarts the stream if the radio stops sending.
@@ -39,7 +39,7 @@ bits = 12
 | `gain` | AGC from 20 | a fixed LNA gain, −12..48 dB; turns the AGC off |
 | `agc` | on | the LNA's gain control (off when `gain` is given) |
 | `agc-min`, `agc-max` | −12, 48 | its range, dB |
-| `agc-low`, `agc-high`, `agc-target` | −15, −2, −6 | its levels, dBFS (see hl2relay's README) |
+| `agc-target`, `agc-low`, `agc-high` | −0.5, −1.5, −0.3 | its levels, dBFS (see [AGC](#agc)) |
 | `gaincal` | 0 | dBm at the antenna that gives 0 dBFS at 0 dB gain |
 | `ref-in` | crystal | `crystal`, `10m` (10 MHz on CL1) or `76.8m` (another HL2's CL2 on CL1) |
 | `ref-out` | off | the CL2 output: `off`, `10m` or `76.8m` |
@@ -55,11 +55,30 @@ against the host's clock (best when the host is NTP- or GPS-disciplined) and pri
 minute with `-v` (`ADC clock +0.27 ppm`); give that, or a calibration against a known signal, as `reference`:
 +0.27 ppm is `reference = 38400010`. With `ref-in = 10m` leave it at 38400000.
 
-A radiod gain command (RF_GAIN) sets the LNA and turns the AGC off, as with the RX888. Changes in the file
-take effect when radiod restarts.
-
 Only use `ref-in = 10m` with a reference connected. If the ADC clock is not 76.8 MHz within 300 ppm a few
 seconds after the switch, or drifts away later, the driver goes back to the crystal and retries later.
+
+### AGC
+
+The AGC runs the ADC the way the HL2 is meant to be run: as hot as it safely goes, so that the weak signals on the
+quiet upper bands sit above the ADC's own noise. The radio's D4 LED (75 % of full scale) is lit much of the time and
+D5 (clipping) flashes only occasionally. The radio reports the ADC's peak and clipped samples for every 0.85 ms
+window; the AGC looks at them in 100 ms blocks:
+
+- **Raise:** when the loudest blocks (the 99.5th percentile of the block peaks over the last 30 s) are below
+  `agc-low`, it goes straight to the gain that brings them to `agc-target`, just under full scale. It decides again
+  2 s after any change, so it reaches its gain within seconds of starting.
+- **Clipping:** up to 2 blocks with clipping in 10 s are tolerated. More than that takes 3 dB off, if the band
+  itself is near full scale. When the band is well under it, the clips are static crashes, which a lower gain would
+  not stop. A block with 20 % of its windows clipping takes 12 dB off at once (a strong local signal).
+- **Ceiling:** after a cut for clipping, the gain stays at least 1 dB under the gain that clipped for 5 minutes,
+  doubling up to an hour if it clips again.
+- **Pre-empt:** when the median of the block peaks over 3 s is above `agc-high`, it takes 3 dB off.
+
+Every 10 minutes the driver logs how often the ADC reached 75 % and clipped, as the LEDs would have shown it.
+
+A radiod gain command (RF_GAIN) sets the LNA and turns the AGC off, as with the RX888. Changes in the file
+take effect when radiod restarts.
 
 ## Network
 
