@@ -1,0 +1,94 @@
+# hl2: a radiod driver for the Hermes-Lite 2
+
+`hl2.c` is a front end driver for [ka9q-radio](https://github.com/ka9q/ka9q-radio)'s `radiod`, the receiver
+behind UberSDR. It uses the HL2 running this repository's kiwi-offload gateware (`firmware/hl2b5up_ko.rbf`)
+in wideband mode: the AD9866's own samples, 76.8 MS/s real, 0 to about 36 MHz. That is the same kind of
+stream radiod gets from an RX888 over USB, here over Ethernet. radiod does all the channel processing, so
+no bridge program is needed: radiod loads `hl2.so` like any other driver.
+
+The driver:
+
+- receives the radio's `HLW1` blocks and writes the samples into radiod's input filter;
+- fills lost blocks with exactly the right number of zeros, from the ADC tick in each block, so later
+  samples keep their timing;
+- gives radiod a capture time for its samples (UberSDR's `capture_note()`, when radiod has it);
+- controls the LNA with hl2relay's AGC, or sets a fixed gain;
+- can lock the ADC clock to a 10 MHz reference on CL1 and drive CL2, checking the lock from the tick rate;
+- keeps the radio's watchdog fed, so the radio stops by itself a few seconds after radiod goes away;
+- restarts the stream if the radio stops sending.
+
+## Configuration
+
+```ini
+[global]
+hardware = hl2
+fft-threads = 3          # 76.8 MS/s is a big FFT: see "CPU" below
+
+[hl2]
+device = hl2
+samprate = 76800000      # fixed; UberSDR reads it to work out the receiver's span
+address = 169.254.63.21  # default: the first HL2 that answers a broadcast discovery
+bits = 12
+```
+
+| key | default | |
+|---|---|---|
+| `address` | discovery | the radio's name or address. Give it when anything else on the network answers HL2 discovery (UberSDR's own HPSDR emulator does). |
+| `bits` | 12 | 12, 11, 10 or 8 bits a sample. 12 bits is about 975 Mbit/s on the wire, so the radio needs a gigabit link of its own; 11 bits is about 890 Mbit/s. |
+| `wbgain` | 0 | 0..7: digital gain ×2^g before the samples are cut to fewer than 12 bits |
+| `gain` | AGC from 20 | a fixed LNA gain, −12..48 dB; turns the AGC off |
+| `agc` | on | the LNA's gain control (off when `gain` is given) |
+| `agc-min`, `agc-max` | −12, 48 | its range, dB |
+| `agc-low`, `agc-high`, `agc-target` | −15, −2, −6 | its levels, dBFS (see hl2relay's README) |
+| `gaincal` | 0 | dBm at the antenna that gives 0 dBFS at 0 dB gain |
+| `ref-in` | crystal | `crystal`, `10m` (10 MHz on CL1) or `76.8m` (another HL2's CL2 on CL1) |
+| `ref-out` | off | the CL2 output: `off`, `10m` or `76.8m` |
+| `ref-keep` | no | leave the clock chip on the reference when radiod stops |
+| `reference` | 38400000 | the crystal's true frequency in Hz, like the RX888's `reference` (27 MHz there; UberSDR's calibration writes it). The sample rate follows it, so every channel's frequency is right. |
+| `latency` | 25e-6 | seconds of fixed delay (the radio's pipeline, the network) taken off capture times |
+| `rcvbuf` | 64 | the data socket's receive buffer, MB |
+| `state-dir` | /var/lib/ka9q-radio | where the clock chip's crystal settings are kept |
+| `description` | | |
+
+Without an external reference the crystal is typically a few ppm off. The driver measures the ADC clock
+against the host's clock (best when the host is NTP- or GPS-disciplined) and prints it in its status line every
+minute with `-v` (`ADC clock +0.27 ppm`); give that, or a calibration against a known signal, as `reference`:
++0.27 ppm is `reference = 38400010`. With `ref-in = 10m` leave it at 38400000.
+
+A radiod gain command (RF_GAIN) sets the LNA and turns the AGC off, as with the RX888. Changes in the file
+take effect when radiod restarts.
+
+Only use `ref-in = 10m` with a reference connected. If the ADC clock is not 76.8 MHz within 300 ppm a few
+seconds after the switch, or drifts away later, the driver goes back to the crystal and retries later.
+
+## Network
+
+The radio sends nearly a gigabit per second at 12 bits, so it should have a port of its own: a second NIC
+in the radiod host, or a switch port carrying nothing else. Without a DHCP server on that link the HL2
+gives itself 169.254.x.y from the last two bytes of its MAC (`hl2tool info` shows the MAC), or use
+`hl2tool ip set` for a fixed address. The host's port needs an address on the same subnet.
+
+radiod has to see the radio's datagrams directly: run its container with host networking (or macvlan), not
+through Docker's address translation. The driver asks for a 64 MB socket buffer, which needs
+`net.core.rmem_max` raised or CAP_NET_ADMIN (a privileged container has it).
+
+## CPU
+
+At 76.8 MS/s radiod's forward FFT is 1,920,000 points (`rof1920000`) every 20 ms. Without FFTW wisdom for
+that size an RK3588 takes about 45 ms for one, so it needs `fft-threads = 3`. Generate wisdom for
+`rof1920000` (UberSDR's `generate_wisdom.sh`) to bring that down. The driver's own threads take about half a
+core on the RK3588: `hl2_rx` receiving, `proc_hl2` unpacking.
+
+## Building
+
+The driver is compiled against the radiod that loads it, because it uses radiod's structures directly.
+Copy `hl2.c` into ka9q-radio's `src/` (after any patches) and run `make -C src hl2.so`, then install
+`hl2.so` next to the other drivers (`/usr/local/lib/ka9q-radio/`). ubersdr-radiod's Dockerfile does this,
+fetching `hl2.c` from this repository at the commit in its `HL2_REF`.
+
+## Tested
+
+On a Rock 5 ITX (RK3588) with the HL2 on its second gigabit port, ka9q-radio 2026.08.20 with
+ubersdr-radiod's patches: 12 bits, 85,714 blocks a second, no gaps.
+
+GPL v3 or later, Copyright (c) 2026 madpsy.
