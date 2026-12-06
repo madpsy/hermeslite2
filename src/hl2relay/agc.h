@@ -7,15 +7,17 @@
 // 100 ms block:
 //
 //   raise     2 s after any change: straight to the gain that brings the loudest blocks (the 99.5th percentile of the
-//             block peaks over 30 s) to the target (-0.5 dBFS), when they are below the low level (-1.5 dBFS).
+//             block peaks over the last 10 s) to the target (-0.5 dBFS), when they are below the low level (-1.5 dBFS).
+//             So the gain follows the band within seconds, down and up.
 //             Optionally only just after UTC multiples of `align_s` (e.g. 15: between FT8 slots).
 //   budget    up to 2 blocks with clipping in 10 s are tolerated. More than that: -3 dB, at most every 0.5 s, if the
 //             band is near full scale (the 90th percentile within 8 dB of the target); with the band well under it the
 //             clips are impulses (static crashes), which a lower gain would not stop. A block with 20 % of its windows
 //             clipping: -12 dB at once.
 //   ceiling   a cut for clipping caps the gain 1 dB under the gain that clipped (or at the gain before a raise that
-//             clipped within a minute) for 5 minutes, doubling up to an hour if it clips again; a quiet spell resets
-//             it.
+//             clipped within a minute) for 30 s, doubling up to 2 minutes if it clips again; a quiet spell resets
+//             it. It only keeps the gain off signals that are still there: a raise may pass it as far as every block
+//             of the last 10 s stays under the target, so a band that has gone quieter gets its gain back at once.
 //   pre-empt  the median of the block peaks over 3 s above the high level (-0.3 dBFS): -3 dB.
 //
 // The history is kept input-referred (peak dBFS less the gain), so it survives gain changes.
@@ -62,7 +64,8 @@ struct AgcParams {
     int attack_db = 3, severe_db = 12;
     int clip_budget = 2;                // blocks with clipping tolerated in 10 s
     double attack_hold_s = 0.5, raise_hold_s = 2;
-    double ceiling_s = 300, ceiling_max_s = 3600;
+    double ceiling_s = 30, ceiling_max_s = 120;
+    double raise_window_s = 10;         // the raise looks at the block peaks over this long
     double align_s = 0;
 };
 

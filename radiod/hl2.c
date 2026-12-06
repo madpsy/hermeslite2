@@ -114,17 +114,21 @@ enum run_state { STOPPED, STARTING, RUNNING, STOPPING };
 // radio's D5 LED flashing now and then). The radio reports the ADC's peak and clipped samples for every 0.85 ms
 // window; every 100 ms block:
 //   raise     2 s after any change: straight to the gain that brings the loudest blocks (the 99.5th percentile of the
-//             block peaks over 30 s) to agc-target, just under full scale, when they are below agc-low.
+//             block peaks over the last 10 s) to agc-target, just under full scale, when they are below agc-low. So the
+//             gain follows the band within seconds, down and up.
 //   budget    up to 2 blocks with clipping in 10 s are tolerated. More than that: -3 dB, at most every 0.5 s, if the
 //             band is near full scale (the 90th percentile within 8 dB of agc-target); with the band well under it the
 //             clips are impulses (static crashes), which a lower gain would not stop. A block with 20 % of its windows
 //             clipping: -12 dB at once.
 //   ceiling   a cut for clipping caps the gain 1 dB under the gain that clipped (or at the gain before a raise that
-//             clipped within a minute) for 5 minutes, doubling up to an hour if it clips again.
+//             clipped within a minute) for 30 s, doubling up to 2 minutes if it clips again. It only keeps the gain off
+//             signals that are still there: a raise may pass it as far as every block of the last 10 s stays under
+//             agc-target, so a band that has gone quieter since gets its gain back at once.
 //   pre-empt  the median of the block peaks over 3 s above agc-high: -3 dB.
 #define AGC_HIST 600
 #define AGC_TOP_Q 0.995                       // the percentile of the block peaks brought to agc-target
 #define AGC_CLIP_BUDGET 2                     // blocks with clipping tolerated in 10 s
+#define AGC_RAISE_S 10                        // the raise looks at the block peaks over this many seconds
 #define ADC_75 1536                           // 75 % of full scale: the radio's D4 LED
 struct agc_block { int windows; unsigned peak, clip_samples; int clip_windows; };
 struct agc {
@@ -402,13 +406,23 @@ static bool versa_read(struct hl2 *sdr,uint8_t reg,uint8_t *v){
 
 struct wr { uint8_t reg, v; };
 
-// writes in order, then reads each register back
+// writes in order, each read back before the next (up to 3 tries), then reads each register back again. The radio
+// answers a write at once, before its I2C transfer (~0.4 ms) is done, and drops a command that arrives while the
+// transfer is still going: so 2 ms after each write before anything else.
 static bool versa_seq(struct hl2 *sdr,struct wr const *w,int n,char const *what){
-  for(int i = 0; i < n; i++)
-    if(!versa_write(sdr,w[i].reg,w[i].v)){
-      fprintf(stderr,"hl2: clock: %s: I2C write failed\n",what);
+  for(int i = 0; i < n; i++){
+    bool done = false;
+    for(int t = 0; t < 3 && !done; t++){
+      uint8_t v = 0;
+      bool const sent = versa_write(sdr,w[i].reg,w[i].v);
+      usleep(2000);
+      done = sent && versa_read(sdr,w[i].reg,&v) && v == w[i].v;
+    }
+    if(!done){
+      fprintf(stderr,"hl2: clock: %s: register 0x%02x did not take 0x%02x\n",what,w[i].reg,w[i].v);
       return false;
     }
+  }
   for(int i = 0; i < n; i++){
     bool later = false;                 // only the last write of each register counts
     for(int j = i + 1; j < n; j++)
@@ -493,11 +507,11 @@ static bool clock_set_out(struct hl2 *sdr,enum ref_out out){
       w[n++] = d[i];
     w[n++] = (struct wr){ 0x63, 0x01 };
   }
+  sdr->cur_out = out;                   // (from here on: a failure part way must be undone)
   if(!versa_seq(sdr,w,n,"CL2"))
     return false;
   if(out == OUT_76M)
     command(sdr,0x39,0x08,NULL);        // the gateware's Versa sync reset: CL2 in step with CL1
-  sdr->cur_out = out;
   return true;
 }
 
@@ -545,10 +559,8 @@ static bool clock_set_in(struct hl2 *sdr,enum ref_in in){
     w[n++] = (struct wr){ 0x13, 0x03 };
     w[n++] = (struct wr){ 0x10, 0x40 };
   }
-  if(!versa_seq(sdr,w,n,ref_in_name(in)))
-    return false;
-  sdr->cur_in = in;
-  return true;
+  sdr->cur_in = in;                     // (from here on: a failure part way must be undone by going back to the crystal)
+  return versa_seq(sdr,w,n,ref_in_name(in));
 }
 
 static void rate_reset(struct hl2 *sdr);
@@ -841,8 +853,8 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
   if(b->clip_windows)
     a->last_clip = now;
 
-  // clipped blocks: over the last 10 s at this gain, and over the last 30 s
-  int clip10 = 0, clip30 = 0;
+  // clipped blocks: over the last 10 s at this gain, and over the raise's window
+  int clip10 = 0, clipr = 0;
   for(int i = 0; i < a->nhist; i++){
     int const j = (a->hist0 + i) % AGC_HIST;
     if(!a->hist[j].clip)
@@ -850,8 +862,8 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
     double const age = now - a->hist[j].t;
     if(age <= 10 && a->hist[j].t > a->t_change)
       clip10++;
-    if(age <= 30)
-      clip30++;
+    if(age <= AGC_RAISE_S)
+      clipr++;
   }
 
   // the block peaks over the last 30 s (input-referred)
@@ -882,7 +894,7 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
     if(now - a->t_increase < 60 && a->gain_before_increase < ceil)
       ceil = a->gain_before_increase;   // that raise was a mistake
     bool const again = now < a->ceil_until + a->ceil_t;
-    a->ceil_t = again && a->ceil_t > 0 ? fmin(2 * a->ceil_t,3600) : 300;
+    a->ceil_t = again && a->ceil_t > 0 ? fmin(2 * a->ceil_t,120) : 30;
     a->ceiling = now < a->ceil_until && a->ceiling < ceil ? a->ceiling : ceil;
     a->ceil_until = now + a->ceil_t;
     a->t_attack = now;
@@ -915,21 +927,31 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
     }
   }
 
-  // raise: straight to the gain that brings the loudest blocks (the 99.5th percentile over 30 s, input-referred, so it
-  // holds across changes) to agc-target, just under full scale: the ADC then clips only occasionally
-  if(now - a->t_change >= 2 && now - a->t_attack >= 2 && clip30 <= AGC_CLIP_BUDGET){
+  // raise: straight to the gain that brings the loudest blocks (the 99.5th percentile over the last 10 s,
+  // input-referred, so it holds across changes) to agc-target, just under full scale: the ADC then clips only
+  // occasionally
+  if(now - a->t_change >= 2 && now - a->t_attack >= 2 && clipr <= AGC_CLIP_BUDGET){
     int n = 0;
     for(int i = 0; i < a->nhist; i++){
       int const j = (a->hist0 + i) % AGC_HIST;
-      if(now - a->hist[j].t <= 30)
+      if(now - a->hist[j].t <= AGC_RAISE_S)
         v[n++] = a->hist[j].in_db;
     }
     if(n >= 30){
       double const top = percentile(v,n,AGC_TOP_Q) + a->gain;
       if(top < a->low){
         int lim = a->max_db;
-        if(now < a->ceil_until && a->ceiling < lim)
-          lim = a->ceiling;
+        if(now < a->ceil_until && a->ceiling < lim){
+          // the ceiling keeps the gain off the signals that clipped while they are about: above it only as far as
+          // the loudest block of the last 10 s stays under agc-target
+          double mx = v[0];
+          for(int i = 1; i < n; i++)
+            mx = fmax(mx,v[i]);
+          int const clear = (int)floor(a->target - mx);
+          lim = clear > a->ceiling ? clear : a->ceiling;
+          if(lim > a->max_db)
+            lim = a->max_db;
+        }
         int const ng = a->gain + (int)floor(a->target - top);
         if(ng > a->gain && lim > a->gain){
           a->t_increase = now;

@@ -79,16 +79,18 @@ the HL2 is meant to be run: as hot as it safely goes, so that the weak signals o
 the ADC's own noise. The radio's D4 LED (75 % of full scale) is lit much of the time and D5 (clipping) flashes only
 occasionally. It looks at the windows in 100 ms blocks:
 
-- **Raise**: when the loudest blocks (the 99.5th percentile of the block peaks over the last 30 s) are below
+- **Raise**: when the loudest blocks (the 99.5th percentile of the block peaks over the last 10 s) are below
   `--agc-low` (−1.5 dBFS), it goes straight to the gain that brings them to `--agc-target` (−0.5 dBFS). It decides
   again 2 s after any change, so it reaches its gain within seconds. With `--agc-align`, only just after the UTC
   boundary.
 - **Clipping**: up to 2 blocks with clipping in 10 s are tolerated. More than that takes 3 dB off, if the band
   itself is near full scale. When the band is well under it, the clips are static crashes, which a lower gain would
   not stop. A block with 20 % of its windows clipping takes 12 dB off at once (a strong local signal).
-- **Ceiling**: after a cut for clipping, the gain stays at least 1 dB under the gain that clipped for 5 minutes. If
-  a raise clipped within a minute, the gain before that raise becomes the ceiling. Clipping again while the ceiling
-  holds, or soon after it lapses, doubles its time, up to an hour.
+- **Ceiling**: after a cut for clipping, the gain stays at least 1 dB under the gain that clipped for 30 s. If a
+  raise clipped within a minute, the gain before that raise becomes the ceiling. Clipping again while the ceiling
+  holds, or soon after it lapses, doubles its time, up to 2 minutes. It only keeps the gain off signals that are still
+  there: a raise goes past it as far as every block of the last 10 s stays under the target, so when the band goes
+  quieter the gain comes back within seconds.
 - **Pre-empt**: the median of the block peaks over 3 s above `--agc-high` (−0.3 dBFS): −3 dB.
 
 The history is kept input-referred (peak minus gain), so it stays valid across gain changes.

@@ -1,6 +1,8 @@
 // hl2relay: the HL2's clock source and clock output (see refclock.h).
 //
 // Copyright (c) 2026 madpsy. GPL v3 or later.
+#include <chrono>
+#include <thread>
 #include "refclock.h"
 #include "radio.h"
 #include "timemap.h"
@@ -105,10 +107,23 @@ void RefClock::divider(std::map<uint8_t, uint8_t> &w, int out, double div) {
     w[rf + 3] = uint8_t((fr & 0x3f) << 2 | (base_[rf + 3] & 0x03));
 }
 
-// writes in order, then reads every one back
+// writes in order, each read back before the next (up to 3 tries), then reads every one back again. The radio answers
+// a write at once, before its I2C transfer (~0.4 ms) is done, and drops a command that arrives while the transfer is
+// still going: so 2 ms after each write before anything else.
 static bool seq(Radio &r, const std::vector<std::pair<uint8_t, uint8_t>> &w, const char *what) {
-    for (auto &kv : w)
-        if (!r.versa_write(kv.first, kv.second)) { util::log("clock: %s: I2C write failed", what); return false; }
+    for (auto &kv : w) {
+        bool done = false;
+        for (int t = 0; t < 3 && !done; t++) {
+            uint8_t v = 0;
+            const bool sent = r.versa_write(kv.first, kv.second);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            done = sent && r.versa_read(kv.first, v) && v == kv.second;
+        }
+        if (!done) {
+            util::log("clock: %s: register 0x%02x did not take 0x%02x", what, kv.first, kv.second);
+            return false;
+        }
+    }
     std::map<uint8_t, uint8_t> last;
     for (auto &kv : w) last[kv.first] = kv.second;
     for (auto &kv : last) {
@@ -145,9 +160,8 @@ bool RefClock::set_in(RefIn in) {
         // hermeslite.py enable_cl1_pll1(): multiplier 34, CL1 in
         w = {{0x17, 0x02}, {0x18, 0x20}, {0x10, 0xc0}, {0x13, 0x03}, {0x10, 0x40}};
     }
-    if (!seq(radio_, w, ref_in_name(in))) return false;
-    cur_in_ = in;
-    return true;
+    cur_in_ = in;   // (from here on: a failure part way must be undone by going back to the crystal)
+    return seq(radio_, w, ref_in_name(in));
 }
 
 bool RefClock::set_out(RefOut out) {
@@ -161,9 +175,9 @@ bool RefClock::set_out(RefOut out) {
         w = {{0x62, 0x3b}, {0x2c, 0x00}, {0x31, 0x81}, {0x3d, d[0x3d]}, {0x3e, d[0x3e]}, {0x32, d[0x32]},
              {0x33, d[0x33]}, {0x34, d[0x34]}, {0x35, d[0x35]}, {0x63, 0x01}};
     }
+    cur_out_ = out;   // (from here on: a failure part way must be undone)
     if (!seq(radio_, w, "CL2")) return false;
     if (out == RefOut::Out76) radio_.cmd(0x39, 0x08);     // the gateware's Versa sync reset: CL2 in step with CL1
-    cur_out_ = out;
     return true;
 }
 

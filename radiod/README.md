@@ -65,14 +65,16 @@ quiet upper bands sit above the ADC's own noise. The radio's D4 LED (75 % of ful
 D5 (clipping) flashes only occasionally. The radio reports the ADC's peak and clipped samples for every 0.85 ms
 window; the AGC looks at them in 100 ms blocks:
 
-- **Raise:** when the loudest blocks (the 99.5th percentile of the block peaks over the last 30 s) are below
+- **Raise:** when the loudest blocks (the 99.5th percentile of the block peaks over the last 10 s) are below
   `agc-low`, it goes straight to the gain that brings them to `agc-target`, just under full scale. It decides again
   2 s after any change, so it reaches its gain within seconds of starting.
 - **Clipping:** up to 2 blocks with clipping in 10 s are tolerated. More than that takes 3 dB off, if the band
   itself is near full scale. When the band is well under it, the clips are static crashes, which a lower gain would
   not stop. A block with 20 % of its windows clipping takes 12 dB off at once (a strong local signal).
-- **Ceiling:** after a cut for clipping, the gain stays at least 1 dB under the gain that clipped for 5 minutes,
-  doubling up to an hour if it clips again.
+- **Ceiling:** after a cut for clipping, the gain stays at least 1 dB under the gain that clipped for 30 s, doubling
+  up to 2 minutes if it clips again. It only keeps the gain off signals that are still there: a raise goes past it as
+  far as every block of the last 10 s stays under `agc-target`, so when the band goes quieter the gain comes back
+  within seconds.
 - **Pre-empt:** when the median of the block peaks over 3 s is above `agc-high`, it takes 3 dB off.
 
 Every 10 minutes the driver logs how often the ADC reached 75 % and clipped, as the LEDs would have shown it.

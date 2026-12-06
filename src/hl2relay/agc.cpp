@@ -99,15 +99,17 @@ int Agc::step(const AdcBlock &b, double now, double utc) {
     while (!hist_.empty() && now - hist_.front().t > 60) hist_.pop_front();
     if (b.clip_windows) last_clip_ = now;
 
-    // clipped blocks over the last 10 s at this gain and over the last 30 s; the band's level over 30 s
-    int clip10 = 0, clip30 = 0;
-    std::vector<double> v30;
+    // clipped blocks over the last 10 s at this gain and over the raise's window; the band's level over 30 s, and
+    // the block peaks over the raise's window
+    int clip10 = 0, clipr = 0;
+    std::vector<double> v30, vr;
     for (const H &h : hist_) {
         const double age = now - h.t;
         if (age > 30) continue;
         v30.push_back(h.in_db);
+        if (age <= p_.raise_window_s) vr.push_back(h.in_db);
         if (!h.clip) continue;
-        clip30++;
+        if (age <= p_.raise_window_s) clipr++;
         if (age <= 10 && h.t > t_change_) clip10++;
     }
     const double lvl90 = v30.size() >= 30 ? pct(v30, 0.9) + gain_ : 0;
@@ -157,9 +159,15 @@ int Agc::step(const AdcBlock &b, double now, double utc) {
         aligned = utc - k * p_.align_s < 1.0 && k != last_align_;
     }
     if (aligned && now - t_change_ >= p_.raise_hold_s && now - t_attack_ >= p_.raise_hold_s &&
-        clip30 <= p_.clip_budget && v30.size() >= 30) {
-        const double top = pct(v30, 0.995) + gain_;
-        const int lim = std::min(p_.max_db, ceiling(now));
+        clipr <= p_.clip_budget && vr.size() >= 30) {
+        const double top = pct(vr, 0.995) + gain_;
+        // the ceiling keeps the gain off the signals that clipped while they are about: above it only as far as the
+        // loudest block of the raise's window stays under the target
+        int lim = p_.max_db;
+        if (ceiling(now) < lim) {
+            const double mx = *std::max_element(vr.begin(), vr.end());
+            lim = std::min(p_.max_db, std::max(ceiling(now), int(std::floor(p_.target_dbfs - mx))));
+        }
         if (top < p_.low_dbfs && lim > gain_) {
             const int ng = std::min(lim, gain_ + int(std::floor(p_.target_dbfs - top)));
             if (ng > gain_) {
@@ -167,7 +175,7 @@ int Agc::step(const AdcBlock &b, double now, double utc) {
                 t_increase_ = now;
                 gain_before_increase_ = gain_;
                 return change(ng, now, util::fmt("level low (loudest blocks %.1f dBFS over %.0f s)", top,
-                                                 double(v30.size()) * 0.1));
+                                                 double(vr.size()) * 0.1));
             }
         }
     }
