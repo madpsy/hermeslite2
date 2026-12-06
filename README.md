@@ -7,6 +7,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 | [`hl2tool`](#hl2tool) | flashes HL2 gateware over the network and sets the radio's MAC address and fixed IP |
 | [`gateware/`](gateware/README.md) | a receive-only gateware variant: 15 independent DDCs or the raw 76.8 MS/s ADC stream, in [kiwi-offload](#kiwi-offload-gateware-and-hl2relay)'s stream format |
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
+| [`radiod/`](radiod/README.md) | a [ka9q-radio](https://github.com/ka9q/ka9q-radio) front end driver: `radiod` (and so UberSDR) uses the radio's wideband stream directly, as it does an RX888 |
 | [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
 | `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the kiwi-offload build |
 | [`scripts/release.sh`](#making-a-release) | builds and publishes a GitHub release with all of the above |
@@ -97,6 +98,10 @@ Quick start:
 `gateware/tools/kotest.py` tests the radio directly, without the relay. To go back to the stock gateware, flash
 `firmware/hl2b5up_cicrx.rbf`.
 
+The same gateware's wideband stream can also feed ka9q-radio's `radiod` directly, with no relay: see
+[`radiod/`](radiod/README.md). radiod loads `hl2.so` like any other front end driver and gets 0–36 MHz, as from
+an RX888. UberSDR needs only to accept the HL2's sample rate.
+
 Known issue: once, switching the radio to 12-bit wideband several times in quick succession left it answering
 ping but nothing else until it was power-cycled. The cause has not been found yet.
 
@@ -125,6 +130,6 @@ tags `v0.2.0`, publishes the release with the binaries, `firmware/*.rbf` and che
 
 ## Licence
 
-The kiwi-offload gateware, `hl2relay` and their tools are GPL v3 or later, Copyright (c) 2026 madpsy. The stream
+The kiwi-offload gateware, `hl2relay`, the radiod driver and their tools are GPL v3 or later, Copyright (c) 2026 madpsy. The stream
 format follows kiwi-offload (GPL v3). The files under `gateware/hl2/` and the stock images in `firmware/` are from
 the Hermes-Lite 2 project (GPL v2 or later).
