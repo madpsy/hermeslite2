@@ -16,11 +16,17 @@
 //   reg 0x06 config: 0x80 use static IP, 0x40 use alternate MAC, 0x20 try DHCP first
 //   reg 0x08..0x0b static IP, reg 0x0c/0x0d last two MAC bytes (00:1C:C0:A2:xx:yy)
 // They are read and written with I2C commands on UDP port 1025 (unicast only).
+//
+// `flash --latest` downloads a gateware image from this repository's newest GitHub release
+// with the system's curl (no TLS library linked in), and checks it against the release's
+// SHA256SUMS before flashing it.
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <array>
@@ -41,6 +47,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+extern char** environ;
 
 namespace {
 
@@ -89,6 +97,7 @@ struct Options {
   bool force = false;
   bool reboot = false;
   bool dhcp_first = false;
+  bool latest = false;
 };
 
 struct Reply {
@@ -792,6 +801,167 @@ int cmd_reboot(Radio& radio) {
   return reboot_and_find(radio, [&](const Reply& x) { return x.mac == mac || x.from.s_addr == ip.s_addr; }) ? 0 : 1;
 }
 
+// ---------------------------------------------------------------------------------------- --latest
+
+constexpr const char* kReleaseRepo = "madpsy/hermeslite2";
+constexpr const char* kDefaultImage = "hl2b5up_ko.rbf";
+
+// SHA-256 (FIPS 180-4), for checking a downloaded image against the release's SHA256SUMS.
+std::string sha256_hex(const std::vector<uint8_t>& data) {
+  static const uint32_t k[64] = {
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+  uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
+  std::vector<uint8_t> m(data);
+  const uint64_t bits = uint64_t(data.size()) * 8;
+  m.push_back(0x80);
+  while (m.size() % 64 != 56) m.push_back(0);
+  for (int i = 7; i >= 0; --i) m.push_back(uint8_t(bits >> (8 * i)));
+  for (size_t off = 0; off < m.size(); off += 64) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i)
+      w[i] = uint32_t(m[off + 4 * i]) << 24 | uint32_t(m[off + 4 * i + 1]) << 16 | uint32_t(m[off + 4 * i + 2]) << 8 |
+             m[off + 4 * i + 3];
+    for (int i = 16; i < 64; ++i) {
+      const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+      const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; ++i) {
+      const uint32_t t1 = hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+      const uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+      hh = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
+  }
+  char out[65];
+  for (int i = 0; i < 8; ++i) std::snprintf(out + 8 * i, 9, "%08x", h[i]);
+  return std::string(out, 64);
+}
+
+// Run a program (no shell, so nothing in the arguments is interpreted) and return its exit
+// status; its standard output is collected in *out when out is given.
+int run(const std::vector<std::string>& argv, std::string* out = nullptr) {
+  std::vector<char*> args;
+  for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+  args.push_back(nullptr);
+  int fds[2] = {-1, -1};
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  if (out) {
+    if (pipe(fds) != 0) throw std::runtime_error("pipe() failed");
+    posix_spawn_file_actions_adddup2(&fa, fds[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&fa, fds[0]);
+    posix_spawn_file_actions_addclose(&fa, fds[1]);
+  }
+  pid_t pid = 0;
+  const int err = posix_spawnp(&pid, args[0], &fa, nullptr, args.data(), environ);
+  posix_spawn_file_actions_destroy(&fa);
+  if (out) close(fds[1]);
+  if (err != 0) {
+    if (out) close(fds[0]);
+    if (err == ENOENT) throw std::runtime_error(argv[0] + " not found: it is needed to download from GitHub.");
+    throw std::runtime_error("Can't run " + argv[0] + ": " + std::strerror(err));
+  }
+  if (out) {
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR))
+      if (n > 0) out->append(buf, size_t(n));
+    close(fds[0]);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+// A temporary directory, removed with everything in it when this goes out of scope.
+struct TempDir {
+  std::string path;
+  TempDir() {
+    std::string tmpl = (std::filesystem::temp_directory_path() / "hl2tool.XXXXXX").string();
+    if (!mkdtemp(tmpl.data())) throw std::runtime_error("Can't create a temporary directory: " + std::string(std::strerror(errno)));
+    path = tmpl;
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+};
+
+// "ko" and "cicrx" are short for the two images a release carries; anything else must be the
+// name of a .rbf asset.
+std::string release_image_name(const std::string& what) {
+  if (what.empty() || what == "ko") return kDefaultImage;
+  if (what == "cicrx") return "hl2b5up_cicrx.rbf";
+  bool ok = what.size() > 4 && what.compare(what.size() - 4, 4, ".rbf") == 0;
+  for (char c : what) ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.');
+  if (!ok) throw std::runtime_error("\"" + what + "\" is not a gateware image name (ko, cicrx or NAME.rbf).");
+  return what;
+}
+
+// Download a gateware image from the newest release into dir, check it against the release's
+// SHA256SUMS, and return its path. The file keeps its own name, which the board check reads.
+std::string download_latest(const std::string& image, const TempDir& dir) {
+  const std::string base = std::string("https://github.com/") + kReleaseRepo + "/releases";
+  // releases/latest redirects to the newest versioned release: use that tag, so the files
+  // come from one release and it can be named. If it can't be resolved, the moving "latest"
+  // release has the same files.
+  std::string tag = "latest", redirect;
+  if (run({"curl", "-sS", "--proto", "=https", "--max-time", "30", "-o", "/dev/null", "-w", "%{redirect_url}",
+           base + "/latest"},
+          &redirect) == 0) {
+    const auto at = redirect.rfind("/tag/");
+    if (at != std::string::npos && at + 5 < redirect.size()) tag = redirect.substr(at + 5);
+  }
+  for (char c : tag)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) tag = "latest";
+  std::printf("Downloading %s from %s release %s...\n", image.c_str(), kReleaseRepo, tag.c_str());
+  std::fflush(stdout);
+
+  auto fetch = [&](const std::string& name) {
+    const std::string to = dir.path + "/" + name;
+    if (run({"curl", "-fsSL", "--proto", "=https", "--retry", "2", "--max-time", "300", "-o", to,
+             base + "/download/" + tag + "/" + name}) != 0)
+      throw std::runtime_error("Couldn't download " + name + " from " + base + "/tag/" + tag +
+                               ". Check the name (ko, cicrx or an .rbf the release has) and the network.");
+    return to;
+  };
+  const std::string sums_path = fetch("SHA256SUMS");
+  const std::string path = fetch(image);
+
+  std::string want;
+  std::ifstream sums(sums_path);
+  for (std::string line; std::getline(sums, line);) {
+    // "<64 hex>  <name>" (sha256sum / shasum; a '*' marks binary mode)
+    if (line.size() < 66) continue;
+    std::string name = line.substr(64);
+    name.erase(0, name.find_first_not_of(" *"));
+    while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+    if (name == image) want = line.substr(0, 64);
+  }
+  if (want.empty()) throw std::runtime_error("The release's SHA256SUMS has no entry for " + image + ": not flashing it.");
+  std::ifstream f(path, std::ios::binary);
+  std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  const std::string got = sha256_hex(data);
+  if (got != want)
+    throw std::runtime_error("The downloaded " + image + " doesn't match the release's SHA256SUMS (got " + got +
+                             ", expected " + want + "): not flashing it.");
+  std::printf("SHA-256 %s matches the release's SHA256SUMS.\n", got.c_str());
+  return path;
+}
+
 void usage() {
   std::printf(
       "hl2tool - flash Hermes-Lite 2 gateware and set its MAC/IP over the network\n"
@@ -802,6 +972,9 @@ void usage() {
       "  info                    Show the radio's details (default command)\n"
       "  discover [BCAST]        Find radios by broadcast (default 255.255.255.255)\n"
       "  flash FILE.rbf          Erase and program new gateware, then wait for the restart\n"
+      "  flash --latest [IMAGE]  The same with an image from the newest GitHub release, checked\n"
+      "                          against its SHA256SUMS: ko (kiwi-offload, the default), cicrx\n"
+      "                          (stock 74.2) or NAME.rbf. Needs curl.\n"
       "  config                  Show the MAC/IP settings (also: `mac`, `ip`)\n"
       "  mac set XX:YY           Use MAC 00:1c:c0:a2:XX:YY (a full MAC is accepted too)\n"
       "  mac disable             Go back to the default MAC\n"
@@ -816,6 +989,7 @@ void usage() {
       "  -i, --ip ADDR           Radio IP address (default %s)\n"
       "  -y, --yes               Don't ask for confirmation\n"
       "      --force             Flash even if the file name doesn't match the board\n"
+      "      --latest            With `flash`: download the image from the newest release\n"
       "      --reboot            After a MAC/IP change, restart the radio and check it\n"
       "      --dhcp-first        With `ip set`: try DHCP first, use the fixed IP as fallback\n"
       "  -h, --help              Show this help\n"
@@ -850,6 +1024,8 @@ int main(int argc, char** argv) {
       o.reboot = true;
     } else if (a == "--dhcp-first") {
       o.dhcp_first = true;
+    } else if (a == "--latest") {
+      o.latest = true;
     } else if (a.size() > 1 && a[0] == '-') {
       std::fprintf(stderr, "Unknown option %s (see --help)\n", a.c_str());
       return 2;
@@ -870,6 +1046,11 @@ int main(int argc, char** argv) {
 
     Radio radio(o.ip);
     if (cmd == "info" && n == 1) return cmd_info(radio);
+    if (cmd == "flash" && o.latest && n <= 2) {
+      const std::string image = release_image_name(n == 2 ? args[1] : "");
+      TempDir dir;
+      return cmd_flash(radio, o, download_latest(image, dir));
+    }
     if (cmd == "flash" && n == 2) return cmd_flash(radio, o, args[1]);
     if ((cmd == "config" || cmd == "mac" || cmd == "ip") && n == 1) return cmd_config_show(radio);
     if (cmd == "mac" && n == 3 && args[1] == "set") return cmd_mac_set(radio, o, args[2]);

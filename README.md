@@ -22,7 +22,8 @@ fixed URLs:
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-linux-x86_64.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_ko.rbf
 
-`hl2tool --version` and `hl2relay --version` show which release a binary is from.
+`hl2tool --version` and `hl2relay --version` show which release a binary is from. `hl2tool flash --latest`
+downloads and flashes the newest gateware itself.
 
 ## Build
 
@@ -39,6 +40,8 @@ uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
     build/hl2tool info                                   # radio details (default IP 192.168.9.67)
     build/hl2tool discover                               # find all HL2s by broadcast
     build/hl2tool flash firmware/hl2b5up_cicrx.rbf       # erase, program, wait for restart
+    build/hl2tool flash --latest                         # the kiwi-offload image from the newest release
+    build/hl2tool flash --latest cicrx                   # ...or the stock 74.2 image
     build/hl2tool config                                 # MAC/IP in use + stored in EEPROM
     build/hl2tool mac set 3f:16 --reboot                 # MAC becomes 00:1c:c0:a2:3f:16
     build/hl2tool mac disable --reboot                   # back to default 00:1c:c0:a2:13:dd
@@ -46,6 +49,10 @@ uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
     build/hl2tool ip set 192.168.9.200 --dhcp-first      # use it only if DHCP fails (15 s)
     build/hl2tool ip disable --reboot                    # back to DHCP, stored IP cleared
     build/hl2tool reboot
+
+`flash --latest` downloads the image (`ko`, the default, `cicrx`, or any `.rbf` the release has) from the newest
+[release](https://github.com/madpsy/hermeslite2/releases) with `curl`, checks it against the release's
+`SHA256SUMS`, and then flashes it as from a file.
 
 Use `-i ADDR` for another radio and `-y` to skip the confirmation prompt. MAC/IP changes are stored in the EEPROM
 and only take effect when the radio restarts; `--reboot` restarts it and checks the result.

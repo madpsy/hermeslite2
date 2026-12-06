@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Builds and publishes a GitHub release of this repository: hl2tool and hl2relay for macOS (universal) and Linux
-# (x86_64), the gateware images in firmware/, and SHA256SUMS.
+# (x86_64 and arm64), hl2tool on its own for Linux (hl2tool_amd64, hl2tool_arm64: what UberSDR's installer fetches),
+# the gateware images in firmware/, and SHA256SUMS.
 #
 #   scripts/release.sh VERSION [--linux-host HOST] [--notes FILE] [--dry-run]
 #
 # VERSION is like 0.2.0 (or v0.2.0). The script
 #   1. checks that the tree is clean, on main and the same as origin/main, and that the tag is new;
-#   2. builds from a clean export of HEAD: macOS natively (arm64 + x86_64), Linux in an Ubuntu 20.04 container
-#      (glibc 2.31, libstdc++ linked in, so the binaries run on most distributions). The container runs on HOST over
-#      SSH when --linux-host is given (any x86_64 machine with Docker), else in the local Docker (emulated on Apple
-#      silicon: slower);
+#   2. builds from a clean export of HEAD: macOS natively (arm64 + x86_64), Linux x86_64 and arm64 in Ubuntu 20.04
+#      containers (glibc 2.31, libstdc++ linked in, so the binaries run on most distributions). The containers run on
+#      HOST over SSH when --linux-host is given (any machine with Docker that can run both architectures, natively or
+#      with QEMU), else in the local Docker (emulated where the architecture differs: slower);
 #   3. tags HEAD vVERSION, pushes the tag and creates the release "vVERSION" with the assets, marked latest;
 #   4. moves the tag "latest" to the same commit and recreates the release "latest" with the same assets, so that
 #      https://github.com/OWNER/REPO/releases/download/latest/ASSET always gets the newest.
@@ -90,7 +91,9 @@ package "$WORK/mac" macos-universal
 
 # ---------------------------------------------------------------------------------------------------- Linux
 # (the build's log goes to stderr; stdout carries only the tar of the two binaries)
-LINUX_BUILD="docker run --rm -i --platform linux/amd64 ubuntu:20.04 sh -c '
+linux_build() {     # linux_build DOCKER-PLATFORM PACKAGE-SUFFIX FILE-PATTERN
+    local platform=$1 suffix=$2 pattern=$3 dir=$WORK/linux-$2 log=$WORK/linux-$2.log
+    local build="docker run --rm -i --platform $platform ubuntu:20.04 sh -c '
 set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >&2 && apt-get install -y -qq --no-install-recommends g++ make cmake >&2
@@ -100,22 +103,28 @@ cmake -S . -B b -DCMAKE_BUILD_TYPE=Release -DHL2_VERSION=$VERSION \
 cmake --build b -j 8 >&2
 b/hl2tool --version >&2 && b/hl2relay --version >&2
 tar -cf - -C b hl2tool hl2relay'"
-mkdir -p "$WORK/linux"
-if [ -n "$LINUX_HOST" ]; then
-    say "Linux: building on $LINUX_HOST (Ubuntu 20.04 container)"
-    tar -cf - -C "$WORK/src" . | ssh "$LINUX_HOST" "$LINUX_BUILD" 2>"$WORK/linux.log" | tar -xf - -C "$WORK/linux" ||
-        { tail -20 "$WORK/linux.log" >&2; die "Linux build failed"; }
-else
-    say "Linux: building in the local Docker (Ubuntu 20.04 container)"
-    tar -cf - -C "$WORK/src" . | sh -c "$LINUX_BUILD" 2>"$WORK/linux.log" | tar -xf - -C "$WORK/linux" ||
-        { tail -20 "$WORK/linux.log" >&2; die "Linux build failed"; }
-fi
-for p in hl2tool hl2relay; do
-    [ -x "$WORK/linux/$p" ] || die "Linux build gave no $p"
-    grep -q "^$p $VERSION\$" "$WORK/linux.log" || die "Linux $p reports the wrong version"
-    file "$WORK/linux/$p" | grep -q "ELF 64-bit.*x86-64" || die "Linux $p is not an x86-64 ELF"
-done
-package "$WORK/linux" linux-x86_64
+    mkdir -p "$dir"
+    if [ -n "$LINUX_HOST" ]; then
+        say "Linux $suffix: building on $LINUX_HOST (Ubuntu 20.04 container, $platform)"
+        tar -cf - -C "$WORK/src" . | ssh "$LINUX_HOST" "$build" 2>"$log" | tar -xf - -C "$dir" ||
+            { tail -20 "$log" >&2; die "Linux $suffix build failed"; }
+    else
+        say "Linux $suffix: building in the local Docker (Ubuntu 20.04 container, $platform)"
+        tar -cf - -C "$WORK/src" . | sh -c "$build" 2>"$log" | tar -xf - -C "$dir" ||
+            { tail -20 "$log" >&2; die "Linux $suffix build failed"; }
+    fi
+    for p in hl2tool hl2relay; do
+        [ -x "$dir/$p" ] || die "Linux $suffix build gave no $p"
+        grep -q "^$p $VERSION\$" "$log" || die "Linux $suffix $p reports the wrong version"
+        file "$dir/$p" | grep -q "ELF 64-bit.*$pattern" || die "Linux $suffix $p is not a $pattern ELF"
+    done
+    package "$dir" "linux-$suffix"
+}
+linux_build linux/amd64 x86_64 x86-64
+linux_build linux/arm64 arm64 aarch64
+# hl2tool on its own, named as UberSDR's installer fetches it (releases/download/latest/hl2tool_<arch>)
+cp "$WORK/linux-x86_64/hl2tool" "$OUT/hl2tool_amd64"
+cp "$WORK/linux-arm64/hl2tool" "$OUT/hl2tool_arm64"
 
 # ---------------------------------------------------------------------------------------------------- gateware
 cp firmware/*.rbf "$OUT/"
@@ -131,6 +140,8 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "|---|---|"
     echo "| \`hermeslite2-macos-universal.tar.gz\` | \`hl2tool\` and \`hl2relay\` for macOS 11+ (Apple silicon and Intel) |"
     echo "| \`hermeslite2-linux-x86_64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux x86_64 (glibc 2.31+) |"
+    echo "| \`hermeslite2-linux-arm64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux arm64, e.g. a Raspberry Pi or RK3588 (glibc 2.31+) |"
+    echo "| \`hl2tool_amd64\`, \`hl2tool_arm64\` | \`hl2tool\` alone for Linux x86_64 and arm64 (UberSDR's installer puts it in ~/ubersdr) |"
     for f in firmware/*.rbf; do
         b=$(basename "$f")
         case "$b" in
