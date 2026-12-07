@@ -159,7 +159,9 @@ If not (no reference connected, the wrong frequency, or the reference lost later
 crystal settings and retries later (after 1 minute, doubling up to 30). The crystal settings are the registers
 as read before any change, kept in `~/.local/state/hl2relay/versa-<MAC>.txt`. The stock gateware's own lost-clock
 fallback restores the crystal but not the output divider: with the 10 MHz settings that would leave a 69.6 MHz ADC
-clock. The rate check catches that as well.
+clock, which the rate check catches. From `76.8m` the fallback still gives 76.8 MHz, so the relay also reads the
+chip's input registers back every 10 s; if they are no longer on CL1 it restores the crystal settings properly,
+CL2 included, and retries later.
 
 Only switch to an external reference with one connected. `hl2relay clock` shows the chip's registers without
 changing them.

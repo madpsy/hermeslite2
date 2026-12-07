@@ -100,8 +100,13 @@ of them.
 The chip could make other frequencies on CL2, from about 320 kHz (350 kHz behind a 10 MHz reference) upward;
 the driver offers these two. Nothing below that, such as 1 PPS, can come from CL2: take it from the GPSDO.
 
-Only use `ref-in = 10m` or `76.8m` with a reference connected. If the ADC clock is not 76.8 MHz within 300 ppm a
-few seconds after the switch, or drifts away later, the driver goes back to the crystal and retries later.
+Only use `ref-in = 10m` or `76.8m` with a reference connected. The chip doesn't report whether its PLL has
+locked, so the driver checks the ADC clock against the host's: if it is not 76.8 MHz within 300 ppm a few seconds
+after the switch, or drifts away later, the driver goes back to the crystal and retries later (after 1 minute,
+doubling up to 30). It also reads the chip's input registers back every 10 s. The gateware has its own fallback
+for a lost reference, which puts the chip back on the crystal. From `76.8m` that still gives 76.8 MHz, so only the
+registers show it; from `10m` it leaves a 69.6 MHz ADC clock, as it does not restore the ADC divider. Either way
+the driver then restores the crystal settings properly, CL2 included, and retries later.
 
 ### AGC
 

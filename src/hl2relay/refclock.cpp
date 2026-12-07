@@ -243,6 +243,18 @@ void RefClock::supervise(double now, double data_age) {
     if (now - t_check_ < 1) return;
     t_check_ = now;
     if (data_age > 3 && now - t_apply_ > 3) { fail(now, "stopped the radio's data (no ADC clock?)"); return; }
+    if (now - t_regs_ >= 10) {
+        // the gateware's own lost-clock fallback rewrites the chip to the crystal (0x10 = 0x80, 0x13 = 0x00,
+        // multiplier 68). From 76.8 MHz on CL1 its divider 17 still gives 76.8 MHz, so the rate check can't see it.
+        t_regs_ = now;
+        uint8_t r10 = 0, r13 = 0, r17 = 0;
+        if (radio_.versa_read(0x10, r10) && radio_.versa_read(0x13, r13) && radio_.versa_read(0x17, r17) &&
+            !(r10 == 0x40 && r13 == 0x03 && r17 == (cur_in_ == RefIn::Ext10 ? 0x12 : 0x02))) {
+            fail(now, util::fmt("was dropped by the clock chip (0x10 %02x, 0x13 %02x, 0x17 %02x: %s)", r10, r13, r17,
+                                r13 == 0x00 ? "the gateware's lost-clock fallback" : "unexpected settings"));
+            return;
+        }
+    }
     if (st_ == VERIFY) {
         if (now - t_apply_ < 7) return;
         const double r = tm_.recent_rate(5);

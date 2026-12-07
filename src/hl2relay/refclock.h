@@ -61,7 +61,7 @@ class RefClock {
     RefIn want_in_ = RefIn::Crystal, cur_in_ = RefIn::Crystal;
     RefOut want_out_ = RefOut::Off, cur_out_ = RefOut::Off;
     enum { IDLE, VERIFY, LOCKED, FAILED } st_ = IDLE;
-    double t_apply_ = 0, t_retry_ = 0, backoff_ = 60, t_check_ = 0;
+    double t_apply_ = 0, t_retry_ = 0, backoff_ = 60, t_check_ = 0, t_regs_ = 0;
     double ppm_ = 0;
     std::string msg_ = "crystal";
 };

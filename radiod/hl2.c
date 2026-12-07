@@ -670,6 +670,20 @@ static void clock_supervise(struct hl2 *sdr,double now,double data_age){
     clock_fail(sdr,now,"stopped the radio's data (no ADC clock?)");
     return;
   }
+  if(now - sdr->clk_check >= 10){
+    // the gateware's own lost-clock fallback rewrites the chip to the crystal (0x10 = 0x80, 0x13 = 0x00,
+    // multiplier 68). From 76.8 MHz on CL1 its divider 17 still gives 76.8 MHz, so the rate check can't see it.
+    sdr->clk_check = now;
+    uint8_t r10 = 0, r13 = 0, r17 = 0;
+    if(versa_read(sdr,0x10,&r10) && versa_read(sdr,0x13,&r13) && versa_read(sdr,0x17,&r17) &&
+       !(r10 == 0x40 && r13 == 0x03 && r17 == (sdr->cur_in == REF_10M ? 0x12 : 0x02))){
+      char why[96];
+      snprintf(why,sizeof why,"was dropped by the clock chip (0x10 %02x, 0x13 %02x, 0x17 %02x: %s)",r10,r13,r17,
+               r13 == 0x00 ? "the gateware's lost-clock fallback" : "unexpected settings");
+      clock_fail(sdr,now,why);
+      return;
+    }
+  }
   if(sdr->clk_state == CLK_VERIFY){
     if(now - sdr->clk_apply < 7)
       return;
