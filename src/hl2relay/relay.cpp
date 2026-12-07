@@ -472,10 +472,15 @@ void Relay::rx_datagram(uint8_t *p, size_t n, double t) {
     } else if (m == HLW1) {
         rx_have_idx_ = false;                   // (the word index starts again from 0 with the next DDC datagram)
         const uint32_t st = le32(p + 16);
-        if (st != rx_last_wbst_) { meter_.add(st); rx_last_wbst_ = st; rx_status_++; }
-        const uint64_t tick = le48(p + 20);
+        const uint64_t tick = le48(p + 20), bs = p[26] == 12 ? 896 : 1024;
+        const bool window = ((tick + bs) >> 16) != (tick >> 16);     // a status window closed within this block
+        if (st != rx_last_wbst_ || window) {
+            meter_.add(st, window);
+            if (st != rx_last_wbst_) rx_status_++;
+            rx_last_wbst_ = st;
+        }
         if (p[27] & 1) rx_wb_drops_++;
-        tm_.observe(tick + (p[26] == 12 ? 896 : 1024), t);
+        tm_.observe(tick + bs, t);
         if (fwd_wb_) down_.forward(p, n);
     }
 }

@@ -13,7 +13,7 @@
 //   [hl2]
 //   device = hl2
 //   address = 192.168.9.67       # default: the first HL2 that answers a broadcast discovery
-//   bits = 12                    # 12 (~991 Mbit/s on the wire: a dedicated gigabit link) or 11, 10, 8
+//   bits = 12                    # 12 (~975 Mbit/s on the wire: a dedicated gigabit link) or 11, 10, 8
 //
 // Other keys: see Hl2_keys below and radiod/README.md.
 //
@@ -82,7 +82,7 @@ static char const *Hl2_keys[] = {
   "address",            // the radio: a name or address (default: broadcast discovery)
   "agc",                // LNA gain control, default on unless gain is given
   "agc-high",           // dBFS: peaks above this (the median over 3 s) take 3 dB off; default -0.3
-  "agc-low",            // dBFS: a raise needs the loudest blocks (99.5th percentile over 30 s) below this; default -1.5
+  "agc-low",            // dBFS: a raise needs the loudest blocks (99.5th percentile over 10 s) below this; default -1.5
   "agc-max",            // dB: the AGC's highest gain; default 48
   "agc-min",            // dB: its lowest; default -12
   "agc-target",         // dBFS: where a raise brings the loudest blocks; default -0.5
@@ -167,6 +167,7 @@ struct hl2 {
   double temperature;
   pthread_mutex_t cmd_mutex;
   uint32_t ep2_seq;
+  pthread_mutex_t agc_mutex;            // the AGC and the LNA: the control thread and radiod's gain command (hl2_gain)
 
   // threads
   _Atomic int state;
@@ -980,14 +981,17 @@ static int agc_step(struct agc *a,struct agc_block const *b,double now){
   return a->gain;
 }
 
-// (processing thread) a new ADC status window
-static void meter_add(struct hl2 *sdr,uint32_t stat){
+// (processing thread) a new ADC status word, or a status window closed (window: the ADC tick crossed a multiple of
+// 2^16). Windows are counted from the ticks, not from the status words: two windows in a row with the same peak and
+// no clipping carry the same word. Clipped samples come from the word's running count, so none are missed.
+static void meter_add(struct hl2 *sdr,uint32_t stat,bool window){
   unsigned const tot = stat >> 16, pk = stat & 0x7ff;
   pthread_mutex_lock(&sdr->meter_mutex);
   unsigned const d = sdr->meter_have ? (tot - sdr->meter_last_tot) & 0xffff : 0;
   sdr->meter_have = true;
   sdr->meter_last_tot = tot;
-  sdr->meter.windows++;
+  if(window)
+    sdr->meter.windows++;
   if(pk > sdr->meter.peak)
     sdr->meter.peak = pk;
   sdr->meter.clip_samples += d;
@@ -1009,6 +1013,7 @@ static void update_scale(struct hl2 *sdr){
   sdr->wire_power = wire * wire;
 }
 
+// (agc_mutex held)
 static void apply_gain(struct hl2 *sdr,int db,double now){
   if(set_lna(sdr,db)){
     agc_applied(&sdr->agc,db,now);
@@ -1265,9 +1270,10 @@ static void process(struct hl2 *sdr,uint8_t const *d,int n,int64_t arrival_ns){
 
   // the ADC status, the capture time, the clock rate
   uint32_t const st = le32(d + 16);
-  if(st != sdr->last_stat){
+  bool const window = ((tick + bs) >> 16) != (tick >> 16);     // a status window closed within this block
+  if(st != sdr->last_stat || window){
     sdr->last_stat = st;
-    meter_add(sdr,st);
+    meter_add(sdr,st,window);
   }
   // this block's last sample was taken (bs - 1) / samprate before ...; capture_note() wants arrival and the count
   if(capture_note != NULL)
@@ -1305,7 +1311,9 @@ static bool stream_start(struct hl2 *sdr){
   run_cmd(sdr,false);
   msleep(50);
   bool ok = set_wideband(sdr,true);
+  pthread_mutex_lock(&sdr->agc_mutex);
   ok = ok && set_lna(sdr,sdr->agc.gain);
+  pthread_mutex_unlock(&sdr->agc_mutex);
   if(!ok)
     return false;
   sdr->have_tick = false;               // (the processing thread: a new stream; harmless if it races a datagram)
@@ -1344,10 +1352,14 @@ static void *ctl_thread(void *arg){
       sdr->sum_clip += b.clip_windows > 0;
       sdr->sum_clip_samples += b.clip_samples;
     }
+    pthread_mutex_lock(&sdr->agc_mutex);
     int const g = agc_step(&sdr->agc,&b,now);
     if(g != sdr->agc.gain)
       apply_gain(sdr,g,now);
     sdr->frontend->rf_agc = sdr->agc.on;
+    int const lna = sdr->agc.gain;
+    bool const agc_on = sdr->agc.on;
+    pthread_mutex_unlock(&sdr->agc_mutex);
 
     if(now - t_sec < 1)
       continue;
@@ -1377,7 +1389,7 @@ static void *ctl_thread(void *arg){
       if(sdr->sum_blocks)
         fprintf(stderr,"hl2: ADC over 10 min: 75 %% in %.1f %% of the 100 ms blocks, clipping in %u (%" PRIu64
                 " samples); LNA %d dB (%s)\n",100.0 * sdr->sum_hot / sdr->sum_blocks,sdr->sum_clip,
-                sdr->sum_clip_samples,sdr->agc.gain,sdr->agc.on ? "AGC" : "fixed");
+                sdr->sum_clip_samples,lna,agc_on ? "AGC" : "fixed");
       sdr->sum_blocks = sdr->sum_hot = sdr->sum_clip = 0;
       sdr->sum_clip_samples = 0;
     }
@@ -1403,7 +1415,7 @@ static void *ctl_thread(void *arg){
                 PRIu64 " malformed, %" PRIu64 " lost to a full ring; ADC peak %.1f dBFS, LNA %d dB (%s); "
                 "%.1f C; ADC clock %s (%s)\n",
                 (dg - last_dg) / dt,gaps - last_gaps,(lost - last_lost) / ADC_HZ * 1e3,drops - last_drops,
-                bad - last_bad,full - last_full,peak_dbfs(pk),sdr->agc.gain,sdr->agc.on ? "AGC" : "fixed",
+                bad - last_bad,full - last_full,peak_dbfs(pk),lna,agc_on ? "AGC" : "fixed",
                 sdr->temperature,ratebuf,ref_in_name(sdr->cur_in));
       }
       last_dg = dg; last_gaps = gaps; last_lost = lost; last_drops = drops; last_bad = bad; last_full = full;
@@ -1507,6 +1519,7 @@ int hl2_setup(struct frontend * const frontend,dictionary const * const dictiona
   pthread_mutex_init(&sdr->cmd_mutex,NULL);
   pthread_mutex_init(&sdr->meter_mutex,NULL);
   pthread_mutex_init(&sdr->rate_mutex,NULL);
+  pthread_mutex_init(&sdr->agc_mutex,NULL);
 
   // ---- configuration
   strlcpy(sdr->host,config_getstring(dictionary,section,"address",""),sizeof sdr->host);
@@ -1726,13 +1739,17 @@ double hl2_tune(struct frontend * const frontend,double const freq){
   return frontend->frequency;
 }
 
-// a gain command (RF_GAIN): the LNA, -12..48 dB; turns the AGC off
+// a gain command (RF_GAIN): the LNA, -12..48 dB; turns the AGC off. (radiod's command thread: the AGC runs in the
+// control thread, hence agc_mutex)
 float hl2_gain(struct frontend * const frontend,float const gain){
   struct hl2 * const sdr = (struct hl2 *)frontend->context;
+  pthread_mutex_lock(&sdr->agc_mutex);
   if(sdr->agc.on)
     fprintf(stderr,"hl2: manual gain setting, turning off the AGC\n");
   sdr->agc.on = false;
   frontend->rf_agc = false;
   apply_gain(sdr,(int)lrintf(gain),mono());
-  return frontend->rf_gain;
+  float const g = frontend->rf_gain;
+  pthread_mutex_unlock(&sdr->agc_mutex);
+  return g;
 }

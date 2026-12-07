@@ -13,13 +13,13 @@ static constexpr unsigned FULL = 2047;
 static double dbfs(unsigned peak) { return 20 * std::log10(std::max(peak, 1u) / double(FULL)); }
 
 // ---------------------------------------------------------------------------------------------------- the meter
-void AdcMeter::add(uint32_t stat) {
+void AdcMeter::add(uint32_t stat, bool window) {
     std::lock_guard<std::mutex> l(mu_);
     const unsigned tot = stat >> 16, pk = stat & 0x7ff;
     const unsigned d = have_ ? (tot - last_tot_) & 0xffff : 0;
     have_ = true;
     last_tot_ = tot;
-    cur_.windows++;
+    if (window) cur_.windows++;
     cur_.peak = std::max(cur_.peak, pk);
     cur_.clip_samples += d;
     if (d) { cur_.clip_windows++; total_ += d; last_clip_ = util::utc(); }

@@ -39,7 +39,10 @@ struct AdcBlock {
 
 class AdcMeter {
   public:
-    void add(uint32_t stat);    // one new status window
+    // a new status word, and/or a status window closed (window). Wideband datagrams carry no window number: their
+    // windows are counted from the ADC tick, since two windows in a row with the same peak and no clipping carry the
+    // same word.
+    void add(uint32_t stat, bool window = true);
     AdcBlock take();            // the block since the last take
     uint64_t clip_total() const;
     double last_clip_utc() const;
