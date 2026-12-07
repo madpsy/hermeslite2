@@ -13,7 +13,8 @@ The driver:
   samples keep their timing;
 - gives radiod a capture time for its samples (UberSDR's `capture_note()`, when radiod has it);
 - controls the LNA with an AGC that runs the ADC hot, as the HL2 is meant to be run, or sets a fixed gain;
-- can lock the ADC clock to a 10 MHz reference on CL1 and drive CL2, checking the lock from the tick rate;
+- can lock the ADC clock to a 10 MHz reference or another HL2 on CL1 and drive CL2 at 10 or 76.8 MHz, checking
+  the lock from the tick rate (see [Clock reference](#clock-reference-cl1-and-cl2));
 - keeps the radio's watchdog fed, so the radio stops by itself a few seconds after radiod goes away;
 - restarts the stream if the radio stops sending.
 
@@ -42,7 +43,7 @@ bits = 12
 | `agc-target`, `agc-low`, `agc-high` | −0.5, −1.5, −0.3 | its levels, dBFS (see [AGC](#agc)) |
 | `gaincal` | 0 | dBm at the antenna that gives 0 dBFS at 0 dB gain |
 | `ref-in` | crystal | `crystal`, `10m` (10 MHz on CL1) or `76.8m` (another HL2's CL2 on CL1) |
-| `ref-out` | off | the CL2 output: `off`, `10m` or `76.8m` |
+| `ref-out` | off | the CL2 output: `off`, `10m` (for other equipment) or `76.8m` (for another HL2's CL1) |
 | `ref-keep` | no | leave the clock chip on the reference when radiod stops |
 | `reference` | 38400000 | the crystal's true frequency in Hz, like the RX888's `reference` (27 MHz there; UberSDR's calibration writes it). The sample rate follows it, so every channel's frequency is right. |
 | `latency` | 25e-6 | seconds of fixed delay (the radio's pipeline, the network) taken off capture times |
@@ -53,10 +54,54 @@ bits = 12
 Without an external reference the crystal is typically a few ppm off. The driver measures the ADC clock
 against the host's clock (best when the host is NTP- or GPS-disciplined) and prints it in its status line every
 minute with `-v` (`ADC clock +0.27 ppm`); give that, or a calibration against a known signal, as `reference`:
-+0.27 ppm is `reference = 38400010`. With `ref-in = 10m` leave it at 38400000.
++0.27 ppm is `reference = 38400010`. With `ref-in = 10m` leave it at 38400000. With `ref-in = 76.8m` give
+the `reference` of the radio whose CL2 feeds CL1, since this radio's clock is then that radio's crystal.
 
-Only use `ref-in = 10m` with a reference connected. If the ADC clock is not 76.8 MHz within 300 ppm a few
-seconds after the switch, or drifts away later, the driver goes back to the crystal and retries later.
+### Clock reference: CL1 and CL2
+
+The ADC's 76.8 MHz clock comes from the HL2's Versa 5P49V5923 clock chip. The chip's PLL runs a VCO from its
+reference, and each output divides the VCO down: an output is VCO ÷ (2 × its divider), where a divider has a
+whole part and a fine fraction. A whole-number divider gives the cleanest clock; a fractional one adds a little
+jitter and can add small spurs.
+
+**CL1, the input (`ref-in`)** replaces the 38.4 MHz crystal as the chip's reference:
+
+| `ref-in` | What goes on CL1 | VCO | ADC divider |
+|---|---|---|---|
+| `crystal` | nothing | 38.4 × 68 = 2611.2 MHz | 17 |
+| `10m` | a 10 MHz reference, such as a GPSDO | 10 × 288 = 2880 MHz | 18.75 |
+| `76.8m` | another HL2's CL2 at 76.8 MHz | 76.8 × 34 = 2611.2 MHz | 17 |
+
+**CL2, the output (`ref-out`)** is a 3.3 V CMOS clock from the same VCO, through its own divider. It is
+therefore locked to whatever the ADC runs from: the crystal, or the reference on CL1. The PLL makes it afresh;
+it is not a copy of the signal on CL1. It carries one frequency at a time, and the two settings are for different
+jobs:
+
+- **`76.8m` is for another HL2.** It is this radio's ADC clock, for the next radio's CL1 with `ref-in = 76.8m`.
+  Every step is a whole number (CL2 ÷17 here; ×34 and ÷17 in the next radio), so the link adds no
+  fractional-divider jitter. The gateware also restarts the chip's dividers together, so CL2 keeps a fixed
+  phase to this radio's own ADC clock. The next radio can pass 76.8 MHz on from its own CL2 in turn.
+- **`10m` is for other equipment.** 10 MHz is the reference input that most test and radio gear takes:
+  signal generators, spectrum analysers, frequency counters, transverters, other SDRs. Behind `ref-in = 10m`
+  it is exactly ÷144, so it passes the GPSDO's accuracy on. On the crystal it is ÷130.56 and only as accurate as
+  the crystal: `reference` corrects radiod's arithmetic, not the clock itself.
+
+A 10 MHz CL2 can also feed another HL2 (`ref-in = 10m` there), and the two radios are locked just the same. But
+that route goes through fractional dividers (÷130.56 out of a radio on its crystal; ÷18.75 to the next radio's
+ADC), so for HL2 to HL2 use 76.8 MHz. If other equipment needs 10 MHz as well, feed it from the GPSDO or a
+distribution amplifier, not from the CL2 that is already carrying 76.8 MHz.
+
+Radios linked this way share one clock: their sample rates are identical and a signal shows up at the same
+frequency on all of them. They are not sample-aligned. Each radio starts its stream on its own, and its PLL locks
+with a fixed phase that need not be the same from one start to the next. Direction finding, beamforming and
+other coherent uses still have to calibrate the phase between radios, for example with a test signal fed to all
+of them.
+
+The chip could make other frequencies on CL2, from about 320 kHz (350 kHz behind a 10 MHz reference) upward;
+the driver offers these two. Nothing below that, such as 1 PPS, can come from CL2: take it from the GPSDO.
+
+Only use `ref-in = 10m` or `76.8m` with a reference connected. If the ADC clock is not 76.8 MHz within 300 ppm a
+few seconds after the switch, or drifts away later, the driver goes back to the crystal and retries later.
 
 ### AGC
 

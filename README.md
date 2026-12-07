@@ -93,7 +93,7 @@ doesn't do itself:
 - an AGC for the LNA that avoids flapping;
 - a tick-to-UTC time map, so recordings are timestamped (FT8 decodes with DT ≈ 0.1 s);
 - the external clock reference: 10 MHz, or another HL2's 76.8 MHz, on CL1;
-- the CL2 clock output for daisy-chaining;
+- the CL2 clock output: 76.8 MHz for another HL2's CL1, 10 MHz for other equipment;
 - checking of every datagram, because the HL2 sends UDP without a checksum.
 
 Quick start:

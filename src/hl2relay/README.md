@@ -35,7 +35,7 @@ Options (`hl2relay --help` lists them all):
 | `--agc-target`, `--agc-low`, `--agc-high` | the AGC's levels (defaults −0.5, −1.5, −0.3 dBFS) |
 | `--agc-align S` | AGC gain increases only just after UTC multiples of S seconds (15: between FT8 slots) |
 | `--ref-in crystal\|10m\|76.8m` | the ADC clock's reference |
-| `--ref-out off\|10m\|76.8m` | the CL2 output |
+| `--ref-out off\|10m\|76.8m` | the CL2 output: 10 MHz for other equipment, 76.8 MHz for another HL2's CL1 |
 | `--ref-keep` | leave the clock chip as it is at exit (default: back to the crystal) |
 | `--ppm X` | the ADC clock's error, applied to the DDC frequencies |
 | `--latency-us US` | the network's fixed delay, taken off the time map (default 25) |
@@ -109,13 +109,49 @@ and up to ~30 µs rms at 100 Mbit/s, against a system clock that is only as good
 ## Clock reference
 
 The HL2's 76.8 MHz ADC clock comes from its Versa 5P49V5923 clock chip, normally running from a 38.4 MHz crystal.
-The relay programs the chip over the radio's I2C command:
+The relay programs the chip over the radio's I2C command. The chip's PLL runs a VCO from its reference, and each
+output divides the VCO down: an output is VCO ÷ (2 × its divider), where a divider has a whole part and a fine
+fraction. A whole-number divider gives the cleanest clock; a fractional one adds a little jitter and can add
+small spurs.
 
-- `--ref-in 10m`: CL1 takes a 10 MHz reference (a GPSDO). VCO 10 × 288 = 2880 MHz, output divider 18.75. This is
-  the register sequence of `hermeslite.py`'s `enable_cl1_cl2_10mhz()`; the stock gateware has no command for it.
-- `--ref-in 76.8m`: CL1 takes another HL2's CL2 output, so several radios share one clock.
-- `--ref-out 10m|76.8m`: CL2 outputs 10 MHz or 76.8 MHz from the same VCO. It is locked to CL1's reference when
-  that is in use, so a reference can be daisy-chained. The PLL regenerates it, so it is not a pass-through.
+**CL1, the input (`--ref-in`)** replaces the crystal as the chip's reference:
+
+| `--ref-in` | What goes on CL1 | VCO | ADC divider |
+|---|---|---|---|
+| `crystal` | nothing | 38.4 × 68 = 2611.2 MHz | 17 |
+| `10m` | a 10 MHz reference, such as a GPSDO | 10 × 288 = 2880 MHz | 18.75 |
+| `76.8m` | another HL2's CL2 at 76.8 MHz | 76.8 × 34 = 2611.2 MHz | 17 |
+
+`10m` is the register sequence of `hermeslite.py`'s `enable_cl1_cl2_10mhz()`; the stock gateware has no command
+for it.
+
+**CL2, the output (`--ref-out`)** is a 3.3 V CMOS clock from the same VCO, through its own divider. It is
+therefore locked to whatever the ADC runs from: the crystal, or the reference on CL1. The PLL makes it afresh;
+it is not a copy of the signal on CL1. It carries one frequency at a time, and the two settings are for different
+jobs:
+
+- **`76.8m` is for another HL2.** It is this radio's ADC clock, for the next radio's CL1 with `--ref-in 76.8m`.
+  Every step is a whole number (CL2 ÷17 here; ×34 and ÷17 in the next radio), so the link adds no
+  fractional-divider jitter. The gateware also restarts the chip's dividers together, so CL2 keeps a fixed
+  phase to this radio's own ADC clock. The next radio can pass 76.8 MHz on from its own CL2 in turn.
+- **`10m` is for other equipment.** 10 MHz is the reference input that most test and radio gear takes:
+  signal generators, spectrum analysers, frequency counters, transverters, other SDRs. Behind `--ref-in 10m`
+  it is exactly ÷144, so it passes the GPSDO's accuracy on. On the crystal it is ÷130.56 and only as accurate as
+  the crystal: `--ppm` corrects the relay's arithmetic, not the clock itself.
+
+A 10 MHz CL2 can also feed another HL2 (`--ref-in 10m` there), and the two radios are locked just the same. But
+that route goes through fractional dividers (÷130.56 out of a radio on its crystal; ÷18.75 to the next radio's
+ADC), so for HL2 to HL2 use 76.8 MHz. If other equipment needs 10 MHz as well, feed it from the GPSDO or a
+distribution amplifier, not from the CL2 that is already carrying 76.8 MHz.
+
+Radios linked this way share one clock: their sample rates are identical and a signal shows up at the same
+frequency on all of them. They are not sample-aligned. Each radio starts its stream on its own, and its PLL locks
+with a fixed phase that need not be the same from one start to the next. Direction finding, beamforming and
+other coherent uses still have to calibrate the phase between radios, for example with a test signal fed to all
+of them. A radio on `--ref-in 76.8m` has the first radio's clock error, so give it the first radio's `--ppm`.
+
+The chip could make other frequencies on CL2, from about 320 kHz (350 kHz behind a 10 MHz reference) upward;
+the relay offers these two. Nothing below that, such as 1 PPS, can come from CL2: take it from the GPSDO.
 
 The chip doesn't report whether its PLL has locked to CL1, so the relay checks the ADC tick rate against the
 host's clock. A few seconds after a switch the rate must be 76.8 MHz within 300 ppm, and it must stay there.
