@@ -89,6 +89,7 @@ static char const *Hl2_keys[] = {
   "bits",               // 8, 10, 11 or 12; default 12
   "description",
   "device",
+  "filter",             // the N2ADR filter board: none, hpf, lpf160..lpf10, a band (its usual RX setting) or 0..0x7f; default none
   "gain",               // dB, -12..48: a fixed LNA gain (turns the AGC off)
   "gaincal",            // dBm in for 0 dBFS at 0 dB gain
   "latency",            // s: the radio's and the network's fixed delay, taken off the capture times; default 25e-6
@@ -158,6 +159,8 @@ struct hl2 {
   bool ref_keep;
   char state_file[PATH_MAX];
   int rcvbuf_mb;
+  uint8_t filter;                       // the filter board's outputs OC0..OC6 (pins 1..7)
+  enum { FB_UNKNOWN, FB_OK, FB_ABSENT } filter_board;
 
   // the radio
   int ctl_fd, data_fd;
@@ -372,6 +375,143 @@ static bool set_lna(struct hl2 *sdr,int db){
 static bool set_wideband(struct hl2 *sdr,bool on){
   uint32_t const code = sdr->bits == 10 ? 1 : sdr->bits == 8 ? 2 : sdr->bits == 12 ? 3 : 0;
   return command(sdr,0x32,(on ? 1u : 0u) | code << 1 | (uint32_t)(sdr->wbgain & 7) << 4,NULL);
+}
+
+// ---------------------------------------------------------------------------------------------------- filter board
+// The N2ADR filter board: an MCP23008 at 0x20 on the HL2's I2C bus 2 drives relays K1..K7. Its outputs OC0..OC6
+// (pins 1..7) are command 0x00's bits [23:17]; when they change, the gateware (i2c_bus2.v) writes them to the
+// expander's output latch (register 0x0a) and sets its pins to outputs. With no relay on, the six low-pass filters
+// are bypassed and the receive high-pass filter is out.
+//   pin 1  LPF 160 m          pin 4  LPF 30/20 m        pin 7  RX HPF: ~3 MHz (1.9 MHz 14 dB under 3.5 MHz in the
+//   pin 2  LPF 80 m           pin 5  LPF 17/15 m               HL2 factory test's FILTER_HPF), for medium-wave
+//   pin 3  LPF 60/40 m        pin 6  LPF 12/10 m               broadcast overload
+// Several low-pass filters at once are in series. The rest of command 0x00 stays 0: bit 11 would put band volts on
+// the fan output, bit 12 would turn off the power supply's sync clock, bit 13 is the expander's GP7.
+#define FILTER_HPF 0x40
+struct filter_name { char const *name; uint8_t bits; };
+static struct filter_name const Filter_names[] = {
+  { "none", 0 }, { "off", 0 }, { "bypass", 0 },
+  { "hpf", FILTER_HPF },
+  { "lpf160", 0x01 }, { "lpf80", 0x02 }, { "lpf60", 0x04 }, { "lpf40", 0x04 }, { "lpf30", 0x08 }, { "lpf20", 0x08 },
+  { "lpf17", 0x10 }, { "lpf15", 0x10 }, { "lpf12", 0x20 }, { "lpf10", 0x20 },
+  // the usual receive settings for the N2ADR board on an HL2, by band: the band's low-pass filter,
+  // and the high-pass filter on every band above 160 m
+  { "160m", 0x01 }, { "80m", 0x02 | FILTER_HPF }, { "60m", 0x04 | FILTER_HPF }, { "40m", 0x04 | FILTER_HPF },
+  { "30m", 0x08 | FILTER_HPF }, { "20m", 0x08 | FILTER_HPF }, { "17m", 0x10 | FILTER_HPF }, { "15m", 0x10 | FILTER_HPF },
+  { "12m", 0x20 | FILTER_HPF }, { "10m", 0x20 | FILTER_HPF },
+  // and for the broadcast bands: the high-pass filter alone
+  { "120m", FILTER_HPF }, { "90m", FILTER_HPF }, { "61m", FILTER_HPF }, { "49m", FILTER_HPF }, { "41m", FILTER_HPF },
+  { "31m", FILTER_HPF }, { "25m", FILTER_HPF }, { "22m", FILTER_HPF }, { "19m", FILTER_HPF }, { "16m", FILTER_HPF },
+  { "14m", FILTER_HPF }, { "13m", FILTER_HPF }, { "11m", FILTER_HPF },
+};
+
+// "hpf", "10m", "lpf40 + hpf", "0x60": names and numbers joined by +, commas or spaces, ORed together. -1 if not valid.
+static int parse_filter(char const *s){
+  char buf[256];
+  strlcpy(buf,s,sizeof buf);
+  int bits = 0;
+  char *save = NULL;
+  for(char *t = strtok_r(buf,"+, \t",&save); t != NULL; t = strtok_r(NULL,"+, \t",&save)){
+    bool found = false;
+    for(size_t i = 0; i < sizeof Filter_names / sizeof Filter_names[0] && !found; i++){
+      if(strcasecmp(t,Filter_names[i].name) == 0){
+        bits |= Filter_names[i].bits;
+        found = true;
+      }
+    }
+    if(!found){
+      char *end = NULL;
+      unsigned long const v = strtoul(t,&end,0);
+      if(end == t || *end != '\0' || v > 0x7f)
+        return -1;
+      bits |= (int)v;
+    }
+  }
+  return bits;
+}
+
+// what the setting does, for the log: "LPF 12/10 m + HPF"
+static char const *filter_text(uint8_t bits,char *buf,size_t n){
+  static char const *Pins[] = { "LPF 160 m", "LPF 80 m", "LPF 60/40 m", "LPF 30/20 m", "LPF 17/15 m", "LPF 12/10 m",
+                                "HPF" };
+  buf[0] = '\0';
+  for(int i = 0; i < 7; i++){
+    if(bits & (1 << i)){
+      if(buf[0] != '\0')
+        strlcat(buf," + ",n);
+      strlcat(buf,Pins[i],n);
+    }
+  }
+  if(buf[0] == '\0')
+    strlcpy(buf,"none (all bypassed)",n);
+  return buf;
+}
+
+// the expander's output latch, through the gateware's I2C read (bus 2, address 0x20, register 0x0a). Nothing on the
+// bus reads as 0xff, which a setting never is (GP7 stays 0).
+static bool filter_read(struct hl2 *sdr,uint8_t *v){
+  struct reply r;
+  if(!command(sdr,0x3d,0x07u << 24 | 0xa0u << 16 | 0x0au << 8,&r))
+    return false;
+  *v = (uint8_t)(r.response & 0xff);
+  return true;
+}
+
+// a direct write to the expander (bus 2, address 0x20)
+static bool filter_reg_write(struct hl2 *sdr,uint8_t reg,uint8_t v){
+  bool const ok = command(sdr,0x3d,0x06u << 24 | 0xa0u << 16 | (uint32_t)reg << 8 | v,NULL);
+  usleep(2000);
+  return ok;
+}
+
+// sets the relays and, when a filter is wanted, reads them back. The radio answers command 0x00 before its I2C write is
+// done and drops a command that arrives during it, so 2 ms before the read (as the clock chip's writes). The gateware
+// only writes the expander when command 0x00's bits change, so if the relays read wrong after it (something wrote the
+// expander directly), the latch and the pin directions are written directly.
+static void filter_apply(struct hl2 *sdr){
+  char text[128];
+  if(sdr->filter_board == FB_ABSENT)
+    return;
+  for(int t = 0; t < 3; t++){
+    bool sent;
+    if(t == 0){
+      sent = command(sdr,0x00,(uint32_t)sdr->filter << 17,NULL);
+      usleep(2000);
+    } else {
+      sent = filter_reg_write(sdr,0x0a,sdr->filter) && filter_reg_write(sdr,0x00,0x00);   // OLAT, then IODIR: outputs
+    }
+    if(!sent)
+      continue;
+    if(sdr->filter == 0 && sdr->filter_board == FB_UNKNOWN)
+      return;                           // (nothing asked for: no need to look for the board)
+    uint8_t v = 0;
+    if(!filter_read(sdr,&v))
+      continue;
+    if(v == 0xff){
+      fprintf(stderr,"hl2: filter board: nothing answers at I2C 0x20 on bus 2 (no N2ADR board?): filter %s not set\n",
+              filter_text(sdr->filter,text,sizeof text));
+      sdr->filter_board = FB_ABSENT;
+      return;
+    }
+    if(v == sdr->filter){
+      if(sdr->filter_board != FB_OK)
+        fprintf(stderr,"hl2: filter board: %s\n",filter_text(sdr->filter,text,sizeof text));
+      sdr->filter_board = FB_OK;
+      return;
+    }
+    fprintf(stderr,"hl2: filter board: wrote 0x%02x, reads 0x%02x\n",sdr->filter,v);
+  }
+  fprintf(stderr,"hl2: filter board: %s not confirmed\n",filter_text(sdr->filter,text,sizeof text));
+}
+
+// once a minute: puts the relays back if something else changed them (another program, a radio restart)
+static void filter_check(struct hl2 *sdr){
+  uint8_t v = 0;
+  if(sdr->filter_board != FB_OK || !filter_read(sdr,&v) || v == sdr->filter)
+    return;
+  fprintf(stderr,"hl2: filter board: reads 0x%02x instead of 0x%02x: setting it again\n",v,sdr->filter);
+  sdr->filter_board = FB_UNKNOWN;
+  filter_apply(sdr);
 }
 
 // ---------------------------------------------------------------------------------------------------- clock chip
@@ -1316,6 +1456,7 @@ static bool stream_start(struct hl2 *sdr){
   pthread_mutex_unlock(&sdr->agc_mutex);
   if(!ok)
     return false;
+  filter_apply(sdr);                    // (again after a restart: the radio may have been power cycled)
   sdr->have_tick = false;               // (the processing thread: a new stream; harmless if it races a datagram)
   run_cmd(sdr,true);
   keepalive(sdr);
@@ -1394,10 +1535,11 @@ static void *ctl_thread(void *arg){
       sdr->sum_clip_samples = 0;
     }
 
-    // every minute: a status line (when verbose, or when something went wrong)
+    // every minute: the filter relays, and a status line (when verbose, or when something went wrong)
     if(now - t_status >= 60){
       double const dt = now - t_status;
       t_status = now;
+      filter_check(sdr);
       uint64_t const dg = atomic_load(&sdr->datagrams), gaps = atomic_load(&sdr->gaps),
         lost = atomic_load(&sdr->lost_samples), drops = atomic_load(&sdr->radio_drops),
         bad = atomic_load(&sdr->bad), full = atomic_load(&sdr->ring_full);
@@ -1553,6 +1695,16 @@ int hl2_setup(struct frontend * const frontend,dictionary const * const dictiona
     }
   }
   sdr->rcvbuf_mb = config_getint(dictionary,section,"rcvbuf",64);
+  {
+    char const *p = config_getstring(dictionary,section,"filter","none");
+    int const f = parse_filter(p);
+    if(f < 0){
+      fprintf(stderr,"hl2: filter = %s: give none, hpf, lpf160, lpf80, lpf60, lpf30, lpf17, lpf12, a band (160m..10m, "
+              "120m..11m) or a number 0..0x7f, joined by +\n",p);
+      return -1;
+    }
+    sdr->filter = (uint8_t)f;
+  }
   sdr->ref_keep = config_getboolean(dictionary,section,"ref-keep",false);
   {
     char const *p = config_getstring(dictionary,section,"ref-in","crystal");
@@ -1680,12 +1832,13 @@ int hl2_setup(struct frontend * const frontend,dictionary const * const dictiona
   sdr->clk_backoff = 60;
 
   double const wire_mbps = (36 + 4.0 * sdr->block_words + 42) * 8 * ADC_HZ / sdr->block_samples / 1e6;
+  char ftext[128];
   fprintf(stderr,"hl2: %s (MAC %02x:%02x:%02x:%02x:%02x:%02x), gateware %d.%d; wideband %d bits%s (~%.0f Mbit/s on "
-          "the wire), %.6f MHz real (%+.3f ppm); LNA %s %d dB, gain cal %.1f dBm; clock %s, CL2 %s\n",
+          "the wire), %.6f MHz real (%+.3f ppm); LNA %s %d dB, gain cal %.1f dBm; clock %s, CL2 %s; filter %s\n",
           inet_ntoa(sdr->addr.sin_addr),r.mac[0],r.mac[1],r.mac[2],r.mac[3],r.mac[4],r.mac[5],r.gw_major,r.gw_minor,
           sdr->bits,sdr->wbgain ? " (digital gain)" : "",wire_mbps,frontend->samprate / 1e6,sdr->ppm,
           sdr->agc.on ? "AGC from" : "fixed",sdr->agc.gain,frontend->rf_level_cal,ref_in_name(sdr->ref_in),
-          ref_out_name(sdr->ref_out));
+          ref_out_name(sdr->ref_out),filter_text(sdr->filter,ftext,sizeof ftext));
   if(sdr->bits == 12)
     fprintf(stderr,"hl2: 12 bits nearly fills gigabit Ethernet: the link from the radio must carry nothing else "
             "(bits = 11 leaves ~13 %% headroom)\n");

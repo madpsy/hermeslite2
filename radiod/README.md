@@ -44,6 +44,7 @@ bits = 12
 | `gaincal` | 0 | dBm at the antenna that gives 0 dBFS at 0 dB gain |
 | `ref-in` | crystal | `crystal`, `10m` (10 MHz on CL1) or `76.8m` (another HL2's CL2 on CL1) |
 | `ref-out` | off | the CL2 output: `off`, `10m` (for other equipment) or `76.8m` (for another HL2's CL1) |
+| `filter` | none | the [N2ADR filter board](#filter-board-n2adr): `none`, `hpf`, a low-pass filter (`lpf160` … `lpf10`), a band (`160m` … `10m`, `120m` … `11m`) or a number, joined by `+` |
 | `ref-keep` | no | leave the clock chip on the reference when radiod stops |
 | `reference` | 38400000 | the crystal's true frequency in Hz, like the RX888's `reference` (27 MHz there; UberSDR's calibration writes it). The sample rate follows it, so every channel's frequency is right. |
 | `latency` | 25e-6 | seconds of fixed delay (the radio's pipeline, the network) taken off capture times |
@@ -107,6 +108,56 @@ doubling up to 30). It also reads the chip's input registers back every 10 s. Th
 for a lost reference, which puts the chip back on the crystal. From `76.8m` that still gives 76.8 MHz, so only the
 registers show it; from `10m` it leaves a 69.6 MHz ADC clock, as it does not restore the ADC divider. Either way
 the driver then restores the crystal settings properly, CL2 included, and retries later.
+
+### Filter board (N2ADR)
+
+The N2ADR filter board, which sits on the HL2's I/O header, has seven relays, switched by an MCP23008 I/O expander
+on the HL2's second I2C bus (address 0x20). The gateware drives them from bits 17–23 of command 0x00, the
+"open collector outputs", pins 1 to 7:
+
+| pin | bit | value | relay |
+|---|---|---|---|
+| 1 | 17 | 0x01 | low-pass 160 m |
+| 2 | 18 | 0x02 | low-pass 80 m |
+| 3 | 19 | 0x04 | low-pass 60/40 m |
+| 4 | 20 | 0x08 | low-pass 30/20 m |
+| 5 | 21 | 0x10 | low-pass 17/15 m |
+| 6 | 22 | 0x20 | low-pass 12/10 m |
+| 7 | 23 | 0x40 | receive high-pass, from about 3 MHz (the factory test wants 1.9 MHz 14 dB below 3.5 MHz) |
+
+With no relay on, every low-pass filter is bypassed and the high-pass filter is out: the whole 0–36 MHz span
+reaches the ADC. The low-pass filters are in the transmit path too, so on receive they are a band filter for one
+band at most: with one switched in, the wideband stream still covers 0–36 MHz but the spectrum above that band
+is cut. For a wideband receiver the useful one is the **high-pass filter alone (`filter = hpf`)**. It takes out
+the medium-wave broadcast band and the strong signals below 2 MHz, which otherwise use up much of the ADC's
+range, and so lets the AGC run the LNA hotter for the bands above. It also takes out 160 m.
+
+`filter` takes names and numbers, joined by `+`, commas or spaces, and ORs them together:
+
+| `filter` | pins | |
+|---|---|---|
+| `none` (also `off`, `bypass`) | – | everything through: the default |
+| `hpf` | 7 | high-pass only |
+| `lpf160`, `lpf80`, `lpf60` = `lpf40`, `lpf30` = `lpf20`, `lpf17` = `lpf15`, `lpf12` = `lpf10` | 1–6 | that low-pass filter only |
+| `160m` | 1 | the usual N2ADR receive setting for each band on an HL2: the band's low-pass filter, and the high-pass filter on every band but 160 m |
+| `80m` | 2 + 7 | |
+| `60m`, `40m` | 3 + 7 | |
+| `30m`, `20m` | 4 + 7 | |
+| `17m`, `15m` | 5 + 7 | |
+| `12m`, `10m` | 6 + 7 | |
+| `120m`, `90m`, `61m`, `49m`, `41m`, `31m`, `25m`, `22m`, `19m`, `16m`, `14m`, `13m`, `11m` | 7 | the broadcast bands: the high-pass filter alone |
+| `0x41`, `lpf160 + hpf`, … | | any combination. Two low-pass filters are in series, so only the lower one counts. |
+
+The driver sets the relays when the stream starts (and again after a restart, in case the radio was power cycled)
+and reads the expander back to check. If nothing answers at 0x20 it logs that no filter board was found and
+leaves it. Once a minute it reads the relays again and sets them back if something else (another program, a
+radio that restarted) has changed them. The gateware writes the expander only when command 0x00's bits change, so
+the driver writes the expander's registers directly if they don't read back as set. The rest of command 0x00 stays 0:
+its other bits would put band volts on the fan output, stop the power supply's sync clock, or set the expander's
+eighth output, which the board doesn't use.
+
+The filter is set once, from the configuration: radiod has no command for it, and every channel shares the one
+wideband stream, so it can't follow the band a listener tunes to.
 
 ### AGC
 
