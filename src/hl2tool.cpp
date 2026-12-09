@@ -107,6 +107,7 @@ struct Reply {
   std::array<uint8_t, 6> mac{};
   uint8_t gw_major = 0;
   uint8_t gw_minor = 0;
+  uint8_t caps = 0;  // kiwi-offload gateware (minor >= 200): bit 0 = transmit
   uint8_t radio_id = 0;
   uint8_t eeprom_cfg = 0;  // bits 7:5 of EEPROM reg 0x06 as loaded at power-up
   std::array<uint8_t, 4> static_ip{};
@@ -149,6 +150,7 @@ bool parse_reply(const uint8_t* b, size_t n, Reply& r) {
   r.receivers = b[0x13];
   r.board_id = b[0x14] & 0x3f;
   r.gw_minor = b[0x15];
+  r.caps = b[0x16];
   r.response_data = (uint32_t(b[0x17]) << 24) | (uint32_t(b[0x18]) << 16) |
                     (uint32_t(b[0x19]) << 8) | uint32_t(b[0x1a]);
   return true;
@@ -369,7 +371,9 @@ void print_info(const Reply& r) {
   std::printf("  Radio      : %s (id 0x%02x), board id %u\n",
               r.radio_id == kRadioIdHermesLite ? "Hermes-Lite" : "not a Hermes-Lite", r.radio_id,
               r.board_id);
-  std::printf("  Gateware   : %u.%u\n", r.gw_major, r.gw_minor);
+  std::printf("  Gateware   : %u.%u%s\n", r.gw_major, r.gw_minor,
+              r.gw_minor < 200 ? "" : (r.caps & 1) ? " (kiwi-offload, receive and transmit)"
+                                                   : " (kiwi-offload, receive only)");
   std::printf("  Receivers  : %u\n", r.receivers);
   std::printf("  State      : %s\n", state);
 }
@@ -805,6 +809,7 @@ int cmd_reboot(Radio& radio) {
 
 constexpr const char* kReleaseRepo = "madpsy/hermeslite2";
 constexpr const char* kDefaultImage = "hl2b5up_ko.rbf";
+constexpr const char* kTxImage = "hl2b5up_kotx.rbf";
 
 // SHA-256 (FIPS 180-4), for checking a downloaded image against the release's SHA256SUMS.
 std::string sha256_hex(const std::vector<uint8_t>& data) {
@@ -900,14 +905,15 @@ struct TempDir {
   TempDir& operator=(const TempDir&) = delete;
 };
 
-// "ko" and "cicrx" are short for the two images a release carries; anything else must be the
+// "ko", "kotx" and "cicrx" are short for the images a release carries; anything else must be the
 // name of a .rbf asset.
 std::string release_image_name(const std::string& what) {
   if (what.empty() || what == "ko") return kDefaultImage;
+  if (what == "kotx") return kTxImage;
   if (what == "cicrx") return "hl2b5up_cicrx.rbf";
   bool ok = what.size() > 4 && what.compare(what.size() - 4, 4, ".rbf") == 0;
   for (char c : what) ok = ok && (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.');
-  if (!ok) throw std::runtime_error("\"" + what + "\" is not a gateware image name (ko, cicrx or NAME.rbf).");
+  if (!ok) throw std::runtime_error("\"" + what + "\" is not a gateware image name (ko, kotx, cicrx or NAME.rbf).");
   return what;
 }
 
@@ -935,7 +941,7 @@ std::string download_latest(const std::string& image, const TempDir& dir) {
     if (run({"curl", "-fsSL", "--proto", "=https", "--retry", "2", "--max-time", "300", "-o", to,
              base + "/download/" + tag + "/" + name}) != 0)
       throw std::runtime_error("Couldn't download " + name + " from " + base + "/tag/" + tag +
-                               ". Check the name (ko, cicrx or an .rbf the release has) and the network.");
+                               ". Check the name (ko, kotx, cicrx or an .rbf the release has) and the network.");
     return to;
   };
   const std::string sums_path = fetch("SHA256SUMS");
@@ -973,8 +979,9 @@ void usage() {
       "  discover [BCAST]        Find radios by broadcast (default 255.255.255.255)\n"
       "  flash FILE.rbf          Erase and program new gateware, then wait for the restart\n"
       "  flash --latest [IMAGE]  The same with an image from the newest GitHub release, checked\n"
-      "                          against its SHA256SUMS: ko (kiwi-offload, the default), cicrx\n"
-      "                          (stock 74.2) or NAME.rbf. Needs curl.\n"
+      "                          against its SHA256SUMS: ko (kiwi-offload, the default), kotx\n"
+      "                          (kiwi-offload with transmit), cicrx (stock 74.2) or NAME.rbf.\n"
+      "                          Needs curl.\n"
       "  config                  Show the MAC/IP settings (also: `mac`, `ip`)\n"
       "  mac set XX:YY           Use MAC 00:1c:c0:a2:XX:YY (a full MAC is accepted too)\n"
       "  mac disable             Go back to the default MAC\n"

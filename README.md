@@ -6,10 +6,11 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 |---|---|
 | [`hl2tool`](#hl2tool) | flashes HL2 gateware over the network and sets the radio's MAC address and fixed IP |
 | [`gateware/`](gateware/README.md) | a receive-only gateware variant: 15 independent DDCs or the raw 76.8 MS/s ADC stream, in [kiwi-offload](#kiwi-offload-gateware-and-hl2relay)'s stream format |
+| [`gateware/tx/`](gateware/tx/README.md) | the same with a transmitter: 10 DDCs, full-band snapshots, scheduled I/Q and CW, PureSignal and VNA, with its own protocol |
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
 | [`radiod/`](radiod/README.md) | a [ka9q-radio](https://github.com/ka9q/ka9q-radio) front end driver: `radiod` (and so UberSDR) uses the radio's wideband stream directly, as it does an RX888 |
 | [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
-| `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the kiwi-offload build |
+| `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the two kiwi-offload builds |
 | [`scripts/release.sh`](#making-a-release) | builds and publishes a GitHub release with all of the above |
 
 ## Download
@@ -21,6 +22,7 @@ fixed URLs:
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-macos-universal.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-linux-x86_64.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_ko.rbf
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_kotx.rbf
 
 `hl2tool --version` and `hl2relay --version` show which release a binary is from. `hl2tool flash --latest`
 downloads and flashes the newest gateware itself.
@@ -41,6 +43,7 @@ uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
     build/hl2tool discover                               # find all HL2s by broadcast
     build/hl2tool flash firmware/hl2b5up_cicrx.rbf       # erase, program, wait for restart
     build/hl2tool flash --latest                         # the kiwi-offload image from the newest release
+    build/hl2tool flash --latest kotx                    # ...the kiwi-offload image with transmit
     build/hl2tool flash --latest cicrx                   # ...or the stock 74.2 image
     build/hl2tool config                                 # MAC/IP in use + stored in EEPROM
     build/hl2tool mac set 3f:16 --reboot                 # MAC becomes 00:1c:c0:a2:3f:16
@@ -50,7 +53,7 @@ uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
     build/hl2tool ip disable --reboot                    # back to DHCP, stored IP cleared
     build/hl2tool reboot
 
-`flash --latest` downloads the image (`ko`, the default, `cicrx`, or any `.rbf` the release has) from the newest
+`flash --latest` downloads the image (`ko`, the default, `kotx`, `cicrx`, or any `.rbf` the release has) from the newest
 [release](https://github.com/madpsy/hermeslite2/releases) with `curl`, checks it against the release's
 `SHA256SUMS`, and then flashes it as from a file.
 
@@ -111,6 +114,12 @@ an RX888. UberSDR needs only to accept the HL2's sample rate. The driver also ru
 ADC clock to a 10 MHz reference or another HL2, and sets an N2ADR filter board's relays from radiod's config
 (`filter = hpf` switches in its receive high-pass filter, which keeps medium wave out of the ADC).
 
+[`gateware/tx/`](gateware/tx/README.md) is a second build of the same gateware with a transmitter. It has 10
+receivers and full-band snapshots instead of the wideband mode, and transmits I/Q or CW at 48 kS/s, started at once
+or at a given ADC tick. It also has PureSignal feedback, a VNA mode and the stock transmitter's relay sequencing and
+protection. Its transmit protocol is its own ([`protocol.md`](gateware/tx/protocol.md)): HPSDR software can't
+drive it. `hl2tool info` shows which of the two builds a radio runs.
+
 Known issue: once, switching the radio to 12-bit wideband several times in quick succession left it answering
 ping but nothing else until it was power-cycled. The cause has not been found yet.
 
@@ -121,12 +130,14 @@ ping but nothing else until it was power-cycled. The cause has not been found ye
 | `firmware/hl2b5up_cicrx.rbf` | the 20231230 (74.2) stable cicrx variant from softerhardware/Hermes-Lite2, SHA-256 `bce22597dfc063dd434a67de6ddd0390b4c8582a6bf6a5376e4e15c1c065917f` |
 | `firmware/archive/20201212_72p8/hl2b5up_cicrx.rbf` | the earlier 72.8 cicrx release |
 | `firmware/hl2b5up_ko.rbf` | the kiwi-offload gateware (74.201) built from `gateware/`, SHA-256 `dc9d425f431433483f8efb47082ef19b99a0d6964de31cf551475b195087286c` |
+| `firmware/hl2b5up_kotx.rbf` | the kiwi-offload gateware with transmit (74.201) built from `gateware/tx/`, SHA-256 `e2aa3045cfe9de66751cc7b8295e70fe304c1e95bdf2cfd670d81bceea775c99` |
 
 ## Building the gateware from source
 
 [`gateware-build/`](gateware-build/README.md) has a Dockerfile and scripts that compile the HL2 gateware with
 Quartus Prime Lite 20.1.1 on an x86_64 Linux host. Built from an official release, the result matches the
-official `.rbf` byte for byte. Its `build-ko.sh` builds this repo's kiwi-offload gateware.
+official `.rbf` byte for byte. Its `build-ko.sh` builds this repo's kiwi-offload gateware (`build-ko.sh
+tx/project/hl2b5up_kotx` the transmit build).
 
 ## Making a release
 
@@ -139,6 +150,6 @@ tags `v0.2.0`, publishes the release with the binaries, `firmware/*.rbf` and che
 
 ## Licence
 
-The kiwi-offload gateware, `hl2relay`, the radiod driver and their tools are GPL v3 or later, Copyright (c) 2026 madpsy. The stream
+The kiwi-offload gateware (both builds), `hl2relay`, the radiod driver and their tools are GPL v3 or later, Copyright (c) 2026 madpsy. The stream
 format follows kiwi-offload (GPL v3). The files under `gateware/hl2/` and the stock images in `firmware/` are from
 the Hermes-Lite 2 project (GPL v2 or later).

@@ -145,6 +145,7 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     for f in firmware/*.rbf; do
         b=$(basename "$f")
         case "$b" in
+            hl2b5up_kotx*) d="the kiwi-offload gateware with transmit: 10 receivers, scheduled I/Q and CW, PureSignal, VNA (see [gateware/tx/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/gateware/tx/README.md)); flash with \`hl2tool flash --latest kotx\`" ;;
             hl2b5up_ko*) d="the receive-only kiwi-offload gateware (see [gateware/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/gateware/README.md)); flash with \`hl2tool flash $b\`" ;;
             hl2b5up_cicrx*) d="the stock Hermes-Lite 2 74.2 cicrx gateware, to go back to it" ;;
             *) d="gateware image" ;;

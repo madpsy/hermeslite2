@@ -95,7 +95,7 @@ With the build host set up as in [`../../gateware-build/`](../../gateware-build/
 
 ```sh
 rsync -a --exclude build --exclude db --exclude incremental_db gateware/ buildhost:ko-gw/
-ssh buildhost '~/hl2-build/build-ko.sh tx/project/hl2b5up_kotx --clean'     # about 7 min
+ssh buildhost '~/hl2-build/build-ko.sh tx/project/hl2b5up_kotx --clean'     # about 6 min
 scp buildhost:ko-gw/tx/project/hl2b5up_kotx/build/hermeslite.rbf firmware/hl2b5up_kotx-mybuild.rbf
 ```
 
