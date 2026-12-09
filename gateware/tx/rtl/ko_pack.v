@@ -23,7 +23,7 @@
 // Full-band snapshots (as kiwi-offload's WB_PACK raw snapshots): every snap period, 2^(SNAP_AW+1) consecutive raw ADC
 // samples are captured at the full rate (76.8 MS/s, 0-38.4 MHz) into block RAM (three 12-bit samples per 36-bit word)
 // and drained as 16-word groups with the lowest priority (only when nothing else is waiting and the FIFO is at most
-// a quarter full; meanwhile the next capture waits). Per snapshot, first a header group, then the data chunks:
+// a quarter full; meanwhile the next capture waits), paced to one group every 1,024 clocks (7.3 ms a snapshot). Per snapshot, first a header group, then the data chunks:
 //   header  word 0 = {4'hF (tag 15: not a DDC), 4'h3 (type: snapshot header), snap_id[7:0], 16'd0},
 //           word 1 = {16'd0, tick[47:32]}, word 2 = tick[31:0] (ADC tick of the first sample, as markers'),
 //           word 3 = number of samples, words 4..15 = 0
@@ -319,7 +319,14 @@ module ko_pack #(
     // least a datagram (352 words, ko_us) so that snapshots alone fill whole datagrams.
     localparam [AW:0] SNAP_FILL = (AW >= 11) ? DEPTH / 4 : DEPTH / 2;
     always @(posedge clk) n_room <= (level <= SNAP_FILL);
-    wire start_snap = (SNAP_AW > 0) && idle && !mk_v && !pick_v && (n_state == 2) && (n_chunk <= SNAP_CHUNKS) && n_room;
+    // Paced: a snapshot group at most every SNAP_GAP clocks (1,024: 13.3 us, so a snapshot's 548 groups take 7.3 ms),
+    // so that the stream stays evenly spread on the wire instead of a line-rate burst per snapshot, which small
+    // buffers on the way (USB Ethernet adapters, switches) drop.
+    localparam [9:0] SNAP_GAP = 10'd1023;
+    reg  [9:0] n_gap = 0;
+    wire start_snap = (SNAP_AW > 0) && idle && !mk_v && !pick_v && (n_state == 2) && (n_chunk <= SNAP_CHUNKS) && n_room
+                      && n_gap == 10'd0;
+    always @(posedge clk) n_gap <= start_snap ? SNAP_GAP : (n_gap != 10'd0) ? n_gap - 10'd1 : 10'd0;
     always @(posedge clk) begin
         n_we <= 1'b0;
         n_per <= n_per + 1'b1;

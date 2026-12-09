@@ -60,7 +60,10 @@ Values out of range are clamped, not refused.
 
 Every period, 16,384 consecutive raw ADC samples (76.8 MS/s: 0–38.4 MHz, 213 µs) are captured and sent as 16-word
 groups among the DDCs' groups, with the lowest priority: only when no DDC group, marker or SYNC is waiting and the
-radio's stream FIFO is at most a quarter full (the next capture waits until the last has gone). The host computes
+radio's stream FIFO is at most a quarter full (the next capture waits until the last has gone). The groups are paced,
+one at most every 1,024 ticks (13.3 µs), so a snapshot takes 7.3 ms to send and the stream stays evenly spread
+instead of bursting at line rate, which small buffers on the way (USB Ethernet adapters, switches) drop. So the
+period has a floor of about 7.3 ms (about 137 a second, with period 0). The host computes
 the spectrum (a 16,384-point real FFT: 8,192 bins of 4.69 kHz). As kiwi-offload's raw snapshots, plus a header:
 
 | Group | Word 0 | Words 1..15 |

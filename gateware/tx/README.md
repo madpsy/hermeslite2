@@ -18,7 +18,7 @@ Receive:
 - 10 independent DDCs, each 768 kHz / R2 (R2 = 1..20), 8 to 16 bits, in kiwi-offload's group format: the same
   stream and commands as the receive-only build.
 - Full-band snapshots in the same stream: 16,384 consecutive ADC samples (0–38.4 MHz), up to 100 a second, for a
-  waterfall of the whole band. The continuous wideband mode is left out: it needs the whole gigabit link.
+  waterfall of the whole band. They are paced out over 7.3 ms each, so the stream never bursts at line rate. The continuous wideband mode is left out: it needs the whole gigabit link.
 
 Transmit:
 
@@ -57,7 +57,8 @@ Protection doesn't depend on the host:
 
 On an HL2 into a dummy load, from a Mac over gigabit Ethernet:
 
-- 10 DDCs at 768 kS/s, 16 bits, during a 2 s transmission: no lost datagrams and no SYNC errors.
+- 10 DDCs at 768 kS/s, 16 bits, with snapshots at 100 a second (about 320 Mbit/s), during 3 s transmissions: no lost
+  datagrams in 14 runs, through a USB Ethernet dock that dropped some in most runs before the snapshots were paced.
 - A scheduled burst keyed exactly at its start tick plus the fixed delay. A 1 kHz audio tone came out 1 kHz
   above the carrier.
 - CW at 20 wpm: elements of 179.8 ms and 59.9 ms against 180 and 60 ms sent.
@@ -70,10 +71,10 @@ On an HL2 into a dummy load, from a Mac over gigabit Ethernet:
 
 | | `hl2b5up_kotx` |
 |---|---|
-| Logic elements | 21,417 / 22,320 (96 %) |
+| Logic elements | 21,450 / 22,320 (96 %) |
 | M9K | 64 / 66 |
 | 9-bit multipliers | 87 / 132 |
-| Worst setup slack (slow 85 °C) | +0.152 ns (fitter seed 1) |
+| Worst setup slack (slow 85 °C) | +0.172 ns (fitter seed 6) |
 | `clock_txoutputfast` | −0.257 ns, as stock (the RGMII output constraint) |
 
 The chip is nearly full, so timing depends on the fitter seed. After any change, build seeds 1–7 and pin one that

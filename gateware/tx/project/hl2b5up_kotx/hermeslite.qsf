@@ -20,6 +20,6 @@ set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_
 
 # Keep each mixer's phase-select register its own: merged into one, its fanout to all eight mixers fails timing at 153.6 MHz
 set_instance_assignment -name DONT_MERGE_REGISTER ON -to "*|mix2:*|state"
-# Fitter seed: with CW (raised-cosine ramp), PureSignal and VNA (96 % full), seeds 1 and 7 of 1..7 meet timing
-# (bar the stock txoutputfast; seed 1: +0.152 ns worst); the others miss by 0.01-0.39 ns. Re-sweep after any change.
-set_global_assignment -name SEED 1
+# Fitter seed: with CW, PureSignal, VNA and paced snapshots (96 % full), seeds 2, 4, 5, 6 and 7 of 1..7 meet timing
+# (bar the stock txoutputfast; seed 6: +0.172 ns worst); 1 and 3 miss by 0.16-0.41 ns. Re-sweep after any change.
+set_global_assignment -name SEED 6
