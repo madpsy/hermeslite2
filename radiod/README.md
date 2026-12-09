@@ -15,6 +15,8 @@ The driver:
 - controls the LNA with an AGC that runs the ADC hot, as the HL2 is meant to be run, or sets a fixed gain;
 - can lock the ADC clock to a 10 MHz reference or another HL2 on CL1 and drive CL2 at 10 or 76.8 MHz, checking
   the lock from the tick rate (see [Clock reference](#clock-reference-cl1-and-cl2));
+- sets the relays of an N2ADR filter board, if one is fitted: usually its receive high-pass filter, which keeps
+  medium wave out of the ADC (see [Filter board](#filter-board-n2adr));
 - keeps the radio's watchdog fed, so the radio stops by itself a few seconds after radiod goes away;
 - restarts the stream if the radio stops sending.
 

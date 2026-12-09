@@ -107,7 +107,9 @@ Quick start:
 
 The same gateware's wideband stream can also feed ka9q-radio's `radiod` directly, with no relay: see
 [`radiod/`](radiod/README.md). radiod loads `hl2.so` like any other front end driver and gets 0–36 MHz, as from
-an RX888. UberSDR needs only to accept the HL2's sample rate.
+an RX888. UberSDR needs only to accept the HL2's sample rate. The driver also runs the LNA's AGC, can lock the
+ADC clock to a 10 MHz reference or another HL2, and sets an N2ADR filter board's relays from radiod's config
+(`filter = hpf` switches in its receive high-pass filter, which keeps medium wave out of the ADC).
 
 Known issue: once, switching the radio to 12-bit wideband several times in quick succession left it answering
 ping but nothing else until it was power-cycled. The cause has not been found yet.
