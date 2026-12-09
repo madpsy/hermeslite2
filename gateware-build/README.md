@@ -17,7 +17,7 @@ example, 74.2 `hl2b5up_cicrx` built from commit `883a338` has SHA-256
 | `Dockerfile` | Ubuntu 20.04 runtime image for Quartus 20.1 (`hl2-quartus:20.1`), with the crash fix |
 | `install-quartus.sh` | Checks the installer checksums, then does an unattended install into `~/intelFPGA_lite/20.1` |
 | `build.sh [variant] [--clean]` | Compiles a variant and prints resource use, timing and the `.rbf` SHA-256 |
-| `build-ko.sh [project] [--clean]` | Compiles this repo's kiwi-offload gateware (`gateware/`, copied to `~/ko-gw`): `hl2b5up_ko` |
+| `build-ko.sh [project] [--clean]` | Compiles this repo's kiwi-offload gateware (`gateware/`, copied to `~/ko-gw`): `hl2b5up_ko`, or `tx/project/hl2b5up_kotx` for the build with transmit |
 
 The paths below assume the scripts are copied to `~/hl2-build` and the source is cloned to
 `~/Hermes-Lite2` on the build host. Set `HL2_SRC` to use another source location.

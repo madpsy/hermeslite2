@@ -15,6 +15,9 @@ Every DDC is the same: any of them can run at any rate. Every datagram also carr
 the samples clipped in each 0.85 ms window, with the window's ADC tick. A host can use these for gain control and
 for timing.
 
+A second build with a transmitter, 10 receivers and full-band snapshots in place of the wideband mode is in
+[`tx/`](tx/README.md).
+
 To use it with kiwi-offload hosts (krec and the others), run [`hl2relay`](../src/hl2relay/README.md) on a computer
 near the radio. It serves the radio as a KiwiSDR's kbridge does, and adds an AGC, UTC timestamps and the external
 clock reference.
@@ -115,6 +118,7 @@ group format makes most damage visible: see `hl2relay`).
 | `rtl/` | the new modules (`ko_*.v`) and `hermeslite_core.v` |
 | `hl2/` | unmodified copies of the HL2 74.2 sources it uses (Ethernet, AD9866, mixers, control, flash) and board files |
 | `project/hl2b5up_ko/` | Quartus project, 15 DDCs + wideband |
+| `tx/` | the build with a transmitter ([`tx/README.md`](tx/README.md)) |
 | `sim/` | Icarus Verilog testbenches: `sim/run.sh 0` (DDCs, two-tone input), `sim/run.sh 1` (wideband), `sim/run.sh 2` / `3` (impulses: the DDCs' delay, fitted by `tools/kodelay.py`), `sim/run_us.sh` (the UDP sender's datagrams, checked by `sim/check_us.py`) |
 | `tools/firdesign.py` | designs the DDC FIR, writes `rtl/ko_fir_coefs.vh` |
 | `tools/kodecode.py` | decodes the simulation's output words |
