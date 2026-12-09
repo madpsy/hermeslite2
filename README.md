@@ -130,7 +130,7 @@ ping but nothing else until it was power-cycled. The cause has not been found ye
 | `firmware/hl2b5up_cicrx.rbf` | the 20231230 (74.2) stable cicrx variant from softerhardware/Hermes-Lite2, SHA-256 `bce22597dfc063dd434a67de6ddd0390b4c8582a6bf6a5376e4e15c1c065917f` |
 | `firmware/archive/20201212_72p8/hl2b5up_cicrx.rbf` | the earlier 72.8 cicrx release |
 | `firmware/hl2b5up_ko.rbf` | the kiwi-offload gateware (74.201) built from `gateware/`, SHA-256 `dc9d425f431433483f8efb47082ef19b99a0d6964de31cf551475b195087286c` |
-| `firmware/hl2b5up_kotx.rbf` | the kiwi-offload gateware with transmit (74.201) built from `gateware/tx/`, SHA-256 `e2aa3045cfe9de66751cc7b8295e70fe304c1e95bdf2cfd670d81bceea775c99` |
+| `firmware/hl2b5up_kotx.rbf` | the kiwi-offload gateware with transmit (74.201) built from `gateware/tx/`, SHA-256 `e0841fd6f786267d67177bb35514b5e734fdf70aa7d370045bb5df4c1ccdd585` |
 
 ## Building the gateware from source
 
