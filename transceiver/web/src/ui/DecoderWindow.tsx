@@ -3,7 +3,7 @@
 // (Space is the PTT there too). Closing it leaves the decoder running; Stop takes it off the receiver.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useStore } from '../store';
+import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
@@ -82,10 +82,11 @@ function FtWindow({ rx }: { rx: number }) {
   const name = D.MODE_NAME[mode];
 
   // The window's title: what it decodes, where.
+  const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `${name} · ${L} ${(dial / 1e3).toFixed(1)} kHz · hl2trx`;
-  }, [name, L, dial]);
+    if (doc) doc.title = `${name} · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`;
+  }, [name, L, dial, radio]);
 
   const me = useStation().call;
   // The QSO driver (in the main window: it goes on with this window closed).

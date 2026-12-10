@@ -225,3 +225,8 @@ export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle',
 useStore.subscribe((s, prev) => {
   for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
 });
+
+/** What window titles end with: the connected radio's name (its default unless renamed), or the app's before one is. */
+export function useRadioName(): string {
+  return useStore((s) => s.radios.find((r) => r.radioId === s.bound)?.name || 'hl2trx');
+}

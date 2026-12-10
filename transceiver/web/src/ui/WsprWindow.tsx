@@ -7,7 +7,7 @@
 // this window closed.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useStore } from '../store';
+import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
@@ -62,10 +62,11 @@ export function WsprWindow({ rx }: { rx: number }) {
   const L = r ? V.letter(ids, rx) : '?';
   const dial = r ? vfo.rxHz(r.params) : 0;
 
+  const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `WSPR · ${L} ${(dial / 1e3).toFixed(1)} kHz · hl2trx`;
-  }, [L, dial]);
+    if (doc) doc.title = `WSPR · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`;
+  }, [L, dial, radio]);
 
   // The transmitting (in the main window: it goes on with this window closed).
   const tx = useMemo(() => (spec ? decwin.wsprDriver(rx) : null), [rx, !!spec]);

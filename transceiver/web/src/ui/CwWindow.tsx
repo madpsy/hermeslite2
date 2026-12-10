@@ -10,7 +10,7 @@
 
 import { Fragment, type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { create } from '@bufbuild/protobuf';
-import { notify, useStore } from '../store';
+import { notify, useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
@@ -77,10 +77,11 @@ export function CwWindow({ rx }: { rx: number }) {
   const pitch = p?.cwPitchHz || 600;
   const cw = isCw(p?.mode);
 
+  const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `CW · ${L} ${khz(dial)} kHz · hl2trx`;
-  }, [L, dial]);
+    if (doc) doc.title = `CW · ${L} ${khz(dial)} kHz · ${radio}`;
+  }, [L, dial, radio]);
 
   if (!spec) return <div className="decwin" ref={rootRef} />;
 

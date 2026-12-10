@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as popouts from './popouts';
 import { PopoutBar } from './PopoutBar';
-import { notify, useStore } from '../store';
+import { notify, useRadioName, useStore } from '../store';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import { Toast } from './Toast';
@@ -492,6 +492,12 @@ function sendGrab(): void {
 }
 
 export function App() {
+  // The page's title: the session, and the radio it's connected to.
+  const radio = useRadioName();
+  const session = useStore((s) => s.savedSession?.name);
+  useEffect(() => {
+    document.title = session ? `${session} · ${radio}` : radio;
+  }, [session, radio]);
   const lineRate = useStore((s) => s.lineRate);
   const layout = useStore((s) => s.layout);
   const plan = useStore((s) => s.bandPlan);
@@ -1323,7 +1329,8 @@ function PopoutView({ spec, el, rx }: { spec: panes.PaneSpec; el: HTMLElement; r
 
   // The window's title: the receiver.
   const ids = Object.keys(receivers).map(Number);
-  const title = r ? `${V.letter(ids, r.receiverId)} ${((hz ?? 0) / 1e3).toFixed(3)} ${MODES.find(([m]) => m === r.params?.mode)?.[1] ?? ''} · hl2trx` : 'hl2trx';
+  const radio = useRadioName();
+  const title = r ? `${V.letter(ids, r.receiverId)} ${((hz ?? 0) / 1e3).toFixed(3)} ${MODES.find(([m]) => m === r.params?.mode)?.[1] ?? ''} · ${radio}` : radio;
   useEffect(() => {
     el.ownerDocument.title = title;
   }, [el, title]);
