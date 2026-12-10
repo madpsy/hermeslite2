@@ -1,0 +1,245 @@
+//! Spectrum views: each averages every frame of its source between two lines, then bins to its width.
+
+use crate::ViewSink;
+use crate::windows::{self, Windows};
+use dsp::bin::peak_bin;
+use dsp::db::power_db;
+use dsp::snapshot::{Averager, BIN_HZ, BINS};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use wire::pb::SpectrumSource;
+use wire::spectrum::Line;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewSpec {
+    pub center_hz: f64,
+    pub span_hz: f64,
+    pub width_px: u32,
+    pub line_rate: u32,
+    pub peak: bool,
+    /// Zoomed views may switch to a DDC (the default).
+    pub allow_ddc: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewInfo {
+    pub source: i32,
+    pub window: Option<u8>,
+    pub first_px_hz: f64,
+    pub hz_per_px: f64,
+    pub rbw_hz: f64,
+    pub line_rate: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Src {
+    Snapshot,
+    Ddc(u8),
+    /// Wanted a DDC, none free.
+    Fallback,
+}
+
+pub(crate) struct View {
+    pub spec: ViewSpec,
+    pub sink: Arc<ViewSink>,
+    pub src: Src,
+    avg: Averager,
+    due: Instant,
+    bins: Vec<f32>,
+    last_tick: u64,
+}
+
+impl View {
+    pub fn lo_hi(&self) -> (f64, f64) {
+        (self.spec.center_hz - self.spec.span_hz / 2.0, self.spec.center_hz + self.spec.span_hz / 2.0)
+    }
+}
+
+#[derive(Default)]
+pub struct Views {
+    pub(crate) map: BTreeMap<u32, View>,
+    /// The LNA gain: lines are referred to the LNA's input (dBFS − gain), so a gain change doesn't move them.
+    pub(crate) lna_db: i8,
+    /// The radio's S-meter trim (dB): the spectrum reads dBm as the S-meter does.
+    pub(crate) level_trim_db: f32,
+    /// Set when the gain changed: the next line of each view carries FLAG_GAIN_CHANGED.
+    pub(crate) gain_changed: bool,
+}
+
+fn bins_for(src: Src) -> usize {
+    match src {
+        Src::Ddc(_) => windows::N,
+        _ => BINS,
+    }
+}
+
+impl Views {
+    pub(crate) fn set(&mut self, id: u32, spec: ViewSpec, sink: Arc<ViewSink>) {
+        let period = Duration::from_secs_f64(1.0 / spec.line_rate.clamp(1, 30) as f64);
+        match self.map.get_mut(&id) {
+            Some(v) => {
+                if v.spec.peak != spec.peak {
+                    v.avg.set_peak(spec.peak);
+                }
+                if v.spec.center_hz != spec.center_hz || v.spec.span_hz != spec.span_hz {
+                    // Frames already averaged still apply: they are binned to the new range at the next line.
+                }
+                v.spec = spec;
+                v.sink = sink;
+                v.due = v.due.min(Instant::now() + period);
+            }
+            None => {
+                let avg = Averager::new(BINS, spec.peak);
+                self.map.insert(
+                    id,
+                    View { spec, sink, src: Src::Snapshot, avg, due: Instant::now(), bins: vec![0.0; BINS], last_tick: 0 },
+                );
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: u32) {
+        self.map.remove(&id);
+    }
+
+    /// What each view needs from the DDC windows: a zoomed view wants one (with hysteresis: in below 600 kHz, out
+    /// above 700).
+    pub(crate) fn demands(&self) -> Vec<windows::Demand> {
+        self.map
+            .iter()
+            .map(|(&id, v)| {
+                let (lo, hi) = v.lo_hi();
+                let on = matches!(v.src, Src::Ddc(_));
+                let limit = if on { windows::DDC_SPAN_OUT } else { windows::DDC_SPAN_IN };
+                windows::Demand {
+                    user: windows::User::View(id),
+                    lo,
+                    hi,
+                    center: v.spec.center_hz,
+                    current: if let Src::Ddc(i) = v.src { Some(i) } else { None },
+                    want: v.spec.allow_ddc && v.spec.span_hz <= limit,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_source(&mut self, id: u32, src: Src) {
+        if let Some(v) = self.map.get_mut(&id)
+            && v.src != src
+        {
+            v.src = src;
+            v.avg = Averager::new(bins_for(src), v.spec.peak);
+            v.bins = vec![0.0; bins_for(src)];
+        }
+    }
+
+    /// A window was retuned: frames from before it no longer belong to these views.
+    pub(crate) fn reset_window(&mut self, w: u8) {
+        for v in self.map.values_mut().filter(|v| v.src == Src::Ddc(w)) {
+            v.avg = Averager::new(windows::N, v.spec.peak);
+        }
+    }
+
+    pub(crate) fn add_snapshot(&mut self, p: &[f32], tick: u64) {
+        for v in self.map.values_mut().filter(|v| matches!(v.src, Src::Snapshot | Src::Fallback)) {
+            v.avg.add(p);
+            v.last_tick = tick;
+        }
+    }
+
+    pub(crate) fn add_ddc(&mut self, w: u8, p: &[f32], tick: u64) {
+        for v in self.map.values_mut().filter(|v| v.src == Src::Ddc(w)) {
+            v.avg.add(p);
+            v.last_tick = tick;
+        }
+    }
+
+    pub(crate) fn set_gain(&mut self, db: i8) {
+        if db != self.lna_db {
+            self.lna_db = db;
+            self.gain_changed = true;
+            // Frames averaged at the old gain would mix two levels.
+            for v in self.map.values_mut() {
+                v.avg = Averager::new(bins_for(v.src), v.spec.peak);
+            }
+        }
+    }
+
+    pub(crate) fn emit_due(&mut self, now: Instant, _snap_tick: u64, windows: &Windows) {
+        let gain = self.lna_db as f32;
+        let mut any = false;
+        for v in self.map.values_mut() {
+            if now < v.due {
+                continue;
+            }
+            let period = Duration::from_secs_f64(1.0 / v.spec.line_rate.clamp(1, 30) as f64);
+            v.due += period;
+            if v.due < now {
+                v.due = now + period;
+            }
+            if v.avg.frames() == 0 {
+                continue;
+            }
+            let frames = v.avg.take(&mut v.bins);
+            let width = v.spec.width_px.clamp(16, 8192) as usize;
+            let (lo, hi) = v.lo_hi();
+            let hzpp = (hi - lo) / width as f64;
+            let (f0, bin_hz, source, window, rbw) = match v.src {
+                Src::Snapshot => (0.0, BIN_HZ, SpectrumSource::Snapshot, None, BIN_HZ * 2.0),
+                Src::Fallback => (0.0, BIN_HZ, SpectrumSource::SnapshotFallback, None, BIN_HZ * 2.0),
+                Src::Ddc(w) => {
+                    let c = windows.center(w);
+                    let bh = windows::RATE / windows::N as f64;
+                    (c - windows::RATE / 2.0, bh, SpectrumSource::Ddc, Some(w), bh * 2.0)
+                }
+            };
+            let mut px = vec![0.0f32; width];
+            peak_bin(&v.bins, f0, bin_hz, lo, hi, &mut px);
+            // To dBm: the DDCs' spectra are in carrier power (as the S-meter), the snapshots' in dB of full scale.
+            let to_dbm = self.level_trim_db
+                + match v.src {
+                    Src::Ddc(_) => crate::receivers::LEVEL_DBM_REF,
+                    _ => crate::receivers::ADC_FS_DBM,
+                };
+            for x in px.iter_mut() {
+                *x = power_db(*x) - gain + to_dbm;
+            }
+            let info = ViewInfo {
+                source: source as i32,
+                window,
+                first_px_hz: lo + hzpp / 2.0,
+                hz_per_px: hzpp,
+                rbw_hz: rbw,
+                line_rate: v.spec.line_rate.clamp(1, 30),
+            };
+            {
+                let mut cur = v.sink.info.lock();
+                if *cur != info {
+                    *cur = info.clone();
+                    v.sink.info_changed.store(true, Ordering::Release);
+                }
+            }
+            let line = Line {
+                source: source as u8,
+                first_px_hz: info.first_px_hz,
+                hz_per_px: hzpp,
+                frames,
+                tick: v.last_tick,
+                window,
+                windows_stitched: window.is_some() as u8,
+                lna_db: self.lna_db,
+                rx_filter: 0,
+                flags: if self.gain_changed { wire::spectrum::FLAG_GAIN_CHANGED } else { 0 },
+                db: px,
+            };
+            any = true;
+            *v.sink.line.lock() = Some(Arc::new(line));
+            v.sink.notify.notify_one();
+        }
+        if any {
+            self.gain_changed = false;
+        }
+    }
+}

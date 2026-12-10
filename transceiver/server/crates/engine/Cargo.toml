@@ -1,0 +1,21 @@
+[package]
+name = "engine"
+description = "One radio's runtime: stream, spectrum views, DDC windows (later receivers, transmitter, interlocks)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+hl2 = { path = "../hl2" }
+dsp = { path = "../dsp" }
+nr = { path = "../nr" }
+wire = { path = "../wire" }
+num-complex.workspace = true
+rustfft.workspace = true
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing = "0.1"
+serde = { version = "1", features = ["derive"] }

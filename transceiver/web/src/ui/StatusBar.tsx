@@ -1,0 +1,196 @@
+import { useRef } from 'react';
+import { signOut, switchSession } from './SignIn';
+import { useStore } from '../store';
+import { GainControl, OverloadLamp } from './Gain';
+import { DevicesButton } from './Devices';
+import { RecButton } from './Recordings';
+
+const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback'];
+
+function fmtHz(hz: number): string {
+  if (hz >= 1e6) return `${(hz / 1e6).toFixed(hz >= 10e6 ? 4 : 5)} MHz`;
+  return `${(hz / 1e3).toFixed(2)} kHz`;
+}
+
+function Item({ label, children, warn }: { label: string; children: React.ReactNode; warn?: boolean }) {
+  return (
+    <div className={`st ${warn ? 'warn' : ''}`}>
+      <span className="st-l">{label}</span>
+      <span className="st-v">{children}</span>
+    </div>
+  );
+}
+
+export function StatusBar() {
+  const s = useStore((x) => x.status);
+  const auth = useStore((x) => x.auth);
+  const saved = useStore((x) => x.savedSession);
+  const savedError = useStore((x) => x.savedError);
+  const view = useStore((x) => x.view);
+  const cursor = useStore((x) => x.cursor);
+  const kbps = useStore((x) => x.linkKbps);
+  const lineRate = useStore((x) => x.lineRate);
+  const set = useStore((x) => x.set);
+  const connected = useStore((x) => x.connected);
+  const clipping = (s?.adcClips ?? 0) > 0;
+  // Stream losses: amber for 10 s after the count last rose.
+  const loss = useRef({ count: 0, at: 0 });
+  if (s && Number(s.lost) > loss.current.count) loss.current = { count: Number(s.lost), at: Date.now() };
+  const losing = Date.now() - loss.current.at < 10_000;
+  return (
+    <footer className="status">
+      {!connected && <div className="st fault">Not connected to the server</div>}
+      <div className={`adc ${clipping ? 'clip' : ''}`} title="ADC peak over the last second">
+        <span className="st-l">ADC</span>
+        <span className="adc-bar">
+          <span style={{ width: `${Math.max(0, Math.min(100, ((s?.adcPeakDbfs ?? -60) + 60) / 60 * 100))}%` }} />
+        </span>
+        <span className="st-v">{s ? `${s.adcPeakDbfs.toFixed(1)} dBFS` : '---'}</span>
+        <OverloadLamp />
+        {clipping && <span className="st-v warn-text">{s!.adcClips}/s</span>}
+      </div>
+      <GainControl />
+      <Item label="Source">
+        {view ? `${SOURCES[view.source] ?? '?'}${view.windows.length ? ` ${view.windows.join(',')}` : ''}` : '---'}
+      </Item>
+      <Item label="RBW">{view ? fmtHz(view.rbwHz) : '---'}</Item>
+      <DdcBudget />
+      <label className="st">
+        <span className="st-l">Lines/s</span>
+        <select value={lineRate} onChange={(e) => set({ lineRate: Number(e.target.value) })}>
+          {[1, 2, 5, 10, 15, 20, 25, 30].map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </select>
+      </label>
+      <CatSwitch />
+      <TciSwitch />
+      <DevicesButton />
+      <RecButton />
+      <span className="grow" />
+      {cursor && (
+        <Item label="Cursor">
+          {fmtHz(cursor.hz)}
+          {cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dB` : ''}
+        </Item>
+      )}
+      {s && s.clock && (
+        <Item label="Clock" warn={s.clock.includes('retrying')}>
+          <span title={`ADC clock: ${s.clock}${s.clockPpm !== undefined ? ` (${s.clockPpm >= 0 ? '+' : ''}${s.clockPpm.toFixed(1)} ppm against the server's clock)` : ''}; CL2 output ${s.clockOut}`}>
+            {s.clock.startsWith('crystal') ? (s.clock.includes('retrying') ? 'crystal (ref. failed)' : 'crystal') : s.clock.replace(' on CL1', '')}
+            {s.clockOut && s.clockOut !== 'off' ? ` · CL2 ${s.clockOut}` : ''}
+          </span>
+        </Item>
+      )}
+      <Item label="Radio link" warn={losing}>
+        {s ? `${s.streamMbps.toFixed(0)} Mb/s · ${s.snapshotsPerS.toFixed(0)} snap/s · lost ${s.lost}` : '---'}
+      </Item>
+      <Item label="Client link">{`${kbps.toFixed(0)} kb/s`}</Item>
+      {saved && (
+        <span className={`session-chip ${savedError ? 'warn' : ''}`} title={savedError ?? 'Everything this page remembers is kept in this session, on the server'}>
+          <span className="session-label">Session</span> {saved.name}
+          {savedError && ' · not saved'}
+          <button className="btn" onClick={switchSession} title="Back to the session list, to open another">
+            Switch
+          </button>
+        </span>
+      )}
+      {auth === 'token' && (
+        <button className="btn signout" onClick={signOut} title="Sign this browser out of the server">
+          Sign out
+        </button>
+      )}
+    </footer>
+  );
+}
+
+/** The DDCs: one cell each (what it's on, and for whom); how many are free. Receivers and zoomed panes within a
+ * window's 768 kHz share it; a band elsewhere takes another. */
+function DdcBudget() {
+  const windows = useStore((s) => s.windows);
+  const receivers = useStore((s) => s.receivers);
+  const ws = windows?.windows ?? [];
+  const ids = Object.keys(receivers).map(Number).sort((a, b) => a - b);
+  const letter = (id: number) => (ids.includes(id) ? String.fromCharCode(65 + ids.indexOf(id)) : `#${id}`);
+  const usable = ws.filter((w) => w.state !== 4).length;
+  const used = ws.filter((w) => w.state === 2 || w.state === 3).length;
+  const what = (w: (typeof ws)[number]) => {
+    if (w.state === 1) return 'free';
+    if (w.state === 4) return 'reserved (PureSignal feedback)';
+    const rx = w.receiverIds.map(letter).join(', ');
+    const v = w.viewIds.length;
+    const users = [rx && `receiver${w.receiverIds.length > 1 ? 's' : ''} ${rx}`, v && `${v} pane${v > 1 ? 's' : ''}`, w.tci && 'TCI I/Q (a program)']
+      .filter(Boolean)
+      .join(' and ');
+    return `${(w.centerHz / 1e6).toFixed(3)} MHz ±${Math.round(w.rate / 2e3)} kHz${users ? `: ${users}` : ''}${w.state === 2 ? ' (tuning)' : ''}`;
+  };
+  const full = ws.length > 0 && windows?.free === 0;
+  return (
+    <div
+      className={`st ${full ? 'warn-text' : ''}`}
+      title={`The radio's ${ws.length || 10} DDCs, ${ws.length ? `${(ws[0]!.rate / 1e3).toFixed(0)} kHz` : '768 kHz'} each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Violet: a TCI program's I/Q (half: shared with this browser's). ${
+        full ? 'All in use: a receiver or pane outside them hears or shows the wideband snapshot until one is free (close a pane, or move a receiver into a band in use).' : ''
+      }`}
+    >
+      <span className="st-l">DDC</span>
+      <span className="ddc-cells" aria-label={`DDCs: ${used} of ${usable} in use`}>
+        {ws.map((w) => (
+          <span
+            key={w.index}
+            className={`cell s${w.state} ${w.tci ? 'tci' : ''} ${w.tci && (w.receiverIds.length || w.viewIds.length) ? 'shared' : ''}`}
+            title={`DDC ${w.index}: ${what(w)}`}
+          />
+        ))}
+      </span>
+      {ws.length > 0 && <span className="st-v">{`${used}/${usable}`}</span>}
+    </div>
+  );
+}
+
+/** TCI: the server's port, on or off for everyone (off disconnects the programs on it). */
+function TciSwitch() {
+  const t = useStore((x) => x.tci);
+  const send = useStore((x) => x.send);
+  const access = useStore((x) => x.access);
+  const catOn = useStore((x) => x.catOn);
+  if (!t) return null;
+  const fault = t.on && !t.listening && !!t.error;
+  const lit = t.on && t.listening;
+  const programs = t.programs === 1 ? '1 program connected' : `${t.programs} programs connected`;
+  const title = !t.available
+    ? 'TCI: the server was started without it (--tci off).'
+    : `TCI ${t.on ? 'on' : 'off'}${lit ? ` (${t.address}, ${programs})` : ''}${fault ? `: ${t.error}` : ''}. Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. They act through the browser serving CAT${
+        catOn ? ' (this one)' : ': turn CAT on in one'
+      }. ${t.on ? 'Turning it off disconnects them.' : 'For every browser.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
+  return (
+    <button
+      className={`btn tcibtn ${lit ? 'on' : ''} ${fault ? 'warn-text' : ''}`}
+      aria-pressed={t.on}
+      disabled={!t.available || access !== 'full'}
+      title={title}
+      onClick={() => send({ case: 'tciSet', value: { on: !t.on } } as never)}
+    >
+      TCI{lit && t.programs > 0 ? <span className="tci-n">{t.programs}</span> : null}
+    </button>
+  );
+}
+
+/** CAT: this browser serves the server's rigctld port (localhost:4532), or not. */
+function CatSwitch() {
+  const on = useStore((x) => x.catOn);
+  const set = useStore((x) => x.set);
+  return (
+    <button
+      className={`btn catbtn ${on ? 'on' : ''}`}
+      aria-pressed={on}
+      title={`CAT ${on ? 'on' : 'off'}: programs such as WSJT-X, fldigi and loggers connect to the server's rigctld port (Hamlib "NET rigctl", localhost:4532) and tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). Only one browser serves CAT: the latest turned on. The server's CAT ports listen only while a browser serves it: off in every browser, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`}
+      onClick={() => {
+        set({ catOn: !on });
+      }}
+    >
+      CAT
+    </button>
+  );
+}

@@ -1,0 +1,112 @@
+# hl2trx: a transceiver for the Hermes-Lite 2
+
+A server that runs next to one or more Hermes-Lite 2 radios with the kiwi-offload TX gateware (`gateware/tx`), and a
+web client that runs in any current browser, on a desktop or a phone. The server is one file with the client built
+in.
+
+- **See the band:** the whole 0–38 MHz from the radio's full-band snapshots, and any number of panes (up to ten), each
+  zoomed on a band from a DDC, with its spectrum, waterfall or both, automatic or manual levels, the band plan along
+  the scale and where the radio may transmit.
+- **Listen:** receivers in USB, LSB, CW, AM, synchronous AM and FM, many at once, each with its passband shown and
+  dragged on the spectrum, its own EQ (parametric or graphic) and AGC, and a mixer (level, pan, mute, solo). Monitoring
+  layouts recall a set of panes, their receivers and the mix.
+- **Transmit:** SSB, AM, FM, CW and data, from the browser's microphone, through an EQ, leveller, compressor, clipper
+  and CESSB, with power, SWR, ALC, compressor and microphone meters, the tune carrier, two-tone test, and every
+  interlock (bands, power, SWR, temperature, time-out, the gateware's own watchdog).
+- **Key it your way:** a push-to-talk button (always in reach on a phone) or the space bar; a lock that latches it
+  for a set time, with a countdown, a tap to release; VOX with threshold, hang time, a pre-trigger lead (the first
+  syllable isn't clipped) and anti-VOX (the speaker's audio doesn't key it); CW from a key, the space bar or text.
+- **PureSignal:** the amplifier's output measured from the radio's own feedback (spectrum, IMD), and corrected:
+  adaptive predistortion learnt from that feedback, with its AM/AM and AM/PM curves shown. On an HL2 into a dummy
+  load, a two-tone's third-order products fell from −32 to −59 dBc.
+- **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read
+  its RF while the HL2 tunes its IF, with its own output pins and a drive ceiling. The power meter and the drive can
+  be trimmed per band against a wattmeter (Radios → Power calibration).
+
+## Run it
+
+```sh
+./hl2trx                      # radios are found by discovery
+./hl2trx --radio 192.168.1.67 # or named (repeat for several); radios can also be added in Radios
+```
+
+Then open http://127.0.0.1:8073 and choose a session (below). The first page click starts the audio (browsers need a
+gesture).
+
+Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--db FILE` (the database, below), `--gain DB` (a fixed
+receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
+page), `--web DIR` (serve the client from a directory, for development).
+
+## Sessions
+
+Everything the page remembers (its layout, receivers, profiles, memories, voice keyer messages, recordings, ...) is
+kept on the server, in a saved session; the browser keeps nothing. When the page loads it lists the sessions: open
+one, or start a new one. Any browser that opens a session looks as it was left, and shares its radio: open yours on
+the laptop and it joins the radio the shack PC is using. Each session is someone's own: two people use two sessions
+(and two radios). The session open is in the page's address, so a reload carries on with it; Switch, in the status
+bar, goes back to the list.
+
+The first time a browser that kept settings itself opens the page, a new session can start from them (they then move
+to the server).
+
+## Settings
+
+Every setting is made in the page. The station's own are in the Radios window: each radio's name, receive only,
+clock reference, calibration, OC pins and filter board, power calibration, transverters and transmit limits (region,
+power, SWR, time-outs, temperatures); adding a radio by address (one discovery doesn't reach) and removing one; and
+the remote-access password.
+
+The server keeps them, with the sessions, in one SQLite database, `hl2trx.db` in the platform's data directory
+(`~/Library/Application Support/hl2trx` on macOS, `~/.local/share/hl2trx` on Linux, `%APPDATA%\hl2trx` on Windows). It
+isn't edited by hand. A `config.toml` from before is imported into a new database once, and renamed
+`config.toml.imported`.
+
+## Remote access
+
+The server listens on localhost only unless told otherwise (`--listen 0.0.0.0:8073`). Localhost is always open: that
+is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`: a page reached through a
+proxy by another name counts as remote). Anyone else signs in with the password set in Radios → Remote access (from
+the server's own machine), or given with `--token` (or the `HL2TRX_TOKEN` environment variable).
+
+Without a password, remote clients may listen but never transmit. Signing in gives the browser a session cookie for
+30 days (until the server restarts, or the password changes); "Sign out" is in the status bar. Behind a reverse proxy
+every client counts as remote. Use TLS (a proxy such as Caddy) for anything beyond your own network.
+
+## Programs: CAT and TCI
+
+Programs on the server's machine control the radio through a browser: the one with **CAT** on in the status bar (the
+latest turned on serves). Its VFOs, mode and transmitter are theirs to change, with the browser's microphone (or a
+virtual audio cable) as the transmit audio.
+
+- **CAT:** rigctld (Hamlib "NET rigctl", `localhost:4532`) for WSJT-X, fldigi and loggers, and the Kenwood TS-2000
+  dialect (`localhost:4533`). The ports listen only while a browser serves CAT: with CAT off in every browser they
+  close and the programs on them are disconnected. A page reloading keeps them open for 10 s.
+- **TCI** (`ws://localhost:40001`): CAT with the receiver's audio, and the program's own audio when it transmits, for
+  JTDX, MSHV, SDC, CW Skimmer and loggers. Also I/Q at 48, 96, 192 or 384 kHz round the DDS, from a receiver of the
+  program's own on the serving browser's radio: it shares a DDC when within one's span, or takes one; the DDC cells
+  in the status bar show TCI's in violet. The **TCI** button switches the port on or off for every browser (off
+  disconnects the programs); signed-in operators only.
+
+`--cat`, `--cat-kenwood` and `--tci` set the addresses, or `off`.
+
+## Build
+
+Needs Rust (stable) and Node 20 or later.
+
+```sh
+cd web && npm ci && npm run build      # the client, built into the server next
+cd ../server && cargo build --release  # target/release/hl2trx
+```
+
+Tests: `cargo test --workspace` in `server`, `npx vitest run` in `web`.
+
+## Packages
+
+`package/package.sh` builds the release archives into `package/out`:
+
+```sh
+package/package.sh macos            # macOS universal (arm64 + x86_64), on a Mac
+package/package.sh linux windows    # Linux x86_64 and arm64, Windows x86_64, in Docker on an x86_64 Linux host
+```
+
+From a Mac the Linux and Windows builds run over SSH on `BUILD_HOST` (the source is copied there).

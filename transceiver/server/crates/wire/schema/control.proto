@@ -1,0 +1,1047 @@
+// Control messages for /ws/rx and /ws/tx (frame type 0x01). The single source for the Rust and TypeScript types.
+// Field numbers follow plans/transceiver-wire.md section 3.3; messages are added as milestones need them, at the
+// numbers reserved for them there.
+syntax = "proto3";
+package hl2trx.v1;
+
+message ClientMessage {
+  uint32 req_id = 1;
+  oneof msg {
+    Hello hello = 2;
+    Ping ping = 3;
+    ViewCreate view_create = 4;
+    ViewUpdate view_update = 5;
+    ViewDelete view_delete = 6;
+    KeyframeRequest keyframe_request = 7;
+    ReceiverCreate receiver_create = 8;
+    ReceiverUpdate receiver_update = 9;
+    ReceiverDelete receiver_delete = 10;
+    AudioSubscribe audio_subscribe = 11;
+    ClientReport client_report = 13;
+    RxGainSet rx_gain_set = 16;
+    Visibility visibility = 14;
+    RadioTake radio_take = 20;
+    RadioRelease radio_release = 22;
+    RadioScan radio_scan = 23;
+    RadioClockSet radio_clock_set = 24;
+    RadioCalibrationSet radio_calibration_set = 25;
+    RadioOcSet radio_oc_set = 29;
+    RadioPowerCalSet radio_power_cal_set = 21;
+    RadioReceiveOnlySet radio_receive_only_set = 50;
+    RadioNameSet radio_name_set = 51;
+    RadioAdd radio_add = 52;
+    RadioRemove radio_remove = 53;
+    RadioLimitsSet radio_limits_set = 54;
+    AccessTokenSet access_token_set = 55;
+    TciSet tci_set = 56;
+    CatState cat_state = 26;
+    CatResult cat_result = 27;
+    // The DX cluster this session follows (spots come as `spot`); an empty host: none.
+    ClusterConfig cluster = 28;
+    // /ws/tx
+    TxSettings tx_settings = 30;
+    Ptt ptt = 31;
+    TxRenew tx_renew = 32;
+    TxClear tx_clear = 33;
+    CwKey cw_key = 34;
+    CwText cw_text = 35;
+    AtuTune atu_tune = 112;
+    TxMonitor tx_monitor = 111;
+    PsControl ps_control = 200;
+  }
+  reserved 36 to 39;
+}
+
+message ServerMessage {
+  uint32 req_id = 1;
+  oneof msg {
+    Welcome welcome = 2;
+    Pong pong = 3;
+    Ack ack = 4;
+    Error error = 5;
+    ViewState view_state = 6;
+    ViewRemoved view_removed = 7;
+    ReceiverState receiver_state = 8;
+    ReceiverRemoved receiver_removed = 9;
+    AudioStreamState audio_stream = 10;
+    DdcWindows ddc_windows = 11;
+    RadioStatus radio_status = 12;
+    SnapshotEnd snapshot_end = 15;
+    RxGainState rx_gain = 16;
+    ServerStatus server_status = 20;
+    RadioList radio_list = 21;
+    RadioBound radio_bound = 22;
+    RadioUnbound radio_unbound = 23;
+    CwDecoded cw_decoded = 24;
+    CatCommand cat_command = 25;
+    Spot spot = 26;
+    ClusterStatus cluster_status = 27;
+    TciStatus tci_status = 28;
+    // /ws/tx
+    TxStatus tx_status = 30;
+    PsState ps_state = 200;
+  }
+}
+
+// CW decoded on a receiver since the last such message (text in order, word spaces included), and the speed it reads.
+message CwDecoded {
+  uint32 receiver_id = 1;
+  string text = 2;
+  float wpm = 3;
+}
+
+message Hello {
+  uint32 protocol_minor = 1;
+  repeated string capabilities = 2;
+  string client = 3;
+  bytes session = 4;
+  string auth_token = 5;
+  uint32 screen_px = 6;
+  // The saved session the page is running (its id): its name is the user, so every page on it shares its radio.
+  string profile = 7;
+}
+
+message Limits {
+  uint32 max_views = 1;
+  uint32 max_width_px = 2;
+  uint32 max_line_rate = 3;
+}
+
+message Welcome {
+  string server = 1;
+  uint32 protocol_minor = 2;
+  repeated string capabilities = 3;
+  bytes session = 4;
+  bool resumed = 5;
+  string user = 6;
+  repeated string permissions = 7;
+  Limits limits = 8;
+  uint64 tick_hz = 9;
+  uint32 lease_ms = 10;
+  uint32 renew_ms = 11;
+}
+
+message Ping { double client_ms = 1; }
+message Pong { double client_ms = 1; int64 server_utc_ns = 2; uint64 tick = 3; }
+message Ack {}
+message SnapshotEnd {}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  INVALID_ARGUMENT = 1;
+  OUT_OF_RANGE = 2;
+  NOT_FOUND = 3;
+  PERMISSION_DENIED = 4;
+  CONFLICT = 5;
+  LIMIT_EXCEEDED = 6;
+  RATE_LIMITED = 7;
+  UNSUPPORTED = 8;
+  NOT_BOUND = 9;
+  NO_FREE_DDC = 10;
+  INTERNAL = 100;
+}
+
+message Error {
+  ErrorCode code = 1;
+  string message = 2;
+  uint32 object_id = 3;
+  bytes detail = 4;
+}
+
+enum Averaging {
+  AVERAGING_UNSPECIFIED = 0;
+  MEAN = 1;
+  PEAK = 2;
+}
+
+enum SourcePref {
+  SOURCE_PREF_UNSPECIFIED = 0;
+  AUTO = 1;
+  SNAPSHOT_ONLY = 2;
+  DDC_ONLY = 3;
+}
+
+// What a view's lines are computed from (also the spectrum line header's source byte).
+enum SpectrumSource {
+  SNAPSHOT = 0;
+  DDC = 1;
+  DDC_NARROW = 2;
+  SNAPSHOT_FALLBACK = 3;
+  TX_MONITOR = 4;
+  LOOPBACK = 5;
+}
+
+enum DbUnit {
+  DB_UNIT_UNSPECIFIED = 0;
+  DBFS = 1;
+  DBM = 2;
+}
+
+message ViewParams {
+  optional double center_hz = 1;
+  optional double span_hz = 2;
+  optional uint32 width_px = 3;
+  optional uint32 line_rate = 4;      // lines per second, 1..30
+  optional uint32 threshold_cdb = 5;  // delta threshold, centi-dB, 50..1000; default 200
+  optional Averaging averaging = 6;
+  optional SourcePref source = 7;
+  optional bool paused = 8;
+  optional uint32 keyframe_ms = 9;    // default 5000
+  optional string band = 10;
+  optional bool pinned = 11;
+  optional string label = 12;
+}
+
+message ViewCreate { uint64 client_ref = 1; ViewParams params = 2; }
+message ViewUpdate { uint32 view_id = 1; ViewParams params = 2; }
+message ViewDelete { uint32 view_id = 1; }
+message ViewRemoved { uint32 view_id = 1; }
+message KeyframeRequest { uint32 view_id = 1; }
+
+message ViewNote { string text = 1; }
+
+message ViewState {
+  uint32 view_id = 1;
+  uint64 client_ref = 2;
+  uint64 revision = 3;
+  ViewParams params = 4;
+  double first_px_hz = 5;
+  double hz_per_px = 6;
+  SpectrumSource source = 7;
+  repeated uint32 windows = 8;
+  uint32 effective_line_rate = 9;
+  uint32 effective_threshold_cdb = 10;
+  double rbw_hz = 11;
+  DbUnit unit = 12;
+  repeated ViewNote notes = 13;
+}
+
+message Visibility { bool visible = 1; repeated uint32 hidden_view_ids = 2; }
+
+message ViewReport {
+  uint32 view_id = 1;
+  uint32 last_seq = 2;
+  uint32 lines_drawn = 3;
+  uint32 desyncs = 4;
+  bool focused = 5;
+}
+
+message ClientReport {
+  uint64 bytes_rx = 1;
+  uint32 msgs_rx = 2;
+  bool visible = 3;
+  float render_fps = 4;
+  repeated ViewReport views = 5;
+  float rtt_ms = 7;
+  float worker_lag_ms = 8;
+}
+
+enum WindowState {
+  WINDOW_STATE_UNSPECIFIED = 0;
+  FREE = 1;
+  TUNING = 2;
+  ACTIVE = 3;
+  RESERVED = 4;
+}
+
+message DdcWindow {
+  uint32 index = 1;
+  WindowState state = 2;
+  double center_hz = 3;
+  double rate = 4;
+  double flat_low_hz = 5;
+  double flat_high_hz = 6;
+  repeated uint32 view_ids = 7;
+  repeated uint32 receiver_ids = 8;
+  // A program's I/Q through TCI uses this DDC (its receivers are not in receiver_ids).
+  bool tci = 9;
+}
+
+message DdcWindows { repeated DdcWindow windows = 1; uint32 free = 2; bool puresignal_reserved = 3; }
+
+enum Availability {
+  AVAILABILITY_UNSPECIFIED = 0;
+  AVAILABLE = 1;
+  IN_USE = 2;
+  BUSY_ELSEWHERE = 3;
+  OFFLINE = 4;
+  UNSUITABLE = 5;
+}
+
+message Holder { string user = 1; int64 since_utc_ns = 2; repeated string from = 3; bool you = 4; }
+
+message RadioInfo {
+  uint32 radio_id = 1;
+  string name = 2;
+  bytes mac = 3;
+  string address = 4;
+  string gateware = 7;
+  uint32 ddc_count = 8;
+  uint32 capabilities = 9;     // bit 0: transmit (and not configured receive-only)
+  Availability availability = 10;
+  Holder holder = 12;
+  string engine_reason = 14;
+  int64 last_seen_utc_ns = 15;
+  bool saved = 16;
+  string clock_in = 17;         // configured: "crystal", "10m" (10 MHz on CL1) or "76.8m" (another HL2's CL2 on CL1)
+  string clock_out = 18;        // configured: "off", "10m" or "76.8m" (CL2's output)
+  // Where this radio may transmit (its TX config's IARU region and country): segments in Hz, sorted. PTT outside
+  // them is refused; the client marks them on the scale.
+  uint32 region = 19;
+  string country = 20;
+  repeated FreqRange tx_bands = 21;
+  double freq_ppb = 22;         // frequency calibration
+  float level_trim_db = 23;     // the S-meter's trim (on top of the AD9866's reference)
+  // The OC pins (the I/O header's open-collector outputs): the filter board ("none" or "n2adr"), its receive
+  // filters ("auto": fit every receiver; "band": the operating band's; "off") and each band's own pins.
+  string filter_board = 24;
+  string oc_rx_filter = 25;
+  repeated BandOc oc_bands = 26;
+  repeated Transverter transverters = 27;
+  repeated BandPowerCal power_cal = 28;
+  bool receive_only = 29;       // marked receive only in its settings (never transmits; capabilities bit 0 clear)
+  TxLimits limits = 30;
+  bool removed = 31;            // removed (still answering discovery): RadioAdd with its address adds it back
+}
+
+// A radio's name, as the pages show it (kept by the server; "": none, the pages show "HL2" and the end of its MAC).
+// Up to 40 characters.
+message RadioNameSet { uint32 radio_id = 1; string name = 2; }
+
+// Mark a radio receive only (kept; every transmitter on it stops and refuses at once), or clear it.
+message RadioReceiveOnlySet { uint32 radio_id = 1; bool on = 2; }
+
+// Add a radio by its IP address (one discovery's broadcast doesn't reach: another subnet, a VPN), or add back one
+// that was removed: it must answer there. Kept, and asked for by address at every scan.
+message RadioAdd { string address = 1; }
+// Remove a radio: its settings are forgotten, and discovery no longer adds it (it is listed as removed while it
+// answers, to add back). Refused while someone is using it.
+message RadioRemove { uint32 radio_id = 1; }
+
+// A radio's transmit limits (the protection the server enforces), as RadioInfo gives them.
+message TxLimits {
+  float max_power_w = 1;       // 0.1–10 W
+  float max_reflected_w = 2;   // 0.05–10 W: the gateware's reflected-power trip
+  float swr_backoff = 3;       // 1.1–10: the drive is reduced above it
+  float swr_trip = 4;          // 1.2–10 (at or above the back-off): TX stops
+  uint32 timeout_s = 5;        // 1–3600: the transmit time-out
+  uint32 tune_timeout_s = 6;   // 1–600: the tune carrier's
+  float temp_warn_c = 7;       // 20–90 °C, at or under the trip
+  float temp_backoff_c = 8;    // 25–90 °C, under the trip: the drive is reduced
+  float temp_trip_c = 9;       // 30–90 °C: TX stops
+  float temp_resume_c = 10;    // 20–90 °C, under the trip: TX allowed again
+}
+// Set them, with the IARU region (1–3) and the country ("" or "GB": national additions) that say where it may
+// transmit. Kept, and applied at once if the radio is running. Out-of-range values are refused, not changed.
+message RadioLimitsSet { uint32 radio_id = 1; uint32 region = 2; string country = 3; TxLimits limits = 4; }
+
+// The password remote clients sign in with (from this machine only); "": none (remote clients may only listen).
+// Kept. Every remote sign-in ends. Refused when the server was started with one (--token or HL2TRX_TOKEN).
+message AccessTokenSet { string token = 1; }
+
+// The server's TCI port on or off (off closes the programs connected); kept. Signed-in operators only.
+message TciSet { bool on = 1; }
+
+// The TCI port: available (the server was started with one), switched on, listening (or why not), its address,
+// and the programs connected.
+message TciStatus {
+  bool available = 1;
+  bool on = 2;
+  bool listening = 3;
+  string address = 4;
+  uint32 programs = 5;
+  string error = 6;
+}
+
+// A band's power calibration ("160m" … "10m", "gen"): the power meter read against a wattmeter (dB added to the
+// standard curve's reading, ±10) and the drive's trim (0 to −20 dB, evening the bands out).
+message BandPowerCal { string band = 1; float meter_db = 2; float drive_db = 3; }
+// The power calibration, complete (a band left out: none), kept per radio and applied at once.
+message RadioPowerCalSet { uint32 radio_id = 1; repeated BandPowerCal bands = 2; }
+
+// A transverter: the IF window on the HL2 (if_hz, width_hz) and the RF at its start; its own OC pins while in use;
+// the 4-bit drive's ceiling (0–15); whether the HL2's PA is in the path.
+message Transverter {
+  string name = 1;
+  double rf_hz = 2;
+  double if_hz = 3;
+  double width_hz = 4;
+  uint32 rx_oc = 5;
+  uint32 tx_oc = 6;
+  uint32 max_drive = 7;
+  bool pa = 8;
+}
+
+// A band's OC pins (bit n = pin n + 1), in place of those worked out; -1: as worked out. band: "160m" … "10m",
+// or "gen" (outside them all).
+// ant_rx, ant_tx: the I/O board's antennas for the band (1–3; 0: the first).
+message BandOc { string band = 1; int32 rx = 2; int32 tx = 3; uint32 ant_rx = 4; uint32 ant_tx = 5; }
+
+message FreqRange { double low_hz = 1; double high_hz = 2; }
+
+message RadioList { repeated RadioInfo radios = 1; bool scanning = 2; }
+
+enum SetupState {
+  SETUP_STATE_UNSPECIFIED = 0;
+  READY = 1;
+  NO_RADIO = 2;
+  NO_USERS = 3;
+}
+
+message ServerStatus {
+  SetupState setup = 1;
+  uint32 active_radios = 2;
+  uint32 max_active_radios = 3;
+  double radio_link_mbps = 4;
+}
+
+message RadioTake { uint32 radio_id = 1; }
+message RadioRelease { uint32 radio_id = 1; }
+message RadioScan {}
+// A radio's clock reference (an admin's choice, saved; applied at once if the radio is running, checked against the
+// host's clock and fallen back from as at start). Refused while another running radio takes its clock from CL2.
+message RadioClockSet { uint32 radio_id = 1; string clock_in = 2; string clock_out = 3; }
+// Frequency calibration (the radio's clock fast by freq_ppb parts per billion; ±100,000) and the S-meter's trim
+// (dB, ±30), kept per radio and applied at once.
+message RadioCalibrationSet { uint32 radio_id = 1; double freq_ppb = 2; float level_trim_db = 3; }
+// The OC pins, kept per radio (with its TX config) and applied at once. bands: complete (a band left out: as
+// worked out).
+// transverters: complete.
+message RadioOcSet { uint32 radio_id = 1; string filter_board = 2; string rx_filter = 3; repeated BandOc bands = 4; repeated Transverter transverters = 5; }
+message RadioBound { uint32 radio_id = 1; uint32 bind_epoch = 2; }
+
+enum UnbindReason {
+  UNBIND_REASON_UNSPECIFIED = 0;
+  RELEASED = 1;
+  SWITCHED = 2;
+  FORCED = 3;
+  RADIO_LOST = 4;
+  SERVER_STOPPING = 5;
+}
+
+message RadioUnbound { UnbindReason reason = 1; string by = 2; string message = 3; uint32 bind_epoch = 4; }
+
+// Receive-side radio health, pushed when it changes (at most a few times a second).
+message RadioStatus {
+  uint32 radio_id = 1;
+  bool streaming = 2;
+  float lna_db = 3;
+  float adc_peak_dbfs = 4;      // the last second's peak
+  uint32 adc_clips = 5;         // clipped samples in the last second
+  uint64 datagrams = 6;
+  uint64 lost = 7;
+  uint64 corrupt = 8;
+  float snapshots_per_s = 9;
+  float stream_mbps = 10;
+  bool receive_only = 11;
+  float temperature_c = 12;     // NaN when not known
+  string clock = 13;            // the ADC clock: "crystal", or "76.8 MHz on CL1: locked" etc.
+  string clock_out = 14;        // CL2's output: "off", "10 MHz", "76.8 MHz"
+  optional double clock_ppm = 15; // an external reference's rate against the server's clock
+}
+
+enum GainMode {
+  GAIN_MODE_UNSPECIFIED = 0;
+  AGC = 1;
+  MANUAL = 2;
+}
+
+enum AgcState {
+  AGC_STATE_UNSPECIFIED = 0;
+  RAISING = 1;
+  HOLDING = 2;
+  CLIPPING = 3;
+  CEILING = 4;
+  PRE_EMPT = 5;
+  AGC_MANUAL = 6;
+  TX_FROZEN = 7;
+}
+
+message AgcSettings {
+  float min_db = 1;
+  float max_db = 2;
+  float target_dbfs = 3;
+  float low_mark_dbfs = 4;
+  float high_mark_dbfs = 5;
+}
+
+// Switch mode, or set the manual gain (-12..48 dB). Manual without a gain keeps the current one; AGC starts from it.
+message RxGainSet { GainMode mode = 1; optional float gain_db = 2; }
+
+message RxGainState {
+  GainMode mode = 1;
+  float gain_db = 2;
+  AgcState agc_state = 3;
+  float ceiling_db = 4;          // NaN when there is no ceiling
+  uint32 ceiling_remaining_s = 5;
+  AgcSettings settings = 6;
+  uint64 changed_tick = 7;
+  string reason = 8;             // why the AGC last changed the gain
+}
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  USB = 1;
+  LSB = 2;
+  CWU = 3;
+  CWL = 4;
+  AM = 5;
+  SAM = 6;
+  FM = 7;
+  IQ = 8;
+}
+
+enum RxAgc {
+  RX_AGC_UNSPECIFIED = 0;
+  RX_AGC_OFF = 1;
+  RX_AGC_FAST = 2;
+  RX_AGC_MEDIUM = 3;
+  RX_AGC_SLOW = 4;
+}
+
+message Agc {
+  RxAgc speed = 1;
+  optional float gain_db = 2;   // the fixed gain while the AGC is off
+  // Over the speed's presets (absent: the preset). Sent back clamped: hang 0..10000 ms, recovery 1..200 dB/s,
+  // target -40..-1 dBFS, threshold (the most gain) 0..120 dB.
+  optional float hang_ms = 3;
+  optional float recovery_db_s = 4;
+  optional float target_db = 5;
+  optional float max_gain_db = 6;
+}
+
+// Receive audio EQ, before the AGC: the same EQ as the transmitter's (parametric or graphic). Off and flat on create.
+message RxEq {
+  reserved 1, 2, 3;
+  bool on = 4;
+  bool graphic = 5;                     // the ten faders at the graphic centres (63 Hz–6.3 kHz), solved for a true response
+  repeated EqBandSetting bands = 6;     // 1..10; parametric by default: a low shelf, four peaks, a high shelf
+}
+
+message ReceiverParams {
+  optional int64 freq_mhz = 1;          // millihertz
+  optional Mode mode = 2;
+  optional int32 low_hz = 3;            // passband, relative to the frequency (CW: to the tone)
+  optional int32 high_hz = 4;
+  optional Agc agc = 5;
+  optional int32 cw_pitch_hz = 7;
+  optional string name = 10;
+  optional Nr nr = 11;                  // noise reduction (absent: unchanged on update, off on create)
+  optional RxEq eq = 12;                // audio EQ (absent: unchanged on update, flat on create)
+  optional Squelch squelch = 13;        // (absent: unchanged on update, off on create)
+  optional NoiseBlanker nb = 14;        // (absent: unchanged on update, off on create)
+  optional Notches notches = 15;        // (absent: unchanged on update, none on create)
+  optional Rit rit = 16;                // (absent: unchanged on update, off on create)
+  optional Apf apf = 17;                // CW's audio peak filter
+  optional SamSideband sam_sideband = 18;
+  optional bool binaural = 19;          // SSB and CW: the audio in one ear, its quadrature in the other
+  optional float ctcss_hz = 20;         // FM: the tone that opens the audio (one of the standard 50; 0: off)
+  optional bool cw_decode = 21;           // CW: decode the signal at the pitch (CwDecoded messages)
+}
+
+// CW's audio peak filter: at the pitch, `width_hz` wide (10..1000), the rest `gain_db` down (0..30).
+message Apf {
+  bool on = 1;
+  float width_hz = 2;
+  float gain_db = 3;
+}
+
+enum SamSideband {
+  SAM_BOTH = 0;
+  SAM_LOWER = 1;
+  SAM_UPPER = 2;
+}
+
+// Receive incremental tuning: while on, the receiver listens `hz` from its frequency (the dial), which is what the
+// transmitter and everything else go by.
+message Rit {
+  bool on = 1;
+  int32 hz = 2;                         // −9999..9999
+}
+
+// Manual notches, at absolute frequencies (they stay on a carrier while the receiver tunes). Each a null with the
+// given −3 dB width, on the receiver's own side of the carrier only; those outside the passband do nothing.
+message Notch {
+  int64 freq_mhz = 1;                   // millihertz
+  uint32 width_hz = 2;                  // −3 dB width, 10..3000 (0: 100)
+  bool on = 3;
+}
+
+message Notches {
+  bool on = 1;                          // all of them (the list is kept while off)
+  repeated Notch list = 2;              // at most 16
+  bool anf = 3;                         // the automatic notch, for carriers that come and go
+}
+
+// The impulse noise blanker, on the window's I/Q ahead of the receiver's filter. Both kinds trigger on a sample's
+// magnitude against its running mean (50 ms) times a threshold set by the level.
+enum NbKind {
+  NB_OFF = 0;
+  NB_GATE = 1;                          // "NB": gates the impulse to zero, with 0.1 ms slews
+  NB_FILL = 2;                          // "NB2": looks ahead for the whole run of impulses (to 25 ms) and fills it
+}
+
+// What NB2 puts where the impulses were.
+enum NbFill {
+  NB_FILL_ZERO = 0;
+  NB_FILL_HOLD_BEFORE = 1;              // the sample before, held
+  NB_FILL_MEAN = 2;                     // the mean of the samples before and after
+  NB_FILL_HOLD_AFTER = 3;               // the sample after, held
+  NB_FILL_INTERPOLATE = 4;              // a straight line between them
+}
+
+message NoiseBlanker {
+  NbKind kind = 1;
+  float level = 2;                      // 0..100, more is more aggressive: the trigger is 100× the mean at 0, 20× at
+                                        // 50, 4× at 100
+  NbFill fill = 3;                      // (NB2 only)
+}
+
+// The SNR squelch: the audio passes while the passband's signal-to-noise ratio is at or over the threshold, and for
+// the hang after; once closed it needs the threshold again (closing takes 3 dB under it). Silence in place of the
+// audio while closed: the meters (SNR among them) go on.
+message Squelch {
+  bool on = 1;
+  float snr_db = 2;                     // the threshold, dB (−10..60)
+  uint32 hang_ms = 3;                   // 0: 500 (50..5000)
+}
+
+enum NrModel {
+  NR_AUTO = 0;                          // CW model for CW modes, voice otherwise
+  NR_VOICE = 1;
+  NR_CW = 2;
+}
+
+message Nr {
+  bool enabled = 1;
+  float strength = 2;                   // 0..1: the mix of the cleaned audio
+  NrModel model = 3;
+}
+
+enum Codec {
+  PCM_S16LE = 0;
+  OPUS = 1;
+}
+
+message AudioSubscribe {
+  uint32 receiver_id = 1;
+  Codec codec = 2;
+  uint32 sample_rate = 3;      // PCM: 12000, 24000 or 48000 (raised if the passband needs it); Opus: 48000
+  uint32 opus_bps = 4;         // 0: by passband (48k up to 3 kHz, 64k up to 6 kHz, 96k beyond); at most 128000
+  bool muted = 6;
+}
+
+message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; }
+message ReceiverUpdate { uint32 receiver_id = 1; ReceiverParams params = 2; uint64 if_revision = 3; }
+message ReceiverDelete { uint32 receiver_id = 1; }
+message ReceiverRemoved { uint32 receiver_id = 1; }
+
+enum ReceiverStatus {
+  RECEIVER_STATUS_UNSPECIFIED = 0;
+  RX_OK = 1;
+  RX_NO_FREE_DDC = 2;
+  RX_HANDOVER = 3;
+  RX_TX_MUTED = 4;
+}
+
+message ReceiverState {
+  uint32 receiver_id = 1;
+  uint64 revision = 2;
+  uint32 cause_req_id = 3;
+  ReceiverParams params = 4;
+  uint32 window = 5;           // DDC index + 1 (0: none)
+  ReceiverStatus status = 6;
+  string owner = 7;
+  uint64 client_ref = 8;
+}
+
+message AudioStreamState {
+  uint32 receiver_id = 1;
+  Codec codec = 2;
+  uint32 sample_rate = 3;
+  uint32 opus_bps = 4;
+  uint32 interval_ms = 5;      // 20
+  uint32 jitter_ms = 6;        // suggested initial jitter buffer
+  uint32 channels = 7;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Transmit (/ws/tx). Mic audio goes as binary frames of type 0x21 with the audio header (16 bytes; receiver 0),
+// 48 kHz mono, PCM s16le or Opus. The PTT lease: while PTT or tune is on, the client sends TxRenew every 100 ms;
+// the server cuts TX when none has come for 600 ms.
+
+enum TxModeKind {
+  TX_USB = 0;
+  TX_LSB = 1;
+  TX_DIGU = 2;                          // SSB with every audio process off (data modes)
+  TX_DIGL = 3;
+  TX_AM = 4;
+  TX_FM = 5;
+  TX_CW = 6;                            // a carrier at the frequency, keyed by CwKey / CwText
+}
+
+enum TxProfile {
+  PROFILE_CUSTOM = 0;                   // keep the current settings
+  PROFILE_FULL = 1;                     // wide, natural, keeps the bottom end
+  PROFILE_DX = 2;                       // narrower, denser: talk power
+  PROFILE_DATA = 3;                     // flat; everything off but the ALC
+  PROFILE_ESSB = 4;                     // eSSB 50 Hz – 4 kHz, full and phat: smile EQ, bass enhancer, heavy clean compression
+  PROFILE_RAGCHEW = 5;                  // the standard 2.9 kHz channel, natural with moderate compression
+  PROFILE_CONTEST = 6;                  // 350 Hz – 2.5 kHz, the most talk power: hard compression, deep clipping
+}
+
+enum EqKind {
+  EQ_PEAK = 0;
+  EQ_LOW_SHELF = 1;
+  EQ_HIGH_SHELF = 2;
+}
+
+// One band of an EQ (receive or transmit). Limits: 20 Hz–12 kHz, ±18 dB, Q 0.3–8.
+message EqBandSetting {
+  float freq_hz = 1;
+  float gain_db = 2;
+  float q = 3;
+  EqKind kind = 4;
+}
+
+// Every stage of the TX audio chain. Absent fields are unchanged.
+message TxAudio {
+  optional float mic_gain_db = 1;
+  optional bool expander_on = 2;
+  optional float expander_threshold_dbfs = 3;
+  optional float expander_ratio = 4;
+  optional float expander_range_db = 5;
+  optional uint32 rotator_sections = 6;
+  optional float rotator_hz = 7;
+  optional float prefilter_hp_hz = 8;    // 0: off
+  optional float prefilter_lp_hz = 9;
+  optional bool eq_on = 10;
+  repeated EqBandSetting eq = 11;        // 1..10 when given (graphic: the ten faders, as peaks at the graphic centres)
+  optional bool leveller_on = 12;
+  optional float leveller_max_gain_db = 13;
+  optional float leveller_decay_ms = 14;
+  optional bool compressor_on = 15;
+  optional float compressor_threshold_dbfs = 16;
+  optional float compressor_ratio = 17;
+  optional float compressor_attack_ms = 18;
+  optional float compressor_release_ms = 19;
+  optional bool clipper_on = 20;
+  optional float clip_db = 21;
+  optional bool cessb = 22;
+  optional float alc_release_ms = 23;
+  optional float am_carrier = 24;
+  optional float fm_deviation_hz = 25;
+  optional float compressor_knee_db = 26;
+  optional bool eq_graphic = 27;         // the EQ as ten faders (solved for a true response) instead of parametric
+  optional bool fm_preemphasis = 28;     // FM: 6 dB/octave, 300 Hz to 3 kHz (0 dB at 1 kHz)
+  optional float fm_ctcss_hz = 29;       // FM: the CTCSS tone sent (one of the standard 50; 0: none)
+  optional Cfc cfc = 30;                 // the multiband compressor and post-EQ (absent: unchanged)
+  // The noise gate, after the mic gain: open above the threshold (dBFS; closes 4 dB under it, after the hold),
+  // turned down by the range (dB, ≤ 0) when closed, falling over the release; the audio delayed by the look-ahead
+  // (≤ 50 ms) so it's open when a word starts. Every audio source goes through it (not in data modes).
+  optional bool gate_on = 31;
+  optional float gate_threshold_dbfs = 32;
+  optional float gate_range_db = 33;
+  optional float gate_hold_ms = 34;
+  optional float gate_release_ms = 35;
+  optional float gate_lookahead_ms = 36;
+  // The de-esser, after the EQ: the "s" band's level (4.5–9 kHz at the mic) over the threshold (dBFS) turns the
+  // voice above the crossover (Hz) down, by up to the range (dB, ≤ 0).
+  optional bool deesser_on = 37;
+  optional float deesser_threshold_dbfs = 38;
+  optional float deesser_range_db = 39;
+  optional float deesser_hz = 40;
+  // The enhancer, after the de-esser: the bass band under bass_hz compressed and added (bass_db: its lift at the
+  // reference level, 0..12 dB); the exciter's harmonics of the band over exciter_hz added (0..100 %).
+  optional bool bass_on = 41;
+  optional float bass_hz = 42;
+  optional float bass_db = 43;
+  optional bool exciter_on = 44;
+  optional float exciter_hz = 45;
+  optional float exciter_pct = 46;
+  // Post gain (0..12 dB): SSB voice driven into the ALC, the final look-ahead limiter, for average power with the
+  // peaks held (its release: alc_release_ms). Not in AM, FM or data modes.
+  optional float post_gain_db = 47;
+}
+
+// The continuous-frequency compressor: each frequency raised by `precomp_db` plus its point's compression (linear
+// between points) but held at a ceiling, then the post-EQ.
+message Cfc {
+  bool on = 1;
+  float precomp_db = 2;                  // 0..16
+  bool post_eq = 3;
+  float post_eq_pre_db = 4;              // ±24
+  repeated CfcPoint points = 5;          // 1..10
+}
+
+message CfcPoint {
+  float hz = 1;
+  float compress_db = 2;                 // 0..16
+  float post_eq_db = 3;                  // ±24
+}
+
+message TxSettings {
+  optional int64 freq_mhz = 1;           // millihertz: the carrier
+  optional TxModeKind mode = 2;
+  optional int32 low_hz = 3;             // passband from the carrier, as audio frequencies (LSB mirrors)
+  optional int32 high_hz = 4;
+  optional TxProfile profile = 5;        // applied first (with the mode), then the fields here
+  optional TxAudio audio = 6;
+  optional float drive_db = 7;           // digital drive, ≤ 0
+  optional uint32 drive4 = 8;            // the radio's drive, 0..15
+  optional bool pa = 9;
+  optional bool loopback = 10;           // no RF: the receivers see the DAC samples
+  optional TestSignal test = 11;         // in place of the mic while PTT is on
+  optional float tune_db = 12;           // the tune carrier's level, dB from full drive (≤ 0)
+  optional CwSettings cw = 13;
+  optional bool rx_mute = 14;            // receivers muted while keyed (never in loopback); default on
+  optional bool ptt_out = 15;            // the PTT output (an amplifier's key) follows TX; default on
+  optional string transverter = 16;      // the transverter in use (its name; "": none): its pins, drive and PA
+}
+
+message CwSettings {
+  float wpm = 1;                         // text speed
+  uint32 hang_ms = 2;                    // break-in delay: TX stays on this long after the last key-up
+  uint32 lead_ms = 3;                    // key events play this long after the client's timestamp
+}
+
+// A key edge (straight key / paddle output), timestamped on the client's own clock (performance.now(), ms): the
+// server plays edges at their spacing, `lead_ms` late, so network jitter never reaches the air.
+message CwKey { bool down = 1; double client_ms = 2; }
+// Text to send at the set speed (prosigns in angle brackets: <AR>); `stop` drops whatever is still queued.
+message CwText { string text = 1; bool stop = 2; }
+
+// A test signal: one tone, or two (for intermodulation), at a peak level; by default straight to the modulator
+// (every audio process off, the passband and ALC kept), or through the whole audio chain.
+message TestSignal {
+  bool on = 1;
+  float f1_hz = 2;
+  float f2_hz = 3;                       // 0: one tone
+  float level_dbfs = 4;                  // the peak of the sum, dB from full drive (0 = full PEP)
+  bool processed = 5;                    // through the audio chain (EQ, compressor, clipper ...)
+}
+
+message Ptt {
+  bool on = 1;
+  bool tune = 2;                         // a carrier instead of the mic
+}
+
+message TxRenew {}
+message TxClear {}
+
+message TxStatus {
+  bool can_transmit = 1;                 // a radio is bound and may transmit
+  string refused = 2;                    // why PTT would be refused now ("" if it wouldn't)
+  bool ptt = 3;
+  bool tune = 4;
+  bool keyed = 5;                        // RF may be on (the radio's state)
+  string radio_state = 6;
+  repeated string faults = 7;
+  string reason = 8;                     // why TX stopped or was refused last
+  string warning = 9;
+  float fwd_w = 10;                      // uncalibrated (standard HL2 curve)
+  float rev_w = 11;
+  optional float swr = 12;
+  float temp_c = 13;
+  float current_a = 14;
+  float backoff_db = 15;
+  float keyed_s = 16;
+  TxSettings settings = 17;              // complete: what the transmitter uses
+  uint32 filter_oc = 18;
+  uint64 starved = 19;                   // mic samples that arrived late this over (silence sent)
+  float mic_dbfs = 20;                   // after the mic gain
+  float expander_db = 21;
+  float leveller_db = 22;
+  float compressor_db = 23;
+  float clip_db = 24;
+  float alc_db = 25;
+  float out_dbfs = 26;
+  float mic_rx_dbfs = 27;                // as received by the server, before the gain
+  uint32 lease_ms = 28;                  // the lease the server enforces
+  uint32 timeout_s = 29;                 // this over's time-out (tune has its own), s
+  uint32 cw_pending = 30;                // CW text characters still to send
+  bool monitor = 31;                     // processed TX audio is being sent (0x22)
+  bool rehearse = 32;                    // the chain runs on the mic without keying
+  // The radio's TX config limits, for the meters' scales: power ceiling (W), SWR back-off and trip points.
+  float max_power_w = 33;
+  float swr_backoff = 34;
+  float swr_trip = 35;
+  float cfc_db = 36;                     // the CFC's boost over the voice's loud parts, dB
+  uint32 rx_oc = 37;                     // the receive OC pins (filter_oc: transmit's)
+  bool atu_busy = 38;                    // an ATU tune is under way
+  string atu = 39;                       // what it's doing, or what the last one came to
+  IoBoard io_board = 40;                 // the HL2 I/O board, if one is fitted
+  string transverter = 41;               // the transverter in use (its frequency in its IF window), or ""
+  // The noise gate this block: its detector's level (dBFS, after the mic gain), its deepest gain (dB), open at all.
+  float gate_dbfs = 42;
+  float gate_db = 43;
+  bool gate_open = 44;
+  float eq_dbfs = 45;                    // peak after the EQ
+  float deesser_db = 46;                 // the de-esser's cut (≤ 0)
+  float bass_db = 47;                    // the bass enhancer's lift of the bass band (≥ 0)
+  float exciter_dbfs = 48;               // the exciter's added harmonics, peak
+}
+
+// The HL2 I/O board: version, firmware, its input pins, its tuner's state and fault code (0: none).
+message IoBoard { uint32 version = 1; string firmware = 2; uint32 inputs = 3; uint32 tuner = 4; uint32 fault = 5; }
+
+// Tune the antenna tuner (the I/O board's if fitted, else an AH-4 on the ATU port): the carrier at the tune
+// power while the tuner asks for it; off stops it.
+message AtuTune { bool on = 1; }
+
+// The TX monitor: the processed transmit audio (before PureSignal) as 0x22 frames on /ws/tx, while transmitting
+// or rehearsing; rehearse runs the mic (or the test signal) through the chain without keying the radio.
+message TxMonitor {
+  bool audio = 1;
+  bool rehearse = 2;
+}
+
+// The PureSignal panel (/ws/tx). Measuring only so far: the transmitted signal as the ADC sees it during key-down,
+// from a receiver tap at the TX frequency (it shares a DDC window with a receiver there, or takes one).
+message PsControl {
+  bool monitor = 1;                      // measure while transmitting
+  bool correct = 2;                      // and correct (adaptive predistortion): needs monitor
+  bool reset = 3;                        // forget the correction learnt so far (and the one kept for this band)
+  bool auto_feedback = 4;                // keep the feedback level in range by the TX-time LNA gain
+}
+
+enum PsCorrection {
+  PS_OFF = 0;
+  PS_COLLECTING = 1;                     // learning, nothing applied yet
+  PS_CORRECTING = 2;                     // applied, still learning
+  PS_FROZEN = 3;                         // applied, not learning (the feedback is out of range: see note)
+}
+
+message PsState {
+  bool monitor = 1;
+  bool measuring = 2;                    // keyed, and the tap has a window
+  uint32 blocks = 3;                     // FFT blocks averaged this over
+  float feedback_dbfs = 4;               // the ADC's peak during key-down (good: about −20 to −3)
+  float span_hz = 5;                     // the spectrum covers ±span_hz of the carrier
+  repeated float spectrum_db = 6;        // dB relative to its peak, low to high frequency
+  optional float imd3_dbc = 7;           // two-tone test: each order's worse product, dB relative to one tone
+  optional float imd5_dbc = 8;
+  optional float imd7_dbc = 9;
+  optional float tone_balance_db = 10;
+  string note = 11;                      // why not measuring, when not
+  PsCorrection correction = 12;
+  uint32 updates = 13;                   // correction updates since it was reset
+  repeated float am_am = 14;             // the amplifier's AM/AM: output over input amplitude (normalised), 48 bins
+                                         // over input 0..1 of full scale; < 0 where there was no data
+  repeated float am_pm_deg = 15;         // its AM/PM, degrees (NaN-free: 0 where no data; see am_am)
+  repeated float correction_db = 16;     // the correction's gain at each input amplitude, dB
+  repeated float correction_deg = 17;    // and its phase, degrees
+  float residual_db = 18;                // how well the fitted inverse explains the data (lower is better)
+  float peak = 19;                       // the highest input amplitude reached (0..1 of full scale)
+  int32 tx_lna_db = 20;                  // the TX-time LNA gain (the feedback's level)
+  bool auto_feedback = 21;
+  string kept = 22;                      // the correction kept for this band: when, and how many updates; or ""
+}
+
+// CAT (the server's rigctld port): the browser that serves it says what the radio is doing, the server relays the
+// programs' changes to it and the browser carries them out (as its own controls would: the PTT lease, the
+// protections and the VFO rules stay the browser's).
+message CatState {
+  // This browser serves CAT (the latest to say so does); off: it stops.
+  bool on = 1;
+  // VFO A (the receive VFO) and the transmit VFO (B while split), Hz, with their Hamlib mode and passband (Hz).
+  uint64 rx_hz = 2;
+  string rx_mode = 3;
+  uint32 rx_passband = 4;
+  bool split = 5;
+  uint64 tx_hz = 6;
+  string tx_mode = 7;
+  uint32 tx_passband = 8;
+  bool ptt = 9;
+  int32 rit_hz = 10;
+  int32 xit_hz = 11;
+  // The S-meter over S9 (dB), the forward power (W) and SWR while transmitting; NaN: none.
+  float strength_db = 12;
+  float power_w = 13;
+  float swr = 14;
+  // Whether the transmitter can be keyed from CAT now (a radio that transmits, the microphone on for voice).
+  bool can_ptt = 15;
+  // The receive VFO's receiver (TCI streams its audio) and passband edges (Hz from the dial).
+  uint32 rx_id = 16;
+  int32 rx_low_hz = 17;
+  int32 rx_high_hz = 18;
+  // Whether the transmitter can be keyed with the program's own audio (TCI): a radio that transmits, not CW.
+  bool can_tx = 19;
+  // The tune carrier is on.
+  bool tune = 20;
+}
+
+message CatCommand {
+  uint32 id = 1;
+  oneof op {
+    // Tune a VFO (tx: the transmit VFO, which turns split on).
+    CatFreq freq = 2;
+    CatMode mode = 3;
+    bool ptt = 4;
+    bool split = 5;
+    int32 rit_hz = 6;
+    int32 xit_hz = 7;
+    // PTT with the program's audio (TCI) in place of the microphone.
+    bool tci_ptt = 8;
+    // The receive VFO's passband edges.
+    CatFilter filter = 9;
+    bool tune = 10;
+    // A program's spot (TCI) for the panadapter.
+    Spot spot = 11;
+  }
+}
+
+message CatFilter {
+  int32 low_hz = 1;
+  int32 high_hz = 2;
+}
+
+message CatFreq {
+  bool tx = 1;
+  uint64 hz = 2;
+}
+
+message CatMode {
+  bool tx = 1;
+  // A Hamlib mode name (USB, LSB, CW, CWR, AM, AMS, FM, PKTUSB, PKTLSB) and passband (Hz; 0: keep it).
+  string mode = 2;
+  uint32 passband = 3;
+}
+
+// The browser's answer: 0 done, else a Hamlib error code (negative) and why.
+message CatResult {
+  uint32 id = 1;
+  int32 code = 2;
+  string why = 3;
+}
+
+// A station spotted: a DX cluster's, a program's (TCI) or another source's.
+message Spot {
+  // "cluster", "tci" (and in the browser, "pota", "psk").
+  string source = 1;
+  string call = 2;
+  uint64 hz = 3;
+  // The mode, if the spot says (upper case: CW, SSB, FT8, ...).
+  string mode = 4;
+  string comment = 5;
+  string spotter = 6;
+  // When it was spotted (Unix ms).
+  int64 time_ms = 7;
+  // A program's colour for it (ARGB; 0: the source's).
+  uint32 argb = 8;
+  // This call's spot goes (an empty call: all of the source's).
+  bool remove = 9;
+}
+
+message ClusterConfig {
+  string host = 1;
+  uint32 port = 2;
+  // The callsign to log in with.
+  string call = 3;
+}
+
+message ClusterStatus {
+  // "connecting", "connected", "closed" (with why), "off".
+  string state = 1;
+  string text = 2;
+}

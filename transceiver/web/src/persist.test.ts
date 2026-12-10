@@ -1,0 +1,383 @@
+// Every setting is remembered: this test fails when one isn't, including ones added later.
+//
+//  1. Each module that keeps settings round-trips a value with every field away from its default.
+//  2. No code keeps anything in storage except those modules (a new setting kept some other way fails here).
+//  3. Every piece of component state (useState in ui/) and every field of the store is accounted for: kept (and
+//     loaded from where it's kept), or not a setting, with the reason. Something new fails until it's one of those.
+// The single-value settings are tested in engine/prefs.test.ts, the receivers in engine/kept.test.ts and the
+// transmitter in engine/txkept.test.ts, each by enumerating what they hold.
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mem = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => mem.get(k) ?? null,
+  setItem: (k: string, v: string) => void mem.set(k, String(v)),
+  removeItem: (k: string) => void mem.delete(k),
+  clear: () => mem.clear(),
+  key: (i: number) => [...mem.keys()][i] ?? null,
+  get length() {
+    return mem.size;
+  },
+});
+beforeEach(() => mem.clear());
+
+/** The source, as text, by path from src/ (e.g. "ui/App.tsx"). */
+const FILES: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob<string>(['./**/*.ts', './**/*.tsx'], { query: '?raw', import: 'default', eager: true })).map(([k, v]) => [k.slice(2), v]),
+);
+const read = (f: string) => {
+  const s = FILES[f];
+  if (s === undefined) throw new Error(`no such file: ${f}`);
+  return s;
+};
+
+/** A value with every field different from the defaults, and the defaults: each field is checked to differ. */
+function allDiffer(sample: object, defaults: object, what: string) {
+  for (const k of Object.keys(defaults)) {
+    expect((sample as Record<string, unknown>)[k], `${what}.${k}: the sample must differ from the default`).not.toEqual((defaults as Record<string, unknown>)[k]);
+  }
+}
+
+// 1. The modules that keep a structure of settings, each round-tripped here or in its own tests (named).
+// (`test`: its own test file, which must call these to save and load)
+const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: () => Promise<void> }> = {
+  'engine/prefs.ts': { test: 'engine/prefs.test.ts', calls: ['P.put(', 'P.get('] },
+  'engine/kept.ts': { test: 'engine/kept.test.ts', calls: ['S.save(', 'S.load('] },
+  'engine/txkept.ts': { test: 'engine/txkept.test.ts', calls: ['K.save(', 'K.load('] },
+  'engine/bandplan.ts': { test: 'engine/bandplan.test.ts', calls: ['bp.save(', 'bp.load('] },
+  'engine/keys.ts': { test: 'engine/keys.test.ts', calls: ['K.save(', 'K.load('] },
+  'engine/panes.ts': { test: 'engine/panes.test.ts', calls: ['panes.saveLayout(', 'panes.loadLayout('] },
+  'engine/repeater.ts': { test: 'engine/repeater.test.ts', calls: ['R.save(', 'R.load('] },
+  'engine/txprofiles.ts': { test: 'engine/txprofiles.test.ts', calls: ['P.save(', 'P.load('] },
+  'engine/driveband.ts': { test: 'engine/driveband.test.ts', calls: ['DB.save(', 'DB.load('] },
+  'engine/dock.ts': { test: 'engine/dock.test.ts', calls: ['save(s, l)', 'load(s)'] },
+  'engine/monitors.ts': { test: 'engine/monitors.test.ts', calls: ['mon.save(', 'mon.load('] },
+  'engine/memories.ts': { test: 'engine/memories.test.ts', calls: ['save(s, ', 'load(s)'] },
+  'engine/bandstack.ts': {
+    roundTrip: async () => {
+      const B = await import('./engine/bandstack');
+      expect(B.load()).toEqual({});
+      const s = { '20m': { regs: [{ hz: 14_025_000, mode: 3, lowHz: -250, highHz: 250 }, { hz: 14_230_000, mode: 2, lowHz: 100, highHz: 2800 }], i: 1 } };
+      B.save(s);
+      expect(B.load()).toEqual(s);
+    },
+  },
+  'engine/controllers.ts': {
+    roundTrip: async () => {
+      const C = await import('./engine/controllers');
+      const d = C.load();
+      const s = { midi: true, bindings: [{ input: 'midi:dev:cc7', name: 'Knob 7', kind: 'knob', target: { t: 'volume' } }] } as unknown as ReturnType<typeof C.load>;
+      allDiffer(s, d, 'controllers');
+      C.save(s);
+      expect(C.load()).toEqual(s);
+    },
+  },
+  'engine/cwmem.ts': {
+    roundTrip: async () => {
+      const M = await import('./engine/cwmem');
+      const d = M.load();
+      const s = { list: d.list.map((m, i) => ({ label: `L${i}`, text: `TEXT ${i}` })), nr: 42, rst: '579', cut: !d.cut };
+      allDiffer(s, d, 'cwmem');
+      M.save(s);
+      expect(M.load()).toEqual(s);
+    },
+  },
+  'engine/devices.ts': {
+    roundTrip: async () => {
+      const D = await import('./engine/devices');
+      const d = D.load();
+      const s = { input: 'mic-2', output: 'speaker-3' };
+      allDiffer(s, d, 'devices');
+      D.save(s);
+      expect(D.load()).toEqual(s);
+    },
+  },
+  'engine/keyer.ts': {
+    roundTrip: async () => {
+      const K = await import('./engine/keyer');
+      const d = K.loadSettings();
+      const s = { mode: d.mode === 'iambicA' ? 'iambicB' : 'iambicA', weight: d.weight === 60 ? 40 : 60, reverse: !d.reverse, autoSpace: !d.autoSpace, ctrlPaddles: !d.ctrlPaddles } as typeof d;
+      allDiffer(s, d, 'keyer');
+      K.saveSettings(s);
+      expect(K.loadSettings()).toEqual(s);
+    },
+  },
+  'engine/spots.ts': {
+    roundTrip: async () => {
+      const S = await import('./engine/spots');
+      const d = S.loadCfg();
+      const s = { cluster: !d.cluster, host: 'dx.example.net:7300', pota: !d.pota, psk: !d.psk, tci: !d.tci, labels: !d.labels };
+      allDiffer(s, d, 'spot settings');
+      S.saveCfg(s);
+      expect(S.loadCfg()).toEqual(s);
+    },
+  },
+  'engine/tuning.ts': {
+    roundTrip: async () => {
+      const T = await import('./engine/tuning');
+      const d = T.loadSteps();
+      const pick = (v: number) => T.STEPS.find((x) => x !== v)!;
+      const s = Object.fromEntries(Object.entries(d).map(([k, v]) => [k, pick(v)])) as typeof d;
+      allDiffer(s, d, 'tuning steps');
+      T.saveSteps(s);
+      expect(T.loadSteps()).toEqual(s);
+    },
+  },
+  'engine/station.ts': {
+    roundTrip: async () => {
+      const S = await import('./engine/station');
+      const d = S.loadStation();
+      const s = { call: 'M9PSY/P', locator: 'IO75tv' };
+      allDiffer(s, d, 'station');
+      S.saveStation(s);
+      expect(S.loadStation()).toEqual(s);
+    },
+  },
+};
+
+/** Storage that isn't a setting. */
+const NOT_SETTINGS: Record<string, string> = {
+  'wire/socket.ts': 'the session id the server gave this browser',
+};
+
+function sources(): string[] {
+  return Object.keys(FILES).filter((f) => !/\.test\.tsx?$/.test(f) && !f.startsWith('test/') && !f.includes('/gen/'));
+}
+
+describe('every setting is remembered', () => {
+  it.each(Object.entries(MODULES))('%s keeps what it is given', async (file, how) => {
+    if ('test' in how) {
+      const t = read(how.test);
+      for (const c of how.calls) expect(t, `${how.test} must save and load what ${file} keeps (${c})`).toContain(c);
+    } else await how.roundTrip();
+  });
+
+  it('nothing is kept in storage except by those modules', () => {
+    const direct = sources().filter((f) => /localStorage\.(getItem|setItem|removeItem)\(/.test(read(f)));
+    for (const f of direct) {
+      expect(f in MODULES || f in NOT_SETTINGS, `${f} keeps something in storage itself: use engine/prefs.ts (a single value), or a module listed in persist.test.ts with a round-trip test`).toBe(true);
+    }
+  });
+
+  // 3. Component state: kept (and loaded from there), or not a setting.
+  const STATE: Record<string, string> = {
+    // kept: "prefs:<name>" (loaded with P.get), "module:<what>" (loaded by its module)
+    'App.tsx:tab': 'prefs:sheetTab',
+    'CwMemories.tsx:mem': 'module:cwmem',
+    'CwMemories.tsx:station': 'module:station',
+    'Monitors.tsx:list': 'module:monitors',
+    'Receiver.tsx:list': 'module:memories',
+    'Recordings.tsx:withTx': 'prefs:recTx',
+    'Spots.tsx:call': 'module:station',
+    'Spots.tsx:scope': 'prefs:spotScope',
+    'Transmit.tsx:codec': 'prefs:micCodec',
+    'Transmit.tsx:keyerSet': 'module:keyer',
+    'Transmit.tsx:lockOn': 'prefs:pttLock',
+    'Transmit.tsx:lockS': 'prefs:pttLockS',
+    'Transmit.tsx:monDb': 'prefs:monitorDb',
+    'Transmit.tsx:monOn': 'prefs:monitorOn',
+    'Transmit.tsx:profiles': 'module:txprofiles',
+    'Transmit.tsx:bandsTick': 'runtime: a redraw when the drive per band changes (kept by driveband)',
+    'Transmit.tsx:psAuto': 'prefs:psAuto',
+    'Transmit.tsx:psCorrect': 'prefs:psCorrect',
+    'Transmit.tsx:psOn': 'prefs:psOn',
+    'Transmit.tsx:shift': 'module:repeater',
+    'Transmit.tsx:sidetoneDb': 'prefs:sidetoneDb',
+    'Transmit.tsx:splitUp': 'prefs:splitUpKhz',
+    'Transmit.tsx:vox': 'prefs:vox',
+    'Transmit.tsx:xit': 'prefs:xit',
+    'Transmit.tsx:profile': 'module:txkept (with each kind of mode)',
+    'Transmit.tsx:named': 'module:txkept (with each kind of mode)',
+    'VoiceKeyer.tsx:opts': 'prefs:voiceKeyer',
+    'VoiceKeyer.tsx:msgs': 'module:voicekeyer (the recordings, in the browser’s database)',
+    // not settings
+    'App.tsx:geom': 'runtime: the pane’s view as drawn (kept in the layout by panes)',
+    'App.tsx:menu': 'runtime: a menu open',
+    'App.tsx:ovH': 'runtime: the overview’s height while its edge is dragged (kept by dock on release)',
+    'App.tsx:phone': 'runtime: the screen’s size',
+    'BandPlan.tsx:draft': 'runtime: the editor’s unsaved edits (saved by bandplan)',
+    'BandPlan.tsx:error': 'runtime: a message',
+    'Controllers.tsx:err': 'runtime: a message',
+    'Controllers.tsx:pick': 'runtime: learning a control',
+    'CwMemories.tsx:call': 'runtime: the other station’s call, for this QSO',
+    'CwMemories.tsx:editing': 'runtime: the editor open',
+    'Devices.tsx:err': 'runtime: a message',
+    'Devices.tsx:l': 'runtime: the devices there are',
+    'Devices.tsx:open': 'runtime: the dialog open',
+    'Dock.tsx:open': 'runtime: the menu open',
+    'Dock.tsx:w': 'runtime: a side’s width while dragged (kept by dock on release)',
+    'EqEditor.tsx:sel': 'runtime: the band being edited',
+    'EqEditor.tsx:text': 'runtime: a value being typed',
+    'Gain.tsx:drag': 'runtime: the slider while dragged (the gain is kept with the station)',
+    'Gain.tsx:lit': 'runtime: a flash',
+    'Keys.tsx:rec': 'runtime: waiting for a key',
+    'Monitors.tsx:name': 'runtime: a name being typed',
+    'Monitors.tsx:open': 'runtime: the menu open',
+    'Monitors.tsx:armed': 'runtime: the reset waiting for its second click',
+    'Offset.tsx:': 'runtime: a redraw',
+    'Offset.tsx:edit': 'runtime: a value being typed',
+    'Radios.tsx:asking': 'runtime: clearing receive only waiting for its second click (the mark is kept on the server)',
+    'Radios.tsx:edit': 'runtime: a name being typed (kept on the server)',
+    'Radios.tsx:v': 'runtime: transmit limits being edited (saved to the server)',
+    'Radios.tsx:addr': 'runtime: an address being typed',
+    'Radios.tsx:pw': 'runtime: whether the server has a remote-access password (asked of it)',
+    'Radios.tsx:next': 'runtime: a password being typed (never kept here)',
+    'Radios.tsx:show': 'runtime: showing the password being typed',
+    'Radios.tsx:gen': 'runtime: the calibration generator’s level, for this run',
+    'Radios.tsx:list': 'runtime: the transverter editor’s rows (saved to the server’s config)',
+    'Radios.tsx:meter': 'runtime: a reading being typed',
+    'Radios.tsx:note': 'runtime: a message',
+    'Radios.tsx:ppb': 'runtime: a value being typed (saved to the server’s config)',
+    'Radios.tsx:run': 'runtime: a calibration running',
+    'Radios.tsx:trim': 'runtime: a value being typed (saved to the server’s config)',
+    'Receiver.tsx:': 'runtime: a redraw',
+    'Receiver.tsx:edit': 'runtime: a frequency being typed',
+    'Receiver.tsx:naming': 'runtime: a memory being named',
+    'Recordings.tsx:err': 'runtime: a message',
+    'Recordings.tsx:list': 'runtime: the recordings there are',
+    'Recordings.tsx:now': 'runtime: the clock',
+    'Recordings.tsx:playing': 'runtime: playback',
+    'Start.tsx:busy': 'runtime: signing in, or opening a session',
+    'Start.tsx:error': 'runtime: a message',
+    'Start.tsx:failed': 'runtime: a message',
+    'Start.tsx:info': 'runtime: the server’s answer',
+    'Start.tsx:token': 'runtime: the password being typed (never kept)',
+    'Start.tsx:list': 'runtime: the saved sessions, from the server',
+    'Start.tsx:name': 'runtime: a new session’s name being typed',
+    'Start.tsx:old': 'runtime: the settings this browser kept before the server kept them (brought into a session)',
+    'Start.tsx:bringOld': 'runtime: whether a new session starts from them',
+    'Start.tsx:renaming': 'runtime: a session being renamed (its name is kept on the server)',
+    'Start.tsx:deleting': 'runtime: removing a session waiting for its second click',
+    'Spots.tsx:host': 'runtime: the cluster address being typed (kept by spots when applied)',
+    'Spots.tsx:now': 'runtime: the clock',
+    'Toast.tsx:shown': 'runtime: a notice showing',
+    'Transmit.tsx:catKey': 'runtime: a program keying',
+    'Transmit.tsx:connected': 'runtime: the connection',
+    'Transmit.tsx:cwDown': 'runtime: the key down',
+    'Transmit.tsx:cwText': 'runtime: text being typed to send',
+    'Transmit.tsx:data': 'runtime: follows the profile',
+    'Transmit.tsx:error': 'runtime: a message',
+    'Transmit.tsx:hold': 'runtime: PTT held',
+    'Transmit.tsx:latchUntil': 'runtime: a latched over’s end',
+    'Transmit.tsx:lockCustom': 'runtime: the lock time’s editor open',
+    'Transmit.tsx:micLevel': 'runtime: the meter',
+    'Transmit.tsx:micOn': 'runtime: the microphone never opens by itself',
+    'Transmit.tsx:mox': 'runtime: transmitting (never on by itself)',
+    'Transmit.tsx:nowMs': 'runtime: the clock',
+    'Transmit.tsx:paddles': 'runtime: the paddles pressed',
+    'Transmit.tsx:profName': 'runtime: a profile name being typed',
+    'Transmit.tsx:ps': 'runtime: PureSignal’s measurement',
+    'Transmit.tsx:rehearse': 'runtime: a rehearsal (never on by itself)',
+    'Transmit.tsx:rehTone': 'runtime: the rehearsal tone',
+    'Transmit.tsx:status': 'runtime: the server’s report',
+    'Transmit.tsx:tones': 'runtime: transmitting the test signal (never on by itself)',
+    'Transmit.tsx:tune': 'runtime: tuning (never on by itself)',
+    'Transmit.tsx:vkKeyed': 'runtime: the voice keyer transmitting',
+    'Transmit.tsx:vkSlot': 'runtime: where the voice keyer’s panel goes',
+    'Transmit.tsx:voxKeyed': 'runtime: VOX keyed',
+    'Transmit.tsx:gateLocal': "runtime: the page's gate detector, for the meter",
+    'VoiceKeyer.tsx:playing': 'runtime: playback',
+    'VoiceKeyer.tsx:recording': 'runtime: a recording being made',
+  };
+
+  it('every piece of component state is kept, or says why it isn’t', () => {
+    const found = new Map<string, string>();
+    for (const p of Object.keys(FILES).filter((x) => /^ui\/[^/]+\.tsx$/.test(x))) {
+      const f = p.slice(3);
+      const s = read(p);
+      for (const m of s.matchAll(/const \[(\w*)(?:, \w+)?\] = useState\b[^(]*\(([^;]*)/g)) found.set(`${f}:${m[1]}`, m[2]!);
+    }
+    for (const [k, init] of found) {
+      const how = STATE[k];
+      expect(how, `${k}: is it a setting? Keep it (engine/prefs.ts, loaded with P.get) and list it here as "prefs:<name>", or list it here as "runtime: <why it isn't kept>"`).toBeDefined();
+      if (how!.startsWith('prefs:')) {
+        const n = how!.slice(6);
+        expect(init, `${k} must be loaded with P.get('${n}')`).toContain(`P.get('${n}')`);
+        expect(read(`ui/${k.split(':')[0]}`), `${k} must be saved when it changes, with P.put('${n}', …)`).toContain(`P.put('${n}'`);
+      }
+    }
+    for (const k of Object.keys(STATE)) expect(found.has(k), `${k} is listed here but no longer exists: remove it`).toBe(true);
+  });
+
+  it('every field of the store is kept, or says why it isn’t', async () => {
+    const { useStore, STORE_PREFS } = await import('./store');
+    const STORE: Record<string, string> = {
+      volume: 'prefs',
+      lineRate: 'prefs',
+      codec: 'prefs',
+      meterStyle: 'prefs',
+      wheel: 'prefs',
+      catOn: 'prefs',
+      xvtr: 'prefs',
+      receivers: 'kept with the station (engine/kept.ts): every receiver setting',
+      mix: 'kept with the station',
+      locked: 'kept with the station',
+      selectedRx: 'kept with the station',
+      txRx: 'kept with the station',
+      track: 'kept with the station',
+      rxGain: 'kept with the station (the radio’s RF gain)',
+      bandPlan: 'kept by bandplan',
+      layout: 'kept by panes',
+      steps: 'kept by tuning',
+      keymap: 'kept by keys',
+      spotCfg: 'kept by spots',
+      devices: 'kept by devices',
+      ctl: 'kept by controllers',
+      connected: 'runtime',
+      welcome: 'runtime',
+      radio: 'runtime',
+      radios: 'runtime: the server’s list',
+      scanning: 'runtime',
+      bound: 'runtime: the radio held (the last one is a pref, lastRadio)',
+      pickerOpen: 'runtime',
+      status: 'runtime',
+      bandPlanOpen: 'runtime',
+      streams: 'runtime',
+      signal: 'runtime',
+      nrLoad: 'runtime',
+      snr: 'runtime',
+      audioOn: 'runtime: browsers need a click first',
+      buffered: 'runtime',
+      send: 'runtime',
+      rxAudio: 'runtime',
+      access: 'runtime',
+      auth: 'runtime',
+      savedSession: 'runtime: the saved session chosen on the start page (it holds every setting)',
+      savedError: 'runtime: a message',
+      windows: 'runtime',
+      view: 'runtime',
+      cursor: 'runtime',
+      linkKbps: 'runtime',
+      desyncs: 'runtime',
+      error: 'runtime',
+      notice: 'runtime',
+      keysOpen: 'runtime',
+      carrier: 'runtime',
+      cwText: 'runtime: decoded text',
+      spots: 'runtime: spots heard',
+      clusterStatus: 'runtime',
+      tci: 'runtime: the server\'s',
+      spotErr: 'runtime',
+      spotsOpen: 'runtime',
+      ctlLast: 'runtime',
+      ctlDevices: 'runtime',
+      ctlOpen: 'runtime',
+      recording: 'runtime',
+      recOpen: 'runtime',
+      recListVersion: 'runtime',
+      ocNow: 'runtime: the radio’s pins now',
+      tx: 'runtime: the transmitter now',
+      txEdge: 'runtime',
+      set: 'runtime',
+    };
+    const fields = Object.keys(useStore.getState());
+    for (const f of fields) expect(STORE[f], `the store's ${f}: is it a setting? Keep it and say how here, or "runtime"`).toBeDefined();
+    for (const f of Object.keys(STORE)) expect(fields, `${f} is listed here but no longer in the store`).toContain(f);
+    for (const f of fields.filter((x) => STORE[x] === 'prefs')) expect(STORE_PREFS as readonly string[], `${f} must be in STORE_PREFS`).toContain(f);
+    // and kept as it changes
+    const { get } = await import('./engine/prefs');
+    useStore.getState().set({ lineRate: 25, volume: 0.35, codec: 'pcm24', meterStyle: 'analog', wheel: 'tune', catOn: true, xvtr: '2m' });
+    for (const f of STORE_PREFS) expect(get(f), `${f} wasn't kept when it changed`).toEqual(useStore.getState()[f]);
+  });
+});

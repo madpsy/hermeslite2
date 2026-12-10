@@ -185,6 +185,15 @@ Every 10 minutes the driver logs how often the ADC reached 75 % and clipped, as 
 A radiod gain command (RF_GAIN) sets the LNA and turns the AGC off, as with the RX888. Changes in the file
 take effect when radiod restarts.
 
+### DC offset
+
+The AD9866 sits a little off zero, by an amount that grows with the LNA gain: on one radio −13 of ±2048 at
+−12 dB and −164 (−22 dBFS) at +48 dB. Left in, it would be a spike at 0 Hz in the spectrum, and with no antenna
+most of the input power that radiod reports. The driver takes it out of the samples before radiod sees them: a
+running mean of each datagram's mean, with a time constant of about 14 ms, so it follows the AGC's gain changes
+within a few tens of milliseconds. The AGC still works from the radio's own peak and clip counts, which include
+the offset, because the ADC really does clip that much sooner on one side.
+
 ## Network
 
 The radio sends nearly a gigabit per second at 12 bits, so it should have a port of its own: a second NIC

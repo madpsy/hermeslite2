@@ -1,0 +1,424 @@
+//! The station's saved settings: each radio's (by MAC), the radios removed, and the remote-access password. Kept in
+//! the server's database (see `db`), and set from the pages; nothing here is edited by hand.
+//!
+//! A config file from before the database (`config.toml` in the platform's config directory) is imported once into a
+//! new database, and renamed `config.toml.imported`.
+
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RadioConfig {
+    pub mac: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receive_only: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub clock_in: hl2::clock::RefIn,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub clock_out: hl2::clock::RefOut,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx: Option<engine::TxConfig>,
+    /// Frequency calibration: the radio's clock fast by this many parts per billion (its tuning is corrected).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub freq_ppb: f64,
+    /// The S-meter's trim, dB (from a signal generator's level).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub level_trim_db: f32,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default, rename = "radio")]
+    pub radios: Vec<RadioConfig>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub access: AccessConfig,
+    /// Radios removed (MACs): discovery no longer adds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+    #[serde(skip)]
+    db: Option<std::sync::Arc<crate::db::Db>>,
+}
+
+/// Who may use the server from elsewhere (localhost is always open).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccessConfig {
+    /// The password remote clients sign in with. Unset: remote clients may listen but never transmit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for crate::db::Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Db({:?})", self.path())
+    }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// Where the config file was, before the database.
+pub fn legacy_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("hl2trx").join("config.toml"))
+}
+
+const TOKEN: &str = "access.token";
+const REMOVED: &str = "radios.removed";
+
+impl Config {
+    /// The settings kept in `db`; a new database first takes in the old config file at `legacy` (if there is one).
+    pub fn open(db: std::sync::Arc<crate::db::Db>, legacy: Option<PathBuf>) -> Config {
+        if db.fresh
+            && let Some(p) = legacy.filter(|p| p.exists())
+        {
+            Self::import(&db, &p);
+        }
+        let mut c = Config {
+            radios: db
+                .radios()
+                .into_iter()
+                .filter_map(|(mac, json)| {
+                    serde_json::from_str::<RadioConfig>(&json).map_err(|e| tracing::error!("state, radio {mac}: {e}; its settings are not used")).ok()
+                })
+                .collect(),
+            access: AccessConfig { token: db.setting(TOKEN) },
+            removed: db.setting(REMOVED).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
+            db: Some(db),
+        };
+        for r in &mut c.radios {
+            if let Some(tx) = r.tx.as_mut() {
+                for w in tx.sanitize() {
+                    tracing::error!("state, radio {}: {w}", r.mac);
+                }
+            }
+        }
+        tracing::info!("{} radios saved", c.radios.len());
+        c
+    }
+
+    /// Not kept anywhere (tests).
+    pub fn memory() -> Config {
+        Config::open(std::sync::Arc::new(crate::db::Db::memory()), None)
+    }
+
+    /// The old config file into the database (and the radios' caches beside it, if they were elsewhere); the file
+    /// is then renamed, so it's never read again.
+    fn import(db: &std::sync::Arc<crate::db::Db>, p: &std::path::Path) {
+        let text = match std::fs::read_to_string(p) {
+            Ok(t) => t,
+            Err(e) => return tracing::error!("{}: {e}; not imported", p.display()),
+        };
+        let old = match toml::from_str::<Config>(&text) {
+            Ok(c) => c,
+            Err(e) => return tracing::error!("{}: {e}; not imported", p.display()),
+        };
+        let c = Config { db: Some(db.clone()), ..old };
+        c.save();
+        if let (Some(from), Some(to)) = (p.parent(), db.dir())
+            && from != to
+            && let Ok(rd) = std::fs::read_dir(from)
+        {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if (n.starts_with("clock-") && n.ends_with(".txt")) || (n.starts_with("ps-") && n.ends_with(".json")) {
+                    let _ = std::fs::copy(e.path(), to.join(&n));
+                }
+            }
+        }
+        let done = p.with_extension("toml.imported");
+        let _ = std::fs::rename(p, &done);
+        tracing::info!("imported {} ({} radios); it is now {}", p.display(), c.radios.len(), done.display());
+    }
+
+    fn find(&self, mac: &[u8; 6]) -> Option<usize> {
+        self.radios.iter().position(|r| crate::parse_mac(&r.mac).as_ref() == Some(mac))
+    }
+
+    pub fn tx_config(&self, mac: &[u8; 6]) -> engine::TxConfig {
+        self.find(mac).and_then(|i| self.radios[i].tx.clone()).unwrap_or_default()
+    }
+
+    /// The engine's options for this radio: its clock reference, and where its clock chip's crystal settings are kept.
+    pub fn engine_opts(&self, mac: &[u8; 6], base: &engine::Options) -> engine::Options {
+        let mut o = base.clone();
+        if let Some(i) = self.find(mac) {
+            o.ref_in = self.radios[i].clock_in;
+            o.ref_out = self.radios[i].clock_out;
+            o.ppm = self.radios[i].freq_ppb * 1e-3;
+            o.level_trim_db = self.radios[i].level_trim_db;
+        }
+        o.clock_state = self
+            .dir()
+            .map(|d| d.join(format!("clock-{}.txt", crate::mac_string(mac).replace(':', ""))));
+        o
+    }
+
+    /// A radio's clock reference (as configured).
+    pub fn clock(&self, mac: &[u8; 6]) -> (hl2::clock::RefIn, hl2::clock::RefOut) {
+        self.find(mac).map(|i| (self.radios[i].clock_in, self.radios[i].clock_out)).unwrap_or_default()
+    }
+
+    pub fn set_clock(&mut self, mac: &[u8; 6], ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.radios[i].clock_in = ref_in;
+        self.radios[i].clock_out = ref_out;
+        self.save();
+    }
+
+    /// A radio's calibration: frequency (ppb) and the S-meter's trim (dB).
+    /// Where the database is kept (the radios' caches go beside it).
+    pub fn dir(&self) -> Option<PathBuf> {
+        self.db.as_ref().and_then(|d| d.dir())
+    }
+
+    pub fn calibration(&self, mac: &[u8; 6]) -> (f64, f32) {
+        self.find(mac).map(|i| (self.radios[i].freq_ppb, self.radios[i].level_trim_db)).unwrap_or_default()
+    }
+
+    pub fn set_calibration(&mut self, mac: &[u8; 6], freq_ppb: f64, level_trim_db: f32) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.radios[i].freq_ppb = freq_ppb;
+        self.radios[i].level_trim_db = level_trim_db;
+        self.save();
+    }
+
+    /// Set a radio's filter board and OC pins (the rest of its TX config kept); the TX config now.
+    pub fn set_oc(&mut self, mac: &[u8; 6], board: engine::FilterBoard, oc: engine::oc::OcConfig, xv: Vec<engine::oc::Transverter>) -> engine::TxConfig {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        let tx = self.radios[i].tx.get_or_insert_with(Default::default);
+        tx.filter_board = board;
+        tx.oc = oc;
+        tx.transverters = xv;
+        let tx = tx.clone();
+        self.save();
+        tx
+    }
+
+    /// Set a radio's power calibration (the rest of its TX config kept); the TX config now.
+    pub fn set_power_cal(&mut self, mac: &[u8; 6], cal: std::collections::BTreeMap<String, engine::tx::BandCal>) -> engine::TxConfig {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        let tx = self.radios[i].tx.get_or_insert_with(Default::default);
+        tx.power_cal = cal;
+        let tx = tx.clone();
+        self.save();
+        tx
+    }
+
+    pub fn receive_only(&self, mac: &[u8; 6]) -> bool {
+        self.find(mac).is_some_and(|i| self.radios[i].receive_only)
+    }
+
+    /// Mark a radio receive only (never transmit through it), or not; saved.
+    pub fn set_receive_only(&mut self, mac: &[u8; 6], on: bool) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.radios[i].receive_only = on;
+        self.save();
+    }
+
+    /// A radio's name (None: none), kept (adding the radio if new).
+    pub fn set_name(&mut self, mac: &[u8; 6], name: Option<String>) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.radios[i].name = name;
+        self.save();
+    }
+
+    /// Forget a radio's settings (its clock state too) and mark it removed.
+    pub fn remove(&mut self, mac: &[u8; 6]) {
+        if let Some(i) = self.find(mac) {
+            self.radios.remove(i);
+        }
+        if let Some(p) = self.engine_opts(mac, &engine::Options::default()).clock_state {
+            let _ = std::fs::remove_file(p);
+        }
+        if !self.is_removed(mac) {
+            self.removed.push(crate::mac_string(mac));
+        }
+        self.save();
+    }
+
+    pub fn is_removed(&self, mac: &[u8; 6]) -> bool {
+        self.removed.iter().any(|m| crate::parse_mac(m).as_ref() == Some(mac))
+    }
+
+    /// A radio's limits, region and country set (the rest of its TX config kept); the TX config now.
+    pub fn set_limits(&mut self, mac: &[u8; 6], f: impl FnOnce(&mut engine::TxConfig)) -> engine::TxConfig {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        let tx = self.radios[i].tx.get_or_insert_with(Default::default);
+        f(tx);
+        let tx = tx.clone();
+        self.save();
+        tx
+    }
+
+    /// The remote-access password ("" or None: none).
+    pub fn set_token(&mut self, token: Option<String>) {
+        self.access.token = token.filter(|t| !t.trim().is_empty());
+        self.save();
+    }
+
+    /// Save a radio's name and last address (adding it if new; no longer removed).
+    pub fn remember(&mut self, mac: &[u8; 6], name: Option<String>, address: Option<Ipv4Addr>) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.removed.retain(|m| crate::parse_mac(m).as_ref() != Some(mac));
+        let r = &mut self.radios[i];
+        if name.is_some() {
+            r.name = name;
+        }
+        if address.is_some() {
+            r.address = address;
+        }
+        self.save();
+    }
+
+    fn save(&self) {
+        let Some(db) = &self.db else { return };
+        let rows: Vec<(String, String)> = self
+            .radios
+            .iter()
+            .filter_map(|r| serde_json::to_string(r).ok().map(|j| (crate::parse_mac(&r.mac).map(|m| crate::mac_string(&m)).unwrap_or(r.mac.clone()), j)))
+            .collect();
+        db.save_radios(&rows);
+        db.set_setting(TOKEN, self.access.token.as_deref());
+        let removed = (!self.removed.is_empty()).then(|| serde_json::to_string(&self.removed).unwrap_or_default());
+        db.set_setting(REMOVED, removed.as_deref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use std::sync::Arc;
+
+    fn open(path: &std::path::Path) -> Config {
+        Config::open(Arc::new(Db::open(Some(path.to_path_buf()))), None)
+    }
+
+    /// Calibration is kept, read back, and reaches the engine's options; an uncalibrated radio keeps nothing for it.
+    #[test]
+    fn calibration_is_kept_and_reaches_the_engine() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-cal-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15];
+        let other = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14];
+        {
+            let mut c = open(&path);
+            c.set_calibration(&mac, -1234.5, 2.5);
+            c.set_clock(&other, Default::default(), Default::default());
+        }
+        let rows = Db::open(Some(path.clone())).radios();
+        assert_eq!(rows.iter().filter(|(_, j)| j.contains("freq_ppb")).count(), 1, "only the calibrated radio has it: {rows:?}");
+        let c = open(&path);
+        assert_eq!(c.calibration(&mac), (-1234.5, 2.5));
+        assert_eq!(c.calibration(&other), (0.0, 0.0));
+        let o = c.engine_opts(&mac, &engine::Options::default());
+        assert!((o.ppm - -1.2345).abs() < 1e-12);
+        assert_eq!(o.level_trim_db, 2.5);
+        assert_eq!(o.clock_state.unwrap().parent().unwrap(), dir, "the clock's cache beside the database");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Receive only is kept and read back.
+    #[test]
+    fn receive_only_is_kept() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-rxonly-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14];
+        let other = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15];
+        open(&path).set_receive_only(&mac, true);
+        let mut c = open(&path);
+        assert!(c.receive_only(&mac));
+        assert!(!c.receive_only(&other));
+        c.set_receive_only(&mac, false);
+        assert!(!open(&path).receive_only(&mac));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The old config file goes into a new database once (radios, password, removed radios), and is renamed; a
+    /// database that exists never reads it.
+    #[test]
+    fn the_old_config_file_is_imported_once() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        let legacy = dir.join("old").join("config.toml");
+        std::fs::write(
+            &legacy,
+            "removed = [\"00:1c:c0:a2:3f:16\"]\n[[radio]]\nmac = \"00:1c:c0:a2:3f:14\"\nname = \"Bench\"\nreceive_only = true\n[radio.tx]\nmax_power_w = 3.0\n[access]\ntoken = \"a long passphrase\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("old").join("ps-001cc0a23f14.json"), "{}").unwrap();
+        let path = dir.join("new").join("hl2trx.db");
+        let c = Config::open(Arc::new(Db::open(Some(path.clone()))), Some(legacy.clone()));
+        let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14];
+        assert_eq!(c.radios.len(), 1);
+        assert_eq!(c.radios[0].name.as_deref(), Some("Bench"));
+        assert!(c.receive_only(&mac));
+        assert_eq!(c.tx_config(&mac).max_power_w, 3.0);
+        assert_eq!(c.access.token.as_deref(), Some("a long passphrase"));
+        assert!(c.is_removed(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x16]));
+        assert!(!legacy.exists() && legacy.with_extension("toml.imported").exists());
+        assert!(dir.join("new").join("ps-001cc0a23f14.json").exists(), "the caches came along");
+        drop(c);
+        std::fs::write(&legacy, "[[radio]]\nmac = \"00:1c:c0:a2:3f:99\"\n").unwrap();
+        let again = Config::open(Arc::new(Db::open(Some(path))), Some(legacy.clone()));
+        assert_eq!(again.radios.len(), 1, "not imported into a database that exists");
+        assert!(legacy.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

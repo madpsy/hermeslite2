@@ -1,0 +1,92 @@
+//! Meters (`0x30` METERS_RX, `0x31` METERS_TX): a 12-byte header and 8-byte entries
+//! (plans/transceiver-wire.md section 3.9).
+
+pub const TYPE_RX: u8 = 0x30;
+pub const TYPE_TX: u8 = 0x31;
+
+pub const SIGNAL: u8 = 0x01;
+/// The passband's SNR, dB (FLAG_GATED: the squelch is closed).
+pub const SNR: u8 = 0x02;
+pub const RX_AGC_GAIN: u8 = 0x03;
+/// The receiver's NR load, 0.01 % (FLAG_OVER_LIMIT: it couldn't keep up and stood aside).
+pub const NR_LOAD: u8 = 0x04;
+/// The strongest steady carrier in the receiver's passband: its offset from the dial, Hz (peak: how far it stands
+/// over the noise, 0.01 dB); FLAG_STALE: none.
+pub const CARRIER: u8 = 0x05;
+pub const ADC_PEAK: u8 = 0x10;
+pub const ADC_CLIPS: u8 = 0x11;
+pub const TEMPERATURE: u8 = 0x12;
+pub const LOST: u8 = 0x13;
+pub const CLIP_LIGHT: u8 = 0x14;
+pub const LNA_GAIN: u8 = 0x15;
+
+pub const FLAG_STALE: u8 = 1;
+pub const FLAG_OVER_RANGE: u8 = 2;
+pub const FLAG_OVER_LIMIT: u8 = 4;
+/// SNR: the receiver's squelch is closed.
+pub const FLAG_GATED: u8 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub subject: u16,
+    pub kind: u8,
+    pub flags: u8,
+    pub value: i16,
+    pub peak: i16,
+}
+
+/// A value in hundredths, saturated to i16.
+pub fn centi(v: f32) -> i16 {
+    if v.is_nan() { i16::MIN } else { (v * 100.0).round().clamp(-32767.0, 32767.0) as i16 }
+}
+
+pub fn encode(ty: u8, seq: u16, tick: u64, entries: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + 8 * entries.len());
+    out.push(ty);
+    out.push(12);
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&tick.to_le_bytes()[..6]);
+    out.push(entries.len().min(255) as u8);
+    out.push(8);
+    for e in entries.iter().take(255) {
+        out.extend_from_slice(&e.subject.to_le_bytes());
+        out.push(e.kind);
+        out.push(e.flags);
+        out.extend_from_slice(&e.value.to_le_bytes());
+        out.extend_from_slice(&e.peak.to_le_bytes());
+    }
+    out
+}
+
+/// Receive audio (`0x20`): the 16-byte header (section 5.1).
+pub mod audio {
+    pub const TYPE: u8 = 0x20;
+    /// The same layout on /ws/tx: the TX monitor's processed audio.
+    pub const TYPE_TX_MONITOR: u8 = 0x22;
+    pub const HLEN: usize = 16;
+    pub const CODEC_PCM: u8 = 0;
+    pub const CODEC_OPUS: u8 = 1;
+    pub const FLAG_DISCONTINUITY: u8 = 1;
+    pub const FLAG_CONFIG_CHANGED: u8 = 2;
+
+    pub fn rate_code(rate: u32) -> u8 {
+        match rate {
+            12_000 => 1,
+            24_000 => 2,
+            _ => 3,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn header(out: &mut Vec<u8>, receiver: u16, seq: u16, codec: u8, flags: u8, tick: u64, rate: u32, channels: u8) {
+        out.push(TYPE);
+        out.push(HLEN as u8);
+        out.extend_from_slice(&receiver.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.push(codec);
+        out.push(flags);
+        out.extend_from_slice(&tick.to_le_bytes()[..6]);
+        out.push(rate_code(rate));
+        out.push((channels & 15) | if codec == CODEC_OPUS { 1 << 4 } else { 0 });
+    }
+}

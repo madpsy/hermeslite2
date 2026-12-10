@@ -1,0 +1,891 @@
+//! Radios, users and ownership (plans/transceiver-server-core.md section 3).
+//!
+//! The station knows every HL2 it has been told about or has found: configured addresses, radios saved in the
+//! config file (by MAC), and discovery. A user takes a radio, which starts its engine; every client of that user
+//! shares it; a second user can take a different radio, never the same one. When a user's last client goes, the
+//! radio is kept for a grace period (60 s), then released. A radio streaming to some other program is never taken.
+
+mod config;
+pub mod db;
+
+pub use config::{Config, RadioConfig, legacy_path};
+pub use db::Db;
+
+use engine::Engine;
+use hl2::proto::Reply;
+use parking_lot::Mutex;
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::broadcast;
+
+pub type Mac = [u8; 6];
+
+const GRACE: Duration = Duration::from_secs(60);
+const SCAN_WAIT: Duration = Duration::from_millis(1200);
+
+pub fn mac_string(m: &Mac) -> String {
+    m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+}
+
+pub fn parse_mac(s: &str) -> Option<Mac> {
+    let v: Vec<u8> = s.split([':', '-']).filter_map(|p| u8::from_str_radix(p, 16).ok()).collect();
+    v.try_into().ok()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    /// Taken by a user of this server.
+    InUse,
+    /// Streaming to another program.
+    BusyElsewhere,
+    /// Known but not answering.
+    Offline,
+    /// Answers, but can't be used: why.
+    Unsuitable(String),
+    Starting,
+}
+
+#[derive(Clone, Debug)]
+pub struct Holder {
+    pub user: String,
+    pub since: SystemTime,
+    pub clients: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct RadioEntry {
+    pub id: u32,
+    pub mac: Mac,
+    pub name: String,
+    pub address: Option<Ipv4Addr>,
+    pub gateware: Option<(u8, u8)>,
+    pub ddcs: u8,
+    pub can_transmit: bool,
+    pub receive_only: bool,
+    /// Marked receive only in its settings (the radio may otherwise be able to).
+    pub marked_receive_only: bool,
+    pub availability: Availability,
+    pub holder: Option<Holder>,
+    pub last_seen: Option<SystemTime>,
+    pub saved: bool,
+    /// The configured clock reference: CL1's input and CL2's output.
+    pub clock_in: hl2::clock::RefIn,
+    pub clock_out: hl2::clock::RefOut,
+    /// The TX config's IARU region and country, and the segments TX is allowed in (Hz) from them.
+    pub region: u8,
+    pub country: String,
+    pub tx_bands: Vec<(f64, f64)>,
+    /// Calibration: frequency (ppb) and the S-meter's trim (dB).
+    pub freq_ppb: f64,
+    pub level_trim_db: f32,
+    /// The OC pins: the filter board and its receive filters, each band's own pins.
+    pub filter_board: engine::FilterBoard,
+    pub oc: engine::oc::OcConfig,
+    pub transverters: Vec<engine::oc::Transverter>,
+    pub power_cal: std::collections::BTreeMap<String, engine::tx::BandCal>,
+    /// The whole TX config (its limits: power, SWR, time-outs, temperatures).
+    pub tx: engine::TxConfig,
+    /// Removed: listed while it answers, to add back.
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum StationEvent {
+    /// The list changed: push it to everyone.
+    Changed,
+    /// A user lost a radio (released elsewhere, grace expired, radio lost).
+    Unbound { radio: u32, user: String, reason: UnbindReason },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnbindReason {
+    Released,
+    Switched,
+    RadioLost,
+    ServerStopping,
+}
+
+#[derive(Debug)]
+pub enum TakeError {
+    NotFound,
+    InUseBy(String),
+    BusyElsewhere,
+    Offline,
+    Unsuitable(String),
+    Busy,
+    Start(String),
+}
+
+impl std::fmt::Display for TakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TakeError::NotFound => write!(f, "no such radio"),
+            TakeError::InUseBy(u) => write!(f, "in use by {u}"),
+            TakeError::BusyElsewhere => write!(f, "the radio is streaming to another program"),
+            TakeError::Offline => write!(f, "the radio isn't answering"),
+            TakeError::Unsuitable(w) => write!(f, "{w}"),
+            TakeError::Busy => write!(f, "the radio is starting or stopping"),
+            TakeError::Start(e) => write!(f, "couldn't start the radio: {e}"),
+        }
+    }
+}
+
+struct Lease {
+    user: String,
+    since: SystemTime,
+    clients: BTreeSet<u64>,
+    grace_until: Option<Instant>,
+    engine: Arc<Engine>,
+}
+
+struct Record {
+    id: u32,
+    mac: Mac,
+    name: Option<String>,
+    address: Option<Ipv4Addr>,
+    reply: Option<Reply>,
+    last_seen: Option<SystemTime>,
+    /// Answered the last scan (or is ours and streaming).
+    answering: bool,
+    saved: bool,
+    receive_only: bool,
+    /// Removed (its settings forgotten): listed while it answers, never taken, not saved again until added back.
+    removed: bool,
+    lease: Option<Lease>,
+    starting: bool,
+}
+
+impl Record {
+    fn unsuitable(&self) -> Option<String> {
+        let r = self.reply.as_ref()?;
+        if r.radio_id != 6 {
+            return Some(format!("not a Hermes-Lite (radio id {})", r.radio_id));
+        }
+        if !r.is_kiwi_offload() {
+            return Some(format!(
+                "stock gateware {}.{}: flash the transmit gateware (hl2tool flash --latest kotx)",
+                r.gateware_major, r.gateware_minor
+            ));
+        }
+        if r.receivers != 10 {
+            return Some(format!(
+                "{}-DDC receive-only gateware: flash the transmit gateware (hl2tool flash --latest kotx)",
+                r.receivers
+            ));
+        }
+        None
+    }
+
+    fn availability(&self) -> Availability {
+        if self.starting {
+            Availability::Starting
+        } else if self.lease.is_some() {
+            Availability::InUse
+        } else if !self.answering {
+            Availability::Offline
+        } else if let Some(w) = self.unsuitable() {
+            Availability::Unsuitable(w)
+        } else if self.reply.as_ref().is_some_and(|r| r.running) {
+            Availability::BusyElsewhere
+        } else {
+            Availability::Available
+        }
+    }
+
+    fn entry(&self) -> RadioEntry {
+        let r = self.reply.as_ref();
+        RadioEntry {
+            id: self.id,
+            mac: self.mac,
+            name: self.name.clone().unwrap_or_else(|| format!("HL2 {}", &mac_string(&self.mac)[9..])),
+            address: self.address,
+            gateware: r.map(|r| (r.gateware_major, r.gateware_minor)),
+            ddcs: r.map(|r| r.receivers).unwrap_or(0),
+            can_transmit: r.is_some_and(|r| r.can_transmit()) && !self.receive_only,
+            receive_only: self.receive_only || !r.is_some_and(|r| r.can_transmit()),
+            marked_receive_only: self.receive_only,
+            availability: self.availability(),
+            holder: self.lease.as_ref().map(|l| Holder { user: l.user.clone(), since: l.since, clients: l.clients.len() }),
+            last_seen: self.last_seen,
+            saved: self.saved,
+            clock_in: Default::default(),
+            clock_out: Default::default(),
+            region: 1,
+            country: String::new(),
+            tx_bands: vec![],
+            freq_ppb: 0.0,
+            level_trim_db: 0.0,
+            filter_board: Default::default(),
+            oc: Default::default(),
+            transverters: Vec::new(),
+            power_cal: Default::default(),
+            tx: Default::default(),
+            removed: self.removed,
+        }
+    }
+}
+
+struct State {
+    records: Vec<Record>,
+    next_id: u32,
+    config: Config,
+    scanning: bool,
+}
+
+pub struct Station {
+    state: Mutex<State>,
+    events: broadcast::Sender<StationEvent>,
+    engine_opts: engine::Options,
+    /// Addresses given on the command line: probed by unicast at every scan.
+    configured: Vec<Ipv4Addr>,
+    db: Arc<Db>,
+}
+
+impl Station {
+    /// `db`: where the station's settings are kept (`legacy`: an old config file, imported into a new one).
+    pub fn new(db: Arc<Db>, legacy: Option<PathBuf>, configured: Vec<Ipv4Addr>, engine_opts: engine::Options) -> Arc<Station> {
+        let config = Config::open(db.clone(), legacy);
+        let mut st = State { records: Vec::new(), next_id: 1, config, scanning: false };
+        for rc in st.config.radios.clone() {
+            let Some(mac) = parse_mac(&rc.mac) else {
+                tracing::warn!("config: bad MAC {:?}", rc.mac);
+                continue;
+            };
+            let id = st.next_id;
+            st.next_id += 1;
+            st.records.push(Record {
+                id,
+                mac,
+                name: rc.name.clone(),
+                address: rc.address,
+                reply: None,
+                last_seen: None,
+                answering: false,
+                saved: true,
+                receive_only: rc.receive_only,
+                removed: false,
+                lease: None,
+                starting: false,
+            });
+        }
+        let (events, _) = broadcast::channel(64);
+        Arc::new(Station { state: Mutex::new(st), events, engine_opts, configured, db })
+    }
+
+    /// The server's database (the saved sessions are kept there too).
+    pub fn db(&self) -> &Arc<Db> {
+        &self.db
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<StationEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.state.lock().scanning
+    }
+
+    /// Every radio, as anyone may see it.
+    /// The remote-access token from the config file, if one is set (and not blank).
+    pub fn access_token(&self) -> Option<String> {
+        self.state.lock().config.access.token.clone().filter(|t| !t.trim().is_empty())
+    }
+
+    pub fn radios(&self) -> Vec<RadioEntry> {
+        let st = self.state.lock();
+        st.records
+            .iter()
+            .map(|r| {
+                let mut e = r.entry();
+                (e.clock_in, e.clock_out) = st.config.clock(&r.mac);
+                (e.freq_ppb, e.level_trim_db) = st.config.calibration(&r.mac);
+                let tx = st.config.tx_config(&r.mac);
+                e.tx_bands = engine::bands::bands(tx.region).iter().chain(engine::bands::national(&tx.country)).copied().collect();
+                e.tx_bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+                e.tx = tx.clone();
+                (e.region, e.country) = (tx.region, tx.country);
+                (e.filter_board, e.oc, e.transverters, e.power_cal) = (tx.filter_board, tx.oc, tx.transverters, tx.power_cal);
+                e
+            })
+            .collect()
+    }
+
+    /// Discovery: broadcast on every interface, unicast to configured and saved addresses. Blocks ~1.2 s.
+    pub fn scan(&self) {
+        let mut targets = vec![Ipv4Addr::BROADCAST];
+        if let Ok(ifs) = if_addrs::get_if_addrs() {
+            for i in ifs {
+                if let if_addrs::IfAddr::V4(v4) = i.addr
+                    && !v4.ip.is_loopback()
+                    && let Some(b) = v4.broadcast
+                {
+                    targets.push(b);
+                }
+            }
+        }
+        {
+            let mut st = self.state.lock();
+            // (one at a time: a scan asked for while one runs is that one)
+            if st.scanning {
+                return;
+            }
+            st.scanning = true;
+            targets.extend(self.configured.iter().cloned());
+            targets.extend(st.records.iter().filter_map(|r| r.address));
+        }
+        targets.sort();
+        targets.dedup();
+        let _ = self.events.send(StationEvent::Changed);
+        let found = hl2::io::discover_many(&targets, SCAN_WAIT).unwrap_or_else(|e| {
+            tracing::warn!("discovery: {e}");
+            Vec::new()
+        });
+        let mut st = self.state.lock();
+        st.scanning = false;
+        let now = SystemTime::now();
+        for r in st.records.iter_mut() {
+            // A radio of ours that is streaming may not answer discovery: it is answering for our purposes.
+            if r.lease.is_none() {
+                r.answering = false;
+            }
+        }
+        for f in found {
+            let idx = match st.records.iter().position(|r| r.mac == f.reply.mac) {
+                Some(i) => i,
+                None => {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    let receive_only = st.config.receive_only(&f.reply.mac);
+                    let removed = st.config.is_removed(&f.reply.mac);
+                    st.records.push(Record {
+                        id,
+                        mac: f.reply.mac,
+                        name: None,
+                        address: None,
+                        reply: None,
+                        last_seen: None,
+                        answering: false,
+                        saved: false,
+                        receive_only,
+                        removed,
+                        lease: None,
+                        starting: false,
+                    });
+                    tracing::info!("found radio {} at {}", mac_string(&f.reply.mac), f.ip);
+                    st.records.len() - 1
+                }
+            };
+            let r = &mut st.records[idx];
+            if r.address.is_some_and(|a| a != f.ip) {
+                tracing::info!("radio {} moved from {} to {}", mac_string(&r.mac), r.address.unwrap(), f.ip);
+            }
+            r.address = Some(f.ip);
+            if r.lease.is_none() {
+                r.reply = Some(f.reply);
+            }
+            r.answering = true;
+            r.last_seen = Some(now);
+        }
+        // A removed radio is listed only while it answers.
+        st.records.retain(|r| !(r.removed && !r.answering));
+        drop(st);
+        let _ = self.events.send(StationEvent::Changed);
+    }
+
+    /// The radio this user holds, attaching a client to it.
+    pub fn attach(&self, user: &str, client: u64) -> Option<(u32, Arc<Engine>)> {
+        let mut st = self.state.lock();
+        let r = st.records.iter_mut().find(|r| r.lease.as_ref().is_some_and(|l| l.user == user))?;
+        let l = r.lease.as_mut().unwrap();
+        l.clients.insert(client);
+        l.grace_until = None;
+        Some((r.id, l.engine.clone()))
+    }
+
+    /// Whether `user` still holds radio `id` with this engine (not released, not taken again since).
+    pub fn holds(&self, user: &str, id: u32, engine: &Arc<Engine>) -> bool {
+        self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user && Arc::ptr_eq(&l.engine, engine)))
+    }
+
+    /// A client went away: the last one of a lease starts its grace period.
+    pub fn detach(&self, client: u64) {
+        let mut st = self.state.lock();
+        for r in st.records.iter_mut() {
+            if let Some(l) = r.lease.as_mut()
+                && l.clients.remove(&client)
+                && l.clients.is_empty()
+            {
+                l.grace_until = Some(Instant::now() + GRACE);
+                tracing::info!("radio {}: no clients; released in {} s unless one returns", r.id, GRACE.as_secs());
+            }
+        }
+        drop(st);
+        let _ = self.events.send(StationEvent::Changed);
+    }
+
+    /// Take a radio for `user` (releasing any other radio the user holds). Blocks while the engine starts.
+    pub fn take(&self, user: &str, client: u64, id: u32) -> Result<Arc<Engine>, TakeError> {
+        let (ip, receive_only) = {
+            let mut st = self.state.lock();
+            let r = st.records.iter_mut().find(|r| r.id == id).ok_or(TakeError::NotFound)?;
+            if let Some(l) = r.lease.as_mut() {
+                if l.user == user {
+                    l.clients.insert(client);
+                    l.grace_until = None;
+                    return Ok(l.engine.clone());
+                }
+                return Err(TakeError::InUseBy(l.user.clone()));
+            }
+            if r.removed {
+                return Err(TakeError::Unsuitable("removed: add it back (Radios) to use it".into()));
+            }
+            match r.availability() {
+                Availability::Available => {}
+                Availability::BusyElsewhere => return Err(TakeError::BusyElsewhere),
+                Availability::Offline => return Err(TakeError::Offline),
+                Availability::Unsuitable(w) => return Err(TakeError::Unsuitable(w)),
+                Availability::Starting => return Err(TakeError::Busy),
+                Availability::InUse => unreachable!(),
+            }
+            let ip = r.address.ok_or(TakeError::Offline)?;
+            r.starting = true;
+            (ip, r.receive_only)
+        };
+        // One radio per user: release the other first.
+        let others: Vec<u32> = self
+            .state
+            .lock()
+            .records
+            .iter()
+            .filter(|r| r.id != id && r.lease.as_ref().is_some_and(|l| l.user == user))
+            .map(|r| r.id)
+            .collect();
+        for o in others {
+            self.release_inner(o, UnbindReason::Switched);
+        }
+        let _ = self.events.send(StationEvent::Changed);
+        let opts = {
+            let st = self.state.lock();
+            let mac = st.records.iter().find(|r| r.id == id).map(|r| r.mac).unwrap_or_default();
+            st.config.engine_opts(&mac, &self.engine_opts)
+        };
+        let started = Engine::start(ip, opts);
+        let mut st = self.state.lock();
+        let Some(idx) = st.records.iter().position(|r| r.id == id) else {
+            return Err(TakeError::NotFound);
+        };
+        st.records[idx].starting = false;
+        let result = match started {
+            Ok(e) => {
+                if e.radio.mac != st.records[idx].mac {
+                    // Another radio now has this address.
+                    e.shutdown();
+                    st.records[idx].answering = false;
+                    Err(TakeError::Start(format!("{ip} is now {}, not this radio", e.radio.mac_string())))
+                } else {
+                    let e = Arc::new(e);
+                    let txc = st.config.tx_config(&st.records[idx].mac);
+                    let _ = e.tx.cmd.send(engine::TxCmd::Config(txc));
+                    let r = &mut st.records[idx];
+                    r.reply = Some(e.radio.clone());
+                    r.answering = true;
+                    r.last_seen = Some(SystemTime::now());
+                    r.lease = Some(Lease {
+                        user: user.to_string(),
+                        since: SystemTime::now(),
+                        clients: [client].into(),
+                        grace_until: None,
+                        engine: e.clone(),
+                    });
+                    tracing::info!(
+                        "radio {} ({}) taken by {user}{}",
+                        r.id,
+                        mac_string(&r.mac),
+                        if receive_only { "; receive only" } else { "" }
+                    );
+                    if !r.saved {
+                        r.saved = true;
+                    }
+                    let (mac, name, addr) = (r.mac, r.name.clone(), r.address);
+                    st.config.remember(&mac, name, addr);
+                    Ok(e)
+                }
+            }
+            Err(e) => {
+                if e.to_string().contains("streaming to another program") {
+                    if let Some(rp) = st.records[idx].reply.as_mut() {
+                        rp.running = true;
+                    }
+                    Err(TakeError::BusyElsewhere)
+                } else {
+                    st.records[idx].answering = false;
+                    Err(TakeError::Start(e.to_string()))
+                }
+            }
+        };
+        drop(st);
+        let _ = self.events.send(StationEvent::Changed);
+        result
+    }
+
+    /// Set a radio's clock reference: saved, and applied at once if the radio is running. A CL2 change is refused
+    /// while another running radio takes its clock from CL2 (its CL1 set to 76.8 MHz): it would lose its clock.
+    pub fn set_clock(&self, id: u32, ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) -> Result<(), String> {
+        use hl2::clock::{RefIn, RefOut};
+        let engine = {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            let (_, old_out) = st.config.clock(&mac);
+            if old_out == RefOut::Hl2 && ref_out != RefOut::Hl2 {
+                let dependents: Vec<String> = st
+                    .records
+                    .iter()
+                    .filter(|r| r.id != id && r.lease.is_some() && st.config.clock(&r.mac).0 == RefIn::Hl2)
+                    .map(|r| r.name.clone().unwrap_or_else(|| format!("radio {}", r.id)))
+                    .collect();
+                if !dependents.is_empty() {
+                    return Err(format!(
+                        "{} takes its clock from this radio's CL2: release it or set it to its crystal first",
+                        dependents.join(", ")
+                    ));
+                }
+            }
+            st.config.set_clock(&mac, ref_in, ref_out);
+            st.records[i].lease.as_ref().map(|l| l.engine.clone())
+        };
+        if let Some(e) = engine {
+            e.set_clock(ref_in, ref_out);
+        }
+        tracing::info!("radio {id}: clock reference set: CL1 {}, CL2 {}", ref_in.name(), ref_out.name());
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// Mark a radio receive only, or not: kept, and at once (every transmitter on it stops and refuses).
+    pub fn set_receive_only(&self, id: u32, on: bool) -> Result<(), String> {
+        {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            st.config.set_receive_only(&mac, on);
+            st.records[i].receive_only = on;
+        }
+        tracing::info!("radio {id}: {}", if on { "marked receive only" } else { "may transmit (receive only cleared)" });
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// Add a radio by address (or add back a removed one): it must answer there. Kept, with its address (asked at
+    /// every scan). Blocks up to ~1.2 s. Its id.
+    pub fn add(&self, addr: Ipv4Addr) -> Result<u32, String> {
+        if addr.is_unspecified() || addr.is_broadcast() || addr.is_multicast() || addr.is_loopback() {
+            return Err(format!("{addr}: not a radio's address"));
+        }
+        let found = hl2::io::discover_many(&[addr], SCAN_WAIT).map_err(|e| format!("asking {addr}: {e}"))?;
+        let f = found.into_iter().find(|f| f.ip == addr).ok_or_else(|| format!("no Hermes-Lite answered at {addr}"))?;
+        let id = {
+            let mut st = self.state.lock();
+            let idx = match st.records.iter().position(|r| r.mac == f.reply.mac) {
+                Some(i) => i,
+                None => {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    st.records.push(Record {
+                        id,
+                        mac: f.reply.mac,
+                        name: None,
+                        address: None,
+                        reply: None,
+                        last_seen: None,
+                        answering: false,
+                        saved: false,
+                        receive_only: false,
+                        removed: false,
+                        lease: None,
+                        starting: false,
+                    });
+                    st.records.len() - 1
+                }
+            };
+            let r = &mut st.records[idx];
+            r.address = Some(addr);
+            if r.lease.is_none() {
+                r.reply = Some(f.reply);
+            }
+            r.answering = true;
+            r.last_seen = Some(SystemTime::now());
+            r.removed = false;
+            r.saved = true;
+            let (id, mac, name) = (r.id, r.mac, r.name.clone());
+            st.config.remember(&mac, name, Some(addr));
+            st.records[idx].receive_only = st.config.receive_only(&mac);
+            id
+        };
+        tracing::info!("radio {id} added at {addr}");
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(id)
+    }
+
+    /// Remove a radio: its settings forgotten, discovery no longer adding it (listed as removed while it answers).
+    /// Refused while it's in use.
+    pub fn remove(&self, id: u32) -> Result<(), String> {
+        {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let r = &st.records[i];
+            if let Some(l) = &r.lease {
+                return Err(format!("in use by {}: it must be released first", l.user));
+            }
+            if r.starting {
+                return Err("the radio is starting or stopping".into());
+            }
+            let mac = r.mac;
+            st.config.remove(&mac);
+            let r = &mut st.records[i];
+            if r.answering {
+                (r.removed, r.name, r.receive_only, r.saved) = (true, None, false, false);
+            } else {
+                st.records.remove(i);
+            }
+        }
+        tracing::info!("radio {id} removed");
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// A radio's transmit limits, IARU region (1–3) and country ("" or "GB"): checked (out of range is refused),
+    /// kept, and applied at once if it's running.
+    pub fn set_limits(&self, id: u32, region: u8, country: &str, limits: impl FnOnce(&mut engine::TxConfig)) -> Result<(), String> {
+        if !(1..=3).contains(&region) {
+            return Err("IARU region: 1, 2 or 3".into());
+        }
+        let country = match country.trim().to_ascii_uppercase().as_str() {
+            "" => String::new(),
+            "GB" | "UK" => "GB".into(),
+            c => return Err(format!("country {c:?}: none, or GB (the UK's 60 m segments)")),
+        };
+        let (engine, tx) = {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            let mut want = st.config.tx_config(&mac);
+            limits(&mut want);
+            (want.region, want.country) = (region, country);
+            let wrong = want.clone().sanitize();
+            if !wrong.is_empty() {
+                return Err(wrong.join("; "));
+            }
+            let tx = st.config.set_limits(&mac, |t| *t = want);
+            (st.records[i].lease.as_ref().map(|l| l.engine.clone()), tx)
+        };
+        if let Some(e) = engine {
+            let _ = e.tx.cmd.send(engine::TxCmd::Config(tx.clone()));
+        }
+        tracing::info!("radio {id}: transmit limits set: {} W, SWR {}/{}, {} s", tx.max_power_w, tx.swr_backoff, tx.swr_trip, tx.timeout_s);
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// Keep the remote-access password (None: none).
+    pub fn set_access_token(&self, token: Option<String>) {
+        self.state.lock().config.set_token(token);
+    }
+
+    /// A radio's name, kept: spaces collapsed, control characters dropped, at most 40 characters; empty clears it
+    /// (the pages then show "HL2" and the end of its MAC).
+    pub fn set_name(&self, id: u32, name: &str) -> Result<(), String> {
+        let clean: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean: String = clean.chars().take(40).collect();
+        let name = (!clean.is_empty()).then_some(clean);
+        {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            st.config.set_name(&mac, name.clone());
+            st.records[i].name = name.clone();
+        }
+        tracing::info!("radio {id}: named {}", name.as_deref().unwrap_or("(none)"));
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// Frequency calibration (ppb, within ±100 ppm) and the S-meter's trim (dB, within ±30): kept, and applied at
+    /// once if the radio is running.
+    pub fn set_calibration(&self, id: u32, freq_ppb: f64, level_trim_db: f32) -> Result<(), String> {
+        if !freq_ppb.is_finite() || freq_ppb.abs() > 100_000.0 {
+            return Err("frequency calibration: within ±100,000 ppb (±100 ppm)".into());
+        }
+        if !level_trim_db.is_finite() || level_trim_db.abs() > 30.0 {
+            return Err("S-meter trim: within ±30 dB".into());
+        }
+        let engine = {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            st.config.set_calibration(&mac, freq_ppb, level_trim_db);
+            st.records[i].lease.as_ref().map(|l| l.engine.clone())
+        };
+        if let Some(e) = engine {
+            e.set_calibration(freq_ppb * 1e-3, level_trim_db);
+        }
+        tracing::info!("radio {id}: calibration set: {freq_ppb:+.0} ppb, S-meter {level_trim_db:+.1} dB");
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// A radio's filter board and OC pins: kept, and applied at once if it's running.
+    /// A file for a radio's saved state beside the config (`<what>-<mac>.json`); None without a config path.
+    pub fn radio_file(&self, mac: &[u8; 6], what: &str) -> Option<std::path::PathBuf> {
+        self.state.lock().config.dir().map(|d| d.join(format!("{what}-{}.json", mac_string(mac).replace(':', ""))))
+    }
+
+    pub fn set_oc(&self, id: u32, board: engine::FilterBoard, oc: engine::oc::OcConfig, xv: Vec<engine::oc::Transverter>) -> Result<(), String> {
+        engine::oc::check(&oc)?;
+        engine::oc::check_transverters(&xv)?;
+        let (engine, tx) = {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            let tx = st.config.set_oc(&mac, board, oc, xv);
+            (st.records[i].lease.as_ref().map(|l| l.engine.clone()), tx)
+        };
+        if let Some(e) = engine {
+            let _ = e.tx.cmd.send(engine::TxCmd::Config(tx.clone()));
+        }
+        tracing::info!("radio {id}: OC pins set: board {:?}, receive filters {:?}, {} band settings", tx.filter_board, tx.oc.rx_filter, tx.oc.bands.len());
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// A radio's power calibration: kept, and applied at once if it's running.
+    pub fn set_power_cal(&self, id: u32, cal: std::collections::BTreeMap<String, engine::tx::BandCal>) -> Result<(), String> {
+        engine::TxConfig::check_power_cal(&cal)?;
+        let (engine, tx) = {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            let tx = st.config.set_power_cal(&mac, cal);
+            (st.records[i].lease.as_ref().map(|l| l.engine.clone()), tx)
+        };
+        if let Some(e) = engine {
+            let _ = e.tx.cmd.send(engine::TxCmd::Config(tx.clone()));
+        }
+        tracing::info!("radio {id}: power calibration set for {} bands", tx.power_cal.len());
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    pub fn release(&self, user: &str, id: u32) -> bool {
+        let ok = self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user));
+        if ok {
+            self.release_inner(id, UnbindReason::Released);
+        }
+        ok
+    }
+
+    fn release_inner(&self, id: u32, reason: UnbindReason) {
+        let lease = {
+            let mut st = self.state.lock();
+            st.records.iter_mut().find(|r| r.id == id).and_then(|r| r.lease.take())
+        };
+        if let Some(l) = lease {
+            // TX cut first, once there is a transmitter (section 3.2); then the stream.
+            l.engine.shutdown();
+            tracing::info!("radio {id} released ({reason:?})");
+            let _ = self.events.send(StationEvent::Unbound { radio: id, user: l.user.clone(), reason });
+            let _ = self.events.send(StationEvent::Changed);
+        }
+    }
+
+    /// Once a second: grace periods, engines that died.
+    pub fn tick(&self) {
+        let now = Instant::now();
+        let expired: Vec<(u32, UnbindReason)> = self
+            .state
+            .lock()
+            .records
+            .iter()
+            .filter_map(|r| {
+                let l = r.lease.as_ref()?;
+                if l.engine.is_stopped() {
+                    Some((r.id, UnbindReason::RadioLost))
+                } else if l.grace_until.is_some_and(|g| now >= g) {
+                    Some((r.id, UnbindReason::Released))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (id, why) in expired {
+            self.release_inner(id, why);
+        }
+    }
+
+    /// Stop every radio (server shutdown).
+    pub fn stop_all(&self) {
+        let ids: Vec<u32> = self.state.lock().records.iter().filter(|r| r.lease.is_some()).map(|r| r.id).collect();
+        for id in ids {
+            self.release_inner(id, UnbindReason::ServerStopping);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Naming a radio: tidied, kept across a restart, everyone told; empty clears it.
+    #[test]
+    fn a_radio_is_named() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-name-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], None);
+        let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        let id = st.radios()[0].id;
+        assert_eq!(st.radios()[0].name, "HL2 a2:3f:14");
+        let mut ev = st.subscribe();
+        st.set_name(id, "  Shack \t HL2\u{7}  ").unwrap();
+        assert!(matches!(ev.try_recv(), Ok(StationEvent::Changed)));
+        assert_eq!(st.radios()[0].name, "Shack HL2");
+        assert_eq!(Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default()).radios()[0].name, "Shack HL2", "kept across a restart");
+        st.set_name(id, &"x".repeat(60)).unwrap();
+        assert_eq!(st.radios()[0].name.len(), 40);
+        st.set_name(id, "   ").unwrap();
+        assert_eq!(Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].name, "HL2 a2:3f:14", "cleared");
+        assert!(st.set_name(999, "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Marking a saved radio receive only: kept across a restart, the list says so (and that it can't transmit),
+    /// and everyone is told at once (each transmitter rebinds on the event, and stops).
+    #[test]
+    fn a_radio_marked_receive_only() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-rxonly-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        let id = st.radios()[0].id;
+        assert!(!st.radios()[0].marked_receive_only);
+        let mut ev = st.subscribe();
+        st.set_receive_only(id, true).unwrap();
+        assert!(matches!(ev.try_recv(), Ok(StationEvent::Changed)));
+        let r = &st.radios()[0];
+        assert!(r.marked_receive_only && r.receive_only && !r.can_transmit);
+        assert!(st.set_receive_only(999, true).is_err());
+
+        let again = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        assert!(again.radios()[0].marked_receive_only, "kept across a restart");
+        again.set_receive_only(again.radios()[0].id, false).unwrap();
+        assert!(!Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].marked_receive_only);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

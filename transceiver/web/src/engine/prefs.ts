@@ -1,0 +1,120 @@
+// The page's settings that are single values, kept in this browser: every one is here, with its storage key, its
+// default, how a stored value is checked, and (for the tests) a value other than the default. prefs.test.ts
+// round-trips every entry, so one added here is tested without anything else changing; persist.test.ts fails
+// when a setting is kept anywhere else.
+//
+// (Settings that are larger structures keep their own module and tests: see persist.test.ts's list.)
+
+import { clampOffset } from './vfo';
+import { cleanVox, VOX_DEFAULTS, type VoxSettings } from './vox';
+
+type Clean<T> = (v: unknown) => T | undefined;
+
+interface Pref<T> {
+  key: string;
+  def: T;
+  clean: Clean<T>;
+  /** A valid value other than `def` (the tests). */
+  sample: T;
+}
+
+const num =
+  (lo: number, hi: number): Clean<number> =>
+  (v) => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : undefined;
+  };
+const bool: Clean<boolean> = (v) => (v === true || v === '1' || v === 1 ? true : v === false || v === '0' || v === 0 ? false : undefined);
+const oneOf =
+  <T extends string>(...vs: T[]): Clean<T> =>
+  (v) =>
+    vs.find((x) => x === v);
+const str: Clean<string> = (v) => (typeof v === 'string' ? v : undefined);
+
+const p = <T>(key: string, def: T, clean: Clean<T>, sample: T): Pref<T> => ({ key, def, clean, sample });
+
+export const PREFS = {
+  // The page
+  lineRate: p('hl2trx.lineRate', 10, num(1, 30), 25),
+  volume: p('hl2trx.volume', 0.8, num(0, 1.5), 0.35),
+  codec: p('hl2trx.codec', 'opus' as 'opus' | 'pcm48' | 'pcm24' | 'pcm12', oneOf('opus', 'pcm48', 'pcm24', 'pcm12'), 'pcm24'),
+  wheel: p('hl2trx.wheel', 'zoom' as 'zoom' | 'tune', oneOf('zoom', 'tune'), 'tune'),
+  meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
+  catOn: p('hl2trx.cat', false, bool, true),
+  xvtr: p('hl2trx.xvtr', '', str, '2m'),
+  lastRadio: p('hl2trx.lastRadio', '', str, '00:1c:c0:a2:3f:15'),
+  sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
+  spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
+  recTx: p('hl2trx.recTx', true, bool, false),
+  // Transmit
+  micCodec: p('hl2trx.micCodec', 'opus' as 'opus' | 'pcm', oneOf('opus', 'pcm'), 'pcm'),
+  pttLock: p('hl2trx.pttLock', false, bool, true),
+  pttLockS: p('hl2trx.pttLockS', 60, num(5, 3600), 120),
+  splitUpKhz: p('hl2trx.splitUpKhz', 5, num(-1000, 1000), 2),
+  sidetoneDb: p('hl2trx.sidetoneDb', -12, num(-60, 0), -20),
+  monitorDb: p('hl2trx.monitorDb', -12, num(-60, 0), -30),
+  monitorOn: p('hl2trx.monitorOn', false, bool, true),
+  psOn: p('hl2trx.psOn', false, bool, true),
+  psCorrect: p('hl2trx.psCorrect', false, bool, true),
+  psAuto: p('hl2trx.psAuto', true, bool, false),
+  // (structures: the sample sets every field away from its default, so each one is tested)
+  vox: p<VoxSettings>('hl2trx.vox', VOX_DEFAULTS, (v) => (v && typeof v === 'object' ? cleanVox(v) : undefined), {
+    on: true,
+    thresholdDb: -40,
+    hangMs: 1200,
+    antiVox: false,
+    antiVoxDb: -30,
+    leadMs: 150,
+  }),
+  voiceKeyer: p<{ repeat: boolean; gapS: number }>(
+    'hl2trx.voiceKeyer',
+    { repeat: false, gapS: 10 },
+    (v) => {
+      const o = v as { repeat?: unknown; gapS?: unknown } | null;
+      return o && typeof o === 'object' && typeof o.gapS === 'number' ? { repeat: o.repeat === true, gapS: Math.max(1, Math.min(120, o.gapS)) } : undefined;
+    },
+    { repeat: true, gapS: 25 },
+  ),
+  xit: p<{ on: boolean; hz: number }>(
+    'hl2trx.xit',
+    { on: false, hz: 0 },
+    (v) => {
+      const o = v as { on?: unknown; hz?: unknown } | null;
+      return o && typeof o === 'object' && typeof o.hz === 'number' ? { on: o.on === true, hz: clampOffset(o.hz) } : undefined;
+    },
+    { on: true, hz: 150 },
+  ),
+} satisfies Record<string, Pref<unknown>>;
+
+export type PrefName = keyof typeof PREFS;
+type ValueOf<N extends PrefName> = (typeof PREFS)[N]['def'];
+
+interface Store {
+  getItem(k: string): string | null;
+  setItem(k: string, v: string): void;
+}
+const ls = (): Store | null => (typeof localStorage === 'undefined' ? null : localStorage);
+
+/** A setting as kept (its default when missing or not valid). Values kept before this module (plain strings,
+ * "1"/"0") read the same. */
+export function get<N extends PrefName>(n: N, st: Store | null = ls()): ValueOf<N> {
+  const pref = PREFS[n] as Pref<ValueOf<N>>;
+  const raw = st?.getItem(pref.key);
+  if (raw === null || raw === undefined) return pref.def;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    // (not JSON: a plain string, as kept before this module, unless it's the start of something broken)
+    return /^[[{"]/.test(raw.trim()) ? pref.def : (pref.clean(raw) ?? pref.def);
+  }
+  return pref.clean(v) ?? pref.def;
+}
+
+export function put<N extends PrefName>(n: N, v: ValueOf<N>, st: Store | null = ls()): void {
+  try {
+    st?.setItem(PREFS[n].key, JSON.stringify(v));
+  } catch {
+    /* (storage blocked: kept for the page) */
+  }
+}

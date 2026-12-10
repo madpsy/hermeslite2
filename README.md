@@ -74,6 +74,10 @@ Notes:
   MAC, 0x20 DHCP first), 0x08–0x0B static IP, 0x0C/0x0D MAC bytes. The HL2 has no netmask or gateway setting.
 - Gateware built without the extended responder (for example 72.x cicrx) carries out EEPROM writes but never
   answers. There the tool can't read the EEPROM, so it checks the result from the discovery reply after a restart.
+- Two radios with the same gateware can blink their left-hand LED at different rates. That isn't a fault. While a
+  radio isn't streaming, the gateware blinks that LED at a rate set by the board's Ethernet chip, which it detects at
+  startup: boards with a KSZ9021 blink at twice the rate of those with the later KSZ9031. Stock gateware does the
+  same. Once something streams from the radio, the LED stays on.
 
 ## kiwi-offload gateware and hl2relay
 

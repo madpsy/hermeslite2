@@ -1,0 +1,904 @@
+import { useEffect, useState } from 'react';
+import { notify, useStore } from '../store';
+import * as cal from '../engine/calib';
+import * as vfo from '../engine/vfo';
+import * as oc from '../engine/oc';
+import * as XV from '../engine/xvtr';
+import * as txctl from './txctl';
+import { Availability, type RadioInfo, type TxLimits } from '../wire/gen/control_pb';
+
+const mac = (m: Uint8Array) => Array.from(m, (b) => b.toString(16).padStart(2, '0')).join(':');
+
+function availabilityText(r: RadioInfo): { text: string; tone: '' | 'warn' | 'dim' } {
+  switch (r.availability) {
+    case Availability.AVAILABLE:
+      return { text: 'Available', tone: '' };
+    case Availability.IN_USE:
+      if (r.engineReason === 'starting') return { text: 'Starting…', tone: 'dim' };
+      return r.holder?.you ? { text: 'In use by you', tone: '' } : { text: `In use by ${r.holder?.user ?? 'another user'}`, tone: 'dim' };
+    case Availability.BUSY_ELSEWHERE:
+      return { text: 'Streaming to another program', tone: 'warn' };
+    case Availability.OFFLINE:
+      return { text: 'Not answering', tone: 'dim' };
+    case Availability.UNSUITABLE:
+      return { text: r.engineReason || 'Unsuitable', tone: 'warn' };
+    default:
+      return { text: '', tone: 'dim' };
+  }
+}
+
+/** The clock reference: CL1's input and CL2's output, and which radios share a clock through them. */
+function Clock({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const radios = useStore((s) => s.radios);
+  const set = (clockIn: string, clockOut: string) => send({ case: 'radioClockSet', value: { radioId: r.radioId, clockIn, clockOut } } as never);
+  const cin = r.clockIn || 'crystal';
+  const cout = r.clockOut || 'off';
+  const feeds = cout === '76.8m' ? radios.filter((x) => x.radioId !== r.radioId && x.clockIn === '76.8m') : [];
+  const from = cin === '76.8m' ? radios.filter((x) => x.radioId !== r.radioId && x.clockOut === '76.8m') : [];
+  return (
+    <span className="radio-clock">
+      <label title="The ADC clock's reference. External only with one connected: the server checks it and falls back to the crystal if it doesn't lock">
+        CL1
+        <select value={cin} onChange={(e) => set(e.target.value, cout)} aria-label="CL1 input">
+          <option value="crystal">crystal</option>
+          <option value="10m">10 MHz in</option>
+          <option value="76.8m">76.8 MHz in (another HL2)</option>
+        </select>
+      </label>
+      <label title="CL2's output: 76.8 MHz for another HL2's CL1 (the two then share one clock), or 10 MHz for other equipment">
+        CL2
+        <select value={cout} onChange={(e) => set(cin, e.target.value)} aria-label="CL2 output">
+          <option value="off">off</option>
+          <option value="76.8m">76.8 MHz out</option>
+          <option value="10m">10 MHz out</option>
+        </select>
+      </label>
+      {feeds.length > 0 && <span className="dim">→ {feeds.map((x) => x.name).join(', ')}</span>}
+      {from.length > 0 && <span className="dim">← {from.map((x) => x.name).join(', ')}</span>}
+    </span>
+  );
+}
+
+/** Receive only: never transmit through this radio (no antenna, a receive-only site, …). Kept on the server and
+ * applied at once: anything on the air stops. Marking is one click; clearing (transmitting allowed again) takes two. */
+/** The radio's name, renamed in place: kept on the server, shown to every page. Empty: the default ("HL2" and the
+ * end of its MAC). */
+function RadioName({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const [edit, setEdit] = useState<string | null>(null);
+  const save = () => {
+    if (edit !== null && edit.trim() !== r.name) send({ case: 'radioNameSet', value: { radioId: r.radioId, name: edit.trim() } } as never);
+    setEdit(null);
+  };
+  if (edit === null)
+    return (
+      <span className="radio-name">
+        {r.name}{' '}
+        <button className="btn radio-rename" title="Rename this radio (kept on the server; every page sees it). Clear it for the default name" onClick={() => setEdit(r.name)}>
+          Rename
+        </button>
+      </span>
+    );
+  return (
+    <span className="radio-name">
+      <input
+        autoFocus
+        value={edit}
+        maxLength={40}
+        placeholder={`HL2 ${mac(r.mac).slice(9)}`}
+        aria-label="Radio name"
+        onChange={(e) => setEdit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') save();
+          if (e.key === 'Escape') setEdit(null);
+        }}
+      />{' '}
+      <button className="btn radio-rename" onClick={save}>
+        Save
+      </button>{' '}
+      <button className="btn radio-rename" onClick={() => setEdit(null)}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
+function ReceiveOnly({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const t = window.setTimeout(() => setAsking(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [asking]);
+  const put = (on: boolean) => send({ case: 'radioReceiveOnlySet', value: { radioId: r.radioId, on } } as never);
+  return (
+    <span className="radio-clock">
+      <label title="Never transmit through this radio: PTT, tune, CW and the test signals are refused, from every page and program. Kept on the server; applies at once (anything on the air stops)">
+        <input
+          type="checkbox"
+          checked={r.receiveOnly}
+          aria-label="Receive only"
+          onChange={(e) => {
+            if (e.target.checked) return put(true);
+            if (!asking) return setAsking(true);
+            setAsking(false);
+            put(false);
+          }}
+        />
+        Receive only
+      </label>
+      {asking && <span className="warn">Click again to allow transmitting through this radio</span>}
+    </span>
+  );
+}
+
+/** Calibration, for the radio in use: the frequency (ppb) against a standard-frequency station's carrier, and the
+ * S-meter's trim against a signal generator; either typed, or measured over a few seconds on the selected receiver. */
+function Calibrate({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const sel = useStore((s) => s.selectedRx);
+  const receivers = useStore((s) => s.receivers);
+  const [ppb, setPpb] = useState(String(Math.round(r.freqPpb ?? 0)));
+  const [trim, setTrim] = useState(String(+(r.levelTrimDb ?? 0).toFixed(1)));
+  const [gen, setGen] = useState('-73');
+  const [run, setRun] = useState<{ kind: 'freq' | 'level'; left: number; result?: string; apply?: () => void } | null>(null);
+  useEffect(() => setPpb(String(Math.round(r.freqPpb ?? 0))), [r.freqPpb]);
+  useEffect(() => setTrim(String(+(r.levelTrimDb ?? 0).toFixed(1))), [r.levelTrimDb]);
+  const put = (p: number, t: number) => send({ case: 'radioCalibrationSet', value: { radioId: r.radioId, freqPpb: p, levelTrimDb: t } } as never);
+  const rx = sel !== null ? receivers[sel] : undefined;
+  const at = rx ? vfo.rxHz(rx.params) : 0;
+  const std = at ? cal.nearestStandard(at) : null;
+  // Sample for `secs`: the carrier's frequency, or the signal level, on the selected receiver.
+  const measure = (kind: 'freq' | 'level', secs: number) => {
+    if (sel === null) return notify('Select a receiver first');
+    const sm = new cal.Sampler();
+    const t0 = performance.now();
+    const iv = setInterval(() => {
+      const st = useStore.getState();
+      sm.add(kind === 'freq' ? (st.carrier[sel]?.hz ?? NaN) : (st.signal[sel] ?? NaN));
+      const left = Math.max(0, secs - (performance.now() - t0) / 1000);
+      if (left > 0) return setRun({ kind, left });
+      clearInterval(iv);
+      const p0 = r.freqPpb ?? 0;
+      const t0db = r.levelTrimDb ?? 0;
+      if (kind === 'freq') {
+        if (!std) return setRun({ kind, left: 0, result: 'Not on a standard frequency' });
+        if (sm.count < secs * 5) return setRun({ kind, left: 0, result: 'No steady carrier: tune it in CW (or USB) with the carrier in the passband' });
+        const m = sm.median();
+        const next = cal.ppbFrom(p0, m, std.hz);
+        setRun({
+          kind,
+          left: 0,
+          result: `${std.names.join(', ')} ${(std.hz / 1e6).toFixed(3)} MHz read ${(m - std.hz).toFixed(2)} Hz off (±${sm.spread().toFixed(2)}): ${Math.round(next)} ppb`,
+          apply: () => put(Math.round(next), t0db),
+        });
+      } else {
+        const g = parseFloat(gen);
+        if (!Number.isFinite(g)) return setRun({ kind, left: 0, result: 'Type the generator\'s level (dBm) first' });
+        if (sm.count < secs * 5) return setRun({ kind, left: 0, result: 'No reading: is the receiver on the generator?' });
+        const m = sm.median();
+        const next = cal.trimFrom(t0db, m, g);
+        setRun({ kind, left: 0, result: `Read ${m.toFixed(1)} dBm (±${sm.spread().toFixed(1)}) for ${g} dBm: trim ${next >= 0 ? '+' : ''}${next.toFixed(1)} dB`, apply: () => put(p0, +next.toFixed(1)) });
+      }
+    }, 200);
+    setRun({ kind, left: secs });
+  };
+  return (
+    <div className="calib">
+      <div className="calib-row">
+        <span className="st-l">Frequency</span>
+        <input value={ppb} inputMode="numeric" aria-label="Frequency calibration, ppb" onChange={(e) => setPpb(e.target.value)} />
+        <span className="dim">ppb</span>
+        <button className="btn" onClick={() => Number.isFinite(+ppb) && put(+ppb, r.levelTrimDb ?? 0)}>
+          Set
+        </button>
+        <button
+          className="btn"
+          disabled={!!run && run.left > 0}
+          title="Tune a standard-frequency station (WWV, CHU, RWM, BPM) in CW or USB with its carrier in the passband, then measure for 10 s"
+          onClick={() => measure('freq', 10)}
+        >
+          Measure{std ? ` on ${std.names[0]} ${(std.hz / 1e6).toFixed(3)}` : ''}
+        </button>
+      </div>
+      <div className="calib-row">
+        <span className="st-l">S-meter</span>
+        <input value={trim} inputMode="decimal" aria-label="S-meter trim, dB" onChange={(e) => setTrim(e.target.value)} />
+        <span className="dim">dB</span>
+        <button className="btn" onClick={() => Number.isFinite(+trim) && put(r.freqPpb ?? 0, +trim)}>
+          Set
+        </button>
+        <span className="dim">generator</span>
+        <input value={gen} inputMode="decimal" aria-label="Signal generator level, dBm" onChange={(e) => setGen(e.target.value)} />
+        <span className="dim">dBm</span>
+        <button className="btn" disabled={!!run && run.left > 0} title="Feed the generator into the antenna input, tune it, and measure for 5 s" onClick={() => measure('level', 5)}>
+          Measure
+        </button>
+      </div>
+      {run && (
+        <div className="calib-row" role="status">
+          <span>{run.left > 0 ? `Measuring… ${run.left.toFixed(0)} s` : run.result}</span>
+          {run.apply && (
+            <button
+              className="btn primary"
+              onClick={() => {
+                run.apply!();
+                setRun(null);
+              }}
+            >
+              Apply
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The OC pins: the filter board, its receive filters, and a band's own pins (an amplifier's or antenna switch's
+ * band lines) in place of those worked out. */
+function OcPins({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const now = useStore((s) => s.ocNow);
+  const board = r.filterBoard || 'none';
+  const rxFilter = r.ocRxFilter || 'auto';
+  const list: oc.BandSetting[] = (r.ocBands ?? []).map((b) => ({ band: b.band, rx: b.rx, tx: b.tx, antRx: b.antRx, antTx: b.antTx }));
+  const io = now?.io ?? null;
+  const put = (b: string, f: string, bands: oc.BandSetting[]) =>
+    send({ case: 'radioOcSet', value: { radioId: r.radioId, filterBoard: b, rxFilter: f, bands, transverters: r.transverters ?? [] } } as never);
+  const pins = (band: string, which: 'rx' | 'tx', own: number, auto: number | null) => {
+    const code = own >= 0 ? own : (auto ?? 0);
+    return (
+      <span className={`oc-pins ${own >= 0 ? 'own' : ''}`} role="group" aria-label={`${band} ${which === 'rx' ? 'receive' : 'transmit'} pins`}>
+        {[1, 2, 3, 4, 5, 6, 7].map((n) => {
+          const on = !!(code & (1 << (n - 1)));
+          return (
+            <button
+              key={n}
+              className={`oc-pin ${on ? 'on' : ''}`}
+              aria-pressed={on}
+              title={`Pin ${n} ${on ? 'on' : 'off'}${own >= 0 ? ' (set for this band)' : ' (as worked out)'}`}
+              onClick={() => {
+                put(board, rxFilter, oc.withBand(list, band, { [which]: code ^ (1 << (n - 1)) }));
+              }}
+            >
+              {n}
+            </button>
+          );
+        })}
+      </span>
+    );
+  };
+  return (
+    <div className="calib oc">
+      <div className="calib-row">
+        <span className="st-l">Filter board</span>
+        <select value={board} aria-label="Filter board" onChange={(e) => put(e.target.value, rxFilter, list)}>
+          <option value="none">none</option>
+          <option value="n2adr">N2ADR (low-pass per band, receive high-pass)</option>
+        </select>
+        {board === 'n2adr' && (
+          <select
+            value={rxFilter}
+            aria-label="Receive filters"
+            title="Automatic: the filters that pass every receiver (the high-pass unless one is below 3.4 MHz, the lowest low-pass above the highest). The band's: the operating band's own (sharpest; receivers on other bands are cut). Off: none."
+            onChange={(e) => put(board, e.target.value, list)}
+          >
+            <option value="auto">receive: automatic</option>
+            <option value="band">receive: the band's</option>
+            <option value="off">receive: off</option>
+          </select>
+        )}
+      </div>
+      {now && (
+        <div className="calib-row dim" role="status">
+          Now: receive pins {oc.pinsText(now.rx)} · transmit pins {oc.pinsText(now.tx)}
+        </div>
+      )}
+      <div className="calib-row dim" role="status">
+        {io
+          ? `I/O board: version ${io.version}, firmware ${io.firmware} · inputs ${io.inputs.toString(2).padStart(8, '0')}${io.fault ? ` · FAULT ${io.fault}` : ''} · it gets the TX frequency and each band's antennas`
+          : 'No I/O board found (it would get the TX frequency and antennas per band)'}
+      </div>
+      <div className="oc-grid" role="table" aria-label="OC pins by band">
+        <div className="oc-head" role="row">
+          <span role="columnheader">Band</span>
+          <span role="columnheader">Receive 1–7</span>
+          <span role="columnheader">Transmit 1–7</span>
+          {io && <span role="columnheader">Antenna RX / TX</span>}
+          <span />
+        </div>
+        {[...oc.BANDS.map((b) => b[0]), oc.GENERAL].map((band) => {
+          const own = list.find((b) => b.band === band) ?? { band, rx: -1, tx: -1, antRx: 0, antTx: 0 };
+          const auto = oc.workedOut(board, rxFilter, band);
+          return (
+            <div className="oc-row" role="row" key={band}>
+              <span className="oc-band" role="cell">{band === oc.GENERAL ? 'other' : band}</span>
+              <span role="cell">{pins(band, 'rx', own.rx, auto.rx)}</span>
+              <span role="cell">{auto.tx === null && own.tx < 0 ? <span className="dim oc-none">no TX filter</span> : pins(band, 'tx', own.tx, auto.tx)}</span>
+              {io && (
+                <span role="cell" className="oc-ants">
+                  {(['antRx', 'antTx'] as const).map((k) => (
+                    <select
+                      key={k}
+                      value={own[k] || 1}
+                      aria-label={`${band} ${k === 'antRx' ? 'receive' : 'transmit'} antenna`}
+                      onChange={(e) => put(board, rxFilter, oc.withBand(list, band, { [k]: +e.target.value === 1 ? 0 : +e.target.value }))}
+                    >
+                      {[1, 2, 3].map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </select>
+                  ))}
+                </span>
+              )}
+              <span role="cell">
+                {(own.rx >= 0 || own.tx >= 0 || own.antRx > 0 || own.antTx > 0) && (
+                  <button className="btn oc-reset" title="Back to the worked-out pins" aria-label={`${band}: back to the worked-out pins`} onClick={() => put(board, rxFilter, oc.withBand(list, band, { rx: -1, tx: -1, antRx: 0, antTx: 0 }))}>
+                    ↺
+                  </button>
+                )}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="calib-row dim">
+        Bright pins are set for that band; dim ones are worked out (the filter board's). With the board fitted, transmit is
+        refused where it has no low-pass, whatever the pins.
+      </div>
+    </div>
+  );
+}
+
+/** Transverters: each an IF window on the HL2 standing for an RF band, with its own pins, drive ceiling and PA
+ * choice; chosen on the band row. Edited here, kept by the server with the radio. */
+function Transverters({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const saved: XV.Xvtr[] = (r.transverters ?? []).map((x) => ({ ...x }));
+  const [list, setList] = useState<XV.Xvtr[]>(saved);
+  const savedKey = JSON.stringify(saved);
+  useEffect(() => setList(JSON.parse(savedKey)), [savedKey]);
+  const dirty = JSON.stringify(list) !== savedKey;
+  const problems = list.map((_, i) => XV.problem(list, i));
+  const save = () =>
+    send({
+      case: 'radioOcSet',
+      value: {
+        radioId: r.radioId,
+        filterBoard: r.filterBoard || 'none',
+        rxFilter: r.ocRxFilter || 'auto',
+        bands: r.ocBands ?? [],
+        transverters: list.map((x) => ({ ...x, name: x.name.trim() })),
+      },
+    } as never);
+  const upd = (i: number, change: Partial<XV.Xvtr>) => setList(list.map((x, j) => (j === i ? { ...x, ...change } : x)));
+  const mhz = (i: number, k: 'rfHz' | 'ifHz' | 'widthHz', label: string) => (
+    <label className="xv-field">
+      <span className="st-l">{label}</span>
+      <input
+        inputMode="decimal"
+        defaultValue={(list[i]![k] / 1e6).toString()}
+        key={`${k}${list[i]![k]}`}
+        aria-label={`${list[i]!.name} ${label}, MHz`}
+        onBlur={(e) => {
+          const v = parseFloat(e.target.value);
+          if (Number.isFinite(v)) upd(i, { [k]: Math.round(v * 1e6) });
+        }}
+      />
+      <span className="dim">MHz</span>
+    </label>
+  );
+  const pins = (i: number, k: 'rxOc' | 'txOc', label: string) => (
+    <span className="xv-field">
+      <span className="st-l">{label}</span>
+      <span className="oc-pins own" role="group" aria-label={`${list[i]!.name} ${label} pins`}>
+        {[1, 2, 3, 4, 5, 6, 7].map((n) => {
+          const on = !!(list[i]![k] & (1 << (n - 1)));
+          return (
+            <button key={n} className={`oc-pin ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => upd(i, { [k]: list[i]![k] ^ (1 << (n - 1)) })}>
+              {n}
+            </button>
+          );
+        })}
+      </span>
+    </span>
+  );
+  return (
+    <div className="calib xv">
+      {list.length === 0 && <div className="calib-row dim">None. A transverter takes the HL2's output on an IF (say 28 MHz) to another band (say 144 MHz).</div>}
+      {list.map((x, i) => (
+        <div className="xv-row" key={i}>
+          <div className="calib-row">
+            <label className="xv-field">
+              <span className="st-l">Name</span>
+              <input value={x.name} maxLength={16} aria-label="Transverter name" onChange={(e) => upd(i, { name: e.target.value })} />
+            </label>
+            {mhz(i, 'rfHz', 'RF')}
+            {mhz(i, 'ifHz', 'IF')}
+            {mhz(i, 'widthHz', 'Width')}
+            <button className="btn" aria-label={`Delete ${x.name}`} onClick={() => setList(list.filter((_, j) => j !== i))}>
+              ✕
+            </button>
+          </div>
+          <div className="calib-row">
+            {pins(i, 'rxOc', 'RX pins')}
+            {pins(i, 'txOc', 'TX pins')}
+            <label className="xv-field" title="The radio's 4-bit drive is held at or under this while the transverter is in use">
+              <span className="st-l">Drive ≤</span>
+              <select value={x.maxDrive} aria-label={`${x.name} drive ceiling`} onChange={(e) => upd(i, { maxDrive: +e.target.value })}>
+                {Array.from({ length: 16 }, (_, d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="xv-field" title="Through the HL2's PA (most transverters take the low-level output: off)">
+              <input type="checkbox" checked={x.pa} onChange={(e) => upd(i, { pa: e.target.checked })} />
+              <span>PA</span>
+            </label>
+          </div>
+          {problems[i] && <div className="calib-row warn-text">{problems[i]}</div>}
+          <div className="calib-row dim">
+            {(x.rfHz / 1e6).toFixed(3)}–{((x.rfHz + x.widthHz) / 1e6).toFixed(3)} MHz shown for {(x.ifHz / 1e6).toFixed(3)}–{((x.ifHz + x.widthHz) / 1e6).toFixed(3)} MHz
+          </div>
+        </div>
+      ))}
+      <div className="calib-row">
+        <button className="btn" disabled={list.length >= 8} onClick={() => setList([...list, XV.fresh(list)])}>
+          Add transverter
+        </button>
+        <button className="btn primary" disabled={!dirty || problems.some((p) => p)} onClick={save}>
+          Save
+        </button>
+        {dirty && (
+          <button className="btn" onClick={() => setList(JSON.parse(savedKey))}>
+            Undo
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Power calibration per band: the meter against a wattmeter (measured while tuning: type what the wattmeter
+ * reads), and a drive trim to even the bands out. */
+function PowerCal({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const txState = useStore((s) => s.tx);
+  const saved = new Map((r.powerCal ?? []).map((c) => [c.band, { meter: c.meterDb, drive: c.driveDb }]));
+  const [meter, setMeter] = useState('');
+  const [note, setNote] = useState('');
+  const put = (band: string, c: { meter: number; drive: number }) => {
+    const next = new Map(saved);
+    next.set(band, c);
+    send({
+      case: 'radioPowerCalSet',
+      value: { radioId: r.radioId, bands: [...next].filter(([, v]) => v.meter || v.drive).map(([band, v]) => ({ band, meterDb: v.meter, driveDb: v.drive })) },
+    } as never);
+  };
+  const band = txState ? oc.bandName(txState.freq) : null;
+  const measure = () => {
+    const w = parseFloat(meter);
+    const shown = txctl.get()?.powerW() ?? NaN;
+    if (!band || !txState?.keyed) return setNote('Tune (or transmit a carrier) on the band first');
+    if (!(w > 0) || !(shown > 0.05)) return setNote('Type the wattmeter’s reading; the radio must be showing power');
+    const cur = saved.get(band) ?? { meter: 0, drive: 0 };
+    const next = +(cur.meter + 10 * Math.log10(w / shown)).toFixed(2);
+    if (Math.abs(next) > 10) return setNote(`That would be ${next} dB: check the wattmeter and the band`);
+    put(band, { ...cur, meter: next });
+    setNote(`${band}: the meter read ${shown.toFixed(2)} W for ${w} W: trim ${next >= 0 ? '+' : ''}${next} dB`);
+  };
+  const field = (b: string, k: 'meter' | 'drive') => {
+    const c = saved.get(b) ?? { meter: 0, drive: 0 };
+    return (
+      <input
+        key={`${b}${k}${c[k]}`}
+        defaultValue={c[k] ? String(c[k]) : ''}
+        placeholder="0"
+        inputMode="decimal"
+        aria-label={`${b} ${k === 'meter' ? 'power meter trim' : 'drive trim'}, dB`}
+        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        onBlur={(e) => {
+          const v = e.target.value.trim() === '' ? 0 : parseFloat(e.target.value);
+          if (!Number.isFinite(v) || v === c[k]) return;
+          if (k === 'drive' && (v > 0 || v < -20)) return setNote('The drive trim: 0 to −20 dB');
+          if (k === 'meter' && Math.abs(v) > 10) return setNote('The meter trim: within ±10 dB');
+          put(b, { ...c, [k]: v });
+        }}
+      />
+    );
+  };
+  return (
+    <div className="calib pcal">
+      <div className="calib-row">
+        <span>While tuning{band ? ` on ${band}` : ''}, the wattmeter reads</span>
+        <input value={meter} inputMode="decimal" aria-label="Wattmeter reading, W" onChange={(e) => setMeter(e.target.value)} />
+        <span className="dim">W</span>
+        <button className="btn" onClick={measure} title="Trims this band's power meter so it reads what the wattmeter does">
+          Apply to the meter
+        </button>
+      </div>
+      {note && <div className="calib-row" role="status">{note}</div>}
+      <div className="oc-grid pcal-grid" role="table" aria-label="Power calibration by band">
+        <div className="oc-head" role="row">
+          <span role="columnheader">Band</span>
+          <span role="columnheader">Meter dB</span>
+          <span role="columnheader">Drive dB</span>
+          <span />
+        </div>
+        {[...oc.BANDS.map((b) => b[0]), oc.GENERAL].map((b) => (
+          <div className={`oc-row ${b === band ? 'here' : ''}`} role="row" key={b}>
+            <span className="oc-band" role="cell">{b === oc.GENERAL ? 'other' : b}</span>
+            <span role="cell">{field(b, 'meter')}</span>
+            <span role="cell">{field(b, 'drive')}</span>
+            <span />
+          </div>
+        ))}
+      </div>
+      <div className="calib-row dim">
+        Meter: added to what the standard curve reads (forward and reflected; the power limit and the reflected trip
+        follow it). Drive: taken off this band’s drive, to even the bands out. Not used under a transverter.
+      </div>
+    </div>
+  );
+}
+
+/** A radio's transmit limits: where it may transmit (IARU region, national additions) and the protection the server
+ * enforces. Kept on the server; applied at once if the radio is running. */
+type LimitKey = Exclude<keyof TxLimits, '$typeName' | '$unknown'>;
+const LIMITS: { key: LimitKey; group: string; label: string; unit: string; min: number; max: number; step: number; title: string }[] = [
+  { key: 'maxPowerW', group: 'Power', label: 'Maximum', unit: 'W', min: 0.1, max: 10, step: 0.1, title: 'The most forward power it will make (the drive is held under it)' },
+  { key: 'maxReflectedW', group: 'Power', label: 'Reflected', unit: 'W', min: 0.05, max: 10, step: 0.05, title: 'Reflected power that stops transmitting at once (in the gateware)' },
+  { key: 'swrBackoff', group: 'SWR', label: 'Back-off', unit: ':1', min: 1.1, max: 10, step: 0.1, title: 'Above this SWR the drive is reduced' },
+  { key: 'swrTrip', group: 'SWR', label: 'Trip', unit: ':1', min: 1.2, max: 10, step: 0.1, title: 'Above this SWR transmitting stops (at or above the back-off)' },
+  { key: 'timeoutS', group: 'Time-outs', label: 'Transmit', unit: 's', min: 1, max: 3600, step: 1, title: 'The longest single over' },
+  { key: 'tuneTimeoutS', group: 'Time-outs', label: 'Tune', unit: 's', min: 1, max: 600, step: 1, title: 'The longest tune carrier' },
+  { key: 'tempWarnC', group: 'PA temperature', label: 'Warning', unit: '°C', min: 20, max: 90, step: 1, title: 'The PA temperature that warns (at or under the trip)' },
+  { key: 'tempBackoffC', group: 'PA temperature', label: 'Back-off', unit: '°C', min: 25, max: 90, step: 1, title: 'The PA temperature that reduces the drive (under the trip)' },
+  { key: 'tempTripC', group: 'PA temperature', label: 'Trip', unit: '°C', min: 30, max: 90, step: 1, title: 'The PA temperature that stops transmitting' },
+  { key: 'tempResumeC', group: 'PA temperature', label: 'Resume', unit: '°C', min: 20, max: 90, step: 1, title: 'Cooled to this, transmitting is allowed again (under the trip)' },
+];
+
+function Limits({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const saved = (): Record<string, string> => ({
+    region: String(r.region || 1),
+    country: r.country ?? '',
+    ...Object.fromEntries(LIMITS.map((l) => [l.key, String(+(r.limits?.[l.key] ?? 0).toFixed(2))])),
+  });
+  const [v, setV] = useState(saved);
+  const key = JSON.stringify(saved());
+  // (the server's values, when they change: after a save, or another page's)
+  useEffect(() => setV(JSON.parse(key) as Record<string, string>), [key]);
+  const changed = JSON.stringify(v) !== key;
+  const bad = LIMITS.find((l) => {
+    const n = parseFloat(v[l.key] ?? '');
+    return !(n >= l.min && n <= l.max);
+  });
+  const save = () =>
+    send({
+      case: 'radioLimitsSet',
+      value: {
+        radioId: r.radioId,
+        region: Number(v.region),
+        country: v.country,
+        limits: Object.fromEntries(LIMITS.map((l) => [l.key, parseFloat(v[l.key]!)])),
+      },
+    } as never);
+  return (
+    <div className="limits">
+      <div className="limits-where">
+        <label>
+          <span>IARU region</span>
+          <select value={v.region} onChange={(e) => setV({ ...v, region: e.target.value })}>
+            <option value="1">1: Europe, Africa, Middle East</option>
+            <option value="2">2: the Americas</option>
+            <option value="3">3: Asia, Pacific</option>
+          </select>
+        </label>
+        <label>
+          <span>National additions</span>
+          <select value={v.country} onChange={(e) => setV({ ...v, country: e.target.value })}>
+            <option value="">None</option>
+            <option value="GB">UK (60 m segments)</option>
+          </select>
+        </label>
+      </div>
+      <div className="limits-groups">
+        {[...new Set(LIMITS.map((l) => l.group))].map((g) => (
+          <fieldset key={g} className="limits-group">
+            <legend>{g}</legend>
+            {LIMITS.filter((l) => l.group === g).map((l) => {
+              const n = parseFloat(v[l.key] ?? '');
+              const ok = n >= l.min && n <= l.max;
+              return (
+                <label key={l.key} title={`${l.title} (${l.min}–${l.max} ${l.unit})`} className={ok ? '' : 'bad'}>
+                  <span>{l.label}</span>
+                  <input value={v[l.key]} inputMode="decimal" aria-label={`${g}: ${l.label}, ${l.unit}`} onChange={(e) => setV({ ...v, [l.key]: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && changed && !bad && save()} />
+                  <em>{l.unit}</em>
+                </label>
+              );
+            })}
+          </fieldset>
+        ))}
+      </div>
+      <div className="limits-foot">
+        {bad ? <span className="warn">{bad.group}, {bad.label.toLowerCase()}: {bad.min}–{bad.max} {bad.unit}</span> : <span className="dim">Applied at once, even while transmitting.</span>}
+        <button className="btn" disabled={!changed} onClick={() => setV(JSON.parse(key) as Record<string, string>)}>
+          Undo
+        </button>
+        <button className="btn primary" disabled={!changed || !!bad} onClick={save}>
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Remove a radio (its settings forgotten; discovery no longer adds it): two clicks. */
+function RemoveRadio({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const t = window.setTimeout(() => setAsking(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [asking]);
+  const inUse = !!r.holder;
+  return (
+    <button
+      className={`btn radio-remove ${asking ? 'warn' : ''}`}
+      disabled={inUse}
+      title={inUse ? 'In use: release it first' : 'Forget this radio and its settings; discovery won’t add it again (it can be added back)'}
+      onClick={() => (asking ? (setAsking(false), send({ case: 'radioRemove', value: { radioId: r.radioId } } as never)) : setAsking(true))}
+    >
+      {asking ? 'Click again to remove' : 'Remove'}
+    </button>
+  );
+}
+
+/** Add a radio by its address (one discovery doesn't reach: another subnet, a VPN). */
+function AddRadio() {
+  const send = useStore((s) => s.send);
+  const [addr, setAddr] = useState('');
+  const ok = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(addr.trim()) && addr.trim().split('.').every((p) => +p <= 255);
+  return (
+    <form
+      className="picker-section"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!ok) return;
+        send({ case: 'radioAdd', value: { address: addr.trim() } } as never);
+        setAddr('');
+      }}
+    >
+      <h3>Add a radio</h3>
+      <p>For one the scan doesn’t find (on another subnet, or over a VPN): it must answer at that address.</p>
+      <div className="picker-line">
+        <input value={addr} placeholder="192.168.1.67" inputMode="decimal" aria-label="Radio’s IP address" onChange={(e) => setAddr(e.target.value)} />
+        <button className="btn primary" type="submit" disabled={!ok}>
+          Add
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** The password remote browsers sign in with: set from this machine only. */
+function RemoteAccess() {
+  const send = useStore((s) => s.send);
+  const [pw, setPw] = useState<{ set: boolean; fixed: boolean } | null>(null);
+  const [next, setNext] = useState('');
+  const [show, setShow] = useState(false);
+  const ask = () =>
+    fetch('/api/info', { cache: 'no-store' })
+      .then((r) => r.json() as Promise<{ password?: { set: boolean; fixed: boolean } | null }>)
+      .then((i) => setPw(i.password ?? null))
+      .catch(() => setPw(null));
+  useEffect(() => void ask(), []);
+  if (!pw) return null;
+  const put = (token: string) => {
+    send({ case: 'accessTokenSet', value: { token } } as never);
+    setNext('');
+    window.setTimeout(() => void ask(), 400);
+  };
+  return (
+    <section className="picker-section">
+      <h3>
+        Remote access <span className={pw.set ? 'ok-text' : 'dim'}>{pw.set ? 'password set' : 'no password'}</span>
+      </h3>
+      <p>
+        {pw.set
+          ? 'Other computers sign in with this password to use the radios and transmit. Changing it signs every one of them out.'
+          : 'Other computers may listen but never transmit. Set a password to let them sign in and operate.'}{' '}
+        This machine never needs it.
+      </p>
+      {pw.fixed ? (
+        <p className="dim">It was given when the server started (--token or HL2TRX_TOKEN): change it there.</p>
+      ) : (
+        <form
+          className="picker-line"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (next.trim().length >= 8) put(next.trim());
+          }}
+        >
+          <input type={show ? 'text' : 'password'} autoComplete="new-password" value={next} placeholder={pw.set ? 'A new password' : 'A password (8 or more characters)'} aria-label="Remote access password" onChange={(e) => setNext(e.target.value)} />
+          <button className="btn" type="button" onClick={() => setShow(!show)} aria-pressed={show}>
+            {show ? 'Hide' : 'Show'}
+          </button>
+          <button className="btn primary" type="submit" disabled={next.trim().length < 8}>
+            {pw.set ? 'Change' : 'Set'}
+          </button>
+          {pw.set && (
+            <button className="btn" type="button" onClick={() => put('')} title="Remote computers may then only listen">
+              Clear
+            </button>
+          )}
+        </form>
+      )}
+    </section>
+  );
+}
+
+function RadioRow({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const bound = useStore((s) => s.bound);
+  const mine = bound === r.radioId;
+  const a = availabilityText(r);
+  return (
+    <li className={`radio-row ${mine ? 'mine' : ''}`}>
+      <div className="radio-main">
+        <RadioName r={r} />
+        <span className="radio-meta">
+          {r.address || 'no address'} · {mac(r.mac)}
+          {r.gateware && ` · gateware ${r.gateware} · ${r.ddcCount} DDC`}
+          {r.capabilities & 1 ? ' · transmit' : ' · receive only'}
+        </span>
+        <Clock r={r} />
+        <ReceiveOnly r={r} />
+        {mine && (
+          <details className="radio-cal">
+            <summary>Calibration</summary>
+            <Calibrate r={r} />
+          </details>
+        )}
+        {mine && (
+          <details className="radio-cal">
+            <summary>OC pins and filter board</summary>
+            <OcPins r={r} />
+          </details>
+        )}
+        {mine && !!(r.capabilities & 1) && (
+          <details className="radio-cal">
+            <summary>Power calibration</summary>
+            <PowerCal r={r} />
+          </details>
+        )}
+        {mine && (
+          <details className="radio-cal">
+            <summary>Transverters{r.transverters?.length ? ` (${r.transverters.length})` : ''}</summary>
+            <Transverters r={r} />
+          </details>
+        )}
+        {!r.receiveOnly && (
+          <details className="radio-cal">
+            <summary>
+              Transmit limits <span className="dim">· {+(r.limits?.maxPowerW ?? 0).toFixed(1)} W, region {r.region || 1}{r.country ? ` + ${r.country}` : ''}</span>
+            </summary>
+            <Limits r={r} />
+          </details>
+        )}
+      </div>
+      <span className={`radio-state ${a.tone}`}>{a.text}</span>
+      {!mine && <RemoveRadio r={r} />}
+      {mine ? (
+        <button className="btn" onClick={() => send({ case: 'radioRelease', value: { radioId: r.radioId } } as never)}>
+          Release
+        </button>
+      ) : (
+        <button
+          className="btn primary"
+          disabled={r.availability !== Availability.AVAILABLE}
+          onClick={() => send({ case: 'radioTake', value: { radioId: r.radioId } } as never)}
+        >
+          {bound !== null ? 'Switch' : 'Use'}
+        </button>
+      )}
+    </li>
+  );
+}
+
+/** The radio list: over the view while no radio is held, or when opened from the radio chip. */
+export function RadioPicker() {
+  const radios = useStore((s) => s.radios);
+  const scanning = useStore((s) => s.scanning);
+  const bound = useStore((s) => s.bound);
+  const open = useStore((s) => s.pickerOpen);
+  const connected = useStore((s) => s.connected);
+  const error = useStore((s) => s.error);
+  const send = useStore((s) => s.send);
+  const set = useStore((s) => s.set);
+  const auth = useStore((s) => s.auth);
+  const access = useStore((s) => s.access);
+  if (!connected || (bound !== null && !open)) return null;
+  const listed = radios.filter((r) => !r.removed);
+  const removed = radios.filter((r) => r.removed);
+  return (
+    <div className="picker-wrap" onClick={(e) => e.target === e.currentTarget && bound !== null && set({ pickerOpen: false })}>
+      <section className="picker" aria-label="Radios">
+        <header>
+          <h2>{bound === null ? 'Choose a radio' : 'Radios'}</h2>
+          <button className="btn" disabled={scanning} onClick={() => send({ case: 'radioScan', value: {} } as never)}>
+            {scanning ? 'Scanning…' : 'Scan'}
+          </button>
+          {bound !== null && (
+            <button className="btn" onClick={() => set({ pickerOpen: false })} aria-label="Close">
+              Close
+            </button>
+          )}
+        </header>
+        {error && <p className="picker-error">{error}</p>}
+        {listed.length === 0 ? (
+          <p className="picker-empty">{scanning ? 'Looking for radios…' : 'No radios found. Check the radio is powered and on this network, then scan, or add it by its address below.'}</p>
+        ) : (
+          <ul>
+            {listed.map((r) => (
+              <RadioRow key={r.radioId} r={r} />
+            ))}
+          </ul>
+        )}
+        {access === 'full' && (
+          <div className="picker-foot">
+            <AddRadio />
+            {removed.length > 0 && (
+              <section className="picker-section">
+                <h3>Removed</h3>
+                <p>On the network, but removed: discovery doesn’t add them.</p>
+                {removed.map((r) => (
+                  <div className="picker-line" key={r.radioId}>
+                    <span className="radio-meta">
+                      {r.name} · {r.address} · {mac(r.mac)}
+                    </span>
+                    <button className="btn" onClick={() => send({ case: 'radioAdd', value: { address: r.address } } as never)}>
+                      Add back
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
+            {auth === 'local' && <RemoteAccess />}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+/** The current radio, in the top bar: opens the list. */
+export function RadioChip() {
+  const radios = useStore((s) => s.radios);
+  const bound = useStore((s) => s.bound);
+  const status = useStore((s) => s.status);
+  const connected = useStore((s) => s.connected);
+  const set = useStore((s) => s.set);
+  const r = radios.find((x) => x.radioId === bound);
+  return (
+    <button className="radio-chip" onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
+      <span className={`dot ${connected && status?.streaming ? 'on' : ''}`} aria-hidden />
+      <span className="top-name">{r?.name ?? 'No radio'}</span>
+      {r && (
+        <span className="top-meta">
+          {r.address} · gateware {r.gateware}
+          {status?.receiveOnly ? ' · receive only' : ''}
+        </span>
+      )}
+    </button>
+  );
+}

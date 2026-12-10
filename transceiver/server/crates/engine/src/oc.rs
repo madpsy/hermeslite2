@@ -1,0 +1,242 @@
+//! The open-collector outputs (the I/O header's OC pins 1–7; bit n = pin n + 1): a filter board's relays, an
+//! amplifier's or antenna switch's band inputs. A code for receive (command 0x00) and one for transmit (0x35, the
+//! gateware switches to it at key-on and back after key-off).
+
+use crate::bands::{self, FilterBoard};
+use std::collections::BTreeMap;
+
+/// The receive filters a filter board selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RxFilter {
+    /// Fit every receiver: the high-pass unless one is below 3.4 MHz, and the lowest low-pass that passes the
+    /// highest (the best protection that loses no receiver).
+    #[default]
+    Auto,
+    /// The operating band's own: its low-pass, and the high-pass above 160 m (the sharpest; other bands' receivers
+    /// are cut).
+    Band,
+    /// No filter switched in for receive.
+    Off,
+}
+
+/// A band's pins, in place of what's worked out (a field left out keeps that).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BandOc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx: Option<u8>,
+    /// The I/O board's receive and transmit antennas (1–3; default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ant_rx: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ant_tx: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OcConfig {
+    pub rx_filter: RxFilter,
+    /// By band name (`BANDS`; "gen": outside them all).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bands: BTreeMap<String, BandOc>,
+}
+
+/// The bands the pins can be set for (generous edges: every region's), and "gen" for anywhere else.
+pub const BANDS: &[(&str, f64, f64)] = &[
+    ("160m", 1.8e6, 2.0e6),
+    ("80m", 3.5e6, 4.0e6),
+    ("60m", 5.25e6, 5.45e6),
+    ("40m", 7.0e6, 7.3e6),
+    ("30m", 10.1e6, 10.15e6),
+    ("20m", 14.0e6, 14.35e6),
+    ("17m", 18.068e6, 18.168e6),
+    ("15m", 21.0e6, 21.45e6),
+    ("12m", 24.89e6, 24.99e6),
+    ("11m", 26.96e6, 27.99625e6),
+    ("10m", 28.0e6, 29.7e6),
+];
+
+pub const GENERAL: &str = "gen";
+
+pub fn band_name(hz: f64) -> &'static str {
+    BANDS.iter().find(|&&(_, lo, hi)| hz >= lo && hz <= hi).map_or(GENERAL, |b| b.0)
+}
+
+/// The N2ADR board's high-pass (pin 7), and below what it cuts.
+pub const N2ADR_HPF: u8 = 0x40;
+const HPF_BELOW_HZ: f64 = 3.4e6;
+
+/// The receive filters' code, before a band's own setting.
+fn rx_filters(board: FilterBoard, mode: RxFilter, op_hz: f64, rx_hz: &[f64]) -> u8 {
+    if board != FilterBoard::N2adr {
+        return 0;
+    }
+    match mode {
+        RxFilter::Off => 0,
+        RxFilter::Band => bands::tx_filter(board, op_hz).unwrap_or(0) | if op_hz > HPF_BELOW_HZ { N2ADR_HPF } else { 0 },
+        RxFilter::Auto => {
+            let hz: Vec<f64> = if rx_hz.is_empty() { vec![op_hz] } else { rx_hz.to_vec() };
+            let lo = hz.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = hz.iter().copied().fold(0.0, f64::max);
+            bands::tx_filter(board, hi).unwrap_or(0) | if lo >= HPF_BELOW_HZ { N2ADR_HPF } else { 0 }
+        }
+    }
+}
+
+/// The receive code: the operating band's own setting, else the filters.
+pub fn rx_code(board: FilterBoard, cfg: &OcConfig, op_hz: f64, rx_hz: &[f64]) -> u8 {
+    cfg.bands.get(band_name(op_hz)).and_then(|b| b.rx).unwrap_or_else(|| rx_filters(board, cfg.rx_filter, op_hz, rx_hz)) & 0x7f
+}
+
+/// The transmit code: the band's own setting, else the board's low-pass. None: the board has no filter for it
+/// (transmit refused, whatever the band's setting).
+pub fn tx_code(board: FilterBoard, cfg: &OcConfig, hz: f64) -> Option<u8> {
+    let filter = bands::tx_filter(board, hz)?;
+    Some(cfg.bands.get(band_name(hz)).and_then(|b| b.tx).unwrap_or(filter) & 0x7f)
+}
+
+/// A transverter: an IF window on the HL2 (its RF the IF plus the offset), its own pins while it's in use (RF
+/// switching, its band line), the 4-bit drive's ceiling, and whether the HL2's PA is in the path (most take the
+/// low-level output).
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Transverter {
+    pub name: String,
+    /// The RF at the IF window's start, Hz.
+    pub rf_hz: f64,
+    /// The IF window: its start and width, Hz.
+    pub if_hz: f64,
+    pub width_hz: f64,
+    pub rx_oc: u8,
+    pub tx_oc: u8,
+    pub max_drive: u8,
+    pub pa: bool,
+}
+
+impl Transverter {
+    pub fn covers(&self, lo: f64, hi: f64) -> bool {
+        lo >= self.if_hz && hi <= self.if_hz + self.width_hz
+    }
+
+    pub fn offset_hz(&self) -> f64 {
+        self.rf_hz - self.if_hz
+    }
+}
+
+/// What's wrong with a list of transverters, if anything.
+pub fn check_transverters(list: &[Transverter]) -> Result<(), String> {
+    if list.len() > 8 {
+        return Err("transverters: eight at most".into());
+    }
+    for (i, x) in list.iter().enumerate() {
+        let n = x.name.trim();
+        if n.is_empty() || n.chars().count() > 16 {
+            return Err("transverter names: 1–16 characters".into());
+        }
+        if list[..i].iter().any(|y| y.name.trim() == n) {
+            return Err(format!("transverter \"{n}\" twice"));
+        }
+        if !(x.if_hz > 0.0 && x.width_hz > 0.0 && x.if_hz + x.width_hz <= 38.4e6) {
+            return Err(format!("{n}: the IF window must lie within 0–38.4 MHz"));
+        }
+        if !(x.rf_hz > 0.0 && x.rf_hz < 300e9) {
+            return Err(format!("{n}: the RF must be above 0"));
+        }
+        if x.rx_oc > 0x7f || x.tx_oc > 0x7f || x.max_drive > 15 {
+            return Err(format!("{n}: pins 0–0x7f, drive 0–15"));
+        }
+    }
+    Ok(())
+}
+
+/// What's wrong with a configuration, if anything.
+pub fn check(cfg: &OcConfig) -> Result<(), String> {
+    for (name, b) in &cfg.bands {
+        if name != GENERAL && !BANDS.iter().any(|x| x.0 == name) {
+            return Err(format!("OC pins: no band \"{name}\""));
+        }
+        if b.rx.is_some_and(|c| c > 0x7f) || b.tx.is_some_and(|c| c > 0x7f) {
+            return Err(format!("OC pins ({name}): seven pins, 0–0x7f"));
+        }
+        if [b.ant_rx, b.ant_tx].iter().flatten().any(|a| !(1..=3).contains(a)) {
+            return Err(format!("I/O board antennas ({name}): 1–3"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bands() {
+        assert_eq!(band_name(14.074e6), "20m");
+        assert_eq!(band_name(27.185e6), "11m");
+        assert_eq!(band_name(9.5e6), GENERAL);
+    }
+
+    #[test]
+    fn receive_filters() {
+        let b = FilterBoard::N2adr;
+        let auto = OcConfig::default();
+        // One receiver on 20 m: the 20/30 m low-pass and the high-pass.
+        assert_eq!(rx_code(b, &auto, 14.074e6, &[14.074e6]), 0x48);
+        // 40 m and 15 m: the 15 m low-pass passes both.
+        assert_eq!(rx_code(b, &auto, 7.074e6, &[7.074e6, 21.074e6]), 0x50);
+        // 160 m too: no high-pass.
+        assert_eq!(rx_code(b, &auto, 7.074e6, &[1.84e6, 7.074e6]), 0x04);
+        // Above 29.7 MHz: no low-pass passes it.
+        assert_eq!(rx_code(b, &auto, 14.074e6, &[14.074e6, 33.0e6]), 0x40);
+        // No receivers: the operating frequency.
+        assert_eq!(rx_code(b, &auto, 3.573e6, &[]), 0x42);
+        let band = OcConfig { rx_filter: RxFilter::Band, ..Default::default() };
+        assert_eq!(rx_code(b, &band, 7.074e6, &[7.074e6, 21.074e6]), 0x44);
+        assert_eq!(rx_code(b, &band, 1.84e6, &[1.84e6]), 0x01);
+        let off = OcConfig { rx_filter: RxFilter::Off, ..Default::default() };
+        assert_eq!(rx_code(b, &off, 14.074e6, &[14.074e6]), 0);
+        // No board: nothing.
+        assert_eq!(rx_code(FilterBoard::None, &auto, 14.074e6, &[14.074e6]), 0);
+    }
+
+    #[test]
+    fn transverters() {
+        let x = Transverter { name: "2m".into(), rf_hz: 144e6, if_hz: 28e6, width_hz: 2e6, rx_oc: 0x40, tx_oc: 0x41, max_drive: 4, pa: false };
+        assert!(x.covers(28.1e6, 28.103e6));
+        assert!(!x.covers(29.99e6, 30.01e6));
+        assert_eq!(x.offset_hz(), 116e6);
+        assert!(check_transverters(&[x.clone()]).is_ok());
+        let named = |n: &str| Transverter { name: n.into(), ..x.clone() };
+        assert!(check_transverters(&[x.clone(), named("2m")]).is_err(), "twice");
+        assert!(check_transverters(&[named("")]).is_err());
+        assert!(check_transverters(&[Transverter { if_hz: 38e6, ..x.clone() }]).is_err(), "IF past 38.4 MHz");
+        assert!(check_transverters(&[Transverter { max_drive: 16, ..x.clone() }]).is_err());
+        assert!(check_transverters(&vec![x.clone(); 9].iter().enumerate().map(|(i, t)| Transverter { name: format!("t{i}"), ..t.clone() }).collect::<Vec<_>>()).is_err());
+    }
+
+    #[test]
+    fn band_settings() {
+        let mut cfg = OcConfig::default();
+        cfg.bands.insert("20m".into(), BandOc { rx: Some(0x01), tx: None, ..Default::default() });
+        cfg.bands.insert("40m".into(), BandOc { rx: None, tx: Some(0x24), ..Default::default() });
+        // An amplifier's band line on pin 1 for 20 m receive; transmit keeps the board's filter.
+        assert_eq!(rx_code(FilterBoard::N2adr, &cfg, 14.2e6, &[14.2e6]), 0x01);
+        assert_eq!(tx_code(FilterBoard::N2adr, &cfg, 14.2e6), Some(0x08));
+        assert_eq!(tx_code(FilterBoard::N2adr, &cfg, 7.1e6), Some(0x24));
+        // No board: pins as set, transmit anywhere.
+        assert_eq!(tx_code(FilterBoard::None, &cfg, 7.1e6), Some(0x24));
+        assert_eq!(tx_code(FilterBoard::None, &cfg, 10.1e6), Some(0));
+        // A filter board without a filter for it: refused, a band's setting or not.
+        cfg.bands.insert("gen".into(), BandOc { rx: None, tx: Some(0x01), ..Default::default() });
+        assert_eq!(tx_code(FilterBoard::N2adr, &cfg, 33.0e6), None);
+        assert!(check(&cfg).is_ok());
+        cfg.bands.insert("2m".into(), BandOc::default());
+        assert!(check(&cfg).is_err());
+        cfg.bands.remove("2m");
+        cfg.bands.insert("10m".into(), BandOc { rx: Some(0x80), tx: None, ..Default::default() });
+        assert!(check(&cfg).is_err());
+    }
+}

@@ -1,0 +1,1390 @@
+//! `/ws/rx`: spectrum views (and later audio, receivers and radio status) for one client.
+
+use crate::App;
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::response::Response;
+use crate::audio;
+use engine::{AgcSpeed, AudioSink, Engine, Mode, NrModel, NrSpec, ReceiverSpec, ViewSink, ViewSpec};
+use station::{Availability, RadioEntry, StationEvent, UnbindReason};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use tokio::sync::Notify;
+use wire::pb::{self, client_message::Msg as C, server_message::Msg as S};
+use wire::spectrum::Encoder;
+
+static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
+pub(crate) static NEXT_RX: AtomicU32 = AtomicU32::new(1);
+
+pub async fn upgrade(
+    ws: WebSocketUpgrade,
+    State(app): State<Arc<App>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    use axum::response::IntoResponse;
+    if app.access.level(peer, &headers) < crate::access::Level::Listen {
+        return (axum::http::StatusCode::FORBIDDEN, "sign in to use this server").into_response();
+    }
+    let full = app.access.level(peer, &headers) == crate::access::Level::Full;
+    let local = full && crate::access::is_local(peer, &headers);
+    ws.protocols([wire::SUBPROTOCOL_RX]).on_upgrade(move |s| async move {
+        if let Err(e) = session(s, app, full, local).await {
+            tracing::debug!("rx session ended: {e}");
+        }
+    })
+}
+
+struct View {
+    params: pb::ViewParams,
+    client_ref: u64,
+    sink: Arc<ViewSink>,
+    enc: Encoder,
+    revision: u64,
+}
+
+fn spec(p: &pb::ViewParams) -> ViewSpec {
+    ViewSpec {
+        // (NaN or out of range from a client: the band's middle, and within it)
+        center_hz: p.center_hz.filter(|f| f.is_finite()).unwrap_or(19.2e6).clamp(0.0, 38.4e6),
+        span_hz: p.span_hz.filter(|f| f.is_finite()).unwrap_or(38.4e6).clamp(1e3, 40e6),
+        width_px: p.width_px.unwrap_or(1024).clamp(16, 8192),
+        line_rate: p.line_rate.unwrap_or(10).clamp(1, 30),
+        peak: p.averaging == Some(pb::Averaging::Peak as i32),
+        allow_ddc: p.source != Some(pb::SourcePref::SnapshotOnly as i32),
+    }
+}
+
+fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
+    macro_rules! m { ($($f:ident),*) => { $( if p.$f.is_some() { into.$f = p.$f.clone(); } )* } }
+    m!(center_hz, span_hz, width_px, line_rate, threshold_cdb, averaging, source, paused, keyframe_ms, band, pinned, label);
+}
+
+pub(crate) fn msg(req_id: u32, m: S) -> Message {
+    Message::Binary(wire::control(&pb::ServerMessage { req_id, msg: Some(m) }).into())
+}
+
+fn view_state(id: u32, v: &View) -> S {
+    let mut info = v.sink.info.lock().clone();
+    if info.hz_per_px == 0.0 {
+        // No line yet: the geometry it will have.
+        let s = spec(&v.params);
+        info.hz_per_px = s.span_hz / s.width_px as f64;
+        info.first_px_hz = s.center_hz - s.span_hz / 2.0 + info.hz_per_px / 2.0;
+        info.line_rate = s.line_rate;
+    }
+    S::ViewState(pb::ViewState {
+        view_id: id,
+        client_ref: v.client_ref,
+        revision: v.revision,
+        params: Some(v.params.clone()),
+        first_px_hz: info.first_px_hz,
+        hz_per_px: info.hz_per_px,
+        source: info.source,
+        windows: info.window.map(|w| vec![w as u32]).unwrap_or_default(),
+        effective_line_rate: info.line_rate,
+        effective_threshold_cdb: v.params.threshold_cdb.unwrap_or(200),
+        rbw_hz: info.rbw_hz,
+        unit: pb::DbUnit::Dbfs as i32,
+        notes: vec![],
+    })
+}
+
+fn radio_status(radio_id: u32, engine: &Engine, receive_only: bool) -> S {
+    let s = engine.status();
+    S::RadioStatus(pb::RadioStatus {
+        radio_id,
+        streaming: s.streaming,
+        lna_db: s.lna_db,
+        adc_peak_dbfs: s.adc_peak_dbfs,
+        adc_clips: s.adc_clips,
+        datagrams: s.datagrams,
+        lost: s.lost,
+        corrupt: s.corrupt,
+        snapshots_per_s: s.snapshots_per_s,
+        stream_mbps: s.stream_mbps,
+        clock: s.clock.clone(),
+        clock_out: s.clock_out.clone(),
+        clock_ppm: s.clock_ppm,
+        receive_only,
+        temperature_c: f32::NAN,
+    })
+}
+
+fn rx_gain(engine: &Engine) -> S {
+    let s = engine.status();
+    use engine::agc::State as A;
+    let state = match s.agc_state {
+        Some(A::Raising) => pb::AgcState::Raising,
+        Some(A::Holding) => pb::AgcState::Holding,
+        Some(A::Clipping) => pb::AgcState::Clipping,
+        Some(A::Ceiling) => pb::AgcState::Ceiling,
+        Some(A::PreEmpt) => pb::AgcState::PreEmpt,
+        Some(A::Manual) | None => pb::AgcState::AgcManual,
+    };
+    let d = engine::agc::Settings::default();
+    S::RxGain(pb::RxGainState {
+        mode: if s.agc { pb::GainMode::Agc } else { pb::GainMode::Manual } as i32,
+        gain_db: s.lna_db,
+        agc_state: state as i32,
+        ceiling_db: s.agc_ceiling.map(|c| c as f32).unwrap_or(f32::NAN),
+        ceiling_remaining_s: 0,
+        settings: Some(pb::AgcSettings {
+            min_db: d.min_db as f32,
+            max_db: d.max_db as f32,
+            target_dbfs: d.target as f32,
+            low_mark_dbfs: d.low as f32,
+            high_mark_dbfs: d.high as f32,
+        }),
+        changed_tick: 0,
+        reason: s.agc_why.clone(),
+    })
+}
+
+fn ddc_windows(engine: &Engine) -> S {
+    let s = engine.status();
+    let windows: Vec<pb::DdcWindow> = s
+        .windows
+        .iter()
+        .map(|w| pb::DdcWindow {
+            index: w.index as u32,
+            state: if w.active {
+                pb::WindowState::Active
+            } else if w.tuning {
+                pb::WindowState::Tuning
+            } else {
+                pb::WindowState::Free
+            } as i32,
+            center_hz: w.center_hz,
+            rate: 768e3,
+            flat_low_hz: w.center_hz - 307.2e3,
+            flat_high_hz: w.center_hz + 307.2e3,
+            view_ids: w.views.clone(),
+            receiver_ids: w.receivers.iter().copied().filter(|id| !crate::tci::is_iq(*id)).collect(),
+            tci: w.receivers.iter().any(|id| crate::tci::is_iq(*id)),
+        })
+        .collect();
+    let free = windows.iter().filter(|w| w.state == pb::WindowState::Free as i32).count() as u32;
+    S::DdcWindows(pb::DdcWindows { windows, free, puresignal_reserved: false })
+}
+
+struct Rx {
+    params: pb::ReceiverParams,
+    sub: pb::AudioSubscribe,
+    client_ref: u64,
+    sink: Arc<AudioSink>,
+    stream: audio::Stream,
+    revision: u64,
+    signal_db: f32,
+    nr_load: f32,
+    snr_db: f32,
+    open: bool,
+    carrier_hz: f32,
+    carrier_db: f32,
+    rate: u32,
+}
+
+fn mode_from(m: i32) -> Mode {
+    match pb::Mode::try_from(m).unwrap_or(pb::Mode::Usb) {
+        pb::Mode::Lsb => Mode::Lsb,
+        pb::Mode::Cwu => Mode::Cwu,
+        pb::Mode::Cwl => Mode::Cwl,
+        pb::Mode::Am => Mode::Am,
+        pb::Mode::Sam => Mode::Sam,
+        pb::Mode::Fm => Mode::Fm,
+        pb::Mode::Iq => Mode::Iq,
+        _ => Mode::Usb,
+    }
+}
+
+/// The widest passband edge allowed per mode (Hz): wide SSB up to 6 kHz, AM wider than broadcast stations use.
+fn passband_limit(m: Mode) -> f64 {
+    match m {
+        Mode::Usb | Mode::Lsb | Mode::Cwu | Mode::Cwl => 6_000.0,
+        Mode::Am | Mode::Sam => 12_000.0,
+        Mode::Fm => 16_000.0,
+        Mode::Iq => 24_000.0,
+    }
+}
+
+fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
+    let mode_changed = p.mode.is_some() && p.mode != into.mode;
+    if p.freq_mhz.is_some() { into.freq_mhz = p.freq_mhz; }
+    if p.mode.is_some() { into.mode = p.mode; }
+    if p.agc.is_some() { into.agc = p.agc; }
+    if p.cw_pitch_hz.is_some() { into.cw_pitch_hz = p.cw_pitch_hz; }
+    if p.name.is_some() { into.name = p.name.clone(); }
+    if p.nr.is_some() { into.nr = p.nr; }
+    if p.eq.is_some() { into.eq = p.eq; }
+    if p.squelch.is_some() { into.squelch = p.squelch; }
+    if p.nb.is_some() { into.nb = p.nb; }
+    if p.notches.is_some() { into.notches = p.notches.clone(); }
+    if p.rit.is_some() { into.rit = p.rit; }
+    if p.apf.is_some() { into.apf = p.apf; }
+    if p.sam_sideband.is_some() { into.sam_sideband = p.sam_sideband; }
+    if p.binaural.is_some() { into.binaural = p.binaural; }
+    if p.cw_decode.is_some() { into.cw_decode = p.cw_decode; }
+    if p.ctcss_hz.is_some() { into.ctcss_hz = p.ctcss_hz; }
+    if mode_changed && p.low_hz.is_none() && p.high_hz.is_none() {
+        // A new mode without a passband: that mode's default.
+        into.low_hz = None;
+        into.high_hz = None;
+    }
+    if p.low_hz.is_some() { into.low_hz = p.low_hz; }
+    if p.high_hz.is_some() { into.high_hz = p.high_hz; }
+}
+
+/// Fill in defaults and limits; the result is what the receiver runs with (and what the client is told).
+fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
+    let dial = p.freq_mhz.ok_or("a receiver needs a frequency")? as f64 / 1000.0;
+    if !(0.0..=38.4e6).contains(&dial) {
+        return Err("frequency is 0..38.4 MHz".into());
+    }
+    // RIT: the receiver listens off the dial (kept inside the band).
+    let rit = p.rit.get_or_insert(pb::Rit { on: false, hz: 0 });
+    rit.hz = rit.hz.clamp(-9_999, 9_999);
+    let f = if rit.on { (dial + rit.hz as f64).clamp(0.0, 38.4e6) } else { dial };
+    let mode = mode_from(p.mode.unwrap_or(pb::Mode::Usb as i32));
+    p.mode = Some(p.mode.unwrap_or(pb::Mode::Usb as i32));
+    let (dl, dh) = mode.default_passband();
+    let lim = passband_limit(mode);
+    let mut lo = p.low_hz.map(|v| v as f64).unwrap_or(dl).clamp(-lim, lim);
+    let mut hi = p.high_hz.map(|v| v as f64).unwrap_or(dh).clamp(-lim, lim);
+    if hi < lo {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    if hi - lo < 50.0 {
+        hi = lo + 50.0;
+    }
+    p.low_hz = Some(lo as i32);
+    p.high_hz = Some(hi as i32);
+    let pitch = p.cw_pitch_hz.unwrap_or(600).clamp(200, 1200);
+    p.cw_pitch_hz = Some(pitch);
+    let (eq_on, eq_graphic, eq) = eq_spec(p);
+    let sq = squelch_spec(p);
+    let agc = p.agc.get_or_insert(pb::Agc { speed: pb::RxAgc::Medium as i32, ..Default::default() });
+    let agc_tuning = engine::AgcTuning {
+        hang_s: agc.hang_ms.map(|v| v / 1000.0),
+        recovery_db_s: agc.recovery_db_s,
+        target_db: agc.target_db,
+        max_gain_db: agc.max_gain_db,
+    }
+    .clamped();
+    agc.hang_ms = agc_tuning.hang_s.map(|v| v * 1000.0);
+    agc.recovery_db_s = agc_tuning.recovery_db_s;
+    agc.target_db = agc_tuning.target_db;
+    agc.max_gain_db = agc_tuning.max_gain_db;
+    let speed = match pb::RxAgc::try_from(agc.speed).unwrap_or(pb::RxAgc::Medium) {
+        pb::RxAgc::Off => AgcSpeed::Off,
+        pb::RxAgc::Fast => AgcSpeed::Fast,
+        pb::RxAgc::Slow => AgcSpeed::Slow,
+        _ => AgcSpeed::Medium,
+    };
+    Ok(ReceiverSpec {
+        raw: false,
+        freq_hz: f,
+        mode,
+        low_hz: lo,
+        high_hz: hi,
+        cw_pitch_hz: pitch as f64,
+        agc: speed,
+        gain_db: agc.gain_db.filter(|g| g.is_finite()).unwrap_or(40.0).clamp(-20.0, 100.0),
+        agc_tuning,
+        eq_on,
+        eq_graphic,
+        eq,
+        rate: 48_000,
+        nr: nr_spec(p),
+        squelch: sq.0,
+        squelch_hang_s: sq.1,
+        nb: nb_spec(p),
+        notches: notch_spec(p),
+        anf: p.notches.as_ref().is_some_and(|n| n.anf),
+        apf: {
+            let a = p.apf.get_or_insert(pb::Apf { on: false, width_hz: 100.0, gain_db: 12.0 });
+            a.width_hz = if a.width_hz.is_finite() && a.width_hz > 0.0 { a.width_hz.clamp(10.0, 1000.0) } else { 100.0 };
+            a.gain_db = if a.gain_db.is_finite() { a.gain_db.clamp(0.0, 30.0) } else { 12.0 };
+            a.on.then_some((a.width_hz, a.gain_db))
+        },
+        sam_sideband: {
+            let s = pb::SamSideband::try_from(*p.sam_sideband.get_or_insert(0)).unwrap_or(pb::SamSideband::SamBoth);
+            p.sam_sideband = Some(s as i32);
+            match s {
+                pb::SamSideband::SamLower => -1,
+                pb::SamSideband::SamUpper => 1,
+                pb::SamSideband::SamBoth => 0,
+            }
+        },
+        binaural: *p.binaural.get_or_insert(false),
+        cw_decode: *p.cw_decode.get_or_insert(false),
+        ctcss_hz: {
+            // One of the standard tones (the nearest within 0.5 Hz), else off.
+            let want = p.ctcss_hz.unwrap_or(0.0);
+            let t = dsp::ctcss::TONES.iter().copied().find(|t| (t - want).abs() <= 0.5).unwrap_or(0.0);
+            p.ctcss_hz = Some(t);
+            t
+        },
+    })
+}
+
+/// The manual notches that run (absolute Hz, width Hz): none while the master switch is off. Widths limited and the
+/// list cut to 16, written back.
+fn notch_spec(p: &mut pb::ReceiverParams) -> Vec<(f64, f64)> {
+    let n = p.notches.get_or_insert_with(Default::default);
+    n.list.truncate(16);
+    for x in &mut n.list {
+        x.width_hz = if x.width_hz == 0 { 100 } else { x.width_hz.clamp(10, 3_000) };
+        x.freq_mhz = x.freq_mhz.clamp(0, 38_400_000_000);
+    }
+    if !n.on {
+        return Vec::new();
+    }
+    n.list.iter().filter(|x| x.on).map(|x| (x.freq_mhz as f64 / 1000.0, x.width_hz as f64)).collect()
+}
+
+/// The noise blanker as it will run (off on create, at level 50), its level limited and written back.
+fn nb_spec(p: &mut pb::ReceiverParams) -> Option<engine::NbSpec> {
+    use dsp::nb::{Fill, Kind};
+    let n = p.nb.get_or_insert(pb::NoiseBlanker { kind: pb::NbKind::NbOff as i32, level: 50.0, fill: pb::NbFill::Zero as i32 });
+    n.level = if n.level.is_finite() { n.level.clamp(0.0, 100.0).round() } else { 50.0 };
+    let fill = pb::NbFill::try_from(n.fill).unwrap_or(pb::NbFill::Zero);
+    n.fill = fill as i32;
+    let kind = match pb::NbKind::try_from(n.kind).unwrap_or(pb::NbKind::NbOff) {
+        pb::NbKind::NbOff => {
+            n.kind = pb::NbKind::NbOff as i32;
+            return None;
+        }
+        pb::NbKind::NbGate => Kind::Nb,
+        pb::NbKind::NbFill => Kind::Nb2,
+    };
+    Some(engine::NbSpec { kind, fill: Fill::from_index(fill as u32), level: n.level })
+}
+
+/// The squelch as it will run (off on create), its values limited and written back for the client.
+fn squelch_spec(p: &mut pb::ReceiverParams) -> (Option<f32>, f32) {
+    let s = p.squelch.get_or_insert(pb::Squelch { on: false, snr_db: 10.0, hang_ms: 500 });
+    s.snr_db = if s.snr_db.is_finite() { s.snr_db.clamp(-10.0, 60.0) } else { 10.0 };
+    s.hang_ms = if s.hang_ms == 0 { 500 } else { s.hang_ms.clamp(50, 5_000) };
+    (s.on.then_some(s.snr_db), s.hang_ms as f32 / 1000.0)
+}
+
+/// The EQ as it will run (off and flat on create), written back for the client.
+fn eq_spec(p: &mut pb::ReceiverParams) -> (bool, bool, Vec<engine::EqBand>) {
+    let e = p.eq.get_or_insert_with(Default::default);
+    let bands = if e.bands.is_empty() {
+        if e.graphic { crate::eq::faders(&[]) } else { dsp::eq::parametric_flat() }
+    } else {
+        crate::eq::from_pb(&e.bands, e.graphic)
+    };
+    e.bands = crate::eq::to_pb(&bands);
+    (e.on, e.graphic, bands)
+}
+
+fn nr_spec(p: &mut pb::ReceiverParams) -> Option<NrSpec> {
+    let n = p.nr.get_or_insert(pb::Nr { enabled: false, strength: 1.0, model: pb::NrModel::NrAuto as i32 });
+    n.strength = if n.strength.is_finite() { n.strength.clamp(0.0, 1.0) } else { 1.0 };
+    if !n.enabled {
+        return None;
+    }
+    let model = match pb::NrModel::try_from(n.model).unwrap_or(pb::NrModel::NrAuto) {
+        pb::NrModel::NrVoice => Some(NrModel::Voice),
+        pb::NrModel::NrCw => Some(NrModel::Cw),
+        pb::NrModel::NrAuto => None,
+    };
+    Some(NrSpec { model, strength: n.strength })
+}
+
+fn audio_width(spec: &ReceiverSpec) -> f64 {
+    match spec.mode {
+        Mode::Am | Mode::Sam | Mode::Fm | Mode::Iq => spec.low_hz.abs().max(spec.high_hz.abs()),
+        _ => spec.high_hz - spec.low_hz,
+    }
+}
+
+fn subscribe_spec(spec: &mut ReceiverSpec, sub: &pb::AudioSubscribe) {
+    spec.rate = if sub.codec == pb::Codec::Opus as i32 {
+        48_000
+    } else {
+        match sub.sample_rate {
+            12_000 | 24_000 | 48_000 => sub.sample_rate,
+            _ => 48_000,
+        }
+    };
+}
+
+fn receiver_state(id: u32, r: &Rx, cause: u32) -> S {
+    let info = r.sink.info.lock().clone();
+    S::ReceiverState(pb::ReceiverState {
+        receiver_id: id,
+        revision: r.revision,
+        cause_req_id: cause,
+        params: Some(r.params.clone()),
+        window: info.window.map(|w| w as u32 + 1).unwrap_or(0),
+        status: if info.starved { pb::ReceiverStatus::RxNoFreeDdc } else { pb::ReceiverStatus::RxOk } as i32,
+        owner: String::new(),
+        client_ref: r.client_ref,
+    })
+}
+
+fn stream_state(id: u32, r: &Rx, channels: u32) -> S {
+    S::AudioStream(pb::AudioStreamState {
+        receiver_id: id,
+        codec: r.stream.codec as i32,
+        sample_rate: r.rate,
+        opus_bps: if r.stream.codec == pb::Codec::Opus { r.stream.opus_bps } else { 0 },
+        interval_ms: 20,
+        jitter_ms: 60,
+        channels,
+    })
+}
+
+fn radio_list(app: &App, user: &str) -> S {
+    let radios = app
+        .station
+        .radios()
+        .into_iter()
+        .map(|r: RadioEntry| {
+            let (availability, reason) = match &r.availability {
+                Availability::Available => (pb::Availability::Available, String::new()),
+                Availability::InUse => (pb::Availability::InUse, String::new()),
+                Availability::BusyElsewhere => (pb::Availability::BusyElsewhere, "streaming to another program".into()),
+                Availability::Offline => (pb::Availability::Offline, String::new()),
+                Availability::Unsuitable(w) => (pb::Availability::Unsuitable, w.clone()),
+                Availability::Starting => (pb::Availability::InUse, "starting".into()),
+            };
+            pb::RadioInfo {
+                radio_id: r.id,
+                name: r.name.clone(),
+                mac: r.mac.to_vec(),
+                address: r.address.map(|a| a.to_string()).unwrap_or_default(),
+                gateware: r.gateware.map(|(a, b)| format!("{a}.{b}")).unwrap_or_default(),
+                ddc_count: r.ddcs as u32,
+                capabilities: r.can_transmit as u32,
+                receive_only: r.marked_receive_only,
+                availability: availability as i32,
+                holder: r.holder.as_ref().map(|h| pb::Holder {
+                    user: h.user.clone(),
+                    since_utc_ns: h.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0),
+                    from: vec![],
+                    you: h.user == user,
+                }),
+                engine_reason: reason,
+                last_seen_utc_ns: r
+                    .last_seen
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0),
+                saved: r.saved,
+                clock_in: hl2::clock::key_in(r.clock_in).into(),
+                clock_out: hl2::clock::key_out(r.clock_out).into(),
+                region: r.region as u32,
+                country: r.country.clone(),
+                tx_bands: r.tx_bands.iter().map(|&(low_hz, high_hz)| pb::FreqRange { low_hz, high_hz }).collect(),
+                freq_ppb: r.freq_ppb,
+                level_trim_db: r.level_trim_db,
+                filter_board: board_key(r.filter_board).into(),
+                oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
+                oc_bands: r
+                    .oc
+                    .bands
+                    .iter()
+                    .map(|(band, b)| pb::BandOc {
+                        band: band.clone(),
+                        rx: b.rx.map_or(-1, i32::from),
+                        tx: b.tx.map_or(-1, i32::from),
+                        ant_rx: b.ant_rx.unwrap_or(0) as u32,
+                        ant_tx: b.ant_tx.unwrap_or(0) as u32,
+                    })
+                    .collect(),
+                power_cal: r.power_cal.iter().map(|(band, c)| pb::BandPowerCal { band: band.clone(), meter_db: c.meter_db, drive_db: c.drive_db }).collect(),
+                transverters: r
+                    .transverters
+                    .iter()
+                    .map(|x| pb::Transverter {
+                        name: x.name.clone(),
+                        rf_hz: x.rf_hz,
+                        if_hz: x.if_hz,
+                        width_hz: x.width_hz,
+                        rx_oc: x.rx_oc as u32,
+                        tx_oc: x.tx_oc as u32,
+                        max_drive: x.max_drive as u32,
+                        pa: x.pa,
+                    })
+                    .collect(),
+                limits: Some(pb::TxLimits {
+                    max_power_w: r.tx.max_power_w,
+                    max_reflected_w: r.tx.max_reflected_w,
+                    swr_backoff: r.tx.swr_backoff,
+                    swr_trip: r.tx.swr_trip,
+                    timeout_s: r.tx.timeout_s,
+                    tune_timeout_s: r.tx.tune_timeout_s,
+                    temp_warn_c: r.tx.temp_warn_c,
+                    temp_backoff_c: r.tx.temp_backoff_c,
+                    temp_trip_c: r.tx.temp_trip_c,
+                    temp_resume_c: r.tx.temp_resume_c,
+                }),
+                removed: r.removed,
+            }
+        })
+        .collect();
+    S::RadioList(pb::RadioList { radios, scanning: app.station.scanning() })
+}
+
+fn board_key(b: engine::FilterBoard) -> &'static str {
+    match b {
+        engine::FilterBoard::None => "none",
+        engine::FilterBoard::N2adr => "n2adr",
+    }
+}
+
+fn rx_filter_key(f: engine::oc::RxFilter) -> &'static str {
+    match f {
+        engine::oc::RxFilter::Auto => "auto",
+        engine::oc::RxFilter::Band => "band",
+        engine::oc::RxFilter::Off => "off",
+    }
+}
+
+/// A RadioOcSet as the engine's settings.
+fn oc_from_wire(c: &pb::RadioOcSet) -> Result<(engine::FilterBoard, engine::oc::OcConfig, Vec<engine::oc::Transverter>), String> {
+    let board = match c.filter_board.as_str() {
+        "none" | "" => engine::FilterBoard::None,
+        "n2adr" => engine::FilterBoard::N2adr,
+        b => return Err(format!("filter board: none or n2adr, not \"{b}\"")),
+    };
+    let rx_filter = match c.rx_filter.as_str() {
+        "auto" | "" => engine::oc::RxFilter::Auto,
+        "band" => engine::oc::RxFilter::Band,
+        "off" => engine::oc::RxFilter::Off,
+        f => return Err(format!("receive filters: auto, band or off, not \"{f}\"")),
+    };
+    let pins = |v: i32| -> Result<Option<u8>, String> {
+        match v {
+            -1 => Ok(None),
+            0..=0x7f => Ok(Some(v as u8)),
+            _ => Err("OC pins: 0–0x7f, or -1 for as worked out".into()),
+        }
+    };
+    let mut bands = std::collections::BTreeMap::new();
+    for b in &c.bands {
+        let ant = |a: u32| -> Result<Option<u8>, String> {
+            match a {
+                0 => Ok(None),
+                1..=3 => Ok(Some(a as u8)),
+                _ => Err("I/O board antennas: 1–3".into()),
+            }
+        };
+        let o = engine::oc::BandOc { rx: pins(b.rx)?, tx: pins(b.tx)?, ant_rx: ant(b.ant_rx)?, ant_tx: ant(b.ant_tx)? };
+        if o != engine::oc::BandOc::default() {
+            bands.insert(b.band.clone(), o);
+        }
+    }
+    let oc = engine::oc::OcConfig { rx_filter, bands };
+    engine::oc::check(&oc)?;
+    let xv: Vec<engine::oc::Transverter> = c
+        .transverters
+        .iter()
+        .map(|x| engine::oc::Transverter {
+            name: x.name.trim().to_string(),
+            rf_hz: x.rf_hz,
+            if_hz: x.if_hz,
+            width_hz: x.width_hz,
+            rx_oc: x.rx_oc.min(0xff) as u8,
+            tx_oc: x.tx_oc.min(0xff) as u8,
+            max_drive: x.max_drive.min(0xff) as u8,
+            pa: x.pa,
+        })
+        .collect();
+    engine::oc::check_transverters(&xv)?;
+    Ok((board, oc, xv))
+}
+
+pub(crate) fn error(req: u32, code: pb::ErrorCode, message: impl Into<String>) -> Message {
+    msg(req, S::Error(pb::Error { code: code as i32, message: message.into(), object_id: 0, detail: vec![] }))
+}
+
+pub(crate) static NEXT_CLIENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Until accounts exist, a browser is a user: the session ids this server issued, each with its own name (random, not
+/// taken from the id: the name is shown to everyone, the id is the browser's secret). Only an id issued here is
+/// accepted again, so no client can pick another's.
+static SESSIONS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<Vec<u8>, (String, std::time::Instant)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The user a session id stands for, if this server issued it.
+pub(crate) fn user_name(session: &[u8]) -> Option<String> {
+    let mut m = SESSIONS.lock();
+    let e = m.get_mut(session)?;
+    e.1 = std::time::Instant::now();
+    Some(e.0.clone())
+}
+
+/// The session presented if it was issued here for this user, else a new one for it: (id, user, resumed).
+fn session_named(asked: &[u8], name: &str) -> (Vec<u8>, String, bool) {
+    if user_name(asked).is_some_and(|u| u == name) {
+        return (asked.to_vec(), name.to_string(), true);
+    }
+    let mut m = SESSIONS.lock();
+    let now = std::time::Instant::now();
+    loop {
+        let mut id = vec![0u8; 16];
+        let _ = getrandom::fill(&mut id);
+        if !m.contains_key(&id) {
+            m.insert(id.clone(), (name.to_string(), now));
+            return (id, name.to_string(), false);
+        }
+    }
+}
+
+/// The session presented if it was issued here, else a new one: (id, user, resumed).
+fn session_for(asked: &[u8]) -> (Vec<u8>, String, bool) {
+    if let Some(u) = user_name(asked) {
+        return (asked.to_vec(), u, true);
+    }
+    let mut m = SESSIONS.lock();
+    // (unused for 30 days: forgotten; the map stays small)
+    let now = std::time::Instant::now();
+    m.retain(|_, (_, at)| now.duration_since(*at) < std::time::Duration::from_secs(30 * 24 * 3600));
+    loop {
+        let mut id = vec![0u8; 16];
+        let mut n = [0u8; 4];
+        let _ = getrandom::fill(&mut id);
+        let _ = getrandom::fill(&mut n);
+        let name = format!("local-{}", n.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        if !m.contains_key(&id) && !m.values().any(|(u, _)| *u == name) {
+            m.insert(id.clone(), (name.clone(), now));
+            return (id, name, false);
+        }
+    }
+}
+
+struct Bound {
+    radio: u32,
+    engine: Arc<Engine>,
+    receive_only: bool,
+}
+
+impl Bound {
+    fn receive_only(app: &App, radio: u32) -> bool {
+        app.station.radios().iter().find(|r| r.id == radio).is_none_or(|r| r.receive_only)
+    }
+}
+
+/// Drop this session's views and receivers from the engine it was bound to.
+fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut BTreeMap<u32, Rx>) {
+    if let Some(b) = bound.take() {
+        for id in views.keys() {
+            b.engine.delete_view(*id);
+        }
+        for id in rxs.keys() {
+            b.engine.delete_receiver(*id);
+        }
+    }
+    views.clear();
+    rxs.clear();
+}
+
+async fn send_radio_state(ws: &mut WebSocket, b: &Bound) -> Result<(), axum::Error> {
+    ws.send(msg(0, radio_status(b.radio, &b.engine, b.receive_only))).await?;
+    ws.send(msg(0, ddc_windows(&b.engine))).await?;
+    ws.send(msg(0, rx_gain(&b.engine))).await
+}
+
+/// `full`: may change radios' settings; `local`: on this machine (may set the remote-access password).
+async fn session(mut ws: WebSocket, app: Arc<App>, full: bool, local: bool) -> Result<(), axum::Error> {
+    let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
+    let mut views: BTreeMap<u32, View> = BTreeMap::new();
+    let mut bound: Option<Bound> = None;
+    let mut rxs: BTreeMap<u32, Rx> = BTreeMap::new();
+    // However the session ends (an error included), its views go and the station hears the client has gone.
+    let r = run(&mut ws, &app, client, full, local, &mut views, &mut bound, &mut rxs).await;
+    unbind(&mut bound, &mut views, &mut rxs);
+    app.station.detach(client);
+    app.cat.gone(client);
+    r
+}
+
+async fn run(
+    ws: &mut WebSocket,
+    app: &Arc<App>,
+    client: u64,
+    full: bool,
+    local: bool,
+    views: &mut BTreeMap<u32, View>,
+    bound: &mut Option<Bound>,
+    rxs: &mut BTreeMap<u32, Rx>,
+) -> Result<(), axum::Error> {
+    // The DX cluster this page follows (its task ends with the session), and what it hears.
+    let mut _cluster: Option<crate::spots::Task> = None;
+    let (spot_tx, mut spot_rx) = tokio::sync::mpsc::unbounded_channel::<S>();
+    let mut meter_tick = tokio::time::interval(Duration::from_millis(66));
+    meter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut meter_seq = 0u16;
+    let notify = Arc::new(Notify::new());
+    let mut user: Option<String> = None;
+    let mut bind_epoch = 0u32;
+    let mut status_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut stopping = app.stopping.clone();
+    let mut events = app.station.subscribe();
+    let mut tci = app.tci.watch();
+    // CAT commands for this browser, while it serves CAT.
+    let (cat_tx, mut cat_rx) = tokio::sync::mpsc::unbounded_channel::<pb::CatCommand>();
+    let result = loop {
+        tokio::select! {
+            m = ws.recv() => {
+                let Some(m) = m else { break Ok(()) };
+                let m = m?;
+                let Message::Binary(b) = m else {
+                    if let Message::Close(_) = m { break Ok(()); }
+                    continue;
+                };
+                let Some(cm) = wire::parse_client(&b) else { continue };
+                let req = cm.req_id;
+                match cm.msg {
+                    Some(C::Hello(_)) if user.is_some() => {
+                        ws.send(error(req, pb::ErrorCode::InvalidArgument, "hello was said already on this connection")).await?;
+                    }
+                    Some(C::Hello(h)) => {
+                        // The saved session the page runs is the user (every page on it shares its radio); a page
+                        // without one is a user of its own. The connection's id, presented again on a reconnect,
+                        // finds its radio.
+                        let saved = Some(h.profile.as_str()).filter(|p| !p.is_empty()).and_then(|p| app.station.db().session(p));
+                        let (session, name, resumed) = match &saved {
+                            Some(s) => session_named(&h.session, &s.name),
+                            None => session_for(&h.session),
+                        };
+                        ws.send(msg(req, S::Welcome(pb::Welcome {
+                            server: concat!("hl2trx ", env!("CARGO_PKG_VERSION")).into(),
+                            protocol_minor: wire::PROTOCOL_MINOR,
+                            capabilities: vec![],
+                            session,
+                            resumed,
+                            user: name.clone(),
+                            permissions: vec!["admin".into(), "operate".into()],
+                            limits: Some(pb::Limits { max_views: 12, max_width_px: 8192, max_line_rate: 30 }),
+                            tick_hz: 76_800_000,
+                            lease_ms: 600,
+                            renew_ms: 100,
+                        }))).await?;
+                        ws.send(msg(0, S::ServerStatus(pb::ServerStatus {
+                            setup: pb::SetupState::Ready as i32,
+                            active_radios: app.station.radios().iter().filter(|r| r.holder.is_some()).count() as u32,
+                            max_active_radios: 2,
+                            radio_link_mbps: 0.0,
+                        }))).await?;
+                        ws.send(msg(0, radio_list(app, &name))).await?;
+                        let st = tci.borrow_and_update().clone();
+                        ws.send(msg(0, S::TciStatus(st))).await?;
+                        if let Some((radio, engine)) = app.station.attach(&name, client) {
+                            bind_epoch += 1;
+                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine };
+                            ws.send(msg(0, S::RadioBound(pb::RadioBound { radio_id: radio, bind_epoch }))).await?;
+                            send_radio_state(ws, &b).await?;
+                            app.cat.bind(client, Some(b.engine.clone()));
+                            *bound = Some(b);
+                        }
+                        ws.send(msg(0, S::SnapshotEnd(pb::SnapshotEnd {}))).await?;
+                        user = Some(name);
+                    }
+                    _ if user.is_none() => {}
+                    Some(C::Ping(p)) => {
+                        let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
+                        ws.send(msg(req, S::Pong(pb::Pong { client_ms: p.client_ms, server_utc_ns: ns, tick: 0 }))).await?;
+                    }
+                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioNameSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to change a radio's settings")).await?;
+                    }
+                    Some(C::RadioOcSet(c)) => match oc_from_wire(&c) {
+                        Ok((board, oc, xv)) => match app.station.set_oc(c.radio_id, board, oc, xv) {
+                            Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        },
+                        Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                    },
+                    Some(C::RadioPowerCalSet(c)) => {
+                        let cal = c
+                            .bands
+                            .iter()
+                            .filter(|b| b.meter_db != 0.0 || b.drive_db != 0.0)
+                            .map(|b| (b.band.clone(), engine::tx::BandCal { meter_db: b.meter_db, drive_db: b.drive_db }))
+                            .collect();
+                        match app.station.set_power_cal(c.radio_id, cal) {
+                            Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        }
+                    }
+                    Some(C::RadioClockSet(c)) => {
+                        match (hl2::clock::parse_in(&c.clock_in), hl2::clock::parse_out(&c.clock_out)) {
+                            (Some(i), Some(o)) => match app.station.set_clock(c.radio_id, i, o) {
+                                Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                                Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                            },
+                            _ => ws.send(error(req, pb::ErrorCode::InvalidArgument, "clock_in: crystal, 10m or 76.8m; clock_out: off, 10m or 76.8m")).await?,
+                        }
+                    }
+                    Some(C::TciSet(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to switch TCI")).await?;
+                    }
+                    Some(C::TciSet(t)) => match app.tci.set(t.on) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                    },
+                    Some(C::AccessTokenSet(_)) if !local => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "the remote-access password is set from the server's own machine")).await?;
+                    }
+                    Some(C::AccessTokenSet(c)) => {
+                        let token = Some(c.token.trim().to_string()).filter(|t| !t.is_empty());
+                        if token.as_ref().is_some_and(|t| t.chars().count() < 8) {
+                            ws.send(error(req, pb::ErrorCode::InvalidArgument, "the password: at least 8 characters")).await?;
+                        } else {
+                            match app.access.set_token(token.clone()) {
+                                Ok(()) => {
+                                    app.station.set_access_token(token.clone());
+                                    tracing::info!("remote access: {}", if token.is_some() { "password set" } else { "no password (remote clients listen only)" });
+                                    ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                                }
+                                Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                            }
+                        }
+                    }
+                    Some(C::RadioAdd(c)) => match c.address.trim().parse::<std::net::Ipv4Addr>() {
+                        Ok(addr) => {
+                            let st = app.station.clone();
+                            match tokio::task::spawn_blocking(move || st.add(addr)).await {
+                                Ok(Ok(_)) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                                Ok(Err(e)) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
+                                Err(e) => ws.send(error(req, pb::ErrorCode::Internal, e.to_string())).await?,
+                            }
+                        }
+                        Err(_) => ws.send(error(req, pb::ErrorCode::InvalidArgument, format!("{:?}: an IPv4 address, like 192.168.1.67", c.address.trim()))).await?,
+                    },
+                    Some(C::RadioRemove(c)) => match app.station.remove(c.radio_id) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                    },
+                    Some(C::RadioLimitsSet(c)) => {
+                        let l = c.limits.unwrap_or_default();
+                        let r = app.station.set_limits(c.radio_id, c.region.min(255) as u8, &c.country, |t| {
+                            (t.max_power_w, t.max_reflected_w, t.swr_backoff, t.swr_trip) = (l.max_power_w, l.max_reflected_w, l.swr_backoff, l.swr_trip);
+                            (t.timeout_s, t.tune_timeout_s) = (l.timeout_s, l.tune_timeout_s);
+                            (t.temp_warn_c, t.temp_backoff_c, t.temp_trip_c, t.temp_resume_c) = (l.temp_warn_c, l.temp_backoff_c, l.temp_trip_c, l.temp_resume_c);
+                        });
+                        match r {
+                            Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        }
+                    }
+                    Some(C::RadioNameSet(c)) => match app.station.set_name(c.radio_id, &c.name) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
+                    },
+                    Some(C::RadioReceiveOnlySet(c)) => match app.station.set_receive_only(c.radio_id, c.on) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
+                    },
+                    Some(C::RadioCalibrationSet(c)) => match app.station.set_calibration(c.radio_id, c.freq_ppb, c.level_trim_db) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                    },
+                    Some(C::RadioScan(_)) => {
+                        let st = app.station.clone();
+                        tokio::task::spawn_blocking(move || st.scan());
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                    }
+                    Some(C::RadioTake(t)) => {
+                        let name = user.clone().unwrap();
+                        if bound.as_ref().is_some_and(|b| b.radio == t.radio_id) {
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                            continue;
+                        }
+                        unbind(bound, views, rxs);
+                        app.cat.bind(client, None);
+                        let st = app.station.clone();
+                        let n = name.clone();
+                        let r = tokio::task::spawn_blocking(move || st.take(&n, client, t.radio_id)).await;
+                        match r {
+                            Ok(Ok(engine)) => {
+                                bind_epoch += 1;
+                                let b = Bound { radio: t.radio_id, receive_only: Bound::receive_only(app, t.radio_id), engine };
+                                ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id: t.radio_id, bind_epoch }))).await?;
+                                send_radio_state(ws, &b).await?;
+                                app.cat.bind(client, Some(b.engine.clone()));
+                                *bound = Some(b);
+                            }
+                            Ok(Err(e)) => {
+                                let code = match e {
+                                    station::TakeError::NotFound => pb::ErrorCode::NotFound,
+                                    station::TakeError::InUseBy(_) | station::TakeError::BusyElsewhere | station::TakeError::Busy => pb::ErrorCode::Conflict,
+                                    station::TakeError::Unsuitable(_) => pb::ErrorCode::Unsupported,
+                                    _ => pb::ErrorCode::Internal,
+                                };
+                                ws.send(error(req, code, e.to_string())).await?;
+                            }
+                            Err(e) => ws.send(error(req, pb::ErrorCode::Internal, e.to_string())).await?,
+                        }
+                    }
+                    Some(C::RadioRelease(r)) => {
+                        let name = user.clone().unwrap();
+                        if app.station.release(&name, r.radio_id) {
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        } else {
+                            ws.send(error(req, pb::ErrorCode::NotBound, "you don't hold that radio")).await?;
+                        }
+                    }
+                    // (the page's own, not a radio's: any time)
+                    Some(C::CatState(s)) => app.cat.update(client, user.as_deref().unwrap_or_default(), s, &cat_tx),
+                    Some(C::CatResult(r)) => app.cat.result(client, r.id, r.code, r.why),
+                    Some(C::Cluster(c)) => {
+                        _cluster = None;
+                        if c.host.trim().is_empty() {
+                            ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "off".into(), text: String::new() }))).await?;
+                        } else if !full {
+                            // (the server reaches out on the page's word: signed-in operators only)
+                            ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: "sign in to follow a DX cluster".into() }))).await?;
+                        } else {
+                            match crate::spots::check(&c) {
+                                Ok((host, port, call)) => {
+                                    _cluster = Some(crate::spots::Task(tokio::spawn(crate::spots::cluster(host, port, call, spot_tx.clone()))));
+                                }
+                                Err(why) => ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: why.into() }))).await?,
+                            }
+                        }
+                    }
+                    ref other if bound.is_none() => {
+                        tracing::debug!("before a radio was taken: {:?}", other.as_ref().map(|m| format!("{m:?}").chars().take(60).collect::<String>()));
+                        ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
+                    }
+                    Some(C::ViewCreate(c)) => {
+                        let engine = &bound.as_ref().unwrap().engine;
+                        if views.len() >= 12 {
+                            ws.send(error(req, pb::ErrorCode::LimitExceeded, "too many views")).await?;
+                            continue;
+                        }
+                        let id = bound.as_ref().unwrap().engine.new_id(&NEXT_VIEW);
+                        let mut params = pb::ViewParams::default();
+                        merge(&mut params, c.params.unwrap_or_default());
+                        let sink = ViewSink::new(notify.clone());
+                        engine.set_view(id, spec(&params), sink.clone());
+                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1 };
+                        ws.send(msg(req, view_state(id, &v))).await?;
+                        views.insert(id, v);
+                    }
+                    Some(C::ViewUpdate(u)) => {
+                        let engine = &bound.as_ref().unwrap().engine;
+                        let Some(v) = views.get_mut(&u.view_id) else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "no such view")).await?;
+                            continue;
+                        };
+                        let old_thr = v.params.threshold_cdb;
+                        merge(&mut v.params, u.params.unwrap_or_default());
+                        if v.params.threshold_cdb != old_thr { v.enc.force_full(); }
+                        v.revision += 1;
+                        engine.set_view(u.view_id, spec(&v.params), v.sink.clone());
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                    }
+                    Some(C::ViewDelete(d)) => {
+                        let engine = &bound.as_ref().unwrap().engine;
+                        if views.remove(&d.view_id).is_some() {
+                            engine.delete_view(d.view_id);
+                            ws.send(msg(req, S::ViewRemoved(pb::ViewRemoved { view_id: d.view_id }))).await?;
+                        }
+                    }
+                    Some(C::ReceiverCreate(c)) => {
+                        let engine = bound.as_ref().unwrap().engine.clone();
+                        if rxs.len() >= 16 {
+                            ws.send(error(req, pb::ErrorCode::LimitExceeded, "16 receivers at most")).await?;
+                            continue;
+                        }
+                        let mut params = pb::ReceiverParams::default();
+                        merge_rx(&mut params, c.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        let sub = c.audio.unwrap_or_default();
+                        subscribe_spec(&mut spec, &sub);
+                        let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
+                        let codec = pb::Codec::try_from(sub.codec).unwrap_or(pb::Codec::PcmS16le);
+                        let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
+                        stream.set(codec, sub.opus_bps, audio_width(&spec));
+                        let rate = engine::receivers::effective_rate(&spec);
+                        let sink = AudioSink::new(notify.clone());
+                        let channels = spec.channels() as u32;
+                        engine.set_receiver(id, spec, sink.clone());
+                        let r = Rx { params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate };
+                        ws.send(msg(req, receiver_state(id, &r, req))).await?;
+                        ws.send(msg(req, stream_state(id, &r, channels))).await?;
+                        rxs.insert(id, r);
+                    }
+                    Some(C::ReceiverUpdate(u)) => {
+                        let engine = bound.as_ref().unwrap().engine.clone();
+                        let Some(r) = rxs.get_mut(&u.receiver_id) else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "no such receiver")).await?;
+                            continue;
+                        };
+                        let mut params = r.params.clone();
+                        merge_rx(&mut params, u.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        subscribe_spec(&mut spec, &r.sub);
+                        let codec = r.stream.codec;
+                        r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
+                        let rate = engine::receivers::effective_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        engine.set_receiver(u.receiver_id, spec, r.sink.clone());
+                        r.params = params;
+                        r.revision += 1;
+                        ws.send(msg(req, receiver_state(u.receiver_id, r, req))).await?;
+                        if rate != r.rate {
+                            r.rate = rate;
+                            ws.send(msg(0, stream_state(u.receiver_id, r, channels))).await?;
+                        }
+                    }
+                    Some(C::AudioSubscribe(a)) => {
+                        let engine = bound.as_ref().unwrap().engine.clone();
+                        let Some(r) = rxs.get_mut(&a.receiver_id) else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "no such receiver")).await?;
+                            continue;
+                        };
+                        let mut params = r.params.clone();
+                        let Ok(mut spec) = normalise(&mut params) else { continue };
+                        subscribe_spec(&mut spec, &a);
+                        let codec = pb::Codec::try_from(a.codec).unwrap_or(pb::Codec::PcmS16le);
+                        r.stream.set(codec, a.opus_bps, audio_width(&spec));
+                        r.rate = engine::receivers::effective_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        r.sub = a.clone();
+                        engine.set_receiver(a.receiver_id, spec, r.sink.clone());
+                        ws.send(msg(req, stream_state(a.receiver_id, r, channels))).await?;
+                    }
+                    Some(C::ReceiverDelete(d)) => {
+                        let engine = bound.as_ref().unwrap().engine.clone();
+                        if rxs.remove(&d.receiver_id).is_some() {
+                            engine.delete_receiver(d.receiver_id);
+                            ws.send(msg(req, S::ReceiverRemoved(pb::ReceiverRemoved { receiver_id: d.receiver_id }))).await?;
+                        }
+                    }
+                    Some(C::KeyframeRequest(k)) => {
+                        if let Some(v) = views.get_mut(&k.view_id) { v.enc.force_full(); }
+                    }
+                    Some(C::RxGainSet(g)) => {
+                        let engine = bound.as_ref().unwrap().engine.clone();
+                        let agc = g.mode == pb::GainMode::Agc as i32;
+                        let db = g.gain_db.filter(|d| d.is_finite()).map(|d| d.round() as i32);
+                        if db.is_some_and(|d| !(-12..=48).contains(&d)) {
+                            ws.send(error(req, pb::ErrorCode::OutOfRange, "gain is -12..48 dB")).await?;
+                            continue;
+                        }
+                        engine.set_gain(agc, if agc { None } else { db });
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        ws.send(msg(0, rx_gain(&engine))).await?;
+                    }
+                    _ => {}
+                }
+            }
+            r = tci.changed(), if user.is_some() => {
+                if r.is_ok() {
+                    let st = tci.borrow_and_update().clone();
+                    ws.send(msg(0, S::TciStatus(st))).await?;
+                }
+            }
+            Some(c) = cat_rx.recv() => {
+                ws.send(msg(0, S::CatCommand(c))).await?;
+            }
+            Some(m) = spot_rx.recv() => {
+                ws.send(msg(0, m)).await?;
+            }
+            _ = notify.notified() => {
+                for (&id, r) in rxs.iter_mut() {
+                    if r.sink.info_changed.swap(false, Ordering::AcqRel) {
+                        ws.send(msg(0, receiver_state(id, r, 0))).await?;
+                    }
+                    let frames: Vec<engine::AudioFrame> = r.sink.frames.lock().drain(..).collect();
+                    let mut cw = String::new();
+                    let mut wpm = f32::NAN;
+                    for f in frames {
+                        // (decoded text goes to the client even with the receiver's audio muted)
+                        cw.push_str(&f.cw_text);
+                        wpm = f.cw_wpm;
+                        r.signal_db = f.signal_db;
+                        r.nr_load = f.nr_load;
+                        r.snr_db = f.snr_db;
+                        r.open = f.open;
+                        r.carrier_hz = f.carrier_hz;
+                        r.carrier_db = f.carrier_db;
+                        // (a program listening through TCI: the receive VFO's audio, muted or not)
+                        if app.cat.wants_audio(client, id) {
+                            app.cat.audio(&f.samples, f.rate, f.channels);
+                        }
+                        if r.sub.muted { continue; }
+                        if let Some(m) = r.stream.encode(&f) {
+                            ws.send(Message::Binary(m.into())).await?;
+                        }
+                    }
+                    if !cw.is_empty() {
+                        ws.send(msg(0, S::CwDecoded(pb::CwDecoded { receiver_id: id, text: cw, wpm }))).await?;
+                    }
+                }
+                for (&id, v) in views.iter_mut() {
+                    if v.sink.info_changed.swap(false, Ordering::AcqRel) {
+                        v.revision += 1;
+                        ws.send(msg(0, view_state(id, v))).await?;
+                    }
+                    let line = v.sink.line.lock().take();
+                    let Some(line) = line else { continue };
+                    if v.params.paused == Some(true) { continue; }
+                    let thr = v.params.threshold_cdb.unwrap_or(200).clamp(50, 1000);
+                    let kf = v.params.keyframe_ms.unwrap_or(5000).clamp(1000, 60_000);
+                    let p = v.enc.encode(id as u16, &line, thr, kf);
+                    let bytes = p.bytes.clone();
+                    match ws.send(Message::Binary(bytes.into())).await {
+                        Ok(()) => v.enc.commit(p, 1000 / v.params.line_rate.unwrap_or(10).clamp(1, 30)),
+                        Err(_) => { v.enc.dropped(); break; }
+                    }
+                }
+            }
+            ev = events.recv() => {
+                let Some(name) = user.clone() else { continue };
+                match ev {
+                    Ok(StationEvent::Changed) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // (events missed: an unbind among them must not leave this session on a stopped engine)
+                        if let Some(b) = bound.as_ref().filter(|b| !app.station.holds(&name, b.radio, &b.engine)) {
+                            let _ = b;
+                            unbind(bound, views, rxs);
+                            app.cat.bind(client, None);
+                            ws.send(msg(0, S::RadioUnbound(pb::RadioUnbound { reason: pb::UnbindReason::RadioLost as i32, by: String::new(), message: String::new(), bind_epoch }))).await?;
+                        }
+                        // (marked receive only, or cleared: the radio's status says so at once)
+                        if let Some(b) = bound.as_mut() {
+                            let ro = Bound::receive_only(app, b.radio);
+                            if ro != b.receive_only {
+                                b.receive_only = ro;
+                                ws.send(msg(0, radio_status(b.radio, &b.engine, ro))).await?;
+                            }
+                        }
+                        ws.send(msg(0, radio_list(app, &name))).await?;
+                    }
+                    Ok(StationEvent::Unbound { radio, user: u, reason }) => {
+                        if u == name && bound.as_ref().is_some_and(|b| b.radio == radio) {
+                            unbind(bound, views, rxs);
+                            app.cat.bind(client, None);
+                            let r = match reason {
+                                UnbindReason::Released => pb::UnbindReason::Released,
+                                UnbindReason::Switched => pb::UnbindReason::Switched,
+                                UnbindReason::RadioLost => pb::UnbindReason::RadioLost,
+                                UnbindReason::ServerStopping => pb::UnbindReason::ServerStopping,
+                            };
+                            ws.send(msg(0, S::RadioUnbound(pb::RadioUnbound { reason: r as i32, by: String::new(), message: String::new(), bind_epoch }))).await?;
+                        }
+                    }
+                    Err(_) => break Ok(()),
+                }
+            }
+            _ = stopping.changed() => {
+                let _ = ws.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1001, reason: "server stopping".into() }))).await;
+                break Ok(());
+            }
+            _ = meter_tick.tick(), if !rxs.is_empty() => {
+                let mut entries: Vec<wire::meters::Entry> = rxs.iter().map(|(&id, r)| {
+                    let v = wire::meters::centi(r.signal_db);
+                    wire::meters::Entry { subject: id as u16, kind: wire::meters::SIGNAL, flags: if r.signal_db.is_nan() { wire::meters::FLAG_STALE } else { 0 }, value: v, peak: v }
+                }).collect();
+                entries.extend(rxs.iter().filter(|(_, r)| !r.nr_load.is_nan()).map(|(&id, r)| {
+                    let stood = r.nr_load < 0.0;
+                    let v = if stood { 0 } else { wire::meters::centi(r.nr_load * 100.0) };
+                    wire::meters::Entry { subject: id as u16, kind: wire::meters::NR_LOAD, flags: if stood { wire::meters::FLAG_OVER_LIMIT } else { 0 }, value: v, peak: v }
+                }));
+                entries.extend(rxs.iter().map(|(&id, r)| {
+                    let v = wire::meters::centi(r.snr_db);
+                    let flags = if r.snr_db.is_nan() { wire::meters::FLAG_STALE } else { 0 } | if r.open { 0 } else { wire::meters::FLAG_GATED };
+                    wire::meters::Entry { subject: id as u16, kind: wire::meters::SNR, flags, value: v, peak: v }
+                }));
+                entries.extend(rxs.iter().map(|(&id, r)| {
+                    let none = r.carrier_hz.is_nan();
+                    let v = if none { 0 } else { r.carrier_hz.round().clamp(-32767.0, 32767.0) as i16 };
+                    wire::meters::Entry { subject: id as u16, kind: wire::meters::CARRIER, flags: if none { wire::meters::FLAG_STALE } else { 0 }, value: v, peak: wire::meters::centi(r.carrier_db) }
+                }));
+                meter_seq = meter_seq.wrapping_add(1);
+                ws.send(Message::Binary(wire::meters::encode(wire::meters::TYPE_RX, meter_seq, 0, &entries).into())).await?;
+            }
+            _ = status_tick.tick() => {
+                if let Some(b) = bound.as_ref() {
+                    send_radio_state(ws, b).await?;
+                }
+            }
+        }
+    };
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> pb::ReceiverParams {
+        pb::ReceiverParams { freq_mhz: Some(14_225_000_000), ..Default::default() }
+    }
+
+    #[test]
+    fn an_update_carries_every_setting_it_names() {
+        // Each optional setting, set in an update, reaches the receiver's parameters (a field left out of merge_rx
+        // is silently ignored: the client's button would do nothing).
+        let up = pb::ReceiverParams {
+            freq_mhz: Some(7_030_000_000),
+            mode: Some(pb::Mode::Cwu as i32),
+            low_hz: Some(-200),
+            high_hz: Some(200),
+            agc: Some(pb::Agc { speed: pb::RxAgc::Slow as i32, ..Default::default() }),
+            cw_pitch_hz: Some(650),
+            name: Some("x".into()),
+            nr: Some(Default::default()),
+            eq: Some(Default::default()),
+            squelch: Some(Default::default()),
+            nb: Some(Default::default()),
+            notches: Some(Default::default()),
+            rit: Some(Default::default()),
+            apf: Some(Default::default()),
+            sam_sideband: Some(pb::SamSideband::SamUpper as i32),
+            binaural: Some(true),
+            ctcss_hz: Some(88.5),
+            cw_decode: Some(true),
+        };
+        let mut into = params();
+        merge_rx(&mut into, up.clone());
+        assert_eq!(into, up);
+    }
+
+    #[test]
+    fn eq_and_agc_tuning_are_clamped_and_echoed() {
+        let mut p = params();
+        p.eq = Some(pb::RxEq { on: true, graphic: true, bands: vec![pb::EqBandSetting { gain_db: 40.0, ..Default::default() }] });
+        p.agc = Some(pb::Agc { speed: pb::RxAgc::Fast as i32, hang_ms: Some(50_000.0), max_gain_db: Some(60.0), ..Default::default() });
+        let s = normalise(&mut p).unwrap();
+        assert!(s.eq_on && s.eq_graphic);
+        assert_eq!(s.eq.len(), 10);
+        assert_eq!(s.eq[0].gain_db, 18.0);
+        let e = p.eq.unwrap();
+        assert_eq!(e.bands.len(), 10, "the client is told all ten faders");
+        assert_eq!(e.bands[0].gain_db, 18.0);
+        assert_eq!(s.agc, AgcSpeed::Fast);
+        assert_eq!(s.agc_tuning.hang_s, Some(10.0));
+        assert_eq!(s.agc_tuning.max_gain_db, Some(60.0));
+        assert_eq!(s.agc_tuning.recovery_db_s, None);
+        let a = p.agc.unwrap();
+        assert_eq!((a.hang_ms, a.max_gain_db, a.recovery_db_s), (Some(10_000.0), Some(60.0), None));
+    }
+
+    #[test]
+    fn a_new_receiver_is_flat_with_preset_agc() {
+        let mut p = params();
+        let s = normalise(&mut p).unwrap();
+        assert!(!s.eq_on);
+        assert_eq!(s.eq, dsp::eq::parametric_flat());
+        assert_eq!(s.agc_tuning, engine::AgcTuning::default());
+        assert!(p.eq.is_some(), "the client is told the EQ");
+    }
+
+    #[test]
+    fn an_update_keeps_the_eq_unless_it_sends_one() {
+        let mut into = params();
+        into.eq = Some(pb::RxEq { on: true, ..Default::default() });
+        merge_rx(&mut into, pb::ReceiverParams { freq_mhz: Some(7_100_000_000), ..Default::default() });
+        assert!(into.eq.as_ref().unwrap().on);
+        merge_rx(&mut into, pb::ReceiverParams { eq: Some(pb::RxEq::default()), ..Default::default() });
+        assert!(!into.eq.unwrap().on);
+    }
+
+    #[test]
+    fn a_new_receiver_has_its_dsp_off_and_is_told_so() {
+        let mut p = params();
+        let s = normalise(&mut p).unwrap();
+        assert_eq!((s.squelch, s.nb, s.anf), (None, None, false));
+        assert!(s.notches.is_empty());
+        assert_eq!(s.freq_hz, 14_225_000.0);
+        assert_eq!(p.squelch, Some(pb::Squelch { on: false, snr_db: 10.0, hang_ms: 500 }));
+        assert_eq!(p.nb.as_ref().map(|n| n.level), Some(50.0));
+        assert_eq!(p.rit, Some(pb::Rit { on: false, hz: 0 }));
+        assert!(p.notches.is_some());
+    }
+
+    #[test]
+    fn rit_moves_the_receiver_but_not_the_dial() {
+        let mut p = params();
+        p.rit = Some(pb::Rit { on: true, hz: 120 });
+        let s = normalise(&mut p).unwrap();
+        assert_eq!(s.freq_hz, 14_225_120.0);
+        assert_eq!(p.freq_mhz, Some(14_225_000_000), "the dial stays");
+        // Off: the dial again, the offset kept for next time.
+        p.rit = Some(pb::Rit { on: false, hz: 120 });
+        assert_eq!(normalise(&mut p).unwrap().freq_hz, 14_225_000.0);
+        assert_eq!(p.rit.unwrap().hz, 120);
+        // Limited to ±9,999 Hz, written back.
+        p.rit = Some(pb::Rit { on: true, hz: -50_000 });
+        assert_eq!(normalise(&mut p).unwrap().freq_hz, 14_215_001.0);
+        assert_eq!(p.rit.unwrap().hz, -9_999);
+    }
+
+    #[test]
+    fn squelch_blanker_and_notches_are_limited_and_echoed() {
+        let mut p = params();
+        p.squelch = Some(pb::Squelch { on: true, snr_db: 99.0, hang_ms: 0 });
+        p.nb = Some(pb::NoiseBlanker { kind: pb::NbKind::NbFill as i32, level: 140.0, fill: pb::NbFill::Interpolate as i32 });
+        p.notches = Some(pb::Notches {
+            on: true,
+            anf: true,
+            list: (0..20).map(|i| pb::Notch { freq_mhz: 14_226_000_000 + i * 100_000, width_hz: if i == 0 { 1 } else { 0 }, on: i != 1 }).collect(),
+        });
+        let s = normalise(&mut p).unwrap();
+        assert_eq!((s.squelch, s.squelch_hang_s), (Some(60.0), 0.5));
+        let nb = s.nb.unwrap();
+        assert_eq!((nb.kind, nb.fill, nb.level), (dsp::nb::Kind::Nb2, dsp::nb::Fill::Interpolate, 100.0));
+        assert!(s.anf);
+        let n = p.notches.as_ref().unwrap();
+        assert_eq!(n.list.len(), 16, "cut to sixteen");
+        assert_eq!((n.list[0].width_hz, n.list[2].width_hz), (10, 100), "limited, and 0 means 100");
+        // The one switched off doesn't run.
+        assert_eq!(s.notches.len(), 15);
+        assert_eq!(s.notches[0], (14_226_000.0, 10.0));
+        // Master off: none run, the list is kept.
+        p.notches.as_mut().unwrap().on = false;
+        assert!(normalise(&mut p).unwrap().notches.is_empty());
+        assert_eq!(p.notches.unwrap().list.len(), 16);
+    }
+
+    #[test]
+    fn an_update_changes_only_what_it_sends() {
+        let mut into = params();
+        into.rit = Some(pb::Rit { on: true, hz: 50 });
+        into.squelch = Some(pb::Squelch { on: true, snr_db: 12.0, hang_ms: 300 });
+        merge_rx(&mut into, pb::ReceiverParams { notches: Some(pb::Notches { on: true, ..Default::default() }), ..Default::default() });
+        assert_eq!(into.rit, Some(pb::Rit { on: true, hz: 50 }));
+        assert!(into.squelch.unwrap().on);
+        assert!(into.notches.unwrap().on);
+    }
+
+    #[test]
+    fn oc_settings() {
+        let set = |board: &str, rx: &str, bands: Vec<pb::BandOc>| {
+            oc_from_wire(&pb::RadioOcSet { radio_id: 1, filter_board: board.into(), rx_filter: rx.into(), bands, transverters: vec![] })
+        };
+        let (b, oc, _) = set("n2adr", "band", vec![pb::BandOc { band: "20m".into(), rx: 1, tx: -1, ..Default::default() }, pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ..Default::default() }]).unwrap();
+        assert_eq!(b, engine::FilterBoard::N2adr);
+        assert_eq!(oc.rx_filter, engine::oc::RxFilter::Band);
+        // (a band left as worked out isn't kept)
+        assert_eq!(oc.bands.len(), 1);
+        assert_eq!(oc.bands["20m"], engine::oc::BandOc { rx: Some(1), ..Default::default() });
+        let (_, oc, _) = set("none", "auto", vec![pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ant_rx: 2, ant_tx: 0 }]).unwrap();
+        assert_eq!(oc.bands["40m"].ant_rx, Some(2));
+        assert!(set("none", "auto", vec![pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ant_rx: 4, ant_tx: 0 }]).is_err());
+        assert!(set("", "", vec![]).is_ok());
+        assert!(set("hercules", "auto", vec![]).is_err());
+        assert!(set("none", "always", vec![]).is_err());
+        assert!(set("none", "auto", vec![pb::BandOc { band: "20m".into(), rx: 0x80, tx: -1, ..Default::default() }]).is_err());
+        assert!(set("none", "auto", vec![pb::BandOc { band: "6m".into(), rx: 1, tx: -1, ..Default::default() }]).is_err());
+    }
+}

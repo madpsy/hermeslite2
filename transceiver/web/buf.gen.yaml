@@ -1,0 +1,7 @@
+version: v2
+inputs:
+  - directory: ../server/crates/wire/schema
+plugins:
+  - local: protoc-gen-es
+    out: src/wire/gen
+    opt: target=ts

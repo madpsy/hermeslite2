@@ -44,7 +44,7 @@ New commands:
 | Addr | Field | Default |
 |---|---|---|
 | `0x33` | TX phase increment, f / 76.8 MHz × 2^32 | 0 |
-| `0x34` | TX control: [0] TX allowed; [1] clear faults (write 1); [2] key jack enabled (CW, below); [3] loopback (TX DSP runs, T/R, PA and the AD9866's TX held off; every receiver and the snapshots see the DAC samples in place of the ADC's); [4] tune carrier on; [5] CW: stock's linear ramp in place of the raised cosine; [11:8] PureSignal pair n: from key-down to key-up the mixer of DDCs 2n and 2n+1 takes the DAC samples in place of the ADC's (15: none; stock: DDCs 1 and 3); [31:16] tune carrier amplitude (65535 = full scale) | all 0: TX not allowed |
+| `0x34` | TX control: [0] TX allowed; [1] clear faults (write 1); [2] key jack enabled (CW, below); [3] loopback (TX DSP runs, T/R, PA and the AD9866's TX held off; every receiver and the snapshots see the DAC samples in place of the ADC's); [4] tune carrier on; [5] CW: stock's linear ramp in place of the raised cosine; [6] PTT output (the amplifier key, `pa_exttr`) held off (otherwise it follows T/R, as stock; it's off in loopback either way); [11:8] PureSignal pair n: from key-down to key-up the mixer of DDCs 2n and 2n+1 takes the DAC samples in place of the ADC's (15: none; stock: DDCs 1 and 3); [31:16] tune carrier amplitude (65535 = full scale) | all 0: TX not allowed |
 | `0x35` | TX sequencing: [6:0] TX OC code; [7] GP7 during TX; [15:8] relay settle ms (T/R after it); [23:16] `rf_delay` ms (RF after it, ≥ settle); [31:24] `ptt_out_delay` ms (RX code after T/R off) | 0, 0, 10, 30, 20 |
 | `0x36` | TX limits: [7:0] watchdog, ×10 ms; [15:8] maximum key-down, s; [27:16] reflected-power trip, the raw 12-bit reading | 200 (2 s), 120 s, (to be set from bench measurements) |
 | `0x37` | [15:0] hold ms after the last sample, before T/R off | 15 |
@@ -78,7 +78,10 @@ snapshot: 100 a second (the intended rate) take 28 Mbit/s.
 
 ## `HLT1`: TX samples, host → radio port 1024
 
-The data socket's port-1024 packets: `EF FE …` as now, plus `HLT1`. Header 24 bytes:
+The data socket's port-1024 packets: `EF FE …` as now, plus `HLT1`. Only a datagram whose first byte is `EF` reaches
+the stock protocol-1 parser. Up to v0.3.1 it saw every datagram and matched `EF FE xx` at any offset, so `HLT1`
+samples could read as a run/stop (which re-armed the host watchdog: the stream stopped about 4 s later) or a flash
+erase (`EF FE 03 02`); those builds must not be sent `HLT1`. Header 24 bytes:
 
 | Offset | Size | Field |
 |---|---|---|

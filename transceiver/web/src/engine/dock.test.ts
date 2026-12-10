@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import { overviewSet, OVERVIEW_H, clampRect, collapse, defaults, dock, dropIndex, float, load, normalize, PANELS, placeFloat, raise, save, show, sideOpen, sideWidth, SIDE_MAX, SIDE_MIN, visible, whereIs, type DockLayout } from './dock';
+
+/** Every panel in exactly one place. */
+function places(l: DockLayout): string[] {
+  return [...l.sides.top.panels, ...l.sides.left.panels, ...l.sides.right.panels, ...l.floats.map((f) => f.id)].sort();
+}
+const ALL = PANELS.map((p) => p.id).sort();
+
+class Mem {
+  m = new Map<string, string>();
+  getItem(k: string) {
+    return this.m.get(k) ?? null;
+  }
+  setItem(k: string, v: string) {
+    this.m.set(k, v);
+  }
+}
+
+describe('dock layout', () => {
+  it("starts with every over's controls across the top, the receiver left, the transmitter right, the big editors floating and hidden", () => {
+    const l = defaults();
+    expect(l.sides.top.panels).toEqual(['vfo', 'mode', 'drive']);
+    expect(l.sides.left.panels.slice(0, 2)).toEqual(['rxdsp', 'rxaudio']);
+    expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'profile', 'txmeters']);
+    expect(l.floats.map((f) => f.id).sort()).toEqual(['ps', 'txaudio']);
+    expect(visible(l, 'vfo')).toBe(true);
+    expect(visible(l, 'txaudio')).toBe(false);
+    expect(places(l)).toEqual(ALL);
+  });
+
+  it('a panel new to a saved layout goes where the defaults put it: after the one it follows there', () => {
+    const d = defaults();
+    const before = { ...d, sides: { ...d.sides, right: { ...d.sides.right, panels: d.sides.right.panels.filter((p) => p !== 'profile') } } };
+    const l = normalize(JSON.parse(JSON.stringify(before)));
+    expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'profile', 'txmeters']);
+    expect(visible(l, 'profile')).toBe(true);
+    // (the one it follows moved elsewhere: last on its side)
+    const moved = dock(before, 'key', 'left', 0);
+    const m = normalize(JSON.parse(JSON.stringify(moved)));
+    expect(m.sides.right.panels.at(-1)).toBe('profile');
+  });
+
+  it('moves a panel within a side and across, never duplicating it', () => {
+    let l = defaults();
+    // rxdsp below rxaudio: dropped at index 2 (after rxaudio), the gap it leaves counted
+    l = dock(l, 'rxdsp', 'left', 2);
+    expect(l.sides.left.panels.slice(0, 2)).toEqual(['rxaudio', 'rxdsp']);
+    l = dock(l, 'rxdsp', 'right', 0);
+    expect(l.sides.right.panels[0]).toBe('rxdsp');
+    expect(l.sides.left.panels).not.toContain('rxdsp');
+    // up into the top strip, between the mode and the drive
+    l = dock(l, 'txmeters', 'top', 2);
+    expect(l.sides.top.panels).toEqual(['vfo', 'mode', 'txmeters', 'drive']);
+    expect(places(l)).toEqual(ALL);
+  });
+
+  it('floats a docked panel and docks a floating one, shown either way', () => {
+    let l = show(defaults(), 'key', false);
+    l = float(l, 'key', { x: 100, y: 100, w: 400, h: 300 }, 1600, 1000);
+    expect(whereIs(l, 'key')).toEqual({ float: { x: 100, y: 100, w: 400, h: 300 } });
+    expect(visible(l, 'key')).toBe(true);
+    expect(l.floats[l.floats.length - 1]!.id).toBe('key');
+    l = dock(l, 'txaudio', 'left', 0);
+    expect(whereIs(l, 'txaudio')).toEqual({ side: 'left', index: 0 });
+    expect(visible(l, 'txaudio')).toBe(true);
+    expect(places(l)).toEqual(ALL);
+  });
+
+  it('keeps floating panels on screen and in front when used', () => {
+    const r = clampRect({ x: 5000, y: -50, w: 100, h: 9000 }, 1600, 1000);
+    expect(r.w).toBeGreaterThanOrEqual(220);
+    expect(r.h).toBeLessThanOrEqual(1000);
+    expect(r.x + r.w).toBeLessThanOrEqual(1600);
+    expect(r.y).toBe(0);
+    expect(clampRect({ x: NaN, y: NaN, w: NaN, h: NaN }, 1600, 1000)).toEqual({ x: 0, y: 0, w: 220, h: 80 });
+    let l = defaults();
+    l = placeFloat(l, 'ps', { x: 10, y: 20, w: 300, h: 200 }, 1600, 1000);
+    expect(whereIs(l, 'ps')).toEqual({ float: { x: 10, y: 20, w: 300, h: 200 } });
+    l = raise(l, 'txaudio');
+    l = raise(l, 'ps');
+    expect(l.floats[l.floats.length - 1]!.id).toBe('ps');
+  });
+
+  it('sizes, opens and collapses', () => {
+    let l = sideWidth(defaults(), 'left', 10);
+    expect(l.sides.left.w).toBe(SIDE_MIN);
+    l = sideWidth(l, 'right', 5000);
+    expect(l.sides.right.w).toBe(SIDE_MAX);
+    l = sideOpen(l, 'right', false);
+    // a panel shown on a closed side opens it
+    l = show(show(l, 'vox', false), 'vox', true);
+    expect(l.sides.right.open).toBe(true);
+    l = collapse(l, 'tuning', true);
+    expect(l.collapsed).toContain('tuning');
+    expect(collapse(l, 'tuning', false).collapsed).not.toContain('tuning');
+  });
+
+  it('works out where a drop lands among the panels of a side', () => {
+    const spans = [
+      { top: 0, bottom: 100 },
+      { top: 100, bottom: 300 },
+    ];
+    expect(dropIndex(spans, 10)).toBe(0);
+    expect(dropIndex(spans, 120)).toBe(1);
+    expect(dropIndex(spans, 250)).toBe(2);
+    expect(dropIndex([], 50)).toBe(0);
+  });
+
+  it('works out where a drop lands in the top strip, row by row', () => {
+    // two rows: a b c on the first, d on the second
+    const spans = [
+      { top: 0, bottom: 60, left: 0, right: 300 },
+      { top: 0, bottom: 60, left: 300, right: 500 },
+      { top: 0, bottom: 60, left: 500, right: 900 },
+      { top: 60, bottom: 120, left: 0, right: 400 },
+    ];
+    expect(dropIndex(spans, 30, 10)).toBe(0);
+    expect(dropIndex(spans, 30, 420)).toBe(2);
+    expect(dropIndex(spans, 30, 1200)).toBe(3); // past the first row's end: after c
+    expect(dropIndex(spans, 90, 100)).toBe(3);
+    expect(dropIndex(spans, 90, 1000)).toBe(4);
+    expect(dropIndex(spans, 500, 10)).toBe(4);
+  });
+
+  it('loads what it saved, and makes damaged or old layouts whole', () => {
+    const s = new Mem();
+    let l = dock(defaults(), 'vfo', 'right', 1);
+    l = sideWidth(l, 'left', 300);
+    save(s, l);
+    expect(load(s)).toEqual(l);
+    // damaged
+    s.setItem('hl2trx.dock', '{nope');
+    expect(load(s)).toEqual(defaults());
+    // an older layout: a panel it doesn't know is dropped, the ones it lacks go home, duplicates once
+    const old = normalize({
+      sides: { left: { w: 'x', open: false, panels: ['mode', 'gone', 'mode'] }, right: { w: 9999, panels: ['key'] } },
+      floats: [{ id: 'key', r: { x: 1, y: 1, w: 1, h: 1 } }, { id: 'ps', r: { x: 50, y: 60, w: 500, h: 400 } }],
+      hidden: ['gone', 'ps'],
+    });
+    expect(places(old)).toEqual(ALL);
+    expect(old.sides.left.panels[0]).toBe('mode');
+    // (a layout from before the top strip: the strip open, the panels new to it there)
+    expect(old.sides.top.open).toBe(true);
+    expect(old.sides.top.panels).toEqual(['vfo', 'drive']);
+    expect(old.sides.left.open).toBe(false);
+    expect(old.sides.right.w).toBe(SIDE_MAX);
+    expect(old.sides.left.w).toBe(defaults().sides.left.w);
+    expect(whereIs(old, 'ps')).toEqual({ float: { x: 50, y: 60, w: 500, h: 400 } });
+    expect(old.hidden).toEqual(expect.arrayContaining(['ps', 'vox', 'vk', 'rxtone', 'txaudio']));
+    expect(old.hidden).not.toContain('gone');
+    expect(visible(old, 'rxdsp')).toBe(true);
+  });
+
+  it('keeps the overview: on at first, its height in range, its view and display', () => {
+    const d = defaults();
+    expect(d.overview).toEqual({ on: true, h: OVERVIEW_H.start, center: 19.2e6, span: 38.4e6 });
+    let l = overviewSet(d, { h: 5, center: 14.1e6, span: 400e3, display: { show: 'both' } });
+    expect(l.overview.h).toBe(OVERVIEW_H.min);
+    expect(l.overview.span).toBe(400e3);
+    l = overviewSet(l, { h: 99999, on: false });
+    expect(l.overview).toEqual({ on: false, h: OVERVIEW_H.max, center: 14.1e6, span: 400e3, display: { show: 'both' } });
+    // a bad view from storage: the full band
+    expect(normalize({ overview: { center: NaN, span: 1e9, h: 'x' } }).overview).toEqual(d.overview);
+  });
+});

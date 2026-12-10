@@ -1,0 +1,150 @@
+// Band panes: several views of the band at once, each with its own spectrum, waterfall and DDC. The layout (which
+// panes, where each looks) is kept in this browser and comes back next time.
+
+import type { Geometry, Levels } from './panadapter';
+import type { PeakMode } from './peakhold';
+
+export type Show = 'both' | 'spectrum' | 'waterfall';
+
+/** How a pane draws: which views, the spectrum's share of the height, and each view's levels. */
+export interface Display {
+  show: Show;
+  split: number; // the spectrum's share of the height when both show, 0.15..0.85
+  spec: Levels;
+  wf: Levels;
+  /** The spectrum's peak-hold trace. */
+  peak: PeakMode;
+  /** Time marks down the waterfall. */
+  times: boolean;
+}
+
+export const DEFAULT_DISPLAY: Display = {
+  show: 'both',
+  split: 0.32,
+  spec: { auto: true, lo: -140, hi: -60 },
+  wf: { auto: true, lo: -130, hi: -90 },
+  peak: 'off',
+  times: true,
+};
+
+export interface PaneSpec {
+  key: number;
+  /** The band it was opened for (its label), if any. */
+  band?: string;
+  center: number;
+  span: number;
+  display?: Display;
+}
+
+const levels = (v: unknown, d: Levels): Levels => {
+  const x = v as Partial<Levels> | undefined;
+  if (!x || typeof x.lo !== 'number' || typeof x.hi !== 'number' || !Number.isFinite(x.lo) || !Number.isFinite(x.hi) || x.hi - x.lo < 5) return d;
+  return { auto: x.auto !== false, lo: Math.max(-200, x.lo), hi: Math.min(20, x.hi) };
+};
+
+/** A display from what was saved: anything odd takes the default. */
+export function cleanDisplay(v: unknown): Display {
+  const x = v as Partial<Display> | undefined;
+  if (!x) return DEFAULT_DISPLAY;
+  return {
+    show: x.show === 'spectrum' || x.show === 'waterfall' ? x.show : 'both',
+    split: typeof x.split === 'number' && Number.isFinite(x.split) ? Math.min(0.85, Math.max(0.15, x.split)) : DEFAULT_DISPLAY.split,
+    spec: levels(x.spec, DEFAULT_DISPLAY.spec),
+    wf: levels(x.wf, DEFAULT_DISPLAY.wf),
+    peak: x.peak === 'hold' || x.peak === 'decay' ? x.peak : 'off',
+    times: x.times !== false,
+  };
+}
+
+export function setPaneDisplay(l: Layout, key: number, d: Display): Layout {
+  return { ...l, panes: l.panes.map((p) => (p.key === key ? { ...p, display: cleanDisplay(d) } : p)) };
+}
+
+export interface Layout {
+  panes: PaneSpec[];
+  focus: number;
+}
+
+export const MAX_PANES = 10;
+const KEY = 'hl2trx.layout';
+
+export function defaultLayout(): Layout {
+  return { panes: [{ key: 1, center: 19.2e6, span: 38.4e6 }], focus: 1 };
+}
+
+/** A stored layout made safe, or null when it is not one. */
+export function cleanLayout(v: unknown): Layout | null {
+  const l = v as Layout | null;
+  if (!l || !Array.isArray(l.panes) || l.panes.length === 0 || l.panes.length > MAX_PANES) return null;
+  const panes = l.panes
+    .filter((p) => p && Number.isInteger(p.key) && p.key > 0 && Number.isFinite(p.center) && Number.isFinite(p.span) && p.span > 0)
+    .map((p) => ({ ...p, ...(p.display ? { display: cleanDisplay(p.display) } : {}) }));
+  if (!panes.length) return null;
+  return { panes, focus: panes.some((p) => p.key === l.focus) ? l.focus : panes[0]!.key };
+}
+
+export function loadLayout(): Layout {
+  try {
+    return cleanLayout(JSON.parse(localStorage.getItem(KEY) ?? 'null')) ?? defaultLayout();
+  } catch {
+    return defaultLayout();
+  }
+}
+
+export function saveLayout(l: Layout): void {
+  localStorage.setItem(KEY, JSON.stringify(l));
+}
+
+/** A new pane for a band (or a copy of the focused view), or null when there are already MAX_PANES. */
+export function addPane(l: Layout, g: Geometry, band?: string): Layout | null {
+  if (l.panes.length >= MAX_PANES) return null;
+  const key = Math.max(0, ...l.panes.map((p) => p.key)) + 1;
+  return { panes: [...l.panes, { key, band, center: g.center, span: g.span }], focus: key };
+}
+
+/** Without a pane (the last one stays). */
+export function removePane(l: Layout, key: number): Layout {
+  if (l.panes.length <= 1) return l;
+  const panes = l.panes.filter((p) => p.key !== key);
+  return { panes, focus: l.focus === key ? panes[0]!.key : l.focus };
+}
+
+export function setPaneGeometry(l: Layout, key: number, g: Geometry, band?: string | null): Layout {
+  return {
+    ...l,
+    panes: l.panes.map((p) => (p.key === key ? { ...p, center: g.center, span: g.span, band: band === null ? undefined : (band ?? p.band) } : p)),
+  };
+}
+
+export interface RxAt {
+  id: number;
+  freq: number;
+}
+
+/**
+ * Which receiver a click in a pane tunes: the selected one if it is in the pane's view, else another receiver in
+ * the view (nearest the click), else none (a click there makes a new receiver). A pane's clicks never pull a
+ * receiver from another band.
+ */
+/** Where a pane goes when a receiver it was showing is tuned from `from` to `to` (Hz): null to stay. A step past the
+ * edge scrolls it along (the receiver kept `margin` of the span inside it); a jump of more than half the span centres
+ * the receiver. A receiver it wasn't showing doesn't move it. */
+export function followTune(view: Geometry, from: number, to: number, margin = 0.05): Geometry | null {
+  const lo = view.center - view.span / 2;
+  const hi = view.center + view.span / 2;
+  if (!(from >= lo && from <= hi)) return null;
+  const m = view.span * margin;
+  if (to >= lo + m && to <= hi - m) return null;
+  if (Math.abs(to - from) > view.span / 2) return { center: to, span: view.span };
+  const shift = to > hi - m ? to - (hi - m) : to - (lo + m);
+  return { center: view.center + shift, span: view.span };
+}
+
+export function receiverForClick(rxs: RxAt[], selected: number | null, view: Geometry, hz: number): number | null {
+  const lo = view.center - view.span / 2;
+  const hi = view.center + view.span / 2;
+  const inside = rxs.filter((r) => r.freq >= lo && r.freq <= hi);
+  if (selected !== null && inside.some((r) => r.id === selected)) return selected;
+  if (!inside.length) return null;
+  return inside.reduce((a, b) => (Math.abs(b.freq - hz) < Math.abs(a.freq - hz) ? b : a)).id;
+}

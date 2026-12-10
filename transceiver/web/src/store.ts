@@ -1,0 +1,205 @@
+import { create } from 'zustand';
+import * as P from './engine/prefs';
+import * as tuning from './engine/tuning';
+import * as keys from './engine/keys';
+import * as bandplan from './engine/bandplan';
+import * as panes from './engine/panes';
+import * as spots from './engine/spots';
+import * as devices from './engine/devices';
+import * as controllers from './engine/controllers';
+import type { AudioOut } from './engine/audio';
+import type { Mix } from './engine/mixer';
+import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
+
+export interface Store {
+  connected: boolean;
+  welcome: Welcome | null;
+  radio: RadioInfo | null;
+  radios: RadioInfo[];
+  scanning: boolean;
+  bound: number | null;
+  pickerOpen: boolean;
+  status: RadioStatus | null;
+  /** The band plan in use: this browser's own, or the bound radio's region's default. */
+  bandPlan: bandplan.BandPlan;
+  bandPlanOpen: boolean;
+  /** The band panes and which has the focus (the band buttons, the status bar and the phone's one pane follow it). */
+  layout: panes.Layout;
+  rxGain: RxGainState | null;
+  receivers: Record<number, ReceiverState>;
+  streams: Record<number, AudioStreamState>;
+  signal: Record<number, number>;
+  /** Each receiver's NR load (0..1), or -1 once it couldn't keep up and stood aside. */
+  nrLoad: Record<number, number>;
+  /** Each receiver's passband SNR (dB; NaN unknown) and whether its squelch is open. */
+  snr: Record<number, { db: number; open: boolean }>;
+  selectedRx: number | null;
+  /** Audio playing (the browser needs a click first). */
+  audioOn: boolean;
+  volume: number;
+  /** Each receiver's level, pan, mute and solo. */
+  mix: Mix;
+  /** The codec new receivers use: 'opus' or a PCM rate. */
+  codec: 'opus' | 'pcm48' | 'pcm24' | 'pcm12';
+  buffered: number;
+  /** Send a control message on /ws/rx. */
+  send: (m: ClientMessage['msg']) => void;
+  /** Receive audio (its spectrum analyser follows the selected receiver). */
+  rxAudio: AudioOut | null;
+  /** What this client may do (from the server), and how it got in. */
+  access: 'full' | 'listen' | 'none';
+  auth: 'local' | 'token' | 'listen';
+  /** The saved session this page runs (everything it remembers is kept there, on the server), and a failure to save
+   * to it, if the last save failed. */
+  savedSession: { id: string; name: string } | null;
+  savedError: string | null;
+  windows: DdcWindows | null;
+  view: ViewState | null;
+  lineRate: number;
+  cursor: { hz: number; db: number | null } | null;
+  linkKbps: number;
+  desyncs: number;
+  error: string | null;
+  /** A passing message for the operator (shown a few seconds); `n` counts them, so the same text shows again. */
+  notice: { text: string; n: number } | null;
+  /** Split: the receiver the transmitter is on (null: the selected one). */
+  txRx: number | null;
+  /** The tuning step per kind of mode (kept). */
+  steps: tuning.Steps;
+  keymap: keys.Keymap;
+  keysOpen: boolean;
+  /** Receivers whose dial is locked (RIT, mode and filter still change). */
+  locked: Record<number, true>;
+  /** Dual watch: B following A. */
+  track: { a: number; b: number; offset: number } | null;
+  /** Each receiver's strongest steady carrier in its passband (absolute Hz) and how far it stands over the noise
+   * (dB): what "notch it" aims at. Absent: none. */
+  carrier: Record<number, { hz: number; db: number }>;
+  /** CW decoded on each receiver (with its decoder on): the latest text and the speed it reads. */
+  cwText: Record<number, { text: string; wpm: number }>;
+  /** The meters drawn as bars or as analog needles (a click on a meter switches; kept in this browser). */
+  meterStyle: 'bar' | 'analog';
+  /** The spectrum's wheel: zoom (tuning over a passband), or tune the selected receiver anywhere (Ctrl zooms). */
+  wheel: 'zoom' | 'tune';
+  /** This browser serves CAT (the server's rigctld port): programs tune its VFOs and key its transmitter. Kept in
+   * this browser; off until turned on, so that opening another (a phone) doesn't take CAT over. */
+  catOn: boolean;
+  /** Spots (every source), their settings, the cluster's state, the sources' last errors, the spot list open. */
+  spots: spots.Spot[];
+  spotCfg: spots.SpotCfg;
+  clusterStatus: { state: string; text: string };
+  /** The server's TCI port (null until told): switched on from the TCI button, for every browser. */
+  tci: { available: boolean; on: boolean; listening: boolean; address: string; programs: number; error: string } | null;
+  spotErr: Partial<Record<spots.Source, string>>;
+  spotsOpen: boolean;
+  /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
+  devices: devices.Devices;
+  /** Hardware controllers: MIDI on, the bindings; the last control touched; those connected; the dialog open. */
+  ctl: { midi: boolean; bindings: controllers.Binding[] };
+  ctlLast: { input: controllers.Input; enc?: controllers.Enc; at: number } | null;
+  ctlDevices: string[];
+  ctlOpen: boolean;
+  /** A recording running (since when, Unix ms; with the operator's transmissions), the recordings dialog open. */
+  recording: { since: number; withTx: boolean } | null;
+  recOpen: boolean;
+  /** Bumped when the recordings change (the list reads again). */
+  recListVersion: number;
+  /** The OC pins written now (receive, transmit), from the TX status. */
+  /** The transverter in use (by name; '' none): chosen on the band row. */
+  xvtr: string;
+  ocNow: { rx: number; tx: number; io: { version: number; firmware: string; inputs: number; tuner: number; fault: number } | null } | null;
+  /** The transmitter's carrier and occupied band (Hz) for the markers; keyed: on air; refused: why it can't. */
+  tx: { freq: number; lo: number; hi: number; keyed: boolean; refused: boolean } | null;
+  /** Set the transmitter's passband from a dragged edge (absolute Hz); null when its mode has no edges to set. */
+  txEdge: ((edge: 'lo' | 'hi', hz: number) => void) | null;
+  set: (p: Partial<Store>) => void;
+}
+
+export const useStore = create<Store>((set) => ({
+  connected: false,
+  welcome: null,
+  radio: null,
+  radios: [],
+  scanning: false,
+  bound: null,
+  pickerOpen: false,
+  status: null,
+  bandPlan: bandplan.load(1),
+  bandPlanOpen: false,
+  layout: panes.loadLayout(),
+  rxGain: null,
+  receivers: {},
+  streams: {},
+  signal: {},
+  nrLoad: {},
+  snr: {},
+  selectedRx: null,
+  audioOn: false,
+  volume: P.get('volume'),
+  mix: {},
+  // (only a codec there is: a stale or spoilt one would ask for no rate at all)
+  codec: P.get('codec'),
+  buffered: 0,
+  send: () => {},
+  rxAudio: null,
+  access: 'full',
+  auth: 'local',
+  savedSession: null,
+  savedError: null,
+  windows: null,
+  view: null,
+  lineRate: P.get('lineRate'),
+  cursor: null,
+  linkKbps: 0,
+  desyncs: 0,
+  error: null,
+  notice: null,
+  txRx: null,
+  steps: tuning.loadSteps(),
+  keymap: keys.load(),
+  keysOpen: false,
+  locked: {},
+  track: null,
+  carrier: {},
+  cwText: {},
+  meterStyle: P.get('meterStyle'),
+  wheel: P.get('wheel'),
+  catOn: P.get('catOn'),
+  spots: [],
+  spotCfg: spots.loadCfg(),
+  clusterStatus: { state: 'off', text: '' },
+  tci: null,
+  spotErr: {},
+  spotsOpen: false,
+  devices: devices.load(),
+  ctl: controllers.load(),
+  ctlLast: null,
+  ctlDevices: [],
+  ctlOpen: false,
+  recording: null,
+  recOpen: false,
+  recListVersion: 0,
+  ocNow: null,
+  xvtr: P.get('xvtr'),
+  tx: null,
+  txEdge: null,
+  set: (p) => set(p),
+}));
+
+/** Tell the operator something in passing (a toast). */
+export function notify(text: string): void {
+  const n = (useStore.getState().notice?.n ?? 0) + 1;
+  useStore.setState({ notice: { text, n } });
+}
+
+/** Bars ↔ needles for every meter, remembered. */
+export function toggleMeterStyle(): void {
+  const next = useStore.getState().meterStyle === 'analog' ? 'bar' : 'analog';
+  useStore.getState().set({ meterStyle: next });
+}
+
+/** The store's fields that are settings: kept whenever they change, whoever changes them. */
+export const STORE_PREFS = ['volume', 'lineRate', 'codec', 'meterStyle', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
+useStore.subscribe((s, prev) => {
+  for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
+});

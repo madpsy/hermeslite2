@@ -1,0 +1,249 @@
+// Spots: stations others have spotted (a DX cluster, POTA, PSKReporter) or a program has (TCI), for the panadapter
+// and the spot list. Pure logic here: keeping them, their ages, where their labels go, what tuning to one sets.
+
+import { Mode } from '../wire/gen/control_pb';
+
+export type Source = 'cluster' | 'pota' | 'psk' | 'tci';
+export const SOURCES: Source[] = ['cluster', 'pota', 'psk', 'tci'];
+export const SOURCE_NAME: Record<Source, string> = { cluster: 'DX cluster', pota: 'POTA', psk: 'PSKReporter', tci: 'Programs (TCI)' };
+
+export interface Spot {
+  source: Source;
+  call: string;
+  hz: number;
+  /** The mode it says (upper case), or ''. */
+  mode: string;
+  comment: string;
+  spotter: string;
+  timeMs: number;
+  /** When it goes (Unix ms). */
+  expiresMs: number;
+  /** A program's colour (ARGB), 0: the source's. */
+  argb: number;
+  /** PSKReporter: the best SNR heard (dB). */
+  snr?: number;
+  /** POTA: the park. */
+  ref?: string;
+}
+
+/** The spot settings, kept in this browser. */
+export interface SpotCfg {
+  cluster: boolean;
+  /** The cluster, host:port. */
+  host: string;
+  pota: boolean;
+  psk: boolean;
+  /** Programs' spots (TCI). */
+  tci: boolean;
+  /** Labels on the panadapters (the list has them either way). */
+  labels: boolean;
+}
+
+const CFG_KEY = 'hl2trx.spots';
+const CFG_DEFAULTS: SpotCfg = { cluster: false, host: '', pota: false, psk: false, tci: true, labels: true };
+
+export function loadCfg(): SpotCfg {
+  try {
+    const j = JSON.parse(localStorage.getItem(CFG_KEY) ?? 'null') as Partial<SpotCfg> | null;
+    const c = { ...CFG_DEFAULTS, ...(j ?? {}) };
+    return { cluster: !!c.cluster, host: String(c.host).slice(0, 260), pota: !!c.pota, psk: !!c.psk, tci: !!c.tci, labels: !!c.labels };
+  } catch {
+    return { ...CFG_DEFAULTS };
+  }
+}
+
+export function saveCfg(c: SpotCfg): void {
+  try {
+    localStorage.setItem(CFG_KEY, JSON.stringify(c));
+  } catch {
+    /* (kept for the page) */
+  }
+}
+
+/** How long a spot stays without news of it (POTA says for itself). */
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000 };
+const MAX_SPOTS = 3000;
+
+export const key = (s: Pick<Spot, 'source' | 'call'>) => `${s.source}:${s.call}`;
+
+/** The list with `add` in it (a newer spot of the same call from the same source replaces it), the expired gone. */
+export function merge(list: Spot[], add: Spot[], now: number): Spot[] {
+  const by = new Map<string, Spot>();
+  for (const s of list) if (s.expiresMs > now) by.set(key(s), s);
+  for (const s of add) {
+    if (s.expiresMs <= now || !(s.hz > 0) || !s.call) continue;
+    const k = key(s);
+    const old = by.get(k);
+    if (!old || s.timeMs >= old.timeMs) by.set(k, s);
+  }
+  let out = [...by.values()];
+  if (out.length > MAX_SPOTS) out = out.sort((a, b) => b.timeMs - a.timeMs).slice(0, MAX_SPOTS);
+  return out;
+}
+
+/** The list without a source's spot of `call` ('': all of the source's). */
+export function remove(list: Spot[], source: Source, call: string): Spot[] {
+  return list.filter((s) => s.source !== source || (call !== '' && s.call !== call));
+}
+
+/** The list with a source's spots replaced (a fetch's answer is the whole of what it knows). */
+export function replaceSource(list: Spot[], source: Source, add: Spot[], now: number): Spot[] {
+  return merge(
+    list.filter((s) => s.source !== source),
+    add,
+    now,
+  );
+}
+
+export function prune(list: Spot[], now: number): Spot[] {
+  return list.some((s) => s.expiresMs <= now) ? list.filter((s) => s.expiresMs > now) : list;
+}
+
+/** POTA's activator spots. */
+export function fromPota(json: unknown, now: number): Spot[] {
+  if (!Array.isArray(json)) return [];
+  const out: Spot[] = [];
+  for (const j of json as Record<string, unknown>[]) {
+    const call = String(j?.activator ?? '').toUpperCase();
+    const khz = Number(j?.frequency);
+    if (!/^[A-Z0-9/]{3,15}$/.test(call) || !(khz > 0)) continue;
+    // (spotTime is UTC without a zone)
+    const t = Date.parse(String(j.spotTime ?? '') + 'Z');
+    const expire = Number(j.expire);
+    const ref = String(j.reference ?? '');
+    const name = String(j.name ?? '');
+    out.push({
+      source: 'pota',
+      call,
+      hz: Math.round(khz * 1000),
+      mode: String(j.mode ?? '').toUpperCase(),
+      comment: [ref, name, String(j.comments ?? '')].filter(Boolean).join(' · '),
+      spotter: String(j.spotter ?? '').toUpperCase(),
+      timeMs: Number.isFinite(t) ? t : now,
+      expiresMs: now + (expire > 0 ? expire * 1000 : LIFETIME_MS.pota),
+      argb: 0,
+      ref,
+    });
+  }
+  return out;
+}
+
+/** The server's PSKReporter answer (each sender heard on the band, once). */
+export function fromPsk(json: unknown, now: number): Spot[] {
+  if (!Array.isArray(json)) return [];
+  return (json as Record<string, unknown>[])
+    .filter((j) => typeof j?.call === 'string' && Number(j.hz) > 0)
+    .map((j) => {
+      const t = Number(j.timeMs) || now;
+      return {
+        source: 'psk' as const,
+        call: String(j.call),
+        hz: Number(j.hz),
+        mode: String(j.mode ?? '').toUpperCase(),
+        comment: `${String(j.locator ?? '')}${Number.isFinite(Number(j.snr)) && Number(j.snr) > -99 ? ` ${Number(j.snr) > 0 ? '+' : ''}${Number(j.snr)} dB` : ''}`.trim(),
+        spotter: '',
+        timeMs: t,
+        expiresMs: t + LIFETIME_MS.psk,
+        argb: 0,
+        snr: Number(j.snr),
+      };
+    });
+}
+
+/** A spot from the server (the cluster, or a program's through TCI). */
+export function fromWire(w: { source: string; call: string; hz: bigint | number; mode: string; comment: string; spotter: string; timeMs: bigint | number; argb: number }, now: number): Spot | null {
+  const source = (SOURCES as string[]).includes(w.source) ? (w.source as Source) : null;
+  if (!source) return null;
+  const t = Number(w.timeMs) || now;
+  return { source, call: w.call, hz: Number(w.hz), mode: w.mode, comment: w.comment, spotter: w.spotter, timeMs: t, expiresMs: Math.max(now, t) + LIFETIME_MS[source], argb: w.argb };
+}
+
+/** The bands PSKReporter is asked about (the server's names) and their edges. */
+export const PSK_BANDS: [string, number, number][] = [
+  ['2200m', 135_700, 137_800],
+  ['160m', 1_800_000, 2_000_000],
+  ['80m', 3_500_000, 4_000_000],
+  ['60m', 5_250_000, 5_450_000],
+  ['40m', 7_000_000, 7_300_000],
+  ['30m', 10_100_000, 10_150_000],
+  ['20m', 14_000_000, 14_350_000],
+  ['17m', 18_068_000, 18_168_000],
+  ['15m', 21_000_000, 21_450_000],
+  ['12m', 24_890_000, 24_990_000],
+  ['10m', 28_000_000, 29_700_000],
+  ['6m', 50_000_000, 54_000_000],
+];
+
+/** The bands a span of frequencies touches. */
+export function bandsIn(lo: number, hi: number): string[] {
+  return PSK_BANDS.filter(([, a, b]) => b >= lo && a <= hi).map(([n]) => n);
+}
+
+/** What tuning to a spot sets: the receiver's mode (null: leave it), and whether the transmitter sends data. Voice
+ * below 10 MHz is LSB (60 m, USB, apart). */
+export function tuneFor(s: Pick<Spot, 'hz' | 'mode'>): { mode: Mode | null; data: boolean } {
+  const m = s.mode.toUpperCase();
+  const sideband = s.hz < 10e6 && !(s.hz >= 5.25e6 && s.hz <= 5.45e6) ? Mode.LSB : Mode.USB;
+  if (m === 'CW') return { mode: Mode.CWU, data: false };
+  if (m === 'SSB' || m === 'PHONE') return { mode: sideband, data: false };
+  if (m === 'USB') return { mode: Mode.USB, data: false };
+  if (m === 'LSB') return { mode: Mode.LSB, data: false };
+  if (m === 'AM') return { mode: Mode.AM, data: false };
+  if (m === 'FM') return { mode: Mode.FM, data: false };
+  if (['FT8', 'FT4', 'JS8', 'RTTY', 'PSK', 'PSK31', 'OLIVIA', 'SSTV', 'DATA', 'DIGI', 'JT65', 'JT9', 'WSPR', 'MFSK', 'VARAC'].includes(m)) return { mode: Mode.USB, data: true };
+  return { mode: null, data: false };
+}
+
+/** A label placed: its spot, its left edge, its row and width (px). */
+export interface Placed {
+  spot: Spot;
+  x: number;
+  /** The spot's own x (the tick). */
+  at: number;
+  row: number;
+  w: number;
+}
+
+/** Labels for the spots in view, newest placed first, each in the first of `rows` rows it fits without touching
+ * another (2 px apart); those that fit nowhere are left out (the list has them). */
+export function layout(spots: Spot[], f0: number, hzpp: number, w: number, rows: number, width: (s: Spot) => number): Placed[] {
+  const inView = spots.filter((s) => {
+    const x = (s.hz - f0) / hzpp;
+    return x >= -1 && x <= w + 1;
+  });
+  inView.sort((a, b) => b.timeMs - a.timeMs);
+  const used: [number, number][][] = Array.from({ length: rows }, () => []);
+  const out: Placed[] = [];
+  for (const s of inView) {
+    const at = (s.hz - f0) / hzpp;
+    const lw = width(s);
+    const x = Math.max(0, Math.min(w - lw, at - lw / 2));
+    for (let r = 0; r < rows; r++) {
+      if (used[r]!.some(([a, b]) => x < b + 2 && x + lw > a - 2)) continue;
+      used[r]!.push([x, x + lw]);
+      out.push({ spot: s, x, at, row: r, w: lw });
+      break;
+    }
+  }
+  return out;
+}
+
+/** The label at a point: [x, y] in px, rows `rowH` apart from `top`. */
+export function hit(placed: Placed[], x: number, y: number, top: number, rowH: number): Spot | null {
+  const row = Math.floor((y - top) / rowH);
+  if (row < 0) return null;
+  return placed.find((p) => p.row === row && x >= p.x - 2 && x <= p.x + p.w + 2)?.spot ?? null;
+}
+
+/** An ARGB colour as CSS (null: none given). */
+export function argbCss(argb: number): string | null {
+  if (!argb) return null;
+  const a = ((argb >>> 24) & 255) / 255;
+  return `rgba(${(argb >>> 16) & 255},${(argb >>> 8) & 255},${argb & 255},${a > 0 ? a.toFixed(2) : 1})`;
+}
+
+/** How long ago, briefly: "now", "4m", "2h". */
+export function age(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  return m < 1 ? 'now' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h`;
+}

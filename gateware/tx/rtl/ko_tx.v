@@ -74,6 +74,7 @@ module ko_tx #(
     output reg         tr = 1'b0,           // T/R relay, PA (control's tx_on)
     output reg         oc_tx = 1'b0,        // OC pins: the TX code
     output wire        loopback,
+    output reg         ptt_off = 1'b0,      // 0x34 [6]: the PTT output (pa_exttr) held off
     output wire  [3:0] ps_pair,             // PureSignal: the DDC pair whose mixers see the DAC (15: none)
     output reg         vna = 1'b0,          // VNA (0x09 [23], stock): DDC 0's NCO is the TX NCO
     output reg  [31:0] nco = 32'd0,         // the TX NCO's phase increment (0x33, or the VNA scan's)
@@ -145,7 +146,7 @@ module ko_tx #(
             6'h33: freq <= cmd_data;
             6'h34: begin
                 allow_cmd <= 1'b1; clr <= cmd_data[1]; kj_en <= cmd_data[2]; lpbk <= cmd_data[3];
-                tune <= cmd_data[4]; cwlin <= cmd_data[5]; psp <= cmd_data[11:8]; tamp <= cmd_data[31:16];
+                tune <= cmd_data[4]; cwlin <= cmd_data[5]; ptt_off <= cmd_data[6]; psp <= cmd_data[11:8]; tamp <= cmd_data[31:16];
             end
             6'h35: begin settle <= cmd_data[15:8]; rfd <= cmd_data[23:16]; ptto <= cmd_data[31:24]; end
             6'h36: begin wd <= cmd_data[7:0]; maxkd <= cmd_data[15:8]; rtrip <= cmd_data[27:16]; end

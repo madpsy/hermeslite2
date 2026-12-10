@@ -1,0 +1,88 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as panes from './panes';
+
+const store = new Map<string, string>();
+beforeEach(() => {
+  store.clear();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+});
+
+describe('panes', () => {
+  it('adds panes up to the limit, focusing the new one, and keeps the last', () => {
+    let l = panes.defaultLayout();
+    for (let i = 0; i < panes.MAX_PANES - 1; i++) l = panes.addPane(l, { center: 7.1e6, span: 220e3 }, '40')!;
+    expect(l.panes.length).toBe(panes.MAX_PANES);
+    expect(l.focus).toBe(l.panes.at(-1)!.key);
+    expect(new Set(l.panes.map((p) => p.key)).size).toBe(panes.MAX_PANES);
+    expect(panes.addPane(l, { center: 1, span: 1 })).toBeNull();
+    for (const p of l.panes.slice(1)) l = panes.removePane(l, p.key);
+    expect(l.panes.length).toBe(1);
+    expect(panes.removePane(l, l.panes[0]!.key)).toBe(l);
+    expect(l.focus).toBe(l.panes[0]!.key);
+  });
+  it('keeps the layout, and falls back to the default on anything broken', () => {
+    const l = panes.addPane(panes.defaultLayout(), { center: 14.175e6, span: 385e3 }, '20')!;
+    panes.saveLayout(panes.setPaneGeometry(l, 2, { center: 14.2e6, span: 100e3 }));
+    const back = panes.loadLayout();
+    expect(back.panes[1]).toEqual({ key: 2, band: '20', center: 14.2e6, span: 100e3 });
+    expect(back.focus).toBe(2);
+    store.set('hl2trx.layout', '{"panes":[]}');
+    expect(panes.loadLayout()).toEqual(panes.defaultLayout());
+    store.set('hl2trx.layout', 'nope');
+    expect(panes.loadLayout()).toEqual(panes.defaultLayout());
+  });
+  it('tunes a receiver in the pane clicked, never one from another band', () => {
+    const rxs = [
+      { id: 1, freq: 7.074e6 },
+      { id: 2, freq: 14.074e6 },
+      { id: 3, freq: 14.25e6 },
+    ];
+    const twenty = { center: 14.175e6, span: 400e3 };
+    expect(panes.receiverForClick(rxs, 3, twenty, 14.1e6)).toBe(3); // the selected one is here
+    expect(panes.receiverForClick(rxs, 1, twenty, 14.1e6)).toBe(2); // the nearest here, not 40 m's
+    expect(panes.receiverForClick(rxs, 1, { center: 21.2e6, span: 450e3 }, 21.1e6)).toBeNull(); // none: a new one
+    expect(panes.receiverForClick([], null, twenty, 14.1e6)).toBeNull();
+  });
+
+  it('keeps each pane display, cleaning what was saved', () => {
+    let l = panes.addPane(panes.defaultLayout(), { center: 7.1e6, span: 220e3 }, '40')!;
+    l = panes.setPaneDisplay(l, 2, { show: 'waterfall', split: 2, spec: { auto: false, lo: -150, hi: -50 }, wf: { auto: false, lo: -120, hi: -118 }, peak: 'decay', times: false });
+    const d = l.panes[1]!.display!;
+    expect(d.show).toBe('waterfall');
+    expect(d.split).toBe(0.85);
+    expect(d.spec).toEqual({ auto: false, lo: -150, hi: -50 });
+    expect(d.wf).toEqual(panes.DEFAULT_DISPLAY.wf); // a 2 dB range: refused
+    panes.saveLayout(l);
+    expect(panes.loadLayout().panes[1]!.display).toEqual(d);
+    expect(panes.cleanDisplay({ show: 'nonsense' }).show).toBe('both');
+    expect(d.peak).toBe('decay');
+    expect(d.times).toBe(false);
+    // Saved before peak hold and time marks: off and on.
+    const old = panes.cleanDisplay({ show: 'spectrum' });
+    expect([old.peak, old.times]).toEqual(['off', true]);
+    expect(panes.cleanDisplay({ peak: 'sometimes' }).peak).toBe('off');
+  });
+});
+
+describe('followTune', () => {
+  const view = { center: 14.2e6, span: 100e3 }; // 14.150 .. 14.250
+  it('stays while the receiver is well inside', () => {
+    expect(panes.followTune(view, 14.2e6, 14.24e6)).toBeNull();
+  });
+  it('scrolls along as a step takes it past the edge', () => {
+    // (5 % of the span, 5 kHz, kept inside)
+    expect(panes.followTune(view, 14.244e6, 14.247e6)).toEqual({ center: 14.202e6, span: 100e3 });
+    expect(panes.followTune(view, 14.156e6, 14.151e6)).toEqual({ center: 14.196e6, span: 100e3 });
+  });
+  it('centres the receiver after a jump', () => {
+    expect(panes.followTune(view, 14.2e6, 14.3e6)).toEqual({ center: 14.3e6, span: 100e3 });
+    expect(panes.followTune(view, 14.2e6, 7.1e6)).toEqual({ center: 7.1e6, span: 100e3 });
+  });
+  it("leaves a pane that wasn't showing the receiver", () => {
+    expect(panes.followTune(view, 7.1e6, 14.26e6)).toBeNull();
+  });
+});

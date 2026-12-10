@@ -1,0 +1,119 @@
+// /ws/tx: the transmitter's control (settings, PTT and its lease) and the mic audio (0x21 frames).
+
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
+import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type PsState, type TxStatus } from './gen/control_pb';
+
+export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
+type ClientMsg = ClientMessage['msg'];
+
+export const CODEC_PCM = 0;
+export const CODEC_OPUS = 1;
+
+export interface TxHandlers {
+  /** `req`: the request it answers (0: none, a report of its own). */
+  onStatus(s: TxStatus, req: number): void;
+  onError(message: string): void;
+  onState(connected: boolean): void;
+  /** The TX monitor's audio (0x22): codec (0 PCM, 1 Opus) and payload. */
+  onMonitor?(codec: number, payload: Uint8Array): void;
+  /** The PureSignal panel's measurement. */
+  onPs?(s: PsState): void;
+}
+
+export class TxSocket {
+  private ws: WebSocket | null = null;
+  private reqId = 1;
+  private retry = 500;
+  private stopped = false;
+  private seq = 0;
+  private session: Uint8Array | null = null;
+
+  constructor(private h: TxHandlers) {}
+
+  /** Connect (or reconnect) with the session /ws/rx gave: the server finds this user's radio from it. */
+  connect(session: Uint8Array): void {
+    this.session = session;
+    if (this.ws) {
+      this.hello();
+      return;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/tx`, [SUBPROTOCOL_TX]);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => {
+      this.retry = 500;
+      this.h.onState(true);
+      this.hello();
+    };
+    ws.onmessage = (ev) => {
+      const b = new Uint8Array(ev.data as ArrayBuffer);
+      if (b.length >= 16 && b[0] === 0x22 && b[1]! >= 16) {
+        this.h.onMonitor?.(b[6]!, b.subarray(b[1]));
+        return;
+      }
+      if (b.length < 2 || b[0] !== 0x01) return;
+      const m = fromBinary(ServerMessageSchema, b.subarray(b[1]));
+      if (m.msg.case === 'txStatus') this.h.onStatus(m.msg.value, m.reqId);
+      else if (m.msg.case === 'psState') this.h.onPs?.(m.msg.value);
+      else if (m.msg.case === 'error') this.h.onError(m.msg.value.message);
+    };
+    ws.onclose = () => {
+      this.h.onState(false);
+      this.ws = null;
+      if (!this.stopped && this.session) {
+        const s = this.session;
+        setTimeout(() => !this.stopped && this.connect(s), this.retry);
+        this.retry = Math.min(this.retry * 2, 5000);
+      }
+    };
+  }
+
+  private hello(): void {
+    if (!this.session) return;
+    this.send({ case: 'hello', value: { protocolMinor: 0, client: 'hl2trx-web 0.1', session: this.session } } as ClientMsg);
+  }
+
+  /** The radio binding changed on /ws/rx: say hello again, so the server binds this socket to it. */
+  rebind(): void {
+    this.hello();
+  }
+
+  close(): void {
+    this.stopped = true;
+    this.ws?.close();
+  }
+
+  get open(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** Returns the request's id (replies carry it). */
+  send(msg: ClientMsg): number {
+    const reqId = this.reqId++;
+    const body = toBinary(ClientMessageSchema, create(ClientMessageSchema, { reqId, msg }));
+    const f = new Uint8Array(2 + body.length);
+    f[0] = 0x01;
+    f[1] = 2;
+    f.set(body, 2);
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(f);
+    return reqId;
+  }
+
+  /** One mic frame: 16-byte header (as the receive audio's), then Opus or PCM s16le, 48 kHz mono. */
+  sendMic(codec: number, payload: Uint8Array): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    // Behind (a slow link): drop rather than queue, the server fills the gap and counts it.
+    if (this.ws.bufferedAmount > 64_000) return;
+    const f = new Uint8Array(16 + payload.length);
+    const dv = new DataView(f.buffer);
+    f[0] = 0x21;
+    f[1] = 16;
+    dv.setUint16(4, this.seq++ & 0xffff, true);
+    f[6] = codec;
+    f[14] = 3;
+    f[15] = 1 | (codec === CODEC_OPUS ? 1 << 4 : 0);
+    f.set(payload, 16);
+    this.ws.send(f);
+  }
+}

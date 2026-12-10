@@ -1,0 +1,415 @@
+// The desktop layout's frame: the side panels either side of the spectrum, the panels in them and floating over it,
+// dragging (a title bar to another place in a side, to the other side, or over the spectrum to float), resizing,
+// and the Panels menu. Components put their controls into a panel with <InPanel id>: on a phone (no dock) the
+// controls render where they are, in the bottom sheet.
+
+import { createPortal } from 'react-dom';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { create } from 'zustand';
+import * as D from '../engine/dock';
+
+interface DockStore {
+  /** The dock is in use (a screen wider than a phone's). */
+  docked: boolean;
+  layout: D.DockLayout;
+  /** Each shown panel's body, for the controls to go into. */
+  slots: Record<string, HTMLElement | undefined>;
+  /** The workspace (between the top bar and the status bar): floats are placed in it. */
+  work: HTMLElement | null;
+}
+
+function workSize(): [number, number] {
+  const w = useDock.getState().work;
+  return w ? [w.clientWidth, w.clientHeight] : [window.innerWidth, window.innerHeight - 100];
+}
+
+export const useDock = create<DockStore>(() => ({
+  docked: false,
+  layout: D.load(localStorage, window.innerWidth, window.innerHeight - 100),
+  slots: {},
+  work: null,
+}));
+
+/** Change the layout (and keep it). */
+export function edit(f: (l: D.DockLayout) => D.DockLayout): void {
+  const l = f(useDock.getState().layout);
+  useDock.setState({ layout: l });
+  D.save(localStorage, l);
+}
+
+/** A panel's visibility, as a [shown, set] pair (for the buttons that open a panel: Audio…, VOX…). */
+export function usePanel(id: string): [boolean, (on: boolean) => void] {
+  const on = useDock((s) => D.visible(s.layout, id));
+  return [on, (v: boolean) => edit((l) => D.show(l, id, v))];
+}
+
+/** Where a panel's controls go: into the panel (docked; nowhere while it's hidden), or here (no dock). */
+export function InPanel({ id, children }: { id: string; children: ReactNode }) {
+  const docked = useDock((s) => s.docked);
+  const slot = useDock((s) => s.slots[id]);
+  if (!docked) return <>{children}</>;
+  return slot ? createPortal(children, slot) : null;
+}
+
+/** The element a panel's controls go into (null: not shown, or no dock). */
+export function useSlot(id: string): HTMLElement | null {
+  return useDock((s) => (s.docked ? s.slots[id] ?? null : null));
+}
+
+function setSlot(id: string, el: HTMLElement | null): void {
+  const cur = useDock.getState().slots[id];
+  if ((el ?? undefined) === cur) return;
+  useDock.setState((s) => ({ slots: { ...s.slots, [id]: el ?? undefined } }));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dragging a panel
+
+interface Drag {
+  id: string;
+  /** The pointer's offset in the title bar. */
+  dx: number;
+  dy: number;
+  /** The ghost's place and size, in the workspace. */
+  r: D.Rect;
+  /** Where it would land. */
+  to: { side: D.Side; index: number } | 'float';
+  /** The pointer moved far enough to be a drag (not a click on the title). */
+  moved: boolean;
+  start: { x: number; y: number };
+  floating: boolean;
+}
+
+const useDrag = create<{ drag: Drag | null }>(() => ({ drag: null }));
+
+/** Where a drag at client (x, y) lands: in a side panel's stack (over it), else floating. */
+function target(id: string, x: number, y: number): Drag['to'] {
+  for (const side of D.SIDES) {
+    const el = document.querySelector<HTMLElement>(`.dock-side[data-side='${side}']`);
+    if (!el) continue;
+    const b = el.getBoundingClientRect();
+    if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) {
+      const frames = [...el.querySelectorAll<HTMLElement>(':scope > .dock-scroll > .panel')].filter((f) => f.dataset.panel !== id && f.offsetHeight > 0);
+      const spans = frames.map((f) => f.getBoundingClientRect());
+      const i = side === 'top' ? D.dropIndex(spans, y, x) : D.dropIndex(spans, y);
+      // (the index among all the side's panels, the hidden ones included)
+      const all = useDock.getState().layout.sides[side].panels.filter((p) => p !== id);
+      const before = frames[i]?.dataset.panel;
+      return { side, index: before ? all.indexOf(before) : all.length };
+    }
+  }
+  return 'float';
+}
+
+function startDrag(e: React.PointerEvent, id: string, frame: HTMLElement, floating: boolean): void {
+  if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+  const work = useDock.getState().work;
+  if (!work) return;
+  const wb = work.getBoundingClientRect();
+  const fb = frame.getBoundingClientRect();
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  const fl = useDock.getState().layout.floats.find((f) => f.id === id);
+  const w = fl?.r.w ?? Math.min(Math.max(fb.width, 300), 480);
+  const h = fl?.r.h ?? Math.min(Math.max(fb.height, 120), 420);
+  useDrag.setState({
+    drag: {
+      id,
+      dx: e.clientX - fb.left,
+      dy: e.clientY - fb.top,
+      r: { x: fb.left - wb.left, y: fb.top - wb.top, w, h },
+      to: 'float',
+      moved: false,
+      start: { x: e.clientX, y: e.clientY },
+      floating,
+    },
+  });
+  if (floating) edit((l) => D.raise(l, id));
+}
+
+function moveDrag(e: React.PointerEvent): void {
+  const d = useDrag.getState().drag;
+  const work = useDock.getState().work;
+  if (!d || !work) return;
+  const moved = d.moved || Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) > 5;
+  if (!moved) return;
+  const wb = work.getBoundingClientRect();
+  const r = { ...d.r, x: e.clientX - wb.left - Math.min(d.dx, d.r.w - 40), y: e.clientY - wb.top - d.dy };
+  useDrag.setState({ drag: { ...d, moved, r, to: target(d.id, e.clientX, e.clientY) } });
+}
+
+function endDrag(): void {
+  const d = useDrag.getState().drag;
+  useDrag.setState({ drag: null });
+  if (!d || !d.moved) return;
+  const [vw, vh] = workSize();
+  if (d.to === 'float') edit((l) => (d.floating ? D.placeFloat(l, d.id, d.r, vw, vh) : D.float(l, d.id, d.r, vw, vh)));
+  else {
+    const t = d.to;
+    edit((l) => D.dock(l, d.id, t.side, t.index));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The frames
+
+function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
+  const ref = useRef<HTMLElement>(null);
+  const collapsed = useDock((s) => !floating && s.layout.collapsed.includes(id));
+  const drag = useDrag((s) => (s.drag?.id === id && s.drag.moved ? s.drag : null));
+  const title = D.title(id);
+  const body = (el: HTMLDivElement | null) => setSlot(id, el);
+  // A floating panel resized by its corner: kept.
+  useEffect(() => {
+    const el = ref.current;
+    if (!floating || !el) return;
+    let t = 0;
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(t);
+      t = window.setTimeout(() => {
+        const f = useDock.getState().layout.floats.find((x) => x.id === id);
+        if (!f || useDrag.getState().drag) return;
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        if (Math.abs(w - f.r.w) > 2 || Math.abs(h - f.r.h) > 2) {
+          const [vw, vh] = workSize();
+          edit((l) => D.placeFloat(l, id, { ...f.r, w, h }, vw, vh));
+        }
+      }, 250);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(t);
+    };
+  }, [floating !== undefined, id]);
+  const r = drag && floating ? drag.r : floating;
+  return (
+    <section
+      ref={ref}
+      className={`panel ${floating ? 'floating' : ''} ${collapsed ? 'collapsed' : ''} ${drag && !floating ? 'dragging' : ''}`}
+      data-panel={id}
+      aria-label={title}
+      style={r ? { left: r.x, top: r.y, width: r.w, height: r.h } : undefined}
+      onPointerDown={floating ? () => edit((l) => D.raise(l, id)) : undefined}
+    >
+      <header
+        className="panel-head"
+        onPointerDown={(e) => ref.current && startDrag(e, id, ref.current, !!floating)}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={() => useDrag.setState({ drag: null })}
+        onDoubleClick={(e) => !(e.target as HTMLElement).closest('button') && !floating && edit((l) => D.collapse(l, id, !collapsed))}
+        title="Drag to move: to another place in a side panel, to the other side, or over the spectrum to float it"
+      >
+        {!floating && (
+          <button className="panel-btn" aria-expanded={!collapsed} aria-label={collapsed ? `Expand ${title}` : `Collapse ${title}`} onClick={() => edit((l) => D.collapse(l, id, !collapsed))}>
+            {collapsed ? '▸' : '▾'}
+          </button>
+        )}
+        <span className="panel-grip" aria-hidden="true" title={title} />
+        <span className="panel-title">{title}</span>
+        <button
+          className="panel-btn"
+          aria-label={floating ? `Dock ${title}` : `Float ${title}`}
+          title={floating ? 'Dock it (back in a side panel)' : 'Float it over the spectrum'}
+          onClick={() => {
+            const [vw, vh] = workSize();
+            if (floating) edit((l) => D.dock(l, id, l.sides.right.open || !l.sides.left.open ? 'right' : 'left', 99));
+            else {
+              const b = ref.current!.getBoundingClientRect();
+              const wb = useDock.getState().work!.getBoundingClientRect();
+              const def = D.PANELS.find((p) => p.id === id)?.home;
+              const w = typeof def === 'object' ? def.w : Math.max(360, b.width);
+              const h = typeof def === 'object' ? def.h : Math.min(Math.max(b.height, 160), vh - 40);
+              edit((l) => D.float(l, id, { x: (vw - w) / 2, y: Math.max(20, b.top - wb.top), w, h }, vw, vh));
+            }
+          }}
+        >
+          {floating ? '⇲' : '⧉'}
+        </button>
+        <button className="panel-btn" aria-label={`Close ${title}`} title="Close (the Panels menu brings it back)" onClick={() => edit((l) => D.show(l, id, false))}>
+          ✕
+        </button>
+      </header>
+      <div className="panel-body" ref={body} />
+    </section>
+  );
+}
+
+/** One side panel: its panels top to bottom, and its edge to drag for width. */
+export function DockSide({ side }: { side: D.Side }) {
+  const s = useDock((x) => x.layout.sides[side]);
+  const hidden = useDock((x) => x.layout.hidden);
+  const dragTo = useDrag((x) => (x.drag?.moved && x.drag.to !== 'float' && x.drag.to.side === side ? x.drag.to.index : null));
+  const dragId = useDrag((x) => x.drag?.id);
+  const [w, setW] = useState<number | null>(null);
+  const resize = useRef<{ x: number; w: number } | null>(null);
+  if (!s.open) return null;
+  const top = side === 'top';
+  const shown = s.panels.filter((p) => !hidden.includes(p));
+  // The drop line goes before the panel at that index (among all the side's panels, less the one dragged).
+  const all = s.panels.filter((p) => p !== dragId);
+  const lineBefore = dragTo !== null ? (all[dragTo] ?? null) : undefined;
+  return (
+    <aside className="dock-side" data-side={side} style={top ? undefined : { width: w ?? s.w }} aria-label={top ? 'Top strip' : `${side === 'left' ? 'Left' : 'Right'} side panel`}>
+      <div className="dock-scroll">
+        {shown.map((id) => (
+          <PanelSlot key={id} id={id} line={lineBefore === id} />
+        ))}
+        {lineBefore === null && <div className="dock-line" />}
+        {shown.length === 0 && <div className="dock-empty">Drag panels here</div>}
+      </div>
+      {!top && (
+      <div
+        className="dock-edge"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`${side} side panel width`}
+        aria-valuenow={s.w}
+        aria-valuemin={D.SIDE_MIN}
+        aria-valuemax={D.SIDE_MAX}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          const d = e.key === 'ArrowLeft' ? -20 : e.key === 'ArrowRight' ? 20 : 0;
+          if (d) edit((l) => D.sideWidth(l, side, s.w + (side === 'left' ? d : -d)));
+        }}
+        onPointerDown={(e) => {
+          (e.target as HTMLElement).setPointerCapture(e.pointerId);
+          resize.current = { x: e.clientX, w: s.w };
+        }}
+        onPointerMove={(e) => {
+          const r = resize.current;
+          if (!r) return;
+          const d = e.clientX - r.x;
+          setW(Math.max(D.SIDE_MIN, Math.min(D.SIDE_MAX, r.w + (side === 'left' ? d : -d))));
+        }}
+        onPointerUp={() => {
+          if (resize.current && w !== null) edit((l) => D.sideWidth(l, side, w));
+          resize.current = null;
+          setW(null);
+        }}
+      />
+      )}
+    </aside>
+  );
+}
+
+function PanelSlot({ id, line }: { id: string; line: boolean }) {
+  return (
+    <>
+      {line && <div className="dock-line" />}
+      <Panel id={id} />
+    </>
+  );
+}
+
+/** The floating panels, and the ghost of one being dragged out of a side panel. */
+export function FloatLayer() {
+  const floats = useDock((s) => s.layout.floats);
+  const hidden = useDock((s) => s.layout.hidden);
+  const drag = useDrag((s) => s.drag);
+  // The window resized: floats kept on screen.
+  useLayoutEffect(() => {
+    const on = () => {
+      const [vw, vh] = workSize();
+      const l = useDock.getState().layout;
+      const fixed = l.floats.reduce((a, f) => D.placeFloat(a, f.id, f.r, vw, vh), l);
+      if (JSON.stringify(fixed.floats) !== JSON.stringify(l.floats)) edit(() => fixed);
+    };
+    on();
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  return (
+    <>
+      {floats
+        .filter((f) => !hidden.includes(f.id))
+        .map((f) => (
+          <Panel key={f.id} id={f.id} floating={f.r} />
+        ))}
+      {drag?.moved && !drag.floating && drag.to === 'float' && (
+        <div className="dock-ghost" style={{ left: drag.r.x, top: drag.r.y, width: drag.r.w, height: drag.r.h }}>
+          {D.title(drag.id)}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The workspace: registers itself for the floats' coordinates. */
+export function Workspace({ children, docked }: { children: ReactNode; docked: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    useDock.setState({ work: ref.current, docked });
+  }, [docked]);
+  return (
+    <div className="work" ref={ref}>
+      {children}
+    </div>
+  );
+}
+
+/** The top bar's Panels menu: each panel shown or not, the side panels, and the layout reset. */
+export function PanelsMenu() {
+  const [open, setOpen] = useState(false);
+  const layout = useDock((s) => s.layout);
+  const docked = useDock((s) => s.docked);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('pointerdown', off);
+    window.addEventListener('keydown', esc);
+    return () => {
+      window.removeEventListener('pointerdown', off);
+      window.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  if (!docked) return null;
+  return (
+    <div className="monitors panels-menu" ref={ref}>
+      <button className="btn" aria-haspopup="menu" aria-expanded={open} title="Panels: show, hide, side panels, reset the layout" onClick={() => setOpen(!open)}>
+        Panels
+      </button>
+      {open && (
+        <div className="monitors-menu" role="menu">
+          {D.SIDES.map((s) => (
+            <label key={s} className="panels-row" role="menuitemcheckbox" aria-checked={layout.sides[s].open}>
+              <input type="checkbox" checked={layout.sides[s].open} onChange={(e) => edit((l) => D.sideOpen(l, s, e.target.checked))} />
+              {s === 'top' ? 'Top strip' : s === 'left' ? 'Left side panel' : 'Right side panel'}
+            </label>
+          ))}
+          <label className="panels-row" role="menuitemcheckbox" aria-checked={layout.overview.on}>
+            <input type="checkbox" checked={layout.overview.on} onChange={(e) => edit((l) => D.overviewSet(l, { on: e.target.checked }))} />
+            Full-band overview
+          </label>
+          <div className="panels-sep" />
+          {D.PANELS.map((p) => {
+            const w = D.whereIs(layout, p.id);
+            const on = D.visible(layout, p.id);
+            return (
+              <label key={p.id} className="panels-row" role="menuitemcheckbox" aria-checked={on}>
+                <input type="checkbox" checked={on} onChange={(e) => edit((l) => D.show(l, p.id, e.target.checked))} />
+                {p.title}
+                <span className="st-l">{w && 'float' in w ? 'floating' : w ? w.side : ''}</span>
+              </label>
+            );
+          })}
+          <div className="panels-sep" />
+          <button
+            role="menuitem"
+            className="btn"
+            onClick={() => {
+              const [vw, vh] = workSize();
+              edit(() => D.defaults(vw, vh));
+              setOpen(false);
+            }}
+          >
+            Reset layout
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,270 @@
+//! hl2trx: the transceiver server (the name is a placeholder until the application has one).
+//!
+//! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
+
+mod cat;
+mod spots;
+mod tci;
+mod kenwood;
+mod access;
+mod audio;
+mod eq;
+mod rx;
+mod sessions;
+mod tx;
+mod web;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use clap::Parser;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tower_http::services::ServeDir;
+
+#[derive(Parser, Debug)]
+#[command(version, about = "HL2 transceiver server")]
+struct Args {
+    /// A radio's IP address (repeat for several), asked at every scan. Radios are also found by discovery, or added
+    /// by address in the Radios window, and remembered by MAC.
+    #[arg(long)]
+    radio: Vec<Ipv4Addr>,
+    /// Address and port to serve the web client on.
+    #[arg(long, default_value = "127.0.0.1:8073")]
+    listen: SocketAddr,
+    /// Serve the web client from this directory (transceiver/web/dist) instead of the one built in.
+    #[arg(long)]
+    web: Option<PathBuf>,
+    /// The server's database: its settings and the saved sessions (default: the platform's data directory,
+    /// hl2trx/hl2trx.db). Everything in it is set from the pages.
+    #[arg(long)]
+    db: Option<PathBuf>,
+    /// A fixed receive LNA gain, dB (−12..48), instead of the AGC.
+    #[arg(long, allow_negative_numbers = true)]
+    gain: Option<i32>,
+    /// The password remote clients sign in with, in place of the one set in Radios → Remote access (also from
+    /// the HL2TRX_TOKEN environment variable). Localhost needs none. Without one, remote clients may only listen.
+    #[arg(long)]
+    token: Option<String>,
+    /// The CAT (rigctld) port for WSJT-X, fldigi and loggers, served by the operator's browser (it listens while a
+    /// browser serves CAT: the CAT button); "off" for none.
+    /// It has no sign-in: keep it on localhost unless the network is yours.
+    #[arg(long, default_value = "127.0.0.1:4532")]
+    cat: String,
+    /// The same in the Kenwood TS-2000 dialect (with the ZZ extensions), for loggers; "off" for none.
+    #[arg(long, default_value = "127.0.0.1:4533")]
+    cat_kenwood: String,
+    /// The TCI (ExpertSDR3) WebSocket port: CAT with the receiver's audio and the program's own TX audio, for
+    /// programs that speak it; "off" for none (the pages then can't switch it on). No sign-in either (web pages are
+    /// refused). Switched on and off from the pages (the TCI button).
+    #[arg(long, default_value = "127.0.0.1:40001")]
+    tci: String,
+}
+
+/// A CAT port, if `spec` is an address (not "off"): it listens while a browser serves CAT.
+fn cat_port(spec: &str, dialect: cat::Dialect, hub: &Arc<cat::CatHub>, stopping: &tokio::sync::watch::Receiver<bool>) {
+    if spec == "off" {
+        return;
+    }
+    let name = if dialect == cat::Dialect::Kenwood { "CAT (Kenwood)" } else { "CAT (rigctld)" };
+    let Ok(addr) = spec.parse::<SocketAddr>() else {
+        tracing::warn!("{name}: \"{spec}\" is not an address:port (or off)");
+        return;
+    };
+    tracing::info!("{name}: {addr}, while a browser serves CAT");
+    tokio::spawn(cat::port(addr, hub.clone(), dialect, stopping.clone()));
+}
+
+pub struct App {
+    pub station: Arc<station::Station>,
+    /// Becomes true when the server is stopping: sessions close.
+    pub stopping: tokio::sync::watch::Receiver<bool>,
+    pub access: access::Access,
+    pub cat: Arc<cat::CatHub>,
+    pub psk: spots::Psk,
+    pub tci: Arc<tci::Tci>,
+}
+
+#[tokio::main]
+async fn main() -> anyhow_free::Result {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let args = Args::parse();
+    // A panic (the release build aborts) must not leave radios streaming.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        engine::estop::stop_all();
+        default_hook(info);
+    }));
+    let opts = engine::Options { lna_db: args.gain.unwrap_or(20), agc: args.gain.is_none(), ..Default::default() };
+    let db = Arc::new(station::Db::open(args.db.clone()));
+    let station = station::Station::new(db, station::legacy_path(), args.radio.clone(), opts);
+    {
+        let st = station.clone();
+        tokio::task::spawn_blocking(move || st.scan()).await?;
+    }
+    for r in station.radios() {
+        tracing::info!(
+            "radio {}: {} {} {:?}{}",
+            r.id,
+            station::mac_string(&r.mac),
+            r.address.map(|a| a.to_string()).unwrap_or_default(),
+            r.availability,
+            if r.receive_only { ", receive only" } else { "" }
+        );
+    }
+    // Grace periods every second; discovery every 30 s.
+    {
+        let st = station.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut n = 0u32;
+            loop {
+                t.tick().await;
+                let s2 = st.clone();
+                n += 1;
+                let scan = n.is_multiple_of(30);
+                let _ = tokio::task::spawn_blocking(move || {
+                    s2.tick();
+                    if scan {
+                        s2.scan();
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    let (stop_tx, stopping) = tokio::sync::watch::channel(false);
+    let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
+    let fixed = given.is_some();
+    let access = access::Access::new(given.or_else(|| station.access_token()), fixed);
+    if !args.listen.ip().is_loopback() {
+        if access.has_token() {
+            tracing::info!("remote access: sign in with the token");
+        } else {
+            tracing::warn!("listening beyond localhost without a token: remote clients may listen, not transmit (set a password in Radios → Remote access)");
+        }
+    }
+    let cat = cat::CatHub::new();
+    cat_port(&args.cat, cat::Dialect::Rigctl, &cat, &stopping);
+    cat_port(&args.cat_kenwood, cat::Dialect::Kenwood, &cat, &stopping);
+    let tci = tci::Tci::start(&args.tci, cat.clone(), station.db().clone(), stopping.clone());
+    let app = Arc::new(App { station: station.clone(), stopping, access, cat, psk: spots::Psk::default(), tci });
+    let router = Router::new()
+        .route("/ws/rx", get(rx::upgrade))
+        .route("/ws/tx", get(tx::upgrade))
+        .route("/api/info", get(info))
+        .route("/api/spots/pskreporter", get(pskreporter))
+        .route("/api/sessions", get(sessions::list).post(sessions::create))
+        .route("/api/sessions/{id}", get(sessions::get).patch(sessions::patch).delete(sessions::delete))
+        .route("/api/sessions/{id}/name", axum::routing::put(sessions::rename))
+        .route("/api/sessions/{id}/blobs/{store}", get(sessions::blobs))
+        .route(
+            "/api/sessions/{id}/blobs/{store}/{key}",
+            get(sessions::blob_get)
+                .put(sessions::blob_put)
+                .delete(sessions::blob_delete)
+                .layer(axum::extract::DefaultBodyLimit::max(station::db::MAX_BLOB_BYTES)),
+        )
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout));
+    let router = match &args.web {
+        Some(dir) => router.fallback_service(ServeDir::new(dir)),
+        None => {
+            if !web::embedded() {
+                tracing::warn!("this build has no web client: build transceiver/web first, or pass --web");
+            }
+            router.fallback(web::serve)
+        }
+    }
+    .with_state(app.clone());
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    tracing::info!("serving http://{}", args.listen);
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = stop_tx.send(true);
+        })
+        .await?;
+    tracing::info!("stopping");
+    station.stop_all();
+    engine::estop::stop_all();
+    Ok(())
+}
+
+async fn info(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+) -> axum::Json<serde_json::Value> {
+    let level = app.access.level(peer, &h);
+    axum::Json(serde_json::json!({
+        "server": concat!("hl2trx ", env!("CARGO_PKG_VERSION")),
+        "subprotocols": [wire::SUBPROTOCOL_RX],
+        // How this client gets in: "local" (open), "token" (signs in), "listen" (remote, no token set: listen only).
+        "auth": if access::is_local(peer, &h) { "local" } else if app.access.has_token() { "token" } else { "listen" },
+        // The remote-access password, to this machine's pages (they set it): whether one is set, and whether it was
+        // given on the command line (then not changed from the pages).
+        "password": if access::is_local(peer, &h) { serde_json::json!({ "set": app.access.has_token(), "fixed": app.access.fixed() }) } else { serde_json::Value::Null },
+        "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
+        "setup": { "users_exist": false, "radio_configured": true },
+        "tls": false,
+    }))
+}
+
+async fn pskreporter(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    q: axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if app.access.level(peer, &h) < access::Level::Listen {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    spots::pskreporter(State(app), q).await
+}
+
+/// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing).
+async fn login(State(app): State<Arc<App>>, h: HeaderMap, body: String) -> Response {
+    if !access::same_origin(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let token = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("token")?.as_str().map(str::to_owned)).unwrap_or_default();
+    match app.access.login(&token) {
+        Some(id) => ([(header::SET_COOKIE, access::Access::session_cookie(&id))], StatusCode::NO_CONTENT).into_response(),
+        None => {
+            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+            StatusCode::UNAUTHORIZED.into_response()
+        }
+    }
+}
+
+async fn logout(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
+    app.access.logout(&h);
+    ([(header::SET_COOKIE, format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", access::COOKIE))], StatusCode::NO_CONTENT).into_response()
+}
+
+/// Errors as boxed std errors, without a dependency for it.
+mod anyhow_free {
+    pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        let mut hup = signal(SignalKind::hangup()).expect("SIGHUP handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}

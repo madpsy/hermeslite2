@@ -1,0 +1,157 @@
+// Spots: their settings, the sources the page follows (POTA asked here, PSKReporter through the server, the DX
+// cluster and programs' spots from the server), and tuning to one.
+
+import * as xvtrctl from './xvtrctl';
+import { create } from '@bufbuild/protobuf';
+import { notify, useStore } from '../store';
+import * as S from '../engine/spots';
+import { loadStation } from '../engine/station';
+import { ReceiverParamsSchema } from '../wire/gen/control_pb';
+import { DEFAULT_WIDTH, passbandFor } from './Receiver';
+import * as tune from './tunectl';
+import * as txctl from './txctl';
+import * as catctl from './catctl';
+
+type SpotCfg = S.SpotCfg;
+
+export function setCfg(p: Partial<SpotCfg>): void {
+  const c = { ...useStore.getState().spotCfg, ...p };
+  S.saveCfg(c);
+  const st = useStore.getState();
+  // A source switched off: its spots go.
+  let spots = st.spots;
+  for (const s of S.SOURCES) if (!sourceOn(c, s)) spots = S.remove(spots, s, '');
+  useStore.setState({ spotCfg: c, spots });
+}
+
+export function sourceOn(c: SpotCfg, s: S.Source): boolean {
+  return s === 'cluster' ? c.cluster : c[s];
+}
+
+/** "host:port" as a host and port (port 23 when none). */
+export function parseHost(s: string): { host: string; port: number } | null {
+  const t = s.trim();
+  const m = /^([A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(t);
+  if (!m) return null;
+  const port = m[2] ? Number(m[2]) : 23;
+  return port > 0 && port < 65536 ? { host: m[1]!, port } : null;
+}
+
+/** Spots in (a source switched off is ignored). */
+export function add(spots: S.Spot[]): void {
+  const st = useStore.getState();
+  const ok = spots.filter((s) => sourceOn(st.spotCfg, s.source));
+  if (ok.length) useStore.setState({ spots: S.merge(st.spots, ok, Date.now()) });
+}
+
+export function drop(source: S.Source, call: string): void {
+  useStore.setState({ spots: S.remove(useStore.getState().spots, source, call) });
+}
+
+/** Tune the selected receiver to a spot, in its mode if it says one (and data on the transmitter for a data mode,
+ * when this receiver is the one that transmits). */
+export function tuneTo(s: S.Spot): void {
+  const st = useStore.getState();
+  const id = st.selectedRx;
+  if (id === null) return;
+  if (st.locked[id]) {
+    notify('That receiver is locked');
+    return;
+  }
+  // (out of range: said, and nothing changed, the mode included)
+  const hz = xvtrctl.toIf(s.hz);
+  if (!tune.jump(id, hz)) return;
+  const m = S.tuneFor(s);
+  const p = st.receivers[id]?.params;
+  if (m.mode !== null && p?.mode !== m.mode) {
+    const w = m.data ? 3000 : (DEFAULT_WIDTH[m.mode] ?? 2700);
+    const [lowHz, highHz] = passbandFor(m.mode, w);
+    st.send({ case: 'receiverUpdate', value: { receiverId: id, params: create(ReceiverParamsSchema, { mode: m.mode, lowHz, highHz }) } } as never);
+  }
+  const t = txctl.get();
+  if (m.mode !== null && t && id === catctl.vfos().tx && t.data() !== m.data) t.setData(m.data);
+}
+
+/** The cluster message for the server: the one to follow, or none. */
+export function clusterConfig(): { host: string; port: number; call: string } {
+  const c = useStore.getState().spotCfg;
+  const h = c.cluster ? parseHost(c.host) : null;
+  return h ? { ...h, call: loadStation().call } : { host: '', port: 0, call: '' };
+}
+
+/** The bands in view (every pane) and the selected receiver's. */
+function bandsWanted(): string[] {
+  const st = useStore.getState();
+  const out = new Set<string>();
+  for (const p of st.layout.panes) for (const b of S.bandsIn(p.center - p.span / 2, p.center + p.span / 2)) out.add(b);
+  if (st.selectedRx !== null) for (const b of S.bandsIn(tune.dialOf(st.selectedRx), tune.dialOf(st.selectedRx))) out.add(b);
+  // (the whole HF view is every band: only the receivers' then)
+  return out.size > 3 && st.selectedRx !== null ? S.bandsIn(tune.dialOf(st.selectedRx), tune.dialOf(st.selectedRx)) : [...out].slice(0, 3);
+}
+
+/** Follow the sources while the page runs: POTA every 2 minutes, PSKReporter every 5 (per band, as it asks), old
+ * spots out every 30 s. Returns the stop. */
+export function run(): () => void {
+  let stopped = false;
+  const pota = async () => {
+    if (!useStore.getState().spotCfg.pota) return;
+    try {
+      const r = await fetch('https://api.pota.app/spot/activator', { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (!r.ok) throw new Error(`POTA: ${r.status}`);
+      const j = (await r.json()) as unknown;
+      if (stopped || !useStore.getState().spotCfg.pota) return;
+      useStore.setState({ spots: S.replaceSource(useStore.getState().spots, 'pota', S.fromPota(j, Date.now()), Date.now()) });
+      useStore.setState({ spotErr: { ...useStore.getState().spotErr, pota: '' } });
+    } catch (e) {
+      useStore.setState({ spotErr: { ...useStore.getState().spotErr, pota: String((e as Error).message ?? e) } });
+    }
+  };
+  const asked = new Map<string, number>();
+  const psk = async (force = false) => {
+    if (!useStore.getState().spotCfg.psk) return;
+    const now = Date.now();
+    for (const band of bandsWanted()) {
+      if (!force && now - (asked.get(band) ?? 0) < 5 * 60_000) continue;
+      asked.set(band, now);
+      try {
+        const r = await fetch(`/api/spots/pskreporter?band=${encodeURIComponent(band)}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error((await r.text()) || `PSKReporter: ${r.status}`);
+        const j = (await r.json()) as unknown;
+        if (stopped || !useStore.getState().spotCfg.psk) return;
+        add(S.fromPsk(j, Date.now()));
+        useStore.setState({ spotErr: { ...useStore.getState().spotErr, psk: '' } });
+      } catch (e) {
+        useStore.setState({ spotErr: { ...useStore.getState().spotErr, psk: String((e as Error).message ?? e) } });
+      }
+    }
+  };
+  void pota();
+  void psk();
+  const ivPota = window.setInterval(() => void pota(), 120_000);
+  // (every 20 s: a band newly in view is asked soon; each band at most every 5 minutes)
+  const ivPsk = window.setInterval(() => void psk(), 20_000);
+  const ivPrune = window.setInterval(() => {
+    const st = useStore.getState();
+    const p = S.prune(st.spots, Date.now());
+    if (p !== st.spots) useStore.setState({ spots: p });
+  }, 30_000);
+  // A source switched on: asked at once.
+  let last = useStore.getState().spotCfg;
+  const unsub = useStore.subscribe((st) => {
+    const c = st.spotCfg;
+    if (c === last) return;
+    if (c.pota && !last.pota) void pota();
+    if (c.psk && !last.psk) {
+      asked.clear();
+      void psk(true);
+    }
+    last = c;
+  });
+  return () => {
+    stopped = true;
+    window.clearInterval(ivPota);
+    window.clearInterval(ivPsk);
+    window.clearInterval(ivPrune);
+    unsub();
+  };
+}

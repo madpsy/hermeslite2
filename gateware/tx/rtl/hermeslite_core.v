@@ -200,6 +200,7 @@ logic [11:0]    temperature;
 // TX
 logic [47:0]    ticks;
 logic           tx_en, tx_tr, tx_oc, tx_lpbk, tx_allowed, tx_temp_ok, tx_inhibit;
+logic           tx_ptt_off, ptt_off_io, pa_exttr_c;
 logic [11:0]    tx_dac;
 logic [1:0]     atu_inh_s = 2'b00;
 logic           tr_iosync;
@@ -419,11 +420,15 @@ sync_pulse sync_pulse_dsopenhpsdr1 (
   .sig_out(cmd_rqst_dsopenhpsdr1)
 );
 
+// The stock parser sees only datagrams that start with EF (ko_dsgate, in ko_txin.v).
+logic ds_rx_valid;
+ko_dsgate dsgate_i (.clk(clock_ethrxint), .eth_valid(udp_rx_active), .eth_data(udp_rx_data), .ds_valid(ds_rx_valid));
+
 dsopenhpsdr1 dsopenhpsdr1_i (
   .clk(clock_ethrxint),
   .eth_port(to_port),
   .eth_broadcast(broadcast),
-  .eth_valid(udp_rx_active),
+  .eth_valid(ds_rx_valid),
   .eth_data(udp_rx_data),
   .eth_unreachable(dst_unreachable),
 
@@ -646,7 +651,7 @@ ko_tx tx_i (
   .rpos(tx_rpos), .rp_tgl(tx_rp_tgl), .allowed(tx_allowed),
   .rwe(rg_we_b), .ra(rg_b), .rq(rg_q),
   .temp_ok(tx_temp_ok), .inhibit(tx_inhibit), .revpwr(revpwr), .key_in(cw_keydown), .ring_in(ext_ptt),
-  .tx_en(tx_en), .tr(tx_tr), .oc_tx(tx_oc), .loopback(tx_lpbk), .ps_pair(ps_pair), .dac(tx_dac),
+  .tx_en(tx_en), .tr(tx_tr), .oc_tx(tx_oc), .loopback(tx_lpbk), .ptt_off(tx_ptt_off), .ps_pair(ps_pair), .dac(tx_dac),
   .vna(tx_vna), .nco(tx_nco), .nco_rst(tx_nco_rst),
   .lock(hls_lock), .ack(hls_ack_a), .hls_tgl(hls_tgl_a),
   .h_level(h_level), .h_state(h_state), .h_faults(h_faults), .h_now(h_now), .h_kon(h_kon), .h_koff(h_koff),
@@ -661,6 +666,14 @@ sync sync_tr_io (
   .sig_in(tx_tr & ~tx_lpbk),
   .sig_out(tr_iosync)
 );
+
+// The PTT output (an external amplifier's key) follows T/R as stock's, unless 0x34 [6] holds it off.
+sync sync_pttoff_io (
+  .clock(clk_ctrl),
+  .sig_in(tx_ptt_off),
+  .sig_out(ptt_off_io)
+);
+assign pa_exttr = pa_exttr_c & ~ptt_off_io;
 
 // The OC pins (MCP23008, written by control's I2C on command 0x00): while the TX sequence holds tx_oc, command 0x00
 // reaches control with the TX code and GP7 (0x35 [7:0]) in place of the host's RX code; the RX code is back when it
@@ -837,7 +850,7 @@ control #(
   
   // PA
   .pa_inttr           (pa_inttr                   ),
-  .pa_exttr           (pa_exttr                   ),
+  .pa_exttr           (pa_exttr_c                 ),
   
   .hl2_reset          (hl2_reset                  ),
   

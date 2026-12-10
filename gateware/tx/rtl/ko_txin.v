@@ -198,3 +198,23 @@ module ko_txin (
 endmodule
 
 `default_nettype wire
+
+
+// ko_dsgate: the stock protocol-1 parser (dsopenhpsdr1) sees a datagram only if it starts with EF. Its state machine
+// goes back to its start after any byte that doesn't continue a match, so it finds EF FE xx at any offset of a
+// datagram it doesn't consume: in an HLT1 datagram's samples, EF FE 04 xx was a run/stop (bit 7 clear re-armed the
+// host watchdog, which then stopped the stream) and EF FE 03 02 would start a flash erase. Its valid is dropped
+// from a datagram's second byte on when the first wasn't EF (a dropped valid also returns it to its start).
+module ko_dsgate (
+    input  wire       clk,
+    input  wire       eth_valid,
+    input  wire [7:0] eth_data,
+    output wire       ds_valid
+);
+    reg v_d = 1'b0, other = 1'b0;
+    always @(posedge clk) begin
+        v_d <= eth_valid;
+        if (eth_valid && !v_d) other <= eth_data != 8'hef;
+    end
+    assign ds_valid = eth_valid && !(v_d && other);
+endmodule

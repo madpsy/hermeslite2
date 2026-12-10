@@ -191,6 +191,8 @@ struct hl2 {
   bool discontinuity;
   uint32_t last_stat;
   double power_smooth;
+  bool have_dc;
+  double dc;                            // the ADC's DC offset, wire units (see DC_ALPHA)
   _Atomic(float) scale;                 // wire sample -> radiod's input units (scale_AD and the wire's own scaling)
   double wire_power;                    // wire units^2 -> A/D units^2
 
@@ -1263,13 +1265,24 @@ static void *rx_thread(void *arg){
 #endif
 
 // ---------------------------------------------------------------------------------------------------- processing
-// unpacks one block of B-bit samples (MSB first in little-endian 32-bit words) into out[]
+// The ADC's DC offset. The AD9866 sits off zero by an amount that grows with the LNA gain (on one radio: -13 of
+// +-2048 at -12 dB, -164 at +48 dB, steady over time), which would be a spike at 0 Hz up to 20 dB above the band and
+// most of the input power on a quiet input. It is taken out of the samples and the power: the running mean of the
+// blocks' means (one per datagram, so nothing per sample but a subtraction), with a time constant of DC_ALPHA^-1
+// blocks (~14 ms), so it follows the LNA's changes at once. Clips are still counted on the raw samples: the ADC's
+// range is what it is.
+#define DC_ALPHA (1.0 / 1024)
+
+// unpacks one block of B-bit samples (MSB first in little-endian 32-bit words) into out[], less `off` (the DC offset
+// times scale), adding their energy and sum (raw, wire units)
 static inline __attribute__((always_inline))
-int unpack(float * restrict out,uint8_t const * restrict p,int nw,int const B,float scale,uint64_t *energy){
+int unpack(float * restrict out,uint8_t const * restrict p,int nw,int const B,float scale,float off,uint64_t *energy,
+           int64_t *sum){
   uint64_t acc = 0;                     // valid bits at the top
   int nb = 0, k = 0, clips = 0;
   int32_t const mx = (1 << (B - 1)) - 1, mn = -(1 << (B - 1));
   uint64_t e = 0;
+  int64_t sm = 0;
   for(int i = 0; i < nw; i++){
     acc |= (uint64_t)le32(p + 4 * i) << (32 - nb);
     nb += 32;
@@ -1278,21 +1291,41 @@ int unpack(float * restrict out,uint8_t const * restrict p,int nw,int const B,fl
       acc <<= B;
       nb -= B;
       e += (uint64_t)((int64_t)s * s);
+      sm += s;
       clips += (s >= mx) | (s <= mn);
-      out[k++] = (float)s * scale;
+      out[k++] = (float)s * scale - off;
     }
   }
   *energy += e;
+  *sum += sm;
   return clips;
 }
 
-static int unpack_any(float *out,uint8_t const *p,int nw,int B,float scale,uint64_t *energy){
+static int unpack_any(float *out,uint8_t const *p,int nw,int B,float scale,float off,uint64_t *energy,int64_t *sum){
   switch(B){
-  case 12: return unpack(out,p,nw,12,scale,energy);
-  case 11: return unpack(out,p,nw,11,scale,energy);
-  case 10: return unpack(out,p,nw,10,scale,energy);
-  default: return unpack(out,p,nw,8,scale,energy);
+  case 12: return unpack(out,p,nw,12,scale,off,energy,sum);
+  case 11: return unpack(out,p,nw,11,scale,off,energy,sum);
+  case 10: return unpack(out,p,nw,10,scale,off,energy,sum);
+  default: return unpack(out,p,nw,8,scale,off,energy,sum);
   }
+}
+
+// (processing thread) one block's n samples into out[], less the DC offset (DC_ALPHA), which it then follows; *ac:
+// their energy without it (wire units^2). Returns the clipped samples.
+static int samples_in(struct hl2 *sdr,float *out,uint8_t const *p,int nw,int n,double *ac){
+  uint64_t energy = 0;
+  int64_t sum = 0;
+  float const scale = atomic_load_explicit(&sdr->scale,memory_order_relaxed);
+  double const dc = sdr->dc;
+  int const clips = unpack_any(out,p,nw,sdr->bits,scale,(float)(dc * scale),&energy,&sum);
+  double const mean = (double)sum / n;
+  if(!sdr->have_dc){
+    sdr->dc = mean;
+    sdr->have_dc = true;
+  } else
+    sdr->dc += DC_ALPHA * (mean - sdr->dc);
+  *ac = fmax(0,(double)energy - 2 * dc * (double)sum + (double)n * dc * dc);   // sum (s - dc)^2
+  return clips;
 }
 
 // count zeros into radiod's input (lost blocks): keeps every later sample at its right time
@@ -1396,15 +1429,14 @@ static void process(struct hl2 *sdr,uint8_t const *d,int n,int64_t arrival_ns){
   sdr->next_tick = tick + bs;
 
   // the samples
-  uint64_t energy = 0;
-  int const clips = unpack_any(frontend->in.input_write_pointer.r,d + 36,(int)nw,sdr->bits,
-                               atomic_load_explicit(&sdr->scale,memory_order_relaxed),&energy);
+  double ac;
+  int const clips = samples_in(sdr,frontend->in.input_write_pointer.r,d + 36,(int)nw,(int)bs,&ac);
   if(clips){
     frontend->overranges += clips;
     frontend->samp_since_over = 0;
   } else
     frontend->samp_since_over += bs;
-  frontend->if_power += sdr->power_smooth * ((double)energy * sdr->wire_power / bs - frontend->if_power);
+  frontend->if_power += sdr->power_smooth * (ac * sdr->wire_power / bs - frontend->if_power);
   frontend->samples += bs;
   write_rfilter(&frontend->in,NULL,(int)bs);
 
@@ -1458,6 +1490,7 @@ static bool stream_start(struct hl2 *sdr){
     return false;
   filter_apply(sdr);                    // (again after a restart: the radio may have been power cycled)
   sdr->have_tick = false;               // (the processing thread: a new stream; harmless if it races a datagram)
+  sdr->have_dc = false;
   run_cmd(sdr,true);
   keepalive(sdr);
   return true;
