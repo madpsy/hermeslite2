@@ -38,6 +38,8 @@ export interface Store {
   /** Audio playing (the browser needs a click first). */
   audioOn: boolean;
   volume: number;
+  /** What's heard: the selected receiver only (and its pair), or every one, as mixed. */
+  hear: 'sel' | 'all';
   /** Each receiver's level, pan, mute and solo. */
   mix: Mix;
   /** The codec new receivers use: 'opus' or a PCM rate. */
@@ -150,6 +152,7 @@ export const useStore = create<Store>((set) => ({
   selectedRx: null,
   audioOn: false,
   volume: P.get('volume'),
+  hear: P.get('hear'),
   mix: {},
   // (only a codec there is: a stale or spoilt one would ask for no rate at all)
   codec: P.get('codec'),
@@ -218,7 +221,7 @@ export function toggleMeterStyle(): void {
 }
 
 /** The store's fields that are settings: kept whenever they change, whoever changes them. */
-export const STORE_PREFS = ['volume', 'lineRate', 'codec', 'meterStyle', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
+export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
 useStore.subscribe((s, prev) => {
   for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
 });

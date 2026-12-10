@@ -556,6 +556,8 @@ span.txst-name { line-height: 20px; }
 
 /* The receivers' mix */
 .mixer { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 4px; border-top: 1px solid var(--line-1); }
+.mix-hear { flex-basis: 100%; display: flex; align-items: center; gap: 8px; }
+.mix-hear-l { font: 500 11px/16px var(--sans); color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
 .mix { display: grid; grid-template-columns: 17ch 90px 60px 4ch 26px 26px; align-items: center; gap: 6px; padding: 2px 4px; border-radius: 2px; }
 /* The active receiver: an accent bar on its left, a tint, and its letter filled; the others' letters plain. */
 .mix.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }

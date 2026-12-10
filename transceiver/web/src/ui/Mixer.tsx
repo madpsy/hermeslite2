@@ -1,5 +1,6 @@
 import { useStore } from '../store';
 import * as mixer from '../engine/mixer';
+import * as V from '../engine/vfos';
 import { MODES } from './Receiver';
 
 /** The receivers' mix: a strip each (its letter, frequency and mode; level, pan, mute, solo). */
@@ -8,17 +9,48 @@ export function Mixer() {
   const mix = useStore((s) => s.mix);
   const sel = useStore((s) => s.selectedRx);
   const set = useStore((s) => s.set);
+  const hear = useStore((s) => s.hear);
+  const track = useStore((s) => s.track);
   const list = Object.values(receivers);
   if (list.length < 2) return null;
-  const soloing = list.some((r) => mixer.strip(mix, r.receiverId).solo);
+  const ids = list.map((r) => r.receiverId);
+  const o = V.order(ids);
+  const pair: [number, number][] = [];
+  if (track) pair.push([track.a, track.b]);
+  if (o.length > 1 && V.isStereo(mix, o[0]!, o[1]!)) pair.push([o[0]!, o[1]!]);
+  const only = hear === 'sel' ? mixer.heardOnly(ids, sel, pair) : null;
+  const soloing = !only && list.some((r) => mixer.strip(mix, r.receiverId).solo);
   const put = (id: number, p: Partial<mixer.Strip>) => set({ mix: { ...mixer.prune(mix, list.map((r) => r.receiverId)), [id]: { ...mixer.strip(mix, id), ...p } } });
   return (
     <div className="mixer" role="group" aria-label="Receiver mix">
+      <div className="mix-hear">
+        <span className="mix-hear-l">Hear</span>
+        <span className="seg" role="radiogroup" aria-label="What's heard">
+          <button
+            className={`btn ${hear === 'sel' ? 'on' : ''}`}
+            role="radio"
+            aria-checked={hear === 'sel'}
+            title="Only the selected receiver (with its dual-watch or stereo partner): selecting another switches what you hear"
+            onClick={() => set({ hear: 'sel' })}
+          >
+            Selected
+          </button>
+          <button
+            className={`btn ${hear === 'all' ? 'on' : ''}`}
+            role="radio"
+            aria-checked={hear === 'all'}
+            title="Every receiver at once, as mixed below (mute and solo pick)"
+            onClick={() => set({ hear: 'all' })}
+          >
+            All
+          </button>
+        </span>
+      </div>
       {list.map((r, i) => {
         const s = mixer.strip(mix, r.receiverId);
         const f = Number(r.params?.freqMhz ?? 0n) / 1e6;
         const mode = MODES.find(([m]) => m === r.params?.mode)?.[1] ?? '';
-        const quiet = s.mute || (soloing && !s.solo);
+        const quiet = s.mute || (only ? !only.includes(r.receiverId) : soloing && !s.solo);
         const letter = String.fromCharCode(65 + i);
         return (
           <div key={r.receiverId} className={`mix ${r.receiverId === sel ? 'sel' : ''} ${quiet ? 'quiet' : ''}`}>
@@ -64,7 +96,14 @@ export function Mixer() {
             <button className={`btn mix-m ${s.mute ? 'on' : ''}`} aria-pressed={s.mute} aria-label={`Mute ${letter}`} onClick={() => put(r.receiverId, { mute: !s.mute })}>
               M
             </button>
-            <button className={`btn mix-s ${s.solo ? 'on' : ''}`} aria-pressed={s.solo} aria-label={`Solo ${letter}`} onClick={() => put(r.receiverId, { solo: !s.solo })}>
+            <button
+              className={`btn mix-s ${s.solo ? 'on' : ''}`}
+              aria-pressed={s.solo}
+              aria-label={`Solo ${letter}`}
+              disabled={!!only}
+              title={only ? 'Solo applies when hearing All' : undefined}
+              onClick={() => put(r.receiverId, { solo: !s.solo })}
+            >
               S
             </button>
           </div>

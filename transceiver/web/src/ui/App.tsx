@@ -552,7 +552,14 @@ export function App() {
     };
     const applyMix = () => {
       const st = useStore.getState();
-      for (const [id, g] of mixer.gains(st.mix, Object.keys(st.receivers).map(Number), st.volume)) audio.setGain(id, g.gain, g.pan);
+      const ids = Object.keys(st.receivers).map(Number);
+      // (the selected one only: with the one it's watched with, the dual watch's or the A/B pair's in stereo)
+      const o = V.order(ids);
+      const pair: [number, number][] = [];
+      if (st.track) pair.push([st.track.a, st.track.b]);
+      if (o.length > 1 && V.isStereo(st.mix, o[0]!, o[1]!)) pair.push([o[0]!, o[1]!]);
+      const only = st.hear === 'sel' ? mixer.heardOnly(ids, st.selectedRx, pair) : undefined;
+      for (const [id, g] of mixer.gains(st.mix, ids, st.volume, only)) audio.setGain(id, g.gain, g.pan);
     };
     const syncMarks = (pan: Panadapter) => {
       const st = useStore.getState();
@@ -959,7 +966,15 @@ export function App() {
       }
       if (st.selectedRx !== prev.selectedRx) audio.watch = st.selectedRx;
       if (st.receivers !== prev.receivers || st.selectedRx !== prev.selectedRx || st.layout.panes.length !== prev.layout.panes.length) keepShown();
-      if (st.volume !== prev.volume || st.mix !== prev.mix || Object.keys(st.receivers).length !== Object.keys(prev.receivers).length) applyMix();
+      if (
+        st.volume !== prev.volume ||
+        st.mix !== prev.mix ||
+        st.hear !== prev.hear ||
+        st.selectedRx !== prev.selectedRx ||
+        st.track !== prev.track ||
+        Object.keys(st.receivers).length !== Object.keys(prev.receivers).length
+      )
+        applyMix();
     });
     // On a phone one pane shows: the others get no lines (their receivers and audio carry on).
     const pauseHidden = () => {

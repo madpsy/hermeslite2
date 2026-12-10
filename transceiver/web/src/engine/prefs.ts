@@ -37,6 +37,7 @@ export const PREFS = {
   // The page
   lineRate: p('hl2trx.lineRate', 10, num(1, 30), 25),
   volume: p('hl2trx.volume', 0.8, num(0, 1.5), 0.35),
+  hear: p('hl2trx.hear', 'sel' as 'sel' | 'all', oneOf('sel', 'all'), 'all'),
   codec: p('hl2trx.codec', 'opus' as 'opus' | 'pcm48' | 'pcm24' | 'pcm12', oneOf('opus', 'pcm48', 'pcm24', 'pcm12'), 'pcm24'),
   wheel: p('hl2trx.wheel', 'zoom' as 'zoom' | 'tune', oneOf('zoom', 'tune'), 'tune'),
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),

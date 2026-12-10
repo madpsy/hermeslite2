@@ -393,6 +393,7 @@ describe('every setting is remembered', () => {
     const { useStore, STORE_PREFS } = await import('./store');
     const STORE: Record<string, string> = {
       volume: 'prefs',
+      hear: 'prefs',
       lineRate: 'prefs',
       codec: 'prefs',
       meterStyle: 'prefs',
