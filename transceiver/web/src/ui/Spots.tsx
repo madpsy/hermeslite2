@@ -5,7 +5,7 @@ import * as P from '../engine/prefs';
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store';
 import * as S from '../engine/spots';
-import { cleanCall, loadStation, saveStation } from '../engine/station';
+import { useStation } from '../engine/station';
 import { Toggle } from './controls';
 import * as spotsctl from './spotsctl';
 import * as tune from './tunectl';
@@ -36,7 +36,7 @@ function Dialog() {
   const err = useStore((s) => s.spotErr);
   const sel = useStore((s) => s.selectedRx);
   const layout = useStore((s) => s.layout);
-  const [call, setCall] = useState(loadStation().call);
+  const call = useStation().call;
   const [host, setHost] = useState(cfg.host);
   const [scope, setScopeS] = useState(() => P.get('spotScope'));
   const setScope = (v: 'band' | 'all') => {
@@ -94,21 +94,9 @@ function Dialog() {
                 onBlur={applyHost}
                 onKeyDown={(e) => e.key === 'Enter' && applyHost()}
               />
-              <label className="spots-call" title="Your callsign: the cluster's login (the CW memories use it too)">
-                <span className="st-l">My call</span>
-                <input
-                  value={call}
-                  aria-label="My call"
-                  spellCheck={false}
-                  autoCapitalize="characters"
-                  onChange={(e) => setCall(cleanCall(e.target.value))}
-                  onBlur={() => {
-                    saveStation({ ...loadStation(), call });
-                    // (the cluster logs in again with it)
-                    if (cfg.cluster) useStore.getState().send({ case: 'cluster', value: spotsctl.clusterConfig() } as never);
-                  }}
-                />
-              </label>
+              <button className="btn spots-call" title="The cluster's login: the session's station (in the top bar): click to change" onClick={() => useStore.getState().set({ stationOpen: true })}>
+                My call {call || '(not set)'}
+              </button>
               <span className={`spots-state ${cluster.state}`} role="status">
                 {cfg.cluster ? `${STATE_TEXT[cluster.state] ?? cluster.state}${cluster.text ? `: ${cluster.text}` : ''}` : ''}
               </span>

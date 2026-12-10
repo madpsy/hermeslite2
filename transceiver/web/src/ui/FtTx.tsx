@@ -1,0 +1,319 @@
+// A decoder window's transmitting, as WSJT-X's: Enable Tx and Halt Tx, the slot (Tx even/1st), the Tx and Rx audio
+// frequencies, the DX call and grid, the report, the six messages (each selectable, editable, and sent at once with
+// its "Tx N" button), Auto Seq and the CQ reply choice; the flow options behind ⚙; the log dialog. The QSO itself
+// runs in the main window (ftqso.ts), so it goes on with this window closed.
+
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { FtQso } from '../engine/ftqso';
+import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
+import * as qsolog from '../engine/qsolog';
+import * as datatx from '../engine/datatx';
+
+const SPECOPS: [SpecOp, string][] = [
+  ['NONE', 'None'],
+  ['NA_VHF', 'NA VHF contest'],
+  ['EU_VHF', 'EU VHF contest'],
+  ['FIELD_DAY', 'ARRL Field Day'],
+  ['RTTY', 'ARRL RTTY Roundup'],
+  ['WW_DIGI', 'WW Digi contest'],
+  ['ARRL_DIGI', 'ARRL Digi contest'],
+];
+
+const PROGRESS: Record<string, string> = {
+  CALLING: 'calling CQ',
+  REPLYING: 'calling',
+  REPORT: 'sending the report',
+  ROGER_REPORT: 'sending R + report',
+  ROGERS: 'sending RRR / RR73',
+  SIGNOFF: 'signing off',
+};
+
+function useDataReady(): boolean {
+  return useSyncExternalStore(datatx.onChange, datatx.ready);
+}
+
+export function FtTx({ q }: { q: FtQso }) {
+  useSyncExternalStore(q.subscribe, q.getVersion);
+  const ready = useDataReady();
+  const [opts, setOpts] = useState(false);
+  const s = q.seq;
+  const set = s.s;
+  const cur = q.cur;
+  const onAir = cur?.state === 'on';
+  const tx1Fixed = s.elideTx1NotAllowed() || ['NA_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI', 'EU_VHF'].includes(set.specOp);
+
+  const num = (v: string, lo: number, hi: number, d: number) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d;
+  };
+
+  let status: string;
+  if (onAir) status = `Transmitting ${cur!.sent || cur!.text}`;
+  else if (cur) status = `Next: ${cur.text}`;
+  else if (s.auto) status = `Tx enabled, ${PROGRESS[s.progress]}${s.dxCall ? ` with ${s.dxCall}` : ''}: ${s.txFirst ? 'even/1st' : 'odd/2nd'} periods`;
+  else status = s.dxCall ? `${s.dxCall}: Enable Tx to ${PROGRESS[s.progress]}` : 'Double-click a decode to answer it, or Enable Tx to call CQ';
+
+  return (
+    <div className="ftx" role="group" aria-label="Transmit">
+      <div className="ftx-row">
+        <button
+          className={`btn ftx-enable ${s.auto ? 'on' : ''}`}
+          aria-pressed={s.auto}
+          disabled={!ready && !s.auto}
+          title={ready ? 'Enable Tx: transmit the selected message in my periods (Auto Seq moves it on)' : 'Transmitting needs the Transmit panel connected'}
+          onClick={() => q.enableTx(!s.auto)}
+        >
+          Enable Tx
+        </button>
+        <button className={`btn ftx-halt ${onAir ? 'live' : ''}`} title="Halt Tx: stop now, Enable Tx off (Alt+H; Escape also drops the QSO)" onClick={() => q.act((x) => x.haltTx())}>
+          Halt Tx
+        </button>
+        <label className="dec-check" title="Transmit in the even (first) periods: :00 and :30 for FT8 (Ctrl+E / Shift+E). A double-click sets it from the decode">
+          <input type="checkbox" checked={s.txFirst} onChange={(e) => q.act((x) => (x.txFirst = e.target.checked))} />
+          Tx even/1st
+        </label>
+        <label className="dec-check" title="Keep the Tx frequency when answering (Shift or Ctrl with the double-click moves it anyway)">
+          <input type="checkbox" checked={set.holdTxFreq} onChange={(e) => q.act((x) => (x.s.holdTxFreq = e.target.checked))} />
+          Hold Tx Freq
+        </label>
+        <span className="ftx-freqs">
+          <label title="Tx audio frequency, Hz above the dial">
+            Tx
+            <input type="number" min={100} max={3200} step={10} value={s.txFreq} onChange={(e) => q.setTxFreq(num(e.target.value, 100, 3200, s.txFreq))} />
+          </label>
+          <button className="btn" title="Tx ← Rx" onClick={() => q.setTxFreq(s.rxFreq)}>
+            ←
+          </button>
+          <button className="btn" title="Rx ← Tx" onClick={() => q.act((x) => (x.rxFreq = x.txFreq))}>
+            →
+          </button>
+          <label title="Rx audio frequency, Hz above the dial (follows each decode worked)">
+            Rx
+            <input type="number" min={100} max={3200} step={10} value={s.rxFreq} onChange={(e) => q.act((x) => (x.rxFreq = num(e.target.value, 100, 3200, x.rxFreq)))} />
+          </label>
+        </span>
+        <label className="ftx-field" title="The station worked (typing it clears the grid; Generate Std Msgs makes the messages)">
+          DX Call
+          <input value={s.dxCall} spellCheck={false} onChange={(e) => q.act((x) => x.setDxCall(e.target.value.toUpperCase().replace(/[^A-Z0-9/]/g, '')))} />
+        </label>
+        <label className="ftx-field ftx-grid">
+          Grid
+          <input value={s.dxGrid} spellCheck={false} onChange={(e) => q.act((x) => (x.dxGrid = e.target.value.slice(0, 6)))} />
+        </label>
+        <button className="btn" title="Generate Std Msgs: the messages for the DX call and report" onClick={() => q.act((x) => x.genStdMsgsButton())}>
+          Generate
+        </button>
+        <button className="btn" title="Clear the DX call: the QSO dropped, back to CQ (F4)" onClick={() => q.act((x) => x.clearDx())}>
+          Clear
+        </button>
+        <label className="ftx-field ftx-rpt" title="The report sent: set from each decode worked">
+          Report
+          <input type="number" min={-50} max={49} value={s.rpt} onChange={(e) => q.act((x) => x.setRpt(num(e.target.value, -50, 49, x.rpt)))} />
+        </label>
+        <label className="dec-check" title="Auto Seq: each decode from the DX moves the QSO on; a 73 sent ends it (Enable Tx off, back to CQ)">
+          <input type="checkbox" checked={set.autoSeq} onChange={(e) => q.act((x) => (x.s.autoSeq = e.target.checked))} />
+          Auto Seq
+        </label>
+        {set.autoSeq && (
+          <select
+            aria-label="Answering my CQ"
+            title="Answering my CQ (Alt+C): None waits for a double-click; First takes the first caller; Max Dist the farthest of a period's callers, Max dB the strongest, Min dB the weakest"
+            value={set.respondCQ}
+            onChange={(e) => q.act((x) => (x.s.respondCQ = e.target.value as Respond))}
+          >
+            {RESPOND.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        )}
+        <label className="ftx-level" title="The data's level under the transmitter's drive, dB">
+          Level
+          <input type="range" min={-30} max={0} step={1} value={q.levelDb} onChange={(e) => q.setLevel(Number(e.target.value))} />
+          <span>{q.levelDb} dB</span>
+        </label>
+        <button className={`btn ftx-opts ${opts ? 'on' : ''}`} aria-expanded={opts} title="Sequencing options" onClick={() => setOpts(!opts)}>
+          ⚙
+        </button>
+      </div>
+      {opts && <Options q={q} />}
+      <div className="ftx-msgs" role="radiogroup" aria-label="Messages">
+        {[1, 2, 3, 4, 5, 6].map((n) => {
+          const sel = s.ntx === n;
+          const live = sel && !!cur;
+          return (
+            <div key={n} className={`ftx-msg ${sel ? 'sel' : ''} ${live && onAir ? 'live' : ''}`}>
+              <input type="radio" name={`ftx-${q.rx}`} aria-label={`Select Tx${n}`} title={`Next: Tx${n} (the QSO's step isn't changed)`} checked={sel} onChange={() => q.act((x) => x.setTxMsg(n))} />
+              <input
+                className="ftx-text"
+                aria-label={`Tx${n}`}
+                spellCheck={false}
+                value={s.tx[n]}
+                onChange={(e) => q.act((x) => (x.tx[n] = e.target.value.toUpperCase()))}
+              />
+              <button className="btn" title={`Tx ${n}: this message next, and the QSO at this step${n === 6 ? ' (CQ)' : ''}`} onClick={() => q.act((x) => x.txButton(n))}>
+                Tx {n}
+              </button>
+              {n === 1 && (
+                <label className="dec-check" title={tx1Fixed ? 'This call (or the activity) needs Tx1' : 'Skip Tx1: answer a CQ with the report (Tx2)'}>
+                  <input
+                    type="checkbox"
+                    disabled={tx1Fixed}
+                    checked={!s.tx1Enabled}
+                    onChange={(e) =>
+                      q.act((x) => {
+                        x.s.tx1Enabled = !e.target.checked;
+                        x.tx1Enabled = x.s.tx1Enabled || x.elideTx1NotAllowed();
+                        if (!x.tx1Enabled && x.ntx === 1) x.ntx = 2;
+                      })
+                    }
+                  />
+                  skip
+                </label>
+              )}
+              {n === 4 && (
+                <label className="dec-check" title={q.mode === 'ft4' ? 'FT4 always sends RR73' : 'RR73 in place of RRR (Alt+R / Ctrl+R): it ends the QSO as a 73 does'}>
+                  <input type="checkbox" disabled={q.mode === 'ft4'} checked={s.sendRR73} onChange={() => q.act((x) => x.toggleTx4())} />
+                  RR73
+                </label>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className={`ftx-status ${onAir ? 'live' : ''}`} role="status">
+        <span>{status}</span>
+        {q.note && <span className="dec-err">{q.note}</span>}
+        <LogLink />
+      </div>
+      {q.logAsk && <LogDialog q={q} />}
+    </div>
+  );
+}
+
+function Options({ q }: { q: FtQso }) {
+  const set = q.seq.s;
+  const flag = (k: 'quickCall' | 'disableTxOn73' | 'forceCallFirst' | 'promptToLog' | 'autoLog' | 'contestingOnly' | 'clearDXcall' | 'clearDXgrid' | 'waitFeatures' | 'alternateBindings', label: string, title: string) => (
+    <label className="dec-check" title={title}>
+      <input type="checkbox" checked={set[k]} onChange={(e) => q.act((x) => (x.s[k] = e.target.checked))} />
+      {label}
+    </label>
+  );
+  return (
+    <div className="ftx-opts-box">
+      {flag('quickCall', 'Double-click sets Tx enable', 'A double-click on a decode switches Enable Tx on')}
+      {flag('disableTxOn73', 'Disable Tx after sending 73', 'Enable Tx goes off when a 73 or RR73 has been sent (with Auto Seq it always does)')}
+      {flag('forceCallFirst', 'Calling CQ forces CQ: First', 'Calling CQ with CQ: None turns on Auto Seq and CQ: First')}
+      {flag('waitFeatures', 'Wait & Reply', 'With Enable Tx off, the DX calling me switches it on again (for 8 periods)')}
+      {flag('promptToLog', 'Prompt me to log QSO', 'Ask to log each QSO as it ends')}
+      {flag('autoLog', 'Log automatically', 'Log each QSO as it ends (without asking only in a contest activity, or with "Contesting only" off)')}
+      {flag('contestingOnly', 'Contesting only', 'Log without asking only in a contest activity')}
+      {flag('clearDXcall', 'Clear DX call after QSO', 'Once logged, back to CQ with the DX call cleared')}
+      {flag('clearDXgrid', 'Clear DX grid after QSO', 'Once logged, the DX grid cleared too')}
+      {flag('alternateBindings', 'Alternate F1–F6', 'F1 Enable Tx + CQ, F2–F5 Enable Tx + Tx2–Tx5, F6 the CQ reply choice')}
+      <label className="dec-check" title="Tx watchdog: Enable Tx goes off after this long with no key or click in this window (0: never)">
+        Watchdog
+        <input type="number" min={0} max={99} value={set.watchdogMin} onChange={(e) => q.act((x) => (x.s.watchdogMin = Math.max(0, Math.min(99, Math.round(Number(e.target.value) || 0)))))} />
+        min
+      </label>
+      <label className="dec-check" title="A special operating activity: its CQ and exchanges">
+        Activity
+        <select value={set.specOp} onChange={(e) => q.act((x) => {
+          x.s.specOp = e.target.value as SpecOp;
+          x.tx1Enabled = x.s.tx1Enabled;
+          if (['NA_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(x.s.specOp)) x.tx1Enabled = false;
+          if (x.s.specOp === 'EU_VHF' || x.elideTx1NotAllowed()) x.tx1Enabled = true;
+          x.genStdMsgs(String(x.rpt));
+        })}>
+          {SPECOPS.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
+      {set.specOp === 'FIELD_DAY' && (
+        <label className="dec-check" title="Field Day exchange: class and section">
+          Exchange
+          <input value={set.fdExchange ?? '1A EMA'} onChange={(e) => q.act((x) => (x.s.fdExchange = e.target.value.toUpperCase()))} />
+        </label>
+      )}
+      {set.specOp === 'RTTY' && (
+        <label className="dec-check" title="RTTY Roundup exchange: state or province (DX or #: a serial number)">
+          Exchange
+          <input value={set.rttyExchange ?? 'MA'} onChange={(e) => q.act((x) => (x.s.rttyExchange = e.target.value.toUpperCase()))} />
+        </label>
+      )}
+      {set.specOp === 'EU_VHF' && (
+        <label className="dec-check" title="EU VHF: my 6-character locator">
+          Grid6
+          <input value={set.myGrid6 ?? ''} onChange={(e) => q.act((x) => (x.s.myGrid6 = e.target.value))} />
+        </label>
+      )}
+      {(set.specOp === 'RTTY' || set.specOp === 'EU_VHF') && (
+        <label className="dec-check" title="The next serial number sent">
+          Serial
+          <input type="number" min={1} value={set.serial ?? 1} onChange={(e) => q.act((x) => (x.s.serial = Math.max(1, Math.round(Number(e.target.value) || 1))))} />
+        </label>
+      )}
+    </div>
+  );
+}
+
+function LogDialog({ q }: { q: FtQso }) {
+  const ask = q.logAsk!;
+  const [v, setV] = useState(ask);
+  useEffect(() => setV(ask), [ask]);
+  const f = (k: 'call' | 'grid' | 'rptSent' | 'rptRcvd' | 'comment', label: string) => (
+    <label className="ftx-field">
+      {label}
+      <input value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+    </label>
+  );
+  const t = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+  return (
+    <div className="ftx-log" role="dialog" aria-label="Log QSO">
+      <div className="ftx-log-title">
+        Log QSO: {v.mode} {(v.freqHz / 1e6).toFixed(6)} MHz, {t(v.timeOn)}–{t(v.timeOff)} UTC
+      </div>
+      <div className="ftx-row">
+        {f('call', 'Call')}
+        {f('grid', 'Grid')}
+        {f('rptSent', 'Sent')}
+        {f('rptRcvd', 'Rcvd')}
+      </div>
+      <div className="ftx-row">
+        {f('comment', 'Comment')}
+        <button className="btn on" onClick={() => q.logAnswer(v)}>
+          OK
+        </button>
+        <button className="btn" onClick={() => q.logAnswer(null)}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The log's size, and its ADIF. */
+function LogLink() {
+  const n = useSyncExternalStore(qsolog.onChange, () => qsolog.load().length);
+  if (!n) return null;
+  return (
+    <button
+      className="btn ftx-adif"
+      title="Download the QSO log (ADIF)"
+      onClick={(e) => {
+        const doc = (e.currentTarget as HTMLElement).ownerDocument;
+        const a = doc.createElement('a');
+        a.href = URL.createObjectURL(new Blob([qsolog.adif(qsolog.load())], { type: 'text/plain' }));
+        a.download = `hl2trx-log-${new Date().toISOString().slice(0, 10)}.adi`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }}
+    >
+      {n} logged · ADIF
+    </button>
+  );
+}

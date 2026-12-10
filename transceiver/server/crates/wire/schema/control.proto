@@ -26,6 +26,7 @@ message ClientMessage {
     RadioClockSet radio_clock_set = 24;
     RadioCalibrationSet radio_calibration_set = 25;
     RadioOcSet radio_oc_set = 29;
+    RxFilterSet rx_filter_set = 40;
     RadioPowerCalSet radio_power_cal_set = 21;
     RadioReceiveOnlySet radio_receive_only_set = 50;
     RadioNameSet radio_name_set = 51;
@@ -34,6 +35,9 @@ message ClientMessage {
     RadioLimitsSet radio_limits_set = 54;
     AccessTokenSet access_token_set = 55;
     TciSet tci_set = 56;
+    // Take a radio another session holds: the server stops anything it has on the air, then unbinds it (its pages
+    // get RadioUnbound STOLEN, by this session) and binds the radio here.
+    RadioSteal radio_steal = 57;
     CatState cat_state = 26;
     CatResult cat_result = 27;
     // The DX cluster this session follows (spots come as `spot`); an empty host: none.
@@ -47,6 +51,11 @@ message ClientMessage {
     CwText cw_text = 35;
     AtuTune atu_tune = 112;
     TxMonitor tx_monitor = 111;
+    // Data transmissions by the server's encoders (FT8, FT4, ...): plans/transceiver-decoders.md section 4.
+    DataTx data_tx = 120;
+    DataTxUpdate data_tx_update = 121;
+    DataTxCancel data_tx_cancel = 122;
+    DataTxCheck data_tx_check = 123;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -79,6 +88,8 @@ message ServerMessage {
     TciStatus tci_status = 28;
     // /ws/tx
     TxStatus tx_status = 30;
+    DataTxState data_tx_state = 120;
+    DataTxChecked data_tx_checked = 123;
     PsState ps_state = 200;
   }
 }
@@ -295,7 +306,9 @@ message RadioInfo {
   // The OC pins (the I/O header's open-collector outputs): the filter board ("none" or "n2adr"), its receive
   // filters ("auto": fit every receiver; "band": the operating band's; "off") and each band's own pins.
   string filter_board = 24;
-  string oc_rx_filter = 25;
+  string oc_rx_filter = 25;     // and "manual": oc_rx_hpf and oc_rx_lpf
+  bool oc_rx_hpf = 32;
+  uint32 oc_rx_lpf = 33;        // a low-pass's pin (N2ADR: 0x01 160 m … 0x20 12/10 m); 0: none
   repeated BandOc oc_bands = 26;
   repeated Transverter transverters = 27;
   repeated BandPowerCal power_cal = 28;
@@ -397,6 +410,7 @@ message ServerStatus {
 
 message RadioTake { uint32 radio_id = 1; }
 message RadioRelease { uint32 radio_id = 1; }
+message RadioSteal { uint32 radio_id = 1; }
 message RadioScan {}
 // A radio's clock reference (an admin's choice, saved; applied at once if the radio is running, checked against the
 // host's clock and fallen back from as at start). Refused while another running radio takes its clock from CL2.
@@ -407,7 +421,12 @@ message RadioCalibrationSet { uint32 radio_id = 1; double freq_ppb = 2; float le
 // The OC pins, kept per radio (with its TX config) and applied at once. bands: complete (a band left out: as
 // worked out).
 // transverters: complete.
-message RadioOcSet { uint32 radio_id = 1; string filter_board = 2; string rx_filter = 3; repeated BandOc bands = 4; repeated Transverter transverters = 5; }
+// The receive filters (rx_filter: "auto", "band", "off" or "manual", with rx_hpf and rx_lpf); whatever is set, the
+// filter board's pins transmit the band's low-pass, and a band's or a transverter's pins set only the others.
+message RadioOcSet { uint32 radio_id = 1; string filter_board = 2; string rx_filter = 3; repeated BandOc bands = 4; repeated Transverter transverters = 5; bool rx_hpf = 6; uint32 rx_lpf = 7; }
+// The bound radio's receive filters, from the page using it (kept with its OC settings, applied at once): as in
+// RadioOcSet. Its board's pins only: transmit always has the band's low-pass.
+message RxFilterSet { string rx_filter = 1; bool hpf = 2; uint32 lpf = 3; }
 message RadioBound { uint32 radio_id = 1; uint32 bind_epoch = 2; }
 
 enum UnbindReason {
@@ -417,6 +436,8 @@ enum UnbindReason {
   FORCED = 3;
   RADIO_LOST = 4;
   SERVER_STOPPING = 5;
+  // Another session took it (RadioSteal; `by`: that session): the page doesn't take it back by itself.
+  STOLEN = 6;
 }
 
 message RadioUnbound { UnbindReason reason = 1; string by = 2; string message = 3; uint32 bind_epoch = 4; }
@@ -438,6 +459,11 @@ message RadioStatus {
   string clock = 13;            // the ADC clock: "crystal", or "76.8 MHz on CL1: locked" etc.
   string clock_out = 14;        // CL2's output: "off", "10 MHz", "76.8 MHz"
   optional double clock_ppm = 15; // an external reference's rate against the server's clock
+  // The receive OC pins written, and what their filters let through (Hz; 0: nothing cut that side): receivers
+  // outside are attenuated.
+  uint32 rx_oc = 16;
+  double rx_pass_lo_hz = 17;
+  double rx_pass_hi_hz = 18;
 }
 
 enum GainMode {
@@ -808,8 +834,8 @@ message CwSettings {
 // A key edge (straight key / paddle output), timestamped on the client's own clock (performance.now(), ms): the
 // server plays edges at their spacing, `lead_ms` late, so network jitter never reaches the air.
 message CwKey { bool down = 1; double client_ms = 2; }
-// Text to send at the set speed (prosigns in angle brackets: <AR>); `stop` drops whatever is still queued.
-message CwText { string text = 1; bool stop = 2; }
+// Text to send (prosigns in angle brackets: <AR>) at `wpm` (0: the set speed); `stop` drops whatever is still queued.
+message CwText { string text = 1; bool stop = 2; float wpm = 3; }
 
 // A test signal: one tone, or two (for intermodulation), at a peak level; by default straight to the modulator
 // (every audio process off, the passband and ALC kept), or through the whole audio chain.
@@ -880,6 +906,97 @@ message TxStatus {
   float deesser_db = 46;                 // the de-esser's cut (≤ 0)
   float bass_db = 47;                    // the bass enhancer's lift of the bass band (≥ 0)
   float exciter_dbfs = 48;               // the exciter's added harmonics, peak
+  repeated EncoderInfo encoders = 49;    // the server's encoders (what DataTx can name)
+  DataTxState data = 50;                 // the data transmission in hand, or the last one (any session's)
+  string data_source = 51;               // its source ("FT8 on B"), as the session that sent it named it
+}
+
+// An encoder the server has: the browser's controls come from this, not from knowing each mode.
+message EncoderInfo {
+  string id = 1;                         // "ft8", "ft4": what DataTx names
+  string name = 2;                       // "FT8"
+  enum Shape {
+    SLOTTED = 0;                         // one whole message at a UTC slot (FT8, FT4)
+    STREAMED = 1;                        // text fed as it's typed, open-ended (CW, RTTY: later)
+  }
+  Shape shape = 3;
+  uint32 period_ms = 4;                  // slotted: the slot (FT8 15000, FT4 7500); streamed: 0
+  uint32 start_ms = 5;                   // slotted: where in the slot the signal starts (FT8 500, FT4 300)
+  uint32 length_ms = 6;                  // slotted: how long a message is
+  uint32 late_ms = 7;                    // slotted: how late a start may be (part way in); later: refused
+  float audio_lo_hz = 8;                 // where its audio may sit (the lowest tone)
+  float audio_hi_hz = 9;
+  float bandwidth_hz = 10;               // what it occupies above audio_hz
+  uint32 max_chars = 11;                 // slotted: the longest text it reads
+  repeated string options = 12;          // the option keys it takes (DataTx.options)
+}
+
+// A transmission by an encoder: one per session at a time (a second is refused unless `replace` names the first).
+message DataTx {
+  uint32 id = 1;                         // the client's, nonzero: names it in every later message
+  string encoder = 2;                    // EncoderInfo.id
+  int64 dial_mhz = 3;                    // the carrier (USB dial), millihertz; the transmitter's own comes back after
+  uint32 receiver_id = 4;                // the receiver it's for (0: none)
+  float audio_hz = 5;                    // where in the passband (FT: the lowest tone)
+  oneof when {
+    int64 slot_utc_ns = 6;               // slotted: the slot's start (the signal starts start_ms into it)
+    bool now = 7;                        // at once (slotted: the current slot, part way in)
+  }
+  string text = 8;                       // slotted: the whole message; streamed: the first of it
+  float level_db = 9;                    // ≤ 0, from the transmitter's drive
+  map<string, string> options = 10;      // only keys the encoder lists; an unknown one refuses it
+  uint32 replace = 11;                   // a queued one this replaces (0: none)
+  string source = 12;                    // "FT8 on B": for TxStatus and the log
+  repeated DataPart parts = 13;          // reserved: several messages at once; empty: text and audio_hz
+}
+message DataPart { string text = 1; float audio_hz = 2; }
+
+// A change to one already sent. Slotted: a new message (queued: swapped; on the air: the new one's waveform from
+// the sample the old one had reached, as WSJT-X does). Streamed: more text, or the end.
+message DataTxUpdate {
+  uint32 id = 1;
+  string text = 2;
+  string append = 3;
+  bool end = 4;
+  float audio_hz = 5;                    // a new frequency, on the same terms as a new message (0: unchanged)
+}
+
+// Stop: a queued one is dropped; `now` stops one on the air (faded). id 0: every one of this session.
+message DataTxCancel { uint32 id = 1; bool now = 2; }
+
+// What would go out, without sending or changing anything (no hash recorded): for an editor's live check.
+message DataTxCheck { uint32 id = 1; string encoder = 2; string text = 3; map<string, string> options = 4; }
+message DataTxChecked {
+  uint32 id = 1;                         // the DataTxCheck's
+  bool ok = 2;
+  string sent = 3;                       // the text as it would go (FT: what the receiving end decodes)
+  string kind = 4;                       // FT: the message type ("standard", "free text", "nonstandard call" ...)
+  string error = 5;
+}
+
+// A data transmission's state, on every change, to the session that asked; TxStatus.data carries it for every session.
+message DataTxState {
+  uint32 id = 1;
+  enum State {
+    QUEUED = 0;
+    ARMED = 1;                           // keyed ahead of its start (relays, sequencing)
+    ON_AIR = 2;
+    DONE = 3;
+    CANCELLED = 4;
+    REFUSED = 5;                         // never started
+    FAILED = 6;                          // cut short (time-out, SWR, a fault)
+  }
+  State state = 2;
+  string reason = 3;
+  string sent = 4;                       // slotted: the message as it goes (the encoder can shorten or change it)
+  int64 start_utc_ns = 5;                // its first sample on the air
+  int64 end_utc_ns = 6;                  // its last (streamed: 0 while open)
+  uint32 pending = 7;                    // streamed: characters still to send
+  uint32 sent_chars = 8;                 // streamed: characters sent
+  string encoder = 9;
+  int64 dial_mhz = 10;
+  float audio_hz = 11;
+  uint32 receiver_id = 12;
 }
 
 // The HL2 I/O board: version, firmware, its input pins, its tuner's state and fault code (0: none).

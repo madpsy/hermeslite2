@@ -6,7 +6,9 @@
   "license": "GPL-3.0-or-later",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/fetch-ft.mjs",
     "build": "tsc --noEmit && vite build",
+    "fetch-ft": "node scripts/fetch-ft.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "gen": "buf generate"

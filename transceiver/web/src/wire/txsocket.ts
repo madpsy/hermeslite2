@@ -1,7 +1,7 @@
 // /ws/tx: the transmitter's control (settings, PTT and its lease) and the mic audio (0x21 frames).
 
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
-import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type PsState, type TxStatus } from './gen/control_pb';
+import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxStatus } from './gen/control_pb';
 
 export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
 type ClientMsg = ClientMessage['msg'];
@@ -18,6 +18,9 @@ export interface TxHandlers {
   onMonitor?(codec: number, payload: Uint8Array): void;
   /** The PureSignal panel's measurement. */
   onPs?(s: PsState): void;
+  /** A data transmission of this page's changed (its own id), or a check's answer. */
+  onData?(s: DataTxState): void;
+  onChecked?(c: DataTxChecked): void;
 }
 
 export class TxSocket {
@@ -56,6 +59,8 @@ export class TxSocket {
       const m = fromBinary(ServerMessageSchema, b.subarray(b[1]));
       if (m.msg.case === 'txStatus') this.h.onStatus(m.msg.value, m.reqId);
       else if (m.msg.case === 'psState') this.h.onPs?.(m.msg.value);
+      else if (m.msg.case === 'dataTxState') this.h.onData?.(m.msg.value);
+      else if (m.msg.case === 'dataTxChecked') this.h.onChecked?.(m.msg.value);
       else if (m.msg.case === 'error') this.h.onError(m.msg.value.message);
     };
     ws.onclose = () => {

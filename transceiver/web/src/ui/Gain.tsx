@@ -25,7 +25,7 @@ export function OverloadLamp() {
     }
   }, [s]);
   return (
-    <span className={`lamp ${lit ? 'lit' : ''}`} title="ADC overload: clipped samples in the last second" role="status">
+    <span className={`lamp ${lit ? 'lit' : ''}`} title={`ADC overload: clipped samples in the last second${lit && s?.adcClips ? ` (${s.adcClips})` : ''}`} role="status">
       OVL
     </span>
   );

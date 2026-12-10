@@ -72,6 +72,15 @@ describe('keys', () => {
     expect(K.ignore(t('INPUT', 'checkbox'))).toBe(false);
     expect(K.ignore(t('BUTTON'))).toBe(false);
     expect(K.ignore(t('SELECT'))).toBe(true);
+    // Space: a character only while typing; on a button, slider or checkbox it's the PTT
+    expect(K.typingIn(t('INPUT', 'text').target)).toBe(true);
+    expect(K.typingIn(t('INPUT', 'number').target)).toBe(true);
+    expect(K.typingIn(t('TEXTAREA').target)).toBe(true);
+    expect(K.typingIn(t('SELECT').target)).toBe(true);
+    expect(K.typingIn(t('INPUT', 'range').target)).toBe(false);
+    expect(K.typingIn(t('INPUT', 'checkbox').target)).toBe(false);
+    expect(K.typingIn(t('BUTTON').target)).toBe(false);
+    expect(K.typingIn(null)).toBe(false);
     expect(K.ignore({ target: null, defaultPrevented: true })).toBe(true);
   });
 });

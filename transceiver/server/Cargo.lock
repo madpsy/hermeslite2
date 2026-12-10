@@ -615,6 +615,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
+name = "ft"
+version = "0.1.0"
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1731,6 +1735,7 @@ dependencies = [
  "clap",
  "dsp",
  "engine",
+ "ft",
  "futures-util",
  "getrandom 0.3.4",
  "hl2",
@@ -1749,6 +1754,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "wire",
+ "wspr",
 ]
 
 [[package]]
@@ -2458,6 +2464,10 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wspr"
+version = "0.1.0"
 
 [[package]]
 name = "zerocopy"

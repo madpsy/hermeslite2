@@ -20,6 +20,17 @@ export interface TxCtl {
   micStream(): MediaStream | null;
   powerW(): number;
   swr(): number;
+  /** The drive now: the digital level (dB, ≤ 0) and the radio's 4-bit drive (0–15); null: not known yet. */
+  drive(): { driveDb: number; drive4: number } | null;
+  /** CW text to send at `wpm` (0: the set speed): null if given to the transmitter, else why not. */
+  cwSend(text: string, wpm: number): string | null;
+  /** Stop sending: what's queued is dropped. */
+  cwStop(): void;
+  /** The receiver the transmitter sends CW on (null: not in CW). */
+  cwOn(): number | null;
+  /** The set CW speed, WPM, and setting it. */
+  cwWpm(): number;
+  setCwWpm(wpm: number): void;
 }
 
 let ctl: TxCtl | null = null;

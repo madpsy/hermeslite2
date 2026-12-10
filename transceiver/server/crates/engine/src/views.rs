@@ -1,6 +1,7 @@
 //! Spectrum views: each averages every frame of its source between two lines, then bins to its width.
 
 use crate::ViewSink;
+use crate::narrow::{self, Narrow};
 use crate::windows::{self, Windows};
 use dsp::bin::peak_bin;
 use dsp::db::power_db;
@@ -49,11 +50,31 @@ pub(crate) struct View {
     due: Instant,
     bins: Vec<f32>,
     last_tick: u64,
+    /// Zoomed well inside its DDC: a finer spectrum of its own (narrow.rs).
+    narrow: Option<Narrow>,
 }
 
 impl View {
     pub fn lo_hi(&self) -> (f64, f64) {
         (self.spec.center_hz - self.spec.span_hz / 2.0, self.spec.center_hz + self.spec.span_hz / 2.0)
+    }
+
+    /// The finer spectrum, as the view's zoom and source now want it: on a DDC and narrow enough, a channel around
+    /// the view at the level its span takes (kept while the view stays inside it); otherwise none.
+    fn update_narrow(&mut self) {
+        let Src::Ddc(w) = self.src else {
+            self.narrow = None;
+            return;
+        };
+        let now = self.narrow.as_ref().filter(|n| n.window == w).map(|n| n.d);
+        let Some(d) = narrow::decimation_for(self.spec.span_hz, now).filter(|_| self.spec.allow_ddc) else {
+            self.narrow = None;
+            return;
+        };
+        let (lo, hi) = self.lo_hi();
+        if !matches!(&self.narrow, Some(n) if n.window == w && n.d == d && n.holds(lo, hi)) {
+            self.narrow = Some(Narrow::new(w, d, self.spec.center_hz, self.spec.peak));
+        }
     }
 }
 
@@ -82,6 +103,9 @@ impl Views {
             Some(v) => {
                 if v.spec.peak != spec.peak {
                     v.avg.set_peak(spec.peak);
+                    if let Some(n) = &mut v.narrow {
+                        n.set_peak(spec.peak);
+                    }
                 }
                 if v.spec.center_hz != spec.center_hz || v.spec.span_hz != spec.span_hz {
                     // Frames already averaged still apply: they are binned to the new range at the next line.
@@ -89,12 +113,13 @@ impl Views {
                 v.spec = spec;
                 v.sink = sink;
                 v.due = v.due.min(Instant::now() + period);
+                v.update_narrow();
             }
             None => {
                 let avg = Averager::new(BINS, spec.peak);
                 self.map.insert(
                     id,
-                    View { spec, sink, src: Src::Snapshot, avg, due: Instant::now(), bins: vec![0.0; BINS], last_tick: 0 },
+                    View { spec, sink, src: Src::Snapshot, avg, due: Instant::now(), bins: vec![0.0; BINS], last_tick: 0, narrow: None },
                 );
             }
         }
@@ -132,6 +157,26 @@ impl Views {
             v.src = src;
             v.avg = Averager::new(bins_for(src), v.spec.peak);
             v.bins = vec![0.0; bins_for(src)];
+            v.update_narrow();
+        }
+    }
+
+    /// Whether any view on DDC `w` has a finer spectrum of its own (the DDC's front end runs for them).
+    pub(crate) fn narrow_on(&self, w: u8) -> bool {
+        self.map.values().any(|v| v.narrow.as_ref().is_some_and(|n| n.window == w))
+    }
+
+    /// The DDC's front end started again: the finer spectra on it too.
+    pub(crate) fn narrow_restart(&mut self, w: u8) {
+        for n in self.map.values_mut().filter_map(|v| v.narrow.as_mut()).filter(|n| n.window == w) {
+            n.restart();
+        }
+    }
+
+    /// One block of DDC `w`'s front end (the DDC centred `ddc_center`) for the finer spectra on it.
+    pub(crate) fn narrow_block(&mut self, w: u8, fwd: &dsp::fastconv::Forward, ddc_center: f64, tick: u64) {
+        for n in self.map.values_mut().filter_map(|v| v.narrow.as_mut()).filter(|n| n.window == w) {
+            n.block(fwd, ddc_center, tick);
         }
     }
 
@@ -139,6 +184,9 @@ impl Views {
     pub(crate) fn reset_window(&mut self, w: u8) {
         for v in self.map.values_mut().filter(|v| v.src == Src::Ddc(w)) {
             v.avg = Averager::new(windows::N, v.spec.peak);
+            if let Some(n) = &mut v.narrow {
+                n.restart();
+            }
         }
     }
 
@@ -150,7 +198,7 @@ impl Views {
     }
 
     pub(crate) fn add_ddc(&mut self, w: u8, p: &[f32], tick: u64) {
-        for v in self.map.values_mut().filter(|v| v.src == Src::Ddc(w)) {
+        for v in self.map.values_mut().filter(|v| v.src == Src::Ddc(w) && v.narrow.is_none()) {
             v.avg.add(p);
             v.last_tick = tick;
         }
@@ -163,6 +211,9 @@ impl Views {
             // Frames averaged at the old gain would mix two levels.
             for v in self.map.values_mut() {
                 v.avg = Averager::new(bins_for(v.src), v.spec.peak);
+                if let Some(n) = &mut v.narrow {
+                    n.restart();
+                }
             }
         }
     }
@@ -179,24 +230,38 @@ impl Views {
             if v.due < now {
                 v.due = now + period;
             }
-            if v.avg.frames() == 0 {
-                continue;
-            }
-            let frames = v.avg.take(&mut v.bins);
             let width = v.spec.width_px.clamp(16, 8192) as usize;
             let (lo, hi) = v.lo_hi();
             let hzpp = (hi - lo) / width as f64;
-            let (f0, bin_hz, source, window, rbw) = match v.src {
-                Src::Snapshot => (0.0, BIN_HZ, SpectrumSource::Snapshot, None, BIN_HZ * 2.0),
-                Src::Fallback => (0.0, BIN_HZ, SpectrumSource::SnapshotFallback, None, BIN_HZ * 2.0),
-                Src::Ddc(w) => {
-                    let c = windows.center(w);
-                    let bh = windows::RATE / windows::N as f64;
-                    (c - windows::RATE / 2.0, bh, SpectrumSource::Ddc, Some(w), bh * 2.0)
-                }
-            };
             let mut px = vec![0.0f32; width];
-            peak_bin(&v.bins, f0, bin_hz, lo, hi, &mut px);
+            let frames;
+            let (source, window, rbw);
+            if let Some(n) = &mut v.narrow {
+                // (the finer spectrum: its own bins around its channel)
+                if n.avg.frames() == 0 {
+                    continue;
+                }
+                frames = n.avg.take(&mut n.out);
+                v.last_tick = n.last_tick;
+                peak_bin(&n.out, n.first_hz(), n.bin_hz(), lo, hi, &mut px);
+                (source, window, rbw) = (SpectrumSource::DdcNarrow, Some(n.window), n.bin_hz() * 2.0);
+            } else {
+                if v.avg.frames() == 0 {
+                    continue;
+                }
+                frames = v.avg.take(&mut v.bins);
+                let (f0, bin_hz, src_, window_, rbw_) = match v.src {
+                    Src::Snapshot => (0.0, BIN_HZ, SpectrumSource::Snapshot, None, BIN_HZ * 2.0),
+                    Src::Fallback => (0.0, BIN_HZ, SpectrumSource::SnapshotFallback, None, BIN_HZ * 2.0),
+                    Src::Ddc(w) => {
+                        let c = windows.center(w);
+                        let bh = windows::RATE / windows::N as f64;
+                        (c - windows::RATE / 2.0, bh, SpectrumSource::Ddc, Some(w), bh * 2.0)
+                    }
+                };
+                peak_bin(&v.bins, f0, bin_hz, lo, hi, &mut px);
+                (source, window, rbw) = (src_, window_, rbw_);
+            }
             // To dBm: the DDCs' spectra are in carrier power (as the S-meter), the snapshots' in dB of full scale.
             let to_dbm = self.level_trim_db
                 + match v.src {

@@ -2,14 +2,20 @@ import { useRef } from 'react';
 import { signOut, switchSession } from './SignIn';
 import { useStore } from '../store';
 import { GainControl, OverloadLamp } from './Gain';
+import { LinkLoss } from '../engine/linkloss';
 import { DevicesButton } from './Devices';
 import { RecButton } from './Recordings';
 
 const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback'];
 
+/** A value padded to `n` characters (the bar's values are monospaced, kept from collapsing: a value going from 99 to
+ * 100 doesn't move what's beside it). */
+const pad = (v: string, n: number) => v.padStart(n);
+
 function fmtHz(hz: number): string {
   if (hz >= 1e6) return `${(hz / 1e6).toFixed(hz >= 10e6 ? 4 : 5)} MHz`;
-  return `${(hz / 1e3).toFixed(2)} kHz`;
+  if (hz >= 1e3) return `${(hz / 1e3).toFixed(2)} kHz`;
+  return `${hz.toFixed(1)} Hz`;
 }
 
 function Item({ label, children, warn }: { label: string; children: React.ReactNode; warn?: boolean }) {
@@ -33,10 +39,10 @@ export function StatusBar() {
   const set = useStore((x) => x.set);
   const connected = useStore((x) => x.connected);
   const clipping = (s?.adcClips ?? 0) > 0;
-  // Stream losses: amber for 10 s after the count last rose.
-  const loss = useRef({ count: 0, at: 0 });
-  if (s && Number(s.lost) > loss.current.count) loss.current = { count: Number(s.lost), at: Date.now() };
-  const losing = Date.now() - loss.current.at < 10_000;
+  // Stream losses over the last second: amber only past 1% of the datagrams (some loss is normal).
+  const loss = useRef(new LinkLoss());
+  if (s) loss.current.push(Number(s.lost), Number(s.datagrams), Date.now());
+  const losing = !!s && loss.current.warn(Date.now());
   return (
     <footer className="status">
       {!connected && <div className="st fault">Not connected to the server</div>}
@@ -45,15 +51,14 @@ export function StatusBar() {
         <span className="adc-bar">
           <span style={{ width: `${Math.max(0, Math.min(100, ((s?.adcPeakDbfs ?? -60) + 60) / 60 * 100))}%` }} />
         </span>
-        <span className="st-v">{s ? `${s.adcPeakDbfs.toFixed(1)} dBFS` : '---'}</span>
+        <span className="st-v">{s ? `${pad(s.adcPeakDbfs.toFixed(1), 6)} dBFS` : pad('---', 11)}</span>
         <OverloadLamp />
-        {clipping && <span className="st-v warn-text">{s!.adcClips}/s</span>}
       </div>
       <GainControl />
       <Item label="Source">
         {view ? `${SOURCES[view.source] ?? '?'}${view.windows.length ? ` ${view.windows.join(',')}` : ''}` : '---'}
       </Item>
-      <Item label="RBW">{view ? fmtHz(view.rbwHz) : '---'}</Item>
+      <Item label="RBW">{pad(view ? fmtHz(view.rbwHz) : '---', 11)}</Item>
       <DdcBudget />
       <label className="st">
         <span className="st-l">Lines/s</span>
@@ -72,8 +77,8 @@ export function StatusBar() {
       <span className="grow" />
       {cursor && (
         <Item label="Cursor">
-          {fmtHz(cursor.hz)}
-          {cursor.db !== null ? ` · ${cursor.db.toFixed(1)} dB` : ''}
+          {pad(fmtHz(cursor.hz), 11)}
+          {cursor.db !== null ? ` · ${pad(cursor.db.toFixed(1), 6)} dB` : ''}
         </Item>
       )}
       {s && s.clock && (
@@ -85,9 +90,11 @@ export function StatusBar() {
         </Item>
       )}
       <Item label="Radio link" warn={losing}>
-        {s ? `${s.streamMbps.toFixed(0)} Mb/s · ${s.snapshotsPerS.toFixed(0)} snap/s · lost ${s.lost}` : '---'}
+        <span title={s ? `Over the last second: ${loss.current.datagrams} datagrams, ${loss.current.lost} lost (amber past 1%). Since the stream started: ${s.lost} lost of ${Number(s.datagrams) + Number(s.lost)}.` : undefined}>
+        {s ? `${pad(s.streamMbps.toFixed(0), 3)} Mb/s · ${pad(s.snapshotsPerS.toFixed(0), 3)} snap/s · lost ${String(loss.current.lost).padEnd(5)}` : '---'}
+        </span>
       </Item>
-      <Item label="Client link">{`${kbps.toFixed(0)} kb/s`}</Item>
+      <Item label="Client link">{`${pad(kbps.toFixed(0), 5)} kb/s`}</Item>
       {saved && (
         <span className={`session-chip ${savedError ? 'warn' : ''}`} title={savedError ?? 'Everything this page remembers is kept in this session, on the server'}>
           <span className="session-label">Session</span> {saved.name}
@@ -144,7 +151,7 @@ function DdcBudget() {
           />
         ))}
       </span>
-      {ws.length > 0 && <span className="st-v">{`${used}/${usable}`}</span>}
+      {ws.length > 0 && <span className="st-v">{`${pad(String(used), 2)}/${String(usable).padEnd(2)}`}</span>}
     </div>
   );
 }
@@ -185,7 +192,7 @@ function CatSwitch() {
     <button
       className={`btn catbtn ${on ? 'on' : ''}`}
       aria-pressed={on}
-      title={`CAT ${on ? 'on' : 'off'}: programs such as WSJT-X, fldigi and loggers connect to the server's rigctld port (Hamlib "NET rigctl", localhost:4532) and tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). Only one browser serves CAT: the latest turned on. The server's CAT ports listen only while a browser serves it: off in every browser, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`}
+      title={`CAT ${on ? 'on' : 'off'}: programs such as digital-mode software, fldigi and loggers connect to the server's rigctld port (Hamlib "NET rigctl", localhost:4532) and tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). Only one browser serves CAT: the latest turned on. The server's CAT ports listen only while a browser serves it: off in every browser, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`}
       onClick={() => {
         set({ catOn: !on });
       }}

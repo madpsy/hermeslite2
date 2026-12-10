@@ -1,5 +1,7 @@
-// The station: the operator's callsign and locator, kept in this browser (CW memories use the call; spots and
-// reporting will use both).
+// The station: the operator's callsign and locator, part of the saved session (every page on the session is the same
+// station). Everything that needs them reads them here: CW memories, spots, the decoders and their transmitting.
+
+import { useSyncExternalStore } from 'react';
 
 export interface Station {
   call: string;
@@ -30,10 +32,43 @@ export function loadStation(): Station {
   }
 }
 
+/** The session's data key the station is kept under (the server reads it for the session list). */
+export const STATION_KEY = KEY;
+
+const listeners = new Set<() => void>();
+let cached: Station | null = null;
+
 export function saveStation(s: Station): void {
+  const v = { call: cleanCall(s.call), locator: cleanLocator(s.locator) };
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    localStorage.setItem(KEY, JSON.stringify(v));
   } catch {
     /* (storage blocked: kept for the page) */
   }
+  cached = null;
+  for (const f of listeners) f();
+}
+
+/** Called whenever the station changes; returns the unsubscribe. */
+export function onStation(f: () => void): () => void {
+  listeners.add(f);
+  return () => listeners.delete(f);
+}
+
+function snapshot(): Station {
+  return (cached ??= loadStation());
+}
+
+/** The station, kept current. */
+export function useStation(): Station {
+  return useSyncExternalStore(onStation, snapshot);
+}
+
+/** A call that can go in a standard FT8/FT4 message (as WSJT-X's standard calls: a prefix of 1–3 with a digit, a
+ *  suffix of 1–3 letters), allowing a /P or /R or a compound prefix/suffix: enough to warn, not to refuse. */
+export function callProblem(call: string): string | null {
+  if (!call) return 'no callsign set';
+  const base = call.split('/').sort((a, b) => b.length - a.length)[0] ?? '';
+  if (!/^[A-Z0-9]{1,3}[0-9][A-Z]{1,4}$/.test(base) && !/^[A-Z][0-9]{2}[A-Z]{1,3}$/.test(base)) return `${call} doesn’t look like a callsign`;
+  return null;
 }

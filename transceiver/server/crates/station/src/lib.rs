@@ -4,6 +4,8 @@
 //! config file (by MAC), and discovery. A user takes a radio, which starts its engine; every client of that user
 //! shares it; a second user can take a different radio, never the same one. When a user's last client goes, the
 //! radio is kept for a grace period (60 s), then released. A radio streaming to some other program is never taken.
+//! A user may steal a radio another holds: the holder's transmitter is taken off the air and its engine stopped, its
+//! clients are told who took it, and the radio starts again for the thief.
 
 mod config;
 pub mod db;
@@ -24,6 +26,11 @@ use tokio::sync::broadcast;
 pub type Mac = [u8; 6];
 
 const GRACE: Duration = Duration::from_secs(60);
+/// A steal waits this long for the holder's transmitter to go off the air (still keyed then: the shutdown cuts it),
+/// and for its stream to end; then pauses (the old engine's command thread lets go within 250 ms).
+const STEAL_UNKEY: Duration = Duration::from_millis(500);
+const STEAL_STOP: Duration = Duration::from_secs(2);
+const STEAL_SETTLE: Duration = Duration::from_millis(300);
 const SCAN_WAIT: Duration = Duration::from_millis(1200);
 
 pub fn mac_string(m: &Mac) -> String {
@@ -101,12 +108,72 @@ pub enum StationEvent {
     Unbound { radio: u32, user: String, reason: UnbindReason },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnbindReason {
     Released,
     Switched,
     RadioLost,
     ServerStopping,
+    /// Another user took it (`steal`): who.
+    Stolen(String),
+}
+
+/// What a steal asks of the engine it takes a radio from (a trait, so the order can be tested without a radio).
+pub trait Quiet {
+    /// Stop whatever is on the air: PTT, tune, CW, a data transmission, the tuner.
+    fn unkey(&self);
+    /// Anything still on the air (as the transmitter last reported).
+    fn on_air(&self) -> bool;
+    /// The TX cut, then the stream.
+    fn shutdown(&self);
+    /// The stream has ended.
+    fn stopped(&self) -> bool;
+}
+
+impl Quiet for Engine {
+    fn unkey(&self) {
+        use engine::TxCmd;
+        for c in [TxCmd::Ptt(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
+            let _ = self.tx.cmd.send(c);
+        }
+    }
+    fn on_air(&self) -> bool {
+        let s = self.tx.status.lock();
+        s.keyed || s.ptt || s.tune
+    }
+    fn shutdown(&self) {
+        Engine::shutdown(self);
+    }
+    fn stopped(&self) -> bool {
+        self.is_stopped()
+    }
+}
+
+/// Whether `done` came true within `limit` (asked every 10 ms).
+fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A stolen radio off the air, then stopped: its transmitter unkeyed and waited for (`STEAL_UNKEY`; still keyed
+/// then, the shutdown cuts it), then the engine shut down and its stream's end waited for. Whether it unkeyed in time.
+fn quieten<E: Quiet>(e: &E) -> bool {
+    e.unkey();
+    let quiet = wait_until(STEAL_UNKEY, || !e.on_air());
+    e.shutdown();
+    if !wait_until(STEAL_STOP, || e.stopped()) {
+        tracing::warn!("a stolen radio's stream hadn't ended after {} s: starting it again anyway", STEAL_STOP.as_secs());
+    }
+    std::thread::sleep(STEAL_SETTLE);
+    quiet
 }
 
 #[derive(Debug)]
@@ -134,15 +201,22 @@ impl std::fmt::Display for TakeError {
     }
 }
 
-struct Lease {
+struct Lease<E = Engine> {
     user: String,
     since: SystemTime,
     clients: BTreeSet<u64>,
     grace_until: Option<Instant>,
-    engine: Arc<Engine>,
+    engine: Arc<E>,
 }
 
-struct Record {
+impl<E> Lease<E> {
+    /// `user`'s hold on a radio just started, with its first client.
+    fn new(user: &str, client: u64, engine: Arc<E>) -> Lease<E> {
+        Lease { user: user.to_string(), since: SystemTime::now(), clients: [client].into(), grace_until: None, engine }
+    }
+}
+
+struct Record<E = Engine> {
     id: u32,
     mac: Mac,
     name: Option<String>,
@@ -155,11 +229,24 @@ struct Record {
     receive_only: bool,
     /// Removed (its settings forgotten): listed while it answers, never taken, not saved again until added back.
     removed: bool,
-    lease: Option<Lease>,
+    lease: Option<Lease<E>>,
     starting: bool,
 }
 
-impl Record {
+impl<E> Record<E> {
+    /// A steal's first step: the lease taken from its holder for `by`, the radio marked starting (no one else takes
+    /// it meanwhile). None: no one else holds it (an ordinary take).
+    fn seize(&mut self, by: &str) -> Result<Option<Lease<E>>, TakeError> {
+        if !self.lease.as_ref().is_some_and(|l| l.user != by) {
+            return Ok(None);
+        }
+        if self.address.is_none() {
+            return Err(TakeError::Offline);
+        }
+        self.starting = true;
+        Ok(self.lease.take())
+    }
+
     fn unsuitable(&self) -> Option<String> {
         let r = self.reply.as_ref()?;
         if r.radio_id != 6 {
@@ -234,6 +321,8 @@ struct State {
     next_id: u32,
     config: Config,
     scanning: bool,
+    /// Why each user's hold on each radio last ended (radio, user): a client that missed the event asks.
+    ended: std::collections::BTreeMap<(u32, String), UnbindReason>,
 }
 
 pub struct Station {
@@ -249,7 +338,7 @@ impl Station {
     /// `db`: where the station's settings are kept (`legacy`: an old config file, imported into a new one).
     pub fn new(db: Arc<Db>, legacy: Option<PathBuf>, configured: Vec<Ipv4Addr>, engine_opts: engine::Options) -> Arc<Station> {
         let config = Config::open(db.clone(), legacy);
-        let mut st = State { records: Vec::new(), next_id: 1, config, scanning: false };
+        let mut st = State { records: Vec::new(), next_id: 1, config, scanning: false, ended: Default::default() };
         for rc in st.config.radios.clone() {
             let Some(mac) = parse_mac(&rc.mac) else {
                 tracing::warn!("config: bad MAC {:?}", rc.mac);
@@ -429,32 +518,59 @@ impl Station {
 
     /// Take a radio for `user` (releasing any other radio the user holds). Blocks while the engine starts.
     pub fn take(&self, user: &str, client: u64, id: u32) -> Result<Arc<Engine>, TakeError> {
-        let (ip, receive_only) = {
+        self.claim(user, client, id, false)
+    }
+
+    /// Take a radio for `user` even if another user holds it: that user's transmitter goes off the air and its engine
+    /// stops, its clients are unbound (`UnbindReason::Stolen`, naming `user`), then the radio starts again for `user`.
+    /// A radio no one else holds is simply taken.
+    pub fn steal(&self, user: &str, client: u64, id: u32) -> Result<Arc<Engine>, TakeError> {
+        self.claim(user, client, id, true)
+    }
+
+    /// Why `user`'s hold on radio `id` last ended, if it has.
+    pub fn why_unbound(&self, user: &str, id: u32) -> Option<UnbindReason> {
+        self.state.lock().ended.get(&(id, user.to_string())).cloned()
+    }
+
+    fn claim(&self, user: &str, client: u64, id: u32, steal: bool) -> Result<Arc<Engine>, TakeError> {
+        let (ip, receive_only, seized) = {
             let mut st = self.state.lock();
             let r = st.records.iter_mut().find(|r| r.id == id).ok_or(TakeError::NotFound)?;
-            if let Some(l) = r.lease.as_mut() {
-                if l.user == user {
-                    l.clients.insert(client);
-                    l.grace_until = None;
-                    return Ok(l.engine.clone());
+            let seized = if steal { r.seize(user)? } else { None };
+            if seized.is_none() {
+                if let Some(l) = r.lease.as_mut() {
+                    if l.user == user {
+                        l.clients.insert(client);
+                        l.grace_until = None;
+                        return Ok(l.engine.clone());
+                    }
+                    return Err(TakeError::InUseBy(l.user.clone()));
                 }
-                return Err(TakeError::InUseBy(l.user.clone()));
-            }
-            if r.removed {
-                return Err(TakeError::Unsuitable("removed: add it back (Radios) to use it".into()));
-            }
-            match r.availability() {
-                Availability::Available => {}
-                Availability::BusyElsewhere => return Err(TakeError::BusyElsewhere),
-                Availability::Offline => return Err(TakeError::Offline),
-                Availability::Unsuitable(w) => return Err(TakeError::Unsuitable(w)),
-                Availability::Starting => return Err(TakeError::Busy),
-                Availability::InUse => unreachable!(),
+                if r.removed {
+                    return Err(TakeError::Unsuitable("removed: add it back (Radios) to use it".into()));
+                }
+                match r.availability() {
+                    Availability::Available => {}
+                    Availability::BusyElsewhere => return Err(TakeError::BusyElsewhere),
+                    Availability::Offline => return Err(TakeError::Offline),
+                    Availability::Unsuitable(w) => return Err(TakeError::Unsuitable(w)),
+                    Availability::Starting => return Err(TakeError::Busy),
+                    Availability::InUse => unreachable!(),
+                }
             }
             let ip = r.address.ok_or(TakeError::Offline)?;
             r.starting = true;
-            (ip, r.receive_only)
+            let receive_only = r.receive_only;
+            if let Some(l) = &seized {
+                st.ended.insert((id, l.user.clone()), UnbindReason::Stolen(user.to_string()));
+            }
+            (ip, receive_only, seized)
         };
+        let stolen = seized.is_some();
+        if let Some(l) = seized {
+            self.hand_over(id, l, user);
+        }
         // One radio per user: release the other first.
         let others: Vec<u32> = self
             .state
@@ -468,12 +584,25 @@ impl Station {
             self.release_inner(o, UnbindReason::Switched);
         }
         let _ = self.events.send(StationEvent::Changed);
-        let opts = {
-            let st = self.state.lock();
-            let mac = st.records.iter().find(|r| r.id == id).map(|r| r.mac).unwrap_or_default();
-            st.config.engine_opts(&mac, &self.engine_opts)
+        let start = || {
+            let opts = {
+                let st = self.state.lock();
+                let mac = st.records.iter().find(|r| r.id == id).map(|r| r.mac).unwrap_or_default();
+                st.config.engine_opts(&mac, &self.engine_opts)
+            };
+            Engine::start(ip, opts)
         };
-        let started = Engine::start(ip, opts);
+        let mut started = start();
+        // (a stolen radio's stream has only just stopped: its discovery reply may still say streaming for a moment)
+        for _ in 0..3 {
+            match &started {
+                Err(e) if stolen && e.to_string().contains("streaming to another program") => {
+                    std::thread::sleep(Duration::from_millis(400));
+                    started = start();
+                }
+                _ => break,
+            }
+        }
         let mut st = self.state.lock();
         let Some(idx) = st.records.iter().position(|r| r.id == id) else {
             return Err(TakeError::NotFound);
@@ -494,13 +623,7 @@ impl Station {
                     r.reply = Some(e.radio.clone());
                     r.answering = true;
                     r.last_seen = Some(SystemTime::now());
-                    r.lease = Some(Lease {
-                        user: user.to_string(),
-                        since: SystemTime::now(),
-                        clients: [client].into(),
-                        grace_until: None,
-                        engine: e.clone(),
-                    });
+                    r.lease = Some(Lease::new(user, client, e.clone()));
                     tracing::info!(
                         "radio {} ({}) taken by {user}{}",
                         r.id,
@@ -762,6 +885,20 @@ impl Station {
         Ok(())
     }
 
+    /// A radio's receive filters (its other OC settings as they are): kept, and applied at once if it's running.
+    pub fn set_rx_filter(&self, id: u32, mode: engine::oc::RxFilter, hpf: bool, lpf: u8) -> Result<(), String> {
+        let (board, mut oc, xv) = {
+            let st = self.state.lock();
+            let r = st.records.iter().find(|r| r.id == id).ok_or("no such radio")?;
+            let tx = st.config.tx_config(&r.mac);
+            (tx.filter_board, tx.oc, tx.transverters)
+        };
+        oc.rx_filter = mode;
+        oc.rx_hpf = hpf;
+        oc.rx_lpf = lpf;
+        self.set_oc(id, board, oc, xv)
+    }
+
     /// A radio's power calibration: kept, and applied at once if it's running.
     pub fn set_power_cal(&self, id: u32, cal: std::collections::BTreeMap<String, engine::tx::BandCal>) -> Result<(), String> {
         engine::TxConfig::check_power_cal(&cal)?;
@@ -788,10 +925,23 @@ impl Station {
         ok
     }
 
+    /// A stolen radio's holder: its clients told who took it, then its transmitter off the air and its engine
+    /// stopped (`quieten`), before the radio starts again for the thief.
+    fn hand_over<E: Quiet>(&self, id: u32, l: Lease<E>, by: &str) {
+        let _ = self.events.send(StationEvent::Unbound { radio: id, user: l.user.clone(), reason: UnbindReason::Stolen(by.to_string()) });
+        let quiet = quieten(&*l.engine);
+        tracing::info!("radio {id} taken from {} by {by}{}", l.user, if quiet { "" } else { " (still keyed: cut)" });
+        let _ = self.events.send(StationEvent::Changed);
+    }
+
     fn release_inner(&self, id: u32, reason: UnbindReason) {
         let lease = {
             let mut st = self.state.lock();
-            st.records.iter_mut().find(|r| r.id == id).and_then(|r| r.lease.take())
+            let l = st.records.iter_mut().find(|r| r.id == id).and_then(|r| r.lease.take());
+            if let Some(l) = &l {
+                st.ended.insert((id, l.user.clone()), reason.clone());
+            }
+            l
         };
         if let Some(l) = lease {
             // TX cut first, once there is a transmitter (section 3.2); then the stream.
@@ -887,5 +1037,145 @@ mod tests {
         again.set_receive_only(again.radios()[0].id, false).unwrap();
         assert!(!Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].marked_receive_only);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The receive filters set from the panel: the rest of the OC settings (the board, a band's pins, the
+    /// transverters) kept as they were.
+    #[test]
+    fn the_receive_filters_keep_the_rest() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-rxfilter-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        let id = st.radios()[0].id;
+        let mut oc = engine::oc::OcConfig::default();
+        oc.bands.insert("20m".into(), engine::oc::BandOc { ant_rx: Some(2), ..Default::default() });
+        let x = engine::oc::Transverter { name: "2m".into(), rf_hz: 144e6, if_hz: 28e6, width_hz: 2e6, ..Default::default() };
+        st.set_oc(id, engine::FilterBoard::N2adr, oc.clone(), vec![x.clone()]).unwrap();
+        st.set_rx_filter(id, engine::oc::RxFilter::Manual, true, 0x08).unwrap();
+        let r = &st.radios()[0];
+        assert_eq!(r.filter_board, engine::FilterBoard::N2adr);
+        assert_eq!((r.oc.rx_filter, r.oc.rx_hpf, r.oc.rx_lpf), (engine::oc::RxFilter::Manual, true, 0x08));
+        assert_eq!(r.oc.bands, oc.bands);
+        assert_eq!(r.transverters, vec![x]);
+        assert!(st.set_rx_filter(id, engine::oc::RxFilter::Manual, false, 0x0c).is_err(), "one low-pass");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// An engine as a steal sees it: what was asked of it, in order. Keyed until it's unkeyed (off the air 50 ms
+    /// later), or for good (`stuck`).
+    struct FakeEngine {
+        calls: Mutex<Vec<&'static str>>,
+        off_at: Mutex<Option<Instant>>,
+        stuck: bool,
+        stopped: std::sync::atomic::AtomicBool,
+    }
+
+    impl FakeEngine {
+        fn new(stuck: bool) -> FakeEngine {
+            FakeEngine { calls: Mutex::new(vec![]), off_at: Mutex::new(None), stuck, stopped: Default::default() }
+        }
+    }
+
+    impl Quiet for FakeEngine {
+        fn unkey(&self) {
+            self.calls.lock().push("unkey");
+            if !self.stuck {
+                *self.off_at.lock() = Some(Instant::now() + Duration::from_millis(50));
+            }
+        }
+        fn on_air(&self) -> bool {
+            let on = !self.stopped.load(std::sync::atomic::Ordering::SeqCst) && self.off_at.lock().is_none_or(|t| Instant::now() < t);
+            self.calls.lock().push(if on { "on air" } else { "off the air" });
+            on
+        }
+        fn shutdown(&self) {
+            self.calls.lock().push("shutdown");
+            self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn stopped(&self) -> bool {
+            self.stopped.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn record(lease: Option<Lease<FakeEngine>>) -> Record<FakeEngine> {
+        Record {
+            id: 7,
+            mac: [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15],
+            name: None,
+            address: Some(Ipv4Addr::new(192, 0, 2, 67)),
+            reply: None,
+            last_seen: None,
+            answering: true,
+            saved: true,
+            receive_only: false,
+            removed: false,
+            lease,
+            starting: false,
+        }
+    }
+
+    fn quiet_station(what: &str) -> (Arc<Station>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (Station::new(Arc::new(Db::open(Some(dir.join("hl2trx.db")))), None, vec![], engine::Options::default()), dir)
+    }
+
+    /// A steal: the holder's lease taken (the radio starting meanwhile, so no one else takes it); its clients told
+    /// who took it; its transmitter off the air before its engine stops; then the radio held by the thief.
+    #[test]
+    fn a_steal_takes_the_holder_off_the_air_then_binds_the_thief() {
+        let alice = Arc::new(FakeEngine::new(false));
+        let mut r = record(Some(Lease::new("alice", 1, alice.clone())));
+        assert!(r.seize("alice").unwrap().is_none(), "one's own radio: an ordinary take");
+        assert!(record(None).seize("bob").unwrap().is_none(), "a free radio: an ordinary take");
+        let mut nowhere = record(Some(Lease::new("alice", 1, alice.clone())));
+        nowhere.address = None;
+        assert!(matches!(nowhere.seize("bob"), Err(TakeError::Offline)) && nowhere.lease.is_some());
+
+        let l = r.seize("bob").unwrap().expect("alice's lease");
+        assert_eq!(l.user, "alice");
+        assert!(r.lease.is_none());
+        assert_eq!(r.availability(), Availability::Starting, "no one else takes it while it changes hands");
+
+        let (st, dir) = quiet_station("steal");
+        let mut ev = st.subscribe();
+        st.hand_over(7, l, "bob");
+        match ev.try_recv() {
+            Ok(StationEvent::Unbound { radio: 7, user, reason }) => {
+                assert_eq!(user, "alice");
+                assert_eq!(reason, UnbindReason::Stolen("bob".into()));
+            }
+            e => panic!("alice's clients unbound first, not {e:?}"),
+        }
+        assert!(matches!(ev.try_recv(), Ok(StationEvent::Changed)));
+        let calls = alice.calls.lock().clone();
+        assert_eq!(calls[0], "unkey");
+        let off = calls.iter().position(|c| *c == "off the air").expect("off the air");
+        let down = calls.iter().position(|c| *c == "shutdown").expect("shut down");
+        assert!(off < down, "unkeyed before the engine stopped: {calls:?}");
+        assert!(calls[..off].iter().skip(1).all(|c| *c == "on air"));
+
+        r.lease = Some(Lease::new("bob", 2, Arc::new(FakeEngine::new(false))));
+        r.starting = false;
+        let e = r.entry();
+        assert_eq!(e.availability, Availability::InUse);
+        assert_eq!(e.holder.map(|h| (h.user, h.clients)), Some(("bob".to_string(), 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A transmitter that won't unkey is waited for only so long: the shutdown cuts it.
+    #[test]
+    fn a_steal_cuts_a_transmitter_that_stays_keyed() {
+        let e = FakeEngine::new(true);
+        let t = Instant::now();
+        assert!(!quieten(&e), "still keyed when the wait ran out");
+        assert!(t.elapsed() >= STEAL_UNKEY);
+        let calls = e.calls.lock().clone();
+        assert_eq!(calls.first(), Some(&"unkey"));
+        assert_eq!(calls.last(), Some(&"shutdown"));
+        assert!(e.stopped());
     }
 }

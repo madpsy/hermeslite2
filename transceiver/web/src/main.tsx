@@ -36,7 +36,33 @@ class Failed extends Component<{ children: ReactNode }, { error: Error | null }>
   }
 }
 
-const root = createRoot(document.getElementById('root')!);
+/** A receiver's or a decoder's own window (?popout=<pane key> or d<receiver id>): it starts nothing of its own; the main window that opened it draws
+ * into it (ui/popouts.ts). Without one (opened by hand, or the main window gone) it says so. */
+function popoutPage(key: string): void {
+  const host = document.getElementById('root')!;
+  host.id = 'popout';
+  const opener = window.opener as (Window & { hl2trxPopout?: (key: string, w: Window) => boolean }) | null;
+  let ok = false;
+  try {
+    ok = !!opener?.hl2trxPopout?.(key, window);
+  } catch {
+    /* (another origin, or gone) */
+  }
+  if (!ok) {
+    const d = document.createElement('div');
+    d.className = 'failed';
+    const h = document.createElement('h1');
+    h.textContent = 'This window has no main window';
+    const t = document.createElement('p');
+    t.textContent = 'It shows a receiver or a decoder from hl2trx’s main window, which has closed or reloaded. Close this one, and open it again from the main window.';
+    d.append(h, t);
+    host.append(d);
+  }
+}
+
+const popout = new URLSearchParams(location.search).get('popout');
+const root = popout === null ? createRoot(document.getElementById('root')!) : null;
+if (popout !== null) popoutPage(popout);
 
 /** A session chosen: its state becomes what the page reads and writes (the settings code reads `localStorage`: it is
  * this session's state, kept on the server, not the browser's storage), then the app starts. */
@@ -49,7 +75,7 @@ async function start(s: Saved, data: Record<string, string>, info: Info): Promis
   useStore.getState().set({ access: info.access, auth: info.auth, savedSession: s });
   kv.onError = (e) => useStore.getState().set({ savedError: e });
   document.title = `${s.name} · hl2trx`;
-  root.render(
+  root!.render(
     <StrictMode>
       <Failed>
         <App />
@@ -58,7 +84,7 @@ async function start(s: Saved, data: Record<string, string>, info: Info): Promis
   );
 }
 
-root.render(
+root?.render(
   <StrictMode>
     <Failed>
       <Start onStart={(s, d, i) => void start(s, d, i)} />

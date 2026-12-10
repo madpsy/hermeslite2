@@ -1,0 +1,10 @@
+[package]
+name = "ft"
+description = "FT8 and FT4 encoders: WSJT-X's 77-bit messages, CRC-14, LDPC(174,91), tones and GFSK waveforms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

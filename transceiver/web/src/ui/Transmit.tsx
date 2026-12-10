@@ -1,3 +1,4 @@
+import * as datatx from '../engine/datatx';
 import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
 import { InPanel, useDock, usePanel, useSlot } from './Dock';
@@ -31,8 +32,10 @@ import { TxMeters } from './TxMeters';
 import { EqEditor, type SpecSource } from './EqEditor';
 import * as TK from '../engine/txkept';
 import * as DB from '../engine/driveband';
+import * as K from '../engine/keys';
 import { Settle } from '../engine/settle';
 import { macKey } from '../engine/kept';
+import * as cwsent from '../engine/cwsent';
 
 /** A kept message's fields, as settings to send (the set ones only). */
 const strip = (m: TxSettings): Partial<TxSettings> =>
@@ -334,6 +337,14 @@ function TransmitPanelInner() {
   }
 
   // CAT's handle on the transmitter (the latest values through a ref: CAT calls in at any time).
+  const liveCw = useRef<{ send: (text: string, wpm?: number) => string | null; stop: () => void; txId: number | null; cw: boolean; wpm: number; setWpm: (w: number) => void }>({
+    send: () => 'not ready',
+    stop: () => {},
+    txId: null,
+    cw: false,
+    wpm: 20,
+    setWpm: () => {},
+  });
   const live = useRef({ data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile });
   live.current = { data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile };
   useEffect(() => {
@@ -377,7 +388,16 @@ function TransmitPanelInner() {
       },
       micStream: () => (tx.current?.mic.running ? tx.current.mic.mediaStream : null),
       powerW: () => live.current.status?.fwdW ?? NaN,
+      drive: () => {
+        const s = live.current.status?.settings;
+        return s && s.driveDb !== undefined ? { driveDb: s.driveDb, drive4: s.drive4 ?? 15 } : null;
+      },
       swr: () => live.current.status?.swr ?? NaN,
+      cwSend: (text, wpm) => liveCw.current.send(text, wpm),
+      cwStop: () => liveCw.current.stop(),
+      cwOn: () => (liveCw.current.cw ? liveCw.current.txId : null),
+      cwWpm: () => liveCw.current.wpm,
+      setCwWpm: (w) => liveCw.current.setWpm(w),
     });
     return () => txctl.register(null);
   }, []);
@@ -412,7 +432,10 @@ function TransmitPanelInner() {
     const sock = new TxSocket({
       onMonitor: (c, p) => mon.push(c, p),
       onPs: (p) => setPs(p),
+      onData: (d) => datatx.received(d),
+      onChecked: (c) => datatx.receivedCheck(c),
       onStatus: (s, req) => {
+        datatx.setEncoders(s.encoders);
         // (the restore's reply: from here on, what the server reports is what's kept)
         if (restoreReq.current && req >= restoreReq.current) restoreReq.current = 0;
         setStatus(s);
@@ -423,6 +446,7 @@ function TransmitPanelInner() {
       onError: (m) => setError(m),
       onState: (c) => {
         setConnected(c);
+        datatx.attach(c ? (m) => sock.send(m as never) : null);
         if (!c) dropRef.current();
         lastFam.current = ''; // (a new connection starts from the server's defaults: send everything again)
         sentKey.current = 'off';
@@ -474,6 +498,7 @@ function TransmitPanelInner() {
       mic.stop();
       tone.close();
       mon.stop();
+      datatx.attach(null);
       sock.close();
     };
   }, []);
@@ -624,9 +649,11 @@ function TransmitPanelInner() {
     prevPtt.current = ptt;
   }, [status?.ptt]);
 
-  // Space bar: push to talk while held (not while typing in a field).
+  // Space bar: push to talk while held (not while typing in a field). Space is the app's: its default (a page of
+  // scrolling in the focused panel, or a click on the focused button when it's let go) is stopped on every keydown,
+  // the key's repeats included, and on the keyup.
   useEffect(() => {
-    const isField = (e: KeyboardEvent) => e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement;
+    const isField = (e: KeyboardEvent) => K.typingIn(e.target);
     // (The Ctrl keys alone: what USB paddle adapters send; no shortcut uses them.)
     // (only when chosen, and never with another key: Ctrl+C and the like stay the browser's)
     const paddleOf = (e: KeyboardEvent): Paddle | null =>
@@ -643,19 +670,18 @@ function TransmitPanelInner() {
         if (!e.repeat) paddle(pd, true);
         return;
       }
-      if (e.code !== 'Space' || e.repeat || isField(e)) return;
+      if (e.code !== 'Space' || isField(e)) return;
+      e.preventDefault();
+      if (e.repeat) return;
       if (stopRef.current.other) {
-        e.preventDefault();
         stopRef.current.stopOther();
         return;
       }
       if (cw) {
-        e.preventDefault();
         cwKey(true);
         return;
       }
       if (!micOn || rehTone) return;
-      e.preventDefault();
       if (lockOn) latch(!mox);
       else setHold(true);
     };
@@ -666,6 +692,7 @@ function TransmitPanelInner() {
         return;
       }
       if (e.code !== 'Space') return;
+      if (!isField(e)) e.preventDefault();
       if (cw) cwKey(false);
       setHold(false);
     };
@@ -840,19 +867,28 @@ function TransmitPanelInner() {
     }
   }, [cw, can, refused]);
 
-  const cwSend = (text: string) => {
+  /** Text to send, at `wpm` (0: the set speed): null if given to the transmitter, else why not. Told to the CW
+   * decoder on the transmitting receiver, which shows it. */
+  const cwSend = (text: string, wpm = 0): string | null => {
     const t = tx.current;
-    if (!t || !text || !can || !!refused) return;
+    if (!text) return null;
+    if (!t || !can || refused) return refused || 'this radio can’t transmit';
+    if (!cw || txId === null) return 'the transmitter isn’t in CW';
+    const w = wpm > 0 ? Math.min(60, Math.max(5, Math.round(wpm))) : (settings?.cw?.wpm ?? 20);
     t.tone.pitch = rx?.params?.cwPitchHz || 600;
     t.tone.volume = sidetoneDb <= -60 ? 0 : 10 ** (sidetoneDb / 20);
-    t.tone.text(text, settings?.cw?.wpm ?? 20);
-    t.sock.send({ case: 'cwText', value: { text, stop: false } } as never);
+    t.tone.text(text, w);
+    t.sock.send({ case: 'cwText', value: { text, stop: false, wpm: wpm > 0 ? w : 0 } } as never);
     t.sock.send({ case: 'txRenew', value: {} } as never);
+    cwsent.emit({ type: 'text', sent: { rx: txId, text, wpm: w, atMs: Date.now() } });
+    return null;
   };
   const cwStop = () => {
     tx.current?.tone.stop();
-    tx.current?.sock.send({ case: 'cwText', value: { text: '', stop: true } } as never);
+    tx.current?.sock.send({ case: 'cwText', value: { text: '', stop: true, wpm: 0 } } as never);
+    cwsent.emit({ type: 'stop', atMs: Date.now() });
   };
+  liveCw.current = { send: cwSend, stop: cwStop, txId, cw, wpm: settings?.cw?.wpm ?? 20, setWpm: (w: number) => cwSet({ wpm: w }) };
 
   // The marker on the panadapter: where the transmitter is and what it occupies.
   const setStore = useStore((s) => s.set);

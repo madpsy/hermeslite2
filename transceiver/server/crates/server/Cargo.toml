@@ -18,6 +18,8 @@ wire = { path = "../wire" }
 dsp = { path = "../dsp" }
 hl2 = { path = "../hl2" }
 station = { path = "../station" }
+ft = { path = "../ft" }
+wspr = { path = "../wspr" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tower-http = { version = "0.6", features = ["fs"] }

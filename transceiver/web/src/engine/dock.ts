@@ -72,6 +72,7 @@ export const PANELS: PanelDef[] = [
   { id: 'rxdsp', title: 'Receiver DSP', home: 'left' },
   { id: 'rxaudio', title: 'Receive audio', home: 'left' },
   { id: 'tuning', title: 'Tuning', home: 'left' },
+  { id: 'rxfilter', title: 'RX filters', home: 'left' },
   { id: 'rxtone', title: 'Receive EQ and AGC', home: 'left', startHidden: true },
   { id: 'key', title: 'Keying', home: 'right' },
   { id: 'profile', title: 'TX profile', home: 'right' },

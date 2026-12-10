@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bandName, pinsText, txFilter, withBand, workedOut } from './oc';
+import { bandName, boardPins, cutBy, HPF_CORNER_HZ, pinsText, rxFilterText, txFilter, withBand, workedOut } from './oc';
 
 describe('OC pins', () => {
   it('names bands', () => {
@@ -14,6 +14,7 @@ describe('OC pins', () => {
     expect(workedOut('n2adr', 'off', '40m')).toEqual({ rx: 0, tx: 0x04 });
     expect(workedOut('none', 'auto', '40m')).toEqual({ rx: 0, tx: 0 });
     expect(workedOut('n2adr', 'auto', 'gen')).toEqual({ rx: 0, tx: null });
+    expect(workedOut('n2adr', 'manual', '20m', 0x40)).toEqual({ rx: 0x40, tx: 0x08 });
   });
   it('edits the band list', () => {
     let l = withBand([], '20m', { rx: 1 });
@@ -24,5 +25,24 @@ describe('OC pins', () => {
     l = withBand(l, '20m', { rx: -1, antTx: 0 });
     expect(l).toEqual([{ band: '40m', rx: -1, tx: 0x24, antRx: 0, antTx: 0 }]);
     expect([pinsText(0x49), pinsText(0)]).toEqual(['1 4 7', 'none']);
+  });
+  it('names the receive filters and finds the receivers they cut', () => {
+    expect(rxFilterText('n2adr', 0x48)).toBe('HPF + 30/20 m LPF');
+    expect(rxFilterText('n2adr', 0x40)).toBe('HPF only');
+    expect(rxFilterText('n2adr', 0x01)).toBe('160 m LPF only');
+    expect(rxFilterText('n2adr', 0)).toBe('no filter (bypass)');
+    expect(rxFilterText('none', 0)).toBe('no filter board');
+    expect(boardPins('n2adr')).toBe(0x7f);
+    expect(boardPins('none')).toBe(0);
+    const rx = [
+      { id: 1, hz: 14.074e6 },
+      { id: 2, hz: 1.84e6 },
+      { id: 3, hz: 21.074e6 },
+    ];
+    expect(cutBy(rx, HPF_CORNER_HZ, 14.35e6)).toEqual([
+      { id: 2, hz: 1.84e6, side: 'below' },
+      { id: 3, hz: 21.074e6, side: 'above' },
+    ]);
+    expect(cutBy(rx, 0, 0)).toEqual([]);
   });
 });

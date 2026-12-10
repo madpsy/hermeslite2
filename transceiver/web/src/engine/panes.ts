@@ -34,6 +34,26 @@ export interface PaneSpec {
   center: number;
   span: number;
   display?: Display;
+  /** In a window of its own (a receiver's): kept, so a restore opens it again (or, when the browser won't open a
+   * window without a click, leaves it in the main window with its pop-out button). */
+  out?: boolean;
+  /** Where its own window was last (screen pixels): where it opens next time. */
+  win?: WinGeom;
+}
+
+export interface WinGeom {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function cleanWin(v: unknown): WinGeom | undefined {
+  const g = v as Partial<WinGeom> | undefined;
+  if (!g || typeof g !== 'object') return undefined;
+  const ok = (n: unknown, lo: number, hi: number) => typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi;
+  if (!ok(g.x, -20000, 20000) || !ok(g.y, -20000, 20000) || !ok(g.w, 200, 10000) || !ok(g.h, 120, 10000)) return undefined;
+  return { x: Math.round(g.x!), y: Math.round(g.y!), w: Math.round(g.w!), h: Math.round(g.h!) };
 }
 
 const levels = (v: unknown, d: Levels): Levels => {
@@ -78,7 +98,11 @@ export function cleanLayout(v: unknown): Layout | null {
   if (!l || !Array.isArray(l.panes) || l.panes.length === 0 || l.panes.length > MAX_PANES) return null;
   const panes = l.panes
     .filter((p) => p && Number.isInteger(p.key) && p.key > 0 && Number.isFinite(p.center) && Number.isFinite(p.span) && p.span > 0)
-    .map((p) => ({ ...p, ...(p.display ? { display: cleanDisplay(p.display) } : {}) }));
+    .map((p) => {
+      const { out, win, ...rest } = p;
+      const w = cleanWin(win);
+      return { ...rest, ...(p.display ? { display: cleanDisplay(p.display) } : {}), ...(out === true ? { out: true } : {}), ...(w ? { win: w } : {}) };
+    });
   if (!panes.length) return null;
   return { panes, focus: panes.some((p) => p.key === l.focus) ? l.focus : panes[0]!.key };
 }
@@ -107,6 +131,25 @@ export function removePane(l: Layout, key: number): Layout {
   if (l.panes.length <= 1) return l;
   const panes = l.panes.filter((p) => p.key !== key);
   return { panes, focus: l.focus === key ? panes[0]!.key : l.focus };
+}
+
+/** A pane into its own window (`out`), or back into the main window; where its window is, if given. */
+export function setOut(l: Layout, key: number, out: boolean, win?: WinGeom): Layout {
+  return {
+    ...l,
+    panes: l.panes.map((p) => {
+      if (p.key !== key) return p;
+      const { out: _o, ...rest } = p;
+      void _o;
+      return { ...rest, ...(out ? { out: true } : {}), ...((win ?? p.win) ? { win: win ?? p.win } : {}) };
+    }),
+  };
+}
+
+/** The receiver a pane pops out with: the selected one if it's in view, else the one nearest the middle; none if the
+ * pane shows none. */
+export function paneReceiver(rxs: RxAt[], selected: number | null, view: Geometry): number | null {
+  return receiverForClick(rxs, selected, view, view.center);
 }
 
 export function setPaneGeometry(l: Layout, key: number, g: Geometry, band?: string | null): Layout {

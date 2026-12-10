@@ -36,9 +36,12 @@ describe('grabAt', () => {
   const b = rx(2, 14_052_000, 100, 2800, false); // px 521..548
 
   it('grabs the nearest edge, the selected receiver first', () => {
-    expect(grabAt(501, f0, hzpp, [a, b], null, 6, false)).toEqual({ kind: 'rxLo', id: 1, offset: 0 });
-    expect(grabAt(527, f0, hzpp, [b, a], null, 6, false)).toEqual({ kind: 'rxHi', id: 1, offset: 0 });
-    expect(grabAt(547, f0, hzpp, [a, b], null, 6, false)).toEqual({ kind: 'rxHi', id: 2, offset: 0 });
+    expect(grabAt(501, f0, hzpp, [a, b], null, 6, false)).toMatchObject({ kind: 'rxLo', id: 1 });
+    expect(grabAt(527, f0, hzpp, [b, a], null, 6, false)).toMatchObject({ kind: 'rxHi', id: 1 });
+    expect(grabAt(547, f0, hzpp, [a, b], null, 6, false)).toMatchObject({ kind: 'rxHi', id: 2 });
+    // (held where it was grabbed: the pointer's distance from the edge, from the pixel's centre)
+    const g = grabAt(501, f0, hzpp, [a, b], null, 6, false)!;
+    expect('offset' in g ? g.offset : NaN).toBe(f0 + 500.5 * hzpp - a.lo);
   });
   it('grabs the selected passband to tune it, keeping where it was held', () => {
     const g = grabAt(515, f0, hzpp, [a], null, 6, false);

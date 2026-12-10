@@ -68,6 +68,36 @@ describe('panes', () => {
   });
 });
 
+describe('panes in windows of their own', () => {
+  it('keeps out and where the window was; cleans what was saved', () => {
+    let l = panes.defaultLayout();
+    const k = l.panes[0]!.key;
+    l = panes.setOut(l, k, true, { x: 100, y: 50, w: 640, h: 360 });
+    const back = panes.cleanLayout(JSON.parse(JSON.stringify(l)))!;
+    expect(back.panes[0]!.out).toBe(true);
+    expect(back.panes[0]!.win).toEqual({ x: 100, y: 50, w: 640, h: 360 });
+    // docked again: the window's place kept for next time
+    const docked = panes.setOut(back, k, false);
+    expect(docked.panes[0]!.out).toBeUndefined();
+    expect(docked.panes[0]!.win).toEqual({ x: 100, y: 50, w: 640, h: 360 });
+    // nonsense dropped
+    const bad = panes.cleanLayout({ panes: [{ key: 1, center: 14.2e6, span: 200e3, out: 'yes', win: { x: 'a', y: 0, w: 5, h: 5 } }], focus: 1 })!;
+    expect(bad.panes[0]!.out).toBeUndefined();
+    expect(bad.panes[0]!.win).toBeUndefined();
+  });
+  it('pops out with the selected receiver if it shows, else the one nearest the middle', () => {
+    const view = { center: 14.2e6, span: 200e3 };
+    const rxs = [
+      { id: 1, freq: 7.1e6 },
+      { id: 2, freq: 14.15e6 },
+      { id: 3, freq: 14.21e6 },
+    ];
+    expect(panes.paneReceiver(rxs, 2, view)).toBe(2);
+    expect(panes.paneReceiver(rxs, 1, view)).toBe(3);
+    expect(panes.paneReceiver(rxs, null, { center: 3.6e6, span: 200e3 })).toBeNull();
+  });
+});
+
 describe('followTune', () => {
   const view = { center: 14.2e6, span: 100e3 }; // 14.150 .. 14.250
   it('stays while the receiver is well inside', () => {

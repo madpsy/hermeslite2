@@ -1,0 +1,184 @@
+// Callsigns to their DXCC entity (country), from cty.dat (AD1C's country files, www.country-files.com) and a map of
+// its entity names to ISO 3166-1 country codes (for the flags). For every decoder and anything else with a call:
+// `lookup(call)`. The files are fetched once, on first use; until they're in, lookup gives null and `onReady`
+// listeners are told when it can answer.
+
+export interface Entity {
+  /** cty.dat's name for it ("England", "Asiatic Russia"). */
+  name: string;
+  /** Its ISO 3166-1 alpha-2 country code ('' none: Antarctica's bases, international waters...). */
+  iso2: string;
+  /** Its primary prefix ("G", "UA9"). */
+  prefix: string;
+  continent: string;
+  cq: number;
+  itu: number;
+  lat: number;
+  /** East positive (cty.dat's is west positive). */
+  lon: number;
+  /** Hours from UTC. */
+  utc: number;
+  /** A WAE-only entity (cty.dat's '*'). */
+  wae: boolean;
+}
+
+interface Db {
+  exact: Map<string, Entity>;
+  prefix: Map<string, Entity>;
+  longest: number;
+}
+
+let db: Db | null = null;
+let loading: Promise<void> | null = null;
+const ready = new Set<() => void>();
+
+/** Parse cty.dat (with the ISO map, by entity name). */
+export function parse(text: string, iso2: Record<string, string | null> = {}): Db {
+  const out: Db = { exact: new Map(), prefix: new Map(), longest: 0 };
+  // Records: an entity line (8 ':'-separated fields), then its prefixes on following lines to a ';'.
+  const lines = text.replace(/\r/g, '').split('\n');
+  let base: Entity | null = null;
+  let list = '';
+  const flush = () => {
+    if (!base) return;
+    for (const raw of list.split(',')) {
+      let p = raw.trim();
+      const b = base;
+      if (!p) continue;
+      const e: Entity = { ...b };
+      const exact = p.startsWith('=');
+      if (exact) p = p.slice(1);
+      // Overrides: (CQ) [ITU] <lat/lon> {continent} ~UTC offset~
+      p = p.replace(/\((\d+)\)/, (_, v) => ((e.cq = Number(v)), ''));
+      p = p.replace(/\[(\d+)\]/, (_, v) => ((e.itu = Number(v)), ''));
+      p = p.replace(/<([-\d.]+)\/([-\d.]+)>/, (_, a, b) => ((e.lat = Number(a)), (e.lon = -Number(b)), ''));
+      p = p.replace(/\{(\w+)\}/, (_, v) => ((e.continent = v), ''));
+      p = p.replace(/~([-\d.]+)~/, (_, v) => ((e.utc = Number(v)), ''));
+      p = p.trim().toUpperCase();
+      if (!p) continue;
+      if (exact) out.exact.set(p, e);
+      else {
+        out.prefix.set(p, e);
+        if (p.length > out.longest) out.longest = p.length;
+      }
+    }
+    base = null;
+    list = '';
+  };
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    if (!/^\s/.test(line)) {
+      flush();
+      const f = line.split(':');
+      if (f.length < 8) continue;
+      const name = f[0]!.trim();
+      let prefix = f[7]!.trim();
+      const wae = prefix.startsWith('*');
+      if (wae) prefix = prefix.slice(1);
+      base = {
+        name,
+        iso2: iso2[name] ?? '',
+        prefix,
+        continent: f[3]!.trim(),
+        cq: Number(f[1]),
+        itu: Number(f[2]),
+        lat: Number(f[4]),
+        lon: -Number(f[5]),
+        utc: -Number(f[6]),
+        wae,
+      };
+      continue;
+    }
+    list += line;
+    if (line.includes(';')) {
+      list = list.slice(0, list.indexOf(';'));
+      flush();
+    }
+  }
+  flush();
+  return out;
+}
+
+// What follows a '/' that doesn't change the country.
+const SUFFIXES = new Set(['P', 'M', 'MM', 'AM', 'QRP', 'QRPP', 'A', 'B', 'LH', 'LGT', 'J', 'R', 'T', 'X', 'BCN', 'PM']);
+
+/** The part of a call that names its country: "K1ABC" from "K1ABC/P", "PJ4" from "PJ4/K1ABC" or "K1ABC/PJ4". */
+export function countryPart(call: string): string {
+  const c = call.replace(/[<>]/g, '').trim().toUpperCase();
+  const parts = c.split('/').filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? '';
+  const first = parts[0]!;
+  const keep = parts.filter((p) => !SUFFIXES.has(p) && !/^\d$/.test(p));
+  if (keep.length === 0) return first;
+  if (keep.length === 1) return keep[0]!;
+  // A prefix and a call: the shorter (the prefix), the first when they're as long.
+  return keep.reduce((a, b) => (b.length < a.length ? b : a));
+}
+
+/** The entity of a call in a parsed table, or null. */
+export function find(d: Db, call: string): Entity | null {
+  const c = call.replace(/[<>]/g, '').trim().toUpperCase();
+  if (!c || c === '...') return null;
+  const ex = d.exact.get(c);
+  if (ex) return ex;
+  const p = countryPart(c);
+  const ex2 = d.exact.get(p);
+  if (ex2) return ex2;
+  for (let i = Math.min(p.length, d.longest); i > 0; i--) {
+    const e = d.prefix.get(p.slice(0, i));
+    if (e) return e;
+  }
+  return null;
+}
+
+function load(): Promise<void> {
+  loading ??= (async () => {
+    try {
+      const [t, m] = await Promise.all([
+        // (a path the server doesn't have gives the page itself: not a table)
+        fetch('cty/cty.dat').then(async (r) => {
+          const t = r.ok ? await r.text() : '';
+          if (!t || t.trimStart().startsWith('<')) throw new Error('no cty.dat');
+          return t;
+        }),
+        fetch('cty/cty_iso2_map.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+      ]);
+      db = parse(t, m as Record<string, string | null>);
+      for (const f of ready) f();
+    } catch {
+      loading = null; // (tried again on the next lookup)
+    }
+  })();
+  return loading;
+}
+
+/** The DXCC entity of a call, or null (unknown, or the table not in yet: see `onReady`). */
+export function lookup(call: string): Entity | null {
+  if (!db) {
+    void load();
+    return null;
+  }
+  return find(db, call);
+}
+
+/** Called once the table is in (at once if it already is); gives a function that stops it. */
+export function onReady(f: () => void): () => void {
+  if (db) f();
+  else {
+    ready.add(f);
+    void load();
+  }
+  return () => ready.delete(f);
+}
+
+/** A country code as its flag (a pair of regional indicators; drawn by the Twemoji flags font where the system has
+ * no flags, as on Windows), or ''. */
+export function flag(iso2: string): string {
+  if (!/^[A-Za-z]{2}$/.test(iso2)) return '';
+  return String.fromCodePoint(...[...iso2.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+}
+
+/** Use a table directly (tests). */
+export function setTable(d: Db | null): void {
+  db = d;
+}

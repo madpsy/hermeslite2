@@ -1,5 +1,7 @@
-// The waterfall: a ring of past lines in a float texture, each row with its own frequency geometry, so panning and
-// zooming redraw the history at the new geometry at once (the server's lines catch up within a line period).
+// The waterfall: a ring of past lines in a float texture, each row with its own frequency geometry and width, so
+// panning, zooming and resizing redraw the history at the new geometry at once (the server's lines catch up within a
+// line period). The texture is as wide as the widest line yet; when a wider one comes it grows, the history copied
+// over (a copy is kept here for that), so a resize never loses it.
 
 const ROWS = 1024;
 
@@ -14,11 +16,11 @@ precision highp int;
 in vec2 v;
 out vec4 o;
 uniform sampler2D lines;   // R16F, width x ROWS: dB
-uniform sampler2D geom;    // RGBA32F, 1 x ROWS: first-pixel Hz (hi, lo), Hz per pixel, RBW (0: empty)
+uniform sampler2D geom;    // RGBA32F, 2 x ROWS: first-pixel Hz (hi, lo), Hz per pixel, RBW (0: empty); the row's width
 uniform sampler2D pal;     // RGBA8, 256 x 1
 uniform int head;          // the newest row
 uniform int rows;          // rows filled
-uniform float width;       // the lines' width in pixels
+uniform float width;       // the texture's width in pixels (each row's own may be less)
 uniform vec2 dispF0;       // the display's first pixel centre, Hz (hi, lo)
 uniform float dispHzpp;
 uniform float dispWidth;
@@ -36,7 +38,9 @@ void main() {
   float x = v.x * dispWidth - 0.5;
   float d = (dispF0.x - g.x) + (dispF0.y - g.y) + x * dispHzpp;
   float u = d / g.z;
-  if (u < -0.5 || u > width - 0.5) { o = vec4(nodata, 1.0); return; }
+  float rw = texelFetch(geom, ivec2(1, row), 0).x;
+  if (u < -0.5 || u > rw - 0.5) { o = vec4(nodata, 1.0); return; }
+  u = clamp(u, 0.0, rw - 1.0);
   float db = texture(lines, vec2((u + 0.5) / width, (float(row) + 0.5) / ${ROWS}.0)).r + 10.0 * log(rbw / g.w) / log(10.0);
   float t = clamp((db - range.x) / (range.y - range.x), 0.0, 1.0);
   o = vec4(texture(pal, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb, 1.0);
@@ -54,10 +58,13 @@ export class Waterfall {
   private geom: WebGLTexture;
   private pal: WebGLTexture;
   private u: Record<string, WebGLUniformLocation | null> = {};
+  /** The texture's width: the widest line yet. */
   private width = 0;
   private head = ROWS - 1;
   private rows = 0;
   private half: Uint16Array = new Uint16Array(0);
+  /** The texture's contents (width × ROWS), to carry the history over when it grows. */
+  private hist: Uint16Array = new Uint16Array(0);
 
   /** Give the GL context back (browsers allow only a few at once): a closed pane's. */
   destroy(): void {
@@ -100,7 +107,7 @@ export class Waterfall {
     };
     this.lines = tex(gl.LINEAR);
     this.geom = tex(gl.NEAREST);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, ROWS, 0, gl.RGBA, gl.FLOAT, new Float32Array(ROWS * 4));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 2, ROWS, 0, gl.RGBA, gl.FLOAT, new Float32Array(2 * ROWS * 4));
     this.pal = tex(gl.LINEAR);
   }
 
@@ -114,7 +121,7 @@ export class Waterfall {
     this.rows = 0;
   }
 
-  /** Rows of history it holds (it starts again on a clear or a new line width). */
+  /** Rows of history it holds (it starts again on a clear). */
   get filled(): number {
     return this.rows;
   }
@@ -123,21 +130,29 @@ export class Waterfall {
   push(db: Float32Array, firstPxHz: number, hzPerPx: number, rbw: number): void {
     const gl = this.gl;
     const n = db.length;
-    if (n !== this.width) {
-      this.width = n;
-      this.rows = 0;
-      this.half = new Uint16Array(n);
-      gl.bindTexture(gl.TEXTURE_2D, this.lines);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, n, ROWS, 0, gl.RED, gl.HALF_FLOAT, null);
-    }
+    if (n > this.width) this.grow(n);
+    if (this.half.length !== n) this.half = new Uint16Array(n);
     this.head = (this.head + 1) % ROWS;
     for (let i = 0; i < n; i++) this.half[i] = toHalf(db[i]!);
+    this.hist.set(this.half, this.head * this.width);
     gl.bindTexture(gl.TEXTURE_2D, this.lines);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.head, n, 1, gl.RED, gl.HALF_FLOAT, this.half);
     const [hi, lo] = split(firstPxHz);
     gl.bindTexture(gl.TEXTURE_2D, this.geom);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.head, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array([hi, lo, hzPerPx, rbw]));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.head, 2, 1, gl.RGBA, gl.FLOAT, new Float32Array([hi, lo, hzPerPx, rbw, n, 0, 0, 0]));
     this.rows = Math.min(this.rows + 1, ROWS);
+  }
+
+  /** The texture made wide enough for lines of `n` pixels, the history kept (each row at its own width). */
+  private grow(n: number): void {
+    const gl = this.gl;
+    const w = Math.ceil(n / 256) * 256;
+    const hist = new Uint16Array(w * ROWS);
+    if (this.width > 0) for (let r = 0; r < ROWS; r++) hist.set(this.hist.subarray(r * this.width, (r + 1) * this.width), r * w);
+    this.width = w;
+    this.hist = hist;
+    gl.bindTexture(gl.TEXTURE_2D, this.lines);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, w, ROWS, 0, gl.RED, gl.HALF_FLOAT, hist);
   }
 
   draw(
@@ -150,7 +165,7 @@ export class Waterfall {
   ): void {
     const gl = this.gl;
     const c = this.canvas;
-    const dpr = devicePixelRatio;
+    const dpr = (c.ownerDocument.defaultView ?? window).devicePixelRatio; // (the canvas's window: a pop-out may be on another screen)
     const w = Math.max(1, Math.round(c.clientWidth * dpr));
     const h = Math.max(1, Math.round(c.clientHeight * dpr));
     if (c.width !== w || c.height !== h) {

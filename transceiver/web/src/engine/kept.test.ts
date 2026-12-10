@@ -80,10 +80,13 @@ describe('everything a snapshot holds comes back', () => {
         txRx: 9,
         track: { a: 4, b: 12, offset: 1500 },
         rxGain: { mode: 2, gainDb: 22 },
+        decoders: { 9: { kind: 'ft', opts: { mode: 'ft4', depth: 3 }, lossless: false, shown: true, win: { x: 10, y: 20, w: 600, h: 500 } } },
       },
       77,
     );
     for (const [k, v] of Object.entries(snap)) expect(v, `${k} is empty in the snapshot: give it a value`).not.toBeNull();
+    const dec = snap.receivers[1]!.decoder;
+    expect(dec?.kind === 'ft' && dec.opts.mode).toBe('ft4');
     S.save(s, 'r', snap);
     expect(S.load(s, 'r')).toEqual(snap);
   });

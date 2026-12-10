@@ -175,6 +175,16 @@ fn fade(i: usize, n: usize) -> f32 {
     0.5 * (1.0 + (std::f32::consts::PI * (i + 1) as f32 / n as f32).cos())
 }
 
+/// Corrupt slow-ADC frames stood in for in a row, at most.
+const CORRUPT_MAX: u32 = 3;
+
+/// A frame's slow-ADC readings corrupt: forward, reverse and current all near the top of their 12 bits at once, and
+/// the temperature impossible (over 12 bits, or outside −20..150 °C).
+fn corrupt_adc(h: &Hls1) -> bool {
+    let t = h.temperature_c();
+    h.fwd >= 3800 && h.rev >= 3800 && h.current >= 3800 && !(h.temp <= 4095 && (-20.0..150.0).contains(&t))
+}
+
 /// What to transmit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TxSpec {
@@ -264,6 +274,68 @@ impl Default for TxSpec {
     }
 }
 
+/// A data transmission from an encoder (FT8, FT4, ...): its whole waveform, placed in time. Sample *i* is on the
+/// air at `at` + *i* / 48 kHz: started late, it starts part way in (WSJT-X's "late starts"), never shifted.
+#[derive(Clone, Debug)]
+pub struct DataReq {
+    /// The client's id for it (nonzero).
+    pub id: u32,
+    /// The waveform, 48 kHz, peak 1 (as a test tone at 0 dB: full drive at the chain's nominal level).
+    pub audio: Arc<Vec<f32>>,
+    /// When sample 0 belongs on the air.
+    pub at: Instant,
+    /// The carrier (USB), Hz, for this transmission only: the transmitter's own comes back after.
+    pub freq_hz: f64,
+    /// The audio passband it needs (Hz above the carrier): the chain's filter, and the band-plan check.
+    pub low_hz: f32,
+    pub high_hz: f32,
+    /// Its level, dB from full drive (≤ 0), on top of the drive.
+    pub level_db: f32,
+    /// What it is, for every page's status and the log ("FT8 on B").
+    pub label: String,
+}
+
+/// Where a data transmission is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataState {
+    Queued,
+    /// Keyed ahead of its start (the radio's relays and sequencing), silence going out.
+    Armed,
+    OnAir,
+    Done,
+    Cancelled,
+    Refused,
+    Failed,
+}
+
+impl DataState {
+    pub fn finished(self) -> bool {
+        matches!(self, DataState::Done | DataState::Cancelled | DataState::Refused | DataState::Failed)
+    }
+}
+
+/// A data transmission's state, sent on every change (to `Tx::data_events`) and kept in `TxStatus::data`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataStatus {
+    pub id: u32,
+    pub state: DataState,
+    /// Why it was refused, cancelled or failed.
+    pub reason: String,
+    /// When its first sample is (was) on the air, and its last.
+    pub start: Option<Instant>,
+    pub end: Option<Instant>,
+    pub label: String,
+}
+
+/// Keyed this long before a data transmission's first sample is due on the air.
+pub const DATA_LEAD: Duration = Duration::from_millis(250);
+
+/// How a data transmission's over ends when all of it went out.
+const DATA_SENT: &str = "data sent";
+/// A waveform changed on the air crossfades into the new one over this many samples (10 ms).
+const DATA_FADE: i64 = 480;
+
+
 pub enum TxCmd {
     Config(TxConfig),
     Spec(TxSpec),
@@ -277,12 +349,19 @@ pub enum TxCmd {
     Ppm(f64),
     /// CW: a key edge at the client's time (ms, its own clock); text to send; stop (drop what's queued, key up).
     CwKey { down: bool, client_ms: f64 },
-    CwText(String),
+    /// Text, at a speed (WPM; 0: the set speed).
+    CwText(String, f32),
     CwStop,
     /// Rehearse: the mic (or the test signal) through the chain without keying, for the monitor.
     Rehearse(bool),
     /// Acknowledge a latched protection trip.
     Clear,
+    /// A data transmission: a new one (queued until it's due), or a new waveform for the one with this id (queued:
+    /// replaced; on the air: carried on from the sample it had reached). One at a time: a different id while one is
+    /// on the air is refused.
+    Data(DataReq),
+    /// Drop the data transmission with this id (0: whichever), if queued; `now`: stop it on the air too (faded).
+    DataCancel { id: u32, now: bool },
     /// The TX-time LNA gain (dB, −12..31): the feedback level PureSignal hears; applied at once, keyed or not.
     TxLna(i32),
     /// Tune the antenna tuner: the I/O board's if one is fitted, else an AH-4 on the radio's ATU port (the
@@ -325,8 +404,9 @@ pub struct TxStatus {
     /// Mic audio that didn't arrive in time (silence sent), samples, this over.
     pub starved: u64,
     pub filter_oc: u8,
-    /// The receive OC code (command 0x00) written.
+    /// The receive OC code (command 0x00) written, and what its filters let through (Hz: below and above cut).
     pub rx_oc: u8,
+    pub rx_pass: (f64, f64),
     /// The ATU: tuning now, and what the last tune came to.
     pub atu_busy: bool,
     /// The TX-time LNA gain written (dB).
@@ -338,6 +418,8 @@ pub struct TxStatus {
     pub io: Option<ioboard::IoStatus>,
     /// CW: characters of text still to send.
     pub cw_pending: u32,
+    /// The data transmission in hand (queued or on the air), or the last one, as it ended.
+    pub data: Option<DataStatus>,
     pub rehearse: bool,
 }
 
@@ -347,10 +429,28 @@ pub struct Tx {
     pub notify: Arc<Notify>,
     /// Where the processed TX audio goes (48 kHz mono, 20 ms blocks), if anyone listens: the TX monitor.
     pub monitor: Monitor,
+    /// Where data transmissions' changes go: every session listening (each keeps those it asked for).
+    pub data_events: DataEvents,
     pub pd: Arc<Pd>,
 }
 
 pub type Monitor = Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<f32>>>>>;
+pub type DataEvents = Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<DataStatus>>>>;
+
+/// The data transmission in hand.
+struct DataRun {
+    req: DataReq,
+    state: DataState,
+    /// The next sample of the waveform to go into the chain (negative: silence before it).
+    pos: i64,
+    /// Stop it (on the air: faded), and why.
+    cancel: Option<String>,
+    /// The transmitter's own spec while this one has it (the carrier and mode it had).
+    saved: Option<TxSpec>,
+    start: Option<Instant>,
+    /// The waveform it was changed from on the air, and where the crossfade out of it starts.
+    fade: Option<(Arc<Vec<f32>>, i64)>,
+}
 
 /// PureSignal's correction, shared with whoever learns it: the table applied to the outgoing I/Q, and the I/Q as
 /// sent (after it) for the learning to compare with what the receiver heard.
@@ -392,7 +492,8 @@ struct CwOver {
     last_up: u64,
     /// Sample index = client ms × 48 + offset (set by the first key event; moves later, never earlier).
     offset: Option<f64>,
-    text: VecDeque<char>,
+    /// Text not yet scheduled, each character with its speed (0: the set speed).
+    text: VecDeque<(char, f32)>,
     /// The sample after the last scheduled text element and its gap.
     next_free: u64,
 }
@@ -432,6 +533,8 @@ struct State {
     trace_at: Instant,
     temp_jump: u32,
     bad_logged: u32,
+    /// Corrupt slow-ADC readings in a row (each standing in for the last good ones; see `corrupt_adc`).
+    corrupt_run: u32,
     dgram: Vec<u8>,
     pairs: Vec<(i16, i16)>,
     written_spec: Option<(f64, u8, u8, bool, bool)>,
@@ -464,6 +567,9 @@ struct State {
     /// Rehearsing, and the test signal's pace while rehearsing (start, samples made).
     rehearse: bool,
     reh_gen: Option<(Instant, u64)>,
+    /// The data transmission in hand, and who hears of its changes.
+    data: Option<DataRun>,
+    data_events: DataEvents,
 }
 
 /// The monitor's demodulator: the chain's I/Q (upper sideband at + frequencies) back to audio.
@@ -522,10 +628,10 @@ fn xvtr<'a>(cfg: &'a TxConfig, s: &TxSpec) -> Option<&'a Transverter> {
     cfg.transverters.iter().find(|x| x.name == name && x.covers(s.freq_hz, s.freq_hz))
 }
 
-/// The transmit pins: a transverter's own, else the band's (None: the filter board has no low-pass for it).
+/// The transmit pins: the board's low-pass for the frequency, the rest a transverter's own, else the band's (None:
+/// the filter board has no low-pass for it).
 fn tx_oc(cfg: &TxConfig, s: &TxSpec) -> Option<u8> {
-    let f = oc::tx_code(cfg.filter_board, &cfg.oc, s.freq_hz)?;
-    Some(xvtr(cfg, s).map_or(f, |x| x.tx_oc))
+    oc::tx_code(cfg.filter_board, &cfg.oc, s.freq_hz, xvtr(cfg, s).map(|x| x.tx_oc))
 }
 
 /// An ATU tune under way.
@@ -559,6 +665,7 @@ pub(crate) fn start(
     let status = Arc::new(Mutex::new(TxStatus { tx_lna_db: TX_LNA_DB, ..Default::default() }));
     let notify = Arc::new(Notify::new());
     let monitor: Monitor = Arc::new(Mutex::new(None));
+    let data_events: DataEvents = Arc::new(Mutex::new(Vec::new()));
     let pd = Arc::new(Pd::default());
     let spec = TxSpec::default();
     let mut st = State {
@@ -593,6 +700,7 @@ pub(crate) fn start(
         trace_at: Instant::now(),
         temp_jump: 0,
         bad_logged: 0,
+        corrupt_run: 0,
         dgram: Vec::with_capacity(1_500),
         pairs: Vec::with_capacity(360),
         written_spec: None,
@@ -615,9 +723,11 @@ pub(crate) fn start(
         tx_lna: TX_LNA_DB,
         io_written: None,
         atu: None,
+        data: None,
+        data_events: data_events.clone(),
     };
     let t = std::thread::Builder::new().name("hl2-tx".into()).spawn(move || st.run(crx, hls))?;
-    Ok((Tx { cmd: ctx, status, notify, monitor, pd }, t))
+    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, pd }, t))
 }
 
 impl State {
@@ -634,6 +744,8 @@ impl State {
             }
             let now = Instant::now();
             self.generate(now);
+            self.data_step(now);
+            self.data_feed();
             self.rehearse_test(now);
             self.cw_schedule();
             self.pace(now);
@@ -653,13 +765,27 @@ impl State {
     }
 
     fn command(&mut self, c: TxCmd) {
+        // The operator wins: PTT, tune, the key or CW text, or the tuner, stops a data transmission (queued or on the
+        // air); the operator's own then starts once the transmitter is free (PTT, pressed again).
+        let operator = matches!(c, TxCmd::Ptt(true) | TxCmd::Tune(true) | TxCmd::CwKey { down: true, .. } | TxCmd::CwText(..) | TxCmd::Atu(true));
+        if operator && self.data.is_some() {
+            self.data_cancel(0, true, "the operator (PTT, tune or the key)");
+        }
         match c {
             TxCmd::Config(c) => {
                 self.cfg = c;
                 self.written_spec = None;
                 self.write_spec();
             }
+            // (a data transmission has the transmitter: the change is the one it goes back to)
+            TxCmd::Spec(s) if self.data_keyed() => {
+                if let Some(d) = &mut self.data {
+                    d.saved = Some(s);
+                }
+            }
             TxCmd::Spec(s) => self.set_spec(s),
+            TxCmd::Data(r) => self.data_req(r),
+            TxCmd::DataCancel { id, now } => self.data_cancel(id, now, "cancelled"),
             // (CW: the key starts an over)
             TxCmd::Ptt(true) if self.spec.cw => tracing::info!("PTT ignored: the transmitter is in CW (the key sends)"),
             TxCmd::Ptt(true) => self.key(false),
@@ -680,7 +806,7 @@ impl State {
             }
             TxCmd::Renew => self.last_renew = Instant::now(),
             TxCmd::Audio(a) => {
-                if self.spec.test.is_some() {
+                if self.spec.test.is_some() || self.data_keyed() {
                     return;
                 }
                 if self.rehearsing() {
@@ -718,7 +844,7 @@ impl State {
                 }
             }
             TxCmd::CwKey { down, client_ms } => self.cw_key(down, client_ms),
-            TxCmd::CwText(t) => self.cw_text(&t),
+            TxCmd::CwText(t, wpm) => self.cw_text(&t, wpm),
             TxCmd::CwStop => {
                 if let Phase::Over(o) = &mut self.phase
                     && let Some(c) = &mut o.cw
@@ -776,7 +902,7 @@ impl State {
                 None => format!("{:.4}–{:.4} MHz is outside the bands allowed here", lo / 1e6, hi / 1e6),
             });
         }
-        if oc::tx_code(self.cfg.filter_board, &self.cfg.oc, self.spec.freq_hz).is_none() {
+        if oc::tx_code(self.cfg.filter_board, &self.cfg.oc, self.spec.freq_hz, None).is_none() {
             return Some("no TX filter covers this frequency".into());
         }
         if let Some(f) = self.io.lock().map(|s| s.fault).filter(|&f| f != 0) {
@@ -875,13 +1001,15 @@ impl State {
     /// The receive pins, when what they should be changes (the receivers, the operating frequency, the config).
     /// (Written keyed too: the gateware holds a change to them until key-off.)
     fn write_rx_oc(&mut self) {
-        let code = match xvtr(&self.cfg, &self.spec) {
-            Some(x) => x.rx_oc,
-            None => {
-                let f = self.rx_freqs.lock();
-                oc::rx_code(self.cfg.filter_board, &self.cfg.oc, self.spec.freq_hz, &f)
-            }
+        let code = {
+            let f = self.rx_freqs.lock();
+            oc::rx_code(self.cfg.filter_board, &self.cfg.oc, self.spec.freq_hz, &f, xvtr(&self.cfg, &self.spec).map(|x| x.rx_oc))
         };
+        // (what the receive filters let through: the board can change with the code the same)
+        let pass = oc::rx_passband(self.cfg.filter_board, code);
+        if self.status.lock().rx_pass != pass {
+            self.status.lock().rx_pass = pass;
+        }
         if self.rx_oc == Some(code) {
             return;
         }
@@ -1064,7 +1192,9 @@ impl State {
             let _ = self.writes.send(proto::tx_drive(self.drive4(), self.pa_on()));
         }
         // TX allowed (and faults cleared), loopback as set; tune on with its amplitude.
-        // (behind the band's writes; dropped if an unkey or a cut comes first)
+        // (behind the band's writes; dropped if an unkey or a cut comes first. A new epoch for each key: the burst
+        // waits for this one's acknowledgement, never an earlier key's.)
+        self.gate.epoch.fetch_add(1, Ordering::SeqCst);
         self.gate.on.store(self.ctl(true, true, tune, amp).1, Ordering::SeqCst);
         let _ = self.writes.send((crate::KEY_ON, self.gate.epoch.load(Ordering::SeqCst)));
         self.lpbk_set = self.spec.loopback;
@@ -1142,24 +1272,27 @@ impl State {
         c.edges.push_back((at, down));
     }
 
-    fn cw_text(&mut self, t: &str) {
+    fn cw_text(&mut self, t: &str, wpm: f32) {
         if t.is_empty() || !self.cw_over() {
             return;
         }
         let Phase::Over(o) = &mut self.phase else { return };
-        o.cw.as_mut().unwrap().text.extend(t.chars());
+        let wpm = if wpm > 0.0 { wpm.clamp(5.0, 60.0) } else { 0.0 };
+        o.cw.as_mut().unwrap().text.extend(t.chars().map(|c| (c, wpm)));
     }
 
-    /// Text into key edges, up to half a second ahead of what's sent.
+    /// Text into key edges, up to half a second ahead of what's sent; each run of text at its own speed.
     fn cw_schedule(&mut self) {
-        let wpm = self.spec.cw_cfg.wpm;
+        let set = self.spec.cw_cfg.wpm;
         let lead = self.spec.cw_cfg.lead_ms as u64 * 48;
         let Phase::Over(o) = &mut self.phase else { return };
         let Some(c) = &mut o.cw else { return };
         let now_s = o.index as u64;
         while !c.text.is_empty() && c.next_free < now_s + 24_000 {
             let start = c.next_free.max(now_s + lead).max(c.edges.back().map_or(0, |e| e.0));
-            let t: Vec<char> = c.text.iter().take(64).copied().collect();
+            let w = c.text.front().map_or(0.0, |x| x.1);
+            let wpm = if w > 0.0 { w } else { set };
+            let t: Vec<char> = c.text.iter().take(64).take_while(|x| x.1 == w).map(|x| x.0).collect();
             let (runs, used) = crate::cw::next(&t, wpm);
             c.text.drain(..used);
             let mut s = start;
@@ -1349,12 +1482,31 @@ impl State {
             );
         }
         let scale = 32_767.0 * self.drive_lin();
+        let gate_open = self.gate.open();
+        let data = self.data_keyed();
         let Phase::Over(o) = &mut self.phase else { return };
         let Some(t0) = o.t0 else { return };
-        let elapsed = now.saturating_duration_since(t0).as_secs_f64() - o.trim;
-        if elapsed < 0.0 {
+        // Nothing before the burst's start, nor before the radio has TX allowed (it would drop the burst).
+        if now < t0 || !gate_open {
             return;
         }
+        if o.sent == 0 && now > t0 + Duration::from_millis(20) {
+            // The radio's "on" came late: start from now, not with a rush of what's overdue (its buffer would
+            // overflow). A data transmission keeps its time: what's overdue is skipped, as a late start is.
+            let late = now - t0;
+            tracing::debug!("TX allowed {:.0} ms after the burst's start", late.as_secs_f64() * 1e3);
+            o.t0 = Some(now);
+            if data {
+                let mut k = (late.as_secs_f64() * 48_000.0) as usize;
+                let from_iq = k.min(self.iq.len());
+                self.iq.drain(..from_iq);
+                k -= from_iq;
+                let from_mic = k.min(self.mic.len());
+                self.mic.drain(..from_mic);
+            }
+        }
+        let Some(t0) = o.t0 else { return };
+        let elapsed = now.saturating_duration_since(t0).as_secs_f64() - o.trim;
         let due = (elapsed * 48_000.0) as u64 + 360;
         if o.cw.is_some() {
             let hang = self.spec.cw_cfg.hang_ms as u64 * 48;
@@ -1436,7 +1588,14 @@ impl State {
             }
             if last {
                 self.phase = Phase::Idle;
-                self.ended("PTT released");
+                // (a data transmission stopped early says so: its own state carries the same)
+                let why = match self.data.as_ref().filter(|_| self.data_keyed()).map(|d| d.cancel.as_deref()) {
+                    Some(Some("cancelled")) => "data cancelled".to_string(),
+                    Some(Some(by)) => format!("data stopped by {by}"),
+                    Some(None) => DATA_SENT.to_string(),
+                    None => "PTT released".to_string(),
+                };
+                self.ended(&why);
                 return;
             }
         }
@@ -1469,7 +1628,7 @@ impl State {
         // radio that stopped answering.
         if now.duration_since(start) > HLS_SILENCE && now.duration_since(self.last_hls_at) > HLS_SILENCE {
             self.cut("no status from the radio (its stream stopped?)");
-        } else if !ending && now.duration_since(self.last_renew) > LEASE {
+        } else if !ending && !self.data_keyed() && now.duration_since(self.last_renew) > LEASE {
             self.cut("connection lost (no PTT renewal)");
         } else {
             let limit = if matches!(self.phase, Phase::Tune(_)) { self.cfg.tune_timeout_s } else { self.cfg.timeout_s };
@@ -1520,11 +1679,225 @@ impl State {
         s.tune = false;
         s.reason = Some(why.to_string());
         drop(s);
+        if self.data_keyed() {
+            let d = self.data.as_ref().unwrap();
+            let (state, reason) = match &d.cancel {
+                Some(c) => (DataState::Cancelled, c.clone()),
+                None if why == DATA_SENT => (DataState::Done, String::new()),
+                None => (DataState::Failed, why.to_string()),
+            };
+            self.data_finish(state, reason);
+        }
         self.notify.notify_waiters();
     }
 
+    /// A data transmission has the transmitter (keyed for it).
+    fn data_keyed(&self) -> bool {
+        self.data.as_ref().is_some_and(|d| matches!(d.state, DataState::Armed | DataState::OnAir))
+    }
+
+    /// The data transmission's state to whoever listens, and into the status.
+    fn data_emit(&self, st: DataStatus) {
+        self.status.lock().data = Some(st.clone());
+        self.data_events.lock().retain(|tx| tx.send(st.clone()).is_ok());
+        self.notify.notify_waiters();
+    }
+
+    fn data_status(&self, reason: &str) -> Option<DataStatus> {
+        let d = self.data.as_ref()?;
+        let len = d.req.audio.len() as f64 / 48_000.0;
+        Some(DataStatus {
+            id: d.req.id,
+            state: d.state,
+            reason: reason.into(),
+            start: d.start,
+            end: Some(d.req.at + Duration::from_secs_f64(len)),
+            label: d.req.label.clone(),
+        })
+    }
+
+    /// The data transmission is over (or never started): said so, and the transmitter's own spec back.
+    fn data_finish(&mut self, state: DataState, reason: String) {
+        let Some(d) = &mut self.data else { return };
+        d.state = state;
+        let st = self.data_status(&reason).unwrap();
+        let d = self.data.take().unwrap();
+        if state == DataState::Refused || state == DataState::Failed {
+            tracing::info!("data transmission {}: {:?}: {reason}", d.req.id, state);
+        }
+        if let Some(saved) = d.saved {
+            self.set_spec(saved);
+        }
+        self.data_emit(st);
+    }
+
+    /// A data transmission asked for: queued, or a new waveform for the one in hand.
+    fn data_req(&mut self, r: DataReq) {
+        let refuse = |s: &Self, r: &DataReq, why: &str| {
+            s.data_emit(DataStatus { id: r.id, state: DataState::Refused, reason: why.into(), start: None, end: None, label: r.label.clone() });
+        };
+        let end = r.at + Duration::from_secs_f64(r.audio.len() as f64 / 48_000.0);
+        if Instant::now() + Duration::from_millis(100) >= end {
+            return refuse(self, &r, "too late: its time has passed");
+        }
+        match &mut self.data {
+            Some(d) if d.req.id == r.id => {
+                if d.state == DataState::Queued {
+                    d.req = r;
+                } else {
+                    // (on the air: the new waveform from where the old one had got to; its time never moves. A
+                    // short crossfade into it: cut over mid-cycle, the step would ring in the filter, over full scale.)
+                    let old = std::mem::replace(&mut d.req.audio, r.audio);
+                    d.fade = Some((old, d.pos));
+                }
+                let st = self.data_status("").unwrap();
+                self.data_emit(st);
+            }
+            Some(d) if d.state != DataState::Queued => refuse(self, &r, "another data transmission is on the air"),
+            _ => {
+                if self.data.is_some() {
+                    self.data_finish(DataState::Cancelled, "replaced".into());
+                }
+                self.data = Some(DataRun { req: r, state: DataState::Queued, pos: 0, cancel: None, saved: None, start: None, fade: None });
+                let st = self.data_status("").unwrap();
+                self.data_emit(st);
+            }
+        }
+    }
+
+    /// Stop the data transmission (`id` 0: whichever): dropped if queued; on the air, faded out if `now`.
+    fn data_cancel(&mut self, id: u32, now: bool, why: &str) {
+        let Some(d) = &mut self.data else { return };
+        if id != 0 && d.req.id != id {
+            return;
+        }
+        match d.state {
+            DataState::Queued => self.data_finish(DataState::Cancelled, why.into()),
+            DataState::Armed | DataState::OnAir if now => {
+                d.cancel = Some(why.into());
+                d.pos = d.req.audio.len() as i64;
+                // (what's in the chain goes out, then its tail and the fade: no click)
+                self.unkey();
+            }
+            _ => {}
+        }
+    }
+
+    /// Key for the data transmission when it's due; on the air when its first sample is.
+    fn data_step(&mut self, now: Instant) {
+        let Some(d) = &mut self.data else { return };
+        match d.state {
+            DataState::Queued if now + DATA_LEAD >= d.req.at => {}
+            DataState::Armed => {
+                if d.start.is_some_and(|t| now >= t) {
+                    d.state = DataState::OnAir;
+                    let st = self.data_status("").unwrap();
+                    self.data_emit(st);
+                }
+                return;
+            }
+            _ => return,
+        }
+        if !matches!(self.phase, Phase::Idle) || self.atu.is_some() {
+            return self.data_finish(DataState::Refused, "the transmitter is busy (PTT, tune, CW or the tuner)".into());
+        }
+        // The transmission's own spec: its carrier, USB, the data chain with its passband; the transmitter's back
+        // after it.
+        let at = d.req.at;
+        let saved = self.spec.clone();
+        let mut params = TxParams::data(dsp::tx::TxMode::Usb);
+        params.low_hz = d.req.low_hz;
+        params.high_hz = d.req.high_hz;
+        let spec = TxSpec { freq_hz: d.req.freq_hz, params, cw: false, test: None, ..saved.clone() };
+        d.saved = Some(saved);
+        self.spec = spec;
+        self.chain.configure(self.spec.chain_params());
+        if let Some(r) = self.refusal() {
+            return self.data_finish(DataState::Refused, r);
+        }
+        self.key(false);
+        let Phase::Over(o) = &mut self.phase else {
+            let r = self.status.lock().reason.clone().unwrap_or_else(|| "refused".into());
+            return self.data_finish(DataState::Refused, r);
+        };
+        // Sample j into the chain is on the air (j + the chain's delay + the radio's FIFO) / 48 kHz after t0: the
+        // waveform's sample 0 then belongs at j = (at − t0) × 48 kHz − those; late, j is negative: start part way in.
+        // (t0 a little after now, as a voice over's: the radio must have TX allowed before the burst's first datagram,
+        // or it ignores the burst)
+        let t0 = now + JITTER;
+        o.t0 = Some(t0);
+        let ahead = if at >= t0 { (at - t0).as_secs_f64() } else { -(t0 - at).as_secs_f64() };
+        let lag = self.chain.delay() as f64 + FIFO_TARGET;
+        let d = self.data.as_mut().unwrap();
+        d.pos = -((ahead * 48_000.0 - lag).round() as i64);
+        let first = d.pos.max(0) as f64 / 48_000.0;
+        d.start = Some(d.req.at + Duration::from_secs_f64(first));
+        d.state = DataState::Armed;
+        tracing::info!("data transmission {} keyed at {:.6} MHz, its start {:+.3} s from now", d.req.id, d.req.freq_hz / 1e6, ahead);
+        let st = self.data_status("").unwrap();
+        self.data_emit(st);
+    }
+
+    /// The waveform into the chain, kept 100 ms ahead of what's sent; at its end, unkeyed (the tail and the fade).
+    fn data_feed(&mut self) {
+        if !self.data_keyed() {
+            return;
+        }
+        let Phase::Over(o) = &self.phase else { return };
+        if o.ending {
+            return;
+        }
+        let d = self.data.as_ref().unwrap();
+        let (audio, mut pos, fade) = (d.req.audio.clone(), d.pos, d.fade.clone());
+        let amp = 10f32.powf((d.req.level_db.min(0.0) - 6.0) / 20.0);
+        let len = audio.len() as i64;
+        let at = |a: &[f32], i: i64| if (0..a.len() as i64).contains(&i) { a[i as usize] } else { 0.0 };
+        while self.iq.len() + self.mic.len() < 4_800 && pos < len {
+            for _ in 0..BLOCK {
+                let mut v = at(&audio, pos);
+                if let Some((old, from)) = &fade {
+                    let k = pos - from;
+                    if (0..DATA_FADE).contains(&k) {
+                        let w = 0.5 - 0.5 * (std::f32::consts::PI * k as f32 / DATA_FADE as f32).cos();
+                        v = w * v + (1.0 - w) * at(old, pos);
+                    }
+                }
+                let v = v * amp;
+                self.mic.push_back(v);
+                pos += 1;
+            }
+            self.run_chain();
+        }
+        let d = self.data.as_mut().unwrap();
+        d.pos = pos;
+        if d.fade.as_ref().is_some_and(|(_, from)| pos >= from + DATA_FADE) {
+            d.fade = None;
+        }
+        if pos >= len {
+            self.unkey();
+        }
+    }
+
     /// Status from the radio: pacing trim, power, SWR, temperature, faults.
-    fn hls1(&mut self, h: Hls1) {
+    fn hls1(&mut self, mut h: Hls1) {
+        // A frame whose slow-ADC readings are corrupt (seen at a key-down: forward, reverse and current all at the top
+        // of their range, the temperature impossible, the rest of the frame fine): the last good readings stand in, so
+        // the meters and the protection don't act on it; for at most CORRUPT_MAX frames in a row (a real fault, read
+        // the same again and again, counts).
+        if corrupt_adc(&h) && self.corrupt_run < CORRUPT_MAX {
+            self.corrupt_run += 1;
+            let (f, r, t, c) = self.last_hls.as_ref().map_or((0, 0, 0, 0), |l| (l.fwd, l.rev, l.temp, l.current));
+            if self.bad_logged < 5 {
+                self.bad_logged += 1;
+                tracing::warn!(
+                    "HLS1 slow-ADC readings corrupt (fwd {}, rev {}, current {}, temp raw {}; state {:?}, seq {}): the last good ones used",
+                    h.fwd, h.rev, h.current, h.temp, h.state, h.seq
+                );
+            }
+            (h.fwd, h.rev, h.temp, h.current) = (f, r, t, c);
+        } else if !corrupt_adc(&h) {
+            self.corrupt_run = 0;
+        }
         if self.last_hls.as_ref().is_none_or(|l| l.state != h.state || l.faults != h.faults || l.burst != h.burst) {
             tracing::debug!("HLS1: {:?} burst {} (ours {}) fifo {} faults {:#x} late {} zero-filled {}", h.state, h.burst, self.burst, h.fifo, h.faults, h.late, h.zero_filled);
         }
@@ -1716,6 +2089,34 @@ impl Pep {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn corrupt_slow_adc_frames_are_known() {
+        let f = |fwd, rev, temp, current| Hls1 {
+            seq: 0,
+            burst: 0,
+            fifo: 0,
+            state: TxState::Keyed,
+            atu: 0,
+            faults: 0,
+            tick_now: 0,
+            key_on_tick: 0,
+            key_off_tick: 0,
+            fwd,
+            rev,
+            temp,
+            current,
+            zero_filled: 0,
+            late: 0,
+            inputs: 0,
+        };
+        // (the frame .67 sent at a key-down: 6.9 W, a 267 °C PA)
+        assert!(corrupt_adc(&f(3968, 3935, 3988, 4095)));
+        // A real fault's readings: high power, an open load's reflection, a hot PA; but a possible temperature
+        assert!(!corrupt_adc(&f(3968, 3935, 1500, 4095)));
+        assert!(!corrupt_adc(&f(3968, 200, 3988, 4095)));
+        assert!(!corrupt_adc(&f(1200, 40, 1005, 900)));
+    }
+
+    #[test]
     fn a_config_from_a_file_is_put_in_range() {
         let mut c = TxConfig { swr_trip: f32::NAN, timeout_s: u32::MAX, max_power_w: 50.0, temp_trip_c: 60.0, ..TxConfig::default() };
         c.power_cal.insert("20m".into(), BandCal { meter_db: -30.0, drive_db: 0.0 });
@@ -1748,7 +2149,8 @@ mod tests {
         let cfg = TxConfig { filter_board: FilterBoard::N2adr, transverters: vec![x], ..Default::default() };
         let mut s = TxSpec { freq_hz: 28.2e6, xvtr: Some("2m".into()), ..Default::default() };
         assert_eq!(xvtr(&cfg, &s).map(|x| x.name.as_str()), Some("2m"));
-        assert_eq!(tx_oc(&cfg, &s), Some(0x41));
+        // (the N2ADR board's pins are its own: the low-pass that passes the IF, whatever the transverter's)
+        assert_eq!(tx_oc(&cfg, &s), Some(0x20));
         // Outside its IF, or not named: the band's.
         s.freq_hz = 14.2e6;
         assert!(xvtr(&cfg, &s).is_none());
@@ -1803,6 +2205,28 @@ mod tests {
         burst: u16,
         index: u32,
         keys: Vec<bool>,
+        /// When it arrived, and (I/Q) which of its samples carry a signal.
+        at: Instant,
+        loud: Vec<bool>,
+        /// The radio had TX allowed when it arrived (a real one drops it otherwise).
+        allowed: bool,
+        /// (I/Q) its largest magnitude.
+        peak: f32,
+    }
+
+    /// The fake radio's ports: one test at a time.
+    static FAKE_PORTS: Mutex<()> = Mutex::new(());
+
+    /// The fake radio's data and command ports (the last test's fake lets go of them within ~100 ms of its end).
+    fn fake_ports() -> (UdpSocket, UdpSocket) {
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            match (UdpSocket::bind("127.0.0.1:1024"), UdpSocket::bind("127.0.0.1:1025")) {
+                (Ok(d), Ok(c)) => return (d, c),
+                _ if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                _ => panic!("ports 1024 and 1025 free for the fake radio"),
+            }
+        }
     }
 
     struct Fake {
@@ -1837,6 +2261,24 @@ mod tests {
         let dgrams = Arc::new(Mutex::new(Vec::new()));
         let answering = Arc::new(AtomicBool::new(true));
         let (d2, a2) = (dgrams.clone(), answering.clone());
+        // The radio's acknowledgement of each "on", 5 ms after the key (as the command thread would get it).
+        let g2 = gate.clone();
+        std::thread::spawn(move || {
+            let mut seen = u32::MAX;
+            loop {
+                let e = g2.epoch.load(Ordering::SeqCst);
+                if e != seen {
+                    seen = e;
+                    std::thread::sleep(Duration::from_millis(5));
+                    g2.acked.store(e.wrapping_add(1), Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                if Arc::strong_count(&g2) == 1 {
+                    return;
+                }
+            }
+        });
+        let g3 = gate.clone();
         data.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
         std::thread::spawn(move || {
             let mut buf = [0u8; 2048];
@@ -1855,6 +2297,22 @@ mod tests {
                             burst: u16::from_le_bytes([d[22], d[23]]),
                             index: u32::from_le_bytes(d[8..12].try_into().unwrap()),
                             keys: (0..ns).map(|k| d[24 + 4 * k] & 1 == 1).collect(),
+                            at: Instant::now(),
+                            allowed: g3.open(),
+                            peak: (0..ns)
+                                .map(|k| {
+                                    let i = i16::from_le_bytes([d[24 + 4 * k], d[25 + 4 * k]]) as f32;
+                                    let q = i16::from_le_bytes([d[26 + 4 * k], d[27 + 4 * k]]) as f32;
+                                    i.hypot(q)
+                                })
+                                .fold(0.0, f32::max),
+                            loud: (0..ns)
+                                .map(|k| {
+                                    let i = i16::from_le_bytes([d[24 + 4 * k], d[25 + 4 * k]]) as i32;
+                                    let q = i16::from_le_bytes([d[26 + 4 * k], d[27 + 4 * k]]) as i32;
+                                    i.abs() + q.abs() > 300
+                                })
+                                .collect(),
                         };
                         burst = g.burst;
                         keyed = g.flags & (proto::hlt1::LAST | proto::hlt1::ABORT) == 0;
@@ -1922,8 +2380,8 @@ mod tests {
 
     #[test]
     fn transmitter_with_a_fake_radio() {
-        let data = UdpSocket::bind("127.0.0.1:1024").expect("port 1024 free for the fake radio");
-        let _cmd = UdpSocket::bind("127.0.0.1:1025").expect("port 1025 free for the fake radio");
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
         let f = fake(data);
         let status = || f.tx.status.lock().clone();
 
@@ -1939,7 +2397,7 @@ mod tests {
 
         // CW text: "E E" at 20 wpm: dit, 7 dits up, dit, then the break-in delay and the burst's end.
         f.tx.cmd.send(TxCmd::Spec(cw_spec())).unwrap();
-        f.tx.cmd.send(TxCmd::CwText("E E".into())).unwrap();
+        f.tx.cmd.send(TxCmd::CwText("E E".into(), 0.0)).unwrap();
         f.renew_for(Duration::from_millis(1_400));
         let runs = f.key_runs();
         let downs: Vec<usize> = runs.iter().filter(|r| r.0).map(|r| r.1).collect();
@@ -1953,6 +2411,12 @@ mod tests {
             assert!(g.windows(2).all(|w| w[0].burst != w[1].burst || w[1].index == w[0].index + 360));
         }
         assert!(!status().ptt);
+
+        // Text at its own speed (the set speed is 20 wpm): "E" at 40 wpm is a dit of 1,440 samples.
+        f.tx.cmd.send(TxCmd::CwText("E".into(), 40.0)).unwrap();
+        f.renew_for(Duration::from_millis(1_000));
+        let downs: Vec<usize> = f.key_runs().iter().filter(|r| r.0).map(|r| r.1).collect();
+        assert_eq!(downs, vec![1_440]);
 
         // A straight key: edges 100 ms apart on the client's clock are 4,800 samples apart on air, whatever the
         // network did to them on the way (the lead absorbs it).
@@ -2068,5 +2532,152 @@ mod tests {
         f.renew_for(Duration::from_millis(400));
         let w: Vec<Write> = f.w34();
         assert!(w.last().is_some_and(|w| w.1 & 1 << 3 == 0), "loopback cleared after the over: {w:x?}");
+    }
+
+    /// A tone of `secs` at 48 kHz, peak 1.
+    fn tone(secs: f64) -> Arc<Vec<f32>> {
+        Arc::new((0..(secs * 48_000.0) as usize).map(|i| (i as f32 * 1_500.0 / 48_000.0 * std::f32::consts::TAU).sin()).collect())
+    }
+
+    fn data_req(id: u32, audio: Arc<Vec<f32>>, at: Instant) -> DataReq {
+        DataReq { id, audio, at, freq_hz: 14.074e6, low_hz: 100.0, high_hz: 3_000.0, level_db: -6.0, label: "test".into() }
+    }
+
+    /// The data transmissions' events, as the session that asked would get them.
+    fn events(f: &Fake) -> tokio::sync::mpsc::UnboundedReceiver<DataStatus> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        f.tx.data_events.lock().push(tx);
+        rx
+    }
+
+    /// Wait for the transmission `id` to reach `state` (within `secs`), every event on the way.
+    fn wait_for(rx: &mut tokio::sync::mpsc::UnboundedReceiver<DataStatus>, id: u32, state: DataState, secs: f64) -> Vec<DataStatus> {
+        let end = Instant::now() + Duration::from_secs_f64(secs);
+        let mut seen = Vec::new();
+        while Instant::now() < end {
+            match rx.try_recv() {
+                Ok(e) => {
+                    let done = e.id == id && e.state == state;
+                    seen.push(e);
+                    if done {
+                        return seen;
+                    }
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        panic!("{id} never got to {state:?}: {seen:?}");
+    }
+
+    /// The sample (of the last burst) where the signal starts: when it was sent.
+    fn first_loud(f: &Fake) -> Option<Instant> {
+        let g = f.dgrams.lock();
+        let b = g.last()?.burst;
+        g.iter().filter(|d| d.burst == b).find_map(|d| d.loud.iter().position(|&l| l).map(|k| d.at + Duration::from_secs_f64(k as f64 / 48_000.0)))
+    }
+
+    #[test]
+    fn data_transmissions_with_a_fake_radio() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        let status = || f.tx.status.lock().clone();
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
+
+        // On time: queued, keyed DATA_LEAD ahead, its signal on the air at its time (sent the radio's FIFO ahead of
+        // it), done with no lease renewals; the transmitter's own frequency back afterwards.
+        let at = Instant::now() + Duration::from_millis(600);
+        f.tx.cmd.send(TxCmd::Data(data_req(1, tone(1.0), at))).unwrap();
+        let seen = wait_for(&mut ev, 1, DataState::Done, 3.0);
+        let states: Vec<DataState> = seen.iter().map(|e| e.state).collect();
+        assert_eq!(states, [DataState::Queued, DataState::Armed, DataState::OnAir, DataState::Done]);
+        {
+            // (a burst the radio takes: a new number, starting at sample 0, its samples in order with no gaps)
+            let g = f.dgrams.lock();
+            let b = g.last().unwrap().burst;
+            let mine: Vec<&Dgram> = g.iter().filter(|d| d.burst == b).collect();
+            assert_eq!(mine[0].index, 0, "the burst's first datagram");
+            assert!(mine.iter().all(|d| d.allowed), "every datagram after the radio allowed TX");
+            assert!(mine.windows(2).all(|w| w[1].index == w[0].index + w[0].keys.len() as u32), "in order, no gaps");
+            assert!(g.iter().rev().skip(mine.len()).all(|d| d.burst != b), "a new burst number");
+        }
+        let sent = first_loud(&f).expect("a signal");
+        let on_air = sent + Duration::from_secs_f64(FIFO_TARGET / 48_000.0);
+        let err_ms = if on_air >= at { (on_air - at).as_secs_f64() } else { -(at - on_air).as_secs_f64() } * 1e3;
+        assert!(err_ms.abs() < 15.0, "on the air {err_ms:+.1} ms from its time");
+        assert!(!status().ptt && f.tx.status.lock().data.as_ref().unwrap().state == DataState::Done);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.tx.status.lock().reason.as_deref(), Some(DATA_SENT));
+
+        // Late (its start 1 s ago): started part way in, so the over is about 1 s shorter than the waveform.
+        let at = Instant::now() - Duration::from_secs(1);
+        f.tx.cmd.send(TxCmd::Data(data_req(2, tone(2.0), at))).unwrap();
+        wait_for(&mut ev, 2, DataState::Done, 3.0);
+        let g = f.dgrams.lock();
+        let b = g.last().unwrap().burst;
+        let loud: usize = g.iter().filter(|d| d.burst == b).map(|d| d.loud.iter().filter(|&&l| l).count()).sum();
+        drop(g);
+        assert!((40_000..56_000).contains(&loud), "{loud} samples of signal");
+
+        // Too late (all of it in the past): refused.
+        f.tx.cmd.send(TxCmd::Data(data_req(3, tone(0.5), Instant::now() - Duration::from_secs(2)))).unwrap();
+        let e = wait_for(&mut ev, 3, DataState::Refused, 1.0);
+        assert!(e.last().unwrap().reason.contains("too late"));
+
+        // Replaced while queued: the new one goes; a second id while one is on the air is refused; cancelled now: faded
+        // off at once.
+        let at = Instant::now() + Duration::from_millis(400);
+        f.tx.cmd.send(TxCmd::Data(data_req(4, tone(5.0), at))).unwrap();
+        f.tx.cmd.send(TxCmd::Data(data_req(5, tone(5.0), at))).unwrap();
+        let e = wait_for(&mut ev, 4, DataState::Cancelled, 1.0);
+        assert_eq!(e.last().unwrap().reason, "replaced");
+        wait_for(&mut ev, 5, DataState::OnAir, 1.5);
+        f.tx.cmd.send(TxCmd::Data(data_req(6, tone(1.0), Instant::now()))).unwrap();
+        let e = wait_for(&mut ev, 6, DataState::Refused, 1.0);
+        assert!(e.last().unwrap().reason.contains("another"));
+        let t = Instant::now();
+        f.tx.cmd.send(TxCmd::DataCancel { id: 5, now: true }).unwrap();
+        wait_for(&mut ev, 5, DataState::Cancelled, 1.0);
+        assert!(t.elapsed() < Duration::from_millis(400), "{:?} to stop", t.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(f.tx.status.lock().reason.as_deref(), Some("data cancelled"));
+
+        // The operator wins: PTT while one's on the air stops it.
+        f.tx.cmd.send(TxCmd::Data(data_req(7, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 7, DataState::OnAir, 1.5);
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        let e = wait_for(&mut ev, 7, DataState::Cancelled, 1.0);
+        assert!(e.last().unwrap().reason.contains("operator"));
+
+        // A spec sent while one has the transmitter waits for it (taken as the one it goes back to: it ends normally).
+        std::thread::sleep(Duration::from_millis(300));
+        f.tx.cmd.send(TxCmd::Data(data_req(8, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 8, DataState::OnAir, 1.5);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 3.6e6, ..TxSpec::default() })).unwrap();
+        wait_for(&mut ev, 8, DataState::Done, 2.0);
+
+        // Changed on the air (to the same tone, the other way up: the worst step): crossfaded, never above its level.
+        std::thread::sleep(Duration::from_millis(300));
+        let at = Instant::now() + Duration::from_millis(300);
+        f.tx.cmd.send(TxCmd::Data(data_req(9, tone(1.2), at))).unwrap();
+        wait_for(&mut ev, 9, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(300));
+        let flipped = Arc::new(tone(1.2).iter().map(|v| -v).collect::<Vec<f32>>());
+        f.tx.cmd.send(TxCmd::Data(data_req(9, flipped, at))).unwrap();
+        wait_for(&mut ev, 9, DataState::Done, 2.0);
+        {
+            let g = f.dgrams.lock();
+            let b = g.last().unwrap().burst;
+            // (from 50 ms in to 50 ms before its end: the test's tone starts and stops abruptly, and rings in the
+            // filter there; a real waveform's ends are ramped)
+            let mut peaks: Vec<f32> = g.iter().filter(|d| d.burst == b).map(|d| d.peak).skip_while(|&p| p == 0.0).skip(7).collect();
+            peaks.truncate(peaks.iter().rposition(|&p| p > 1_000.0).unwrap_or(0).saturating_sub(7));
+            let steady = peaks[2];
+            let most = peaks.iter().copied().fold(0.0, f32::max);
+            assert!(most <= steady * 1.02, "peak {most:.0} against {steady:.0} steady");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = f.tx.cmd.send(TxCmd::Stop);
     }
 }

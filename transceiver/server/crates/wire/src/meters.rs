@@ -64,6 +64,7 @@ pub mod audio {
     /// The same layout on /ws/tx: the TX monitor's processed audio.
     pub const TYPE_TX_MONITOR: u8 = 0x22;
     pub const HLEN: usize = 16;
+    pub const HLEN_UTC: usize = 24;
     pub const CODEC_PCM: u8 = 0;
     pub const CODEC_OPUS: u8 = 1;
     pub const FLAG_DISCONTINUITY: u8 = 1;
@@ -88,5 +89,15 @@ pub mod audio {
         out.extend_from_slice(&tick.to_le_bytes()[..6]);
         out.push(rate_code(rate));
         out.push((channels & 15) | if codec == CODEC_OPUS { 1 << 4 } else { 0 });
+    }
+
+    /// The header with its UTC stamp (receive audio, server to client): `hlen` 24, bytes 16–23 the time of the first
+    /// sample the payload represents at the antenna, ns since the Unix epoch (i64; 0: unknown). A reader goes by
+    /// `hlen`, so one that knows only the 16 bytes skips the stamp.
+    #[allow(clippy::too_many_arguments)]
+    pub fn header_utc(out: &mut Vec<u8>, receiver: u16, seq: u16, codec: u8, flags: u8, tick: u64, rate: u32, channels: u8, utc_ns: i64) {
+        header(out, receiver, seq, codec, flags, tick, rate, channels);
+        out[1] = HLEN_UTC as u8;
+        out.extend_from_slice(&utc_ns.to_le_bytes());
     }
 }

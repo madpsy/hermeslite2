@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from 'react';
 import type { Saved } from '../engine/kv';
+import { cleanCall, cleanLocator } from '../engine/station';
 
 export interface Info {
   /** How this client gets in: local (open), token (signs in), listen (remote; the server allows listening only). */
@@ -22,7 +23,29 @@ interface Listed {
   bytes: number;
   radio: string | null;
   clients: number;
+  /** Its station ("" where not set yet: the page asks for them when it opens). */
+  station: { call: string; locator: string };
 }
+
+/** The station fields, as the session list's forms take them. */
+function StationFields({ call, locator, onCall, onLocator }: { call: string; locator: string; onCall: (v: string) => void; onLocator: (v: string) => void }) {
+  return (
+    <>
+      <input placeholder="Callsign" aria-label="Callsign" maxLength={16} spellCheck={false} autoCapitalize="characters" value={call} onChange={(e) => onCall(cleanCall(e.target.value))} />
+      <input
+        placeholder="Locator"
+        aria-label="Locator"
+        maxLength={8}
+        spellCheck={false}
+        value={locator}
+        className={locator && !cleanLocator(locator) ? 'bad' : ''}
+        onChange={(e) => onLocator(e.target.value.trim())}
+      />
+    </>
+  );
+}
+
+const stationOk = (call: string, locator: string) => call.length >= 3 && cleanLocator(locator) !== '';
 
 const api = async <T,>(url: string, init?: RequestInit): Promise<T> => {
   const r = await fetch(url, { cache: 'no-store', ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
@@ -132,10 +155,12 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
+  const [call, setCall] = useState('');
+  const [locator, setLocator] = useState('');
   const [old] = useState(oldBrowserSettings);
   const hasOld = Object.keys(old).length > 0;
   const [bringOld, setBringOld] = useState(true);
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string; was: string; call: string; locator: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
 
   const refresh = () =>
@@ -176,7 +201,9 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
     setBusy(true);
     setError(null);
     try {
-      const body = copy ? { name: `${copy.name} (copy)`, copy: copy.id } : { name: name.trim(), data: hasOld && bringOld ? old : {} };
+      const body = copy
+        ? { name: `${copy.name} (copy)`, copy: copy.id }
+        : { name: name.trim(), call, locator: cleanLocator(locator), data: hasOld && bringOld ? old : {} };
       const s = await api<Listed>('/api/sessions', { method: 'POST', body: JSON.stringify(body) });
       if (!copy && hasOld && bringOld) forgetOldBrowserSettings();
       if (copy) {
@@ -193,7 +220,13 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
   const rename = async () => {
     if (!renaming) return;
     try {
-      await api(`/api/sessions/${encodeURIComponent(renaming.id)}/name`, { method: 'PUT', body: JSON.stringify({ name: renaming.name }) });
+      if (renaming.name.trim() !== renaming.was) {
+        await api(`/api/sessions/${encodeURIComponent(renaming.id)}/name`, { method: 'PUT', body: JSON.stringify({ name: renaming.name }) });
+      }
+      await api(`/api/sessions/${encodeURIComponent(renaming.id)}/station`, {
+        method: 'PUT',
+        body: JSON.stringify({ call: renaming.call, locator: cleanLocator(renaming.locator) }),
+      });
       setRenaming(null);
       void refresh();
     } catch (e) {
@@ -238,7 +271,8 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                     }}
                   >
                     <input autoFocus maxLength={40} value={renaming.name} aria-label="Session name" onChange={(e) => setRenaming({ ...renaming, name: e.target.value })} onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)} />
-                    <button className="btn on" type="submit">
+                    <StationFields call={renaming.call} locator={renaming.locator} onCall={(v) => setRenaming({ ...renaming, call: v })} onLocator={(v) => setRenaming({ ...renaming, locator: v })} />
+                    <button className="btn on" type="submit" disabled={!renaming.name.trim() || !stationOk(renaming.call, renaming.locator)}>
                       Save
                     </button>
                     <button className="btn" type="button" onClick={() => setRenaming(null)}>
@@ -248,7 +282,16 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                 ) : (
                   <>
                     <button className="sessions-open" disabled={busy} onClick={() => void open(s.id)}>
-                      <span className="sessions-name">{s.name}</span>
+                      <span className="sessions-name">
+                        {s.name}
+                        {s.station.call ? (
+                          <span className="sessions-station">
+                            {s.station.call} · {s.station.locator}
+                          </span>
+                        ) : (
+                          <span className="sessions-station warn-text">no station yet</span>
+                        )}
+                      </span>
                       <span className="sessions-meta">
                         {s.radio ? (
                           <>
@@ -260,8 +303,8 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                       </span>
                     </button>
                     <span className="sessions-tools">
-                      <button className="btn" title="Rename" onClick={() => setRenaming({ id: s.id, name: s.name })}>
-                        Rename
+                      <button className="btn" title="Its name and station (callsign and locator)" onClick={() => setRenaming({ id: s.id, name: s.name, was: s.name, call: s.station.call, locator: s.station.locator })}>
+                        Edit
                       </button>
                       <button className="btn" title="A new session starting from this one" onClick={() => void create(s)}>
                         Copy
@@ -285,13 +328,14 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
           className="sessions-new"
           onSubmit={(e) => {
             e.preventDefault();
-            if (name.trim()) void create();
+            if (name.trim() && stationOk(call, locator)) void create();
           }}
         >
           <label htmlFor="sessions-name">{list && list.length > 0 ? 'Or start a new session' : 'Start your first session'}</label>
           <div>
             <input id="sessions-name" placeholder="A name: yours, or the station’s" maxLength={40} value={name} autoFocus={!list?.length} onChange={(e) => setName(e.target.value)} />
-            <button className="btn on" type="submit" disabled={busy || !name.trim()}>
+            <StationFields call={call} locator={locator} onCall={setCall} onLocator={setLocator} />
+            <button className="btn on" type="submit" disabled={busy || !name.trim() || !stationOk(call, locator)} title="A name, your callsign and your locator">
               Start
             </button>
           </div>

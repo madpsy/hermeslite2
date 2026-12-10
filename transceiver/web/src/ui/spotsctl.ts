@@ -5,7 +5,7 @@ import * as xvtrctl from './xvtrctl';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
 import * as S from '../engine/spots';
-import { loadStation } from '../engine/station';
+import { loadStation, onStation } from '../engine/station';
 import { ReceiverParamsSchema } from '../wire/gen/control_pb';
 import { DEFAULT_WIDTH, passbandFor } from './Receiver';
 import * as tune from './tunectl';
@@ -155,3 +155,12 @@ export function run(): () => void {
     unsub();
   };
 }
+
+// A new call: the cluster logs in again with it.
+let lastCall = '';
+onStation(() => {
+  const c = loadStation().call;
+  if (c === lastCall) return;
+  lastCall = c;
+  if (useStore.getState().spotCfg.cluster) useStore.getState().send({ case: 'cluster', value: clusterConfig() } as never);
+});

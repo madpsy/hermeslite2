@@ -212,6 +212,12 @@ impl Db {
         Self::report("reading a session", r)
     }
 
+    /// One key of a session's state.
+    pub fn session_value(&self, id: &str, key: &str) -> Option<String> {
+        let c = self.c.lock();
+        c.query_row("SELECT value FROM session_kv WHERE session = ?1 AND key = ?2", params![id, key], |r| r.get(0)).ok()
+    }
+
     /// Change a session's state: keys set, keys removed.
     pub fn patch_session(&self, id: &str, set: &BTreeMap<String, String>, del: &[String]) -> Result<(), String> {
         let info = self.session(id).ok_or("no such session")?;

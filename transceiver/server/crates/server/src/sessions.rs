@@ -7,7 +7,10 @@
 //! - `GET /api/sessions`: the list (with the radio each one holds, if any).
 //! - `POST /api/sessions` `{name, data?, copy?}`: a new one (`data`: its state to start with; `copy`: another's).
 //! - `GET /api/sessions/{id}`: `{id, name, data}`. `PATCH` `{set, del}`: changes. `DELETE`: removed.
-//! - `PUT /api/sessions/{id}/name` `{name}`: renamed.
+//! - `PUT /api/sessions/{id}/name` `{name}`: renamed. `PUT …/station` `{call, locator}`: its station changed.
+//!
+//! Every session is a station: its callsign and locator (`station` in the list) are kept in its state under
+//! `STATION_KEY`, as the page writes them; a new one needs both.
 //! - `GET /api/sessions/{id}/blobs/{store}`: `[{key, meta, bytes}]`; `GET|PUT|DELETE …/{store}/{key}` (`PUT`: the
 //!   bytes, with `?meta=` the page's description of them).
 
@@ -34,7 +37,38 @@ fn bad(status: StatusCode, e: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({ "error": e.into() }))).into_response()
 }
 
+/// The session state's key for the station (the page's `engine/station.ts`): `{"call", "locator"}`.
+const STATION_KEY: &str = "hl2trx.station";
+
+/// A session's station, as kept: (call, locator), "" where unset.
+fn station_of(app: &App, id: &str) -> (String, String) {
+    let v: serde_json::Value = app.station.db().session_value(id, STATION_KEY).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    (get("call"), get("locator"))
+}
+
+/// A callsign as the page keeps one (letters, digits, '/', 3–16) and a Maidenhead locator (4, 6 or 8).
+fn valid_station(call: &str, locator: &str) -> Result<(), &'static str> {
+    let call_ok = (3..=16).contains(&call.len()) && call.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '/');
+    if !call_ok {
+        return Err("a callsign is needed (letters, digits and /)");
+    }
+    let l = locator.as_bytes();
+    let pair = |i: usize, lo: u8, hi: u8| l.len() > i + 1 && (lo..=hi).contains(&l[i].to_ascii_uppercase()) && (lo..=hi).contains(&l[i + 1].to_ascii_uppercase());
+    let digits = |i: usize| l.len() > i + 1 && l[i].is_ascii_digit() && l[i + 1].is_ascii_digit();
+    let loc_ok = matches!(l.len(), 4 | 6 | 8) && pair(0, b'A', b'R') && digits(2) && (l.len() < 6 || pair(4, b'A', b'X')) && (l.len() < 8 || digits(6));
+    if !loc_ok {
+        return Err("a locator is needed: 4, 6 or 8 characters (IO91, IO91wm)");
+    }
+    Ok(())
+}
+
+fn station_json(call: &str, locator: &str) -> String {
+    serde_json::json!({ "call": call, "locator": locator }).to_string()
+}
+
 fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
+    let (call, locator) = station_of(app, &s.id);
     let radio = app.station.radios().into_iter().find(|r| r.holder.as_ref().is_some_and(|h| h.user == s.name));
     serde_json::json!({
         "id": s.id,
@@ -45,6 +79,7 @@ fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
         // The radio it holds now, and how many pages are using it.
         "radio": radio.as_ref().map(|r| r.name.clone()),
         "clients": radio.as_ref().and_then(|r| r.holder.as_ref()).map(|h| h.clients).unwrap_or(0),
+        "station": { "call": call, "locator": locator },
     })
 }
 
@@ -60,6 +95,11 @@ pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<So
 #[derive(Deserialize)]
 pub struct Create {
     name: String,
+    /// The station: required for a new session (a copy takes the one it copies, unless given).
+    #[serde(default)]
+    call: String,
+    #[serde(default)]
+    locator: String,
     #[serde(default)]
     data: BTreeMap<String, String>,
     #[serde(default)]
@@ -77,6 +117,14 @@ pub async fn create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<
             Some(d) => data.extend(d),
             None => return bad(StatusCode::NOT_FOUND, "no such session to copy"),
         }
+    }
+    if c.copy.is_none() || !c.call.is_empty() {
+        let call = c.call.trim().to_ascii_uppercase();
+        let locator = c.locator.trim();
+        if let Err(e) = valid_station(&call, locator) {
+            return bad(StatusCode::BAD_REQUEST, e);
+        }
+        data.insert(STATION_KEY.into(), station_json(&call, &format_locator(locator)));
     }
     match db.create_session(&c.name, &data) {
         Ok(s) => {
@@ -258,4 +306,57 @@ pub async fn blob_delete(
         return refused();
     }
     if app.station.db().delete_blob(&id, &store, &key) { StatusCode::NO_CONTENT.into_response() } else { bad(StatusCode::NOT_FOUND, "no such blob") }
+}
+
+/// A locator as the page keeps it: the field and square upper case, the subsquare lower (IO91wm).
+fn format_locator(l: &str) -> String {
+    l.chars().enumerate().map(|(i, c)| if (4..6).contains(&i) { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() }).collect()
+}
+
+#[derive(Deserialize)]
+pub struct StationSet {
+    call: String,
+    locator: String,
+}
+
+/// `PUT /api/sessions/{id}/station` `{call, locator}`: the session's station changed (from the session list; the page
+/// changes it through its state).
+pub async fn set_station(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(st): Json<StationSet>,
+) -> Response {
+    if !allowed(&app, peer, &h) {
+        return refused();
+    }
+    let call = st.call.trim().to_ascii_uppercase();
+    if let Err(e) = valid_station(&call, st.locator.trim()) {
+        return bad(StatusCode::BAD_REQUEST, e);
+    }
+    let set = BTreeMap::from([(STATION_KEY.to_string(), station_json(&call, &format_locator(st.locator.trim())))]);
+    match app.station.db().patch_session(&id, &set, &[]) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if e == "no such session" => bad(StatusCode::NOT_FOUND, e),
+        Err(e) => bad(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_station_needs_a_call_and_a_locator() {
+        assert!(valid_station("M0ABC", "IO91").is_ok());
+        assert!(valid_station("PJ4/K1ABC", "FK52ud").is_ok());
+        assert!(valid_station("G4XYZ", "IO91WM12").is_ok());
+        assert!(valid_station("", "IO91").is_err());
+        assert!(valid_station("M0ABC", "").is_err());
+        assert!(valid_station("M0ABC", "IO9").is_err());
+        assert!(valid_station("M0ABC", "ZZ91").is_err());
+        assert!(valid_station("m0abc", "IO91").is_err(), "upper-cased before it's checked");
+        assert_eq!(format_locator("io91WM"), "IO91wm");
+    }
 }

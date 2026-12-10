@@ -3,6 +3,7 @@
 // the audio keeps its quality (no linear interpolation).
 
 import { AudioSpectrum } from './fft';
+import * as rxtap from './rxtap';
 
 const WORKLET = `
 class Mixer extends AudioWorkletProcessor {
@@ -235,16 +236,18 @@ export class AudioOut {
   watch: number | null = null;
   readonly spectrum = new AudioSpectrum(4096, 48000);
 
-  private play(id: number, data: Float32Array, channels: number, discontinuity: boolean): void {
-    if (!this.node) return;
+  private play(id: number, data: Float32Array, channels: number, discontinuity: boolean, utcMs = NaN): void {
+    rxtap.emit(id, data, channels, discontinuity, utcMs);
+    if (!this.node || !this.running) return;
     if (id === this.watch) this.spectrum.push(data, channels, 0);
     const target = Math.round((this.targetMs / 1000) * 48000);
     this.node.port.postMessage({ type: 'push', id, data, channels, target, discontinuity }, [data.buffer]);
   }
 
   /** One audio message (0x20): header fields and payload. */
-  push(id: number, codec: number, rate: number, channels: number, discontinuity: boolean, payload: Uint8Array): void {
-    if (!this.running) return;
+  push(id: number, codec: number, rate: number, channels: number, discontinuity: boolean, payload: Uint8Array, utcMs = NaN): void {
+    // (decoded while it plays, or while something listens to this receiver: rxtap, speaker or not)
+    if (!this.running && !rxtap.wanted(id)) return;
     let s = this.streams.get(id);
     if (!s || s.rate !== rate || s.channels !== channels) {
       if (s?.opus && s.opus.state !== 'closed') s.opus.close();
@@ -260,7 +263,7 @@ export class AudioOut {
       this.streams.set(id, s);
     }
     if (codec === 1) {
-      this.opus(id, s, channels, discontinuity, payload);
+      this.opus(id, s, channels, discontinuity, payload, utcMs);
       return;
     }
     // PCM s16le, interleaved.
@@ -270,7 +273,7 @@ export class AudioOut {
     if (!s.interp) {
       const out = new Float32Array(n);
       for (let i = 0; i < n; i++) out[i] = dv.getInt16(2 * i, true) / 32768;
-      this.play(id, out, channels, discontinuity);
+      this.play(id, out, channels, discontinuity, utcMs);
       return;
     }
     const chans: Float32Array[] = [];
@@ -282,10 +285,10 @@ export class AudioOut {
     const m = chans[0]!.length;
     const out = new Float32Array(m * channels);
     for (let i = 0; i < m; i++) for (let c = 0; c < channels; c++) out[i * channels + c] = chans[c]![i]!;
-    this.play(id, out, channels, discontinuity);
+    this.play(id, out, channels, discontinuity, utcMs);
   }
 
-  private opus(id: number, s: Stream, channels: number, discontinuity: boolean, payload: Uint8Array): void {
+  private opus(id: number, s: Stream, channels: number, discontinuity: boolean, payload: Uint8Array, utcMs: number): void {
     if (typeof AudioDecoder === 'undefined') return;
     if (!s.opus || s.opus.state === 'closed' || s.opusChannels !== channels) {
       if (s.opus && s.opus.state !== 'closed') s.opus.close();
@@ -304,8 +307,10 @@ export class AudioOut {
             });
             for (let i = 0; i < n; i++) for (let p = 0; p < ch; p++) out[i * ch + p] = planes[p]![i]!;
           }
+          // (a stamped packet's timestamp is its UTC in µs; an unstamped one counts from 0)
+          const utc = a.timestamp > 1e14 ? a.timestamp / 1000 : NaN;
           a.close();
-          this.play(id, out, ch, disc);
+          this.play(id, out, ch, disc, utc);
           disc = false;
         },
         error: (e) => console.warn('Opus decoder', e),
@@ -314,7 +319,8 @@ export class AudioOut {
       s.opusChannels = channels;
     }
     void discontinuity;
-    s.opus.decode(new EncodedAudioChunk({ type: 'key', timestamp: s.ts, data: payload }));
+    const ts = Number.isFinite(utcMs) ? Math.round(utcMs * 1000) : s.ts;
+    s.opus.decode(new EncodedAudioChunk({ type: 'key', timestamp: ts, data: payload }));
     s.ts += 20000;
   }
 }

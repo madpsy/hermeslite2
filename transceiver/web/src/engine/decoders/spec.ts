@@ -1,0 +1,140 @@
+// What a receiver's decoder is: its kind, its options, whether its audio comes lossless, and its window (where it
+// was, whether it was open). Kept with the receiver (engine/kept.ts) and restored with it. One per receiver.
+//
+// A kind says what it decodes from (its rate) and what it can transmit, so the transmit side (plans: slots at a set
+// UTC time for FT8 / FT4; live audio for keyboard modes) can be added without changing what's kept.
+
+import { cleanWin, type WinGeom } from '../panes';
+
+export type FtMode = 'ft8' | 'ft4';
+
+export interface FtOpts {
+  mode: FtMode;
+  /** WSJT-X's decoding depth, 1–3. */
+  depth: number;
+}
+
+export interface WsprOpts {
+  /** WSJT-X's decoding depth for WSPR, 1–3: 1 quick (wsprd -qB), 2 normal (-C 500 -o 4), 3 deep (and -d). */
+  depth: number;
+}
+
+interface Common {
+  /** The receiver's audio uncompressed (PCM at the kind's rate) while this decoder is on it. */
+  lossless: boolean;
+  /** Its window: where it was, and whether it was open (a restore opens it again if the browser lets it). */
+  win?: WinGeom;
+  shown?: boolean;
+}
+
+export type FtSpec = Common & { kind: 'ft'; opts: FtOpts };
+export type WsprSpec = Common & { kind: 'wspr'; opts: WsprOpts };
+/** The CW reader: nothing to choose. */
+export type CwSpec = Common & { kind: 'cw'; opts: Record<string, never> };
+export type DecoderSpec = FtSpec | WsprSpec | CwSpec;
+
+export interface KindInfo {
+  name: string;
+  /** The audio it decodes, Hz (mono). */
+  rate: number;
+  /** What it can transmit (none yet): a whole transmission at a set time, or live audio. */
+  tx: { slots: boolean; live: boolean };
+}
+
+export const KINDS: Record<DecoderSpec['kind'], KindInfo> = {
+  ft: { name: 'FT8 / FT4', rate: 12000, tx: { slots: true, live: false } },
+  wspr: { name: 'WSPR', rate: 12000, tx: { slots: true, live: false } },
+  cw: { name: 'CW', rate: 12000, tx: { slots: false, live: true } },
+};
+
+/** WSPR's period: two minutes, from each even UTC minute. */
+export const WSPR_PERIOD_MS = 120000;
+/** Where WSJT-X decodes a WSPR period: half-symbol step 396 (396 × 3456 samples, 114.05 s). */
+export const WSPR_DECODE_AT = 396 * 3456;
+/** WSJT-X's WSPR dials, Hz (USB): 160 m to 10 m. The signals are 1400–1600 Hz above. */
+export const WSPR_DIALS = [1.8366e6, 3.5686e6, 5.2872e6, 7.0386e6, 10.1387e6, 14.0956e6, 18.1046e6, 21.0946e6, 24.9246e6, 28.1246e6];
+
+/** The WSPR dial the frequency is on (within 500 Hz), if any. */
+export function onWsprDial(hz: number): number | null {
+  return WSPR_DIALS.find((d) => Math.abs(d - hz) <= 500) ?? null;
+}
+
+export const MODE_NAME: Record<FtMode, string> = { ft8: 'FT8', ft4: 'FT4' };
+
+/** A period's length, ms. */
+export const PERIOD_MS: Record<FtMode, number> = { ft8: 15000, ft4: 7500 };
+/** Where in its period WSJT-X decodes, in samples at 12 kHz: FT8 at half-symbol step 50 (14.4 s; its early passes at
+ * 41 and 47 look only at their own first 41 and 47 steps, so they decode the same then), FT4 at 21 (6.05 s). Steps of
+ * 3456 samples (half of symspec's 6912). */
+export const DECODE_AT: Record<FtMode, number> = { ft8: 50 * 3456, ft4: 21 * 3456 };
+
+/** The usual dial frequencies, Hz (USB): 160 m to 10 m, the HL2's range. */
+export const DIALS: Record<FtMode, number[]> = {
+  ft8: [1.84e6, 3.573e6, 5.357e6, 7.074e6, 10.136e6, 14.074e6, 18.1e6, 21.074e6, 24.915e6, 28.074e6],
+  ft4: [3.575e6, 7.0475e6, 10.14e6, 14.08e6, 18.104e6, 21.14e6, 24.919e6, 28.18e6],
+};
+
+/** A dial's band, as a short name: "20 m". */
+export function bandOf(hz: number): string {
+  const m = [160, 80, 60, 40, 30, 20, 17, 15, 12, 10];
+  const lo = [1.8e6, 3.5e6, 5.25e6, 7e6, 10.1e6, 14e6, 18.068e6, 21e6, 24.89e6, 28e6];
+  for (let i = lo.length - 1; i >= 0; i--) if (hz >= lo[i]!) return `${m[i]} m`;
+  return '';
+}
+
+/** The audio the decoder searches (Hz above the dial), and so the passband it wants. */
+export const SEARCH: [number, number] = [100, 3200];
+
+export function ftSpec(mode: FtMode): FtSpec {
+  return { kind: 'ft', opts: { mode, depth: 3 }, lossless: true };
+}
+
+export function wsprSpec(): WsprSpec {
+  return { kind: 'wspr', opts: { depth: 3 }, lossless: true };
+}
+
+export function cwSpec(): CwSpec {
+  return { kind: 'cw', opts: {}, lossless: true };
+}
+
+/** A decoder's mode as the menus name it: 'ft8', 'ft4', 'wspr' or 'cw'. */
+export type AnyMode = FtMode | 'wspr' | 'cw';
+
+export function modeOf(s: DecoderSpec): AnyMode {
+  return s.kind === 'ft' ? s.opts.mode : s.kind;
+}
+
+/** The spec for a mode (a new decoder's). */
+export function specFor(m: AnyMode): DecoderSpec {
+  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : ftSpec(m);
+}
+
+/** What a decoder's name is on a button: FT8, FT4, WSPR, CW. */
+export function label(s: DecoderSpec): string {
+  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : 'CW';
+}
+
+export function clean(v: unknown): DecoderSpec | null {
+  const s = v as Partial<Common & { kind: string; opts: unknown }> | null;
+  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'cw')) return null;
+  const o = (s.opts ?? {}) as Partial<FtOpts>;
+  const depth = Number.isInteger(o.depth) ? Math.max(1, Math.min(3, o.depth as number)) : 3;
+  const win = cleanWin(s.win);
+  const rest = { lossless: s.lossless !== false, ...(win ? { win } : {}), ...(s.shown === true ? { shown: true } : {}) };
+  if (s.kind === 'wspr') return { kind: 'wspr', opts: { depth }, ...rest };
+  if (s.kind === 'cw') return { kind: 'cw', opts: {}, ...rest };
+  const mode: FtMode = o.mode === 'ft4' ? 'ft4' : 'ft8';
+  return { kind: 'ft', opts: { mode, depth }, ...rest };
+}
+
+/** The audio a receiver is subscribed with: the global choice, or PCM at the decoder's rate when it wants it
+ * lossless and the global choice is lossy (a higher PCM rate is kept). */
+export function codecFor(global: string, spec: DecoderSpec | undefined): string {
+  if (!spec?.lossless || global !== 'opus') return global;
+  return `pcm${KINDS[spec.kind].rate / 1000}`;
+}
+
+/** The dial of this mode the frequency is on (within 500 Hz), if any. */
+export function onDial(mode: FtMode, hz: number): number | null {
+  return DIALS[mode].find((d) => Math.abs(d - hz) <= 500) ?? null;
+}

@@ -40,7 +40,8 @@ export function grabAt(x: number, f0: number, hzpp: number, rxs: RxMark[], tx: T
       const dd = Math.abs(px(hz) - x);
       if (dd < d - (r.selected ? 0 : 0.5)) {
         d = dd;
-        best = { kind, id: r.id, offset: 0 };
+        // (the pointer's distance from the edge, kept as it drags: the edge doesn't jump to the pointer)
+        best = { kind, id: r.id, offset: f0 + (x - 0.5) * hzpp - hz };
       }
     }
     if (best) return best;
@@ -262,6 +263,9 @@ export class Panadapter {
   private rbw = 1;
   private dirty = true;
   private raf = 0;
+  /** The window the canvases are in: its frames draw them (a pane in a window of its own keeps drawing while the
+   * main window is hidden), at its pixel ratio. */
+  private win: Window = window;
   private cursorX: number | null = null;
   private drag: { x: number; center: number } | null = null;
   /** Fingers (or pointers) down, by id: their x now. Two make a pinch. */
@@ -277,6 +281,7 @@ export class Panadapter {
     private onCursor: (hz: number | null, db: number | null) => void,
     private ovCanvas: HTMLCanvasElement | null = null,
   ) {
+    this.win = traceCanvas.ownerDocument.defaultView ?? window;
     this.wf = new Waterfall(wfCanvas);
     this.wf.setPalette(palette('inferno'));
     this.trace = traceCanvas.getContext('2d')!;
@@ -304,13 +309,13 @@ export class Panadapter {
         this.dirty = false;
         this.draw();
       }
-      this.raf = requestAnimationFrame(loop);
+      this.raf = this.win.requestAnimationFrame(loop);
     };
-    this.raf = requestAnimationFrame(loop);
+    this.raf = this.win.requestAnimationFrame(loop);
   }
 
   destroy(): void {
-    cancelAnimationFrame(this.raf);
+    this.win.cancelAnimationFrame(this.raf);
     this.wf.destroy();
   }
 
@@ -546,7 +551,7 @@ export class Panadapter {
       // touch's jitter doesn't retune.)
       if (this.grabDown && Math.hypot(e.clientX - this.grabDown.x, e.clientY - this.grabDown.y) < 4) return;
       this.grabDown = null;
-      this.onGrab(g, g.kind === 'rxBody' || g.kind === 'notch' ? hz - g.offset : hz);
+      this.onGrab(g, 'offset' in g ? hz - g.offset : hz);
       this.onCursor(hz, this.dbAt(hz));
       return;
     }
@@ -615,7 +620,7 @@ export class Panadapter {
   }
 
   private fit(c: HTMLCanvasElement, ctx: CanvasRenderingContext2D): [number, number] {
-    const dpr = devicePixelRatio;
+    const dpr = this.win.devicePixelRatio;
     const w = c.clientWidth;
     const h = c.clientHeight;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {

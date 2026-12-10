@@ -1,0 +1,601 @@
+// A decoder's QSOs: WSJT-X's sequencing (ftseq.ts) run on this page's clock, its decodes and the server's data
+// transmissions. One per decoder (receiver), living in the main window beside the decoder, so a QSO goes on with
+// its window closed.
+//
+// The timing is WSJT-X's: a period's decodes come at its decode point (FT8 14.4 s, FT4 6.05 s), are put through the
+// sequencer in order, and the next message is fixed then; my slot's transmission is asked for straight after (the
+// server starts it on the slot, 0.5 s in). With no decodes by a moment after the slot's start, it goes with what it
+// has; a decode that changes the message later changes the rest of the transmission (WSJT-X's restart). Enable Tx
+// can start a transmission up to 75% into my slot (part way, as WSJT-X).
+
+import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, type Decode, type Mod, type SeqSettings, type SeqState } from './ftseq';
+import * as datatx from './datatx';
+import { DataState } from './datatx';
+import * as host from './decoders/host';
+import type { FtDecode, FtInstance } from './decoders/ft';
+import { MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
+import { hhmmss } from './decoders/periods';
+import { loadStation, onStation } from './station';
+import * as grids from './grids';
+import * as qsolog from './qsolog';
+import type { DataTxState } from '../wire/gen/control_pb';
+import * as ticker from './ticker';
+
+// ---------------------------------------------------------------------------------------------------- settings
+
+/** What's kept of a decoder's TX (WSJT-X keeps the same): the flow options and the panel's controls. */
+export interface FtTxSettings {
+  seq: Omit<SeqSettings, 'mode' | 'txFirstFrozen'>;
+  txFreq: number;
+  rxFreq: number;
+  txFirst: boolean;
+  /** The data's level, dB (≤ 0) under the transmitter's drive. */
+  levelDb: number;
+}
+
+const { mode: _m, ...SEQ_DEFAULTS } = DEFAULT_SETTINGS;
+export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0 };
+
+const KEY = 'hl2trx.ftTx';
+
+function cleanSeq(v: unknown): FtTxSettings['seq'] {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const out = { ...SEQ_DEFAULTS } as Record<string, unknown>;
+  for (const [k, d] of Object.entries(SEQ_DEFAULTS)) {
+    const x = o[k];
+    if (typeof d === 'boolean' && typeof x === 'boolean') out[k] = x;
+    else if (typeof d === 'number' && typeof x === 'number' && Number.isFinite(x)) out[k] = x;
+    else if (typeof d === 'string' && typeof x === 'string') out[k] = x;
+  }
+  for (const k of ['fdExchange', 'rttyExchange', 'myGrid6'] as const) if (typeof o[k] === 'string') out[k] = o[k];
+  if (typeof o.serial === 'number' && Number.isFinite(o.serial)) out.serial = Math.max(1, Math.round(o.serial));
+  const s = out as FtTxSettings['seq'];
+  if (!['CQ: None', 'CQ: First', 'CQ: Max Dist', 'CQ: Max dB', 'CQ: Min dB'].includes(s.respondCQ)) s.respondCQ = 'CQ: None';
+  if (!['NONE', 'NA_VHF', 'EU_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(s.specOp)) s.specOp = 'NONE';
+  s.watchdogMin = Math.max(0, Math.min(99, Math.round(s.watchdogMin)));
+  return s;
+}
+
+const hz = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(100, Math.min(3200, Math.round(v))) : d);
+
+export function loadSettings(): FtTxSettings {
+  try {
+    const o = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Record<string, unknown> | null;
+    if (!o || typeof o !== 'object') return structuredClone(DEFAULTS);
+    return {
+      seq: cleanSeq(o.seq),
+      txFreq: hz(o.txFreq, DEFAULTS.txFreq),
+      rxFreq: hz(o.rxFreq, DEFAULTS.rxFreq),
+      txFirst: o.txFirst === true,
+      levelDb: typeof o.levelDb === 'number' && Number.isFinite(o.levelDb) ? Math.max(-30, Math.min(0, o.levelDb)) : 0,
+    };
+  } catch {
+    return structuredClone(DEFAULTS);
+  }
+}
+
+export function saveSettings(s: FtTxSettings): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* (storage blocked: kept for the page) */
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------- the driver
+
+/** What this station sent, shown among the decodes (WSJT-X's "Tx" lines). */
+export interface TxLine {
+  periodMs: number;
+  freq: number;
+  message: string;
+}
+
+/** A transmission in hand. */
+interface Cur {
+  id: number;
+  slotMs: number;
+  text: string;
+  audioHz: number;
+  state: 'queued' | 'armed' | 'on' ;
+  /** What the server says is going out. */
+  sent: string;
+  /** Another decoder's queued one this replaces: it lets go once the server takes this one. */
+  replacing?: FtQso;
+}
+
+/** A QSO for the log dialog. */
+export type LogAsk = qsolog.Qso;
+
+/** How long after my slot's start to wait for the other period's decodes before going without them (ms). */
+const WAIT_MS: Record<FtMode, number> = { ft8: 1200, ft4: 600 };
+/** CQ: First takes one caller in this long. */
+const LATCH_MS = 6000;
+
+export interface Env {
+  /** The receiver's dial (USB), Hz. */
+  dialHz(): number;
+  /** "FT8 on B": what every page shows while it's on the air. */
+  source(): string;
+}
+
+export class FtQso {
+  seq: FtSeq;
+  mode: FtMode;
+  cur: Cur | null = null;
+  /** The last thing worth telling (a refusal, the watchdog...), or ''. */
+  note = '';
+  /** Which of the page's decoders transmits when two want overlapping slots: the one the operator turned to last
+   * (Enable Tx turned on, a double-click), higher first. */
+  prio = 0;
+  private wasAuto = false;
+  logAsk: LogAsk | null = null;
+  txLines: TxLine[] = [];
+  /** The decodes that went in the Rx Frequency pane (by id: decided as each came, as WSJT-X does). */
+  rxIds = new Set<number>();
+  /** A period's decodes are in hand (its start), or -Infinity. */
+  private doneFor = -Infinity;
+  /** Periods this station transmitted in (their decodes are its own signal). */
+  private txPeriods = new Set<number>();
+  private chain: Promise<void> = Promise.resolve();
+  private minute = Math.floor(Date.now() / 60000);
+  private latchAt = 0;
+  private wr: { until: number; calls: number } | null = null;
+  private qsoStart: number | null = null;
+  private lastDx = '';
+  private stopTick: () => void;
+  private offInst: (() => void) | null = null;
+  private inst: FtInstance | undefined;
+  private offHost: () => void;
+  private offStation: () => void;
+  private subs = new Set<() => void>();
+  private version = 0;
+  private std = new Map<string, boolean>();
+  private settings: FtTxSettings;
+
+  constructor(
+    readonly rx: number,
+    mode: FtMode,
+    private readonly env: Env,
+  ) {
+    this.mode = mode;
+    this.settings = loadSettings();
+    this.seq = this.make(mode, {});
+    this.stopTick = ticker.every(200, () => this.tick());
+    this.offHost = host.onChange(() => this.hook());
+    this.offStation = onStation(() => this.station());
+    this.hook();
+  }
+
+  // ------------------------------------------------------------------------------------------------ for the window
+
+  subscribe = (f: () => void): (() => void) => {
+    this.subs.add(f);
+    return () => this.subs.delete(f);
+  };
+
+  /** Changes whenever anything shown does. */
+  getVersion = (): number => this.version;
+
+  get levelDb(): number {
+    return this.settings.levelDb;
+  }
+
+  private changed(): void {
+    // (what WSJT-X saves, saved as it changes)
+    const { mode: _mm, txFirstFrozen: _f, ...seq } = this.seq.s;
+    if (this.mode === 'ft8') seq.sendRR73 = this.seq.sendRR73;
+    else seq.sendRR73 = this.settings.seq.sendRR73;
+    this.settings = { seq, txFreq: this.seq.txFreq, rxFreq: this.seq.rxFreq, txFirst: this.seq.txFirst, levelDb: this.settings.levelDb };
+    saveSettings(this.settings);
+    if (this.seq.dxCall !== this.lastDx) {
+      this.lastDx = this.seq.dxCall;
+      this.qsoStart = null;
+    }
+    this.version++;
+    for (const f of this.subs) f();
+  }
+
+  /** An operator's action on the sequencer (the watchdog restarts, the result is applied). */
+  act(f: (s: FtSeq) => void): void {
+    this.seq.touched();
+    f(this.seq);
+    this.after();
+  }
+
+  /** Enable Tx, by the operator (a transmission asked for but not started yet goes when it's switched off). */
+  enableTx(on: boolean): void {
+    this.wr = null;
+    this.act((s) => s.autoTxMode(on));
+    if (!on && this.cur && this.cur.state === 'queued' && Date.now() < this.cur.slotMs) this.stop(false);
+    if (on) this.note = '';
+    this.tick();
+  }
+
+  /** The Tx frequency (a transmission in progress moves with it). */
+  setTxFreq(f: number): void {
+    this.act((s) => {
+      s.txFreq = Math.max(100, Math.min(3200, Math.round(f)));
+      if (s.transmitting) s.restart = true;
+    });
+  }
+
+  setLevel(db: number): void {
+    this.settings.levelDb = Math.max(-30, Math.min(0, db));
+    this.changed();
+  }
+
+  /** A double-click on a decode (with its modifier keys). */
+  async doubleClick(d: FtDecode, mods: Mod[]): Promise<void> {
+    const dec = await this.decodeOf(d);
+    this.prio = ++turnedTo;
+    this.act((s) => {
+      s.doubleClick(dec, mods);
+    });
+    this.tick();
+  }
+
+  /** A double-click on one of this station's own lines. */
+  doubleClickTx(t: TxLine, mods: Mod[]): void {
+    this.prio = ++turnedTo;
+    this.act((s) => s.doubleClick({ utc: hhmmss6(t.periodMs), snr: 0, dt: 0, freq: t.freq, message: t.message, isStandard: true, isTxLine: true }, mods));
+  }
+
+  /** The log dialog answered. */
+  logAnswer(q: LogAsk | null): void {
+    if (q) {
+      qsolog.add(q);
+      this.seq.acceptQso();
+    }
+    this.logAsk = null;
+    this.after();
+  }
+
+  /** The window's keys (WSJT-X's), true when one was taken. */
+  key(name: string): boolean {
+    const known = ['Escape', 'Alt+H', 'Alt+C', 'Alt+G', 'Alt+R', 'Ctrl+R', 'Shift+E', 'Ctrl+E', 'F4'];
+    const alt = this.seq.s.alternateBindings && ['F1', 'F2', 'F3', 'F5', 'F6'].includes(name);
+    if (!known.includes(name) && !alt) return false;
+    this.act((s) => s.key(name));
+    return true;
+  }
+
+  /** The mode changed (a new sequencer, carrying the QSO; anything in hand stops). */
+  setMode(mode: FtMode): void {
+    if (mode === this.mode) return;
+    this.stop(true);
+    this.mode = mode;
+    const s = this.seq;
+    this.seq = this.make(mode, {
+      dxCall: s.dxCall,
+      dxGrid: s.dxGrid,
+      qsoProgress: s.progress,
+      ntx: s.ntx,
+      txEnabled: false,
+      rpt: s.rpt,
+      lastCallsign: s.lastCallsign,
+    });
+    this.doneFor = -Infinity;
+    this.changed();
+  }
+
+  dispose(): void {
+    this.stop(true);
+    this.stopTick();
+    this.offInst?.();
+    this.offHost();
+    this.offStation();
+    this.subs.clear();
+  }
+
+  // ------------------------------------------------------------------------------------------------ inside
+
+  private make(mode: FtMode, st: Partial<SeqState>): FtSeq {
+    const me = loadStation();
+    const set = this.settings;
+    const seq = new FtSeq(
+      { ...set.seq, mode: mode === 'ft8' ? 'FT8' : 'FT4' },
+      { myCall: me.call || 'NOCALL', myGrid: me.locator.slice(0, 4), txFreq: set.txFreq, rxFreq: set.rxFreq, txFirst: set.txFirst, ...st },
+    );
+    seq.myLocator = me.locator;
+    seq.gridOf = grids.gridOf;
+    seq.genStdMsgs(String(seq.rpt));
+    seq.onLog = (q) => this.logged(q.how);
+    return seq;
+  }
+
+  /** The station changed: my call and grid in the messages. */
+  private station(): void {
+    const me = loadStation();
+    const s = this.seq;
+    s.myCall = me.call || 'NOCALL';
+    s.myGrid = me.locator.slice(0, 4);
+    s.baseCall = baseCallsign(s.myCall);
+    s.genStdMsgs(String(s.rpt));
+    this.changed();
+  }
+
+  private hook(): void {
+    const inst = host.instance(this.rx);
+    if (inst === this.inst) return;
+    this.offInst?.();
+    this.inst = inst;
+    this.offInst = inst ? inst.onDecodes((d, p) => this.heard(d, p)) : null;
+  }
+
+  private logged(how: 'dialog' | 'auto'): void {
+    const me = loadStation();
+    const s = this.seq;
+    const now = Date.now();
+    const q: qsolog.Qso = {
+      call: s.dxCall,
+      grid: s.dxGrid,
+      mode: MODE_NAME[this.mode],
+      freqHz: Math.round(this.env.dialHz() + s.txFreq),
+      rptSent: s.rptSent,
+      rptRcvd: s.rptRcvd,
+      timeOn: this.qsoStart ?? now,
+      timeOff: now,
+      myCall: me.call,
+      myGrid: me.locator,
+      comment: '',
+    };
+    if (!q.call) return;
+    if (how === 'auto') qsolog.add(q);
+    else this.logAsk = q;
+  }
+
+  private async standard(message: string): Promise<boolean> {
+    const k = this.std.get(message);
+    if (k !== undefined) return k;
+    let v: boolean;
+    if (datatx.ready()) {
+      // (WSJT-X's stdmsg: the packer gives anything but free text)
+      const c = await datatx.check(this.mode, message);
+      v = c.ok ? c.kind !== 'free text' : false;
+      if (c.error === 'not connected') v = looksStandard(message);
+      else if (this.std.size < 20000) this.std.set(message, v);
+    } else v = looksStandard(message);
+    return v;
+  }
+
+  private async decodeOf(d: FtDecode): Promise<Decode> {
+    return { utc: hhmmss6(d.periodMs), snr: d.snr, dt: d.dt, freq: Math.round(d.freq), message: d.message, isStandard: await this.standard(d.message) };
+  }
+
+  /** A period's decodes: through the sequencer in order (after any still in hand). */
+  private heard(ds: FtDecode[], periodMs: number): void {
+    this.chain = this.chain.then(async () => {
+      const mine = this.txPeriods.has(periodMs);
+      if (!mine && ds.length) {
+        const decs = await Promise.all(ds.map((d) => this.decodeOf(d)));
+        for (const [i, d] of decs.entries()) {
+          const out = this.seq.onDecode(d);
+          if (this.seq.rxPane(d)) this.rxIds.add(ds[i]!.id);
+          if (out.includes('cqFirst')) this.latchAt = Date.now();
+          if (out.includes('waitReply')) this.wr = { until: Date.now() + 8 * PERIOD_MS[this.mode], calls: this.seq.autoCalls };
+        }
+      }
+      while (this.rxIds.size > 2000) this.rxIds.delete(this.rxIds.values().next().value!);
+      this.doneFor = Math.max(this.doneFor, periodMs);
+      this.after();
+      this.tick();
+    });
+  }
+
+  /** After the sequencer moved: a halt, a new message for the transmission in hand, the window told. */
+  private after(): void {
+    const s = this.seq;
+    if (s.auto && !this.wasAuto) this.prio = ++turnedTo;
+    this.wasAuto = s.auto;
+    if (s.halted) {
+      s.halted = false;
+      this.stop(true);
+    }
+    if (s.restart && this.cur) {
+      const text = s.txStart(false);
+      if (!text) this.stop(true);
+      else if (text !== this.cur.text || s.txFreq !== this.cur.audioHz) {
+        datatx.update(this.cur.id, { text: text === this.cur.text ? undefined : text, audioHz: s.txFreq === this.cur.audioHz ? undefined : s.txFreq });
+        this.cur.text = text;
+        this.cur.audioHz = s.txFreq;
+      }
+    }
+    s.restart = false;
+    this.changed();
+  }
+
+  /** Stop the transmission in hand (`now`: on the air too). */
+  private stop(now: boolean): void {
+    if (!this.cur) return;
+    datatx.cancel(this.cur.id, now);
+  }
+
+  /** The clock: the watchdog, the timers, and my slot's transmission. */
+  private tick(): void {
+    const now = Date.now();
+    const s = this.seq;
+    let moved = false;
+    const m = Math.floor(now / 60000);
+    if (m !== this.minute) {
+      this.minute = m;
+      s.minuteTick();
+      moved = true;
+    }
+    if (s.guiTick()) {
+      this.note = `Tx watchdog: no operator action for ${s.s.watchdogMin} min, Enable Tx is off`;
+      this.stop(true);
+      s.watchdogTripped = false;
+      moved = true;
+    }
+    if (s.selected && now - this.latchAt > LATCH_MS) s.release();
+    if (this.wr && now > this.wr.until) {
+      if (this.wr.calls === s.autoCalls && s.auto) s.autoTxMode(false);
+      this.wr = null;
+      moved = true;
+    }
+    if (moved) this.after();
+
+    const P = PERIOD_MS[this.mode];
+    const S = this.slotFrom(now);
+    if (this.cur) {
+      // (one asked for another slot, not started: the slot moved, it goes)
+      if (this.cur.slotMs !== S && this.cur.state === 'queued' && now < this.cur.slotMs) this.stop(false);
+      return;
+    }
+    if (!s.auto || this.logAsk) {
+      if (this.note.startsWith('Holding: ')) {
+        this.note = '';
+        this.changed();
+      }
+      return;
+    }
+    const prev = S - P;
+    // (no decodes heard yet: none to wait for)
+    const ready = this.doneFor >= prev || this.doneFor === -Infinity || this.txPeriods.has(prev) || !this.inst || now >= S + WAIT_MS[this.mode];
+    if (!ready) return;
+    if (!datatx.ready()) {
+      this.note = 'Transmitting needs the Transmit panel connected (and an encoder on the server)';
+      s.haltTx();
+      this.after();
+      return;
+    }
+    // (one transmitter: another of the page's decoders may have this slot, or want it more)
+    let replace: number | undefined;
+    const rival = this.rivalFor(S, now);
+    if (rival) {
+      const o = rival.cur;
+      if (o && o.state === 'queued' && rival.prio < this.prio) replace = o.id;
+      else {
+        const why = `Holding: ${rival.env.source()} has this slot`;
+        if (this.note !== why) {
+          this.note = why;
+          this.changed();
+        }
+        return;
+      }
+    }
+    if (this.note.startsWith('Holding: ')) this.note = '';
+    const text = s.txStart(true);
+    if (!text) {
+      this.after();
+      return;
+    }
+    if (this.qsoStart === null && s.dxCall) this.qsoStart = S;
+    const audioHz = s.txFreq;
+    const id = datatx.start(
+      { encoder: this.mode, dialHz: this.env.dialHz(), receiverId: this.rx, audioHz, slotMs: S, text, levelDb: this.settings.levelDb, source: this.env.source(), replace },
+      (st) => this.txState(st),
+    );
+    if (id === null) {
+      s.transmitting = false;
+      this.note = 'Not connected to the server';
+      s.haltTx();
+    } else this.cur = { id, slotMs: S, text, audioHz, state: 'queued', sent: '', ...(replace !== undefined && rival ? { replacing: rival } : {}) };
+    this.after();
+  }
+
+  /** My slot: the one now (if early enough to start part way) or the next of my parity, its start (ms). */
+  private slotFrom(now: number): number {
+    const P = PERIOD_MS[this.mode];
+    const n = Math.floor(now / P);
+    const parity = this.seq.txFirst ? 0 : 1;
+    let slot = ((n % 2) + 2) % 2 === parity ? n : n + 1;
+    if (slot === n && now - n * P >= 0.75 * P) slot = n + 2;
+    return slot * P;
+  }
+
+  /** Another of the page's decoders in the way of my slot at S: one with a transmission overlapping it, or (turned
+   * to more lately) one wanting an overlapping slot of its own. */
+  private rivalFor(S: number, now: number): FtQso | null {
+    const end = S + PERIOD_MS[this.mode];
+    const over = (a: number, p: number) => a < end && S < a + p;
+    for (const o of live.values()) {
+      if (o === this) continue;
+      const p = PERIOD_MS[o.mode];
+      if (o.cur && over(o.cur.slotMs, p)) return o;
+      if (!o.cur && o.prio > this.prio && o.seq.auto && !o.logAsk && over(o.slotFrom(now), p)) return o;
+    }
+    return null;
+  }
+
+  /** My queued transmission replaced by another decoder's (the server drops it): I try again for a later slot. */
+  private yieldTo(o: FtQso): void {
+    this.cur = null;
+    this.seq.transmitting = false;
+    this.note = `Holding: ${o.env.source()} took this slot`;
+    this.changed();
+  }
+
+  private txState(st: DataTxState): void {
+    const c = this.cur;
+    if (!c || c.id !== st.id) return;
+    if (st.sent) c.sent = st.sent;
+    // (taken by the server: the one it replaced lets go)
+    if (c.replacing && (st.state === DataState.QUEUED || st.state === DataState.ARMED || st.state === DataState.ON_AIR)) {
+      if (c.replacing.cur?.state === 'queued') c.replacing.yieldTo(this);
+      c.replacing = undefined;
+    }
+    switch (st.state) {
+      case DataState.QUEUED:
+        c.state = 'queued';
+        break;
+      case DataState.ARMED:
+        c.state = 'armed';
+        break;
+      case DataState.ON_AIR:
+        if (c.state !== 'on') {
+          c.state = 'on';
+          this.txPeriods.add(c.slotMs);
+          if (this.txPeriods.size > 64) this.txPeriods.delete(Math.min(...this.txPeriods));
+          this.txLines = [...this.txLines.slice(-199), { periodMs: c.slotMs, freq: c.audioHz, message: c.sent || c.text }];
+        }
+        break;
+      default: {
+        // (over: done, cancelled, refused, failed)
+        this.cur = null;
+        this.seq.transmitting = false;
+        if (c.replacing && st.state === DataState.REFUSED && /already has a data transmission/.test(st.reason)) {
+          // (the one it was to replace started first: it keeps the slot, this waits for a later one)
+          this.note = `Holding: ${c.replacing.env.source()} has this slot`;
+        } else if (st.state === DataState.REFUSED || st.state === DataState.FAILED) {
+          this.note = `${st.state === DataState.REFUSED ? 'Refused' : 'Cut short'}: ${st.reason || 'no reason given'}`;
+          this.seq.haltTx();
+          this.seq.halted = false;
+        }
+      }
+    }
+    this.changed();
+  }
+}
+
+/** "hhmmss" of a period's start. */
+function hhmmss6(ms: number): string {
+  return String(hhmmss(ms)).padStart(6, '0');
+}
+
+// ---------------------------------------------------------------------------------------------------- one per decoder
+
+const live = new Map<number, FtQso>();
+/** The operator's turns to a decoder, counted (FtQso.prio). */
+let turnedTo = 0;
+
+/** The QSO driver of receiver `rx`'s decoder (made on first use). */
+export function of(rx: number, mode: FtMode, env: Env): FtQso {
+  let q = live.get(rx);
+  if (!q) {
+    q = new FtQso(rx, mode, env);
+    live.set(rx, q);
+  } else q.setMode(mode);
+  return q;
+}
+
+/** The decoder went: its QSO with it. */
+export function drop(rx: number): void {
+  live.get(rx)?.dispose();
+  live.delete(rx);
+}
+
+export function existing(rx: number): FtQso | undefined {
+  return live.get(rx);
+}

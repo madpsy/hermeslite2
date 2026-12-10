@@ -23,6 +23,9 @@ export interface AudioHeader {
   flags: number;
   rate: number;
   channels: number;
+  /** When the first sample the payload represents was at the antenna, ms since the Unix epoch (the server's clock);
+   * NaN when the server doesn't say (an older server, or the radio's time not known yet). */
+  utcMs: number;
 }
 
 export interface MeterEntry {
@@ -118,6 +121,7 @@ export class RxSocket {
           flags: dv.getUint8(7),
           rate: rc === 1 ? 12000 : rc === 2 ? 24000 : 48000,
           channels: dv.getUint8(15) & 15,
+          utcMs: hlen >= 24 ? stampMs(dv.getBigInt64(16, true)) : NaN,
         },
         new Uint8Array(buf, hlen),
       );
@@ -162,4 +166,9 @@ export function loadSession(): Uint8Array {
 
 export function saveSession(b: Uint8Array): void {
   connection = b;
+}
+
+/** An audio header's stamp (ns since the epoch; 0: none) as ms. */
+function stampMs(ns: bigint): number {
+  return ns > 0n ? Number(ns / 1000n) / 1000 : NaN;
 }

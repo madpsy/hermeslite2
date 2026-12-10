@@ -57,6 +57,8 @@ export const PREFS = {
   psOn: p('hl2trx.psOn', false, bool, true),
   psCorrect: p('hl2trx.psCorrect', false, bool, true),
   psAuto: p('hl2trx.psAuto', true, bool, false),
+  /** CW: text sent at the speed heard (the decoder's), not the set speed. */
+  cwMatch: p('hl2trx.cwMatch', false, bool, true),
   // (structures: the sample sets every field away from its default, so each one is tested)
   vox: p<VoxSettings>('hl2trx.vox', VOX_DEFAULTS, (v) => (v && typeof v === 'object' ? cleanVox(v) : undefined), {
     on: true,

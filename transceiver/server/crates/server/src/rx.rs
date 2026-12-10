@@ -94,6 +94,10 @@ fn view_state(id: u32, v: &View) -> S {
 
 fn radio_status(radio_id: u32, engine: &Engine, receive_only: bool) -> S {
     let s = engine.status();
+    let (rx_oc, (lo, hi)) = {
+        let t = engine.tx.status.lock();
+        (t.rx_oc, t.rx_pass)
+    };
     S::RadioStatus(pb::RadioStatus {
         radio_id,
         streaming: s.streaming,
@@ -110,6 +114,9 @@ fn radio_status(radio_id: u32, engine: &Engine, receive_only: bool) -> S {
         clock_ppm: s.clock_ppm,
         receive_only,
         temperature_c: f32::NAN,
+        rx_oc: rx_oc as u32,
+        rx_pass_lo_hz: lo,
+        rx_pass_hi_hz: if hi.is_finite() { hi } else { 0.0 },
     })
 }
 
@@ -486,6 +493,8 @@ fn radio_list(app: &App, user: &str) -> S {
                 level_trim_db: r.level_trim_db,
                 filter_board: board_key(r.filter_board).into(),
                 oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
+                oc_rx_hpf: r.oc.rx_hpf,
+                oc_rx_lpf: r.oc.rx_lpf as u32,
                 oc_bands: r
                     .oc
                     .bands
@@ -544,7 +553,23 @@ fn rx_filter_key(f: engine::oc::RxFilter) -> &'static str {
         engine::oc::RxFilter::Auto => "auto",
         engine::oc::RxFilter::Band => "band",
         engine::oc::RxFilter::Off => "off",
+        engine::oc::RxFilter::Manual => "manual",
     }
+}
+
+/// The receive filters as the wire names them.
+fn rx_filter_from(f: &str, hpf: bool, lpf: u32) -> Result<(engine::oc::RxFilter, bool, u8), String> {
+    let mode = match f {
+        "auto" | "" => engine::oc::RxFilter::Auto,
+        "band" => engine::oc::RxFilter::Band,
+        "off" => engine::oc::RxFilter::Off,
+        "manual" => engine::oc::RxFilter::Manual,
+        f => return Err(format!("receive filters: auto, band, off or manual, not \"{f}\"")),
+    };
+    if lpf > 0x7f {
+        return Err("receive low-pass: one filter's pin".into());
+    }
+    Ok((mode, hpf, lpf as u8))
 }
 
 /// A RadioOcSet as the engine's settings.
@@ -554,12 +579,7 @@ fn oc_from_wire(c: &pb::RadioOcSet) -> Result<(engine::FilterBoard, engine::oc::
         "n2adr" => engine::FilterBoard::N2adr,
         b => return Err(format!("filter board: none or n2adr, not \"{b}\"")),
     };
-    let rx_filter = match c.rx_filter.as_str() {
-        "auto" | "" => engine::oc::RxFilter::Auto,
-        "band" => engine::oc::RxFilter::Band,
-        "off" => engine::oc::RxFilter::Off,
-        f => return Err(format!("receive filters: auto, band or off, not \"{f}\"")),
-    };
+    let (rx_filter, rx_hpf, rx_lpf) = rx_filter_from(&c.rx_filter, c.rx_hpf, c.rx_lpf)?;
     let pins = |v: i32| -> Result<Option<u8>, String> {
         match v {
             -1 => Ok(None),
@@ -581,7 +601,7 @@ fn oc_from_wire(c: &pb::RadioOcSet) -> Result<(engine::FilterBoard, engine::oc::
             bands.insert(b.band.clone(), o);
         }
     }
-    let oc = engine::oc::OcConfig { rx_filter, bands };
+    let oc = engine::oc::OcConfig { rx_filter, rx_hpf, rx_lpf, bands };
     engine::oc::check(&oc)?;
     let xv: Vec<engine::oc::Transverter> = c
         .transverters
@@ -684,6 +704,19 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
     }
     views.clear();
     rxs.clear();
+}
+
+/// A page's radio gone: why, and (a steal) who took it.
+fn unbound(reason: &UnbindReason, bind_epoch: u32) -> S {
+    let (r, by) = match reason {
+        UnbindReason::Released => (pb::UnbindReason::Released, ""),
+        UnbindReason::Switched => (pb::UnbindReason::Switched, ""),
+        UnbindReason::RadioLost => (pb::UnbindReason::RadioLost, ""),
+        UnbindReason::ServerStopping => (pb::UnbindReason::ServerStopping, ""),
+        UnbindReason::Stolen(by) => (pb::UnbindReason::Stolen, by.as_str()),
+    };
+    let message = if by.is_empty() { String::new() } else { format!("taken by {by}") };
+    S::RadioUnbound(pb::RadioUnbound { reason: r as i32, by: by.to_string(), message, bind_epoch })
 }
 
 async fn send_radio_state(ws: &mut WebSocket, b: &Bound) -> Result<(), axum::Error> {
@@ -893,22 +926,35 @@ async fn run(
                         tokio::task::spawn_blocking(move || st.scan());
                         ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                     }
-                    Some(C::RadioTake(t)) => {
+                    Some(C::RadioSteal(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to take a radio another session holds")).await?;
+                    }
+                    Some(m @ (C::RadioTake(_) | C::RadioSteal(_))) => {
+                        let (radio_id, steal) = match m {
+                            C::RadioTake(t) => (t.radio_id, false),
+                            C::RadioSteal(t) => (t.radio_id, true),
+                            _ => unreachable!(),
+                        };
                         let name = user.clone().unwrap();
-                        if bound.as_ref().is_some_and(|b| b.radio == t.radio_id) {
+                        if bound.as_ref().is_some_and(|b| b.radio == radio_id) {
                             ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                             continue;
                         }
-                        unbind(bound, views, rxs);
+                        // (a switch: the page told its radio has gone first, its receivers and views with it, so it
+                        // starts the new one afresh rather than holding receivers the server no longer has)
+                        if bound.is_some() {
+                            unbind(bound, views, rxs);
+                            ws.send(msg(0, unbound(&UnbindReason::Switched, bind_epoch))).await?;
+                        }
                         app.cat.bind(client, None);
                         let st = app.station.clone();
                         let n = name.clone();
-                        let r = tokio::task::spawn_blocking(move || st.take(&n, client, t.radio_id)).await;
+                        let r = tokio::task::spawn_blocking(move || if steal { st.steal(&n, client, radio_id) } else { st.take(&n, client, radio_id) }).await;
                         match r {
                             Ok(Ok(engine)) => {
                                 bind_epoch += 1;
-                                let b = Bound { radio: t.radio_id, receive_only: Bound::receive_only(app, t.radio_id), engine };
-                                ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id: t.radio_id, bind_epoch }))).await?;
+                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine };
+                                ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id, bind_epoch }))).await?;
                                 send_radio_state(ws, &b).await?;
                                 app.cat.bind(client, Some(b.engine.clone()));
                                 *bound = Some(b);
@@ -1071,6 +1117,23 @@ async fn run(
                     Some(C::KeyframeRequest(k)) => {
                         if let Some(v) = views.get_mut(&k.view_id) { v.enc.force_full(); }
                     }
+                    Some(C::RxFilterSet(f)) => {
+                        let b = bound.as_ref().unwrap();
+                        let r = match rx_filter_from(&f.rx_filter, f.hpf, f.lpf) {
+                            Err(e) => Err(e),
+                            Ok((mode, hpf, lpf)) => app.station.set_rx_filter(b.radio, mode, hpf, lpf),
+                        };
+                        match r {
+                            Ok(()) => {
+                                ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                                // (its effect at once: the pins are written within the engine's next 66 ms)
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                let b = bound.as_ref().unwrap();
+                                ws.send(msg(0, radio_status(b.radio, &b.engine, b.receive_only))).await?;
+                            }
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        }
+                    }
                     Some(C::RxGainSet(g)) => {
                         let engine = bound.as_ref().unwrap().engine.clone();
                         let agc = g.mode == pb::GainMode::Agc as i32;
@@ -1100,6 +1163,8 @@ async fn run(
                 ws.send(msg(0, m)).await?;
             }
             _ = notify.notified() => {
+                let eng = bound.as_ref().map(|b| b.engine.clone());
+                let utc = |tick: u64| eng.as_ref().and_then(|e| e.utc_ns_of(tick));
                 for (&id, r) in rxs.iter_mut() {
                     if r.sink.info_changed.swap(false, Ordering::AcqRel) {
                         ws.send(msg(0, receiver_state(id, r, 0))).await?;
@@ -1122,7 +1187,7 @@ async fn run(
                             app.cat.audio(&f.samples, f.rate, f.channels);
                         }
                         if r.sub.muted { continue; }
-                        if let Some(m) = r.stream.encode(&f) {
+                        if let Some(m) = r.stream.encode(&f, &utc) {
                             ws.send(Message::Binary(m.into())).await?;
                         }
                     }
@@ -1154,10 +1219,10 @@ async fn run(
                     Ok(StationEvent::Changed) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         // (events missed: an unbind among them must not leave this session on a stopped engine)
                         if let Some(b) = bound.as_ref().filter(|b| !app.station.holds(&name, b.radio, &b.engine)) {
-                            let _ = b;
+                            let why = app.station.why_unbound(&name, b.radio).unwrap_or(UnbindReason::RadioLost);
                             unbind(bound, views, rxs);
                             app.cat.bind(client, None);
-                            ws.send(msg(0, S::RadioUnbound(pb::RadioUnbound { reason: pb::UnbindReason::RadioLost as i32, by: String::new(), message: String::new(), bind_epoch }))).await?;
+                            ws.send(msg(0, unbound(&why, bind_epoch))).await?;
                         }
                         // (marked receive only, or cleared: the radio's status says so at once)
                         if let Some(b) = bound.as_mut() {
@@ -1173,13 +1238,7 @@ async fn run(
                         if u == name && bound.as_ref().is_some_and(|b| b.radio == radio) {
                             unbind(bound, views, rxs);
                             app.cat.bind(client, None);
-                            let r = match reason {
-                                UnbindReason::Released => pb::UnbindReason::Released,
-                                UnbindReason::Switched => pb::UnbindReason::Switched,
-                                UnbindReason::RadioLost => pb::UnbindReason::RadioLost,
-                                UnbindReason::ServerStopping => pb::UnbindReason::ServerStopping,
-                            };
-                            ws.send(msg(0, S::RadioUnbound(pb::RadioUnbound { reason: r as i32, by: String::new(), message: String::new(), bind_epoch }))).await?;
+                            ws.send(msg(0, unbound(&reason, bind_epoch))).await?;
                         }
                     }
                     Err(_) => break Ok(()),
@@ -1228,6 +1287,16 @@ mod tests {
 
     fn params() -> pb::ReceiverParams {
         pb::ReceiverParams { freq_mhz: Some(14_225_000_000), ..Default::default() }
+    }
+
+    /// A page whose radio was stolen is told so, and by whom (its client then doesn't take it back by itself); any
+    /// other reason names no one.
+    #[test]
+    fn a_stolen_radio_names_who_took_it() {
+        let S::RadioUnbound(u) = unbound(&UnbindReason::Stolen("contest".into()), 3) else { panic!() };
+        assert_eq!((u.reason, u.by.as_str(), u.message.as_str(), u.bind_epoch), (pb::UnbindReason::Stolen as i32, "contest", "taken by contest", 3));
+        let S::RadioUnbound(u) = unbound(&UnbindReason::Released, 4) else { panic!() };
+        assert_eq!((u.reason, u.by.as_str(), u.message.as_str()), (pb::UnbindReason::Released as i32, "", ""));
     }
 
     #[test]
@@ -1370,7 +1439,7 @@ mod tests {
     #[test]
     fn oc_settings() {
         let set = |board: &str, rx: &str, bands: Vec<pb::BandOc>| {
-            oc_from_wire(&pb::RadioOcSet { radio_id: 1, filter_board: board.into(), rx_filter: rx.into(), bands, transverters: vec![] })
+            oc_from_wire(&pb::RadioOcSet { radio_id: 1, filter_board: board.into(), rx_filter: rx.into(), bands, transverters: vec![], ..Default::default() })
         };
         let (b, oc, _) = set("n2adr", "band", vec![pb::BandOc { band: "20m".into(), rx: 1, tx: -1, ..Default::default() }, pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ..Default::default() }]).unwrap();
         assert_eq!(b, engine::FilterBoard::N2adr);
@@ -1384,6 +1453,12 @@ mod tests {
         assert!(set("", "", vec![]).is_ok());
         assert!(set("hercules", "auto", vec![]).is_err());
         assert!(set("none", "always", vec![]).is_err());
+        // Manual: the high-pass and a low-pass; one low-pass, a real one.
+        let m = |hpf, lpf| oc_from_wire(&pb::RadioOcSet { filter_board: "n2adr".into(), rx_filter: "manual".into(), rx_hpf: hpf, rx_lpf: lpf, ..Default::default() });
+        let (_, oc, _) = m(true, 0x08).unwrap();
+        assert_eq!((oc.rx_filter, oc.rx_hpf, oc.rx_lpf), (engine::oc::RxFilter::Manual, true, 0x08));
+        assert!(m(false, 0x0c).is_err());
+        assert!(m(false, 0x100).is_err());
         assert!(set("none", "auto", vec![pb::BandOc { band: "20m".into(), rx: 0x80, tx: -1, ..Default::default() }]).is_err());
         assert!(set("none", "auto", vec![pb::BandOc { band: "6m".into(), rx: 1, tx: -1, ..Default::default() }]).is_err());
     }

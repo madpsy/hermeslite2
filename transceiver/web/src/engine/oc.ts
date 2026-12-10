@@ -29,6 +29,47 @@ const N2ADR_LPF: [top: number, code: number][] = [
   [29.7e6, 0x20],
 ];
 export const N2ADR_HPF = 0x40;
+/** The high-pass: 3 dB down at 2.5 MHz (15 dB at 1.9 MHz, 18 at 1.8; flat from 3 MHz). Its corner, and from where
+ * the automatic and band filters put it in. */
+export const HPF_CORNER_HZ = 2.5e6;
+export const HPF_BELOW_HZ = 3.0e6;
+
+/** The N2ADR board's low-passes, as the receive filter picker shows them. */
+export const LPFS: { name: string; top: number; code: number }[] = [
+  { name: '160', top: 2.0e6, code: 0x01 },
+  { name: '80', top: 4.0e6, code: 0x02 },
+  { name: '60/40', top: 7.3e6, code: 0x04 },
+  { name: '30/20', top: 14.35e6, code: 0x08 },
+  { name: '17/15', top: 21.45e6, code: 0x10 },
+  { name: '12/10', top: 29.7e6, code: 0x20 },
+];
+
+/** The pins a filter board drives: its filters' alone (a band's own pins set only the others). */
+export function boardPins(board: string): number {
+  return board === 'n2adr' ? 0x7f : 0;
+}
+
+/** A receive code's filters in words: "HPF + 30/20 m LPF", "HPF only", "no filter". */
+export function rxFilterText(board: string, code: number): string {
+  if (board !== 'n2adr') return 'no filter board';
+  const l = LPFS.find((x) => code & x.code);
+  const hpf = !!(code & N2ADR_HPF);
+  if (hpf && l) return `HPF + ${l.name} m LPF`;
+  if (hpf) return 'HPF only';
+  if (l) return `${l.name} m LPF only`;
+  return 'no filter (bypass)';
+}
+
+/** Receivers the filters cut: below the pass band's low edge or above its high one (Hz; 0: nothing cut there). */
+export function cutBy(rx: { id: number; hz: number }[], lo: number, hi: number): { id: number; hz: number; side: 'below' | 'above' }[] {
+  const out: { id: number; hz: number; side: 'below' | 'above' }[] = [];
+  for (const r of rx) {
+    if (!(r.hz > 0)) continue;
+    if (lo > 0 && r.hz < lo) out.push({ ...r, side: 'below' });
+    else if (hi > 0 && r.hz > hi) out.push({ ...r, side: 'above' });
+  }
+  return out;
+}
 
 /** The board's transmit low-pass for a frequency; null: none covers it (transmit refused). */
 export function txFilter(board: string, hz: number): number | null {
@@ -38,13 +79,14 @@ export function txFilter(board: string, hz: number): number | null {
 
 /** A band's worked-out codes (receive: the band's own filters, as "auto" with receivers on that band alone).
  * gen: nothing (no single band). */
-export function workedOut(board: string, rxFilter: string, band: string): { rx: number; tx: number | null } {
+export function workedOut(board: string, rxFilter: string, band: string, manual = 0): { rx: number; tx: number | null } {
   const b = BANDS.find((x) => x[0] === band);
-  if (!b) return { rx: 0, tx: board === 'n2adr' ? null : 0 };
+  if (!b) return { rx: rxFilter === 'manual' && board === 'n2adr' ? manual : 0, tx: board === 'n2adr' ? null : 0 };
   const mid = (b[1] + b[2]) / 2;
   const tx = txFilter(board, mid);
-  const rx = board === 'n2adr' && rxFilter !== 'off' ? (tx ?? 0) | (b[1] >= 3.4e6 ? N2ADR_HPF : 0) : 0;
-  return { rx, tx };
+  if (board !== 'n2adr' || rxFilter === 'off') return { rx: 0, tx };
+  if (rxFilter === 'manual') return { rx: manual, tx };
+  return { rx: (tx ?? 0) | (b[1] >= HPF_BELOW_HZ ? N2ADR_HPF : 0), tx };
 }
 
 /** The pins as text: "1 4 7", or "none". */

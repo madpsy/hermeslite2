@@ -186,6 +186,17 @@ export function save(map: Keymap): void {
 }
 
 /** Whether a key event should be left alone: typing in a field, or a control that handled it. */
+/** Typing: in a text field, a text area, a drop-down or editable text, where Space is a character (or opens the
+ * list). Not a button, checkbox, radio or slider, where Space is the PTT (it's reserved for it). */
+export function typingIn(target: EventTarget | null): boolean {
+  const t = target as (HTMLElement & { isContentEditable?: boolean; type?: string }) | null;
+  if (!t || typeof t !== 'object' || !('tagName' in t)) return false;
+  const tag = String(t.tagName).toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return true;
+  if (tag === 'INPUT') return !['button', 'checkbox', 'radio', 'range', 'color', 'file', 'submit', 'reset', 'image'].includes(String(t.type ?? 'text'));
+  return false;
+}
+
 export function ignore(e: { target: EventTarget | null; defaultPrevented: boolean }): boolean {
   if (e.defaultPrevented) return true;
   const t = e.target as (HTMLElement & { isContentEditable?: boolean; type?: string }) | null;

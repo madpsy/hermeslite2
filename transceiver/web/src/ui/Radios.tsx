@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { StationChip } from './Station';
 import { notify, useStore } from '../store';
 import * as cal from '../engine/calib';
 import * as vfo from '../engine/vfo';
 import * as oc from '../engine/oc';
 import * as XV from '../engine/xvtr';
 import * as txctl from './txctl';
+import * as steal from '../engine/steal';
 import { Availability, type RadioInfo, type TxLimits } from '../wire/gen/control_pb';
 
 const mac = (m: Uint8Array) => Array.from(m, (b) => b.toString(16).padStart(2, '0')).join(':');
@@ -247,19 +249,24 @@ function OcPins({ r }: { r: RadioInfo }) {
   const list: oc.BandSetting[] = (r.ocBands ?? []).map((b) => ({ band: b.band, rx: b.rx, tx: b.tx, antRx: b.antRx, antTx: b.antTx }));
   const io = now?.io ?? null;
   const put = (b: string, f: string, bands: oc.BandSetting[]) =>
-    send({ case: 'radioOcSet', value: { radioId: r.radioId, filterBoard: b, rxFilter: f, bands, transverters: r.transverters ?? [] } } as never);
+    send({ case: 'radioOcSet', value: { radioId: r.radioId, filterBoard: b, rxFilter: f, rxHpf: r.ocRxHpf, rxLpf: r.ocRxLpf, bands, transverters: r.transverters ?? [] } } as never);
+  // (the board's pins are its filters': a band's own setting changes only the others)
+  const fixed = oc.boardPins(board);
+  const manual = (r.ocRxHpf ? oc.N2ADR_HPF : 0) | (r.ocRxLpf ?? 0);
   const pins = (band: string, which: 'rx' | 'tx', own: number, auto: number | null) => {
-    const code = own >= 0 ? own : (auto ?? 0);
+    const code = ((auto ?? 0) & fixed) | ((own >= 0 ? own : (auto ?? 0)) & ~fixed);
     return (
       <span className={`oc-pins ${own >= 0 ? 'own' : ''}`} role="group" aria-label={`${band} ${which === 'rx' ? 'receive' : 'transmit'} pins`}>
         {[1, 2, 3, 4, 5, 6, 7].map((n) => {
           const on = !!(code & (1 << (n - 1)));
+          const ofBoard = !!(fixed & (1 << (n - 1)));
           return (
             <button
               key={n}
               className={`oc-pin ${on ? 'on' : ''}`}
               aria-pressed={on}
-              title={`Pin ${n} ${on ? 'on' : 'off'}${own >= 0 ? ' (set for this band)' : ' (as worked out)'}`}
+              disabled={ofBoard}
+              title={`Pin ${n} ${on ? 'on' : 'off'}${ofBoard ? ' (the filter board’s: its filters, for transmit always the band’s low-pass)' : own >= 0 ? ' (set for this band)' : ' (as worked out)'}`}
               onClick={() => {
                 put(board, rxFilter, oc.withBand(list, band, { [which]: code ^ (1 << (n - 1)) }));
               }}
@@ -279,18 +286,7 @@ function OcPins({ r }: { r: RadioInfo }) {
           <option value="none">none</option>
           <option value="n2adr">N2ADR (low-pass per band, receive high-pass)</option>
         </select>
-        {board === 'n2adr' && (
-          <select
-            value={rxFilter}
-            aria-label="Receive filters"
-            title="Automatic: the filters that pass every receiver (the high-pass unless one is below 3.4 MHz, the lowest low-pass above the highest). The band's: the operating band's own (sharpest; receivers on other bands are cut). Off: none."
-            onChange={(e) => put(board, e.target.value, list)}
-          >
-            <option value="auto">receive: automatic</option>
-            <option value="band">receive: the band's</option>
-            <option value="off">receive: off</option>
-          </select>
-        )}
+        {board === 'n2adr' && <span className="dim">receive filters: in the RX filters panel</span>}
       </div>
       {now && (
         <div className="calib-row dim" role="status">
@@ -312,7 +308,7 @@ function OcPins({ r }: { r: RadioInfo }) {
         </div>
         {[...oc.BANDS.map((b) => b[0]), oc.GENERAL].map((band) => {
           const own = list.find((b) => b.band === band) ?? { band, rx: -1, tx: -1, antRx: 0, antTx: 0 };
-          const auto = oc.workedOut(board, rxFilter, band);
+          const auto = oc.workedOut(board, rxFilter, band, manual);
           return (
             <div className="oc-row" role="row" key={band}>
               <span className="oc-band" role="cell">{band === oc.GENERAL ? 'other' : band}</span>
@@ -348,8 +344,9 @@ function OcPins({ r }: { r: RadioInfo }) {
         })}
       </div>
       <div className="calib-row dim">
-        Bright pins are set for that band; dim ones are worked out (the filter board's). With the board fitted, transmit is
-        refused where it has no low-pass, whatever the pins.
+        {fixed
+          ? 'The filter board drives these pins (greyed): for receive, as the RX filters panel sets; for transmit, always the band’s own low-pass, and nothing set here or for a transverter changes it. Transmit is refused where the board has no low-pass.'
+          : 'Bright pins are set for that band; dim ones are as worked out.'}
       </div>
     </div>
   );
@@ -372,6 +369,8 @@ function Transverters({ r }: { r: RadioInfo }) {
         radioId: r.radioId,
         filterBoard: r.filterBoard || 'none',
         rxFilter: r.ocRxFilter || 'auto',
+        rxHpf: r.ocRxHpf,
+        rxLpf: r.ocRxLpf,
         bands: r.ocBands ?? [],
         transverters: list.map((x) => ({ ...x, name: x.name.trim() })),
       },
@@ -663,6 +662,28 @@ function RemoveRadio({ r }: { r: RadioInfo }) {
   );
 }
 
+/** Take a radio another session holds (two clicks): the server takes that session off the air and tells it who took
+ * the radio; it doesn't take it back by itself. */
+function StealRadio({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const [sure, setSure] = useState(false);
+  useEffect(() => {
+    if (!sure) return;
+    const t = window.setTimeout(() => setSure(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [sure]);
+  const who = r.holder?.user ?? 'another session';
+  return (
+    <button
+      className={`btn radio-steal ${sure ? 'warn' : ''}`}
+      title={`Take this radio from ${who}: anything it is transmitting stops, and its pages are told you took it (they won’t take it back by themselves)`}
+      onClick={() => (sure ? (setSure(false), send({ case: 'radioSteal', value: { radioId: r.radioId } } as never)) : setSure(true))}
+    >
+      {sure ? `Click again to take it from ${who}` : 'Steal'}
+    </button>
+  );
+}
+
 /** Add a radio by its address (one discovery doesn't reach: another subnet, a VPN). */
 function AddRadio() {
   const send = useStore((s) => s.send);
@@ -750,6 +771,7 @@ function RemoteAccess() {
 function RadioRow({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
   const bound = useStore((s) => s.bound);
+  const access = useStore((s) => s.access);
   const mine = bound === r.radioId;
   const a = availabilityText(r);
   return (
@@ -802,6 +824,8 @@ function RadioRow({ r }: { r: RadioInfo }) {
         <button className="btn" onClick={() => send({ case: 'radioRelease', value: { radioId: r.radioId } } as never)}>
           Release
         </button>
+      ) : steal.canSteal(r, access) ? (
+        <StealRadio r={r} />
       ) : (
         <button
           className="btn primary"
@@ -823,6 +847,7 @@ export function RadioPicker() {
   const open = useStore((s) => s.pickerOpen);
   const connected = useStore((s) => s.connected);
   const error = useStore((s) => s.error);
+  const taken = useStore((s) => s.taken);
   const send = useStore((s) => s.send);
   const set = useStore((s) => s.set);
   const auth = useStore((s) => s.auth);
@@ -844,6 +869,12 @@ export function RadioPicker() {
             </button>
           )}
         </header>
+        {taken && bound === null && (
+          <p className="picker-taken" role="status">
+            {taken.radio} was taken by session {taken.by}. It isn’t taken back by itself
+            {access === 'full' ? ': steal it back below to use it again.' : '.'}
+          </p>
+        )}
         {error && <p className="picker-error">{error}</p>}
         {listed.length === 0 ? (
           <p className="picker-empty">{scanning ? 'Looking for radios…' : 'No radios found. Check the radio is powered and on this network, then scan, or add it by its address below.'}</p>
@@ -890,15 +921,18 @@ export function RadioChip() {
   const set = useStore((s) => s.set);
   const r = radios.find((x) => x.radioId === bound);
   return (
-    <button className="radio-chip" onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
-      <span className={`dot ${connected && status?.streaming ? 'on' : ''}`} aria-hidden />
-      <span className="top-name">{r?.name ?? 'No radio'}</span>
-      {r && (
-        <span className="top-meta">
-          {r.address} · gateware {r.gateware}
-          {status?.receiveOnly ? ' · receive only' : ''}
-        </span>
-      )}
-    </button>
+    <div className="radio-group">
+      <button className="radio-chip" onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
+        <span className={`dot ${connected && status?.streaming ? 'on' : ''}`} aria-hidden />
+        <span className="top-name">{r?.name ?? 'No radio'}</span>
+        {r && (
+          <span className="top-meta">
+            {r.address} · gateware {r.gateware}
+            {status?.receiveOnly ? ' · receive only' : ''}
+          </span>
+        )}
+      </button>
+      <StationChip />
+    </div>
   );
 }

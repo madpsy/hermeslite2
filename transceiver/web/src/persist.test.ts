@@ -83,6 +83,68 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
       expect(M.load()).toEqual(s);
     },
   },
+  'engine/ftqso.ts': {
+    roundTrip: async () => {
+      const F = await import('./engine/ftqso');
+      const d = F.loadSettings();
+      const s: typeof d = {
+        seq: {
+          autoSeq: !d.seq.autoSeq,
+          respondCQ: 'CQ: First',
+          quickCall: !d.seq.quickCall,
+          disableTxOn73: !d.seq.disableTxOn73,
+          forceCallFirst: !d.seq.forceCallFirst,
+          promptToLog: !d.seq.promptToLog,
+          autoLog: !d.seq.autoLog,
+          contestingOnly: !d.seq.contestingOnly,
+          clearDXcall: !d.seq.clearDXcall,
+          clearDXgrid: !d.seq.clearDXgrid,
+          watchdogMin: 15,
+          holdTxFreq: !d.seq.holdTxFreq,
+          waitFeatures: !d.seq.waitFeatures,
+          specOp: 'FIELD_DAY',
+          tx1Enabled: !d.seq.tx1Enabled,
+          sendRR73: !d.seq.sendRR73,
+          alternateBindings: !d.seq.alternateBindings,
+          fdExchange: '2B WMA',
+          rttyExchange: 'NY',
+          serial: 7,
+          myGrid6: 'EN37ab',
+        },
+        txFreq: 1234,
+        rxFreq: 987,
+        txFirst: !d.txFirst,
+        levelDb: -6,
+      };
+      allDiffer(s, d, 'ftTx');
+      allDiffer(s.seq, d.seq, 'ftTx.seq');
+      F.saveSettings(s);
+      expect(F.loadSettings()).toEqual(s);
+    },
+  },
+  'engine/wsprtx.ts': {
+    roundTrip: async () => {
+      const W = await import('./engine/wsprtx');
+      const d = W.loadSettings();
+      const table = d.hopTable.map((r, i) => r.map((_, j) => (i + j) % 3 === 0));
+      const s: typeof d = {
+        txPct: 33,
+        txFreq: 1420,
+        dbm: 23,
+        autoPower: !d.autoPower,
+        measured: { '20 m': { w: 0.99, at: 1765390000000, db: -6 }, '40 m': { w: 4.2, at: 1765390120000 } },
+        preferType1: !d.preferType1,
+        levelDb: -4,
+        hopping: !d.hopping,
+        hopTable: table,
+        grayMin: 45,
+      };
+      allDiffer(s, d, 'wsprTx');
+      W.saveSettings(s);
+      expect(W.loadSettings()).toEqual(s);
+    },
+  },
+  'engine/qsolog.ts': { test: 'engine/qsolog.test.ts', calls: ['L.save(', 'L.load('] },
   'engine/devices.ts': {
     roundTrip: async () => {
       const D = await import('./engine/devices');
@@ -165,11 +227,9 @@ describe('every setting is remembered', () => {
     // kept: "prefs:<name>" (loaded with P.get), "module:<what>" (loaded by its module)
     'App.tsx:tab': 'prefs:sheetTab',
     'CwMemories.tsx:mem': 'module:cwmem',
-    'CwMemories.tsx:station': 'module:station',
     'Monitors.tsx:list': 'module:monitors',
     'Receiver.tsx:list': 'module:memories',
     'Recordings.tsx:withTx': 'prefs:recTx',
-    'Spots.tsx:call': 'module:station',
     'Spots.tsx:scope': 'prefs:spotScope',
     'Transmit.tsx:codec': 'prefs:micCodec',
     'Transmit.tsx:keyerSet': 'module:keyer',
@@ -194,6 +254,12 @@ describe('every setting is remembered', () => {
     // not settings
     'App.tsx:geom': 'runtime: the pane’s view as drawn (kept in the layout by panes)',
     'App.tsx:menu': 'runtime: a menu open',
+    'DecodeButton.tsx:menu': 'runtime: a menu open',
+    'DecoderWindow.tsx:filter': 'runtime: a search in the decodes',
+    'DecoderWindow.tsx:cqOnly': 'runtime: a view of the decodes',
+    'DecoderWindow.tsx:follow': 'runtime: whether the list is scrolled back',
+    'DecoderWindow.tsx:now': 'runtime: the clock, for the period’s progress',
+    'DecoderWindow.tsx:': 'runtime: a redraw when decoders come or go',
     'App.tsx:ovH': 'runtime: the overview’s height while its edge is dragged (kept by dock on release)',
     'App.tsx:phone': 'runtime: the screen’s size',
     'BandPlan.tsx:draft': 'runtime: the editor’s unsaved edits (saved by bandplan)',
@@ -202,6 +268,23 @@ describe('every setting is remembered', () => {
     'Controllers.tsx:pick': 'runtime: learning a control',
     'CwMemories.tsx:call': 'runtime: the other station’s call, for this QSO',
     'CwMemories.tsx:editing': 'runtime: the editor open',
+    'FtTx.tsx:opts': 'runtime: the options box open',
+    'FtTx.tsx:v': 'runtime: the log dialog being edited',
+    'WsprWindow.tsx:filter': 'runtime: a search in the decodes',
+    'WsprWindow.tsx:follow': 'runtime: whether the list is scrolled back',
+    'WsprWindow.tsx:now': 'runtime: the clock, for the period’s progress',
+    'WsprWindow.tsx:': 'runtime: a redraw when decoders come or go',
+    'WsprWindow.tsx:hover': 'runtime: the frequency under the pointer',
+    'WsprWindow.tsx:sched': 'runtime: whether the hopping schedule is shown',
+    'CwWindow.tsx:': 'runtime: a redraw when decoders come or go, or the country table arrives',
+    'CwWindow.tsx:hover': 'runtime: the note under the pointer',
+    'CwWindow.tsx:follow': 'runtime: whether the text is scrolled back',
+    'CwWindow.tsx:copied': 'runtime: "Copied" for a moment',
+    'CwWindow.tsx:msg': 'runtime: the message being typed',
+    'CwWindow.tsx:match': 'prefs:cwMatch',
+    'CwWindow.tsx:wpm': 'runtime: the transmitter\'s speed, as the server has it (kept with the transmitter)',
+    'FtWaterfall.tsx:hover': 'runtime: the frequency under the pointer',
+    'RxFilter.tsx:preview': 'runtime: the filter under the pointer',
     'Devices.tsx:err': 'runtime: a message',
     'Devices.tsx:l': 'runtime: the devices there are',
     'Devices.tsx:open': 'runtime: the dialog open',
@@ -224,6 +307,7 @@ describe('every setting is remembered', () => {
     'Radios.tsx:pw': 'runtime: whether the server has a remote-access password (asked of it)',
     'Radios.tsx:next': 'runtime: a password being typed (never kept here)',
     'Radios.tsx:show': 'runtime: showing the password being typed',
+    'Radios.tsx:sure': 'runtime: a steal waiting for its second click',
     'Radios.tsx:gen': 'runtime: the calibration generator’s level, for this run',
     'Radios.tsx:list': 'runtime: the transverter editor’s rows (saved to the server’s config)',
     'Radios.tsx:meter': 'runtime: a reading being typed',
@@ -245,9 +329,13 @@ describe('every setting is remembered', () => {
     'Start.tsx:token': 'runtime: the password being typed (never kept)',
     'Start.tsx:list': 'runtime: the saved sessions, from the server',
     'Start.tsx:name': 'runtime: a new session’s name being typed',
+    'Start.tsx:call': 'runtime: a new session’s callsign being typed (kept in the session it makes)',
+    'Start.tsx:locator': 'runtime: a new session’s locator being typed (kept in the session it makes)',
+    'Station.tsx:call': 'runtime: the callsign being edited (kept on Save: module:station)',
+    'Station.tsx:loc': 'runtime: the locator being edited (kept on Save: module:station)',
     'Start.tsx:old': 'runtime: the settings this browser kept before the server kept them (brought into a session)',
     'Start.tsx:bringOld': 'runtime: whether a new session starts from them',
-    'Start.tsx:renaming': 'runtime: a session being renamed (its name is kept on the server)',
+    'Start.tsx:renaming': 'runtime: a session being edited (its name and station are kept on the server)',
     'Start.tsx:deleting': 'runtime: removing a session waiting for its second click',
     'Spots.tsx:host': 'runtime: the cluster address being typed (kept by spots when applied)',
     'Spots.tsx:now': 'runtime: the clock',
@@ -351,6 +439,7 @@ describe('every setting is remembered', () => {
       linkKbps: 'runtime',
       desyncs: 'runtime',
       error: 'runtime',
+      taken: 'runtime: who stole the radio (it is forgotten as lastRadio, so not taken back by itself)',
       notice: 'runtime',
       keysOpen: 'runtime',
       carrier: 'runtime',
@@ -358,11 +447,15 @@ describe('every setting is remembered', () => {
       spots: 'runtime: spots heard',
       clusterStatus: 'runtime',
       tci: 'runtime: the server\'s',
+      pops: 'runtime: the windows open now (which panes are out, and where, is kept in the layout)',
+      decoders: 'engine/kept.ts: with each receiver (hl2trx.rxs.<mac>), restored with it',
+      decWins: 'runtime: the decoder windows open now (whether one was, and where, is kept in its decoder)',
       spotErr: 'runtime',
       spotsOpen: 'runtime',
       ctlLast: 'runtime',
       ctlDevices: 'runtime',
       ctlOpen: 'runtime',
+      stationOpen: 'runtime',
       recording: 'runtime',
       recOpen: 'runtime',
       recListVersion: 'runtime',

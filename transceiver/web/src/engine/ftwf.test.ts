@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import { FtWfLines, paint, TOP_HZ, type Line } from './ftwf';
+import { palette } from './palette';
+
+function tone(hz: number, n: number, start = 0): Float32Array {
+  const x = new Float32Array(n);
+  for (let i = 0; i < n; i++) x[i] = 0.1 * Math.sin((2 * Math.PI * hz * (start + i)) / 12000) + 0.001 * (Math.random() - 0.5);
+  return x;
+}
+
+describe('the FT waterfall', () => {
+  it('puts a tone at its frequency, bright over the floor', () => {
+    const w = new FtWfLines(15000);
+    const lines: Line[] = [];
+    w.push(tone(1500, 2048 * 4), 0, (l) => lines.push(l));
+    expect(lines.length).toBe(7); // (the first after 2048 samples, then every 1024)
+    const px = paint(lines[6]!, 640, palette('inferno'));
+    const lum = (x: number) => px[x * 4]! + px[x * 4 + 1]! + px[x * 4 + 2]!;
+    // (a strong tone fills a few pixels at full brightness: their middle)
+    let top = 0;
+    for (let x = 0; x < 640; x++) top = Math.max(top, lum(x));
+    const at = [...Array(640).keys()].filter((x) => lum(x) === top);
+    const best = (at[0]! + at[at.length - 1]!) / 2;
+    expect(Math.abs(((best + 0.5) / 640) * TOP_HZ - 1500)).toBeLessThan(8);
+    expect(lum(best)).toBeGreaterThan(lum(100) + 200);
+  });
+
+  it('shows a narrower range in finer bins (WSPR: 1350–1650 Hz, 8192 points)', () => {
+    const w = new FtWfLines(120000, 4096, { n: 8192, loHz: 1350, hiHz: 1650 });
+    const lines: Line[] = [];
+    w.push(tone(1537, 8192 * 2), 0, (l) => lines.push(l));
+    const px = paint(lines.at(-1)!, 600, palette('inferno'));
+    const lum = (x: number) => px[x * 4]! + px[x * 4 + 1]! + px[x * 4 + 2]!;
+    let top = 0;
+    for (let x = 0; x < 600; x++) top = Math.max(top, lum(x));
+    const at = [...Array(600).keys()].filter((x) => lum(x) === top);
+    const best = (at[0]! + at[at.length - 1]!) / 2;
+    // (half a Hz a pixel: within 2 Hz)
+    expect(Math.abs(1350 + ((best + 0.5) / 600) * 300 - 1537)).toBeLessThan(2);
+  });
+
+  it('marks the first line of each period', () => {
+    const w = new FtWfLines(15000);
+    const marks: boolean[] = [];
+    // 3 s of audio blocks starting 1 s before a period boundary (UTC 14 s)
+    for (let k = 0; k < 30; k++) w.push(tone(1000, 1200, k * 1200), 14000 + k * 100, (l) => marks.push(l.boundary));
+    expect(marks.filter(Boolean).length).toBe(1);
+    // the boundary falls 1 s in: the first line ending after 12,000 samples (2048 + 10 × 1024 = 12,288: the 11th)
+    expect(marks.indexOf(true)).toBe(10);
+  });
+
+  it('a narrow filter: the floor from its passband, not the silence beside it', () => {
+    // (noise only in 350-850 Hz, as a 500 Hz CW filter at a 600 Hz pitch leaves it; nothing else)
+    const n = 12000 * 4;
+    const x = new Float32Array(n);
+    let seed = 1;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32) * 2 - 1;
+    for (let f = 350; f <= 850; f += 5) {
+      const ph = rnd() * Math.PI;
+      for (let i = 0; i < n; i++) x[i]! += 0.002 * Math.sin((2 * Math.PI * f * i) / 12000 + ph);
+    }
+    const floorOf = (band: [number, number] | null) => {
+      const w = new FtWfLines(60_000, 600, { n: 4096, loHz: 200, hiHz: 1400 });
+      w.setFloorBand(band);
+      let floor = NaN;
+      w.push(x, 0, (l) => (floor = l.floor));
+      return floor;
+    };
+    const all = floorOf(null);
+    const pass = floorOf([350, 850]);
+    expect(pass - all).toBeGreaterThan(20);
+  });
+});

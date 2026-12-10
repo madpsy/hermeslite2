@@ -95,8 +95,8 @@ impl Stream {
         self.encoder.as_mut()
     }
 
-    /// The wire message for a frame.
-    pub fn encode(&mut self, f: &AudioFrame) -> Option<Vec<u8>> {
+    /// The wire message for a frame; `utc` gives a tick's time (ns since the Unix epoch), for the header's stamp.
+    pub fn encode(&mut self, f: &AudioFrame, utc: &dyn Fn(u64) -> Option<i64>) -> Option<Vec<u8>> {
         let mut flags = 0;
         if f.discontinuity || self.next_tick.is_some_and(|t| t != f.tick) {
             flags |= af::FLAG_DISCONTINUITY;
@@ -109,7 +109,7 @@ impl Stream {
         let per_ch = f.samples.len() / f.channels.max(1) as usize;
         self.next_tick = Some(f.tick + per_ch as u64 * (76_800_000 / f.rate as u64));
         self.seq = self.seq.wrapping_add(1);
-        let mut out = Vec::with_capacity(af::HLEN + 2 * f.samples.len());
+        let mut out = Vec::with_capacity(af::HLEN_UTC + 2 * f.samples.len());
         match self.codec {
             pb::Codec::Opus if f.rate == 48_000 => {
                 let channels = f.channels;
@@ -130,11 +130,11 @@ impl Stream {
                 };
                 // The tick of the first sample the decoded packet represents.
                 let tick = f.tick.saturating_sub(lookahead as u64 * 1600);
-                af::header(&mut out, self.receiver, self.seq, af::CODEC_OPUS, flags, tick, 48_000, channels);
+                af::header_utc(&mut out, self.receiver, self.seq, af::CODEC_OPUS, flags, tick, 48_000, channels, utc(tick).unwrap_or(0));
                 out.extend_from_slice(&self.buf[..n]);
             }
             _ => {
-                af::header(&mut out, self.receiver, self.seq, af::CODEC_PCM, flags, f.tick, f.rate, f.channels);
+                af::header_utc(&mut out, self.receiver, self.seq, af::CODEC_PCM, flags, f.tick, f.rate, f.channels, utc(f.tick).unwrap_or(0));
                 self.pcm.clear();
                 self.pcm.extend(f.samples.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16));
                 for s in &self.pcm {

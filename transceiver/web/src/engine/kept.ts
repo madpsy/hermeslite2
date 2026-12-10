@@ -2,6 +2,7 @@
 // place in the mix, their locks, which one was selected and which one transmits. Saved as it changes, restored
 // when the page binds that radio again with no receivers of its own (a reload, a new window, a server restart).
 
+import { clean as cleanDecoder, type DecoderSpec } from './decoders/spec';
 import { fromBinary, toBinary } from '@bufbuild/protobuf';
 import { type ReceiverParams, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import { STRIP, type Strip } from './mixer';
@@ -11,6 +12,8 @@ export interface SavedRx {
   params: string;
   strip: Strip;
   locked: boolean;
+  /** Its decoder, if it had one. */
+  decoder?: DecoderSpec;
 }
 
 export interface Saved {
@@ -34,6 +37,7 @@ export interface Now {
   txRx: number | null;
   track: { a: number; b: number; offset: number } | null;
   rxGain: { mode: number; gainDb: number } | null;
+  decoders?: Record<number, DecoderSpec>;
 }
 
 /** GainMode's AGC value (control.proto). */
@@ -55,14 +59,19 @@ const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 /** The station now: receivers in id order (the order their letters go in). */
 export function snapshot(now: Now, at: number): Saved {
-  const { receivers, mix, locked, selectedRx: selected, txRx: tx, track, rxGain } = now;
+  const { receivers, mix, locked, selectedRx: selected, txRx: tx, track, rxGain, decoders = {} } = now;
   const ids = Object.keys(receivers)
     .map(Number)
     .filter((id) => receivers[id]?.params)
     .sort((a, b) => a - b)
     .slice(0, MAX);
   return {
-    receivers: ids.map((id) => ({ params: b64(toBinary(ReceiverParamsSchema, receivers[id]!.params!)), strip: { ...(mix[id] ?? STRIP) }, locked: !!locked[id] })),
+    receivers: ids.map((id) => ({
+      params: b64(toBinary(ReceiverParamsSchema, receivers[id]!.params!)),
+      strip: { ...(mix[id] ?? STRIP) },
+      locked: !!locked[id],
+      ...(decoders[id] ? { decoder: decoders[id] } : {}),
+    })),
     selected: selected === null ? -1 : ids.indexOf(selected),
     tx: tx === null ? -1 : ids.indexOf(tx),
     track: track && ids.includes(track.a) && ids.includes(track.b) ? { a: ids.indexOf(track.a), b: ids.indexOf(track.b), offset: track.offset } : null,
@@ -96,7 +105,10 @@ export function load(s: Store, radio: string): Saved | null {
     const receivers = v.receivers
       .filter((r): r is SavedRx => !!r && typeof r.params === 'string')
       .slice(0, MAX)
-      .map((r) => ({ params: r.params, strip: cleanStrip(r.strip), locked: r.locked === true }))
+      .map((r) => {
+        const decoder = cleanDecoder(r.decoder);
+        return { params: r.params, strip: cleanStrip(r.strip), locked: r.locked === true, ...(decoder ? { decoder } : {}) };
+      })
       .filter((r) => paramsOf(r) !== null);
     if (!receivers.length) return null;
     const idx = (i: unknown) => (Number.isInteger(i) && (i as number) >= 0 && (i as number) < receivers.length ? (i as number) : -1);

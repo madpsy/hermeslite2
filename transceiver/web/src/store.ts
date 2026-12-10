@@ -8,6 +8,7 @@ import * as spots from './engine/spots';
 import * as devices from './engine/devices';
 import * as controllers from './engine/controllers';
 import type { AudioOut } from './engine/audio';
+import type { DecoderSpec } from './engine/decoders/spec';
 import type { Mix } from './engine/mixer';
 import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
 
@@ -60,6 +61,9 @@ export interface Store {
   linkKbps: number;
   desyncs: number;
   error: string | null;
+  /** This page's radio was stolen: which, and the session that took it (shown with the radio list until a radio is
+   * held again). */
+  taken: { radio: string; by: string } | null;
   /** A passing message for the operator (shown a few seconds); `n` counts them, so the same text shows again. */
   notice: { text: string; n: number } | null;
   /** Split: the receiver the transmitter is on (null: the selected one). */
@@ -90,6 +94,14 @@ export interface Store {
   clusterStatus: { state: string; text: string };
   /** The server's TCI port (null until told): switched on from the TCI button, for every browser. */
   tci: { available: boolean; on: boolean; listening: boolean; address: string; programs: number; error: string } | null;
+  /** Panes in windows of their own, by pane key: the element the main window draws into (null while the window
+   * loads), and the receiver it's for (null until one is chosen). */
+  pops: Record<number, { el: HTMLElement | null; rx: number | null }>;
+  /** Each receiver's decoder, by receiver id (one at most): what runs (engine/decoders/host.ts), kept with the
+   * receiver. */
+  decoders: Record<number, DecoderSpec>;
+  /** Decoder windows open now, by receiver id: the element the main window draws into (null while it loads). */
+  decWins: Record<number, HTMLElement | null>;
   spotErr: Partial<Record<spots.Source, string>>;
   spotsOpen: boolean;
   /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
@@ -99,6 +111,8 @@ export interface Store {
   ctlLast: { input: controllers.Input; enc?: controllers.Enc; at: number } | null;
   ctlDevices: string[];
   ctlOpen: boolean;
+  /** The station editor (call and locator) is open. */
+  stationOpen: boolean;
   /** A recording running (since when, Unix ms; with the operator's transmissions), the recordings dialog open. */
   recording: { since: number; withTx: boolean } | null;
   recOpen: boolean;
@@ -153,6 +167,7 @@ export const useStore = create<Store>((set) => ({
   linkKbps: 0,
   desyncs: 0,
   error: null,
+  taken: null,
   notice: null,
   txRx: null,
   steps: tuning.loadSteps(),
@@ -169,6 +184,9 @@ export const useStore = create<Store>((set) => ({
   spotCfg: spots.loadCfg(),
   clusterStatus: { state: 'off', text: '' },
   tci: null,
+  pops: {},
+  decoders: {},
+  decWins: {},
   spotErr: {},
   spotsOpen: false,
   devices: devices.load(),
@@ -176,6 +194,7 @@ export const useStore = create<Store>((set) => ({
   ctlLast: null,
   ctlDevices: [],
   ctlOpen: false,
+  stationOpen: false,
   recording: null,
   recOpen: false,
   recListVersion: 0,

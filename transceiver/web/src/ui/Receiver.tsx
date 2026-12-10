@@ -1,4 +1,6 @@
 import { DeviceSelect } from './Devices';
+import { DecodeButton } from './DecodeButton';
+import { codecFor } from '../engine/decoders/spec';
 import { SMeterAnalog } from './AnalogMeters';
 import * as zb from './zbctl';
 import * as ZB from '../engine/zerobeat';
@@ -8,6 +10,7 @@ import { create } from '@bufbuild/protobuf';
 import { notify, toggleMeterStyle, useStore } from '../store';
 import * as mem from '../engine/memories';
 import { RxAudioPanel } from './RxAudio';
+import { RxFilterPanel } from './RxFilter';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import * as vfo from '../engine/vfo';
@@ -115,9 +118,7 @@ export function filterStep(mode: Mode, width: number, dir: number): [number, num
   return passbandFor(mode, ws[j]!);
 }
 
-export function defaultMode(hz: number): Mode {
-  return hz < 10e6 ? Mode.LSB : Mode.USB;
-}
+export { defaultMode, defaultWidth } from '../engine/rxdefaults';
 
 export function codecSub(codec: string) {
   return codec === 'opus'
@@ -128,7 +129,7 @@ export function codecSub(codec: string) {
 /** The dial: wheel over a digit tunes by that digit (a notch a step; a trackpad's glide adds up to the same); the
  * arrow keys by the tuning step (shift: ten); click to type a frequency (kHz, or MHz under 100). Quick turns build
  * on each other, not on the server's echo. */
-function FrequencyDisplay({ id, hz }: { id: number; hz: number }) {
+export function FrequencyDisplay({ id, hz }: { id: number; hz: number }) {
   const [edit, setEdit] = useState<string | null>(null);
   const [, redraw] = useState(0);
   const ref = useRef<HTMLSpanElement>(null);
@@ -272,7 +273,7 @@ function WheelSwitch() {
 
 /** The S-meter: S-units (S9 = −73 dBm on HF, 6 dB a unit) and dBm in the passband, the bar from S0 to S9+60 (red
  * past S9); the SNR beside it. Calibrated from the AD9866's reference (Radios: trim it to a signal generator). */
-function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | undefined; hz: number }) {
+export function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | undefined; hz: number }) {
   const v = db ?? NaN;
   const u = cal.sUnits(v, hz);
   const pct = cal.meterFraction(v, hz) * 100;
@@ -926,6 +927,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
               onChange={(e) => update({ nr: { enabled: true, strength: Number(e.target.value), model: r.params?.nr?.model ?? 0 } as never })}
             />
           </span>
+          <DecodeButton rx={r.receiverId} />
     </>
   ) : null;
   const audioPart = r ? (
@@ -941,7 +943,9 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
               onChange={(e) => {
                 const c = e.target.value as typeof codec;
                 set({ codec: c });
-                for (const id of ids) send({ case: 'audioSubscribe', value: { ...codecSub(c), receiverId: id } } as never);
+                // (a receiver whose decoder wants lossless audio keeps it)
+                const decs = useStore.getState().decoders;
+                for (const id of ids) send({ case: 'audioSubscribe', value: { ...codecSub(codecFor(c, decs[id])), receiverId: id } } as never);
               }}
             >
               <option value="opus">Opus</option>
@@ -1002,6 +1006,9 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
               {tunePart}
             </section>
           )}
+        </InPanel>
+        <InPanel id="rxfilter">
+          <RxFilterPanel />
         </InPanel>
         <InPanel id="rxdsp">{dspPart && <section className="rxstrip rxp" aria-label="Receiver DSP">{dspPart}</section>}</InPanel>
         <InPanel id="rxaudio">

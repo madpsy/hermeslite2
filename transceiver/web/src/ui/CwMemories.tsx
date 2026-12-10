@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import * as M from '../engine/cwmem';
-import { cleanCall, cleanLocator, loadStation, saveStation, type Station } from '../engine/station';
-import { notify } from '../store';
+import { cleanCall, useStation } from '../engine/station';
+import { notify, useStore } from '../store';
 import { Toggle } from './controls';
 
 /** CW memories: the other station's call, the report and serial, the message buttons (F1–F8 or Alt+1–8), and an
- * editor for the messages and the station's own call. */
+ * editor for the messages ({MYCALL} is the session's station). */
 export function CwMemories({ active, can, onSend, onStop }: { active: boolean; can: boolean; onSend: (text: string) => void; onStop: () => void }) {
   const [mem, setMem] = useState<M.CwMemories>(M.load);
-  const [station, setStation] = useState<Station>(loadStation);
+  const station = useStation();
   const [call, setCall] = useState('');
   const [editing, setEditing] = useState(false);
 
@@ -96,36 +96,9 @@ export function CwMemories({ active, can, onSend, onStop }: { active: boolean; c
         <fieldset className="cwmem-edit">
           <legend>Messages</legend>
           <div className="txrow">
-            <label className="txn">
-              <span className="st-l">My call</span>
-              <input
-                className="cwcall"
-                value={station.call}
-                aria-label="My call"
-                spellCheck={false}
-                onChange={(e) => {
-                  const s = { ...station, call: cleanCall(e.target.value) };
-                  setStation(s);
-                  saveStation(s);
-                }}
-              />
-            </label>
-            <label className="txn" title="Maidenhead locator (for spots and reports)">
-              <span className="st-l">Locator</span>
-              <input
-                className="cwcall"
-                defaultValue={station.locator}
-                aria-label="Locator"
-                spellCheck={false}
-                onBlur={(e) => {
-                  const l = cleanLocator(e.target.value);
-                  e.target.value = l;
-                  const s = { ...station, locator: l };
-                  setStation(s);
-                  saveStation(s);
-                }}
-              />
-            </label>
+            <button className="btn" title="The session's station (in the top bar): click to change" onClick={() => useStore.getState().set({ stationOpen: true })}>
+              My call {station.call || '(not set)'}
+            </button>
             <span className="st-v">Macros: {'{MYCALL} {CALL} {RST} {NR} {INC}'}; prosigns {'<AR> <SK> <BT> <BK>'}</span>
           </div>
           {mem.list.map((m, i) => (

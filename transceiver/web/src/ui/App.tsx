@@ -1,4 +1,5 @@
 import { DockSide, edit as dockEdit, FloatLayer, useDock, Workspace } from './Dock';
+import { PaneDecode } from './DecodeButton';
 import * as P from '../engine/prefs';
 import * as D from '../engine/dock';
 import * as station from '../engine/kept';
@@ -15,20 +16,25 @@ import type { PeakMode } from '../engine/peakhold';
 import * as cwtext from '../engine/cwtext';
 import * as zb from './zbctl';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import * as popouts from './popouts';
+import { PopoutBar } from './PopoutBar';
 import { notify, useStore } from '../store';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import { Toast } from './Toast';
 import * as vfo from '../engine/vfo';
+import { dragEdge } from '../engine/passband';
 import { RxSocket, saveSession } from '../wire/socket';
 import * as mixer from '../engine/mixer';
 import type { Monitor } from '../engine/monitors';
 import { BAND_HI, BAND_LO, Panadapter, type Geometry, type Grab, type Region } from '../engine/panadapter';
 import { AudioOut } from '../engine/audio';
-import { MODES, ReceiverStrip, codecSub, defaultMode, passbandFor } from './Receiver';
+import { MODES, ReceiverStrip, codecSub, defaultMode, defaultWidth, passbandFor } from './Receiver';
 import { Num } from './controls';
 import { GainMode, Mode, ReceiverStatus, type ViewState } from '../wire/gen/control_pb';
 import { Source } from '../wire/spectrum';
+import { StationRequired } from './Station';
 import { TopBar } from './TopBar';
 import { StatusBar } from './StatusBar';
 import { RadioPicker } from './Radios';
@@ -41,9 +47,13 @@ import * as panes from '../engine/panes';
 import * as bandstack from '../engine/bandstack';
 import * as V from '../engine/vfos';
 import * as tune from './tunectl';
+import * as decwin from './decwin';
+import * as decoders from '../engine/decoders/host';
+import * as DS from '../engine/decoders/spec';
+import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
-import { Availability } from '../wire/gen/control_pb';
+import * as steal from '../engine/steal';
 
 const TABS: ['rx' | 'tx' | 'status', string][] = [
   ['rx', 'Receiver'],
@@ -104,7 +114,7 @@ function paneLabel(plan: bandplan.BandPlan, g: Geometry): string {
 const OVERVIEW = 0;
 let ovSaveT: number | null = null;
 
-function Pane({ spec, focused, many, overview = false }: { spec: panes.PaneSpec; focused: boolean; many: boolean; overview?: boolean }) {
+function Pane({ spec, focused, many, overview = false, popped = false }: { spec: panes.PaneSpec; focused: boolean; many: boolean; overview?: boolean; popped?: boolean }) {
   const traceRef = useRef<HTMLCanvasElement>(null);
   const scaleRef = useRef<HTMLCanvasElement>(null);
   const wfRef = useRef<HTMLCanvasElement>(null);
@@ -191,7 +201,9 @@ function Pane({ spec, focused, many, overview = false }: { spec: panes.PaneSpec;
       c.syncMarks(pan);
       c.createView(spec.key);
     } else early.set(spec.key, pan);
-    const ro = new ResizeObserver(() => {
+    // (the pane's own window's observer: one from another window doesn't see it resize)
+    const win = (wfRef.current!.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+    const ro = new win.ResizeObserver(() => {
       pan.invalidate();
       const rt = ctlRef.current?.panes.get(spec.key);
       if (rt?.viewId != null) ctlRef.current!.sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { widthPx: pan.width } } } as never);
@@ -279,9 +291,27 @@ function Pane({ spec, focused, many, overview = false }: { spec: panes.PaneSpec;
           </button>
         )}
         {many && !overview && <span>{paneLabel(plan, geom)}</span>}
+        {!overview && !popped && <PaneDecode view={geom} />}
         <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views and levels" onClick={() => setMenu(!menu)}>
           ◧
         </button>
+        {!overview && !popped && popouts.available() && (
+          <button
+            aria-label="Pop out"
+            title="Pop this pane's receiver out into a window of its own (the active receiver if it's here)"
+            onClick={(e) => {
+              e.stopPropagation();
+              const st = useStore.getState();
+              const g = ctlRef.current?.panes.get(spec.key)?.pan.geom ?? spec;
+              const list = Object.values(st.receivers).map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
+              const rx = panes.paneReceiver(list, st.selectedRx, g);
+              if (rx === null) return notify('No receiver in this pane to pop out: tune one in it first');
+              if (!popouts.popOut(spec.key, rx)) notify('The browser didn’t open the window: pop-ups are blocked for this page');
+            }}
+          >
+            ↗
+          </button>
+        )}
         {many && !overview && (
           <button
             aria-label="Close this pane"
@@ -391,7 +421,7 @@ function wireNotches(pan: Panadapter): void {
 /** Receivers being created for a recalled layout, by client ref: their place in the mix. */
 const pendingStrips = new Map<bigint, mixer.Strip>();
 /** Receivers being restored (by their clientRef): their roles. Saving waits until they're all back. */
-const restoring = new Map<bigint, { i: number; selected: boolean; tx: boolean; locked: boolean }>();
+const restoring = new Map<bigint, { i: number; selected: boolean; tx: boolean; locked: boolean; decoder?: DS.DecoderSpec }>();
 /** The restore's receivers as they come back (index → id), and the dual watch to set once they all have. */
 let restoredIds: number[] = [];
 let pendingTrack: station.Saved['track'] = null;
@@ -399,7 +429,7 @@ let pendingTrack: station.Saved['track'] = null;
 // and the receivers' reports come as new copies of the same, and must not put the save off).
 const stationSave = new Settle(400);
 useStore.subscribe((s, p) => {
-  if (s.receivers === p.receivers && s.mix === p.mix && s.locked === p.locked && s.selectedRx === p.selectedRx && s.txRx === p.txRx && s.track === p.track && s.rxGain === p.rxGain) return;
+  if (s.receivers === p.receivers && s.mix === p.mix && s.locked === p.locked && s.selectedRx === p.selectedRx && s.txRx === p.txRx && s.track === p.track && s.rxGain === p.rxGain && s.decoders === p.decoders) return;
   if (s.bound === null || restoring.size > 0 || Object.keys(s.receivers).length === 0) return;
   const r = s.radios.find((x) => x.radioId === s.bound);
   if (!r) return;
@@ -409,6 +439,14 @@ useStore.subscribe((s, p) => {
     if (restoring.size > 0) return;
     station.save(localStorage, mac, { ...snap, at: Date.now() });
   });
+});
+
+// The decoders running: one per receiver that has one, fed its audio, window or no window.
+useStore.subscribe((s, p) => {
+  if (s.decoders === p.decoders) return;
+  decoders.sync(s.decoders, (rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
+  // (a WSPR decoder's transmitting runs beside it, window or not: band hopping goes on with the window closed)
+  for (const [rx, d] of Object.entries(s.decoders)) if (d.kind === 'wspr') decwin.wsprDriver(Number(rx));
 });
 
 let recallRef = 1000n;
@@ -448,15 +486,9 @@ function sendGrab(): void {
     tune.tuneTo(g.id, Math.round((hz - rit) / step) * step, {}, false);
     return;
   }
-  // Edges are offsets from the carrier, signed (LSB below); keep 50 Hz between them, and AM/FM symmetric.
-  const lo = r.params.lowHz ?? 0;
-  const hi = r.params.highHz ?? 0;
-  const d = Math.round((hz - f) / 10) * 10;
-  if (m === Mode.AM || m === Mode.SAM || m === Mode.FM) {
-    const w = Math.max(500, Math.abs(d));
-    send({ lowHz: -w, highHz: w });
-  } else if (g.kind === 'rxLo') send({ lowHz: Math.min(d, hi - 50), highHz: hi });
-  else send({ lowHz: lo, highHz: Math.max(d, lo + 50) });
+  // (edges are offsets from the carrier: CW, AM, SAM and FM centred on it, SSB on its side; engine/passband.ts)
+  const [lowHz, highHz] = dragEdge(m, r.params.lowHz ?? 0, r.params.highHz ?? 0, g.kind === 'rxLo' ? 'lo' : 'hi', hz - f);
+  if (lowHz !== r.params.lowHz || highHz !== r.params.highHz) send({ lowHz, highHz });
 }
 
 export function App() {
@@ -472,6 +504,10 @@ export function App() {
   const [ovH, setOvH] = useState<number | null>(null);
   const ovDrag = useRef<{ y: number; h: number } | null>(null);
   const keyed = useStore((s) => !!s.tx?.keyed);
+  // Panes in windows of their own (not drawn here); opening the ones a restore left out.
+  const pops = useStore((s) => s.pops);
+  const decWins = useStore((s) => s.decWins);
+  useEffect(() => popouts.start(), []);
 
   useEffect(() => {
     const mq = matchMedia(PHONE);
@@ -487,6 +523,19 @@ export function App() {
     /** A receiver this client asked for: select it when it arrives. */
     let selectNew = false;
     const paneRts = new Map<number, PaneRt>();
+    /** The radio's state gone from the page (unbound, or the socket closed): its views, receivers and decoders. */
+    const dropRadio = () => {
+      for (const rt of paneRts.values()) {
+        rt.viewId = null;
+        rt.views = null;
+        rt.pan.clear();
+      }
+      const st = useStore.getState();
+      for (const id of Object.keys(st.receivers)) audio.remove(Number(id));
+      set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers: {}, streams: {}, selectedRx: null });
+      // (after the receivers: the station kept for the radio keeps its decoders, to come back with them)
+      for (const id of Object.keys(st.decoders)) decwin.gone(Number(id));
+    };
     // A receiver tuned from anywhere but the pane itself (the readout, keys, the wheel's steps, CAT, a memory): the
     // panes that were showing it keep it in view.
     tune.follow.fn = (_id, from, to) => {
@@ -548,7 +597,7 @@ export function App() {
     };
     const createRx = (hz: number) => {
       const mode = defaultMode(hz);
-      const [lowHz, highHz] = passbandFor(mode, 2700);
+      const [lowHz, highHz] = passbandFor(mode, defaultWidth(mode));
       selectNew = true;
       sock.send({
         case: 'receiverCreate',
@@ -562,12 +611,17 @@ export function App() {
       const rt = paneRts.get(key);
       if (!rt) return;
       const list = Object.values(st.receivers).map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
-      const id = panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz);
+      // In a receiver's own window, always its receiver (made the active one, and tuned, by the one click), wherever
+      // its view is; elsewhere the active receiver if it's in the pane, else the nearest one there.
+      const own = popouts.receiverOf(key);
+      const mine = own !== null && st.receivers[own] ? own : null;
+      const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz);
       const r = id !== null ? st.receivers[id] : undefined;
       // To the nearest step of the receiver's mode (a new one's: the mode it will have).
       const m = r?.params?.mode ?? defaultMode(hz);
       const f = T.snap(hz, T.stepFor(st.steps, m));
-      if (r && r.receiverId !== st.selectedRx) {
+      if (mine !== null && mine !== st.selectedRx) set({ selectedRx: mine });
+      else if (r && r.receiverId !== st.selectedRx) {
         // Not the active receiver (the active one isn't in this pane): the first click makes it active; the next
         // tunes it.
         set({ selectedRx: r.receiverId });
@@ -583,7 +637,7 @@ export function App() {
     };
     const sock = new RxSocket({
       onAudio(h, payload) {
-        audio.push(h.receiver, h.codec, h.rate, h.channels, (h.flags & 1) !== 0, payload);
+        audio.push(h.receiver, h.codec, h.rate, h.channels, (h.flags & 1) !== 0, payload, h.utcMs);
       },
       onMeters(entries) {
         const signal: Record<number, number> = { ...useStore.getState().signal };
@@ -610,7 +664,9 @@ export function App() {
       },
       onState(connected) {
         set({ connected });
-        if (!connected) for (const rt of paneRts.values()) rt.viewId = null;
+        // The server drops a page's views and receivers when its socket closes: the page's go with them, and the
+        // station is made again from what was kept when the radio is taken again (as after a reload).
+        if (!connected) dropRadio();
       },
       onControl(m) {
         const msg = m.msg;
@@ -621,7 +677,7 @@ export function App() {
             autoTake = true;
             break;
           case 'radioBound': {
-            set({ bound: msg.value.radioId, pickerOpen: false, error: null });
+            set({ bound: msg.value.radioId, pickerOpen: false, error: null, taken: null });
             const r = useStore.getState().radios.find((x) => x.radioId === msg.value.radioId);
             if (r) P.put('lastRadio', macKey(r.mac));
             for (const [key, rt] of paneRts) {
@@ -648,8 +704,8 @@ export function App() {
                   if (!params) return;
                   const ref = ++recallRef;
                   pendingStrips.set(ref, k.strip);
-                  restoring.set(ref, { i, selected: i === kept.selected, tx: i === kept.tx, locked: k.locked });
-                  sock.send({ case: 'receiverCreate', value: { clientRef: ref, params, audio: codecSub(s2.codec) } } as never);
+                  restoring.set(ref, { i, selected: i === kept.selected, tx: i === kept.tx, locked: k.locked, decoder: k.decoder });
+                  sock.send({ case: 'receiverCreate', value: { clientRef: ref, params, audio: codecSub(DS.codecFor(s2.codec, k.decoder)) } } as never);
                 });
                 // (a restore that never completes doesn't stop saving for good)
                 window.setTimeout(() => restoring.clear(), 5000);
@@ -695,7 +751,13 @@ export function App() {
                 ...(back.selected ? { selectedRx: msg.value.receiverId } : {}),
                 ...(back.tx ? { txRx: msg.value.receiverId } : {}),
                 ...(back.locked ? { locked: { ...cur.locked, [msg.value.receiverId]: true as const } } : {}),
+                ...(back.decoder ? { decoders: { ...cur.decoders, [msg.value.receiverId]: back.decoder } } : {}),
               });
+              // Its decoder runs again at once; its window, if it was open and the browser allows a window now.
+              if (back.decoder?.shown && !decwin.show(msg.value.receiverId)) {
+                decwin.update(msg.value.receiverId, (d) => ({ ...d, shown: false }));
+                notify(`${DS.label(back.decoder)} is decoding again; its window opens from its button (the browser opens windows only on a click)`);
+              }
               // All back: the dual watch between the two it was on.
               const t = pendingTrack;
               if (restoring.size === 0 && t && restoredIds[t.a] !== undefined && restoredIds[t.b] !== undefined) {
@@ -728,6 +790,7 @@ export function App() {
             const receivers = { ...st.receivers };
             delete receivers[msg.value.receiverId];
             audio.remove(msg.value.receiverId);
+            decwin.gone(msg.value.receiverId);
             const ids = Object.keys(receivers).map(Number);
             set({
               receivers,
@@ -740,15 +803,20 @@ export function App() {
           case 'audioStream':
             set({ streams: { ...useStore.getState().streams, [msg.value.receiverId]: msg.value } });
             break;
-          case 'radioUnbound':
-            for (const rt of paneRts.values()) {
-              rt.viewId = null;
-              rt.views = null;
-              rt.pan.clear();
+          case 'radioUnbound': {
+            // Stolen by another session: said so (the radio list comes up), and forgotten as the radio this page
+            // used last, so it isn't taken back by itself, now or after a reconnect or a reload.
+            const by = steal.takenBy(msg.value);
+            if (by !== null) {
+              const st = useStore.getState();
+              const r = st.radios.find((x) => x.radioId === st.bound);
+              P.put('lastRadio', steal.lastAfter(msg.value, P.get('lastRadio')));
+              autoTake = false;
+              set({ taken: { radio: r?.name ?? 'The radio', by } });
             }
-            for (const id of Object.keys(useStore.getState().receivers)) audio.remove(Number(id));
-            set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers: {}, streams: {}, selectedRx: null });
+            dropRadio();
             break;
+          }
           case 'viewState': {
             const key = Number(msg.value.clientRef);
             const rt = paneRts.get(key);
@@ -768,8 +836,7 @@ export function App() {
             // Once per connection: take back the radio this browser used last, if it is free.
             if (autoTake && useStore.getState().bound === null) {
               autoTake = false;
-              const last = P.get('lastRadio');
-              const r = radios.find((x) => macKey(x.mac) === last && x.availability === Availability.AVAILABLE);
+              const r = steal.autoTake(radios, P.get('lastRadio'));
               if (r) sock.send({ case: 'radioTake', value: { radioId: r.radioId } } as never);
             }
             break;
@@ -823,8 +890,10 @@ export function App() {
         if (!rt) return;
         if (db.length !== d.held.length) db = new Float32Array(d.held.length);
         d.toDb(db);
-        // The RBW from the source: the snapshot FFT, or a DDC's (both Blackman-Harris, ~2 bins).
-        const rbw = h.source === Source.Ddc ? (768e3 / 16384) * 2 : 4687.5 * 2;
+        // The RBW from the source: the snapshot FFT, or a DDC's (both Blackman-Harris, ~2 bins); a zoomed-in view's
+        // finer one (its level depends on the zoom) as the view's state says.
+        const rbw =
+          h.source === Source.DdcNarrow ? rt.views?.rbwHz || (768e3 / 16384) * 2 : h.source === Source.Ddc ? (768e3 / 16384) * 2 : 4687.5 * 2;
         rt.pan.pushLine(db.slice(), d.firstPxHz, d.hzPerPx, rbw);
       },
     });
@@ -1033,9 +1102,10 @@ export function App() {
       } as never);
     }
   };
-  const many = layout.panes.length > 1;
+  const docked = layout.panes.filter((p) => !pops[p.key]);
+  const many = docked.length > 1;
   const ovDisplay = useMemo(() => panes.cleanDisplay(ov.display ?? { show: 'spectrum' }), [ov.display]);
-  const cols = !phone && layout.panes.length >= 4 ? 2 : 1;
+  const cols = !phone && docked.length >= 4 ? 2 : 1;
 
   return (
     <div className={`app ${phone ? '' : 'docked'}`}>
@@ -1079,9 +1149,10 @@ export function App() {
         </>
       )}
       <main className="panes" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-        {layout.panes.map((p) => (
+        {docked.map((p) => (
           <Pane key={p.key} spec={p} focused={p.key === layout.focus} many={many} />
         ))}
+        {!docked.length && <div className="panes-empty">Every pane is in a window of its own: Dock in one brings it back here.</div>}
         {phone && many && (
           <nav className="pane-switch" aria-label="Panes">
             {layout.panes.map((p) => (
@@ -1146,6 +1217,85 @@ export function App() {
         </div>
       </div>
       <Toast />
+      <StationRequired />
+      {Object.entries(pops).map(([k, p]) => {
+        const spec = layout.panes.find((x) => x.key === Number(k));
+        return spec && p.el ? <PopoutView key={k} spec={spec} el={p.el} rx={p.rx} /> : null;
+      })}
+      {Object.entries(decWins).map(([k, el]) => (el ? createPortal(<DecoderWindow rx={Number(k)} />, el, `d${k}`) : null))}
     </div>
+  );
+}
+
+/** A pane in its own window: drawn into it from here (its bar and the pane), for its receiver. It picks one when it
+ * has none (a restore), keeps it in view wherever it's tuned from, takes its name for the window's title, and goes
+ * back into the main window when the receiver is removed (one made again at the same frequency, after a reconnect,
+ * takes its place). */
+function PopoutView({ spec, el, rx }: { spec: panes.PaneSpec; el: HTMLElement; rx: number | null }) {
+  const receivers = useStore((s) => s.receivers);
+  const connected = useStore((s) => s.connected);
+  const focus = useStore((s) => s.layout.focus);
+  const sel = useStore((s) => s.selectedRx);
+  const lastHz = useRef<number | null>(null);
+  const r = rx !== null ? receivers[rx] : undefined;
+  const hz = r ? Number(r.params?.freqMhz ?? 0n) / 1000 : null;
+  if (hz !== null) lastHz.current = hz;
+  const list = () => Object.values(useStore.getState().receivers).map((x) => ({ id: x.receiverId, freq: Number(x.params?.freqMhz ?? 0n) / 1000 }));
+
+  // A receiver for it, or its receiver gone.
+  useEffect(() => {
+    if (r) return;
+    if (rx === null) {
+      const g = ctlRef.current?.panes.get(spec.key)?.pan.geom ?? spec;
+      const id = panes.paneReceiver(list(), null, g);
+      if (id !== null) popouts.bind(spec.key, id);
+      return;
+    }
+    if (!connected) return;
+    const t = window.setTimeout(() => {
+      const was = lastHz.current;
+      const again = was === null ? undefined : list().find((x) => Math.abs(x.freq - was) < 1);
+      if (again) popouts.bind(spec.key, again.id);
+      else popouts.dock(spec.key);
+    }, 2000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [r, rx, connected, receivers]);
+
+  // Its receiver kept in view, however it's tuned (from here, the main window, CAT, a memory…).
+  // (the window's pane may not be made yet when it opens: tried again until it is)
+  useEffect(() => {
+    if (hz === null || hz <= 0) return;
+    let tries = 0;
+    let t = 0;
+    const fit = () => {
+      const pan = ctlRef.current?.panes.get(spec.key)?.pan;
+      if (!pan) {
+        if (++tries < 20) t = window.setTimeout(fit, 100);
+        return;
+      }
+      const g = pan.geom;
+      const m = g.span * 0.05;
+      if (hz < g.center - g.span / 2 + m || hz > g.center + g.span / 2 - m) pan.setGeometry({ center: hz, span: g.span });
+    };
+    fit();
+    return () => window.clearTimeout(t);
+  }, [hz, spec.key]);
+
+  // The window's title: the receiver.
+  const ids = Object.keys(receivers).map(Number);
+  const title = r ? `${V.letter(ids, r.receiverId)} ${((hz ?? 0) / 1e3).toFixed(3)} ${MODES.find(([m]) => m === r.params?.mode)?.[1] ?? ''} · hl2trx` : 'hl2trx';
+  useEffect(() => {
+    el.ownerDocument.title = title;
+  }, [el, title]);
+
+  return createPortal(
+    <div className="popout">
+      <div onPointerDownCapture={() => rx !== null && rx !== sel && useStore.getState().set({ selectedRx: rx })}>
+        <PopoutBar rx={rx} onDock={() => popouts.dock(spec.key)} />
+      </div>
+      <Pane spec={spec} focused={spec.key === focus} many={false} popped />
+    </div>,
+    el,
   );
 }

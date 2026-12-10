@@ -14,6 +14,7 @@ pub mod ioboard;
 pub mod tx;
 pub mod estop;
 pub mod receivers;
+mod narrow;
 mod views;
 mod windows;
 
@@ -144,6 +145,7 @@ pub struct Engine {
     clock: Sender<(hl2::clock::RefIn, hl2::clock::RefOut)>,
     /// Views' and receivers' ids in use on this engine (binary frames carry ids as 16 bits: new ones skip these).
     ids: Mutex<std::collections::HashSet<u32>>,
+    ticks: Arc<Mutex<clock::Ticks>>,
 }
 
 /// A register write for the command thread.
@@ -159,6 +161,17 @@ pub(crate) struct KeyGate {
     pub epoch: std::sync::atomic::AtomicU32,
     pub on: std::sync::atomic::AtomicU32,
     pub off: std::sync::atomic::AtomicU32,
+    /// The epoch + 1 whose "on" the radio has acknowledged (0: none yet). A burst's datagrams wait for it: sent
+    /// before TX is allowed, the radio drops them (and then every later one of the burst, as late).
+    pub acked: std::sync::atomic::AtomicU32,
+}
+
+impl KeyGate {
+    /// The radio has TX allowed for the current key.
+    pub fn open(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.acked.load(SeqCst) == self.epoch.load(SeqCst).wrapping_add(1)
+    }
 }
 
 impl Engine {
@@ -183,6 +196,7 @@ impl Engine {
 
         let status = Arc::new(Mutex::new(Status { lna_db: opts.lna_db as f32, ..Default::default() }));
         let ticks = Arc::new(Mutex::new(clock::Ticks::default()));
+        let ticks_e = ticks.clone();
         let mut clk = clock::Supervisor::start(&ctl, ip.to_string(), &opts, ticks.clone(), status.clone());
 
         let io: ioboard::Shared = Default::default();
@@ -201,8 +215,9 @@ impl Engine {
                     Ok((KEY_ON, ep)) => {
                         use std::sync::atomic::Ordering::SeqCst;
                         if gate_ctl.epoch.load(SeqCst) == ep {
-                            if let Err(e) = ctl.write(0x34, gate_ctl.on.load(SeqCst)) {
-                                tracing::warn!("command 0x34 (TX on): {e}");
+                            match ctl.write(0x34, gate_ctl.on.load(SeqCst)) {
+                                Ok(_) => gate_ctl.acked.store(ep.wrapping_add(1), SeqCst),
+                                Err(e) => tracing::warn!("command 0x34 (TX on): {e}"),
                             }
                             if gate_ctl.epoch.load(SeqCst) != ep {
                                 let _ = ctl.write(0x34, gate_ctl.off.load(SeqCst));
@@ -243,7 +258,16 @@ impl Engine {
         let rx = std::thread::Builder::new()
             .name("hl2-rx".into())
             .spawn(move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs))?;
-        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, estop_id, clock: clk_tx, ids: Default::default() })
+        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e })
+    }
+
+    /// A tick's time, ns since the Unix epoch (the host's clock): what receive audio is stamped with. None while the
+    /// radio's ticks can't be placed (no snapshots).
+    pub fn utc_ns_of(&self, tick: u64) -> Option<i64> {
+        let at = self.ticks.lock().instant_of(tick)?;
+        let now = Instant::now();
+        let sys = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
+        Some(if at <= now { sys - now.duration_since(at).as_nanos() as i64 } else { sys + at.duration_since(now).as_nanos() as i64 })
     }
 
     /// A new id for a view or a receiver: 1–65535 (what binary frames carry), never one in use here.
@@ -345,10 +369,13 @@ struct Dsp {
     block: agc::Block,
     recycle: Option<Box<[i16; hl2::stream::SNAP_SAMPLES]>>,
     ticks: Arc<Mutex<clock::Ticks>>,
+    /// When the last DDC samples came (the snapshots alone don't show the DDCs are running).
+    last_iq: Instant,
 }
 
 impl Sink for Dsp {
     fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32]) {
+        self.last_iq = Instant::now();
         self.windows.iq(epoch, first, data, &mut self.views, &mut self.rxs);
     }
     fn snapshot(&mut self, s: Snapshot) {
@@ -422,6 +449,7 @@ fn rx_loop(
         block: agc::Block::default(),
         recycle: None,
         ticks,
+        last_iq: Instant::now(),
     };
     d.rxs.level_db = receivers::LEVEL_DBM_REF + opts.level_trim_db;
     d.views.level_trim_db = opts.level_trim_db;
@@ -430,8 +458,11 @@ fn rx_loop(
     let mut next_block = Instant::now() + Duration::from_millis(100);
     let mut next_keepalive = Instant::now();
     // Stream recovery (as the radiod driver): no data for 3 s, the stream is set up and started again; retries back
-    // off from 5 s to a minute.
+    // off from 5 s to a minute. The DDCs too: their samples gone for 3 s while the snapshots go on (as after the
+    // clock reference is switched under them), the same; not while transmitting, nor in the 3 s after a window is
+    // first placed.
     let (mut seen_dg, mut seen_at, mut restart_at, mut restart_wait) = (0u64, Instant::now(), Instant::now(), 1u32);
+    let mut placed = false;
     let mut next_status = Instant::now() + Duration::from_secs(1);
     let mut bytes = 0u64;
     let stopping = AtomicBool::new(false);
@@ -481,17 +512,32 @@ fn rx_loop(
                 Cmd::Stop => stopping.store(true, Ordering::Relaxed),
             }
         }
-        if dec.stats.datagrams != seen_dg {
+        let was_placed = std::mem::replace(&mut placed, d.windows.any_placed());
+        if (placed && !was_placed) || keyed.load(Ordering::Acquire) {
+            d.last_iq = now;
+        }
+        let ddc_quiet = placed && now.duration_since(d.last_iq) > Duration::from_secs(3);
+        if dec.stats.datagrams != seen_dg && !ddc_quiet {
             seen_dg = dec.stats.datagrams;
             seen_at = now;
             restart_wait = 1;
-        } else if now.duration_since(seen_at) > Duration::from_secs(3) && now >= restart_at {
-            tracing::warn!(
-                "no data from the radio for {:.0} s: restarting its stream ({:?}, clips {})",
-                now.duration_since(seen_at).as_secs_f32(),
-                dec.stats,
-                d.clips_total
-            );
+        } else if (ddc_quiet || now.duration_since(seen_at) > Duration::from_secs(3)) && now >= restart_at {
+            if ddc_quiet && dec.stats.datagrams != seen_dg {
+                seen_dg = dec.stats.datagrams;
+                seen_at = now;
+                tracing::warn!(
+                    "no DDC data from the radio for {:.0} s (its snapshots still come): restarting its stream ({:?})",
+                    now.duration_since(d.last_iq).as_secs_f32(),
+                    dec.stats
+                );
+            } else {
+                tracing::warn!(
+                    "no data from the radio for {:.0} s: restarting its stream ({:?}, clips {})",
+                    now.duration_since(seen_at).as_secs_f32(),
+                    dec.stats,
+                    d.clips_total
+                );
+            }
             let _ = sender.run(false, false);
             std::thread::sleep(Duration::from_millis(50));
             for n in 0..10u32 {
@@ -502,6 +548,7 @@ fn rx_loop(
             d.windows.retune_all();
             let _ = sender.run(true, false);
             status.lock().stream_restarts += 1;
+            d.last_iq = now;
             restart_at = now + Duration::from_secs(5 * restart_wait as u64);
             restart_wait = (restart_wait * 2).min(12);
         }

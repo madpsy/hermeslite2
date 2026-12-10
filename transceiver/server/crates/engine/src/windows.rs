@@ -76,6 +76,10 @@ struct Win {
     fwd: Option<Forward>,
     fwd_start: u64,
     fwd_next: u64,
+    /// A front end of its own for the views zoomed in on it (narrow.rs), and where its first block starts.
+    nfwd: Option<Forward>,
+    nfwd_start: u64,
+    nfwd_next: u64,
     /// The blanked front ends, one per blanker setting the window's receivers use.
     nb: Vec<NbChain>,
 }
@@ -153,6 +157,9 @@ impl Windows {
                     fwd: None,
                     fwd_start: 0,
                     fwd_next: 0,
+                    nfwd: None,
+                    nfwd_start: 0,
+                    nfwd_next: 0,
                     nb: Vec::new(),
                 })
                 .collect(),
@@ -214,6 +221,11 @@ impl Windows {
     }
 
     /// Program every window in use again (the radio's stream was restarted: it may have been power cycled).
+    /// Whether any DDC is placed (tuned, or tuning): its samples should be coming.
+    pub(crate) fn any_placed(&self) -> bool {
+        self.w.iter().any(|w| w.state != State::Free)
+    }
+
     pub(crate) fn retune_all(&mut self) {
         for i in 0..self.w.len() {
             if self.w[i].state != State::Free {
@@ -339,6 +351,7 @@ impl Windows {
         if w.state == State::Tuning {
             w.state = State::Active;
             w.ring.clear();
+            w.nfwd = None;
             views.reset_window(ddc);
         }
     }
@@ -401,6 +414,23 @@ impl Windows {
                     }
                 });
             }
+        }
+        // Views zoomed in on it: their finer spectra, from a front end of the window's own.
+        if views.narrow_on(i as u8) {
+            let center = self.w[i].center;
+            let r = 50 * epoch.cfg.r2 as u64;
+            let tick0 = epoch.tick;
+            let w = &mut self.w[i];
+            if w.nfwd.is_none() || w.nfwd_next != first {
+                w.nfwd = Some(crate::narrow::front_end());
+                w.nfwd_start = first;
+                views.narrow_restart(i as u8);
+            }
+            w.nfwd_next = first + data.len() as u64;
+            let start = w.nfwd_start;
+            w.nfwd.as_mut().unwrap().push(data, |f| views.narrow_block(i as u8, f, center, tick0 + 2 * r * (start + f.block * RX_L as u64)));
+        } else {
+            self.w[i].nfwd = None;
         }
         // Views: overlapping 16k FFTs, only while a view uses the window.
         if !self.w[i].users.iter().any(|u| matches!(u, User::View(_))) {

@@ -465,13 +465,16 @@ async fn session(mut ws: WebSocket, app: Arc<App>) -> Result<(), axum::Error> {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let mut bound: Option<Bound> = None;
     let mut ps: Option<Ps> = None;
-    let r = run(&mut ws, &app, client, &mut bound, &mut ps).await;
+    let mut data = crate::data::DataSession::default();
+    let r = run(&mut ws, &app, client, &mut bound, &mut ps, &mut data).await;
     if let (Some(b), Some(mut p)) = (bound.as_ref(), ps.take()) {
         p.stop(&b.engine);
         b.engine.delete_receiver(p.id);
     }
     if let Some(b) = bound {
-        // The socket is gone: end any over now (the lease would, a little later), and any rehearsal.
+        // The socket is gone: end any over now (the lease would, a little later), any rehearsal, and this session's
+        // data transmission.
+        data.stop(&b.engine);
         let _ = b.engine.tx.cmd.send(TxCmd::Ptt(false));
         let _ = b.engine.tx.cmd.send(TxCmd::Rehearse(false));
         let _ = b.engine.tx.cmd.send(TxCmd::Tune(false));
@@ -774,6 +777,7 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
             refused: "take a radio first".into(),
             settings: Some(settings_pb(spec)),
             lease_ms: engine::tx::LEASE.as_millis() as u32,
+            encoders: crate::encoders::infos(),
             ..Default::default()
         });
     };
@@ -842,12 +846,15 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         out_dbfs: t.meters.out_dbfs,
         mic_rx_dbfs,
         lease_ms: engine::tx::LEASE.as_millis() as u32,
+        encoders: crate::encoders::infos(),
+        data_source: t.data.as_ref().map(|d| d.label.clone()).unwrap_or_default(),
+        data: t.data.as_ref().map(crate::data::status_pb),
     })
 }
 
-/// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal.
+/// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal, a data transmission.
 fn stop_all(engine: &Engine) {
-    for c in [TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false)] {
+    for c in [TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
         let _ = engine.tx.cmd.send(c);
     }
 }
@@ -861,11 +868,18 @@ fn bind(app: &App, user: &str, client: u64) -> Option<Bound> {
     Some(Bound { engine, can_transmit, marked })
 }
 
-async fn run(ws: &mut WebSocket, app: &Arc<App>, client: u64, bound: &mut Option<Bound>, ps: &mut Option<Ps>) -> Result<(), axum::Error> {
+async fn run(
+    ws: &mut WebSocket,
+    app: &Arc<App>,
+    client: u64,
+    bound: &mut Option<Bound>,
+    ps: &mut Option<Ps>,
+    data: &mut crate::data::DataSession,
+) -> Result<(), axum::Error> {
     // A program's own audio (TCI) for this transmitter, while this user's browser serves CAT.
     let (tci_tx, mut tci_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
     let mut routed: Option<String> = None;
-    let r = run_inner(ws, app, client, bound, ps, &tci_tx, &mut tci_rx, &mut routed).await;
+    let r = run_inner(ws, app, client, bound, ps, data, &tci_tx, &mut tci_rx, &mut routed).await;
     if let Some(u) = routed {
         app.cat.tx_audio_unroute(&u, &tci_tx);
     }
@@ -879,6 +893,7 @@ async fn run_inner(
     client: u64,
     bound: &mut Option<Bound>,
     ps: &mut Option<Ps>,
+    data: &mut crate::data::DataSession,
     tci_tx: &tokio::sync::mpsc::UnboundedSender<Vec<f32>>,
     tci_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<f32>>,
     routed: &mut Option<String>,
@@ -947,6 +962,7 @@ async fn run_inner(
                         *routed = Some(u.clone());
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                            data.listen(&b.engine);
                         }
                         user = Some(u);
                         ws.send(msg(req, status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
@@ -1020,7 +1036,7 @@ async fn run_inner(
                     }
                     Some(C::CwText(t)) => {
                         if let Some(b) = bound.as_ref().filter(|b| b.can_transmit) {
-                            let c = if t.stop { TxCmd::CwStop } else { TxCmd::CwText(t.text.chars().take(1_000).collect()) };
+                            let c = if t.stop { TxCmd::CwStop } else { TxCmd::CwText(t.text.chars().take(1_000).collect(), if t.wpm.is_finite() { t.wpm } else { 0.0 }) };
                             let _ = b.engine.tx.cmd.send(c);
                         }
                     }
@@ -1045,6 +1061,30 @@ async fn run_inner(
                             let _ = b.engine.tx.cmd.send(TxCmd::Clear);
                         }
                     }
+                    Some(C::DataTx(m)) => {
+                        let Some(b) = bound.as_ref() else {
+                            ws.send(msg(req, S::DataTxState(pb::DataTxState { id: m.id, state: pb::data_tx_state::State::Refused as i32, reason: "take a radio first".into(), ..Default::default() }))).await?;
+                            continue;
+                        };
+                        if let Some(r) = data.start(&b.engine, b.can_transmit, m) {
+                            ws.send(msg(req, S::DataTxState(r))).await?;
+                        }
+                    }
+                    Some(C::DataTxUpdate(u)) => {
+                        if let Some(b) = bound.as_ref()
+                            && let Some(r) = data.update(&b.engine, u)
+                        {
+                            ws.send(msg(req, S::DataTxState(r))).await?;
+                        }
+                    }
+                    Some(C::DataTxCancel(c)) => {
+                        if let Some(b) = bound.as_ref() {
+                            data.cancel(&b.engine, &c);
+                        }
+                    }
+                    Some(C::DataTxCheck(c)) => {
+                        ws.send(msg(req, S::DataTxChecked(data.check(&c)))).await?;
+                    }
                     _ => {}
                 }
             }
@@ -1053,7 +1093,7 @@ async fn run_inner(
                 let n = a.len() as u64;
                 let f = engine::AudioFrame { tick: mon_tick, rate: 48_000, channels: 1, samples: a, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: f32::NAN, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN };
                 mon_tick += n * 1_600;
-                if let Some(mut m) = mon_enc.encode(&f) {
+                if let Some(mut m) = mon_enc.encode(&f, &|_| None) {
                     m[0] = wire::meters::audio::TYPE_TX_MONITOR;
                     ws.send(Message::Binary(m.into())).await?;
                 }
@@ -1061,6 +1101,11 @@ async fn run_inner(
             _ = async { ps.as_ref().unwrap().notify.notified().await }, if ps.is_some() => {
                 if let (Some(p), Some(b)) = (ps.as_mut(), bound.as_ref()) {
                     p.drain(&b.engine);
+                }
+            }
+            Some(ev) = data.rx.recv() => {
+                if let Some(st) = data.event(ev) {
+                    ws.send(msg(0, S::DataTxState(st))).await?;
                 }
             }
             Some(a) = tci_rx.recv() => {
@@ -1125,6 +1170,7 @@ async fn run_inner(
                     }
                     if changed {
                         if let Some(old) = bound.take() {
+                            data.stop(&old.engine);
                             stop_all(&old.engine);
                             if let Some(p) = ps.take() {
                                 old.engine.delete_receiver(p.id);
@@ -1133,6 +1179,7 @@ async fn run_inner(
                         *bound = new;
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                            data.listen(&b.engine);
                         }
                     } else if new.is_none() {
                         app.station.detach(client);

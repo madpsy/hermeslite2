@@ -8,6 +8,8 @@ mod tci;
 mod kenwood;
 mod access;
 mod audio;
+mod data;
+mod encoders;
 mod eq;
 mod rx;
 mod sessions;
@@ -162,6 +164,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/sessions", get(sessions::list).post(sessions::create))
         .route("/api/sessions/{id}", get(sessions::get).patch(sessions::patch).delete(sessions::delete))
         .route("/api/sessions/{id}/name", axum::routing::put(sessions::rename))
+        .route("/api/sessions/{id}/station", axum::routing::put(sessions::set_station))
         .route("/api/sessions/{id}/blobs/{store}", get(sessions::blobs))
         .route(
             "/api/sessions/{id}/blobs/{store}/{key}",

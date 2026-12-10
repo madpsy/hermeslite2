@@ -29,6 +29,30 @@ impl Ticks {
         }
     }
 
+    /// When a tick was at the antenna, by the host's clock: each snapshot of the last 5 s bounds it from above (it
+    /// can't have arrived before it was taken), so the tightest bound wins, at the nominal 76.8 MHz (a reference's
+    /// few hundred ppm are under 2 ms over 5 s). None with no snapshot for 2 s (the stream stopped: ticks may start
+    /// again from 0), or for a tick more than a minute from them.
+    pub fn instant_of(&self, tick: u64) -> Option<Instant> {
+        const F: f64 = 76.8e6;
+        let &(last_t, last_k) = self.v.back()?;
+        if last_t.elapsed() > Duration::from_secs(2) {
+            return None;
+        }
+        // (seconds after last_t when tick last_k was taken)
+        let at_last = self
+            .v
+            .iter()
+            .filter(|&&(t, _)| last_t.duration_since(t) <= Duration::from_secs(5))
+            .map(|&(t, k)| -last_t.duration_since(t).as_secs_f64() + (last_k as f64 - k as f64) / F)
+            .fold(f64::INFINITY, f64::min);
+        let dt = at_last + (tick as f64 - last_k as f64) / F;
+        if !dt.is_finite() || dt.abs() > 60.0 {
+            return None;
+        }
+        Some(if dt >= 0.0 { last_t + Duration::from_secs_f64(dt) } else { last_t - Duration::from_secs_f64(-dt) })
+    }
+
     fn clear(&mut self) {
         self.v.clear();
     }
@@ -309,6 +333,30 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tick_is_placed_by_its_least_delayed_snapshot() {
+        // Snapshots every 100 ms over 4 s, ending now; each arrives 2-9 ms after it was taken, one 1 ms after.
+        let now = Instant::now();
+        let base = 1_000_000_000u64;
+        let mut t = Ticks::default();
+        for i in 0..40u64 {
+            let taken = now - Duration::from_millis(4000 - 100 * i);
+            let delay = if i == 17 { 1 } else { 2 + (i * 7) % 8 };
+            t.v.push_back((taken + Duration::from_millis(delay), base + i * 7_680_000));
+        }
+        // tick of a sample taken 1.5 s before the last snapshot
+        let k = base + 39 * 7_680_000 - 15 * 7_680_000;
+        let want = now - Duration::from_millis(4000 - 100 * 39) - Duration::from_millis(1500);
+        let got = t.instant_of(k).unwrap();
+        let err = if got > want { got - want } else { want - got };
+        assert!(err <= Duration::from_micros(1100), "{err:?}");
+        // far from the snapshots, or with none lately: unknown
+        assert!(t.instant_of(base + 39 * 7_680_000 + 76_800_000 * 61).is_none());
+        let mut old = Ticks::default();
+        old.v.push_back((now - Duration::from_secs(3), base));
+        assert!(old.instant_of(base).is_none());
+    }
 
     fn ticks(ppm: f64, glitch_at: Option<f64>) -> Ticks {
         let t0 = Instant::now();
