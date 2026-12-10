@@ -581,8 +581,31 @@ export function App() {
         .map((w) => ({ index: w.index, lo: w.flatLowHz, hi: w.flatHighHz, active: w.state === 3 }));
       pan.invalidate();
     };
+    // The selected receiver always in a pane: selected, tuned or restored where no pane shows it (the overview
+    // isn't one), the focused pane goes to it, its span kept. Only then: a pane dragged away from it stays.
+    const shown = { sel: null as number | null, hz: NaN };
+    const keepShown = () => {
+      const st = useStore.getState();
+      const sel = st.selectedRx;
+      const hz = sel !== null && st.receivers[sel] ? tune.dialOf(sel) : NaN;
+      if (sel === shown.sel && hz === shown.hz) return;
+      const views = [...paneRts].filter(([k]) => k !== OVERVIEW).map(([k, rt]) => [k, rt.pan.geom] as [number, Geometry]);
+      // (the layout's panes not all up yet: later, when they are)
+      if (views.length < st.layout.panes.length) return;
+      shown.sel = sel;
+      shown.hz = hz;
+      if (sel === null) return;
+      const m = panes.bringIntoView(views, st.layout.focus, hz);
+      if (!m) return;
+      paneRts.get(m.key)!.pan.setGeometry(m.g);
+      const layout = panes.setPaneGeometry(st.layout, m.key, m.g);
+      panes.saveLayout(layout);
+      set({ layout });
+    };
     const createView = (key: number) => {
       const rt = paneRts.get(key);
+      // (a pane up: the selected receiver may now be checked against them all)
+      keepShown();
       if (!rt || rt.viewId !== null || useStore.getState().bound === null) return;
       const st = useStore.getState();
       const paused = matchMedia(PHONE).matches && st.layout.focus !== key;
@@ -935,6 +958,7 @@ export function App() {
         pauseHidden();
       }
       if (st.selectedRx !== prev.selectedRx) audio.watch = st.selectedRx;
+      if (st.receivers !== prev.receivers || st.selectedRx !== prev.selectedRx || st.layout.panes.length !== prev.layout.panes.length) keepShown();
       if (st.volume !== prev.volume || st.mix !== prev.mix || Object.keys(st.receivers).length !== Object.keys(prev.receivers).length) applyMix();
     });
     // On a phone one pane shows: the others get no lines (their receivers and audio carry on).

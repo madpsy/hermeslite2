@@ -23,7 +23,7 @@ import * as decwin from './decwin';
 import * as cty from '../engine/cty';
 import * as tunectl from './tunectl';
 import { meaning, wordKind } from '../engine/cwwords';
-import { FtWfLines } from '../engine/ftwf';
+import { FtWfLines, PLAIN } from '../engine/ftwf';
 import { palette } from '../engine/palette';
 import { useWaterfall } from './wfcanvas';
 
@@ -195,7 +195,7 @@ function CwWaterfall({
   const passKey = pass ? `${pass[0]}:${pass[1]}` : '';
   const lines = useMemo(
     () => () => {
-      const l = new FtWfLines(60_000, 600, { n: 4096, loHz: LO_HZ, hiHz: HI_HZ });
+      const l = new FtWfLines(60_000, 600, { n: 4096, loHz: LO_HZ, hiHz: HI_HZ }, PLAIN);
       maker.current = l;
       l.setFloorBand(pass && pass[1] - pass[0] < (HI_HZ - LO_HZ) * 0.8 ? pass : null);
       return l;

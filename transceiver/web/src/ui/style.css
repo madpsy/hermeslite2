@@ -678,6 +678,8 @@ span.txst-name { line-height: 20px; }
 .vfo-tx { top: 1px; right: 2px; color: var(--tx); }
 .vfo-side { bottom: 1px; right: 3px; color: var(--accent); }
 .vfo-mute { bottom: 1px; left: 3px; color: var(--warn); }
+/* (a receiver no pane shows: its letter dimmed, dotted under) */
+.vfo.away { color: var(--text-3); text-decoration: underline dotted; text-underline-offset: 3px; }
 
 /* Keyboard shortcuts */
 .keys { width: min(900px, calc(100% - 32px)); max-height: calc(100% - 80px); display: flex; flex-direction: column; }

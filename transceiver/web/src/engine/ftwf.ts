@@ -1,10 +1,31 @@
-// The decoder windows' small waterfall: the decoder's own 12 kHz audio, 0–3200 Hz for FT (a 2048-point spectrum
-// every `hop` samples, 1024 by default: ~85 ms, half-overlapped) or a narrower range in finer bins for WSPR, the
-// noise floor found as it goes, and where each period starts.
+// The decoder windows' small waterfall: the decoder's own 12 kHz audio, 0–3200 Hz for FT or a narrower range in
+// finer bins for WSPR and CW, the noise floor found as it goes, and where each period starts. Drawn for contrast:
+// a Hann window (FT8's tones, 6.25 Hz apart, stay apart), a few spectra averaged (the noise's speckle calmed), and
+// the colours from just over the floor (the noise near black, a signal bright).
 
 import { AudioSpectrum } from './fft';
 
 export const TOP_HZ = 3200;
+/** The colours: black up to this far over the noise floor (dB)… */
+export const FLOOR_DB = 2;
+/** …and the brightest this far over that, at least (a quiet band's weak signals bright)… */
+export const RANGE_DB = 18;
+/** …or as far as the band's strongest signals reach, up to this (a busy band's loud ones keep their tone steps
+ * rather than saturating). */
+export const RANGE_MAX_DB = 40;
+
+/** How lines are made: `avg` spectra averaged (power) in each, and every `every`th spectrum a line. */
+export interface Look {
+  avg: number;
+  every: number;
+}
+/** FT: a spectrum every 512 samples (43 ms), three averaged, a line every other one (85 ms: the history as long as
+ * before, the tone steps sharp). */
+export const FT_LOOK: Look = { avg: 3, every: 2 };
+/** One spectrum a line (CW's: its long window already smooth). */
+export const PLAIN: Look = { avg: 1, every: 1 };
+/** WSPR: a line every 0.5 s, the last three averaged (1.5 s: its tones last 0.68 s, its weak traces show). */
+export const WSPR_LOOK: Look = { avg: 3, every: 1 };
 const FS = 12000;
 
 /** The audio a waterfall shows: `n`-point spectra, `loHz` to `hiHz`. */
@@ -24,6 +45,8 @@ export interface Line {
   first: number;
   /** The noise floor, dB (a low percentile of the band, smoothed). */
   floor: number;
+  /** The colours' span over FLOOR_DB, dB: RANGE_DB, or the band's strongest signals' (smoothed). */
+  range: number;
   /** The first line of a new period. */
   boundary: boolean;
 }
@@ -43,15 +66,23 @@ export class FtWfLines {
   private have = 0;
   private filled = false;
   private floor = NaN;
+  private top = NaN;
   private period = NaN;
+  /** The last spectra (power), newest first; spectra since the last line; a period's start not yet on a line. */
+  private recent: Float32Array[] = [];
+  private since = 0;
+  private pendingBoundary = false;
 
   constructor(
     private periodMs: number,
-    private hop = 1024,
+    private hop = 512,
     range: Range = FT_RANGE,
+    private look: Look = FT_LOOK,
   ) {
     this.n = range.n;
-    this.spec = new AudioSpectrum(range.n, FS);
+    this.spec = new AudioSpectrum(range.n, FS, 'hann');
+    // (the first spectrum a line at once; then every `every`th)
+    this.since = look.every - 1;
     const bin = FS / range.n;
     this.lo = Math.floor(range.loHz / bin);
     this.first = range.loHz / bin - this.lo;
@@ -88,20 +119,38 @@ export class FtWfLines {
       this.filled = true;
       const all = new Float32Array(this.lo + this.bins);
       this.spec.db(all);
-      const db = all.slice(this.lo);
+      const p = Math.floor((utcMs + (i * 1000) / FS) / this.periodMs);
+      if (Number.isFinite(this.period) && p !== this.period) this.pendingBoundary = true;
+      this.period = p;
+      const pw = new Float32Array(this.bins);
+      for (let k = 0; k < this.bins; k++) pw[k] = 10 ** (all[this.lo + k]! / 10);
+      this.recent.unshift(pw);
+      if (this.recent.length > this.look.avg) this.recent.length = this.look.avg;
+      if (++this.since < this.look.every) continue;
+      this.since = 0;
+      const db = new Float32Array(this.bins);
+      for (let k = 0; k < this.bins; k++) {
+        let a = 0;
+        for (const r of this.recent) a += r[k]!;
+        db[k] = 10 * Math.log10(a / this.recent.length + 1e-30);
+      }
       const band = Array.from(this.floorBand ? db.subarray(this.floorBand[0], this.floorBand[1]) : db.subarray(this.floorFrom)).sort((a, b) => a - b);
       const f = band[Math.floor(band.length * 0.25)]!;
       this.floor = Number.isFinite(this.floor) ? this.floor + 0.15 * (f - this.floor) : f;
-      const p = Math.floor((utcMs + (i * 1000) / FS) / this.periodMs);
-      const boundary = Number.isFinite(this.period) && p !== this.period;
-      this.period = p;
-      out({ db, span: this.span, first: this.first, floor: this.floor, boundary });
+      // (the strongest signals: the band's top 0.5 %, followed quickly up and slowly down)
+      const t = band[Math.min(band.length - 1, Math.floor(band.length * 0.995))]! - this.floor;
+      this.top = !Number.isFinite(this.top) ? t : t > this.top ? this.top + 0.3 * (t - this.top) : this.top + 0.02 * (t - this.top);
+      const range = Math.max(RANGE_DB, Math.min(RANGE_MAX_DB, this.top - FLOOR_DB));
+      const boundary = this.pendingBoundary;
+      this.pendingBoundary = false;
+      out({ db, span: this.span, first: this.first, floor: this.floor, range, boundary });
     }
   }
 }
 
-/** A line as `width` RGBA pixels (its range's low edge at the left, the high one at the right), coloured by `lut` (256 RGBA) from 5 dB
- * under the floor to 35 dB over it; a period's first line as a grey rule. */
+/** A line as `width` RGBA pixels (its range's low edge at the left, the high one at the right), coloured by `lut`
+ * (256 RGBA) from FLOOR_DB over the floor (black: the noise) to the line's range over that; a period's first line as
+ * a grey rule. */
 export function paint(l: Line, width: number, lut: Uint8Array): Uint8ClampedArray {
   const px = new Uint8ClampedArray(width * 4);
   const perPx = l.span / width;
@@ -115,7 +164,7 @@ export function paint(l: Line, width: number, lut: Uint8Array): Uint8ClampedArra
     const b = Math.max(a + 1, Math.floor(l.first + (x + 1) * perPx));
     let v = -Infinity;
     for (let k = a; k < b && k < l.db.length; k++) v = Math.max(v, l.db[k]!);
-    const t = Math.max(0, Math.min(1, (v - l.floor + 5) / 40));
+    const t = Math.max(0, Math.min(1, (v - l.floor - FLOOR_DB) / l.range));
     const c = Math.round(t * 255) * 4;
     px[x * 4] = lut[c]!;
     px[x * 4 + 1] = lut[c + 1]!;

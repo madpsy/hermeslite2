@@ -14,6 +14,7 @@ import { RxFilterPanel } from './RxFilter';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import * as vfo from '../engine/vfo';
+import * as panes from '../engine/panes';
 import { OffsetControl } from './Offset';
 import * as V from '../engine/vfos';
 import * as vfoctl from './vfoctl';
@@ -536,7 +537,15 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
   const locked = useStore((s) => s.locked);
   const track = useStore((s) => s.track);
   const receivers = useStore((s) => s.receivers);
+  const layout = useStore((s) => s.layout);
   if (sel === null || !ids.length) return null;
+  // (receivers no pane shows: the overview's flag only)
+  const away = new Set(
+    panes.unshown(
+      ids.map((id) => ({ id, freq: Number(receivers[id]?.params?.freqMhz ?? 0n) / 1000 })),
+      layout.panes,
+    ),
+  );
   const o = V.order(ids);
   const other = V.other(ids, sel);
   const tx = V.txReceiver(ids, sel, txRx);
@@ -554,8 +563,8 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
                 key={id}
                 role="radio"
                 aria-checked={id === sel}
-                className={`vfo ${id === sel ? 'on' : ''}`}
-                title={`${L(id)}${id === tx ? ': the transmitter is on it' : ''}${side !== 'C' ? `; heard ${side === 'L' ? 'left' : 'right'}` : ''}${mix[id]?.mute ? '; muted' : ''}`}
+                className={`vfo ${id === sel ? 'on' : ''} ${away.has(id) ? 'away' : ''}`}
+                title={`${L(id)}${id === tx ? ': the transmitter is on it' : ''}${side !== 'C' ? `; heard ${side === 'L' ? 'left' : 'right'}` : ''}${mix[id]?.mute ? '; muted' : ''}${away.has(id) ? '; in no pane (click: a pane goes to it)' : ''}`}
                 onClick={() => set({ selectedRx: id })}
               >
                 {L(id)}

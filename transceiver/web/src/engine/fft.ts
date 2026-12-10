@@ -10,9 +10,12 @@ export class AudioSpectrum {
   private norm: number;
   private rev: Uint32Array;
 
+  /** `window`: 4-term Blackman–Harris (−92 dB sidelobes: a weak signal beside a strong one) or Hann (half the
+   * main lobe's width: close tones apart, as a decoder waterfall's FT8 tones 6.25 Hz apart). */
   constructor(
     readonly n = 4096,
     readonly fs = 48000,
+    window: 'blackman-harris' | 'hann' = 'blackman-harris',
   ) {
     if (n & (n - 1)) throw new Error('n must be a power of two');
     this.ring = new Float32Array(n);
@@ -20,7 +23,7 @@ export class AudioSpectrum {
     let sum = 0;
     for (let i = 0; i < n; i++) {
       const x = (2 * Math.PI * i) / (n - 1);
-      this.win[i] = 0.35875 - 0.48829 * Math.cos(x) + 0.14128 * Math.cos(2 * x) - 0.01168 * Math.cos(3 * x);
+      this.win[i] = window === 'hann' ? 0.5 - 0.5 * Math.cos(x) : 0.35875 - 0.48829 * Math.cos(x) + 0.14128 * Math.cos(2 * x) - 0.01168 * Math.cos(3 * x);
       sum += this.win[i]!;
     }
     this.norm = 2 / sum;

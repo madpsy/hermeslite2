@@ -116,3 +116,31 @@ describe('followTune', () => {
     expect(panes.followTune(view, 7.1e6, 14.26e6)).toBeNull();
   });
 });
+
+describe('the selected receiver in a pane', () => {
+  const a = { center: 14.1e6, span: 200e3 };
+  const b = { center: 7.05e6, span: 100e3 };
+  it('knows which receivers no pane shows', () => {
+    const rxs = [
+      { id: 1, freq: 14.074e6 },
+      { id: 2, freq: 3.573e6 },
+      { id: 3, freq: 7.074e6 },
+      { id: 4, freq: 0 },
+    ];
+    expect(panes.unshown(rxs, [a, b])).toEqual([2]);
+    expect(panes.unshown(rxs, [])).toEqual([1, 2, 3]);
+    // (a full-band pane shows them all)
+    expect(panes.unshown(rxs, [{ center: 19.2e6, span: 38.4e6 }])).toEqual([]);
+  });
+  it('moves the focused pane to a receiver none shows, its span kept', () => {
+    expect(panes.bringIntoView([[1, a], [2, b]], 2, 3.573e6)).toEqual({ key: 2, g: { center: 3.573e6, span: 100e3 } });
+    // (the focus gone: the first pane)
+    expect(panes.bringIntoView([[1, a], [2, b]], 9, 3.573e6)).toEqual({ key: 1, g: { center: 3.573e6, span: 200e3 } });
+  });
+  it('leaves the panes alone when one shows it (not only the focused one)', () => {
+    expect(panes.bringIntoView([[1, a], [2, b]], 2, 14.074e6)).toBeNull();
+    expect(panes.bringIntoView([[1, a]], 1, 14.2e6)).toBeNull();
+    expect(panes.bringIntoView([], 1, 3.573e6)).toBeNull();
+    expect(panes.bringIntoView([[1, a]], 1, 0)).toBeNull();
+  });
+});

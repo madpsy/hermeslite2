@@ -70,4 +70,34 @@ describe('the FT waterfall', () => {
     const pass = floorOf([350, 850]);
     expect(pass - all).toBeGreaterThan(20);
   });
+
+  it('paints the noise near black', () => {
+    const w = new FtWfLines(15000);
+    const lines: Line[] = [];
+    const x = new Float32Array(12000 * 3);
+    for (let i = 0; i < x.length; i++) x[i] = 0.01 * (Math.random() + Math.random() + Math.random() - 1.5);
+    w.push(x, 0, (l) => lines.push(l));
+    const lut = palette('inferno');
+    const px = paint(lines.at(-1)!, 640, lut);
+    // (most of it in the darkest fifth of the colours)
+    const lum = (i: number) => px[i * 4]! + px[i * 4 + 1]! + px[i * 4 + 2]!;
+    const dark = lut[51 * 4]! + lut[51 * 4 + 1]! + lut[51 * 4 + 2]!;
+    let n = 0;
+    for (let k = 0; k < 640; k++) if (lum(k) <= dark) n++;
+    expect(n / 640).toBeGreaterThan(0.6);
+  });
+
+  it("keeps FT8's tones apart (6.25 Hz)", () => {
+    const w = new FtWfLines(15000);
+    const lines: Line[] = [];
+    const n = 12000;
+    const x = new Float32Array(n);
+    for (let i = 0; i < n; i++) x[i] = 0.05 * Math.sin((2 * Math.PI * 1500 * i) / 12000) + 0.05 * Math.sin((2 * Math.PI * 1512.5 * i) / 12000);
+    w.push(x, 0, (l) => lines.push(l));
+    const l = lines.at(-1)!;
+    const bin = 12000 / 2048;
+    const at = (hz: number) => l.db[Math.round(hz / bin)]!;
+    // (two tones two steps apart: a dip between them, where a Blackman–Harris window merges them)
+    expect(Math.min(at(1500), at(1512.5)) - at(1506.25)).toBeGreaterThan(3);
+  });
 });

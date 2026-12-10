@@ -164,6 +164,25 @@ export interface RxAt {
   freq: number;
 }
 
+/** Whether a pane's view shows `hz` (Hz). */
+export function shows(view: Geometry, hz: number): boolean {
+  return Math.abs(hz - view.center) <= view.span / 2;
+}
+
+/** The receivers no pane shows (the overview is not a pane: a receiver only it shows has no pane). */
+export function unshown(rxs: RxAt[], views: Geometry[]): number[] {
+  return rxs.filter((r) => r.freq > 0 && !views.some((v) => shows(v, r.freq))).map((r) => r.id);
+}
+
+/** The selected receiver kept in a pane: where the focused pane goes so one shows `hz` (its span kept, `hz` in the
+ * middle), or null when a pane already shows it (or there is no pane to move). */
+export function bringIntoView(views: [number, Geometry][], focus: number, hz: number): { key: number; g: Geometry } | null {
+  if (!(hz > 0) || views.some(([, v]) => shows(v, hz))) return null;
+  const f = views.find(([k]) => k === focus) ?? views[0];
+  if (!f) return null;
+  return { key: f[0], g: { center: hz, span: f[1].span } };
+}
+
 /**
  * Which receiver a click in a pane tunes: the selected one if it is in the pane's view, else another receiver in
  * the view (nearest the click), else none (a click there makes a new receiver). A pane's clicks never pull a
