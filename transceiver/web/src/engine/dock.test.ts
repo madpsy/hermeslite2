@@ -163,4 +163,14 @@ describe('dock layout', () => {
     // a bad view from storage: the full band
     expect(normalize({ overview: { center: NaN, span: 1e9, h: 'x' } }).overview).toEqual(d.overview);
   });
+
+  it('a float shrunk to a sliver opens at its home size again', () => {
+    let l = placeFloat(defaults(1600, 1000), 'ps', { x: 430, y: 130, w: 220, h: 80 }, 1600, 1000);
+    l = show(l, 'ps', false);
+    l = show(l, 'ps', true);
+    expect(whereIs(l, 'ps')).toEqual({ float: { x: 430, y: 130, w: 640, h: 460 } });
+    // (one merely made smaller is left as it is)
+    l = placeFloat(l, 'ps', { x: 430, y: 130, w: 500, h: 300 }, 1600, 1000);
+    expect(whereIs(show(l, 'ps', true), 'ps')).toEqual({ float: { x: 430, y: 130, w: 500, h: 300 } });
+  });
 });

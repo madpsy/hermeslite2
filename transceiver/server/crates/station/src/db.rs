@@ -93,6 +93,8 @@ impl Db {
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS radios (mac TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS ps_corrections (
+                 mac TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (mac, key));
              CREATE TABLE IF NOT EXISTS sessions (
                  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
                  created_ms INTEGER NOT NULL, used_ms INTEGER NOT NULL);
@@ -156,6 +158,29 @@ impl Db {
             t.commit()
         })();
         Self::report("saving the radios", r);
+    }
+
+    // PureSignal's learnt corrections: a radio's, by key (its band and drive), JSON.
+
+    pub fn ps_corrections(&self, mac: &str) -> Vec<(String, String)> {
+        let c = self.c.lock();
+        let r = c
+            .prepare("SELECT key, json FROM ps_corrections WHERE mac = ?1 ORDER BY key")
+            .and_then(|mut s| s.query_map([mac], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
+        Self::report("reading the PureSignal corrections", r).unwrap_or_default()
+    }
+
+    /// Keep one (replacing what was kept under its key); None: forget it.
+    pub fn put_ps_correction(&self, mac: &str, key: &str, json: Option<&str>) {
+        let c = self.c.lock();
+        let r = match json {
+            Some(j) => c.execute(
+                "INSERT INTO ps_corrections (mac, key, json) VALUES (?1, ?2, ?3) ON CONFLICT(mac, key) DO UPDATE SET json = ?3",
+                params![mac, key, j],
+            ),
+            None => c.execute("DELETE FROM ps_corrections WHERE mac = ?1 AND key = ?2", params![mac, key]),
+        };
+        Self::report("saving a PureSignal correction", r);
     }
 
     // Saved sessions.

@@ -1053,6 +1053,12 @@ message PsState {
   int32 tx_lna_db = 20;                  // the TX-time LNA gain (the feedback's level)
   bool auto_feedback = 21;
   string kept = 22;                      // the correction kept for this band: when, and how many updates; or ""
+  // While correcting: the scale on the transmit level that puts the corrected peak at the DAC's full scale (the
+  // amplifier's most, linear), dB; 0 when not correcting.
+  float level_adjust_db = 23;
+  // Splatter, any signal: the mean power density in the kilohertz just outside the TX passband (300 Hz beyond its
+  // edge), the worse side, relative to the passband's, dB; absent before anything was measured.
+  optional float splatter_db = 24;
 }
 
 // CAT (the server's rigctld port): the browser that serves it says what the radio is doing, the server relays the

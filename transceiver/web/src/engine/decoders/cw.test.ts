@@ -13,7 +13,7 @@ vi.mock('./cwpool', () => ({
   onPoolState: (f: () => void) => (watchers.add(f), () => watchers.delete(f)),
 }));
 
-const { CwInstance, grow, median, READING_MS, SEND_LEAD_MS, BEHIND_MS } = await import('./cw');
+const { CwInstance, grow, READING_MS, SEND_LEAD_MS, BEHIND_MS } = await import('./cw');
 const cwsent = await import('../cwsent');
 const { wordKind } = await import('../cwwords');
 
@@ -63,20 +63,31 @@ describe('the CW decoder', () => {
     c.stop();
   });
 
-  it('the speed: the median of the last few, once three; the note and speed only while text is read', () => {
+  it('the speed: from the keying at the note heard; the note and speed only while text is read', () => {
     let now = 1_000;
     const c = new CwInstance(1, spec, () => 14_025_000, () => now);
-    const sig = (pitch: number, wpm: number) => c.take({ type: 'signal', key: 'x', gen: 0, pitch, wpm });
-    sig(600, 20);
+    const sig = (pitch: number) => c.take({ type: 'signal', key: 'x', gen: 0, pitch, wpm: 99 });
+    sig(600);
     expect(c.get().wpm).toBe(0);
-    sig(600, 22);
-    sig(600, 40);
-    expect(c.get().wpm).toBe(22);
+    // 20 WPM at 600 Hz, 48 kHz (the receiver's audio): "CQ TEST DE M0ABC" (the reader's own 99 isn't used)
+    const M: Record<string, string> = { C: '-.-.', Q: '--.-', T: '-', E: '.', S: '...', D: '-..', M: '--', '0': '-----', A: '.-', B: '-...' };
+    const runs: [number, number][] = [[0, 10]];
+    for (const ch of 'CQ TEST DE M0ABC') {
+      if (ch === ' ') runs.push([0, 4]);
+      else for (const e of M[ch]!) runs.push([1, e === '.' ? 1 : 3], [0, 1]);
+      runs.push([0, 2]);
+    }
+    const x = new Float32Array(Math.round(runs.reduce((a, r) => a + r[1], 0) * 0.06 * 48000));
+    let i = 0;
+    for (const [on, d] of runs) for (let k = 0, len = Math.round(d * 0.06 * 48000); k < len && i < x.length; k++, i++) x[i] = on ? 0.3 * Math.min(1, k / 240, (len - k) / 240) * Math.sin((2 * Math.PI * 600 * i) / 48000) : 0;
+    for (let o = 0; o < x.length; o += 4800) c.feed(x.subarray(o, o + 4800), 1, NaN, false);
+    sig(600);
+    expect(Math.abs(c.get().wpm - 20)).toBeLessThan(1.5);
     expect(c.get().reading).toBe(false);
     c.take(text(0, 'CQ '));
     expect(c.get().reading).toBe(true);
     now += READING_MS + 1;
-    sig(610, 21);
+    sig(610);
     expect(c.get().reading).toBe(false);
     c.stop();
   });
@@ -142,7 +153,6 @@ describe('the CW decoder', () => {
     expect(t.length).toBeLessThanOrEqual(4000);
     expect(t.startsWith('ABCDE')).toBe(true);
     expect(s.length).toBe(t.length);
-    expect(median([5, 30, 20])).toBe(20);
   });
 
   it('word kinds: calls, CQ / DE, reports, abbreviations', () => {

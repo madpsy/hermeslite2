@@ -370,8 +370,21 @@ pub enum TxCmd {
     Stop,
 }
 
+/// What an over went out with: its carrier (a data transmission's own, not the transmitter's), drive and passband.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnAir {
+    pub freq_hz: f64,
+    pub drive4: u8,
+    pub mode: TxMode,
+    pub low_hz: f32,
+    pub high_hz: f32,
+    pub cw: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TxStatus {
+    /// The over on the air, or the last one (None: none yet).
+    pub on_air: Option<OnAir>,
     pub ptt: bool,
     pub tune: bool,
     /// RF may be on (the gateware sequencing or keyed, or tune).
@@ -461,6 +474,8 @@ pub struct Pd {
     /// What was sent this over, newest last (RF orientation, the DAC's scale: 1 = full scale); the newest
     /// `PD_KEEP` samples. Cleared at each key-down.
     pub sent: Mutex<VecDeque<Complex32>>,
+    /// The transmit session running PureSignal on this radio (one at a time: the correction is the radio's).
+    pub owner: Mutex<Option<u64>>,
 }
 
 /// Two seconds at 48 kHz.
@@ -1229,6 +1244,15 @@ impl State {
             self.status.lock().ptt = true;
         }
         tracing::info!("TX {} at {:.6} MHz", if tune { "tune" } else { "on" }, self.spec.freq_hz / 1e6);
+        let s = &self.spec;
+        self.status.lock().on_air = Some(OnAir {
+            freq_hz: s.freq_hz,
+            drive4: s.drive4,
+            mode: s.params.mode,
+            low_hz: s.params.low_hz,
+            high_hz: s.params.high_hz,
+            cw: s.cw,
+        });
     }
 
     /// A CW over, started if needed: false if TX was refused.
@@ -1547,7 +1571,11 @@ impl State {
         // PureSignal: the correction (if on) on the I/Q at the DAC's scale, in RF orientation (the queue holds it
         // conjugated, as the radio takes it); what goes out is kept for the learning.
         let drive = scale / 32_767.0;
-        let pd = self.pd.table.lock().clone();
+        // (scaled so the corrected peak is full scale: the amplifier's most, linear; see `full_scale`)
+        let pd = self.pd.table.lock().clone().map(|p| {
+            let k = p.full_scale();
+            (p, k)
+        });
         if o.sent == 0 {
             self.pd.sent.lock().clear();
         }
@@ -1568,7 +1596,7 @@ impl State {
                     }
                 };
                 let x = z.conj() * drive;
-                let u = pd.as_ref().map_or(x, |p| p.apply(x));
+                let u = pd.as_ref().map_or(x, |(p, k)| p.apply(x * *k));
                 sent.push_back(u);
                 let w = u.conj() * 32_767.0;
                 self.pairs.push((w.re.round().clamp(-32_767.0, 32_767.0) as i16, w.im.round().clamp(-32_767.0, 32_767.0) as i16));

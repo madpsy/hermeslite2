@@ -168,6 +168,15 @@ export function show(l: DockLayout, id: string, on: boolean): DockLayout {
   const hidden = l.hidden.filter((x) => x !== id);
   if (!on) hidden.push(id);
   let out = { ...l, hidden };
+  // (a float shrunk to a sliver, under half its home size either way, shows at its home size again: its graphs
+  // would be out of sight)
+  const home = PANELS.find((p) => p.id === id)?.home;
+  if (on && home && typeof home === 'object') {
+    out = {
+      ...out,
+      floats: out.floats.map((f) => (f.id === id && (f.r.w < home.w / 2 || f.r.h < home.h / 2) ? { ...f, r: { ...f.r, w: home.w, h: home.h } } : f)),
+    };
+  }
   // (shown in a closed side panel: the side opens)
   const w = whereIs(out, id);
   if (on && w && 'side' in w && !out.sides[w.side].open) out = { ...out, sides: { ...out.sides, [w.side]: { ...out.sides[w.side], open: true } } };

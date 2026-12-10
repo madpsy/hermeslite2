@@ -20,6 +20,9 @@ use num_complex::Complex32;
 pub const BINS: usize = 48;
 /// The most the correction may raise a sample's amplitude.
 pub const MAX_EXPAND_DB: f32 = 4.0;
+/// The most the input may be scaled up, or down, so the corrected peak is the DAC's full scale (`full_scale`).
+pub const MAX_SCALE_UP_DB: f32 = 2.0;
+pub const MAX_SCALE_DOWN_DB: f32 = 6.0;
 /// Samples a bin needs before its fit counts.
 const MIN_PER_BIN: u32 = 24;
 /// The small-signal gain is fitted below this fraction of the peak.
@@ -49,6 +52,38 @@ impl Predistorter {
         // Never past the DAC's full scale.
         let n = y.norm();
         if n > 1.0 { y / n } else { y }
+    }
+
+    /// The input's scale that puts the corrected peak at the DAC's full scale: `s` where `s · |gain(s)| = 1` (the
+    /// gain held above an input of 1). The correction is referred to the amplifier's small-signal gain, so on its
+    /// own it lowers the peak of an amplifier whose gain rises with level (and asks for more than full scale of one
+    /// that compresses, which the DAC can't give). Scaled by this, a full-scale input is the amplifier's full output,
+    /// linear: the most power it can give clean, and no more than it gives uncorrected.
+    pub fn full_scale(&self) -> f32 {
+        let h = |s: f32| s * self.gain(s.min(1.0)).norm();
+        let (lo, hi) = (10f32.powf(-MAX_SCALE_DOWN_DB / 20.0), 10f32.powf(MAX_SCALE_UP_DB / 20.0));
+        if h(hi) <= 1.0 {
+            return hi;
+        }
+        if h(lo) >= 1.0 {
+            return lo;
+        }
+        // The first crossing (scanning: a gain curve needn't make h monotonic), then bisection within its step.
+        let steps = 64;
+        let mut a = lo;
+        for i in 1..=steps {
+            let b = lo * (hi / lo).powf(i as f32 / steps as f32);
+            if h(b) >= 1.0 {
+                let (mut x, mut y) = (a, b);
+                for _ in 0..24 {
+                    let m = 0.5 * (x + y);
+                    if h(m) >= 1.0 { y = m } else { x = m }
+                }
+                return x;
+            }
+            a = b;
+        }
+        hi
     }
 
     pub fn apply_all(&self, x: &mut [Complex32]) {
@@ -397,6 +432,26 @@ mod tests {
         // The amplifier's curves: compression and a phase lead at the top.
         let top = (0..BINS).rev().find(|&k| !fit.am_am[k].is_nan()).unwrap();
         assert!(fit.am_pm_deg[top] > 5.0, "{:?}", fit.am_pm_deg);
+    }
+
+    #[test]
+    fn full_scale_puts_the_corrected_peak_at_full_scale() {
+        // Identity: 1.
+        assert!((Predistorter::default().full_scale() - 1.0).abs() < 1e-3);
+        // A correction that lowers the top by 0.63 dB (an amplifier whose gain rises): scaled up by as much.
+        let t: Vec<Complex32> = (0..BINS).map(|k| Complex32::from_polar(10f32.powf(-0.63 * k as f32 / (BINS - 1) as f32 / 20.0), 0.03)).collect();
+        let p = Predistorter::from_table(t).unwrap();
+        let s = p.full_scale();
+        assert!((20.0 * s.log10() - 0.63).abs() < 0.02, "{s}");
+        assert!((p.apply(Complex32::new(s, 0.0)).norm() - 1.0).abs() < 1e-3);
+        // One that raises the top by 2 dB (a compressing amplifier): scaled down so the peak fits.
+        let t: Vec<Complex32> = (0..BINS).map(|k| Complex32::new(10f32.powf(2.0 * (k as f32 / (BINS - 1) as f32).powi(2) / 20.0), 0.0)).collect();
+        let p = Predistorter::from_table(t).unwrap();
+        let s = p.full_scale();
+        assert!(s < 1.0 && (s * p.gain(s).norm() - 1.0).abs() < 1e-3, "{s}");
+        // Never more than the limits.
+        let t = vec![Complex32::new(0.5, 0.0); BINS];
+        assert!((20.0 * Predistorter::from_table(t).unwrap().full_scale().log10() - MAX_SCALE_UP_DB).abs() < 1e-3);
     }
 
     #[test]

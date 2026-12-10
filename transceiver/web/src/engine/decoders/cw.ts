@@ -7,6 +7,7 @@
 import { Decimate4, mono } from './decimate';
 import * as pool from './cwpool';
 import * as sent from '../cwsent';
+import { CwSpeed } from './cwspeed';
 import type { CwSpec } from './spec';
 
 export interface CwLine {
@@ -32,7 +33,7 @@ export interface CwState {
   pendingSure: string;
   /** The note heard, Hz in the audio (0: not told). */
   pitch: number;
-  /** Its speed, WPM (the median of the last few: 0 until there are three). */
+  /** Its speed, WPM, from the keying at the note heard (cwspeed.ts; 0 until there's enough of it). */
   wpm: number;
   /** Text read in the last few seconds (the note and speed are of it; with none, they may be of noise). */
   reading: boolean;
@@ -51,8 +52,6 @@ export const SEND_LEAD_MS = 100;
 export const BEHIND_MS = 4000;
 /** Sending that follows its line within this long goes on the same line. */
 const SAME_OVER_MS = 3000;
-/** The speed shown: the median of the last few measured, once there are three (one now and then is thrown by noise). */
-const SPEEDS = 7;
 
 /** A line's text with more settled on, cut from the front (at a word) past MAX_LINE_CHARS. */
 export function grow(text: string, sure: string, settled: string, more: string): [string, string] {
@@ -64,12 +63,6 @@ export function grow(text: string, sure: string, settled: string, more: string):
     s = s.slice(cut);
   }
   return [t, s];
-}
-
-export function median(speeds: number[]): number {
-  if (speeds.length < 3) return 0;
-  const sorted = [...speeds].sort((a, b) => a - b);
-  return sorted[sorted.length >> 1]!;
 }
 
 /** When a line ends: a sent one's last character (queued ones included); a read one, now. */
@@ -88,7 +81,7 @@ export class CwInstance {
   private st: CwState = { status: 'loading', lines: [], pending: '', pendingSure: '', pitch: 0, wpm: 0, reading: false };
   private subs = new Set<() => void>();
   private audio = new Set<(x: Float32Array, utcMs: number) => void>();
-  private speeds: number[] = [];
+  private speed = new CwSpeed(12000);
   private readAt = 0;
   private offPool: () => void;
   private offSent: () => void;
@@ -124,13 +117,14 @@ export class CwInstance {
     if (discontinuity) this.dec.reset();
     const x = this.dec.process(mono(data, channels));
     pool.audio(this.key, this.gen, 12000, x);
+    this.speed.push(x, this.st.pitch);
     for (const f of this.audio) f(x, Number.isFinite(utcMs) ? utcMs : Date.now());
   }
 
   private retuned(d: number): void {
     this.dial = d;
     this.gen++;
-    this.speeds = [];
+    this.speed.reset();
     this.readAt = 0;
     const lines = this.st.lines.filter((l) => l.text !== '').slice(-(MAX_LINES - 1));
     lines.push({ freqHz: d, atMs: this.now(), text: '', sure: '', gen: this.gen });
@@ -162,8 +156,9 @@ export class CwInstance {
       return;
     }
     if (m.gen !== this.gen) return;
-    if (m.wpm) this.speeds = [...this.speeds.slice(-(SPEEDS - 1)), m.wpm];
-    const wpm = m.wpm ? median(this.speeds) : 0;
+    // (the note moved: a different signal, its speed afresh)
+    if (this.st.pitch > 0 && m.pitch > 0 && Math.abs(m.pitch - this.st.pitch) > 30) this.speed.reset();
+    const wpm = this.speed.wpm();
     const reading = this.reading();
     if (m.pitch !== this.st.pitch || wpm !== this.st.wpm || reading !== this.st.reading) this.put({ pitch: m.pitch, wpm, reading });
   }

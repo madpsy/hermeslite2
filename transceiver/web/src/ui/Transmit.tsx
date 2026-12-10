@@ -170,6 +170,9 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
   return <canvas ref={ref} className="monscope" aria-label="TX monitor spectrum" />;
 }
 
+/** A dB figure with its sign ("+0.7 dB", "−1.2 dB"). */
+const fmtDb = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} dB`;
+
 export function TransmitPanel() {
   const access = useStore((s) => s.access);
   if (access !== 'full')
@@ -439,6 +442,8 @@ function TransmitPanelInner() {
         // (the restore's reply: from here on, what the server reports is what's kept)
         if (restoreReq.current && req >= restoreReq.current) restoreReq.current = 0;
         setStatus(s);
+        // (a hello before /ws/rx had the session again, after a server restart, is answered by the hello after it)
+        setError((e) => (e?.includes('needs the session') ? null : e));
         const o = useStore.getState().ocNow;
         const io = s.ioBoard ? { version: s.ioBoard.version, firmware: s.ioBoard.firmware, inputs: s.ioBoard.inputs, tuner: s.ioBoard.tuner, fault: s.ioBoard.fault } : null;
         if (o?.rx !== s.rxOc || o?.tx !== s.filterOc || JSON.stringify(o?.io ?? null) !== JSON.stringify(io)) useStore.setState({ ocNow: { rx: s.rxOc, tx: s.filterOc, io } });
@@ -1437,6 +1442,18 @@ function TransmitPanelInner() {
     <>
       <Num label="Drive" value={settings?.drive4 ?? 15} min={0} max={15} step={1} unit="" onChange={(v) => setDrive({ drive4: v })} />
       <Num label="Level" value={settings?.driveDb ?? -6} min={-40} max={0} step={0.5} unit="dB" onChange={(v) => setDrive({ driveDb: v })} />
+      {psOn && psCorrect && (
+        <span
+          className={`ps-adj ${ps?.updates ? 'on' : ''}`}
+          title={
+            ps?.updates
+              ? `PureSignal is on: it straightens the amplifier, and scales the level by ${fmtDb(ps.levelAdjustDb)} so the corrected peak is the amplifier's full output (the most it gives clean, and never more than without it). Drive and Level still set what's sent; CW is sent as keyed`
+              : 'PureSignal is on: it learns the amplifier while you transmit (voice, AM or a two-tone) and corrects from then on'
+          }
+        >
+          PS {ps?.updates ? fmtDb(ps.levelAdjustDb) : 'learning'}
+        </span>
+      )}
       <button
         className={`btn drive-scope ${perBand ? 'on' : ''}`}
         aria-pressed={perBand}
@@ -1454,6 +1471,15 @@ function TransmitPanelInner() {
         {perBand ? 'Per band' : 'All bands'}
       </button>
       <Toggle on={settings?.pa ?? true} label="PA" title="The HL2's power amplifier" onChange={(v) => send({ pa: v })} />
+      <Toggle
+        on={psOn && psCorrect}
+        label="PureSignal"
+        title="PureSignal: learn the amplifier from what it sends and correct it as you transmit, for a clean signal at full power (kept for each band and drive)"
+        onChange={(v) => {
+          setPsOn(v);
+          if (v) setPsCorrect(true);
+        }}
+      />
     </>
   );
   const optsPart = (

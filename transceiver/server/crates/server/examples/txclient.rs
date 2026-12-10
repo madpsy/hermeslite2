@@ -108,8 +108,11 @@ async fn main() {
         "digl" => pb::TxModeKind::TxDigl,
         "am" => pb::TxModeKind::TxAm,
         "fm" => pb::TxModeKind::TxFm,
+        "cw" => pb::TxModeKind::TxCw,
         _ => pb::TxModeKind::TxUsb,
     };
+    // MODE=cw: the source is the text sent ("cw:VVV VVV"), at WPM; the over is the text's (`secs` the longest).
+    let cw_text = source.strip_prefix("cw:").map(str::to_string);
     let profile = match env("PROFILE", "full").as_str() {
         "dx" => pb::TxProfile::ProfileDx,
         "essb" => pb::TxProfile::ProfileEssb,
@@ -121,7 +124,15 @@ async fn main() {
     let loopback = env("LOOPBACK", "1") == "1";
     let tune = env("TUNE", "0") == "1";
     let stop_renew: Option<f32> = std::env::var("STOP_RENEW").ok().and_then(|s| s.parse().ok());
-    let session = vec![0x7e; 16];
+    // (the server issues the session on /ws/rx's Welcome; /ws/tx presents it, so both are the same user)
+    // SESSION_FILE: the session kept between runs (hex), so one run after another is the same user (its radio held
+    // for it a minute after it goes, the next run takes it straight back).
+    let session_file = std::env::var("SESSION_FILE").ok();
+    let mut session = session_file
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|h| (0..h.trim().len()).step_by(2).map(|i| u8::from_str_radix(h.trim().get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>())
+        .unwrap_or_else(|| vec![0x7e; 16]);
 
     // The audio to send.
     let n = (secs * 48_000.0) as usize;
@@ -133,7 +144,7 @@ async fn main() {
         (0..n)
             .map(|i| v.iter().map(|f| 0.25 * (2.0 * std::f32::consts::PI * f * i as f32 / 48_000.0).sin()).sum())
             .collect()
-    } else if source == "silence" {
+    } else if source == "silence" || cw_text.is_some() {
         vec![0.0; n]
     } else {
         wav_read(&source)
@@ -141,7 +152,9 @@ async fn main() {
 
     // /ws/rx: take the radio, a receiver on the TX frequency.
     let mut rx = connect(&format!("{base}/ws/rx"), wire::SUBPROTOCOL_RX).await;
-    rx.send(frame(1, C::Hello(pb::Hello { client: "txclient".into(), session: session.clone(), ..Default::default() }))).await.unwrap();
+    // AS_SESSION: run as a saved session (its id): the same user as its pages, sharing their radio.
+    let as_session = env("AS_SESSION", "");
+    rx.send(frame(1, C::Hello(pb::Hello { client: "txclient".into(), session: session.clone(), profile: as_session, ..Default::default() }))).await.unwrap();
     rx.send(frame(2, C::RadioTake(pb::RadioTake { radio_id: radio }))).await.unwrap();
     let rx_mode = match mode {
         pb::TxModeKind::TxLsb | pb::TxModeKind::TxDigl => pb::Mode::Lsb,
@@ -165,6 +178,12 @@ async fn main() {
             continue;
         }
         match pb::ServerMessage::decode(&b[2..]).unwrap().msg {
+            Some(S::Welcome(w)) => {
+                session = w.session;
+                if let Some(f) = &session_file {
+                    let _ = std::fs::write(f, session.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                }
+            }
             Some(S::RadioBound(r)) => {
                 println!("bound to radio {}", r.radio_id);
                 let params = pb::ReceiverParams {
@@ -231,6 +250,8 @@ async fn main() {
         drive4: Some(env("DRIVE4", "15").parse().unwrap()),
         pa: Some(env("PA", "1") == "1"),
         loopback: Some(loopback),
+        // (the receiver on the TX frequency records what goes out: not muted while keyed)
+        rx_mute: Some(env("RXMUTE", "0") == "1"),
         test: std::env::var("TEST").ok().map(|t| {
             let f: Vec<f32> = t.split(',').map(|x| x.parse().unwrap()).collect();
             pb::TestSignal { on: true, f1_hz: f[0], f2_hz: f.get(1).copied().unwrap_or(0.0), level_dbfs: env("LEVEL", "0").parse().unwrap(), processed: env("PROCESSED", "0") == "1" }
@@ -258,6 +279,9 @@ async fn main() {
     let start = Instant::now();
     if rehearse {
         println!("rehearsing (no PTT; {source})");
+    } else if let Some(t) = &cw_text {
+        println!("CW ({}; {t:?} at {} wpm)", if loopback { "loopback, no RF" } else { "RF" }, env("WPM", "20"));
+        tx.send(frame(3, C::CwText(pb::CwText { text: t.clone(), stop: false, wpm: env("WPM", "20").parse().unwrap() }))).await.unwrap();
     } else {
         println!("PTT on ({}; {})", if loopback { "loopback, no RF" } else { "RF" }, source);
         tx.send(frame(3, C::Ptt(pb::Ptt { on: true, tune }))).await.unwrap();
@@ -295,6 +319,11 @@ async fn main() {
             }
             next_frame += Duration::from_millis(20);
         }
+        if ptt_off_at.is_none() && cw_text.is_some() && now.duration_since(start).as_secs_f32() >= secs {
+            println!("CW stop");
+            tx.send(frame(4, C::CwText(pb::CwText { text: String::new(), stop: true, wpm: 0.0 }))).await.unwrap();
+            ptt_off_at = Some(now);
+        }
         if ptt_off_at.is_none() && now.duration_since(start).as_secs_f32() >= secs {
             println!("{}", if rehearse { "rehearsal off" } else { "PTT off" });
             if rehearse {
@@ -327,8 +356,8 @@ async fn main() {
                             if p.correction != 0 && k != ps_seen {
                                 let worst = p.correction_db.iter().cloned().fold(0f32, |a, v| if v.abs() > a.abs() { v } else { a });
                                 println!(
-                                    "  PS correction {} · {} updates · residual {:.1} dB · peak {:.2} · max gain {:+.2} dB · IMD3 {} · {}",
-                                    p.correction, p.updates, p.residual_db, p.peak, worst,
+                                    "  PS correction {} · {} updates · residual {:.1} dB · peak {:.2} · max gain {:+.2} dB · level {:+.2} dB · IMD3 {} · {}",
+                                    p.correction, p.updates, p.residual_db, p.peak, worst, p.level_adjust_db,
                                     p.imd3_dbc.map_or("-".into(), |v| format!("{v:.1}")), p.note
                                 );
                                 ps_seen = k;

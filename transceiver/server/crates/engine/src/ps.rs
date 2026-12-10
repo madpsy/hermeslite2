@@ -9,10 +9,12 @@ use std::sync::Arc;
 /// FFT length: at 24 kHz, 2.9 Hz bins and 0.34 s a block.
 const N: usize = 8_192;
 /// Blocks in the average's memory.
-const TRACK: u32 = 24;
+const TRACK: u32 = 8;
 /// The spectrum sent: this many points over ±SPAN Hz of the carrier.
 pub const POINTS: usize = 600;
 pub const SPAN_HZ: f32 = 6_000.0;
+/// Between the passband's edge and where splatter is measured (the filter's skirt).
+pub const SPLATTER_GUARD_HZ: f32 = 300.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Imd {
@@ -92,8 +94,8 @@ impl PsAnalyser {
                     *b = x * w;
                 }
                 self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
-                // The mean of the blocks so far, then an exponential average over the last TRACK of them (about 2 s at
-                // 48 kHz): the IMD follows the correction as it learns.
+                // The mean of the blocks so far, then an exponential average over the last TRACK of them (about 1.4 s
+                // at 48 kHz): the IMD follows the correction as it learns.
                 let k = 1.0 / (self.blocks + 1).min(TRACK) as f32;
                 for (a, b) in self.acc.iter_mut().zip(&self.buf) {
                     *a += (b.norm_sqr() - *a) * k;
@@ -111,6 +113,25 @@ impl PsAnalyser {
         let bin = hz / self.rate * N as f32;
         let c = bin.round() as i64;
         (c - 4..=c + 4).map(|k| self.acc[k.rem_euclid(N as i64) as usize]).sum()
+    }
+
+    /// Splatter: the mean power density in the kilohertz just outside the passband `lo..hi` (Hz from the carrier,
+    /// beyond a `SPLATTER_GUARD_HZ` guard), the worse side, relative to the passband's own, dB. Any signal (voice,
+    /// data, CW), unlike the two-tone IMD: what the neighbours get. None before anything was measured.
+    pub fn splatter_db(&self, lo: f32, hi: f32) -> Option<f32> {
+        if self.blocks == 0 || hi <= lo {
+            return None;
+        }
+        let hz_per_bin = self.rate / N as f32;
+        let mean = |a: f32, b: f32| {
+            let (k0, k1) = ((a / hz_per_bin).round() as i64, (b / hz_per_bin).round() as i64);
+            let n = (k1 - k0).max(1) as f32;
+            (k0..k1).map(|k| self.acc[k.rem_euclid(N as i64) as usize]).sum::<f32>() / n
+        };
+        let inside = mean(lo, hi);
+        let g = SPLATTER_GUARD_HZ;
+        let out = mean(hi + g, hi + g + 1_000.0).max(mean(lo - g - 1_000.0, lo - g));
+        (inside > 0.0).then(|| 10.0 * (out.max(1e-30) / inside).log10())
     }
 
     /// The result so far; `tones`: the two tones' offsets from the carrier (Hz, signed: negative for LSB).
@@ -172,6 +193,26 @@ mod tests {
                 z + Complex32::new(r * 2e-5, 0.0)
             })
             .collect()
+    }
+
+    #[test]
+    fn splatter_is_read_beside_the_passband() {
+        // Two tones in a 300..2700 Hz passband with products 30 dB down beside it: the splatter reads them.
+        let mut a = PsAnalyser::new(48_000.0);
+        let n = 48_000;
+        let x: Vec<Complex32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                let c = |f: f32, a: f32| Complex32::from_polar(a, 2.0 * std::f32::consts::PI * f * t);
+                c(1_000.0, 1.0) + c(2_000.0, 1.0) + c(3_500.0, 0.0316) + c(-500.0, 0.01)
+            })
+            .collect();
+        a.push(&x);
+        let s = a.splatter_db(300.0, 2_700.0).unwrap();
+        // (a tone's power spread over the kilohertz it's measured in, against two tones' over 2.4 kHz)
+        let want = 10.0 * ((0.0316f32 * 0.0316) / 1_000.0 / (2.0 / 2_400.0)).log10();
+        assert!((s - want).abs() < 1.5, "{s} vs {want}");
+        assert!(a.splatter_db(300.0, 2_700.0).unwrap() > a.splatter_db(-2_700.0, -300.0).map_or(-200.0, |v| v - 100.0));
     }
 
     #[test]

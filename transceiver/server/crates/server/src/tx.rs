@@ -60,13 +60,17 @@ struct Ps {
     /// The ADC's peak while this block of feedback was gathered.
     block_peak: f32,
     keyed_at: Instant,
-    /// The correction kept per band (in `ps-<mac>.json` beside the config): the file, this band, changed since
-    /// kept, when kept last, and what's kept (for the panel).
-    store: Option<std::path::PathBuf>,
+    /// The correction kept per band and 4-bit drive (in the station's database): where, this band and drive, changed
+    /// since kept, when kept last, and what's kept (for the panel). The drive is the PA's analogue gain, after the
+    /// DAC where the correction acts: its curve moves with it (the digital drive and level don't).
+    store: Option<Store>,
     band: &'static str,
+    drive4: u8,
     dirty: bool,
     saved_at: Instant,
     kept: String,
+    /// Why this over teaches nothing, when that's no fault (CW, a constant envelope): the panel's note.
+    idle: Option<String>,
     /// Automatic feedback level: on, the TX-time LNA gain, when it last changed.
     auto: bool,
     lna: i32,
@@ -82,17 +86,61 @@ struct Kept {
     tx_lna_db: i32,
 }
 
+/// Kept by "<band>@<drive>" ("20@15"); a key of the band alone was kept before the drive was.
 type KeptFile = std::collections::BTreeMap<String, Kept>;
 
-fn read_kept(path: &std::path::Path) -> KeptFile {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+fn kept_key(band: &str, drive4: u8) -> String {
+    format!("{band}@{drive4}")
 }
 
-fn write_kept(path: &std::path::Path, k: &KeptFile) {
-    let tmp = path.with_extension("json.tmp");
-    let r = serde_json::to_string(k).map_err(std::io::Error::other).and_then(|t| std::fs::write(&tmp, t)).and_then(|_| std::fs::rename(&tmp, path));
-    if let Err(e) = r {
-        tracing::warn!("PureSignal: can't keep the correction in {}: {e}", path.display());
+/// The correction to start from on a band at a drive: its own; else the nearest drive's on that band (closer than
+/// none: learning takes it from there); else one kept for the band before drives were.
+fn kept_for<'a>(file: &'a KeptFile, band: &str, drive4: u8) -> Option<(&'a str, &'a Kept)> {
+    if let Some((k, v)) = file.get_key_value(&kept_key(band, drive4)) {
+        return Some((k.as_str(), v));
+    }
+    let near = file
+        .iter()
+        .filter_map(|(k, v)| {
+            let (b, d) = k.split_once('@')?;
+            (b == band).then(|| (d.parse::<i32>().ok().map_or(i32::MAX, |d| (d - drive4 as i32).abs()), k, v))
+        })
+        .min_by_key(|x| x.0);
+    near.map(|(_, k, v)| (k.as_str(), v)).or_else(|| file.get_key_value(band).map(|(k, v)| (k.as_str(), v)))
+}
+
+/// A radio's corrections in the station's database.
+struct Store {
+    db: Arc<station::db::Db>,
+    mac: String,
+}
+
+impl Store {
+    /// `legacy`: the file they were kept in before (`ps-<mac>.json`): taken into the database the first time, then
+    /// renamed out of the way.
+    fn new(db: Arc<station::db::Db>, mac: String, legacy: Option<std::path::PathBuf>) -> Store {
+        let s = Store { db, mac };
+        if let Some(p) = legacy.filter(|p| p.exists()) {
+            let old: KeptFile = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let have = s.read();
+            for (k, v) in &old {
+                if !have.contains_key(k) {
+                    s.put(k, Some(v));
+                }
+            }
+            let _ = std::fs::rename(&p, p.with_extension("json.imported"));
+            tracing::info!("PureSignal: {} corrections taken from {} into the database", old.len(), p.display());
+        }
+        s
+    }
+
+    fn read(&self) -> KeptFile {
+        self.db.ps_corrections(&self.mac).into_iter().filter_map(|(k, j)| Some((k, serde_json::from_str(&j).ok()?))).collect()
+    }
+
+    fn put(&self, key: &str, k: Option<&Kept>) {
+        let j = k.and_then(|k| serde_json::to_string(k).ok());
+        self.db.put_ps_correction(&self.mac, key, j.as_deref());
     }
 }
 
@@ -155,7 +203,7 @@ fn ps_spec(freq_hz: f64) -> engine::ReceiverSpec {
 }
 
 impl Ps {
-    fn start(e: &Engine, freq_hz: f64, store: Option<std::path::PathBuf>) -> Ps {
+    fn start(e: &Engine, freq_hz: f64, drive4: u8, store: Option<Store>) -> Ps {
         let id = e.new_id(&crate::rx::NEXT_RX);
         let notify = Arc::new(tokio::sync::Notify::new());
         let sink = engine::AudioSink::new(notify.clone());
@@ -180,9 +228,11 @@ impl Ps {
             keyed_at: Instant::now(),
             store,
             band: engine::oc::band_name(freq_hz),
+            drive4,
             dirty: false,
             saved_at: Instant::now(),
             kept: String::new(),
+            idle: None,
             auto: false,
             lna: e.tx.status.lock().tx_lna_db,
             lna_at: None,
@@ -198,20 +248,23 @@ impl Ps {
 
     fn restore(&mut self, e: &Engine) {
         self.kept.clear();
-        let Some(path) = &self.store else { return };
-        let file = read_kept(path);
-        let Some(k) = file.get(self.band) else { return };
+        let Some(store) = &self.store else { return };
+        let file = store.read();
+        let want = kept_key(self.band, self.drive4);
+        let Some((key, k)) = kept_for(&file, self.band, self.drive4) else { return };
         let table = k.table.iter().map(|&[re, im]| num_complex::Complex32::new(re, im)).collect();
         let Some(pd) = dsp::pd::Predistorter::from_table(table) else {
-            tracing::warn!("PureSignal: the correction kept for {} is unusable: ignored", self.band);
+            tracing::warn!("PureSignal: the correction kept for {key} is unusable: ignored");
             return;
         };
         self.pd = pd;
         self.updates = k.updates;
-        self.kept = kept_text(k);
+        self.kept = if key == want { kept_text(k) } else { format!("from {key}'s, {}", kept_text(k)) };
+        // (one taken from another drive's is this drive's to learn: kept as its own once it has been)
+        self.dirty = key != want;
         self.lna = k.tx_lna_db.clamp(-12, 31);
         let _ = e.tx.cmd.send(TxCmd::TxLna(self.lna));
-        tracing::info!("PureSignal: {} restored: {}", self.band, self.kept);
+        tracing::info!("PureSignal: {want} restored: {}", self.kept);
         self.publish(e);
     }
 
@@ -220,8 +273,7 @@ impl Ps {
         if !self.dirty || self.updates == 0 {
             return;
         }
-        let Some(path) = &self.store else { return };
-        let mut file = read_kept(path);
+        let Some(store) = &self.store else { return };
         let k = Kept {
             table: self.pd.table().iter().map(|c| [c.re, c.im]).collect(),
             updates: self.updates,
@@ -229,8 +281,7 @@ impl Ps {
             tx_lna_db: self.lna,
         };
         self.kept = kept_text(&k);
-        file.insert(self.band.to_string(), k);
-        write_kept(path, &file);
+        store.put(&kept_key(self.band, self.drive4), Some(&k));
         self.dirty = false;
         self.saved_at = Instant::now();
     }
@@ -239,15 +290,19 @@ impl Ps {
     fn forget(&mut self) {
         self.kept.clear();
         self.dirty = false;
-        let Some(path) = &self.store else { return };
-        let mut file = read_kept(path);
-        if file.remove(self.band).is_some() {
-            write_kept(path, &file);
-        }
+        let Some(store) = &self.store else { return };
+        store.put(&kept_key(self.band, self.drive4), None);
     }
 
-    /// Follow the TX frequency; another band starts the correction again (the amplifier and its filter differ).
-    fn retune(&mut self, e: &Engine, freq_hz: f64) {
+    /// Follow the TX frequency and drive: another band, or another 4-bit drive, has its own correction (the amplifier,
+    /// its filter and where on its curve it works differ): this one kept, that one restored.
+    fn retune(&mut self, e: &Engine, freq_hz: f64, drive4: u8) {
+        if drive4 != self.drive4 {
+            self.save();
+            self.reset(e);
+            self.drive4 = drive4;
+            self.restore(e);
+        }
         if freq_hz != self.freq_hz {
             if (freq_hz - self.freq_hz).abs() > 100e3 {
                 self.save();
@@ -257,7 +312,7 @@ impl Ps {
             }
             self.freq_hz = freq_hz;
             e.set_receiver(self.id, ps_spec(freq_hz), self.sink.clone());
-            self.an.reset();
+            // (the analyser keeps the last over's measurement on show: it starts again at the next key-down)
         }
     }
 
@@ -291,6 +346,13 @@ impl Ps {
     /// One fit from the feedback gathered and what was sent.
     fn learn(&mut self, e: &Engine) {
         let n = self.fb.len();
+        // CW goes out as the gateware keys it, not through the correction: nothing of it to learn from (and its
+        // keying is clean at full drive as it is).
+        if e.tx.status.lock().on_air.as_ref().is_some_and(|o| o.cw) {
+            self.fb.clear();
+            self.idle = Some("CW is sent as keyed: clean at full drive, nothing to correct".into());
+            return;
+        }
         self.fit_block(e);
         if let Some(f) = &self.frozen {
             tracing::debug!("PS fit held ({n} samples): {f}");
@@ -325,7 +387,14 @@ impl Ps {
         let mut l = pd::Learner::default();
         l.push(reference, &fb);
         let Some(fit) = l.fit() else {
-            self.frozen = Some("drive higher to learn (the signal stays in the linear range)".into());
+            // A constant envelope (FT8, WSPR, FM, a single tone) has one amplitude: nothing to learn from, and no
+            // intermodulation to correct. Otherwise the signal stays too low to reach the amplifier's curve.
+            let (lo, hi) = reference.iter().map(|v| v.norm()).fold((f32::MAX, 0f32), |(a, b), v| (a.min(v), b.max(v)));
+            if hi > 0.0 && lo > 0.7 * hi {
+                self.idle = Some("a constant-envelope signal: nothing to learn from, and nothing to correct".into());
+            } else {
+                self.frozen = Some("drive higher to learn (the signal stays in the linear range)".into());
+            }
             return;
         };
         if fit.residual_db > -15.0 {
@@ -338,6 +407,7 @@ impl Ps {
         self.updates += 1;
         self.dirty = true;
         self.frozen = None;
+        self.idle = None;
         self.fit = Some(fit);
         self.publish(e);
     }
@@ -346,6 +416,7 @@ impl Ps {
     fn drain(&mut self, e: &Engine) {
         let keyed = e.tx.status.lock().keyed;
         if keyed && !self.keyed {
+            self.idle = None;
             self.an.reset();
             self.feedback_dbfs = -120.0;
             self.fb.clear();
@@ -354,6 +425,10 @@ impl Ps {
         }
         if keyed != self.keyed {
             tracing::debug!("PS tap: keyed {keyed}, window {}", self.sink.info.lock().window.is_some());
+        }
+        // (each over's learning is kept as it ends: the database always holds the latest)
+        if !keyed && self.keyed {
+            self.save();
         }
         self.keyed = keyed;
         let frames: Vec<engine::AudioFrame> = self.sink.frames.lock().drain(..).collect();
@@ -409,7 +484,8 @@ impl Ps {
         }
     }
 
-    fn state(&self, spec: &TxSpec) -> pb::PsState {
+    fn state(&self, e: &Engine, spec: &TxSpec) -> pb::PsState {
+        let on_air = e.tx.status.lock().on_air.clone();
         let window = self.sink.info.lock().window.is_some();
         let tones = spec.test.as_ref().and_then(|t| t.f2.map(|f2| (t.f1, f2))).and_then(|(a, b)| match spec.params.mode {
             TxMode::Usb | TxMode::DigU => Some((a, b)),
@@ -432,6 +508,8 @@ impl Ps {
             note: if !window {
                 "no DDC free for the measurement".into()
             } else if let Some(f) = self.frozen.as_ref().filter(|_| self.correct) {
+                f.clone()
+            } else if let Some(f) = self.idle.as_ref().filter(|_| self.correct) {
                 f.clone()
             } else if r.blocks == 0 && !self.keyed {
                 "transmit to measure (a two-tone test gives the IMD)".into()
@@ -456,7 +534,23 @@ impl Ps {
             peak: self.fit.as_ref().map_or(0.0, |f| f.peak),
             tx_lna_db: self.lna,
             auto_feedback: self.auto,
-            kept: self.kept.clone(),
+            kept: if self.kept.is_empty() { String::new() } else { format!("{}: {}", kept_key(self.band, self.drive4), self.kept) },
+            splatter_db: {
+                // The passband, Hz from the carrier (CW: the keyed carrier's own)
+                // (the last over's: what was measured)
+                let (cw, mode, l, h) = on_air.map_or((spec.cw, spec.params.mode, spec.params.low_hz, spec.params.high_hz), |o| (o.cw, o.mode, o.low_hz, o.high_hz));
+                let (lo, hi) = if cw {
+                    (-100.0, 100.0)
+                } else {
+                    match mode {
+                        TxMode::Usb | TxMode::DigU => (l, h),
+                        TxMode::Lsb | TxMode::DigL => (-h, -l),
+                        TxMode::Am | TxMode::Fm => (-h, h),
+                    }
+                };
+                self.an.splatter_db(lo, hi)
+            },
+            level_adjust_db: if self.correct && self.updates > 0 { 20.0 * self.pd.full_scale().log10() } else { 0.0 },
         }
     }
 }
@@ -470,6 +564,9 @@ async fn session(mut ws: WebSocket, app: Arc<App>) -> Result<(), axum::Error> {
     if let (Some(b), Some(mut p)) = (bound.as_ref(), ps.take()) {
         p.stop(&b.engine);
         b.engine.delete_receiver(p.id);
+    }
+    if let Some(b) = bound.as_ref() {
+        ps_release(&b.engine, client);
     }
     if let Some(b) = bound {
         // The socket is gone: end any over now (the lease would, a little later), any rehearsal, and this session's
@@ -859,6 +956,52 @@ fn stop_all(engine: &Engine) {
     }
 }
 
+/// PureSignal as asked (`c`) on the bound radio: started (its kept correction restored), stopped (kept), reset, its
+/// correction and automatic feedback level on or off. True when it stopped.
+fn ps_apply(app: &App, client: u64, b: &Bound, spec: &TxSpec, ps: &mut Option<Ps>, c: &pb::PsControl) -> bool {
+    let mut stopped = false;
+    // (one session's at a time: another window of the same user's already running it keeps it)
+    let free = {
+        let mut o = b.engine.tx.pd.owner.lock();
+        if c.monitor && o.is_none_or(|x| x == client) {
+            *o = Some(client);
+        }
+        *o == Some(client)
+    };
+    if c.monitor && ps.is_none() && b.can_transmit && free {
+        let store = Store::new(app.station.db().clone(), station::mac_string(&b.engine.radio.mac), app.station.radio_file(&b.engine.radio.mac, "ps"));
+        let p = Ps::start(&b.engine, spec.freq_hz, spec.drive4, Some(store));
+        tracing::info!("PureSignal on: {}@{}{}", p.band, p.drive4, if p.kept.is_empty() { " (nothing kept: learning)" } else { "" });
+        *ps = Some(p);
+    } else if !c.monitor && let Some(mut p) = ps.take() {
+        p.stop(&b.engine);
+        b.engine.delete_receiver(p.id);
+        stopped = true;
+    }
+    if ps.is_none() {
+        ps_release(&b.engine, client);
+    }
+    if let Some(p) = ps.as_mut() {
+        if c.reset {
+            p.reset(&b.engine);
+            p.forget();
+        }
+        p.auto = c.auto_feedback;
+        if c.correct != p.correct {
+            p.set_correct(&b.engine, c.correct);
+        }
+    }
+    stopped
+}
+
+/// This session's hold on the radio's PureSignal let go (if it has it).
+fn ps_release(e: &Engine, client: u64) {
+    let mut o = e.tx.pd.owner.lock();
+    if *o == Some(client) {
+        *o = None;
+    }
+}
+
 fn bind(app: &App, user: &str, client: u64) -> Option<Bound> {
     let (id, engine) = app.station.attach(user, client)?;
     let r = app.station.radios().into_iter().find(|r| r.id == id);
@@ -916,6 +1059,8 @@ async fn run_inner(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_sent: Option<pb::TxStatus> = None;
     let mut last_send = Instant::now();
+    // PureSignal as the page last asked for it (re-applied whenever a radio is bound).
+    let mut ps_want: Option<pb::PsControl> = None;
     loop {
         tokio::select! {
             m = ws.recv() => {
@@ -963,6 +1108,9 @@ async fn run_inner(
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
+                            if let Some(w) = &ps_want {
+                                ps_apply(app, client, b, &spec, ps, w);
+                            }
                         }
                         user = Some(u);
                         ws.send(msg(req, status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
@@ -1013,24 +1161,18 @@ async fn run_inner(
                         }
                     }
                     Some(C::PsControl(c)) => {
+                        // (kept: a page asks as it connects, maybe before its radio is bound; applied when it is)
+                        ps_want = Some(pb::PsControl { reset: false, ..c });
                         if let Some(b) = bound.as_ref() {
-                            if c.monitor && ps.is_none() && b.can_transmit {
-                                *ps = Some(Ps::start(&b.engine, spec.freq_hz, app.station.radio_file(&b.engine.radio.mac, "ps")));
-                            } else if !c.monitor && let Some(mut p) = ps.take() {
-                                p.stop(&b.engine);
-                                b.engine.delete_receiver(p.id);
+                            if ps_apply(app, client, b, &spec, ps, &c) {
                                 ws.send(msg(req, S::PsState(pb::PsState::default()))).await?;
                             }
-                            if let Some(p) = ps.as_mut() {
-                                if c.reset {
-                                    p.reset(&b.engine);
-                                    p.forget();
-                                }
-                                p.auto = c.auto_feedback;
-                                if c.correct != p.correct {
-                                    p.set_correct(&b.engine, c.correct);
-                                }
-                                ws.send(msg(req, S::PsState(p.state(&spec)))).await?;
+                            if let Some(p) = ps.as_ref() {
+                                ws.send(msg(req, S::PsState(p.state(&b.engine, &spec)))).await?;
+                            }
+                            else if c.monitor {
+                                let note = "PureSignal is running in another window on this radio".to_string();
+                                ws.send(msg(req, S::PsState(pb::PsState { monitor: true, note, ..Default::default() }))).await?;
                             }
                         }
                     }
@@ -1125,13 +1267,18 @@ async fn run_inner(
                 // The PureSignal panel: following the TX frequency; its state 3 times a second while keyed (and
                 // once more after), every 2 s otherwise.
                 if let (Some(p), Some(b)) = (ps.as_mut(), bound.as_ref()) {
-                    p.retune(&b.engine, spec.freq_hz);
+                    // (what's on the air, while it is: a data transmission's carrier is its own, not this page's)
+                    let (f, d) = {
+                        let st = b.engine.tx.status.lock();
+                        st.on_air.as_ref().filter(|_| st.keyed).map_or((spec.freq_hz, spec.drive4), |o| (o.freq_hz, o.drive4))
+                    };
+                    p.retune(&b.engine, f, d);
                     p.loopback = spec.loopback;
                     p.drain(&b.engine);
                     let every = if p.keyed { 330 } else { 2_000 };
                     if p.last_sent.elapsed() >= Duration::from_millis(every) {
                         p.last_sent = Instant::now();
-                        ws.send(msg(0, S::PsState(p.state(&spec)))).await?;
+                        ws.send(msg(0, S::PsState(p.state(&b.engine, &spec)))).await?;
                     }
                 }
                 mic_rx_dbfs = if mic_peak > 0.0 { 20.0 * mic_peak.log10() } else { -120.0 };
@@ -1162,9 +1309,11 @@ async fn run_inner(
                         b.marked = n.marked;
                         if !b.can_transmit {
                             stop_all(&b.engine);
-                            if let Some(p) = ps.take() {
+                            if let Some(mut p) = ps.take() {
+                                p.stop(&b.engine);
                                 b.engine.delete_receiver(p.id);
                             }
+                            ps_release(&b.engine, client);
                             tracing::info!("TX: the radio was marked receive only: transmitting stopped");
                         }
                     }
@@ -1172,14 +1321,19 @@ async fn run_inner(
                         if let Some(old) = bound.take() {
                             data.stop(&old.engine);
                             stop_all(&old.engine);
-                            if let Some(p) = ps.take() {
+                            if let Some(mut p) = ps.take() {
+                                p.stop(&old.engine);
                                 old.engine.delete_receiver(p.id);
                             }
+                            ps_release(&old.engine, client);
                         }
                         *bound = new;
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
+                            if let Some(w) = &ps_want {
+                                ps_apply(app, client, b, &spec, ps, w);
+                            }
                         }
                     } else if new.is_none() {
                         app.station.detach(client);
@@ -1220,22 +1374,38 @@ mod tests {
         assert_eq!(chrono_utc(0), "1970-01-01 00:00Z");
         let dir = std::env::temp_dir().join(format!("hl2trx-ps-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ps-001cc0a23f15.json");
-        let mut f = KeptFile::new();
         let table: Vec<[f32; 2]> = (0..dsp::pd::BINS).map(|i| [1.0 + i as f32 * 0.001, -0.01]).collect();
-        f.insert("20m".into(), Kept { table: table.clone(), updates: 7, saved_ms: 1_796_869_200_000, tx_lna_db: 2 });
-        write_kept(&path, &f);
-        let back = read_kept(&path);
+        let kept = |updates| Kept { table: table.clone(), updates, saved_ms: 1_796_869_200_000, tx_lna_db: 2 };
+        // The old file (by band alone) is taken into the database once, then moved aside.
+        let path = dir.join("ps-001cc0a23f15.json");
+        let mut old = KeptFile::new();
+        old.insert("20m".into(), kept(7));
+        std::fs::write(&path, serde_json::to_string(&old).unwrap()).unwrap();
+        let db = Arc::new(station::db::Db::memory());
+        let store = Store::new(db.clone(), "00:1c:c0:a2:3f:15".into(), Some(path.clone()));
+        assert!(!path.exists() && path.with_extension("json.imported").exists());
+        let back = store.read();
         assert_eq!(back["20m"].updates, 7);
         assert_eq!(kept_text(&back["20m"]), "kept 2026-12-10 02:20Z (7 updates)");
+        // By band and drive: its own; else the nearest drive's on the band; else the band's from before.
+        store.put("20m@10", Some(&kept(3)));
+        store.put("20m@15", Some(&kept(9)));
+        let f = store.read();
+        assert_eq!(kept_for(&f, "20m", 15).map(|(k, v)| (k, v.updates)), Some(("20m@15", 9)));
+        assert_eq!(kept_for(&f, "20m", 11).map(|(k, _)| k), Some("20m@10"));
+        assert_eq!(kept_for(&f, "20m", 14).map(|(k, _)| k), Some("20m@15"));
+        assert!(kept_for(&f, "40m", 15).is_none());
+        // Always the latest: a save replaces what was kept; forgetting removes it; another radio's apart.
+        store.put("20m@15", Some(&kept(12)));
+        assert_eq!(store.read()["20m@15"].updates, 12);
+        store.put("20m@15", None);
+        assert!(!store.read().contains_key("20m@15"));
+        assert!(Store::new(db, "00:1c:c0:a2:3f:14".into(), None).read().is_empty());
         let pd = dsp::pd::Predistorter::from_table(back["20m"].table.iter().map(|&[a, b]| num_complex::Complex32::new(a, b)).collect());
         assert!(pd.is_some());
         // Damaged or foreign tables aren't used.
         assert!(dsp::pd::Predistorter::from_table(vec![num_complex::Complex32::new(1.0, 0.0); 3]).is_none());
         assert!(dsp::pd::Predistorter::from_table(vec![num_complex::Complex32::new(f32::NAN, 0.0); dsp::pd::BINS]).is_none());
-        // A missing or unreadable file: nothing kept.
-        std::fs::write(&path, "not json").unwrap();
-        assert!(read_kept(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

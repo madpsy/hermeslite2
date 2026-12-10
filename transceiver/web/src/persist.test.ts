@@ -299,6 +299,7 @@ describe('every setting is remembered', () => {
     'Monitors.tsx:open': 'runtime: the menu open',
     'Monitors.tsx:armed': 'runtime: the reset waiting for its second click',
     'Offset.tsx:': 'runtime: a redraw',
+    'PureSignal.tsx:': 'runtime: the history graph scrolling',
     'Offset.tsx:edit': 'runtime: a value being typed',
     'Radios.tsx:asking': 'runtime: clearing receive only waiting for its second click (the mark is kept on the server)',
     'Radios.tsx:edit': 'runtime: a name being typed (kept on the server)',

@@ -54,8 +54,9 @@ export const PREFS = {
   sidetoneDb: p('hl2trx.sidetoneDb', -12, num(-60, 0), -20),
   monitorDb: p('hl2trx.monitorDb', -12, num(-60, 0), -30),
   monitorOn: p('hl2trx.monitorOn', false, bool, true),
-  psOn: p('hl2trx.psOn', false, bool, true),
-  psCorrect: p('hl2trx.psCorrect', false, bool, true),
+  // PureSignal: on (measuring and correcting) unless turned off. (New keys: the old ones, off by default, held off.)
+  psOn: p('hl2trx.ps', true, bool, false),
+  psCorrect: p('hl2trx.psCorrect2', true, bool, false),
   psAuto: p('hl2trx.psAuto', true, bool, false),
   /** CW: text sent at the speed heard (the decoder's), not the set speed. */
   cwMatch: p('hl2trx.cwMatch', false, bool, true),
