@@ -13,6 +13,7 @@ use hl2::stream::Epoch;
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const COUNT: usize = 10;
 pub const RATE: f64 = 768e3;
@@ -64,6 +65,13 @@ pub(crate) struct Demand {
 pub const RX_N: usize = 30_720;
 pub const RX_L: usize = 15_360;
 
+/// A window in use that hears nothing this long (no marker after its tuning, or no samples since) while the stream
+/// otherwise comes is programmed again: a lost marker, or a desync, leaves a DDC's samples dropped until its next
+/// marker, and a marker comes only when the DDC is programmed. Its receivers would stay silent, unstarved, for good.
+const QUIET: Duration = Duration::from_secs(2);
+/// A desync retunes the window at once, but at most this often (the watchdog covers the rest).
+const RESYNC_EVERY: Duration = Duration::from_secs(1);
+
 struct Win {
     center: f64,
     state: State,
@@ -82,6 +90,9 @@ struct Win {
     nfwd_next: u64,
     /// The blanked front ends, one per blanker setting the window's receivers use.
     nb: Vec<NbChain>,
+    /// When it was last programmed, and when its marker or samples last came (or it was programmed).
+    tuned_at: Option<Instant>,
+    heard: Option<Instant>,
 }
 
 /// A noise blanker on the window's I/Q, and its own forward FFT: block for block in step with the window's (same
@@ -161,6 +172,8 @@ impl Windows {
                     nfwd_start: 0,
                     nfwd_next: 0,
                     nb: Vec::new(),
+                    tuned_at: None,
+                    heard: None,
                 })
                 .collect(),
             writes,
@@ -210,6 +223,48 @@ impl Windows {
         w.epoch = None;
         w.fwd = None;
         w.nb.clear();
+        let now = Instant::now();
+        w.tuned_at = Some(now);
+        w.heard = Some(now);
+    }
+
+    /// The watchdog (each pass of the receive loop): a window in use that has heard nothing for `QUIET` is
+    /// programmed again. `hold`: nothing is expected now (transmitting, or the whole stream is down: its restart
+    /// retunes every window), so the quiet starts over.
+    pub(crate) fn watch(&mut self, now: Instant, hold: bool) {
+        for i in 0..self.w.len() {
+            let w = &mut self.w[i];
+            if w.state == State::Free {
+                continue;
+            }
+            if hold {
+                w.heard = Some(now);
+                continue;
+            }
+            let quiet = w.heard.map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
+            if quiet > QUIET {
+                tracing::warn!(
+                    "DDC {i} ({:.3} MHz): {} for {:.1} s: programming it again",
+                    w.center / 1e6,
+                    if w.state == State::Tuning { "no marker after tuning" } else { "no samples" },
+                    quiet.as_secs_f32()
+                );
+                let c = w.center;
+                self.tune(i, c);
+            }
+        }
+    }
+
+    /// A DDC's samples stopped matching its marker (the decoder drops them until the next one): retune its window,
+    /// for a new marker, if it's in use and tuned.
+    pub(crate) fn desync(&mut self, ddc: u8) {
+        let Some(w) = self.w.get(ddc as usize) else { return };
+        if w.state != State::Active || w.tuned_at.is_some_and(|t| t.elapsed() < RESYNC_EVERY) {
+            return;
+        }
+        tracing::warn!("DDC {ddc} ({:.3} MHz): out of step with its marker: programming it again", w.center / 1e6);
+        let c = w.center;
+        self.tune(ddc as usize, c);
     }
 
     /// A new frequency calibration: every window in use retuned with it.
@@ -243,6 +298,8 @@ impl Windows {
         w.epoch = None;
         w.fwd = None;
         w.nb.clear();
+        w.tuned_at = None;
+        w.heard = None;
     }
 
     /// Who goes on which window (and which are starved): in passes, so the order of the demands doesn't matter.
@@ -350,6 +407,7 @@ impl Windows {
         let Some(w) = self.w.get_mut(ddc as usize) else { return };
         if w.state == State::Tuning {
             w.state = State::Active;
+            w.heard = Some(Instant::now());
             w.ring.clear();
             w.nfwd = None;
             views.reset_window(ddc);
@@ -361,6 +419,7 @@ impl Windows {
         if i >= COUNT || self.w[i].state != State::Active {
             return;
         }
+        self.w[i].heard = Some(Instant::now());
         // Receivers: one forward FFT per 20 ms block for the window, then each receiver's channel.
         let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
         if has_rx {
@@ -474,6 +533,52 @@ impl Windows {
 mod tests {
     use super::*;
     use dsp::nb::{Fill, Kind};
+
+    /// A window whose marker never comes, or whose samples stop, is programmed again; one that hears, or is held
+    /// (transmitting, the stream down), isn't. A desync retunes an active window, not more than once a second.
+    #[test]
+    fn a_window_gone_quiet_is_programmed_again() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut w = Windows::new(tx, 0.0);
+        let mut views = Views::default();
+        let sent = |rx: &crossbeam_channel::Receiver<Write>| rx.try_iter().count();
+        w.tune(3, 14.1e6);
+        assert!(sent(&rx) > 0);
+        let t0 = Instant::now();
+        // No marker: held, nothing; then quiet past QUIET, programmed again (still tuning, the quiet starts over).
+        w.watch(t0 + Duration::from_secs(5), true);
+        assert_eq!(sent(&rx), 0);
+        w.watch(t0 + Duration::from_secs(5) + QUIET + Duration::from_millis(100), false);
+        assert!(sent(&rx) > 0, "a window with no marker should be programmed again");
+        assert!(w.w[3].state == State::Tuning);
+        // The marker comes: active; quiet only after QUIET more.
+        w.marker(3, &mut views);
+        assert!(w.w[3].state == State::Active);
+        let t1 = Instant::now();
+        w.watch(t1 + QUIET / 2, false);
+        assert_eq!(sent(&rx), 0);
+        w.watch(t1 + QUIET + Duration::from_millis(100), false);
+        assert!(sent(&rx) > 0, "an active window with no samples should be programmed again");
+        // Free windows are left alone.
+        w.watch(Instant::now() + Duration::from_secs(60), true);
+        sent(&rx);
+        w.free(3);
+        sent(&rx);
+        w.watch(Instant::now() + Duration::from_secs(60), false);
+        assert_eq!(sent(&rx), 0);
+        // A desync: an active window retunes, but not again within RESYNC_EVERY of its tuning; a tuning one doesn't.
+        w.tune(5, 7.1e6);
+        sent(&rx);
+        w.desync(5);
+        assert_eq!(sent(&rx), 0, "tuning: its marker is coming anyway");
+        w.marker(5, &mut views);
+        w.desync(5);
+        assert_eq!(sent(&rx), 0, "just tuned");
+        w.w[5].tuned_at = Some(Instant::now() - RESYNC_EVERY - Duration::from_millis(10));
+        w.desync(5);
+        assert!(sent(&rx) > 0);
+        assert!(w.w[5].state == State::Tuning);
+    }
 
     /// A blanker started part way through, on clean input: its blocks are the window's, number for number.
     #[test]

@@ -409,8 +409,10 @@ impl Sink for Dsp {
         self.last_clip_total = Some(clips_total);
     }
     fn event(&mut self, ev: Event) {
-        if let Event::Marker { ddc } = ev {
-            self.windows.marker(ddc, &mut self.views);
+        match ev {
+            Event::Marker { ddc } => self.windows.marker(ddc, &mut self.views),
+            Event::Desync { ddc } => self.windows.desync(ddc),
+            _ => {}
         }
     }
 }
@@ -552,6 +554,8 @@ fn rx_loop(
             restart_at = now + Duration::from_secs(5 * restart_wait as u64);
             restart_wait = (restart_wait * 2).min(12);
         }
+        // One window gone quiet among others that aren't (the stream restart above sees only all of them).
+        d.windows.watch(now, keyed.load(Ordering::Acquire) || now.duration_since(seen_at) > Duration::from_millis(500));
         if now >= next_keepalive {
             // Keepalive from the stream socket (the transmit watchdog counts host packets).
             let _ = sender.command(keepalive.0, keepalive.1);
