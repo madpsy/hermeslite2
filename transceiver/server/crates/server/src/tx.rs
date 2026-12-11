@@ -1298,7 +1298,9 @@ async fn run_inner(
                 }
             }
             ev = events.recv() => {
-                if ev.is_err() { continue; }
+                // (lagged: events were missed, perhaps the take itself, in a burst such as a server's start: checked
+                // all the same, as /ws/rx does, or this socket could stay unbound with its user holding the radio)
+                if matches!(ev, Err(tokio::sync::broadcast::error::RecvError::Closed)) { continue; }
                 // The user may have taken or lost a radio on /ws/rx.
                 if let Some(u) = user.as_ref() {
                     let new = bind(app, u, client);
