@@ -178,9 +178,12 @@ fn fade(i: usize, n: usize) -> f32 {
 /// Corrupt slow-ADC frames stood in for in a row, at most.
 const CORRUPT_MAX: u32 = 3;
 
-/// HLS1 fault bits that mean the gateware stopped a transmission (TX still allowed): TX inhibit input,
-/// over-temperature, reflected power, not settled, key-down limit.
-const STOP_FAULTS: u16 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+/// HLS1 fault bits that mean the gateware stopped a transmission (TX still allowed): underrun (its FIFO ran dry
+/// before the burst's last datagram: the samples came late), TX inhibit input, over-temperature, reflected power,
+/// not settled, key-down limit.
+const STOP_FAULTS: u16 = 1 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+/// A gap this long between the transmit loop's turns while keyed is logged (the radio's FIFO holds ~30 ms ahead).
+const STALL_LOG: Duration = Duration::from_millis(12);
 
 /// A frame's slow-ADC readings corrupt: forward, reverse and current all near the top of their 12 bits at once, and
 /// the temperature impossible (over 12 bits, or outside −20..150 °C).
@@ -776,6 +779,9 @@ pub(crate) fn start(
 impl State {
     fn run(&mut self, cmds: Receiver<TxCmd>, hls: Receiver<Hls1>) {
         let mut next_status = Instant::now();
+        // (stalls while keyed: how long the last turn's work took, and the wait for this one; logged at most 20
+        // times, then every 100th)
+        let (mut turn_end, mut work, mut stalls) = (Instant::now(), Duration::ZERO, 0u32);
         loop {
             crossbeam_channel::select! {
                 recv(cmds) -> c => match c {
@@ -786,6 +792,18 @@ impl State {
                 default(Duration::from_millis(1)) => {}
             }
             let now = Instant::now();
+            let gap = now.duration_since(turn_end) + work;
+            if gap >= STALL_LOG && !matches!(self.phase, Phase::Idle) {
+                stalls += 1;
+                if stalls <= 20 || stalls % 100 == 0 {
+                    tracing::warn!(
+                        "transmit loop stalled {:.1} ms while keyed (work {:.1} ms, waiting {:.1} ms; stall {stalls})",
+                        gap.as_secs_f64() * 1e3,
+                        work.as_secs_f64() * 1e3,
+                        now.duration_since(turn_end).as_secs_f64() * 1e3
+                    );
+                }
+            }
             self.generate(now);
             self.data_step(now);
             self.data_feed();
@@ -800,6 +818,8 @@ impl State {
                 self.write_io();
                 self.publish(now);
             }
+            turn_end = Instant::now();
+            work = turn_end.duration_since(now);
         }
         if !matches!(self.phase, Phase::Idle) {
             self.cut("server stopping");
@@ -2776,6 +2796,14 @@ mod tests {
         f.faults.store(0, Ordering::SeqCst);
         f.tx.cmd.send(TxCmd::Data(data_req(2, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
         wait_for(&mut ev, 2, DataState::Done, 3.0);
+        // an underrun (the samples came late and the radio's FIFO ran dry): the same
+        f.tx.cmd.send(TxCmd::Data(data_req(3, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 3, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(300));
+        f.faults.store(1, Ordering::SeqCst);
+        let e = wait_for(&mut ev, 3, DataState::Failed, 1.0);
+        assert_eq!(e.last().unwrap().reason, "radio: underrun");
+        f.faults.store(0, Ordering::SeqCst);
     }
 
     #[test]
