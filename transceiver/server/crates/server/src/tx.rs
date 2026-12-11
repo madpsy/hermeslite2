@@ -1040,7 +1040,7 @@ async fn run(
     let mut routed: Option<String> = None;
     let r = run_inner(ws, app, client, bound, ps, data, &tci_tx, &mut tci_rx, &mut routed).await;
     if let Some(u) = routed {
-        app.cat.tx_audio_unroute(&u, &tci_tx);
+        app.links.tx_audio_unroute(&u, &tci_tx);
     }
     r
 }
@@ -1127,7 +1127,7 @@ async fn run_inner(
                             continue;
                         };
                         *bound = bind(app, &u, client);
-                        app.cat.tx_audio_route(&u, tci_tx.clone());
+                        app.links.tx_audio_route(&u, tci_tx.clone());
                         *routed = Some(u.clone());
                         overs = None;
                         if let Some(b) = bound.as_ref() {
@@ -1342,7 +1342,7 @@ async fn run_inner(
                 }
                 // A program holds PTT through CAT, which this user's browser serves: its connection renews the lease.
                 if let (Some(b), Some(u)) = (bound.as_ref(), user.as_deref())
-                    && app.cat.renews_for(u)
+                    && app.links.renews_for(u)
                 {
                     let _ = b.engine.tx.cmd.send(TxCmd::Renew);
                 }

@@ -38,6 +38,7 @@ import * as K from '../engine/keys';
 import { Settle } from '../engine/settle';
 import { macKey } from '../engine/kept';
 import * as cwsent from '../engine/cwsent';
+import * as airplay from '../engine/airplay';
 
 /** A kept message's fields, as settings to send (the set ones only). */
 const strip = (m: TxSettings): Partial<TxSettings> =>
@@ -255,6 +256,8 @@ function TransmitPanelInner() {
   // The voice keyer: its panel, whether it wants the transmitter on, and its stop.
   const [vkOpen, setVkOpen] = usePanel('vk');
   const [vkKeyed, setVkKeyed] = useState(false);
+  // A recording on the air (the recordings window's player, through engine/airplay).
+  const [airKeyed, setAirKeyed] = useState(false);
   const vkCtl = useRef<KeyerCtl | null>(null);
   const [vkSlot, setVkSlot] = useState<HTMLDivElement | null>(null);
   const [voxKeyed, setVoxKeyed] = useState(false);
@@ -337,7 +340,7 @@ function TransmitPanelInner() {
   const freqMhz = rx?.params?.freqMhz;
   const mode = txMode(rx?.params?.mode, data);
   const cw = mode === TxModeKind.TX_CW;
-  const keying = mox || hold || tune || tones || voxKeyed || vkKeyed || !!catKey;
+  const keying = mox || hold || tune || tones || voxKeyed || vkKeyed || airKeyed || !!catKey;
   // A CW over runs from the first key-down or text until its break-in delay ends (the server's PTT): renewals
   // all that time.
   const cwLive = cw && (cwDown || !!status?.ptt);
@@ -361,6 +364,34 @@ function TransmitPanelInner() {
     : mode === null
       ? 'This mode can’t transmit (USB, LSB, CW, AM and FM can)'
       : status?.refused || '';
+
+  // A recording on the air (the recordings window): only when nothing else transmits, stopped by anything else that
+  // keys, by the transmitter becoming unavailable, and when this panel goes.
+  const airWhy = useRef('');
+  airWhy.current = !tx.current
+    ? 'The transmitter isn’t connected'
+    : refused
+      ? refused
+      : !can
+        ? 'This radio can’t transmit now'
+        : cw
+          ? 'In CW the key sends: switch to a voice or data mode to transmit a recording'
+          : rehearse
+            ? 'Rehearse is on: turn it off first'
+            : mox || hold || tune || tones || voxKeyed || vkKeyed || !!catKey || cwLive || (!airKeyed && (!!status?.keyed || !!status?.ptt))
+              ? 'Something is already transmitting: stop it first'
+              : '';
+  useEffect(() => {
+    airplay.register({
+      why: () => airWhy.current,
+      key: (on) => setAirKeyed(on),
+      inject: (f) => tx.current?.mic.inject(f),
+    });
+    return () => airplay.register(null);
+  }, []);
+  useEffect(() => {
+    if (airKeyed && (!can || !!refused || cw || rehearse || mox || hold || tune || tones || vkKeyed || !!catKey)) airplay.stop();
+  }, [airKeyed, can, refused, cw, rehearse, mox, hold, tune, tones, vkKeyed, catKey]);
 
   // A profile from its button (or CAT's data on and off): Data is the flat chain DIGU/DIGL send with.
   function chooseProfile(p: TxProfile) {
@@ -452,6 +483,7 @@ function TransmitPanelInner() {
     setTones(false);
     setCwDown(false);
     vkCtl.current?.stop();
+    airplay.stop();
   };
   const dropRef = useRef(dropKeying);
   dropRef.current = dropKeying;
@@ -654,15 +686,15 @@ function TransmitPanelInner() {
       t.sock.send({ case: 'ptt', value: { on: want !== 'off', tune: want === 'tune' } } as never);
       sentKey.current = want;
     }
-    // (the voice keyer's frames go in place of the mic's)
-    t.mic.sending = (want === 'on' && !tones && !vkKeyed) || (rehearse && !rehTone && want === 'off');
+    // (the voice keyer's or a recording's frames go in place of the mic's)
+    t.mic.sending = (want === 'on' && !tones && !vkKeyed && !airKeyed) || (rehearse && !rehTone && want === 'off');
     if (want === 'off' && !cwLive && !atuBusy) return;
     const iv = window.setInterval(() => {
       const alive = document.visibilityState === 'visible' && performance.now() - lastFrame.current < 500;
       if (alive) t.sock.send({ case: 'txRenew', value: {} } as never);
     }, 100);
     return () => window.clearInterval(iv);
-  }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, atuBusy]);
+  }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, airKeyed, atuBusy]);
 
   // The PureSignal measurement (again on every new connection).
   useEffect(() => {
@@ -988,7 +1020,7 @@ function TransmitPanelInner() {
   };
 
   // What has the transmitter other than the operator's PTT: the PTT button (and the space bar) stops it.
-  const other = tune ? 'TUNE' : tones ? (test?.f2Hz ? 'TWO-TONE' : 'TONE') : rehTone ? 'TONE' : vkKeyed ? 'VOICE' : catKey === 'tci' ? 'TCI' : catKey ? 'CAT' : null;
+  const other = tune ? 'TUNE' : tones ? (test?.f2Hz ? 'TWO-TONE' : 'TONE') : rehTone ? 'TONE' : vkKeyed ? 'VOICE' : airKeyed ? 'PLAYBACK' : catKey === 'tci' ? 'TCI' : catKey ? 'CAT' : null;
   const stopOther = () => {
     if (tune) setTune(false);
     if (tones) setTonesOn(false);
@@ -997,6 +1029,7 @@ function TransmitPanelInner() {
       setRehTone(false);
     }
     if (vkKeyed) vkCtl.current?.stop();
+    if (airKeyed) airplay.stop();
     if (catKey) setCatKey('');
   };
   /** Why PTT can't key now (undefined: it can). */

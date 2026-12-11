@@ -735,8 +735,41 @@ async fn session(mut ws: WebSocket, app: Arc<App>, full: bool, local: bool) -> R
     let r = run(&mut ws, &app, client, full, local, &mut views, &mut bound, &mut rxs).await;
     unbind(&mut bound, &mut views, &mut rxs);
     app.station.detach(client);
-    app.cat.gone(client);
+    app.links.gone(client);
     r
+}
+
+/// The session's radio for CAT and TCI (None: it holds none): the browser joins that radio's (leaving the one it
+/// had), its CAT state as last said passed on (a browser with CAT on serves its new radio's), and what the page is
+/// to be told (the radio's ports and TCI).
+#[allow(clippy::too_many_arguments)]
+fn cat_bind(
+    app: &App,
+    client: u64,
+    user: &str,
+    engine: Option<&Arc<Engine>>,
+    last: &Option<pb::CatState>,
+    cat_tx: &tokio::sync::mpsc::UnboundedSender<pb::CatCommand>,
+    link: &mut Option<Arc<crate::links::Link>>,
+    tci_w: &mut Option<tokio::sync::watch::Receiver<pb::TciStatus>>,
+    info_w: &mut Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>>,
+) -> Vec<S> {
+    let mac = engine.map(|e| station::mac_string(&e.radio.mac));
+    *link = app.links.bind(client, mac.as_deref().map(|m| (m, engine.cloned())));
+    let Some(l) = link.as_ref() else {
+        *tci_w = None;
+        *info_w = None;
+        return vec![S::TciStatus(pb::TciStatus::default()), S::CatStatus(pb::CatStatus::default())];
+    };
+    if let Some(s) = last {
+        app.links.update(client, user, s.clone(), cat_tx);
+    }
+    let mut t = l.tci.watch();
+    let mut i = l.hub.info();
+    let out = vec![S::TciStatus(t.borrow_and_update().clone()), S::CatStatus(crate::links::Links::status(l, *i.borrow_and_update(), client))];
+    *tci_w = Some(t);
+    *info_w = Some(i);
+    out
 }
 
 async fn run(
@@ -761,9 +794,13 @@ async fn run(
     let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     let mut stopping = app.stopping.clone();
     let mut events = app.station.subscribe();
-    let mut tci = app.tci.watch();
-    // CAT commands for this browser, while it serves CAT.
+    // CAT commands for this browser, while it serves CAT; its radio's CAT and TCI (each radio has its own), their
+    // states as they change; its CAT state as it last said (passed to a radio taken after).
     let (cat_tx, mut cat_rx) = tokio::sync::mpsc::unbounded_channel::<pb::CatCommand>();
+    let mut cat_link: Option<Arc<crate::links::Link>> = None;
+    let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
+    let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
+    let mut last_cat: Option<pb::CatState> = None;
     let result = loop {
         tokio::select! {
             m = ws.recv() => {
@@ -808,15 +845,15 @@ async fn run(
                             radio_link_mbps: 0.0,
                         }))).await?;
                         ws.send(msg(0, radio_list(app, &name))).await?;
-                        let st = tci.borrow_and_update().clone();
-                        ws.send(msg(0, S::TciStatus(st))).await?;
                         if let Some((radio, engine)) = app.station.attach(&name, client) {
                             bind_epoch += 1;
                             let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine };
                             ws.send(msg(0, S::RadioBound(pb::RadioBound { radio_id: radio, bind_epoch }))).await?;
                             send_radio_state(ws, &b).await?;
-                            app.cat.bind(client, Some(b.engine.clone()));
                             *bound = Some(b);
+                        }
+                        for m in cat_bind(app, client, &name, bound.as_ref().map(|b| &b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                            ws.send(msg(0, m)).await?;
                         }
                         ws.send(msg(0, S::SnapshotEnd(pb::SnapshotEnd {}))).await?;
                         user = Some(name);
@@ -860,9 +897,10 @@ async fn run(
                     Some(C::TciSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to switch TCI")).await?;
                     }
-                    Some(C::TciSet(t)) => match app.tci.set(t.on) {
-                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
-                        Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                    Some(C::TciSet(t)) => match cat_link.as_ref().map(|l| l.tci.set(t.on)) {
+                        Some(Ok(())) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Some(Err(e)) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                        None => ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first: each radio has its own TCI")).await?,
                     },
                     Some(C::AccessTokenSet(_)) if !local => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "the remote-access password is set from the server's own machine")).await?;
@@ -946,7 +984,9 @@ async fn run(
                             unbind(bound, views, rxs);
                             ws.send(msg(0, unbound(&UnbindReason::Switched, bind_epoch))).await?;
                         }
-                        app.cat.bind(client, None);
+                        for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                            ws.send(msg(0, m)).await?;
+                        }
                         let st = app.station.clone();
                         let n = name.clone();
                         let r = tokio::task::spawn_blocking(move || if steal { st.steal(&n, client, radio_id) } else { st.take(&n, client, radio_id) }).await;
@@ -956,7 +996,9 @@ async fn run(
                                 let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine };
                                 ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id, bind_epoch }))).await?;
                                 send_radio_state(ws, &b).await?;
-                                app.cat.bind(client, Some(b.engine.clone()));
+                                for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                                    ws.send(msg(0, m)).await?;
+                                }
                                 *bound = Some(b);
                             }
                             Ok(Err(e)) => {
@@ -980,8 +1022,11 @@ async fn run(
                         }
                     }
                     // (the page's own, not a radio's: any time)
-                    Some(C::CatState(s)) => app.cat.update(client, user.as_deref().unwrap_or_default(), s, &cat_tx),
-                    Some(C::CatResult(r)) => app.cat.result(client, r.id, r.code, r.why),
+                    Some(C::CatState(s)) => {
+                        last_cat = Some(s.clone());
+                        app.links.update(client, user.as_deref().unwrap_or_default(), s, &cat_tx);
+                    }
+                    Some(C::CatResult(r)) => app.links.result(client, r.id, r.code, r.why),
                     Some(C::Cluster(c)) => {
                         _cluster = None;
                         if c.host.trim().is_empty() {
@@ -1150,10 +1195,21 @@ async fn run(
                     _ => {}
                 }
             }
-            r = tci.changed(), if user.is_some() => {
+            r = async { tci_w.as_mut().unwrap().changed().await }, if tci_w.is_some() => {
                 if r.is_ok() {
-                    let st = tci.borrow_and_update().clone();
+                    let st = tci_w.as_mut().unwrap().borrow_and_update().clone();
                     ws.send(msg(0, S::TciStatus(st))).await?;
+                } else {
+                    tci_w = None;
+                }
+            }
+            r = async { info_w.as_mut().unwrap().changed().await }, if info_w.is_some() => {
+                match (r, cat_link.as_ref()) {
+                    (Ok(()), Some(l)) => {
+                        let i = *info_w.as_mut().unwrap().borrow_and_update();
+                        ws.send(msg(0, S::CatStatus(crate::links::Links::status(l, i, client)))).await?;
+                    }
+                    _ => info_w = None,
                 }
             }
             Some(c) = cat_rx.recv() => {
@@ -1183,8 +1239,8 @@ async fn run(
                         r.carrier_hz = f.carrier_hz;
                         r.carrier_db = f.carrier_db;
                         // (a program listening through TCI: the receive VFO's audio, muted or not)
-                        if app.cat.wants_audio(client, id) {
-                            app.cat.audio(&f.samples, f.rate, f.channels);
+                        if let Some(l) = cat_link.as_ref().filter(|l| l.hub.wants_audio(client, id)) {
+                            l.hub.audio(&f.samples, f.rate, f.channels);
                         }
                         if r.sub.muted { continue; }
                         if let Some(m) = r.stream.encode(&f, &utc) {
@@ -1221,7 +1277,9 @@ async fn run(
                         if let Some(b) = bound.as_ref().filter(|b| !app.station.holds(&name, b.radio, &b.engine)) {
                             let why = app.station.why_unbound(&name, b.radio).unwrap_or(UnbindReason::RadioLost);
                             unbind(bound, views, rxs);
-                            app.cat.bind(client, None);
+                            for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                                ws.send(msg(0, m)).await?;
+                            }
                             ws.send(msg(0, unbound(&why, bind_epoch))).await?;
                         }
                         // (marked receive only, or cleared: the radio's status says so at once)
@@ -1237,7 +1295,9 @@ async fn run(
                     Ok(StationEvent::Unbound { radio, user: u, reason }) => {
                         if u == name && bound.as_ref().is_some_and(|b| b.radio == radio) {
                             unbind(bound, views, rxs);
-                            app.cat.bind(client, None);
+                            for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                                ws.send(msg(0, m)).await?;
+                            }
                             ws.send(msg(0, unbound(&reason, bind_epoch))).await?;
                         }
                     }

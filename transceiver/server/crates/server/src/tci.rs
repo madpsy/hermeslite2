@@ -589,24 +589,30 @@ pub struct Tci {
     on: watch::Sender<bool>,
     status: watch::Sender<pb::TciStatus>,
     db: Arc<station::Db>,
+    /// Where its on/off is kept (each radio's own).
+    setting: String,
 }
 
+/// Before TCI was each radio's: one switch for all, the default for a radio's own.
 const SETTING: &str = "tci.on";
 
 impl Tci {
-    /// `spec`: the address to listen on, or "off" (then there is no TCI, and the pages can't switch it on).
-    pub fn start(spec: &str, hub: Arc<CatHub>, db: Arc<station::Db>, stopping: watch::Receiver<bool>) -> Arc<Tci> {
-        let addr = match spec {
-            "off" => None,
-            _ => spec.parse::<SocketAddr>().map_err(|_| tracing::warn!("TCI: \"{spec}\" is not an address:port (or off)")).ok(),
-        };
-        let on = db.setting(SETTING).is_none_or(|v| v != "0");
+    /// One radio's TCI: `addr` to listen on (None: the server was started without TCI, and the pages can't switch
+    /// it on), its programs acting through `hub` (the radio's CAT), switched on and off as `setting` keeps.
+    pub fn start(addr: Option<SocketAddr>, setting: String, hub: Arc<CatHub>, db: Arc<station::Db>, stopping: watch::Receiver<bool>) -> Arc<Tci> {
+        let on = db.setting(&setting).or_else(|| db.setting(SETTING)).is_none_or(|v| v != "0");
         let status = pb::TciStatus { available: addr.is_some(), on, address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(), ..Default::default() };
-        let t = Arc::new(Tci { addr, on: watch::channel(on).0, status: watch::channel(status).0, db });
+        let t = Arc::new(Tci { addr, on: watch::channel(on).0, status: watch::channel(status).0, db, setting });
         if let Some(a) = addr {
             tokio::spawn(supervise(t.clone(), a, hub, stopping));
         }
         t
+    }
+
+    /// One that never listens (tests of what routes to it).
+    pub fn idle(addr: Option<SocketAddr>, db: Arc<station::Db>) -> Arc<Tci> {
+        let status = pb::TciStatus { available: addr.is_some(), address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(), ..Default::default() };
+        Arc::new(Tci { addr, on: watch::channel(false).0, status: watch::channel(status).0, db, setting: String::new() })
     }
 
     /// Switch it on or off (and keep that).
@@ -614,9 +620,9 @@ impl Tci {
         if self.addr.is_none() {
             return Err("the server was started without TCI (--tci off)");
         }
-        self.db.set_setting(SETTING, Some(if on { "1" } else { "0" }));
+        self.db.set_setting(&self.setting, Some(if on { "1" } else { "0" }));
         if *self.on.borrow() != on {
-            tracing::info!("TCI switched {} from a page", if on { "on" } else { "off" });
+            tracing::info!("TCI on {} switched {} from a page", self.addr.map(|a| a.to_string()).unwrap_or_default(), if on { "on" } else { "off" });
         }
         self.on.send_replace(on);
         Ok(())
@@ -739,9 +745,12 @@ async fn connection(mut ws: WebSocket, hub: &CatHub, mut on: watch::Receiver<boo
     let mut iq = Iq::default();
     let mut iq_tick = tokio::time::interval(Duration::from_millis(500));
     iq_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // (the radio changing hands: the program goes, its PTT released)
+    let mut holder = hub.holder();
     loop {
         let iq_ready = iq.notify();
         tokio::select! {
+            _ = holder.changed() => break,
             m = ws.recv() => {
                 let Some(Ok(m)) = m else { break };
                 match m {

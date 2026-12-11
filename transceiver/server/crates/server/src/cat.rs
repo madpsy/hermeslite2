@@ -72,8 +72,14 @@ pub struct CatHub {
     listeners: std::sync::atomic::AtomicUsize,
     /// (the upsampler: to 48 kHz from the receiver's rate)
     audio_up: Mutex<Option<crate::tci::Upsampler>>,
-    /// Each user's transmitter, for a program's own audio (TCI).
-    tx_audio: Mutex<HashMap<String, mpsc::UnboundedSender<Vec<f32>>>>,
+    /// Each user's transmitter, for a program's own audio (TCI): every radio's hub shares one (`Links`).
+    tx_audio: TxRoutes,
+    /// Who serves it and how many programs are on its CAT ports, for the pages' buttons.
+    info: watch::Sender<CatInfo>,
+    /// The user whose browser last served it, and a count that goes up when another user's does: the radio has
+    /// changed hands, and its programs are disconnected (a program never acts for a session it didn't connect to).
+    last_user: Mutex<Option<String>>,
+    holder: watch::Sender<u64>,
     /// Each session's radio (its engine), for a program's I/Q (TCI): the serving browser's.
     engines: Mutex<HashMap<u64, Arc<engine::Engine>>>,
 }
@@ -89,15 +95,51 @@ impl Default for CatHub {
             audio: broadcast::channel(64).0,
             listeners: Default::default(),
             audio_up: Mutex::new(None),
-            tx_audio: Mutex::new(HashMap::new()),
+            tx_audio: Default::default(),
+            info: watch::channel(CatInfo::default()).0,
+            last_user: Mutex::new(None),
+            holder: watch::channel(0).0,
             engines: Mutex::new(HashMap::new()),
         }
     }
 }
 
+/// Each user's transmitter, for a program's own audio (TCI).
+pub type TxRoutes = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Vec<f32>>>>>;
+
+/// A hub's state for the pages: the browser serving it (its client), and the programs on its CAT ports.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CatInfo {
+    pub serving: Option<u64>,
+    pub programs: u32,
+}
+
 impl CatHub {
     pub fn new() -> Arc<CatHub> {
         Arc::new(CatHub::default())
+    }
+
+    /// One radio's hub, its programs' audio routed through `routes` (shared by every radio's).
+    pub fn with_routes(routes: TxRoutes) -> Arc<CatHub> {
+        Arc::new(CatHub { tx_audio: routes, ..CatHub::default() })
+    }
+
+    /// Who serves it and the programs on its CAT ports, now and as it changes.
+    pub fn info(&self) -> watch::Receiver<CatInfo> {
+        self.info.subscribe()
+    }
+
+    /// Changes when another user's browser serves it: its programs then go.
+    pub fn holder(&self) -> watch::Receiver<u64> {
+        self.holder.subscribe()
+    }
+
+    fn set_serving(&self, client: Option<u64>) {
+        self.info.send_if_modified(|i| std::mem::replace(&mut i.serving, client) != client);
+    }
+
+    fn programs(&self, delta: i32) {
+        self.info.send_modify(|i| i.programs = i.programs.saturating_add_signed(delta));
     }
 
     /// Whether a browser serves CAT, now and as it changes.
@@ -170,6 +212,7 @@ impl CatHub {
                 g.0 = None;
                 self.changes.send_replace(None);
                 self.serving.send_replace(Serving::Off);
+                self.set_serving(None);
             }
             return;
         }
@@ -185,7 +228,13 @@ impl CatHub {
             if g.0.is_some() {
                 tracing::info!("CAT: another browser serves it now");
             }
+            let was = self.last_user.lock().replace(user.to_string());
+            if was.is_some_and(|w| w != user) {
+                tracing::info!("CAT: {user}'s session serves the radio now: the programs connected for the last are disconnected");
+                self.holder.send_modify(|n| *n += 1);
+            }
             g.0 = Some(Target { client, user: user.to_string(), state, tx: tx.clone(), pending: HashMap::new() });
+            self.set_serving(Some(client));
         }
     }
 
@@ -213,6 +262,7 @@ impl CatHub {
             g.0 = None;
             self.changes.send_replace(None);
             self.serving.send_replace(Serving::Gone);
+            self.set_serving(None);
         }
     }
 
@@ -641,10 +691,12 @@ pub async fn port(addr: std::net::SocketAddr, hub: Arc<CatHub>, dialect: Dialect
                     open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let (hub, open, closed) = (hub.clone(), open.clone(), closed.clone());
                     tokio::spawn(async move {
-                        tracing::info!("CAT: {peer} connected");
+                        tracing::info!("{name} on {addr}: {peer} connected");
+                        hub.programs(1);
                         connection(sock, &hub, dialect, closed).await;
+                        hub.programs(-1);
                         open.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                        tracing::info!("CAT: {peer} disconnected");
+                        tracing::info!("{name} on {addr}: {peer} disconnected");
                     });
                 }
                 r = serving.changed() => {
@@ -664,7 +716,7 @@ pub async fn port(addr: std::net::SocketAddr, hub: Arc<CatHub>, dialect: Dialect
         if ending {
             return;
         }
-        tracing::info!("{name}: no browser serves CAT: closed");
+        tracing::info!("{name} on {addr}: no browser serves its radio's CAT: closed");
     }
 }
 
@@ -678,12 +730,14 @@ async fn connection(sock: tokio::net::TcpStream, hub: &CatHub, dialect: Dialect,
     // Whether this program has PTT on: released if it goes.
     let mut keyed = false;
     let mut first = true;
+    let mut holder = hub.holder();
     loop {
         line.clear();
         let mut limited = (&mut r).take(MAX_LINE as u64 + 1);
         let n = tokio::select! {
             n = limited.read_until(end, &mut line) => n,
             _ = stopping.changed() => break,
+            _ = holder.changed() => break,
         };
         let Ok(n) = n else { break };
         if n == 0 || line.len() > MAX_LINE {

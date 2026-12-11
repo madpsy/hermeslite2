@@ -15,6 +15,7 @@ mod rx;
 mod sessions;
 mod tx;
 mod txlog;
+mod links;
 mod web;
 
 use axum::Router;
@@ -52,8 +53,9 @@ struct Args {
     /// the HL2TRX_TOKEN environment variable). Localhost needs none. Without one, remote clients may only listen.
     #[arg(long)]
     token: Option<String>,
-    /// The CAT (rigctld) port for WSJT-X, fldigi and loggers, served by the operator's browser (it listens while a
-    /// browser serves CAT: the CAT button); "off" for none.
+    /// The CAT (rigctld) port for digital-mode programs, fldigi and loggers, served by the operator's browser (it
+    /// listens while a browser serves CAT: the CAT button); "off" for none. The first radio's: each radio has its own,
+    /// this plus 10 for the second, 20 for the third (kept per radio), and so for the Kenwood and TCI ports.
     /// It has no sign-in: keep it on localhost unless the network is yours.
     #[arg(long, default_value = "127.0.0.1:4532")]
     cat: String,
@@ -67,18 +69,12 @@ struct Args {
     tci: String,
 }
 
-/// A CAT port, if `spec` is an address (not "off"): it listens while a browser serves CAT.
-fn cat_port(spec: &str, dialect: cat::Dialect, hub: &Arc<cat::CatHub>, stopping: &tokio::sync::watch::Receiver<bool>) {
+/// A base port (the first radio's), if `spec` is an address (not "off").
+fn base_port(name: &str, spec: &str) -> Option<SocketAddr> {
     if spec == "off" {
-        return;
+        return None;
     }
-    let name = if dialect == cat::Dialect::Kenwood { "CAT (Kenwood)" } else { "CAT (rigctld)" };
-    let Ok(addr) = spec.parse::<SocketAddr>() else {
-        tracing::warn!("{name}: \"{spec}\" is not an address:port (or off)");
-        return;
-    };
-    tracing::info!("{name}: {addr}, while a browser serves CAT");
-    tokio::spawn(cat::port(addr, hub.clone(), dialect, stopping.clone()));
+    spec.parse::<SocketAddr>().map_err(|_| tracing::warn!("{name}: \"{spec}\" is not an address:port (or off)")).ok()
 }
 
 pub struct App {
@@ -86,9 +82,9 @@ pub struct App {
     /// Becomes true when the server is stopping: sessions close.
     pub stopping: tokio::sync::watch::Receiver<bool>,
     pub access: access::Access,
-    pub cat: Arc<cat::CatHub>,
+    /// Each radio's CAT and TCI.
+    pub links: Arc<links::Links>,
     pub psk: spots::Psk,
-    pub tci: Arc<tci::Tci>,
 }
 
 #[tokio::main]
@@ -152,11 +148,9 @@ async fn main() -> anyhow_free::Result {
             tracing::warn!("listening beyond localhost without a token: remote clients may listen, not transmit (set a password in Radios → Remote access)");
         }
     }
-    let cat = cat::CatHub::new();
-    cat_port(&args.cat, cat::Dialect::Rigctl, &cat, &stopping);
-    cat_port(&args.cat_kenwood, cat::Dialect::Kenwood, &cat, &stopping);
-    let tci = tci::Tci::start(&args.tci, cat.clone(), station.db().clone(), stopping.clone());
-    let app = Arc::new(App { station: station.clone(), stopping, access, cat, psk: spots::Psk::default(), tci });
+    let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };
+    let links = links::Links::new(bases, station.db().clone(), stopping.clone());
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, psk: spots::Psk::default() });
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))

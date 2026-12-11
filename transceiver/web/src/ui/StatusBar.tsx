@@ -156,48 +156,84 @@ function DdcBudget() {
   );
 }
 
-/** TCI: the server's port, on or off for everyone (off disconnects the programs on it). */
+/** An address's port ("ws://127.0.0.1:40011" → "40011"; "" → ""). */
+export function portOf(address: string): string {
+  const m = /:(\d+)\/?$/.exec(address);
+  return m ? m[1]! : '';
+}
+
+/** Which radio's ports these are, for the tooltips: the session's (by its slot). */
+function radioNote(slot: number): string {
+  return `This radio's own (each radio has its own ports, kept for it: ${slot === 0 ? 'the first radio has the server\'s' : `slot ${slot + 1}, the server's +${slot * 10}`}). A program on them only ever reaches this radio, and is disconnected if another session takes it.`;
+}
+
+/** TCI: the session's radio's port, on or off for that radio (off disconnects the programs on it). */
 function TciSwitch() {
   const t = useStore((x) => x.tci);
+  const cat = useStore((x) => x.cat);
   const send = useStore((x) => x.send);
   const access = useStore((x) => x.access);
   const catOn = useStore((x) => x.catOn);
   if (!t) return null;
+  const held = !!cat && (!!cat.rigctld || !!cat.kenwood || t.available);
   const fault = t.on && !t.listening && !!t.error;
   const lit = t.on && t.listening;
+  const port = portOf(t.address);
   const programs = t.programs === 1 ? '1 program connected' : `${t.programs} programs connected`;
   const title = !t.available
-    ? 'TCI: the server was started without it (--tci off).'
-    : `TCI ${t.on ? 'on' : 'off'}${lit ? ` (${t.address}, ${programs})` : ''}${fault ? `: ${t.error}` : ''}. Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. They act through the browser serving CAT${
-        catOn ? ' (this one)' : ': turn CAT on in one'
-      }. ${t.on ? 'Turning it off disconnects them.' : 'For every browser.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
+    ? held
+      ? 'TCI: the server was started without it (--tci off).'
+      : 'TCI: take a radio first (each radio has its own TCI port).'
+    : `TCI ${t.on ? 'on' : 'off'}: ${t.address}${lit ? ` (${programs})` : ''}${fault ? `: ${t.error}` : ''}. ${cat ? radioNote(cat.slot) : ''} Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. They act through the browser serving this radio's CAT${
+        catOn ? (cat?.serving ? ' (this one)' : '') : ': turn CAT on in one'
+      }. ${t.on ? 'Turning it off disconnects them.' : 'For every browser on this radio.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
   return (
     <button
       className={`btn tcibtn ${lit ? 'on' : ''} ${fault ? 'warn-text' : ''}`}
       aria-pressed={t.on}
+      aria-label={`TCI${port ? ` port ${port}` : ''}`}
       disabled={!t.available || access !== 'full'}
       title={title}
       onClick={() => send({ case: 'tciSet', value: { on: !t.on } } as never)}
     >
-      TCI{lit && t.programs > 0 ? <span className="tci-n">{t.programs}</span> : null}
+      TCI{port ? <span className="btn-port">{port}</span> : null}
+      {lit && t.programs > 0 ? <span className="tci-n">{t.programs}</span> : null}
     </button>
   );
 }
 
-/** CAT: this browser serves the server's rigctld port (localhost:4532), or not. */
+/** CAT: this browser serves its radio's CAT ports (rigctld and Kenwood), or not. */
 function CatSwitch() {
   const on = useStore((x) => x.catOn);
   const set = useStore((x) => x.set);
+  const cat = useStore((x) => x.cat);
+  const ports = cat && (cat.rigctld || cat.kenwood) ? cat : null;
+  const port = ports ? portOf(ports.rigctld || ports.kenwood) : '';
+  const where = ports
+    ? [ports.rigctld && `rigctld (Hamlib "NET rigctl") on ${ports.rigctld}`, ports.kenwood && `Kenwood TS-2000 on ${ports.kenwood}`].filter(Boolean).join(', ')
+    : '';
+  const who = !ports
+    ? ''
+    : cat!.serving
+      ? ` This browser serves them${cat!.programs ? ` (${cat!.programs === 1 ? '1 program' : `${cat!.programs} programs`} connected)` : ''}.`
+      : cat!.served
+        ? ' Another browser of this session serves them now: turning CAT on here takes them over.'
+        : '';
+  const title = !ports
+    ? `CAT ${on ? 'on' : 'off'}: ${cat ? 'the server was started without CAT ports (--cat off).' : 'take a radio first: each radio has its own CAT ports, served by a browser holding it.'}`
+    : `CAT ${on ? 'on' : 'off'}: ${where}. ${radioNote(ports.slot)}${who} Programs such as digital-mode software, fldigi and loggers connect to them to tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). The ports listen only while a browser serves them: off in every browser on this radio, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`;
   return (
     <button
       className={`btn catbtn ${on ? 'on' : ''}`}
       aria-pressed={on}
-      title={`CAT ${on ? 'on' : 'off'}: programs such as digital-mode software, fldigi and loggers connect to the server's rigctld port (Hamlib "NET rigctl", localhost:4532) and tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). Only one browser serves CAT: the latest turned on. The server's CAT ports listen only while a browser serves it: off in every browser, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`}
+      aria-label={`CAT${port ? ` port ${port}` : ''}`}
+      title={title}
       onClick={() => {
         set({ catOn: !on });
       }}
     >
-      CAT
+      CAT{port ? <span className="btn-port">{port}</span> : null}
+      {on && cat?.serving && cat.programs > 0 ? <span className="tci-n">{cat.programs}</span> : null}
     </button>
   );
 }

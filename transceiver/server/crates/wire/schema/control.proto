@@ -90,6 +90,7 @@ message ServerMessage {
     Spot spot = 26;
     ClusterStatus cluster_status = 27;
     TciStatus tci_status = 28;
+    CatStatus cat_status = 33;
     // /ws/tx
     TxStatus tx_status = 30;
     TxOver tx_over = 31;
@@ -363,6 +364,7 @@ message TciSet { bool on = 1; }
 
 // The TCI port: available (the server was started with one), switched on, listening (or why not), its address,
 // and the programs connected.
+// The session's radio's TCI (each radio has its own port; none held: not available).
 message TciStatus {
   bool available = 1;
   bool on = 2;
@@ -370,6 +372,18 @@ message TciStatus {
   string address = 4;
   uint32 programs = 5;
   string error = 6;
+}
+
+// The session's radio's CAT: its ports (each radio has its own: the server's first, +10 a slot after; "" off),
+// whether this browser serves them, or another (of the session holding the radio), and the programs on them.
+// Not sent while the session holds no radio (there is nothing to serve).
+message CatStatus {
+  string rigctld = 1;
+  string kenwood = 2;
+  uint32 slot = 3;
+  bool serving = 4;
+  bool served = 5;
+  uint32 programs = 6;
 }
 
 // A band's power calibration ("160m" … "10m", "gen"): the power meter read against a wattmeter (dB added to the

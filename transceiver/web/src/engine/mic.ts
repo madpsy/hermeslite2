@@ -27,6 +27,19 @@ registerProcessor('hl2trx-mic', MicTap);
 
 export type MicCodec = 'opus' | 'pcm';
 
+/** A node taking audio in `ctx` (48 kHz) to 20 ms frames (960 samples, mixed to mono): `onFrame` gets each. */
+export async function frameTap(ctx: AudioContext, onFrame: (x: Float32Array) => void): Promise<AudioWorkletNode> {
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+  try {
+    await ctx.audioWorklet.addModule(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const node = new AudioWorkletNode(ctx, 'hl2trx-mic', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+  node.port.onmessage = (e) => onFrame(e.data as Float32Array);
+  return node;
+}
+
 export class Mic {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;

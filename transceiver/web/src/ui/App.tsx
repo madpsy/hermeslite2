@@ -902,6 +902,11 @@ export function App() {
             set({ tci: { available: t.available, on: t.on, listening: t.listening, address: t.address, programs: t.programs, error: t.error } });
             break;
           }
+          case 'catStatus': {
+            const c = msg.value;
+            set({ cat: { rigctld: c.rigctld, kenwood: c.kenwood, slot: c.slot, serving: c.serving, served: c.served, programs: c.programs } });
+            break;
+          }
           case 'clusterStatus':
             set({ clusterStatus: { state: msg.value.state, text: msg.value.text } });
             break;
