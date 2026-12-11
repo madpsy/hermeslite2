@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { type FtWfLines, type Line, paint } from '../engine/ftwf';
+import { txTap } from '../engine/monitor';
 
 export interface AudioSource {
   onAudio(fn: (x: Float32Array, utcMs: number) => void): () => void;
@@ -34,13 +35,36 @@ export function useWaterfall(src: AudioSource | undefined, lines: () => FtWfLine
     hist.current = [];
     if (!src) return;
     const maker = lines();
-    return src.onAudio((x, utc) =>
-      maker.push(x, utc, (l) => {
-        hist.current.unshift(l);
-        if (hist.current.length > keep) hist.current.length = keep;
-        draw.current?.(l);
-      }),
-    );
+    const line = (l: Line) => {
+      hist.current.unshift(l);
+      if (hist.current.length > keep) hist.current.length = keep;
+      draw.current?.(l);
+    };
+    // While this station transmits, its receiver is muted (silence): the transmitted audio (the TX monitor's) is
+    // drawn in its place, so the transmission shows where it goes out. Only the waterfall: the decoder still gets
+    // the receiver's audio, and doesn't read its own transmission. A receiver that still hears the band (on
+    // another radio, or not muted) keeps showing it.
+    let txAt = -Infinity;
+    let rxSilentAt = -Infinity;
+    const offRx = src.onAudio((x, utc) => {
+      const now = performance.now();
+      // (muted: silence, or as near as a codec leaves it: far under any band's noise after the AGC)
+      let silent = true;
+      for (let i = 0; i < x.length && silent; i++) silent = Math.abs(x[i]!) < 3e-5;
+      if (silent) rxSilentAt = now;
+      if (silent && now - txAt < 300) return;
+      maker.push(x, utc, line);
+    });
+    const offTx = txTap.on((x, utc) => {
+      const now = performance.now();
+      if (now - rxSilentAt > 500) return;
+      txAt = now;
+      maker.push(x, utc, line, true);
+    });
+    return () => {
+      offRx();
+      offTx();
+    };
   }, [src, lines, keep]);
 
   useEffect(() => {

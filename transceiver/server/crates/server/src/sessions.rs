@@ -41,7 +41,7 @@ fn bad(status: StatusCode, e: impl Into<String>) -> Response {
 const STATION_KEY: &str = "hl2trx.station";
 
 /// A session's station, as kept: (call, locator), "" where unset.
-fn station_of(app: &App, id: &str) -> (String, String) {
+pub(crate) fn station_of(app: &App, id: &str) -> (String, String) {
     let v: serde_json::Value = app.station.db().session_value(id, STATION_KEY).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     (get("call"), get("locator"))

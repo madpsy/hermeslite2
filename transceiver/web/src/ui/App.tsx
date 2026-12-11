@@ -11,6 +11,7 @@ import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import { ControllersDialog } from './Controllers';
 import { RecordingsDialog } from './Recordings';
+import { TxHistoryWindow } from './TxLog';
 import * as ctlctl from './ctlctl';
 import type { PeakMode } from '../engine/peakhold';
 import * as cwtext from '../engine/cwtext';
@@ -1217,6 +1218,7 @@ export function App() {
         <SpotsDialog />
         <ControllersDialog />
         <RecordingsDialog />
+        <TxHistoryWindow />
       </main>
       </div>
       {!phone && <DockSide side="right" />}

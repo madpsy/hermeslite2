@@ -1,7 +1,7 @@
 // /ws/tx: the transmitter's control (settings, PTT and its lease) and the mic audio (0x21 frames).
 
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
-import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxStatus } from './gen/control_pb';
+import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxHistoryPage, type TxOver, type TxStatus } from './gen/control_pb';
 
 export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
 type ClientMsg = ClientMessage['msg'];
@@ -12,15 +12,20 @@ export const CODEC_OPUS = 1;
 export interface TxHandlers {
   /** `req`: the request it answers (0: none, a report of its own). */
   onStatus(s: TxStatus, req: number): void;
-  onError(message: string): void;
+  /** `req`: the request it answers (0: none). */
+  onError(message: string, req: number): void;
   onState(connected: boolean): void;
-  /** The TX monitor's audio (0x22): codec (0 PCM, 1 Opus) and payload. */
-  onMonitor?(codec: number, payload: Uint8Array): void;
+  /** The TX monitor's audio (0x22): codec (0 PCM, 1 Opus), payload, and its stream (0: the chain's output; 1: the
+   * I/Q as sent). */
+  onMonitor?(codec: number, payload: Uint8Array, stream: number): void;
   /** The PureSignal panel's measurement. */
   onPs?(s: PsState): void;
   /** A data transmission of this page's changed (its own id), or a check's answer. */
   onData?(s: DataTxState): void;
   onChecked?(c: DataTxChecked): void;
+  /** The TX log: an over (`req` 0: one that just ended; else the one asked for), a page of it. */
+  onOver?(o: TxOver, req: number): void;
+  onHistory?(p: TxHistoryPage, req: number): void;
 }
 
 export class TxSocket {
@@ -52,7 +57,7 @@ export class TxSocket {
     ws.onmessage = (ev) => {
       const b = new Uint8Array(ev.data as ArrayBuffer);
       if (b.length >= 16 && b[0] === 0x22 && b[1]! >= 16) {
-        this.h.onMonitor?.(b[6]!, b.subarray(b[1]));
+        this.h.onMonitor?.(b[6]!, b.subarray(b[1]), b[2]! | (b[3]! << 8));
         return;
       }
       if (b.length < 2 || b[0] !== 0x01) return;
@@ -61,7 +66,9 @@ export class TxSocket {
       else if (m.msg.case === 'psState') this.h.onPs?.(m.msg.value);
       else if (m.msg.case === 'dataTxState') this.h.onData?.(m.msg.value);
       else if (m.msg.case === 'dataTxChecked') this.h.onChecked?.(m.msg.value);
-      else if (m.msg.case === 'error') this.h.onError(m.msg.value.message);
+      else if (m.msg.case === 'txOver') this.h.onOver?.(m.msg.value, m.reqId);
+      else if (m.msg.case === 'txHistoryPage') this.h.onHistory?.(m.msg.value, m.reqId);
+      else if (m.msg.case === 'error') this.h.onError(m.msg.value.message, m.reqId);
     };
     ws.onclose = () => {
       this.h.onState(false);

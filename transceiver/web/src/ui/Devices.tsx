@@ -1,7 +1,7 @@
 // The audio devices: where the receivers play and which microphone the transmitter takes. For a digital-mode program
 // without TCI: the receivers to one end of a virtual audio cable, the microphone from the other's, CAT for the rest.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import * as D from '../engine/devices';
 
@@ -94,6 +94,23 @@ export function DeviceSelect({ kind, label }: { kind: 'output' | 'input'; label:
 }
 
 function Panel() {
+  // (it opens from its button's left edge; near the window's right it's moved left to stay in it, 8 px clear)
+  const pop = useRef<HTMLDivElement>(null);
+  const [dx, setDx] = useState(0);
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = pop.current;
+      if (!el || getComputedStyle(el).position === 'fixed') return setDx(0);
+      const r = el.getBoundingClientRect();
+      const natural = r.left - dx;
+      const want = Math.max(8, Math.min(natural, window.innerWidth - 8 - r.width));
+      const d = Math.round(want - natural);
+      if (d !== dx) setDx(d);
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [dx]);
   const { l, err, allow } = useDeviceList();
   const dev = useStore((s) => s.devices);
   const outOk = D.canPickOutput();
@@ -104,7 +121,7 @@ function Panel() {
     </option>
   );
   return (
-    <div className="devs-pop" role="dialog" aria-label="Audio devices">
+    <div className="devs-pop" role="dialog" aria-label="Audio devices" ref={pop} style={dx ? { left: dx } : undefined}>
       <label className="devs-row">
         <span className="st-l">Receivers play on</span>
         <select value={dev.output} disabled={!outOk} onChange={(e) => put({ output: e.target.value })} aria-label="Receiver audio output">

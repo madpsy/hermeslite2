@@ -14,6 +14,7 @@ mod eq;
 mod rx;
 mod sessions;
 mod tx;
+mod txlog;
 mod web;
 
 use axum::Router;

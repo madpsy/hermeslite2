@@ -104,7 +104,16 @@ impl Db {
              CREATE TABLE IF NOT EXISTS blobs (
                  session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                  store TEXT NOT NULL, key TEXT NOT NULL, meta TEXT NOT NULL, data BLOB NOT NULL,
-                 PRIMARY KEY (session, store, key));",
+                 PRIMARY KEY (session, store, key));
+             CREATE TABLE IF NOT EXISTS tx_log (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session TEXT NOT NULL, mac TEXT NOT NULL, start_ms INTEGER NOT NULL,
+                 duration_s REAL NOT NULL, freq_hz REAL NOT NULL, band TEXT NOT NULL, mode TEXT NOT NULL,
+                 label TEXT NOT NULL, text TEXT NOT NULL, result TEXT NOT NULL, cut INTEGER NOT NULL,
+                 call TEXT NOT NULL, locator TEXT NOT NULL, address TEXT NOT NULL, radio_name TEXT NOT NULL,
+                 peak_w REAL NOT NULL, swr_max REAL NOT NULL, data BLOB NOT NULL,
+                 UNIQUE (session, mac, start_ms));
+             CREATE INDEX IF NOT EXISTS tx_log_session ON tx_log (session, start_ms);",
         )
         .map_err(|e| e.to_string())
     }
@@ -287,14 +296,195 @@ impl Db {
         }
     }
 
-    /// Remove a session, with its state and blobs.
+    /// Remove a session, with its state, blobs and TX log.
     pub fn delete_session(&self, id: &str) -> Result<(), String> {
         let c = self.c.lock();
         match c.execute("DELETE FROM sessions WHERE id = ?1", [id]) {
             Ok(0) => Err("no such session".into()),
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                Self::report("deleting a session's TX log", c.execute("DELETE FROM tx_log WHERE session = ?1", [id]));
+                Ok(())
+            }
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// A saved session's id by its name.
+    pub fn session_id(&self, name: &str) -> Option<String> {
+        let c = self.c.lock();
+        Self::report(
+            "finding a session",
+            c.query_row("SELECT id FROM sessions WHERE name = ?1", [name], |r| r.get(0)).optional(),
+        )
+        .flatten()
+    }
+
+    // The TX log: each over a session sent, its columns for searching and the whole record (`data`, the server's
+    // encoding) beside them.
+
+    /// An over into `session`'s log; its id (the one already there, if every page of the session sent it: a copy
+    /// with the station's call fills in one logged without, by a page that hadn't said it).
+    pub fn put_tx_over(&self, r: &TxLogRow) -> Option<i64> {
+        let c = self.c.lock();
+        let ins = c.execute(
+            "INSERT OR IGNORE INTO tx_log
+                 (session, mac, start_ms, duration_s, freq_hz, band, mode, label, text, result, cut, call, locator, address, radio_name,
+                  peak_w, swr_max, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT (session, mac, start_ms) DO UPDATE SET call = excluded.call, locator = excluded.locator, data = excluded.data
+                 WHERE tx_log.call = '' AND excluded.call != ''",
+            params![
+                r.session, r.mac, r.start_ms, r.duration_s, r.freq_hz, r.band, r.mode, r.label, r.text, r.result, r.cut, r.call, r.locator,
+                r.address, r.radio_name, r.peak_w, r.swr_max, r.data
+            ],
+        );
+        Self::report("logging an over", ins)?;
+        Self::report(
+            "logging an over",
+            c.query_row("SELECT id FROM tx_log WHERE session = ?1 AND mac = ?2 AND start_ms = ?3", params![r.session, r.mac, r.start_ms], |x| x.get(0)),
+        )
+    }
+
+    /// A page of `session`'s log as `f` asks, and what all of it that matches comes to.
+    pub fn tx_history(&self, session: &str, f: &TxFilter) -> TxPage {
+        let mut w = vec!["session = ?1".to_string()];
+        let mut args: Vec<rusqlite::types::Value> = vec![session.to_string().into()];
+        let s = f.search.trim();
+        if !s.is_empty() {
+            // (contains, case ignored; the pattern's own % and _ taken literally)
+            let like = format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            args.push(like.into());
+            let n = args.len();
+            w.push(format!(
+                "(mode LIKE ?{n} ESCAPE '\\' OR text LIKE ?{n} ESCAPE '\\' OR label LIKE ?{n} ESCAPE '\\' \
+                  OR result LIKE ?{n} ESCAPE '\\' OR call LIKE ?{n} ESCAPE '\\' OR radio_name LIKE ?{n} ESCAPE '\\' OR address LIKE ?{n} ESCAPE '\\' OR CAST(CAST(freq_hz / 1000 AS INTEGER) AS TEXT) LIKE ?{n} ESCAPE '\\')"
+            ));
+        }
+        let mut arg = |w: &mut Vec<String>, sql: &str, v: rusqlite::types::Value| {
+            args.push(v);
+            w.push(sql.replace('?', &format!("?{}", args.len())));
+        };
+        if !f.mode.is_empty() {
+            arg(&mut w, "mode = ?", f.mode.clone().into());
+        }
+        if !f.band.is_empty() {
+            arg(&mut w, "band = ?", f.band.clone().into());
+        }
+        if !f.radio.is_empty() {
+            arg(&mut w, "mac = ?", f.radio.clone().into());
+        }
+        if f.from_ms > 0 {
+            arg(&mut w, "start_ms >= ?", f.from_ms.into());
+        }
+        if f.to_ms > 0 {
+            arg(&mut w, "start_ms < ?", f.to_ms.into());
+        }
+        if f.cut_only {
+            w.push("cut = 1".into());
+        }
+        let wh = w.join(" AND ");
+        let col = match f.sort.as_str() {
+            "duration" => "duration_s",
+            "freq" => "freq_hz",
+            "mode" => "mode",
+            "peak" => "peak_w",
+            "swr" => "swr_max",
+            _ => "start_ms",
+        };
+        let dir = if f.ascending { "ASC" } else { "DESC" };
+        let limit = if f.limit == 0 { 25 } else { f.limit.min(200) };
+        let c = self.c.lock();
+        let p = rusqlite::params_from_iter(args.iter());
+        let mut page = TxPage::default();
+        if let Some((n, t, sw, pk)) = Self::report(
+            "the TX log",
+            c.query_row(
+                &format!("SELECT COUNT(*), COALESCE(SUM(duration_s), 0), COALESCE(MAX(swr_max), 0), COALESCE(MAX(peak_w), 0) FROM tx_log WHERE {wh}"),
+                p,
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?)),
+            ),
+        ) {
+            (page.total, page.total_s, page.swr_max, page.peak_w) = (n as u32, t, sw, pk);
+        }
+        let rows = c
+            .prepare(&format!(
+                "SELECT id, session, mac, start_ms, duration_s, freq_hz, band, mode, label, text, result, cut, peak_w, swr_max, data, call, locator, address, radio_name
+                 FROM tx_log WHERE {wh} ORDER BY {col} {dir}, id {dir} LIMIT {limit} OFFSET {}",
+                f.offset
+            ))
+            .and_then(|mut st| st.query_map(rusqlite::params_from_iter(args.iter()), Self::tx_row)?.collect::<rusqlite::Result<Vec<_>>>());
+        page.rows = Self::report("the TX log", rows).unwrap_or_default();
+        let distinct = |col: &str| -> Vec<String> {
+            let r = c
+                .prepare(&format!("SELECT DISTINCT {col} FROM tx_log WHERE session = ?1 ORDER BY {col}"))
+                .and_then(|mut st| st.query_map([session], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>());
+            Self::report("the TX log", r).unwrap_or_default()
+        };
+        page.modes = distinct("mode");
+        page.bands = distinct("band");
+        page.radios = distinct("mac");
+        // (each radio's latest name)
+        page.radio_names = page
+            .radios
+            .iter()
+            .map(|m| {
+                c.query_row("SELECT radio_name FROM tx_log WHERE session = ?1 AND mac = ?2 ORDER BY start_ms DESC LIMIT 1", params![session, m], |r| r.get(0))
+                    .unwrap_or_default()
+            })
+            .collect();
+        page.all = Self::report("the TX log", c.query_row("SELECT COUNT(*) FROM tx_log WHERE session = ?1", [session], |r| r.get::<_, i64>(0))).unwrap_or(0) as u32;
+        page
+    }
+
+    fn tx_row(r: &rusqlite::Row) -> rusqlite::Result<TxLogRow> {
+        Ok(TxLogRow {
+            id: r.get(0)?,
+            session: r.get(1)?,
+            mac: r.get(2)?,
+            start_ms: r.get(3)?,
+            duration_s: r.get(4)?,
+            freq_hz: r.get(5)?,
+            band: r.get(6)?,
+            mode: r.get(7)?,
+            label: r.get(8)?,
+            text: r.get(9)?,
+            result: r.get(10)?,
+            cut: r.get(11)?,
+            peak_w: r.get(12)?,
+            swr_max: r.get(13)?,
+            data: r.get(14)?,
+            call: r.get(15)?,
+            locator: r.get(16)?,
+            address: r.get(17)?,
+            radio_name: r.get(18)?,
+        })
+    }
+
+    /// One over of `session`'s log.
+    pub fn tx_over(&self, session: &str, id: i64) -> Option<TxLogRow> {
+        let c = self.c.lock();
+        Self::report(
+            "the TX log",
+            c.query_row(
+                "SELECT id, session, mac, start_ms, duration_s, freq_hz, band, mode, label, text, result, cut, peak_w, swr_max, data, call, locator, address, radio_name
+                 FROM tx_log WHERE session = ?1 AND id = ?2",
+                params![session, id],
+                Self::tx_row,
+            )
+            .optional(),
+        )
+        .flatten()
+    }
+
+    /// Remove overs from `session`'s log (`all`: every one); how many went.
+    pub fn delete_tx(&self, session: &str, ids: &[i64], all: bool) -> usize {
+        let c = self.c.lock();
+        if all {
+            return Self::report("the TX log", c.execute("DELETE FROM tx_log WHERE session = ?1", [session])).unwrap_or(0);
+        }
+        ids.iter()
+            .map(|id| Self::report("the TX log", c.execute("DELETE FROM tx_log WHERE session = ?1 AND id = ?2", params![session, id])).unwrap_or(0))
+            .sum()
     }
 
     // A session's blobs: (store, key) → bytes, with the page's description.
@@ -347,6 +537,76 @@ mod tests {
     }
 
     #[test]
+    fn the_tx_log_keeps_searches_pages_and_removes_overs() {
+        let db = Db::memory();
+        let s = db.create_session("Shack", &BTreeMap::new()).unwrap();
+        assert_eq!(db.session_id("shack").as_deref(), Some(s.id.as_str()));
+        let row = |start: i64, mode: &str, text: &str, freq: f64, band: &str, peak: f64, swr: f64, cut: bool| TxLogRow {
+            session: s.id.clone(),
+            mac: "00:1c:c0:a2:3f:14".into(),
+            start_ms: start,
+            duration_s: 12.9,
+            freq_hz: freq,
+            band: band.into(),
+            mode: mode.into(),
+            text: text.into(),
+            result: if cut { "radio: overflow".into() } else { "data sent".into() },
+            cut,
+            peak_w: peak,
+            swr_max: swr,
+            data: vec![start as u8],
+            call: "M9PSY".into(),
+            radio_name: "Shack HL2".into(),
+            ..Default::default()
+        };
+        let a = db.put_tx_over(&row(1_000, "FT8", "CQ M9PSY IO85", 7.074e6, "40m", 3.8, 1.1, false)).unwrap();
+        // (every page of the session sends the same over: kept once)
+        assert_eq!(db.put_tx_over(&row(1_000, "FT8", "CQ M9PSY IO85", 7.074e6, "40m", 3.8, 1.1, false)), Some(a));
+        let blank = db.put_tx_over(&TxLogRow { call: String::new(), ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }).unwrap();
+        assert_eq!(db.put_tx_over(&TxLogRow { data: vec![9], ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }), Some(blank));
+        let b = db.tx_over(&s.id, blank).unwrap();
+        assert_eq!((b.call.as_str(), b.data.as_slice()), ("M9PSY", &[9u8][..]), "the call filled in");
+        assert_eq!(db.put_tx_over(&TxLogRow { call: "X1X".into(), ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }), Some(blank));
+        assert_eq!(db.tx_over(&s.id, blank).unwrap().call, "M9PSY", "a call kept");
+        db.delete_tx(&s.id, &[blank], false);
+        db.put_tx_over(&row(2_000, "RTTY", "RYRY 50%_OFF", 14.08e6, "20m", 4.1, 1.4, false)).unwrap();
+        db.put_tx_over(&row(3_000, "USB", "", 14.2e6, "20m", 5.0, 2.6, true)).unwrap();
+        let page = |f: TxFilter| db.tx_history(&s.id, &f);
+        let all = page(TxFilter::default());
+        assert_eq!((all.total, all.all, all.rows.len()), (3, 3, 3));
+        assert_eq!(all.rows.iter().map(|r| r.start_ms).collect::<Vec<_>>(), [3_000, 2_000, 1_000], "newest first");
+        assert!((all.total_s - 38.7).abs() < 1e-6 && all.swr_max == 2.6 && all.peak_w == 5.0);
+        assert_eq!((all.modes.clone(), all.bands.clone()), (vec!["FT8".to_string(), "RTTY".into(), "USB".into()], vec!["20m".to_string(), "40m".into()]));
+        // Search: text, mode, the frequency in kHz; % and _ literally.
+        assert_eq!(page(TxFilter { search: "io85".into(), ..Default::default() }).total, 1);
+        assert_eq!(page(TxFilter { search: "m9psy".into(), ..Default::default() }).total, 3, "the call too");
+        assert_eq!(page(TxFilter { search: "shack hl2".into(), ..Default::default() }).total, 3, "the radio's name too");
+        assert_eq!(all.radio_names, ["Shack HL2"]);
+        let other = db.create_session("Other", &BTreeMap::new()).unwrap();
+        assert!(db.put_tx_over(&TxLogRow { session: other.id.clone(), ..row(1_000, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }).is_some_and(|i| i != a));
+        assert_eq!(page(TxFilter { search: "rtty".into(), ..Default::default() }).total, 1);
+        assert_eq!(page(TxFilter { search: "14080".into(), ..Default::default() }).total, 1);
+        assert_eq!(page(TxFilter { search: "50%_".into(), ..Default::default() }).total, 1);
+        assert_eq!(page(TxFilter { search: "5_%".into(), ..Default::default() }).total, 0);
+        // Filters, sorting, paging.
+        assert_eq!(page(TxFilter { band: "20m".into(), ..Default::default() }).total, 2);
+        assert_eq!(page(TxFilter { cut_only: true, ..Default::default() }).rows[0].mode, "USB");
+        assert_eq!(page(TxFilter { from_ms: 1_500, to_ms: 2_500, ..Default::default() }).rows[0].mode, "RTTY");
+        let by_swr = page(TxFilter { sort: "swr".into(), ascending: true, ..Default::default() });
+        assert_eq!(by_swr.rows.iter().map(|r| r.swr_max).collect::<Vec<_>>(), [1.1, 1.4, 2.6]);
+        let p2 = page(TxFilter { limit: 2, offset: 2, ..Default::default() });
+        assert_eq!((p2.total, p2.rows.len(), p2.rows[0].start_ms), (3, 1, 1_000));
+        // One in full; another session's log isn't this one's.
+        assert_eq!(db.tx_over(&s.id, a).unwrap().data, vec![1_000i64 as u8]);
+        assert!(db.tx_over("someone else", a).is_none());
+        // Removing: some, then the session with the rest.
+        assert_eq!(db.delete_tx(&s.id, &[a], false), 1);
+        assert_eq!(page(TxFilter::default()).total, 2);
+        db.delete_session(&s.id).unwrap();
+        assert_eq!(db.tx_history(&s.id, &TxFilter::default()).all, 0);
+    }
+
+    #[test]
     fn sessions_are_kept_patched_renamed_and_removed() {
         let dir = std::env::temp_dir().join(format!("hl2trx-db-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -393,4 +653,61 @@ mod tests {
         db.save_radios(&[("00:1c:c0:a2:3f:15".into(), "{\"name\":\"c\"}".into())]);
         assert_eq!(db.radios(), vec![("00:1c:c0:a2:3f:15".to_string(), "{\"name\":\"c\"}".to_string())]);
     }
+}
+
+/// One over in the TX log: its searchable columns and the whole record (`data`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TxLogRow {
+    pub id: i64,
+    pub session: String,
+    pub mac: String,
+    pub start_ms: i64,
+    pub duration_s: f64,
+    pub freq_hz: f64,
+    pub band: String,
+    pub mode: String,
+    pub label: String,
+    pub text: String,
+    pub result: String,
+    pub cut: bool,
+    pub peak_w: f64,
+    pub swr_max: f64,
+    pub data: Vec<u8>,
+    /// The station as the session had it set (its call and locator) when the over went out.
+    pub call: String,
+    pub locator: String,
+    /// The radio: its address and name then (`mac` is its identity).
+    pub address: String,
+    pub radio_name: String,
+}
+
+/// What a page of the TX log is to hold (empty or 0: no filter).
+#[derive(Clone, Debug, Default)]
+pub struct TxFilter {
+    pub search: String,
+    pub mode: String,
+    pub band: String,
+    pub radio: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub cut_only: bool,
+    pub sort: String,
+    pub ascending: bool,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+/// A page of the TX log, what everything matching comes to, and what the session's log holds.
+#[derive(Clone, Debug, Default)]
+pub struct TxPage {
+    pub rows: Vec<TxLogRow>,
+    pub total: u32,
+    pub total_s: f64,
+    pub swr_max: f64,
+    pub peak_w: f64,
+    pub modes: Vec<String>,
+    pub bands: Vec<String>,
+    pub radios: Vec<String>,
+    pub radio_names: Vec<String>,
+    pub all: u32,
 }

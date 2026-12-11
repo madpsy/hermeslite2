@@ -263,7 +263,7 @@ async fn main() {
     let rehearse = env("REHEARSE", "0") == "1";
     let monitor = rehearse || env("MONITOR", "0") == "1";
     if monitor {
-        tx.send(frame(5, C::TxMonitor(pb::TxMonitor { audio: true, rehearse }))).await.unwrap();
+        tx.send(frame(5, C::TxMonitor(pb::TxMonitor { audio: true, rehearse, as_sent: false }))).await.unwrap();
     }
     // PS=1: measure; PS=correct: and correct (printing the correction as it learns).
     let ps_mode = env("PS", "0");
@@ -327,7 +327,7 @@ async fn main() {
         if ptt_off_at.is_none() && now.duration_since(start).as_secs_f32() >= secs {
             println!("{}", if rehearse { "rehearsal off" } else { "PTT off" });
             if rehearse {
-                tx.send(frame(6, C::TxMonitor(pb::TxMonitor { audio: true, rehearse: false }))).await.unwrap();
+                tx.send(frame(6, C::TxMonitor(pb::TxMonitor { audio: true, rehearse: false, as_sent: false }))).await.unwrap();
             }
             tx.send(frame(4, C::Ptt(pb::Ptt { on: false, tune: false }))).await.unwrap();
             ptt_off_at = Some(now);

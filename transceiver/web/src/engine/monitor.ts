@@ -1,8 +1,61 @@
 // The TX monitor: the server's processed transmit audio (0x22 frames on /ws/tx, Opus or PCM, 48 kHz mono) played
 // with a short jitter buffer, and an analyser for its spectrum.
 
+import { Decimate4 } from './decoders/decimate';
 import { sinkTo } from './devices';
 import { AudioSpectrum } from './fft';
+
+type TapFn = (x: Float32Array, utcMs: number) => void;
+const tapFns = new Set<TapFn>();
+const tapSubs = new Set<() => void>();
+const tapDec = new Decimate4();
+const tapChanged = () => tapSubs.forEach((f) => f());
+
+/** The transmitted audio at 12 kHz, for a decoder window's waterfall to show its own transmission (the receiver is
+ * muted while keyed). While anyone listens, the Transmit panel asks the server for the monitor's audio. */
+export const txTap = {
+  on(fn: TapFn): () => void {
+    tapFns.add(fn);
+    if (tapFns.size === 1) tapChanged();
+    return () => {
+      if (tapFns.delete(fn) && tapFns.size === 0) tapChanged();
+    };
+  },
+  wanted: (): boolean => tapFns.size > 0,
+  onChange(f: () => void): () => void {
+    tapSubs.add(f);
+    return () => tapSubs.delete(f);
+  },
+  /** (the monitor's audio, 48 kHz, as it comes) */
+  push(x: Float32Array): void {
+    if (tapFns.size === 0 || x.length === 0) return;
+    const y = tapDec.process(x);
+    const utc = Date.now() - (x.length / 48000) * 1000;
+    for (const f of tapFns) f(y, utc);
+  },
+};
+
+type HeardFn = (x: Float32Array) => void;
+const heardFns = new Set<HeardFn>();
+
+/** The transmitted audio as the monitor hears it (48 kHz: the I/Q as sent while on the air, else the chain's output),
+ * for a recording's operator side. While anyone listens, the Transmit panel asks the server for the monitor's audio
+ * (with the as-sent stream). */
+export const txHeard = {
+  on(fn: HeardFn): () => void {
+    heardFns.add(fn);
+    if (heardFns.size === 1) tapChanged();
+    return () => {
+      if (heardFns.delete(fn) && heardFns.size === 0) tapChanged();
+    };
+  },
+  wanted: (): boolean => heardFns.size > 0,
+  onChange: txTap.onChange,
+  push(x: Float32Array): void {
+    if (heardFns.size === 0 || x.length === 0) return;
+    for (const f of heardFns) f(x);
+  },
+};
 
 export const MONITOR_LEAD_S = 0.08;
 
@@ -10,8 +63,9 @@ export class MonitorOut {
   private ctx: AudioContext | null = null;
   private gain: GainNode | null = null;
   analyser: AnalyserNode | null = null;
-  private dec: AudioDecoder | null = null;
-  private ts = 0;
+  /** The two streams' decoders: 0 the chain's output, 1 the I/Q as sent. */
+  private dec: (AudioDecoder | null)[] = [null, null];
+  private ts = [0, 0];
   /** When the next block starts, on the context's clock. */
   private at = 0;
   private vol = 0.5;
@@ -47,44 +101,76 @@ export class MonitorOut {
     if (this.gain) this.gain.gain.value = v;
   }
 
-  /** One frame's payload: decoded always (for the spectrum), played only while started. */
-  push(codec: number, payload: Uint8Array): void {
+  /** One frame's payload (`stream` 0: the chain's output; 1: the I/Q as sent): decoded always (for the spectra),
+   * played only while started. */
+  push(codec: number, payload: Uint8Array, stream = 0): void {
+    const s = stream === 1 ? 1 : 0;
+    const got = (x: Float32Array) => (s === 1 ? this.sent(x) : this.play(x));
     if (codec === 1) {
       if (typeof AudioDecoder === 'undefined') return;
-      if (!this.dec || this.dec.state === 'closed') {
-        this.dec = new AudioDecoder({
+      let d = this.dec[s];
+      if (!d || d.state === 'closed') {
+        d = new AudioDecoder({
           output: (a: AudioData) => {
             const x = new Float32Array(a.numberOfFrames);
             a.copyTo(x, { planeIndex: 0, format: 'f32-planar' });
             a.close();
-            this.play(x);
+            got(x);
           },
           error: (e) => console.warn('monitor Opus decoder', e),
         });
-        this.dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+        d.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+        this.dec[s] = d;
       }
-      this.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.ts, data: payload }));
-      this.ts += 20000;
+      d.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.ts[s]!, data: payload }));
+      this.ts[s]! += 20000;
       return;
     }
     const n = payload.length >> 1;
     const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
     const x = new Float32Array(n);
     for (let i = 0; i < n; i++) x[i] = dv.getInt16(2 * i, true) / 32768;
-    this.play(x);
+    got(x);
   }
 
   /** The processed TX audio's spectrum (what goes to the modulator). */
   readonly audioSpectrum = new AudioSpectrum(4096, 48000);
   /** When audio last came (the spectrum is stale after). */
   lastAudio = 0;
+  /** The I/Q as sent (after Level, the back-off and PureSignal), demodulated: its spectrum, and when it last came
+   * (only while on the air). */
+  readonly sentSpectrum = new AudioSpectrum(4096, 48000);
+  lastSent = 0;
+
+  /** The as-sent stream is flowing (on the air): it's what's heard. */
+  get sentFlowing(): boolean {
+    return performance.now() - this.lastSent < 150;
+  }
+
+  private sent(x: Float32Array): void {
+    this.sentSpectrum.push(x);
+    this.lastSent = performance.now();
+    this.heard(x);
+  }
+
+  /** What's heard (the as-sent audio while it flows, else the chain's): to the recording, and played if started. */
+  private heard(x: Float32Array): void {
+    txHeard.push(x);
+    this.out(x);
+  }
   /** Heard: off, the audio only feeds the spectrum (the Transmit audio window asks for it to show the output). */
   playing = false;
 
   private play(x: Float32Array): void {
-    const ctx = this.ctx;
     this.audioSpectrum.push(x);
     this.lastAudio = performance.now();
+    txTap.push(x);
+    // (heard: the I/Q as sent while it flows, the last there is of the signal; else, rehearsing, the chain's)
+    if (!this.sentFlowing) this.heard(x);
+  }
+
+  private out(x: Float32Array): void {
+    const ctx = this.ctx;
     if (!this.playing || !ctx || ctx.state !== 'running' || !this.analyser || x.length === 0) return;
     const now = ctx.currentTime;
     // Late (a gap, or the first block): start again a jitter buffer ahead; too far ahead (a burst): catch up.
@@ -106,8 +192,8 @@ export class MonitorOut {
   }
 
   stop(): void {
-    if (this.dec && this.dec.state !== 'closed') this.dec.close();
-    this.dec = null;
+    for (const d of this.dec) if (d && d.state !== 'closed') d.close();
+    this.dec = [null, null];
     void this.ctx?.close();
     this.ctx = null;
     this.analyser = null;

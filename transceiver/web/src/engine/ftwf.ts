@@ -13,6 +13,8 @@ export const RANGE_DB = 18;
 /** …or as far as the band's strongest signals reach, up to this (a busy band's loud ones keep their tone steps
  * rather than saturating). */
 export const RANGE_MAX_DB = 40;
+/** A spectrum's quartile under this (dB) is silence (a muted receiver's, through its codec), not a band's noise. */
+export const SILENCE_DB = -130;
 
 /** How lines are made: `avg` spectra averaged (power) in each, and every `every`th spectrum a line. */
 export interface Look {
@@ -105,8 +107,10 @@ export class FtWfLines {
     this.floor = NaN;
   }
 
-  /** Audio in (with the UTC of its first sample, ms); each finished line to `out`. */
-  push(x: Float32Array, utcMs: number, out: (l: Line) => void): void {
+  /** Audio in (with the UTC of its first sample, ms); each finished line to `out`. `tx`: the station's own
+   * transmitted audio (its receiver muted): drawn against the floor and range the receiver's audio set, which it
+   * leaves as they are, its strongest bin near the top of the colours (a clean tone's window skirts stay dark). */
+  push(x: Float32Array, utcMs: number, out: (l: Line) => void, tx = false): void {
     let i = 0;
     while (i < x.length) {
       const need = this.filled ? this.hop : this.n;
@@ -136,11 +140,21 @@ export class FtWfLines {
       }
       const band = Array.from(this.floorBand ? db.subarray(this.floorBand[0], this.floorBand[1]) : db.subarray(this.floorFrom)).sort((a, b) => a - b);
       const f = band[Math.floor(band.length * 0.25)]!;
-      this.floor = Number.isFinite(this.floor) ? this.floor + 0.15 * (f - this.floor) : f;
-      // (the strongest signals: the band's top 0.5 %, followed quickly up and slowly down)
-      const t = band[Math.min(band.length - 1, Math.floor(band.length * 0.995))]! - this.floor;
-      this.top = !Number.isFinite(this.top) ? t : t > this.top ? this.top + 0.3 * (t - this.top) : this.top + 0.02 * (t - this.top);
-      const range = Math.max(RANGE_DB, Math.min(RANGE_MAX_DB, this.top - FLOOR_DB));
+      const peak = band[band.length - 1]!;
+      // (digital silence, a muted receiver's, or the transmitted audio: the floor and range stay the band's; else
+      // a few lines of silence would drag the floor hundreds of dB down, and the band come back painted bright)
+      if (!tx && (f > SILENCE_DB || !Number.isFinite(this.floor))) {
+        this.floor = Number.isFinite(this.floor) ? this.floor + 0.15 * (f - this.floor) : f;
+        // (the strongest signals: the band's top 0.5 %, followed quickly up and slowly down)
+        const t = band[Math.min(band.length - 1, Math.floor(band.length * 0.995))]! - this.floor;
+        this.top = !Number.isFinite(this.top) ? t : t > this.top ? this.top + 0.3 * (t - this.top) : this.top + 0.02 * (t - this.top);
+      }
+      const range = Number.isFinite(this.top) ? Math.max(RANGE_DB, Math.min(RANGE_MAX_DB, this.top - FLOOR_DB)) : RANGE_DB;
+      if (tx && Number.isFinite(this.floor)) {
+        // (a gap in it, as at the ends: black; else its peak at 90 % of the colours)
+        const shift = peak > SILENCE_DB ? this.floor + FLOOR_DB + 0.9 * range - peak : -Infinity;
+        for (let k = 0; k < db.length; k++) db[k] = Math.max(this.floor - 20, db[k]! + shift);
+      }
       const boundary = this.pendingBoundary;
       this.pendingBoundary = false;
       out({ db, span: this.span, first: this.first, floor: this.floor, range, boundary });

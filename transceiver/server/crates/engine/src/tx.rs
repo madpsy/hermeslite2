@@ -322,9 +322,30 @@ pub struct DataReq {
     pub level_db: f32,
     /// What it is, for every page's status and the log ("FT8 on B").
     pub label: String,
+    /// Its mode, for the TX log ("FT8", "RTTY").
+    pub mode: String,
+    /// What it sends (a streamed one says as it goes: `DataStream::text`), for the TX log.
+    pub text: String,
     /// Streamed (RTTY: text fed as it's typed): the waveform from here as it goes, `audio` unused; it ends when the
     /// stream does. Its sample 0 at `at`, never started part way in.
     pub stream: Option<Stream>,
+    /// Its signal's envelope, as its encoder declares it: how near full scale it goes out.
+    pub envelope: Envelope,
+}
+
+/// A data signal's envelope. Every encoder declares its own (no default), since it decides how near full scale the
+/// signal goes out: the chain keeps 1.5 dB of headroom under full scale for signals whose peaks overshoot, which a
+/// constant envelope doesn't need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Envelope {
+    /// The amplitude never moves: frequency-shift keying with continuous phase and shaped shifts (FT8, FT4, WSPR,
+    /// RTTY). No peaks to keep headroom for: it goes out 0.5 dB under full scale, the radio's full power (the
+    /// 0.5 dB: the band-pass's overshoot as a tone starts or shifts, under the ALC's ceiling).
+    Constant,
+    /// The amplitude moves: PSK31 (its envelope falls to nothing at each phase reversal), multi-tone and OFDM
+    /// modes, several signals at once. Its peaks need the headroom, or the ALC would cut them (distortion,
+    /// splatter): it goes out as voice does, peaks at −1.5 dBFS.
+    Varying,
 }
 
 /// A streamed transmission's waveform (48 kHz, peak 1), made as it goes.
@@ -334,6 +355,8 @@ pub trait DataStream: Send {
     /// How many samples it is ahead of the air (the chain's delay, the radio's FIFO, the transmitter's buffer): for
     /// what it says has gone out.
     fn set_lag(&mut self, samples: u64);
+    /// The text that has gone out so far (the TX log's).
+    fn text(&self) -> String;
 }
 
 /// A shared [`DataStream`]: the transmitter pulls from it, its owner (the session) feeds it and reads its progress.
@@ -436,6 +459,9 @@ pub struct OnAir {
 pub struct TxStatus {
     /// The over on the air, or the last one (None: none yet).
     pub on_air: Option<OnAir>,
+    /// The I/Q as sent, its spectrum now (dB from a full-scale tone, `SPEC_POINTS` points across ±`SPEC_HZ`; the
+    /// last over's while idle; empty: none yet).
+    pub sent_spectrum: Vec<f32>,
     pub ptt: bool,
     pub tune: bool,
     /// RF may be on (the gateware sequencing or keyed, or tune).
@@ -495,6 +521,11 @@ pub struct Tx {
     pub monitor: Monitor,
     /// Where data transmissions' changes go: every session listening (each keeps those it asked for).
     pub data_events: DataEvents,
+    /// Where each over's record goes when it ends (the TX log).
+    pub overs: OverEvents,
+    /// A second monitor: the I/Q as sent, demodulated (the last the server has of it: after Level, the back-off and
+    /// PureSignal), beside `monitor`'s chain output. Only while on the air (rehearsing, nothing is sent).
+    pub monitor_sent: Monitor,
     pub pd: Arc<Pd>,
 }
 
@@ -611,6 +642,19 @@ struct State {
     last_end: Option<Instant>,
     /// When this over keyed (for the log).
     keyed_at: Option<Instant>,
+    /// The radio's address (in the log, as two radios' transmitters log alike).
+    radio: String,
+    /// The over's record as it's made (its summary at TX off, the TX log), and its as-sent spectrum.
+    log: OverLog,
+    spectrum: SentSpectrum,
+    /// This datagram's I/Q as sent (for the spectrum and the as-sent monitor), and what the monitor has yet to have
+    /// of it (less than a block).
+    sent_now: Vec<Complex32>,
+    mon_sent: Vec<Complex32>,
+    /// The as-sent monitor, and its own demodulator (FM's keeps a sample).
+    monitor_sent: Monitor,
+    mon_s: Demod,
+    overs: OverEvents,
     /// When a stray tune carrier was last turned off, or the temperature last asked for while held off.
     stray_off_at: Option<Instant>,
     /// Drive-register steps taken off for this CW over (over power or SWR), and when the last was.
@@ -730,12 +774,15 @@ pub(crate) fn start(
     ppm: f64,
     rx_freqs: RxFreqs,
     io: ioboard::Shared,
+    radio: String,
 ) -> std::io::Result<(Tx, std::thread::JoinHandle<()>)> {
     let (ctx, crx) = crossbeam_channel::unbounded();
     let status = Arc::new(Mutex::new(TxStatus { tx_lna_db: TX_LNA_DB, ..Default::default() }));
     let notify = Arc::new(Notify::new());
     let monitor: Monitor = Arc::new(Mutex::new(None));
     let data_events: DataEvents = Arc::new(Mutex::new(Vec::new()));
+    let overs: OverEvents = Arc::new(Mutex::new(Vec::new()));
+    let monitor_sent: Monitor = Arc::new(Mutex::new(None));
     let pd = Arc::new(Pd::default());
     let spec = TxSpec::default();
     let mut st = State {
@@ -776,6 +823,14 @@ pub(crate) fn start(
         written_spec: None,
         last_end: None,
         keyed_at: None,
+        radio,
+        log: OverLog::default(),
+        spectrum: SentSpectrum::new(),
+        sent_now: Vec::with_capacity(360),
+        mon_sent: Vec::with_capacity(2 * BLOCK),
+        monitor_sent: monitor_sent.clone(),
+        mon_s: Demod::default(),
+        overs: overs.clone(),
         stray_off_at: None,
         cw_trim: 0,
         trim_at: None,
@@ -797,7 +852,7 @@ pub(crate) fn start(
         data_events: data_events.clone(),
     };
     let t = std::thread::Builder::new().name("hl2-tx".into()).spawn(move || st.run(crx, hls))?;
-    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, pd }, t))
+    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd }, t))
 }
 
 impl State {
@@ -864,11 +919,14 @@ impl State {
                 self.written_spec = None;
                 self.write_spec();
             }
-            // (a data transmission has the transmitter: the change is the one it goes back to)
+            // A data transmission has the transmitter: its carrier, mode and filter are its own until it ends, and a
+            // change to them is what it goes back to. The power isn't: Drive and Level act at once, as on any over.
             TxCmd::Spec(s) if self.data_keyed() => {
+                let live = TxSpec { drive_db: s.drive_db, drive4: s.drive4, ..self.spec.clone() };
                 if let Some(d) = &mut self.data {
                     d.saved = Some(s);
                 }
+                self.set_spec(live);
             }
             TxCmd::Spec(s) => self.set_spec(s),
             TxCmd::Data(r) => self.data_req(r),
@@ -1056,7 +1114,18 @@ impl State {
             if s.test.is_some() != self.spec.test.is_some() {
                 self.mic.clear(); // (the mic's audio and the generator's don't mix)
             }
+            // (Level acts on the next datagram by itself; Drive is the radio's register: written now, keyed or not)
+            let d4 = self.drive4();
             self.spec = s;
+            if self.drive4() != d4 {
+                let _ = self.writes.send(proto::tx_drive(self.drive4().saturating_sub(self.cw_trim), self.pa_on()));
+            }
+            // (the log keeps the highest drive the over had)
+            if self.keyed_at.is_some() {
+                let (d4, db) = (self.drive4(), self.spec.drive_db);
+                let r = &mut self.log.rec;
+                (r.drive4, r.drive_db) = (r.drive4.max(d4), r.drive_db.max(db));
+            }
             return;
         }
         if s.chain_params() != self.spec.chain_params() {
@@ -1277,6 +1346,33 @@ impl State {
         self.write_spec();
         let now = Instant::now();
         self.keyed_at = Some(now);
+        let mode = if tune {
+            "Tune".to_string()
+        } else if self.spec.cw {
+            "CW".to_string()
+        } else {
+            let m = match self.spec.params.mode {
+                TxMode::Usb => "USB",
+                TxMode::Lsb => "LSB",
+                TxMode::DigU => "DIGU",
+                TxMode::DigL => "DIGL",
+                TxMode::Am => "AM",
+                TxMode::Fm => "FM",
+            };
+            if self.spec.test.is_some() { format!("{m} test signal") } else { m.to_string() }
+        };
+        self.log = OverLog::new(OverRecord {
+            start_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+            radio: self.radio.clone(),
+            freq_hz: self.spec.freq_hz,
+            mode,
+            drive4: self.drive4(),
+            drive_db: self.spec.drive_db,
+            ps: self.pd.table.lock().is_some(),
+            ..Default::default()
+        });
+        self.spectrum.reset();
+        self.mon_sent.clear();
         self.last_renew = now;
         self.backoff_db = 0.0;
         self.swr_over_since = None;
@@ -1325,7 +1421,7 @@ impl State {
             self.phase = Phase::Over(Over { start: now, t0, trim: 0.0, sent: 0, index: 0, ending: false, skip: 0, cw });
             self.status.lock().ptt = true;
         }
-        tracing::info!("TX {} at {:.6} MHz", if tune { "tune" } else { "on" }, self.spec.freq_hz / 1e6);
+        tracing::info!("TX {} at {:.6} MHz ({})", if tune { "tune" } else { "on" }, self.spec.freq_hz / 1e6, self.radio);
         let s = &self.spec;
         self.status.lock().on_air = Some(OnAir {
             freq_hz: s.freq_hz,
@@ -1489,6 +1585,9 @@ impl State {
             }
             out.clear();
             let m = self.chain.process(&block, &mut out);
+            if let Some(t) = self.keyed_at {
+                self.log.chain(t.elapsed().as_millis() as u64, &m);
+            }
             // Held between status messages (each block's highest level and deepest reduction), so a 20 ms peak
             // between two of them isn't lost.
             {
@@ -1703,12 +1802,33 @@ impl State {
                 let x = z.conj() * drive;
                 let u = pd.as_ref().map_or(x, |(p, k)| p.apply(x * *k));
                 sent.push_back(u);
+                self.sent_now.push(u);
                 let w = u.conj() * 32_767.0;
                 self.pairs.push((w.re.round().clamp(-32_767.0, 32_767.0) as i16, w.im.round().clamp(-32_767.0, 32_767.0) as i16));
             }
             let excess = sent.len().saturating_sub(PD_KEEP);
             sent.drain(..excess);
             drop(sent);
+            // (the last the server has of it: its spectrum, and the monitor if it listens here, a chain block's worth
+            // at a time: the monitor's codec (Opus) takes 20 ms frames, not a datagram's 7.5 ms)
+            self.spectrum.feed(&self.sent_now);
+            let mut mon = self.monitor_sent.lock();
+            if mon.is_some() {
+                self.mon_sent.extend_from_slice(&self.sent_now);
+                while self.mon_sent.len() >= BLOCK {
+                    let block: Vec<Complex32> = self.mon_sent.drain(..BLOCK).collect();
+                    if let Some(tx) = mon.as_ref() {
+                        let a = self.mon_s.run(self.chain.params(), &block);
+                        if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a) {
+                            *mon = None;
+                        }
+                    }
+                }
+            } else {
+                self.mon_sent.clear();
+            }
+            drop(mon);
+            self.sent_now.clear();
             let last = o.ending && self.iq.is_empty();
             let flags = proto::hlt1::KEY | if last { proto::hlt1::LAST } else { 0 };
             proto::hlt1::iq(&mut self.dgram, self.seq, o.index, 0, flags, self.burst, &self.pairs);
@@ -1800,6 +1920,7 @@ impl State {
         self.mic.clear();
         self.iq.clear();
         tracing::warn!("TX cut: {why}");
+        self.log.rec.cut = true;
         self.ended(why);
     }
 
@@ -1810,7 +1931,23 @@ impl State {
             let _ = self.writes.send(proto::tx_drive(self.drive4(), self.pa_on()));
         }
         if let Some(t) = self.keyed_at.take() {
-            tracing::info!("TX off after {:.2} s: {why}", t.elapsed().as_secs_f32());
+            let mut rec = std::mem::take(&mut self.log).finish();
+            rec.duration_s = t.elapsed().as_secs_f32();
+            rec.result = why.to_string();
+            // (CW and tune: the gateware makes the carrier, nothing is sent as I/Q)
+            if !matches!(rec.mode.as_str(), "CW" | "Tune") {
+                rec.spectrum = self.spectrum.average();
+            }
+            if self.data_keyed() {
+                let d = self.data.as_ref().unwrap();
+                rec.text = match &d.req.stream {
+                    Some(s) => s.0.lock().text(),
+                    None => d.req.text.clone(),
+                };
+            }
+            tracing::info!("TX off after {:.2} s ({}): {why}; {}", rec.duration_s, self.radio, rec.summary());
+            let rec = Arc::new(rec);
+            self.overs.lock().retain(|tx| tx.send(rec.clone()).is_ok());
         }
         let mut s = self.status.lock();
         s.ptt = false;
@@ -1950,6 +2087,8 @@ impl State {
         let mut params = TxParams::data(dsp::tx::TxMode::Usb);
         params.low_hz = d.req.low_hz;
         params.high_hz = d.req.high_hz;
+        // (as near full scale as its envelope allows: see `Envelope`)
+        params.constant_envelope = d.req.envelope == Envelope::Constant;
         let spec = TxSpec { freq_hz: d.req.freq_hz, params, cw: false, test: None, ..saved.clone() };
         d.saved = Some(saved);
         self.spec = spec;
@@ -1958,6 +2097,10 @@ impl State {
             return self.data_finish(DataState::Refused, r);
         }
         self.key(false);
+        if matches!(self.phase, Phase::Over(_)) {
+            let d = self.data.as_ref().unwrap();
+            (self.log.rec.mode, self.log.rec.label, self.log.rec.level_db) = (d.req.mode.clone(), d.req.label.clone(), d.req.level_db.min(0.0));
+        }
         let Phase::Over(o) = &mut self.phase else {
             let r = self.status.lock().reason.clone().unwrap_or_else(|| "refused".into());
             return self.data_finish(DataState::Refused, r);
@@ -2228,6 +2371,9 @@ impl State {
                 tracing::debug!("HLS1: underrun, still keyed");
             }
         }
+        if active && matches!(h.state, TxState::Keyed | TxState::Tune) && let Some(t) = self.keyed_at {
+            self.log.add(t.elapsed().as_millis() as u64, &h, power::watts(h.fwd) * k, power::watts(h.rev) * k, swr, self.backoff_db, temp);
+        }
         let mut s = self.status.lock();
         s.state = Some(h.state);
         s.faults = h.fault_names().collect();
@@ -2248,7 +2394,11 @@ impl State {
         let refused = self.refusal();
         let io = *self.io.lock();
         let xv = xvtr(&self.cfg, &self.spec).map(|x| x.name.clone()).unwrap_or_default();
+        let live = self.spectrum.take_live();
         let mut s = self.status.lock();
+        if let Some(v) = live {
+            s.sent_spectrum = v;
+        }
         s.refused = refused;
         s.io = io;
         s.transverter = xv;
@@ -2287,8 +2437,398 @@ impl Pep {
     }
 }
 
+/// One over as the TX log keeps it (its summary at TX off, the session's history): what went out, where, how it
+/// ended, and its readings while keyed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverRecord {
+    /// When it keyed (UTC, ms): with the radio's address, the over's identity.
+    pub start_ms: i64,
+    pub duration_s: f32,
+    /// The radio's address (the server adds its MAC and name to the log).
+    pub radio: String,
+    pub freq_hz: f64,
+    /// What it was: a data encoder's mode ("FT8", "RTTY"), "USB" and the other voice modes, "CW", "Tune", or a
+    /// mode's "… test signal".
+    pub mode: String,
+    /// A data transmission's label ("FT8 on A"); empty otherwise.
+    pub label: String,
+    /// What a data transmission sent (as far as it went).
+    pub text: String,
+    /// Why it ended ("data sent", "PTT released", a trip's reason).
+    pub result: String,
+    /// Cut short by the transmitter (a trip, a fault, the lease), not ended as asked.
+    pub cut: bool,
+    /// The radio's faults seen while keyed.
+    pub faults: Vec<String>,
+    /// The drive: the radio's 4-bit and the digital (dB, ≤ 0); each the highest the over had (it may be changed while
+    /// keyed).
+    pub drive4: u8,
+    pub drive_db: f32,
+    /// A data transmission's own level (dB, ≤ 0); 0 otherwise.
+    pub level_db: f32,
+    /// PureSignal correcting.
+    pub ps: bool,
+    /// Forward power: the highest and the average reading while keyed (W, the band's meter calibration); the
+    /// highest reflected.
+    pub peak_w: f32,
+    pub avg_w: f32,
+    pub rev_w: f32,
+    /// VSWR: the worst and the average (readings with enough forward power to tell; 0: none).
+    pub swr_max: f32,
+    pub swr_avg: f32,
+    /// The deepest back-off (dB, ≤ 0), the hottest PA (°C), the most PA current (A).
+    pub backoff_db: f32,
+    pub temp_c: f32,
+    pub current_a: f32,
+    /// The chain (none for CW and tune, NaN): the mic (a data transmission's waveform) peak per 20 ms block, the
+    /// lowest, average and highest of those with audio; the output's peak (dBFS); the ALC's deepest cut (dB).
+    pub mic_min: f32,
+    pub mic_avg: f32,
+    pub mic_max: f32,
+    pub out_dbfs: f32,
+    pub alc_db: f32,
+    /// The over in `step_ms` steps from its key-down.
+    pub step_ms: u32,
+    pub series: Vec<OverBin>,
+    /// The I/Q as sent (after Level, the back-off and PureSignal: the last the server has of it), its power
+    /// spectrum averaged over the over: dB from a full-scale tone, `SPEC_POINTS` points from `SPEC_HZ` below the
+    /// carrier to as far above. Empty: none sent (CW, tune).
+    pub spectrum: Vec<f32>,
+}
+
+/// One step of an over: its highest and average forward power and highest reflected (W), worst VSWR (0: none), the
+/// PA's current (A, the most) and temperature (°C), the back-off (dB, the deepest); the chain's highest output and
+/// mic (dBFS) and the ALC's deepest cut (dB) (NaN: no chain block in it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverBin {
+    pub fwd_w: f32,
+    pub fwd_avg_w: f32,
+    pub rev_w: f32,
+    pub swr: f32,
+    pub current_a: f32,
+    pub temp_c: f32,
+    pub backoff_db: f32,
+    pub out_dbfs: f32,
+    pub mic_dbfs: f32,
+    pub alc_db: f32,
+    /// (status frames in it, for the average)
+    pub frames: u32,
+}
+
+/// The as-sent spectrum: ±`SPEC_HZ` about the carrier in `SPEC_POINTS` points, from `SPEC_N`-point Hann FFTs.
+pub const SPEC_HZ: f32 = 6_000.0;
+pub const SPEC_POINTS: usize = 512;
+const SPEC_N: usize = 4_096;
+/// The log's steps.
+pub const STEP_MS: u32 = 100;
+/// At most this many steps (6 minutes at `STEP_MS`; a longer over's steps are made coarser).
+const MAX_STEPS: usize = 3_600;
+
+/// Where each over's record goes when it ends: every session listening.
+pub type OverEvents = Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<Arc<OverRecord>>>>>;
+
+/// The as-sent I/Q's spectrum, as it goes: power averaged over the over, and a quicker one for the live view.
+struct SentSpectrum {
+    fft: Arc<dyn rustfft::Fft<f32>>,
+    win: Vec<f32>,
+    buf: Vec<Complex32>,
+    work: Vec<Complex32>,
+    acc: Vec<f32>,
+    n: u32,
+    live: Vec<f32>,
+    live_new: bool,
+}
+
+impl SentSpectrum {
+    fn new() -> SentSpectrum {
+        let win: Vec<f32> = (0..SPEC_N).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / SPEC_N as f64).cos()) as f32).collect();
+        SentSpectrum {
+            fft: rustfft::FftPlanner::new().plan_fft_forward(SPEC_N),
+            win,
+            buf: Vec::with_capacity(SPEC_N),
+            work: vec![Complex32::default(); SPEC_N],
+            acc: vec![0.0; SPEC_N],
+            n: 0,
+            live: vec![0.0; SPEC_N],
+            live_new: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.clear();
+        self.acc.fill(0.0);
+        self.n = 0;
+        self.live.fill(0.0);
+        self.live_new = false;
+    }
+
+    fn feed(&mut self, x: &[Complex32]) {
+        for &z in x {
+            self.buf.push(z);
+            if self.buf.len() == SPEC_N {
+                for (w, (b, h)) in self.work.iter_mut().zip(self.buf.iter().zip(&self.win)) {
+                    *w = b * h;
+                }
+                self.fft.process(&mut self.work);
+                // (a full-scale tone: (N/2)² through the window: 0 dB)
+                let norm = 1.0 / (SPEC_N as f32 / 2.0).powi(2);
+                for (k, w) in self.work.iter().enumerate() {
+                    let p = w.norm_sqr() * norm;
+                    self.acc[k] += p;
+                    self.live[k] = if self.n == 0 { p } else { self.live[k] + 0.4 * (p - self.live[k]) };
+                }
+                self.n += 1;
+                self.live_new = true;
+                self.buf.clear();
+            }
+        }
+    }
+
+    /// `p` (power by FFT bin) as `SPEC_POINTS` dB points across ±`SPEC_HZ` (each the strongest of its bins: a
+    /// narrow tone keeps its height).
+    fn points(p: &[f32], scale: f32) -> Vec<f32> {
+        let bin = 48_000.0 / SPEC_N as f32;
+        let half = (SPEC_HZ / bin).round() as i64;
+        let per = (2 * half) as f32 / SPEC_POINTS as f32;
+        (0..SPEC_POINTS)
+            .map(|i| {
+                let a = -half + (i as f32 * per) as i64;
+                let b = (-half + ((i + 1) as f32 * per) as i64).max(a + 1);
+                let m = (a..b).map(|k| p[k.rem_euclid(SPEC_N as i64) as usize]).fold(0f32, f32::max);
+                10.0 * (m * scale + 1e-14).log10()
+            })
+            .collect()
+    }
+
+    fn average(&self) -> Vec<f32> {
+        if self.n == 0 { Vec::new() } else { Self::points(&self.acc, 1.0 / self.n as f32) }
+    }
+
+    /// The live view, if it has moved since last asked.
+    fn take_live(&mut self) -> Option<Vec<f32>> {
+        std::mem::take(&mut self.live_new).then(|| Self::points(&self.live, 1.0))
+    }
+}
+
+impl OverBin {
+    /// Two steps as one (a long over's, coarser).
+    fn merge(self, o: &OverBin) -> OverBin {
+        let hi = |a: f32, b: f32| if a.is_nan() { b } else if b.is_nan() { a } else { a.max(b) };
+        let lo = |a: f32, b: f32| if a.is_nan() { b } else if b.is_nan() { a } else { a.min(b) };
+        let frames = self.frames + o.frames;
+        OverBin {
+            fwd_w: self.fwd_w.max(o.fwd_w),
+            fwd_avg_w: if frames == 0 { 0.0 } else { (self.fwd_avg_w * self.frames as f32 + o.fwd_avg_w * o.frames as f32) / frames as f32 },
+            rev_w: self.rev_w.max(o.rev_w),
+            swr: self.swr.max(o.swr),
+            current_a: self.current_a.max(o.current_a),
+            temp_c: self.temp_c.max(o.temp_c),
+            backoff_db: self.backoff_db.min(o.backoff_db),
+            out_dbfs: hi(self.out_dbfs, o.out_dbfs),
+            mic_dbfs: hi(self.mic_dbfs, o.mic_dbfs),
+            alc_db: lo(self.alc_db, o.alc_db),
+            frames,
+        }
+    }
+}
+
+/// An over's record as it's made.
+#[derive(Default)]
+struct OverLog {
+    rec: OverRecord,
+    n: u32,
+    fwd_sum: f32,
+    swr_n: u32,
+    swr_sum: f32,
+    fwd_raw: u16,
+    blocks: u32,
+    mic_sum: f32,
+}
+
+impl OverLog {
+    fn new(rec: OverRecord) -> OverLog {
+        let nan = f32::NAN;
+        OverLog {
+            rec: OverRecord { step_ms: STEP_MS, mic_min: nan, mic_avg: nan, mic_max: nan, out_dbfs: nan, alc_db: nan, ..rec },
+            ..Default::default()
+        }
+    }
+
+    /// The step `t_ms` from key-down falls in. A long over's steps are made coarser (twice as long, pairs merged) as
+    /// often as it takes to keep them within `MAX_STEPS`: every over is kept whole, a 6-minute one at `STEP_MS`.
+    fn bin(&mut self, t_ms: u64) -> Option<&mut OverBin> {
+        let mut i = (t_ms / self.rec.step_ms as u64) as usize;
+        while i >= MAX_STEPS {
+            let s = &mut self.rec.series;
+            *s = s.chunks(2).map(|c| c.iter().skip(1).fold(c[0], |a, b| a.merge(b))).collect();
+            self.rec.step_ms *= 2;
+            i = (t_ms / self.rec.step_ms as u64) as usize;
+        }
+        let nan = f32::NAN;
+        while self.rec.series.len() <= i {
+            self.rec.series.push(OverBin { out_dbfs: nan, mic_dbfs: nan, alc_db: nan, ..Default::default() });
+        }
+        self.rec.series.get_mut(i)
+    }
+
+    /// A status frame while keyed: `fwd_w`, `rev_w` from the band's calibration.
+    fn add(&mut self, t_ms: u64, h: &Hls1, fwd_w: f32, rev_w: f32, swr: Option<f32>, backoff_db: f32, temp_c: f32) {
+        let r = &mut self.rec;
+        if self.n == 0 {
+            r.temp_c = temp_c;
+        }
+        self.n += 1;
+        self.fwd_sum += fwd_w;
+        if h.fwd >= self.fwd_raw {
+            self.fwd_raw = h.fwd;
+            r.peak_w = fwd_w;
+        }
+        r.rev_w = r.rev_w.max(rev_w);
+        if let Some(s) = swr {
+            r.swr_max = r.swr_max.max(s);
+            self.swr_n += 1;
+            self.swr_sum += s;
+        }
+        r.backoff_db = r.backoff_db.min(backoff_db);
+        r.temp_c = r.temp_c.max(temp_c);
+        r.current_a = r.current_a.max(power::current_a(h.current));
+        for f in h.fault_names() {
+            if !r.faults.iter().any(|x| x == f) {
+                r.faults.push(f.to_string());
+            }
+        }
+        let current = power::current_a(h.current);
+        if let Some(b) = self.bin(t_ms) {
+            b.fwd_w = b.fwd_w.max(fwd_w);
+            b.fwd_avg_w += (fwd_w - b.fwd_avg_w) / (b.frames + 1) as f32;
+            b.frames += 1;
+            b.rev_w = b.rev_w.max(rev_w);
+            if let Some(s) = swr {
+                b.swr = b.swr.max(s);
+            }
+            b.current_a = b.current_a.max(current);
+            b.temp_c = b.temp_c.max(temp_c);
+            b.backoff_db = b.backoff_db.min(backoff_db);
+        }
+    }
+
+    /// A chain block's meters.
+    fn chain(&mut self, t_ms: u64, m: &TxMeters) {
+        let r = &mut self.rec;
+        let audio = m.mic_dbfs > -100.0;
+        if audio {
+            r.mic_min = if self.blocks == 0 { m.mic_dbfs } else { r.mic_min.min(m.mic_dbfs) };
+            r.mic_max = if self.blocks == 0 { m.mic_dbfs } else { r.mic_max.max(m.mic_dbfs) };
+            self.blocks += 1;
+            self.mic_sum += m.mic_dbfs;
+            r.mic_avg = self.mic_sum / self.blocks as f32;
+        }
+        if self.blocks > 0 {
+            r.out_dbfs = if r.out_dbfs.is_nan() { m.out_dbfs } else { r.out_dbfs.max(m.out_dbfs) };
+        }
+        r.alc_db = if r.alc_db.is_nan() { m.alc_db } else { r.alc_db.min(m.alc_db) };
+        if let Some(b) = self.bin(t_ms) {
+            if audio {
+                b.mic_dbfs = if b.mic_dbfs.is_nan() { m.mic_dbfs } else { b.mic_dbfs.max(m.mic_dbfs) };
+                b.out_dbfs = if b.out_dbfs.is_nan() { m.out_dbfs } else { b.out_dbfs.max(m.out_dbfs) };
+            }
+            b.alc_db = if b.alc_db.is_nan() { m.alc_db } else { b.alc_db.min(m.alc_db) };
+        }
+    }
+
+    /// Done: the averages in.
+    fn finish(mut self) -> OverRecord {
+        if self.n > 0 {
+            self.rec.avg_w = self.fwd_sum / self.n as f32;
+        }
+        if self.swr_n > 0 {
+            self.rec.swr_avg = self.swr_sum / self.swr_n as f32;
+        }
+        self.rec
+    }
+}
+
+impl OverRecord {
+    /// The log's line: "mic -6.0/-6.0/-6.0 dBFS (lowest/average/highest), out -0.5 dBFS, ALC none; peak 3.76 W
+    /// (average 3.70 W, reflected 0.00 W), SWR 1.1 at most (1.1 average), back-off none, drive 15 at 0.0 dB,
+    /// PA 39 °C, 0.99 A".
+    pub fn summary(&self) -> String {
+        let chain = if self.mic_max.is_finite() {
+            let alc = if self.alc_db < -0.05 { format!("{:.1} dB", self.alc_db) } else { "none".into() };
+            format!(
+                "mic {:.1}/{:.1}/{:.1} dBFS (lowest/average/highest), out {:.1} dBFS, ALC {alc}; ",
+                self.mic_min, self.mic_avg, self.mic_max, self.out_dbfs
+            )
+        } else {
+            String::new()
+        };
+        let swr = if self.swr_max > 0.0 { format!("{:.1} at most ({:.1} average)", self.swr_max, self.swr_avg) } else { "—".into() };
+        let bo = if self.backoff_db < -0.05 { format!("{:.1} dB", self.backoff_db) } else { "none".into() };
+        format!(
+            "{chain}peak {:.2} W (average {:.2} W, reflected {:.2} W), SWR {swr}, back-off {bo}, drive {} at {:.1} dB, PA {:.0} °C, {:.2} A",
+            self.peak_w, self.avg_w, self.rev_w, self.drive4, self.drive_db, self.temp_c, self.current_a
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_overs_record_keeps_its_steps_and_the_spectrum_as_sent() {
+        use super::*;
+        // Steps: each frame in its step; a long over's pairs merged, the whole of it kept.
+        let mut log = OverLog::new(OverRecord::default());
+        let h = Hls1 {
+            seq: 0,
+            burst: 0,
+            fifo: 0,
+            state: TxState::Keyed,
+            atu: 0,
+            faults: 0,
+            tick_now: 0,
+            key_on_tick: 0,
+            key_off_tick: 0,
+            fwd: 0,
+            rev: 0,
+            temp: 0,
+            current: 0,
+            zero_filled: 0,
+            late: 0,
+            inputs: 0,
+        };
+        log.add(50, &h, 2.0, 0.1, Some(1.2), 0.0, 30.0);
+        log.add(60, &h, 4.0, 0.2, Some(1.5), -1.0, 31.0);
+        log.add(250, &h, 3.0, 0.0, None, 0.0, 32.0);
+        assert_eq!(log.rec.series.len(), 3);
+        let b = log.rec.series[0];
+        assert_eq!((b.fwd_w, b.fwd_avg_w, b.rev_w, b.swr, b.backoff_db, b.temp_c, b.frames), (4.0, 3.0, 0.2, 1.5, -1.0, 31.0, 2));
+        assert_eq!(log.rec.series[1].frames, 0, "a step without a frame stays empty");
+        log.add(MAX_STEPS as u64 * 100 + 10, &h, 5.0, 0.0, None, 0.0, 33.0);
+        assert_eq!(log.rec.step_ms, 200);
+        assert!(log.rec.series.len() <= MAX_STEPS);
+        let b = log.rec.series[0];
+        assert_eq!((b.fwd_w, b.fwd_avg_w, b.frames), (4.0, 3.0, 2), "merged with the empty step");
+        assert_eq!(log.rec.series[1].fwd_avg_w, 3.0);
+        assert_eq!(log.rec.series.last().unwrap().fwd_w, 5.0);
+        let r = log.finish();
+        assert_eq!((r.peak_w, r.swr_max, r.backoff_db, r.temp_c), (5.0, 1.5, -1.0, 33.0));
+        assert!((r.avg_w - 3.5).abs() < 1e-6 && (r.swr_avg - 1.35).abs() < 1e-6);
+        // Spectrum: a full-scale tone 1.5 kHz above the carrier is 0 dB there, far below elsewhere.
+        let mut s = SentSpectrum::new();
+        let x: Vec<Complex32> = (0..48_000).map(|i| Complex32::from_polar(1.0, std::f32::consts::TAU * 1_500.0 * i as f32 / 48_000.0)).collect();
+        for c in x.chunks(360) {
+            s.feed(c);
+        }
+        let p = s.average();
+        assert_eq!(p.len(), SPEC_POINTS);
+        let at = |hz: f32| p[((hz + SPEC_HZ) / (2.0 * SPEC_HZ) * SPEC_POINTS as f32) as usize];
+        assert!(at(1_500.0).abs() < 1.5, "{}", at(1_500.0));
+        assert!(at(-1_500.0) < -100.0 && at(3_000.0) < -60.0, "{} {}", at(-1_500.0), at(3_000.0));
+        assert!(s.take_live().is_some() && s.take_live().is_none());
+        s.reset();
+        assert!(s.average().is_empty());
+    }
+
     #[test]
     fn corrupt_slow_adc_frames_are_known() {
         let f = |fwd, rev, temp, current| Hls1 {
@@ -2462,7 +3002,7 @@ mod tests {
         let (wtx, wrx) = crossbeam_channel::unbounded();
         let (htx, hrx) = crossbeam_channel::unbounded();
         let gate: Arc<crate::KeyGate> = Default::default();
-        let (tx, _t) = start(stream.sender().unwrap(), wtx, gate.clone(), hrx, Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), 0.0, Default::default(), Default::default()).unwrap();
+        let (tx, _t) = start(stream.sender().unwrap(), wtx, gate.clone(), hrx, Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), 0.0, Default::default(), Default::default(), "test".into()).unwrap();
         let dgrams = Arc::new(Mutex::new(Vec::new()));
         let answering = Arc::new(AtomicBool::new(true));
         let faults: Arc<std::sync::atomic::AtomicU16> = Default::default();
@@ -2748,7 +3288,7 @@ mod tests {
     }
 
     fn data_req(id: u32, audio: Arc<Vec<f32>>, at: Instant) -> DataReq {
-        DataReq { id, audio, at, freq_hz: 14.074e6, low_hz: 100.0, high_hz: 3_000.0, level_db: -6.0, label: "test".into(), stream: None }
+        DataReq { id, audio, at, freq_hz: 14.074e6, low_hz: 100.0, high_hz: 3_000.0, level_db: -6.0, label: "test".into(), mode: "TEST".into(), text: String::new(), stream: None, envelope: Envelope::Constant }
     }
 
     /// The data transmissions' events, as the session that asked would get them.
@@ -2803,6 +3343,9 @@ mod tests {
             }
             fn set_lag(&mut self, samples: u64) {
                 *self.lag.lock() = samples;
+            }
+            fn text(&self) -> String {
+                "tone".into()
             }
         }
         let _ports = FAKE_PORTS.lock();
@@ -2869,8 +3412,37 @@ mod tests {
         assert_eq!(late, 0, "datagrams sent after the radio dropped the burst");
         // the next over (the faults cleared at its key-on) goes out whole
         f.faults.store(0, Ordering::SeqCst);
+        let (otx, mut overs) = tokio::sync::mpsc::unbounded_channel();
+        f.tx.overs.lock().push(otx);
+        // (and the monitor hearing it as sent)
+        let (mtx, mut mon) = tokio::sync::mpsc::channel(500);
+        *f.tx.monitor_sent.lock() = Some(mtx);
         f.tx.cmd.send(TxCmd::Data(data_req(2, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
         wait_for(&mut ev, 2, DataState::Done, 3.0);
+        *f.tx.monitor_sent.lock() = None;
+        let mut chunks = Vec::new();
+        while let Ok(a) = mon.try_recv() {
+            chunks.push(a);
+        }
+        // whole 20 ms blocks (the monitor's codec takes no other), the tone in them
+        assert!(chunks.len() >= 15, "{} chunks", chunks.len());
+        assert!(chunks.iter().all(|a| a.len() == BLOCK), "{:?}", chunks.iter().map(Vec::len).collect::<Vec<_>>());
+        assert!(chunks.iter().any(|a| a.iter().fold(0f32, |m, v| m.max(v.abs())) > 0.05));
+        // its record, for the TX log
+        let end = Instant::now() + Duration::from_secs(1);
+        let rec = loop {
+            if let Ok(r) = overs.try_recv() {
+                break r;
+            }
+            assert!(Instant::now() < end, "no record of the over");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!((rec.mode.as_str(), rec.label.as_str(), rec.result.as_str(), rec.cut, rec.level_db), ("TEST", "test", DATA_SENT, false, -6.0));
+        assert!((0.4..1.5).contains(&rec.duration_s), "{}", rec.duration_s);
+        assert!(rec.freq_hz == 14.074e6 && rec.start_ms > 1_700_000_000_000);
+        assert!(rec.series.len() >= 4 && rec.series.iter().any(|b| b.mic_dbfs.is_finite()), "{:?}", rec.series);
+        assert_eq!(rec.spectrum.len(), SPEC_POINTS);
+        assert!(rec.mic_max.is_finite() && rec.out_dbfs.is_finite());
         // an underrun the radio unkeys for (the samples came late and its FIFO ran dry; gateware before v0.4.1, or
         // one of 200 ms): the same
         f.tx.cmd.send(TxCmd::Data(data_req(3, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
@@ -2899,6 +3471,39 @@ mod tests {
         assert_eq!(ran_dry(48_000 + 1_440, 48_000), None);
         // held up 50 ms (2400 samples): the FIFO (1440) lasted 30 ms, dry 20 ms; the catch-up refills it to 1440
         assert_eq!(ran_dry(48_000 + 2_400, 48_000), Some(960));
+    }
+
+    #[test]
+    fn drive_and_level_act_during_a_data_transmission() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        let spec = TxSpec { freq_hz: 7.1e6, drive_db: 0.0, drive4: 15, ..TxSpec::default() };
+        f.tx.cmd.send(TxCmd::Spec(spec.clone())).unwrap();
+        f.tx.cmd.send(TxCmd::Data(data_req(1, tone(2.0), Instant::now() + Duration::from_millis(400)))).unwrap();
+        wait_for(&mut ev, 1, DataState::OnAir, 2.0);
+        std::thread::sleep(Duration::from_millis(600));
+        let _ = f.writes.try_iter().count();
+        // Level 12 dB down and Drive 10, mid-over: the samples drop 12 dB within a datagram or two, the radio's
+        // drive register is written while keyed; the carrier stays the transmission's own (7.1 MHz is the same here).
+        let at = Instant::now();
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { drive_db: -12.0, drive4: 10, ..spec.clone() })).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let d4: Vec<Write> = f.writes.try_iter().filter(|w| w.0 == 0x09).collect();
+        assert_eq!(d4, [proto::tx_drive(10, true)], "the drive register written once, keyed");
+        wait_for(&mut ev, 1, DataState::Done, 3.0);
+        let g = f.dgrams.lock();
+        let b = g.last().unwrap().burst;
+        let peaks = |from: Instant, to: Instant| -> f32 {
+            let v: Vec<f32> = g.iter().filter(|d| d.burst == b && d.at >= from && d.at < to && d.peak > 0.0).map(|d| d.peak).collect();
+            v.iter().sum::<f32>() / v.len().max(1) as f32
+        };
+        let before = peaks(at - Duration::from_millis(300), at - Duration::from_millis(50));
+        let after = peaks(at + Duration::from_millis(150), at + Duration::from_millis(600));
+        let drop_db = 20.0 * (before / after).log10();
+        assert!((11.0..13.0).contains(&drop_db), "{before:.0} → {after:.0}: {drop_db:.1} dB");
+        drop(g);
     }
 
     #[test]

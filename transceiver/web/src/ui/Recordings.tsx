@@ -113,7 +113,7 @@ function Dialog() {
             <button
               className={`btn ${withTx ? 'on' : ''}`}
               aria-pressed={withTx}
-              title="Recordings take your microphone too while you transmit (both sides of a QSO); from the next recording"
+              title="Recordings take what you transmit too (both sides of a QSO): the signal as sent to the radio, voice after the TX chain, a data mode’s tones, a program’s audio; from the next recording"
               onClick={() => {
                 P.put('recTx', !withTx);
                 setWithTx(!withTx);

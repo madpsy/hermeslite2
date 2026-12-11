@@ -1,9 +1,11 @@
 import * as datatx from '../engine/datatx';
+import * as txlog from '../engine/txlog';
+import { TxSummary } from './TxLog';
 import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
 import { InPanel, useDock, usePanel, useSlot } from './Dock';
 import * as txctl from './txctl';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { VoiceKeyer, type KeyerCtl } from './VoiceKeyer';
 import { CfcEditor } from './Cfc';
 import { CwMemories } from './CwMemories';
@@ -20,7 +22,7 @@ import { TxSocket } from '../wire/txsocket';
 import { Mic, type MicCodec } from '../engine/mic';
 import { Sidetone } from '../engine/sidetone';
 import { Keyer, loadSettings as loadKeyer, saveSettings as saveKeyer, type KeyerSettings, type Paddle } from '../engine/keyer';
-import { MonitorOut } from '../engine/monitor';
+import { MonitorOut, txHeard, txTap } from '../engine/monitor';
 import { PureSignalPanel } from './PureSignal';
 import { VoxPanel } from './Vox';
 import { ThresholdMeter } from './Vox';
@@ -112,6 +114,10 @@ function Meter({ label, value, lo, hi, gr, unit = 'dB', warnAt }: { label: strin
 }
 
 /** The TX monitor's spectrum, 0–4 kHz (audio), with the transmit passband marked. */
+/** The monitor's two traces: the chain's output, and the I/Q as sent (a validated pair on the dark surface). */
+const MON_CHAIN = '#4cb860';
+export const MON_SENT = '#338ced';
+
 function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -151,18 +157,42 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
       g.fillStyle = 'rgba(255, 255, 255, 0.45)';
       g.font = `${10 * devicePixelRatio}px sans-serif`;
       for (let f = 1000; f < fmax; f += 1000) g.fillText(`${f / 1000}k`, x(f) + 2, h - 3);
-      if (!mon.spectrum(bins)) return;
+      // The chain's output (green), and the I/Q as sent (blue, while on the air): the same unless Level, the back-off
+      // or PureSignal changed it.
       const n = Math.floor((fmax / 24000) * bins.length);
-      g.strokeStyle = '#7fd4ff';
-      g.lineWidth = 1.5 * devicePixelRatio;
-      g.beginPath();
-      for (let i = 0; i < n; i++) {
-        const px = (i / n) * w;
-        const py = y(bins[i]!);
-        if (i === 0) g.moveTo(px, py);
-        else g.lineTo(px, py);
+      const now = performance.now();
+      const trace = (color: string) => {
+        g.strokeStyle = color;
+        g.lineWidth = 1.5 * devicePixelRatio;
+        g.beginPath();
+        for (let i = 0; i < n; i++) {
+          const px = (i / n) * w;
+          const py = y(bins[i]!);
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.stroke();
+      };
+      const chain = now - mon.lastAudio < 400;
+      const sent = now - mon.lastSent < 400;
+      if (chain) {
+        mon.audioSpectrum.db(bins);
+        trace(MON_CHAIN);
       }
-      g.stroke();
+      if (sent) {
+        mon.sentSpectrum.db(bins);
+        trace(MON_SENT);
+      }
+      if (chain || sent) {
+        g.textAlign = 'right';
+        g.fillStyle = MON_CHAIN;
+        g.fillText('Chain out', w - (sent ? 62 : 4) * devicePixelRatio, 12 * devicePixelRatio);
+        if (sent) {
+          g.fillStyle = MON_SENT;
+          g.fillText('As sent', w - 4 * devicePixelRatio, 12 * devicePixelRatio);
+        }
+        g.textAlign = 'left';
+      }
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
@@ -245,6 +275,9 @@ function TransmitPanelInner() {
   const [paddles, setPaddles] = useState({ dit: false, dah: false });
   const [sidetoneDb, setSidetoneDb] = useState(() => P.get('sidetoneDb'));
   const [monOn, setMonOn] = useState(() => P.get('monitorOn'));
+  const tapWanted = useSyncExternalStore(txTap.onChange, txTap.wanted);
+  // (a recording with the operator's side: the transmitted audio, as sent)
+  const heardWanted = useSyncExternalStore(txHeard.onChange, txHeard.wanted);
   const txRx = useStore((s) => s.txRx);
   const [splitUp, setSplitUp] = useState(() => P.get('splitUpKhz'));
   // XIT: the transmitter off the dial (kept across sessions, like a radio's).
@@ -433,10 +466,12 @@ function TransmitPanelInner() {
   useEffect(() => {
     const mon = new MonitorOut();
     const sock = new TxSocket({
-      onMonitor: (c, p) => mon.push(c, p),
+      onMonitor: (c, p, s) => mon.push(c, p, s),
       onPs: (p) => setPs(p),
       onData: (d) => datatx.received(d),
       onChecked: (c) => datatx.receivedCheck(c),
+      onOver: (o, req) => txlog.receivedOver(o, req),
+      onHistory: (p, req) => txlog.receivedPage(p, req),
       onStatus: (s, req) => {
         datatx.setEncoders(s.encoders);
         // (the restore's reply: from here on, what the server reports is what's kept)
@@ -448,10 +483,13 @@ function TransmitPanelInner() {
         const io = s.ioBoard ? { version: s.ioBoard.version, firmware: s.ioBoard.firmware, inputs: s.ioBoard.inputs, tuner: s.ioBoard.tuner, fault: s.ioBoard.fault } : null;
         if (o?.rx !== s.rxOc || o?.tx !== s.filterOc || JSON.stringify(o?.io ?? null) !== JSON.stringify(io)) useStore.setState({ ocNow: { rx: s.rxOc, tx: s.filterOc, io } });
       },
-      onError: (m) => setError(m),
+      onError: (m, req) => {
+        if (!txlog.receivedError(m, req)) setError(m);
+      },
       onState: (c) => {
         setConnected(c);
         datatx.attach(c ? (m) => sock.send(m as never) : null);
+        txlog.attach(c ? (m) => sock.send(m as never) : null);
         if (!c) dropRef.current();
         lastFam.current = ''; // (a new connection starts from the server's defaults: send everything again)
         sentKey.current = 'off';
@@ -504,6 +542,7 @@ function TransmitPanelInner() {
       tone.close();
       mon.stop();
       datatx.attach(null);
+      txlog.attach(null);
       sock.close();
     };
   }, []);
@@ -637,10 +676,13 @@ function TransmitPanelInner() {
   useEffect(() => {
     const t = tx.current;
     if (!t || !connected) return;
-    // (The audio comes while the Transmit audio window is open too, for its output spectrum: heard only with Monitor.)
+    // (The audio comes while the Transmit audio window is open too, for its output spectrum, and while a decoder
+    // window's waterfall shows its own transmissions: heard only with Monitor.)
     t.mon.playing = monOn;
-    t.sock.send({ case: 'txMonitor', value: { audio: monOn || open, rehearse } } as never);
-  }, [monOn, rehearse, connected, open]);
+    // (with the I/Q as sent beside the chain's output, for the monitor and the graphs: on the air, it's what's heard)
+    const audio = monOn || open || tapWanted || heardWanted;
+    t.sock.send({ case: 'txMonitor', value: { audio, rehearse, asSent: monOn || open || heardWanted } } as never);
+  }, [monOn, rehearse, connected, open, tapWanted, heardWanted]);
   useEffect(() => {
     if (tx.current) tx.current.mon.volume = monDb <= -60 ? 0 : 10 ** (monDb / 20);
   }, [monDb]);
@@ -1770,11 +1812,12 @@ function TransmitPanelInner() {
             <TxScope
               readIn={(out) => (tx.current?.mic.running ? (tx.current.mic.spectrum.db(out), true) : false)}
               readOut={(out) => (tx.current && performance.now() - tx.current.mon.lastAudio < 400 ? (tx.current.mon.audioSpectrum.db(out), true) : false)}
+              readSent={(out) => (tx.current && performance.now() - tx.current.mon.lastSent < 400 ? (tx.current.mon.sentSpectrum.db(out), true) : false)}
               lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50}
               hi={settings?.highHz ?? 3000}
               maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
             />
-            <span className="txa-hint">{st && (keyed || st.rehearse) ? 'The mic going in, and what the modulator gets (the line: its peaks)' : 'Transmit or rehearse to see the output'}</span>
+            <span className="txa-hint">{st && (keyed || st.rehearse) ? 'The mic going in, what the modulator gets (the line: its peaks), and the I/Q as sent to the radio (after Level, the back-off and PureSignal)' : 'Transmit or rehearse to see the output'}</span>
           </fieldset>
           </div>
           <div className="txa-cards">
@@ -2061,6 +2104,9 @@ function TransmitPanelInner() {
           <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX meters">
             {metersSec}
           </section>
+        </InPanel>
+        <InPanel id="txlog">
+          <TxSummary st={status} keyed={keyed} />
         </InPanel>
         <InPanel id="cw">{cw && <section className="txpanel txp" aria-label="CW">{cwRow}{cwMem}</section>}</InPanel>
         <InPanel id="vox">

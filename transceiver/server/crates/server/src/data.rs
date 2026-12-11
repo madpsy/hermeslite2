@@ -10,7 +10,7 @@
 
 use crate::encoders::{Encoders, RATE};
 use engine::Engine;
-use engine::tx::{DATA_LEAD, DataReq, DataState, DataStatus, DataStream, Stream, TxCmd};
+use engine::tx::{DATA_LEAD, DataReq, DataState, DataStatus, DataStream, Envelope, Stream, TxCmd};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -39,8 +39,9 @@ pub fn utc_of(t: Instant) -> i64 {
     if t >= now { now_ns + (t - now).as_nanos() as i64 } else { now_ns - (now - t).as_nanos() as i64 }
 }
 
-/// An RTTY transmission's encoder, as the transmitter pulls its waveform.
-pub struct RttyStream(pub rtty::Tx);
+/// An RTTY transmission's encoder, as the transmitter pulls its waveform, and the text it has taken (as it goes:
+/// what Baudot can send).
+pub struct RttyStream(pub rtty::Tx, pub String);
 
 impl DataStream for RttyStream {
     fn fill(&mut self, out: &mut [f32]) -> usize {
@@ -48,6 +49,9 @@ impl DataStream for RttyStream {
     }
     fn set_lag(&mut self, samples: u64) {
         self.0.set_lag(samples);
+    }
+    fn text(&self) -> String {
+        self.1.chars().take(self.0.sent() as usize).collect()
     }
 }
 
@@ -194,7 +198,7 @@ impl DataSession {
         }
         let mut tx = rtty::Tx::new(settings, m.audio_hz as f64, RATE);
         let sent = tx.push(&m.text);
-        let stream = Arc::new(Mutex::new(RttyStream(tx)));
+        let stream = Arc::new(Mutex::new(RttyStream(tx, sent.clone())));
         let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let label = if m.source.is_empty() { "RTTY".to_string() } else { m.source.chars().take(40).collect() };
@@ -210,7 +214,11 @@ impl DataSession {
             high_hz,
             level_db,
             label: label.clone(),
+            mode: "RTTY".into(),
+            text: String::new(),
             stream: Some(Stream(dyn_stream)),
+            // (RTTY: FSK, continuous phase, its shifts shaped: a constant envelope)
+            envelope: Envelope::Constant,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -296,7 +304,10 @@ impl DataSession {
             high_hz: r.high_hz,
             level_db,
             label: label.clone(),
+            mode: m.encoder.to_uppercase(),
+            text: r.sent.clone(),
             stream: None,
+            envelope: r.envelope,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -332,6 +343,7 @@ impl DataSession {
                 return Some(refused(u.id, "a streamed transmission keeps its frequency"));
             }
             let more = t.0.push(if u.append.is_empty() { &u.text } else { &u.append });
+            t.1.push_str(&more);
             if u.end {
                 t.0.end();
             }
@@ -368,7 +380,10 @@ impl DataSession {
             high_hz: r.high_hz,
             level_db: h.level_db,
             label: h.label.clone(),
+            mode: h.encoder.to_uppercase(),
+            text: r.sent.clone(),
             stream: None,
+            envelope: r.envelope,
         }));
         h.sent = r.sent;
         h.audio_hz = audio_hz;

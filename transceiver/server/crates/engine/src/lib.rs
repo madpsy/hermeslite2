@@ -248,7 +248,7 @@ impl Engine {
         let keyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let rx_freqs: tx::RxFreqs = Default::default();
-        let (txh, txt) = tx::start(sender.try_clone()?, wtx.clone(), gate, hls_rx, keyed.clone(), mute.clone(), opts.ppm, rx_freqs.clone(), io)?;
+        let (txh, txt) = tx::start(sender.try_clone()?, wtx.clone(), gate, hls_rx, keyed.clone(), mute.clone(), opts.ppm, rx_freqs.clone(), io, ip.to_string())?;
         sender.run(true, false)?;
         let estop_id = estop::register(sender.try_clone()?);
         let (ctx, crx) = unbounded();

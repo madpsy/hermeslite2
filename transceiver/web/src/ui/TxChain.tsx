@@ -131,27 +131,34 @@ export function ChainStrip({
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 /** The analyser: the mic in against the chain's output, log frequency, the passband shaded, the output's peaks held. */
+/** The I/Q as sent's trace (the monitor scope's too): a validated pair with the output's green. */
+const SENT_COLOR = '#338ced';
+
 export function TxScope({
   readIn,
   readOut,
+  readSent,
   lo,
   hi,
   maxHz,
 }: {
   readIn: (out: Float32Array) => boolean;
   readOut: (out: Float32Array) => boolean;
+  /** The I/Q as sent, demodulated (while on the air). */
+  readSent?: (out: Float32Array) => boolean;
   lo: number;
   hi: number;
   maxHz: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const live = useRef({ readIn, readOut, lo, hi, maxHz });
-  live.current = { readIn, readOut, lo, hi, maxHz };
+  const live = useRef({ readIn, readOut, readSent, lo, hi, maxHz });
+  live.current = { readIn, readOut, readSent, lo, hi, maxHz };
   useEffect(() => {
     let raf = 0;
     const bins = new Float32Array(2048);
     let inS: Float32Array | null = null;
     let outS: Float32Array | null = null;
+    let sentS: Float32Array | null = null;
     let peak: Float32Array | null = null;
     let last = performance.now();
     const draw = () => {
@@ -250,10 +257,18 @@ export function TxScope({
         outS = null;
         peak = null;
       }
+      if (L.readSent?.(bins)) {
+        sentS = col(sentS);
+        g.lineWidth = 1.5;
+        trace(sentS, SENT_COLOR, false);
+        g.lineWidth = 1;
+      } else sentS = null;
       g.fillStyle = css('--text-2') || '#aaa';
-      g.fillText('In (mic)', w - 130, 12);
+      g.fillText('In (mic)', w - 190, 12);
       g.fillStyle = css('--seg-phone') || '#5c5';
-      g.fillText('Out', w - 60, 12);
+      g.fillText('Out', w - 120, 12);
+      g.fillStyle = SENT_COLOR;
+      g.fillText('As sent', w - 70, 12);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);

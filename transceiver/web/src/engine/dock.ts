@@ -78,6 +78,7 @@ export const PANELS: PanelDef[] = [
   { id: 'profile', title: 'TX profile', home: 'right' },
   { id: 'txmeters', title: 'TX meters', home: 'right' },
   { id: 'txstatus', title: 'TX status', home: 'right' },
+  { id: 'txlog', title: 'TX summary', home: 'right' },
   { id: 'cw', title: 'CW', home: 'right' },
   { id: 'txfreq', title: 'TX frequency', home: 'right' },
   { id: 'txopts', title: 'TX options', home: 'right' },

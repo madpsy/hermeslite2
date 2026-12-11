@@ -35,6 +35,8 @@ struct Bound {
     can_transmit: bool,
     /// Marked receive only in the radio's settings (not just unable to).
     marked: bool,
+    /// The radio as the TX log names it: its MAC, address and name.
+    radio: crate::txlog::Radio,
 }
 
 /// The PureSignal panel's tap: a raw receiver at the TX frequency and the analyser of what it hears while keyed.
@@ -945,6 +947,8 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         lease_ms: engine::tx::LEASE.as_millis() as u32,
         encoders: crate::encoders::infos(),
         data_source: t.data.as_ref().map(|d| d.label.clone()).unwrap_or_default(),
+        sent_spectrum: crate::txlog::spectrum_bytes(&t.sent_spectrum),
+        sent_spectrum_hz: engine::tx::SPEC_HZ,
         data: t.data.as_ref().map(crate::data::status_pb),
     })
 }
@@ -1002,13 +1006,25 @@ fn ps_release(e: &Engine, client: u64) {
     }
 }
 
+/// The bound radio's overs as they end (for the TX log).
+fn listen_overs(engine: &Engine) -> tokio::sync::mpsc::UnboundedReceiver<Arc<engine::tx::OverRecord>> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.tx.overs.lock().push(tx);
+    rx
+}
+
 fn bind(app: &App, user: &str, client: u64) -> Option<Bound> {
     let (id, engine) = app.station.attach(user, client)?;
     let r = app.station.radios().into_iter().find(|r| r.id == id);
     let receive_only = r.as_ref().is_none_or(|r| r.receive_only);
-    let marked = r.is_some_and(|r| r.marked_receive_only);
+    let marked = r.as_ref().is_some_and(|r| r.marked_receive_only);
     let can_transmit = !receive_only && engine.radio.can_transmit();
-    Some(Bound { engine, can_transmit, marked })
+    let radio = crate::txlog::Radio {
+        mac: station::mac_string(&engine.radio.mac),
+        address: engine.ip.to_string(),
+        name: r.map(|r| r.name).unwrap_or_default(),
+    };
+    Some(Bound { engine, can_transmit, marked, radio })
 }
 
 async fn run(
@@ -1045,6 +1061,10 @@ async fn run_inner(
     let mut events = app.station.subscribe();
     let mut user: Option<String> = None;
     let mut spec = TxSpec::default();
+    // The TX log: each over of the bound radio as it ends (a new channel at each binding), logged as the page's
+    // station (its call and locator, as it last said).
+    let mut overs: Option<tokio::sync::mpsc::UnboundedReceiver<Arc<engine::tx::OverRecord>>> = None;
+    let mut station = pb::TxStation::default();
     let mut opus: Option<opus::Decoder> = None;
     let mut pcm = vec![0f32; 5_760];
     let mut mic_peak = 0f32;
@@ -1055,6 +1075,10 @@ async fn run_inner(
     let mut mon: Option<tokio::sync::mpsc::Receiver<Vec<f32>>> = None;
     let mut mon_enc = crate::audio::Stream::new(0, pb::Codec::Opus, 64_000);
     let mut mon_tick = 0u64;
+    // The as-sent monitor (TxMonitor.as_sent): the same, as receiver 1.
+    let mut mon_s: Option<tokio::sync::mpsc::Receiver<Vec<f32>>> = None;
+    let mut mon_s_enc = crate::audio::Stream::new(1, pb::Codec::Opus, 64_000);
+    let mut mon_s_tick = 0u64;
     let mut tick = tokio::time::interval(Duration::from_millis(66));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_sent: Option<pb::TxStatus> = None;
@@ -1105,9 +1129,11 @@ async fn run_inner(
                         *bound = bind(app, &u, client);
                         app.cat.tx_audio_route(&u, tci_tx.clone());
                         *routed = Some(u.clone());
+                        overs = None;
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
+                            overs = Some(listen_overs(&b.engine));
                             if let Some(w) = &ps_want {
                                 ps_apply(app, client, b, &spec, ps, w);
                             }
@@ -1157,8 +1183,40 @@ async fn run_inner(
                                 *b.engine.tx.monitor.lock() = None;
                                 mon = None;
                             }
+                            // (and the I/Q as sent, its own stream)
+                            let want = m.audio && m.as_sent;
+                            if want && mon_s.is_none() {
+                                let (tx, rx) = tokio::sync::mpsc::channel(25);
+                                *b.engine.tx.monitor_sent.lock() = Some(tx);
+                                mon_s = Some(rx);
+                            } else if !want && mon_s.is_some() {
+                                *b.engine.tx.monitor_sent.lock() = None;
+                                mon_s = None;
+                            }
                             let _ = b.engine.tx.cmd.send(TxCmd::Rehearse(m.rehearse && b.can_transmit));
                         }
+                    }
+                    Some(C::TxStation(s)) => {
+                        station = pb::TxStation { call: s.call.chars().take(16).collect(), locator: s.locator.chars().take(8).collect() };
+                    }
+                    Some(C::TxHistory(q)) => {
+                        let Some(u) = user.as_deref() else { continue };
+                        let page = crate::txlog::history(app, &crate::txlog::key(app, u), &q);
+                        ws.send(msg(req, S::TxHistoryPage(page))).await?;
+                    }
+                    Some(C::TxOverGet(g)) => {
+                        let Some(u) = user.as_deref() else { continue };
+                        match crate::txlog::get(app, &crate::txlog::key(app, u), g.id) {
+                            Some(o) => ws.send(msg(req, S::TxOver(o))).await?,
+                            None => ws.send(error(req, pb::ErrorCode::NotFound, "no such over in this session's log")).await?,
+                        }
+                    }
+                    Some(C::TxHistoryDelete(d)) => {
+                        let Some(u) = user.as_deref() else { continue };
+                        let n = crate::txlog::delete(app, &crate::txlog::key(app, u), &d);
+                        tracing::info!("TX log: {n} over(s) removed from {u}'s");
+                        let page = crate::txlog::history(app, &crate::txlog::key(app, u), &pb::TxHistory::default());
+                        ws.send(msg(req, S::TxHistoryPage(page))).await?;
                     }
                     Some(C::PsControl(c)) => {
                         // (kept: a page asks as it connects, maybe before its radio is bound; applied when it is)
@@ -1240,9 +1298,29 @@ async fn run_inner(
                     ws.send(Message::Binary(m.into())).await?;
                 }
             }
+            a = async { mon_s.as_mut().unwrap().recv().await }, if mon_s.is_some() => {
+                let Some(a) = a else { mon_s = None; continue };
+                let n = a.len() as u64;
+                let f = engine::AudioFrame { tick: mon_s_tick, rate: 48_000, channels: 1, samples: a, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: f32::NAN, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN };
+                mon_s_tick += n * 1_600;
+                if let Some(mut m) = mon_s_enc.encode(&f, &|_| None) {
+                    m[0] = wire::meters::audio::TYPE_TX_MONITOR;
+                    ws.send(Message::Binary(m.into())).await?;
+                }
+            }
             _ = async { ps.as_ref().unwrap().notify.notified().await }, if ps.is_some() => {
                 if let (Some(p), Some(b)) = (ps.as_mut(), bound.as_ref()) {
                     p.drain(&b.engine);
+                }
+            }
+            Some(rec) = async { overs.as_mut().unwrap().recv().await }, if overs.is_some() => {
+                if let (Some(b), Some(u)) = (bound.as_ref(), user.as_deref()) {
+                    // (the station as this page said; one that hasn't: a saved session's as kept)
+                    let key = crate::txlog::key(app, u);
+                    let (call, locator) = if station.call.is_empty() { crate::sessions::station_of(app, &key) } else { (station.call.clone(), station.locator.clone()) };
+                    let o = crate::txlog::over(&rec, &b.radio, &call, &locator, &key);
+                    let o = crate::txlog::keep(app, o);
+                    ws.send(msg(0, S::TxOver(o))).await?;
                 }
             }
             Some(ev) = data.rx.recv() => {
@@ -1334,9 +1412,11 @@ async fn run_inner(
                             ps_release(&old.engine, client);
                         }
                         *bound = new;
+                        overs = None;
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
+                            overs = Some(listen_overs(&b.engine));
                             if let Some(w) = &ps_want {
                                 ps_apply(app, client, b, &spec, ps, w);
                             }

@@ -51,6 +51,10 @@ message ClientMessage {
     CwText cw_text = 35;
     AtuTune atu_tune = 112;
     TxMonitor tx_monitor = 111;
+    TxHistory tx_history = 113;
+    TxOverGet tx_over_get = 114;
+    TxHistoryDelete tx_history_delete = 115;
+    TxStation tx_station = 116;
     // Data transmissions by the server's encoders (FT8, FT4, ...): plans/transceiver-decoders.md section 4.
     DataTx data_tx = 120;
     DataTxUpdate data_tx_update = 121;
@@ -88,6 +92,8 @@ message ServerMessage {
     TciStatus tci_status = 28;
     // /ws/tx
     TxStatus tx_status = 30;
+    TxOver tx_over = 31;
+    TxHistoryPage tx_history_page = 32;
     DataTxState data_tx_state = 120;
     DataTxChecked data_tx_checked = 123;
     PsState ps_state = 200;
@@ -909,6 +915,11 @@ message TxStatus {
   repeated EncoderInfo encoders = 49;    // the server's encoders (what DataTx can name)
   DataTxState data = 50;                 // the data transmission in hand, or the last one (any session's)
   string data_source = 51;               // its source ("FT8 on B"), as the session that sent it named it
+  // The I/Q as sent (after Level, the back-off and PureSignal), its spectrum now (while keyed; the last over's
+  // after): one byte a point, (dB from a full-scale tone + 120) × 2, evenly across −sent_spectrum_hz to + about
+  // the carrier
+  bytes sent_spectrum = 52;
+  float sent_spectrum_hz = 53;
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.
@@ -1011,7 +1022,107 @@ message AtuTune { bool on = 1; }
 message TxMonitor {
   bool audio = 1;
   bool rehearse = 2;
+  // with audio: a second stream beside the chain's output (0x22 frames for receiver 1; the chain's are 0), the I/Q as
+  // sent demodulated (after Level, the back-off and PureSignal: the last the server has of it), while on the air
+  bool as_sent = 3;
 }
+
+// The TX log: each over the session sends, kept (the server's database) with its readings. Pushed as each ends
+// (ServerMessage.tx_over), searched a page at a time (TxHistory → TxHistoryPage), one in full (TxOverGet → tx_over).
+message TxOver {
+  uint64 id = 1;                   // the log's (0: not kept)
+  int64 start_ms = 2;              // when it keyed, UTC
+  float duration_s = 3;
+  string radio = 4;                // the radio's MAC
+  string radio_address = 5;
+  double freq_hz = 6;              // the carrier
+  string band = 7;                 // "40m"
+  string mode = 8;                 // "FT8", "RTTY", "USB", "CW", "Tune", "USB test signal"
+  string label = 9;                // a data transmission's ("FT8 on A")
+  string text = 10;                // what a data transmission sent (as far as it went)
+  string result = 11;              // why it ended
+  bool cut = 12;                   // cut short by the transmitter (a trip, a fault), not ended as asked
+  repeated string faults = 13;     // the radio's, seen while keyed
+  uint32 drive4 = 14;
+  float drive_db = 15;
+  float level_db = 16;             // a data transmission's own level
+  bool ps = 17;                    // PureSignal correcting
+  float peak_w = 18;               // forward power, highest and average reading; reflected, highest
+  float avg_w = 19;
+  float rev_w = 20;
+  float swr_max = 21;              // VSWR, worst and average (0: none measured)
+  float swr_avg = 22;
+  float backoff_db = 23;           // the deepest back-off (≤ 0)
+  float temp_c = 24;               // the hottest PA
+  float current_a = 25;            // the most PA current
+  float mic_min = 26;              // the chain (NaN: none, as CW and tune): mic peak per 20 ms block, lowest/avg/highest
+  float mic_avg = 27;
+  float mic_max = 28;
+  float out_dbfs = 29;             // its output's peak
+  float alc_db = 30;               // the ALC's deepest cut
+  string session = 31;             // whose log
+  string call = 32;                // the station as the session had it set when the over went out
+  string locator = 33;
+  string radio_name = 34;          // the radio's name (its settings') then
+  // The over in steps of step_ms from its key-down (each series one value a step; full only from TxOverGet and
+  // the push): highest and average forward power, highest reflected (W), worst VSWR (0: none), PA current (A) and
+  // temperature (°C), back-off (dB), the chain's output and mic peaks (dBFS) and ALC (dB) (NaN: none that step).
+  uint32 step_ms = 40;
+  repeated float s_fwd_w = 41;
+  repeated float s_fwd_avg_w = 42;
+  repeated float s_rev_w = 43;
+  repeated float s_swr = 44;
+  repeated float s_current_a = 45;
+  repeated float s_temp_c = 46;
+  repeated float s_backoff_db = 47;
+  repeated float s_out_dbfs = 48;
+  repeated float s_mic_dbfs = 49;
+  repeated float s_alc_db = 50;
+  // The I/Q as sent, its power spectrum averaged over the over: dB from a full-scale tone, evenly across
+  // −spectrum_hz to +spectrum_hz about the carrier (empty: nothing sent as I/Q, as CW and tune)
+  repeated float spectrum = 51;
+  float spectrum_hz = 52;
+}
+
+// A page of the session's TX log, newest first unless sorted otherwise. Filters left empty or 0 don't apply.
+message TxHistory {
+  string search = 1;               // in the mode, text, label, result, call, radio and frequency (kHz), case ignored
+  string mode = 2;
+  string band = 3;
+  string radio = 4;                // MAC
+  int64 from_ms = 5;
+  int64 to_ms = 6;
+  bool cut_only = 7;               // only those cut short
+  string sort = 8;                 // "start" (default), "duration", "freq", "mode", "peak", "swr"
+  bool ascending = 9;
+  uint32 offset = 10;
+  uint32 limit = 11;               // at most 200 (0: 25)
+}
+
+message TxHistoryPage {
+  repeated TxOver overs = 1;       // without their series and spectrum
+  uint32 total = 2;                // matching the filters
+  uint32 offset = 3;
+  // over everything matching: time on the air, and the worst VSWR and highest power seen
+  float total_s = 4;
+  float swr_max = 5;
+  float peak_w = 6;
+  // what the session's log holds (for the filters' choices)
+  repeated string modes = 7;
+  repeated string bands = 8;
+  repeated string radios = 9;      // MACs
+  uint32 all = 10;                 // overs in the session's log
+  repeated string radio_names = 11; // radios' names, as radios
+}
+
+// The page's station (its call and locator, as the session has them now): each over is logged with it. Sent on
+// connecting and whenever it changes.
+message TxStation { string call = 1; string locator = 2; }
+
+message TxOverGet { uint64 id = 1; }
+
+// ids: these; all: the session's whole log
+message TxHistoryDelete { repeated uint64 ids = 1; bool all = 2; }
 
 // The PureSignal panel (/ws/tx). Measuring only so far: the transmitted signal as the ADC sees it during key-down,
 // from a receiver tap at the TX frequency (it shares a DDC window with a receiver there, or takes one).

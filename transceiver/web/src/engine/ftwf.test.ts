@@ -100,4 +100,38 @@ describe('the FT waterfall', () => {
     // (two tones two steps apart: a dip between them, where a Blackman–Harris window merges them)
     expect(Math.min(at(1500), at(1512.5)) - at(1506.25)).toBeGreaterThan(3);
   });
+
+  it('keeps the band\'s floor through silence (a receiver muted while transmitting)', () => {
+    const noise = (n: number) => Float32Array.from({ length: n }, () => 0.01 * (Math.random() - 0.5));
+    const w = new FtWfLines(15000);
+    const lines: Line[] = [];
+    w.push(noise(12000 * 2), 0, (l) => lines.push(l));
+    const before = lines.at(-1)!.floor;
+    w.push(new Float32Array(12000 * 2), 2000, (l) => lines.push(l));
+    // (the silence's lines black, the floor where the band's noise put it: only the lines across the change, part
+    // noise and part silence, move it a little)
+    expect(Math.abs(lines.at(-1)!.floor - before)).toBeLessThan(6);
+    const px = paint(lines.at(-1)!, 320, palette('inferno'));
+    expect(Math.max(...Array.from({ length: 320 }, (_, x) => px[x * 4]! + px[x * 4 + 1]! + px[x * 4 + 2]!))).toBeLessThan(30);
+  });
+
+  it("draws the station's own transmitted audio against the band's floor: its tone bright, the rest dark", () => {
+    const noise = (n: number) => Float32Array.from({ length: n }, () => 0.01 * (Math.random() - 0.5));
+    const w = new FtWfLines(15000);
+    const lines: Line[] = [];
+    w.push(noise(12000 * 2), 0, (l) => lines.push(l));
+    const floor = lines.at(-1)!.floor;
+    // (a clean tone, much louder than the band: drawn at the top of the colours, its window's skirts not lit)
+    const x = new Float32Array(12000 * 2);
+    for (let i = 0; i < x.length; i++) x[i] = 0.7 * Math.sin((2 * Math.PI * 1114 * i) / 12000);
+    w.push(x, 2000, (l) => lines.push(l), true);
+    const l = lines.at(-1)!;
+    expect(l.floor).toBe(floor);
+    const px = paint(l, 640, palette('inferno'));
+    const lum = (k: number) => px[k * 4]! + px[k * 4 + 1]! + px[k * 4 + 2]!;
+    const at = Math.round((1114 / TOP_HZ) * 640);
+    expect(lum(at)).toBeGreaterThan(500);
+    // (40 Hz either side and beyond: dark)
+    for (const k of [0, 100, at - 8, at + 8, 400, 639]) expect(lum(k)).toBeLessThan(60);
+  });
 });

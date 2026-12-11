@@ -3,7 +3,12 @@
 //!
 //! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (RTTY) are fed text as it's
 //! typed and make the waveform as it goes (`data.rs`).
+//!
+//! Each declares its signal's envelope (`Envelope`): a constant one goes out at the radio's full power, a moving
+//! one (PSK, multi-tone, OFDM) 1.5 dB under it, its peaks kept clear of the ALC. A new encoder must say which, and
+//! why, beside it.
 
+use engine::tx::Envelope;
 use wire::pb;
 
 /// The transmitter's audio rate.
@@ -124,6 +129,8 @@ pub struct Rendered {
     /// The audio passband it needs, Hz above the carrier.
     pub low_hz: f32,
     pub high_hz: f32,
+    /// Its envelope (constant: full power; see `Envelope`).
+    pub envelope: Envelope,
 }
 
 /// One session's encoders and what they keep between messages (FT8/FT4: the hash tables of calls sent in full, so a
@@ -179,6 +186,8 @@ impl Encoders {
             // out weaker than the rest, the GFSK's envelope rippling; 250 Hz either side keeps it within 0.01 dB)
             low_hz: (audio_hz - EDGE_HZ).max(50.0),
             high_hz: audio_hz + info.bandwidth_hz + EDGE_HZ,
+            // (GFSK, continuous phase: a constant envelope, its ramps only at the ends)
+            envelope: Envelope::Constant,
         })
     }
 }
@@ -200,6 +209,8 @@ fn render_wspr(text: &str, audio_hz: f32) -> Result<Rendered, String> {
         late_ms: info.late_ms,
         low_hz: audio_hz - half - EDGE_HZ,
         high_hz: audio_hz + half + EDGE_HZ,
+        // (4-FSK, continuous phase: a constant envelope)
+        envelope: Envelope::Constant,
     })
 }
 

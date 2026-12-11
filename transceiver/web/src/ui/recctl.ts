@@ -1,10 +1,11 @@
-// Recording: what the speaker plays (the receivers' mix at the volume heard), with the operator's microphone mixed in
-// while keyed if asked (a QSO's both sides), compressed by the browser and kept when it stops.
+// Recording: what the speaker plays (the receivers' mix at the volume heard), with the operator's side mixed in while
+// keyed if asked (a QSO's both sides): the transmitted audio as the TX monitor has it (the I/Q as sent, demodulated:
+// voice after the chain, a data mode's tones, a program's audio), compressed by the browser and kept when it stops.
 
 import { notify, useStore } from '../store';
 import * as R from '../engine/recorder';
 import * as tune from './tunectl';
-import * as txctl from './txctl';
+import { MONITOR_LEAD_S, txHeard } from '../engine/monitor';
 import { MODES } from './Receiver';
 
 let cur: { rec: MediaRecorder; chunks: Blob[]; stop: () => void; label: string; mime: string; since: number; timer: number } | null = null;
@@ -29,28 +30,29 @@ export function start(withTx: boolean): string | null {
   if (!mime) return 'This browser can’t record audio in a format it can play back';
   const dest = ctx.createMediaStreamDestination();
   const untap = out.tap(dest);
-  // The operator's side: the microphone, heard only while keyed.
-  let micSrc: MediaStreamAudioSourceNode | null = null;
-  let micGain: GainNode | null = null;
+  // The operator's side: the transmitted audio (the monitor's, played into the recording with a short jitter buffer),
+  // only while keyed (rehearsing isn't on the air).
+  let txGain: GainNode | null = null;
   let unsub = () => {};
-  const hookMic = () => {
-    const s = txctl.get()?.micStream() ?? null;
-    if (micSrc && micSrc.mediaStream === s) return;
-    micSrc?.disconnect();
-    micSrc = null;
-    if (!s) return;
-    micSrc = ctx.createMediaStreamSource(s);
-    micGain ??= new GainNode(ctx, { gain: 0 });
-    micSrc.connect(micGain);
-    micGain.connect(dest);
-  };
+  let unheard = () => {};
   if (withTx) {
-    hookMic();
+    const g = new GainNode(ctx, { gain: useStore.getState().tx?.keyed ? 1 : 0 });
+    g.connect(dest);
+    txGain = g;
+    let at = 0;
+    unheard = txHeard.on((x) => {
+      const now = ctx.currentTime;
+      if (at < now + 0.005 || at > now + 4 * MONITOR_LEAD_S) at = now + MONITOR_LEAD_S;
+      const b = ctx.createBuffer(1, x.length, 48000);
+      b.copyToChannel(x as Float32Array<ArrayBuffer>, 0);
+      const s = ctx.createBufferSource();
+      s.buffer = b;
+      s.connect(g);
+      s.start(at);
+      at += x.length / 48000;
+    });
     unsub = useStore.subscribe((s, prev) => {
-      if (s.tx?.keyed !== prev.tx?.keyed || s.tx !== prev.tx) {
-        hookMic();
-        micGain?.gain.setTargetAtTime(s.tx?.keyed ? 1 : 0, ctx.currentTime, 0.01);
-      }
+      if (s.tx?.keyed !== prev.tx?.keyed) g.gain.setTargetAtTime(s.tx?.keyed ? 1 : 0, ctx.currentTime, 0.01);
     });
   }
   const rec = new MediaRecorder(dest.stream, { mimeType: mime, audioBitsPerSecond: 64_000 });
@@ -96,8 +98,8 @@ export function start(withTx: boolean): string | null {
       window.removeEventListener('pagehide', hide);
       untap();
       unsub();
-      micSrc?.disconnect();
-      micGain?.disconnect();
+      unheard();
+      txGain?.disconnect();
     },
   };
   useStore.setState({ recording: { since, withTx } });

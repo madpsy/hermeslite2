@@ -385,6 +385,10 @@ pub struct TxParams {
     pub fm_ctcss_hz: f32,
     /// The multiband compressor and post-EQ, after the compressor (voice modes only).
     pub cfc: crate::cfc::CfcSpec,
+    /// A constant envelope (a data encoder's FT8, FT4, WSPR, RTTY): no peaks to keep headroom for, so it goes out
+    /// just under full scale (`CE_HEADROOM`, the ALC's ceiling at `CE_CEILING`) rather than 1.5 dB down: the
+    /// radio's full power. Not for anything whose envelope moves (voice, a two-tone test, PSK).
+    pub constant_envelope: bool,
 }
 
 impl TxParams {
@@ -433,6 +437,7 @@ impl TxParams {
             fm_preemphasis: true,
             fm_ctcss_hz: 0.0,
             cfc: crate::cfc::CfcSpec::default(),
+            constant_envelope: false,
         }
     }
 
@@ -769,6 +774,8 @@ pub const RAMP: usize = 240; // 5 ms
 const ALC_LOOK: usize = 144; // 3 ms
 const ALC_CEILING: f32 = 0.891; // −1 dBFS
 const HEADROOM: f32 = 0.841; // −1.5 dB
+const CE_HEADROOM: f32 = 0.944; // −0.5 dB: the band-pass's overshoot as a tone starts or shifts stays under the ceiling
+const CE_CEILING: f32 = 0.989; // −0.1 dBFS
 const LEV_LOOK: usize = 480; // 10 ms: the leveller's and the compressor's look-ahead
 
 impl TxChain {
@@ -1060,10 +1067,11 @@ impl TxChain {
         // 14, 15: headroom, ALC, ramps.
         let rel = coef(p.alc_release_ms.max(1.0) / 1000.0);
         let post = if p.mode.is_ssb() && !data { undb(p.post_gain_db.clamp(0.0, 12.0)) } else { 1.0 };
+        let (head, ceiling) = if p.constant_envelope { (CE_HEADROOM, CE_CEILING) } else { (HEADROOM, ALC_CEILING) };
         let mut min_g = 1f32;
         let mut outp = 0f32;
         for zi in z.iter_mut() {
-            let mut v = self.alc.run(*zi * (HEADROOM * post), ALC_CEILING, rel);
+            let mut v = self.alc.run(*zi * (head * post), ceiling, rel);
             min_g = min_g.min(self.alc.gain);
             let n = v.norm();
             if n > 1.0 {
@@ -1557,6 +1565,36 @@ mod tests {
         }
         let pk = out[out.len() / 2..].iter().fold(0f32, |a, v| a.max(v.abs()));
         assert!((db(pk) + 6.0).abs() < 1.0, "peak {:.2} dBFS", db(pk));
+    }
+
+    /// A constant envelope (a data encoder's): a tone, and RTTY's FSK (45.45 Bd, 170 Hz, phase continuous), at
+    /// −6 dBFS go out 0.5 dB under full scale: the ALC never acts (not at the start, not at a shift), nothing clamped.
+    #[test]
+    fn constant_envelope_data_level() {
+        let n = BLOCK * 100;
+        let mut fsk = vec![0f32; n];
+        let (mut ph, mut bit) = (0f64, 0usize);
+        for (i, v) in fsk.iter_mut().enumerate() {
+            if i % 1_056 == 0 {
+                bit = bit.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            }
+            ph += if (bit >> 16) & 1 == 1 { 1_585.0 } else { 1_415.0 } / 48_000.0;
+            *v = undb(-6.0) * (ph * std::f64::consts::TAU).sin() as f32;
+        }
+        for mut x in [tone(1_500.0, undb(-6.0), n), fsk] {
+            // (faded in over 5 ms, as the encoders' waveforms start: a full-scale step would ring in the band-pass)
+            for (i, v) in x.iter_mut().take(240).enumerate() {
+                *v *= (0.5 - 0.5 * (std::f32::consts::PI * i as f32 / 240.0).cos()) as f32;
+            }
+            let mut p = TxParams::data(TxMode::DigU);
+            p.constant_envelope = true;
+            let (z, ms) = run(p, &x);
+            let alc = ms.iter().map(|m| m.alc_db).fold(0f32, f32::min);
+            assert!(alc > -0.01, "ALC {alc:.2}");
+            assert_eq!(ms.iter().map(|m| m.clamps).sum::<u32>(), 0);
+            let pk = z[z.len() / 2..].iter().map(|v| v.norm()).fold(0f32, f32::max);
+            assert!(db(pk) > -0.7 && db(pk) < -0.2, "{:.2}", db(pk));
+        }
     }
 
     /// Data: a single tone at −6 dBFS comes out clean (no ALC action) near the ceiling.
