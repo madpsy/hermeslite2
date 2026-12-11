@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "dsp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "criterion",
  "num-complex",
@@ -509,7 +509,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "crossbeam-channel",
  "dsp",
@@ -616,7 +616,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "ft"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "futures-core"
@@ -752,7 +752,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hl2"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "num-complex",
  "serde",
@@ -1112,7 +1112,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "nr"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "nu-ansi-term"
@@ -1504,11 +1504,11 @@ dependencies = [
 
 [[package]]
 name = "rtty"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "rttywasm"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rtty",
 ]
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "clap",
@@ -1856,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "station"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "dirs",
  "engine",
@@ -2464,7 +2464,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "wire"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "prost",
  "prost-build",
@@ -2479,7 +2479,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wspr"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "zerocopy"
