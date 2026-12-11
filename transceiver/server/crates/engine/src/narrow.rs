@@ -153,6 +153,7 @@ impl Narrow {
 }
 
 /// A front end of the DDC's own for its narrow views (the receivers' may not be running): the same blocks.
+#[cfg(test)]
 pub fn front_end() -> Forward {
     Forward::new(RATE, RX_N, RX_L)
 }

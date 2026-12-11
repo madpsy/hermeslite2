@@ -80,14 +80,11 @@ struct Win {
     first: u64,
     epoch: Option<Epoch>,
     users: Vec<User>,
-    /// The receivers' front end, while the window has receivers; and the epoch sample its first block starts at.
+    /// The front end, while the window has receivers or views zoomed in on it (narrow.rs: their finer spectra are
+    /// channels of the same blocks); and the epoch sample its first block starts at.
     fwd: Option<Forward>,
     fwd_start: u64,
     fwd_next: u64,
-    /// A front end of its own for the views zoomed in on it (narrow.rs), and where its first block starts.
-    nfwd: Option<Forward>,
-    nfwd_start: u64,
-    nfwd_next: u64,
     /// The blanked front ends, one per blanker setting the window's receivers use.
     nb: Vec<NbChain>,
     /// When it was last programmed, and when its marker or samples last came (or it was programmed).
@@ -168,9 +165,6 @@ impl Windows {
                     fwd: None,
                     fwd_start: 0,
                     fwd_next: 0,
-                    nfwd: None,
-                    nfwd_start: 0,
-                    nfwd_next: 0,
                     nb: Vec::new(),
                     tuned_at: None,
                     heard: None,
@@ -397,8 +391,11 @@ impl Windows {
             }
             let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
             if !has_rx {
-                self.w[i].fwd = None;
                 self.w[i].nb.clear();
+                // (kept for the finer spectra zoomed in on it, which read the same blocks)
+                if !views.narrow_on(i as u8) {
+                    self.w[i].fwd = None;
+                }
             }
         }
     }
@@ -409,7 +406,8 @@ impl Windows {
             w.state = State::Active;
             w.heard = Some(Instant::now());
             w.ring.clear();
-            w.nfwd = None;
+            // (the front end starts again on the new tuning's samples, the receivers' and finer spectra's with it)
+            w.fwd = None;
             views.reset_window(ddc);
         }
     }
@@ -420,9 +418,11 @@ impl Windows {
             return;
         }
         self.w[i].heard = Some(Instant::now());
-        // Receivers: one forward FFT per 20 ms block for the window, then each receiver's channel.
+        // Receivers, and views zoomed in on the window: one forward FFT per 20 ms block for the window, then each
+        // receiver's channel and each finer spectrum's.
         let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
-        if has_rx {
+        let narrow = views.narrow_on(i as u8);
+        if has_rx || narrow {
             let center = self.w[i].center;
             let w = &mut self.w[i];
             if w.fwd.is_none() || w.fwd_next != first {
@@ -431,6 +431,7 @@ impl Windows {
                 w.fwd_start = first;
                 w.nb.clear();
                 rxs.restart_window(i as u8);
+                views.narrow_restart(i as u8);
             }
             // The blankers: one per setting in use; a changed setting takes over an unused chain of its kind.
             let want = rxs.blankers(i as u8);
@@ -459,7 +460,14 @@ impl Windows {
             // Output sample 0 of a block is input sample start + block·l, less the filter's delay.
             let tick = |f: &Forward| tick0 + 2 * r * (start + f.block * RX_L as u64).saturating_sub(((RX_N - RX_L) / 2) as u64);
             let pending: Vec<(NbSpec, u64)> = w.nb.iter().map(|c| (c.spec, c.ready)).collect();
-            fwd.push(data, |f| rxs.block(i as u8, Stream::Raw(&pending), center, f, tick(f)));
+            fwd.push(data, |f| {
+                if has_rx {
+                    rxs.block(i as u8, Stream::Raw(&pending), center, f, tick(f));
+                }
+                if narrow {
+                    views.narrow_block(i as u8, f, center, tick0 + 2 * r * (start + f.block * RX_L as u64));
+                }
+            });
             // (While transmitting the blankers hold: their mean stays at the receive level.)
             let hold = rxs.mute;
             for c in &mut w.nb {
@@ -473,26 +481,12 @@ impl Windows {
                     }
                 });
             }
-        }
-        // Views zoomed in on it: their finer spectra, from a front end of the window's own.
-        if views.narrow_on(i as u8) {
-            let center = self.w[i].center;
-            let r = 50 * epoch.cfg.r2 as u64;
-            let tick0 = epoch.tick;
-            let w = &mut self.w[i];
-            if w.nfwd.is_none() || w.nfwd_next != first {
-                w.nfwd = Some(crate::narrow::front_end());
-                w.nfwd_start = first;
-                views.narrow_restart(i as u8);
-            }
-            w.nfwd_next = first + data.len() as u64;
-            let start = w.nfwd_start;
-            w.nfwd.as_mut().unwrap().push(data, |f| views.narrow_block(i as u8, f, center, tick0 + 2 * r * (start + f.block * RX_L as u64)));
         } else {
-            self.w[i].nfwd = None;
+            self.w[i].fwd = None;
+            self.w[i].nb.clear();
         }
-        // Views: overlapping 16k FFTs, only while a view uses the window.
-        if !self.w[i].users.iter().any(|u| matches!(u, User::View(_))) {
+        // Views: overlapping 16k FFTs, only while a view takes them (not one zoomed in: it has its finer spectrum).
+        if !views.plain_on(i as u8) {
             self.w[i].ring.clear();
             return;
         }
@@ -636,6 +630,60 @@ mod tests {
     fn windows() -> Windows {
         let (tx, _rx) = crossbeam_channel::unbounded();
         Windows::new(tx, 0.0)
+    }
+
+    /// A view zoomed in on a window: its finer spectrum the same, bit for bit, whether receivers on the window share
+    /// its front end or there are none; the 16k FFTs not run for it (it doesn't take them), and the front end kept for
+    /// it when the receivers leave.
+    #[test]
+    fn a_finer_spectrum_is_the_same_with_receivers_sharing_its_front_end() {
+        use crate::{AudioSink, ReceiverSpec, ViewSink, ViewSpec};
+        use dsp::demod::{AgcSpeed, Mode};
+        let run = |with_rx: bool| -> Vec<f32> {
+            let mut w = windows();
+            let mut views = Views::default();
+            let mut rxs = Receivers::default();
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let sink = ViewSink::new(notify.clone());
+            views.set(1, ViewSpec { center_hz: 7.1e6, span_hz: 24e3, width_px: 800, line_rate: 10, peak: false, allow_ddc: true }, sink.clone());
+            w.place(&mut views, &mut rxs);
+            if with_rx {
+                for (id, hz) in [(2, 7.1e6), (3, 7.105e6)] {
+                    let (low_hz, high_hz) = Mode::Lsb.default_passband();
+                    let s = ReceiverSpec {
+                        freq_hz: hz, mode: Mode::Lsb, low_hz, high_hz, cw_pitch_hz: 600.0, agc: AgcSpeed::Medium,
+                        agc_tuning: Default::default(), eq_on: false, eq_graphic: false, eq: vec![], gain_db: 0.0,
+                        rate: 48_000, nr: None, raw: false, squelch: None, squelch_hang_s: 0.5, nb: None, notches: vec![],
+                        anf: false, apf: None, sam_sideband: 0, binaural: false, ctcss_hz: 0.0, cw_decode: false,
+                    };
+                    rxs.set(id, s, AudioSink::new(notify.clone()));
+                    w.place(&mut views, &mut rxs);
+                }
+            }
+            let i = w.info().iter().find(|x| x.tuning).expect("a window").index;
+            assert_eq!(w.info().iter().filter(|x| x.tuning).count(), 1, "one window for all");
+            w.marker(i, &mut views);
+            let e = Epoch { ddc: i, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 };
+            let data: Vec<Complex32> = (0..400_000)
+                .map(|n| Complex32::from_polar(0.01, n as f32 * 0.0123) + Complex32::new(((n as u64 * 7919) % 211) as f32 * 1e-5, ((n as u64 * 104_729) % 197) as f32 * 1e-5))
+                .collect();
+            for (k, c) in data.chunks(630).enumerate() {
+                w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs);
+            }
+            assert!(views.narrow_on(i) && !views.plain_on(i));
+            assert!(w.w[i as usize].ring.is_empty(), "no 16k FFTs for a view that doesn't take them");
+            if with_rx {
+                rxs.remove(2);
+                rxs.remove(3);
+                w.place(&mut views, &mut rxs);
+                assert!(w.w[i as usize].fwd.is_some(), "kept for the finer spectrum");
+            }
+            views.emit_due(Instant::now() + Duration::from_secs(5), 0, &w);
+            let l = sink.line.lock().take().expect("a line");
+            assert!(l.frames > 0);
+            l.db.clone()
+        };
+        assert_eq!(run(false), run(true));
     }
 
     /// Every DDC in use; one receiver moves under another's window, and a receiver that had none gets the DDC it

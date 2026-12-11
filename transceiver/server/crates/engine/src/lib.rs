@@ -636,3 +636,149 @@ fn rx_loop(
     let _ = writes.send((0x38, 0));
     drop(writes);
 }
+
+/// The receive path's cost, measured: run by hand (`cargo test --release -p engine bench -- --ignored --nocapture`;
+/// `BENCH_SECS` for longer, to profile it).
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use dsp::demod::AgcSpeed;
+    use hl2::proto::DdcCfg;
+
+    fn rx(freq_hz: f64, mode: Mode) -> ReceiverSpec {
+        let (low_hz, high_hz) = mode.default_passband();
+        ReceiverSpec {
+            freq_hz,
+            mode,
+            low_hz,
+            high_hz,
+            cw_pitch_hz: 600.0,
+            agc: AgcSpeed::Medium,
+            agc_tuning: Default::default(),
+            eq_on: false,
+            eq_graphic: false,
+            eq: vec![],
+            gain_db: 0.0,
+            rate: 48_000,
+            nr: None,
+            raw: false,
+            squelch: None,
+            squelch_hang_s: 0.5,
+            nb: None,
+            notches: vec![],
+            anf: false,
+            apf: None,
+            sam_sideband: 0,
+            binaural: false,
+            ctcss_hz: 0.0,
+            cw_decode: false,
+        }
+    }
+
+    /// As the radio's thread runs it, with a full-band view (snapshots, 100/s), a 192 kHz view and a 24 kHz one (the
+    /// finer spectrum), and six receivers on two DDC windows; the audio taken away as a session would.
+    #[test]
+    #[ignore]
+    fn rx_path() {
+        dsp::flush_denormals();
+        let secs: usize = std::env::var("BENCH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let (wtx, _wrx) = unbounded::<Write>();
+        let mut d = Dsp {
+            snap: dsp::snapshot::SnapshotSpectrum::new(),
+            snap_power: vec![0.0; dsp::snapshot::BINS],
+            views: views::Views::default(),
+            rxs: receivers::Receivers::default(),
+            windows: windows::Windows::new(wtx, 0.0),
+            last_snapshot_tick: 0,
+            snapshots: 0,
+            peak: 0,
+            clips: 0,
+            clips_total: 0,
+            last_clip_total: None,
+            last_window: None,
+            block: agc::Block::default(),
+            recycle: None,
+            ticks: Default::default(),
+            last_iq: Instant::now(),
+        };
+        d.rxs.level_db = receivers::LEVEL_DBM_REF;
+        let notify = Arc::new(Notify::new());
+        let view = |c: f64, span: f64| ViewSpec { center_hz: c, span_hz: span, width_px: 1600, line_rate: 25, peak: false, allow_ddc: true };
+        let vsinks: Vec<_> = (0..3).map(|_| ViewSink::new(notify.clone())).collect();
+        d.views.set(1, view(27.5e6, 55e6), vsinks[0].clone());
+        d.views.set(2, view(14.2e6, 192e3), vsinks[1].clone());
+        d.views.set(3, view(7.1e6, 24e3), vsinks[2].clone());
+        d.windows.place(&mut d.views, &mut d.rxs);
+        let specs = [rx(14.2e6, Mode::Usb), rx(14.074e6, Mode::Usb), rx(14.06e6, Mode::Cwu), rx(7.1e6, Mode::Lsb), rx(7.2e6, Mode::Am), rx(7.15e6, Mode::Fm)];
+        let sinks: Vec<_> = specs.iter().map(|_| AudioSink::new(notify.clone())).collect();
+        for (i, (s, k)) in specs.iter().zip(&sinks).enumerate() {
+            d.rxs.set(10 + i as u32, s.clone(), k.clone());
+            d.windows.place(&mut d.views, &mut d.rxs);
+        }
+        let active: Vec<u8> = d.windows.info().iter().filter(|w| w.tuning).map(|w| w.index).collect();
+        for &w in &active {
+            d.windows.marker(w, &mut d.views);
+        }
+        assert_eq!(active.len(), 2, "{:?}", d.windows.info());
+        // A second of noise with carriers, for every window (the same samples each second).
+        let mut seed = 1u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 - 0.5
+        };
+        let data: Vec<Complex32> = (0..768_000)
+            .map(|n| {
+                let t = n as f32 / 768e3;
+                let tone = |hz: f32, a: f32| Complex32::from_polar(a, std::f32::consts::TAU * hz * t);
+                Complex32::new(rnd(), rnd()) * 1e-3 + tone(1_000.0, 1e-2) + tone(-126_000.0, 3e-3) + tone(50_000.0, 1e-3)
+            })
+            .collect();
+        let snap: Vec<i16> = (0..hl2::stream::SNAP_SAMPLES).map(|n| (rnd() * 40.0 + 300.0 * (n as f32 * 0.37).sin()) as i16).collect();
+        let epochs: Vec<Epoch> = active.iter().map(|&w| Epoch { ddc: w, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 }).collect();
+        const CHUNK: usize = 630; // (about a datagram's worth)
+        let t0 = Instant::now();
+        let (mut t_snap, mut t_iq, mut t_emit) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let mut first = 0u64;
+        let mut frames = 0usize;
+        for s in 0..secs {
+            // 10 ms at a time: each window's samples, a snapshot, the views' lines due, the audio taken.
+            for k in 0..100 {
+                let a = Instant::now();
+                for e in &epochs {
+                    for (j, c) in data[k * 7680..(k + 1) * 7680].chunks(CHUNK).enumerate() {
+                        d.iq(e, first + (j * CHUNK) as u64, c);
+                    }
+                }
+                first += 7680;
+                let b = Instant::now();
+                let mut samples = Box::new([0i16; hl2::stream::SNAP_SAMPLES]);
+                samples.copy_from_slice(&snap);
+                d.snapshot(Snapshot { tick: (s * 100 + k) as u64 * 768_000, samples });
+                let c = Instant::now();
+                d.views.emit_due(t0 + Duration::from_millis((s * 1000 + k * 10) as u64), 0, &d.windows);
+                for v in &vsinks {
+                    v.line.lock().take();
+                }
+                for k in &sinks {
+                    frames += k.frames.lock().drain(..).count();
+                }
+                let e = Instant::now();
+                t_iq += b - a;
+                t_snap += c - b;
+                t_emit += e - c;
+            }
+        }
+        let all = t0.elapsed().as_secs_f64();
+        let pct = |t: Duration| 100.0 * t.as_secs_f64() / secs as f64;
+        println!(
+            "rx path: {:.1} % of a core ({secs} s of data in {all:.2} s): DDC windows and receivers {:.1} %, snapshots {:.1} %, view lines {:.1} %; {frames} audio frames",
+            100.0 * all / secs as f64,
+            pct(t_iq),
+            pct(t_snap),
+            pct(t_emit)
+        );
+        assert_eq!(frames, specs.len() * 50 * secs, "every receiver's audio, every 20 ms");
+    }
+}

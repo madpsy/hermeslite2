@@ -166,6 +166,11 @@ impl Views {
         self.map.values().any(|v| v.narrow.as_ref().is_some_and(|n| n.window == w))
     }
 
+    /// Whether any view on DDC `w` takes its own spectrum (the 16k FFTs; not one zoomed in, with a finer one).
+    pub(crate) fn plain_on(&self, w: u8) -> bool {
+        self.map.values().any(|v| v.src == Src::Ddc(w) && v.narrow.is_none())
+    }
+
     /// The DDC's front end started again: the finer spectra on it too.
     pub(crate) fn narrow_restart(&mut self, w: u8) {
         for n in self.map.values_mut().filter_map(|v| v.narrow.as_mut()).filter(|n| n.window == w) {

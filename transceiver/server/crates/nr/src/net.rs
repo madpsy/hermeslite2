@@ -6,13 +6,26 @@
 //! is inverted, windowed again and overlap-added (normalised by the summed squared window).
 //!
 //! Layers whose weights are shared by all bands run row by row over every band at once, so each weight row is
-//! read once per hop rather than once per band.
+//! read once per hop rather than once per band; two rows and four bands at a time (`matmul`), so each value loaded
+//! serves two to four multiply-adds.
+//!
+//! Built twice on x86-64: for the baseline (SSE2) and for AVX2 with FMA, chosen at run time; on aarch64 NEON (with
+//! FMA) is always there. `F`: multiply-adds fused.
 
 use crate::model::{Linear, Lstm, MaskMode, Model, Norm};
 
+/// Multiply-adds fused where the CPU has them (the build says: `FMA`, or the AVX2 build).
+const FMA: bool = cfg!(any(target_arch = "aarch64", target_feature = "fma"));
+
+/// a·b + c: one rounding with `F`, two without.
+#[inline(always)]
+fn madd<const F: bool>(a: f32, b: f32, c: f32) -> f32 {
+    if F { a.mul_add(b, c) } else { a * b + c }
+}
+
 /// A dot product with 16 independent sums (vectorises; the order differs from a plain loop by rounding only).
-#[inline]
-pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
+#[inline(always)]
+pub(crate) fn dot<const F: bool>(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
     let mut acc = [0.0f32; 16];
     let ca = a.chunks_exact(16);
@@ -20,12 +33,12 @@ pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     let (ra, rb) = (ca.remainder(), cb.remainder());
     for (x, y) in ca.zip(cb) {
         for i in 0..16 {
-            acc[i] += x[i] * y[i];
+            acc[i] = madd::<F>(x[i], y[i], acc[i]);
         }
     }
     let mut s = 0.0;
     for (x, y) in ra.iter().zip(rb) {
-        s += x * y;
+        s = madd::<F>(*x, *y, s);
     }
     let mut t = [0.0f32; 4];
     for i in 0..4 {
@@ -34,6 +47,7 @@ pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     (t[0] + t[1]) + (t[2] + t[3]) + s
 }
 
+#[inline(always)]
 fn layer_norm(x: &[f32], n: &Norm, eps: f32, out: &mut [f32]) {
     let len = x.len() as f32;
     let mean = x.iter().sum::<f32>() / len;
@@ -49,32 +63,122 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
+/// eˣ, to about 1e-7 relative, branch free (so a loop of it vectorises, where the library's `exp` is a call per
+/// value): x = n·ln 2 + r, |r| ≤ ln 2 / 2, eʳ by Cephes' polynomial, 2ⁿ made in the exponent bits. x is held to
+/// [−87, 88] (beyond, e⁻⁸⁷ ≈ 1.6e−38 and e⁸⁸ ≈ 1.7e38 stand in: what the LSTM's gates make of them is 0 and 1).
+#[inline(always)]
+fn exp_v<const F: bool>(x: f32) -> f32 {
+    const ROUND: f32 = 12_582_912.0; // 1.5·2²³: adding it rounds to an integer
+    let x = x.clamp(-87.0, 88.0);
+    let t = madd::<F>(x, std::f32::consts::LOG2_E, ROUND);
+    let n = t - ROUND;
+    let r = madd::<F>(n, -0.693_359_4, x);
+    let r = madd::<F>(n, 2.121_944_4e-4, r);
+    let mut p = 1.987_569_1e-4f32;
+    p = madd::<F>(p, r, 1.398_199_9e-3);
+    p = madd::<F>(p, r, 8.333_452e-3);
+    p = madd::<F>(p, r, 4.166_579_6e-2);
+    p = madd::<F>(p, r, 0.166_666_65);
+    p = madd::<F>(p, r, 0.5);
+    let e = madd::<F>(p, r * r, r + 1.0);
+    // (n from t's mantissa: t = 1.5·2²³ + n exactly)
+    let n = (t.to_bits() as i32).wrapping_sub(ROUND.to_bits() as i32);
+    e * f32::from_bits(((n + 127) as u32) << 23)
+}
+
+#[inline(always)]
+fn sigmoid_v<const F: bool>(x: f32) -> f32 {
+    1.0 / (1.0 + exp_v::<F>(-x))
+}
+
+/// tanh x = 2·σ(2x) − 1 (to about 1e-7, absolute).
+#[inline(always)]
+fn tanh_v<const F: bool>(x: f32) -> f32 {
+    2.0 / (1.0 + exp_v::<F>(-2.0 * x)) - 1.0
+}
+
 /// The LSTM's pointwise step from pre-activations `g` [4·h] (input, forget, cell, output).
-#[inline]
-fn lstm_cell(g: &[f32], h: &mut [f32], c: &mut [f32]) {
+#[inline(always)]
+fn lstm_cell<const F: bool>(g: &[f32], h: &mut [f32], c: &mut [f32]) {
     let n = h.len();
-    for i in 0..n {
-        let ig = sigmoid(g[i]);
-        let fg = sigmoid(g[n + i]);
-        let cg = g[2 * n + i].tanh();
-        let og = sigmoid(g[3 * n + i]);
-        c[i] = fg * c[i] + ig * cg;
-        h[i] = og * c[i].tanh();
+    let (gi, g) = g.split_at(n);
+    let (gf, g) = g.split_at(n);
+    let (gc, go) = g.split_at(n);
+    for (((((h, c), &i), &f), &cc), &o) in h.iter_mut().zip(c.iter_mut()).zip(gi).zip(gf).zip(gc).zip(&go[..n]) {
+        let (ig, fg, cg, og) = (sigmoid_v::<F>(i), sigmoid_v::<F>(f), tanh_v::<F>(cc), sigmoid_v::<F>(o));
+        *c = madd::<F>(fg, *c, ig * cg);
+        *h = og * tanh_v::<F>(*c);
     }
 }
 
-/// out[band][r] = W[r]·x[band] + b[r] for every band, weight row outermost. `x` is [bands × cols], `out`
-/// [bands × rows] (both flat).
-fn linear_all(l: &Linear, x: &[f32], out: &mut [f32], bands: usize) {
-    let rows = l.b.len();
-    let cols = l.cols;
-    for r in 0..rows {
-        let w = &l.w[r * cols..(r + 1) * cols];
-        let b = l.b[r];
-        for k in 0..bands {
-            out[k * rows + r] = dot(w, &x[k * cols..(k + 1) * cols]) + b;
+/// Two rows' dot products with four vectors at once: 8 lanes × 2 rows × 4 vectors of sums, so each weight loaded
+/// serves four multiply-adds and each vector's two. (Eight named sums: the compiler keeps them in registers.)
+#[inline(always)]
+fn dot2x4<const F: bool>(w0: &[f32], w1: &[f32], x: [&[f32]; 4]) -> [[f32; 4]; 2] {
+    const L: usize = 8;
+    let cols = w0.len();
+    let z = [0.0f32; L];
+    let (mut s00, mut s01, mut s02, mut s03, mut s10, mut s11, mut s12, mut s13) = (z, z, z, z, z, z, z, z);
+    let it = w0.chunks_exact(L).zip(w1.chunks_exact(L)).zip(x[0].chunks_exact(L)).zip(x[1].chunks_exact(L)).zip(x[2].chunks_exact(L)).zip(x[3].chunks_exact(L));
+    for (((((a, b), x0), x1), x2), x3) in it {
+        for l in 0..L {
+            s00[l] = madd::<F>(a[l], x0[l], s00[l]);
+            s01[l] = madd::<F>(a[l], x1[l], s01[l]);
+            s02[l] = madd::<F>(a[l], x2[l], s02[l]);
+            s03[l] = madd::<F>(a[l], x3[l], s03[l]);
+            s10[l] = madd::<F>(b[l], x0[l], s10[l]);
+            s11[l] = madd::<F>(b[l], x1[l], s11[l]);
+            s12[l] = madd::<F>(b[l], x2[l], s12[l]);
+            s13[l] = madd::<F>(b[l], x3[l], s13[l]);
         }
     }
+    let sum = |a: [f32; L]| ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]));
+    let mut out = [[sum(s00), sum(s01), sum(s02), sum(s03)], [sum(s10), sum(s11), sum(s12), sum(s13)]];
+    for t in cols - cols % L..cols {
+        for q in 0..4 {
+            out[0][q] = madd::<F>(w0[t], x[q][t], out[0][q]);
+            out[1][q] = madd::<F>(w1[t], x[q][t], out[1][q]);
+        }
+    }
+    out
+}
+
+/// out[k·os + r] = W[r]·x[k·xs ..][..cols] + b[r], for every row r of W ([rows × cols], rows = b.len()) and every band k.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn matmul<const F: bool>(w: &[f32], b: &[f32], cols: usize, x: &[f32], xs: usize, bands: usize, out: &mut [f32], os: usize) {
+    let rows = b.len();
+    let xk = |k: usize| &x[k * xs..k * xs + cols];
+    let mut r = 0;
+    while r + 2 <= rows {
+        let (w0, w1) = (&w[r * cols..(r + 1) * cols], &w[(r + 1) * cols..(r + 2) * cols]);
+        let mut k = 0;
+        while k + 4 <= bands {
+            let s = dot2x4::<F>(w0, w1, [xk(k), xk(k + 1), xk(k + 2), xk(k + 3)]);
+            for j in 0..4 {
+                out[(k + j) * os + r] = s[0][j] + b[r];
+                out[(k + j) * os + r + 1] = s[1][j] + b[r + 1];
+            }
+            k += 4;
+        }
+        for k in k..bands {
+            out[k * os + r] = dot::<F>(w0, xk(k)) + b[r];
+            out[k * os + r + 1] = dot::<F>(w1, xk(k)) + b[r + 1];
+        }
+        r += 2;
+    }
+    if r < rows {
+        let w0 = &w[r * cols..(r + 1) * cols];
+        for k in 0..bands {
+            out[k * os + r] = dot::<F>(w0, xk(k)) + b[r];
+        }
+    }
+}
+
+/// out[band][r] = W[r]·x[band] + b[r] for every band. `x` is [bands × cols], `out` [bands × rows] (both flat).
+#[inline(always)]
+fn linear_all<const F: bool>(l: &Linear, x: &[f32], out: &mut [f32], bands: usize) {
+    matmul::<F>(&l.w, &l.b, l.cols, x, l.cols, bands, out, l.b.len());
 }
 
 pub struct Net {
@@ -98,6 +202,8 @@ pub struct Net {
     out: Vec<f32>,
     proj: Vec<f32>,
     frame: Vec<f32>,
+    /// [bands × 2·hidden]: each band's normalised input and its time LSTM's state, side by side.
+    cat: Vec<f32>,
 }
 
 impl Net {
@@ -121,6 +227,7 @@ impl Net {
             out: z(bh),
             proj: z(bh.max(4 * m.widths.iter().copied().max().unwrap_or(1) * 2)),
             frame: z(m.n_fft),
+            cat: z(2 * bh),
         }
     }
 
@@ -136,6 +243,22 @@ impl Net {
 
     /// One hop. With `enabled` false the network is skipped (its state kept) and the output is the input, delayed.
     pub fn process(&mut self, m: &Model, enabled: bool, hop_in: &[f32], hop_out: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        if !FMA && std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+            // SAFETY: the CPU has both.
+            return unsafe { self.process_avx2(m, enabled, hop_in, hop_out) };
+        }
+        self.process_with::<FMA>(m, enabled, hop_in, hop_out)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn process_avx2(&mut self, m: &Model, enabled: bool, hop_in: &[f32], hop_out: &mut [f32]) {
+        self.process_with::<true>(m, enabled, hop_in, hop_out)
+    }
+
+    #[inline(always)]
+    fn process_with<const F: bool>(&mut self, m: &Model, enabled: bool, hop_in: &[f32], hop_out: &mut [f32]) {
         let (n, hop) = (m.n_fft, m.hop);
         self.input.copy_within(hop.., 0);
         self.input[n - hop..].copy_from_slice(hop_in);
@@ -144,24 +267,28 @@ impl Net {
             *x = self.input[j] * m.window[j];
         }
         for k in 0..m.bins {
-            self.re[k] = dot(&self.frame, &m.cos[k * n..(k + 1) * n]);
-            self.im[k] = -dot(&self.frame, &m.sin[k * n..(k + 1) * n]);
+            self.re[k] = dot::<F>(&self.frame, &m.cos[k * n..(k + 1) * n]);
+            self.im[k] = -dot::<F>(&self.frame, &m.sin[k * n..(k + 1) * n]);
         }
         if enabled {
-            self.network(m);
+            self.network::<F>(m);
         } else {
             self.ere.copy_from_slice(&self.re);
             self.eim.copy_from_slice(&self.im);
             self.gains.fill(1.0);
         }
-        // Synthesis: the real inverse DFT of the half spectrum, windowed.
+        // Synthesis: the real inverse DFT of the half spectrum, windowed. (Bin by bin over every output sample, so
+        // it vectorises: each sample's sum is still over the bins in order, the same as sample by sample.)
         let last = m.bins - 1;
-        for j in 0..n {
-            let mut v = 0.0f32;
-            for k in 1..last {
-                v += self.ere[k] * m.cos[k * n + j] - self.eim[k] * m.sin[k * n + j];
+        self.frame.fill(0.0);
+        for k in 1..last {
+            let (er, ei) = (self.ere[k], self.eim[k]);
+            for ((v, &c), &s) in self.frame.iter_mut().zip(&m.cos[k * n..(k + 1) * n]).zip(&m.sin[k * n..(k + 1) * n]) {
+                *v += er * c - ei * s;
             }
-            let v = self.ere[0] + 2.0 * v + (self.ere[last] * m.cos[last * n + j] - self.eim[last] * m.sin[last * n + j]);
+        }
+        for j in 0..n {
+            let v = self.ere[0] + 2.0 * self.frame[j] + (self.ere[last] * m.cos[last * n + j] - self.eim[last] * m.sin[last * n + j]);
             self.frame[j] = v / n as f32 * m.window[j];
         }
         for j in 0..n {
@@ -177,7 +304,8 @@ impl Net {
         self.ola_norm[n - hop..].fill(0.0);
     }
 
-    fn network(&mut self, m: &Model) {
+    #[inline(always)]
+    fn network<const F: bool>(&mut self, m: &Model) {
         let h = m.hidden;
         let bands = m.bands();
         // Encoders: per band, its bins' real parts then imaginary parts.
@@ -189,7 +317,7 @@ impl Net {
             feat[..w].copy_from_slice(&self.re[off..off + w]);
             feat[w..2 * w].copy_from_slice(&self.im[off..off + w]);
             for r in 0..h {
-                tmp[r] = dot(&lin.w[r * 2 * w..(r + 1) * 2 * w], &feat[..2 * w]) + lin.b[r];
+                tmp[r] = dot::<F>(&lin.w[r * 2 * w..(r + 1) * 2 * w], &feat[..2 * w]) + lin.b[r];
             }
             layer_norm(&tmp[..h], norm, m.eps, &mut self.enc[b * h..(b + 1) * h]);
             off += w;
@@ -202,17 +330,16 @@ impl Net {
             let l = &blk.time_lstm;
             let g4 = 4 * h;
             let (th, tc) = (&mut self.th[k], &mut self.tc[k]);
-            for r in 0..g4 {
-                let wi = &l.w_ih[r * h..(r + 1) * h];
-                let wh = &l.w_hh[r * h..(r + 1) * h];
-                for b in 0..bands {
-                    self.gates[b * g4 + r] = l.b[r] + dot(wi, &self.norm[b * h..(b + 1) * h]) + dot(wh, &th[b * h..(b + 1) * h]);
-                }
-            }
+            // (W_ih·x + W_hh·h as one product: [W_ih | W_hh]·[x | h])
             for b in 0..bands {
-                lstm_cell(&self.gates[b * g4..(b + 1) * g4], &mut th[b * h..(b + 1) * h], &mut tc[b * h..(b + 1) * h]);
+                self.cat[2 * b * h..(2 * b + 1) * h].copy_from_slice(&self.norm[b * h..(b + 1) * h]);
+                self.cat[(2 * b + 1) * h..(2 * b + 2) * h].copy_from_slice(&th[b * h..(b + 1) * h]);
             }
-            linear_all(&blk.time_proj, th, &mut self.proj, bands);
+            matmul::<F>(&l.w_cat, &l.b, 2 * h, &self.cat, 2 * h, bands, &mut self.gates, g4);
+            for b in 0..bands {
+                lstm_cell::<F>(&self.gates[b * g4..(b + 1) * g4], &mut th[b * h..(b + 1) * h], &mut tc[b * h..(b + 1) * h]);
+            }
+            linear_all::<F>(&blk.time_proj, th, &mut self.proj, bands);
             for (e, p) in self.enc.iter_mut().zip(&self.proj[..bands * h]) {
                 *e += p;
             }
@@ -221,10 +348,8 @@ impl Net {
                 layer_norm(&self.enc[b * h..(b + 1) * h], &blk.band_norm, m.eps, &mut self.norm[b * h..(b + 1) * h]);
             }
             let hb = h / 2;
-            for (dir, l) in [(0, &blk.band_fwd), (1, &blk.band_rev)] {
-                band_lstm(l, &self.norm, &mut self.gates, &mut self.out, bands, h, hb, dir == 1);
-            }
-            linear_all(&blk.band_proj, &self.out, &mut self.proj, bands);
+            band_lstm::<F>(&blk.band_fwd, &blk.band_rev, &self.norm, &mut self.gates, &mut self.out, bands, h, hb);
+            linear_all::<F>(&blk.band_proj, &self.out, &mut self.proj, bands);
             for (e, p) in self.enc.iter_mut().zip(&self.proj[..bands * h]) {
                 *e += p;
             }
@@ -237,7 +362,7 @@ impl Net {
             layer_norm(&self.enc[b * h..(b + 1) * h], norm, m.eps, &mut nb[..h]);
             let p = &mut self.proj[..4 * w];
             for r in 0..4 * w {
-                p[r] = dot(&lin.w[r * h..(r + 1) * h], &nb[..h]) + lin.b[r];
+                p[r] = dot::<F>(&lin.w[r * h..(r + 1) * h], &nb[..h]) + lin.b[r];
             }
             for i in 0..w {
                 let raw_re = p[i] * sigmoid(p[2 * w + i]) + 1.0;
@@ -259,28 +384,29 @@ impl Net {
     }
 }
 
-/// One direction of the band LSTM: input pre-activations for every band at once (row outermost), then the
-/// recurrence over bands. Writes the hidden state into `out[band][dir·hb ..]` (forward then reverse halves).
+/// The band LSTM, both directions: input pre-activations for every band at once (row outermost), then the two
+/// recurrences over the bands stepped together (each waits on its own last step: two at once keep the CPU busy).
+/// Writes each band's hidden state into `out[band]`: the forward half, then the reverse. `gates` holds both
+/// directions' pre-activations ([2 × bands × 4·hb]).
 #[allow(clippy::too_many_arguments)]
-fn band_lstm(l: &Lstm, x: &[f32], gates: &mut [f32], out: &mut [f32], bands: usize, h: usize, hb: usize, reverse: bool) {
+#[inline(always)]
+fn band_lstm<const F: bool>(fwd: &Lstm, rev: &Lstm, x: &[f32], gates: &mut [f32], out: &mut [f32], bands: usize, h: usize, hb: usize) {
     let g4 = 4 * hb;
-    debug_assert_eq!(l.input, h);
-    for r in 0..g4 {
-        let wi = &l.w_ih[r * h..(r + 1) * h];
-        for b in 0..bands {
-            gates[b * g4 + r] = l.b[r] + dot(wi, &x[b * h..(b + 1) * h]);
-        }
-    }
-    let mut hs = [0.0f32; 48];
-    let mut cs = [0.0f32; 48];
-    let mut g = [0.0f32; 4 * 48];
-    let order: Box<dyn Iterator<Item = usize>> = if reverse { Box::new((0..bands).rev()) } else { Box::new(0..bands) };
-    for b in order {
+    debug_assert!(fwd.input == h && rev.input == h);
+    let (gf, gr) = gates.split_at_mut(bands * g4);
+    matmul::<F>(&fwd.w_ih, &fwd.b, h, x, h, bands, gf, g4);
+    matmul::<F>(&rev.w_ih, &rev.b, h, x, h, bands, gr, g4);
+    let (mut hf, mut cf, mut hr, mut cr) = ([0.0f32; 48], [0.0f32; 48], [0.0f32; 48], [0.0f32; 48]);
+    let (mut g1, mut g2) = ([0.0f32; 4 * 48], [0.0f32; 4 * 48]);
+    for i in 0..bands {
+        let (bf, br) = (i, bands - 1 - i);
         for r in 0..g4 {
-            g[r] = gates[b * g4 + r] + dot(&l.w_hh[r * hb..(r + 1) * hb], &hs[..hb]);
+            g1[r] = gf[bf * g4 + r] + dot::<F>(&fwd.w_hh[r * hb..(r + 1) * hb], &hf[..hb]);
+            g2[r] = gr[br * g4 + r] + dot::<F>(&rev.w_hh[r * hb..(r + 1) * hb], &hr[..hb]);
         }
-        lstm_cell(&g[..g4], &mut hs[..hb], &mut cs[..hb]);
-        let o = b * h + if reverse { hb } else { 0 };
-        out[o..o + hb].copy_from_slice(&hs[..hb]);
+        lstm_cell::<F>(&g1[..g4], &mut hf[..hb], &mut cf[..hb]);
+        lstm_cell::<F>(&g2[..g4], &mut hr[..hb], &mut cr[..hb]);
+        out[bf * h..bf * h + hb].copy_from_slice(&hf[..hb]);
+        out[br * h + hb..br * h + 2 * hb].copy_from_slice(&hr[..hb]);
     }
 }

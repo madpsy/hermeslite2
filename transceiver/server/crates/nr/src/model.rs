@@ -8,6 +8,9 @@ pub(crate) struct Lstm {
     /// bias_ih + bias_hh
     pub b: Vec<f32>,
     pub input: usize,
+    /// [4·hidden × (input + hidden)]: each row its w_ih row then its w_hh row (one pass over [x | h] for a step whose
+    /// input is all there at once: the time LSTM's).
+    pub w_cat: Vec<f32>,
 }
 
 pub(crate) struct Linear {
@@ -88,7 +91,8 @@ impl Reader<'_> {
         let b_ih = self.vec(4 * hidden)?;
         let b_hh = self.vec(4 * hidden)?;
         let b = b_ih.iter().zip(&b_hh).map(|(a, b)| a + b).collect();
-        Ok(Lstm { w_ih, w_hh, b, input })
+        let w_cat = (0..4 * hidden).flat_map(|r| w_ih[r * input..(r + 1) * input].iter().chain(&w_hh[r * hidden..(r + 1) * hidden]).copied()).collect();
+        Ok(Lstm { w_ih, w_hh, b, input, w_cat })
     }
 }
 

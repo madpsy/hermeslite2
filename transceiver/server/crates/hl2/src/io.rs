@@ -143,11 +143,14 @@ pub struct Stream {
     sock: UdpSocket,
     radio: Ipv4Addr,
     buf: Box<[u8; 2048]>,
+    /// The read timeout the socket has (set only when it changes: a system call each time, and recv runs once per
+    /// datagram, thousands a second).
+    timeout: Option<Duration>,
 }
 
 impl Stream {
     pub fn new(radio: Ipv4Addr) -> io::Result<Stream> {
-        Ok(Stream { sock: udp(8 << 20)?, radio, buf: Box::new([0u8; 2048]) })
+        Ok(Stream { sock: udp(8 << 20)?, radio, buf: Box::new([0u8; 2048]), timeout: None })
     }
 
     /// A second handle on the same socket, for the thread that sends keepalives.
@@ -156,7 +159,10 @@ impl Stream {
     }
 
     pub fn recv(&mut self, timeout: Duration) -> io::Result<Option<Packet<'_>>> {
-        self.sock.set_read_timeout(Some(timeout))?;
+        if self.timeout != Some(timeout) {
+            self.sock.set_read_timeout(Some(timeout))?;
+            self.timeout = Some(timeout);
+        }
         let (n, from) = match self.sock.recv_from(&mut self.buf[..]) {
             Ok(x) => x,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(None),
