@@ -1,5 +1,5 @@
 // A receiver's Decode button (its strip in the main window, and its own window's bar): with no decoder, a menu
-// (FT8, FT4 or WSPR where it is, or on a band's usual dial: USB, set for it; CW where it is); with one, its name, lit:
+// (FT8, FT4 or WSPR where it is, or on a band's usual dial: USB, set for it; CW or RTTY where it is); with one, its name, lit:
 // its window, and beside it ▾, the same menu: another decoder in its place, or Stop.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -72,7 +72,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
           </button>
         </span>
       ) : (
-        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, WSPR, CW`} onClick={() => setMenu(!menu)}>
+        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, WSPR, CW, RTTY`} onClick={() => setMenu(!menu)}>
           Decode{letter ? ` ${letter}` : ''}
         </button>
       )}
@@ -108,6 +108,9 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
           <div className="dec-menu-row">
             <button className={on('cw')} role="menuitem" title="Read CW where this receiver is (in CW, a station on frequency is heard at the pitch)" onClick={() => go('cw')}>
               CW here
+            </button>
+            <button className={on('rtty')} role="menuitem" title="Read and send RTTY where this receiver is (45.45 baud, 170 Hz shift; USB, the mark the higher tone)" onClick={() => go('rtty')}>
+              RTTY here
             </button>
           </div>
           {spec && (

@@ -60,6 +60,8 @@ pub const GRACE: Duration = Duration::from_secs(10);
 
 pub struct CatHub {
     inner: Mutex<(Option<Target>, u32)>,
+    /// The browsers whose CAT is on (serving or not): only a browser's turning it on takes it from another.
+    on: Mutex<std::collections::HashSet<u64>>,
     serving: watch::Sender<Serving>,
     /// Programs holding PTT on now.
     held: std::sync::atomic::AtomicUsize,
@@ -80,6 +82,7 @@ impl Default for CatHub {
     fn default() -> Self {
         CatHub {
             inner: Mutex::new((None, 0)),
+            on: Default::default(),
             serving: watch::channel(Serving::Off).0,
             held: Default::default(),
             changes: watch::channel(None).0,
@@ -154,16 +157,24 @@ impl CatHub {
         self.tx_audio.lock().get(&user).is_some_and(|t| t.send(samples).is_ok())
     }
 
-    /// A browser's state: `on` makes it the one serving CAT (in place of any other), off stops it serving.
+    /// A browser's state: turning CAT on makes it the one serving CAT (in place of any other), off stops it serving.
+    /// A browser that has had it on all along serves only if nobody does: two browsers of one session both have CAT
+    /// on (it's the session's setting), and each update of theirs taking it from the other would swap it back and
+    /// forth (and give programs the other's frequency).
     pub fn update(&self, client: u64, user: &str, state: pb::CatState, tx: &mpsc::UnboundedSender<pb::CatCommand>) {
         let mut g = self.inner.lock();
         let mine = g.0.as_ref().is_some_and(|t| t.client == client);
         if !state.on {
+            self.on.lock().remove(&client);
             if mine {
                 g.0 = None;
                 self.changes.send_replace(None);
                 self.serving.send_replace(Serving::Off);
             }
+            return;
+        }
+        let turned_on = self.on.lock().insert(client);
+        if !mine && g.0.is_some() && !turned_on {
             return;
         }
         self.changes.send_replace(Some(state.clone()));
@@ -196,6 +207,7 @@ impl CatHub {
     /// The browser's session ended.
     pub fn gone(&self, client: u64) {
         self.engines.lock().remove(&client);
+        self.on.lock().remove(&client);
         let mut g = self.inner.lock();
         if g.0.as_ref().is_some_and(|t| t.client == client) {
             g.0 = None;
@@ -927,6 +939,33 @@ mod tests {
         assert_eq!(hub.state().unwrap().rx_hz, 7_000_000);
         hub.gone(9);
         assert!(hub.state().is_none());
+    }
+
+    #[tokio::test]
+    async fn two_browsers_with_cat_on_dont_take_it_in_turn() {
+        // One session in two browsers: both have CAT on and send their state as it changes. The second to turn it on
+        // serves; the first's updates change nothing (not even the state programs see) until the second goes.
+        let hub = CatHub::new();
+        let (tx1, _r1) = mpsc::unbounded_channel();
+        let (tx2, _r2) = mpsc::unbounded_channel();
+        hub.update(1, "op", pb::CatState { rx_hz: 7_000_000, ..state() }, &tx1);
+        hub.update(2, "op", pb::CatState { rx_hz: 14_000_000, ..state() }, &tx2);
+        for _ in 0..5 {
+            hub.update(1, "op", pb::CatState { rx_hz: 7_000_000, ..state() }, &tx1);
+            hub.update(2, "op", pb::CatState { rx_hz: 14_000_000, ..state() }, &tx2);
+            hub.update(1, "op", pb::CatState { rx_hz: 7_000_000, ..state() }, &tx1);
+            assert_eq!(hub.state().unwrap().rx_hz, 14_000_000);
+        }
+        // Turned off and on again in the first: it takes it.
+        hub.update(1, "op", pb::CatState { on: false, ..state() }, &tx1);
+        hub.update(1, "op", pb::CatState { rx_hz: 7_000_000, ..state() }, &tx1);
+        assert_eq!(hub.state().unwrap().rx_hz, 7_000_000);
+        hub.update(2, "op", pb::CatState { rx_hz: 14_000_000, ..state() }, &tx2);
+        assert_eq!(hub.state().unwrap().rx_hz, 7_000_000);
+        // The serving one gone: the other's next update serves.
+        hub.gone(1);
+        hub.update(2, "op", pb::CatState { rx_hz: 14_000_000, ..state() }, &tx2);
+        assert_eq!(hub.state().unwrap().rx_hz, 14_000_000);
     }
 
     #[tokio::test(start_paused = true)]

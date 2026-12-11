@@ -1,0 +1,14 @@
+[package]
+name = "rttywasm"
+description = "The RTTY receiver for the browser: rtty::rx behind a C ABI, built to wasm32-unknown-unknown (web/scripts/build-rtty.mjs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rtty = { path = "../rtty" }

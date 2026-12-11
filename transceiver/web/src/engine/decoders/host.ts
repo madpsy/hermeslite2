@@ -6,11 +6,12 @@ import * as rxtap from '../rxtap';
 import { FtInstance } from './ft';
 import { WsprInstance } from './wspr';
 import { CwInstance } from './cw';
+import { RttyInstance } from './rtty';
 import type { DecoderSpec } from './spec';
 
 interface Live {
   spec: DecoderSpec;
-  inst: FtInstance | WsprInstance | CwInstance;
+  inst: FtInstance | WsprInstance | CwInstance | RttyInstance;
   off: () => void;
 }
 
@@ -33,6 +34,18 @@ export function wsprInstance(rx: number): WsprInstance | undefined {
 export function cwInstance(rx: number): CwInstance | undefined {
   const i = live.get(rx)?.inst;
   return i instanceof CwInstance ? i : undefined;
+}
+
+/** The receiver's RTTY decoder, if it has one. */
+export function rttyInstance(rx: number): RttyInstance | undefined {
+  const i = live.get(rx)?.inst;
+  return i instanceof RttyInstance ? i : undefined;
+}
+
+/** What an RTTY decoder sends as (its source, its level): the page's, given by App. */
+let rttyEnv: (rx: number) => { source: () => string; levelDb: () => number } = () => ({ source: () => 'RTTY', levelDb: () => 0 });
+export function setRttyEnv(f: typeof rttyEnv): void {
+  rttyEnv = f;
 }
 
 /** Instances came or went. */
@@ -60,12 +73,19 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
         if (l.inst instanceof FtInstance && spec.kind === 'ft') l.inst.setSpec(spec);
         else if (l.inst instanceof WsprInstance && spec.kind === 'wspr') l.inst.setSpec(spec);
         else if (l.inst instanceof CwInstance && spec.kind === 'cw') l.inst.setSpec(spec);
+        else if (l.inst instanceof RttyInstance && spec.kind === 'rtty') l.inst.setSpec(spec);
         l.spec = spec;
       }
       continue;
     }
     const inst =
-      spec.kind === 'wspr' ? new WsprInstance(rx, spec, () => dial(rx)) : spec.kind === 'cw' ? new CwInstance(rx, spec, () => dial(rx)) : new FtInstance(rx, spec, () => dial(rx));
+      spec.kind === 'wspr'
+        ? new WsprInstance(rx, spec, () => dial(rx))
+        : spec.kind === 'cw'
+          ? new CwInstance(rx, spec, () => dial(rx))
+          : spec.kind === 'rtty'
+            ? new RttyInstance(rx, spec, () => dial(rx), rttyEnv(rx))
+            : new FtInstance(rx, spec, () => dial(rx));
     const off = rxtap.listen(rx, (data, channels, _rate, disc, utc) => inst.feed(data, channels, utc, disc));
     live.set(rx, { spec, inst, off });
     changed = true;

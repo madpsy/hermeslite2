@@ -14,6 +14,14 @@ import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as txctl from './txctl';
 import * as vfo from '../engine/vfo';
 import * as V from '../engine/vfos';
+import * as host from '../engine/decoders/host';
+import * as P from '../engine/prefs';
+
+// What an RTTY decoder sends as: "RTTY on B", at the level its window sets.
+host.setRttyEnv((rx) => ({
+  source: () => `RTTY on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`,
+  levelDb: () => P.get('rttyLevel'),
+}));
 
 const winId = (rx: number) => `d${rx}`;
 

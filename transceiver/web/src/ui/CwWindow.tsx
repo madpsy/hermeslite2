@@ -277,7 +277,7 @@ function Word({ w, sure, onCall }: { w: string; sure: string; onCall?: (call: st
   );
 }
 
-function Words({ text, sure, onCall }: { text: string; sure: string; onCall?: (call: string) => void }) {
+export function Words({ text, sure, onCall }: { text: string; sure: string; onCall?: (call: string) => void }) {
   const out: ReactElement[] = [];
   let at = 0;
   for (const [i, w] of text.split(' ').entries()) {

@@ -1,8 +1,8 @@
 //! The server's encoders: text in, the transmitter's waveform out (`plans/transceiver-decoders.md` section 4). The
 //! browser sends a message and a time; the signal is made here, on the radio's clock, never from the browser's audio.
 //!
-//! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (CW, RTTY) are for later; the
-//! protocol already has their shape.
+//! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (RTTY) are fed text as it's
+//! typed and make the waveform as it goes (`data.rs`).
 
 use wire::pb;
 
@@ -13,7 +13,38 @@ pub const RATE: u32 = 48_000;
 pub fn infos() -> Vec<pb::EncoderInfo> {
     let mut v: Vec<pb::EncoderInfo> = [ft::Mode::Ft8, ft::Mode::Ft4].into_iter().map(ft_info).collect();
     v.push(wspr_info());
+    v.push(rtty_info());
     v
+}
+
+/// RTTY: streamed; `audio_hz` is the mark (the higher tone, as amateurs send on USB; `reverse`: the lower). Options:
+/// baud (45.45, 50, 75), shift (170, 200, 425, 450, 850 Hz), reverse (1).
+pub fn rtty_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "rtty".into(),
+        name: "RTTY".into(),
+        shape: pb::encoder_info::Shape::Streamed as i32,
+        audio_lo_hz: RTTY_LO_HZ,
+        audio_hi_hz: RTTY_HI_HZ,
+        bandwidth_hz: 170.0,
+        options: vec!["baud".into(), "shift".into(), "reverse".into()],
+        ..Default::default()
+    }
+}
+
+/// Where RTTY's two tones may be, Hz in the passband.
+pub const RTTY_LO_HZ: f32 = 300.0;
+pub const RTTY_HI_HZ: f32 = 2_900.0;
+
+/// An RTTY transmission's settings and tones (`audio_hz` the mark): its settings and the passband it needs; or why not.
+pub fn rtty_plan<'a>(options: impl IntoIterator<Item = (&'a str, &'a str)>, audio_hz: f32) -> Result<(rtty::Settings, f32, f32), String> {
+    let s = rtty::Settings::from_options(options)?;
+    let space = s.space_hz(audio_hz as f64) as f32;
+    let (lo, hi) = (audio_hz.min(space), audio_hz.max(space));
+    if lo < RTTY_LO_HZ || hi > RTTY_HI_HZ {
+        return Err(format!("its tones ({lo:.0} and {hi:.0} Hz) must be within {RTTY_LO_HZ:.0}–{RTTY_HI_HZ:.0} Hz"));
+    }
+    Ok((s, (lo - EDGE_HZ).max(50.0), hi + EDGE_HZ))
 }
 
 /// WSPR (WSJT-X's): two-minute periods in even minutes, the signal 1 s in; the Tx frequency is the middle of its
@@ -105,6 +136,9 @@ pub struct Encoders {
 impl Encoders {
     /// What `text` would go out as, without sending it or learning anything.
     pub fn check(&self, encoder: &str, text: &str) -> pb::DataTxChecked {
+        if encoder == "rtty" {
+            return pb::DataTxChecked { ok: true, sent: rtty::sendable(text), kind: "Baudot".into(), ..Default::default() };
+        }
         if encoder == "wspr" {
             return match wspr::pack(text) {
                 Ok(p) => pb::DataTxChecked { ok: true, sent: p.sent, kind: format!("type {}", p.kind), ..Default::default() },
@@ -176,7 +210,8 @@ mod tests {
     #[test]
     fn ft8_and_ft4_are_offered_with_wsjtx_timing() {
         let i = infos();
-        assert_eq!(i.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ft8", "ft4", "wspr"]);
+        assert_eq!(i.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ft8", "ft4", "wspr", "rtty"]);
+        assert_eq!(i[3].shape, pb::encoder_info::Shape::Streamed as i32);
         assert_eq!((i[2].period_ms, i[2].start_ms, i[2].length_ms), (120_000, 1_000, 110_592));
         assert_eq!((i[0].period_ms, i[0].start_ms, i[0].length_ms, i[0].late_ms), (15_000, 500, 12_640, 11_250));
         assert_eq!((i[1].period_ms, i[1].start_ms, i[1].length_ms, i[1].late_ms), (7_500, 300, 5_040, 5_625));
@@ -198,6 +233,12 @@ mod tests {
         assert!(e.render("wspr", "K1ABC FN42 37", 1_300.0).is_err());
         let w = e.check("wspr", "PJ4/K1ABC 37");
         assert!(w.ok && w.kind == "type 2", "{w:?}");
+        let r = e.check("rtty", "cq de k1abc+");
+        assert!(r.ok && r.sent == "CQ DE K1ABC", "{r:?}");
+        assert_eq!(rtty_plan([], 1_585.0).unwrap().1..rtty_plan([], 1_585.0).unwrap().2, 1_165.0..1_835.0);
+        assert!(rtty_plan([("shift", "850")], 1_000.0).is_err());
+        assert!(rtty_plan([("reverse", "1")], 1_585.0).is_ok());
+        assert!(rtty_plan([("baud", "110")], 1_585.0).is_err());
         let c = e.check("ft8", "CQ K1ABC FN42");
         assert!(c.ok && c.sent == "CQ K1ABC FN42" && c.kind == "standard", "{c:?}");
     }

@@ -31,7 +31,24 @@ export type FtSpec = Common & { kind: 'ft'; opts: FtOpts };
 export type WsprSpec = Common & { kind: 'wspr'; opts: WsprOpts };
 /** The CW reader: nothing to choose. */
 export type CwSpec = Common & { kind: 'cw'; opts: Record<string, never> };
-export type DecoderSpec = FtSpec | WsprSpec | CwSpec;
+
+export type RttyPolarity = 'auto' | 'normal' | 'reverse';
+export interface RttyOpts {
+  /** 45.45 (amateur), 50, 75. */
+  baud: number;
+  /** Hz: 170 (amateur), 200, 425, 450, 850. */
+  shift: number;
+  /** The higher tone in the audio, Hz (the mark, normally): where it listens, and sends. */
+  markHz: number;
+  /** Read: whichever polarity frames (auto), or as set. Sent: reversed only if set so. */
+  polarity: RttyPolarity;
+  /** Back to letters after a space (unshift on space: as most amateur software). */
+  usos: boolean;
+  /** Follow a drifting station (and, unlocked, look for the tones near where it's set). */
+  afc: boolean;
+}
+export type RttySpec = Common & { kind: 'rtty'; opts: RttyOpts };
+export type DecoderSpec = FtSpec | WsprSpec | CwSpec | RttySpec;
 
 export interface KindInfo {
   name: string;
@@ -45,7 +62,12 @@ export const KINDS: Record<DecoderSpec['kind'], KindInfo> = {
   ft: { name: 'FT8 / FT4', rate: 12000, tx: { slots: true, live: false } },
   wspr: { name: 'WSPR', rate: 12000, tx: { slots: true, live: false } },
   cw: { name: 'CW', rate: 12000, tx: { slots: false, live: true } },
+  rtty: { name: 'RTTY', rate: 12000, tx: { slots: false, live: true } },
 };
+
+export const RTTY_BAUDS = [45.45, 50, 75];
+export const RTTY_SHIFTS = [170, 200, 425, 450, 850];
+export const RTTY_DEFAULT: RttyOpts = { baud: 45.45, shift: 170, markHz: 1585, polarity: 'auto', usos: true, afc: true };
 
 /** WSPR's period: two minutes, from each even UTC minute. */
 export const WSPR_PERIOD_MS = 120000;
@@ -97,8 +119,28 @@ export function cwSpec(): CwSpec {
   return { kind: 'cw', opts: {}, lossless: true };
 }
 
-/** A decoder's mode as the menus name it: 'ft8', 'ft4', 'wspr' or 'cw'. */
-export type AnyMode = FtMode | 'wspr' | 'cw';
+export function rttySpec(): RttySpec {
+  return { kind: 'rtty', opts: { ...RTTY_DEFAULT }, lossless: true };
+}
+
+/** RTTY options as kept, made sane. */
+export function cleanRtty(v: unknown): RttyOpts {
+  const o = (v ?? {}) as Partial<RttyOpts>;
+  const d = RTTY_DEFAULT;
+  const near = (x: unknown, set: number[], dflt: number) => set.find((s) => Math.abs(s - Number(x)) < 0.01) ?? dflt;
+  const mark = Number(o.markHz);
+  return {
+    baud: near(o.baud, RTTY_BAUDS, d.baud),
+    shift: near(o.shift, RTTY_SHIFTS, d.shift),
+    markHz: Number.isFinite(mark) ? Math.min(2900, Math.max(300, Math.round(mark * 10) / 10)) : d.markHz,
+    polarity: o.polarity === 'normal' || o.polarity === 'reverse' ? o.polarity : 'auto',
+    usos: typeof o.usos === 'boolean' ? o.usos : d.usos,
+    afc: typeof o.afc === 'boolean' ? o.afc : d.afc,
+  };
+}
+
+/** A decoder's mode as the menus name it: 'ft8', 'ft4', 'wspr', 'cw' or 'rtty'. */
+export type AnyMode = FtMode | 'wspr' | 'cw' | 'rtty';
 
 export function modeOf(s: DecoderSpec): AnyMode {
   return s.kind === 'ft' ? s.opts.mode : s.kind;
@@ -106,23 +148,24 @@ export function modeOf(s: DecoderSpec): AnyMode {
 
 /** The spec for a mode (a new decoder's). */
 export function specFor(m: AnyMode): DecoderSpec {
-  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : ftSpec(m);
+  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : ftSpec(m);
 }
 
-/** What a decoder's name is on a button: FT8, FT4, WSPR, CW. */
+/** What a decoder's name is on a button: FT8, FT4, WSPR, CW, RTTY. */
 export function label(s: DecoderSpec): string {
-  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : 'CW';
+  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'rtty' ? 'RTTY' : 'CW';
 }
 
 export function clean(v: unknown): DecoderSpec | null {
   const s = v as Partial<Common & { kind: string; opts: unknown }> | null;
-  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'cw')) return null;
+  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'cw' && s.kind !== 'rtty')) return null;
   const o = (s.opts ?? {}) as Partial<FtOpts>;
   const depth = Number.isInteger(o.depth) ? Math.max(1, Math.min(3, o.depth as number)) : 3;
   const win = cleanWin(s.win);
   const rest = { lossless: s.lossless !== false, ...(win ? { win } : {}), ...(s.shown === true ? { shown: true } : {}) };
   if (s.kind === 'wspr') return { kind: 'wspr', opts: { depth }, ...rest };
   if (s.kind === 'cw') return { kind: 'cw', opts: {}, ...rest };
+  if (s.kind === 'rtty') return { kind: 'rtty', opts: cleanRtty(s.opts), ...rest };
   const mode: FtMode = o.mode === 'ft4' ? 'ft4' : 'ft8';
   return { kind: 'ft', opts: { mode, depth }, ...rest };
 }

@@ -4,6 +4,7 @@
 //   {INC}     the serial goes up by one once the message is sent (sends nothing)
 // Cut numbers (an option): 0 sent as T and 9 as N in the report and serial (599 → 5NN, 001 → TT1).
 // Prosigns as for typed text: <AR>, <SK>, <BT>, <BK>.
+// RTTY's messages (RTTY_BOOK) are the same, kept apart, with {NL} a new line (CR LF on the air) and no prosigns.
 
 export interface Memory {
   label: string;
@@ -31,8 +32,29 @@ export const DEFAULT_MEMORIES: Memory[] = [
   { label: 'My call', text: '{MYCALL}' },
 ];
 
-export function empty(): CwMemories {
-  return { list: DEFAULT_MEMORIES.map((m) => ({ ...m })), nr: 1, rst: '599', cut: false };
+export const RTTY_MEMORIES: Memory[] = [
+  { label: 'CQ', text: 'CQ CQ CQ DE {MYCALL} {MYCALL} {MYCALL}{NL}CQ CQ CQ DE {MYCALL} {MYCALL} {MYCALL} PSE K{NL}' },
+  { label: 'Answer', text: '{CALL} {CALL} DE {MYCALL} {MYCALL} {MYCALL} K{NL}' },
+  { label: 'Report', text: '{CALL} DE {MYCALL} TNX FER CALL UR RST {RST} {RST}{NL}NAME ? QTH ?{NL}{CALL} DE {MYCALL} K{NL}' },
+  { label: 'Exch', text: '{CALL} {RST} {NR} {NR} {INC}{NL}' },
+  { label: 'TU', text: 'TU {MYCALL}{NL}' },
+  { label: 'AGN', text: 'AGN AGN{NL}' },
+  { label: '73', text: '{CALL} TNX QSO 73 GL{NL}{CALL} DE {MYCALL} SK{NL}' },
+  { label: 'My call', text: '{MYCALL} {MYCALL}' },
+];
+
+/** A set of memories: where they're kept and what they start as. */
+export interface Book {
+  key: string;
+  defaults: Memory[];
+  /** {NL} is a new line (RTTY). */
+  lines: boolean;
+}
+export const CW_BOOK: Book = { key: 'hl2trx.cwMemories', defaults: DEFAULT_MEMORIES, lines: false };
+export const RTTY_BOOK: Book = { key: 'hl2trx.rttyMemories', defaults: RTTY_MEMORIES, lines: true };
+
+export function empty(book: Book = CW_BOOK): CwMemories {
+  return { list: book.defaults.map((m) => ({ ...m })), nr: 1, rst: '599', cut: false };
 }
 
 export interface Expanded {
@@ -47,7 +69,7 @@ function cut(s: string): string {
   return s.replace(/0/g, 'T').replace(/9/g, 'N');
 }
 
-export function expand(text: string, ctx: { myCall: string; call: string; rst: string; nr: number; cut: boolean }): Expanded {
+export function expand(text: string, ctx: { myCall: string; call: string; rst: string; nr: number; cut: boolean; lines?: boolean }): Expanded {
   const missing: string[] = [];
   let inc = false;
   const out = text.replace(/\{([A-Za-z]+)\}/g, (_, name: string) => {
@@ -70,11 +92,24 @@ export function expand(text: string, ctx: { myCall: string; call: string; rst: s
       case 'INC':
         inc = true;
         return '';
+      case 'NL':
+        if (ctx.lines) return '\n';
+        missing.push(n);
+        return '';
       default:
         missing.push(n);
         return '';
     }
   });
+  if (ctx.lines) {
+    // (lines kept: spaces within each tidied; a message ending in {NL} ends its line)
+    const t = out
+      .split('\n')
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .join('\n')
+      .replace(/^\n+/, '');
+    return { text: t, inc, missing };
+  }
   return { text: out.replace(/\s+/g, ' ').trim(), inc, missing };
 }
 
@@ -83,14 +118,14 @@ export function cleanRst(s: string): string {
   return s.toUpperCase().replace(/[^0-9TN]/g, '').slice(0, 4);
 }
 
-export function clamp(j: unknown): CwMemories {
-  const d = empty();
+export function clamp(j: unknown, book: Book = CW_BOOK): CwMemories {
+  const d = empty(book);
   const o = (j ?? {}) as Partial<CwMemories>;
   const list = Array.from({ length: SLOTS }, (_, i) => {
     const m = Array.isArray(o.list) ? (o.list[i] as Partial<Memory> | undefined) : undefined;
     return {
       label: typeof m?.label === 'string' ? m.label.slice(0, 12) : d.list[i]!.label,
-      text: typeof m?.text === 'string' ? m.text.slice(0, 200) : d.list[i]!.text,
+      text: typeof m?.text === 'string' ? m.text.slice(0, book.lines ? 400 : 200) : d.list[i]!.text,
     };
   });
   const nr = Number(o.nr);
@@ -103,17 +138,16 @@ export function clamp(j: unknown): CwMemories {
   };
 }
 
-const KEY = 'hl2trx.cwMemories';
-export function load(): CwMemories {
+export function load(book: Book = CW_BOOK): CwMemories {
   try {
-    return clamp(JSON.parse(localStorage.getItem(KEY) ?? 'null'));
+    return clamp(JSON.parse(localStorage.getItem(book.key) ?? 'null'), book);
   } catch {
-    return empty();
+    return empty(book);
   }
 }
-export function save(m: CwMemories): void {
+export function save(m: CwMemories, book: Book = CW_BOOK): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(m));
+    localStorage.setItem(book.key, JSON.stringify(m));
   } catch {
     /* (storage blocked) */
   }

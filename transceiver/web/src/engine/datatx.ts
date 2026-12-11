@@ -24,6 +24,8 @@ export interface DataTxAsk {
   source: string;
   /** A queued one (this page's id) this replaces. */
   replace?: number;
+  /** The encoder's options (EncoderInfo.options: RTTY's baud, shift, reverse). */
+  options?: Record<string, string>;
 }
 
 type Send = (m: unknown) => number;
@@ -103,6 +105,7 @@ export function start(a: DataTxAsk, on: (s: DataTxState) => void): number | null
       levelDb: Math.min(0, a.levelDb ?? 0),
       source: a.source,
       replace: a.replace ?? 0,
+      options: a.options ?? {},
     },
   });
   return id;
@@ -111,6 +114,11 @@ export function start(a: DataTxAsk, on: (s: DataTxState) => void): number | null
 /** A new message (or audio frequency) for one in hand, at the same time. */
 export function update(id: number, change: { text?: string; audioHz?: number }): void {
   send?.({ case: 'dataTxUpdate', value: { id, text: change.text ?? '', audioHz: change.audioHz ?? 0 } });
+}
+
+/** A streamed one (RTTY): more text to send, and/or the end (what's queued goes, then it's over). */
+export function append(id: number, text: string, end = false): void {
+  send?.({ case: 'dataTxUpdate', value: { id, append: text, end, text: '', audioHz: 0 } });
 }
 
 /** Stop one (0: every one of this page's): dropped if queued; `now` stops it on the air too. */

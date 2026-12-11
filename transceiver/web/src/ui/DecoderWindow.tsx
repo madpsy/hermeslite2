@@ -21,6 +21,7 @@ import { FtTx } from './FtTx';
 import { FtWaterfall } from './FtWaterfall';
 import { WsprWindow } from './WsprWindow';
 import { CwWindow } from './CwWindow';
+import { RttyWindow } from './RttyWindow';
 
 const modsOf = (e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }): Mod[] => [
   ...(e.shiftKey ? (['shift'] as Mod[]) : []),
@@ -51,7 +52,7 @@ const ROWS = 1000;
 
 export function DecoderWindow({ rx }: { rx: number }) {
   const kind = useStore((s) => s.decoders[rx]?.kind);
-  return kind === 'wspr' ? <WsprWindow rx={rx} /> : kind === 'cw' ? <CwWindow rx={rx} /> : <FtWindow rx={rx} />;
+  return kind === 'wspr' ? <WsprWindow rx={rx} /> : kind === 'cw' ? <CwWindow rx={rx} /> : kind === 'rtty' ? <RttyWindow rx={rx} /> : <FtWindow rx={rx} />;
 }
 
 function FtWindow({ rx }: { rx: number }) {

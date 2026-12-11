@@ -5,10 +5,12 @@
   "type": "module",
   "license": "GPL-3.0-or-later",
   "scripts": {
+    "predev": "node scripts/build-rtty.mjs",
     "dev": "vite",
-    "prebuild": "node scripts/fetch-ft.mjs",
+    "prebuild": "node scripts/fetch-ft.mjs && node scripts/build-rtty.mjs",
     "build": "tsc --noEmit && vite build",
     "fetch-ft": "node scripts/fetch-ft.mjs",
+    "build-rtty": "node scripts/build-rtty.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "gen": "buf generate"

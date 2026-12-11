@@ -61,6 +61,10 @@ export const PREFS = {
   psAuto: p('hl2trx.psAuto', true, bool, false),
   /** CW: text sent at the speed heard (the decoder's), not the set speed. */
   cwMatch: p('hl2trx.cwMatch', false, bool, true),
+  /** RTTY's level, dB from the drive (−30..0). */
+  rttyLevel: p('hl2trx.rttyLevel', 0, num(-30, 0), -6),
+  /** RTTY: keep transmitting (diddles) when what was typed has gone, until End. */
+  rttyHold: p('hl2trx.rttyHold', false, bool, true),
   // (structures: the sample sets every field away from its default, so each one is tested)
   vox: p<VoxSettings>('hl2trx.vox', VOX_DEFAULTS, (v) => (v && typeof v === 'object' ? cleanVox(v) : undefined), {
     on: true,

@@ -66,9 +66,14 @@ export class Waterfall {
   /** The texture's contents (width × ROWS), to carry the history over when it grows. */
   private hist: Uint16Array = new Uint16Array(0);
 
-  /** Give the GL context back (browsers allow only a few at once): a closed pane's. */
+  /** Give the GL context back (browsers allow only a few at once): a closed pane's. Only once its canvas has left
+   * the page: one still there is made into a waterfall again (React's development double mount, or an effect run
+   * again), and a canvas's context, once lost, stays lost (getContext returns the lost one). */
   destroy(): void {
-    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    const gl = this.gl;
+    setTimeout(() => {
+      if (!this.canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }, 0);
   }
 
   constructor(private canvas: HTMLCanvasElement) {

@@ -178,6 +178,10 @@ fn fade(i: usize, n: usize) -> f32 {
 /// Corrupt slow-ADC frames stood in for in a row, at most.
 const CORRUPT_MAX: u32 = 3;
 
+/// HLS1 fault bits that mean the gateware stopped a transmission (TX still allowed): TX inhibit input,
+/// over-temperature, reflected power, not settled, key-down limit.
+const STOP_FAULTS: u16 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+
 /// A frame's slow-ADC readings corrupt: forward, reverse and current all near the top of their 12 bits at once, and
 /// the temperature impossible (over 12 bits, or outside −20..150 °C).
 fn corrupt_adc(h: &Hls1) -> bool {
@@ -293,6 +297,28 @@ pub struct DataReq {
     pub level_db: f32,
     /// What it is, for every page's status and the log ("FT8 on B").
     pub label: String,
+    /// Streamed (RTTY: text fed as it's typed): the waveform from here as it goes, `audio` unused; it ends when the
+    /// stream does. Its sample 0 at `at`, never started part way in.
+    pub stream: Option<Stream>,
+}
+
+/// A streamed transmission's waveform (48 kHz, peak 1), made as it goes.
+pub trait DataStream: Send {
+    /// Up to `out.len()` samples; fewer: the stream has ended (after them).
+    fn fill(&mut self, out: &mut [f32]) -> usize;
+    /// How many samples it is ahead of the air (the chain's delay, the radio's FIFO, the transmitter's buffer): for
+    /// what it says has gone out.
+    fn set_lag(&mut self, samples: u64);
+}
+
+/// A shared [`DataStream`]: the transmitter pulls from it, its owner (the session) feeds it and reads its progress.
+#[derive(Clone)]
+pub struct Stream(pub Arc<Mutex<dyn DataStream>>);
+
+impl std::fmt::Debug for Stream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stream")
+    }
 }
 
 /// Where a data transmission is.
@@ -463,6 +489,8 @@ struct DataRun {
     start: Option<Instant>,
     /// The waveform it was changed from on the air, and where the crossfade out of it starts.
     fade: Option<(Arc<Vec<f32>>, i64)>,
+    /// Streamed: its stream has ended (or it was stopped).
+    ended: bool,
 }
 
 /// PureSignal's correction, shared with whoever learns it: the table applied to the outgoing I/Q, and the I/Q as
@@ -1739,7 +1767,8 @@ impl State {
             state: d.state,
             reason: reason.into(),
             start: d.start,
-            end: Some(d.req.at + Duration::from_secs_f64(len)),
+            // (streamed: open-ended)
+            end: if d.req.stream.is_some() { None } else { Some(d.req.at + Duration::from_secs_f64(len)) },
             label: d.req.label.clone(),
         })
     }
@@ -1765,12 +1794,14 @@ impl State {
             s.data_emit(DataStatus { id: r.id, state: DataState::Refused, reason: why.into(), start: None, end: None, label: r.label.clone() });
         };
         let end = r.at + Duration::from_secs_f64(r.audio.len() as f64 / 48_000.0);
-        if Instant::now() + Duration::from_millis(100) >= end {
+        if r.stream.is_none() && Instant::now() + Duration::from_millis(100) >= end {
             return refuse(self, &r, "too late: its time has passed");
         }
         match &mut self.data {
             Some(d) if d.req.id == r.id => {
-                if d.state == DataState::Queued {
+                if d.req.stream.is_some() || r.stream.is_some() {
+                    // (a streamed one changes through its stream)
+                } else if d.state == DataState::Queued {
                     d.req = r;
                 } else {
                     // (on the air: the new waveform from where the old one had got to; its time never moves. A
@@ -1786,7 +1817,7 @@ impl State {
                 if self.data.is_some() {
                     self.data_finish(DataState::Cancelled, "replaced".into());
                 }
-                self.data = Some(DataRun { req: r, state: DataState::Queued, pos: 0, cancel: None, saved: None, start: None, fade: None });
+                self.data = Some(DataRun { req: r, state: DataState::Queued, pos: 0, cancel: None, saved: None, start: None, fade: None, ended: false });
                 let st = self.data_status("").unwrap();
                 self.data_emit(st);
             }
@@ -1804,6 +1835,7 @@ impl State {
             DataState::Armed | DataState::OnAir if now => {
                 d.cancel = Some(why.into());
                 d.pos = d.req.audio.len() as i64;
+                d.ended = true;
                 // (what's in the chain goes out, then its tail and the fade: no click)
                 self.unkey();
             }
@@ -1858,6 +1890,11 @@ impl State {
         let lag = self.chain.delay() as f64 + FIFO_TARGET;
         let d = self.data.as_mut().unwrap();
         d.pos = -((ahead * 48_000.0 - lag).round() as i64);
+        if let Some(s) = &d.req.stream {
+            // (streamed: from its first sample, however late; it's told how far ahead of the air it's read)
+            d.pos = d.pos.min(0);
+            s.0.lock().set_lag((lag + 4_800.0) as u64);
+        }
         let first = d.pos.max(0) as f64 / 48_000.0;
         d.start = Some(d.req.at + Duration::from_secs_f64(first));
         d.state = DataState::Armed;
@@ -1876,8 +1913,11 @@ impl State {
             return;
         }
         let d = self.data.as_ref().unwrap();
-        let (audio, mut pos, fade) = (d.req.audio.clone(), d.pos, d.fade.clone());
         let amp = 10f32.powf((d.req.level_db.min(0.0) - 6.0) / 20.0);
+        if let Some(s) = d.req.stream.clone() {
+            return self.stream_feed(&s, amp);
+        }
+        let (audio, mut pos, fade) = (d.req.audio.clone(), d.pos, d.fade.clone());
         let len = audio.len() as i64;
         let at = |a: &[f32], i: i64| if (0..a.len() as i64).contains(&i) { a[i as usize] } else { 0.0 };
         while self.iq.len() + self.mic.len() < 4_800 && pos < len {
@@ -1902,6 +1942,37 @@ impl State {
             d.fade = None;
         }
         if pos >= len {
+            self.unkey();
+        }
+    }
+
+    /// A streamed transmission's waveform into the chain, kept 100 ms ahead (silence first, while `pos` < 0); when its
+    /// stream ends, unkeyed.
+    fn stream_feed(&mut self, s: &Stream, amp: f32) {
+        let mut buf = [0f32; BLOCK];
+        let (mut pos, mut ended) = {
+            let d = self.data.as_ref().unwrap();
+            (d.pos, d.ended)
+        };
+        while !ended && self.iq.len() + self.mic.len() < 4_800 {
+            let n = if pos < 0 {
+                buf.fill(0.0);
+                BLOCK
+            } else {
+                s.0.lock().fill(&mut buf)
+            };
+            if n < BLOCK {
+                buf[n..].fill(0.0);
+                ended = true;
+            }
+            self.mic.extend(buf.iter().map(|v| v * amp));
+            pos += BLOCK as i64;
+            self.run_chain();
+        }
+        let d = self.data.as_mut().unwrap();
+        d.pos = pos;
+        d.ended = ended;
+        if ended {
             self.unkey();
         }
     }
@@ -2053,6 +2124,16 @@ impl State {
             if !names.is_empty() {
                 self.phase = Phase::Idle;
                 self.ended(&format!("radio: {}", names.join(", ")));
+            }
+        } else if active {
+            // The gateware dropped the transmission itself, TX still allowed: a trip of its own (reflected power,
+            // temperature, key-down limit), the inhibit input, or a burst it couldn't sequence in time. A stop fault
+            // new since the last frame (they're cleared at each key-on) ends the over here too, with its reason, so
+            // nothing goes on being sent into a radio that has unkeyed.
+            let new = h.faults & STOP_FAULTS & !self.last_hls.as_ref().map_or(0, |l| l.faults);
+            if new != 0 {
+                let names: Vec<&str> = Hls1 { faults: new, ..h }.fault_names().collect();
+                self.cut(&format!("radio: {}", names.join(", ")));
             }
         }
         let mut s = self.status.lock();
@@ -2262,6 +2343,8 @@ mod tests {
         dgrams: Arc<Mutex<Vec<Dgram>>>,
         /// The fake radio answers with HLS1 while this is set.
         answering: Arc<AtomicBool>,
+        /// Faults it reports (non-zero: it has dropped the burst, as the gateware does on a trip).
+        faults: Arc<std::sync::atomic::AtomicU16>,
         writes: Receiver<Write>,
         gate: Arc<crate::KeyGate>,
     }
@@ -2288,7 +2371,8 @@ mod tests {
         let (tx, _t) = start(stream.sender().unwrap(), wtx, gate.clone(), hrx, Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), 0.0, Default::default(), Default::default()).unwrap();
         let dgrams = Arc::new(Mutex::new(Vec::new()));
         let answering = Arc::new(AtomicBool::new(true));
-        let (d2, a2) = (dgrams.clone(), answering.clone());
+        let faults: Arc<std::sync::atomic::AtomicU16> = Default::default();
+        let (d2, a2, f2) = (dgrams.clone(), answering.clone(), faults.clone());
         // The radio's acknowledgement of each "on", 5 ms after the key (as the command thread would get it).
         let g2 = gate.clone();
         std::thread::spawn(move || {
@@ -2350,13 +2434,14 @@ mod tests {
                 }
                 if a2.load(Ordering::Relaxed) && (got || Instant::now() >= next) {
                     next = Instant::now() + Duration::from_millis(100);
+                    let fl = f2.load(Ordering::SeqCst);
                     let h = Hls1 {
                         seq: 0,
                         burst,
                         fifo: 1_440,
-                        state: if keyed { TxState::Keyed } else { TxState::Idle },
+                        state: if keyed && fl == 0 { TxState::Keyed } else { TxState::Idle },
                         atu: 0,
-                        faults: 0,
+                        faults: fl,
                         tick_now: 0,
                         key_on_tick: 0,
                         key_off_tick: 0,
@@ -2374,7 +2459,7 @@ mod tests {
                 }
             }
         });
-        Fake { tx, dgrams, answering, writes: wrx, gate }
+        Fake { tx, dgrams, answering, faults, writes: wrx, gate }
     }
 
     impl Fake {
@@ -2568,7 +2653,7 @@ mod tests {
     }
 
     fn data_req(id: u32, audio: Arc<Vec<f32>>, at: Instant) -> DataReq {
-        DataReq { id, audio, at, freq_hz: 14.074e6, low_hz: 100.0, high_hz: 3_000.0, level_db: -6.0, label: "test".into() }
+        DataReq { id, audio, at, freq_hz: 14.074e6, low_hz: 100.0, high_hz: 3_000.0, level_db: -6.0, label: "test".into(), stream: None }
     }
 
     /// The data transmissions' events, as the session that asked would get them.
@@ -2602,6 +2687,95 @@ mod tests {
         let g = f.dgrams.lock();
         let b = g.last()?.burst;
         g.iter().filter(|d| d.burst == b).find_map(|d| d.loud.iter().position(|&l| l).map(|k| d.at + Duration::from_secs_f64(k as f64 / 48_000.0)))
+    }
+
+    #[test]
+    fn streamed_transmissions_with_a_fake_radio() {
+        // A stream: a tone for `n` samples (None: until stopped), then ended; told its lag.
+        struct Tone {
+            n: Option<usize>,
+            i: usize,
+            lag: Arc<Mutex<u64>>,
+        }
+        impl DataStream for Tone {
+            fn fill(&mut self, out: &mut [f32]) -> usize {
+                let k = self.n.map_or(out.len(), |n| (n - self.i.min(n)).min(out.len()));
+                for (j, o) in out[..k].iter_mut().enumerate() {
+                    *o = (2.0 * std::f32::consts::PI * 1_500.0 * (self.i + j) as f32 / 48_000.0).sin();
+                }
+                self.i += k;
+                k
+            }
+            fn set_lag(&mut self, samples: u64) {
+                *self.lag.lock() = samples;
+            }
+        }
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
+        let req = |id: u32, n: Option<usize>, lag: &Arc<Mutex<u64>>| {
+            let s: Arc<Mutex<dyn DataStream>> = Arc::new(Mutex::new(Tone { n, i: 0, lag: lag.clone() }));
+            DataReq { stream: Some(Stream(s)), ..data_req(id, Arc::new(Vec::new()), Instant::now() + DATA_LEAD + Duration::from_millis(50)) }
+        };
+
+        // Its whole stream on the air, then done (open-ended while it goes); told how far ahead of the air it's read.
+        let lag = Arc::new(Mutex::new(0));
+        f.tx.cmd.send(TxCmd::Data(req(1, Some(48_000), &lag))).unwrap();
+        let seen = wait_for(&mut ev, 1, DataState::Done, 4.0);
+        assert!(seen.iter().all(|e| e.end.is_none() || e.state == DataState::Done), "open-ended");
+        assert!((4_800..20_000).contains(&*lag.lock()), "lag {}", lag.lock());
+        let g = f.dgrams.lock();
+        let b = g.last().unwrap().burst;
+        let loud: usize = g.iter().filter(|d| d.burst == b).map(|d| d.loud.iter().filter(|&&l| l).count()).sum();
+        drop(g);
+        assert!((46_000..50_000).contains(&loud), "{loud} samples of signal");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(f.tx.status.lock().reason.as_deref(), Some(DATA_SENT));
+
+        // One that doesn't end: on the air until stopped, then faded off at once.
+        f.tx.cmd.send(TxCmd::Data(req(2, None, &lag))).unwrap();
+        wait_for(&mut ev, 2, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(500));
+        let t = Instant::now();
+        f.tx.cmd.send(TxCmd::DataCancel { id: 2, now: true }).unwrap();
+        wait_for(&mut ev, 2, DataState::Cancelled, 1.0);
+        assert!(t.elapsed() < Duration::from_millis(400), "{:?} to stop", t.elapsed());
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = f.tx.cmd.send(TxCmd::Stop);
+    }
+
+    #[test]
+    fn a_transmission_the_radio_drops_ends_with_its_reason() {
+        // (the gateware's own trips leave TX allowed: only the fault bit and its state say the burst has gone)
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 14.118e6, ..TxSpec::default() })).unwrap();
+        f.tx.cmd.send(TxCmd::Data(data_req(1, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 1, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        f.faults.store(1 << 7, Ordering::SeqCst);
+        let e = wait_for(&mut ev, 1, DataState::Failed, 1.0);
+        let took = t.elapsed();
+        assert!(took < Duration::from_millis(300), "{took:?} to notice");
+        assert_eq!(e.last().unwrap().reason, "radio: reflected power");
+        assert!(!f.tx.status.lock().ptt);
+        // nothing more sent into it (its abort aside)
+        std::thread::sleep(Duration::from_millis(200));
+        let after = t + took + Duration::from_millis(50);
+        let g = f.dgrams.lock();
+        let b = g.last().unwrap().burst;
+        let late = g.iter().filter(|d| d.burst == b && d.at > after && d.flags & proto::hlt1::ABORT == 0).count();
+        drop(g);
+        assert_eq!(late, 0, "datagrams sent after the radio dropped the burst");
+        // the next over (the faults cleared at its key-on) goes out whole
+        f.faults.store(0, Ordering::SeqCst);
+        f.tx.cmd.send(TxCmd::Data(data_req(2, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 2, DataState::Done, 3.0);
     }
 
     #[test]

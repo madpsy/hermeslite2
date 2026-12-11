@@ -4,11 +4,14 @@
 //!
 //! The server's rules, whatever the client does: one transmission per session at a time; a slotted one is a single
 //! message (the client asks again for the next); a start later than the encoder allows is refused; the socket going
-//! stops it.
+//! stops it. A streamed one (RTTY) starts at once and takes text as it's typed (`DataTxUpdate.append`) until its `end`;
+//! idle too long, it ends itself (the encoder's limit); what has gone out is reported as it goes (`pending`,
+//! `sent_chars`), so the page can show the text as it's sent.
 
 use crate::encoders::{Encoders, RATE};
 use engine::Engine;
-use engine::tx::{DataReq, DataState, DataStatus, TxCmd};
+use engine::tx::{DATA_LEAD, DataReq, DataState, DataStatus, DataStream, Stream, TxCmd};
+use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,6 +39,18 @@ pub fn utc_of(t: Instant) -> i64 {
     if t >= now { now_ns + (t - now).as_nanos() as i64 } else { now_ns - (now - t).as_nanos() as i64 }
 }
 
+/// An RTTY transmission's encoder, as the transmitter pulls its waveform.
+pub struct RttyStream(pub rtty::Tx);
+
+impl DataStream for RttyStream {
+    fn fill(&mut self, out: &mut [f32]) -> usize {
+        self.0.fill(out)
+    }
+    fn set_lag(&mut self, samples: u64) {
+        self.0.set_lag(samples);
+    }
+}
+
 /// The transmission this session has in hand.
 struct Held {
     client_id: u32,
@@ -53,6 +68,10 @@ struct Held {
     slot_ns: i64,
     /// The last state the transmitter reported.
     state: DataState,
+    /// Streamed: its encoder, and the text it has taken (`sent`), how many of those characters have gone out as last
+    /// told.
+    stream: Option<Arc<Mutex<RttyStream>>>,
+    told: (u32, u32),
 }
 
 pub struct DataSession {
@@ -107,7 +126,16 @@ impl DataSession {
 
     fn held_pb(&self, s: Option<&DataStatus>) -> Option<pb::DataTxState> {
         let h = self.held.as_ref()?;
+        let (pending, sent_chars) = match &h.stream {
+            Some(st) => {
+                let t = st.lock();
+                (t.0.accepted() - t.0.sent(), t.0.sent())
+            }
+            None => (0, 0),
+        };
         Some(pb::DataTxState {
+            pending,
+            sent_chars,
             id: h.client_id,
             state: state_pb(s.map_or(h.state, |s| s.state)) as i32,
             reason: s.map(|s| s.reason.clone()).unwrap_or_default(),
@@ -137,6 +165,73 @@ impl DataSession {
         self.enc.render(encoder, text, audio_hz)
     }
 
+    /// A streamed transmission's progress, when it has moved (the session's tick asks).
+    pub fn tick(&mut self) -> Option<pb::DataTxState> {
+        let h = self.held.as_mut()?;
+        let st = h.stream.as_ref()?;
+        let now = {
+            let t = st.lock();
+            (t.0.accepted(), t.0.sent())
+        };
+        if now == h.told {
+            return None;
+        }
+        h.told = now;
+        self.held_pb(None)
+    }
+
+    /// `DataTx` for RTTY: its encoder made, fed the first of the text, on the air as soon as the transmitter keys.
+    fn start_streamed(&mut self, engine: &Engine, m: pb::DataTx) -> Option<pb::DataTxState> {
+        let id = m.id;
+        let (settings, low_hz, high_hz) = match crate::encoders::rtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
+            Ok(p) => p,
+            Err(e) => return Some(refused(id, e)),
+        };
+        if let Some(h) = &self.held
+            && h.client_id != id
+        {
+            return Some(refused(id, "this session already has a data transmission (cancel it first)"));
+        }
+        let mut tx = rtty::Tx::new(settings, m.audio_hz as f64, RATE);
+        let sent = tx.push(&m.text);
+        let stream = Arc::new(Mutex::new(RttyStream(tx)));
+        let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
+        let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let label = if m.source.is_empty() { "RTTY".to_string() } else { m.source.chars().take(40).collect() };
+        tracing::info!("{label}: {} Bd, {} Hz shift{}, mark {:.0} Hz at {:.3} kHz", settings.baud, settings.shift, if settings.reverse { ", reversed" } else { "" }, m.audio_hz, m.dial_mhz as f64 / 1e6);
+        let level_db = m.level_db.clamp(-40.0, 0.0);
+        let dyn_stream: Arc<Mutex<dyn DataStream>> = stream.clone();
+        let _ = engine.tx.cmd.send(TxCmd::Data(DataReq {
+            id: engine_id,
+            audio: Arc::new(Vec::new()),
+            at,
+            freq_hz: m.dial_mhz as f64 / 1e3,
+            low_hz,
+            high_hz,
+            level_db,
+            label: label.clone(),
+            stream: Some(Stream(dyn_stream)),
+        }));
+        self.held = Some(Held {
+            client_id: id,
+            engine_id,
+            encoder: m.encoder,
+            dial_mhz: m.dial_mhz,
+            audio_hz: m.audio_hz,
+            receiver_id: m.receiver_id,
+            at,
+            level_db,
+            label,
+            sent,
+            late_ms: 0,
+            slot_ns: 0,
+            state: DataState::Queued,
+            stream: Some(stream),
+            told: (0, 0),
+        });
+        self.held_pb(None)
+    }
+
     /// `DataTx`: rendered and queued, or refused (the reply then; otherwise the transmitter's events follow).
     pub fn start(&mut self, engine: &Engine, can_transmit: bool, m: pb::DataTx) -> Option<pb::DataTxState> {
         let id = m.id;
@@ -149,6 +244,12 @@ impl DataSession {
         if !m.parts.is_empty() {
             return Some(refused(id, "several messages at once aren't supported yet"));
         }
+        if m.dial_mhz <= 0 {
+            return Some(refused(id, "no dial frequency"));
+        }
+        if m.encoder == "rtty" {
+            return self.start_streamed(engine, m);
+        }
         if let Some(o) = m.options.keys().next() {
             return Some(refused(id, format!("{} takes no option {o:?}", m.encoder)));
         }
@@ -157,9 +258,6 @@ impl DataSession {
             && !(m.replace == h.client_id && h.state == DataState::Queued)
         {
             return Some(refused(id, "this session already has a data transmission (cancel it, or replace a queued one)"));
-        }
-        if m.dial_mhz <= 0 {
-            return Some(refused(id, "no dial frequency"));
         }
         let r = match self.render(&m.encoder, &m.text, m.audio_hz) {
             Ok(r) => r,
@@ -198,6 +296,7 @@ impl DataSession {
             high_hz: r.high_hz,
             level_db,
             label: label.clone(),
+            stream: None,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -213,6 +312,8 @@ impl DataSession {
             late_ms: r.late_ms,
             slot_ns,
             state: DataState::Queued,
+            stream: None,
+            told: (0, 0),
         });
         None
     }
@@ -220,9 +321,25 @@ impl DataSession {
     /// `DataTxUpdate`: a new message (or frequency) for the one in hand, at the same time: queued, swapped; on the
     /// air, carried on from where it is.
     pub fn update(&mut self, engine: &Engine, u: pb::DataTxUpdate) -> Option<pb::DataTxState> {
-        let Some(h) = self.held.as_ref().filter(|h| h.client_id == u.id) else {
+        let Some(h) = self.held.as_mut().filter(|h| h.client_id == u.id) else {
             return Some(refused(u.id, "no such data transmission"));
         };
+        if let Some(st) = &h.stream {
+            // Streamed: more text (as it will go: what Baudot can't send is dropped), or the end.
+            let mut t = st.lock();
+            if u.audio_hz != 0.0 && u.audio_hz != h.audio_hz {
+                drop(t);
+                return Some(refused(u.id, "a streamed transmission keeps its frequency"));
+            }
+            let more = t.0.push(if u.append.is_empty() { &u.text } else { &u.append });
+            if u.end {
+                t.0.end();
+            }
+            drop(t);
+            h.sent.push_str(&more);
+            return self.held_pb(None);
+        }
+        let h = self.held.as_ref().unwrap();
         if !u.append.is_empty() || u.end {
             return Some(refused(u.id, format!("{} is slotted: send a new message instead", h.encoder)));
         }
@@ -251,6 +368,7 @@ impl DataSession {
             high_hz: r.high_hz,
             level_db: h.level_db,
             label: h.label.clone(),
+            stream: None,
         }));
         h.sent = r.sent;
         h.audio_hz = audio_hz;
@@ -266,7 +384,7 @@ impl DataSession {
 
     /// `DataTxCheck`: what the text would go out as.
     pub fn check(&self, c: &pb::DataTxCheck) -> pb::DataTxChecked {
-        let mut r = if c.options.is_empty() {
+        let mut r = if c.options.is_empty() || c.encoder == "rtty" {
             self.enc.check(&c.encoder, &c.text)
         } else {
             pb::DataTxChecked { error: format!("{} takes no options", c.encoder), ..Default::default() }

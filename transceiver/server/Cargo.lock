@@ -1503,6 +1503,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtty"
+version = "0.1.0"
+
+[[package]]
+name = "rttywasm"
+version = "0.1.0"
+dependencies = [
+ "rtty",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1743,6 +1754,7 @@ dependencies = [
  "num-complex",
  "opus",
  "parking_lot",
+ "rtty",
  "rust-embed",
  "serde",
  "serde_json",

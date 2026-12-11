@@ -1258,6 +1258,10 @@ async fn run_inner(
                 }
             }
             _ = tick.tick() => {
+                // (a streamed data transmission's progress: what has gone out)
+                if let Some(st) = data.tick() {
+                    ws.send(msg(0, S::DataTxState(st))).await?;
+                }
                 // A program holds PTT through CAT, which this user's browser serves: its connection renews the lease.
                 if let (Some(b), Some(u)) = (bound.as_ref(), user.as_deref())
                     && app.cat.renews_for(u)
