@@ -83,6 +83,7 @@ module control (
   input                      io_tx_inhibit      ,
   output                     tx_inhibit_o       ,   // (TX gateware) the debounced TX inhibit input
   output                     temp_ok_o          ,   // (TX gateware) not over temperature
+  output                     adc_tgl_o          ,   // (TX gateware) toggles with each slow-ADC sweep published
   output                     io_uart_txd        ,
   output                     io_cw_keydown      ,
   input                      io_phone_tip       ,
@@ -281,6 +282,7 @@ ko_slowadc slow_adc_i (
   .ain1(temperature),
   .ain2(bias_current),
   .ain3(fwd_pwr),
+  .upd(adc_tgl_o),
   .scl_i(scl3_i),
   .scl_o(scl3_o),
   .scl_t(scl3_t),

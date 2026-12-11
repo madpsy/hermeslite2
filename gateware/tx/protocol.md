@@ -205,5 +205,10 @@ Relays never switch with RF present; an RX-code change while keyed waits for key
 - TX not allowed at power-up; watchdog (`0x36`): no packet from the host (keepalive or `HLT1`) for that long →
   TX not allowed, ramped unkey.
 - Underrun, abort, maximum key-down, over-temperature (also with band volts), reflected power over the trip, the
-  TX inhibit input, an ATU fail: ramped unkey, fault latched.
+  TX inhibit input, an ATU fail: ramped unkey, fault latched. A stop while a burst waits or sequences (before RF)
+  drops it and latches its reason too; TX stays allowed, so a host must watch the faults, not only `0x34` [0].
+- Reflected power trips on two slow-ADC sweeps in a row over `0x36`'s trip (4 to 8 ms). A sweep is used only if the
+  MAX11613 acknowledged it, its channels aren't all near full scale, and its temperature is one a working board can
+  have (under ~150 °C): corrupt sweeps (seen at key-on: 266 °C, near full-scale power and current) are dropped and
+  the last good one stands, so they neither trip the protections nor reach the HLS1 readings.
 - `exttuner` inhibits TX outside its RF window, as stock.

@@ -68,7 +68,8 @@ module ko_tx #(
     input  wire        inhibit,
     input  wire        key_in,              // the key jack (debounced): tip, key
     input  wire        ring_in,             //                          ring, PTT
-    input  wire [11:0] revpwr,
+    input  wire [11:0] revpwr,              // (the control clock's: read when adc_tgl says a sweep is in)
+    input  wire        adc_tgl,             // toggles with each slow-ADC sweep published
     // outputs
     output reg         tx_en = 1'b0,        // AD9866 TX (and its TX LNA gain)
     output reg         tr = 1'b0,           // T/R relay, PA (control's tx_on)
@@ -95,15 +96,17 @@ module ko_tx #(
     // ---------------------------------------------------------------- crossings
     reg [2:0] s_st = 0, s_en = 0, s_hw = 0, s_pk = 0, s_gp = 0, s_ov = 0, s_lt = 0, s_lk = 0;
     reg [1:0] s_tmp = 2'b11, s_inh = 2'b00, s_ky = 2'b00, s_rg = 2'b00;
+    reg [2:0] s_ad = 3'd0;
     always @(posedge clk) begin
         s_st <= {s_st[1:0], st_tgl};  s_en <= {s_en[1:0], en_tgl};  s_hw <= {s_hw[1:0], hw_tgl};
         s_pk <= {s_pk[1:0], pkt_tgl}; s_gp <= {s_gp[1:0], gap_tgl}; s_ov <= {s_ov[1:0], ovf_tgl};
         s_lt <= {s_lt[1:0], late_tgl}; s_lk <= {s_lk[1:0], lock};
         s_tmp <= {s_tmp[0], temp_ok}; s_inh <= {s_inh[0], inhibit};
-        s_ky <= {s_ky[0], key_in}; s_rg <= {s_rg[0], ring_in};
+        s_ky <= {s_ky[0], key_in}; s_rg <= {s_rg[0], ring_in}; s_ad <= {s_ad[1:0], adc_tgl};
     end
     wire e_st = s_st[2] ^ s_st[1], e_en = s_en[2] ^ s_en[1], e_hw = s_hw[2] ^ s_hw[1], e_pk = s_pk[2] ^ s_pk[1];
     wire e_gp = s_gp[2] ^ s_gp[1], e_ov = s_ov[2] ^ s_ov[1], e_lt = s_lt[2] ^ s_lt[1];
+    wire e_ad = s_ad[2] ^ s_ad[1];          // a sweep is in: revpwr has been steady since before the toggle
     reg [15:0] hw = 16'd0;
     always @(posedge clk) if (e_hw) hw <= hw_in;
 
@@ -279,10 +282,16 @@ module ko_tx #(
     reg [11:0] wdc = 12'd0;
     reg [9:0]  msk = 10'd0;
     reg [7:0]  kds = 8'd0;
-    reg [1:0]  rv = 2'd0;
+    reg [1:0]  rv = 2'd0;                   // sweeps in a row over the reflected-power trip (2: trip)
     reg [15:0] flt = 16'd0;
     reg [6:0]  t100 = 7'd0;
-    wire       stop = !allowed || !s_tmp[1] || s_inh[1] || rv == 2'd3 || kds >= maxkd;
+    wire       rv_trip = rv == 2'd2;
+    wire       stop = !allowed || !s_tmp[1] || s_inh[1] || rv_trip || kds >= maxkd;
+    // the reason a stop latches (the first that applies; TX not allowed: none, the watchdog's own bit or the host's)
+    wire       why_t = allowed && !s_tmp[1];
+    wire       why_i = allowed && s_tmp[1] && s_inh[1];
+    wire       why_r = allowed && s_tmp[1] && !s_inh[1] && rv_trip;
+    wire       why_k = allowed && s_tmp[1] && !s_inh[1] && !rv_trip && kds >= maxkd;
     wire       jk = s_ky[1] && kj_en, jr = s_rg[1] && kj_en;     // the key jack, if enabled
     wire       kdn = jk && !stop;
     // the envelope rises while keyed; falls otherwise, except during the key jack's element delay after key-up
@@ -336,8 +345,9 @@ module ko_tx #(
         else if (allowed && wdc >= wd_ms) begin allowed <= 1'b0; flt[4] <= 1'b1; end
 
         // ---- key-down limit, reflected power
+        // (two sweeps in a row, 4 to 8 ms: one corrupt sweep that passed ko_slowadc's checks can't trip it)
+        if (e_ad) rv <= (revpwr > rtrip) ? (rv_trip ? rv : rv + 2'd1) : 2'd0;
         if (ms) begin
-            rv <= (revpwr > rtrip) ? ((rv == 2'd3) ? rv : rv + 2'd1) : 2'd0;
             if (st == S_KEY) begin
                 msk <= (msk == 10'd999) ? 10'd0 : msk + 10'd1;
                 if (msk == 10'd999 && kds != 8'hff) kds <= kds + 8'd1;
@@ -450,7 +460,11 @@ module ko_tx #(
             S_WAIT: begin
                 w_first <= 1'b0;
                 if (clring) ;                   // the ring is being cleared up to this burst
-                else if (stop || (a_end && a_ab)) begin flt[10] <= a_ab; st <= S_DISC; end
+                else if (stop || (a_end && a_ab)) begin
+                    if (a_ab) flt[10] <= 1'b1;
+                    if (stop) begin if (why_t) flt[6] <= 1'b1; if (why_i) flt[5] <= 1'b1; if (why_r) flt[7] <= 1'b1; if (why_k) flt[9] <= 1'b1; end
+                    st <= S_DISC;
+                end
                 else if (a_sched) begin
                     if (w_first && (cd[47] || (!seqd && cd < {23'd0, rf_clk1}))) begin
                         flt[8] <= 1'b1; st <= S_DISC;                          // too late to sequence
@@ -480,7 +494,8 @@ module ko_tx #(
             S_SEQ: begin
                 if (stop || (!tun && !kj && a_end && a_ab) || (kj && !jk && !jr)) begin
                     // (the key jack released before the delay: stock's PRETX drops it too)
-                    if (!tun && !kj) flt[10] <= a_ab;
+                    if (!tun && !kj && a_ab) flt[10] <= 1'b1;
+                    if (stop) begin if (why_t) flt[6] <= 1'b1; if (why_i) flt[5] <= 1'b1; if (why_r) flt[7] <= 1'b1; if (why_k) flt[9] <= 1'b1; end
                     st <= S_END; en_ph <= 1'b0; tms <= 16'd0;
                     if (!tun && !kj) begin clr_to <= a_end ? a_pe : hw; clring <= 1'b1; end
                 end else if (!sq_ph) begin
@@ -510,8 +525,7 @@ module ko_tx #(
                     end
                 end else if (stop || (!kdn && khg == 12'd0 && !jr)) begin
                     if (stop) begin
-                        if (!allowed) ; else if (!s_tmp[1]) flt[6] <= 1'b1; else if (s_inh[1]) flt[5] <= 1'b1;
-                        else if (rv == 2'd3) flt[7] <= 1'b1; else if (kds >= maxkd) flt[9] <= 1'b1;
+                        if (why_t) flt[6] <= 1'b1; if (why_i) flt[5] <= 1'b1; if (why_r) flt[7] <= 1'b1; if (why_k) flt[9] <= 1'b1;
                     end
                     st <= S_END; en_ph <= 1'b0; tms <= 16'd0;
                 end else if (kdn && jr) begin
@@ -530,8 +544,7 @@ module ko_tx #(
                 end
                 if (ramp && (a_fmt ? lev == 19'd0 : g == 9'd0) && f_ph == 3'd0) begin
                     if (stop) begin
-                        if (!allowed) ; else if (!s_tmp[1]) flt[6] <= 1'b1; else if (s_inh[1]) flt[5] <= 1'b1;
-                        else if (rv == 2'd3) flt[7] <= 1'b1; else if (kds >= maxkd) flt[9] <= 1'b1;
+                        if (why_t) flt[6] <= 1'b1; if (why_i) flt[5] <= 1'b1; if (why_r) flt[7] <= 1'b1; if (why_k) flt[9] <= 1'b1;
                     end
                     if (a_ab && !tun) flt[10] <= 1'b1;
                     if (tun && tune) t_off <= 1'b1;

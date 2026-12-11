@@ -71,10 +71,10 @@ On an HL2 into a dummy load, from a Mac over gigabit Ethernet:
 
 | | `hl2b5up_kotx` |
 |---|---|
-| Logic elements | 21,608 / 22,320 (97 %) |
+| Logic elements | 21,536 / 22,320 (96 %) |
 | M9K | 64 / 66 |
 | 9-bit multipliers | 87 / 132 |
-| Worst setup slack (slow 85 °C) | +0.178 ns (fitter seed 4) |
+| Worst setup slack (slow 85 °C) | +0.231 ns (fitter seed 2) |
 | `clock_txoutputfast` | −0.257 ns, as stock (the RGMII output constraint) |
 
 The chip is nearly full, so timing depends on the fitter seed. After any change, build seeds 1–7 and pin one that

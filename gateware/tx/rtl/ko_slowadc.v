@@ -6,10 +6,13 @@
 // Bus timing: quarter bits of 2 clocks (as stock's prescale 2); every release of SCL waits for SCL to read high
 // (through the input synchroniser), so the MAX11613's clock stretching (it holds SCL low while it converts) is
 // honoured, and the bit rate is about 230 kHz. SDA changes only while SCL is low, a clock after it falls.
-// A sweep is published only if the chip acknowledged its address (both times) and the config byte, and not all four
-// channels read near full scale: a sweep it didn't answer reads all ones (SDA floats high), and as 272 °C, full
-// reflected power and 4 A at once it tripped the over-temperature and reflected-power protections at key-on. The
-// last good values are kept meanwhile.
+// A sweep is published only if the chip acknowledged its address (both times) and the config byte, not all four
+// channels read near full scale, and the temperature is one a working board can have (below ~150 °C): a sweep it
+// didn't answer reads all ones (SDA floats high), and as 272 °C, full reflected power and 4 A at once it tripped the
+// over-temperature and reflected-power protections at key-on. Corrupt sweeps that the chip did acknowledge are seen
+// too, mostly ones with a few bits low (forward 3913, reflected 3919, current 4095, temperature 3972 = 266 °C, at a
+// key-on): not all near full scale, but the temperature gives them away. The last good values are kept meanwhile;
+// `upd` toggles with each sweep published (the reflected-power trip counts sweeps).
 // Simulated alongside the stock one against a MAX11613 model (`sim/run_slowadc.sh`, which also takes it away).
 //
 // Copyright (c) 2026 madpsy. GPL v3 or later.
@@ -24,6 +27,7 @@ module ko_slowadc (
     output reg  [11:0] ain1 = 12'd0,
     output reg  [11:0] ain2 = 12'd0,
     output reg  [11:0] ain3 = 12'd0,
+    output reg         upd = 1'b0,          // toggles when a sweep is published
     input  wire        scl_i,
     output wire        scl_o,
     output wire        scl_t,
@@ -45,6 +49,8 @@ module ko_slowadc (
     reg [11:0] r0 = 12'd0, r1 = 12'd0, r2 = 12'd0, r3 = 12'd0;    // this sweep, until it's known to be good
     reg        acked = 1'b1;                                        // every address and config byte ACKed
     wire       full = &{r0[11:7], r1[11:7], r2[11:7], r3[11:7]};  // all ≥ 0xF80
+    // temperature (ain1) = ((T·0.01) + 0.5) / 3.26 · 4096: 0x9C0 is 149 °C; the PA's own limit (control.v) is 55 °C
+    wire       hot = r1 >= 12'h9c0;
     reg  [1:0] si = 2'b11, ci = 2'b11;
     always @(posedge clk) begin si <= {si[0], sda_i}; ci <= {ci[0], scl_i}; end
 
@@ -85,8 +91,8 @@ module ko_slowadc (
                         if (start_op || stop_op) begin
                             op <= op + 4'd1;
                             if (op == O_START1) acked <= 1'b1;
-                            if (op == O_STOP2 && acked && !full) begin
-                                ain0 <= r0; ain1 <= r1; ain2 <= r2; ain3 <= r3;
+                            if (op == O_STOP2 && acked && !full && !hot) begin
+                                ain0 <= r0; ain1 <= r1; ain2 <= r2; ain3 <= r3; upd <= ~upd;
                             end
                         end else begin
                             if (bitn != 4'd8) sh <= {sh[6:0], si[1]};

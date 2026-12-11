@@ -199,7 +199,7 @@ logic [ 7:0]    resp_control;
 logic [11:0]    temperature;
 // TX
 logic [47:0]    ticks;
-logic           tx_en, tx_tr, tx_oc, tx_lpbk, tx_allowed, tx_temp_ok, tx_inhibit;
+logic           tx_en, tx_tr, tx_oc, tx_lpbk, tx_allowed, tx_temp_ok, tx_inhibit, tx_adc_tgl;
 logic           tx_ptt_off, ptt_off_io, pa_exttr_c;
 logic [11:0]    tx_dac;
 logic [1:0]     atu_inh_s = 2'b00;
@@ -650,7 +650,7 @@ ko_tx tx_i (
   .hw_tgl(hw_tgl), .hw_in(tx_hw), .pkt_tgl(pkt_tgl), .gap_tgl(gap_tgl), .ovf_tgl(ovf_tgl), .late_tgl(late_tgl),
   .rpos(tx_rpos), .rp_tgl(tx_rp_tgl), .allowed(tx_allowed),
   .rwe(rg_we_b), .ra(rg_b), .rq(rg_q),
-  .temp_ok(tx_temp_ok), .inhibit(tx_inhibit), .revpwr(revpwr), .key_in(cw_keydown), .ring_in(ext_ptt),
+  .temp_ok(tx_temp_ok), .inhibit(tx_inhibit), .revpwr(revpwr), .adc_tgl(tx_adc_tgl), .key_in(cw_keydown), .ring_in(ext_ptt),
   .tx_en(tx_en), .tr(tx_tr), .oc_tx(tx_oc), .loopback(tx_lpbk), .ptt_off(tx_ptt_off), .ps_pair(ps_pair), .dac(tx_dac),
   .vna(tx_vna), .nco(tx_nco), .nco_rst(tx_nco_rst),
   .lock(hls_lock), .ack(hls_ack_a), .hls_tgl(hls_tgl_a),
@@ -837,6 +837,7 @@ control #(
   .io_tx_inhibit      (io_tx_inhibit              ),
   .tx_inhibit_o       (tx_inhibit                 ),
   .temp_ok_o          (tx_temp_ok                 ),
+  .adc_tgl_o          (tx_adc_tgl                 ),
   
   .io_uart_txd        (io_uart_txd                ),
   //.io_uart_txd        (                      ),
