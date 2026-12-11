@@ -896,6 +896,8 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         ptt: t.ptt,
         tune: t.tune,
         keyed: t.keyed,
+        ext: t.ext.clone(),
+        on_air_hz: t.on_air.as_ref().filter(|_| t.keyed).map_or(0.0, |o| o.freq_hz),
         radio_state: t.state.map(|s| format!("{s:?}")).unwrap_or_default(),
         faults: t.faults.iter().map(|f| f.to_string()).collect(),
         reason: t.reason.unwrap_or_default(),
@@ -1158,10 +1160,11 @@ async fn run_inner(
                             ws.send(error(req, pb::ErrorCode::PermissionDenied, "this radio is receive only")).await?;
                             continue;
                         }
-                        let c = match (p.on, p.tune) {
-                            (true, true) => TxCmd::Tune(true),
-                            (true, false) => TxCmd::Ptt(true),
-                            (false, _) => TxCmd::Ptt(false),
+                        let c = match (p.on, p.tune, p.auto) {
+                            (true, true, _) => TxCmd::Tune(true),
+                            (true, false, false) => TxCmd::Ptt(true),
+                            (true, false, true) => TxCmd::PttAuto(true),
+                            (false, _, _) => TxCmd::Ptt(false),
                         };
                         let _ = b.engine.tx.cmd.send(c);
                         if !p.on {

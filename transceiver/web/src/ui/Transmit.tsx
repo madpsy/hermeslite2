@@ -44,7 +44,7 @@ import * as airplay from '../engine/airplay';
 const strip = (m: TxSettings): Partial<TxSettings> =>
   Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== '$typeName' && v !== undefined)) as Partial<TxSettings>;
 import { fromWire, toWire } from './eqwire';
-import { Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
+import { DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
   [TxProfile.PROFILE_FULL, 'Full', 'Wide and natural: 50 Hz – 4 kHz with its bottom end, light processing'],
@@ -359,6 +359,14 @@ function TransmitPanelInner() {
     [],
   );
   const can = !!status?.canTransmit && mode !== null;
+  // A program (HPSDR) or a data transmission has the transmitter: CAT, TCI and VOX wait for it (the operator's PTT
+  // stops it).
+  const dataSt = status?.data?.state;
+  const heldBy = status?.ext
+    ? `${status.ext} (HPSDR)`
+    : dataSt === DataTxState_State.ARMED || dataSt === DataTxState_State.ON_AIR
+      ? 'a data transmission'
+      : '';
   const refused = !rx
     ? 'Choose a receiver to transmit on (click the spectrum to make one)'
     : mode === null
@@ -412,8 +420,8 @@ function TransmitPanelInner() {
     wpm: 20,
     setWpm: () => {},
   });
-  const live = useRef({ data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile });
-  live.current = { data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile };
+  const live = useRef({ data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy });
+  live.current = { data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy };
   useEffect(() => {
     txctl.register({
       data: () => live.current.data,
@@ -430,6 +438,7 @@ function TransmitPanelInner() {
         if (l.cw) return 'CW keys from the paddles, the key or text, not PTT';
         if (!own && !l.micOn) return 'the microphone is off (it is the audio source: turn it on)';
         if (l.tune || l.tones || l.rehearse) return 'the transmitter is busy (tune, tones or rehearse)';
+        if (l.heldBy) return `the transmitter is in use by ${l.heldBy}`;
         setCatKey(own ? 'tci' : 'mic');
         return null;
       },
@@ -683,7 +692,9 @@ function TransmitPanelInner() {
     if (!t) return;
     const want = tune ? 'tune' : keying ? 'on' : 'off';
     if (want !== sentKey.current) {
-      t.sock.send({ case: 'ptt', value: { on: want !== 'off', tune: want === 'tune' } } as never);
+      // (CAT, TCI and VOX alone: automatic, never taking the transmitter from a program or a data transmission)
+      const auto = !(mox || hold || tune || tones || vkKeyed || airKeyed);
+      t.sock.send({ case: 'ptt', value: { on: want !== 'off', tune: want === 'tune', auto } } as never);
       sentKey.current = want;
     }
     // (the voice keyer's or a recording's frames go in place of the mic's)
@@ -694,7 +705,7 @@ function TransmitPanelInner() {
       if (alive) t.sock.send({ case: 'txRenew', value: {} } as never);
     }, 100);
     return () => window.clearInterval(iv);
-  }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, airKeyed, atuBusy]);
+  }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, airKeyed, atuBusy, mox, hold]);
 
   // The PureSignal measurement (again on every new connection).
   useEffect(() => {
@@ -840,7 +851,7 @@ function TransmitPanelInner() {
   }, [monOn]);
 
   // VOX: armed only where speech can transmit; persisted; the mic's lead follows it.
-  const voxOk = vox.on && micOn && !cw && can && !refused && !rehTone && !rehearse && !tones && !tune;
+  const voxOk = vox.on && micOn && !cw && can && !refused && !rehTone && !rehearse && !tones && !tune && !heldBy;
   voxAllowed.current = voxOk;
   useEffect(() => {
     if (!voxOk && voxKeyedRef.current) {
@@ -972,7 +983,9 @@ function TransmitPanelInner() {
   // The marker on the panadapter: where the transmitter is and what it occupies.
   const setStore = useStore((s) => s.set);
   useEffect(() => {
-    const f = settings?.freqMhz !== undefined ? Number(settings.freqMhz) / 1000 : null;
+    // (keyed: the over's own carrier, whatever keyed it: a data transmission's or a program's may differ from ours)
+    const air = status?.keyed && status.onAirHz ? status.onAirHz : null;
+    const f = air ?? (settings?.freqMhz !== undefined ? Number(settings.freqMhz) / 1000 : null);
     if (f === null || !connected || !status?.canTransmit) {
       setStore({ tx: null });
       return;
@@ -980,12 +993,14 @@ function TransmitPanelInner() {
     const lo = settings?.lowHz ?? 0;
     const hi = settings?.highHz ?? 3000;
     const m = settings?.mode;
-    const [a, b] =
+    let [a, b] =
       m === TxModeKind.TX_CW ? [f - 100, f + 100]
       : m === TxModeKind.TX_LSB || m === TxModeKind.TX_DIGL ? [f - hi, f - lo]
       : m === TxModeKind.TX_AM ? [f - hi, f + hi]
       : m === TxModeKind.TX_FM ? [f - hi - 5000, f + hi + 5000]
       : [f + lo, f + hi];
+    // (a program's signal is whatever it sends: the span the bands are checked over)
+    if (air !== null && status?.ext) [a, b] = [f - 3000, f + 3000];
     setStore({ tx: { freq: f, lo: a, hi: b, keyed: !!status?.keyed, refused: !!refused } });
     // Dragging an edge on the spectrum: the audio edges it means, in the mode's sense (LSB mirrors; AM is symmetric).
     const setEdges = (l: number, h: number) => {
@@ -1002,7 +1017,7 @@ function TransmitPanelInner() {
             else e === 'lo' ? setEdges(hz - f, hi) : setEdges(lo, hz - f);
           };
     setStore({ txEdge: edge });
-  }, [settings?.freqMhz, settings?.lowHz, settings?.highHz, settings?.mode, status?.keyed, status?.canTransmit, refused, connected, setStore]);
+  }, [settings?.freqMhz, settings?.lowHz, settings?.highHz, settings?.mode, status?.keyed, status?.onAirHz, status?.ext, status?.canTransmit, refused, connected, setStore]);
 
   // The test signal: its settings as the server has them, with `on` following the Tones button.
   const test = settings?.test;
@@ -1773,7 +1788,7 @@ function TransmitPanelInner() {
   const stateRow = (
     <>
       <div className="txrow">
-        <span className={`txstate ${keyed ? 'on' : ''}`}>{!connected ? 'TX offline' : !status?.canTransmit ? 'Receive only' : keyed ? (tune ? 'Tune' : catKey === 'tci' ? 'Transmitting (TCI)' : catKey ? 'Transmitting (CAT)' : 'Transmitting') : RADIO_STATE[st?.radioState ?? ''] ?? 'Idle'}</span>
+        <span className={`txstate ${keyed ? 'on' : ''}`}>{!connected ? 'TX offline' : !status?.canTransmit ? 'Receive only' : keyed ? (tune ? 'Tune' : catKey === 'tci' ? 'Transmitting (TCI)' : catKey ? 'Transmitting (CAT)' : status?.ext ? `Transmitting (${status.ext}, HPSDR)` : 'Transmitting') : RADIO_STATE[st?.radioState ?? ''] ?? 'Idle'}</span>
         <Meter label="Lev" value={st?.levellerDb ?? 0} lo={-10} hi={20} unit="dB" />
         <Meter label="Clip" value={st?.clipDb ?? 0} lo={0} hi={15} warnAt={12} />
         <Meter label="Out" value={st?.outDbfs ?? -120} lo={-40} hi={0} />

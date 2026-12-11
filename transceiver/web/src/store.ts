@@ -96,10 +96,24 @@ export interface Store {
   clusterStatus: { state: string; text: string };
   /** The session's radio's TCI port (null until told; not available while it holds no radio): each radio has
    * its own, switched on from the TCI button. */
-  tci: { available: boolean; on: boolean; listening: boolean; address: string; programs: number; error: string } | null;
+  tci: { available: boolean; on: boolean; listening: boolean; address: string; programs: number; error: string; clients: string[] } | null;
+  /** The HPSDR server as it concerns this session's radio (one radio at a time). */
+  hpsdr: {
+    available: boolean;
+    on: boolean;
+    other: string;
+    listening: boolean;
+    address: string;
+    program: string;
+    slices: number;
+    rate: number;
+    transmitting: boolean;
+    canTransmit: boolean;
+    error: string;
+  } | null;
   /** The session's radio's CAT ports (each radio has its own; "" off, both "" while it holds no radio), whether
    * this browser serves them or another does, and the programs on them. */
-  cat: { rigctld: string; kenwood: string; slot: number; serving: boolean; served: boolean; programs: number } | null;
+  cat: { rigctld: string; kenwood: string; slot: number; serving: boolean; served: boolean; programs: number; clients: string[] } | null;
   /** Panes in windows of their own, by pane key: the element the main window draws into (null while the window
    * loads), and the receiver it's for (null until one is chosen). */
   pops: Record<number, { el: HTMLElement | null; rx: number | null }>;
@@ -191,6 +205,7 @@ export const useStore = create<Store>((set) => ({
   spotCfg: spots.loadCfg(),
   clusterStatus: { state: 'off', text: '' },
   tci: null,
+  hpsdr: null,
   cat: null,
   pops: {},
   decoders: {},

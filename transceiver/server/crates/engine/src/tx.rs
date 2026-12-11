@@ -413,7 +413,12 @@ const DATA_FADE: i64 = 480;
 pub enum TxCmd {
     Config(TxConfig),
     Spec(TxSpec),
+    /// The operator's PTT (the button, the space bar, the voice keyer, a recording played on the air): it wins
+    /// over a data or a program's transmission (stopping it).
     Ptt(bool),
+    /// PTT for a program (CAT, TCI) or VOX: never takes the transmitter from anything else (refused while a data or
+    /// a program's transmission has it), and its release never ends one.
+    PttAuto(bool),
     /// The client's lease renewal.
     Renew,
     /// Mic audio, 48 kHz, −1..1.
@@ -441,8 +446,44 @@ pub enum TxCmd {
     /// Tune the antenna tuner: the I/O board's if one is fitted, else an AH-4 on the radio's ATU port (the
     /// gateware's handshake); false stops it.
     Atu(bool),
+    /// A program's own transmission (HPSDR): keyed at its carrier (Some), or let go (None). Refused while anything
+    /// else has the transmitter; the operator (PTT, tune, the key) stops it. Only a key starts one: a program whose
+    /// over was stopped or refused keys again by letting go and keying again.
+    ExtKey(Option<ExtSpec>),
+    /// A new carrier or drive for the program's over on the air (as its VFO moves); nothing if none is.
+    ExtSet(ExtSpec),
+    /// The program's I/Q (48 kHz, its own modulation; full scale 1), sent as it is: the chain is bypassed, the
+    /// drive, back-off, the band's power trim and PureSignal still apply. It renews the over's lease (only a
+    /// program's own over: it never keeps anyone else's on the air).
+    ExtIq(Vec<Complex32>),
+    /// The operator stops a program's transmission (the PTT button while one has the transmitter).
+    ExtStop,
     Stop,
 }
+
+/// A program's transmission: its carrier, its drive (the session's caps it), and what it's called in the log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtSpec {
+    pub freq_hz: f64,
+    /// The program's 4-bit drive (0..15): the lower of it and the session's goes out.
+    pub drive4: u8,
+    /// The log's mode and label ("HPSDR", the program's name).
+    pub mode: String,
+    pub label: String,
+}
+
+struct ExtRun {
+    saved: TxSpec,
+    drive4: u8,
+    /// The program's last two samples (the fade at its end carries on from them).
+    last: [Complex32; 2],
+}
+
+/// A program's signal is its own: the bands are checked over its carrier ± this (either sideband, a wide mode).
+const EXT_SPAN_HZ: f64 = 3_000.0;
+
+/// The program's I/Q kept in hand at most (200 ms): more (its clock ahead of the radio's) is dropped, oldest first.
+const EXT_MAX: usize = 9_600;
 
 /// What an over went out with: its carrier (a data transmission's own, not the transmitter's), drive and passband.
 #[derive(Clone, Debug, PartialEq)]
@@ -466,6 +507,8 @@ pub struct TxStatus {
     pub tune: bool,
     /// RF may be on (the gateware sequencing or keyed, or tune).
     pub keyed: bool,
+    /// A program's transmission (HPSDR) has the transmitter: its log label (the program), empty while none does.
+    pub ext: String,
     pub state: Option<TxState>,
     pub faults: Vec<&'static str>,
     /// Why TX stopped or was refused last.
@@ -616,6 +659,8 @@ struct State {
     phase: Phase,
     mic: VecDeque<f32>,
     iq: VecDeque<Complex32>,
+    /// A program's transmission has the transmitter: the session's spec to go back to, and the program's drive.
+    ext: Option<ExtRun>,
     burst: u16,
     seq: u32,
     last_renew: Instant,
@@ -801,6 +846,7 @@ pub(crate) fn start(
         phase: Phase::Idle,
         mic: VecDeque::new(),
         iq: VecDeque::new(),
+        ext: None,
         // (A different start each run: the radio still holds the last run's burst number as current.)
         burst: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u16).unwrap_or(0),
         seq: 0,
@@ -909,9 +955,13 @@ impl State {
     fn command(&mut self, c: TxCmd) {
         // The operator wins: PTT, tune, the key or CW text, or the tuner, stops a data transmission (queued or on the
         // air); the operator's own then starts once the transmitter is free (PTT, pressed again).
-        let operator = matches!(c, TxCmd::Ptt(true) | TxCmd::Tune(true) | TxCmd::CwKey { down: true, .. } | TxCmd::CwText(..) | TxCmd::Atu(true));
+        let operator = matches!(c, TxCmd::Ptt(true) | TxCmd::Tune(true) | TxCmd::CwKey { down: true, .. } | TxCmd::CwText(..) | TxCmd::Atu(true) | TxCmd::ExtStop);
         if operator && self.data.is_some() {
             self.data_cancel(0, true, "the operator (PTT, tune or the key)");
+        }
+        if operator && self.ext.is_some() {
+            tracing::info!("a program's transmission stopped: the operator (PTT, tune or the key)");
+            self.ext_end();
         }
         match c {
             TxCmd::Config(c) => {
@@ -921,6 +971,27 @@ impl State {
             }
             // A data transmission has the transmitter: its carrier, mode and filter are its own until it ends, and a
             // change to them is what it goes back to. The power isn't: Drive and Level act at once, as on any over.
+            // (a program's transmission: the same, its carrier its own)
+            TxCmd::Spec(s) if self.ext.is_some() => {
+                let x = self.ext.as_mut().unwrap();
+                let live = TxSpec { drive_db: s.drive_db, drive4: s.drive4.min(x.drive4), ..self.spec.clone() };
+                x.saved = s;
+                self.set_spec(live);
+            }
+            TxCmd::ExtKey(Some(e)) => self.ext_key(e),
+            TxCmd::ExtKey(None) => {
+                if self.ext.is_some() {
+                    self.unkey();
+                }
+            }
+            TxCmd::ExtSet(e) => {
+                if self.ext.is_some() {
+                    self.ext_key(e);
+                }
+            }
+            TxCmd::ExtIq(v) => self.ext_iq(v),
+            // (done above: the operator's)
+            TxCmd::ExtStop => {}
             TxCmd::Spec(s) if self.data_keyed() => {
                 let live = TxSpec { drive_db: s.drive_db, drive4: s.drive4, ..self.spec.clone() };
                 if let Some(d) = &mut self.data {
@@ -934,7 +1005,18 @@ impl State {
             // (CW: the key starts an over)
             TxCmd::Ptt(true) if self.spec.cw => tracing::info!("PTT ignored: the transmitter is in CW (the key sends)"),
             TxCmd::Ptt(true) => self.key(false),
+            // (the page's PTT going off is the operator's over ending, never a program's: that ends from its side)
+            TxCmd::Ptt(false) | TxCmd::PttAuto(false) if self.ext.is_some() => {}
             TxCmd::Ptt(false) => self.unkey(),
+            TxCmd::PttAuto(true) if self.ext.is_some() || self.data_keyed() => {
+                let why = if self.ext.is_some() { "a program's transmission (HPSDR)" } else { "a data transmission" };
+                tracing::info!("PTT for a program or VOX refused: {why} has the transmitter");
+                self.status.lock().reason = Some(format!("PTT refused: {why} has the transmitter"));
+                self.notify.notify_waiters();
+            }
+            TxCmd::PttAuto(true) if self.spec.cw => tracing::info!("PTT ignored: the transmitter is in CW (the key sends)"),
+            TxCmd::PttAuto(true) => self.key(false),
+            TxCmd::PttAuto(false) => self.unkey(),
             TxCmd::Tune(true) => self.key(true),
             TxCmd::Tune(false) => self.unkey(),
             TxCmd::Ppm(p) => {
@@ -951,7 +1033,7 @@ impl State {
             }
             TxCmd::Renew => self.last_renew = Instant::now(),
             TxCmd::Audio(a) => {
-                if self.spec.test.is_some() || self.data_keyed() {
+                if self.spec.test.is_some() || self.data_keyed() || self.ext.is_some() {
                     return;
                 }
                 if self.rehearsing() {
@@ -1515,6 +1597,22 @@ impl State {
                 self.phase = Phase::Idle;
                 self.ended("tune off");
             }
+            // (a program's: what it sent goes out, then a 5 ms fade carrying on from its last samples (as they were
+            // turning), so it ends smoothly however little was queued; there is no chain to flush)
+            Phase::Over(o) if !o.ending && self.ext.is_some() => {
+                o.ending = true;
+                if o.t0.is_none() {
+                    o.t0 = Some(Instant::now());
+                }
+                let [a, b] = self.ext.as_ref().unwrap().last;
+                let r = b * a.conj();
+                let r = if r.norm() > 0.0 { r / r.norm() } else { Complex32::new(1.0, 0.0) };
+                let mut z = b;
+                for i in 0..dsp::tx::RAMP {
+                    z *= r;
+                    self.iq.push_back(z * fade(i, dsp::tx::RAMP));
+                }
+            }
             Phase::Over(o) if !o.ending && o.cw.is_none() => {
                 o.ending = true;
                 if o.t0.is_none() {
@@ -1954,6 +2052,10 @@ impl State {
         s.tune = false;
         s.reason = Some(why.to_string());
         drop(s);
+        if let Some(x) = self.ext.take() {
+            self.status.lock().ext.clear();
+            self.set_spec(x.saved);
+        }
         if self.data_keyed() {
             let d = self.data.as_ref().unwrap();
             let (state, reason) = match &d.cancel {
@@ -1964,6 +2066,105 @@ impl State {
             self.data_finish(state, reason);
         }
         self.notify.notify_waiters();
+    }
+
+    /// A program's transmission keyed: at its carrier and drive (never above the session's), the session's spec kept
+    /// for after. Refused (and said why) while anything else has the transmitter.
+    fn ext_key(&mut self, e: ExtSpec) {
+        if let Some(x) = self.ext.as_mut() {
+            // (keyed already: a new carrier or drive while on the air, as a program's VFO moves; a carrier outside
+            // the bands ends the over)
+            x.drive4 = e.drive4;
+            let drive4 = e.drive4.min(x.saved.drive4);
+            if e.freq_hz != self.spec.freq_hz || drive4 != self.spec.drive4 {
+                let spec = TxSpec { freq_hz: e.freq_hz, drive4, ..self.spec.clone() };
+                if let Some(r) = self.ext_refusal(&spec) {
+                    tracing::info!("a program's transmission stopped: {r}");
+                    self.unkey();
+                    self.status.lock().reason = Some(r);
+                    self.notify.notify_waiters();
+                    return;
+                }
+                self.set_spec(spec);
+            }
+            return;
+        }
+        let busy = if !matches!(self.phase, Phase::Idle) {
+            Some("the transmitter is in use (PTT, tune, the key or another transmission)")
+        } else if self.data.is_some() {
+            Some("a data transmission has the transmitter")
+        } else {
+            // (the session's mode is its own: the program sends its own I/Q, CW or not; the key stops it)
+            None
+        };
+        if let Some(why) = busy {
+            tracing::info!("a program's transmission refused: {why}");
+            self.status.lock().reason = Some(format!("a program's transmission refused: {why}"));
+            self.notify.notify_waiters();
+            return;
+        }
+        let saved = self.spec.clone();
+        let spec = TxSpec { freq_hz: e.freq_hz, drive4: e.drive4.min(saved.drive4), params: TxParams::data(dsp::tx::TxMode::Usb), test: None, cw: false, ..saved.clone() };
+        if let Some(r) = self.ext_refusal(&spec) {
+            tracing::info!("a program's transmission refused: {r}");
+            self.status.lock().reason = Some(format!("a program's transmission refused: {r}"));
+            self.notify.notify_waiters();
+            return;
+        }
+        self.spec = spec;
+        self.chain.configure(self.spec.chain_params());
+        self.ext = Some(ExtRun { saved, drive4: e.drive4, last: [Complex32::default(); 2] });
+        self.key(false);
+        if matches!(self.phase, Phase::Over(_)) {
+            self.status.lock().ext = e.label.clone();
+            (self.log.rec.mode, self.log.rec.label) = (e.mode, e.label);
+        } else if let Some(x) = self.ext.take() {
+            // (the key itself refused: the session's spec back)
+            self.set_spec(x.saved);
+        }
+    }
+
+    /// Why a program can't transmit with this spec: the transmitter's own refusals, and the bands over its carrier ±
+    /// `EXT_SPAN_HZ` (its signal is whatever it sends).
+    fn ext_refusal(&mut self, spec: &TxSpec) -> Option<String> {
+        let keep = std::mem::replace(&mut self.spec, spec.clone());
+        let r = self.refusal().or_else(|| {
+            let (lo, hi) = (spec.freq_hz - EXT_SPAN_HZ, spec.freq_hz + EXT_SPAN_HZ);
+            (!self.allowed(spec, lo, hi)).then(|| format!("{:.4}–{:.4} MHz is outside the bands allowed here", lo / 1e6, hi / 1e6))
+        });
+        self.spec = keep;
+        r
+    }
+
+    /// The program's I/Q, queued as the radio takes it: conjugated, as the chain's is (measured over the air on
+    /// 2026-12-11: unconjugated, a program's USB went out as LSB).
+    fn ext_iq(&mut self, v: Vec<Complex32>) {
+        if self.ext.is_none() {
+            return;
+        }
+        let Phase::Over(o) = &mut self.phase else { return };
+        if o.ending {
+            return;
+        }
+        if o.t0.is_none() {
+            o.t0 = Some(Instant::now() + JITTER);
+        }
+        self.last_renew = Instant::now();
+        let x = self.ext.as_mut().unwrap();
+        for z in v {
+            let z = if z.norm_sqr() > 1.0 { z / z.norm() } else { z }.conj();
+            x.last = [x.last[1], z];
+            self.iq.push_back(z);
+        }
+        let excess = self.iq.len().saturating_sub(EXT_MAX);
+        self.iq.drain(..excess);
+    }
+
+    /// The program's transmission stopped by the transmitter's side (the operator): let go.
+    fn ext_end(&mut self) {
+        if matches!(self.phase, Phase::Over(_)) {
+            self.unkey();
+        }
     }
 
     /// A data transmission has the transmitter (keyed for it).
@@ -2953,6 +3154,8 @@ mod tests {
         allowed: bool,
         /// (I/Q) its largest magnitude.
         peak: f32,
+        /// (I/Q) its samples.
+        iq: Vec<(i16, i16)>,
     }
 
     /// The fake radio's ports: one test at a time.
@@ -3053,6 +3256,9 @@ mod tests {
                                     i.hypot(q)
                                 })
                                 .fold(0.0, f32::max),
+                            iq: (0..ns)
+                                .map(|k| (i16::from_le_bytes([d[24 + 4 * k], d[25 + 4 * k]]), i16::from_le_bytes([d[26 + 4 * k], d[27 + 4 * k]])))
+                                .collect(),
                             loud: (0..ns)
                                 .map(|k| {
                                     let i = i16::from_le_bytes([d[24 + 4 * k], d[25 + 4 * k]]) as i32;
@@ -3608,6 +3814,215 @@ mod tests {
             assert!(most <= steady * 1.02, "peak {most:.0} against {steady:.0} steady");
         }
         std::thread::sleep(Duration::from_millis(50));
+        let _ = f.tx.cmd.send(TxCmd::Stop);
+    }
+
+    fn ext(freq_hz: f64, drive4: u8) -> TxCmd {
+        TxCmd::ExtKey(Some(ExtSpec { freq_hz, drive4, mode: "HPSDR".into(), label: "prog".into() }))
+    }
+
+    /// A program's I/Q for `secs`: a tone at `hz` of magnitude `amp`, 10 ms at a time (it renews the lease).
+    fn ext_feed(f: &Fake, hz: f32, amp: f32, secs: f64, phase: &mut f32) {
+        let end = Instant::now() + Duration::from_secs_f64(secs);
+        while Instant::now() < end {
+            let v: Vec<Complex32> = (0..480)
+                .map(|_| {
+                    *phase += 2.0 * std::f32::consts::PI * hz / 48_000.0;
+                    Complex32::from_polar(amp, *phase)
+                })
+                .collect();
+            f.tx.cmd.send(TxCmd::ExtIq(v)).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Wait (up to 2 s) until the status says so.
+    fn until(f: &Fake, what: &str, ok: impl Fn(&TxStatus) -> bool) {
+        let end = Instant::now() + Duration::from_secs(2);
+        while !ok(&f.tx.status.lock()) {
+            assert!(Instant::now() < end, "{what}: {:?}", f.tx.status.lock().reason);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_programs_transmission_with_a_fake_radio() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ph = 0f32;
+        let session = TxSpec { freq_hz: 14.2e6, drive_db: 0.0, drive4: 8, ..TxSpec::default() };
+        f.tx.cmd.send(TxCmd::Spec(session.clone())).unwrap();
+
+        // Keyed at the program's carrier, its drive capped by the session's, its name in the status; its I/Q sent as
+        // the radio takes it (scaled by the drive: 0 dB here, so magnitude 0.5 is half of full scale; conjugated as
+        // the chain's output is: a tone above the carrier turns the other way on the wire, and goes out above it);
+        // ended by the program with the last flag and a fade.
+        f.tx.cmd.send(ext(14.074e6, 12)).unwrap();
+        until(&f, "keyed for the program", |s| s.ptt && s.ext == "prog");
+        {
+            let s = f.tx.status.lock();
+            let on = s.on_air.as_ref().unwrap();
+            assert_eq!((on.freq_hz, on.drive4), (14.074e6, 8), "the session's drive caps the program's");
+        }
+        let first = f.dgrams.lock().len();
+        ext_feed(&f, 1_000.0, 0.5, 0.6, &mut ph);
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        until(&f, "let go", |s| !s.ptt && s.ext.is_empty());
+        std::thread::sleep(Duration::from_millis(100));
+        {
+            let g = f.dgrams.lock();
+            let burst: Vec<&Dgram> = g[first..].iter().filter(|d| d.format == proto::hlt1::FORMAT_IQ).collect();
+            let last = burst.last().unwrap();
+            assert!(last.flags & proto::hlt1::LAST != 0 && last.flags & proto::hlt1::ABORT == 0);
+            let iq: Vec<Complex32> = burst.iter().flat_map(|d| d.iq.iter()).map(|&(i, q)| Complex32::new(i as f32, q as f32)).collect();
+            let loud: Vec<Complex32> = iq.iter().copied().filter(|z| z.norm() > 1_000.0).collect();
+            assert!(loud.len() > 20_000, "{} loud samples of {}", loud.len(), iq.len());
+            let mid = &loud[loud.len() / 4..loud.len() * 3 / 4];
+            for z in mid {
+                assert!((z.norm() - 16_384.0).abs() < 200.0, "{z}: not half of full scale");
+            }
+            let turn: f32 = mid.windows(2).map(|w| (w[1] * w[0].conj()).arg()).sum::<f32>() / (mid.len() - 1) as f32;
+            let hz = turn * 48_000.0 / (2.0 * std::f32::consts::PI);
+            assert!((hz + 1_000.0).abs() < 5.0, "{hz} Hz on the wire: a program's +1 kHz must be −1 kHz there (the radio's orientation)");
+            // (faded to nothing, not cut: the last samples small, the 5 ms before them falling smoothly from the
+            // tone's level, still turning as it did)
+            let live: Vec<Complex32> = iq.iter().copied().filter(|z| z.norm() > 0.0).collect();
+            let end = live.last().unwrap();
+            assert!(end.norm() < 2_000.0, "ends at {end}: cut, not faded");
+            let tail = &live[live.len() - dsp::tx::RAMP..];
+            assert!(tail[0].norm() > 15_000.0, "the fade starts at {}", tail[0].norm());
+            assert!(tail.windows(2).all(|w| w[1].norm() <= w[0].norm() + 50.0 && (w[1] - w[0]).norm() < 2_500.0), "a step in the fade");
+        }
+        // The session's spec back: its own PTT keys at its own frequency.
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        until(&f, "the operator keyed", |s| s.ptt);
+        assert_eq!(f.tx.status.lock().on_air.as_ref().unwrap().freq_hz, 14.2e6);
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        until(&f, "the operator let go", |s| !s.ptt);
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Over full scale from the program: limited to full scale (never wrapped or clipped per axis).
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        let first = f.dgrams.lock().len();
+        ext_feed(&f, 700.0, 3.0, 0.4, &mut ph);
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        until(&f, "let go", |s| !s.ptt);
+        {
+            let g = f.dgrams.lock();
+            let peak = g[first..].iter().map(|d| d.peak).fold(0.0, f32::max);
+            assert!(peak <= 32_767.0 * 1.001 && peak > 32_000.0, "{peak}");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
+        // The page's PTT going off (and CAT's, TCI's, VOX's) is the operator's over ending, not the program's: it
+        // stays on. CAT, TCI and VOX can't take it either.
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        f.tx.cmd.send(TxCmd::PttAuto(false)).unwrap();
+        f.tx.cmd.send(TxCmd::PttAuto(true)).unwrap();
+        ext_feed(&f, 1_000.0, 0.5, 0.3, &mut ph);
+        {
+            let s = f.tx.status.lock();
+            assert!(s.ptt && s.ext == "prog", "{:?}", s.reason);
+            assert!(s.reason.as_deref().unwrap_or("").contains("PTT refused"), "{:?}", s.reason);
+        }
+        // The operator's PTT stops it (and doesn't key: pressed again, it does).
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        until(&f, "stopped by the operator", |s| !s.ptt && s.ext.is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!f.tx.status.lock().ptt);
+        // (the program's I/Q after that goes nowhere, and a new carrier or drive from it doesn't key it again)
+        let n = f.dgrams.lock().len();
+        f.tx.cmd.send(TxCmd::ExtSet(ExtSpec { freq_hz: 14.075e6, drive4: 9, mode: "HPSDR".into(), label: "prog".into() })).unwrap();
+        ext_feed(&f, 1_000.0, 0.5, 0.2, &mut ph);
+        assert_eq!(f.dgrams.lock().len(), n, "sent after the operator stopped it");
+        assert!(!f.tx.status.lock().ptt);
+
+        // The program can't take the transmitter from the operator, nor from a data transmission.
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        until(&f, "the operator keyed", |s| s.ptt);
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "refused", |s| s.reason.as_deref().unwrap_or("").contains("program's transmission refused"));
+        assert!(f.tx.status.lock().ext.is_empty());
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        until(&f, "the operator let go", |s| !s.ptt);
+        std::thread::sleep(Duration::from_millis(200));
+        let mut ev = events(&f);
+        f.tx.cmd.send(TxCmd::Data(data_req(7, tone(1.0), Instant::now() + Duration::from_secs(5)))).unwrap();
+        wait_for(&mut ev, 7, DataState::Queued, 1.0);
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "refused for the data", |s| s.reason.as_deref().unwrap_or("").contains("data transmission"));
+        assert!(!f.tx.status.lock().ptt);
+        f.tx.cmd.send(TxCmd::DataCancel { id: 7, now: true }).unwrap();
+        wait_for(&mut ev, 7, DataState::Cancelled, 1.0);
+
+        // Outside the bands: refused (its carrier, and a signal either side of it); moving out of them on the air:
+        // ended.
+        f.tx.cmd.send(ext(15.0e6, 15)).unwrap();
+        until(&f, "refused out of band", |s| s.reason.as_deref().unwrap_or("").contains("outside the bands"));
+        assert!(!f.tx.status.lock().ptt);
+        f.tx.cmd.send(ext(14.349e6, 15)).unwrap();
+        until(&f, "refused at the edge", |s| s.reason.as_deref().unwrap_or("").contains("14.3520"));
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        ext_feed(&f, 1_000.0, 0.5, 0.2, &mut ph);
+        f.tx.cmd.send(TxCmd::ExtSet(ExtSpec { freq_hz: 14.1e6, drive4: 4, mode: "HPSDR".into(), label: "prog".into() })).unwrap();
+        ext_feed(&f, 1_000.0, 0.5, 0.1, &mut ph);
+        assert_eq!(f.tx.status.lock().on_air.as_ref().map(|o| o.freq_hz), Some(14.074e6), "on_air is the over's start");
+        f.tx.cmd.send(TxCmd::ExtSet(ExtSpec { freq_hz: 15.0e6, drive4: 4, mode: "HPSDR".into(), label: "prog".into() })).unwrap();
+        until(&f, "ended out of band", |s| !s.ptt && s.ext.is_empty());
+
+        // The lease: a program whose I/Q stops is cut; and its I/Q never renews anyone else's over (the operator's
+        // PTT with no renewals of its own is cut, however much I/Q a program sends meanwhile).
+        std::thread::sleep(Duration::from_millis(200));
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        let t0 = Instant::now();
+        until(&f, "cut", |s| !s.ptt);
+        assert!(t0.elapsed() >= LEASE - Duration::from_millis(50), "{:?}", t0.elapsed());
+        assert!(f.tx.status.lock().ext.is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        until(&f, "the operator keyed", |s| s.ptt);
+        let t0 = Instant::now();
+        ext_feed(&f, 1_000.0, 0.5, 1.2, &mut ph);
+        assert!(!f.tx.status.lock().ptt, "the program's I/Q kept the operator's over on the air");
+        assert!(t0.elapsed() >= LEASE);
+
+        // The session's settings changed during a program's over: kept for after it, the program's carrier kept on
+        // the air.
+        std::thread::sleep(Duration::from_millis(200));
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 14.25e6, ..session.clone() })).unwrap();
+        ext_feed(&f, 1_000.0, 0.5, 0.2, &mut ph);
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        until(&f, "let go", |s| !s.ptt);
+        std::thread::sleep(Duration::from_millis(200));
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        until(&f, "the operator keyed", |s| s.ptt);
+        assert_eq!(f.tx.status.lock().on_air.as_ref().unwrap().freq_hz, 14.25e6);
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        until(&f, "the operator let go", |s| !s.ptt);
+
+        // The session in CW: the program still sends its I/Q (I/Q datagrams, not key bits), and the session's CW is
+        // back after (its key sends CW again).
+        std::thread::sleep(Duration::from_millis(200));
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 14.03e6, ..cw_spec() })).unwrap();
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed in spite of CW", |s| s.ptt && s.ext == "prog");
+        let first = f.dgrams.lock().len();
+        ext_feed(&f, 1_000.0, 0.5, 0.2, &mut ph);
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        until(&f, "let go", |s| !s.ptt);
+        assert!(f.dgrams.lock()[first..].iter().all(|d| d.format == proto::hlt1::FORMAT_IQ));
+        std::thread::sleep(Duration::from_millis(200));
+        f.tx.cmd.send(TxCmd::CwText("E".into(), 0.0)).unwrap();
+        f.renew_for(Duration::from_millis(900));
+        assert_eq!(f.dgrams.lock().last().unwrap().format, proto::hlt1::FORMAT_CW, "the session's CW not back");
         let _ = f.tx.cmd.send(TxCmd::Stop);
     }
 }

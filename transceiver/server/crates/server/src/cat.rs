@@ -76,6 +76,8 @@ pub struct CatHub {
     tx_audio: TxRoutes,
     /// Who serves it and how many programs are on its CAT ports, for the pages' buttons.
     info: watch::Sender<CatInfo>,
+    /// The programs on its CAT ports, by address (in the order they came).
+    peers: Mutex<Vec<std::net::SocketAddr>>,
     /// The user whose browser last served it, and a count that goes up when another user's does: the radio has
     /// changed hands, and its programs are disconnected (a program never acts for a session it didn't connect to).
     last_user: Mutex<Option<String>>,
@@ -97,6 +99,7 @@ impl Default for CatHub {
             audio_up: Mutex::new(None),
             tx_audio: Default::default(),
             info: watch::channel(CatInfo::default()).0,
+            peers: Mutex::default(),
             last_user: Mutex::new(None),
             holder: watch::channel(0).0,
             engines: Mutex::new(HashMap::new()),
@@ -136,6 +139,24 @@ impl CatHub {
 
     fn set_serving(&self, client: Option<u64>) {
         self.info.send_if_modified(|i| std::mem::replace(&mut i.serving, client) != client);
+    }
+
+    /// The addresses of the programs on its CAT ports.
+    pub fn peers(&self) -> Vec<std::net::SocketAddr> {
+        self.peers.lock().clone()
+    }
+
+    /// A program connected (or went).
+    fn connected(&self, peer: std::net::SocketAddr, on: bool) {
+        {
+            let mut p = self.peers.lock();
+            if on {
+                p.push(peer);
+            } else if let Some(k) = p.iter().position(|x| *x == peer) {
+                p.remove(k);
+            }
+        }
+        self.programs(if on { 1 } else { -1 });
     }
 
     fn programs(&self, delta: i32) {
@@ -692,9 +713,9 @@ pub async fn port(addr: std::net::SocketAddr, hub: Arc<CatHub>, dialect: Dialect
                     let (hub, open, closed) = (hub.clone(), open.clone(), closed.clone());
                     tokio::spawn(async move {
                         tracing::info!("{name} on {addr}: {peer} connected");
-                        hub.programs(1);
+                        hub.connected(peer, true);
                         connection(sock, &hub, dialect, closed).await;
-                        hub.programs(-1);
+                        hub.connected(peer, false);
                         open.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                         tracing::info!("{name} on {addr}: {peer} disconnected");
                     });
@@ -803,6 +824,19 @@ async fn connection(sock: tokio::net::TcpStream, hub: &CatHub, dialect: Dialect,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_programs_connected_by_address() {
+        let hub = CatHub::new();
+        let (a, b): (std::net::SocketAddr, std::net::SocketAddr) = ("192.168.9.10:50001".parse().unwrap(), "127.0.0.1:50002".parse().unwrap());
+        hub.connected(a, true);
+        hub.connected(b, true);
+        assert_eq!((hub.peers(), hub.info().borrow().programs), (vec![a, b], 2));
+        hub.connected(a, false);
+        assert_eq!((hub.peers(), hub.info().borrow().programs), (vec![b], 1));
+        hub.connected(b, false);
+        assert!(hub.peers().is_empty() && hub.info().borrow().programs == 0);
+    }
 
     fn state() -> pb::CatState {
         pb::CatState {

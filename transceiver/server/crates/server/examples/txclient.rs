@@ -284,7 +284,7 @@ async fn main() {
         tx.send(frame(3, C::CwText(pb::CwText { text: t.clone(), stop: false, wpm: env("WPM", "20").parse().unwrap() }))).await.unwrap();
     } else {
         println!("PTT on ({}; {})", if loopback { "loopback, no RF" } else { "RF" }, source);
-        tx.send(frame(3, C::Ptt(pb::Ptt { on: true, tune }))).await.unwrap();
+        tx.send(frame(3, C::Ptt(pb::Ptt { on: true, tune, auto: false }))).await.unwrap();
     }
     let mut next_frame = start;
     let mut next_renew = start;
@@ -329,7 +329,7 @@ async fn main() {
             if rehearse {
                 tx.send(frame(6, C::TxMonitor(pb::TxMonitor { audio: true, rehearse: false, as_sent: false }))).await.unwrap();
             }
-            tx.send(frame(4, C::Ptt(pb::Ptt { on: false, tune: false }))).await.unwrap();
+            tx.send(frame(4, C::Ptt(pb::Ptt { on: false, tune: false, auto: false }))).await.unwrap();
             ptt_off_at = Some(now);
         }
         if now >= next_show {

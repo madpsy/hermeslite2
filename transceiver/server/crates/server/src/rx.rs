@@ -169,8 +169,9 @@ fn ddc_windows(engine: &Engine) -> S {
             flat_low_hz: w.center_hz - 307.2e3,
             flat_high_hz: w.center_hz + 307.2e3,
             view_ids: w.views.clone(),
-            receiver_ids: w.receivers.iter().copied().filter(|id| !crate::tci::is_iq(*id)).collect(),
-            tci: w.receivers.iter().any(|id| crate::tci::is_iq(*id)),
+            receiver_ids: w.receivers.iter().copied().filter(|id| crate::iqrx::owner(*id).is_none()).collect(),
+            tci: w.receivers.iter().any(|id| crate::iqrx::owner(*id) == Some(crate::iqrx::Owner::Tci)),
+            hpsdr: w.receivers.iter().any(|id| crate::iqrx::owner(*id) == Some(crate::iqrx::Owner::Hpsdr)),
         })
         .collect();
     let free = windows.iter().filter(|w| w.state == pb::WindowState::Free as i32).count() as u32;
@@ -759,14 +760,18 @@ fn cat_bind(
     let Some(l) = link.as_ref() else {
         *tci_w = None;
         *info_w = None;
-        return vec![S::TciStatus(pb::TciStatus::default()), S::CatStatus(pb::CatStatus::default())];
+        return vec![S::TciStatus(pb::TciStatus::default()), S::CatStatus(pb::CatStatus::default()), S::HpsdrStatus(app.hpsdr.status(None))];
     };
     if let Some(s) = last {
         app.links.update(client, user, s.clone(), cat_tx);
     }
     let mut t = l.tci.watch();
     let mut i = l.hub.info();
-    let out = vec![S::TciStatus(t.borrow_and_update().clone()), S::CatStatus(crate::links::Links::status(l, *i.borrow_and_update(), client))];
+    let out = vec![
+        S::TciStatus(t.borrow_and_update().clone()),
+        S::CatStatus(crate::links::Links::status(l, *i.borrow_and_update(), client)),
+        S::HpsdrStatus(app.hpsdr.status(Some(&l.mac))),
+    ];
     *tci_w = Some(t);
     *info_w = Some(i);
     out
@@ -797,6 +802,8 @@ async fn run(
     // CAT commands for this browser, while it serves CAT; its radio's CAT and TCI (each radio has its own), their
     // states as they change; its CAT state as it last said (passed to a radio taken after).
     let (cat_tx, mut cat_rx) = tokio::sync::mpsc::unbounded_channel::<pb::CatCommand>();
+    // HPSDR's radio and what happens on it.
+    let (mut hpsdr_radio, mut hpsdr_live) = app.hpsdr.watch();
     let mut cat_link: Option<Arc<crate::links::Link>> = None;
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
     let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
@@ -894,6 +901,19 @@ async fn run(
                             _ => ws.send(error(req, pb::ErrorCode::InvalidArgument, "clock_in: crystal, 10m or 76.8m; clock_out: off, 10m or 76.8m")).await?,
                         }
                     }
+                    Some(C::HpsdrSet(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to switch HPSDR")).await?;
+                    }
+                    Some(C::HpsdrSet(h)) => match cat_link.as_ref() {
+                        Some(l) => {
+                            let name = app.station.radios().into_iter().find(|r| station::mac_string(&r.mac) == l.mac).map_or_else(|| l.mac.clone(), |r| r.name);
+                            match app.hpsdr.set(&crate::hpsdr::Served { mac: l.mac.clone(), name }, h.on) {
+                                Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                                Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                            }
+                        }
+                        None => ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first: HPSDR serves the session's radio")).await?,
+                    },
                     Some(C::TciSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to switch TCI")).await?;
                     }
@@ -1193,6 +1213,16 @@ async fn run(
                         ws.send(msg(0, rx_gain(&engine))).await?;
                     }
                     _ => {}
+                }
+            }
+            _ = hpsdr_radio.changed() => {
+                ws.send(msg(0, S::HpsdrStatus(app.hpsdr.status(cat_link.as_ref().map(|l| l.mac.as_str()))))).await?;
+            }
+            _ = hpsdr_live.changed() => {
+                // (only the served radio's sessions are told what happens on it)
+                let served = hpsdr_radio.borrow().as_ref().map(|s| s.mac.clone());
+                if served.is_some() && served.as_deref() == cat_link.as_ref().map(|l| l.mac.as_str()) {
+                    ws.send(msg(0, S::HpsdrStatus(app.hpsdr.status(cat_link.as_ref().map(|l| l.mac.as_str()))))).await?;
                 }
             }
             r = async { tci_w.as_mut().unwrap().changed().await }, if tci_w.is_some() => {

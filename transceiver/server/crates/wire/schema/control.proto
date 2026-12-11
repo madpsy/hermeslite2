@@ -35,6 +35,7 @@ message ClientMessage {
     RadioLimitsSet radio_limits_set = 54;
     AccessTokenSet access_token_set = 55;
     TciSet tci_set = 56;
+    HpsdrSet hpsdr_set = 124;
     // Take a radio another session holds: the server stops anything it has on the air, then unbinds it (its pages
     // get RadioUnbound STOLEN, by this session) and binds the radio here.
     RadioSteal radio_steal = 57;
@@ -91,6 +92,7 @@ message ServerMessage {
     ClusterStatus cluster_status = 27;
     TciStatus tci_status = 28;
     CatStatus cat_status = 33;
+    HpsdrStatus hpsdr_status = 34;
     // /ws/tx
     TxStatus tx_status = 30;
     TxOver tx_over = 31;
@@ -273,6 +275,8 @@ message DdcWindow {
   repeated uint32 receiver_ids = 8;
   // A program's I/Q through TCI uses this DDC (its receivers are not in receiver_ids).
   bool tci = 9;
+  // A program's slices through HPSDR use it (the same).
+  bool hpsdr = 10;
 }
 
 message DdcWindows { repeated DdcWindow windows = 1; uint32 free = 2; bool puresignal_reserved = 3; }
@@ -362,6 +366,25 @@ message AccessTokenSet { string token = 1; }
 // The server's TCI port on or off (off closes the programs connected); kept. Signed-in operators only.
 message TciSet { bool on = 1; }
 
+// Serve the session's radio over HPSDR (on), or stop (off: only the radio served). One radio at a time: refused while
+// another radio is served (its session turns it off).
+message HpsdrSet { bool on = 1; }
+
+// The HPSDR server (Protocol 1, one radio at a time on the server's port) as it concerns this session's radio.
+message HpsdrStatus {
+  bool available = 1;                    // the server has an HPSDR port
+  bool on = 2;                           // serving this session's radio
+  string other = 3;                      // serving another radio instead: its name ("" none)
+  bool listening = 4;
+  string address = 5;                    // the port
+  string program = 6;                    // the program streaming (its address), or ""
+  uint32 slices = 7;                     // the slices it takes (a receiver, and a DDC's share, each)
+  uint32 rate = 8;                       // their rate, Hz
+  bool transmitting = 9;                 // its transmission is on the air
+  bool can_transmit = 10;                // it may transmit (a browser serves this radio, which transmits)
+  string error = 11;
+}
+
 // The TCI port: available (the server was started with one), switched on, listening (or why not), its address,
 // and the programs connected.
 // The session's radio's TCI (each radio has its own port; none held: not available).
@@ -372,6 +395,7 @@ message TciStatus {
   string address = 4;
   uint32 programs = 5;
   string error = 6;
+  repeated string clients = 7;           // the programs connected, by address
 }
 
 // The session's radio's CAT: its ports (each radio has its own: the server's first, +10 a slot after; "" off),
@@ -384,6 +408,7 @@ message CatStatus {
   bool serving = 4;
   bool served = 5;
   uint32 programs = 6;
+  repeated string clients = 7;           // the programs connected, by address
 }
 
 // A band's power calibration ("160m" … "10m", "gen"): the power meter read against a wattmeter (dB added to the
@@ -870,6 +895,9 @@ message TestSignal {
 message Ptt {
   bool on = 1;
   bool tune = 2;                         // a carrier instead of the mic
+  // Keyed for a program (CAT, TCI) or VOX, not by the operator: it never takes the transmitter from a data or a
+  // program's (HPSDR) transmission, which the operator's PTT stops
+  bool auto = 3;
 }
 
 message TxRenew {}
@@ -934,6 +962,8 @@ message TxStatus {
   // the carrier
   bytes sent_spectrum = 52;
   float sent_spectrum_hz = 53;
+  string ext = 54;                       // a program (HPSDR) has the transmitter: which, or "" while none does
+  double on_air_hz = 55;                 // keyed: the over's carrier (a data or a program's may not be this page's)
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.

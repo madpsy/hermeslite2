@@ -16,6 +16,8 @@ mod sessions;
 mod tx;
 mod txlog;
 mod links;
+mod hpsdr;
+mod iqrx;
 mod web;
 
 use axum::Router;
@@ -67,6 +69,12 @@ struct Args {
     /// refused). Switched on and off from the pages (the TCI button).
     #[arg(long, default_value = "127.0.0.1:40001")]
     tci: String,
+    /// The HPSDR (openHPSDR Protocol 1) port, where programs that drive an HL2 find a radio here (one radio at a
+    /// time, switched on from its pages: the HPSDR button); "off" for none. Programs find radios by broadcast, so it
+    /// listens on the network: no sign-in is possible in the protocol, so a program on the network may use the
+    /// radio while it's switched on (transmitting only while a browser serves it). 127.0.0.1:1024 keeps it local.
+    #[arg(long, default_value = "0.0.0.0:1024")]
+    hpsdr: String,
 }
 
 /// A base port (the first radio's), if `spec` is an address (not "off").
@@ -84,6 +92,8 @@ pub struct App {
     pub access: access::Access,
     /// Each radio's CAT and TCI.
     pub links: Arc<links::Links>,
+    /// The HPSDR server (one radio at a time).
+    pub hpsdr: Arc<hpsdr::Hpsdr>,
     pub psk: spots::Psk,
 }
 
@@ -150,7 +160,8 @@ async fn main() -> anyhow_free::Result {
     }
     let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };
     let links = links::Links::new(bases, station.db().clone(), stopping.clone());
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, psk: spots::Psk::default() });
+    let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default() });
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))

@@ -897,14 +897,33 @@ export function App() {
             }
             break;
           }
+          case 'hpsdrStatus': {
+            const h = msg.value;
+            set({
+              hpsdr: {
+                available: h.available,
+                on: h.on,
+                other: h.other,
+                listening: h.listening,
+                address: h.address,
+                program: h.program,
+                slices: h.slices,
+                rate: h.rate,
+                transmitting: h.transmitting,
+                canTransmit: h.canTransmit,
+                error: h.error,
+              },
+            });
+            break;
+          }
           case 'tciStatus': {
             const t = msg.value;
-            set({ tci: { available: t.available, on: t.on, listening: t.listening, address: t.address, programs: t.programs, error: t.error } });
+            set({ tci: { available: t.available, on: t.on, listening: t.listening, address: t.address, programs: t.programs, error: t.error, clients: [...t.clients] } });
             break;
           }
           case 'catStatus': {
             const c = msg.value;
-            set({ cat: { rigctld: c.rigctld, kenwood: c.kenwood, slot: c.slot, serving: c.serving, served: c.served, programs: c.programs } });
+            set({ cat: { rigctld: c.rigctld, kenwood: c.kenwood, slot: c.slot, serving: c.serving, served: c.served, programs: c.programs, clients: [...c.clients] } });
             break;
           }
           case 'clusterStatus':

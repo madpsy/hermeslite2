@@ -11,6 +11,7 @@
 //! taken out), quiet while transmitting, no AGC. `iq_stop` keeps the receiver a few seconds, for a program that
 //! only restarts it.
 
+use crate::iqrx::{IqRx, Owner};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -229,62 +230,6 @@ pub fn news(told: &[(&'static str, String)], now: &[(&'static str, String)], als
 /// on it each time).
 const IQ_LINGER: Duration = Duration::from_secs(3);
 
-/// The receivers programs' I/Q uses (the DDC cells say which are TCI's).
-static IQ_RX: parking_lot::Mutex<std::collections::BTreeSet<u32>> = parking_lot::Mutex::new(std::collections::BTreeSet::new());
-
-/// Whether receiver `id` is a program's I/Q.
-pub fn is_iq(id: u32) -> bool {
-    IQ_RX.lock().contains(&id)
-}
-
-/// I/Q's receiver: centred on the DDS, its passband 90 % of the rate (the rest is the channel filter's skirt).
-fn iq_spec(center: f64, rate: u32) -> engine::ReceiverSpec {
-    let edge = 0.45 * rate as f64;
-    engine::ReceiverSpec {
-        freq_hz: center,
-        mode: engine::Mode::Iq,
-        low_hz: -edge,
-        high_hz: edge,
-        cw_pitch_hz: 0.0,
-        agc: engine::AgcSpeed::Off,
-        agc_tuning: Default::default(),
-        eq_on: false,
-        eq_graphic: false,
-        eq: vec![],
-        gain_db: 0.0,
-        rate,
-        nr: None,
-        raw: false,
-        squelch: None,
-        squelch_hang_s: 0.5,
-        nb: None,
-        notches: Vec::new(),
-        anf: false,
-        apf: None,
-        sam_sideband: 0,
-        binaural: false,
-        ctcss_hz: 0.0,
-        cw_decode: false,
-    }
-}
-
-/// A receiver on a radio for a program's I/Q; gone from the radio when dropped.
-struct IqRx {
-    engine: Arc<engine::Engine>,
-    id: u32,
-    sink: Arc<engine::AudioSink>,
-    notify: Arc<tokio::sync::Notify>,
-    center: f64,
-    rate: u32,
-}
-
-impl Drop for IqRx {
-    fn drop(&mut self) {
-        self.engine.delete_receiver(self.id);
-        IQ_RX.lock().remove(&self.id);
-    }
-}
-
 /// One program's I/Q.
 struct Iq {
     rate: u32,
@@ -318,21 +263,11 @@ impl Iq {
         let dds = *self.dds.get_or_insert_with(|| hub.state().map_or(0, |s| s.rx_hz as i64));
         let (center, rate) = (dds as f64, self.rate);
         match self.rx.as_mut() {
-            Some(r) if Arc::ptr_eq(&r.engine, &engine) => {
-                if r.center != center || r.rate != rate {
-                    r.engine.set_receiver(r.id, iq_spec(center, rate), r.sink.clone());
-                    (r.center, r.rate) = (center, rate);
-                }
-            }
+            Some(r) if Arc::ptr_eq(&r.engine, &engine) => r.retune(center, rate),
             _ => {
                 self.rx = None;
-                let id = engine.new_id(&crate::rx::NEXT_RX);
-                let notify = Arc::new(tokio::sync::Notify::new());
-                let sink = engine::AudioSink::new(notify.clone());
-                IQ_RX.lock().insert(id);
-                engine.set_receiver(id, iq_spec(center, rate), sink.clone());
                 tracing::info!("TCI: I/Q at {} kHz round {:.3} MHz", rate / 1000, center / 1e6);
-                self.rx = Some(IqRx { engine, id, sink, notify, center, rate });
+                self.rx = Some(IqRx::new(engine, Owner::Tci, center, rate));
             }
         }
         true
@@ -671,7 +606,7 @@ async fn supervise(t: Arc<Tci>, addr: SocketAddr, hub: Arc<CatHub>, mut stopping
                 let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let router = Router::new().route("/", get(upgrade)).with_state((hub.clone(), open, t.clone(), on.clone()));
                 let (mut off, mut st) = (on.clone(), stopping.clone());
-                let _ = axum::serve(l, router)
+                let _ = axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>())
                     .with_graceful_shutdown(async move {
                         tokio::select! {
                             _ = async { let _ = off.wait_for(|v| !*v).await; } => {}
@@ -702,7 +637,12 @@ async fn supervise(t: Arc<Tci>, addr: SocketAddr, hub: Arc<CatHub>, mut stopping
 
 type St = (Arc<CatHub>, Arc<std::sync::atomic::AtomicUsize>, Arc<Tci>, watch::Receiver<bool>);
 
-async fn upgrade(ws: WebSocketUpgrade, headers: HeaderMap, State((hub, open, tci, on)): State<St>) -> Response {
+async fn upgrade(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    State((hub, open, tci, on)): State<St>,
+) -> Response {
     // Browsers send an Origin (programs don't): a page elsewhere must not reach the transmitter through this.
     if let Some(o) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
         let host = o.split("://").nth(1).unwrap_or("").split([':', '/']).next().unwrap_or("");
@@ -716,12 +656,20 @@ async fn upgrade(ws: WebSocketUpgrade, headers: HeaderMap, State((hub, open, tci
     }
     ws.max_message_size(256 * 1024).on_upgrade(move |s| async move {
         let n = open.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        tci.update(|s| s.programs = n as u32);
-        tracing::info!("TCI: a program connected");
+        tci.update(|s| {
+            s.programs = n as u32;
+            s.clients.push(peer.to_string());
+        });
+        tracing::info!("TCI: {peer} connected");
         connection(s, &hub, on).await;
         let n = open.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) - 1;
-        tci.update(|s| s.programs = n as u32);
-        tracing::info!("TCI: a program disconnected");
+        tci.update(|s| {
+            s.programs = n as u32;
+            if let Some(k) = s.clients.iter().position(|c| *c == peer.to_string()) {
+                s.clients.remove(k);
+            }
+        });
+        tracing::info!("TCI: {peer} disconnected");
     })
 }
 

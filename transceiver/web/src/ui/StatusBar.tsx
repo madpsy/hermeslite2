@@ -72,6 +72,7 @@ export function StatusBar() {
       </label>
       <CatSwitch />
       <TciSwitch />
+      <HpsdrSwitch />
       <DevicesButton />
       <RecButton />
       <span className="grow" />
@@ -128,7 +129,7 @@ function DdcBudget() {
     if (w.state === 4) return 'reserved (PureSignal feedback)';
     const rx = w.receiverIds.map(letter).join(', ');
     const v = w.viewIds.length;
-    const users = [rx && `receiver${w.receiverIds.length > 1 ? 's' : ''} ${rx}`, v && `${v} pane${v > 1 ? 's' : ''}`, w.tci && 'TCI I/Q (a program)']
+    const users = [rx && `receiver${w.receiverIds.length > 1 ? 's' : ''} ${rx}`, v && `${v} pane${v > 1 ? 's' : ''}`, w.tci && 'TCI I/Q (a program)', w.hpsdr && 'HPSDR slices (a program)']
       .filter(Boolean)
       .join(' and ');
     return `${(w.centerHz / 1e6).toFixed(3)} MHz ±${Math.round(w.rate / 2e3)} kHz${users ? `: ${users}` : ''}${w.state === 2 ? ' (tuning)' : ''}`;
@@ -137,7 +138,7 @@ function DdcBudget() {
   return (
     <div
       className={`st ${full ? 'warn-text' : ''}`}
-      title={`The radio's ${ws.length || 10} DDCs, ${ws.length ? `${(ws[0]!.rate / 1e3).toFixed(0)} kHz` : '768 kHz'} each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Violet: a TCI program's I/Q (half: shared with this browser's). ${
+      title={`The radio's ${ws.length || 10} DDCs, ${ws.length ? `${(ws[0]!.rate / 1e3).toFixed(0)} kHz` : '768 kHz'} each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Violet: a TCI program's I/Q; rose: an HPSDR program's slices (half: shared with this browser's). ${
         full ? 'All in use: a receiver or pane outside them hears or shows the wideband snapshot until one is free (close a pane, or move a receiver into a band in use).' : ''
       }`}
     >
@@ -146,7 +147,7 @@ function DdcBudget() {
         {ws.map((w) => (
           <span
             key={w.index}
-            className={`cell s${w.state} ${w.tci ? 'tci' : ''} ${w.tci && (w.receiverIds.length || w.viewIds.length) ? 'shared' : ''}`}
+            className={`cell s${w.state} ${w.hpsdr ? 'hpsdr' : w.tci ? 'tci' : ''} ${(w.tci || w.hpsdr) && (w.receiverIds.length || w.viewIds.length) ? 'shared' : ''}`}
             title={`DDC ${w.index}: ${what(w)}`}
           />
         ))}
@@ -184,12 +185,12 @@ function TciSwitch() {
     ? held
       ? 'TCI: the server was started without it (--tci off).'
       : 'TCI: take a radio first (each radio has its own TCI port).'
-    : `TCI ${t.on ? 'on' : 'off'}: ${t.address}${lit ? ` (${programs})` : ''}${fault ? `: ${t.error}` : ''}. ${cat ? radioNote(cat.slot) : ''} Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. They act through the browser serving this radio's CAT${
+    : `TCI ${t.on ? 'on' : 'off'}: ${t.address}${lit ? ` (${programs})` : ''}${fault ? `: ${t.error}` : ''}.${lit ? connectedNote(t.clients) : ''} ${cat ? radioNote(cat.slot) : ''} Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. They act through the browser serving this radio's CAT${
         catOn ? (cat?.serving ? ' (this one)' : '') : ': turn CAT on in one'
       }. ${t.on ? 'Turning it off disconnects them.' : 'For every browser on this radio.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
   return (
     <button
-      className={`btn tcibtn ${lit ? 'on' : ''} ${fault ? 'warn-text' : ''}`}
+      className={`btn tcibtn ${lit ? 'on' : ''} ${lit && t.programs > 0 ? 'linked' : ''} ${fault ? 'warn-text' : ''}`}
       aria-pressed={t.on}
       aria-label={`TCI${port ? ` port ${port}` : ''}`}
       disabled={!t.available || access !== 'full'}
@@ -198,6 +199,52 @@ function TciSwitch() {
     >
       TCI{port ? <span className="btn-port">{port}</span> : null}
       {lit && t.programs > 0 ? <span className="tci-n">{t.programs}</span> : null}
+    </button>
+  );
+}
+
+/** The programs connected, by address, for a button's tooltip ("" none). */
+export function connectedNote(clients: string[]): string {
+  if (!clients.length) return '';
+  return ` Connected now: ${clients.join(', ')}.`;
+}
+
+/** HPSDR: a program that drives an HL2 (Protocol 1) uses this session's radio; one radio at a time. */
+function HpsdrSwitch() {
+  const h = useStore((x) => x.hpsdr);
+  const send = useStore((x) => x.send);
+  const access = useStore((x) => x.access);
+  if (!h) return null;
+  const port = portOf(h.address);
+  const fault = h.on && !h.listening && !!h.error;
+  const lit = h.on && h.listening;
+  const busy = !h.on && !!h.other;
+  const program = h.program
+    ? ` A program at ${h.program} has ${h.slices === 1 ? '1 slice' : `${h.slices} slices`} at ${h.rate / 1000} kHz (each a receiver with its share of a DDC: rose in the DDC strip).`
+    : ' No program is connected.';
+  const tx = h.on
+    ? h.canTransmit
+      ? ' It may transmit: your PTT (or tune, or the key) stops its transmission; CAT, TCI and VOX wait for it to end.'
+      : ' It may not transmit now: that needs a browser serving this radio (CAT on) and a radio that transmits.'
+    : '';
+  const title = !h.available
+    ? 'HPSDR: the server was started without it (--hpsdr off).'
+    : busy
+      ? `HPSDR is serving ${h.other}: one radio at a time. Turn it off in that radio's session to serve this one.`
+      : `HPSDR ${h.on ? 'on' : 'off'}: ${h.address}${fault ? `: ${h.error}` : ''}. Programs that drive a Hermes-Lite 2 over openHPSDR Protocol 1 find this radio as one (up to 384 kHz a slice), and transmit through it.${
+          h.on ? program + tx : ' Only one radio can be served at a time, and the protocol has no sign-in: any program on the network can use it while it is on.'
+        }${access !== 'full' ? ' Sign in to switch it.' : ''}`;
+  return (
+    <button
+      className={`btn hpsdrbtn ${lit ? 'on' : ''} ${lit && h.program ? 'linked' : ''} ${h.transmitting ? 'tx' : ''} ${fault ? 'warn-text' : ''}`}
+      aria-pressed={h.on}
+      aria-label={`HPSDR${port ? ` port ${port}` : ''}`}
+      disabled={!h.available || access !== 'full' || busy}
+      title={title}
+      onClick={() => send({ case: 'hpsdrSet', value: { on: !h.on } } as never)}
+    >
+      HPSDR{port ? <span className="btn-port">{port}</span> : null}
+      {lit && h.program ? <span className="tci-n">{h.slices}</span> : null}
     </button>
   );
 }
@@ -221,10 +268,10 @@ function CatSwitch() {
         : '';
   const title = !ports
     ? `CAT ${on ? 'on' : 'off'}: ${cat ? 'the server was started without CAT ports (--cat off).' : 'take a radio first: each radio has its own CAT ports, served by a browser holding it.'}`
-    : `CAT ${on ? 'on' : 'off'}: ${where}. ${radioNote(ports.slot)}${who} Programs such as digital-mode software, fldigi and loggers connect to them to tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). The ports listen only while a browser serves them: off in every browser on this radio, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`;
+    : `CAT ${on ? 'on' : 'off'}: ${where}. ${radioNote(ports.slot)}${who}${connectedNote(ports.clients)} Programs such as digital-mode software, fldigi and loggers connect to them to tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). The ports listen only while a browser serves them: off in every browser on this radio, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`;
   return (
     <button
-      className={`btn catbtn ${on ? 'on' : ''}`}
+      className={`btn catbtn ${on ? 'on' : ''} ${ports && ports.programs > 0 ? 'linked' : ''}`}
       aria-pressed={on}
       aria-label={`CAT${port ? ` port ${port}` : ''}`}
       title={title}

@@ -201,6 +201,7 @@ impl Links {
             serving: info.serving == Some(client),
             served: info.serving.is_some(),
             programs: info.programs,
+            clients: l.hub.peers().iter().map(|p| p.to_string()).collect(),
         }
     }
 }

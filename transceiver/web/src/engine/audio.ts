@@ -5,7 +5,7 @@
 import { AudioSpectrum } from './fft';
 import * as rxtap from './rxtap';
 
-const WORKLET = `
+export const WORKLET = `
 class Mixer extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -19,17 +19,19 @@ class Mixer extends AudioWorkletProcessor {
         if (!s) {
           const g = this.gains.get(m.id) || { gain: 1, pan: 0 };
           const [l, r] = Mixer.lr(g);
-          s = { q: [], qlen: 0, off: 0, playing: false, gain: g.gain, pan: g.pan, cl: l, cr: r, target: m.target, underruns: 0, channels: m.channels };
+          s = { q: [], qlen: 0, off: 0, playing: false, gain: g.gain, pan: g.pan, cl: l, cr: r, target: m.target, underruns: 0 };
           this.streams.set(m.id, s);
         }
-        s.channels = m.channels;
         if (m.discontinuity && s.qlen > s.target * 2) { s.q = []; s.qlen = 0; s.off = 0; }
-        s.q.push(m.data);
-        s.qlen += m.data.length / m.channels;
+        // Each frame keeps its own channel count (binaural switches a stream between mono and stereo with frames of
+        // the other still queued); lengths are in sample frames.
+        const ch = m.channels === 2 ? 2 : 1;
+        const n = Math.floor(m.data.length / ch);
+        if (n > 0) { s.q.push({ d: m.data, ch, n }); s.qlen += n; }
         // Too far behind (a stall that recovered): drop to the target.
         while (s.qlen - s.off > s.target * 6 && s.q.length > 1) {
-          const f = s.q.shift();
-          s.qlen -= f.length / s.channels;
+          s.qlen -= s.q.shift().n;
+          s.off = 0;
         }
       } else if (m.type === 'gain') {
         this.gains.set(m.id, { gain: m.gain, pan: m.pan });
@@ -51,26 +53,32 @@ class Mixer extends AudioWorkletProcessor {
     L.fill(0); if (R !== L) R.fill(0);
     const n = L.length;
     for (const [id, s] of this.streams) {
-      const avail = s.qlen - s.off;
-      if (!s.playing) {
-        if (avail >= s.target) s.playing = true; else continue;
-      }
-      if (avail < n) { s.playing = false; s.underruns++; continue; }
-      // Pan (a balance, for stereo), and gain changes ramped across the block: no clicks on mute or solo.
-      const [gl, gr] = Mixer.lr(s);
-      const dl = (gl - s.cl) / n, dr = (gr - s.cr) / n;
-      for (let i = 0; i < n; i++) {
-        const f = s.q[0];
-        const a = s.cl + dl * (i + 1), b = s.cr + dr * (i + 1);
-        if (s.channels === 2) {
-          L[i] += f[2 * s.off] * a; R[i] += f[2 * s.off + 1] * b;
-        } else {
-          const v = f[s.off]; L[i] += v * a; if (R !== L) R[i] += v * b;
+      // (one stream's fault never stops the rest, or this mixer: an exception here would silence it for good)
+      try {
+        const avail = s.qlen - s.off;
+        if (!s.playing) {
+          if (avail >= s.target) s.playing = true; else continue;
         }
-        s.off++;
-        if (s.off * s.channels >= f.length) { s.q.shift(); s.qlen -= f.length / s.channels; s.off = 0; }
+        if (avail < n) { s.playing = false; s.underruns++; continue; }
+        // Pan (a balance, for stereo), and gain changes ramped across the block: no clicks on mute or solo.
+        const [gl, gr] = Mixer.lr(s);
+        const dl = (gl - s.cl) / n, dr = (gr - s.cr) / n;
+        for (let i = 0; i < n; i++) {
+          const f = s.q[0];
+          if (!f) { s.qlen = 0; s.off = 0; s.playing = false; break; }
+          const a = s.cl + dl * (i + 1), b = s.cr + dr * (i + 1);
+          if (f.ch === 2) {
+            L[i] += f.d[2 * s.off] * a; R[i] += f.d[2 * s.off + 1] * b;
+          } else {
+            const v = f.d[s.off]; L[i] += v * a; if (R !== L) R[i] += v * b;
+          }
+          s.off++;
+          if (s.off >= f.n) { s.q.shift(); s.qlen -= f.n; s.off = 0; }
+        }
+        s.cl = gl; s.cr = gr;
+      } catch (e) {
+        s.q = []; s.qlen = 0; s.off = 0; s.playing = false;
       }
-      s.cl = gl; s.cr = gr;
     }
     if (++this.tick % 100 === 0) {
       const st = [];

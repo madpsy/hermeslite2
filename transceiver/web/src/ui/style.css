@@ -24,6 +24,8 @@
   --spot-tci: #5cc8e0;
   /* What TCI programs use: their DDCs, the TCI button lit. */
   --tci: #b07ce8;
+  /* What HPSDR programs use: their slices' DDCs, the HPSDR button lit. */
+  --hpsdr: #e86fb0;
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans', system-ui, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -120,6 +122,19 @@ body {
 .cell.s3.tci { background: var(--tci); border-color: var(--tci); }
 .cell.s3.tci.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--tci) 50%); border-color: var(--tci); }
 .btn.tcibtn.on { color: var(--tci); border-color: var(--tci); }
+.cell.s3.hpsdr { background: var(--hpsdr); border-color: var(--hpsdr); }
+.cell.s3.hpsdr.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--hpsdr) 50%); border-color: var(--hpsdr); }
+.btn.hpsdrbtn.on { color: var(--hpsdr); border-color: var(--hpsdr); }
+.btn.hpsdrbtn.on.tx { color: var(--tx); border-color: var(--tx); }
+/* A program connected to CAT, TCI or HPSDR: the button breathes, a soft glow in its own colour. */
+.btn.linked { animation: link-pulse 2.6s ease-in-out infinite; }
+@keyframes link-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 40%, transparent), 0 0 6px color-mix(in srgb, currentColor 35%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn.linked { animation: none; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent); }
+}
 .tci-n { margin-left: 4px; font: 600 10px/1 var(--mono); }
 /* A CAT/TCI button's port: inline, small, at line-height 1 (the button keeps its height). */
 .btn-port { margin-left: 4px; font: 500 10px/1 var(--mono); opacity: 0.7; letter-spacing: 0; }

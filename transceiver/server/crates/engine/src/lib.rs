@@ -35,7 +35,7 @@ pub use dsp::demod::{AgcSpeed, AgcTuning, Mode};
 pub use dsp::eq::{EqBand, EqKind};
 pub use bands::FilterBoard;
 pub use nr::NrModel;
-pub use tx::{TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
+pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use dsp::tx::{TxMeters, TxMode, TxParams};
 pub use receivers::{AudioFrame, AudioSink, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec};
 pub use views::{ViewInfo, ViewSpec};

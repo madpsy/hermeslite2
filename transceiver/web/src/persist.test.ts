@@ -478,6 +478,7 @@ describe('every setting is remembered', () => {
       spots: 'runtime: spots heard',
       clusterStatus: 'runtime',
       tci: 'runtime: the session\'s radio\'s TCI, from the server',
+      hpsdr: 'runtime: the HPSDR server as it concerns the session\'s radio, from the server',
       cat: 'runtime: the session\'s radio\'s CAT ports, from the server',
       pops: 'runtime: the windows open now (which panes are out, and where, is kept in the layout)',
       decoders: 'engine/kept.ts: with each receiver (hl2trx.rxs.<mac>), restored with it',
