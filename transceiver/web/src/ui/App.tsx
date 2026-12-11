@@ -1,4 +1,5 @@
 import { DockSide, edit as dockEdit, FloatLayer, useDock, Workspace } from './Dock';
+import * as report from '../engine/report';
 import { PaneDecode } from './DecodeButton';
 import * as P from '../engine/prefs';
 import * as D from '../engine/dock';
@@ -697,6 +698,9 @@ export function App() {
         }
         // Zero-beat readings, held through CW's gaps (a receiver with no carrier this time reads none).
         if (entries.some((e) => e.kind === 0x05)) for (const id of Object.keys(rxs).map(Number)) zb.feed(id, carrier[id]?.hz ?? null, carrier[id]?.db ?? NaN);
+        // (what each receiver heard, for a report: not while we transmit)
+        if (changed && !useStore.getState().tx?.keyed)
+          for (const e of entries) if (e.kind === 0x01) report.feed(e.subject, signal[e.subject] ?? NaN, snr[e.subject]?.db ?? NaN);
         if (changed) set({ signal, nrLoad, snr, carrier });
       },
       onState(connected) {

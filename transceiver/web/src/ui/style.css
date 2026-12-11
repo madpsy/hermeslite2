@@ -748,6 +748,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .cwcall { width: 13ch; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 24px; padding: 0 4px; text-transform: uppercase; }
 .cwmem-btns { display: flex; flex-wrap: wrap; gap: 4px; }
 .cwmem-k { font: 500 9px/12px var(--mono); color: var(--text-3, #888); }
+.cwmem-keyset { min-width: 5.5em; font-family: var(--mono); }
 .cwmem-edit { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 4px 8px 8px; border: 1px solid var(--line-1); border-radius: 2px; min-width: 0; }
 .cwmem-row { display: grid; grid-template-columns: 3ch 12ch minmax(0, 1fr); gap: 6px; align-items: center; }
 .cwmem-row input { font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 24px; padding: 0 4px; min-width: 0; }

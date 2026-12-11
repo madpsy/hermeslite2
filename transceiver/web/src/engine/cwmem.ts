@@ -1,14 +1,20 @@
-// CW message memories: text with macros, sent by a button or F1–F8 (or Alt+1–8).
+// CW message memories: text with macros, sent by a button or each one's key (1–8 by default; any key can be set).
 //   {MYCALL}  the station's call          {CALL}  the other station's (the call box)
+//   {MYLOC}   the station's locator
+//   {AUTORST} the report worked out from what the transmitting receiver heard (engine/report.ts), cut as {RST} is
 //   {RST}     the report (599 by default) {NR}    the serial number, three digits at least
 //   {INC}     the serial goes up by one once the message is sent (sends nothing)
 // Cut numbers (an option): 0 sent as T and 9 as N in the report and serial (599 → 5NN, 001 → TT1).
 // Prosigns as for typed text: <AR>, <SK>, <BT>, <BK>.
 // RTTY's messages (RTTY_BOOK) are the same, kept apart, with {NL} a new line (CR LF on the air) and no prosigns.
 
+import { normalise, RESERVED } from './keys';
+
 export interface Memory {
   label: string;
   text: string;
+  /** Its shortcut, a binding as engine/keys reads a key press ("1", "F1", "Alt+q"); '' none. */
+  key: string;
 }
 
 export interface CwMemories {
@@ -21,27 +27,35 @@ export interface CwMemories {
 
 export const SLOTS = 8;
 
-export const DEFAULT_MEMORIES: Memory[] = [
-  { label: 'CQ', text: 'CQ CQ CQ DE {MYCALL} {MYCALL} {MYCALL} K' },
-  { label: 'Call', text: '{CALL} DE {MYCALL} K' },
-  { label: 'Report', text: '{CALL} DE {MYCALL} UR RST {RST} {RST} <BK>' },
-  { label: 'Exch', text: '{CALL} {RST} {NR} {INC}' },
-  { label: 'TU', text: 'TU {MYCALL}' },
-  { label: 'AGN', text: 'AGN?' },
-  { label: '73', text: '73 <SK>' },
-  { label: 'My call', text: '{MYCALL}' },
-];
+/** The default keys: 1–8. */
+const k = (i: number) => String(i + 1);
 
+// A contest's running and search-and-pounce messages, as the common loggers have them: CQ, the exchange (with cut
+// numbers: 5NN), TU (the QSO done, and the call again for the pile), the calls alone, the exchange again, a request to
+// repeat, and the check that a frequency is free.
+export const DEFAULT_MEMORIES: Memory[] = [
+  { label: 'CQ', text: 'CQ TEST {MYCALL} {MYCALL} TEST' },
+  { label: 'Exch', text: '{CALL} {RST} {NR}' },
+  { label: 'TU', text: 'TU {MYCALL} {INC}' },
+  { label: 'My call', text: '{MYCALL}' },
+  { label: 'His call', text: '{CALL}' },
+  { label: 'Repeat', text: '{RST} {NR} {RST} {NR}' },
+  { label: 'AGN?', text: 'AGN?' },
+  { label: 'QRL?', text: 'QRL?' },
+].map((m, i) => ({ ...m, key: k(i) }));
+
+// RTTY's, as RTTY contests send them: each a line of its own, the call and the exchange twice (a hit on one copy
+// leaves the other), the report in full (599: no cut numbers on RTTY), the serial moving on with TU.
 export const RTTY_MEMORIES: Memory[] = [
-  { label: 'CQ', text: 'CQ CQ CQ DE {MYCALL} {MYCALL} {MYCALL}{NL}CQ CQ CQ DE {MYCALL} {MYCALL} {MYCALL} PSE K{NL}' },
-  { label: 'Answer', text: '{CALL} {CALL} DE {MYCALL} {MYCALL} {MYCALL} K{NL}' },
-  { label: 'Report', text: '{CALL} DE {MYCALL} TNX FER CALL UR RST {RST} {RST}{NL}NAME ? QTH ?{NL}{CALL} DE {MYCALL} K{NL}' },
-  { label: 'Exch', text: '{CALL} {RST} {NR} {NR} {INC}{NL}' },
-  { label: 'TU', text: 'TU {MYCALL}{NL}' },
-  { label: 'AGN', text: 'AGN AGN{NL}' },
-  { label: '73', text: '{CALL} TNX QSO 73 GL{NL}{CALL} DE {MYCALL} SK{NL}' },
-  { label: 'My call', text: '{MYCALL} {MYCALL}' },
-];
+  { label: 'CQ', text: 'CQ TEST {MYCALL} {MYCALL} CQ{NL}' },
+  { label: 'Exch', text: '{CALL} {RST} {NR} {NR} {CALL}{NL}' },
+  { label: 'TU', text: 'TU {MYCALL} TEST {INC}{NL}' },
+  { label: 'My call', text: '{MYCALL} {MYCALL}{NL}' },
+  { label: 'S&P exch', text: '{CALL} TU {RST} {NR} {NR} {MYCALL}{NL}' },
+  { label: 'Repeat', text: '{RST} {NR} {NR} {RST} {NR} {NR}{NL}' },
+  { label: 'AGN?', text: 'AGN AGN{NL}' },
+  { label: 'QRL?', text: 'QRL?{NL}' },
+].map((m, i) => ({ ...m, key: k(i) }));
 
 /** A set of memories: where they're kept and what they start as. */
 export interface Book {
@@ -49,12 +63,14 @@ export interface Book {
   defaults: Memory[];
   /** {NL} is a new line (RTTY). */
   lines: boolean;
+  /** Cut numbers to start with (CW's contest messages: 5NN). */
+  cut: boolean;
 }
-export const CW_BOOK: Book = { key: 'hl2trx.cwMemories', defaults: DEFAULT_MEMORIES, lines: false };
-export const RTTY_BOOK: Book = { key: 'hl2trx.rttyMemories', defaults: RTTY_MEMORIES, lines: true };
+export const CW_BOOK: Book = { key: 'hl2trx.cwMemories', defaults: DEFAULT_MEMORIES, lines: false, cut: true };
+export const RTTY_BOOK: Book = { key: 'hl2trx.rttyMemories', defaults: RTTY_MEMORIES, lines: true, cut: false };
 
 export function empty(book: Book = CW_BOOK): CwMemories {
-  return { list: book.defaults.map((m) => ({ ...m })), nr: 1, rst: '599', cut: false };
+  return { list: book.defaults.map((m) => ({ ...m })), nr: 1, rst: '599', cut: book.cut };
 }
 
 export interface Expanded {
@@ -69,7 +85,10 @@ function cut(s: string): string {
   return s.replace(/0/g, 'T').replace(/9/g, 'N');
 }
 
-export function expand(text: string, ctx: { myCall: string; call: string; rst: string; nr: number; cut: boolean; lines?: boolean }): Expanded {
+export function expand(
+  text: string,
+  ctx: { myCall: string; myLoc?: string; call: string; rst: string; nr: number; cut: boolean; lines?: boolean; heardRst?: string },
+): Expanded {
   const missing: string[] = [];
   let inc = false;
   const out = text.replace(/\{([A-Za-z]+)\}/g, (_, name: string) => {
@@ -81,10 +100,16 @@ export function expand(text: string, ctx: { myCall: string; call: string; rst: s
     switch (n) {
       case 'MYCALL':
         return need(ctx.myCall);
+      case 'MYLOC':
+        return need(ctx.myLoc ?? '');
       case 'CALL':
         return need(ctx.call);
       case 'RST':
         return need(ctx.cut ? cut(ctx.rst) : ctx.rst);
+      case 'AUTORST': {
+        const r = ctx.heardRst ?? '';
+        return need(ctx.cut ? cut(r) : r);
+      }
       case 'NR': {
         const s = String(Math.max(0, Math.floor(ctx.nr))).padStart(3, '0');
         return ctx.cut ? cut(s) : s;
@@ -121,11 +146,17 @@ export function cleanRst(s: string): string {
 export function clamp(j: unknown, book: Book = CW_BOOK): CwMemories {
   const d = empty(book);
   const o = (j ?? {}) as Partial<CwMemories>;
+  const keys = new Set<string>();
   const list = Array.from({ length: SLOTS }, (_, i) => {
     const m = Array.isArray(o.list) ? (o.list[i] as Partial<Memory> | undefined) : undefined;
+    // (a key kept before keys could be set: the default; one key for one memory, the first to have it)
+    let key = typeof m?.key === 'string' ? (m.key ? normalise(m.key) : '') : d.list[i]!.key;
+    if (key && (keys.has(key) || RESERVED.includes(key))) key = '';
+    if (key) keys.add(key);
     return {
       label: typeof m?.label === 'string' ? m.label.slice(0, 12) : d.list[i]!.label,
       text: typeof m?.text === 'string' ? m.text.slice(0, book.lines ? 400 : 200) : d.list[i]!.text,
+      key,
     };
   });
   const nr = Number(o.nr);
@@ -151,14 +182,61 @@ export function save(m: CwMemories, book: Book = CW_BOOK): void {
   } catch {
     /* (storage blocked) */
   }
+  for (const f of subs) f(book.key, m);
 }
 
-/** The memory a key press asks for: F1–F8, or Alt+1–8; -1 none. */
-export function slotForKey(e: { key: string; code: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean }): number {
-  if (e.ctrlKey || e.metaKey) return -1;
-  const f = /^F([1-8])$/.exec(e.key);
-  if (f && !e.altKey) return Number(f[1]) - 1;
-  const d = /^Digit([1-8])$/.exec(e.code);
-  if (d && e.altKey) return Number(d[1]) - 1;
-  return -1;
+/** Whoever shows a book's memories (the Transmit panel, the CW window): told of every save, so all show the same. */
+const subs = new Set<(key: string, m: CwMemories) => void>();
+export function subscribe(f: (key: string, m: CwMemories) => void): () => void {
+  subs.add(f);
+  return () => subs.delete(f);
+}
+
+/** A key press already acted on by one set of memories (two shown in one window must not both send). */
+const handled = new WeakSet<object>();
+export function claim(e: object): boolean {
+  if (handled.has(e)) return false;
+  handled.add(e);
+  return true;
+}
+
+/** The memory a key press (read as a binding) sends; -1 none. A key that types a character (a digit, a letter) is
+ * left to a text field being typed in; F-keys and keys with Ctrl, Alt or Meta send from anywhere. */
+export function slotForKey(list: Memory[], binding: string | null, typing: boolean): number {
+  if (!binding) return -1;
+  if (typing && typesText(binding)) return -1;
+  return list.findIndex((m) => m.key === binding);
+}
+
+/** A binding that types a character: no Ctrl, Alt or Meta, one character ("5", "q", "Shift+Q"). */
+export function typesText(binding: string): boolean {
+  const parts = binding.split(/\+(?!$)/);
+  return !parts.some((p) => p === 'Ctrl' || p === 'Alt' || p === 'Meta') && parts[parts.length - 1]!.length === 1;
+}
+
+/** Sets memory i's key: another memory with it loses it (its index returned, to say so); '' leaves i without. */
+export function setKey(list: Memory[], i: number, binding: string): { list: Memory[]; took: number } {
+  const b = binding ? normalise(binding) : '';
+  const took = b ? list.findIndex((m, j) => j !== i && m.key === b) : -1;
+  return { list: list.map((m, j) => (j === i ? { ...m, key: b } : j === took ? { ...m, key: '' } : m)), took };
+}
+
+/** A memory's key being set (its editor waiting for a press): nothing else acts on keys meanwhile. */
+export const recording = { on: false };
+
+/** The other station's call, the {CALL} macro: one box for a book, wherever it's shown (a call clicked in the CW
+ * decoder fills it; it can be typed). Not kept: it's for this QSO. */
+const calls = new Map<string, string>();
+const callSubs = new Set<() => void>();
+export function getCall(book: Book = CW_BOOK): string {
+  return calls.get(book.key) ?? '';
+}
+export function setCall(c: string, book: Book = CW_BOOK): void {
+  if (getCall(book) === c) return;
+  calls.set(book.key, c);
+  for (const f of callSubs) f();
+}
+export function subscribeCall(f: () => void): () => void {
+  callSubs.add(f);
+  return () => callSubs.delete(f);
 }

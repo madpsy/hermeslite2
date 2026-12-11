@@ -51,7 +51,8 @@ export interface Action {
   repeat?: boolean;
 }
 
-const rx = (n: number): Action => ({ id: `rx.${n}` as ActionId, label: `Select receiver ${String.fromCharCode(64 + n)}`, group: 'Receivers', key: String(n) });
+// (Shift+1–9: the plain digits are the CW memories' keys)
+const rx = (n: number): Action => ({ id: `rx.${n}` as ActionId, label: `Select receiver ${String.fromCharCode(64 + n)}`, group: 'Receivers', key: `Shift+${n}` });
 
 export const ACTIONS: Action[] = [
   { id: 'tune.up', label: 'Tune up a step', group: 'Tuning', key: 'ArrowUp', repeat: true },
@@ -97,13 +98,16 @@ export function defaults(): Keymap {
 
 const MODS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph', 'Fn', 'OS']);
 
-/** A key press as a binding; null for a modifier on its own. */
-export function chord(e: { key: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }): string | null {
+/** A key press as a binding; null for a modifier on its own. A digit key with a modifier is read by its place, as the
+ * digit ("Shift+1", not "!" on one keyboard and '"' on another; "Alt+1", not a Mac's "¡"). */
+export function chord(e: { key: string; code?: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }): string | null {
   if (MODS.has(e.key) || e.key === 'Dead' || e.key === 'Unidentified') return null;
   let k = e.key === ' ' ? 'Space' : e.key;
+  const digit = /^Digit([0-9])$/.exec(e.code ?? '');
+  if (digit && (e.shiftKey || e.altKey)) k = digit[1]!;
   const letter = /^[a-z]$/i.test(k);
   if (letter) k = k.toLowerCase();
-  const printable = k.length === 1;
+  const printable = k.length === 1 && !(digit && e.shiftKey);
   const parts: string[] = [];
   if (e.ctrlKey) parts.push('Ctrl');
   if (e.altKey) parts.push('Alt');

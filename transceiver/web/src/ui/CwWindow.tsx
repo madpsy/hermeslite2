@@ -19,6 +19,9 @@ import * as P from '../engine/prefs';
 import * as txctl from './txctl';
 import { RxTuning } from './PopoutBar';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
+import { CwMemories } from './CwMemories';
+import * as M from '../engine/cwmem';
+import { NumberBox } from './controls';
 import * as decwin from './decwin';
 import * as cty from '../engine/cty';
 import * as tunectl from './tunectl';
@@ -160,8 +163,13 @@ export function CwWindow({ rx }: { rx: number }) {
         )}
       </div>
       <CwWaterfall inst={inst} pitch={pitch} heard={st.reading ? st.pitch : 0} onPick={tuneToNote} cw={cw} pass={passband(p, pitch)} />
-      <CwText st={st} onClear={() => inst?.clear()} onCall={(c) => setMsg((m) => (m && !m.endsWith(' ') ? `${m} ` : m) + `${c} `)} />
-      <CwSend rx={rx} L={L} heardWpm={st.wpm} msg={msg} setMsg={setMsg} />
+      <CwText
+        st={st}
+        onClear={() => inst?.clear()}
+        onCall={(c) => M.setCall(c)}
+        onCallShift={(c) => setMsg((m) => (m && !m.endsWith(' ') ? `${m} ` : m) + `${c} `)}
+      />
+      <CwSend rx={rx} L={L} heardWpm={st.wpm} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
     </div>
   );
 }
@@ -250,7 +258,10 @@ function CwWaterfall({
   );
 }
 
-function Word({ w, sure, onCall }: { w: string; sure: string; onCall?: (call: string) => void }) {
+/** A call clicked: `onCall`; Shift+click: `onCallShift`, if given. */
+type CallClick = { onCall?: (call: string) => void; onCallShift?: (call: string) => void };
+
+function Word({ w, sure, onCall, onCallShift }: { w: string; sure: string } & CallClick) {
   const kind = wordKind(w);
   const unsure = [...sure].some((d) => d < SURE);
   const body = unsure
@@ -267,28 +278,35 @@ function Word({ w, sure, onCall }: { w: string; sure: string; onCall?: (call: st
   let title: string | undefined;
   if (kind === 'call') {
     const e = cty.lookup(w);
-    title = (e ? `${w}: ${e.name} (${e.prefix}) · ${e.continent} · CQ ${e.cq} · ITU ${e.itu}` : w) + (onCall ? ' · click: into the message' : '');
+    title =
+      (e ? `${w}: ${e.name} (${e.prefix}) · ${e.continent} · CQ ${e.cq} · ITU ${e.itu}` : w) +
+      (onCall ? ' · click: their call, for {CALL}' : '') +
+      (onCallShift ? ' · Shift+click: into the message' : '');
   } else if (kind === 'abbr') title = `${w}: ${meaning(w)}`;
   return (
-    <span className={`cw-${kind}`} title={title} onClick={kind === 'call' && onCall ? () => onCall(w) : undefined}>
+    <span
+      className={`cw-${kind}`}
+      title={title}
+      onClick={kind === 'call' && onCall ? (ev) => (ev.shiftKey && onCallShift ? onCallShift(w) : onCall(w)) : undefined}
+    >
       {kind === 'call' && cty.lookup(w) ? <span className="flag">{cty.flag(cty.lookup(w)!.iso2)}</span> : null}
       {body}
     </span>
   );
 }
 
-export function Words({ text, sure, onCall }: { text: string; sure: string; onCall?: (call: string) => void }) {
+export function Words({ text, sure, onCall, onCallShift }: { text: string; sure: string } & CallClick) {
   const out: ReactElement[] = [];
   let at = 0;
   for (const [i, w] of text.split(' ').entries()) {
     if (i > 0) out.push(<Fragment key={`s${i}`}> </Fragment>);
-    if (w) out.push(<Word key={i} w={w} sure={sure.slice(at, at + w.length)} onCall={onCall} />);
+    if (w) out.push(<Word key={i} w={w} sure={sure.slice(at, at + w.length)} onCall={onCall} onCallShift={onCallShift} />);
     at += w.length + 1;
   }
   return <>{out}</>;
 }
 
-function CwText({ st, onClear, onCall }: { st: CwState; onClear: () => void; onCall: (call: string) => void }) {
+function CwText({ st, onClear, onCall, onCallShift }: { st: CwState; onClear: () => void } & CallClick) {
   const box = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -347,7 +365,7 @@ function CwText({ st, onClear, onCall }: { st: CwState; onClear: () => void; onC
               <span className="cw-at">{hhmm(l.atMs)}</span>
               <span className="cw-freq">{khz(l.freqHz)}</span>
               <span className="cw-text">
-                <Words text={l.text} sure={l.sure} onCall={onCall} />
+                <Words text={l.text} sure={l.sure} onCall={onCall} onCallShift={onCallShift} />
                 {reading && st.pending && (
                   <span className="cw-pending">
                     <Words text={st.pending} sure={st.pendingSure} />
@@ -409,7 +427,21 @@ function SentLine({ l }: { l: CwLine }) {
 
 /** The message bar: text sent on this receiver (Enter), at the transmitter's set speed or the speed heard (Match);
  * Esc or Stop drops what's still to go. Sending needs the transmitter on this receiver, in CW. */
-function CwSend({ rx, L, heardWpm, msg, setMsg }: { rx: number; L: string; heardWpm: number; msg: string; setMsg: (m: string) => void }) {
+function CwSend({
+  rx,
+  L,
+  heardWpm,
+  msg,
+  setMsg,
+  win,
+}: {
+  rx: number;
+  L: string;
+  heardWpm: number;
+  msg: string;
+  setMsg: (m: string) => void;
+  win: Window | null;
+}) {
   const receivers = useStore((s) => s.receivers);
   const selectedRx = useStore((s) => s.selectedRx);
   const txRx = useStore((s) => s.txRx);
@@ -430,13 +462,17 @@ function CwSend({ rx, L, heardWpm, msg, setMsg }: { rx: number; L: string; heard
   const heard = Math.round(heardWpm);
   const at = match && heard > 0 ? heard : wpm;
 
-  const send = () => {
-    const text = msg.replace(/\s+/g, ' ').trim();
-    if (!text) return;
+  /** Text to the transmitter (at the speed heard, if matching): whether it went. */
+  const sendText = (t: string): boolean => {
+    const text = t.replace(/\s+/g, ' ').trim();
+    if (!text) return false;
     const c = txctl.get();
     const why = c ? c.cwSend(`${text} `, match && heard > 0 ? heard : 0) : 'the transmitter isn’t ready (no radio?)';
     if (why) notify(`Not sent: ${why}`);
-    else setMsg('');
+    return !why;
+  };
+  const send = () => {
+    if (sendText(msg)) setMsg('');
   };
   const stop = () => txctl.get()?.cwStop();
   const makeTx = () => {
@@ -457,6 +493,9 @@ function CwSend({ rx, L, heardWpm, msg, setMsg }: { rx: number; L: string; heard
           </button>
         </div>
       )}
+      {/* The message memories and their call box (the Transmit panel's too: the same ones; a call clicked above fills
+          the box) */}
+      <CwMemories active={here && cw} can={here && cw} onSend={(t) => void sendText(t)} onStop={stop} win={win} />
       <div className="cw-send-row">
         <input
           className="cw-send-input"
@@ -483,15 +522,13 @@ function CwSend({ rx, L, heardWpm, msg, setMsg }: { rx: number; L: string; heard
           Stop
         </button>
         <label className="cw-send-wpm" title="The transmitter's CW speed (also the Transmit panel's)">
-          <input
-            type="number"
+          <NumberBox
             min={5}
             max={50}
-            step={1}
             value={wpm}
             disabled={match && heard > 0}
-            onChange={(e) => {
-              const w = Math.min(50, Math.max(5, Math.round(Number(e.target.value) || 20)));
+            label="CW speed"
+            onChange={(w) => {
               setWpm(w);
               txctl.get()?.setCwWpm(w);
             }}

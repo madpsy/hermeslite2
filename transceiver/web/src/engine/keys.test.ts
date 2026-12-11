@@ -36,7 +36,15 @@ describe('keys', () => {
     expect(K.chord(ev(' '))).toBe('Space');
     const d = K.defaults();
     expect(K.actionFor(d, K.chord(ev('PageUp'))!)).toBe('band.up');
-    expect(K.actionFor(d, K.chord(ev('3'))!)).toBe('rx.3');
+    expect(K.actionFor(d, K.chord(ev('3'))!)).toBeNull();
+    // Receivers on Shift+digit, read by the key's place whatever the layout types (US "#", UK "£")
+    expect(K.chord({ ...ev('#', { shiftKey: true }), code: 'Digit3' })).toBe('Shift+3');
+    expect(K.chord({ ...ev('£', { shiftKey: true }), code: 'Digit3' })).toBe('Shift+3');
+    expect(K.actionFor(d, K.chord({ ...ev('#', { shiftKey: true }), code: 'Digit3' })!)).toBe('rx.3');
+    expect(K.chord({ ...ev('¡', { altKey: true }), code: 'Digit1' })).toBe('Alt+1');
+    expect(K.chord({ ...ev('1'), code: 'Digit1' })).toBe('1');
+    // (a "?" is still a "?", whatever makes it)
+    expect(K.chord({ ...ev('?', { shiftKey: true }), code: 'Slash' })).toBe('?');
     expect(K.actionFor(d, K.chord(ev('R', { shiftKey: true }))!)).toBe('rit.clear');
     expect(K.label('Shift+ArrowUp')).toBe('Shift+↑');
     expect(K.label('m')).toBe('M');

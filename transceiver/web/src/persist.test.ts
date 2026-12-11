@@ -77,7 +77,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
     roundTrip: async () => {
       const M = await import('./engine/cwmem');
       const d = M.load();
-      const s = { list: d.list.map((m, i) => ({ label: `L${i}`, text: `TEXT ${i}` })), nr: 42, rst: '579', cut: !d.cut };
+      const s = { list: d.list.map((m, i) => ({ label: `L${i}`, text: `TEXT ${i}`, key: `F${i + 1}` })), nr: 42, rst: '579', cut: !d.cut };
       allDiffer(s, d, 'cwmem');
       M.save(s);
       expect(M.load()).toEqual(s);
@@ -224,6 +224,7 @@ describe('every setting is remembered', () => {
 
   // 3. Component state: kept (and loaded from there), or not a setting.
   const STATE: Record<string, string> = {
+    'controls.tsx:text': 'runtime: a number box\'s text while it is being typed (the value is the caller\'s)',
     // kept: "prefs:<name>" (loaded with P.get), "module:<what>" (loaded by its module)
     'App.tsx:tab': 'prefs:sheetTab',
     'CwMemories.tsx:mem': 'module:cwmem',
@@ -266,7 +267,8 @@ describe('every setting is remembered', () => {
     'BandPlan.tsx:error': 'runtime: a message',
     'Controllers.tsx:err': 'runtime: a message',
     'Controllers.tsx:pick': 'runtime: learning a control',
-    'CwMemories.tsx:ownCall': 'runtime: the other station’s call, for this QSO',
+    'CwMemories.tsx:': 'runtime: a tick a second, to show the report heard',
+    'CwMemories.tsx:rec': 'runtime: the memory whose key is being set',
     'CwMemories.tsx:editing': 'runtime: the editor open',
     'FtTx.tsx:opts': 'runtime: the options box open',
     'FtTx.tsx:v': 'runtime: the log dialog being edited',
@@ -284,7 +286,6 @@ describe('every setting is remembered', () => {
     'CwWindow.tsx:match': 'prefs:cwMatch',
     'CwWindow.tsx:wpm': 'runtime: the transmitter\'s speed, as the server has it (kept with the transmitter)',
     'RttyWindow.tsx:': 'runtime: a redraw when decoders come or go, or the country table arrives',
-    'RttyWindow.tsx:call': 'runtime: the other station’s call, for this QSO',
     'RttyWindow.tsx:hover': 'runtime: the frequency under the pointer',
     'RttyWindow.tsx:follow': 'runtime: whether the text is scrolled back',
     'RttyWindow.tsx:copied': 'runtime: "Copied" for a moment',

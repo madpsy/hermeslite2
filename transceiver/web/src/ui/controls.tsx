@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { notify } from '../store';
 /** A labelled slider with its value. */
 export function Num({
@@ -29,6 +30,73 @@ export function Num({
         {value.toFixed(step < 1 ? 1 : 0)} {unit}
       </span>
     </label>
+  );
+}
+
+/** What a typed number box holds: the value if `text` is a whole number in range (to use at once), else null (still
+ * being typed: "2" on the way to "25" with a minimum of 5). */
+export function typedNumber(text: string, min: number, max: number): number | null {
+  if (!/^\s*-?\d+\s*$/.test(text)) return null;
+  const v = Number(text);
+  return v >= min && v <= max ? v : null;
+}
+
+/** The value a box settles on when left: in range, or the last good one if nothing usable was typed. */
+export function settledNumber(text: string, min: number, max: number, last: number): number {
+  const v = Number(text);
+  return text.trim() === '' || !Number.isFinite(v) ? last : Math.min(max, Math.max(min, Math.round(v)));
+}
+
+/** A whole-number box: what's typed is used as soon as it's a value in range, and kept as typed until then (never
+ * clamped under the cursor); leaving it (or Enter) settles it in range. */
+export function NumberBox({
+  value,
+  min,
+  max,
+  onChange,
+  className,
+  disabled,
+  title,
+  label,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onChange: (v: number) => void;
+  className?: string;
+  disabled?: boolean;
+  title?: string;
+  label?: string;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const settle = () => {
+    if (text === null) return;
+    const v = settledNumber(text, min, max, value);
+    setText(null);
+    if (v !== value) onChange(v);
+  };
+  return (
+    <input
+      className={className}
+      type="number"
+      inputMode="numeric"
+      min={min}
+      max={max}
+      step={1}
+      value={text ?? value}
+      disabled={disabled}
+      title={title}
+      aria-label={label}
+      onChange={(e) => {
+        setText(e.target.value);
+        const v = typedNumber(e.target.value, min, max);
+        if (v !== null && v !== value) onChange(v);
+      }}
+      onBlur={settle}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') settle();
+      }}
+    />
   );
 }
 

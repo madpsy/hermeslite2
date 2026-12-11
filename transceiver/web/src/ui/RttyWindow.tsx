@@ -4,7 +4,7 @@
 // marked (a click finds the pair there and tunes the receiver's tones to it); and the conversation: each over a line,
 // what was read (calls, with their country, and the usual abbreviations marked) and what we sent, as it went out. Under
 // it the message bar: what's typed goes out on Enter (more while it's sending goes on the same over), the memories
-// (F1–F8), End (the rest, then off), Halt (Esc), Hold (keep sending diddles until End), the level. The receiver runs in
+// (their keys), End (the rest, then off), Halt (Esc), Hold (keep sending diddles until End), the level. The receiver runs in
 // the main window (engine/decoders/rtty.ts), so it goes on with this window closed.
 
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -59,7 +59,8 @@ export function RttyWindow({ rx }: { rx: number }) {
   const inst = useInstance(rx);
   const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noGet);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [call, setCall] = useState('');
+  // (the message box here: a Shift+clicked call goes into it)
+  const [msg, setMsg] = useState('');
   const [, setNow] = useState(0);
   useEffect(() => {
     const stop = cty.onReady(() => setNow(Date.now()));
@@ -186,8 +187,13 @@ export function RttyWindow({ rx }: { rx: number }) {
         <Toggle on={o.afc} label="AFC" title="Follow a drifting station; unlocked, look for the tones near where they're set" onChange={(v) => set({ afc: v })} />
       </div>
       <RttyWaterfall inst={inst} hi={hi} shift={o.shift} set={o.markHz} onPick={(hz) => void pick(hz)} />
-      <RttyText st={st} onClear={() => inst?.clear()} onCall={(c) => setCall(c)} />
-      <RttySend rx={rx} L={L} inst={inst} st={st} usb={usb} call={call} setCall={setCall} win={rootRef.current?.ownerDocument.defaultView ?? null} />
+      <RttyText
+        st={st}
+        onClear={() => inst?.clear()}
+        onCall={(c) => M.setCall(c, M.RTTY_BOOK)}
+        onCallShift={(c) => setMsg((m) => (m && !m.endsWith(' ') ? `${m} ` : m) + `${c} `)}
+      />
+      <RttySend rx={rx} L={L} inst={inst} st={st} usb={usb} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
     </div>
   );
 }
@@ -236,18 +242,18 @@ function RttyWaterfall({ inst, hi, shift, set, onPick }: { inst: RttyInstance | 
 }
 
 /** A read line's text, its own lines kept. */
-function ReadText({ text, sure, onCall }: { text: string; sure: string; onCall?: (c: string) => void }) {
+function ReadText({ text, sure, onCall, onCallShift }: { text: string; sure: string; onCall?: (c: string) => void; onCallShift?: (c: string) => void }) {
   const out: ReactElement[] = [];
   let at = 0;
   for (const [i, l] of text.split('\n').entries()) {
     if (i > 0) out.push(<br key={`b${i}`} />);
-    out.push(<Words key={i} text={l} sure={sure.slice(at, at + l.length).replace(/./g, (d) => (d < SURE ? '0' : '9'))} onCall={onCall} />);
+    out.push(<Words key={i} text={l} sure={sure.slice(at, at + l.length).replace(/./g, (d) => (d < SURE ? '0' : '9'))} onCall={onCall} onCallShift={onCallShift} />);
     at += l.length + 1;
   }
   return <>{out}</>;
 }
 
-function RttyText({ st, onClear, onCall }: { st: RttyState; onClear: () => void; onCall: (call: string) => void }) {
+function RttyText({ st, onClear, onCall, onCallShift }: { st: RttyState; onClear: () => void; onCall: (call: string) => void; onCallShift: (call: string) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -306,7 +312,7 @@ function RttyText({ st, onClear, onCall }: { st: RttyState; onClear: () => void;
               <span className="cw-at">{hhmm(l.atMs)}</span>
               <span className="cw-freq">{khz(l.freqHz)}</span>
               <span className="cw-text rtty-text">
-                <ReadText text={l.text} sure={l.sure} onCall={onCall} />
+                <ReadText text={l.text} sure={l.sure} onCall={onCall} onCallShift={onCallShift} />
                 {reading && live && <span className="cw-caret" aria-hidden="true" />}
               </span>
             </div>
@@ -367,8 +373,8 @@ function RttySend({
   inst,
   st,
   usb,
-  call,
-  setCall,
+  msg,
+  setMsg,
   win,
 }: {
   rx: number;
@@ -376,14 +382,13 @@ function RttySend({
   inst: RttyInstance | undefined;
   st: RttyState;
   usb: boolean;
-  call: string;
-  setCall: (c: string) => void;
+  msg: string;
+  setMsg: (m: string) => void;
   win: Window | null;
 }) {
   const receivers = useStore((s) => s.receivers);
   const selectedRx = useStore((s) => s.selectedRx);
   const txRx = useStore((s) => s.txRx);
-  const [msg, setMsg] = useState('');
   const [level, setLevel] = useState(() => P.get('rttyLevel'));
   const [hold, setHold] = useState(() => P.get('rttyHold'));
   useEffect(() => {
@@ -432,7 +437,7 @@ function RttySend({
         </div>
       )}
       {st.txError && <div className="dec-warn rtty-txerr">Not sent: {st.txError}</div>}
-      <CwMemories active={can} can={can} onSend={send} onStop={() => inst?.halt()} book={M.RTTY_BOOK} win={win} call={call} setCall={setCall} />
+      <CwMemories active={can} can={can} onSend={send} onStop={() => inst?.halt()} book={M.RTTY_BOOK} win={win} />
       <div className="cw-send-row">
         <input
           className="cw-send-input"
