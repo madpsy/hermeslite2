@@ -264,6 +264,9 @@ fn deliver(sink: &AudioSink, mut frame: AudioFrame) {
             *level = target;
         }
     }
+    if let Some(t) = sink.tap.lock().as_ref() {
+        t(&frame);
+    }
     let mut q = sink.frames.lock();
     if q.len() >= QUEUE {
         q.pop_front();
@@ -313,7 +316,13 @@ pub struct AudioSink {
     /// The squelch's gain as last delivered (1 open, 0 closed).
     gate: Mutex<f32>,
     quadrature: Mutex<Option<dsp::hilbert::Quadrature>>,
+    /// Each frame as it's delivered, also given to this (the server computer's own audio device: played there as
+    /// it comes, whatever the session's connection is doing).
+    pub tap: Mutex<Option<FrameTap>>,
 }
+
+/// What a sink's frames are also given to, as they're delivered (on the engine's thread: quick, never blocking).
+pub type FrameTap = Box<dyn Fn(&AudioFrame) + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReceiverInfo {
@@ -334,6 +343,7 @@ impl AudioSink {
             notify,
             gate: Mutex::new(1.0),
             quadrature: Mutex::new(None),
+            tap: Mutex::new(None),
         })
     }
 }

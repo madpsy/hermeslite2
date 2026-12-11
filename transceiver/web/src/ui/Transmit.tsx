@@ -21,6 +21,7 @@ import * as vfoctl from './vfoctl';
 import { useStore } from '../store';
 import { TxSocket } from '../wire/txsocket';
 import { Mic, type MicCodec } from '../engine/mic';
+import * as hostaudio from '../engine/hostaudio';
 import { Sidetone } from '../engine/sidetone';
 import { Keyer, loadSettings as loadKeyer, saveSettings as saveKeyer, type KeyerSettings, type Paddle } from '../engine/keyer';
 import { MonitorOut, txHeard, txTap } from '../engine/monitor';
@@ -510,6 +511,22 @@ function TransmitPanelInner() {
     const mon = new MonitorOut();
     const sock = new TxSocket({
       onMonitor: (c, p, s) => mon.push(c, p, s),
+      onHostMic: (c, p, n) => tx.current?.mic.hostFrame(c, p, n),
+      onHostMicState: (s) => {
+        if (s.error) {
+          const m = tx.current?.mic;
+          if (m?.onHostDevice) {
+            m.stop();
+            setMicOn(false);
+            setMox(false);
+          }
+          setError(`Microphone on the server computer: ${s.error}`);
+        } else if (s.device) {
+          // (opened afresh: a new device's frames, numbered afresh; sending, if it was, starts again from the next)
+          tx.current?.mic.resendHost();
+          if (s.instead) notify(`The chosen microphone isn’t on the server computer now: taking its default (${s.name})`);
+        }
+      },
       onPs: (p) => setPs(p),
       onData: (d) => datatx.received(d),
       onChecked: (c) => datatx.receivedCheck(c),
@@ -532,6 +549,8 @@ function TransmitPanelInner() {
       },
       onState: (c) => {
         setConnected(c);
+        // (the server computer's microphone: a new connection knows nothing of it)
+        if (c) tx.current?.mic.resendHost();
         datatx.attach(c ? (m) => sock.send(m as never) : null);
         txlog.attach(c ? (m) => sock.send(m as never) : null);
         if (!c) dropRef.current();
@@ -541,7 +560,23 @@ function TransmitPanelInner() {
     });
     const mic = new Mic();
     mic.onFrame = (c, p) => sock.sendMic(c, p);
-    mic.onEnded = () => {
+    mic.onHost = (m) => sock.send({ case: 'txHostMic', value: { device: m.device, sending: m.sending, fromFrame: m.fromFrame, codec: m.codec === 'opus' ? 1 : 0 } } as never);
+    mic.onEnded = (sending) => {
+      // (a chosen microphone gone, unplugged: the default instead, carrying on as it was)
+      if (useStore.getState().devices.input && !mic.host) {
+        mic
+          .start()
+          .then(() => {
+            mic.sending = sending;
+            setError('The chosen microphone stopped (unplugged?): using the default (Devices… to choose)');
+          })
+          .catch(() => {
+            setMicOn(false);
+            dropRef.current();
+            setError('The microphone stopped (unplugged, or taken by another program): turn it on again');
+          });
+        return;
+      }
       setMicOn(false);
       dropRef.current();
       setError('The microphone stopped (unplugged, or taken by another program): turn it on again');
@@ -1075,8 +1110,9 @@ function TransmitPanelInner() {
     void t.tone.setSink(outDev).catch(() => undefined);
   }, [outDev, connected]);
 
-  // Another input chosen while the microphone is on: it moves there.
+  // Another input chosen while the microphone is on (this browser's, or the server computer's): it moves there.
   const micDev = useStore((s) => s.devices.input);
+  const hostIn = hostaudio.useHost((s) => s.input);
   const firstDev = useRef(true);
   useEffect(() => {
     if (firstDev.current) {
@@ -1088,12 +1124,22 @@ function TransmitPanelInner() {
     // (mid-over: the new input carries on sending)
     const sending = m.sending;
     m.stop();
-    m.start(micDev || undefined).then(() => (m.sending = sending)).catch((e: Error) => {
+    m.host = hostIn;
+    const fail = (e: Error) => {
       setMicOn(false);
       setMox(false);
       setError(`Microphone: ${e.message}`);
-    });
-  }, [micDev]);
+    };
+    m.start(micDev || undefined)
+      .catch((e: Error) => {
+        // (the chosen input has gone: the default, and say so)
+        if (!micDev || e.name !== 'OverconstrainedError') throw e;
+        setError('The chosen microphone isn’t there: using the default (Devices… to choose)');
+        return m.start();
+      })
+      .then(() => (m.sending = sending))
+      .catch(fail);
+  }, [micDev, hostIn]);
 
   const toggleMic = async () => {
     const m = tx.current?.mic;
@@ -1110,6 +1156,8 @@ function TransmitPanelInner() {
     const dev = useStore.getState().devices.input;
     try {
       m.codec = codec;
+      // (the server computer's device, if chosen: no capture here, nothing for the browser to allow)
+      m.host = hostaudio.useHost.getState().input;
       await m.start(dev || undefined);
       setMicOn(true);
       setError(null);

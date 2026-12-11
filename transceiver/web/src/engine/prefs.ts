@@ -89,6 +89,10 @@ export const PREFS = {
   ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
   ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
   ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),
+  /** The server computer's own audio devices chosen: each receiver's (by its letter; none: it plays here), and the
+   * microphone's ('': this browser's). */
+  hostOut: p('hl2trx.hostOut', {} as Record<string, string>, (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k, x]) => /^[A-Z]$/.test(k) && typeof x === 'string' && x)) as Record<string, string> : undefined), { A: 'coreaudio:x' }),
+  hostIn: p('hl2trx.hostIn', '', str, 'wasapi:y'),
   ftQsoWhose: p('hl2trx.ftQsoWhose', 'all' as 'all' | 'now' | 'before' | 'both', oneOf('all', 'now', 'before', 'both'), 'both'),
   /** The WSPR map window: its place, what it shows (the stations heard as a table or on a map), over how many minutes,
    * whether the calls are labelled. */

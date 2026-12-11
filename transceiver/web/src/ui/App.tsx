@@ -65,6 +65,7 @@ import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
 import * as steal from '../engine/steal';
+import * as hostaudio from '../engine/hostaudio';
 
 const TABS: ['rx' | 'tx' | 'status', string][] = [
   ['rx', 'Receiver'],
@@ -613,8 +614,17 @@ export function App() {
       if (st.track) pair.push([st.track.a, st.track.b]);
       if (o.length > 1 && V.isStereo(st.mix, o[0]!, o[1]!)) pair.push([o[0]!, o[1]!]);
       const only = st.hear === 'sel' ? mixer.heardOnly(ids, st.selectedRx, pair) : undefined;
-      for (const [id, g] of mixer.gains(st.mix, ids, st.volume, only)) audio.setGain(id, g.gain, g.pan);
+      // (a receiver played on the server computer's device: not here, though still heard; the server given the same
+      // gain and pan to play it at)
+      const out = hostaudio.useHost.getState().out;
+      hostaudio.prune(ids);
+      for (const [id, g] of mixer.gains(st.mix, ids, st.volume, only)) {
+        const device = hostaudio.outOf(V.letter(ids, id), out);
+        audio.setGain(id, g.gain, g.pan, !!device);
+        hostaudio.route(id, { device, gain: g.gain, pan: g.pan }, (m) => st.send(m as never));
+      }
     };
+    const offHostOut = hostaudio.useHost.subscribe((s, p) => s.out !== p.out && applyMix());
     const syncMarks = (pan: Panadapter) => {
       const st = useStore.getState();
       const many = Object.keys(st.receivers).length > 1;
@@ -760,6 +770,8 @@ export function App() {
         switch (msg.case) {
           case 'welcome':
             set({ welcome: msg.value, error: null, bound: null });
+            // (a new connection: its receivers are new, their routes sent again)
+            hostaudio.resetRoutes();
             saveSession(msg.value.session);
             autoTake = true;
             break;
@@ -996,6 +1008,17 @@ export function App() {
             set({ error: msg.value.message });
             if (useStore.getState().bound !== null) notify(msg.value.message);
             break;
+          case 'hostAudioState': {
+            const h = msg.value;
+            const ids = Object.keys(useStore.getState().receivers).map(Number);
+            const who = ids.includes(h.receiverId) ? V.letter(ids, h.receiverId) : 'A receiver';
+            if (h.error) {
+              notify(`${who} can’t play on the server computer’s device: ${h.error} (it plays here instead)`);
+              // (here again: the choice set back to this browser)
+              if (ids.includes(h.receiverId)) hostaudio.setOut(V.letter(ids, h.receiverId), '');
+            } else if (h.instead) notify(`${who}: the chosen device isn’t on the server computer now; playing on its default (${h.name})`);
+            break;
+          }
         }
       },
       onLine(h, d) {
@@ -1077,6 +1100,7 @@ export function App() {
     return () => {
       mq.removeEventListener('change', pauseHidden);
       unsub();
+      offHostOut();
       window.clearInterval(meter);
       sock.close();
       ctlRef.current = null;
@@ -1119,10 +1143,35 @@ export function App() {
   const rxAudio = useStore((s) => s.rxAudio);
   useEffect(() => {
     if (!rxAudio) return;
-    rxAudio.setSink(output).catch((e: Error) => {
-      notify(`Audio output: ${e.message} (the default instead)`);
+    // (a chosen output that isn't there, or goes: the default meanwhile; back on it when it returns)
+    let onDefault = false;
+    const toDefault = (why: string) => {
+      if (onDefault) return;
+      onDefault = true;
+      notify(`Audio output: ${why} (the default instead)`);
       void rxAudio.setSink('').catch(() => undefined);
-    });
+    };
+    const check = async () => {
+      if (!output || !navigator.mediaDevices?.enumerateDevices) return;
+      const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+      // (names hidden until the microphone is allowed: then the ids aren't either, and nothing can be told)
+      if (!outs.some((d) => d.deviceId)) return;
+      const there = outs.some((d) => d.deviceId === output);
+      if (!there) toDefault('the chosen device isn’t connected');
+      else if (onDefault) {
+        onDefault = false;
+        rxAudio.setSink(output).then(
+          () => notify('Audio output: the chosen device is back'),
+          (e: Error) => toDefault(e.message),
+        );
+      }
+    };
+    rxAudio.setSink(output).then(
+      () => void check(),
+      (e: Error) => toDefault(e.message),
+    );
+    navigator.mediaDevices?.addEventListener?.('devicechange', check);
+    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', check);
   }, [output, rxAudio]);
 
   // Hardware controllers: opened while the page runs (MIDI if it was on, knobs allowed before).

@@ -62,6 +62,10 @@ message ClientMessage {
     DataTxCancel data_tx_cancel = 122;
     DataTxCheck data_tx_check = 123;
     RadioAmpSet radio_amp_set = 125;
+    // The server computer's own audio devices (signed in, or on that computer): a receiver played on one (/ws/rx);
+    // the microphone taken from one (/ws/tx).
+    HostAudioRoute host_audio_route = 126;
+    TxHostMic tx_host_mic = 127;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -101,8 +105,46 @@ message ServerMessage {
     TxHistoryPage tx_history_page = 32;
     DataTxState data_tx_state = 120;
     DataTxChecked data_tx_checked = 123;
+    HostAudioState host_audio_state = 126;
+    TxHostMicState tx_host_mic_state = 127;
     PsState ps_state = 200;
   }
+}
+
+// A receiver's audio played on one of the server computer's own devices as well (it still comes to the page, for
+// its decoders and recordings; the page stops playing it), or not. Sent again whenever the page's mix changes it.
+message HostAudioRoute {
+  uint32 receiver_id = 1;
+  string device = 2;   // the device's id (GET /api/audio/host); "": not played there
+  float gain = 3;      // as the page's mix plays it: the level × the master volume, 0 muted or not heard
+  float pan = 4;       // -1 left .. 1 right (a balance, as the page's)
+}
+
+// The device a receiver plays on: its name, and whether it's the system's default in place of one that isn't
+// there; or why it can't play (the route is dropped then).
+message HostAudioState {
+  uint32 receiver_id = 1;
+  string device = 2;
+  string name = 3;
+  bool instead = 4;
+  string error = 5;
+}
+
+// The microphone on one of the server computer's own devices. Its frames come to the page (0x23: 20 ms, 48 kHz
+// mono, the header's tick the frame's number), which treats them as its own microphone's (the level, VOX...); the
+// transmitter takes them straight from the device while `sending`, from frame `from_frame` on (VOX's lead).
+message TxHostMic {
+  string device = 1;   // "": none (the page's own microphone, if it has one on)
+  bool sending = 2;
+  uint32 from_frame = 3;
+  Codec codec = 4;     // the frames to the page
+}
+
+message TxHostMicState {
+  string device = 1;
+  string name = 2;
+  bool instead = 3;
+  string error = 4;    // "": taking its frames
 }
 
 // CW decoded on a receiver since the last such message (text in order, word spaces included), and the speed it reads.

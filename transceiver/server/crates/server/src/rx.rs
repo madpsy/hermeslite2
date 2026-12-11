@@ -178,7 +178,52 @@ fn ddc_windows(engine: &Engine) -> S {
     S::DdcWindows(pb::DdcWindows { windows, free, puresignal_reserved: false })
 }
 
+/// A receiver played on one of the server computer's own devices too (`HostAudioRoute`), at the page's gain and pan:
+/// fed by its sink's tap as the engine delivers each frame (never waiting on this connection). Dropped: the tap goes,
+/// and the receiver leaves the device's mix.
+struct HostRoute {
+    tap: Arc<HostTap>,
+    sink: Arc<AudioSink>,
+}
+
+struct HostTap {
+    src: crate::hostaudio::OutSource,
+    /// The gain and pan, as the page last sent them.
+    mix: parking_lot::Mutex<(f32, f32)>,
+    /// Why the device stopped (nothing more is pushed then; the session tells the page and drops the route).
+    error: parking_lot::Mutex<Option<String>>,
+}
+
+impl HostRoute {
+    fn new(src: crate::hostaudio::OutSource, gain: f32, pan: f32, sink: &Arc<AudioSink>) -> HostRoute {
+        let tap = Arc::new(HostTap { src, mix: parking_lot::Mutex::new((gain, pan)), error: parking_lot::Mutex::new(None) });
+        let t = tap.clone();
+        *sink.tap.lock() = Some(Box::new(move |f: &engine::AudioFrame| {
+            if t.error.lock().is_some() {
+                return;
+            }
+            let (gain, pan) = *t.mix.lock();
+            if let Err(e) = t.src.push(&f.samples, f.rate, f.channels, gain, pan) {
+                *t.error.lock() = Some(e);
+            }
+        }));
+        HostRoute { tap, sink: sink.clone() }
+    }
+
+    fn device(&self) -> &str {
+        self.tap.src.device()
+    }
+}
+
+impl Drop for HostRoute {
+    fn drop(&mut self) {
+        self.sink.tap.lock().take();
+    }
+}
+
 struct Rx {
+    /// Played on the server computer's own device as well (dropped with the receiver: it leaves the device's mix).
+    host: Option<HostRoute>,
     params: pb::ReceiverParams,
     sub: pb::AudioSubscribe,
     client_ref: u64,
@@ -919,6 +964,42 @@ async fn run(
                         }
                         None => ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first: HPSDR serves the session's radio")).await?,
                     },
+                    Some(C::HostAudioRoute(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to play receivers on the server computer's own devices")).await?;
+                    }
+                    Some(C::HostAudioRoute(h)) => {
+                        let Some(r) = rxs.get_mut(&h.receiver_id) else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "no such receiver")).await?;
+                            continue;
+                        };
+                        let gain = if h.gain.is_finite() { h.gain.clamp(0.0, 4.0) } else { 0.0 };
+                        let pan = if h.pan.is_finite() { h.pan.clamp(-1.0, 1.0) } else { 0.0 };
+                        let state = |device: &str, name: String, instead: bool, error: String| {
+                            S::HostAudioState(pb::HostAudioState { receiver_id: h.receiver_id, device: device.to_string(), name, instead, error })
+                        };
+                        match r.host.as_mut() {
+                            // (the mix changed: no answer, it's sent as often as the level moves)
+                            Some(x) if x.device() == h.device => {
+                                *x.tap.mix.lock() = (gain, pan);
+                            }
+                            _ if h.device.is_empty() => {
+                                r.host = None;
+                                ws.send(msg(req, state("", String::new(), false, String::new()))).await?;
+                            }
+                            _ => {
+                                // (the old device's place given up first: its last one out closes it)
+                                r.host = None;
+                                match app.host_audio.play(&h.device).await {
+                                    Ok(src) => {
+                                        let o = src.opened().clone();
+                                        r.host = Some(HostRoute::new(src, gain, pan, &r.sink));
+                                        ws.send(msg(req, state(&h.device, o.name, o.instead, String::new()))).await?;
+                                    }
+                                    Err(e) => ws.send(msg(req, state(&h.device, String::new(), false, e))).await?,
+                                }
+                            }
+                        }
+                    }
                     Some(C::TciSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to switch TCI")).await?;
                     }
@@ -1133,7 +1214,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -1271,6 +1352,7 @@ async fn run(
                         ws.send(msg(0, receiver_state(id, r, 0))).await?;
                     }
                     let frames: Vec<engine::AudioFrame> = r.sink.frames.lock().drain(..).collect();
+                    let host_err = r.host.as_ref().and_then(|h| h.tap.error.lock().clone());
                     let mut cw = String::new();
                     let mut wpm = f32::NAN;
                     for f in frames {
@@ -1294,6 +1376,25 @@ async fn run(
                     }
                     if !cw.is_empty() {
                         ws.send(msg(0, S::CwDecoded(pb::CwDecoded { receiver_id: id, text: cw, wpm }))).await?;
+                    }
+                    // (the device stopped, unplugged most likely: the same choice opened again, which is the default now
+                    // if it's gone; the page told which)
+                    if let Some(e) = host_err
+                        && let Some(h) = r.host.take()
+                    {
+                        let device = h.device().to_string();
+                        let (gain, pan) = *h.tap.mix.lock();
+                        drop(h);
+                        tracing::info!("receiver {id}'s audio device stopped ({e}): opening it again");
+                        let st = match app.host_audio.play(&device).await {
+                            Ok(src) => {
+                                let o = src.opened().clone();
+                                r.host = Some(HostRoute::new(src, gain, pan, &r.sink));
+                                pb::HostAudioState { receiver_id: id, device, name: o.name, instead: o.instead, error: String::new() }
+                            }
+                            Err(e2) => pb::HostAudioState { receiver_id: id, device, error: format!("the device stopped ({e}), and can't be opened again: {e2}"), ..Default::default() },
+                        };
+                        ws.send(msg(0, S::HostAudioState(st))).await?;
                     }
                 }
                 for (&id, v) in views.iter_mut() {

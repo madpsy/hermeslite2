@@ -13,6 +13,7 @@ mod tci;
 mod kenwood;
 mod access;
 mod audio;
+mod hostaudio;
 mod data;
 mod encoders;
 mod eq;
@@ -106,6 +107,8 @@ pub struct App {
     pub uploads: Arc<upload::Uploads>,
     /// Gateware updates (one at a time).
     pub firmware: firmware::Firmware,
+    /// The server computer's own audio devices in use (receivers played on them, a microphone taken from one).
+    pub host_audio: Arc<hostaudio::HostAudio>,
 }
 
 #[tokio::main]
@@ -174,7 +177,7 @@ async fn main() -> anyhow_free::Result {
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
     let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
     let log = Arc::new(logbook::Log::new(station.db().clone()));
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default() });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default() });
     scp::start(app.clone());
     upload::start(app.clone());
     let router = Router::new()
@@ -182,6 +185,7 @@ async fn main() -> anyhow_free::Result {
         .route("/ws/tx", get(tx::upgrade))
         .route("/api/info", get(info))
         .route("/api/tx/response", get(tx::response_api))
+        .route("/api/audio/host", get(hostaudio::api::list))
         .route("/api/firmware", get(firmware::api::get))
         .route("/api/firmware/job", get(firmware::api::job))
         .route("/api/firmware/flash", post(firmware::api::flash))

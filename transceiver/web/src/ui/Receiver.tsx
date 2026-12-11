@@ -940,7 +940,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       <button className={`btn ${audioPanel ? 'on' : ''}`} aria-expanded={audioPanel} title="EQ, AGC settings, manual gain" onClick={() => setAudioPanel(!audioPanel)}>
         Tone…
       </button>
-      <DeviceSelect kind="output" label="Out" />
+      <DeviceSelect kind="output" label="Out" rx={r.receiverId} />
       <label className="st">
         <span className="st-l">Audio</span>
         <select

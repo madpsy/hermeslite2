@@ -63,6 +63,9 @@ pub mod audio {
     pub const TYPE: u8 = 0x20;
     /// The same layout on /ws/tx: the TX monitor's processed audio.
     pub const TYPE_TX_MONITOR: u8 = 0x22;
+    /// The same layout on /ws/tx: the server computer's microphone (`TxHostMic`), 20 ms frames, the tick field the
+    /// frame's number.
+    pub const TYPE_HOST_MIC: u8 = 0x23;
     pub const HLEN: usize = 16;
     pub const HLEN_UTC: usize = 24;
     pub const CODEC_PCM: u8 = 0;

@@ -17,9 +17,9 @@ class Mixer extends AudioWorkletProcessor {
       if (m.type === 'push') {
         let s = this.streams.get(m.id);
         if (!s) {
-          const g = this.gains.get(m.id) || { gain: 1, pan: 0 };
+          const g = this.gains.get(m.id) || { gain: 1, pan: 0, host: false };
           const [l, r] = Mixer.lr(g);
-          s = { q: [], qlen: 0, off: 0, playing: false, gain: g.gain, pan: g.pan, cl: l, cr: r, target: m.target, underruns: 0 };
+          s = { q: [], qlen: 0, off: 0, playing: false, gain: g.gain, pan: g.pan, host: !!g.host, cl: l, cr: r, target: m.target, underruns: 0 };
           this.streams.set(m.id, s);
         }
         if (m.discontinuity && s.qlen > s.target * 2) { s.q = []; s.qlen = 0; s.off = 0; }
@@ -34,9 +34,9 @@ class Mixer extends AudioWorkletProcessor {
           s.off = 0;
         }
       } else if (m.type === 'gain') {
-        this.gains.set(m.id, { gain: m.gain, pan: m.pan });
+        this.gains.set(m.id, { gain: m.gain, pan: m.pan, host: !!m.host });
         const s = this.streams.get(m.id);
-        if (s) { s.gain = m.gain; s.pan = m.pan; }
+        if (s) { s.gain = m.gain; s.pan = m.pan; s.host = !!m.host; }
       } else if (m.type === 'remove') {
         this.streams.delete(m.id);
         this.gains.delete(m.id);
@@ -47,10 +47,15 @@ class Mixer extends AudioWorkletProcessor {
   static lr(g) {
     return [g.gain * Math.min(1, 1 - g.pan), g.gain * Math.min(1, 1 + g.pan)];
   }
+  // Two outputs: 0 the speaker (the receivers this page plays), 1 everything heard, wherever it plays (those played on
+  // the server computer's own device too, at the gain and pan they play at there): for anti-VOX and recordings.
   process(_in, outputs) {
     const out = outputs[0];
     const L = out[0], R = out[1] || out[0];
     L.fill(0); if (R !== L) R.fill(0);
+    const all = outputs[1] || [];
+    const AL = all[0] || null, AR = all[1] || all[0] || null;
+    if (AL) AL.fill(0); if (AR && AR !== AL) AR.fill(0);
     const n = L.length;
     for (const [id, s] of this.streams) {
       // (one stream's fault never stops the rest, or this mixer: an exception here would silence it for good)
@@ -67,11 +72,10 @@ class Mixer extends AudioWorkletProcessor {
           const f = s.q[0];
           if (!f) { s.qlen = 0; s.off = 0; s.playing = false; break; }
           const a = s.cl + dl * (i + 1), b = s.cr + dr * (i + 1);
-          if (f.ch === 2) {
-            L[i] += f.d[2 * s.off] * a; R[i] += f.d[2 * s.off + 1] * b;
-          } else {
-            const v = f.d[s.off]; L[i] += v * a; if (R !== L) R[i] += v * b;
-          }
+          const l = f.ch === 2 ? f.d[2 * s.off] * a : f.d[s.off] * a;
+          const r = f.ch === 2 ? f.d[2 * s.off + 1] * b : f.d[s.off] * b;
+          if (!s.host) { L[i] += l; if (R !== L) R[i] += r; }
+          if (AL) { AL[i] += l; if (AR !== AL) AR[i] += r; }
           s.off++;
           if (s.off >= f.n) { s.q.shift(); s.qlen -= f.n; s.off = 0; }
         }
@@ -180,12 +184,12 @@ export class AudioOut {
       if (!this.node) {
         const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
         await ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
-        this.node = new AudioWorkletNode(ctx, 'hl2trx-mixer', { outputChannelCount: [2] });
+        this.node = new AudioWorkletNode(ctx, 'hl2trx-mixer', { numberOfOutputs: 2, outputChannelCount: [2, 2] });
         this.node.port.onmessage = (e) => this.onStats(e.data as StreamStats[]);
-        this.node.connect(ctx.destination);
-        // What the speaker plays (after the mix and the volume): for anti-VOX.
+        this.node.connect(ctx.destination, 0);
+        // What's heard (after the mix and the volume), here or on the server computer's own device: for anti-VOX.
         this.meter = new AnalyserNode(ctx, { fftSize: 1024 });
-        this.node.connect(this.meter);
+        this.node.connect(this.meter, 1);
         if (this.sink) await this.setSink(this.sink).catch(() => undefined);
       }
       await ctx.resume();
@@ -202,14 +206,15 @@ export class AudioOut {
     if (c?.setSinkId) await c.setSinkId(id);
   }
 
-  /** What the speaker plays (after the mix and the volume), also into `to` (a recorder) until the returned stop. */
+  /** What's heard (after the mix and the volume; here, or on the server computer's own device), also into `to` (a
+   * recorder) until the returned stop. */
   tap(to: AudioNode): () => void {
     const n = this.node;
     if (!n) return () => {};
-    n.connect(to);
+    n.connect(to, 1);
     return () => {
       try {
-        n.disconnect(to);
+        n.disconnect(to, 1);
       } catch {
         /* (gone already) */
       }
@@ -220,7 +225,8 @@ export class AudioOut {
     return this.ctx?.state === 'running';
   }
 
-  /** The output's peak over the last 21 ms, dBFS (−120 when silent or stopped). */
+  /** The peak of what's heard over the last 21 ms (here, or on the server computer's own device), dBFS (−120 when
+   * silent or stopped). */
   outputDb(): number {
     if (!this.meter || !this.running) return -120;
     this.meter.getFloatTimeDomainData(this.meterBuf);
@@ -229,8 +235,10 @@ export class AudioOut {
     return 20 * Math.log10(Math.max(p, 1e-6));
   }
 
-  setGain(id: number, gain: number, pan = 0): void {
-    this.node?.port.postMessage({ type: 'gain', id, gain, pan });
+  /** A receiver's gain and pan; `host`: it plays on the server computer's own device instead (not here, though it
+   * still counts as heard: anti-VOX, recordings). */
+  setGain(id: number, gain: number, pan = 0, host = false): void {
+    this.node?.port.postMessage({ type: 'gain', id, gain, pan, host });
   }
 
   remove(id: number): void {

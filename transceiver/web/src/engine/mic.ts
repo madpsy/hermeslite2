@@ -1,5 +1,11 @@
 // The microphone: 48 kHz mono, with the browser's echo cancellation, noise suppression and AGC off (the server's
 // chain does the processing). 20 ms frames, as Opus (WebCodecs) or PCM s16le.
+//
+// Or the server computer's own device (`host`): no capture here. The server sends its frames (numbered), and each
+// goes through what a captured one does (the level, the spectrum, VOX, the gate's detector, the history for VOX's
+// lead); where a captured frame would be sent, the server is told instead to give the transmitter the device's
+// frames from that one on (VOX's lead's first), which it does straight from the device, and to stop as soon as
+// sending stops.
 
 import { AudioSpectrum } from './fft';
 import { GateDetector, type GateDetect } from './gate';
@@ -51,7 +57,27 @@ export class Mic {
   /** The mic's spectrum, before any processing (for the TX EQ's display). */
   readonly spectrum = new AudioSpectrum(4096, 48000);
   /** Frames go out only while this is set. */
-  sending = false;
+  get sending(): boolean {
+    return this.isSending;
+  }
+  set sending(v: boolean) {
+    this.isSending = v;
+    // (the server computer's microphone: stopped at once, not at the next frame)
+    if (!v && this.hostSending) {
+      this.hostSending = false;
+      this.tellHost();
+    }
+  }
+  private isSending = false;
+  /** The server computer's device to take ('': this browser's microphone); set before start(). */
+  host = '';
+  /** What the server is told about its microphone: the device ('' none), whether its frames go to the transmitter,
+   * from which one, and the codec of those it sends here. */
+  onHost: (m: { device: string; sending: boolean; fromFrame: number; codec: MicCodec }) => void = () => {};
+  private hostOn = false;
+  private hostSending = false;
+  private hostFrom = 0;
+  private hostDec: AudioDecoder | null = null;
   /** VOX: each frame's level (the loudest 5 ms, dBFS) and whether the noise gate was open for any of it, before
    * `sending` is looked at, so VOX can set it. */
   onVox: (db: number, gateOpen: boolean) => void = () => {};
@@ -80,18 +106,29 @@ export class Mic {
   }
 
   get running(): boolean {
-    return this.ctx !== null;
+    return this.ctx !== null || this.hostOn;
   }
 
-  /** The microphone went (unplugged, taken by the system, the capture interrupted): whatever it keys lets go. */
-  onEnded: (() => void) | null = null;
+  /** On the server computer's device. */
+  get onHostDevice(): boolean {
+    return this.hostOn;
+  }
+
+  /** The microphone went (unplugged, taken by the system, the capture interrupted), and whether it was sending. */
+  onEnded: ((wasSending: boolean) => void) | null = null;
   private starting: Promise<void> | null = null;
   /** Bumped by stop(): a start still on its way sees it and undoes itself. */
   private gen = 0;
 
   /** Starts the capture (once: a second call while one is on its way waits for it). */
   start(deviceId?: string): Promise<void> {
-    if (this.ctx) return Promise.resolve();
+    if (this.ctx || this.hostOn) return Promise.resolve();
+    if (this.host) {
+      this.hostOn = true;
+      this.hostSending = false;
+      this.tellHost();
+      return Promise.resolve();
+    }
     if (!this.starting) this.starting = this.open(deviceId).finally(() => (this.starting = null));
     return this.starting;
   }
@@ -129,8 +166,9 @@ export class Mic {
       this.node = node;
       const ended = () => {
         if (this.ctx !== ctx) return;
+        const was = this.sending;
         this.stop();
-        this.onEnded?.();
+        this.onEnded?.(was);
       };
       for (const t of stream.getTracks()) t.onended = ended;
       ctx.onstatechange = () => {
@@ -177,6 +215,65 @@ export class Mic {
   setCodec(c: MicCodec): void {
     this.codec = c;
     if (this.ctx) this.setupEncoder();
+    if (this.hostOn) {
+      this.hostDec?.close();
+      this.hostDec = null;
+      this.tellHost();
+    }
+  }
+
+  /** The codec the server sends its microphone's frames in: Opus where this browser can decode it. */
+  private hostCodec(): MicCodec {
+    return this.codec === 'opus' && typeof AudioDecoder !== 'undefined' ? 'opus' : 'pcm';
+  }
+
+  /** The server told again what its microphone is to do (sent again after a reconnection: `resendHost`). */
+  private tellHost(): void {
+    this.onHost({ device: this.hostOn ? this.host : '', sending: this.hostOn && this.hostSending, fromFrame: this.hostFrom, codec: this.hostCodec() });
+  }
+
+  /** A new connection to the server: it's told again (it knows nothing of the last). */
+  resendHost(): void {
+    if (this.hostOn) {
+      // (frames numbered afresh may follow: sending starts again from the next one)
+      this.hostSending = false;
+      this.tellHost();
+    }
+  }
+
+  /** A frame of the server computer's microphone (0x23): codec (0 PCM, 1 Opus), payload, its number. */
+  hostFrame(codec: number, payload: Uint8Array, n: number): void {
+    if (!this.hostOn) return;
+    if (codec === 0) {
+      const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      const x = new Float32Array(payload.byteLength >> 1);
+      for (let i = 0; i < x.length; i++) x[i] = dv.getInt16(2 * i, true) / 32768;
+      this.frame(x, n);
+      return;
+    }
+    if (typeof AudioDecoder === 'undefined') return;
+    if (!this.hostDec || this.hostDec.state === 'closed') {
+      try {
+        const d = new AudioDecoder({
+          output: (a) => {
+            const x = new Float32Array(a.numberOfFrames);
+            a.copyTo(x, { planeIndex: 0, format: 'f32-planar' });
+            const no = Math.round(a.timestamp / 20_000);
+            a.close();
+            this.frame(x, no);
+          },
+          error: () => {
+            this.hostDec = null;
+          },
+        });
+        d.configure({ codec: 'opus', sampleRate: 48_000, numberOfChannels: 1 });
+        this.hostDec = d;
+      } catch {
+        return;
+      }
+    }
+    // (the frame's number carried as its time: the decoded frame keeps it)
+    this.hostDec.decode(new EncodedAudioChunk({ type: 'key', timestamp: n * 20_000, data: payload }));
   }
 
   /** VOX has just keyed on this frame: when sending starts, the lead before it goes out first. */
@@ -184,12 +281,13 @@ export class Mic {
     this.triggerAt = this.frameNo;
   }
 
-  private frame(x: Float32Array): void {
+  /** A frame captured, or the server computer's (`n`: its number). */
+  private frame(x: Float32Array, n?: number): void {
     let p = 0;
     for (const v of x) p = Math.max(p, Math.abs(v));
     this.level = 20 * Math.log10(Math.max(p, 1e-6));
     this.spectrum.push(x);
-    this.frameNo++;
+    this.frameNo = n ?? this.frameNo + 1;
     this.onCapture?.(x);
     this.history.push(x);
     if (this.history.length > HISTORY) this.history.shift();
@@ -202,13 +300,19 @@ export class Mic {
       if (this.triggerAt !== null && this.frameNo - this.triggerAt > 5) this.triggerAt = null;
       return;
     }
-    if (start && this.triggerAt !== null) {
-      // From `leadMs` before the trigger up to this frame (VOX's decision may have taken a frame or two to act on).
-      const first = this.triggerAt - Math.round(this.leadMs / 20);
-      const back = Math.min(this.history.length - 1, this.frameNo - first);
-      for (const h of this.history.slice(this.history.length - 1 - back, -1)) this.send(h);
-    }
+    // From `leadMs` before the trigger up to this frame (VOX's decision may have taken a frame or two to act on).
+    const back = start && this.triggerAt !== null ? Math.max(0, Math.min(this.history.length - 1, this.frameNo - (this.triggerAt - Math.round(this.leadMs / 20)))) : 0;
     this.triggerAt = null;
+    if (this.hostOn) {
+      // (the server gives the transmitter the device's frames from the lead's first on, then each as it comes)
+      if (!this.hostSending) {
+        this.hostSending = true;
+        this.hostFrom = (this.frameNo - back) >>> 0;
+        this.tellHost();
+      }
+      return;
+    }
+    if (back > 0) for (const h of this.history.slice(this.history.length - 1 - back, -1)) this.send(h);
     this.send(x);
   }
 
@@ -270,6 +374,13 @@ export class Mic {
   stop(): void {
     this.gen++;
     this.sending = false;
+    if (this.hostOn) {
+      this.hostOn = false;
+      this.hostSending = false;
+      this.tellHost();
+    }
+    this.hostDec?.close();
+    this.hostDec = null;
     this.node?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     void this.ctx?.close();

@@ -1,7 +1,7 @@
 // /ws/tx: the transmitter's control (settings, PTT and its lease) and the mic audio (0x21 frames).
 
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
-import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxHistoryPage, type TxOver, type TxStatus } from './gen/control_pb';
+import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxHistoryPage, type TxHostMicState, type TxOver, type TxStatus } from './gen/control_pb';
 
 export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
 type ClientMsg = ClientMessage['msg'];
@@ -26,7 +26,14 @@ export interface TxHandlers {
   /** The TX log: an over (`req` 0: one that just ended; else the one asked for), a page of it. */
   onOver?(o: TxOver, req: number): void;
   onHistory?(p: TxHistoryPage, req: number): void;
+  /** The server computer's microphone (0x23): codec, payload, the frame's number (its header's tick). */
+  onHostMic?(codec: number, payload: Uint8Array, frame: number): void;
+  /** The device the server computer's microphone is (or why it can't be). */
+  onHostMicState?(s: TxHostMicState): void;
 }
+
+/** A 0x23 frame's number: its header's tick field (bytes 8–13), a 32-bit count. */
+export const hostFrameNo = (b: Uint8Array): number => (b[8]! | (b[9]! << 8) | (b[10]! << 16)) + b[11]! * 2 ** 24;
 
 export class TxSocket {
   private ws: WebSocket | null = null;
@@ -60,6 +67,10 @@ export class TxSocket {
         this.h.onMonitor?.(b[6]!, b.subarray(b[1]), b[2]! | (b[3]! << 8));
         return;
       }
+      if (b.length >= 16 && b[0] === 0x23 && b[1]! >= 16) {
+        this.h.onHostMic?.(b[6]!, b.subarray(b[1]), hostFrameNo(b));
+        return;
+      }
       if (b.length < 2 || b[0] !== 0x01) return;
       const m = fromBinary(ServerMessageSchema, b.subarray(b[1]));
       if (m.msg.case === 'txStatus') this.h.onStatus(m.msg.value, m.reqId);
@@ -68,6 +79,7 @@ export class TxSocket {
       else if (m.msg.case === 'dataTxChecked') this.h.onChecked?.(m.msg.value);
       else if (m.msg.case === 'txOver') this.h.onOver?.(m.msg.value, m.reqId);
       else if (m.msg.case === 'txHistoryPage') this.h.onHistory?.(m.msg.value, m.reqId);
+      else if (m.msg.case === 'txHostMicState') this.h.onHostMicState?.(m.msg.value);
       else if (m.msg.case === 'error') this.h.onError(m.msg.value.message, m.reqId);
     };
     ws.onclose = () => {

@@ -1098,6 +1098,66 @@ fn bind(app: &App, user: &str, client: u64) -> Option<Bound> {
     Some(Bound { engine, can_transmit, marked, radio })
 }
 
+/// The server computer's microphone for this connection (`TxHostMic`).
+#[derive(Default)]
+struct HostMic {
+    sub: Option<crate::hostaudio::MicSub>,
+    codec: i32,
+    /// Opus for the page's copy (low delay: 2.5 ms ahead), made when first needed.
+    opus: Option<opus::Encoder>,
+    buf: Vec<u8>,
+}
+
+impl HostMic {
+    fn device(&self) -> &str {
+        self.sub.as_ref().map_or("", |s| s.device())
+    }
+
+    fn close(&mut self) {
+        self.sub = None;
+    }
+
+    fn set_codec(&mut self, c: i32) {
+        if c != self.codec {
+            self.codec = c;
+            self.opus = None;
+        }
+    }
+
+    /// A frame for the page (0x23): the header's tick its number, Opus or PCM as the page asked.
+    fn page_frame(&mut self, f: &crate::hostaudio::MicFrame) -> Option<Vec<u8>> {
+        use wire::meters::audio as af;
+        let mut out = Vec::with_capacity(af::HLEN + 2 * f.samples.len());
+        if self.codec == pb::Codec::Opus as i32 {
+            if self.opus.is_none() {
+                let mut e = opus::Encoder::new(48_000, opus::Channels::Mono, opus::Application::LowDelay).ok()?;
+                let _ = e.set_bitrate(opus::Bitrate::Bits(64_000));
+                self.opus = Some(e);
+                self.buf.resize(4_000, 0);
+            }
+            let n = self.opus.as_mut()?.encode_float(&f.samples, &mut self.buf).ok()?;
+            af::header(&mut out, 0, f.seq as u16, af::CODEC_OPUS, 0, f.seq as u64, 48_000, 1);
+            out.extend_from_slice(&self.buf[..n]);
+        } else {
+            af::header(&mut out, 0, f.seq as u16, af::CODEC_PCM, 0, f.seq as u64, 48_000, 1);
+            for &x in f.samples.iter() {
+                out.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+            }
+        }
+        out[0] = af::TYPE_HOST_MIC;
+        Some(out)
+    }
+}
+
+/// Where the server computer's microphone frames go: this connection's radio's transmitter, as the page's own
+/// microphone's would (None: no radio bound).
+fn to_tx(bound: &Option<Bound>) -> Option<crate::hostaudio::ToTx> {
+    let cmd = bound.as_ref()?.engine.tx.cmd.clone();
+    Some(Box::new(move |x| {
+        let _ = cmd.send(TxCmd::Audio(x));
+    }))
+}
+
 async fn run(
     ws: &mut WebSocket,
     app: &Arc<App>,
@@ -1156,6 +1216,8 @@ async fn run_inner(
     let mut last_send = Instant::now();
     // PureSignal as the page last asked for it (re-applied whenever a radio is bound).
     let mut ps_want: Option<pb::PsControl> = None;
+    // The server computer's microphone (TxHostMic): its frames to the page, and to the transmitter as the page says.
+    let mut host = HostMic::default();
     loop {
         tokio::select! {
             m = ws.recv() => {
@@ -1198,6 +1260,9 @@ async fn run_inner(
                             continue;
                         };
                         *bound = bind(app, &u, client);
+                        if let Some(s) = host.sub.as_ref() {
+                            s.set_to_tx(to_tx(bound));
+                        }
                         app.links.tx_audio_route(&u, tci_tx.clone());
                         *routed = Some(u.clone());
                         overs = None;
@@ -1213,6 +1278,29 @@ async fn run_inner(
                         ws.send(msg(req, status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
                     }
                     Some(C::Ping(_)) => {}
+                    Some(C::TxHostMic(m)) => {
+                        if host.device() != m.device {
+                            host.close();
+                            if !m.device.is_empty() {
+                                let st = match app.host_audio.listen(&m.device).await {
+                                    Ok(s) => {
+                                        let o = s.opened().clone();
+                                        s.set_to_tx(to_tx(bound));
+                                        host.sub = Some(s);
+                                        pb::TxHostMicState { device: m.device.clone(), name: o.name, instead: o.instead, error: String::new() }
+                                    }
+                                    Err(e) => pb::TxHostMicState { device: m.device.clone(), error: e, ..Default::default() },
+                                };
+                                ws.send(msg(req, S::TxHostMicState(st))).await?;
+                            } else {
+                                ws.send(msg(req, S::TxHostMicState(pb::TxHostMicState::default()))).await?;
+                            }
+                        }
+                        host.set_codec(m.codec);
+                        if let Some(s) = host.sub.as_ref() {
+                            if m.sending { s.start(m.from_frame) } else { s.stop() }
+                        }
+                    }
                     Some(C::TxSettings(s)) => {
                         apply(&mut spec, &s);
                         if let Some(b) = bound.as_ref() {
@@ -1400,14 +1488,48 @@ async fn run_inner(
                     ws.send(msg(0, S::DataTxState(st))).await?;
                 }
             }
+            // (the server computer's microphone, for the page: the transmitter has its frames from the device already)
+            f = async { host.sub.as_mut().unwrap().rx.recv().await }, if host.sub.is_some() => {
+                let Some(f) = f else { host.sub = None; continue };
+                if let Some(m) = host.page_frame(&f) {
+                    ws.send(Message::Binary(m.into())).await?;
+                }
+            }
             Some(a) = tci_rx.recv() => {
                 if let Some(b) = bound.as_ref().filter(|b| b.can_transmit) {
                     tci_last = Some(Instant::now());
+                    // (the microphone stands aside while a program's audio flows, the server computer's too)
+                    if let Some(s) = host.sub.as_ref() {
+                        s.hold(Instant::now() + Duration::from_millis(250));
+                    }
                     mic_peak = a.iter().fold(mic_peak, |m, v| m.max(v.abs()));
                     let _ = b.engine.tx.cmd.send(TxCmd::Audio(a));
                 }
             }
             _ = tick.tick() => {
+                // (the server computer's microphone: to this connection's radio as it is now, and what it sent heard on
+                // the meter as the page's microphone's is)
+                if let Some(s) = host.sub.as_ref() {
+                    s.set_to_tx(to_tx(bound));
+                    mic_peak = mic_peak.max(s.take_peak());
+                }
+                // (the microphone's device stopped, unplugged most likely: the same choice opened again, which is the
+                // default now if it's gone; the page told, and it starts sending afresh if it was)
+                if let Some(e) = host.sub.as_ref().and_then(|s| s.error()) {
+                    let device = host.device().to_string();
+                    host.close();
+                    tracing::info!("the microphone's device stopped ({e}): opening it again");
+                    let st = match app.host_audio.listen(&device).await {
+                        Ok(s) => {
+                            let o = s.opened().clone();
+                            s.set_to_tx(to_tx(bound));
+                            host.sub = Some(s);
+                            pb::TxHostMicState { device, name: o.name, instead: o.instead, error: String::new() }
+                        }
+                        Err(e2) => pb::TxHostMicState { device, error: format!("the device stopped ({e}), and can't be opened again: {e2}"), ..Default::default() },
+                    };
+                    ws.send(msg(0, S::TxHostMicState(st))).await?;
+                }
                 // (a streamed data transmission's progress: what has gone out)
                 if let Some(st) = data.tick() {
                     ws.send(msg(0, S::DataTxState(st))).await?;
