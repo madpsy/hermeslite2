@@ -14,7 +14,8 @@ export interface Rect {
 }
 
 export interface DockLayout {
-  sides: Record<Side, { w: number; open: boolean; panels: string[] }>;
+  /** pinned: the side's first panel stays at its top as the rest scrolls (the default). */
+  sides: Record<Side, { w: number; open: boolean; panels: string[]; pinned: boolean }>;
   /** Floating panels, front last. */
   floats: { id: string; r: Rect }[];
   hidden: string[];
@@ -100,7 +101,7 @@ export function title(id: string): string {
 /** The layout a new browser starts with (the floats placed in a `vw`×`vh` window). */
 export function defaults(vw = 1600, vh = 1000): DockLayout {
   const l: DockLayout = {
-    sides: { top: { w: SIDE_MIN, open: true, panels: [] }, left: { w: 340, open: true, panels: [] }, right: { w: 360, open: true, panels: [] } },
+    sides: { top: { w: SIDE_MIN, open: true, panels: [], pinned: true }, left: { w: 340, open: true, panels: [], pinned: true }, right: { w: 360, open: true, panels: [], pinned: true } },
     floats: [],
     hidden: [],
     collapsed: [],
@@ -198,6 +199,11 @@ export function sideWidth(l: DockLayout, side: Side, w: number): DockLayout {
   return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], w: Math.round(Math.max(SIDE_MIN, Math.min(SIDE_MAX, w))) } } };
 }
 
+/** A side's first panel pinned at its top (or scrolling with the rest). */
+export function sidePinned(l: DockLayout, side: Side, pinned: boolean): DockLayout {
+  return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], pinned } } };
+}
+
 export function sideOpen(l: DockLayout, side: Side, open: boolean): DockLayout {
   return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], open } } };
 }
@@ -248,6 +254,7 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
       w: Number.isFinite(w) ? Math.max(SIDE_MIN, Math.min(SIDE_MAX, w)) : d.sides[s].w,
       open: typeof o?.open === 'boolean' ? o.open : true,
       panels: Array.isArray(o?.panels) ? o.panels.filter(take) : [],
+      pinned: typeof o?.pinned === 'boolean' ? o.pinned : true,
     };
   };
   const sides = { top: side('top'), left: side('left'), right: side('right') };

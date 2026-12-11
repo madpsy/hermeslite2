@@ -155,6 +155,13 @@ function endDrag(): void {
 function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
   const ref = useRef<HTMLElement>(null);
   const collapsed = useDock((s) => !floating && s.layout.collapsed.includes(id));
+  // The side it's in (left or right: the top strip doesn't scroll), and whether that side pins its first panel.
+  const pinSide = useDock((s) => {
+    if (floating) return null;
+    const w = D.whereIs(s.layout, id);
+    return w && 'side' in w && w.side !== 'top' ? w.side : null;
+  });
+  const pinned = useDock((s) => (pinSide ? s.layout.sides[pinSide].pinned : false));
   const drag = useDrag((s) => (s.drag?.id === id && s.drag.moved ? s.drag : null));
   const title = D.title(id);
   const body = (el: HTMLDivElement | null) => setSlot(id, el);
@@ -208,6 +215,24 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
         )}
         <span className="panel-grip" aria-hidden="true" title={title} />
         <span className="panel-title">{title}</span>
+        {pinSide && (
+          // (shown on the side's first panel only: see DockSide)
+          <button
+            className={`panel-btn panel-pin ${pinned ? 'on' : ''}`}
+            aria-pressed={pinned}
+            aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
+            title={
+              pinned
+                ? 'Pinned: it stays at the top of this side as the panels below scroll (not while it’s taller than half the side). Click to let it scroll with them.'
+                : 'Pin it at the top of this side: the panels below scroll under it'
+            }
+            onClick={() => edit((l) => D.sidePinned(l, pinSide, !pinned))}
+          >
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path d="M10.5 1.5 14.5 5.5 12.6 6.2 9.8 9 10 12.2 8.9 13.3 6.1 10.5 2.5 14.1 1.9 13.5 5.5 9.9 2.7 7.1 3.8 6 7 6.2 9.8 3.4Z" fill="currentColor" />
+            </svg>
+          </button>
+        )}
         <button
           className="panel-btn"
           aria-label={floating ? `Dock ${title}` : `Float ${title}`}
@@ -244,15 +269,48 @@ export function DockSide({ side }: { side: D.Side }) {
   const dragId = useDrag((x) => x.drag?.id);
   const [w, setW] = useState<number | null>(null);
   const resize = useRef<{ x: number; w: number } | null>(null);
-  if (!s.open) return null;
+  const scroll = useRef<HTMLDivElement>(null);
   const top = side === 'top';
+  // The first panel showing (a panel with nothing to show hides itself) is marked: it carries the pin, and sticks
+  // at the top while pinned, unless it's taller than half the side (it would hide the rest).
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el || top) return;
+    let raf = 0;
+    const mark = () => {
+      raf = 0;
+      const panels = [...el.querySelectorAll<HTMLElement>(':scope > .panel')];
+      const first = panels.find((p) => p.getClientRects().length > 0) ?? null;
+      for (const p of panels) {
+        p.toggleAttribute('data-first', p === first);
+        p.toggleAttribute('data-tall', p === first && p.offsetHeight > el.clientHeight / 2);
+      }
+    };
+    const soon = () => (raf ||= requestAnimationFrame(mark));
+    const ro = new ResizeObserver(soon);
+    const watch = () => {
+      ro.disconnect();
+      ro.observe(el);
+      el.querySelectorAll(':scope > .panel').forEach((p) => ro.observe(p));
+      soon();
+    };
+    const mo = new MutationObserver(watch);
+    mo.observe(el, { childList: true });
+    watch();
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [top, s.open]);
+  if (!s.open) return null;
   const shown = s.panels.filter((p) => !hidden.includes(p));
   // The drop line goes before the panel at that index (among all the side's panels, less the one dragged).
   const all = s.panels.filter((p) => p !== dragId);
   const lineBefore = dragTo !== null ? (all[dragTo] ?? null) : undefined;
   return (
     <aside className="dock-side" data-side={side} style={top ? undefined : { width: w ?? s.w }} aria-label={top ? 'Top strip' : `${side === 'left' ? 'Left' : 'Right'} side panel`}>
-      <div className="dock-scroll">
+      <div className="dock-scroll" ref={scroll} data-pinned={!top && s.pinned ? '' : undefined}>
         {shown.map((id) => (
           <PanelSlot key={id} id={id} line={lineBefore === id} />
         ))}

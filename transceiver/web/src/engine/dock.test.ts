@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { overviewSet, OVERVIEW_H, clampRect, collapse, defaults, dock, dropIndex, float, load, normalize, PANELS, placeFloat, raise, save, show, sideOpen, sideWidth, SIDE_MAX, SIDE_MIN, visible, whereIs, type DockLayout } from './dock';
+import { overviewSet, OVERVIEW_H, clampRect, collapse, defaults, dock, dropIndex, float, load, normalize, PANELS, placeFloat, raise, save, show, sideOpen, sidePinned, sideWidth, SIDE_MAX, SIDE_MIN, visible, whereIs, type DockLayout } from './dock';
 
 /** Every panel in exactly one place. */
 function places(l: DockLayout): string[] {
@@ -172,5 +172,18 @@ describe('dock layout', () => {
     // (one merely made smaller is left as it is)
     l = placeFloat(l, 'ps', { x: 430, y: 130, w: 500, h: 300 }, 1600, 1000);
     expect(whereIs(show(l, 'ps', true), 'ps')).toEqual({ float: { x: 430, y: 130, w: 500, h: 300 } });
+  });
+
+  it('pins each side’s first panel by default, keeps a side unpinned, and a layout from before pins', () => {
+    const l = defaults();
+    expect([l.sides.left.pinned, l.sides.right.pinned]).toEqual([true, true]);
+    const m = new Mem();
+    save(m, sidePinned(l, 'right', false));
+    const back = load(m);
+    expect([back.sides.left.pinned, back.sides.right.pinned]).toEqual([true, false]);
+    // (saved before there was pinning)
+    const old = JSON.parse(JSON.stringify(l));
+    delete old.sides.right.pinned;
+    expect(normalize(old).sides.right.pinned).toBe(true);
   });
 });
