@@ -8,6 +8,7 @@
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, type VoxSettings } from './vox';
 import { cleanWin, type WinGeom } from './panes';
+import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
 
 type Clean<T> = (v: unknown) => T | undefined;
 
@@ -41,7 +42,11 @@ export const PREFS = {
   hear: p('hl2trx.hear', 'sel' as 'sel' | 'all', oneOf('sel', 'all'), 'all'),
   codec: p('hl2trx.codec', 'opus' as 'opus' | 'pcm48' | 'pcm24' | 'pcm12', oneOf('opus', 'pcm48', 'pcm24', 'pcm12'), 'pcm24'),
   wheel: p('hl2trx.wheel', 'zoom' as 'zoom' | 'tune', oneOf('zoom', 'tune'), 'tune'),
+  // What the VFO's bar meter reads (a click on it steps on): S-units, dBFS at the ADC, or SNR
+  barMeter: p('hl2trx.barMeter', 's' as 's' | 'dbfs' | 'snr', oneOf('s', 'dbfs', 'snr'), 'snr'),
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
+  // The meter panel's needle meter: peak hold, speed, face, what it reads on transmit, the VFO's bar kept
+  smeter: p<MeterOpts>('hl2trx.smeter', METER_DEFAULTS, cleanOpts, { peak: false, speed: 'slow', face: 'lamp', tx: 'swr', vfoBar: false }),
   catOn: p('hl2trx.cat', false, bool, true),
   xvtr: p('hl2trx.xvtr', '', str, '2m'),
   lastRadio: p('hl2trx.lastRadio', '', str, '00:1c:c0:a2:3f:15'),
@@ -54,6 +59,12 @@ export const PREFS = {
   qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
   logEsm: p('hl2trx.logEsm', false, bool, true),
   keyerLogDirect: p('hl2trx.keyerLogDirect', false, bool, true),
+  logUploadsOff: p(
+    'hl2trx.logUploadsOff',
+    [] as string[],
+    (v) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && ['qrz', 'clublog', 'eqsl', 'lotw'].includes(s)) : undefined),
+    ['qrz'],
+  ),
   logBook: p('hl2trx.logBook', null as number | null, (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null), 3),
   logWin: p('hl2trx.logWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 120, y: 60, w: 980, h: 780 }),
   // Transmit

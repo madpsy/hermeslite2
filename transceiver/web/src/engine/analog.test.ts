@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CN, crossing, deflection, fwdAngle, reflectedShare, revAngle, sAngle, swrCurve, swrOf, SM } from './analog';
+import { CN, crossing, deflection, fwdAngle, reflectedShare, revAngle, swrCurve, swrOf } from './analog';
 
 describe('cross-needle meter', () => {
   it('deflects with the square root of power', () => {
@@ -43,14 +43,5 @@ describe('cross-needle meter', () => {
     const at = (s: number) => swrCurve(s).at(-1)!.x;
     expect(at(3)).toBeLessThan(at(2));
     expect(at(2)).toBeLessThan(at(1.5));
-  });
-});
-
-describe('analog S-meter', () => {
-  it('sweeps symmetrically, S0 left, S9+60 right', () => {
-    expect(sAngle(0)).toBe(90 + SM.SPAN);
-    expect(sAngle(1)).toBe(90 - SM.SPAN);
-    expect(sAngle(0.5)).toBe(90);
-    expect(sAngle(2)).toBe(90 - SM.SPAN);
   });
 });

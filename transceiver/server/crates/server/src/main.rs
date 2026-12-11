@@ -5,6 +5,7 @@
 mod cat;
 mod logbook;
 mod scp;
+mod upload;
 mod qrz;
 mod spots;
 mod tci;
@@ -101,6 +102,7 @@ pub struct App {
     /// QRZ.com lookups (the server's one account).
     pub qrz: Arc<qrz::Qrz>,
     pub log: Arc<logbook::Log>,
+    pub uploads: Arc<upload::Uploads>,
 }
 
 #[tokio::main]
@@ -169,8 +171,9 @@ async fn main() -> anyhow_free::Result {
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
     let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
     let log = Arc::new(logbook::Log::new(station.db().clone()));
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default() });
     scp::start(app.clone());
+    upload::start(app.clone());
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
@@ -187,6 +190,15 @@ async fn main() -> anyhow_free::Result {
         .route("/api/log/index", get(logbook::api::index))
         .route("/api/log/scp", get(scp::api::get).put(scp::api::put).delete(scp::api::delete).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
         .route("/api/log/scp/fetch", post(scp::api::fetch))
+        .route("/api/log/uploads", get(upload::api::get).put(upload::api::put))
+        .route("/api/log/accounts", post(upload::api::account_create))
+        .route("/api/log/accounts/test", post(upload::api::account_test))
+        .route("/api/log/accounts/{id}", axum::routing::put(upload::api::account_update).delete(upload::api::account_delete))
+        .route("/api/log/uploads/retry", post(upload::api::retry))
+        .route("/api/log/uploads/queue", post(upload::api::queue))
+        .route("/api/log/uploads/drop", post(upload::api::drop))
+        .route("/api/log/uploads/mark", post(upload::api::mark))
+        .route("/api/log/uploads/seen", post(upload::api::seen))
         .route("/api/log/export", get(logbook::api::export))
         .route("/api/log/import", post(logbook::api::import).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
         .route("/api/sessions", get(sessions::list).post(sessions::create))

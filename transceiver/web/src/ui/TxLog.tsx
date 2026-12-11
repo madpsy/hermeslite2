@@ -22,6 +22,17 @@ function Tile({ label, value, unit, tone, title }: { label: string; value: strin
 }
 
 const num = (v: number, d: number) => (Number.isFinite(v) ? v.toFixed(d) : '—');
+
+/** A voice over's mic level judged: peaks near −10 dBFS are right; well under, the processing can't make up all
+ *  of it (the average power falls); at 0 it clips. */
+export function micAdvice(mode: string, micMax: number): { tone?: 'warn' | 'bad'; text: string } {
+  const voice = ['USB', 'LSB', 'AM', 'FM'].includes(mode);
+  if (!voice || !Number.isFinite(micMax)) return { text: '' };
+  if (micMax >= -1) return { tone: 'bad', text: 'The mic clipped: turn its gain down until its peaks sit near −10 dBFS.' };
+  if (micMax < -18)
+    return { tone: 'warn', text: `The mic is quiet (peaks ${micMax.toFixed(0)} dBFS): raise its gain about ${Math.round(-10 - micMax)} dB, to peaks near −10 dBFS, for the most average power.` };
+  return { text: '' };
+}
 const swrTone = (v: number) => (v >= 3 ? 'bad' : v >= 2 ? 'warn' : undefined);
 const dbOrNone = (v: number) => (Number.isFinite(v) ? (v < -0.05 ? v.toFixed(1) : 'none') : '—');
 
@@ -31,7 +42,11 @@ function headline(o: TxOver): string {
 }
 
 function Result({ o }: { o: TxOver }) {
-  return <span className={`txl-result ${o.cut ? 'cut' : ''}`} title={o.faults.length ? `Faults: ${o.faults.join(', ')}` : undefined}>{o.cut ? `Cut: ${o.result}` : o.result}</span>;
+  return (
+    <span className={`txl-result ${o.cut ? 'cut' : ''}`} title={o.faults.length ? `Faults: ${o.faults.join(', ')}` : undefined}>
+      {o.cut ? `Cut: ${o.result}` : o.result}
+    </span>
+  );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -313,7 +328,12 @@ function History() {
                 To
                 <input type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} />
               </label>
-              <button className={`btn ${f.cutOnly ? 'on' : ''}`} aria-pressed={f.cutOnly} onClick={() => setF({ ...f, cutOnly: !f.cutOnly })} title="Only overs the transmitter cut short (a trip, a fault, the time-out)">
+              <button
+                className={`btn ${f.cutOnly ? 'on' : ''}`}
+                aria-pressed={f.cutOnly}
+                onClick={() => setF({ ...f, cutOnly: !f.cutOnly })}
+                title="Only overs the transmitter cut short (a trip, a fault, the time-out)"
+              >
                 Cut short
               </button>
               {filtered && (
@@ -371,7 +391,13 @@ function History() {
                 </thead>
                 <tbody>
                   {page?.overs.map((o) => (
-                    <tr key={String(o.id)} onClick={() => useTxLog.setState({ focus: o.id })} className={o.cut ? 'cut' : ''} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && useTxLog.setState({ focus: o.id })}>
+                    <tr
+                      key={String(o.id)}
+                      onClick={() => useTxLog.setState({ focus: o.id })}
+                      className={o.cut ? 'cut' : ''}
+                      tabIndex={0}
+                      onKeyDown={(e) => e.key === 'Enter' && useTxLog.setState({ focus: o.id })}
+                    >
                       <td className="mono">{L.when(o.startMs)}</td>
                       <td>
                         <span className="txh-mode">{o.mode}</span>
@@ -428,7 +454,14 @@ function History() {
               {confirmAll ? (
                 <>
                   <span className="warn-text">Remove all {page?.all} from the log?</span>
-                  <button className="btn danger" onClick={() => void L.remove([], true).then(setPage).finally(() => setConfirmAll(false))}>
+                  <button
+                    className="btn danger"
+                    onClick={() =>
+                      void L.remove([], true)
+                        .then(setPage)
+                        .finally(() => setConfirmAll(false))
+                    }
+                  >
                     Remove all
                   </button>
                   <button className="btn" onClick={() => setConfirmAll(false)}>
@@ -497,7 +530,8 @@ function Detail({ id, ids, onDeleted }: { id: bigint; ids: bigint[]; onDeleted: 
             <div>
               <h3>{headline(o)}</h3>
               <span className="dim">
-                {new Date(Number(o.startMs)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })} · {new Date(Number(o.startMs)).toISOString().slice(11, 19)} UTC · {L.duration(o.durationS)}
+                {new Date(Number(o.startMs)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })} · {new Date(Number(o.startMs)).toISOString().slice(11, 19)} UTC ·{' '}
+                {L.duration(o.durationS)}
               </span>
             </div>
             <Result o={o} />
@@ -511,11 +545,18 @@ function Detail({ id, ids, onDeleted }: { id: bigint; ids: bigint[]; onDeleted: 
             <Tile label="Back-off" value={dbOrNone(o.backoffDb)} unit={o.backoffDb < -0.05 ? 'dB' : undefined} tone={o.backoffDb < -0.05 ? 'warn' : undefined} />
             <Tile label="PA temperature" value={num(o.tempC, 0)} unit="°C" tone={o.tempC >= 55 ? 'bad' : o.tempC >= 48 ? 'warn' : undefined} />
             <Tile label="PA current" value={num(o.currentA, 2)} unit="A" />
-            <Tile label="Mic / waveform" value={Number.isFinite(o.micAvg) ? `${num(o.micMin, 1)} / ${num(o.micAvg, 1)} / ${num(o.micMax, 1)}` : '—'} unit={Number.isFinite(o.micAvg) ? 'dBFS' : undefined} title="Peak per 20 ms: lowest / average / highest" />
+            <Tile
+              label="Mic / waveform"
+              value={Number.isFinite(o.micAvg) ? `${num(o.micMin, 1)} / ${num(o.micAvg, 1)} / ${num(o.micMax, 1)}` : '—'}
+              unit={Number.isFinite(o.micAvg) ? 'dBFS' : undefined}
+              tone={micAdvice(o.mode, o.micMax).tone}
+              title={['Peak per 20 ms: lowest / average / highest', micAdvice(o.mode, o.micMax).text].filter(Boolean).join('. ')}
+            />
             <Tile label="Output peak" value={num(o.outDbfs, 1)} unit={Number.isFinite(o.outDbfs) ? 'dBFS' : undefined} />
             <Tile label="ALC" value={dbOrNone(o.alcDb)} unit={o.alcDb < -0.05 ? 'dB' : undefined} />
             <Tile label="Drive" value={`${o.drive4} · ${o.driveDb.toFixed(1)} dB`} title="The radio's 4-bit drive and the digital level" />
           </div>
+          {micAdvice(o.mode, o.micMax).text && <p className={`txh-advice ${micAdvice(o.mode, o.micMax).tone ?? ''}`}>{micAdvice(o.mode, o.micMax).text}</p>}
           <div className="txh-cols">
             <div className="txh-card">
               <h4>Readings through the over</h4>
@@ -524,7 +565,11 @@ function Detail({ id, ids, onDeleted }: { id: bigint; ids: bigint[]; onDeleted: 
             <div className="txh-side">
               <div className="txh-card">
                 <h4>Spectrum as sent</h4>
-                {o.spectrum.length ? <SpectrumChart db={o.spectrum} hz={o.spectrumHz} height={170} /> : <div className="txl-empty">{o.mode === 'CW' || o.mode === 'Tune' ? 'The radio makes the carrier itself: no I/Q to show' : 'None kept'}</div>}
+                {o.spectrum.length ? (
+                  <SpectrumChart db={o.spectrum} hz={o.spectrumHz} height={170} />
+                ) : (
+                  <div className="txl-empty">{o.mode === 'CW' || o.mode === 'Tune' ? 'The radio makes the carrier itself: no I/Q to show' : 'None kept'}</div>
+                )}
               </div>
               <div className="txh-card">
                 <h4>Details</h4>

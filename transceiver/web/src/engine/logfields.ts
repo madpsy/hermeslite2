@@ -97,7 +97,33 @@ const SUBMODES: Record<string, string> = {
 };
 
 /** The modes offered (any other can be typed). */
-export const MODES = ['USB', 'LSB', 'CW', 'RTTY', 'FT8', 'FT4', 'AM', 'FM', 'SSB', 'PSK31', 'PSK63', 'JS8', 'Q65', 'FST4', 'JT65', 'JT9', 'MSK144', 'OLIVIA 8/250', 'SSTV', 'FREEDV', 'DSTAR', 'DMR', 'C4FM', 'HELL', 'MFSK16'];
+export const MODES = [
+  'USB',
+  'LSB',
+  'CW',
+  'RTTY',
+  'FT8',
+  'FT4',
+  'AM',
+  'FM',
+  'SSB',
+  'PSK31',
+  'PSK63',
+  'JS8',
+  'Q65',
+  'FST4',
+  'JT65',
+  'JT9',
+  'MSK144',
+  'OLIVIA 8/250',
+  'SSTV',
+  'FREEDV',
+  'DSTAR',
+  'DMR',
+  'C4FM',
+  'HELL',
+  'MFSK16',
+];
 
 /** A mode as shown ("FT4", "USB", "CW") as ADIF's MODE and SUBMODE. */
 export function modeFields(name: string): { MODE: string; SUBMODE: string } {
@@ -188,9 +214,7 @@ export function typedTime(s: string, now: number): number {
   const [, y, mo, d, hh, mm, ss] = m;
   if (+hh! > 23 || +mm! > 59 || +(ss ?? 0) > 59) return NaN;
   const today = new Date(now);
-  let ms = y
-    ? Date.UTC(+y, +mo! - 1, +d!, +hh!, +mm!, +(ss ?? 0))
-    : Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), +hh!, +mm!, +(ss ?? 0));
+  let ms = y ? Date.UTC(+y, +mo! - 1, +d!, +hh!, +mm!, +(ss ?? 0)) : Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), +hh!, +mm!, +(ss ?? 0));
   if (y && (+mo! < 1 || +mo! > 12 || +d! < 1 || +d! > 31)) return NaN;
   if (!y && ms > now + 60_000) ms -= 86_400_000;
   return ms;
@@ -311,14 +335,7 @@ export const DUPE_RULES: { id: DupeRule; label: string }[] = [
 /** The QSO that makes this one a dupe in its logbook (its id), or null. `except`: the QSO being edited. */
 export function dupeOf(worked: readonly Worked[], book: number, band: string, mode: string, rule: DupeRule, except: number | null = null): Worked | null {
   if (rule === 'none') return null;
-  return (
-    worked.find(
-      (w) =>
-        w.book === book &&
-        w.id !== except &&
-        (rule === 'once' || (w.band === band && (rule === 'band' || modeGroup(w.mode) === modeGroup(mode)))),
-    ) ?? null
-  );
+  return worked.find((w) => w.book === book && w.id !== except && (rule === 'once' || (w.band === band && (rule === 'band' || modeGroup(w.mode) === modeGroup(mode))))) ?? null;
 }
 
 /** A logbook's next serial: one more than its QSOs. */
@@ -390,6 +407,8 @@ export function qsoFields(d: Draft, c: Context): { fields: Fields } | { error: s
   f.CALL = typedCall(f.CALL ?? '');
   if (!f.CALL) return { error: 'a call first' };
   if (!/^[A-Z0-9/]{3,}$/.test(f.CALL) || !/\d/.test(f.CALL)) return { error: `${f.CALL} isn't a call` };
+  const me = (f.STATION_CALLSIGN || c.myCall || c.bookCall).trim().toUpperCase();
+  if (me && f.CALL === me) return { error: `${f.CALL} is this station's own callsign: a QSO is with another station` };
   const mode = (d.mode || c.radioMode).trim().toUpperCase();
   delete f.MODE;
   delete f.SUBMODE;
@@ -428,7 +447,8 @@ export function qsoFields(d: Draft, c: Context): { fields: Fields } | { error: s
   if (!f.RST_SENT && sent) f.RST_SENT = sent;
   if (!f.RST_RCVD && rst) f.RST_RCVD = rst;
   if (!d.editing) {
-    if (!c.bookCall && c.myCall && !f.STATION_CALLSIGN) f.STATION_CALLSIGN = c.myCall;
+    // (the session's callsign: a logbook of another refuses it; none: the logbook's, from the server)
+    if (c.myCall && !f.STATION_CALLSIGN) f.STATION_CALLSIGN = c.myCall;
     if (!c.bookGrid && c.myGrid && !f.MY_GRIDSQUARE) f.MY_GRIDSQUARE = c.myGrid;
     // a serial contest: the serial sent as a number too (and received, if the exchange starts with one)
     if (c.exch.includes('#')) {
@@ -514,7 +534,10 @@ export function qrzInto(f: Fields, r: Record<string, string>): Fields {
     const t = (v ?? '').trim();
     if (t && !(out[k] ?? '').trim()) out[k] = t;
   };
-  const name = [r.fname, r.name].map((x) => (x ?? '').trim()).filter(Boolean).join(' ');
+  const name = [r.fname, r.name]
+    .map((x) => (x ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
   put('NAME', name ? nameCase(name) : '');
   put('QTH', r.addr2);
   const g = (r.grid ?? '').trim();
@@ -531,6 +554,9 @@ export function qrzInto(f: Fields, r: Record<string, string>): Fields {
 
 /** Whether a call as typed looks whole enough to look up (a digit, ending in a letter, 3 or more). */
 export function lookupable(call: string): boolean {
-  const c = call.trim().toUpperCase().replace(/\/(P|M|MM|AM|QRP|\d)$/, '');
+  const c = call
+    .trim()
+    .toUpperCase()
+    .replace(/\/(P|M|MM|AM|QRP|\d)$/, '');
   return /^[A-Z0-9/]{3,}$/.test(c) && /\d/.test(c) && /[A-Z]$/.test(c);
 }

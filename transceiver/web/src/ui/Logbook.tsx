@@ -10,6 +10,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
 import * as LB from '../engine/logbook';
+import { UploadsDialog, UpMarks } from './Uploads';
+import * as U from '../engine/uploads';
 import * as LF from '../engine/logfields';
 import * as P from '../engine/prefs';
 import * as Q from '../engine/qrz';
@@ -47,17 +49,18 @@ let focusField: (() => void) | null = null;
 export function LogButton() {
   const denied = LB.useLog((s) => s.denied);
   const book = LB.useLog((s) => LB.activeBook(s));
+  const problems = LB.useLog((s) => LB.uploadProblems(s).map(U.problemText).join('\n'));
   return (
     <button
-      className={`btn log-btn ${denied ? 'dim' : ''}`}
+      className={`btn log-btn ${denied ? 'dim' : ''} ${problems ? 'log-btn-alert' : ''}`}
       title={
         denied
           ? `The logbook: ${denied}`
-          : `The logbook${book ? ` (${book.name}${book.station_call ? `, ${book.station_call}` : ''}: ${book.count} QSOs)` : ''}: log a QSO, look calls up as they're typed, the logbooks`
+          : `The logbook${book ? ` (${book.name}${book.station_call ? `, ${book.station_call}` : ''}: ${book.count} QSOs)` : ''}: log a QSO, look calls up as they're typed, the logbooks${problems ? `\n\nUploads: ${problems}` : ''}`
       }
       onClick={openLog}
     >
-      Log
+      Log{problems && <span className="log-btn-bang">!</span>}
     </button>
   );
 }
@@ -109,6 +112,9 @@ export function LogWindow() {
   const rule = LB.dupeRule(book);
   const refs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
   const [booksOpen, setBooksOpen] = useState(false);
+  const [uploadsOpen, setUploadsOpen] = useState(false);
+  const problems = LB.useLog((s) => LB.uploadProblems(s).map(U.problemText).join(' · '));
+  const mismatch = LB.callMismatch(st);
   const [others, setOthers] = useState(false);
   const [freqText, setFreqText] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -275,16 +281,20 @@ export function LogWindow() {
           <span className="st-l">Logbook</span>
           <select value={book?.id ?? ''} onChange={(e) => LB.setActive(Number(e.target.value))} aria-label="Logbook">
             {st.books.map((b) => (
-              <option key={b.id} value={b.id}>
+              <option key={b.id} value={b.id} disabled={!LB.forSession(b, st.call)}>
                 {b.name}
-                {b.station_call ? ` · ${b.station_call}` : ''}
+                {` · ${b.station_call || 'any call'}`}
                 {b.contest ? ` · ${b.contest}` : ''}
+                {LB.forSession(b, st.call) ? '' : ` (not ${st.call})`}
               </option>
             ))}
           </select>
         </label>
         <button className="btn" onClick={() => setBooksOpen(true)}>
           Logbooks…
+        </button>
+        <button className="btn" disabled={!book} onClick={() => setUploadsOpen(true)} title="Uploading this logbook to QRZ.com, Club Log, eQSL and LoTW">
+          Uploads…
         </button>
         {book && (
           <span className="st-v">
@@ -297,6 +307,22 @@ export function LogWindow() {
         {st.denied && <span className="log-bad">{st.denied}</span>}
         {book && book.count > 0 && <Glance idx={st.lookup.idx} book={book.id} now={nowMs} />}
       </header>
+      {mismatch && (
+        <div className="log-up-alert" role="alert">
+          <span>{mismatch}</span>
+          <button className="btn" onClick={() => setBooksOpen(true)}>
+            Logbooks…
+          </button>
+        </div>
+      )}
+      {problems && (
+        <div className="log-up-alert" role="alert">
+          <span>{problems}</span>
+          <button className="btn" onClick={() => setUploadsOpen(true)}>
+            Uploads…
+          </button>
+        </div>
+      )}
 
       <section className={`log-entry ${d.editing ? 'editing' : ''}`} aria-label="QSO entry">
         {d.editing && (
@@ -453,6 +479,7 @@ export function LogWindow() {
 
       {book && <QsoList book={book} contest={contest} />}
       {booksOpen && <Books onClose={() => setBooksOpen(false)} />}
+      {uploadsOpen && book && <UploadsDialog book={book} onClose={() => setUploadsOpen(false)} />}
     </div>
   );
 }
@@ -710,6 +737,7 @@ function QsoList({ book, contest }: { book: LB.Book; contest: boolean }) {
                   {c.label}
                 </th>
               ))}
+              <th title="Uploads: Q QRZ.com, C Club Log, E eQSL, L LoTW (green sent, grey waiting, red failed, amber changed since sent)">Up</th>
             </tr>
           </thead>
           <tbody>
@@ -720,6 +748,9 @@ function QsoList({ book, contest }: { book: LB.Book; contest: boolean }) {
                     {c.value(r.fields)}
                   </td>
                 ))}
+                <td>
+                  <UpMarks row={r} />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -796,6 +827,7 @@ const EMPTY_BOOK: LB.BookIn = {
 function Books({ onClose }: { onClose: () => void }) {
   const books = LB.useLog((s) => s.books);
   const active = LB.useLog((s) => LB.activeBook(s));
+  const sessionCall = LB.useLog((s) => s.call);
   const [form, setForm] = useState<{ id: number | null; b: LB.BookIn } | null>(null);
   const [deleting, setDeleting] = useState<LB.Book | null>(null);
   const [typed, setTyped] = useState('');
@@ -873,10 +905,20 @@ function Books({ onClose }: { onClose: () => void }) {
               {books.map((b) => (
                 <tr key={b.id} className={b.id === active?.id ? 'editing' : ''}>
                   <td>
-                    <input type="radio" name="logbook" checked={b.id === active?.id} onChange={() => LB.setActive(b.id)} aria-label={`Log into ${b.name}`} title="Log into this one (this session)" />
+                    <input
+                      type="radio"
+                      name="logbook"
+                      checked={b.id === active?.id}
+                      disabled={!LB.forSession(b, sessionCall)}
+                      onChange={() => LB.setActive(b.id)}
+                      aria-label={`Log into ${b.name}`}
+                      title={
+                        LB.forSession(b, sessionCall) ? 'Log into this one (this session)' : `${b.station_call}'s logbook: this session is ${sessionCall} (change the session's callsign to log here)`
+                      }
+                    />
                   </td>
                   <td>{b.name}</td>
-                  <td>{b.station_call}</td>
+                  <td className={b.station_call ? '' : 'dim'}>{b.station_call || 'any'}</td>
                   <td>{b.contest}</td>
                   <td className="num">{b.count}</td>
                   <td>{b.last_ms ? fmtDate(b.last_ms) : ''}</td>
@@ -956,7 +998,7 @@ function Books({ onClose }: { onClose: () => void }) {
             }}
           />
           <div className="picker-line">
-            <button className="btn primary" onClick={() => (setDeleting(null), setForm({ id: null, b: { ...EMPTY_BOOK } }))}>
+            <button className="btn primary" onClick={() => (setDeleting(null), setForm({ id: null, b: { ...EMPTY_BOOK, station_call: sessionCall } }))}>
               New logbook…
             </button>
             {msg && <span className={msg.bad ? 'log-bad' : 'log-ok'}>{msg.text}</span>}
@@ -973,9 +1015,12 @@ function Books({ onClose }: { onClose: () => void }) {
                 <span className="st-l">Name</span>
                 <input value={form.b.name} size={22} placeholder="CQWW CW 2026" onChange={(e) => setB({ name: e.target.value })} autoFocus />
               </label>
-              <label className="log-f" title="The call its QSOs are made as (STATION_CALLSIGN; empty: the session's). The CW and RTTY messages' {MYCALL} too, while logging into it">
+              <label
+                className="log-f"
+                title="The callsign this logbook is for (STATION_CALLSIGN): a QSO made as another can't be logged into it, so a session must have this callsign to log here. Empty: any callsign"
+              >
                 <span className="st-l">Station call</span>
-                <input value={form.b.station_call} size={12} placeholder="(the session's)" onChange={(e) => setB({ station_call: e.target.value.toUpperCase() })} />
+                <input value={form.b.station_call} size={12} placeholder="(any)" onChange={(e) => setB({ station_call: e.target.value.toUpperCase() })} />
               </label>
               <label className="log-f" title="The operator, if not the station call (OPERATOR)">
                 <span className="st-l">Operator</span>

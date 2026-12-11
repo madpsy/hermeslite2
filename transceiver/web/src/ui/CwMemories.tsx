@@ -71,7 +71,7 @@ export function CwMemories({
   // (a logbook with its own call and locator: the messages go out as it)
   const bookCall = LB.useLog((s) => LB.activeBook(s)?.station_call ?? '');
   const bookGrid = LB.useLog((s) => LB.activeBook(s)?.my_grid ?? '');
-  const me = { call: bookCall || station.call, locator: bookGrid || station.locator };
+  const me = { call: station.call || bookCall, locator: bookGrid || station.locator };
   // (a contest logbook sending a serial: its next one is {NR}, moved on as QSOs are logged, on any page)
   const bookSerial = LB.useLog((s) => {
     const b = LB.activeBook(s);

@@ -342,6 +342,18 @@ pub fn write_adi(records: &[Fields], now_ms: i64, program_version: &str) -> Stri
     out
 }
 
+/// One record as ADI, no header: `<CALL:5>G4ABC ... <EOR>` (what the logbook services' APIs take a QSO as).
+pub fn write_record(f: &Fields) -> String {
+    let mut out = String::new();
+    for (k, v) in ordered(f) {
+        if adi_allowed(k) && !v.is_empty() {
+            adi_field(&mut out, k, v);
+        }
+    }
+    out.push_str("<EOR>");
+    out
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // ADX
 

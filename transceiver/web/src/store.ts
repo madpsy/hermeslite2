@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { MeterOpts } from './engine/smeter';
 import * as P from './engine/prefs';
 import * as tuning from './engine/tuning';
 import * as keys from './engine/keys';
@@ -84,6 +85,10 @@ export interface Store {
   cwText: Record<number, { text: string; wpm: number }>;
   /** The meters drawn as bars or as analog needles (a click on a meter switches; kept in this browser). */
   meterStyle: 'bar' | 'analog';
+  /** The meter panel's options. */
+  smeter: MeterOpts;
+  /** What the VFO's bar meter reads. */
+  barMeter: 's' | 'dbfs' | 'snr';
   /** The spectrum's wheel: zoom (tuning over a passband), or tune the selected receiver anywhere (Ctrl zooms). */
   wheel: 'zoom' | 'tune';
   /** This browser serves CAT (the server's rigctld port): programs tune its VFOs and key its transmitter. Kept in
@@ -197,6 +202,8 @@ export const useStore = create<Store>((set) => ({
   carrier: {},
   cwText: {},
   meterStyle: P.get('meterStyle'),
+  smeter: P.get('smeter'),
+  barMeter: P.get('barMeter'),
   wheel: P.get('wheel'),
   catOn: P.get('catOn'),
   spots: [],
@@ -239,7 +246,7 @@ export function toggleMeterStyle(): void {
 }
 
 /** The store's fields that are settings: kept whenever they change, whoever changes them. */
-export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
+export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'smeter', 'barMeter', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
 useStore.subscribe((s, prev) => {
   for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
 });

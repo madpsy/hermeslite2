@@ -1,4 +1,4 @@
-// Analog meter geometry: a needle S-meter, and a cross-needle power/SWR meter (forward from the bottom-left pivot,
+// Analog meter geometry: a cross-needle power/SWR meter (forward from the bottom-left pivot,
 // reflected from the bottom-right; where they cross reads the SWR on printed curves). SVG units, y down.
 
 export interface Pt {
@@ -68,9 +68,3 @@ export function swrCurve(swr: number, steps = 24): Pt[] {
   }
   return out;
 }
-
-/** The S-meter face: W×H, the pivot D below its bottom centre, the scale at radius R over ±SPAN°. */
-export const SM = { W: 200, H: 92, D: 46, R: 120, SPAN: 42 } as const;
-export const sPivot: Pt = { x: SM.W / 2, y: SM.H + SM.D };
-/** The S-needle's angle (degrees from +x) at scale fraction `f` (0: S0, 1: S9+60). */
-export const sAngle = (f: number) => 90 + SM.SPAN - 2 * SM.SPAN * Math.max(0, Math.min(1, f));

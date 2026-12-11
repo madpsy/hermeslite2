@@ -11,6 +11,7 @@ pub mod adif;
 mod config;
 pub mod db;
 pub mod logbook;
+pub mod upload;
 
 pub use config::{Config, RadioConfig, legacy_path};
 pub use db::{Db, now_ms};

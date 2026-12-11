@@ -58,7 +58,15 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
     roundTrip: async () => {
       const B = await import('./engine/bandstack');
       expect(B.load()).toEqual({});
-      const s = { '20m': { regs: [{ hz: 14_025_000, mode: 3, lowHz: -250, highHz: 250 }, { hz: 14_230_000, mode: 2, lowHz: 100, highHz: 2800 }], i: 1 } };
+      const s = {
+        '20m': {
+          regs: [
+            { hz: 14_025_000, mode: 3, lowHz: -250, highHz: 250 },
+            { hz: 14_230_000, mode: 2, lowHz: 100, highHz: 2800 },
+          ],
+          i: 1,
+        },
+      };
       B.save(s);
       expect(B.load()).toEqual(s);
     },
@@ -218,17 +226,33 @@ describe('every setting is remembered', () => {
   it('nothing is kept in storage except by those modules', () => {
     const direct = sources().filter((f) => /localStorage\.(getItem|setItem|removeItem)\(/.test(read(f)));
     for (const f of direct) {
-      expect(f in MODULES || f in NOT_SETTINGS, `${f} keeps something in storage itself: use engine/prefs.ts (a single value), or a module listed in persist.test.ts with a round-trip test`).toBe(true);
+      expect(f in MODULES || f in NOT_SETTINGS, `${f} keeps something in storage itself: use engine/prefs.ts (a single value), or a module listed in persist.test.ts with a round-trip test`).toBe(
+        true,
+      );
     }
   });
 
   // 3. Component state: kept (and loaded from there), or not a setting.
   const STATE: Record<string, string> = {
     'Qrz.tsx:map': 'prefs:qrzMap',
-    'Radios.tsx:gain': 'runtime: the amplifier gain being typed (the radio\'s, kept by the server)',
+    'Radios.tsx:gain': "runtime: the amplifier gain being typed (the radio's, kept by the server)",
     'CwMemories.tsx:direct': 'prefs:keyerLogDirect',
     'CwMemories.tsx:rcv': 'runtime: the report received being typed, for this QSO',
     'CwMemories.tsx:srx': 'runtime: the exchange received being typed, for this QSO',
+    'Logbook.tsx:uploadsOpen': 'runtime: the Uploads window open, for now',
+    'MeterPanel.tsx:more': "runtime: the meter's options shown, for now (the options themselves: prefs:smeter, in the store)",
+    'Uploads.tsx:view': "runtime: the logbook's upload settings as the server has them (read when it opens)",
+    'Uploads.tsx:err': 'runtime: why they could not be read',
+    'Uploads.tsx:cfg': "runtime: the logbook's settings being edited, until saved to the server (kept there)",
+    'Uploads.tsx:editing': 'runtime: the account shown for editing, for now',
+    'Uploads.tsx:call': "runtime: an account's callsign being typed (saved to the server)",
+    'Uploads.tsx:label': "runtime: an account's name being typed (saved to the server)",
+    'Uploads.tsx:fields': "runtime: an account's settings being typed (saved to the server)",
+    'Uploads.tsx:sec': 'runtime: secrets being typed, sent on Save (the server keeps them; never stored in the page)',
+    'Uploads.tsx:forget': 'runtime: secrets to forget on Save',
+    'Uploads.tsx:msg': 'runtime: how the last save or test went',
+    'Uploads.tsx:busy': 'runtime: a save or test under way',
+    'Uploads.tsx:mine': 'prefs:logUploadsOff',
     'Logbook.tsx:booksOpen': 'runtime: the logbooks dialog open, for now',
     'Logbook.tsx:others': 'runtime: the other fields shown, for this entry',
     'Logbook.tsx:freqText': 'runtime: the frequency being typed (the entry, kept in the log store)',
@@ -251,7 +275,7 @@ describe('every setting is remembered', () => {
     'Qrz.tsx:show': 'runtime: the password shown while typed',
     'Qrz.tsx:result': 'runtime: what saving or testing the account said',
     'Qrz.tsx:busy': 'runtime: a test running',
-    'controls.tsx:text': 'runtime: a number box\'s text while it is being typed (the value is the caller\'s)',
+    'controls.tsx:text': "runtime: a number box's text while it is being typed (the value is the caller's)",
     // kept: "prefs:<name>" (loaded with P.get), "module:<what>" (loaded by its module)
     'App.tsx:tab': 'prefs:sheetTab',
     'CwMemories.tsx:mem': 'module:cwmem',
@@ -311,7 +335,7 @@ describe('every setting is remembered', () => {
     'CwWindow.tsx:copied': 'runtime: "Copied" for a moment',
     'CwWindow.tsx:msg': 'runtime: the message being typed',
     'CwWindow.tsx:match': 'prefs:cwMatch',
-    'CwWindow.tsx:wpm': 'runtime: the transmitter\'s speed, as the server has it (kept with the transmitter)',
+    'CwWindow.tsx:wpm': "runtime: the transmitter's speed, as the server has it (kept with the transmitter)",
     'RttyWindow.tsx:': 'runtime: a redraw when decoders come or go, or the country table arrives',
     'RttyWindow.tsx:hover': 'runtime: the frequency under the pointer',
     'RttyWindow.tsx:follow': 'runtime: whether the text is scrolled back',
@@ -378,7 +402,7 @@ describe('every setting is remembered', () => {
     'Recordings.tsx:air': 'runtime: off each time the window opens, so playing never keys the transmitter by surprise',
     'Recordings.tsx:onAir': 'runtime: keyed now',
     'Recordings.tsx:at': 'runtime: the playing position',
-    'Recordings.tsx:len': 'runtime: the playing recording\'s length',
+    'Recordings.tsx:len': "runtime: the playing recording's length",
     'Start.tsx:busy': 'runtime: signing in, or opening a session',
     'Start.tsx:error': 'runtime: a message',
     'Start.tsx:failed': 'runtime: a message',
@@ -454,6 +478,8 @@ describe('every setting is remembered', () => {
       lineRate: 'prefs',
       codec: 'prefs',
       meterStyle: 'prefs',
+      smeter: 'prefs',
+      barMeter: 'prefs',
       wheel: 'prefs',
       catOn: 'prefs',
       xvtr: 'prefs',
@@ -504,9 +530,9 @@ describe('every setting is remembered', () => {
       cwText: 'runtime: decoded text',
       spots: 'runtime: spots heard',
       clusterStatus: 'runtime',
-      tci: 'runtime: the session\'s radio\'s TCI, from the server',
-      hpsdr: 'runtime: the HPSDR server as it concerns the session\'s radio, from the server',
-      cat: 'runtime: the session\'s radio\'s CAT ports, from the server',
+      tci: "runtime: the session's radio's TCI, from the server",
+      hpsdr: "runtime: the HPSDR server as it concerns the session's radio, from the server",
+      cat: "runtime: the session's radio's CAT ports, from the server",
       pops: 'runtime: the windows open now (which panes are out, and where, is kept in the layout)',
       decoders: 'engine/kept.ts: with each receiver (hl2trx.rxs.<mac>), restored with it',
       decWins: 'runtime: the decoder windows open now (whether one was, and where, is kept in its decoder)',

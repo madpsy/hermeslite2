@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { overviewSet, OVERVIEW_H, clampRect, collapse, defaults, dock, dropIndex, float, load, normalize, PANELS, placeFloat, raise, save, show, sideOpen, sidePinned, sideWidth, SIDE_MAX, SIDE_MIN, visible, whereIs, type DockLayout } from './dock';
+import {
+  overviewSet,
+  OVERVIEW_H,
+  clampRect,
+  collapse,
+  defaults,
+  dock,
+  dropIndex,
+  float,
+  load,
+  normalize,
+  PANELS,
+  placeFloat,
+  raise,
+  save,
+  show,
+  sideOpen,
+  sidePinned,
+  sideWidth,
+  SIDE_MAX,
+  SIDE_MIN,
+  visible,
+  whereIs,
+  type DockLayout,
+} from './dock';
 
 /** Every panel in exactly one place. */
 function places(l: DockLayout): string[] {
@@ -21,7 +45,7 @@ describe('dock layout', () => {
   it("starts with every over's controls across the top, the receiver left, the transmitter right, the big editors floating and hidden", () => {
     const l = defaults();
     expect(l.sides.top.panels).toEqual(['vfo', 'mode', 'drive']);
-    expect(l.sides.left.panels.slice(0, 2)).toEqual(['rxdsp', 'rxaudio']);
+    expect(l.sides.left.panels.slice(0, 3)).toEqual(['meter', 'rxdsp', 'rxaudio']);
     expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'profile', 'txmeters']);
     expect(l.floats.map((f) => f.id).sort()).toEqual(['ps', 'txaudio']);
     expect(visible(l, 'vfo')).toBe(true);
@@ -39,13 +63,16 @@ describe('dock layout', () => {
     const moved = dock(before, 'key', 'left', 0);
     const m = normalize(JSON.parse(JSON.stringify(moved)));
     expect(m.sides.right.panels.at(-1)).toBe('profile');
+    // (one first on its side there: first here too)
+    const noMeter = { ...d, sides: { ...d.sides, left: { ...d.sides.left, panels: d.sides.left.panels.filter((p) => p !== 'meter') } } };
+    expect(normalize(JSON.parse(JSON.stringify(noMeter))).sides.left.panels.slice(0, 2)).toEqual(['meter', 'rxdsp']);
   });
 
   it('moves a panel within a side and across, never duplicating it', () => {
     let l = defaults();
-    // rxdsp below rxaudio: dropped at index 2 (after rxaudio), the gap it leaves counted
-    l = dock(l, 'rxdsp', 'left', 2);
-    expect(l.sides.left.panels.slice(0, 2)).toEqual(['rxaudio', 'rxdsp']);
+    // rxdsp below rxaudio: dropped at index 3 (after rxaudio), the gap it leaves counted
+    l = dock(l, 'rxdsp', 'left', 3);
+    expect(l.sides.left.panels.slice(1, 3)).toEqual(['rxaudio', 'rxdsp']);
     l = dock(l, 'rxdsp', 'right', 0);
     expect(l.sides.right.panels[0]).toBe('rxdsp');
     expect(l.sides.left.panels).not.toContain('rxdsp');
@@ -135,11 +162,15 @@ describe('dock layout', () => {
     // an older layout: a panel it doesn't know is dropped, the ones it lacks go home, duplicates once
     const old = normalize({
       sides: { left: { w: 'x', open: false, panels: ['mode', 'gone', 'mode'] }, right: { w: 9999, panels: ['key'] } },
-      floats: [{ id: 'key', r: { x: 1, y: 1, w: 1, h: 1 } }, { id: 'ps', r: { x: 50, y: 60, w: 500, h: 400 } }],
+      floats: [
+        { id: 'key', r: { x: 1, y: 1, w: 1, h: 1 } },
+        { id: 'ps', r: { x: 50, y: 60, w: 500, h: 400 } },
+      ],
       hidden: ['gone', 'ps'],
     });
     expect(places(old)).toEqual(ALL);
-    expect(old.sides.left.panels[0]).toBe('mode');
+    expect(old.sides.left.panels.slice(0, 2)).toEqual(['meter', 'rxdsp']);
+    expect(old.sides.left.panels).toContain('mode');
     // (a layout from before the top strip: the strip open, the panels new to it there)
     expect(old.sides.top.open).toBe(true);
     expect(old.sides.top.panels).toEqual(['vfo', 'drive']);

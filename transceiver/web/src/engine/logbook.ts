@@ -14,9 +14,10 @@ import * as V from './vfos';
 import * as vfo from './vfo';
 import * as qsolog from './qsolog';
 import { label as decoderLabel } from './decoders/spec';
-import { loadStation } from './station';
+import { loadStation, onStation } from './station';
 import * as report from './report';
 import * as Q from './qrz';
+import * as U from './uploads';
 import { Mode } from '../wire/gen/control_pb';
 import { notify, useStore } from '../store';
 
@@ -47,6 +48,8 @@ export interface QsoRow {
   fields: LF.Fields;
   created_ms: number;
   updated_ms: number;
+  /** Its uploads, per service (none: not sent anywhere). */
+  up?: Record<string, U.Up>;
 }
 
 /** The Super Check Partial list's state, as the server keeps it (server/src/scp.rs). */
@@ -75,6 +78,10 @@ interface LogState {
   editingRev: number | null;
   /** The last thing logging said (an error, a warning). */
   status: { text: string; bad: boolean } | null;
+  /** Uploads stopped, or with QSOs given up on, in any logbook (`U.Problem`). */
+  uploads: U.Problem[];
+  /** The session's callsign (its station's), kept here so what depends on it follows a change. */
+  call: string;
 }
 
 export const useLog = create<LogState>(() => ({
@@ -88,6 +95,8 @@ export const useLog = create<LogState>(() => ({
   draft: LF.EMPTY_DRAFT,
   editingRev: null,
   status: null,
+  uploads: [],
+  call: loadStation().call,
 }));
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -104,7 +113,17 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 /** The logbook this session logs into: the pref's, else the first. */
 export function activeBook(st: LogState = useLog.getState()): Book | null {
   const want = P.get('logBook');
-  return st.books.find((b) => b.id === want) ?? st.books[0] ?? null;
+  const chosen = st.books.find((b) => b.id === want);
+  if (chosen && forSession(chosen, st.call)) return chosen;
+  // (the session's callsign changed, or none chosen: its callsign's logbook, else one for any callsign)
+  return st.books.find((b) => b.station_call && forSession(b, st.call)) ?? st.books.find((b) => forSession(b, st.call)) ?? chosen ?? st.books[0] ?? null;
+}
+
+/** Whether a session of this callsign may log into a logbook: one of its callsign, or one for any (none of its own). */
+export function forSession(b: Book, call: string): boolean {
+  const its = (b.station_call ?? '').trim().toUpperCase();
+  const mine = call.trim().toUpperCase();
+  return !its || !mine || its === mine;
 }
 
 export function setActive(id: number): void {
@@ -137,9 +156,11 @@ export function refresh(): Promise<void> {
   }
   refreshing = (async () => {
     try {
-      const [b, idx] = await Promise.all([api<{ books: Book[]; version: number; scp: ScpInfo }>('/api/log/books'), api<LF.Index>('/api/log/index')]);
+      const [b, idx] = await Promise.all([api<{ books: Book[]; version: number; scp: ScpInfo; uploads?: U.Problem[] }>('/api/log/books'), api<LF.Index>('/api/log/index')]);
       const was = useLog.getState().scpInfo;
-      useLog.setState({ books: b.books, lookup: LF.lookupOf(idx), version: idx.version, denied: null, scpInfo: b.scp });
+      const before = useLog.getState().uploads;
+      useLog.setState({ books: b.books, lookup: LF.lookupOf(idx), version: idx.version, denied: null, scpInfo: b.scp, uploads: b.uploads ?? [] });
+      announceUploads(before, b.uploads ?? []);
       freshenStx();
       // (the list read again only when it has changed: it's large)
       if (b.scp.at_ms !== was?.at_ms || b.scp.count !== was?.count) await readScp();
@@ -155,6 +176,29 @@ export function refresh(): Promise<void> {
     }
   })();
   return refreshing;
+}
+
+let uploadsRead = false;
+
+/** The active logbook's uploads gone wrong, said as they happen: a service stopped (and at load, one that is), more
+ * QSOs given up on. */
+function announceUploads(before: U.Problem[], now: U.Problem[]): void {
+  const b = activeBook();
+  const first = !uploadsRead;
+  uploadsRead = true;
+  if (!b) return;
+  for (const p of now.filter((x) => x.book === b.id)) {
+    const was = before.find((x) => x.book === p.book && x.service === p.service);
+    const name = U.NAME[p.service] ?? p.service;
+    if (p.held && p.held !== was?.held) notify(`${name} uploads of ${b.name} stopped: ${U.heldText(p.service, p.held)} (Log → Uploads…)`);
+    else if (!first && p.failed > (was?.failed ?? 0)) notify(`${p.failed - (was?.failed ?? 0)} QSO(s) of ${b.name} failed to upload to ${name} (Log → Uploads… for why)`);
+  }
+}
+
+/** The active logbook's upload problems (a stable list while they don't change). */
+export function uploadProblems(st: LogState = useLog.getState()): U.Problem[] {
+  const b = activeBook(st);
+  return b ? st.uploads.filter((p) => p.book === b.id) : [];
 }
 
 async function readScp(): Promise<void> {
@@ -213,6 +257,16 @@ export function start(): void {
   if (started) return;
   started = true;
   void refresh();
+  // The session's callsign changed: its logbook follows (one of its callsign's), said if it's another.
+  onStation(() => {
+    const call = loadStation().call;
+    if (call === useLog.getState().call) return;
+    const was = activeBook();
+    useLog.setState({ call });
+    const now = activeBook();
+    if (now && was && now.id !== was.id) notify(`This session is ${call || 'no callsign'} now: logging into ${now.name}`);
+    else if (callMismatch()) notify(callMismatch()!);
+  });
   // The entry's call looked up on QRZ.com once it stops changing (however it came: typed here or in the CW or RTTY
   // window, a click on a decoded call or a spot), its name, QTH, grid... filled in.
   let lastCall = '';
@@ -344,7 +398,18 @@ export function heardRst(): string {
  * contest call, a portable locator), else the session's. */
 export function myStation(session: { call: string; locator: string }, st: LogState = useLog.getState()): { call: string; locator: string } {
   const b = activeBook(st);
-  return { call: b?.station_call || session.call, locator: b?.my_grid || session.locator };
+  // (the session's callsign is the station's: a logbook of another refuses its QSOs; its locator, the logbook's if it has one)
+  return { call: session.call || b?.station_call || '', locator: b?.my_grid || session.locator };
+}
+
+/** The session's callsign, when the logbook is another's: why its QSOs can't be logged into it (null: they can). */
+export function callMismatch(st: LogState = useLog.getState()): string | null {
+  const b = activeBook(st);
+  const mine = st.call.trim().toUpperCase();
+  const its = (b?.station_call ?? '').trim().toUpperCase();
+  return b && mine && its && mine !== its
+    ? `This session is ${mine}, and ${b.name} is ${its}'s logbook: its QSOs can't be logged into it. Choose (or make) a logbook for ${mine}, or change the session's callsign.`
+    : null;
 }
 
 /** Told when the logbook's station changes (another logbook chosen, or its call or locator changed). */
@@ -406,7 +471,7 @@ export async function logEntry(): Promise<boolean> {
     if (!d.editing) r.fields = await withQrz(r.fields);
     const out = d.editing
       ? await api<{ qso: QsoRow; warning?: string }>(`/api/log/qsos/${d.editing.id}`, json('PUT', { book: d.editing.book, fields: r.fields, if_updated: st.editingRev }))
-      : await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b!.id, fields: r.fields }));
+      : await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b!.id, fields: r.fields, uploads_off: U.sessionOff() }));
     addToIndex(out.qso);
     const what = `${d.editing ? 'Saved' : 'Logged'} ${out.qso.fields.CALL} ${out.qso.fields.BAND ?? ''} ${LF.modeOf(out.qso.fields)}`.trim();
     useLog.setState({ status: out.warning ? { text: `${what}: ${out.warning}`, bad: true } : { text: what, bad: false } });
@@ -481,7 +546,7 @@ export async function logQso(fields: LF.Fields): Promise<boolean> {
     return false;
   }
   try {
-    const out = await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b.id, fields }));
+    const out = await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b.id, fields, uploads_off: U.sessionOff() }));
     addToIndex(out.qso);
     notify(`Logged ${fields.CALL} in ${b.name}${out.warning ? `: ${out.warning}` : ''}`);
     return true;

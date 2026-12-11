@@ -1,4 +1,5 @@
 import * as datatx from '../engine/datatx';
+import { setTxNow } from '../engine/smeter';
 import * as txlog from '../engine/txlog';
 import { TxSummary } from './TxLog';
 import { DeviceSelect } from './Devices';
@@ -518,6 +519,7 @@ function TransmitPanelInner() {
         // (the restore's reply: from here on, what the server reports is what's kept)
         if (restoreReq.current && req >= restoreReq.current) restoreReq.current = 0;
         setStatus(s);
+        setTxNow(s);
         // (a hello before /ws/rx had the session again, after a server restart, is answered by the hello after it)
         setError((e) => (e?.includes('needs the session') ? null : e));
         const o = useStore.getState().ocNow;
@@ -585,6 +587,7 @@ function TransmitPanelInner() {
       datatx.attach(null);
       txlog.attach(null);
       sock.close();
+      setTxNow(null);
     };
   }, []);
 
@@ -1472,7 +1475,7 @@ function TransmitPanelInner() {
     </>
   );
   // Drive and level: as now, and set (kept for this band too while they are per band).
-  const driveNow: DB.Drive = { drive4: settings?.drive4 ?? 15, driveDb: settings?.driveDb ?? -6 };
+  const driveNow: DB.Drive = { drive4: settings?.drive4 ?? 15, driveDb: settings?.driveDb ?? 0 };
   const bandNow = txFreq === undefined ? null : DB.bandKey(Number(txFreq) / 1000, xvtr);
   const perBand = bandsNow().perBand;
   const setDrive = (p: Partial<DB.Drive>) => {
@@ -1531,7 +1534,7 @@ function TransmitPanelInner() {
   const drivePart = (
     <>
       <Num label="Drive" value={settings?.drive4 ?? 15} min={0} max={15} step={1} unit="" onChange={(v) => setDrive({ drive4: v })} />
-      <Num label="Level" value={settings?.driveDb ?? -6} min={-40} max={0} step={0.5} unit="dB" onChange={(v) => setDrive({ driveDb: v })} />
+      <Num label="Level" value={settings?.driveDb ?? 0} min={-40} max={0} step={0.5} unit="dB" onChange={(v) => setDrive({ driveDb: v })} />
       {psOn && psCorrect && (
         <span
           className={`ps-adj ${ps?.updates ? 'on' : ''}`}

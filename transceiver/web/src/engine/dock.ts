@@ -70,6 +70,7 @@ export const PANELS: PanelDef[] = [
   { id: 'vfo', title: 'VFO', home: 'top' },
   { id: 'mode', title: 'Mode', home: 'top' },
   { id: 'drive', title: 'Drive', home: 'top' },
+  { id: 'meter', title: 'Meter', home: 'left' },
   { id: 'rxdsp', title: 'Receiver DSP', home: 'left' },
   { id: 'rxaudio', title: 'Receive audio', home: 'left' },
   { id: 'tuning', title: 'Tuning', home: 'left' },
@@ -268,14 +269,15 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     collapsed: (Array.isArray(x.collapsed) ? x.collapsed : []).filter((id): id is string => typeof id === 'string' && known.has(id)),
     overview: cleanOverview(x.overview),
   };
-  // New panels: where the defaults put them (after the panel they follow there, if it is on that side; else last).
+  // New panels: where the defaults put them (after the panel they follow there, if it is on that side; first if
+  // they're first there; else last).
   for (const p of PANELS) {
     if (seen.has(p.id)) continue;
     const w = whereIs(d, p.id)!;
     if ('side' in w) {
       const before = d.sides[w.side].panels[w.index - 1];
       const at = before === undefined ? -1 : l.sides[w.side].panels.indexOf(before);
-      l = dock(l, p.id, w.side, at >= 0 ? at + 1 : l.sides[w.side].panels.length);
+      l = dock(l, p.id, w.side, before === undefined ? 0 : at >= 0 ? at + 1 : l.sides[w.side].panels.length);
     } else l = float(l, p.id, w.float, vw, vh);
     l = show(l, p.id, !p.startHidden);
     l = { ...l, sides: { top: { ...l.sides.top, open: sides.top.open }, left: { ...l.sides.left, open: sides.left.open }, right: { ...l.sides.right, open: sides.right.open } } };

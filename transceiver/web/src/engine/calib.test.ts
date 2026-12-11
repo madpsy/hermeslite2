@@ -51,4 +51,13 @@ describe('calibration', () => {
     expect(s.median()).toBeCloseTo(-73.0, 1); // (−72.975: the middle two of six)
     expect(s.spread()).toBeLessThan(0.2);
   });
+  it('reads dBFS at the ADC from dBm: the LNA adds, the trim and the full scale take away', () => {
+    expect(C.dbfs(-73, 20, 0)).toBe(-56);
+    expect(C.dbfs(-73, 20, 1.5)).toBe(-57.5);
+    expect(C.dbfs(3, 0, 0)).toBe(0);
+    expect(C.dbfsFraction(-60)).toBe(0.5);
+    expect(C.dbfsFraction(10)).toBe(1);
+    expect(C.snrFraction(30)).toBe(0.5);
+    expect(C.snrFraction(NaN)).toBe(0);
+  });
 });

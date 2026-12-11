@@ -6,6 +6,21 @@ export function s9(hz: number): number {
   return hz >= 30e6 ? -93 : -73;
 }
 
+/** The AD9866's full scale at the antenna with the LNA at 0 dB, dBm (the server's ADC_FS_DBM: before a radio's
+ *  trim). */
+export const ADC_FS_DBM = 3;
+
+/** A level at the antenna (dBm) as it reaches the ADC, dB under a full-scale sine (dBFS): with the LNA's gain, less
+ *  the radio's level trim (which moved the dBm reading). */
+export function dbfs(dbm: number, lnaDb: number, trimDb: number): number {
+  return dbm + lnaDb - ADC_FS_DBM - trimDb;
+}
+
+/** Where dBFS sits on the bar meter: −120 at the left, 0 (full scale) at the right. */
+export const dbfsFraction = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(1, (v + 120) / 120)) : 0);
+/** Where an SNR sits on the bar meter: 0 to 60 dB. */
+export const snrFraction = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v / 60)) : 0);
+
 /** S-units: 0..9, then dB over S9. */
 export function sUnits(dbm: number, hz: number): { s: number; over: number; label: string } {
   const top = s9(hz);

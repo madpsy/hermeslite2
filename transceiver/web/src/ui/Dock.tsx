@@ -223,7 +223,7 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
             aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
             title={
               pinned
-                ? 'Pinned: it stays at the top of this side as the panels below scroll (not while it’s taller than half the side). Click to let it scroll with them.'
+                ? 'Pinned: it stays at the top of this side as the panels below scroll (not while it’s taller than two-thirds of the side: it would hide the rest). Click to let it scroll with them.'
                 : 'Pin it at the top of this side: the panels below scroll under it'
             }
             onClick={() => edit((l) => D.sidePinned(l, pinSide, !pinned))}
@@ -272,7 +272,7 @@ export function DockSide({ side }: { side: D.Side }) {
   const scroll = useRef<HTMLDivElement>(null);
   const top = side === 'top';
   // The first panel showing (a panel with nothing to show hides itself) is marked: it carries the pin, and sticks
-  // at the top while pinned, unless it's taller than half the side (it would hide the rest).
+  // at the top while pinned, unless it's taller than two-thirds of the side (it would hide the rest).
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el || top) return;
@@ -283,7 +283,7 @@ export function DockSide({ side }: { side: D.Side }) {
       const first = panels.find((p) => p.getClientRects().length > 0) ?? null;
       for (const p of panels) {
         p.toggleAttribute('data-first', p === first);
-        p.toggleAttribute('data-tall', p === first && p.offsetHeight > el.clientHeight / 2);
+        p.toggleAttribute('data-tall', p === first && p.offsetHeight > (el.clientHeight * 2) / 3);
       }
     };
     const soon = () => (raf ||= requestAnimationFrame(mark));

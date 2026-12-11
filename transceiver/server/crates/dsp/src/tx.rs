@@ -5,9 +5,11 @@
 //!
 //!  0 DC block · 2 mic gain · 2b noise gate (with its look-ahead delay: `gate.rs`) · 3 downward expander · 4 phase rotator · 5 pre-filter (HP, LP) · 6 parametric EQ ·
 //!  6b de-esser, bass enhancer and exciter (`enhance.rs`) · 7 leveller (the AF AGC) · 8 compressor · 9 bp0 (analytic band-pass: the SSB signal) · 10 envelope clipper ·
-//!  11 bp1 · 12 CESSB · 13 bp2 (final, linear phase: defines the emission) · 13b post gain (SSB voice: the finished
-//!  audio driven into the ALC, for density without more clipping) · 14 headroom and ALC (a look-ahead
-//!  limiter whose ceiling no sample passes) · 15 start and end ramps.
+//!  11 bp1 · 12 CESSB · 13 bp2 (final, linear phase: defines the emission) · 13a peak leveller (SSB voice: the
+//!  syllables' peaks brought to the ALC's ceiling, whatever the mic's level and the settings before it, so every
+//!  profile reaches the radio's full peak power) · 13b post gain (SSB voice: the finished audio driven into the
+//!  ALC, for density without more clipping) · 14 headroom and ALC (a look-ahead limiter whose ceiling no sample
+//!  passes) · 15 start and end ramps.
 //!
 //! AM and FM share stages 0–8; their modulators replace 9–13 and the ALC follows.
 //! Baseband convention: a positive frequency is above the carrier (USB at +f).
@@ -385,6 +387,8 @@ pub struct TxParams {
     pub fm_ctcss_hz: f32,
     /// The multiband compressor and post-EQ, after the compressor (voice modes only).
     pub cfc: crate::cfc::CfcSpec,
+    /// The peak leveller (SSB voice: on in every profile; off only to measure the chain's own response).
+    pub peak_leveller: bool,
     /// A constant envelope (a data encoder's FT8, FT4, WSPR, RTTY): no peaks to keep headroom for, so it goes out
     /// just under full scale (`CE_HEADROOM`, the ALC's ceiling at `CE_CEILING`) rather than 1.5 dB down: the
     /// radio's full power. Not for anything whose envelope moves (voice, a two-tone test, PSK).
@@ -426,7 +430,7 @@ impl TxParams {
                 EqBand::peak(4_000.0, 0.0, 1.0),
                 EqBand::high_shelf(5_000.0, 1.0, 0.7),
             ],
-            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 8.0, decay_ms: 1_000.0, freeze_dbfs: -50.0 },
+            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 1_000.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -12.0, ratio: 2.0, knee_db: 6.0, attack_ms: 10.0, release_ms: 250.0 },
             clip_db: Some(2.0),
             cessb: true,
@@ -437,6 +441,7 @@ impl TxParams {
             fm_preemphasis: true,
             fm_ctcss_hz: 0.0,
             cfc: crate::cfc::CfcSpec::default(),
+            peak_leveller: true,
             constant_envelope: false,
         }
     }
@@ -467,7 +472,7 @@ impl TxParams {
                 EqBand::peak(2_400.0, 5.0, 1.2),
                 EqBand::high_shelf(5_000.0, 0.0, 0.7),
             ],
-            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 12.0, decay_ms: 500.0, freeze_dbfs: -50.0 },
+            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 500.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -22.0, ratio: 4.0, knee_db: 6.0, attack_ms: 3.0, release_ms: 120.0 },
             clip_db: Some(8.0),
             ..TxParams::full(mode)
@@ -532,7 +537,7 @@ impl TxParams {
                 EqBand::peak(2_400.0, 3.0, 1.0),
                 EqBand::high_shelf(4_000.0, 0.0, 0.7),
             ],
-            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 10.0, decay_ms: 700.0, freeze_dbfs: -50.0 },
+            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 700.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -18.0, ratio: 3.0, knee_db: 6.0, attack_ms: 8.0, release_ms: 200.0 },
             clip_db: Some(3.0),
             ..TxParams::full(mode)
@@ -635,6 +640,8 @@ pub struct TxMeters {
     pub cfc_db: f32,
     /// The envelope's peak above the clip level, dB (how deep the clipper cut).
     pub clip_db: f32,
+    /// The peak leveller's gain (SSB voice), dB.
+    pub peak_lev_db: f32,
     /// ALC reduction (≤ 0), dB.
     pub alc_db: f32,
     /// Output peak |I + jQ|, dBFS.
@@ -661,6 +668,7 @@ impl TxMeters {
         lo(&mut self.compressor_db, o.compressor_db);
         hi(&mut self.cfc_db, o.cfc_db);
         hi(&mut self.clip_db, o.clip_db);
+        hi(&mut self.peak_lev_db, o.peak_lev_db);
         lo(&mut self.alc_db, o.alc_db);
         hi(&mut self.out_dbfs, o.out_dbfs);
         self.clamps += o.clamps;
@@ -748,6 +756,9 @@ pub struct TxChain {
     pre: Vec<Biquad>,
     eq: Vec<Biquad>,
     dynamics: Dyn,
+    /// The peak leveller: its envelope (the syllables' peaks, dBFS) and its gain (kept from one over to the next).
+    pl_env_db: f32,
+    pl_gain: f32,
     // complex stages
     bp0: FftFir,
     bp1: FftFir,
@@ -772,8 +783,16 @@ const BP2_TAPS: usize = 1_921;
 const KAISER_70: f64 = 6.76;
 pub const RAMP: usize = 240; // 5 ms
 const ALC_LOOK: usize = 144; // 3 ms
-const ALC_CEILING: f32 = 0.891; // −1 dBFS
-const HEADROOM: f32 = 0.841; // −1.5 dB
+const ALC_CEILING: f32 = 0.977; // −0.2 dBFS: the look-ahead lets nothing past it, so it can sit at full scale
+const HEADROOM: f32 = 0.841; // −1.5 dB (data that isn't a constant envelope: PSK and the like, at the level sent)
+/// The peak leveller (SSB voice): it brings the syllables' peaks to the ALC's ceiling. Its gain's range; how fast it
+/// rises when the peaks fall (dB a block: 6 dB/s); a block this far under its envelope is a pause (the gain holds).
+const PL_MAX_DB: f32 = 15.0;
+const PL_MIN_DB: f32 = -6.0;
+const PL_RELEASE_DB: f32 = 0.12;
+const PL_PAUSE_DB: f32 = 24.0;
+/// AM's peak (its envelope's crest, carrier and full modulation): at the ALC's ceiling too.
+const AM_PEAK: f32 = 0.966; // −0.3 dBFS
 const CE_HEADROOM: f32 = 0.944; // −0.5 dB: the band-pass's overshoot as a tone starts or shifts stays under the ceiling
 const CE_CEILING: f32 = 0.989; // −0.1 dBFS
 const LEV_LOOK: usize = 480; // 10 ms: the leveller's and the compressor's look-ahead
@@ -781,6 +800,8 @@ const LEV_LOOK: usize = 480; // 10 ms: the leveller's and the compressor's look-
 impl TxChain {
     pub fn new(p: TxParams) -> TxChain {
         let mut c = TxChain {
+            pl_env_db: 20.0 * ALC_CEILING.log10(),
+            pl_gain: 1.0,
             dc: Biquad::highpass(20.0, std::f32::consts::FRAC_1_SQRT_2),
             gate: crate::gate::Gate::new(&p.gate),
             deesser: crate::enhance::DeEsser::new(),
@@ -884,10 +905,12 @@ impl TxChain {
         self.gate.delay() + self.bp0.delay() + self.bp1.delay() + self.bp2.delay() + LEV_LOOK + ALC_LOOK + 2 + if self.cfc_on() { self.cfc.delay() } else { 0 }
     }
 
-    /// Start of an over: clear every state and ramp in.
+    /// Start of an over: clear every state and ramp in (the peak leveller's gain kept: the voice is the same).
     pub fn start(&mut self) {
         let p = self.p.clone();
+        let (env, gain) = (self.pl_env_db, self.pl_gain);
         *self = TxChain::new(p);
+        (self.pl_env_db, self.pl_gain) = (env, gain);
     }
 
     /// Begin the end of an over: the next RAMP samples fall to zero (feed silence through `delay()` first so
@@ -1010,7 +1033,7 @@ impl TxChain {
                     let k = 2.0 * PI * p.fm_deviation_hz.clamp(500.0, 5_000.0) / RATE;
                     for zi in z.iter_mut() {
                         self.fm_phase = (self.fm_phase + k * zi.re.clamp(-1.0, 1.0)) % (2.0 * PI);
-                        *zi = Complex32::from_polar(0.95, self.fm_phase);
+                        *zi = Complex32::from_polar(1.0, self.fm_phase);
                     }
                 }
                 self.bp2.process(z);
@@ -1064,14 +1087,45 @@ impl TxChain {
                 self.bp2.process(z);
             }
         }
-        // 14, 15: headroom, ALC, ramps.
+        // 13a: the peak leveller (SSB voice). Its envelope follows the blocks' peaks: up at once, down 6 dB/s while
+        // there's voice, held through pauses; the gain brings it to the ceiling, moved smoothly across the block (a
+        // peak it's late for, the ALC's look-ahead takes).
+        let voice = p.mode.is_ssb() && !data && !p.constant_envelope;
+        let (g0, g1) = if voice && p.peak_leveller {
+            let pk = db(z.iter().map(|v| v.norm()).fold(0f32, f32::max));
+            if pk > self.pl_env_db {
+                self.pl_env_db = pk;
+            } else if pk > -70.0 && pk > self.pl_env_db - PL_PAUSE_DB {
+                self.pl_env_db = (self.pl_env_db - PL_RELEASE_DB).max(pk);
+            }
+            let g = undb((db(ALC_CEILING) - self.pl_env_db).clamp(PL_MIN_DB, PL_MAX_DB));
+            let g0 = self.pl_gain;
+            self.pl_gain = g;
+            m.peak_lev_db = db(g);
+            (g0, g)
+        } else {
+            (1.0, 1.0)
+        };
+        // 14, 15: headroom, ALC, ramps. Voice: its peaks at the ceiling (the peak leveller's), the post gain into
+        // the ALC; a constant envelope (data, FM) just under it; AM's crest at it; other data at its own level.
         let rel = coef(p.alc_release_ms.max(1.0) / 1000.0);
-        let post = if p.mode.is_ssb() && !data { undb(p.post_gain_db.clamp(0.0, 12.0)) } else { 1.0 };
-        let (head, ceiling) = if p.constant_envelope { (CE_HEADROOM, CE_CEILING) } else { (HEADROOM, ALC_CEILING) };
+        let post = if voice { undb(p.post_gain_db.clamp(0.0, 12.0)) } else { 1.0 };
+        let fm = p.mode == TxMode::Fm;
+        let (head, ceiling) = if p.constant_envelope || fm {
+            (CE_HEADROOM, CE_CEILING)
+        } else if voice {
+            (1.0, ALC_CEILING)
+        } else if p.mode == TxMode::Am {
+            (AM_PEAK, ALC_CEILING)
+        } else {
+            (HEADROOM, ALC_CEILING)
+        };
         let mut min_g = 1f32;
         let mut outp = 0f32;
-        for zi in z.iter_mut() {
-            let mut v = self.alc.run(*zi * (head * post), ceiling, rel);
+        let n = z.len().max(1) as f32;
+        for (i, zi) in z.iter_mut().enumerate() {
+            let lev = g0 + (g1 - g0) * (i + 1) as f32 / n;
+            let mut v = self.alc.run(*zi * (head * post * lev), ceiling, rel);
             min_g = min_g.min(self.alc.gain);
             let n = v.norm();
             if n > 1.0 {
@@ -1312,10 +1366,10 @@ mod tests {
         let (z0, m0) = run(p.clone(), &x);
         p.post_gain_db = 8.0;
         let (z8, m8) = run(p.clone(), &x);
-        // (The ALC follows the syllables, not the waveform's peaks inside them: the average rises a little; the
-        // clipper is what lowers the waveform's crest.)
-        assert!(avg(&z8) > avg(&z0) + 0.5, "average {:.1} → {:.1} dBFS", avg(&z0), avg(&z8));
-        assert!(m8.iter().all(|m| m.clamps == 0 && m.out_dbfs < -0.9));
+        // (The ALC follows the syllables, not the waveform's peaks inside them: the average rises a little, the
+        // peaks already at the ceiling (the peak leveller's); the clipper is what lowers the waveform's crest.)
+        assert!(avg(&z8) > avg(&z0), "average {:.1} → {:.1} dBFS", avg(&z0), avg(&z8));
+        assert!(m8.iter().all(|m| m.clamps == 0 && m.out_dbfs <= db(ALC_CEILING) + 1e-3));
         let alc0 = m0.iter().map(|m| m.alc_db).fold(0.0, f32::min);
         let alc8 = m8.iter().map(|m| m.alc_db).fold(0.0, f32::min);
         assert!(alc8 < alc0 - 4.0, "ALC {alc0:.1} → {alc8:.1} dB");
@@ -1328,6 +1382,69 @@ mod tests {
         a.post_gain_db = 0.0;
         let (zb, _) = run(a, &x);
         assert_eq!(za, zb);
+    }
+
+    /// A voice-like signal: syllables (a few harmonics of a wandering pitch, through a 3 Hz envelope) with gaps
+    /// between words, peaking at `peak_dbfs`.
+    fn speechlike(secs: f32, peak_dbfs: f32) -> Vec<f32> {
+        let n = (secs * RATE) as usize / BLOCK * BLOCK;
+        let mut ph = 0f32;
+        let mut x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / RATE;
+                let f0 = 120.0 + 30.0 * (2.0 * PI * 0.7 * t).sin();
+                ph += 2.0 * PI * f0 / RATE;
+                let syl = (2.0 * PI * 3.0 * t).sin().max(0.0).powf(1.5);
+                let word = if (t * 0.8).fract() < 0.75 { 1.0 } else { 0.0 };
+                let h = (1..12).map(|k| (k as f32 * ph).sin() / (k as f32).powf(0.8)).sum::<f32>();
+                syl * word * h
+            })
+            .collect();
+        let pk = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let g = undb(peak_dbfs) / pk;
+        x.iter_mut().for_each(|v| *v *= g);
+        x
+    }
+
+    /// Every voice profile makes the most of the radio: whatever the mic's level (a loud one, an ordinary one, a
+    /// quiet one), once settled the syllables' peaks reach the ALC's ceiling (full peak power) and no sample passes
+    /// it. Over after over: the peak leveller's gain carries over.
+    #[test]
+    fn every_voice_profile_reaches_full_peak_power() {
+        for (name, p) in voice_profiles().into_iter().chain([("lsb", TxParams::ragchew(TxMode::Lsb))]) {
+            for mic in [-6.0, -18.0, -30.0] {
+                let x = speechlike(8.0, mic);
+                let (z, _) = run(p.clone(), &x);
+                let peak = z.iter().map(|v| v.norm()).fold(0f32, f32::max);
+                assert!(peak <= ALC_CEILING + 1e-4, "{name} at {mic} dBFS: a sample at {peak}");
+                // (the last 4 s: the words' loudest blocks)
+                let mut blocks: Vec<f32> = z[z.len() / 2..].chunks(BLOCK).map(|b| b.iter().map(|v| v.norm()).fold(0f32, f32::max)).collect();
+                blocks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let top = db(*blocks.last().unwrap());
+                let p90 = db(blocks[blocks.len() * 9 / 10]);
+                assert!(top > db(ALC_CEILING) - 0.3 && p90 > db(ALC_CEILING) - 1.5, "{name} at {mic} dBFS: its peaks reach only {top:.2} dBFS ({p90:.2} for 90 %)");
+            }
+        }
+        // The next over starts where the last left off (a quiet mic: the gain already up).
+        let mut c = TxChain::new(TxParams::full(TxMode::Usb));
+        let mut out = Vec::new();
+        for b in speechlike(6.0, -30.0).chunks_exact(BLOCK) {
+            c.process(b, &mut out);
+        }
+        let g = c.pl_gain;
+        c.start();
+        assert!(db(g) > 6.0 && c.pl_gain == g, "gain {:.1} dB", db(g));
+    }
+
+    /// AM's crest and FM's constant envelope go out at full scale too (under the ceilings).
+    #[test]
+    fn am_and_fm_use_full_scale() {
+        let x = speechlike(4.0, -6.0);
+        for (mode, lo) in [(TxMode::Am, -0.6), (TxMode::Fm, -0.6)] {
+            let (z, _) = run(TxParams::full(mode), &x);
+            let peak = db(z[z.len() / 2..].iter().map(|v| v.norm()).fold(0f32, f32::max));
+            assert!(peak > lo && peak <= db(CE_CEILING.max(ALC_CEILING)) + 1e-3, "{mode:?}: {peak:.2} dBFS");
+        }
     }
 
     fn voice_profiles() -> Vec<(&'static str, TxParams)> {
@@ -1450,6 +1567,7 @@ mod tests {
             p.compressor.on = false;
             p.clip_db = None;
             p.cessb = false;
+            p.peak_leveller = false;
             let c = TxChain::new(p.clone());
             let (lo, hi) = p.clamped();
             let mut errs = Vec::new();

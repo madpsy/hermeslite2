@@ -111,11 +111,20 @@ describe('an entry as a QSO', () => {
     });
   });
 
-  it("the typed mode, frequency and time win; a logbook's own station is left to the server; the heard report", () => {
+  it("the typed mode, frequency and time win; the session's callsign (the server refuses another logbook's); the heard report", () => {
     const r = LF.qsoFields({ ...LF.EMPTY_DRAFT, f: { CALL: 'K1ABC' }, mode: 'USB', freqHz: 7_150_000, when: '13:00' }, { ...c, bookCall: 'GM9PSY', heardRst: '579' });
     if (!('fields' in r)) throw new Error(r.error);
     expect([r.fields.MODE, r.fields.SUBMODE, r.fields.BAND, r.fields.TIME_ON, r.fields.TIME_OFF, r.fields.RST_SENT, r.fields.RST_RCVD]).toEqual(['SSB', 'USB', '40m', '130000', '130000', '57', '59']);
-    expect('STATION_CALLSIGN' in r.fields).toBe(false);
+    expect(r.fields.STATION_CALLSIGN).toBe('M9PSY');
+    expect('MY_GRIDSQUARE' in r.fields).toBe(true);
+  });
+
+  it('not a QSO with oneself', () => {
+    const r = LF.qsoFields({ ...LF.EMPTY_DRAFT, f: { CALL: 'm9psy' } }, c);
+    expect('error' in r && r.error).toContain('own callsign');
+    const r2 = LF.qsoFields({ ...LF.EMPTY_DRAFT, f: { CALL: 'GM9PSY' } }, { ...c, myCall: '', bookCall: 'GM9PSY' });
+    expect('error' in r2).toBe(true);
+    expect('fields' in LF.qsoFields({ ...LF.EMPTY_DRAFT, f: { CALL: 'M9PSY/P' } }, c)).toBe(true);
   });
 
   it('a serial contest: the serial as a number too, and the one received', () => {
@@ -131,7 +140,19 @@ describe('an entry as a QSO', () => {
   });
 
   it('an edited QSO keeps every field, its frequency without the radio, how long it was', () => {
-    const f = { CALL: 'G4ABC', QSO_DATE: '20261201', TIME_ON: '120000', QSO_DATE_OFF: '20261201', TIME_OFF: '120130', MODE: 'MFSK', SUBMODE: 'FT4', FREQ: '14.080000', BAND: '20m', APP_X_Y: '1', RST_SENT: '-10' };
+    const f = {
+      CALL: 'G4ABC',
+      QSO_DATE: '20261201',
+      TIME_ON: '120000',
+      QSO_DATE_OFF: '20261201',
+      TIME_OFF: '120130',
+      MODE: 'MFSK',
+      SUBMODE: 'FT4',
+      FREQ: '14.080000',
+      BAND: '20m',
+      APP_X_Y: '1',
+      RST_SENT: '-10',
+    };
     const d = LF.draftOf(5, 10, f);
     expect([d.mode, d.freqHz, d.when, d.editing]).toEqual(['FT4', 14_080_000, '2026-12-01 12:00:00', { id: 5, book: 10 }]);
     const r = LF.qsoFields({ ...d, when: '2026-12-01 12:10:00', f: { ...d.f, NAME: 'Joe' } }, c);
@@ -156,7 +177,11 @@ describe('a contest logbook at a glance', () => {
       [5, 10, 'E1E', now - 60_000, '', 'CW'],
     ]);
     expect(LF.rates(idx, 10, now)).toEqual({ last10: 2, last60: 3 });
-    expect(LF.bandCounts(idx, 10)).toEqual([['40m', 1], ['20m', 2], ['?', 1]]);
+    expect(LF.bandCounts(idx, 10)).toEqual([
+      ['40m', 1],
+      ['20m', 2],
+      ['?', 1],
+    ]);
   });
 });
 
@@ -200,7 +225,7 @@ describe('QRZ.com into a QSO', () => {
     const f = LF.qrzInto({ CALL: 'MM3NDH', NAME: 'Nat', GRIDSQUARE: 'IO86' }, rec);
     expect([f.NAME, f.GRIDSQUARE]).toEqual(['Nat', 'IO86ha']);
     expect(LF.qrzInto({ CALL: 'MM3NDH', GRIDSQUARE: 'IO75' }, rec).GRIDSQUARE).toBe('IO75');
-    expect(LF.qrzInto({ CALL: 'X' }, { fname: "Mary-Jo", name: "O'Neil" }).NAME).toBe("Mary-Jo O'Neil");
+    expect(LF.qrzInto({ CALL: 'X' }, { fname: 'Mary-Jo', name: "O'Neil" }).NAME).toBe("Mary-Jo O'Neil");
     expect(LF.qrzInto({ CALL: 'X' }, { fname: 'JEAN-LUC' }).NAME).toBe('Jean-Luc');
   });
   it('a call whole enough to look up', () => {

@@ -287,7 +287,8 @@ impl Default for TxSpec {
         TxSpec {
             freq_hz: 14.2e6,
             params: TxParams::full(dsp::tx::TxMode::Usb),
-            drive_db: -6.0,
+            // (full drive: the profiles make the most of it, and the power limit and its back-off guard it)
+            drive_db: 0.0,
             drive4: 15,
             xvtr: None,
             pa: true,

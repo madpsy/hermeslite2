@@ -1,13 +1,13 @@
 import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
 import { codecFor } from '../engine/decoders/spec';
-import { SMeterAnalog } from './AnalogMeters';
+import { MeterPanel } from './MeterPanel';
 import * as zb from './zbctl';
 import * as ZB from '../engine/zerobeat';
 import { useEffect, useRef, useState } from 'react';
 import { Mixer } from './Mixer';
 import { create } from '@bufbuild/protobuf';
-import { notify, toggleMeterStyle, useStore } from '../store';
+import { notify, useStore } from '../store';
 import * as mem from '../engine/memories';
 import { RxAudioPanel } from './RxAudio';
 import { RxFilterPanel } from './RxFilter';
@@ -25,19 +25,7 @@ import * as xvtrctl from './xvtrctl';
 import { InPanel, useDock, usePanel } from './Dock';
 import * as XV from '../engine/xvtr';
 import { CTCSS_TONES } from '../engine/repeater';
-import {
-  AudioSubscribeSchema,
-  Codec,
-  Mode,
-  NbFill,
-  NbKind,
-  ReceiverParamsSchema,
-  RxAgc,
-  SamSideband,
-  type ReceiverParams,
-  type ReceiverState,
-  ReceiverStatus,
-} from '../wire/gen/control_pb';
+import { AudioSubscribeSchema, Codec, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, SamSideband, type ReceiverParams, type ReceiverState, ReceiverStatus } from '../wire/gen/control_pb';
 
 export const MODES: [Mode, string][] = [
   [Mode.LSB, 'LSB'],
@@ -101,7 +89,7 @@ export const DEFAULT_WIDTH: Partial<Record<Mode, number>> = {
 
 /** A change of mode: the filter kept if the new mode has its width, else the mode's usual one. */
 export function modeParams(m: Mode, width: number): { mode: Mode; lowHz: number; highHz: number } {
-  const [lowHz, highHz] = passbandFor(m, widths(m).includes(width) ? width : DEFAULT_WIDTH[m] ?? 2700);
+  const [lowHz, highHz] = passbandFor(m, widths(m).includes(width) ? width : (DEFAULT_WIDTH[m] ?? 2700));
   return { mode: m, lowHz, highHz };
 }
 
@@ -259,7 +247,10 @@ function WheelSwitch() {
   const wheel = useStore((s) => s.wheel);
   const set = useStore((s) => s.set);
   return (
-    <span className="st" title="What the mouse wheel does over the spectrum and waterfall. Zoom: zooms, except over a receiver's passband, where it tunes that receiver. Tune: tunes the selected receiver by its step wherever the pointer is; hold Ctrl to zoom">
+    <span
+      className="st"
+      title="What the mouse wheel does over the spectrum and waterfall. Zoom: zooms, except over a receiver's passband, where it tunes that receiver. Tune: tunes the selected receiver by its step wherever the pointer is; hold Ctrl to zoom"
+    >
       <span className="st-l">Wheel</span>
       <span className="seg" role="radiogroup" aria-label="Mouse wheel">
         {(['zoom', 'tune'] as const).map((w) => (
@@ -272,45 +263,63 @@ function WheelSwitch() {
   );
 }
 
-/** The S-meter: S-units (S9 = −73 dBm on HF, 6 dB a unit) and dBm in the passband, the bar from S0 to S9+60 (red
- * past S9); the SNR beside it. Calibrated from the AD9866's reference (Radios: trim it to a signal generator). */
+const BAR_NEXT = { s: 'dbfs', dbfs: 'snr', snr: 's' } as const;
+const BAR_TITLES = {
+  s: 'S-units (S9 = −73 dBm below 30 MHz, −93 above; 6 dB a unit) and dBm at the antenna, in the passband',
+  dbfs: 'The passband’s level at the ADC, dB under its full scale (dBFS): the dBm reading with the RF gain, less the full scale. Near 0 the ADC clips',
+  snr: 'The signal over the noise in the passband (SNR), 0 to 60 dB',
+};
+
+/** The S-meter as a bar, reading S-units and dBm, dBFS at the ADC, or the SNR (a click steps through them); the
+ * SNR beside it (the S-units, while it reads the SNR). Calibrated from the AD9866's reference (Radios: trim it to
+ * a signal generator). */
 export function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | undefined; hz: number }) {
+  const what = useStore((x) => x.barMeter);
+  const set = useStore((x) => x.set);
+  const lna = useStore((x) => x.rxGain?.gainDb ?? NaN);
+  const trim = useStore((x) => x.radios.find((r) => r.radioId === x.bound)?.levelTrimDb ?? 0);
   const v = db ?? NaN;
   const u = cal.sUnits(v, hz);
-  const pct = cal.meterFraction(v, hz) * 100;
-  const s9 = (54 / 114) * 100;
   const s = snr ?? NaN;
-  const style = useStore((x) => x.meterStyle);
-  const analog = style === 'analog';
+  const fs = cal.dbfs(v, lna, trim);
+  const has = what === 's' ? Number.isFinite(v) : what === 'dbfs' ? Number.isFinite(fs) : Number.isFinite(s);
+  const pct = (what === 's' ? cal.meterFraction(v, hz) : what === 'dbfs' ? cal.dbfsFraction(fs) : cal.snrFraction(s)) * 100;
+  // (where the bar turns red: past S9; within 10 dB of the ADC's full scale; none for the SNR)
+  const knee = what === 's' ? (54 / 114) * 100 : what === 'dbfs' ? (110 / 120) * 100 : 100;
+  const snrText = Number.isFinite(s) ? (s <= -20 ? '<−20' : `${s.toFixed(1)}`) : '---';
+  const step = () => set({ barMeter: BAR_NEXT[what] });
   return (
     <div
-      className={`smeter ${analog ? 'analog' : ''}`}
+      className={`smeter opens smeter-${what}`}
       tabIndex={0}
-      onClick={toggleMeterStyle}
-      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleMeterStyle())}
+      onClick={step}
+      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), step())}
       role="meter"
-      aria-label="Signal"
-      aria-valuemin={-127}
-      aria-valuemax={-13}
-      aria-valuenow={Number.isFinite(v) ? Math.round(v) : undefined}
-      aria-valuetext={Number.isFinite(v) ? `${u.label}, ${v.toFixed(0)} dBm` : 'no signal'}
-      title="Signal in the passband: S-units (S9 = −73 dBm, 6 dB a unit) and dBm at the antenna. SNR: the signal over the noise in the passband. Click: bar or needle meters"
+      aria-label={what === 's' ? 'Signal' : what === 'dbfs' ? 'Level at the ADC' : 'SNR'}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={has ? Math.round(pct) : undefined}
+      aria-valuetext={!has ? 'no signal' : what === 's' ? `${u.label}, ${v.toFixed(0)} dBm` : what === 'dbfs' ? `${fs.toFixed(0)} dBFS` : `SNR ${snrText} dB`}
+      title={`${BAR_TITLES[what]}. Click: ${what === 's' ? 'dBFS' : what === 'dbfs' ? 'SNR' : 'S-units'}`}
     >
-      {analog ? (
-        <SMeterAnalog frac={pct / 100} label={Number.isFinite(v) ? u.label : '--'} dbm={Number.isFinite(v) ? `${v.toFixed(1)} dBm` : '---'} />
+      <span className="smeter-s">{what === 's' ? (Number.isFinite(v) ? u.label : '--') : what === 'dbfs' ? 'dBFS' : 'SNR'}</span>
+      <span className="smeter-bar">
+        <span className="smeter-lo" style={{ width: `${Math.min(pct, knee)}%` }} />
+        {pct > knee && <span className="smeter-hi" style={{ left: `${knee}%`, width: `${pct - knee}%` }} />}
+        {knee < 100 && <i style={{ left: `${knee}%` }} />}
+      </span>
+      <span className="st-v smeter-dbm">{!has ? '---' : what === 's' ? `${v.toFixed(1)} dBm` : what === 'dbfs' ? `${fs.toFixed(1)} dBFS` : `${snrText} dB`}</span>
+      {what === 'snr' ? (
+        <>
+          <span className="st-l">S</span>
+          <span className="st-v snrv">{Number.isFinite(v) ? u.label : '--'}</span>
+        </>
       ) : (
         <>
-          <span className="smeter-s">{Number.isFinite(v) ? u.label : '--'}</span>
-          <span className="smeter-bar">
-            <span className="smeter-lo" style={{ width: `${Math.min(pct, s9)}%` }} />
-            {pct > s9 && <span className="smeter-hi" style={{ left: `${s9}%`, width: `${pct - s9}%` }} />}
-            <i style={{ left: `${s9}%` }} />
-          </span>
-          <span className="st-v smeter-dbm">{Number.isFinite(v) ? `${v.toFixed(1)} dBm` : '---'}</span>
+          <span className="st-l">SNR</span>
+          <span className="st-v snrv">{snrText} dB</span>
         </>
       )}
-      <span className="st-l">SNR</span>
-      <span className="st-v snrv">{Number.isFinite(s) ? (s <= -20 ? '<−20' : `${s.toFixed(1)}`) : '---'} dB</span>
     </div>
   );
 }
@@ -425,13 +434,7 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
         >
           APF
         </button>
-        <select
-          value={apf?.widthHz ?? 100}
-          disabled={!apf?.on}
-          aria-label="Peak filter width"
-          title="Peak filter width"
-          onChange={(e) => setApf({ widthHz: Number(e.target.value) })}
-        >
+        <select value={apf?.widthHz ?? 100} disabled={!apf?.on} aria-label="Peak filter width" title="Peak filter width" onChange={(e) => setApf({ widthHz: Number(e.target.value) })}>
           {[25, 50, 75, 100, 150, 200, 300].map((w) => (
             <option key={w} value={w}>
               {w} Hz
@@ -494,8 +497,7 @@ function Blanker({ r, update }: { r: ReceiverState; update: (p: Partial<Receiver
   const nb = r.params?.nb;
   const kind = nb?.kind ?? NbKind.NB_OFF;
   const level = nb?.level ?? 50;
-  const set = (x: { kind?: NbKind; level?: number }) =>
-    update({ nb: { kind: x.kind ?? kind, level: x.level ?? level, fill: nb?.fill ?? NbFill.ZERO } as never });
+  const set = (x: { kind?: NbKind; level?: number }) => update({ nb: { kind: x.kind ?? kind, level: x.level ?? level, fill: nb?.fill ?? NbFill.ZERO } as never });
   const next = kind === NbKind.NB_OFF ? NbKind.NB_GATE : kind === NbKind.NB_GATE ? NbKind.NB_FILL : NbKind.NB_OFF;
   return (
     <span className="nr">
@@ -592,20 +594,12 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
         {locked[sel] ? 'Locked' : 'Lock'}
       </button>
       {other === null ? (
-        <button
-          className="btn"
-          title="VFO B: a second receiver, tuned as A to start with"
-          onClick={vfoctl.makeB}
-        >
+        <button className="btn" title="VFO B: a second receiver, tuned as A to start with" onClick={vfoctl.makeB}>
           ＋B
         </button>
       ) : (
         <>
-          <button
-            className="btn"
-            title={`Swap ${L(a)} and ${L(other === a ? sel : other)}: frequency, mode, filter (each keeps its own noise reduction, notches, EQ)`}
-            onClick={vfoctl.swap}
-          >
+          <button className="btn" title={`Swap ${L(a)} and ${L(other === a ? sel : other)}: frequency, mode, filter (each keeps its own noise reduction, notches, EQ)`} onClick={vfoctl.swap}>
             {L(sel)}⇄{L(other)}
           </button>
           <button className="btn" title={`${L(other)} to ${L(sel)}'s frequency, mode and filter`} onClick={vfoctl.copy}>
@@ -735,7 +729,14 @@ function Memories({ r, update }: { r: ReceiverState; update: (p: Partial<Receive
       const hz = Number(freq) / 1000;
       const x = xvtrctl.offsetAt(hz) !== 0 ? useStore.getState().xvtr : '';
       // (named by the frequency shown: a transverter's RF)
-      const m = { name: naming.trim() || mem.defaultName(BigInt(Math.round(xvtrctl.shown(hz) * 1000))), freq: String(freq), mode: r.params?.mode ?? Mode.USB, lowHz: r.params?.lowHz ?? 0, highHz: r.params?.highHz ?? 0, xvtr: x };
+      const m = {
+        name: naming.trim() || mem.defaultName(BigInt(Math.round(xvtrctl.shown(hz) * 1000))),
+        freq: String(freq),
+        mode: r.params?.mode ?? Mode.USB,
+        lowHz: r.params?.lowHz ?? 0,
+        highHz: r.params?.highHz ?? 0,
+        xvtr: x,
+      };
       if (ok && mem.full(localStorage, m)) {
         notify(`Memories are full (${mem.MAX_MEMORIES}): delete one first`);
         return;
@@ -816,6 +817,8 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const buffered = useStore((s) => s.buffered);
   const [audioPanel, setAudioPanel] = usePanel('rxtone');
   const docked = useDock((s) => s.docked);
+  const [meterOn] = usePanel('meter');
+  const vfoBar = useStore((s) => s.smeter.vfoBar);
   const nrLoads = useStore((s) => s.nrLoad);
   const nrLoad = sel !== null ? nrLoads[sel] : undefined;
   const nrStood = nrLoad === -1;
@@ -824,8 +827,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const ids = Object.keys(receivers).map(Number);
   const r = sel !== null ? receivers[sel] : undefined;
   if (bound === null) return null;
-  const update = (p: Partial<ReceiverParams>) =>
-    r && send({ case: 'receiverUpdate', value: { receiverId: r.receiverId, params: create(ReceiverParamsSchema, p) } } as never);
+  const update = (p: Partial<ReceiverParams>) => r && send({ case: 'receiverUpdate', value: { receiverId: r.receiverId, params: create(ReceiverParamsSchema, p) } } as never);
   const mode = (r?.params?.mode ?? Mode.USB) as Mode;
   const lo = r?.params?.lowHz ?? 0;
   const hi = r?.params?.highHz ?? 0;
@@ -836,144 +838,138 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   // audio), else one strip in this order as always.
   const dialPart = r ? (
     <>
-          <SMeter db={signal[r.receiverId]} snr={snr?.db} hz={vfo.rxHz(r.params)} />
-          <FrequencyDisplay id={r.receiverId} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
-          <OffsetControl
-            label="RIT"
-            on={!!r.params?.rit?.on}
-            hz={r.params?.rit?.hz ?? 0}
-            title="Receive incremental tuning: listen off the dial without moving the transmitter"
-            onChange={(on, hz) => update({ rit: { on, hz } as never })}
-          />
+      {(!docked || !meterOn || vfoBar) && <SMeter db={signal[r.receiverId]} snr={snr?.db} hz={vfo.rxHz(r.params)} />}
+      <FrequencyDisplay id={r.receiverId} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
+      <OffsetControl
+        label="RIT"
+        on={!!r.params?.rit?.on}
+        hz={r.params?.rit?.hz ?? 0}
+        title="Receive incremental tuning: listen off the dial without moving the transmitter"
+        onChange={(on, hz) => update({ rit: { on, hz } as never })}
+      />
     </>
   ) : (
     <span className="st-l">Click the spectrum to tune a receiver</span>
   );
   const modePart = r ? (
     <>
-          <span className="seg" role="radiogroup" aria-label="Mode">
-            {MODES.map(([m, n]) => (
-              <button
-                key={m}
-                role="radio"
-                aria-checked={m === mode}
-                className={m === mode ? 'on' : ''}
-                onClick={() => update(modeParams(m, width))}
-              >
-                {n}
-              </button>
-            ))}
-          </span>
-          <label className="st">
-            <span className="st-l">Filter</span>
-            <select
-              value={widths(mode).includes(width) ? width : ''}
-              onChange={(e) => {
-                const [l, h] = passbandFor(mode, Number(e.target.value));
-                update({ lowHz: l, highHz: h });
-              }}
-            >
-              {!widths(mode).includes(width) && <option value="">{(width / 1000).toFixed(2)} k</option>}
-              {widths(mode).map((w) => (
-                <option key={w} value={w}>
-                  {w >= 1000 ? `${w / 1000} k` : w}
-                </option>
-              ))}
-            </select>
-            <span className="st-v dim">
-              {lo}…{hi} Hz
-            </span>
-          </label>
-          <StepPicker mode={mode} />
-          <ModeExtras r={r} mode={mode} update={update} />
+      <span className="seg" role="radiogroup" aria-label="Mode">
+        {MODES.map(([m, n]) => (
+          <button key={m} role="radio" aria-checked={m === mode} className={m === mode ? 'on' : ''} onClick={() => update(modeParams(m, width))}>
+            {n}
+          </button>
+        ))}
+      </span>
+      <label className="st">
+        <span className="st-l">Filter</span>
+        <select
+          value={widths(mode).includes(width) ? width : ''}
+          onChange={(e) => {
+            const [l, h] = passbandFor(mode, Number(e.target.value));
+            update({ lowHz: l, highHz: h });
+          }}
+        >
+          {!widths(mode).includes(width) && <option value="">{(width / 1000).toFixed(2)} k</option>}
+          {widths(mode).map((w) => (
+            <option key={w} value={w}>
+              {w >= 1000 ? `${w / 1000} k` : w}
+            </option>
+          ))}
+        </select>
+        <span className="st-v dim">
+          {lo}…{hi} Hz
+        </span>
+      </label>
+      <StepPicker mode={mode} />
+      <ModeExtras r={r} mode={mode} update={update} />
     </>
   ) : null;
   const tunePart = r ? (
     <>
-          <WheelSwitch />
-          <Memories r={r} update={update} />
+      <WheelSwitch />
+      <Memories r={r} update={update} />
     </>
   ) : null;
   const dspPart = r ? (
     <>
-          <span className="seg" role="radiogroup" aria-label="AGC">
-            {AGCS.map(([a, n]) => {
-              const on = (r.params?.agc?.speed ?? RxAgc.MEDIUM) === a;
-              return (
-                <button key={a} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => update({ agc: { speed: a, gainDb: r.params?.agc?.gainDb } as never })}>
-                  {n}
-                </button>
-              );
-            })}
-          </span>
-          <Blanker r={r} update={update} />
-          <Notches r={r} />
-          <Squelch r={r} snr={snr} update={update} />
-          <span className="nr">
-            <button
-              className={`btn ${r.params?.nr?.enabled ? 'on' : ''} ${nrStood ? 'warn' : ''}`}
-              aria-pressed={!!r.params?.nr?.enabled}
-              title={
-                nrStood
-                  ? 'Noise reduction stood aside: this computer couldn’t keep up (turn it off and on to try again)'
-                  : nrLoad !== undefined
-                    ? `Noise reduction: ${Math.round(nrLoad * 100)}% of a core`
-                    : 'Noise reduction'
-              }
-              onClick={() => update({ nr: { enabled: !r.params?.nr?.enabled, strength: r.params?.nr?.strength ?? 1, model: r.params?.nr?.model ?? 0 } as never })}
-            >
-              {nrStood ? 'NR ⚠' : 'NR'}
+      <span className="seg" role="radiogroup" aria-label="AGC">
+        {AGCS.map(([a, n]) => {
+          const on = (r.params?.agc?.speed ?? RxAgc.MEDIUM) === a;
+          return (
+            <button key={a} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => update({ agc: { speed: a, gainDb: r.params?.agc?.gainDb } as never })}>
+              {n}
             </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={r.params?.nr?.strength ?? 1}
-              disabled={!r.params?.nr?.enabled}
-              aria-label="Noise reduction strength"
-              title={`Strength ${Math.round((r.params?.nr?.strength ?? 1) * 100)}%`}
-              onChange={(e) => update({ nr: { enabled: true, strength: Number(e.target.value), model: r.params?.nr?.model ?? 0 } as never })}
-            />
-          </span>
-          <DecodeButton rx={r.receiverId} />
+          );
+        })}
+      </span>
+      <Blanker r={r} update={update} />
+      <Notches r={r} />
+      <Squelch r={r} snr={snr} update={update} />
+      <span className="nr">
+        <button
+          className={`btn ${r.params?.nr?.enabled ? 'on' : ''} ${nrStood ? 'warn' : ''}`}
+          aria-pressed={!!r.params?.nr?.enabled}
+          title={
+            nrStood
+              ? 'Noise reduction stood aside: this computer couldn’t keep up (turn it off and on to try again)'
+              : nrLoad !== undefined
+                ? `Noise reduction: ${Math.round(nrLoad * 100)}% of a core`
+                : 'Noise reduction'
+          }
+          onClick={() => update({ nr: { enabled: !r.params?.nr?.enabled, strength: r.params?.nr?.strength ?? 1, model: r.params?.nr?.model ?? 0 } as never })}
+        >
+          {nrStood ? 'NR ⚠' : 'NR'}
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.05}
+          value={r.params?.nr?.strength ?? 1}
+          disabled={!r.params?.nr?.enabled}
+          aria-label="Noise reduction strength"
+          title={`Strength ${Math.round((r.params?.nr?.strength ?? 1) * 100)}%`}
+          onChange={(e) => update({ nr: { enabled: true, strength: Number(e.target.value), model: r.params?.nr?.model ?? 0 } as never })}
+        />
+      </span>
+      <DecodeButton rx={r.receiverId} />
     </>
   ) : null;
   const audioPart = r ? (
     <>
-          <button className={`btn ${audioPanel ? 'on' : ''}`} aria-expanded={audioPanel} title="EQ, AGC settings, manual gain" onClick={() => setAudioPanel(!audioPanel)}>
-            Tone…
-          </button>
-          <DeviceSelect kind="output" label="Out" />
-          <label className="st">
-            <span className="st-l">Audio</span>
-            <select
-              value={codec}
-              onChange={(e) => {
-                const c = e.target.value as typeof codec;
-                set({ codec: c });
-                // (a receiver whose decoder wants lossless audio keeps it)
-                const decs = useStore.getState().decoders;
-                for (const id of ids) send({ case: 'audioSubscribe', value: { ...codecSub(codecFor(c, decs[id])), receiverId: id } } as never);
-              }}
-            >
-              <option value="opus">Opus</option>
-              <option value="pcm48">PCM 48 k</option>
-              <option value="pcm24">PCM 24 k</option>
-              <option value="pcm12">PCM 12 k</option>
-            </select>
-            {st && (
-              <span className="st-v dim">
-                {st.codec === Codec.OPUS ? `${st.opusBps / 1000} kb/s` : `${st.sampleRate / 1000} kHz`}
-                {audioOn && ` · ${Math.round(buffered * 1000)} ms`}
-              </span>
-            )}
-          </label>
-          <label className="st vol">
-            <span className="st-l">Vol</span>
-            <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Volume" />
-          </label>
-          {!audioOn && <span className="st-l warn-text">Click the spectrum to start audio</span>}
+      <button className={`btn ${audioPanel ? 'on' : ''}`} aria-expanded={audioPanel} title="EQ, AGC settings, manual gain" onClick={() => setAudioPanel(!audioPanel)}>
+        Tone…
+      </button>
+      <DeviceSelect kind="output" label="Out" />
+      <label className="st">
+        <span className="st-l">Audio</span>
+        <select
+          value={codec}
+          onChange={(e) => {
+            const c = e.target.value as typeof codec;
+            set({ codec: c });
+            // (a receiver whose decoder wants lossless audio keeps it)
+            const decs = useStore.getState().decoders;
+            for (const id of ids) send({ case: 'audioSubscribe', value: { ...codecSub(codecFor(c, decs[id])), receiverId: id } } as never);
+          }}
+        >
+          <option value="opus">Opus</option>
+          <option value="pcm48">PCM 48 k</option>
+          <option value="pcm24">PCM 24 k</option>
+          <option value="pcm12">PCM 12 k</option>
+        </select>
+        {st && (
+          <span className="st-v dim">
+            {st.codec === Codec.OPUS ? `${st.opusBps / 1000} kb/s` : `${st.sampleRate / 1000} kHz`}
+            {audioOn && ` · ${Math.round(buffered * 1000)} ms`}
+          </span>
+        )}
+      </label>
+      <label className="st vol">
+        <span className="st-l">Vol</span>
+        <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Volume" />
+      </label>
+      {!audioOn && <span className="st-l warn-text">Click the spectrum to start audio</span>}
     </>
   ) : null;
   const add = ids.length > 0 && ids.length < 16 && (
@@ -984,17 +980,16 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const tone = r && audioPanel && <RxAudioPanel p={r.params} update={update} rate={st?.sampleRate || 48000} id={r.receiverId} />;
   const cwDec = r && r.params?.cwDecode && (mode === Mode.CWU || mode === Mode.CWL) && <CwDecoded r={r} />;
   const remove = r && (
-    <button
-      className="btn"
-      onClick={() => send({ case: 'receiverDelete', value: { receiverId: r.receiverId } } as never)}
-      title={`Remove receiver ${V.letter(ids, r.receiverId)} (the active one)`}
-    >
+    <button className="btn" onClick={() => send({ case: 'receiverDelete', value: { receiverId: r.receiverId } } as never)} title={`Remove receiver ${V.letter(ids, r.receiverId)} (the active one)`}>
       Remove {V.letter(ids, r.receiverId)}
     </button>
   );
   if (docked)
     return (
       <>
+        <InPanel id="meter">
+          <MeterPanel />
+        </InPanel>
         <InPanel id="vfo">
           <section className="rxstrip rxp rxp-vfo" aria-label="VFO">
             <VfoPair ids={ids} sel={sel} />
@@ -1019,7 +1014,13 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
         <InPanel id="rxfilter">
           <RxFilterPanel />
         </InPanel>
-        <InPanel id="rxdsp">{dspPart && <section className="rxstrip rxp" aria-label="Receiver DSP">{dspPart}</section>}</InPanel>
+        <InPanel id="rxdsp">
+          {dspPart && (
+            <section className="rxstrip rxp" aria-label="Receiver DSP">
+              {dspPart}
+            </section>
+          )}
+        </InPanel>
         <InPanel id="rxaudio">
           {(audioPart || add) && (
             <section className="rxstrip rxp" aria-label="Receive audio">
@@ -1033,7 +1034,13 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
             </section>
           )}
         </InPanel>
-        <InPanel id="rxtone">{tone && <section className="rxstrip rxp" aria-label="Receive EQ and AGC">{tone}</section>}</InPanel>
+        <InPanel id="rxtone">
+          {tone && (
+            <section className="rxstrip rxp" aria-label="Receive EQ and AGC">
+              {tone}
+            </section>
+          )}
+        </InPanel>
       </>
     );
   return (

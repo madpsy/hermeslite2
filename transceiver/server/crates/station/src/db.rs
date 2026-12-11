@@ -128,9 +128,41 @@ impl Db {
              CREATE INDEX IF NOT EXISTS qso_log_call ON qso_log (call);
              CREATE TABLE IF NOT EXISTS lookup_cache (
                  source TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, data BLOB NOT NULL, at_ms INTEGER NOT NULL,
-                 PRIMARY KEY (source, key));",
+                 PRIMARY KEY (source, key));
+             CREATE TABLE IF NOT EXISTS log_services (
+                 book INTEGER NOT NULL REFERENCES logbooks(id) ON DELETE CASCADE, service TEXT NOT NULL,
+                 config TEXT NOT NULL DEFAULT '{}', held TEXT NOT NULL DEFAULT '',
+                 last_ok_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+                 PRIMARY KEY (book, service));
+             CREATE TABLE IF NOT EXISTS log_uploads (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 book INTEGER NOT NULL REFERENCES logbooks(id) ON DELETE CASCADE,
+                 qso INTEGER REFERENCES qso_log(id) ON DELETE CASCADE,
+                 service TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}',
+                 due_ms INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, rev INTEGER NOT NULL DEFAULT 0,
+                 error TEXT NOT NULL DEFAULT '', failed INTEGER NOT NULL DEFAULT 0, created_ms INTEGER NOT NULL);
+             CREATE UNIQUE INDEX IF NOT EXISTS log_uploads_send ON log_uploads (qso, service) WHERE kind = 'send';
+             CREATE TABLE IF NOT EXISTS log_accounts (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, callsign TEXT NOT NULL,
+                 label TEXT NOT NULL DEFAULT '', config TEXT NOT NULL DEFAULT '{}', held TEXT NOT NULL DEFAULT '',
+                 last_ok_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS log_uploads_due ON log_uploads (failed, due_ms);",
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        // (columns added since: to a database made before them)
+        Self::add_column(c, "qso_log", "sync", "TEXT NOT NULL DEFAULT '{}'")?;
+        crate::upload::migrate_accounts(c).map_err(|e| e.to_string())
+    }
+
+    fn add_column(c: &Connection, table: &str, column: &str, def: &str) -> Result<(), String> {
+        let has = c
+            .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))
+            .and_then(|mut s| s.exists([column]))
+            .map_err(|e| e.to_string())?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}")).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Where it is kept (the radios' caches go beside it).

@@ -256,7 +256,7 @@ body {
 .smeter-bar > i { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--text-3); }
 .smeter-s { font: 600 13px/16px var(--mono); color: var(--text-1); min-width: 6ch; }
 /* (readouts a fixed width, right-aligned: a value changing never moves what follows) */
-.smeter-dbm { width: 10ch; text-align: right; white-space: nowrap; flex: none; }
+.smeter-dbm { width: 11ch; text-align: right; white-space: nowrap; flex: none; }
 .smeter .snrv { width: 8ch; text-align: right; white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 .st-v.dim { color: var(--text-3); }
 .rxstrip select, .status select { font: 500 12px/16px var(--mono); color: var(--text-2); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 24px; padding: 0 4px; }
@@ -765,9 +765,54 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .cwdec-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; direction: rtl; text-align: left; font: 500 14px/20px var(--mono); color: var(--text-1); }
 .cwdec-wpm { min-width: 7ch; text-align: right; }
 /* Analog meters */
-.smeter.analog { cursor: pointer; }
-.smeter, .mtr-cn { cursor: pointer; }
-.smeter:focus-visible, .mtr-cn:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.smeter.opens, .mtr-cn { cursor: pointer; }
+.smeter.opens:focus-visible, .mtr-cn:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+
+/* The Meter panel's needle meter (MeterPanel.tsx): faces dark, lamp (lit from behind) and paper. */
+.meterp { display: flex; flex-direction: column; gap: 5px; }
+.mp { --mp-ink: var(--text-2); --mp-over: var(--tx); --mp-needle: var(--text-1); --mp-peak: var(--accent); --mp-band: var(--bg-1); --mp-read: var(--text-1);
+  border: 1px solid var(--line-2); border-radius: 4px; overflow: hidden; max-width: 560px; width: 100%; align-self: center;
+  background: radial-gradient(ellipse at 50% 130%, var(--bg-3), var(--bg-2) 70%); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45); }
+.mp.mp-lamp { --mp-ink: #2b1c06; --mp-over: #a3201a; --mp-needle: #160e04; --mp-peak: rgba(163, 32, 26, 0.75); --mp-band: #2a1b07; --mp-read: #ffcf6e;
+  background: radial-gradient(ellipse at 50% 115%, #fff0c2, #f0c46a 55%, #c08a34); }
+.mp.mp-paper { --mp-ink: #262626; --mp-over: #c62828; --mp-needle: #111; --mp-peak: rgba(21, 101, 192, 0.7); --mp-band: #2b2b2b; --mp-read: #f2f2f2;
+  background: linear-gradient(#fbfaf6, #ece8de); }
+.mp.keyed.warn { border-color: var(--warn); }
+.mp.keyed.alarm { border-color: var(--tx); }
+.mp svg { display: block; width: 100%; height: auto; }
+.mp-bg { fill: transparent; }
+.mp-arc { fill: none; stroke: var(--mp-ink); stroke-width: 1.6; }
+.mp-arc.over, .mp .over .mp-tick { stroke: var(--mp-over); }
+.mp-tick { stroke: var(--mp-ink); stroke-width: 1.3; }
+.mp-num { fill: var(--mp-ink); font: 600 10px var(--mono); }
+.mp .over .mp-num { fill: var(--mp-over); }
+.mp-name { fill: var(--mp-ink); font: 700 9px var(--sans); letter-spacing: 0.06em; }
+.mp-zone { fill: none; stroke-width: 5; opacity: 0.75; }
+.mp-zone.warn { stroke: var(--warn); }
+.mp-zone.alarm { stroke: var(--mp-over); }
+.mp-scale-s, .mp-scale-tx { transition: opacity 200ms; }
+.mp-scale-s.off, .mp-scale-tx.off { opacity: 0.32; }
+.mp-needle { transition: transform var(--mp-ms, 160ms) linear; }
+.mp-needle line { stroke: var(--mp-needle); stroke-width: 2; stroke-linecap: round; }
+.mp-needle.peak { transition: transform 60ms linear; }
+.mp-needle.peak line { stroke: var(--mp-peak); stroke-width: 1.4; }
+.mp.keyed .mp-needle:not(.peak) line { stroke: var(--mp-over); }
+.mp-band { fill: var(--mp-band); }
+.mp-read { fill: var(--mp-read); font: 600 12px var(--mono); }
+.mp-read.big { font-size: 16px; }
+.mp-read.dim { opacity: 0.75; font-size: 11px; }
+.mp-txlamp rect { fill: rgba(255, 255, 255, 0.08); stroke: rgba(255, 255, 255, 0.18); }
+.mp-txlamp text { fill: var(--mp-read); opacity: 0.6; font: 700 10px var(--sans); letter-spacing: 0.05em; }
+.mp-txlamp.on rect { fill: var(--tx); stroke: var(--tx); }
+.mp-txlamp.on text { fill: #fff; opacity: 1; }
+.mp-tx { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 4px; }
+.mp-chip { min-width: 0; overflow: hidden; display: flex; justify-content: space-between; gap: 4px; align-items: baseline; padding: 1px 5px; font-size: 11px; border: 1px solid var(--line-2); border-radius: 3px; background: var(--bg-2); color: var(--text-2); cursor: pointer; }
+.mp-chip .mtr-v { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.mp-chip.on { border-color: var(--accent); color: var(--text-1); }
+.mp-chip.warn .mtr-v { color: var(--warn); }
+.mp-chip.alarm .mtr-v { color: var(--tx); }
+.mp-more { min-height: 0; padding: 1px 5px; }
+.mp-opts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .am { display: block; overflow: hidden; background: var(--bg-2); border: 1px solid var(--line-1); border-radius: 2px; }
 .am-s { width: 168px; height: auto; }
 .am-cn { width: 100%; max-width: 300px; height: auto; }
@@ -1015,7 +1060,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .panel-btn:hover { color: var(--text-1); background: var(--bg-3); }
 .panel-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* The pin: on a side's first panel only; pinned, that panel stays at the top as the rest scroll under it (not one
-   taller than half the side: its pin is dimmed). The shadow above covers the side's padding strip. */
+   taller than two-thirds of the side: its pin is dimmed). The shadow above covers the side's padding strip. */
 .panel-pin { display: none; }
 .panel[data-first] .panel-pin { display: inline-flex; align-items: center; justify-content: center; }
 .panel-pin svg { transform: rotate(45deg); transition: transform 0.12s; }
@@ -1374,6 +1419,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .txl-head:hover b { color: var(--accent); }
 .txl-result { font: 400 11px/16px var(--sans); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .txl-result.cut { color: var(--tx); }
+.txh-advice { margin: 0 0 8px; padding: 5px 9px; border-left: 3px solid var(--warn); background: var(--bg-2); color: var(--text-1); font-size: 12px; }
+.txh-advice.bad { border-left-color: var(--tx); }
 .txl-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
 .txl-tile { display: flex; flex-direction: column; gap: 1px; padding: 5px 7px; background: var(--bg-2); border: 1px solid var(--line-1); border-radius: 3px; min-width: 0; }
 .txl-tile span { font: 400 10px/13px var(--sans); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1595,3 +1642,31 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .log-freq { display: flex; align-items: center; gap: 6px; }
 .log-freq .log-band { margin-left: 0; }
 .cwmem-exch { width: 7em; }
+/* the logbook's uploads */
+.log-uploads { width: min(860px, 96vw); max-height: 92vh; overflow-y: auto; }
+.log-up h3 { margin: 0; font: 600 13px/18px var(--sans); color: var(--text-1); }
+.log-up-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.log-up-state { font: 600 11px/16px var(--sans); padding: 0 6px; border-radius: 2px; border: 1px solid var(--line-2); color: var(--text-2); }
+.log-up-on { color: var(--ok); border-color: currentColor; }
+.log-up-stopped { color: var(--tx); border-color: currentColor; }
+.log-up-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 6px 0; }
+.log-up-fields .log-f input { width: 16em; }
+.log-up-fields .log-f input.numin { width: 5em; }
+.log-up-secret { display: flex; gap: 4px; align-items: center; }
+.log-up-fields .log-f select { min-width: 12em; }
+.log-up-account { border-left: 2px solid var(--line-2); padding: 2px 0 2px 12px; margin: 4px 0 8px; }
+.log-up-counts { flex-wrap: wrap; }
+.log-up-failed td { vertical-align: middle; }
+.log-up-err { white-space: normal; max-width: 22em; color: var(--text-2); }
+.log-up-marks { display: inline-flex; gap: 2px; }
+.log-up-mark { font: 600 10px/14px var(--mono); padding: 0 3px; border-radius: 2px; border: 1px solid currentColor; }
+.log-up-mark-sent { color: var(--ok); }
+.log-up-mark-pending { color: var(--text-3); }
+.log-up-mark-failed { color: var(--tx); }
+.log-up-mark-changed { color: var(--warn); cursor: pointer; }
+.log-up-mark-stopped { color: var(--tx); border-style: dashed; }
+.log-up-alert { display: flex; align-items: center; gap: 10px; padding: 6px 12px; color: var(--tx); border: 1px solid var(--tx); border-radius: 2px; margin: 6px 12px 0; font-size: 12px; }
+.log-up-alert span { flex: 1; }
+.log-btn-alert { border-color: var(--tx); }
+.log-btn-bang { margin-left: 4px; color: var(--tx); font-weight: 700; }
+.log-table td.dim { color: var(--text-3); }

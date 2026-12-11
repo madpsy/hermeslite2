@@ -56,7 +56,7 @@ pub mod api {
 
     type Q = Query<HashMap<String, String>>;
 
-    fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
+    pub(crate) fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
         if app.access.level(peer, h) < Level::Full {
             return Err(err(StatusCode::FORBIDDEN, "sign in to use the logbook"));
         }
@@ -66,7 +66,7 @@ pub mod api {
         Ok(())
     }
 
-    fn err(status: StatusCode, e: impl Into<String>) -> Response {
+    pub(crate) fn err(status: StatusCode, e: impl Into<String>) -> Response {
         (status, Json(serde_json::json!({ "error": e.into() }))).into_response()
     }
 
@@ -84,7 +84,7 @@ pub mod api {
 
     pub async fn books(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
         guard!(app, peer, h, false);
-        Json(serde_json::json!({ "books": app.log.db.logbooks(), "version": app.log.version(), "scp": crate::scp::info(&app.log.db) })).into_response()
+        Json(serde_json::json!({ "books": app.log.db.logbooks(), "version": app.log.version(), "scp": crate::scp::info(&app.log.db), "uploads": app.log.db.log_upload_problems() })).into_response()
     }
 
     pub async fn book_create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(b): Json<Logbook>) -> Response {
@@ -140,6 +140,9 @@ pub mod api {
         fields: Fields,
         /// (an edit) its updated_ms as the page read it: refused if it has changed since.
         if_updated: Option<i64>,
+        /// (a new QSO) the services the session logging it doesn't upload its QSOs to.
+        #[serde(default)]
+        uploads_off: Vec<String>,
     }
 
     /// A serial sent to another QSO in the book too: a warning to show (it went out already: logged all the same).
@@ -152,7 +155,7 @@ pub mod api {
     pub async fn qso_add(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(q): Json<QsoIn>) -> Response {
         guard!(app, peer, h, true);
         let Some(book) = q.book else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
-        match app.log.db.qso_add(book, &q.fields) {
+        match app.log.db.qso_add_from(book, &q.fields, &q.uploads_off) {
             Ok(r) => {
                 tracing::info!("logged {} in logbook {book}", r.fields.get("CALL").map(String::as_str).unwrap_or(""));
                 app.log.changed();

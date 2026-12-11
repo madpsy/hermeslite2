@@ -9,6 +9,7 @@
 
 use crate::adif::{self, Fields};
 use crate::db::{Db, now_ms};
+use crate::upload;
 use rusqlite::{OptionalExtension, params};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -36,6 +37,9 @@ pub struct QsoRow {
     pub fields: Fields,
     pub created_ms: i64,
     pub updated_ms: i64,
+    /// Its uploads, per service (`upload`: "sent", "changed", "pending", "failed"), for a page to show.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub up: serde_json::Map<String, serde_json::Value>,
 }
 
 /// One QSO in the index every page keeps to look calls up as they're typed: in all the logbooks.
@@ -57,6 +61,27 @@ pub struct Imported {
     /// Records that aren't QSOs: their number in the file (from 1) and why.
     pub invalid: Vec<(usize, String)>,
 }
+
+/// A QSO made as another callsign than the logbook's (its STATION_CALLSIGN): refused, so a logbook stays one
+/// callsign's (what it's uploaded as, among others). A logbook with no callsign of its own takes any.
+pub fn station_ok(b: &Logbook, f: &Fields) -> Result<(), String> {
+    // (and not a QSO with oneself: the call worked the station's own)
+    let call = f.get("CALL").map(|c| c.trim()).unwrap_or("");
+    let me = f.get("STATION_CALLSIGN").map(|c| c.trim()).filter(|c| !c.is_empty()).unwrap_or(b.station_call.trim());
+    if !call.is_empty() && call.eq_ignore_ascii_case(me) {
+        return Err(format!("{} is this station's own callsign: a QSO is with another station", call.to_ascii_uppercase()));
+    }
+    let mine = b.station_call.trim();
+    match f.get("STATION_CALLSIGN").map(|c| c.trim()) {
+        Some(c) if !mine.is_empty() && !c.eq_ignore_ascii_case(mine) => {
+            Err(format!("made as {}, and {} is {mine}'s logbook: log it into a logbook of {} (or change the station's callsign)", c.to_ascii_uppercase(), b.name, c.to_ascii_uppercase()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A QSO row's columns, as `Db::row` reads them.
+const ROW_COLS: &str = "id, book, fields, created_ms, updated_ms";
 
 /// A QSO saved on another page since this one read it.
 pub const CONFLICT: &str = "changed on another page since you opened it: look again and redo your change";
@@ -228,6 +253,11 @@ impl Db {
     /// A QSO logged into a book: its fields cleaned, the book's station, operator, locator and contest where it
     /// doesn't give them.
     pub fn qso_add(&self, book: i64, fields: &Fields) -> Result<QsoRow, String> {
+        self.qso_add_from(book, fields, &[])
+    }
+
+    /// The same, from a session that has switched some uploads off for its QSOs (`skip`: those services).
+    pub fn qso_add_from(&self, book: i64, fields: &Fields, skip: &[String]) -> Result<QsoRow, String> {
         let b = self.logbook(book).ok_or("no such logbook")?;
         let mut f = clean(fields)?;
         for (k, v) in [("STATION_CALLSIGN", &b.station_call), ("OPERATOR", &b.operator), ("MY_GRIDSQUARE", &b.my_grid), ("CONTEST_ID", &b.contest)] {
@@ -235,42 +265,68 @@ impl Db {
                 f.insert(k.into(), v.clone());
             }
         }
+        // (the uploader's own fields aren't a page's to set)
+        f.retain(|k, _| !upload::owned(k));
+        station_ok(&b, &f)?;
         let q = adif::qso(&f)?;
         let now = now_ms();
-        let c = self.c.lock();
+        let mut c = self.c.lock();
+        let t = c.transaction().map_err(|e| e.to_string())?;
         // (the book deleted on another page since: the foreign key refuses it)
-        c.execute(
+        t.execute(
             "INSERT INTO qso_log (book, call, start_ms, end_ms, freq_hz, band, mode, fields, created_ms, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![book, q.call, q.start_ms, q.end_ms, q.freq_hz, q.band, q.mode, serde_json::to_string(&f).unwrap_or_default(), now],
         )
         .map_err(|e| if e.to_string().contains("FOREIGN KEY") { "no such logbook (deleted on another page?)".to_string() } else { e.to_string() })?;
-        Ok(QsoRow { id: c.last_insert_rowid(), book, fields: f, created_ms: now, updated_ms: now })
+        let id = t.last_insert_rowid();
+        upload::on_add(&t, book, id, skip, now).map_err(|e| e.to_string())?;
+        t.commit().map_err(|e| e.to_string())?;
+        let up = Db::uploads_of(&c, &[id], &[Default::default()]).pop().unwrap_or_default();
+        Ok(QsoRow { id, book, fields: f, created_ms: now, updated_ms: now, up })
     }
 
     /// A QSO's fields replaced (all of them: what's left out goes), or it moved to another book. `expect`: its
     /// `updated_ms` as the page read it: if it has changed since (another page saved it), nothing is written
     /// (CONFLICT), so no one's edit is lost. Read and written under one lock.
     pub fn qso_update(&self, id: i64, book: Option<i64>, fields: &Fields, expect: Option<i64>) -> Result<QsoRow, String> {
-        let f = clean(fields)?;
+        let mut f = clean(fields)?;
         let q = adif::qso(&f)?;
-        let c = self.c.lock();
-        let old = c
-            .query_row("SELECT id, book, fields, created_ms, updated_ms FROM qso_log WHERE id = ?1", [id], Self::row)
+        // (into the logbook it's in, or moved to: its callsign)
+        let into = match book {
+            Some(b) => Some(self.logbook(b).ok_or("no such logbook")?),
+            None => self.qso(id).and_then(|r| self.logbook(r.book)),
+        };
+        if let Some(b) = &into {
+            station_ok(b, &f)?;
+        }
+        let mut c = self.c.lock();
+        let t = c.transaction().map_err(|e| e.to_string())?;
+        let (old, sync) = t
+            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or("no such QSO (deleted on another page?)")?;
         if expect.is_some_and(|e| e != old.updated_ms) {
             return Err(CONFLICT.into());
         }
+        // (the uploader's fields as it set them, whatever the page's copy says)
+        f.retain(|k, _| !upload::owned(k));
+        for (k, v) in old.fields.iter().filter(|(k, _)| upload::owned(k)) {
+            f.insert(k.clone(), v.clone());
+        }
+        let mut sync: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&sync).unwrap_or_default();
         let book = book.unwrap_or(old.book);
         // (each save a later revision, two in one ms too)
         let now = now_ms().max(old.updated_ms + 1);
-        c.execute(
-            "UPDATE qso_log SET book = ?2, call = ?3, start_ms = ?4, end_ms = ?5, freq_hz = ?6, band = ?7, mode = ?8, fields = ?9, updated_ms = ?10 WHERE id = ?1",
-            params![id, book, q.call, q.start_ms, q.end_ms, q.freq_hz, q.band, q.mode, serde_json::to_string(&f).unwrap_or_default(), now],
+        upload::on_update(&t, book, id, &old.fields, &mut f, &mut sync, now).map_err(|e| e.to_string())?;
+        t.execute(
+            "UPDATE qso_log SET book = ?2, call = ?3, start_ms = ?4, end_ms = ?5, freq_hz = ?6, band = ?7, mode = ?8, fields = ?9, updated_ms = ?10, sync = ?11 WHERE id = ?1",
+            params![id, book, q.call, q.start_ms, q.end_ms, q.freq_hz, q.band, q.mode, serde_json::to_string(&f).unwrap_or_default(), now, serde_json::Value::Object(sync.clone()).to_string()],
         )
         .map_err(|e| if e.to_string().contains("FOREIGN KEY") { "no such logbook".to_string() } else { e.to_string() })?;
-        Ok(QsoRow { id, book, fields: f, created_ms: old.created_ms, updated_ms: now })
+        t.commit().map_err(|e| e.to_string())?;
+        let up = Db::uploads_of(&c, &[id], &[sync]).pop().unwrap_or_default();
+        Ok(QsoRow { id, book, fields: f, created_ms: old.created_ms, updated_ms: now, up })
     }
 
     /// Other QSOs in a book sent the same serial (STX): their calls (a warning: it went out on the air already).
@@ -283,19 +339,52 @@ impl Db {
         Self::report("checking a serial", r).unwrap_or_default()
     }
 
+    /// A QSO deleted: and from the services it was sent to that delete (`upload`), in one transaction.
     pub fn qso_delete(&self, id: i64) -> Result<(), String> {
-        let n = self.c.lock().execute("DELETE FROM qso_log WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
-        if n == 0 { Err("no such QSO".into()) } else { Ok(()) }
+        let mut c = self.c.lock();
+        let t = c.transaction().map_err(|e| e.to_string())?;
+        let (old, sync) = t
+            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or("no such QSO")?;
+        let sync: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&sync).unwrap_or_default();
+        upload::on_delete(&t, old.book, &old.fields, &sync, now_ms()).map_err(|e| e.to_string())?;
+        t.execute("DELETE FROM qso_log WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        t.commit().map_err(|e| e.to_string())
     }
 
     fn row(r: &rusqlite::Row) -> rusqlite::Result<QsoRow> {
         let f: String = r.get(2)?;
-        Ok(QsoRow { id: r.get(0)?, book: r.get(1)?, fields: serde_json::from_str(&f).unwrap_or_default(), created_ms: r.get(3)?, updated_ms: r.get(4)? })
+        Ok(QsoRow {
+            id: r.get(0)?,
+            book: r.get(1)?,
+            fields: serde_json::from_str(&f).unwrap_or_default(),
+            created_ms: r.get(3)?,
+            updated_ms: r.get(4)?,
+            up: Default::default(),
+        })
+    }
+
+    /// Rows with their sync column (after ROW_COLS), their uploads filled in.
+    fn with_uploads(c: &rusqlite::Connection, rows: Vec<(QsoRow, String)>) -> Vec<QsoRow> {
+        let ids: Vec<i64> = rows.iter().map(|(r, _)| r.id).collect();
+        let syncs: Vec<serde_json::Map<String, serde_json::Value>> = rows.iter().map(|(_, s)| serde_json::from_str(s).unwrap_or_default()).collect();
+        let ups = Db::uploads_of(c, &ids, &syncs);
+        rows.into_iter().zip(ups).map(|((mut r, _), up)| {
+            r.up = up;
+            r
+        }).collect()
     }
 
     pub fn qso(&self, id: i64) -> Option<QsoRow> {
         let c = self.c.lock();
-        Self::report("reading a QSO", c.query_row("SELECT id, book, fields, created_ms, updated_ms FROM qso_log WHERE id = ?1", [id], Self::row).optional()).flatten()
+        let r = Self::report(
+            "reading a QSO",
+            c.query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?))).optional(),
+        )
+        .flatten()?;
+        Self::with_uploads(&c, vec![r]).pop()
     }
 
     /// A book's QSOs, latest first: those matching `search` (in the call, or any field: a name, a note, an
@@ -306,14 +395,16 @@ impl Db {
         let (bt, bid) = before.unwrap_or((i64::MAX, i64::MAX));
         let r = (|| {
             let mut s = c.prepare(
-                "SELECT id, book, fields, created_ms, updated_ms FROM qso_log
+                "SELECT id, book, fields, created_ms, updated_ms, sync FROM qso_log
                  WHERE book = ?1 AND (?2 = '%%' OR call LIKE ?2 ESCAPE '\\' OR fields LIKE ?2 ESCAPE '\\')
                    AND (start_ms < ?3 OR (start_ms = ?3 AND id < ?4))
                  ORDER BY start_ms DESC, id DESC LIMIT ?5",
             )?;
-            s.query_map(params![book, like, bt, bid, limit.clamp(1, 5000) as i64], Self::row)?.collect::<rusqlite::Result<Vec<_>>>()
+            s.query_map(params![book, like, bt, bid, limit.clamp(1, 5000) as i64], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
         })();
-        Self::report("reading QSOs", r).unwrap_or_default()
+        let rows = Self::report("reading QSOs", r).unwrap_or_default();
+        Self::with_uploads(&c, rows)
     }
 
     /// Every QSO of a book, oldest first, as its fields: for an export.
@@ -340,9 +431,7 @@ impl Db {
     /// Records from an ADIF file added to a book as they are (every field kept; nothing of the book's added):
     /// those already in it skipped, those that aren't QSOs counted with why. In one transaction.
     pub fn qso_import(&self, book: i64, records: &[Fields]) -> Result<Imported, String> {
-        if self.logbook(book).is_none() {
-            return Err("no such logbook".into());
-        }
+        let Some(lb) = self.logbook(book) else { return Err("no such logbook".into()) };
         let mut out = Imported::default();
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
@@ -367,7 +456,7 @@ impl Db {
                         continue;
                     }
                 };
-                let q = match adif::qso(&f) {
+                let q = match station_ok(&lb, &f).and_then(|_| adif::qso(&f)) {
                     Ok(q) => q,
                     Err(e) => {
                         out.invalid.push((i + 1, e));
@@ -409,6 +498,42 @@ mod tests {
     }
 
     #[test]
+    fn a_logbook_takes_only_its_own_callsigns_qsos() {
+        let d = db("calls");
+        let b = d.logbook_create(&book("Main", "mm3ndh", "")).unwrap();
+        let any = d.logbook_create(&book("Anyone", "", "")).unwrap();
+        let q = |station: &str| {
+            let mut x = f(&[("CALL", "G4ABC"), ("QSO_DATE", "20261211"), ("TIME_ON", "1500"), ("BAND", "20m"), ("MODE", "CW")]);
+            if !station.is_empty() {
+                x.insert("STATION_CALLSIGN".into(), station.into());
+            }
+            x
+        };
+        let e = d.qso_add(b, &q("K1ABC")).unwrap_err();
+        assert!(e.contains("K1ABC") && e.contains("MM3NDH"), "{e}");
+        let ok = d.qso_add(b, &q("mm3ndh")).unwrap();
+        assert_eq!(d.qso_add(b, &q("")).unwrap().fields.get("STATION_CALLSIGN").map(String::as_str), Some("MM3NDH"), "none given: the logbook's");
+        assert!(d.qso_add(any, &q("K1ABC")).is_ok(), "a logbook with no callsign takes any");
+        // an edit to another call, or a move into another call's logbook: refused
+        assert!(d.qso_update(ok.id, None, &q("GM9PSY"), None).is_err());
+        let other = d.qso_add(any, &q("K1ABC")).unwrap();
+        assert!(d.qso_update(other.id, Some(b), &other.fields, None).is_err());
+        // a QSO with oneself: refused (as the station's callsign, or the logbook's when it gives none)
+        let mut me = q("MM3NDH");
+        me.insert("CALL".into(), "mm3ndh".into());
+        assert!(d.qso_add(b, &me).unwrap_err().contains("own callsign"));
+        me.remove("STATION_CALLSIGN");
+        assert!(d.qso_add(b, &me).is_err());
+        let mut other_me = q("K1ABC");
+        other_me.insert("CALL".into(), "K1ABC".into());
+        assert!(d.qso_add(any, &other_me).is_err());
+        // an import: another call's records refused, said why
+        let r = d.qso_import(b, &[q("K1ABC"), { let mut x = q("MM3NDH"); x.insert("TIME_ON".into(), "1600".into()); x }]).unwrap();
+        assert_eq!((r.added, r.invalid.len()), (1, 1));
+        assert!(r.invalid[0].1.contains("K1ABC"));
+    }
+
+    #[test]
     fn logbooks_made_renamed_and_deleted_only_by_name() {
         let d = db("books");
         let a = d.logbook_create(&book("Main", "m9psy", "")).unwrap();
@@ -447,9 +572,10 @@ mod tests {
         assert_eq!(r.fields.get("NOTES").unwrap(), "line\nline 2");
         assert_eq!(r.fields.get("APP_N1MM_POINTS").unwrap(), "3");
         assert!(!r.fields.contains_key("NAME"), "empty fields dropped");
-        // its own station wins over the book's
-        let r2 = d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("STATION_CALLSIGN", "GM9PSY/P")])).unwrap();
-        assert_eq!(r2.fields.get("STATION_CALLSIGN").unwrap(), "GM9PSY/P");
+        // made as another callsign (a portable one is another too): not this logbook's
+        assert!(d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("STATION_CALLSIGN", "GM9PSY/P")])).is_err());
+        let r2 = d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("STATION_CALLSIGN", "gm9psy")])).unwrap();
+        assert_eq!(r2.fields.get("STATION_CALLSIGN").unwrap(), "GM9PSY");
         assert!(d.qso_add(b, &f(&[("CALL", "K1ABC")])).is_err(), "no time");
         assert!(d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("BAD NAME", "x")])).is_err());
         assert!(d.qso_add(999, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010")])).is_err());
