@@ -9,8 +9,13 @@
 // after the first step -> RF: the first sample. Scheduled bursts: the chain restarts D_ALIGN clocks early so that the
 // FIR takes the first sample at the start tick exactly. Key-up: the last sample, then the hold, T/R off,
 // ptt_out_delay, RX code and LNA gain back.
-// A ramp (256 samples, 5.3 ms) ends a burst that cannot finish normally: underrun, abort, TX no longer allowed, the
-// watchdog, the key-down limit, over-temperature, the TX inhibit input, reflected power over the trip.
+// A ramp (256 samples, 5.3 ms) ends a burst that cannot finish normally: abort, TX no longer allowed, the watchdog,
+// the key-down limit, over-temperature, the TX inhibit input, reflected power over the trip.
+// An underrun (the ring empty before the burst's end: the host held up) doesn't end it: the last sample is held and
+// faded out (the same 256-sample ramp; a CW burst's key goes up), keyed still, and the samples fade back in when
+// they come, from where the reader stopped (the host moves its timeline by the time the ring was empty). Fault bit 0
+// records it. Empty for STARVE_MS (a host whose sending stopped while its keepalives go on, which the watchdog
+// doesn't see) ends the burst with the ramp, as an underrun did before.
 //
 // CW (as stock radio.v): an envelope goes straight into the mixer (the FIR and CIC bypassed), I only; its position
 // `lev` rises and falls 1 per clock to 0x4d800 (4.13 ms ramps), its level is a raised cosine of it (stock: linear,
@@ -31,7 +36,8 @@ module ko_tx #(
     parameter [15:0] D_ALIGN = 16'd1742,    // the chain restart's lead on the start tick
     parameter [31:0] L_ON    = 32'd30000,   // key-on tick = the first nonzero FIR take + L_ON
     parameter [31:0] L_OFF   = 32'd168000,  // key-off tick = the last nonzero FIR take + L_OFF
-    parameter [7:0]  L_CWOFF = 8'd64        // CW: key-on = the envelope's first nonzero clock, key-off its last + this
+    parameter [7:0]  L_CWOFF = 8'd64,       // CW: key-on = the envelope's first nonzero clock, key-off its last + this
+    parameter [7:0]  STARVE_MS = 8'd200     // an underrun rides through this long, then ends the burst
 ) (
     input  wire        clk,
     input  wire [47:0] ticks,
@@ -275,6 +281,8 @@ module ko_tx #(
     reg signed [15:0] ni = 0, nq = 0, si = 0, sq = 0;
     reg [8:0]  g = 9'd256;                  // gain, /256
     reg        ramp = 1'b0;                 // ramping down
+    reg        starve = 1'b0;               // the ring ran empty (underrun): fading out, or out, until samples come
+    reg  [7:0] sms = 8'd0;                  // ms it has been empty
     reg signed [25:0] m = 0;
     reg [15:0] clr_to = 16'd0;              // skip-clear target
     reg        clring = 1'b0;
@@ -344,6 +352,10 @@ module ko_tx #(
         if (allow_cmd) allowed <= cmd_data[0];
         else if (allowed && wdc >= wd_ms) begin allowed <= 1'b0; flt[4] <= 1'b1; end
 
+        // ---- how long the ring has been empty
+        if (!starve) sms <= 8'd0;
+        else if (ms && sms != 8'hff) sms <= sms + 8'd1;
+
         // ---- key-down limit, reflected power
         // (two sweeps in a row, 4 to 8 ms: one corrupt sweep that passed ko_slowadc's checks can't trip it)
         if (e_ad) rv <= (revpwr > rtrip) ? (rv_trip ? rv : rv + 2'd1) : 2'd0;
@@ -392,12 +404,14 @@ module ko_tx #(
                 end else if (a_end && rpos == a_pe) begin
                     si <= 16'sd0; sq <= 16'sd0; bk_n <= 1'b0; f_ph <= 3'd4;  // the burst is over
                 end else if (have) begin
-                    ra <= rpos[10:0]; f_ph <= 3'd2;
+                    ra <= rpos[10:0]; f_ph <= 3'd2; starve <= 1'b0;
                     if (stop) ramp <= 1'b1;
                 end else begin
-                    f_ph <= 3'd4;                                  // underrun: hold the last (si, sq), ramp
+                    // underrun: hold the last (si, sq) and fade out (the gain); a CW burst's key up; keyed still
+                    f_ph <= 3'd4; bk_n <= 1'b0;
                     if (!ramp) flt[0] <= 1'b1;
-                    ramp <= 1'b1;
+                    starve <= 1'b1;
+                    if (stop || sms >= STARVE_MS) ramp <= 1'b1;
                 end
             end
             3'd2: f_ph <= 3'd3;                 // the ring's output is registered now
@@ -424,7 +438,7 @@ module ko_tx #(
             end
 
             S_IDLE: begin
-                g <= 9'd256; ramp <= 1'b0; tun <= 1'b0; seqd <= 1'b0;
+                g <= 9'd256; ramp <= 1'b0; starve <= 1'b0; tun <= 1'b0; seqd <= 1'b0;
                 if (!allowed) st <= S_OFF;
                 else if (p_rdy && !clring) begin
                     // take the waiting burst
@@ -444,6 +458,11 @@ module ko_tx #(
                 end else if (tune && !t_off && !stop) begin
                     tun <= 1'b1; a_fmt <= 1'b0; g <= 9'd0; st <= S_SEQ; sq_ph <= 1'b0; tms <= 16'd0;
                     oc_tx <= 1'b1; tx_en <= 1'b1;
+                end else if (!clring && rpos != hw) begin
+                    // no burst, yet samples in the ring: a burst's that ended here before the host stopped sending
+                    // (an underrun of STARVE_MS, a trip): cleared as they come, so they don't fill the ring against
+                    // the next burst (a burst's START comes a datagram before its samples move hw)
+                    clr_to <= hw; clring <= 1'b1;
                 end
             end
 
@@ -537,10 +556,15 @@ module ko_tx #(
                     if (qms) khg <= khg - 12'd1;
                 end
             end else begin
-                // tune: ramp up; anything ending: the ramp down, then the end
+                // tune: ramp up; anything ending: the ramp down, then the end; an underrun: down, then up when
+                // samples come again
                 if (tun && !ramp && g != 9'd256 && fir_req) g <= g + 9'd1;
                 if (ramp && fir_req) begin
                     if (g != 9'd0) g <= g - 9'd1;
+                end
+                if (!tun && !ramp && fir_req) begin
+                    if (starve) begin if (g != 9'd0) g <= g - 9'd1; end
+                    else if (g != 9'd256) g <= g + 9'd1;
                 end
                 if (ramp && (a_fmt ? lev == 19'd0 : g == 9'd0) && f_ph == 3'd0) begin
                     if (stop) begin
@@ -558,7 +582,7 @@ module ko_tx #(
             end
 
             S_END: begin
-                tun <= 1'b0; kj <= 1'b0; ramp <= 1'b0; g <= 9'd256;
+                tun <= 1'b0; kj <= 1'b0; ramp <= 1'b0; starve <= 1'b0; g <= 9'd256;
                 if (!en_ph) begin
                     if (p_rdy && !stop && !clring && (!p_sched || pd[47:22] == 26'd0)) begin
                         // the next burst: T/R still on

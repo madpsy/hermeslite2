@@ -50,8 +50,9 @@ Protection doesn't depend on the host:
 
 - TX is off at power-up;
 - a watchdog ramps down if the host goes quiet;
-- underrun, reflected power, over-temperature, the TX inhibit input, a key-down limit and an ATU fail all ramp
-  down and latch a fault.
+- reflected power, over-temperature, the TX inhibit input, a key-down limit, an ATU fail and an underrun lasting
+  200 ms all ramp down and latch a fault. A shorter underrun (the host held up for a moment, as a busy computer
+  can be) fades the signal out and back in without unkeying.
 
 ## Results on hardware
 
@@ -71,10 +72,10 @@ On an HL2 into a dummy load, from a Mac over gigabit Ethernet:
 
 | | `hl2b5up_kotx` |
 |---|---|
-| Logic elements | 21,536 / 22,320 (96 %) |
+| Logic elements | 21,645 / 22,320 (97 %) |
 | M9K | 64 / 66 |
 | 9-bit multipliers | 87 / 132 |
-| Worst setup slack (slow 85 °C) | +0.231 ns (fitter seed 2) |
+| Worst setup slack (slow 85 °C) | +0.211 ns (fitter seed 5) |
 | `clock_txoutputfast` | −0.257 ns, as stock (the RGMII output constraint) |
 
 The chip is nearly full, so timing depends on the fitter seed. After any change, build seeds 1–7 and pin one that

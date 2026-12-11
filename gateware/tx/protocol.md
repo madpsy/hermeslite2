@@ -115,7 +115,13 @@ Rules:
 - A datagram whose index is ahead of the next expected: the gap is filled with zero samples, fault "gap". Behind:
   dropped, counted late.
 - Last flag: after that datagram's last sample, the hold, T/R off, `ptt_out_delay`, the RX code.
-- Underrun before the last flag: ramp down (~5 ms), unkey, fault "underrun".
+- Underrun before the last flag (the ring empty: the host was held up): the last sample is held and faded out
+  (~5 ms; a CW burst's key goes up), the radio stays keyed, and the samples fade back in (~5 ms) when they come,
+  from where the reader stopped: everything after is late by the time the ring was empty, and a host keeping a
+  timeline moves it by that much (sending what it missed would overfill the ring). Fault "underrun" latches. Empty
+  for 200 ms: ramp down, unkey, as a stop.
+- Samples of a burst the radio has ended itself (an underrun of 200 ms, a trip) that still come are dropped from
+  the ring as they arrive, until the host aborts the burst or starts another.
 - Abort (bit 4; nsamples may be 0): ramp down, unkey, whatever is queued.
 - Key bit clear in a datagram of a running burst: treated as abort.
 
@@ -204,8 +210,9 @@ Relays never switch with RF present; an RX-code change while keyed waits for key
 
 - TX not allowed at power-up; watchdog (`0x36`): no packet from the host (keepalive or `HLT1`) for that long →
   TX not allowed, ramped unkey.
-- Underrun, abort, maximum key-down, over-temperature (also with band volts), reflected power over the trip, the
-  TX inhibit input, an ATU fail: ramped unkey, fault latched. A stop while a burst waits or sequences (before RF)
+- Abort, maximum key-down, over-temperature (also with band volts), reflected power over the trip, the TX
+  inhibit input, an ATU fail, an underrun lasting 200 ms: ramped unkey, fault latched. A shorter underrun fades out
+  and back in, keyed (see `HLT1`'s rules), fault latched. A stop while a burst waits or sequences (before RF)
   drops it and latches its reason too; TX stays allowed, so a host must watch the faults, not only `0x34` [0].
 - Reflected power trips on two slow-ADC sweeps in a row over `0x36`'s trip (4 to 8 ms). A sweep is used only if the
   MAX11613 acknowledged it, its channels aren't all near full scale, and its temperature is one a working board can
