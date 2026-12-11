@@ -66,9 +66,13 @@ export class TxSocket {
     ws.onclose = () => {
       this.h.onState(false);
       this.ws = null;
+      // (the retry takes the session as it is then, and none is opened over one already there: after a server
+      // restart /ws/rx's welcome brings a new session, and connects with it, while this retry may still be pending;
+      // a retry holding the old one would put it back, and every hello after would be refused)
       if (!this.stopped && this.session) {
-        const s = this.session;
-        setTimeout(() => !this.stopped && this.connect(s), this.retry);
+        setTimeout(() => {
+          if (!this.stopped && !this.ws && this.session) this.connect(this.session);
+        }, this.retry);
         this.retry = Math.min(this.retry * 2, 5000);
       }
     };
