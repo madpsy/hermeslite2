@@ -36,6 +36,7 @@ opus = "0.4"
 rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"
 ureq = "3"
+sha2 = "0.11"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

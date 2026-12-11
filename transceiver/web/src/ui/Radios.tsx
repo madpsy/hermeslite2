@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { QrzAccount } from './Qrz';
+import { Gateware } from './Gateware';
+import * as FW from '../engine/firmware';
 import { StationChip } from './Station';
 import { notify, useStore } from '../store';
 import * as cal from '../engine/calib';
@@ -179,11 +181,16 @@ function Calibrate({ r }: { r: RadioInfo }) {
         });
       } else {
         const g = parseFloat(gen);
-        if (!Number.isFinite(g)) return setRun({ kind, left: 0, result: 'Type the generator\'s level (dBm) first' });
+        if (!Number.isFinite(g)) return setRun({ kind, left: 0, result: "Type the generator's level (dBm) first" });
         if (sm.count < secs * 5) return setRun({ kind, left: 0, result: 'No reading: is the receiver on the generator?' });
         const m = sm.median();
         const next = cal.trimFrom(t0db, m, g);
-        setRun({ kind, left: 0, result: `Read ${m.toFixed(1)} dBm (±${sm.spread().toFixed(1)}) for ${g} dBm: trim ${next >= 0 ? '+' : ''}${next.toFixed(1)} dB`, apply: () => put(p0, +next.toFixed(1)) });
+        setRun({
+          kind,
+          left: 0,
+          result: `Read ${m.toFixed(1)} dBm (±${sm.spread().toFixed(1)}) for ${g} dBm: trim ${next >= 0 ? '+' : ''}${next.toFixed(1)} dB`,
+          apply: () => put(p0, +next.toFixed(1)),
+        });
       }
     }, 200);
     setRun({ kind, left: secs });
@@ -312,7 +319,9 @@ function OcPins({ r }: { r: RadioInfo }) {
           const auto = oc.workedOut(board, rxFilter, band, manual);
           return (
             <div className="oc-row" role="row" key={band}>
-              <span className="oc-band" role="cell">{band === oc.GENERAL ? 'other' : band}</span>
+              <span className="oc-band" role="cell">
+                {band === oc.GENERAL ? 'other' : band}
+              </span>
               <span role="cell">{pins(band, 'rx', own.rx, auto.rx)}</span>
               <span role="cell">{auto.tx === null && own.tx < 0 ? <span className="dim oc-none">no TX filter</span> : pins(band, 'tx', own.tx, auto.tx)}</span>
               {io && (
@@ -335,7 +344,12 @@ function OcPins({ r }: { r: RadioInfo }) {
               )}
               <span role="cell">
                 {(own.rx >= 0 || own.tx >= 0 || own.antRx > 0 || own.antTx > 0) && (
-                  <button className="btn oc-reset" title="Back to the worked-out pins" aria-label={`${band}: back to the worked-out pins`} onClick={() => put(board, rxFilter, oc.withBand(list, band, { rx: -1, tx: -1, antRx: 0, antTx: 0 }))}>
+                  <button
+                    className="btn oc-reset"
+                    title="Back to the worked-out pins"
+                    aria-label={`${band}: back to the worked-out pins`}
+                    onClick={() => put(board, rxFilter, oc.withBand(list, band, { rx: -1, tx: -1, antRx: 0, antTx: 0 }))}
+                  >
                     ↺
                   </button>
                 )}
@@ -524,7 +538,11 @@ function PowerCal({ r }: { r: RadioInfo }) {
           Apply to the meter
         </button>
       </div>
-      {note && <div className="calib-row" role="status">{note}</div>}
+      {note && (
+        <div className="calib-row" role="status">
+          {note}
+        </div>
+      )}
       <div className="oc-grid pcal-grid" role="table" aria-label="Power calibration by band">
         <div className="oc-head" role="row">
           <span role="columnheader">Band</span>
@@ -534,7 +552,9 @@ function PowerCal({ r }: { r: RadioInfo }) {
         </div>
         {[...oc.BANDS.map((b) => b[0]), oc.GENERAL].map((b) => (
           <div className={`oc-row ${b === band ? 'here' : ''}`} role="row" key={b}>
-            <span className="oc-band" role="cell">{b === oc.GENERAL ? 'other' : b}</span>
+            <span className="oc-band" role="cell">
+              {b === oc.GENERAL ? 'other' : b}
+            </span>
             <span role="cell">{field(b, 'meter')}</span>
             <span role="cell">{field(b, 'drive')}</span>
             <span />
@@ -542,8 +562,8 @@ function PowerCal({ r }: { r: RadioInfo }) {
         ))}
       </div>
       <div className="calib-row dim">
-        Meter: added to what the standard curve reads (forward and reflected; the power limit and the reflected trip
-        follow it). Drive: taken off this band’s drive, to even the bands out. Not used under a transverter.
+        Meter: added to what the standard curve reads (forward and reflected; the power limit and the reflected trip follow it). Drive: taken off this band’s drive, to even the bands out. Not used
+        under a transverter.
       </div>
     </div>
   );
@@ -620,7 +640,13 @@ function Limits({ r }: { r: RadioInfo }) {
               return (
                 <label key={l.key} title={`${l.title} (${l.min}–${l.max} ${l.unit})`} className={ok ? '' : 'bad'}>
                   <span>{l.label}</span>
-                  <input value={v[l.key]} inputMode="decimal" aria-label={`${g}: ${l.label}, ${l.unit}`} onChange={(e) => setV({ ...v, [l.key]: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && changed && !bad && save()} />
+                  <input
+                    value={v[l.key]}
+                    inputMode="decimal"
+                    aria-label={`${g}: ${l.label}, ${l.unit}`}
+                    onChange={(e) => setV({ ...v, [l.key]: e.target.value })}
+                    onKeyDown={(e) => e.key === 'Enter' && changed && !bad && save()}
+                  />
                   <em>{l.unit}</em>
                 </label>
               );
@@ -629,7 +655,13 @@ function Limits({ r }: { r: RadioInfo }) {
         ))}
       </div>
       <div className="limits-foot">
-        {bad ? <span className="warn">{bad.group}, {bad.label.toLowerCase()}: {bad.min}–{bad.max} {bad.unit}</span> : <span className="dim">Applied at once, even while transmitting.</span>}
+        {bad ? (
+          <span className="warn">
+            {bad.group}, {bad.label.toLowerCase()}: {bad.min}–{bad.max} {bad.unit}
+          </span>
+        ) : (
+          <span className="dim">Applied at once, even while transmitting.</span>
+        )}
         <button className="btn" disabled={!changed} onClick={() => setV(JSON.parse(key) as Record<string, string>)}>
           Undo
         </button>
@@ -689,7 +721,12 @@ function StealRadio({ r }: { r: RadioInfo }) {
 function AddRadio() {
   const send = useStore((s) => s.send);
   const [addr, setAddr] = useState('');
-  const ok = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(addr.trim()) && addr.trim().split('.').every((p) => +p <= 255);
+  const ok =
+    /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(addr.trim()) &&
+    addr
+      .trim()
+      .split('.')
+      .every((p) => +p <= 255);
   return (
     <form
       className="picker-section"
@@ -751,7 +788,14 @@ function RemoteAccess() {
             if (next.trim().length >= 8) put(next.trim());
           }}
         >
-          <input type={show ? 'text' : 'password'} autoComplete="new-password" value={next} placeholder={pw.set ? 'A new password' : 'A password (8 or more characters)'} aria-label="Remote access password" onChange={(e) => setNext(e.target.value)} />
+          <input
+            type={show ? 'text' : 'password'}
+            autoComplete="new-password"
+            value={next}
+            placeholder={pw.set ? 'A new password' : 'A password (8 or more characters)'}
+            aria-label="Remote access password"
+            onChange={(e) => setNext(e.target.value)}
+          />
           <button className="btn" type="button" onClick={() => setShow(!show)} aria-pressed={show}>
             {show ? 'Hide' : 'Show'}
           </button>
@@ -796,10 +840,34 @@ function Amp({ r }: { r: RadioInfo }) {
         onBlur={commit}
         onKeyDown={(e) => e.key === 'Enter' && commit()}
       />
-      <span className="dim">
-        dB{ok ? ` (×${(10 ** (g / 10)).toFixed(1)}: the HL2's 5 W in, about ${Math.round(5 * 10 ** (g / 10))} W out)` : ' (0.1–30)'}
-      </span>
+      <span className="dim">dB{ok ? ` (×${(10 ** (g / 10)).toFixed(1)}: the HL2's 5 W in, about ${Math.round(5 * 10 ** (g / 10))} W out)` : ' (0.1–30)'}</span>
     </div>
+  );
+}
+
+/** The gateware panel of a row: open by itself when the radio needs the transmit gateware or is being flashed. */
+function GatewareSection({ r }: { r: RadioInfo }) {
+  const needs = FW.needsGateware(r);
+  const flashing = /being updated/.test(r.engineReason);
+  const [open, setOpen] = useState(needs || flashing);
+  useEffect(() => {
+    if (needs || flashing) setOpen(true);
+  }, [needs, flashing]);
+  return (
+    <details className="radio-cal" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>
+        Gateware{' '}
+        {needs ? (
+          <span className="fw-need">· hl2trx needs the transmit gateware: flash it here</span>
+        ) : (
+          <span className="dim">
+            · {r.gateware || 'unknown'}
+            {flashing ? ' · being flashed' : ''}
+          </span>
+        )}
+      </summary>
+      <Gateware r={r} open={open} />
+    </details>
   );
 }
 
@@ -848,11 +916,16 @@ function RadioRow({ r }: { r: RadioInfo }) {
         {!r.receiveOnly && (
           <details className="radio-cal">
             <summary>
-              Transmit limits <span className="dim">· {+(r.limits?.maxPowerW ?? 0).toFixed(1)} W, region {r.region || 1}{r.country ? ` + ${r.country}` : ''}</span>
+              Transmit limits{' '}
+              <span className="dim">
+                · {+(r.limits?.maxPowerW ?? 0).toFixed(1)} W, region {r.region || 1}
+                {r.country ? ` + ${r.country}` : ''}
+              </span>
             </summary>
             <Limits r={r} />
           </details>
         )}
+        {access === 'full' && !!r.gateware && <GatewareSection r={r} />}
       </div>
       <span className={`radio-state ${a.tone}`}>{a.text}</span>
       {!mine && <RemoveRadio r={r} />}
@@ -863,11 +936,7 @@ function RadioRow({ r }: { r: RadioInfo }) {
       ) : steal.canSteal(r, access) ? (
         <StealRadio r={r} />
       ) : (
-        <button
-          className="btn primary"
-          disabled={r.availability !== Availability.AVAILABLE}
-          onClick={() => send({ case: 'radioTake', value: { radioId: r.radioId } } as never)}
-        >
+        <button className="btn primary" disabled={r.availability !== Availability.AVAILABLE} onClick={() => send({ case: 'radioTake', value: { radioId: r.radioId } } as never)}>
           {bound !== null ? 'Switch' : 'Use'}
         </button>
       )}

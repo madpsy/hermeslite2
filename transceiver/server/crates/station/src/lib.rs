@@ -237,6 +237,8 @@ struct Record<E = Engine> {
     removed: bool,
     lease: Option<Lease<E>>,
     starting: bool,
+    /// Its gateware is being updated: not taken, not scanned.
+    flashing: bool,
 }
 
 impl<E> Record<E> {
@@ -260,13 +262,13 @@ impl<E> Record<E> {
         }
         if !r.is_kiwi_offload() {
             return Some(format!(
-                "stock gateware {}.{}: flash the transmit gateware (hl2tool flash --latest kotx)",
+                "stock gateware {}.{}: flash the transmit gateware (Radios: Gateware)",
                 r.gateware_major, r.gateware_minor
             ));
         }
         if r.receivers != 10 {
             return Some(format!(
-                "{}-DDC receive-only gateware: flash the transmit gateware (hl2tool flash --latest kotx)",
+                "{}-DDC receive-only gateware: flash the transmit gateware (Radios: Gateware)",
                 r.receivers
             ));
         }
@@ -274,7 +276,9 @@ impl<E> Record<E> {
     }
 
     fn availability(&self) -> Availability {
-        if self.starting {
+        if self.flashing {
+            Availability::Unsuitable("its gateware is being updated".into())
+        } else if self.starting {
             Availability::Starting
         } else if self.lease.is_some() {
             Availability::InUse
@@ -324,6 +328,15 @@ impl<E> Record<E> {
     }
 }
 
+/// A radio about to have its gateware updated.
+#[derive(Debug, Clone)]
+pub struct FlashTarget {
+    pub ip: Ipv4Addr,
+    pub mac: Mac,
+    pub board: Option<u8>,
+    pub clock_dependents: Vec<String>,
+}
+
 struct State {
     records: Vec<Record>,
     next_id: u32,
@@ -367,6 +380,7 @@ impl Station {
                 removed: false,
                 lease: None,
                 starting: false,
+                flashing: false,
             });
         }
         let (events, _) = broadcast::channel(64);
@@ -427,8 +441,9 @@ impl Station {
         }
         {
             let mut st = self.state.lock();
-            // (one at a time: a scan asked for while one runs is that one)
-            if st.scanning {
+            // (one at a time: a scan asked for while one runs is that one; none while a radio's gateware is being
+            // updated: nothing else is sent to it then)
+            if st.scanning || st.records.iter().any(|r| r.flashing) {
                 return;
             }
             st.scanning = true;
@@ -451,7 +466,8 @@ impl Station {
                 r.answering = false;
             }
         }
-        for f in found {
+        // (an HPSDR server, this one's own included, isn't a radio)
+        for f in found.into_iter().filter(|f| !f.reply.is_server()) {
             let idx = match st.records.iter().position(|r| r.mac == f.reply.mac) {
                 Some(i) => i,
                 None => {
@@ -472,6 +488,7 @@ impl Station {
                         removed,
                         lease: None,
                         starting: false,
+                        flashing: false,
                     });
                     tracing::info!("found radio {} at {}", mac_string(&f.reply.mac), f.ip);
                     st.records.len() - 1
@@ -720,6 +737,9 @@ impl Station {
         }
         let found = hl2::io::discover_many(&[addr], SCAN_WAIT).map_err(|e| format!("asking {addr}: {e}"))?;
         let f = found.into_iter().find(|f| f.ip == addr).ok_or_else(|| format!("no Hermes-Lite answered at {addr}"))?;
+        if f.reply.is_server() {
+            return Err(format!("{addr} is an HPSDR server (a program answering for a radio), not a radio"));
+        }
         let id = {
             let mut st = self.state.lock();
             let idx = match st.records.iter().position(|r| r.mac == f.reply.mac) {
@@ -740,6 +760,7 @@ impl Station {
                         removed: false,
                         lease: None,
                         starting: false,
+                        flashing: false,
                     });
                     st.records.len() - 1
                 }
@@ -775,6 +796,9 @@ impl Station {
             }
             if r.starting {
                 return Err("the radio is starting or stopping".into());
+            }
+            if r.flashing {
+                return Err("its gateware is being updated".into());
             }
             let mac = r.mac;
             st.config.remove(&mac);
@@ -1001,6 +1025,81 @@ impl Station {
         }
     }
 
+    /// Start updating a radio's gateware: it must be answering, and free (a hold with no client left, in its grace
+    /// period, is released). One radio at a time; until `end_flash` it isn't taken and no scan is made. Its
+    /// address, MAC, the board its last reply gave, and the radios whose clock comes from its CL2 (they lose it while
+    /// it restarts).
+    pub fn begin_flash(&self, id: u32) -> Result<FlashTarget, String> {
+        use hl2::clock::{RefIn, RefOut};
+        let (target, release) = {
+            let mut st = self.state.lock();
+            if let Some(r) = st.records.iter().find(|r| r.flashing) {
+                return Err(format!("{} is being flashed: one radio at a time", r.name.clone().unwrap_or_else(|| format!("radio {}", r.id))));
+            }
+            if st.scanning {
+                return Err("a scan is running: try again in a moment".into());
+            }
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let r = &st.records[i];
+            if r.starting {
+                return Err("the radio is starting or stopping: try again in a moment".into());
+            }
+            let release = match &r.lease {
+                Some(l) if !l.clients.is_empty() => return Err(format!("in use by {}: it must be released first", l.user)),
+                Some(_) => true,
+                None => false,
+            };
+            let ip = match (r.answering, r.address) {
+                (true, Some(ip)) => ip,
+                _ => return Err("it isn't answering: scan for it first".into()),
+            };
+            let mac = r.mac;
+            let dependents: Vec<String> = if st.config.clock(&mac).1 == RefOut::Hl2 {
+                st.records
+                    .iter()
+                    .filter(|o| o.id != id && o.lease.is_some() && st.config.clock(&o.mac).0 == RefIn::Hl2)
+                    .map(|o| o.name.clone().unwrap_or_else(|| format!("radio {}", o.id)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let board = r.reply.as_ref().map(|p| p.board_id);
+            st.records[i].flashing = true;
+            (FlashTarget { ip, mac, board, clock_dependents: dependents }, release)
+        };
+        if release {
+            self.release_inner(id, UnbindReason::Released);
+        }
+        tracing::info!("radio {id} ({}): gateware update starting", mac_string(&target.mac));
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(target)
+    }
+
+    /// A gateware update over: the radio as it came back (its address may have changed), or None (it isn't
+    /// answering yet; the next scan looks for it). Scanning resumes.
+    pub fn end_flash(&self, id: u32, back: Option<(Ipv4Addr, Reply)>) {
+        {
+            let mut st = self.state.lock();
+            let Some(r) = st.records.iter_mut().find(|r| r.id == id) else { return };
+            r.flashing = false;
+            match back {
+                Some((ip, reply)) => {
+                    if r.address != Some(ip) {
+                        tracing::info!("radio {} moved from {:?} to {ip}", mac_string(&r.mac), r.address);
+                    }
+                    (r.address, r.reply, r.answering, r.last_seen) = (Some(ip), Some(reply), true, Some(SystemTime::now()));
+                }
+                None => r.answering = false,
+            }
+            let (mac, name, addr, saved) = (r.mac, r.name.clone(), r.address, r.saved);
+            if saved {
+                st.config.remember(&mac, name, addr);
+            }
+        }
+        tracing::info!("radio {id}: gateware update over");
+        let _ = self.events.send(StationEvent::Changed);
+    }
+
     /// Stop every radio (server shutdown).
     pub fn stop_all(&self) {
         let ids: Vec<u32> = self.state.lock().records.iter().filter(|r| r.lease.is_some()).map(|r| r.id).collect();
@@ -1035,6 +1134,50 @@ mod tests {
         st.set_name(id, "   ").unwrap();
         assert_eq!(Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].name, "HL2 a2:3f:14", "cleared");
         assert!(st.set_name(999, "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A gateware update: only on a radio that answers, one at a time; meanwhile it isn't taken or removed and no
+    /// scan is made; afterwards it's where it came back.
+    #[test]
+    fn a_radio_being_flashed_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-flash-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15];
+        let cfg = Config::open(Arc::new(Db::open(Some(path.clone()))), None);
+        let mut cfg = cfg;
+        cfg.remember(&mac, Some("bench".into()), Some(Ipv4Addr::new(192, 168, 9, 67)));
+        cfg.set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("other".into()));
+        let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        let id = st.radios().iter().find(|r| r.mac == mac).unwrap().id;
+        let other = st.radios().iter().find(|r| r.mac != mac).unwrap().id;
+        assert!(st.begin_flash(id).unwrap_err().contains("isn't answering"));
+        for r in st.state.lock().records.iter_mut() {
+            r.answering = true;
+            r.address.get_or_insert(Ipv4Addr::new(192, 168, 9, 70));
+        }
+        let t = st.begin_flash(id).unwrap();
+        assert_eq!((t.ip, t.mac), (Ipv4Addr::new(192, 168, 9, 67), mac));
+        assert!(st.begin_flash(other).unwrap_err().contains("one radio at a time"));
+        assert!(matches!(st.take("u", 1, id), Err(TakeError::Unsuitable(w)) if w.contains("gateware is being updated")));
+        assert!(st.remove(id).is_err());
+        st.scan();
+        assert!(!st.scanning());
+        let mut reply = hl2::proto::Reply::parse(&{
+            let mut b = [0u8; 60];
+            b[..3].copy_from_slice(&[0xef, 0xfe, 2]);
+            b[3..9].copy_from_slice(&mac);
+            (b[0x0a], b[0x13], b[0x14], b[0x15], b[0x16]) = (6, 10, 5, 201, 1);
+            b
+        })
+        .unwrap();
+        reply.gateware_major = 74;
+        st.end_flash(id, Some((Ipv4Addr::new(192, 168, 9, 80), reply)));
+        let r = st.radios().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!((r.address, r.gateware), (Some(Ipv4Addr::new(192, 168, 9, 80)), Some((74, 201))));
+        assert!(matches!(r.availability, Availability::Available));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1162,6 +1305,7 @@ mod tests {
             removed: false,
             lease,
             starting: false,
+            flashing: false,
         }
     }
 

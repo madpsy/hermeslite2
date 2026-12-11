@@ -4,6 +4,7 @@
 
 mod cat;
 mod logbook;
+mod firmware;
 mod scp;
 mod upload;
 mod qrz;
@@ -103,6 +104,8 @@ pub struct App {
     pub qrz: Arc<qrz::Qrz>,
     pub log: Arc<logbook::Log>,
     pub uploads: Arc<upload::Uploads>,
+    /// Gateware updates (one at a time).
+    pub firmware: firmware::Firmware,
 }
 
 #[tokio::main]
@@ -171,13 +174,17 @@ async fn main() -> anyhow_free::Result {
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
     let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
     let log = Arc::new(logbook::Log::new(station.db().clone()));
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default() });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default() });
     scp::start(app.clone());
     upload::start(app.clone());
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
         .route("/api/info", get(info))
+        .route("/api/firmware", get(firmware::api::get))
+        .route("/api/firmware/job", get(firmware::api::job))
+        .route("/api/firmware/flash", post(firmware::api::flash))
+        .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
         .route("/api/spots/pskreporter", get(pskreporter))
         .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
         .route("/api/qrz/test", post(qrz::api::test))

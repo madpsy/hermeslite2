@@ -292,3 +292,14 @@ impl Serve {
         self.apply(o, sock).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn our_discovery_reply_is_no_radio_to_take() {
+        let r = hl2::proto::Reply::parse(&p1::discovery_reply(our_mac("00:1c:c0:a2:3f:15"), false)).unwrap();
+        assert!(r.is_server() && r.radio_id == 6);
+    }
+}

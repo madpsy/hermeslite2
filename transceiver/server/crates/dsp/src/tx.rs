@@ -1433,7 +1433,8 @@ mod tests {
         }
         let g = c.pl_gain;
         c.start();
-        assert!(db(g) > 6.0 && c.pl_gain == g, "gain {:.1} dB", db(g));
+        // (the leveller ahead of it has 15 dB: what's left for this one at −30 dBFS is a few dB)
+        assert!(db(g) > 3.0 && c.pl_gain == g, "gain {:.1} dB", db(g));
     }
 
     /// AM's crest and FM's constant envelope go out at full scale too (under the ceilings).

@@ -57,6 +57,13 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// An HPSDR server answering for a radio (hl2trx's own, or another program's): its MAC is locally
+    /// administered. A Hermes-Lite's never is (its own 00:1c:c0:…, or the alternate its EEPROM gives, the same
+    /// prefix), so this is no radio to take.
+    pub fn is_server(&self) -> bool {
+        self.mac[0] & 0x02 != 0
+    }
+
     pub fn parse(b: &[u8]) -> Option<Reply> {
         if b.len() < PACKET_LEN || b[0] != 0xef || b[1] != 0xfe || !(b[2] == 2 || b[2] == 3) {
             return None;
@@ -213,6 +220,7 @@ mod tests {
         let r = Reply::parse(&b).unwrap();
         assert_eq!(r.mac_string(), "00:1c:c0:a2:3f:14");
         assert!(r.can_transmit() && !r.running && r.receivers == 10 && r.board_id == 5);
+        assert!(!r.is_server());
     }
 }
 

@@ -717,6 +717,26 @@ span.txst-name { line-height: 20px; }
 
 /* Calibration */
 .radio-cal { margin-top: 6px; }
+.fw { display: grid; gap: 8px; padding: 8px 0 4px; font: 400 12px/17px var(--sans); color: var(--text-1); }
+.fw p { margin: 0; }
+.fw .linklike { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+.fw .linklike:disabled { color: var(--text-3); cursor: default; }
+.fw-need { color: var(--warn); font-weight: 500; }
+.fw-list { display: grid; gap: 4px; }
+.fw-opt { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 6px 8px; border: 1px solid var(--line-1); border-radius: 6px; cursor: pointer; }
+.fw-opt.on { border-color: var(--accent); background: var(--bg-2); }
+.fw-opt input[type='radio'] { margin-top: 2px; }
+.fw-opt b { font: 500 12px/17px var(--mono); }
+.fw-opt small { display: block; color: var(--text-2); }
+.fw-rec { margin-left: 8px; padding: 0 6px; border-radius: 8px; background: var(--accent); color: var(--bg-0); font: 600 10px/16px var(--sans); font-style: normal; }
+.fw-go { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.fw-go .dim { flex: 1 1 200px; }
+.fw-bar { height: 8px; border-radius: 4px; background: var(--bg-2); overflow: hidden; }
+.fw-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.4s; }
+.fw-stage { font-weight: 500; }
+.fw-done { color: var(--ok, var(--accent)); font-weight: 500; }
+.fw-error { color: var(--tx); }
+.fw-warn { color: var(--warn); }
 .radio-cal summary { cursor: pointer; font: 500 12px/18px var(--sans); color: var(--text-2); }
 .calib { display: grid; gap: 6px; padding: 6px 0 2px; }
 .calib-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font: 400 12px/18px var(--sans); color: var(--text-1); }
