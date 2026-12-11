@@ -178,12 +178,32 @@ fn fade(i: usize, n: usize) -> f32 {
 /// Corrupt slow-ADC frames stood in for in a row, at most.
 const CORRUPT_MAX: u32 = 3;
 
-/// HLS1 fault bits that mean the gateware stopped a transmission (TX still allowed): underrun (its FIFO ran dry
-/// before the burst's last datagram: the samples came late), TX inhibit input, over-temperature, reflected power,
-/// not settled, key-down limit.
-const STOP_FAULTS: u16 = 1 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+/// HLS1 fault bits that mean the gateware stopped a transmission (TX still allowed): TX inhibit input,
+/// over-temperature, reflected power, not settled, key-down limit. (An underrun, bit 0, stops it only if the radio
+/// unkeys too: the gateware rides through a short one; see `hls1`.)
+const STOP_FAULTS: u16 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9;
+const UNDERRUN: u16 = 1;
 /// A gap this long between the transmit loop's turns while keyed is logged (the radio's FIFO holds ~30 ms ahead).
 const STALL_LOG: Duration = Duration::from_millis(12);
+
+/// Samples the radio's FIFO ran dry for, when what's due (`due`) is more than `sent` + the FIFO's level (the
+/// target) + the datagram the pacing sends ahead: the host was held up for longer than the FIFO lasts.
+fn ran_dry(due: u64, sent: u64) -> Option<u64> {
+    let full = FIFO_TARGET as u64 + 360;
+    (due > sent + full).then(|| due - sent - full)
+}
+
+/// The mic audio queued (with its I/Q) that a voice over keeps in hand: what `JITTER` buffers at its start.
+const VOICE_RESERVE: usize = 1_920;
+
+/// Drops up to `k` of the oldest queued samples (I/Q first, then mic); returns how many.
+fn drop_queued(iq: &mut VecDeque<Complex32>, mic: &mut VecDeque<f32>, k: u64) -> u64 {
+    let from_iq = (k as usize).min(iq.len());
+    iq.drain(..from_iq);
+    let from_mic = (k as usize - from_iq).min(mic.len());
+    mic.drain(..from_mic);
+    (from_iq + from_mic) as u64
+}
 
 /// A frame's slow-ADC readings corrupt: forward, reverse and current all near the top of their 12 bits at once, and
 /// the temperature impossible (over 12 bits, or outside −20..150 °C).
@@ -526,6 +546,8 @@ struct Over {
     sent: u64,
     index: u32,
     ending: bool,
+    /// Samples of the source still to drop: the time the radio's FIFO was dry (see `pace`).
+    skip: u64,
     /// A CW over: key bits in place of I/Q.
     cw: Option<CwOver>,
 }
@@ -886,10 +908,20 @@ impl State {
                         if o.t0.is_none() {
                             o.t0 = Some(Instant::now() + JITTER);
                         }
+                        let n = a.len();
                         self.mic.extend(a);
                         // Clock drift between the mic and the radio: never more than 200 ms behind.
                         let excess = self.mic.len().saturating_sub(9_600);
                         self.mic.drain(..excess);
+                        // The radio's FIFO ran dry (see `pace`): what was said meanwhile, arriving now, is dropped, so
+                        // the delay doesn't grow; never below the reserve, so it can't run the queue short.
+                        if o.skip > 0 {
+                            let spare = (self.iq.len() + self.mic.len()).saturating_sub(VOICE_RESERVE);
+                            let k = o.skip.min(spare as u64).min(n.min(self.mic.len()) as u64) as usize;
+                            let at = self.mic.len() - n.min(self.mic.len());
+                            self.mic.drain(at..at + k);
+                            o.skip -= k as u64;
+                        }
                         self.run_chain();
                     }
                 }
@@ -1288,7 +1320,7 @@ impl State {
                 next_free: 0,
             });
             let t0 = cw.as_ref().map(|_| now);
-            self.phase = Phase::Over(Over { start: now, t0, trim: 0.0, sent: 0, index: 0, ending: false, cw });
+            self.phase = Phase::Over(Over { start: now, t0, trim: 0.0, sent: 0, index: 0, ending: false, skip: 0, cw });
             self.status.lock().ptt = true;
         }
         tracing::info!("TX {} at {:.6} MHz", if tune { "tune" } else { "on" }, self.spec.freq_hz / 1e6);
@@ -1569,17 +1601,40 @@ impl State {
             tracing::debug!("TX allowed {:.0} ms after the burst's start", late.as_secs_f64() * 1e3);
             o.t0 = Some(now);
             if data {
-                let mut k = (late.as_secs_f64() * 48_000.0) as usize;
-                let from_iq = k.min(self.iq.len());
-                self.iq.drain(..from_iq);
-                k -= from_iq;
-                let from_mic = k.min(self.mic.len());
-                self.mic.drain(..from_mic);
+                drop_queued(&mut self.iq, &mut self.mic, (late.as_secs_f64() * 48_000.0) as u64);
             }
         }
         let Some(t0) = o.t0 else { return };
         let elapsed = now.saturating_duration_since(t0).as_secs_f64() - o.trim;
-        let due = (elapsed * 48_000.0) as u64 + 360;
+        let mut due = (elapsed * 48_000.0) as u64 + 360;
+        let mut caught_up = false;
+        // Held up longer than the radio's FIFO lasts (a busy computer can pause every process for tens of ms): the
+        // ring ran dry, and the gateware faded out and stopped reading, keyed still, until samples came; it goes on
+        // from where it stopped, so the rest of the over is later by the time it was dry. The timeline moves by that
+        // much (sending all that's overdue would overflow the ring) and as much of the source is dropped, so the
+        // delay doesn't grow and a data transmission keeps its time: from the queue for data and the test tone
+        // (made ahead from their position), from the mic audio said meanwhile for voice (it arrives after this: see
+        // `TxCmd::Audio`). CW plays the rest of the over later instead, as for a key event the network held up.
+        if o.sent > 0
+            && let Some(dry) = ran_dry(due, o.sent)
+        {
+            o.t0 = Some(t0 + Duration::from_secs_f64(dry as f64 / 48_000.0));
+            due -= dry;
+            caught_up = true;
+            if o.cw.is_none() {
+                o.skip += dry;
+            }
+            // (the gateware ends a burst its FIFO has been dry for 200 ms: `hls1` then ends the over)
+            tracing::warn!(
+                "held up {:.0} ms: the radio's FIFO ran dry for about {:.0} ms ({})",
+                (due + dry - o.sent - 360) as f64 / 48.0,
+                dry as f64 / 48.0,
+                if dry < 190 * 48 { "faded out and back in, still keyed" } else { "the radio ends a burst after 200 ms" }
+            );
+        }
+        if o.skip > 0 && (data || self.spec.test.is_some()) {
+            o.skip -= drop_queued(&mut self.iq, &mut self.mic, o.skip);
+        }
         if o.cw.is_some() {
             let hang = self.spec.cw_cfg.hang_ms as u64 * 48;
             while o.sent + 360 <= due {
@@ -1661,6 +1716,11 @@ impl State {
             o.sent += n as u64;
             if starved > 0 {
                 self.status.lock().starved += starved;
+                // (the catch-up after a hold-up can run ahead of the mic audio still on its way: what was padded is
+                // dropped when it comes too, so the delay doesn't grow)
+                if caught_up && !data && self.spec.test.is_none() {
+                    o.skip += starved;
+                }
             }
             if last {
                 self.phase = Phase::Idle;
@@ -2151,9 +2211,19 @@ impl State {
             // new since the last frame (they're cleared at each key-on) ends the over here too, with its reason, so
             // nothing goes on being sent into a radio that has unkeyed.
             let new = h.faults & STOP_FAULTS & !self.last_hls.as_ref().map_or(0, |l| l.faults);
+            // An underrun the radio didn't ride through: it unkeyed our burst while we were still sending (gateware
+            // before v0.4.1 ends the burst at any underrun; later, one that lasts 200 ms).
+            let dropped = h.faults & UNDERRUN != 0
+                && h.burst == self.burst
+                && matches!(self.phase, Phase::Over(_))
+                && matches!(h.state, TxState::Ending | TxState::Idle);
             if new != 0 {
                 let names: Vec<&str> = Hls1 { faults: new, ..h }.fault_names().collect();
                 self.cut(&format!("radio: {}", names.join(", ")));
+            } else if dropped {
+                self.cut("radio: underrun (the samples came too late)");
+            } else if h.faults & UNDERRUN != 0 && self.last_hls.as_ref().is_none_or(|l| l.faults & UNDERRUN == 0) {
+                tracing::debug!("HLS1: underrun, still keyed");
             }
         }
         let mut s = self.status.lock();
@@ -2365,6 +2435,8 @@ mod tests {
         answering: Arc<AtomicBool>,
         /// Faults it reports (non-zero: it has dropped the burst, as the gateware does on a trip).
         faults: Arc<std::sync::atomic::AtomicU16>,
+        /// With an underrun only, it stays keyed (the gateware riding through it).
+        rides: Arc<AtomicBool>,
         writes: Receiver<Write>,
         gate: Arc<crate::KeyGate>,
     }
@@ -2392,7 +2464,8 @@ mod tests {
         let dgrams = Arc::new(Mutex::new(Vec::new()));
         let answering = Arc::new(AtomicBool::new(true));
         let faults: Arc<std::sync::atomic::AtomicU16> = Default::default();
-        let (d2, a2, f2) = (dgrams.clone(), answering.clone(), faults.clone());
+        let rides = Arc::new(AtomicBool::new(false));
+        let (d2, a2, f2, r2) = (dgrams.clone(), answering.clone(), faults.clone(), rides.clone());
         // The radio's acknowledgement of each "on", 5 ms after the key (as the command thread would get it).
         let g2 = gate.clone();
         std::thread::spawn(move || {
@@ -2459,7 +2532,7 @@ mod tests {
                         seq: 0,
                         burst,
                         fifo: 1_440,
-                        state: if keyed && fl == 0 { TxState::Keyed } else { TxState::Idle },
+                        state: if keyed && (fl == 0 || fl == UNDERRUN && r2.load(Ordering::SeqCst)) { TxState::Keyed } else { TxState::Idle },
                         atu: 0,
                         faults: fl,
                         tick_now: 0,
@@ -2479,7 +2552,7 @@ mod tests {
                 }
             }
         });
-        Fake { tx, dgrams, answering, faults, writes: wrx, gate }
+        Fake { tx, dgrams, answering, faults, rides, writes: wrx, gate }
     }
 
     impl Fake {
@@ -2796,14 +2869,34 @@ mod tests {
         f.faults.store(0, Ordering::SeqCst);
         f.tx.cmd.send(TxCmd::Data(data_req(2, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
         wait_for(&mut ev, 2, DataState::Done, 3.0);
-        // an underrun (the samples came late and the radio's FIFO ran dry): the same
+        // an underrun the radio unkeys for (the samples came late and its FIFO ran dry; gateware before v0.4.1, or
+        // one of 200 ms): the same
         f.tx.cmd.send(TxCmd::Data(data_req(3, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
         wait_for(&mut ev, 3, DataState::OnAir, 1.5);
         std::thread::sleep(Duration::from_millis(300));
-        f.faults.store(1, Ordering::SeqCst);
+        f.faults.store(UNDERRUN, Ordering::SeqCst);
         let e = wait_for(&mut ev, 3, DataState::Failed, 1.0);
-        assert_eq!(e.last().unwrap().reason, "radio: underrun");
+        assert_eq!(e.last().unwrap().reason, "radio: underrun (the samples came too late)");
         f.faults.store(0, Ordering::SeqCst);
+        // one it rides through, keyed still: the transmission goes on to its end
+        f.rides.store(true, Ordering::SeqCst);
+        f.tx.cmd.send(TxCmd::Data(data_req(4, tone(1.0), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 4, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(300));
+        f.faults.store(UNDERRUN, Ordering::SeqCst);
+        let e = wait_for(&mut ev, 4, DataState::Done, 3.0);
+        assert!(e.iter().all(|e| e.id != 4 || e.state != DataState::Failed), "{:?}", e.last());
+        f.faults.store(0, Ordering::SeqCst);
+        f.rides.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_host_held_up_past_the_fifo_moves_the_timeline_by_the_dry_time() {
+        // in step, or behind by less than the FIFO holds: nothing
+        assert_eq!(ran_dry(48_360, 48_000), None);
+        assert_eq!(ran_dry(48_000 + 1_440 + 360, 48_000), None);
+        // held up 50 ms (2400 samples) past the datagram sent ahead: the FIFO (1440) lasted 30 ms, dry 20 ms
+        assert_eq!(ran_dry(48_000 + 2_400 + 360, 48_000), Some(960));
     }
 
     #[test]
