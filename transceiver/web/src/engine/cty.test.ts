@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countryPart, find, flag, parse } from './cty';
+import { CONTINENTS, continentsOf, countryPart, entities, find, flag, parse, setTable } from './cty';
 import text from '../../public/cty/cty.dat?raw';
 import iso2 from '../../public/cty/cty_iso2_map.json';
 
@@ -29,5 +29,22 @@ describe('cty.dat', () => {
   it('draws a country code as a flag', () => {
     expect(flag('gb')).toBe('\u{1F1EC}\u{1F1E7}');
     expect(flag('')).toBe('');
+  });
+
+  it('lists every entity once, with its continents (its prefixes\' overrides too)', () => {
+    expect(db.entities.length).toBeGreaterThan(340);
+    expect(new Set(db.entities.map((e) => e.name)).size).toBe(db.entities.length);
+    for (const e of db.entities) expect(Object.keys(CONTINENTS)).toContain(e.continent);
+    setTable(db);
+    const names = entities().map((e) => e.name);
+    expect(names).toContain('England');
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
+    expect(continentsOf('England')).toEqual(['EU']);
+    expect(continentsOf('Asiatic Russia')).toEqual(['AS']);
+    expect(continentsOf('Nowhere')).toEqual([]);
+    // a prefix's {continent} override counts as one of the entity's (none in today's file; the format has them)
+    setTable(parse('Testland:  05:  08:  AS:  40.00:  -50.00:  -3.0:  TT:\n    TT,TT9{EU};\n'));
+    expect(continentsOf('Testland').sort()).toEqual(['AS', 'EU']);
+    setTable(null);
   });
 });

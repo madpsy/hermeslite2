@@ -119,6 +119,23 @@ function stopTx(rx: number): void {
   wsprtx.drop(rx);
 }
 
+/** The QSO driver of receiver `rx`'s FT decoder (made if its window hasn't yet), or null without one. */
+export function ftQsoOf(rx: number): ftqso.FtQso | null {
+  const spec = useStore.getState().decoders[rx];
+  if (!spec || spec.kind !== 'ft') return null;
+  return ftqso.of(rx, spec.opts.mode, {
+    dialHz: () => {
+      const rr = useStore.getState().receivers[rx];
+      return rr ? vfo.rxHz(rr.params) : 0;
+    },
+    source: () => {
+      const st = useStore.getState();
+      const sp = st.decoders[rx];
+      return `${sp ? D.label(sp) : 'FT8'} on ${V.letter(Object.keys(st.receivers).map(Number), rx)}`;
+    },
+  });
+}
+
 /** The decoder off the receiver (its window closes; the audio goes back to the global choice). */
 export function detach(rx: number): void {
   stopTx(rx);

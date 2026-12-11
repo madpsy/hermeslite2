@@ -77,6 +77,17 @@ export function FtTx({ q }: { q: FtQso }) {
           <input type="checkbox" checked={set.holdTxFreq} onChange={(e) => q.act((x) => (x.s.holdTxFreq = e.target.checked))} />
           Hold Tx Freq
         </label>
+        <label
+          className="dec-check"
+          title={
+            set.holdTxFreq
+              ? 'Off while Hold Tx Freq is on'
+              : 'With CQ selected: at each decode of my cycle (the even or odd periods, as Tx even/1st is set), transmitting or not, the Tx frequency moves if someone is on it, to the widest clear gap (not at all if there is none). Answering moves to the station called, as always.'
+          }
+        >
+          <input type="checkbox" disabled={set.holdTxFreq} checked={q.clearTx && !set.holdTxFreq} onChange={(e) => q.setClearTx(e.target.checked)} />
+          Clear Tx for CQ
+        </label>
         <span className="ftx-freqs">
           <label title="Tx audio frequency, Hz above the dial">
             Tx

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as Q from './qrz';
 import * as LB from './logbook';
 import * as P from './prefs';
 
@@ -24,5 +25,44 @@ describe("a session's logbook, by its callsign", () => {
     const only = [book(3, 'GM9PSY')];
     expect(LB.activeBook({ ...st('K1ABC'), books: only })?.id).toBe(3);
     expect(LB.callMismatch({ ...st('K1ABC'), books: only })).toContain('K1ABC');
+  });
+});
+
+describe('a QSO logged before QRZ.com answered', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Q.useQrz.setState({ account: null });
+  });
+  const row = (fields: Record<string, string>): LB.QsoRow => ({ id: 7, book: 2, fields, created_ms: 1, updated_ms: 1000 });
+  const qrzSays = (record: Record<string, string> | null) =>
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(record ? { found: true, result: { record } } : { found: false }), { status: 200 }));
+
+  it('is filled in when the record comes, the QSO as it was logged (its revision)', async () => {
+    Q.useQrz.setState({ account: { user: 'MM3NDH', passwordSet: true } });
+    qrzSays({ fname: 'JOHN', name: 'SMITH', addr2: 'Boston', grid: 'FN42ab', country: 'United States' });
+    const sent: { id: number; body: Record<string, unknown> }[] = [];
+    const put = async (id: number, body: object) => (sent.push({ id, body: body as Record<string, unknown> }), { qso: row({ CALL: 'K1ABC' }) });
+    expect(await LB.qrzLater(row({ CALL: 'K1ABC', GRIDSQUARE: 'FN42', RST_SENT: '-10' }), put)).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.id).toBe(7);
+    expect(sent[0]!.body).toMatchObject({ book: 2, if_updated: 1000, fields: { CALL: 'K1ABC', RST_SENT: '-10', NAME: 'John Smith', QTH: 'Boston', GRIDSQUARE: 'FN42ab', COUNTRY: 'United States' } });
+  });
+
+  it('is left alone with nothing new, no record, no account, or the QSO changed meanwhile', async () => {
+    const put = vi.fn(async () => ({ qso: row({}) }));
+    // no account: not even asked
+    qrzSays({ grid: 'FN42' });
+    expect(await LB.qrzLater(row({ CALL: 'K1ABC' }), put)).toBe(false);
+    Q.useQrz.setState({ account: { user: 'MM3NDH', passwordSet: true } });
+    // not found
+    qrzSays(null);
+    expect(await LB.qrzLater(row({ CALL: 'K1ABC' }), put)).toBe(false);
+    // nothing it hasn't already
+    qrzSays({ grid: 'FN42' });
+    expect(await LB.qrzLater(row({ CALL: 'K1ABC', GRIDSQUARE: 'FN42' }), put)).toBe(false);
+    expect(put).not.toHaveBeenCalled();
+    // changed meanwhile: the server refuses, and that's the end of it
+    qrzSays({ grid: 'FN42' });
+    expect(await LB.qrzLater(row({ CALL: 'K1ABC' }), async () => Promise.reject(new Error('changed by another page')))).toBe(false);
   });
 });

@@ -1,9 +1,15 @@
 // The FT window's small waterfall (0–3200 Hz of the decoder's audio, newest at the top, a rule where each period
 // starts) with the Rx (green) and Tx (red) frequencies marked as WSJT-X marks them: from the frequency up by the
-// signal's width. Click: Rx there; Shift+click: Tx; Ctrl/Cmd+click: both; drag a marker to move it.
+// signal's width. Click: Rx there; Shift+click: Tx; Ctrl/Cmd+click: both; drag a marker to move it. Along the top,
+// the last cycle's calls at their frequencies (up to three rows, the weakest left out), changed at each cycle's
+// decode: a click on one answers it, as a double-click on its decode does.
 
-import { useMemo, useRef, useState } from 'react';
-import type { FtInstance } from '../engine/decoders/ft';
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { FtInstance, FtState } from '../engine/decoders/ft';
+import * as ftcalls from '../engine/ftcalls';
+import * as ftfilter from '../engine/ftfilter';
+import { modsOf } from '../engine/ftseq';
+import { useStation } from '../engine/station';
 import * as D from '../engine/decoders/spec';
 import type { FtQso } from '../engine/ftqso';
 import { FtWfLines, TOP_HZ } from '../engine/ftwf';
@@ -17,10 +23,28 @@ const TICKS = [500, 1000, 1500, 2000, 2500, 3000];
 const LUT = palette('inferno');
 
 type Target = 'rx' | 'tx' | 'both';
+const noSub = () => () => {};
+const noState = (): FtState | null => null;
 
-export function FtWaterfall({ inst, q, mode }: { inst: FtInstance | undefined; q: FtQso; mode: D.FtMode }) {
+/** The calls shown on the decoder windows' waterfalls (switched in any of them). */
+export function useCallsShown(where: ftcalls.Where): boolean {
+  return useSyncExternalStore(ftcalls.onShown, () => ftcalls.shownOn(where));
+}
+
+export function FtWaterfall({ rx, inst, q, mode }: { rx: number; inst: FtInstance | undefined; q: FtQso; mode: D.FtMode }) {
   const lines = useMemo(() => () => new FtWfLines(D.PERIOD_MS[mode]), [mode]);
-  const { wrapRef, cvRef } = useWaterfall(inst, lines, HEIGHT, LUT);
+  const { wrapRef, cvRef, width } = useWaterfall(inst, lines, HEIGHT, LUT);
+  const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noState);
+  const shown = useCallsShown('wf');
+  const flt = useSyncExternalStore(ftfilter.onFilter, () => ftfilter.filterOf(rx));
+  const me = useStation().call;
+  // (the last cycle's: laid out again only when a cycle is decoded, or the width changes)
+  const labels = useMemo(() => {
+    if (!shown || !st || width <= 0) return [];
+    const cycle = ftcalls.lastCycle(st.decodes, st.last?.periodMs);
+    const calls = ftfilter.callsPassing(ftcalls.callsOf(rx, cycle, me, Date.now(), Infinity), flt);
+    return ftcalls.layoutSlot(calls, (c) => (c.decode.freq / TOP_HZ) * width, (c) => ftcalls.labelWidth(c.call), 1, ftcalls.LAYERS, width);
+  }, [shown, flt, st?.decodes, st?.last?.periodMs, width, rx, me]);
   const [hover, setHover] = useState<number | null>(null);
   const drag = useRef<{ target: Target; grab: number } | null>(null);
 
@@ -90,6 +114,19 @@ export function FtWaterfall({ inst, q, mode }: { inst: FtInstance | undefined; q
         <canvas ref={cvRef} />
         {marker(s.rxFreq, 'ftwf-rx', 'Rx')}
         {marker(s.txFreq, 'ftwf-tx', 'Tx')}
+        {labels.map((p) => (
+          <button
+            key={`${p.c.call}|${p.c.decode.id}`}
+            type="button"
+            className={`ftwf-call ftwf-call-${p.c.kind}`}
+            style={{ left: p.x, top: p.y, width: p.w, height: p.h }}
+            title={`${p.c.decode.message} · ${p.c.snr} dB · ${Math.round(p.c.decode.freq)} Hz. Click: answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => void q.doubleClick(p.c.decode, modsOf(e))}
+          >
+            {p.c.call}
+          </button>
+        ))}
       </div>
     </div>
   );

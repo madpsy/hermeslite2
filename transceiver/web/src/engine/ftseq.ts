@@ -98,6 +98,12 @@ export interface Decode {
 }
 
 export type Mod = 'shift' | 'ctrl' | 'alt';
+/** The modifier keys of a click, as Mods. */
+export const modsOf = (e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }): Mod[] => [
+  ...(e.shiftKey ? (['shift'] as Mod[]) : []),
+  ...(e.ctrlKey || e.metaKey ? (['ctrl'] as Mod[]) : []),
+  ...(e.altKey ? (['alt'] as Mod[]) : []),
+];
 
 /** What the operator would see logged. */
 export interface QsoLog {

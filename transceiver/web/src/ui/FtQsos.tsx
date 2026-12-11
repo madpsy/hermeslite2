@@ -1,0 +1,496 @@
+// The FT QSO window (its own window, drawn by the main window as the decoders' are): the QSOs the page's FT decoders
+// hear going on, as a table or on a map (each QSO's great circle, its ends; an end not heard here hollow), or the
+// stations heard on a map (by SNR); over the last few minutes (chosen). Placed by the grid they sent (or sent before,
+// grids.ts), else by their country's middle (cty.dat; drawn hollow, dashed). A click on a call looks it up.
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import { create } from 'zustand';
+import * as host from '../engine/decoders/host';
+import type { FtDecode } from '../engine/decoders/ft';
+import * as cty from '../engine/cty';
+import * as grids from '../engine/grids';
+import * as LF from '../engine/logfields';
+import * as P from '../engine/prefs';
+import * as Q from '../engine/qrz';
+import { toLatLon, type LatLon } from '../engine/maidenhead';
+import { track, type Heard, type Qso, type Stage } from '../engine/ftqsos';
+import * as ftqso from '../engine/ftqso';
+import * as LB from '../engine/logbook';
+import { chosen, current, gridOf, logged, type Whose } from '../engine/myqsos';
+import { spread } from '../engine/mapplace';
+import { useStation } from '../engine/station';
+import { useLeaflet } from './leafmap';
+import { PlaceFilters, useCtyIn } from './PlaceFilters';
+import { placePasses } from '../engine/ftfilter';
+import * as popouts from './popouts';
+import { useStore } from '../store';
+import * as D from '../engine/decoders/spec';
+import * as V from '../engine/vfos';
+import * as vfo from '../engine/vfo';
+
+const WIN = 'ftqsos';
+
+/** The window's element, and the decoder it follows (its receiver; null: every FT decoder). */
+export const useQsoWin = create<{ win: HTMLElement | null | undefined; rx: number | null }>(() => ({ win: undefined, rx: null }));
+
+/** The QSO window opened (or brought forward), following receiver `rx`'s decoder (that whose button opened it). */
+export function openQsos(rx: number | null = null): void {
+  useQsoWin.setState({ rx });
+  if (popouts.focusWindow(WIN)) return;
+  const win = popouts.openWindow(WIN, P.get('ftQsoWin') ?? undefined, { w: 900, h: 640 }, {
+    onEl: (el) => useQsoWin.setState({ win: el }),
+    onMoved: (g) => P.put('ftQsoWin', g),
+    onClosed: () => useQsoWin.setState({ win: undefined }),
+  });
+  if (win) useQsoWin.setState({ win: null });
+}
+
+const SPANS = [2, 5, 10, 15, 30, 60, 180, 360, 720, 1440, 10080];
+const spanText = (m: number) => (m < 60 ? `${m} min` : m < 1440 ? `${m / 60} h` : m === 1440 ? '24 h' : `${m / 1440} days`);
+const WHOSE_TEXT: [Whose, string, string][] = [
+  ['all', 'Everyone’s', 'Every QSO heard going on'],
+  ['now', 'Mine now', 'Only my QSO in hand: the call I’m calling or working'],
+  ['before', 'My earlier', 'Only my QSOs logged earlier (FT8 and FT4, the active logbook’s)'],
+  ['both', 'All mine', 'My QSO in hand and those logged earlier'],
+];
+
+/** QRZ.com's grids, as asked (null: none there), and calls asked about: kept for the page's visit. */
+const qrzGrids = new Map<string, string | null>();
+const qrzAsked = new Set<string>();
+
+/** QRZ.com's grid for each call that has none otherwise (with an account): a count that moves as they come in. */
+function useQrzGrids(calls: string[]): number {
+  const [got, setGot] = useState(0);
+  const account = Q.useQrz((s) => s.account);
+  const key = calls.join(' ');
+  useEffect(() => {
+    if (!Q.ready(account)) return;
+    let live = true;
+    for (const c of calls) {
+      if (qrzAsked.has(c) || !LF.lookupable(c)) continue;
+      qrzAsked.add(c);
+      void Q.record(c).then((r) => {
+        qrzGrids.set(c, (r?.record.grid ?? '').trim() || null);
+        if (live) setGot((n) => n + 1);
+      });
+    }
+    return () => void (live = false);
+    // (asked again only for calls new to the list)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, account]);
+  return got;
+}
+
+/** My QSOs in hand: each FT decoder's sequencer's, again as any changes. */
+function useInHand(): number {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let offs: (() => void)[] = [];
+    const watch = () => {
+      for (const f of offs) f();
+      offs = ftqso.all().map(([, q]) => q.subscribe(() => setN((x) => x + 1)));
+      setN((x) => x + 1);
+    };
+    watch();
+    const offHost = host.onChange(watch);
+    return () => {
+      offHost();
+      for (const f of offs) f();
+    };
+  }, []);
+  return n;
+}
+
+/** The active logbook's QSOs (the newest 2,000), read again as the logbooks change; none unless `want`. */
+function useLogRows(want: boolean): LB.QsoRow[] {
+  const [rows, setRows] = useState<LB.QsoRow[]>([]);
+  useEffect(() => {
+    if (!want) return setRows([]);
+    let live = true;
+    const read = () => {
+      const b = LB.activeBook();
+      if (!b) return setRows([]);
+      LB.qsos(b.id, '', 2000).then(
+        (r) => live && setRows(r),
+        () => live && setRows([]),
+      );
+    };
+    read();
+    const off = LB.onChange(read);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [want]);
+  return rows;
+}
+const STAGE_TEXT: Record<Stage, string> = { calling: 'Calling', report: 'Report', roger: 'Roger', ending: 'RR73', done: 'Done' };
+const STAGE_TITLE: Record<Stage, string> = {
+  calling: 'A call answered (a grid sent), no report yet',
+  report: 'A report sent',
+  roger: 'A report rogered (R and a report)',
+  ending: 'RRR or RR73 sent: as good as done',
+  done: '73 sent: finished',
+};
+const hhmmss = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+
+/** The FT decoders (receivers) followed: one, or all (null). */
+const followed = (rx: number | null) => host.ftInstances().filter(([r]) => rx === null || r === rx);
+
+/** The followed FT decoders' decodes, in the order heard; again when any changes. */
+function useDecodes(rx: number | null): FtDecode[] {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let offs: (() => void)[] = [];
+    const watch = () => {
+      for (const f of offs) f();
+      offs = host.ftInstances().map(([, i]) => i.subscribe(() => setTick((n) => n + 1)));
+      setTick((n) => n + 1);
+    };
+    watch();
+    const offHost = host.onChange(watch);
+    return () => {
+      offHost();
+      for (const f of offs) f();
+    };
+  }, []);
+  return useMemo(() => {
+    const ins = followed(rx);
+    const all = ins.flatMap(([, i]) => i.get().decodes);
+    return all.length && ins.length > 1 ? all.sort((a, b) => a.periodMs - b.periodMs || a.id - b.id) : all;
+  }, [tick, rx]);
+}
+
+/** Where a call is: in its grid square (as sent, or heard before), else around its country's middle (`exact`
+ * false); each call moved by its own amount so those placed alike don't sit on one another (mapplace.ts). */
+export function placeOf(call: string, grid: string): { at: LatLon; exact: boolean } | null {
+  const g = grid || grids.gridOf(call);
+  const at = g ? toLatLon(g) : null;
+  if (at) return { at: spread(call, at, g, true), exact: true };
+  const e = cty.lookup(call);
+  return e ? { at: spread(call, { lat: e.lat, lon: e.lon }, '', false), exact: false } : null;
+}
+
+/** A colour for an SNR (dB), in steps (the map's key). */
+export const SNR_STEPS: { min: number; colour: string; text: string }[] = [
+  { min: 0, colour: '#4cb860', text: '≥ 0 dB' },
+  { min: -10, colour: '#c8c24a', text: '−10 to −1' },
+  { min: -20, colour: '#e0913a', text: '−20 to −11' },
+  { min: -Infinity, colour: '#d0453a', text: '< −20' },
+];
+export const snrColour = (snr: number) => SNR_STEPS.find((s) => snr >= s.min)!.colour;
+const MINE_COLOUR = '#e86fb0';
+const STAGE_COLOUR: Record<Stage, string> = { calling: '#6aa9ff', report: '#6aa9ff', roger: '#6aa9ff', ending: '#9b8cff', done: '#7d8590' };
+
+export function QsoWindow() {
+  const [view, setView] = useState(() => P.get('ftQsoView'));
+  const [span, setSpan] = useState(() => P.get('ftQsoSpan'));
+  const [done, setDone] = useState(() => P.get('ftQsoDone'));
+  const [labels, setLabels] = useState(() => P.get('ftQsoLabels'));
+  const [whose, setWhose] = useState(() => P.get('ftQsoWhose'));
+  const [place, setPlace] = useState<{ countries: string[]; continents: string[] }>({ countries: [], continents: [] });
+  const ctyIn = useCtyIn();
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(t);
+  }, []);
+  const rx = useQsoWin((s) => s.rx);
+  const decoderList = useStore((s) => s.decoders);
+  const receivers = useStore((s) => s.receivers);
+  const decoderName = (r: number) => {
+    const sp = decoderList[r];
+    return `${sp ? D.label(sp) : 'FT8'} on ${V.letter(Object.keys(receivers).map(Number), r)}`;
+  };
+  const decodes = useDecodes(rx);
+  const { qsos: allQsos, heard: allHeard } = useMemo(() => track(decodes, Math.max(now, Date.now()), span * 60_000), [decodes, now, span]);
+  // (mine: the sequencers' QSOs in hand, the logbook's)
+  const me = useStation();
+  const inHand = useInHand();
+  const logRows = useLogRows(whose === 'before' || whose === 'both');
+  const mine = useMemo(() => {
+    const t = Math.max(now, Date.now());
+    const nowQ = ftqso
+      .all()
+      .filter(([r]) => rx === null || r === rx)
+      .map(([, q]) => q.inHand)
+      .filter((h): h is NonNullable<typeof h> => !!h)
+      .map((h) => current(h, me.call, me.locator, decodes, t));
+    // (logged: one decoder's band and mode, followed; any FT QSO, all)
+    const rr = rx === null ? undefined : receivers[rx];
+    const band = rr ? LF.bandOf(vfo.rxHz(rr.params)) : '';
+    const mode = rx === null ? '' : (decoderList[rx]?.kind === 'ft' ? (decoderList[rx]!.opts.mode as string) : '').toUpperCase();
+    const before = logged(logRows, me.call, me.locator, t, span * 60_000).filter((q) => (!band || LF.bandOf(q.dialHz) === band) && (!mode || q.mode === mode));
+    return { now: nowQ, before };
+  }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, decoderList, receivers]);
+  const whoseQsos = useMemo(() => chosen(whose, allQsos, mine.now, mine.before), [whose, allQsos, mine]);
+  // (QRZ.com's grid for the other end of mine, when neither the decodes nor the log have it)
+  const askQrz = useMemo(() => (whose === 'all' ? [] : [...new Set(whoseQsos.filter((q) => !q.gridB && !grids.gridOf(q.b)).map((q) => q.b))].sort()), [whose, whoseQsos]);
+  const qrzGot = useQrzGrids(askQrz);
+  // (by place: a QSO with either end there, a station heard there)
+  const { qsos, heard } = useMemo(() => {
+    const ok = (call: string) => placePasses(place, cty.lookup(call));
+    const withGrids = whoseQsos.map((q) => (q.mine ? { ...q, gridB: gridOf(q, (c) => qrzGrids.get(c) ?? undefined) } : q));
+    const mineOnly = whose !== 'all';
+    return { qsos: withGrids.filter((q) => (mineOnly ? ok(q.b) : ok(q.a) || ok(q.b))), heard: allHeard.filter((h) => ok(h.call)) };
+  }, [whoseQsos, allHeard, place, ctyIn, qrzGot, whose]);
+  const shown = done ? qsos : qsos.filter((q) => q.stage !== 'done');
+  const decoders = host.ftInstances();
+  const putView = (v: 'table' | 'map' | 'heard') => (P.put('ftQsoView', v), setView(v));
+  const putSpan = (v: number) => (P.put('ftQsoSpan', v), setSpan(v));
+  const putDone = (v: boolean) => (P.put('ftQsoDone', v), setDone(v));
+  const putLabels = (v: boolean) => (P.put('ftQsoLabels', v), setLabels(v));
+  const putWhose = (v: Whose) => (P.put('ftQsoWhose', v), setWhose(v));
+
+  return (
+    <div className="ftq">
+      <div className="ftq-bar">
+        <div className="seg" role="radiogroup" aria-label="Show">
+          {(
+            [
+              ['table', 'QSOs', 'The QSOs heard going on, as a table'],
+              ['map', 'QSO map', 'The QSOs heard going on, on a map: each one’s great circle'],
+              ['heard', 'Heard', 'The stations heard (decoded here), on a map, by SNR'],
+            ] as const
+          ).map(([k, t, title]) => (
+            <button key={k} type="button" role="radio" aria-checked={view === k} className={`btn ${view === k ? 'on' : ''}`} title={title} onClick={() => putView(k)}>
+              {t}
+            </button>
+          ))}
+        </div>
+        {decoders.length > 1 || (rx !== null && !decoders.some(([r]) => r === rx)) ? (
+          <label className="ftq-field" title="Which FT decoder’s QSOs and stations">
+            Decoder
+            <select value={rx ?? ''} onChange={(e) => useQsoWin.setState({ rx: e.target.value === '' ? null : Number(e.target.value) })}>
+              <option value="">All</option>
+              {decoders.map(([r]) => (
+                <option key={r} value={r}>
+                  {decoderName(r)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <label className="ftq-field" title="How far back to look">
+          Last
+          <select value={span} onChange={(e) => putSpan(Number(e.target.value))}>
+            {SPANS.map((m) => (
+              <option key={m} value={m}>
+                {spanText(m)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {view !== 'heard' && (
+          <label className="ftq-field" title="Whose QSOs: everyone’s heard, or only mine (the one in hand, those logged earlier)">
+            Whose
+            <select value={whose} onChange={(e) => putWhose(e.target.value as Whose)}>
+              {WHOSE_TEXT.map(([k, t, title]) => (
+                <option key={k} value={k} title={title}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <PlaceFilters f={place} onChange={setPlace} what={view === 'heard' ? 'stations' : 'QSOs with a station'} />
+        {view !== 'heard' && (
+          <label className="dec-check" title="QSOs finished (73 sent) too">
+            <input type="checkbox" checked={done} onChange={(e) => putDone(e.target.checked)} />
+            Finished too
+          </label>
+        )}
+        {view !== 'table' && (
+          <label className="dec-check" title="Every call labelled on the map (else on hovering)">
+            <input type="checkbox" checked={labels} onChange={(e) => putLabels(e.target.checked)} />
+            Calls
+          </label>
+        )}
+        <span className="ftq-count">{view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
+      </div>
+      {decoders.length === 0 && <p className="dim ftq-empty">No FT8 or FT4 decoder is running: start one from a receiver’s Decode menu.</p>}
+      {view === 'table' ? <QsoTable qsos={shown} mine={whose !== 'all'} /> : <QsoMap view={view} qsos={shown} heard={heard} labels={labels} />}
+    </div>
+  );
+}
+
+export function Call({ call, heard }: { call: string; heard: boolean }) {
+  const e = cty.lookup(call);
+  const f = e ? cty.flag(e.iso2) : '';
+  return (
+    <button type="button" className={`ftq-call ${heard ? '' : 'unheard'}`} title={`${call}${e ? ` · ${e.name}` : ''}${heard ? '' : ' · not heard here (only sent to)'}${Q.useQrz.getState().win ? ' · click: look up' : ''}`} onClick={() => Q.clicked(call)}>
+      {f ? <span className="flag">{f}</span> : null}
+      {call}
+    </button>
+  );
+}
+
+function QsoTable({ qsos, mine }: { qsos: Qso[]; mine: boolean }) {
+  return (
+    <div className="ftq-list">
+      <table className="dec-table ftq-table">
+        <thead>
+          <tr>
+            <th>Last</th>
+            <th>Band</th>
+            <th className="ftq-pair" colSpan={3}>
+              Stations
+            </th>
+            <th title="How far it has got">Stage</th>
+            <th className="num" title="How long since it started, min:s">Since</th>
+            <th className="num" title="Messages heard in it">Msgs</th>
+            <th className="num">dB</th>
+            <th className="num">Freq</th>
+            <th className="dec-msg">Last message</th>
+          </tr>
+        </thead>
+        <tbody>
+          {qsos.map((q) => {
+            const s = Math.round((q.lastMs - q.firstMs) / 1000);
+            return (
+              <tr key={q.key} className={`${q.stage === 'done' ? 'ftq-done' : ''} ${q.mine === 'now' ? 'ftq-mine' : ''}`}>
+                <td>{hhmmss(q.lastMs)}</td>
+                <td>{LF.bandOf(q.dialHz)}</td>
+                {/* (each call in its own column, so both line up down the table) */}
+                <td className="ftq-end">
+                  <Call call={q.a} heard={q.heardA} />
+                </td>
+                <td className="ftq-arrow">⇄</td>
+                <td className="ftq-end">
+                  <Call call={q.b} heard={q.heardB} />
+                </td>
+                <td>
+                  <span className={`ftq-stage ftq-${q.stage}`} title={STAGE_TITLE[q.stage]}>
+                    {STAGE_TEXT[q.stage]}
+                  </span>
+                </td>
+                <td className="num">{`${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`}</td>
+                <td className="num">{q.mine === 'before' ? '' : q.count}</td>
+                <td className="num">{Number.isFinite(q.snr) ? q.snr : ''}</td>
+                <td className="num">{q.freq ? Math.round(q.freq) : ''}</td>
+                <td className="dec-msg">{q.last}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {!qsos.length && <p className="dim ftq-empty">{mine ? 'None of mine in this time.' : 'No QSOs heard in this time.'}</p>}
+    </div>
+  );
+}
+
+export function QsoMap({ view, qsos, heard, labels }: { view: 'map' | 'heard'; qsos: Qso[]; heard: Heard[]; labels: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const map = useLeaflet(box);
+  const layer = useRef<L.LayerGroup | null>(null);
+  const me = useStation();
+  const fitted = useRef('');
+  const [fitNow, setFitNow] = useState(0);
+  useEffect(() => {
+    if (!map) return;
+    layer.current = L.layerGroup().addTo(map);
+    return () => void (layer.current = null);
+  }, [map]);
+  useEffect(() => {
+    const m = map;
+    const g = layer.current;
+    if (!m || !g) return;
+    g.clearLayers();
+    const pts: [number, number][] = [];
+    const tip = () => ({ permanent: labels, direction: 'top' as const, className: 'qrz-tip', offset: L.point(0, -4) });
+    const dot = (at: [number, number], o: { colour: string; filled: boolean; exact: boolean; r?: number }, text: string, call?: string) => {
+      const c = L.circleMarker(at, { radius: o.r ?? 5, color: o.filled ? '#0b0d0f' : o.colour, weight: o.filled ? 1.5 : 2, dashArray: o.exact ? undefined : '2 3', fillColor: o.colour, fillOpacity: o.filled ? 0.95 : 0.15 });
+      c.bindTooltip(text, tip());
+      if (call) c.on('click', () => Q.clicked(call));
+      g.addLayer(c);
+      pts.push(at);
+    };
+    const here = me.locator ? toLatLon(me.locator) : null;
+    if (view === 'heard') {
+      // the weakest first, the strongest on top
+      for (const h of [...heard].sort((a, b) => a.snr - b.snr)) {
+        const p = placeOf(h.call, h.grid);
+        if (!p) continue;
+        const e = cty.lookup(h.call);
+        const where = h.grid || grids.gridOf(h.call) || (e ? `${e.name} (country)` : '');
+        dot([p.at.lat, p.at.lon], { colour: snrColour(h.snr), filled: true, exact: p.exact }, labels ? h.call : `${h.call} · ${h.snr} dB (best ${h.best})${h.dbm !== undefined ? ` · ${h.dbm} dBm` : ''} · ${where} · ${LF.bandOf(h.dialHz)} · ${hhmmss(h.lastMs)}`, h.call);
+      }
+    } else {
+      for (const q of [...qsos].reverse()) {
+        // (mine: from my own locator, where I'm marked)
+        const pa = q.mine && here ? { at: here, exact: true } : placeOf(q.a, q.gridA ?? '');
+        const pb = placeOf(q.b, q.gridB ?? '');
+        const colour = q.mine === 'now' ? MINE_COLOUR : STAGE_COLOUR[q.stage];
+        const text = `${q.a} ⇄ ${q.b} · ${STAGE_TEXT[q.stage]} · ${LF.bandOf(q.dialHz)} · ${q.last}`;
+        let atB: [number, number] | null = pb ? [pb.at.lat, pb.at.lon] : null;
+        if (pa && pb) {
+          const path = Q.greatCircle(pa.at, pb.at);
+          const line = L.polyline(path, { color: colour, weight: q.stage === 'done' ? 1.5 : 2.5, opacity: q.stage === 'done' ? 0.55 : 0.9, dashArray: pa.exact && pb.exact ? undefined : '5 5' });
+          line.bindTooltip(text, { sticky: true, className: 'qrz-tip' });
+          g.addLayer(line);
+          atB = path[path.length - 1]!;
+        }
+        if (pa) dot([pa.at.lat, pa.at.lon], { colour, filled: q.heardA, exact: pa.exact }, labels ? q.a : text, q.a);
+        if (pb && atB) dot(atB, { colour, filled: q.heardB, exact: pb.exact }, labels ? q.b : text, q.b);
+      }
+    }
+    if (here) {
+      const c = L.circleMarker([here.lat, here.lon], { radius: 6, color: '#0b0d0f', weight: 2, fillColor: '#e86fb0', fillOpacity: 1 });
+      c.bindTooltip(me.call || 'You', { direction: 'top', className: 'qrz-tip' });
+      g.addLayer(c);
+    }
+    // (fitted to what's shown when the view changes, or asked; not on each update: a pan or zoom stays)
+    const want = `${view}|${fitNow}`;
+    if (fitted.current !== want && pts.length) {
+      fitted.current = want;
+      m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 6 });
+    } else if (fitted.current !== want && !pts.length) m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
+  }, [map, view, qsos, heard, labels, me.locator, me.call, fitNow]);
+
+  return (
+    <div className="ftq-mapwrap">
+      <div ref={box} className="qrz-map ftq-map" aria-label={view === 'heard' ? 'A map of the stations heard' : 'A map of the QSOs heard'} />
+      <div className="ftq-key">
+        {view === 'heard' ? (
+          SNR_STEPS.map((s) => (
+            <span key={s.text}>
+              <i style={{ background: s.colour }} />
+              {s.text}
+            </span>
+          ))
+        ) : (
+          <>
+            <span>
+              <i style={{ background: MINE_COLOUR }} />
+              Mine now
+            </span>
+            <span>
+              <i style={{ background: STAGE_COLOUR.calling }} />
+              Going on
+            </span>
+            <span>
+              <i style={{ background: STAGE_COLOUR.ending }} />
+              RR73 / RRR
+            </span>
+            <span>
+              <i style={{ background: STAGE_COLOUR.done }} />
+              Finished
+            </span>
+            <span>
+              <i className="hollow" />
+              Not heard here
+            </span>
+          </>
+        )}
+        <span>
+          <i className="hollow dashed" />
+          Placed by country (no grid heard)
+        </span>
+        <button type="button" className="btn" title="Fit the map to what's shown" onClick={() => setFitNow((n) => n + 1)}>
+          Fit
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -24,6 +24,20 @@ export function instance(rx: number): FtInstance | undefined {
   return i instanceof FtInstance ? i : undefined;
 }
 
+/** Every FT decoder, by receiver. */
+export function ftInstances(): [number, FtInstance][] {
+  const out: [number, FtInstance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof FtInstance) out.push([rx, l.inst]);
+  return out;
+}
+
+/** Every WSPR decoder, by receiver. */
+export function wsprInstances(): [number, WsprInstance][] {
+  const out: [number, WsprInstance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof WsprInstance) out.push([rx, l.inst]);
+  return out;
+}
+
 /** The receiver's WSPR decoder, if it has one. */
 export function wsprInstance(rx: number): WsprInstance | undefined {
   const i = live.get(rx)?.inst;

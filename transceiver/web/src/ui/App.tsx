@@ -55,6 +55,11 @@ import * as V from '../engine/vfos';
 import * as tune from './tunectl';
 import * as decwin from './decwin';
 import * as decoders from '../engine/decoders/host';
+import * as ftcalls from '../engine/ftcalls';
+import { QsoWindow, useQsoWin } from './FtQsos';
+import { WsprMapWindow, useWsprMapWin } from './WsprMap';
+import * as ftfilter from '../engine/ftfilter';
+import { loadStation } from '../engine/station';
 import * as DS from '../engine/decoders/spec';
 import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
@@ -201,6 +206,35 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     const unsubSpots = useStore.subscribe((s, prev) => {
       if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg) showSpots();
     });
+    // FT decodes: their senders labelled on the waterfall in their slots; a click answers one (its decoder's
+    // double-click: the other cycle, Enable Tx on), the decoder's window brought forward to follow the QSO.
+    pan.onFtCall = (c) => {
+      const q = decwin.ftQsoOf(c.rx);
+      if (!q) return;
+      void q.doubleClick(c.decode, []);
+      decwin.show(c.rx);
+    };
+    let ftOffs: (() => void)[] = [];
+    const showFt = () => {
+      const me = loadStation().call;
+      const now = Date.now();
+      pan.ftCalls = overview || !ftcalls.shownOn('pan') ? [] : decoders.ftInstances().flatMap(([rx, inst]) => ftfilter.callsPassing(ftcalls.callsOf(rx, inst.get().decodes, me, now), ftfilter.filterOf(rx)));
+      pan.invalidate();
+    };
+    const watchFt = () => {
+      for (const f of ftOffs) f();
+      ftOffs = decoders.ftInstances().map(([, inst]) => inst.subscribe(showFt));
+      showFt();
+    };
+    watchFt();
+    const offDecoders = decoders.onChange(watchFt);
+    const offShown = ftcalls.onShown(showFt);
+    const offFilter = ftfilter.onFilter(showFt);
+    const unwatchFt = () => {
+      offDecoders();
+      offShown();
+      offFilter();
+    };
     const c = ctlRef.current;
     if (c) {
       c.panes.set(spec.key, { pan, viewId: null, timer: null, paused: false, views: null });
@@ -218,6 +252,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     return () => {
       ro.disconnect();
       unsubSpots();
+      unwatchFt();
+      for (const f of ftOffs) f();
       if (labelTimer !== null) window.clearTimeout(labelTimer);
       early.delete(spec.key);
       const c2 = ctlRef.current;
@@ -521,6 +557,8 @@ export function App() {
   const decWins = useStore((s) => s.decWins);
   const qrzWin = Q.useQrz((s) => s.win);
   const logWin = LB.useLog((s) => s.win);
+  const qsoWin = useQsoWin((s) => s.win);
+  const wsprMapWin = useWsprMapWin((s) => s.win);
   // the logbooks: read, and followed as any page changes them
   useEffect(() => LB.start(), []);
   useEffect(() => popouts.start(), []);
@@ -1311,6 +1349,8 @@ export function App() {
       {Object.entries(decWins).map(([k, el]) => (el ? createPortal(<DecoderWindow rx={Number(k)} />, el, `d${k}`) : null))}
       {qrzWin && createPortal(<QrzWindow />, qrzWin, 'qrz')}
       {logWin && createPortal(<LogWindow />, logWin, 'log')}
+      {qsoWin && createPortal(<QsoWindow />, qsoWin, 'ftqsos')}
+      {wsprMapWin && createPortal(<WsprMapWindow />, wsprMapWin, 'wsprmap')}
       <QrzNeed />
     </div>
   );

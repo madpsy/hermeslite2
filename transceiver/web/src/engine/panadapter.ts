@@ -9,6 +9,7 @@ import { Waterfall } from './waterfall';
 import type { Segment } from './bandplan';
 import { notchAt, type NotchItem } from './notches';
 import { argbCss, hit, layout, type Placed, type Spot } from './spots';
+import { hitLabel, layersFor, layoutSlot, slotRows, type FtCall, type Placed as FtPlaced } from './ftcalls';
 
 export const BAND_LO = 0;
 export const BAND_HI = 38.4e6;
@@ -229,6 +230,11 @@ export class Panadapter {
   onClick: (hz: number) => void = () => {};
   /** A click on a receiver that isn't the selected one: select it (it isn't tuned). */
   onSelect: (id: number) => void = () => {};
+  /** FT decodes to label on the waterfall, in their slots' rows, and a click on one (answer it). */
+  ftCalls: FtCall[] = [];
+  onFtCall: (c: FtCall) => void = () => {};
+  private ftPlaced: FtPlaced[] = [];
+  private ftWidths = new Map<string, number>();
   /** Spots to label along the spectrum's top (newest first where they crowd), and a click on one. */
   spots: Spot[] = [];
   onSpot: (s: Spot) => void = () => {};
@@ -491,6 +497,14 @@ export class Panadapter {
 
   private down = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    // An FT call's label on the waterfall: answer it.
+    if (e.target === this.wfCanvas && this.ftPlaced.length && this.pointers.size === 0) {
+      const c = hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
+      if (c) {
+        this.onFtCall(c);
+        return;
+      }
+    }
     // A spot's label: tune to it.
     if (e.target === this.traceCanvas && this.placed.length && this.pointers.size === 0) {
       const s = hit(this.placed, e.offsetX, e.offsetY, SPOT_TOP, SPOT_ROW);
@@ -558,7 +572,8 @@ export class Panadapter {
     if (!this.drag && this.pointers.size === 0 && !this.overview) {
       const [f0, hzpp] = this.disp();
       const g = grabAt(e.offsetX, f0, hzpp, this.rxs, this.tx, 6, this.txEdges);
-      (e.target as HTMLElement).style.cursor = !g ? '' : g.kind === 'rxBody' || g.kind === 'notch' ? 'grab' : 'ew-resize';
+      const call = e.target === this.wfCanvas && hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
+      (e.target as HTMLElement).style.cursor = call ? 'pointer' : !g ? '' : g.kind === 'rxBody' || g.kind === 'notch' ? 'grab' : 'ew-resize';
     }
     if (this.drag) {
       const hzpp = this.geom.span / this.width;
@@ -968,6 +983,7 @@ export class Panadapter {
     }
     ctx.globalAlpha = 1;
     if (this.timeMarks) this.drawTimeMarks(ctx, w, h);
+    this.drawFtCalls(ctx, f0, hzpp, w, h);
     const t = this.tx;
     if (t) {
       const x0 = (t.lo - f0) / hzpp + 0.5;
@@ -984,6 +1000,51 @@ export class Panadapter {
     }
   }
   private ov: CanvasRenderingContext2D | null = null;
+
+  /** FT calls: each slot's decodes labelled at the top of the slot's rows, at their frequencies, in up to three rows
+   * (the weakest left out where they'd overlap); a CQ green, a call to this station red. */
+  private drawFtCalls(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, h: number): void {
+    this.ftPlaced = [];
+    if (!this.ftCalls.length) return;
+    const rows = Math.min(h, KEY_ROWS - 1, this.wf.filled);
+    const at = (age: number) => this.timeRows[(this.keyHead - age + KEY_ROWS) % KEY_ROWS]!;
+    const slots = new Map<string, FtCall[]>();
+    for (const c of this.ftCalls) {
+      const k = `${c.periodMs}|${c.periodLen}`;
+      const g = slots.get(k);
+      if (g) g.push(c);
+      else slots.set(k, [c]);
+    }
+    ctx.font = `600 10px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textBaseline = 'middle';
+    const width = (c: FtCall) => {
+      let v = this.ftWidths.get(c.call);
+      if (v === undefined) {
+        v = Math.ceil(ctx.measureText(c.call).width) + 6;
+        this.ftWidths.set(c.call, v);
+      }
+      return v;
+    };
+    const colours = { me: [css('--tx') || '#d0453a', '#fff'], cq: [css('--ok') || '#4cb860', '#08130b'], other: ['rgba(10, 14, 18, 0.72)', css('--text-1') || '#ddd'] };
+    for (const group of slots.values()) {
+      const span = slotRows(group[0]!.periodMs, group[0]!.periodLen, rows, at);
+      if (!span) continue;
+      const [top, bottom] = span;
+      const placed = layoutSlot(group, (c) => (c.rf - f0) / hzpp, width, top + 2, layersFor(bottom - top - 2), w);
+      for (const p of placed) {
+        if (p.y > h) continue;
+        const [bg, fg] = colours[p.c.kind];
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = bg!;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = fg!;
+        ctx.fillText(p.c.call, p.x + 3, p.y + p.h / 2 + 0.5);
+        this.ftPlaced.push(p);
+      }
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
 
   /** Down the waterfall's right edge: a tick and the local time where each mark's minute (or second) begins. */
   private drawTimeMarks(ctx: CanvasRenderingContext2D, w: number, h: number): void {

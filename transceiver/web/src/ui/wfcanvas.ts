@@ -94,5 +94,5 @@ export function useWaterfall(src: AudioSource | undefined, lines: () => FtWfLine
     };
   }, [width, height, lut]);
 
-  return { wrapRef, cvRef };
+  return { wrapRef, cvRef, width };
 }

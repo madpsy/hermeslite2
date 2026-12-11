@@ -10,6 +10,7 @@ import { useStore } from '../store';
 import * as Q from '../engine/qrz';
 import * as P from '../engine/prefs';
 import * as popouts from './popouts';
+import { useLeaflet } from './leafmap';
 import { useStation } from '../engine/station';
 import * as cty from '../engine/cty';
 
@@ -285,46 +286,19 @@ export function QrzAccount() {
   );
 }
 
-// OpenStreetMap's own tiles (no key), darkened by the page (style.css: .qrz-map's tiles inverted, the colours turned
-// back, dimmed).
-const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
-
-/** The map: a dark OpenStreetMap, them, us (our locator) and the great circle between. Drawn by the main window into
- * the lookup window: Leaflet follows a drag on its own (the main window's) document, so the window's moves are
- * passed on to it, and the window's own resizes resize it. */
+/** The map: a dark OpenStreetMap, them, us (our locator) and the great circle between (leafmap.ts: drawn by the main
+ * window into the lookup window, the window's moves passed on to it, its resizes followed). */
 function QrzMap({ there, here, call, me }: { there: LatLon; here: LatLon | null; call: string; me: string }) {
   const box = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
+  const map = useLeaflet(box);
   const marks = useRef<L.LayerGroup | null>(null);
   useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const doc = el.ownerDocument;
-    const win = doc.defaultView ?? window;
-    const m = L.map(el, { worldCopyJump: true, trackResize: false, attributionControl: true, zoomSnap: 0.5 });
-    L.tileLayer(TILES, { maxZoom: 18, attribution: ATTRIBUTION }).addTo(m);
-    marks.current = L.layerGroup().addTo(m);
-    mapRef.current = m;
-    const types = ['mousemove', 'mouseup', 'pointermove', 'pointerup', 'pointercancel'];
-    const fwd = (e: Event) => {
-      const P2 = (window as unknown as { PointerEvent?: typeof PointerEvent }).PointerEvent;
-      const c = e.type.startsWith('pointer') && P2 ? new P2(e.type, e as PointerEvent) : new MouseEvent(e.type, e as MouseEvent);
-      document.dispatchEvent(c);
-    };
-    if (doc !== document) for (const t of types) doc.addEventListener(t, fwd);
-    const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? ResizeObserver;
-    const ro = new RO(() => m.invalidateSize());
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      if (doc !== document) for (const t of types) doc.removeEventListener(t, fwd);
-      m.remove();
-      mapRef.current = null;
-    };
-  }, []);
+    if (!map) return;
+    marks.current = L.layerGroup().addTo(map);
+    return () => void (marks.current = null);
+  }, [map]);
   useEffect(() => {
-    const m = mapRef.current;
+    const m = map;
     const g = marks.current;
     if (!m || !g) return;
     g.clearLayers();
@@ -342,6 +316,6 @@ function QrzMap({ there, here, call, me }: { there: LatLon; here: LatLon | null;
     } else {
       m.setView([there.lat, there.lon], 6);
     }
-  }, [there.lat, there.lon, here?.lat, here?.lon, call, me]);
+  }, [map, there.lat, there.lon, here?.lat, here?.lon, call, me]);
   return <div ref={box} className="qrz-map" aria-label={`A map: ${call}${here ? ', and the path from here' : ''}`} />;
 }

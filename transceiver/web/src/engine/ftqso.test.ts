@@ -171,6 +171,55 @@ describe('a QSO on the clock', () => {
     expect(started.at(-1)!.a).toMatchObject({ slotMs: T0 + 15_000, text: 'CQ W9XYZ EN37' });
     F.drop(3);
   });
+  it('Clear Tx for CQ: tracks my cycle while idle, moves only off a busy frequency with room to go, never while answering', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(4, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on D' });
+    q.setClearTx(true);
+    q.setTxFreq(1500);
+    q.act((s) => (s.txFirst = false));
+    expect(q.seq.ntx).toBe(6);
+    // the even cycle (not mine) busy on 1500: no move, not transmitting
+    heard!([dec(T0, 'CQ DL1ABC JO62', -2, 1490)], T0);
+    await at(15_000);
+    expect(q.seq.txFreq).toBe(1500);
+    // my cycle (odd) busy on 1480 and 1530: moved (not transmitting), to the widest gap, 300–1470
+    heard!([dec(T0 + 15_000, 'CQ K1ABC FN42', -5, 1480), dec(T0 + 15_000, 'G4XYZ W1AW -10', -8, 1530)], T0 + 15_000);
+    await at(30_000);
+    expect(started).toHaveLength(0);
+    expect(q.seq.txFreq).toBe(Math.round((300 + 1470) / 2 - 25));
+    expect(q.note).toMatch(/clear in my cycle/);
+    const f = q.seq.txFreq;
+    // my cycle again, clear where I am now (others elsewhere): stays
+    heard!([dec(T0 + 45_000, 'CQ OK1AB JN79', -1, 2200)], T0 + 45_000);
+    await at(60_000);
+    expect(q.seq.txFreq).toBe(f);
+    // Tx even/1st turned over: the even periods are mine now; one busy on f moves it
+    q.act((s) => (s.txFirst = true));
+    heard!([dec(T0 + 60_000, 'CQ SP9XYZ KO00', -4, f + 10)], T0 + 60_000);
+    await at(75_000);
+    expect(q.seq.txFreq).not.toBe(f);
+    // the whole band busy in my cycle: no move
+    const g = q.seq.txFreq;
+    heard!(Array.from({ length: 40 }, (_, i) => dec(T0 + 90_000, `CQ W${i}AA FN20`, -5, 300 + i * 60)).concat([dec(T0 + 90_000, 'CQ W9AB EN50', -3, g)]), T0 + 90_000);
+    await at(105_000);
+    expect(q.seq.txFreq).toBe(g);
+    // answering (Tx1 selected, Tx to the station's frequency, WSJT-X's rule): my cycle busy there doesn't move it
+    await q.doubleClick(dec(T0 + 105_000, 'CQ K1ABC FN42', -7, 1490), ['alt']);
+    expect(q.seq.txFreq).toBe(1490);
+    expect(q.seq.ntx).not.toBe(6);
+    heard!([dec(T0 + 120_000, 'CQ DL2XX JO31', -6, 1500)], T0 + 120_000);
+    await at(135_000);
+    expect(q.seq.txFreq).toBe(1490);
+    // Hold Tx Freq: no move either
+    q.act((s) => s.genStdMsgs(String(s.rpt)));
+    q.act((s) => ((s.ntx = 6), (s.s.holdTxFreq = true)));
+    heard!([dec(T0 + 150_000, 'CQ DL3XX JO31', -6, 1480)], T0 + 150_000);
+    await at(165_000);
+    expect(q.seq.txFreq).toBe(1490);
+    q.act((s) => (s.s.holdTxFreq = false));
+    q.setClearTx(false);
+    F.drop(4);
+  });
 });
 
 describe('several decoders, one transmitter', () => {

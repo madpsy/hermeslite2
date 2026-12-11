@@ -8,7 +8,8 @@
 // has; a decode that changes the message later changes the rest of the transmission (WSJT-X's restart). Enable Tx
 // can start a transmission up to 75% into my slot (part way, as WSJT-X).
 
-import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, type Decode, type Mod, type SeqSettings, type SeqState } from './ftseq';
+import { inMyCycle, myCycle, pickTxFreq, SIGNAL_HZ } from './ftclear';
+import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, type Decode, type Mod, type Progress, type SeqSettings, type SeqState } from './ftseq';
 import * as datatx from './datatx';
 import { DataState } from './datatx';
 import * as host from './decoders/host';
@@ -35,10 +36,12 @@ export interface FtTxSettings {
   txFirst: boolean;
   /** The data's level, dB (≤ 0) under the transmitter's drive. */
   levelDb: number;
+  /** Calling CQ: start on a frequency clear of the stations heard in my cycle (not with Hold Tx Freq). */
+  clearTx: boolean;
 }
 
 const { mode: _m, ...SEQ_DEFAULTS } = DEFAULT_SETTINGS;
-export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0 };
+export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0, clearTx: false };
 
 const KEY = 'hl2trx.ftTx';
 
@@ -72,6 +75,7 @@ export function loadSettings(): FtTxSettings {
       rxFreq: hz(o.rxFreq, DEFAULTS.rxFreq),
       txFirst: o.txFirst === true,
       levelDb: typeof o.levelDb === 'number' && Number.isFinite(o.levelDb) ? Math.max(-30, Math.min(0, o.levelDb)) : 0,
+      clearTx: o.clearTx === true,
     };
   } catch {
     return structuredClone(DEFAULTS);
@@ -141,6 +145,10 @@ export class FtQso {
   private doneFor = -Infinity;
   /** Periods this station transmitted in (their decodes are its own signal). */
   private txPeriods = new Set<number>();
+  /** The periods heard (not transmitted in): their signals' frequencies, Hz (a clear Tx frequency for CQ). */
+  private heardHz = new Map<number, number[]>();
+  /** My last CQ's slot (a CQ in the slot after it goes on where it was). */
+  private lastCq = -Infinity;
   private chain: Promise<void> = Promise.resolve();
   private minute = Math.floor(Date.now() / 60000);
   private latchAt = 0;
@@ -190,12 +198,19 @@ export class FtQso {
     return this.settings.levelDb;
   }
 
+  /** The QSO in hand (a call being called, or worked), or null: for the QSO window's map. */
+  get inHand(): { call: string; grid: string; progress: Progress; dialHz: number; txFreq: number; startMs: number | null; rptSent: string; rptRcvd: string } | null {
+    const s = this.seq;
+    if (!s.dxCall) return null;
+    return { call: s.dxCall, grid: s.dxGrid, progress: s.progress, dialHz: this.env.dialHz(), txFreq: s.txFreq, startMs: this.qsoStart, rptSent: s.rptSent, rptRcvd: s.rptRcvd };
+  }
+
   private changed(): void {
     // (what WSJT-X saves, saved as it changes)
     const { mode: _mm, txFirstFrozen: _f, ...seq } = this.seq.s;
     if (this.mode === 'ft8') seq.sendRR73 = this.seq.sendRR73;
     else seq.sendRR73 = this.settings.seq.sendRR73;
-    this.settings = { seq, txFreq: this.seq.txFreq, rxFreq: this.seq.rxFreq, txFirst: this.seq.txFirst, levelDb: this.settings.levelDb };
+    this.settings = { seq, txFreq: this.seq.txFreq, rxFreq: this.seq.rxFreq, txFirst: this.seq.txFirst, levelDb: this.settings.levelDb, clearTx: this.settings.clearTx };
     saveSettings(this.settings);
     if (this.seq.dxCall !== this.lastDx) {
       this.lastDx = this.seq.dxCall;
@@ -227,6 +242,15 @@ export class FtQso {
       s.txFreq = Math.max(100, Math.min(3200, Math.round(f)));
       if (s.transmitting) s.restart = true;
     });
+  }
+
+  get clearTx(): boolean {
+    return this.settings.clearTx;
+  }
+
+  setClearTx(on: boolean): void {
+    this.settings.clearTx = on;
+    this.changed();
   }
 
   setLevel(db: number): void {
@@ -376,6 +400,13 @@ export class FtQso {
   private heard(ds: FtDecode[], periodMs: number): void {
     this.chain = this.chain.then(async () => {
       const mine = this.txPeriods.has(periodMs);
+      if (!mine) {
+        const P = PERIOD_MS[this.mode];
+        this.heardHz.set(periodMs, ds.map((d) => d.freq));
+        for (const k of this.heardHz.keys()) if (k < periodMs - 12 * P) this.heardHz.delete(k);
+        // (my cycle heard: the Tx frequency still clear in it, or moved to where it is; transmitting or not)
+        if (inMyCycle(periodMs, P, this.seq.txFirst)) this.keepClear(myCycle(this.heardHz, periodMs + 2 * P, P));
+      }
       if (!mine && ds.length) {
         const decs = await Promise.all(ds.map((d) => this.decodeOf(d)));
         for (const [i, d] of decs.entries()) {
@@ -390,6 +421,19 @@ export class FtQso {
       this.after();
       this.tick();
     });
+  }
+
+  /** Clear Tx for CQ: with CQ the message selected (not answering anyone) and Hold Tx Freq off, the Tx frequency
+   * moved when my cycle's newest period (`cycles`, newest first) has someone on it, if there's somewhere free. */
+  private keepClear(cycles: number[][]): void {
+    const s = this.seq;
+    if (!this.settings.clearTx || s.s.holdTxFreq || s.ntx !== 6) return;
+    const f = pickTxFreq(cycles, SIGNAL_HZ[this.mode], s.txFreq);
+    if (f === s.txFreq) return;
+    this.note = `Tx ${s.txFreq} → ${f} Hz: clear in my cycle`;
+    s.txFreq = f;
+    // (a transmission asked for, not yet on the air: it goes at the new frequency)
+    if (this.cur) s.restart = true;
   }
 
   /** After the sequencer moved: a halt, a new message for the transmission in hand, the window told. */
@@ -491,6 +535,11 @@ export class FtQso {
       return;
     }
     if (this.qsoStart === null && s.dxCall) this.qsoStart = S;
+    if (/^CQ\b/.test(text)) {
+      // (a CQ starting, not one going on: a clear frequency in my cycle, from the last of it heard)
+      if (this.lastCq !== S - 2 * P) this.keepClear(myCycle(this.heardHz, S, P));
+      this.lastCq = S;
+    }
     const audioHz = s.txFreq;
     const id = datatx.start(
       { encoder: this.mode, dialHz: this.env.dialHz(), receiverId: this.rx, audioHz, slotMs: S, text, levelDb: this.settings.levelDb, source: this.env.source(), replace },
@@ -607,4 +656,9 @@ export function drop(rx: number): void {
 
 export function existing(rx: number): FtQso | undefined {
   return live.get(rx);
+}
+
+/** Every receiver's QSO driver made so far. */
+export function all(): [number, FtQso][] {
+  return [...live];
 }

@@ -467,12 +467,14 @@ export async function logEntry(): Promise<boolean> {
   }
   logging = true;
   try {
-    // (QRZ.com's name, QTH, grid... where the entry has none: a new QSO's)
-    if (!d.editing) r.fields = await withQrz(r.fields);
+    // (QRZ.com's name, QTH, grid... where the entry has none: a new QSO's; filled in later if it's slow)
+    let got = true;
+    if (!d.editing) ({ fields: r.fields, got } = await withQrzGot(r.fields));
     const out = d.editing
       ? await api<{ qso: QsoRow; warning?: string }>(`/api/log/qsos/${d.editing.id}`, json('PUT', { book: d.editing.book, fields: r.fields, if_updated: st.editingRev }))
       : await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b!.id, fields: r.fields, uploads_off: U.sessionOff() }));
     addToIndex(out.qso);
+    if (!got) void qrzLater(out.qso);
     const what = `${d.editing ? 'Saved' : 'Logged'} ${out.qso.fields.CALL} ${out.qso.fields.BAND ?? ''} ${LF.modeOf(out.qso.fields)}`.trim();
     useLog.setState({ status: out.warning ? { text: `${what}: ${out.warning}`, bad: true } : { text: what, bad: false } });
     wipeAfter(d);
@@ -521,8 +523,32 @@ async function qrzRecord(call: string, ms: number): Promise<Record<string, strin
 
 /** A QSO's fields with QRZ.com's added where they're empty (waiting for it a few seconds at most). */
 export async function withQrz(f: LF.Fields, ms = 3000): Promise<LF.Fields> {
+  return (await withQrzGot(f, ms)).fields;
+}
+
+/** As withQrz, and whether QRZ.com's record came in time. */
+async function withQrzGot(f: LF.Fields, ms = 3000): Promise<{ fields: LF.Fields; got: boolean }> {
   const r = await qrzRecord(f.CALL ?? '', ms);
-  return r ? LF.qrzInto(f, r) : f;
+  return r ? { fields: LF.qrzInto(f, r), got: true } : { fields: f, got: false };
+}
+
+/** A QSO logged without QRZ.com's record (it didn't come in the few seconds logging waits: a call QRZ.com's server
+ * hadn't been asked about lately can take longer): filled in when it comes (a minute at most), unless the QSO was
+ * changed meanwhile (the server refuses the update then, and it's left as it is). Nothing without an account. */
+export async function qrzLater(row: QsoRow, put = (id: number, body: object) => api<{ qso: QsoRow }>(`/api/log/qsos/${id}`, json('PUT', body))): Promise<boolean> {
+  const call = row.fields.CALL ?? '';
+  if (!LF.lookupable(call) || !Q.ready(Q.useQrz.getState().account)) return false;
+  const r = await qrzRecord(call, 60_000);
+  if (!r) return false;
+  const fields = LF.qrzInto(row.fields, r);
+  if (Object.keys(fields).every((k) => fields[k] === row.fields[k])) return false;
+  try {
+    const out = await put(row.id, { book: row.book, fields, if_updated: row.updated_ms });
+    addToIndex(out.qso);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The entry's call looked up now (the lookup window follows it, if open): QRZ.com's name, QTH, grid... into its
@@ -539,7 +565,8 @@ export async function fillDraft(call: string): Promise<void> {
 
 /** A QSO from elsewhere (the decoders' sequencing) logged into the active logbook as it is: true if it was. */
 export async function logQso(fields: LF.Fields): Promise<boolean> {
-  fields = await withQrz(fields);
+  const q = await withQrzGot(fields);
+  fields = q.fields;
   const b = activeBook();
   if (!b) {
     notify(`Not logged (${useLog.getState().denied ?? 'no logbook'}): ${fields.CALL ?? ''}`);
@@ -548,6 +575,7 @@ export async function logQso(fields: LF.Fields): Promise<boolean> {
   try {
     const out = await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b.id, fields, uploads_off: U.sessionOff() }));
     addToIndex(out.qso);
+    if (!q.got) void qrzLater(out.qso);
     notify(`Logged ${fields.CALL} in ${b.name}${out.warning ? `: ${out.warning}` : ''}`);
     return true;
   } catch (e) {

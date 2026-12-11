@@ -26,7 +26,22 @@ interface Db {
   exact: Map<string, Entity>;
   prefix: Map<string, Entity>;
   longest: number;
+  /** Every entity, as its own line gives it (in the file's order). */
+  entities: Entity[];
+  /** Each entity's continents, by name: its own and any its prefixes override it with (Asiatic Russia's EU calls). */
+  continents: Map<string, Set<string>>;
 }
+
+/** cty.dat's continents, by their two-letter codes. */
+export const CONTINENTS: Record<string, string> = {
+  AF: 'Africa',
+  AN: 'Antarctica',
+  AS: 'Asia',
+  EU: 'Europe',
+  NA: 'North America',
+  OC: 'Oceania',
+  SA: 'South America',
+};
 
 let db: Db | null = null;
 let loading: Promise<void> | null = null;
@@ -34,7 +49,7 @@ const ready = new Set<() => void>();
 
 /** Parse cty.dat (with the ISO map, by entity name). */
 export function parse(text: string, iso2: Record<string, string | null> = {}): Db {
-  const out: Db = { exact: new Map(), prefix: new Map(), longest: 0 };
+  const out: Db = { exact: new Map(), prefix: new Map(), longest: 0, entities: [], continents: new Map() };
   // Records: an entity line (8 ':'-separated fields), then its prefixes on following lines to a ';'.
   const lines = text.replace(/\r/g, '').split('\n');
   let base: Entity | null = null;
@@ -56,6 +71,7 @@ export function parse(text: string, iso2: Record<string, string | null> = {}): D
       p = p.replace(/~([-\d.]+)~/, (_, v) => ((e.utc = Number(v)), ''));
       p = p.trim().toUpperCase();
       if (!p) continue;
+      out.continents.get(b.name)?.add(e.continent);
       if (exact) out.exact.set(p, e);
       else {
         out.prefix.set(p, e);
@@ -87,6 +103,8 @@ export function parse(text: string, iso2: Record<string, string | null> = {}): D
         utc: -Number(f[6]),
         wae,
       };
+      out.entities.push(base);
+      out.continents.set(name, new Set([base.continent]));
       continue;
     }
     list += line;
@@ -159,6 +177,20 @@ export function lookup(call: string): Entity | null {
     return null;
   }
   return find(db, call);
+}
+
+/** Every entity (by name), [] until the table is in (see `onReady`). */
+export function entities(): Entity[] {
+  if (!db) {
+    void load();
+    return [];
+  }
+  return [...db.entities].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The continents an entity's calls are in (its own, and any of its prefixes' overrides). */
+export function continentsOf(name: string): string[] {
+  return [...(db?.continents.get(name) ?? [])];
 }
 
 /** Called once the table is in (at once if it already is); gives a function that stops it. */

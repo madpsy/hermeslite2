@@ -17,20 +17,19 @@ import { Mode } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as ftqso from '../engine/ftqso';
 import type { TxLine } from '../engine/ftqso';
-import { senderOf, type Mod } from '../engine/ftseq';
+import { modsOf, senderOf } from '../engine/ftseq';
 import * as grids from '../engine/grids';
 import * as cty from '../engine/cty';
 import { FtTx } from './FtTx';
-import { FtWaterfall } from './FtWaterfall';
+import { FtWaterfall, useCallsShown } from './FtWaterfall';
+import * as ftcalls from '../engine/ftcalls';
+import * as ftfilter from '../engine/ftfilter';
+import { PlaceFilters } from './PlaceFilters';
+import { openQsos } from './FtQsos';
 import { WsprWindow } from './WsprWindow';
 import { CwWindow } from './CwWindow';
 import { RttyWindow } from './RttyWindow';
 
-const modsOf = (e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }): Mod[] => [
-  ...(e.shiftKey ? (['shift'] as Mod[]) : []),
-  ...(e.ctrlKey || e.metaKey ? (['ctrl'] as Mod[]) : []),
-  ...(e.altKey ? (['alt'] as Mod[]) : []),
-];
 
 /** A key as WSJT-X names it ("Alt+H", "F4", "Escape"), from the key's position (Alt changes the character on a Mac). */
 function keyName(e: KeyboardEvent): string {
@@ -65,12 +64,19 @@ function FtWindow({ rx }: { rx: number }) {
   const r = receivers[rx];
   const inst = useInstance(rx);
   const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noGet);
-  const [filter, setFilter] = useState('');
-  const [cqOnly, setCqOnly] = useState(false);
+  // The filters (the list's and the waterfalls' calls')
+  const flt = useSyncExternalStore(ftfilter.onFilter, () => ftfilter.filterOf(rx));
+  const setFlt = (p: Partial<ftfilter.DecFilter>) => ftfilter.setFilter(rx, { ...ftfilter.filterOf(rx), ...p });
+  const [ctyIn, setCtyIn] = useState(false);
+  const callsWf = useCallsShown('wf');
+  const callsPan = useCallsShown('pan');
   const [now, setNow] = useState(Date.now());
   // (the country table, fetched on first use: the rows again once it's in)
   useEffect(() => {
-    const stop = cty.onReady(() => setNow(Date.now()));
+    const stop = cty.onReady(() => {
+      setNow(Date.now());
+      setCtyIn(true);
+    });
     return () => void stop();
   }, []);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -94,23 +100,7 @@ function FtWindow({ rx }: { rx: number }) {
 
   const me = useStation().call;
   // The QSO driver (in the main window: it goes on with this window closed).
-  const q = useMemo(
-    () =>
-      spec
-        ? ftqso.of(rx, spec.opts.mode, {
-            dialHz: () => {
-              const rr = useStore.getState().receivers[rx];
-              return rr ? vfo.rxHz(rr.params) : 0;
-            },
-            source: () => {
-              const st = useStore.getState();
-              const sp = st.decoders[rx];
-              return `${sp ? D.label(sp) : 'FT8'} on ${V.letter(Object.keys(st.receivers).map(Number), rx)}`;
-            },
-          })
-        : null,
-    [rx, spec?.opts.mode, !!spec],
-  );
+  const q = useMemo(() => (spec ? decwin.ftQsoOf(rx) : null), [rx, spec?.opts.mode, !!spec]);
   const qv = useSyncExternalStore(q?.subscribe ?? noSub, q?.getVersion ?? (() => 0));
   void qv;
   // WSJT-X's keys in this window (before they go on to the main window's); any key or click restarts the watchdog.
@@ -136,10 +126,14 @@ function FtWindow({ rx }: { rx: number }) {
     };
   }, [q]);
   const rows = useMemo(() => {
-    const f = filter.trim().toUpperCase();
-    const out = st.decodes.filter((d) => (!cqOnly || /^CQ\b/.test(d.message)) && (!f || d.message.includes(f)));
+    const out = st.decodes.filter((d) =>
+      ftfilter.passes(flt, d.message, () => {
+        const c = senderOf(d.message).call;
+        return c ? cty.lookup(c) : null;
+      }),
+    );
     return out.length > ROWS ? out.slice(out.length - ROWS) : out;
-  }, [st.decodes, filter, cqOnly]);
+  }, [st.decodes, flt, ctyIn]);
 
 
   if (!spec) return <div className="decwin" ref={rootRef} />;
@@ -207,6 +201,9 @@ function FtWindow({ rx }: { rx: number }) {
           <input type="checkbox" checked={spec.lossless} onChange={(e) => decwin.update(rx, (s) => ({ ...s, lossless: e.target.checked }))} />
           Lossless
         </label>
+        <button className="btn" title="The QSOs heard going on (a table or a map), and the stations heard (on a map): their own window" onClick={() => openQsos(rx)}>
+          QSOs &amp; map
+        </button>
         <button className="btn dec-stop" title={`Stop decoding ${L} (closes this window)`} onClick={() => decwin.detach(rx)}>
           Stop
         </button>
@@ -229,14 +226,23 @@ function FtWindow({ rx }: { rx: number }) {
         {st.behind > 0 && <span className="dec-err" title="Periods skipped: the decoder couldn't keep up (try a lower depth)">{st.behind} behind</span>}
         {!st.stamped && st.last && <span className="dec-err" title="The server didn't time the audio: periods are cut by this browser's clock (DT may be off)">browser clock</span>}
       </div>
-      {q && <FtWaterfall inst={inst} q={q} mode={mode} />}
+      {q && <FtWaterfall rx={rx} inst={inst} q={q} mode={mode} />}
       <div className="dec-tools">
-        <input type="search" placeholder="Filter (call, grid…)" aria-label="Filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input type="search" placeholder="Filter (call, grid…)" aria-label="Filter" value={flt.text} onChange={(e) => setFlt({ text: e.target.value })} />
         <label className="dec-check">
-          <input type="checkbox" checked={cqOnly} onChange={(e) => setCqOnly(e.target.checked)} />
+          <input type="checkbox" checked={flt.cqOnly} onChange={(e) => setFlt({ cqOnly: e.target.checked })} />
           CQ only
         </label>
-        <span className="dec-count">{st.decodes.length} decodes</span>
+        <PlaceFilters f={flt} onChange={(f) => ftfilter.setFilter(rx, f)} />
+        <label className="dec-check" title="The last cycle's calls along the top of this waterfall (click one to answer it)">
+          <input type="checkbox" checked={callsWf} onChange={(e) => ftcalls.showOn('wf', e.target.checked)} />
+          Calls on waterfall
+        </label>
+        <label className="dec-check" title="The calls on the main waterfall too, each in the slot it was heard in (click one to answer it)">
+          <input type="checkbox" checked={callsPan} onChange={(e) => ftcalls.showOn('pan', e.target.checked)} />
+          On main waterfall
+        </label>
+        <span className="dec-count">{rows.length < st.decodes.length ? `${rows.length} of ${st.decodes.length}` : st.decodes.length} decodes</span>
         <button className="btn" onClick={() => inst?.clear()}>
           Clear
         </button>
@@ -295,6 +301,9 @@ function PathCells({ message }: { message: string }) {
         {p ? Math.round(p.km) : ''}
       </td>
       <td className="num">{p ? Math.round(p.deg) % 360 : ''}</td>
+      <td className="dec-cont" title={e ? cty.CONTINENTS[e.continent] : undefined}>
+        {e?.continent ?? ''}
+      </td>
       <td className="dec-cty" title={e ? `${e.name} (${e.prefix}) · ${e.continent} · CQ ${e.cq} · ITU ${e.itu}` : undefined}>
         {e ? (
           <>
@@ -359,6 +368,7 @@ function DecList({ label, rows, q, me, wide, at }: { label: string; rows: Row[];
                 <>
                   <th title="Distance from this station's locator, km (from the locator the sender sent, now or earlier)">km</th>
                   <th title="Bearing from this station, degrees from true north">Az</th>
+                  <th className="dec-cont" title="The sender's continent (from cty.dat)">Cont</th>
                   <th className="dec-cty" title="The sender's country (DXCC entity, from cty.dat)">Country</th>
                 </>
               )}
@@ -381,6 +391,7 @@ function DecList({ label, rows, q, me, wide, at }: { label: string; rows: Row[];
                       <>
                         <td className="num" />
                         <td className="num" />
+                        <td className="dec-cont" />
                         <td className="dec-cty" />
                       </>
                     )}

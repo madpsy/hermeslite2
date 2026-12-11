@@ -81,6 +81,24 @@ export const PREFS = {
   psAuto: p('hl2trx.psAuto', true, bool, false),
   /** CW: text sent at the speed heard (the decoder's), not the set speed. */
   cwMatch: p('hl2trx.cwMatch', false, bool, true),
+  /** The FT QSO window: its place, what it shows (the QSOs as a table or a map, or the stations heard on a map), over
+   * how many minutes, whether finished QSOs show, whether the calls are labelled on the map, and whose QSOs (everyone's
+   * heard, or one's own: the one in hand, those logged earlier, or both). */
+  ftQsoWin: p('hl2trx.ftQsoWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 140, y: 90, w: 900, h: 640 }),
+  ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard', oneOf('table', 'map', 'heard'), 'heard'),
+  ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
+  ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
+  ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),
+  ftQsoWhose: p('hl2trx.ftQsoWhose', 'all' as 'all' | 'now' | 'before' | 'both', oneOf('all', 'now', 'before', 'both'), 'both'),
+  /** The WSPR map window: its place, what it shows (the stations heard as a table or on a map), over how many minutes,
+   * whether the calls are labelled. */
+  wsprMapWin: p('hl2trx.wsprMapWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 160, y: 100, w: 900, h: 640 }),
+  wsprMapView: p('hl2trx.wsprMapView', 'heard' as 'table' | 'heard', oneOf('table', 'heard'), 'table'),
+  wsprMapSpan: p('hl2trx.wsprMapSpan', 30, num(2, 1440), 120),
+  wsprMapLabels: p('hl2trx.wsprMapLabels', false, bool, true),
+  /** FT decodes' calls on the decoder window's waterfall, and on the main waterfall. */
+  ftCallsWf: p('hl2trx.ftCallsWf', true, bool, false),
+  ftCallsPan: p('hl2trx.ftCallsPan', true, bool, false),
   /** RTTY's level, dB from the drive (−30..0). */
   rttyLevel: p('hl2trx.rttyLevel', 0, num(-30, 0), -6),
   /** RTTY: keep transmitting (diddles) when what was typed has gone, until End. */
