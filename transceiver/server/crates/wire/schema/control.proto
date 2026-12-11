@@ -846,6 +846,8 @@ message TxAudio {
   // Post gain (0..12 dB): SSB voice driven into the ALC, the final look-ahead limiter, for average power with the
   // peaks held (its release: alc_release_ms). Not in AM, FM or data modes.
   optional float post_gain_db = 47;
+  optional uint32 prefilter_hp_order = 48; // the pre-filter's slopes: Butterworth order 1..8 (6 to 48 dB/octave); absent: unchanged
+  optional uint32 prefilter_lp_order = 49;
 }
 
 // The continuous-frequency compressor: each frequency raised by `precomp_db` plus its point's compression (linear

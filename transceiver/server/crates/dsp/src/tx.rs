@@ -83,6 +83,15 @@ impl Biquad {
         let a = s / (2.0 * q as f64);
         Biquad::from((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + a, -2.0 * c, 1.0 - a)
     }
+    /// First order (6 dB/octave), bilinear with the corner prewarped.
+    pub fn highpass1(f: f32) -> Biquad {
+        let k = (std::f64::consts::PI * (f as f64).clamp(1.0, 0.48 * RATE as f64) / RATE as f64).tan();
+        Biquad::from(1.0, -1.0, 0.0, 1.0 + k, k - 1.0, 0.0)
+    }
+    pub fn lowpass1(f: f32) -> Biquad {
+        let k = (std::f64::consts::PI * (f as f64).clamp(1.0, 0.48 * RATE as f64) / RATE as f64).tan();
+        Biquad::from(k, k, 0.0, 1.0 + k, k - 1.0, 0.0)
+    }
     pub fn bandpass(f: f32, q: f32) -> Biquad {
         let (c, s) = Self::w(f);
         let a = s / (2.0 * q as f64);
@@ -175,7 +184,18 @@ impl Biquad {
     }
 }
 
-/// Butterworth Q for the sections of an order-2n filter.
+/// A Butterworth high-pass or low-pass of any order (1..8): its second-order sections, and a first-order one for an
+/// odd order.
+pub fn butterworth(f: f32, order: u32, high: bool) -> Vec<Biquad> {
+    let order = order.clamp(1, 8) as usize;
+    let mut v: Vec<Biquad> = butterworth_q(order).into_iter().map(|q| if high { Biquad::highpass(f, q) } else { Biquad::lowpass(f, q) }).collect();
+    if order % 2 == 1 {
+        v.push(if high { Biquad::highpass1(f) } else { Biquad::lowpass1(f) });
+    }
+    v
+}
+
+/// Butterworth Q for the sections of an order-n filter (the pairs of poles; an odd order's real pole apart).
 fn butterworth_q(order: usize) -> Vec<f32> {
     let n = order / 2;
     (0..n).map(|k| 1.0 / (2.0 * ((2 * k + 1) as f32 * PI / (2 * order) as f32).sin())).collect()
@@ -359,9 +379,11 @@ pub struct TxParams {
     /// Phase rotator sections (0: off) and corner.
     pub rotator_sections: u32,
     pub rotator_hz: f32,
-    /// Pre-filter: high-pass and low-pass (0: off), 24 dB/octave.
+    /// Pre-filter: high-pass and low-pass (0: off), Butterworth, each its order (1..8: 6 to 48 dB/octave).
     pub prefilter_hp_hz: f32,
     pub prefilter_lp_hz: f32,
+    pub prefilter_hp_order: u32,
+    pub prefilter_lp_order: u32,
     pub eq_on: bool,
     /// Graphic mode: `eq` holds the ten faders (peaks at `eq::GRAPHIC_HZ`), solved for a true response when run.
     pub eq_graphic: bool,
@@ -420,6 +442,8 @@ impl TxParams {
             rotator_hz: 338.0,
             prefilter_hp_hz: 35.0,
             prefilter_lp_hz: 4_400.0,
+            prefilter_hp_order: 4,
+            prefilter_lp_order: 4,
             eq_on: true,
             eq_graphic: false,
             eq: vec![
@@ -464,6 +488,8 @@ impl TxParams {
             rotator_sections: 8,
             prefilter_hp_hz: 220.0,
             prefilter_lp_hz: 3_000.0,
+            prefilter_hp_order: 4,
+            prefilter_lp_order: 4,
             eq: vec![
                 EqBand::low_shelf(300.0, -2.0, 0.7),
                 EqBand::peak(500.0, -3.0, 1.0),
@@ -500,6 +526,8 @@ impl TxParams {
             rotator_sections: 4,
             prefilter_hp_hz: 40.0,
             prefilter_lp_hz: 4_400.0,
+            prefilter_hp_order: 4,
+            prefilter_lp_order: 4,
             eq: vec![
                 EqBand::low_shelf(100.0, 6.0, 0.7),
                 EqBand::peak(220.0, -4.0, 1.0),
@@ -529,6 +557,8 @@ impl TxParams {
             high_hz: 2_900.0,
             prefilter_hp_hz: 70.0,
             prefilter_lp_hz: 3_200.0,
+            prefilter_hp_order: 4,
+            prefilter_lp_order: 4,
             eq: vec![
                 EqBand::low_shelf(150.0, 1.0, 0.7),
                 EqBand::peak(300.0, -2.0, 1.0),
@@ -564,6 +594,8 @@ impl TxParams {
             rotator_sections: 8,
             prefilter_hp_hz: 300.0,
             prefilter_lp_hz: 2_700.0,
+            prefilter_hp_order: 4,
+            prefilter_lp_order: 4,
             eq: vec![
                 EqBand::low_shelf(350.0, -3.0, 0.7),
                 EqBand::peak(600.0, -3.0, 1.0),
@@ -866,13 +898,7 @@ impl TxChain {
         let g = (PI * p.rotator_hz.clamp(50.0, 2_000.0) / RATE).tan();
         self.rot_a = (g - 1.0) / (g + 1.0);
         self.rot.resize(p.rotator_sections.min(16) as usize, (0.0, 0.0, 0.0));
-        // Pre-filter: 4th-order Butterworth each.
-        let mut pre = Vec::new();
-        for q in butterworth_q(4) {
-            pre.push(if p.prefilter_hp_hz > 0.0 { Biquad::highpass(p.prefilter_hp_hz, q) } else { Biquad::unity() });
-            pre.push(if p.prefilter_lp_hz > 0.0 { Biquad::lowpass(p.prefilter_lp_hz, q) } else { Biquad::unity() });
-        }
-        retune_all(&mut self.pre, pre);
+        retune_all(&mut self.pre, prefilter(&p));
         self.cfc.configure(&p.cfc);
         self.emph.retune(if p.fm_preemphasis { Biquad::emphasis(300.0, 3_000.0, RATE, false) } else { Biquad::unity() });
         let q = butterworth_q(4);
@@ -1246,6 +1272,48 @@ impl TxChain {
     }
 }
 
+/// The pre-filter's sections: the high-pass and the low-pass, each Butterworth of its order (off: none).
+fn prefilter(p: &TxParams) -> Vec<Biquad> {
+    let mut v = Vec::new();
+    if p.prefilter_hp_hz > 0.0 {
+        v.extend(butterworth(p.prefilter_hp_hz, p.prefilter_hp_order, true));
+    }
+    if p.prefilter_lp_hz > 0.0 {
+        v.extend(butterworth(p.prefilter_lp_hz, p.prefilter_lp_order, false));
+    }
+    v
+}
+
+/// What reaches the air at each audio frequency (dB, 0 = untouched): the pre-filter's high-pass and low-pass and
+/// the passband's three band-passes, as the chain runs them (the EQ apart: it has its own curve). SSB: the audio
+/// as the sideband carries it (LSB mirrors it, the same); AM/FM: the audio's low-pass.
+pub fn passband_response_db(p: &TxParams, freqs: &[f32]) -> Vec<f32> {
+    let (lo, hi) = p.clamped();
+    let (flo, fhi) = if p.mode.is_ssb() { (lo, hi) } else { (-hi, hi) };
+    let firs = [bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, 1.0), bandpass_taps(flo, fhi, BP1_TAPS, KAISER_70, 1.0), bandpass_taps(flo, fhi, BP2_TAPS, KAISER_70, 1.0)];
+    let pre = prefilter(p);
+    freqs
+        .iter()
+        .map(|&f| {
+            let w = 2.0 * std::f64::consts::PI * f as f64 / RATE as f64;
+            let fir: f32 = firs
+                .iter()
+                .map(|h| {
+                    let mid = (h.len() - 1) as f64 / 2.0;
+                    let mut acc = num_complex::Complex64::default();
+                    for (k, c) in h.iter().enumerate() {
+                        let t = k as f64 - mid;
+                        acc += num_complex::Complex64::new(c.re as f64, c.im as f64) * num_complex::Complex64::from_polar(1.0, -w * t);
+                    }
+                    db(acc.norm().max(1e-9) as f32)
+                })
+                .sum();
+            let pre: f32 = pre.iter().map(|b| b.response_db(f)).sum();
+            (fir + pre).max(-200.0)
+        })
+        .collect()
+}
+
 fn retune_all(cur: &mut Vec<Biquad>, new: Vec<Biquad>) {
     if cur.len() != new.len() {
         *cur = new;
@@ -1435,6 +1503,70 @@ mod tests {
         c.start();
         // (the leveller ahead of it has 15 dB: what's left for this one at −30 dBFS is a few dB)
         assert!(db(g) > 3.0 && c.pl_gain == g, "gain {:.1} dB", db(g));
+    }
+
+    /// The pre-filter's slopes: a Butterworth of each order, -3 dB at its corner and 6 dB an octave per order beyond.
+    #[test]
+    fn prefilter_slopes_are_butterworth() {
+        // The digital Butterworth (bilinear, the corner prewarped): exactly the analogue one at tan(πf/fs).
+        let warp = |f: f32| (PI * f / RATE).tan();
+        let ideal = |f: f32, fc: f32, order: u32, high: bool| {
+            let x = if high { warp(fc) / warp(f) } else { warp(f) / warp(fc) };
+            -10.0 * (1.0 + x.powi(2 * order as i32)).log10()
+        };
+        for order in 1..=8u32 {
+            let hp = butterworth(200.0, order, true);
+            let lp = butterworth(2_000.0, order, false);
+            assert_eq!(hp.len(), order.div_ceil(2) as usize);
+            let r = |v: &[Biquad], f: f32| v.iter().map(|b| b.response_db(f)).sum::<f32>();
+            for f in [50.0, 100.0, 141.0, 200.0, 400.0, 2_000.0, 4_000.0, 8_000.0] {
+                assert!((r(&hp, f) - ideal(f, 200.0, order, true)).abs() < 0.05, "order {order} HP at {f}: {:.2} vs {:.2}", r(&hp, f), ideal(f, 200.0, order, true));
+                assert!((r(&lp, f) - ideal(f, 2_000.0, order, false)).abs() < 0.05, "order {order} LP at {f}: {:.2} vs {:.2}", r(&lp, f), ideal(f, 2_000.0, order, false));
+            }
+            // -3 dB at the corner, about 6 dB an octave per order beyond.
+            assert!((r(&hp, 200.0) + 3.01).abs() < 0.05);
+            assert!((r(&hp, 100.0) + 6.02 * order as f32).abs() < 1.0);
+        }
+    }
+
+    /// The passband graph's curve is what the chain does: tones through it (every other process off) against the
+    /// curve, for SSB (both sidebands) and AM, odd and even slopes.
+    #[test]
+    fn the_passband_curve_is_what_goes_out() {
+        let shapes = [(TxMode::Usb, 300.0, 2_700.0, 200.0, 3, 3_000.0, 6), (TxMode::Lsb, 100.0, 3_000.0, 150.0, 1, 2_500.0, 8), (TxMode::Am, 0.0, 4_000.0, 120.0, 2, 3_500.0, 5)];
+        for (mode, lo, hi, hp, hpo, lp, lpo) in shapes {
+            let mut p = TxParams::full(mode);
+            (p.low_hz, p.high_hz, p.prefilter_hp_hz, p.prefilter_hp_order, p.prefilter_lp_hz, p.prefilter_lp_order) = (lo, hi, hp, hpo, lp, lpo);
+            p.expander.on = false;
+            p.deesser.on = false;
+            p.enhancer.bass_on = false;
+            p.enhancer.exciter_on = false;
+            p.leveller.on = false;
+            p.compressor.on = false;
+            p.clip_db = None;
+            p.cessb = false;
+            p.eq_on = false;
+            p.peak_leveller = false;
+            p.cfc.on = false;
+            p.gate.on = false;
+            p.fm_ctcss_hz = 0.0;
+            let freqs = [90.0, 160.0, 250.0, 400.0, 1_000.0, 2_200.0, 2_650.0, 2_900.0, 3_300.0];
+            let curve = passband_response_db(&p, &freqs);
+            let measure = |f: f32| {
+                let (z, _) = run(p.clone(), &tone(f, 0.05, BLOCK * 30));
+                // (AM: the carrier apart, the tone is a sideband pair: one side's power)
+                power_at(&z, if p.mode.lower() { -f } else { f }) - db(0.05)
+            };
+            let offset = measure(1_000.0) - curve[4];
+            for (f, want) in freqs.iter().zip(&curve) {
+                if *want < -45.0 {
+                    continue;
+                }
+                let got = measure(*f) - offset;
+                assert!((got - want).abs() < 0.6, "{mode:?} at {f} Hz: the chain {got:.1} dB, the curve {want:.1} dB");
+            }
+            assert!(curve[4].abs() < 0.2, "{mode:?}: flat mid-band ({:.2})", curve[4]);
+        }
     }
 
     /// AM's crest and FM's constant envelope go out at full scale too (under the ceilings).

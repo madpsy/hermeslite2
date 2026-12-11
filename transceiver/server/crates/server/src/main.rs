@@ -181,6 +181,7 @@ async fn main() -> anyhow_free::Result {
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
         .route("/api/info", get(info))
+        .route("/api/tx/response", get(tx::response_api))
         .route("/api/firmware", get(firmware::api::get))
         .route("/api/firmware/job", get(firmware::api::job))
         .route("/api/firmware/flash", post(firmware::api::flash))

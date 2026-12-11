@@ -13,6 +13,71 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use wire::pb::{self, client_message::Msg as C, server_message::Msg as S};
 
+#[derive(serde::Deserialize)]
+pub struct ResponseQ {
+    mode: String,
+    lo: f32,
+    hi: f32,
+    #[serde(default)]
+    hp: f32,
+    #[serde(default = "four")]
+    hpo: u32,
+    #[serde(default)]
+    lp: f32,
+    #[serde(default = "four")]
+    lpo: u32,
+    /// The graph's span: points spaced logarithmically from 20 Hz to here.
+    fmax: f32,
+    #[serde(default = "points")]
+    n: usize,
+}
+
+fn four() -> u32 {
+    4
+}
+
+fn points() -> usize {
+    200
+}
+
+/// The passband and the pre-filter's response, as the chain runs them, at points spaced logarithmically from
+/// 20 Hz to `fmax`: the TX audio window's passband graph.
+pub fn response(q: &ResponseQ) -> (Vec<f32>, Vec<f32>) {
+    let mode = match q.mode.as_str() {
+        "lsb" => TxMode::Lsb,
+        "am" => TxMode::Am,
+        "fm" => TxMode::Fm,
+        "digu" => TxMode::DigU,
+        "digl" => TxMode::DigL,
+        _ => TxMode::Usb,
+    };
+    let mut p = TxParams::full(mode);
+    let fin = |v: f32, d: f32| if v.is_finite() { v } else { d };
+    (p.low_hz, p.high_hz) = (fin(q.lo, 50.0), fin(q.hi, 3_000.0));
+    p.prefilter_hp_hz = fin(q.hp, 0.0).clamp(0.0, 1_000.0);
+    p.prefilter_lp_hz = if fin(q.lp, 0.0) <= 0.0 { 0.0 } else { q.lp.clamp(1_000.0, 12_000.0) };
+    (p.prefilter_hp_order, p.prefilter_lp_order) = (q.hpo.clamp(1, 8), q.lpo.clamp(1, 8));
+    let n = q.n.clamp(16, 400);
+    let top = fin(q.fmax, 6_000.0).clamp(1_000.0, 20_000.0);
+    let hz: Vec<f32> = (0..n).map(|i| 20.0 * (top / 20.0).powf(i as f32 / (n - 1) as f32)).collect();
+    let db = dsp::tx::passband_response_db(&p, &hz);
+    (hz, db)
+}
+
+pub async fn response_api(
+    State(app): State<Arc<App>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<ResponseQ>,
+) -> Response {
+    use axum::response::IntoResponse;
+    if app.access.level(peer, &headers) < crate::access::Level::Full {
+        return (axum::http::StatusCode::FORBIDDEN, "sign in to transmit").into_response();
+    }
+    let (hz, db) = tokio::task::spawn_blocking(move || response(&q)).await.unwrap_or_default();
+    axum::Json(serde_json::json!({ "hz": hz, "db": db })).into_response()
+}
+
 pub async fn upgrade(
     ws: WebSocketUpgrade,
     State(app): State<Arc<App>>,
@@ -711,6 +776,8 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
         a.rotator_hz.map(|v| p.rotator_hz = v.clamp(50.0, 2_000.0));
         a.prefilter_hp_hz.map(|v| p.prefilter_hp_hz = v.clamp(0.0, 1_000.0));
         a.prefilter_lp_hz.map(|v| p.prefilter_lp_hz = if v <= 0.0 { 0.0 } else { v.clamp(1_000.0, 12_000.0) });
+        a.prefilter_hp_order.map(|v| p.prefilter_hp_order = v.clamp(1, 8));
+        a.prefilter_lp_order.map(|v| p.prefilter_lp_order = v.clamp(1, 8));
         a.eq_on.map(|v| p.eq_on = v);
         if let Some(g) = a.eq_graphic {
             if g != p.eq_graphic && a.eq.is_empty() {
@@ -827,6 +894,8 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
             rotator_hz: Some(p.rotator_hz),
             prefilter_hp_hz: Some(p.prefilter_hp_hz),
             prefilter_lp_hz: Some(p.prefilter_lp_hz),
+            prefilter_hp_order: Some(p.prefilter_hp_order),
+            prefilter_lp_order: Some(p.prefilter_lp_order),
             eq_on: Some(p.eq_on),
             eq_graphic: Some(p.eq_graphic),
             eq,
@@ -1499,6 +1568,25 @@ mod tests {
     }
 
     use super::*;
+
+    /// The passband graph's curve: log-spaced points to the span asked, the band flat, outside it nothing; a
+    /// client's nonsense (NaN, out of range) harmless.
+    #[test]
+    fn the_passband_graphs_curve() {
+        let q = |s: &str| axum::extract::Query::<ResponseQ>::try_from_uri(&format!("/x?{s}").parse().unwrap()).unwrap().0;
+        let (hz, db) = response(&q("mode=usb&lo=300&hi=2700&hp=0&lp=0&fmax=6000&n=100"));
+        assert_eq!(hz.len(), 100);
+        assert!((hz[0] - 20.0).abs() < 1e-3 && (hz[99] - 6000.0).abs() < 0.5 && (hz[50] / hz[49] - hz[1] / hz[0]).abs() < 1e-4);
+        let at = |f: f32| db[hz.iter().position(|h| *h >= f).unwrap()];
+        assert!(at(1_000.0).abs() < 0.2 && at(150.0) < -60.0 && at(4_000.0) < -60.0);
+        // a 6 dB/oct high-pass at 600 Hz: about 1 dB down at 1.2 kHz
+        let (hz2, db2) = response(&q("mode=usb&lo=300&hi=2700&hp=600&hpo=1&lp=0&fmax=6000&n=200"));
+        let i = hz2.iter().position(|h| *h >= 1_200.0).unwrap();
+        assert!((db2[i] + 0.97).abs() < 0.2, "{}", db2[i]);
+        let (hz3, db3) = response(&q("mode=am&lo=NaN&hi=99999&hp=-5&hpo=99&lp=5&lpo=0&fmax=NaN&n=9999"));
+        assert_eq!(hz3.len(), 400);
+        assert!(db3.iter().all(|d| d.is_finite()));
+    }
 
     #[test]
     fn the_new_profiles_and_stages_are_set_and_echoed() {

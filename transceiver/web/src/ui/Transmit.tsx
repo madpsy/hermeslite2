@@ -32,6 +32,7 @@ import { GATE_DEFAULTS, GATE_LIMITS, HYSTERESIS_DB } from '../engine/gate';
 import { cleanVox, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettings } from '../engine/vox';
 import { Num, Toggle } from './controls';
 import { TxMeters } from './TxMeters';
+import { Passband } from './TxPassband';
 import { EqEditor, type SpecSource } from './EqEditor';
 import * as TK from '../engine/txkept';
 import * as DB from '../engine/driveband';
@@ -1846,6 +1847,21 @@ function TransmitPanelInner() {
             rehearse={{ on: rehearse, set: setRehearseOn, blocked: !micOn && !rehearse ? 'Turn the mic on first (or rehearse the test tone from Test signal)' : undefined }}
           />
           <div className="txa-wide">
+          <fieldset data-stage="pass" className="txpass">
+            <legend>Passband</legend>
+            <Passband
+              mode={(['usb', 'lsb', 'digu', 'digl', 'am', 'fm'] as string[])[settings?.mode ?? TxModeKind.TX_USB] ?? 'usb'}
+              lo={settings?.lowHz ?? 50}
+              hi={settings?.highHz ?? 3000}
+              pre={{ hp: audio.prefilterHpHz ?? 0, hpo: audio.prefilterHpOrder ?? 4, lp: audio.prefilterLpHz ?? 0, lpo: audio.prefilterLpOrder ?? 4 }}
+              onPass={(lowHz, highHz) => {
+                setProfile(TxProfile.PROFILE_CUSTOM);
+                setNamed(null);
+                send({ lowHz, highHz });
+              }}
+              onPre={(p) => sendAudio({ prefilterHpHz: p.hp, prefilterHpOrder: p.hpo, prefilterLpHz: p.lp, prefilterLpOrder: p.lpo })}
+            />
+          </fieldset>
           <fieldset data-stage="eq" className="txeq">
             <legend>Equaliser</legend>
             <EqEditor
@@ -1873,9 +1889,7 @@ function TransmitPanelInner() {
           </div>
           <div className="txa-cards">
           <fieldset data-stage="mic">
-            <legend>Passband and gain</legend>
-            <Num label="Low" value={settings?.lowHz ?? 50} min={0} max={500} step={10} unit="Hz" onChange={(v) => { setProfile(TxProfile.PROFILE_CUSTOM); setNamed(null); send({ lowHz: v }); }} />
-            <Num label="High" value={settings?.highHz ?? 3000} min={1500} max={6000} step={50} unit="Hz" onChange={(v) => { setProfile(TxProfile.PROFILE_CUSTOM); setNamed(null); send({ highHz: v }); }} />
+            <legend>Gain</legend>
             <Num label="Mic gain" value={audio.micGainDb ?? 0} min={-20} max={40} step={0.5} unit="dB" title="The pre gain: the mic into the chain (peaks near −10 dBFS on the Mic bar)" onChange={(v) => sendAudio({ micGainDb: v })} />
             <Num
               label="Post gain"
