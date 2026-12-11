@@ -61,42 +61,40 @@ impl Ticks {
         self.v.back().map(|&(t, _)| t.elapsed())
     }
 
-    /// Ticks a second over the last `span`, robustly: the median of 2 s pieces' fits, so one step (a brief glitch
-    /// of the clock, a stall) doesn't read as a wrong frequency.
+    /// Ticks a second over the last `span`, robustly. A snapshot can arrive late (the network, a busy host: tens of
+    /// milliseconds at times) but never early, so each second's least-delayed snapshot gives a point on the lower
+    /// envelope of (arrival - tick time), and the rate is the median of the envelope's slopes between points 3 s
+    /// apart: a least-squares fit through the arrivals read a few milliseconds of host delay as hundreds of ppm,
+    /// while this reads them as nothing. One step (a brief glitch of the clock) spoils at most 3 of the slopes.
     fn rate_robust(&self, span: Duration) -> Option<f64> {
-        let (last_t, _) = *self.v.back()?;
-        let pieces = (span.as_secs_f64() / 2.0).floor().max(1.0) as u32;
-        let mut r: Vec<f64> = (0..pieces)
-            .filter_map(|k| {
-                let end = last_t.checked_sub(Duration::from_secs(2 * k as u64))?;
-                self.rate_between(end, Duration::from_secs(2))
+        const GAP: usize = 3;
+        let &(last_t, last_k) = self.v.back()?;
+        let secs = span.as_secs().max(GAP as u64 + 1) as usize;
+        // (seconds before the last snapshot, arrival minus tick time): the least-delayed of each second
+        let env: Vec<Option<(f64, f64)>> = (0..secs)
+            .map(|k| {
+                let end = last_t.checked_sub(Duration::from_secs(k as u64))?;
+                self.v
+                    .iter()
+                    .filter(|&&(t, _)| t <= end && end.duration_since(t) < Duration::from_secs(1))
+                    .map(|&(t, tick)| {
+                        let x = -last_t.duration_since(t).as_secs_f64();
+                        (x, x - (tick as i64 - last_k as i64) as f64 / ADC_HZ)
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
             })
             .collect();
-        if r.len() < pieces.div_ceil(2) as usize {
-            return None;
-        }
-        r.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        Some(r[r.len() / 2])
-    }
-
-    fn rate_between(&self, end: Instant, span: Duration) -> Option<f64> {
-        let pts: Vec<(f64, f64)> = self
-            .v
-            .iter()
-            .filter(|&&(t, _)| t <= end && end.duration_since(t) <= span)
-            .map(|&(t, k)| (-(end.duration_since(t).as_secs_f64()), k as f64))
+        let mut r: Vec<f64> = (0..secs - GAP)
+            .filter_map(|i| {
+                let ((xa, da), (xb, db)) = (env[i]?, env[i + GAP]?);
+                Some(ADC_HZ * (1.0 - (da - db) / (xa - xb)))
+            })
             .collect();
-        if pts.len() < 8 || pts.first().is_none_or(|p| -p.0 < span.as_secs_f64() * 0.8) {
+        if r.len() < (secs - GAP).div_ceil(2) {
             return None;
         }
-        let n = pts.len() as f64;
-        let (mx, my) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
-        let (mut sxy, mut sxx) = (0.0, 0.0);
-        for &(x, y) in &pts {
-            sxy += (x - mx) * (y - my);
-            sxx += (x - mx) * (x - mx);
-        }
-        (sxx > 0.0).then(|| sxy / sxx)
+        r.sort_by(|a, b| a.total_cmp(b));
+        Some(r[r.len() / 2])
     }
 
     /// Ticks a second over the last `span` (a least-squares fit, so a datagram's late arrival hardly counts).
@@ -279,7 +277,13 @@ impl Supervisor {
             let r = self.clock.as_ref().unwrap().still_set(ctl);
             tracing::trace!("clock {}: read them", self.who);
             match r {
-                Ok(Some(why)) => return self.fail(ctl, &why),
+                // (read again before acting: a single read of 0x13 has come back 0x01 with the chip fine, and acting
+                // on it puts the chip on its crystal, taking the reference from any radio clocked from its CL2)
+                Ok(Some(why)) => match self.clock.as_ref().unwrap().still_set(ctl) {
+                    Ok(Some(_)) => return self.fail(ctl, &why),
+                    Ok(None) => tracing::warn!("clock {}: a misread of the clock chip, read again fine ({why})", self.who),
+                    Err(e) => tracing::warn!("clock {}: can't read the chip: {e}", self.who),
+                },
                 Ok(None) => {}
                 Err(e) => tracing::warn!("clock {}: can't read the chip: {e}", self.who),
             }
@@ -391,6 +395,35 @@ mod tests {
         let robust = t.rate_robust(Duration::from_secs(10)).unwrap();
         assert!(((plain / ADC_HZ - 1.0) * 1e6).abs() > 300.0, "the plain fit should be fooled ({plain})");
         assert!(((robust / ADC_HZ - 1.0) * 1e6).abs() < 50.0, "robust: {robust}");
+    }
+
+    #[test]
+    fn a_busy_host_does_not_read_as_a_wrong_clock() {
+        // Snapshots every 100 ms; most arrive 1-8 ms late, some after stalls of up to 40 ms, and for 2 s the host
+        // falls behind by up to 20 ms and catches up: the least-squares fit made such delays hundreds of ppm.
+        for ppm in [0.0, 150.0, -700.0] {
+            let t0 = Instant::now();
+            let mut t = Ticks::default();
+            let mut tick = 0f64;
+            for i in 0..150u64 {
+                let s = i as f64 * 0.1;
+                tick += 0.1 * ADC_HZ * (1.0 + ppm * 1e-6);
+                let mut late = 0.3e-3 + ((i * 7919) % 8) as f64 * 1e-3;
+                if i % 7 == 3 {
+                    late += ((i * 104_729) % 40) as f64 * 1e-3;
+                }
+                if (90..110).contains(&i) {
+                    late += 20e-3 * (1.0 - ((i as f64 - 100.0) / 10.0).abs());
+                }
+                if i % 5 == 0 {
+                    late = 0.3e-3;
+                }
+                t.v.push_back((t0 + Duration::from_secs_f64(s + late), tick as u64));
+            }
+            let r = t.rate_robust(Duration::from_secs(10)).unwrap();
+            let got = (r / ADC_HZ - 1.0) * 1e6;
+            assert!((got - ppm).abs() < 40.0, "{ppm} ppm read as {got:.1}");
+        }
     }
 
     #[test]
