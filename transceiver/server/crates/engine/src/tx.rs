@@ -186,10 +186,12 @@ const UNDERRUN: u16 = 1;
 /// A gap this long between the transmit loop's turns while keyed is logged (the radio's FIFO holds ~30 ms ahead).
 const STALL_LOG: Duration = Duration::from_millis(12);
 
-/// Samples the radio's FIFO ran dry for, when what's due (`due`) is more than `sent` + the FIFO's level (the
-/// target) + the datagram the pacing sends ahead: the host was held up for longer than the FIFO lasts.
+/// Samples the radio's FIFO ran dry for, when what's due (`due`) is more than `sent` + the FIFO's level: the host
+/// was held up for longer than the FIFO lasts. (The trim holds the level the radio reports as each datagram lands at
+/// `FIFO_TARGET`, so level + (due − sent) stays at about `FIFO_TARGET` between datagrams: the FIFO is empty once
+/// what's due is that much ahead. A catch-up of more would leave the next datagram no room: fault overflow.)
 fn ran_dry(due: u64, sent: u64) -> Option<u64> {
-    let full = FIFO_TARGET as u64 + 360;
+    let full = FIFO_TARGET as u64;
     (due > sent + full).then(|| due - sent - full)
 }
 
@@ -1627,7 +1629,7 @@ impl State {
             // (the gateware ends a burst its FIFO has been dry for 200 ms: `hls1` then ends the over)
             tracing::warn!(
                 "held up {:.0} ms: the radio's FIFO ran dry for about {:.0} ms ({})",
-                (due + dry - o.sent - 360) as f64 / 48.0,
+                (due + dry - o.sent) as f64 / 48.0,
                 dry as f64 / 48.0,
                 if dry < 190 * 48 { "faded out and back in, still keyed" } else { "the radio ends a burst after 200 ms" }
             );
@@ -2894,9 +2896,9 @@ mod tests {
     fn a_host_held_up_past_the_fifo_moves_the_timeline_by_the_dry_time() {
         // in step, or behind by less than the FIFO holds: nothing
         assert_eq!(ran_dry(48_360, 48_000), None);
-        assert_eq!(ran_dry(48_000 + 1_440 + 360, 48_000), None);
-        // held up 50 ms (2400 samples) past the datagram sent ahead: the FIFO (1440) lasted 30 ms, dry 20 ms
-        assert_eq!(ran_dry(48_000 + 2_400 + 360, 48_000), Some(960));
+        assert_eq!(ran_dry(48_000 + 1_440, 48_000), None);
+        // held up 50 ms (2400 samples): the FIFO (1440) lasted 30 ms, dry 20 ms; the catch-up refills it to 1440
+        assert_eq!(ran_dry(48_000 + 2_400, 48_000), Some(960));
     }
 
     #[test]
