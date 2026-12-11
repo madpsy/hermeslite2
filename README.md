@@ -8,6 +8,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 | [`gateware/`](gateware/README.md) | a receive-only gateware variant: 15 independent DDCs or the raw 76.8 MS/s ADC stream, in [kiwi-offload](#kiwi-offload-gateware-and-hl2relay)'s stream format |
 | [`gateware/tx/`](gateware/tx/README.md) | the same with a transmitter: 10 DDCs, full-band snapshots, scheduled I/Q and CW, PureSignal and VNA, with its own protocol |
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
+| [`transceiver/`](transceiver/README.md) | `hl2trx`, a transceiver for one or more radios running the transmit gateware: a server with its web client built in (SSB, AM, FM, CW, FT8/FT4, WSPR, RTTY; PureSignal) |
 | [`radiod/`](radiod/README.md) | a [ka9q-radio](https://github.com/ka9q/ka9q-radio) front end driver: `radiod` (and so UberSDR) uses the radio's wideband stream directly, as it does an RX888 |
 | [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
 | `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the two kiwi-offload builds |
@@ -16,15 +17,18 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 ## Download
 
 Each [release](https://github.com/madpsy/hermeslite2/releases) has `hl2tool` and `hl2relay` for macOS (universal)
-and Linux (x86_64), the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at
-fixed URLs:
+and Linux (x86_64, arm64), the transceiver `hl2trx` for macOS, Linux and Windows, the gateware images and
+`SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
 
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-macos-universal.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-linux-x86_64.tar.gz
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-macos-universal.zip
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-linux-x86_64.tar.gz
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-windows-x86_64.zip
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_ko.rbf
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_kotx.rbf
 
-`hl2tool --version` and `hl2relay --version` show which release a binary is from. `hl2tool flash --latest`
+`hl2tool --version`, `hl2relay --version` and `hl2trx --version` show which release a binary is from. `hl2tool flash --latest`
 downloads and flashes the newest gateware itself.
 
 ## Build

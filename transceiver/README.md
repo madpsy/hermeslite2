@@ -16,6 +16,9 @@ in.
 - **Key it your way:** a push-to-talk button (always in reach on a phone) or the space bar; a lock that latches it
   for a set time, with a countdown, a tap to release; VOX with threshold, hang time, a pre-trigger lead (the first
   syllable isn't clipped) and anti-VOX (the speaker's audio doesn't key it); CW from a key, the space bar or text.
+- **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW and RTTY, decoded in the browser (WebAssembly), each in
+  its own window from the Decode menu with its own waterfall; FT8/FT4 and WSPR sent on their schedules (WSPR with band
+  hopping), CW and RTTY typed as you go or from memories.
 - **PureSignal:** the amplifier's output measured from the radio's own feedback (spectrum, IMD), and corrected:
   adaptive predistortion learnt from that feedback, with its AM/AM and AM/PM curves shown. On an HL2 into a dummy
   load, a two-tone's third-order products fell from −32 to −59 dBc.

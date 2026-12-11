@@ -28,7 +28,7 @@ use std::sync::Arc;
 use tower_http::services::ServeDir;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "HL2 transceiver server")]
+#[command(name = "hl2trx", version, about = "HL2 transceiver server")]
 struct Args {
     /// A radio's IP address (repeat for several), asked at every scan. Radios are also found by discovery, or added
     /// by address in the Radios window, and remembered by MAC.

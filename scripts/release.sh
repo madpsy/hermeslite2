@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds and publishes a GitHub release of this repository: hl2tool and hl2relay for macOS (universal) and Linux
 # (x86_64 and arm64), hl2tool on its own for Linux (hl2tool_amd64, hl2tool_arm64: what UberSDR's installer fetches),
-# the gateware images in firmware/, and SHA256SUMS.
+# the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, the gateware
+# images in firmware/, and SHA256SUMS.
 #
 #   scripts/release.sh VERSION [--linux-host HOST] [--notes FILE] [--dry-run]
 #
@@ -10,7 +11,8 @@
 #   2. builds from a clean export of HEAD: macOS natively (arm64 + x86_64), Linux x86_64 and arm64 in Ubuntu 20.04
 #      containers (glibc 2.31, libstdc++ linked in, so the binaries run on most distributions). The containers run on
 #      HOST over SSH when --linux-host is given (any machine with Docker that can run both architectures, natively or
-#      with QEMU), else in the local Docker (emulated where the architecture differs: slower);
+#      with QEMU), else in the local Docker (emulated where the architecture differs: slower); the transceiver with
+#      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine);
 #   3. tags HEAD vVERSION, pushes the tag and creates the release "vVERSION" with the assets, marked latest;
 #   4. moves the tag "latest" to the same commit and recreates the release "latest" with the same assets, so that
 #      https://github.com/OWNER/REPO/releases/download/latest/ASSET always gets the newest.
@@ -19,7 +21,9 @@
 # --notes FILE: text to put at the top of the release notes (the assets, checksums and the commits since the last
 # release follow). --dry-run: build and package only; print what would be published, change nothing.
 #
-# Needs: git, cmake, a C++17 compiler, gh (logged in), Docker (locally or on HOST), shasum or sha256sum.
+# Needs: git, cmake, a C++17 compiler, gh (logged in), Docker (locally or on HOST), shasum or sha256sum; for the
+# transceiver Rust (with the aarch64-apple-darwin, x86_64-apple-darwin and wasm32-unknown-unknown targets), Node 20+,
+# zip, and --linux-host. The transceiver's version (transceiver/server/Cargo.toml) must be VERSION.
 #
 # Copyright (c) 2026 madpsy. GPL v3 or later.
 set -euo pipefail
@@ -58,6 +62,10 @@ git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && die 
 ls firmware/*.rbf >/dev/null 2>&1 || die "no gateware images in firmware/"
 [ "$(uname -s)" = Darwin ] || die "the macOS binaries are built natively: run this on a Mac"
 if [ -z "$LINUX_HOST" ]; then command -v docker >/dev/null || die "no local Docker: give --linux-host HOST"; fi
+[ -n "$LINUX_HOST" ] || die "the transceiver's Linux and Windows builds need an x86_64 Linux host: give --linux-host HOST"
+for c in cargo npm zip; do command -v $c >/dev/null || die "$c not found (the transceiver's build)"; done
+TRX_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' transceiver/server/Cargo.toml | head -1)
+[ "$TRX_VERSION" = "$VERSION" ] || die "the transceiver is $TRX_VERSION (transceiver/server/Cargo.toml): make it $VERSION"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hl2release.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -126,6 +134,25 @@ linux_build linux/arm64 arm64 aarch64
 cp "$WORK/linux-x86_64/hl2tool" "$OUT/hl2tool_amd64"
 cp "$WORK/linux-arm64/hl2tool" "$OUT/hl2tool_arm64"
 
+# ---------------------------------------------------------------------------------------------------- transceiver
+# (package.sh builds the web client, then the server with the client inside it; archives in its package/out)
+say "transceiver: macOS here, Linux and Windows on $LINUX_HOST"
+(cd "$WORK/src/transceiver" && BUILD_HOST=$LINUX_HOST sh package/package.sh macos linux windows) >&2 ||
+    die "the transceiver's build failed"
+TRX=$WORK/src/transceiver/package/out
+archs=$(lipo -archs "$TRX/hl2trx-$VERSION-macos-universal/hl2trx")
+[[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || die "hl2trx is not universal: $archs"
+[ "$("$TRX/hl2trx-$VERSION-macos-universal/hl2trx" --version)" = "hl2trx $VERSION" ] || die "hl2trx reports the wrong version"
+file "$TRX/hl2trx-$VERSION-linux-x86_64/hl2trx" | grep -q "ELF 64-bit.*x86-64" || die "hl2trx for Linux x86_64 is not one"
+file "$TRX/hl2trx-$VERSION-linux-arm64/hl2trx" | grep -q "ELF 64-bit.*aarch64" || die "hl2trx for Linux arm64 is not one"
+file "$TRX/hl2trx-$VERSION-windows-x86_64/hl2trx.exe" | grep -q "PE32+ executable.*x86-64" ||
+    die "hl2trx.exe is not a Windows x86_64 executable"
+# (no version in the asset names, as the others)
+cp "$TRX/hl2trx-$VERSION-macos-universal.zip" "$OUT/hl2trx-macos-universal.zip"
+cp "$TRX/hl2trx-$VERSION-linux-x86_64.tar.gz" "$OUT/hl2trx-linux-x86_64.tar.gz"
+cp "$TRX/hl2trx-$VERSION-linux-arm64.tar.gz" "$OUT/hl2trx-linux-arm64.tar.gz"
+cp "$TRX/hl2trx-$VERSION-windows-x86_64.zip" "$OUT/hl2trx-windows-x86_64.zip"
+
 # ---------------------------------------------------------------------------------------------------- gateware
 cp firmware/*.rbf "$OUT/"
 (cd "$OUT" && sha256 * > SHA256SUMS)
@@ -142,6 +169,9 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hermeslite2-linux-x86_64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux x86_64 (glibc 2.31+) |"
     echo "| \`hermeslite2-linux-arm64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux arm64, e.g. a Raspberry Pi or RK3588 (glibc 2.31+) |"
     echo "| \`hl2tool_amd64\`, \`hl2tool_arm64\` | \`hl2tool\` alone for Linux x86_64 and arm64 (UberSDR's installer puts it in ~/ubersdr) |"
+    echo "| \`hl2trx-macos-universal.zip\` | the transceiver, \`hl2trx\` (server and web client in one program), for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
+    echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 |"
+    echo "| \`hl2trx-windows-x86_64.zip\` | the transceiver for Windows x86_64 |"
     for f in firmware/*.rbf; do
         b=$(basename "$f")
         case "$b" in
