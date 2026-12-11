@@ -6,7 +6,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { FtQso } from '../engine/ftqso';
 import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
-import * as qsolog from '../engine/qsolog';
+import * as LB from '../engine/logbook';
+import { openLog } from './Logbook';
 import * as datatx from '../engine/datatx';
 
 const SPECOPS: [SpecOp, string][] = [
@@ -272,10 +273,12 @@ function LogDialog({ q }: { q: FtQso }) {
     </label>
   );
   const t = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+  const book = LB.useLog((s) => LB.activeBook(s));
   return (
     <div className="ftx-log" role="dialog" aria-label="Log QSO">
       <div className="ftx-log-title">
-        Log QSO: {v.mode} {(v.freqHz / 1e6).toFixed(6)} MHz, {t(v.timeOn)}–{t(v.timeOff)} UTC
+        Log QSO into {book ? book.name : 'the logbook'}
+        {book?.station_call ? ` (as ${book.station_call})` : ''}: {v.mode} {(v.freqHz / 1e6).toFixed(6)} MHz, {t(v.timeOn)}–{t(v.timeOff)} UTC
       </div>
       <div className="ftx-row">
         {f('call', 'Call')}
@@ -296,24 +299,12 @@ function LogDialog({ q }: { q: FtQso }) {
   );
 }
 
-/** The log's size, and its ADIF. */
+/** The logbook this session logs into (its window: the QSOs, the entry, the logbooks). */
 function LogLink() {
-  const n = useSyncExternalStore(qsolog.onChange, () => qsolog.load().length);
-  if (!n) return null;
+  const book = LB.useLog((s) => LB.activeBook(s));
   return (
-    <button
-      className="btn ftx-adif"
-      title="Download the QSO log (ADIF)"
-      onClick={(e) => {
-        const doc = (e.currentTarget as HTMLElement).ownerDocument;
-        const a = doc.createElement('a');
-        a.href = URL.createObjectURL(new Blob([qsolog.adif(qsolog.load())], { type: 'text/plain' }));
-        a.download = `hl2trx-log-${new Date().toISOString().slice(0, 10)}.adi`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      }}
-    >
-      {n} logged · ADIF
+    <button className="btn ftx-adif" title={`QSOs are logged into ${book?.name ?? 'the logbook'}: open the log window (search, edit, export as ADIF, other logbooks)`} onClick={openLog}>
+      Log: {book ? `${book.name} (${book.count})` : '—'}
     </button>
   );
 }

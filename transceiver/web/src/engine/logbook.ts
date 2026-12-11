@@ -1,0 +1,620 @@
+// The logbooks on this page: the station's, from the server (server/src/logbook.rs: every session and page shares
+// them, and each hears at once when one changes), the one this session logs into (a pref), the index of every QSO
+// that the entry looks calls up in as they're typed, and the entry itself (engine/logfields.ts reckons it).
+//
+// The entry's call is the CW and RTTY windows' call box too: one call, typed in either, as a contest logger's entry
+// window is the keyer's. A QSO is logged by the entry (Enter), by the decoders' sequencing (FT8, FT4: logQso), or
+// by the CW and RTTY windows' Log (into the entry, to finish and log).
+
+import { create } from 'zustand';
+import * as LF from './logfields';
+import * as P from './prefs';
+import * as M from './cwmem';
+import * as V from './vfos';
+import * as vfo from './vfo';
+import * as qsolog from './qsolog';
+import { label as decoderLabel } from './decoders/spec';
+import { loadStation } from './station';
+import * as report from './report';
+import * as Q from './qrz';
+import { Mode } from '../wire/gen/control_pb';
+import { notify, useStore } from '../store';
+
+export interface Book {
+  id: number;
+  name: string;
+  station_call: string;
+  operator: string;
+  my_grid: string;
+  contest: string;
+  settings: BookSettings;
+  created_ms: number;
+  count: number;
+  last_ms: number;
+}
+
+/** A logbook's own settings (any more go here: the server keeps them as they are). */
+export interface BookSettings {
+  dupe?: LF.DupeRule;
+  /** The exchange sent ("#": the serial). */
+  exch?: string;
+  [k: string]: unknown;
+}
+
+export interface QsoRow {
+  id: number;
+  book: number;
+  fields: LF.Fields;
+  created_ms: number;
+  updated_ms: number;
+}
+
+/** The Super Check Partial list's state, as the server keeps it (server/src/scp.rs). */
+export interface ScpInfo {
+  count: number;
+  release: string;
+  at_ms: number;
+  from: '' | 'fetched' | 'file' | 'off';
+  error: string;
+}
+
+interface LogState {
+  books: Book[];
+  scpInfo: ScpInfo | null;
+  /** Its calls (sorted), as read for scpInfo's at_ms. */
+  scp: string[];
+  lookup: LF.Lookup;
+  /** The logbooks' version as last read (the server's: it moves at every change). */
+  version: number;
+  /** The logbook can't be used here (signed out, or a page that may only listen): why. */
+  denied: string | null;
+  /** The log window's element to draw into: undefined closed, null loading. */
+  win: HTMLElement | null | undefined;
+  draft: LF.Draft;
+  /** The edited QSO's revision as read (a save over another page's change is refused). */
+  editingRev: number | null;
+  /** The last thing logging said (an error, a warning). */
+  status: { text: string; bad: boolean } | null;
+}
+
+export const useLog = create<LogState>(() => ({
+  books: [],
+  scpInfo: null,
+  scp: [],
+  lookup: LF.lookupOf(LF.EMPTY_INDEX),
+  version: 0,
+  denied: null,
+  win: undefined,
+  draft: LF.EMPTY_DRAFT,
+  editingRev: null,
+  status: null,
+}));
+
+// ---------------------------------------------------------------------------------------------------------------
+// The server
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(path, { cache: 'no-store', ...init, headers: init?.body && typeof init.body === 'string' ? { 'content-type': 'application/json' } : undefined });
+  const j = (await r.json().catch(() => ({}))) as T & { error?: string };
+  if (!r.ok) throw new Error(j.error ?? `the server said ${r.status}`);
+  return j;
+}
+const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+
+/** The logbook this session logs into: the pref's, else the first. */
+export function activeBook(st: LogState = useLog.getState()): Book | null {
+  const want = P.get('logBook');
+  return st.books.find((b) => b.id === want) ?? st.books[0] ?? null;
+}
+
+export function setActive(id: number): void {
+  P.put('logBook', id);
+  const st = useLog.getState();
+  const d = st.draft;
+  const f = { ...d.f };
+  // (its exchange in place of the other's, unless one was typed)
+  if (!d.editing && (f.STX_STRING ?? '') === filledStx) {
+    filledStx = stxNow(st);
+    if (filledStx) f.STX_STRING = filledStx;
+    else delete f.STX_STRING;
+  }
+  useLog.setState({ draft: { ...d, f } });
+}
+
+export const settingsOf = (b: Book | null): BookSettings => (b?.settings && typeof b.settings === 'object' ? b.settings : {});
+export const dupeRule = (b: Book | null): LF.DupeRule => (settingsOf(b).dupe as LF.DupeRule) ?? (b?.contest ? 'band-mode' : 'none');
+/** A contest logbook: the exchange fields shown. */
+export const isContest = (b: Book | null): boolean => !!b?.contest || !!settingsOf(b).exch;
+
+let refreshing: Promise<void> | null = null;
+let again = false;
+
+/** The logbooks and the index read again (one at a time; a change meanwhile reads once more after). */
+export function refresh(): Promise<void> {
+  if (refreshing) {
+    again = true;
+    return refreshing;
+  }
+  refreshing = (async () => {
+    try {
+      const [b, idx] = await Promise.all([api<{ books: Book[]; version: number; scp: ScpInfo }>('/api/log/books'), api<LF.Index>('/api/log/index')]);
+      const was = useLog.getState().scpInfo;
+      useLog.setState({ books: b.books, lookup: LF.lookupOf(idx), version: idx.version, denied: null, scpInfo: b.scp });
+      freshenStx();
+      // (the list read again only when it has changed: it's large)
+      if (b.scp.at_ms !== was?.at_ms || b.scp.count !== was?.count) await readScp();
+      await migrateOld();
+    } catch (e) {
+      useLog.setState({ denied: (e as Error).message });
+    } finally {
+      refreshing = null;
+      if (again) {
+        again = false;
+        void refresh();
+      }
+    }
+  })();
+  return refreshing;
+}
+
+async function readScp(): Promise<void> {
+  const r = await fetch('/api/log/scp', { cache: 'no-store' });
+  if (!r.ok) return;
+  const t = await r.text();
+  useLog.setState({ scp: t ? t.split('\n').filter(Boolean) : [] });
+}
+
+/** The Super Check Partial list fetched now (from supercheckpartial.com, and daily after). */
+export async function fetchScp(): Promise<ScpInfo> {
+  const i = await api<ScpInfo>('/api/log/scp/fetch', { method: 'POST' });
+  await refresh();
+  return i;
+}
+
+/** A list of one's own (a file: one call a line), kept instead (not fetched over). */
+export async function uploadScp(file: Blob): Promise<ScpInfo> {
+  const i = await api<ScpInfo>('/api/log/scp', { method: 'PUT', body: file });
+  await refresh();
+  return i;
+}
+
+/** No list (and none fetched until asked). */
+export async function clearScp(): Promise<void> {
+  await api('/api/log/scp', { method: 'DELETE' });
+  await refresh();
+}
+
+/** How a decoded call stands against the logbook this session logs into, on this band and mode (null: new). */
+export function useMark(call: string, band: string, mode: string): LF.Mark {
+  return useLog((s) => {
+    const b = activeBook(s);
+    if (!b || !call) return null;
+    return LF.markOf(LF.workedOf(s.lookup, call), b.id, band, mode, dupeRule(b));
+  });
+}
+
+const listeners = new Set<(v: number) => void>();
+/** Told each change of the logbooks (on any page): the version. */
+export function onChange(f: (v: number) => void): () => void {
+  listeners.add(f);
+  return () => listeners.delete(f);
+}
+
+/** The logbooks' version as the server announces it (on the receive connection, as it opens and at each change on
+ * any page): read again if it has moved. */
+export function seen(v: number): void {
+  if (v !== useLog.getState().version) void refresh().then(() => listeners.forEach((f) => f(v)));
+}
+
+let started = false;
+/** Following the logbooks (once, by the main window): read now (and at each version the server announces: seen);
+ * the entry's call kept with the CW and RTTY windows'. */
+export function start(): void {
+  if (started) return;
+  started = true;
+  void refresh();
+  // The entry's call looked up on QRZ.com once it stops changing (however it came: typed here or in the CW or RTTY
+  // window, a click on a decoded call or a spot), its name, QTH, grid... filled in.
+  let lastCall = '';
+  let qrzTimer: ReturnType<typeof setTimeout> | undefined;
+  useLog.subscribe((s) => {
+    const c = (s.draft.f.CALL ?? '').trim().toUpperCase();
+    if (c === lastCall) return;
+    lastCall = c;
+    clearTimeout(qrzTimer);
+    if (!s.draft.editing && LF.lookupable(c)) qrzTimer = setTimeout(() => void fillDraft(c), 700);
+  });
+  // The one call: the CW and RTTY call boxes into the entry (a new QSO), the entry's into theirs.
+  let cw = M.getCall(M.CW_BOOK);
+  let rtty = M.getCall(M.RTTY_BOOK);
+  M.subscribeCall(() => {
+    const a = M.getCall(M.CW_BOOK);
+    const b = M.getCall(M.RTTY_BOOK);
+    const changed = a !== cw ? a : b !== rtty ? b : null;
+    cw = a;
+    rtty = b;
+    const d = useLog.getState().draft;
+    if (changed !== null && !d.editing && (d.f.CALL ?? '') !== changed) useLog.setState({ draft: { ...d, f: { ...d.f, CALL: changed } } });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The radio: the frequency and mode a QSO is logged with unless the entry says
+
+/** The transmitting receiver's frequency (its dial: Hz, 0 none) and mode: its decoder's if one is open on it (FT8,
+ * CW, RTTY), else its demodulator's. */
+export function tuned(st: ReturnType<typeof useStore.getState> = useStore.getState()): { hz: number; mode: string } {
+  const id = V.txReceiver(Object.keys(st.receivers).map(Number), st.selectedRx, st.txRx);
+  if (id === null) return { hz: 0, mode: '' };
+  const p = st.receivers[id]?.params;
+  const dec = st.decoders[id];
+  const decMode = dec && dec.kind !== 'wspr' && st.decWins[id] !== undefined ? decoderLabel(dec) : '';
+  return { hz: vfo.dialHz(p), mode: decMode || demodMode(p?.mode) };
+}
+
+function demodMode(m: Mode | undefined): string {
+  switch (m) {
+    case Mode.USB:
+      return 'USB';
+    case Mode.LSB:
+      return 'LSB';
+    case Mode.CWU:
+    case Mode.CWL:
+      return 'CW';
+    case Mode.AM:
+    case Mode.SAM:
+      return 'AM';
+    case Mode.FM:
+      return 'FM';
+    default:
+      return '';
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The entry
+
+/** The exchange sent as last filled in (the logbook's, with its serial then): moved on with the serial (another
+ * operator logging into the same logbook) until typed over. */
+let filledStx = '';
+
+/** The logbook's exchange with its next serial, or ''. */
+function stxNow(st: LogState): string {
+  const b = activeBook(st);
+  const exch = settingsOf(b).exch ?? '';
+  return exch && b ? LF.exchangeSent(exch, LF.nextSerial(st.lookup.idx, b.id)) : '';
+}
+
+/** A fresh entry: empty, the frequency and mode the radio's (as it is when logged), the sent exchange the logbook's
+ * with its next serial. */
+function resetDraft(): LF.Draft {
+  const f: LF.Fields = {};
+  filledStx = stxNow(useLog.getState());
+  if (filledStx) f.STX_STRING = filledStx;
+  return { ...LF.EMPTY_DRAFT, f };
+}
+
+/** The serial moved on (a QSO logged here or on another page): the entry's exchange with it, unless typed over. */
+function freshenStx(): void {
+  const st = useLog.getState();
+  const d = st.draft;
+  if (d.editing || (d.f.STX_STRING ?? '') !== filledStx) return;
+  const now = stxNow(st);
+  if (now === filledStx) return;
+  filledStx = now;
+  useLog.setState({ draft: { ...d, f: { ...d.f, STX_STRING: now } } });
+}
+
+export function setField(k: string, v: string): void {
+  const d = useLog.getState().draft;
+  useLog.setState({ draft: { ...d, f: { ...d.f, [k]: v } }, status: null });
+  if (k === 'CALL' && !d.editing) {
+    M.setCall(v, M.CW_BOOK);
+    M.setCall(v, M.RTTY_BOOK);
+  }
+}
+
+export function setDraft(p: Partial<LF.Draft>): void {
+  useLog.setState((s) => ({ draft: { ...s.draft, ...p }, status: null }));
+}
+
+/** The entry wiped (Esc, Alt+W): a new QSO, the call boxes cleared too. */
+export function wipe(): void {
+  const d = useLog.getState().draft;
+  useLog.setState({ draft: resetDraft(), editingRev: null, status: null });
+  if (!d.editing) {
+    M.setCall('', M.CW_BOOK);
+    M.setCall('', M.RTTY_BOOK);
+  }
+}
+
+/** A QSO into the entry to edit. */
+export function edit(r: QsoRow): void {
+  useLog.setState({ draft: LF.draftOf(r.id, r.book, r.fields), editingRev: r.updated_ms, status: null });
+}
+
+/** The report from what the transmitting receiver heard in the last few seconds (RST), or ''. */
+export function heardRst(): string {
+  const st = useStore.getState();
+  const id = V.txReceiver(Object.keys(st.receivers).map(Number), st.selectedRx, st.txRx);
+  return id === null ? '' : (report.heardReport(id, vfo.rxHz(st.receivers[id]?.params))?.rst ?? '');
+}
+
+/** The station a session's QSOs and messages go out as: the logbook's own call and locator where it has them (a
+ * contest call, a portable locator), else the session's. */
+export function myStation(session: { call: string; locator: string }, st: LogState = useLog.getState()): { call: string; locator: string } {
+  const b = activeBook(st);
+  return { call: b?.station_call || session.call, locator: b?.my_grid || session.locator };
+}
+
+/** Told when the logbook's station changes (another logbook chosen, or its call or locator changed). */
+export function onBookStation(f: () => void): () => void {
+  const key = (s: LogState) => {
+    const b = activeBook(s);
+    return `${b?.station_call ?? ''}|${b?.my_grid ?? ''}`;
+  };
+  let last = key(useLog.getState());
+  return useLog.subscribe((s) => {
+    const k = key(s);
+    if (k !== last) {
+      last = k;
+      f();
+    }
+  });
+}
+
+/** What the entry is logged with besides it. */
+export function context(now = Date.now()): LF.Context {
+  const st = useLog.getState();
+  const b = activeBook(st);
+  const t = tuned();
+  const me = loadStation();
+  return {
+    now,
+    radioHz: t.hz,
+    radioMode: t.mode,
+    myCall: me.call,
+    myGrid: me.locator,
+    bookCall: b?.station_call ?? '',
+    bookGrid: b?.my_grid ?? '',
+    exch: settingsOf(b).exch ?? '',
+    serial: b ? LF.nextSerial(st.lookup.idx, b.id) : 1,
+    heardRst: heardRst(),
+  };
+}
+
+let logging = false;
+
+/** The entry logged (a new QSO into the active logbook, or the edited one saved): true if it was. */
+export async function logEntry(): Promise<boolean> {
+  if (logging) return false;
+  const st = useLog.getState();
+  const d = st.draft;
+  const b = activeBook(st);
+  if (!b && !d.editing) {
+    useLog.setState({ status: { text: st.denied ?? 'no logbook', bad: true } });
+    return false;
+  }
+  const r = LF.qsoFields(d, context());
+  if ('error' in r) {
+    useLog.setState({ status: { text: r.error, bad: true } });
+    return false;
+  }
+  logging = true;
+  try {
+    // (QRZ.com's name, QTH, grid... where the entry has none: a new QSO's)
+    if (!d.editing) r.fields = await withQrz(r.fields);
+    const out = d.editing
+      ? await api<{ qso: QsoRow; warning?: string }>(`/api/log/qsos/${d.editing.id}`, json('PUT', { book: d.editing.book, fields: r.fields, if_updated: st.editingRev }))
+      : await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b!.id, fields: r.fields }));
+    addToIndex(out.qso);
+    const what = `${d.editing ? 'Saved' : 'Logged'} ${out.qso.fields.CALL} ${out.qso.fields.BAND ?? ''} ${LF.modeOf(out.qso.fields)}`.trim();
+    useLog.setState({ status: out.warning ? { text: `${what}: ${out.warning}`, bad: true } : { text: what, bad: false } });
+    wipeAfter(d);
+    return true;
+  } catch (e) {
+    useLog.setState({ status: { text: (e as Error).message, bad: true } });
+    return false;
+  } finally {
+    logging = false;
+  }
+}
+
+function wipeAfter(d: LF.Draft) {
+  const status = useLog.getState().status;
+  wipe();
+  useLog.setState({ status, draft: resetDraft() });
+}
+
+/** A QSO kept: into the index at once (the dupes and serials know it before the server's word comes back). */
+function addToIndex(q: QsoRow) {
+  const st = useLog.getState();
+  const idx = st.lookup.idx;
+  const i = idx.id.indexOf(q.id);
+  const at = LF.fromAdif(q.fields.QSO_DATE ?? '', q.fields.TIME_ON ?? '');
+  const n: LF.Index = { ...idx, id: [...idx.id], book: [...idx.book], call: [...idx.call], at: [...idx.at], band: [...idx.band], mode: [...idx.mode] };
+  const row = [q.id, q.book, q.fields.CALL ?? '', at, q.fields.BAND ?? '', LF.modeOf(q.fields)] as const;
+  const put = (j: number) => {
+    n.id[j] = row[0];
+    n.book[j] = row[1];
+    n.call[j] = row[2];
+    n.at[j] = row[3];
+    n.band[j] = row[4];
+    n.mode[j] = row[5];
+  };
+  put(i >= 0 ? i : n.id.length);
+  useLog.setState({ lookup: LF.lookupOf(n) });
+  freshenStx();
+}
+
+/** QRZ.com's record for a call (the server's, kept a week), or null: not set, not found, or not within `ms`. */
+async function qrzRecord(call: string, ms: number): Promise<Record<string, string> | null> {
+  if (!LF.lookupable(call)) return null;
+  const r = await Promise.race([Q.record(call), new Promise<null>((ok) => setTimeout(() => ok(null), ms))]);
+  return r?.record ?? null;
+}
+
+/** A QSO's fields with QRZ.com's added where they're empty (waiting for it a few seconds at most). */
+export async function withQrz(f: LF.Fields, ms = 3000): Promise<LF.Fields> {
+  const r = await qrzRecord(f.CALL ?? '', ms);
+  return r ? LF.qrzInto(f, r) : f;
+}
+
+/** The entry's call looked up now (the lookup window follows it, if open): QRZ.com's name, QTH, grid... into its
+ * empty fields, if the call is still the one. */
+export async function fillDraft(call: string): Promise<void> {
+  const c = call.trim().toUpperCase();
+  if (!LF.lookupable(c) || useLog.getState().draft.editing) return;
+  Q.clicked(c);
+  const r = await qrzRecord(c, 10_000);
+  const d = useLog.getState().draft;
+  if (!r || d.editing || (d.f.CALL ?? '').trim().toUpperCase() !== c) return;
+  useLog.setState({ draft: { ...d, f: LF.qrzInto(d.f, r) } });
+}
+
+/** A QSO from elsewhere (the decoders' sequencing) logged into the active logbook as it is: true if it was. */
+export async function logQso(fields: LF.Fields): Promise<boolean> {
+  fields = await withQrz(fields);
+  const b = activeBook();
+  if (!b) {
+    notify(`Not logged (${useLog.getState().denied ?? 'no logbook'}): ${fields.CALL ?? ''}`);
+    return false;
+  }
+  try {
+    const out = await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b.id, fields }));
+    addToIndex(out.qso);
+    notify(`Logged ${fields.CALL} in ${b.name}${out.warning ? `: ${out.warning}` : ''}`);
+    return true;
+  } catch (e) {
+    notify(`Not logged ${fields.CALL ?? ''}: ${(e as Error).message}`);
+    return false;
+  }
+}
+
+/** The CW or RTTY window's QSO into the entry to finish (the report received, their exchange) and log: the call, the
+ * report and serial sent, the mode, the receiver's frequency. The log window opened. */
+export function fromKeyer(p: { call: string; mode: string; rstSent: string; serial: number | null }): void {
+  const st = useLog.getState();
+  const d = st.draft.editing ? resetDraft() : st.draft;
+  const f: LF.Fields = { ...d.f, CALL: p.call };
+  if (p.rstSent) f.RST_SENT = p.rstSent;
+  if (p.serial !== null && !settingsOf(activeBook(st)).exch) f.STX_STRING = String(p.serial).padStart(3, '0');
+  useLog.setState({ draft: { ...d, f, mode: p.mode, freqHz: 0 }, status: null });
+  openHook?.();
+}
+
+/** The CW or RTTY window's QSO logged straight into the active logbook (its Log, with "log here" on): the call, the
+ * reports, the exchange received; the frequency, mode, time, report and serial sent as the entry would have them.
+ * True if it was. */
+export async function logFromKeyer(p: { call: string; mode: string; rstSent: string; rstRcvd: string; srx: string; serial: number | null }): Promise<boolean> {
+  const st = useLog.getState();
+  const b = activeBook(st);
+  const c = context();
+  const exch = settingsOf(b).exch ?? '';
+  const f: LF.Fields = { CALL: p.call, RST_SENT: p.rstSent, RST_RCVD: p.rstRcvd, SRX_STRING: p.srx };
+  if (exch) f.STX_STRING = LF.exchangeSent(exch, c.serial);
+  else if (p.serial !== null) f.STX_STRING = String(p.serial).padStart(3, '0');
+  const r = LF.qsoFields({ ...LF.EMPTY_DRAFT, f, mode: p.mode }, c);
+  if ('error' in r) {
+    notify(`Not logged: ${r.error}`);
+    return false;
+  }
+  if (b) {
+    const dupe = LF.dupeOf(LF.workedOf(st.lookup, r.fields.CALL ?? ''), b.id, r.fields.BAND ?? '', p.mode, dupeRule(b));
+    if (dupe) notify(`${r.fields.CALL} is a dupe (${dupe.band} ${dupe.mode}): logged all the same`);
+  }
+  const ok = await logQso(r.fields);
+  // (the entry had the same call: done with it)
+  const d = useLog.getState().draft;
+  if (ok && !d.editing && (d.f.CALL ?? '').trim().toUpperCase() === (r.fields.CALL ?? '')) wipe();
+  return ok;
+}
+
+/** A call clicked elsewhere (a spot): into the entry while the log window is open (a new QSO, not one being edited). */
+export function clicked(call: string): void {
+  const st = useLog.getState();
+  if (st.win === undefined || st.draft.editing || !call.trim()) return;
+  setField('CALL', call.trim().toUpperCase());
+}
+
+/** Set by the log window's module: opens (or brings forward) the window. */
+export let openHook: (() => void) | null = null;
+export function setOpenHook(f: () => void): void {
+  openHook = f;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The list, the logbooks, import and export
+
+export async function qsos(book: number, search: string, limit = 200, before?: { at: number; id: number }): Promise<QsoRow[]> {
+  const q = new URLSearchParams({ book: String(book), q: search, limit: String(limit) });
+  if (before) {
+    q.set('before', String(before.at));
+    q.set('before_id', String(before.id));
+  }
+  return (await api<{ qsos: QsoRow[] }>(`/api/log/qsos?${q}`)).qsos;
+}
+
+export async function removeQso(id: number): Promise<void> {
+  await api(`/api/log/qsos/${id}`, { method: 'DELETE' });
+  const st = useLog.getState();
+  if (st.draft.editing?.id === id) wipe();
+  void refresh();
+}
+
+export type BookIn = Pick<Book, 'name' | 'station_call' | 'operator' | 'my_grid' | 'contest' | 'settings'>;
+
+export async function createBook(b: BookIn): Promise<number> {
+  const r = await api<{ id: number }>('/api/log/books', json('POST', b));
+  await refresh();
+  return r.id;
+}
+
+export async function updateBook(id: number, b: BookIn): Promise<void> {
+  await api(`/api/log/books/${id}`, json('PUT', b));
+  await refresh();
+}
+
+/** A logbook deleted with its QSOs: `confirm` is its name, typed. */
+export async function deleteBook(id: number, confirm: string): Promise<number> {
+  const r = await api<{ deleted: number }>(`/api/log/books/${id}?confirm=${encodeURIComponent(confirm)}`, { method: 'DELETE' });
+  await refresh();
+  return r.deleted;
+}
+
+export interface Imported {
+  records: number;
+  added: number;
+  duplicates: number;
+  invalid: [number, string][];
+}
+
+const importRaw = (book: number, file: Blob) => api<Imported>(`/api/log/import?book=${book}`, { method: 'POST', body: file });
+
+export async function importFile(book: number, file: Blob): Promise<Imported> {
+  const r = await importRaw(book, file);
+  await refresh();
+  return r;
+}
+
+export const exportUrl = (book: number, format: 'adi' | 'adx'): string => `/api/log/export?book=${book}&format=${format}`;
+
+/** The QSOs the FT sequencing kept in this session before there were logbooks: into the active logbook, once. */
+let migrating = false;
+async function migrateOld(): Promise<void> {
+  const old = qsolog.loadOld();
+  const b = activeBook();
+  if (!old.length || !b || migrating) return;
+  migrating = true;
+  try {
+    // (kept until they're in: another page of the session doing the same adds nothing twice, the import skips them)
+    const r = await importRaw(b.id, new Blob([qsolog.adif(old)], { type: 'text/plain' }));
+    qsolog.clearOld();
+    notify(`The ${old.length} QSOs logged before are in the logbook ${b.name} now (${r.added} added)`);
+    setTimeout(() => void refresh(), 0);
+  } catch (e) {
+    notify(`The QSOs logged before couldn't be moved to the logbook (they're kept to try again): ${(e as Error).message}`);
+  } finally {
+    migrating = false;
+  }
+}

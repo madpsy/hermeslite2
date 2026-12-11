@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { openLookup } from './Qrz';
+import * as LB from '../engine/logbook';
+import * as P from '../engine/prefs';
+import * as LF from '../engine/logfields';
 import * as M from '../engine/cwmem';
 import * as K from '../engine/keys';
 import * as report from '../engine/report';
@@ -40,6 +44,12 @@ export function CwMemories({
   const call = callIn ?? shared;
   const setCall = setCallIn ?? ((c: string) => M.setCall(c, book));
   const [editing, setEditing] = useState(false);
+  // Logging here (the Log button logs, no log window): the report and exchange received
+  const [direct, setDirect] = useState(() => P.get('keyerLogDirect'));
+  const [rcv, setRcv] = useState('');
+  const [srx, setSrx] = useState('');
+  const contestBook = LB.useLog((s) => LB.isContest(LB.activeBook(s)));
+  const bookName = LB.useLog((s) => LB.activeBook(s)?.name ?? 'the logbook');
   /** The memory whose key is being set (waiting for a press), or null. */
   const [rec, setRec] = useState<number | null>(null);
   // (another showing the same book saved: this one follows)
@@ -58,11 +68,23 @@ export function CwMemories({
     return () => clearInterval(t);
   }, []);
   const heard = heardNow();
-  const ctx = { myCall: station.call, myLoc: station.locator, heardRst: heard?.rst ?? '', call, rst: mem.rst, nr: mem.nr, cut: mem.cut, lines: book.lines };
+  // (a logbook with its own call and locator: the messages go out as it)
+  const bookCall = LB.useLog((s) => LB.activeBook(s)?.station_call ?? '');
+  const bookGrid = LB.useLog((s) => LB.activeBook(s)?.my_grid ?? '');
+  const me = { call: bookCall || station.call, locator: bookGrid || station.locator };
+  // (a contest logbook sending a serial: its next one is {NR}, moved on as QSOs are logged, on any page)
+  const bookSerial = LB.useLog((s) => {
+    const b = LB.activeBook(s);
+    return b && (LB.settingsOf(b).exch ?? '').includes('#') ? LF.nextSerial(s.lookup.idx, b.id) : 0;
+  });
+  /** The serial last sent ({NR} in a message): the one a QSO is logged with, though {INC} has moved it on since. */
+  const sentNr = useRef<number | null>(null);
+  const nr = bookSerial || mem.nr;
+  const ctx = { myCall: me.call, myLoc: me.locator, heardRst: heard?.rst ?? '', call, rst: mem.rst, nr, cut: mem.cut, lines: book.lines };
 
-  const send = (i: number) => {
+  const send = (i: number): boolean => {
     const m = mem.list[i];
-    if (!m || !m.text.trim()) return;
+    if (!m || !m.text.trim()) return false;
     const e = M.expand(m.text, ctx);
     if (e.missing.length) {
       const what = e.missing.map((x) =>
@@ -77,18 +99,35 @@ export function CwMemories({
                 : `{${x}}`,
       );
       notify(`${m.label}: nothing for ${what.join(', ')}`);
-      return;
+      return false;
     }
-    if (!can || !e.text) return;
+    if (!can || !e.text) return false;
     onSend(book.lines ? e.text : e.text + ' ');
-    if (e.inc) update({ nr: mem.nr + 1 });
+    if (/\{NR\}/i.test(m.text)) sentNr.current = nr;
+    // (a logbook's serial moves on as QSOs are logged)
+    if (e.inc && !bookSerial) update({ nr: mem.nr + 1 });
+    return true;
   };
+  /** Logged here, straight into the logbook: then the call and what was received cleared for the next. */
+  const logHere = async () => {
+    if (!call) return;
+    const ok = await LB.logFromKeyer({ call, mode: book.lines ? 'RTTY' : 'CW', rstSent: mem.rst, rstRcvd: rcv, srx, serial: sentNr.current });
+    if (ok) {
+      setCall('');
+      setRcv('');
+      setSrx('');
+      sentNr.current = null;
+    }
+  };
+
   const sendRef = useRef(send);
   sendRef.current = send;
   const stopRef = useRef(onStop);
   stopRef.current = onStop;
   const listRef = useRef(mem.list);
   listRef.current = mem.list;
+  // offered to the log window: F1–F8 send these memories, Esc stops
+  useEffect(() => M.offerKeyer(book.key, { send: (i) => sendRef.current(i), stop: () => stopRef.current() }), [book.key]);
 
   // A memory's key sends it, Esc stops, anywhere on the page while in CW (before the page's own shortcuts: a digit
   // here is a memory's, not a receiver's). Not while a dialog is open or a key is being set; a key that types is left
@@ -154,6 +193,47 @@ export function CwMemories({
           autoCapitalize="characters"
           onChange={(e) => setCall(cleanCall(e.target.value))}
         />
+        <button className="btn" disabled={!call} title={call ? `Look up ${call} on QRZ.com` : 'Look up their call on QRZ.com'} onClick={() => openLookup(call)}>
+          QRZ
+        </button>
+        {direct && (
+          <>
+            <input
+              className="numin"
+              value={rcv}
+              placeholder="599"
+              aria-label="Report received"
+              title="The report received (empty: 599)"
+              onChange={(e) => setRcv(M.cleanRst(e.target.value))}
+              onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), void logHere())}
+            />
+            {contestBook && (
+              <input
+                className="cwmem-exch"
+                value={srx}
+                placeholder="their exch"
+                aria-label="Exchange received"
+                spellCheck={false}
+                onChange={(e) => setSrx(e.target.value.toUpperCase())}
+                onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), void logHere())}
+              />
+            )}
+          </>
+        )}
+        <button
+          className="btn"
+          disabled={!call}
+          title={
+            !call
+              ? 'Log the QSO (their call first)'
+              : direct
+                ? `Log ${call} into ${bookName} now (the reports, the exchange, ${book.lines ? 'RTTY' : 'CW'}, the frequency, the time)`
+                : `Log ${call}: into the log window's entry (the report and serial sent, ${book.lines ? 'RTTY' : 'CW'}, the frequency), to finish there and log with Enter`
+          }
+          onClick={() => (direct ? void logHere() : LB.fromKeyer({ call, mode: book.lines ? 'RTTY' : 'CW', rstSent: mem.rst, serial: sentNr.current }))}
+        >
+          Log
+        </button>
         <input className="numin" value={mem.rst} aria-label="Report sent" title="The report ({RST})" onChange={(e) => update({ rst: M.cleanRst(e.target.value) })} />
         <button
           className="btn cwmem-heard"
@@ -169,7 +249,13 @@ export function CwMemories({
         </button>
         <label className="txn" title="The serial number ({NR}); {INC} in a message moves it on once sent">
           <span className="st-l">Nr</span>
-          <NumberBox className="numin" min={1} max={99999} value={mem.nr} label="Serial number" onChange={(v) => update({ nr: v })} />
+          {bookSerial ? (
+            <span className="st-v" title="The logbook's next serial: it moves on as QSOs are logged into it (on any page)">
+              {String(bookSerial).padStart(3, '0')}
+            </span>
+          ) : (
+            <NumberBox className="numin" min={1} max={99999} value={mem.nr} label="Serial number" onChange={(v) => update({ nr: v })} />
+          )}
         </label>
         <Toggle on={mem.cut} label="Cut" title="Cut numbers: 0 sent as T, 9 as N (5NN), in the report and serial" onChange={(v) => update({ cut: v })} />
         <div className="cwmem-btns" role="group" aria-label={book.lines ? 'RTTY memories' : 'CW memories'}>
@@ -223,6 +309,19 @@ export function CwMemories({
               />
             </div>
           ))}
+          <div className="txrow">
+            <label className="dec-check" title="On: the Log button logs straight into the logbook (with the report and exchange received, in boxes beside it), no log window. Off: it fills the log window's entry, to finish there">
+              <input
+                type="checkbox"
+                checked={direct}
+                onChange={(e) => {
+                  P.put('keyerLogDirect', e.target.checked);
+                  setDirect(e.target.checked);
+                }}
+              />
+              Log here (no log window)
+            </label>
+          </div>
           <div className="txrow">
             <button className="btn" onClick={() => update({ list: M.empty(book).list })}>
               Default messages

@@ -29,6 +29,11 @@ pub struct RadioConfig {
     /// The S-meter's trim, dB (from a signal generator's level).
     #[serde(default, skip_serializing_if = "is_default")]
     pub level_trim_db: f32,
+    /// A linear amplifier after the radio: on, and its gain (dB; kept while off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub amp_on: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub amp_gain_db: f32,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -180,6 +185,24 @@ impl Config {
     /// Where the database is kept (the radios' caches go beside it).
     pub fn dir(&self) -> Option<PathBuf> {
         self.db.as_ref().and_then(|d| d.dir())
+    }
+
+    /// A radio's linear amplifier: on, and its gain (dB).
+    pub fn amp(&self, mac: &[u8; 6]) -> (bool, f32) {
+        self.find(mac).map(|i| (self.radios[i].amp_on, self.radios[i].amp_gain_db)).unwrap_or_default()
+    }
+
+    pub fn set_amp(&mut self, mac: &[u8; 6], on: bool, gain_db: f32) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.radios[i].amp_on = on;
+        self.radios[i].amp_gain_db = gain_db;
+        self.save();
     }
 
     pub fn calibration(&self, mac: &[u8; 6]) -> (f64, f32) {

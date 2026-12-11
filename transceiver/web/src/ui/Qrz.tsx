@@ -1,0 +1,347 @@
+// QRZ.com lookups: the Lookup button (the top bar), the note when no account is set, the lookup window (its own
+// window, drawn by the main window as the decoders' are), and the account's part of the Radios window. Everything
+// comes from the server (engine/qrz.ts): the page never asks QRZ.com itself.
+
+import { useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+import type { LatLon } from '../engine/maidenhead';
+import { toLatLon } from '../engine/maidenhead';
+import { useStore } from '../store';
+import * as Q from '../engine/qrz';
+import * as P from '../engine/prefs';
+import * as popouts from './popouts';
+import { useStation } from '../engine/station';
+import * as cty from '../engine/cty';
+
+const WIN = 'qrz';
+
+/** The lookup window opened (or brought forward), with `call` looked up; without an account, the note saying how
+ * to set one. */
+export function openLookup(call?: string): void {
+  const st = Q.useQrz.getState();
+  if (!Q.ready(st.account)) {
+    Q.useQrz.setState({ need: true });
+    return;
+  }
+  if (!popouts.focusWindow(WIN)) {
+    const win = popouts.openWindow(WIN, P.get('qrzWin') ?? undefined, { w: 560, h: 760 }, {
+      onEl: (el) => Q.useQrz.setState({ win: el }),
+      onMoved: (g) => P.put('qrzWin', g),
+      onClosed: () => Q.useQrz.setState({ win: undefined }),
+    });
+    if (!win) return;
+    Q.useQrz.setState({ win: null });
+  }
+  if (call) void Q.lookup(call);
+}
+
+/** The top bar's button: dimmed without an account (a click then says how to set one). */
+export function LookupButton() {
+  const account = Q.useQrz((s) => s.account);
+  useEffect(() => void Q.loadAccount(), []);
+  const ok = Q.ready(account);
+  return (
+    <button
+      className={`btn lookup-btn ${ok ? '' : 'dim'}`}
+      title={ok ? 'Look up a call on QRZ.com (its own window; while it’s open, a call clicked anywhere is looked up too)' : 'QRZ.com lookups: set your QRZ.com account first (in Radios)'}
+      onClick={() => openLookup()}
+    >
+      Lookup
+    </button>
+  );
+}
+
+/** The note: lookups need the account, set in Radios. */
+export function QrzNeed() {
+  const need = Q.useQrz((s) => s.need);
+  const set = useStore((s) => s.set);
+  useEffect(() => {
+    if (!need) return;
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && Q.useQrz.setState({ need: false });
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [need]);
+  if (!need) return null;
+  const close = () => Q.useQrz.setState({ need: false });
+  return (
+    <div className="picker-wrap" onClick={(e) => e.target === e.currentTarget && close()}>
+      <section className="picker qrz-need" role="dialog" aria-label="QRZ.com lookups">
+        <header>
+          <h2>QRZ.com lookups</h2>
+        </header>
+        <div className="picker-section">
+          <p>
+            Lookups use your QRZ.com account: set its user name and password in Radios, under QRZ.com. The server keeps them, and the password is never shown again. An XML data subscription on QRZ.com gives the whole
+            record; without one, part of it.
+          </p>
+          <div className="picker-line">
+            <button
+              className="btn primary"
+              onClick={() => {
+                close();
+                set({ pickerOpen: true });
+              }}
+            >
+              Open Radios
+            </button>
+            <button className="btn" onClick={close}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/** The lookup window's page. */
+export function QrzWindow() {
+  const current = Q.useQrz((s) => s.current);
+  const history = Q.useQrz((s) => s.history);
+  const station = useStation();
+  const [typed, setTyped] = useState('');
+  const [, redraw] = useState(0);
+  // (the country table, fetched on first use: the flag once it's in)
+  useEffect(() => {
+    const stop = cty.onReady(() => redraw((n) => n + 1));
+    return () => void stop();
+  }, []);
+  const go = (fresh = false) => {
+    const c = typed.trim() || current?.call || '';
+    if (c) void Q.lookup(c, fresh);
+    setTyped('');
+  };
+  const [map, setMap] = useState(() => P.get('qrzMap'));
+  const f = current?.state === 'found' ? current.found : undefined;
+  const r = f?.record ?? {};
+  const there = f ? Q.whereIs(r) : null;
+  const call = r.call ?? current?.call ?? '';
+  const l = f ? Q.layout(r, station.locator) : null;
+  const e = call ? cty.lookup(call) : null;
+  return (
+    <div className="qrzwin">
+      <form
+        className="qrz-bar"
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          go();
+        }}
+      >
+        <input
+          value={typed}
+          placeholder="A call to look up"
+          aria-label="Call to look up"
+          spellCheck={false}
+          autoCapitalize="characters"
+          autoFocus
+          onChange={(ev) => setTyped(ev.target.value.toUpperCase().replace(/[^A-Z0-9/]/g, ''))}
+        />
+        <button className="btn primary" type="submit" disabled={!typed.trim()}>
+          Look up
+        </button>
+        <button className="btn" type="button" disabled={!current || current.state === 'loading'} title="Ask QRZ.com again (not what the server kept)" onClick={() => go(true)}>
+          Refresh
+        </button>
+      </form>
+      {!current && <p className="dim qrz-empty">Type a call, or click one in a decoder or the spots while this window is open.</p>}
+      {current?.state === 'loading' && <p className="dim qrz-empty">Looking up {current.call}…</p>}
+      {current?.state === 'none' && <p className="qrz-empty">QRZ.com has no {current.call}.</p>}
+      {current?.state === 'error' && <p className="dec-warn qrz-empty">{current.error}</p>}
+      {f && l && (
+        <article className="qrz-card">
+          <div className="qrz-head">
+            {f.image && <img className="qrz-photo" src={Q.imageUrl(call, f.at_ms)} alt={`${call}’s picture on QRZ.com`} />}
+            <div>
+              <h1>
+                {e && <span className="flag">{cty.flag(e.iso2)}</span>} {call}
+              </h1>
+              {l.name && <div className="qrz-name">{l.name}</div>}
+              {l.address.map((a, i) => (
+                <div key={i} className="qrz-addr">
+                  {a}
+                </div>
+              ))}
+            </div>
+          </div>
+          {f.note && <p className="dec-warn">{f.note}</p>}
+          <dl className="qrz-rows">
+            {l.rows.map((x) => (
+              <div key={x.label}>
+                <dt>{x.label}</dt>
+                <dd>
+                  {x.href ? (
+                    <a href={x.href} target="_blank" rel="noreferrer noopener">
+                      {x.value}
+                    </a>
+                  ) : (
+                    x.value
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="dim qrz-foot">
+            Looked up {Q.age(f.at_ms)} ·{' '}
+            <a href={`https://www.qrz.com/db/${encodeURIComponent(call)}`} target="_blank" rel="noreferrer noopener">
+              {call} on qrz.com
+            </a>
+          </p>
+        </article>
+      )}
+      {history.length > 1 && (
+        <nav className="qrz-history" aria-label="Looked up before">
+          {history.slice(1, 20).map((c) => (
+            <button key={c} className="btn" onClick={() => void Q.lookup(c)}>
+              {c}
+            </button>
+          ))}
+        </nav>
+      )}
+      {f && there && (
+        <div className="qrz-map-wrap">
+          <label className="dec-check" title="A map of where they are, and the path from here (its tiles come from the internet: OpenStreetMap's)">
+            <input
+              type="checkbox"
+              checked={map}
+              onChange={(ev) => {
+                setMap(ev.target.checked);
+                P.put('qrzMap', ev.target.checked);
+              }}
+            />
+            Map
+          </label>
+          {map && <QrzMap there={there} here={toLatLon(station.locator)} call={call} me={station.call} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The account, in Radios: the user name, a password (never shown again once kept), Save, Test, Remove. */
+export function QrzAccount() {
+  const account = Q.useQrz((s) => s.account);
+  const [user, setUser] = useState<string | null>(null);
+  const [pw, setPw] = useState('');
+  const [show, setShow] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => void Q.loadAccount(), []);
+  if (!account) return null; // (not for those who may only listen)
+  const u = user ?? account.user;
+  const save = async (nu: string, np: string) => {
+    const e = await Q.saveAccount(nu, np);
+    setResult(e ? { ok: false, text: `Not saved: ${e}` } : nu ? { ok: true, text: 'Saved' } : { ok: true, text: 'Removed' });
+    if (!e) {
+      setUser(null);
+      setPw('');
+    }
+  };
+  const test = async () => {
+    setBusy(true);
+    setResult(null);
+    const t = await Q.testAccount(u.trim(), pw);
+    setBusy(false);
+    setResult(t.ok ? { ok: true, text: `Signed in: ${Q.subscription(t.sub_exp) || 'OK'}${t.count ? ` · ${t.count} lookups today` : ''}` } : { ok: false, text: `Not signed in: ${t.error ?? 'no reason given'}` });
+  };
+  return (
+    <section className="picker-section">
+      <h3>
+        QRZ.com <span className={Q.ready(account) ? 'ok-text' : 'dim'}>{Q.ready(account) ? `account ${account.user}` : 'no account'}</span>
+      </h3>
+      <p>For lookups (the Lookup button, top right). Kept by the server for every session; the password is never sent back to a page. An XML data subscription gives whole records.</p>
+      <form
+        className="picker-line"
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          if (u.trim()) void save(u.trim(), pw);
+        }}
+      >
+        <input value={u} placeholder="QRZ.com user name" aria-label="QRZ.com user name" autoComplete="off" spellCheck={false} onChange={(ev) => setUser(ev.target.value)} />
+        <input
+          type={show ? 'text' : 'password'}
+          value={pw}
+          autoComplete="new-password"
+          placeholder={account.passwordSet && u.trim().toLowerCase() === account.user.toLowerCase() ? 'Password kept (type to change)' : 'Password'}
+          aria-label="QRZ.com password"
+          onChange={(ev) => setPw(ev.target.value)}
+        />
+        <button className="btn" type="button" onClick={() => setShow(!show)} aria-pressed={show}>
+          {show ? 'Hide' : 'Show'}
+        </button>
+        <button className="btn primary" type="submit" disabled={!u.trim() || (u.trim() === account.user && !pw)}>
+          Save
+        </button>
+        <button className="btn" type="button" disabled={busy || !u.trim() || (!pw && !account.passwordSet)} title="Sign in to QRZ.com with these (what's typed, else what's kept), keeping nothing" onClick={() => void test()}>
+          {busy ? 'Testing…' : 'Test'}
+        </button>
+        {account.user && (
+          <button className="btn" type="button" title="Forget the account (and what was looked up with it)" onClick={() => void save('', '')}>
+            Remove
+          </button>
+        )}
+      </form>
+      {result && <p className={result.ok ? 'ok-text' : 'dec-warn'}>{result.text}</p>}
+    </section>
+  );
+}
+
+// OpenStreetMap's own tiles (no key), darkened by the page (style.css: .qrz-map's tiles inverted, the colours turned
+// back, dimmed).
+const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
+
+/** The map: a dark OpenStreetMap, them, us (our locator) and the great circle between. Drawn by the main window into
+ * the lookup window: Leaflet follows a drag on its own (the main window's) document, so the window's moves are
+ * passed on to it, and the window's own resizes resize it. */
+function QrzMap({ there, here, call, me }: { there: LatLon; here: LatLon | null; call: string; me: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const marks = useRef<L.LayerGroup | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const doc = el.ownerDocument;
+    const win = doc.defaultView ?? window;
+    const m = L.map(el, { worldCopyJump: true, trackResize: false, attributionControl: true, zoomSnap: 0.5 });
+    L.tileLayer(TILES, { maxZoom: 18, attribution: ATTRIBUTION }).addTo(m);
+    marks.current = L.layerGroup().addTo(m);
+    mapRef.current = m;
+    const types = ['mousemove', 'mouseup', 'pointermove', 'pointerup', 'pointercancel'];
+    const fwd = (e: Event) => {
+      const P2 = (window as unknown as { PointerEvent?: typeof PointerEvent }).PointerEvent;
+      const c = e.type.startsWith('pointer') && P2 ? new P2(e.type, e as PointerEvent) : new MouseEvent(e.type, e as MouseEvent);
+      document.dispatchEvent(c);
+    };
+    if (doc !== document) for (const t of types) doc.addEventListener(t, fwd);
+    const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? ResizeObserver;
+    const ro = new RO(() => m.invalidateSize());
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (doc !== document) for (const t of types) doc.removeEventListener(t, fwd);
+      m.remove();
+      mapRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    const m = mapRef.current;
+    const g = marks.current;
+    if (!m || !g) return;
+    g.clearLayers();
+    const them = L.circleMarker([there.lat, there.lon], { radius: 7, color: '#0b0d0f', weight: 2, fillColor: '#e86fb0', fillOpacity: 1 }).bindTooltip(call, { permanent: true, direction: 'top', className: 'qrz-tip' });
+    g.addLayer(them);
+    if (here) {
+      const path = Q.greatCircle(here, there);
+      g.addLayer(L.polyline(path, { color: '#e86fb0', weight: 2, opacity: 0.8, dashArray: '6 6' }));
+      g.addLayer(L.circleMarker([here.lat, here.lon], { radius: 5, color: '#0b0d0f', weight: 2, fillColor: '#6aa9ff', fillOpacity: 1 }).bindTooltip(me || 'You', { direction: 'top', className: 'qrz-tip' }));
+      // (both in view; them in the copy of the world the path reaches)
+      const end = path[path.length - 1]!;
+      g.removeLayer(them);
+      g.addLayer(L.circleMarker(end, them.options).bindTooltip(call, { permanent: true, direction: 'top', className: 'qrz-tip' }));
+      m.fitBounds(L.latLngBounds(path), { padding: [30, 30], maxZoom: 8 });
+    } else {
+      m.setView([there.lat, there.lon], 6);
+    }
+  }, [there.lat, there.lon, here?.lat, here?.lon, call, me]);
+  return <div ref={box} className="qrz-map" aria-label={`A map: ${call}${here ? ', and the path from here' : ''}`} />;
+}

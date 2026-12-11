@@ -18,6 +18,12 @@ export function powerScale(maxW: number): { full: number; ticks: number[] } {
   return { full, ticks };
 }
 
+/** A linear amplifier's output from the radio's power and its gain (dB): an estimate, as if it never ran out of
+ * headroom. */
+export function ampOut(radioW: number, gainDb: number): number {
+  return radioW > 0 && Number.isFinite(gainDb) ? radioW * 10 ** (gainDb / 10) : 0;
+}
+
 export const SWR_FULL = 5;
 /** Where an SWR sits on the meter: 1:1 at the left, 5:1 at the right, logarithmic (2:1 is 43 %). */
 export function swrPos(swr: number): number {

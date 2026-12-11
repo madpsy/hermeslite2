@@ -240,3 +240,28 @@ export function subscribeCall(f: () => void): () => void {
   callSubs.add(f);
   return () => callSubs.delete(f);
 }
+
+/** A CW or RTTY window's sender, offered to the log window (F1–F8 send its memories, Esc stops, ESM). */
+export interface Keyer {
+  /** Memory i sent: false if it couldn't be (not transmitting here, a macro without a value: said why). */
+  send(i: number): boolean;
+  stop(): void;
+}
+
+const keyers = new Map<string, Keyer>();
+
+/** A window's sender offered while it's open: the last one opened for a book is the one used. */
+export function offerKeyer(bookKey: string, k: Keyer): () => void {
+  keyers.set(bookKey, k);
+  return () => {
+    if (keyers.get(bookKey) === k) keyers.delete(bookKey);
+  };
+}
+
+export function keyerFor(bookKey: string): Keyer | undefined {
+  return keyers.get(bookKey);
+}
+
+export function anyKeyer(): Keyer[] {
+  return [...keyers.values()];
+}

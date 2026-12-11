@@ -2,12 +2,15 @@
 // should be set to, the quick-tune dials, the period's progress, and the decodes. Its keys go to the main window
 // (Space is the PTT there too). Closing it leaves the decoder running; Stop takes it off the receiver.
 
+import * as qrz from '../engine/qrz';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import * as D from '../engine/decoders/spec';
+import * as LB from '../engine/logbook';
+import * as LF from '../engine/logfields';
 import type { FtDecode, FtInstance, FtState } from '../engine/decoders/ft';
 import { useStation } from '../engine/station';
 import { Mode } from '../wire/gen/control_pb';
@@ -239,8 +242,8 @@ function FtWindow({ rx }: { rx: number }) {
         </button>
       </div>
       <div className={`dec-panes ${q ? 'split' : ''}`}>
-        <DecList label="Band Activity" rows={newestFirst(rows)} q={q} me={me} wide />
-        {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} />}
+        <DecList label="Band Activity" rows={newestFirst(rows)} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} />
+        {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} />}
       </div>
       {q && <FtTx q={q} />}
     </div>
@@ -308,7 +311,18 @@ function PathCells({ message }: { message: string }) {
 
 /** A pane of decodes (newest cycle at the top, a rule between cycles): Band Activity, wide (distance, bearing,
  * country), or Rx Frequency. It follows the newest unless scrolled down; then what's in view stays put. */
-function DecList({ label, rows, q, me, wide }: { label: string; rows: Row[]; q: ftqso.FtQso | null; me: string; wide: boolean }) {
+/** The sender's standing in the logbook (dupe, worked before...), as a badge. */
+function FtMark({ message, at }: { message: string; at: { band: string; mode: string } }) {
+  const { call } = senderOf(message);
+  const m = LB.useMark(call ?? '', at.band, at.mode);
+  return m ? (
+    <span className={`wk wk-${m}`} title={`${call}: ${LF.MARK_TITLE[m]}`}>
+      {LF.MARK_LABEL[m]}
+    </span>
+  ) : null;
+}
+
+function DecList({ label, rows, q, me, wide, at }: { label: string; rows: Row[]; q: ftqso.FtQso | null; me: string; wide: boolean; at: { band: string; mode: string } }) {
   const [follow, setFollow] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
   const height = useRef(0);
@@ -386,11 +400,12 @@ function DecList({ label, rows, q, me, wide }: { label: string; rows: Row[]; q: 
                 <tr
                   key={d.id}
                   className={`${band ? 'dec-alt' : ''} ${cq ? 'dec-cq' : ''} ${mine ? 'dec-mine' : ''} ${dx ? 'dec-dx' : ''}${cycle}`}
+                  onClick={() => qrz.clicked(senderOf(d.message).call)}
                   onDoubleClick={(e) => {
                     e.preventDefault();
                     void q?.doubleClick(d, modsOf(e));
                   }}
-                  title="Double-click: answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)"
+                  title={`Double-click: answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)${qrz.windowOpen() ? '. Click: look up the sender' : ''}`}
                 >
                   <td>{hhmmss(d.periodMs)}</td>
                   <td className="num">{d.snr}</td>
@@ -398,6 +413,7 @@ function DecList({ label, rows, q, me, wide }: { label: string; rows: Row[]; q: 
                   <td className="num">{Math.round(d.freq)}</td>
                   {wide && <PathCells message={d.message} />}
                   <td className="dec-msg">
+                    <FtMark message={d.message} at={at} />
                     {d.message}
                     {d.lowConfidence ? ' ?' : ''}
                     {d.ap ? <span className="dec-ap"> a{d.ap}</span> : null}

@@ -492,6 +492,8 @@ fn radio_list(app: &App, user: &str) -> S {
                 tx_bands: r.tx_bands.iter().map(|&(low_hz, high_hz)| pb::FreqRange { low_hz, high_hz }).collect(),
                 freq_ppb: r.freq_ppb,
                 level_trim_db: r.level_trim_db,
+                amp_on: r.amp_on,
+                amp_gain_db: r.amp_gain_db,
                 filter_board: board_key(r.filter_board).into(),
                 oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
                 oc_rx_hpf: r.oc.rx_hpf,
@@ -804,6 +806,9 @@ async fn run(
     let (cat_tx, mut cat_rx) = tokio::sync::mpsc::unbounded_channel::<pb::CatCommand>();
     // HPSDR's radio and what happens on it.
     let (mut hpsdr_radio, mut hpsdr_live) = app.hpsdr.watch();
+    // (the logbooks' version: now, and at each change)
+    let mut log_version = app.log.subscribe();
+    log_version.mark_changed();
     let mut cat_link: Option<Arc<crate::links::Link>> = None;
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
     let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
@@ -870,7 +875,7 @@ async fn run(
                         let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
                         ws.send(msg(req, S::Pong(pb::Pong { client_ms: p.client_ms, server_utc_ns: ns, tick: 0 }))).await?;
                     }
-                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioNameSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
+                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioNameSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to change a radio's settings")).await?;
                     }
                     Some(C::RadioOcSet(c)) => match oc_from_wire(&c) {
@@ -974,6 +979,10 @@ async fn run(
                     Some(C::RadioReceiveOnlySet(c)) => match app.station.set_receive_only(c.radio_id, c.on) {
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
+                    },
+                    Some(C::RadioAmpSet(c)) => match app.station.set_amp(c.radio_id, c.on, c.gain_db) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                     },
                     Some(C::RadioCalibrationSet(c)) => match app.station.set_calibration(c.radio_id, c.freq_ppb, c.level_trim_db) {
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
@@ -1213,6 +1222,12 @@ async fn run(
                         ws.send(msg(0, rx_gain(&engine))).await?;
                     }
                     _ => {}
+                }
+            }
+            r = log_version.changed() => {
+                if r.is_ok() {
+                    let version = *log_version.borrow_and_update();
+                    ws.send(msg(0, S::LogVersion(pb::LogVersion { version }))).await?;
                 }
             }
             _ = hpsdr_radio.changed() => {

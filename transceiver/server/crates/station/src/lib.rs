@@ -7,11 +7,13 @@
 //! A user may steal a radio another holds: the holder's transmitter is taken off the air and its engine stopped, its
 //! clients are told who took it, and the radio starts again for the thief.
 
+pub mod adif;
 mod config;
 pub mod db;
+pub mod logbook;
 
 pub use config::{Config, RadioConfig, legacy_path};
-pub use db::Db;
+pub use db::{Db, now_ms};
 
 use engine::Engine;
 use hl2::proto::Reply;
@@ -89,6 +91,9 @@ pub struct RadioEntry {
     /// Calibration: frequency (ppb) and the S-meter's trim (dB).
     pub freq_ppb: f64,
     pub level_trim_db: f32,
+    /// A linear amplifier after it: on, its gain (dB).
+    pub amp_on: bool,
+    pub amp_gain_db: f32,
     /// The OC pins: the filter board and its receive filters, each band's own pins.
     pub filter_board: engine::FilterBoard,
     pub oc: engine::oc::OcConfig,
@@ -306,6 +311,8 @@ impl<E> Record<E> {
             tx_bands: vec![],
             freq_ppb: 0.0,
             level_trim_db: 0.0,
+            amp_on: false,
+            amp_gain_db: 0.0,
             filter_board: Default::default(),
             oc: Default::default(),
             transverters: Vec::new(),
@@ -392,6 +399,7 @@ impl Station {
                 let mut e = r.entry();
                 (e.clock_in, e.clock_out) = st.config.clock(&r.mac);
                 (e.freq_ppb, e.level_trim_db) = st.config.calibration(&r.mac);
+                (e.amp_on, e.amp_gain_db) = st.config.amp(&r.mac);
                 let tx = st.config.tx_config(&r.mac);
                 e.tx_bands = engine::bands::bands(tx.region).iter().chain(engine::bands::national(&tx.country)).copied().collect();
                 e.tx_bands.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -837,6 +845,22 @@ impl Station {
         Ok(())
     }
 
+    /// A linear amplifier after the radio: on with its gain (dB, 0.1–30), or off (the gain kept). For the meters.
+    pub fn set_amp(&self, id: u32, on: bool, gain_db: f32) -> Result<(), String> {
+        if !gain_db.is_finite() || !(0.0..=30.0).contains(&gain_db) || (on && gain_db < 0.1) {
+            return Err("amplifier gain: 0.1 to 30 dB".into());
+        }
+        {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            st.config.set_amp(&mac, on, gain_db);
+        }
+        tracing::info!("radio {id}: linear amplifier {}", if on { format!("on, {gain_db:.1} dB") } else { "off".into() });
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
     /// Frequency calibration (ppb, within ±100 ppm) and the S-meter's trim (dB, within ±30): kept, and applied at
     /// once if the radio is running.
     pub fn set_calibration(&self, id: u32, freq_ppb: f64, level_trim_db: f32) -> Result<(), String> {
@@ -1015,6 +1039,30 @@ mod tests {
 
     /// Marking a saved radio receive only: kept across a restart, the list says so (and that it can't transmit),
     /// and everyone is told at once (each transmitter rebinds on the event, and stops).
+    #[test]
+    fn a_radios_linear_amplifier_is_kept() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-amp-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        let id = st.radios()[0].id;
+        assert_eq!((st.radios()[0].amp_on, st.radios()[0].amp_gain_db), (false, 0.0));
+        st.set_amp(id, true, 13.0).unwrap();
+        assert!(st.set_amp(id, true, 0.0).is_err());
+        assert!(st.set_amp(id, true, 31.0).is_err());
+        assert!(st.set_amp(id, true, f32::NAN).is_err());
+        assert!(st.set_amp(999, true, 10.0).is_err());
+        assert_eq!((st.radios()[0].amp_on, st.radios()[0].amp_gain_db), (true, 13.0));
+        // off keeps the gain for next time; kept across a restart
+        st.set_amp(id, false, 13.0).unwrap();
+        drop(st);
+        let again = Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default());
+        assert_eq!((again.radios()[0].amp_on, again.radios()[0].amp_gain_db), (false, 13.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_radio_marked_receive_only() {
         let dir = std::env::temp_dir().join(format!("hl2trx-station-rxonly-{}", std::process::id()));

@@ -61,6 +61,7 @@ message ClientMessage {
     DataTxUpdate data_tx_update = 121;
     DataTxCancel data_tx_cancel = 122;
     DataTxCheck data_tx_check = 123;
+    RadioAmpSet radio_amp_set = 125;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -93,6 +94,7 @@ message ServerMessage {
     TciStatus tci_status = 28;
     CatStatus cat_status = 33;
     HpsdrStatus hpsdr_status = 34;
+    LogVersion log_version = 35;
     // /ws/tx
     TxStatus tx_status = 30;
     TxOver tx_over = 31;
@@ -326,7 +328,14 @@ message RadioInfo {
   bool receive_only = 29;       // marked receive only in its settings (never transmits; capabilities bit 0 clear)
   TxLimits limits = 30;
   bool removed = 31;            // removed (still answering discovery): RadioAdd with its address adds it back
+  // A linear amplifier after it (optional): on, and its gain (dB). The meters show its output as the radio's power
+  // times the gain (an estimate: an amplifier near its limit gives less).
+  bool amp_on = 34;
+  float amp_gain_db = 35;
 }
+
+// A radio's linear amplifier: on (with its gain, dB, 0.1–30) or off (the gain kept for next time).
+message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; }
 
 // A radio's name, as the pages show it (kept by the server; "": none, the pages show "HL2" and the end of its MAC).
 // Up to 40 characters.
@@ -371,6 +380,10 @@ message TciSet { bool on = 1; }
 message HpsdrSet { bool on = 1; }
 
 // The HPSDR server (Protocol 1, one radio at a time on the server's port) as it concerns this session's radio.
+// The logbooks' version (the station's: server/src/logbook.rs): sent as the connection opens and at each change of
+// any logbook on any page, for the page to read them again (GET /api/log/books, /api/log/index).
+message LogVersion { uint64 version = 1; }
+
 message HpsdrStatus {
   bool available = 1;                    // the server has an HPSDR port
   bool on = 2;                           // serving this session's radio

@@ -7,6 +7,7 @@
 
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, type VoxSettings } from './vox';
+import { cleanWin, type WinGeom } from './panes';
 
 type Clean<T> = (v: unknown) => T | undefined;
 
@@ -47,6 +48,14 @@ export const PREFS = {
   sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
   spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
   recTx: p('hl2trx.recTx', true, bool, false),
+  // The QRZ.com lookup window's place (null: near the main window, the first time)
+  // Its map (off: no internet for the map's tiles)
+  qrzMap: p('hl2trx.qrzMap', true, bool, false),
+  qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
+  logEsm: p('hl2trx.logEsm', false, bool, true),
+  keyerLogDirect: p('hl2trx.keyerLogDirect', false, bool, true),
+  logBook: p('hl2trx.logBook', null as number | null, (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null), 3),
+  logWin: p('hl2trx.logWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 120, y: 60, w: 980, h: 780 }),
   // Transmit
   micCodec: p('hl2trx.micCodec', 'opus' as 'opus' | 'pcm', oneOf('opus', 'pcm'), 'pcm'),
   pttLock: p('hl2trx.pttLock', false, bool, true),

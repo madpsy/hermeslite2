@@ -1,4 +1,6 @@
 import * as xvtrctl from './xvtrctl';
+import { LookupButton } from './Qrz';
+import { LogButton } from './Logbook';
 import { PanelsMenu } from './Dock';
 import { RadioChip } from './Radios';
 import { SpotsButton } from './Spots';
@@ -88,6 +90,8 @@ export function TopBar({
       </nav>
       <PanelsMenu />
       <Monitors onRecall={onRecall} />
+      <LookupButton />
+      <LogButton />
       <SpotsButton />
       <button className="btn" title="MIDI and HID controllers: a tuning knob, buttons, faders" aria-label="Controllers" onClick={() => set({ ctlOpen: true })}>
         ⎈

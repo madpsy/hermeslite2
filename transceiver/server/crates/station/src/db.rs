@@ -24,7 +24,7 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 pub struct Db {
-    c: Mutex<Connection>,
+    pub(crate) c: Mutex<Connection>,
     path: Option<PathBuf>,
     /// Made by this open (nothing was there): the old config file is imported into it.
     pub fresh: bool,
@@ -47,7 +47,7 @@ pub struct BlobInfo {
     pub bytes: i64,
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -113,7 +113,22 @@ impl Db {
                  call TEXT NOT NULL, locator TEXT NOT NULL, address TEXT NOT NULL, radio_name TEXT NOT NULL,
                  peak_w REAL NOT NULL, swr_max REAL NOT NULL, data BLOB NOT NULL,
                  UNIQUE (session, mac, start_ms));
-             CREATE INDEX IF NOT EXISTS tx_log_session ON tx_log (session, start_ms);",
+             CREATE INDEX IF NOT EXISTS tx_log_session ON tx_log (session, start_ms);
+             CREATE TABLE IF NOT EXISTS logbooks (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                 station_call TEXT NOT NULL, operator TEXT NOT NULL, my_grid TEXT NOT NULL, contest TEXT NOT NULL,
+                 settings TEXT NOT NULL DEFAULT '{}', created_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS qso_log (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 book INTEGER NOT NULL REFERENCES logbooks(id) ON DELETE CASCADE,
+                 call TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, freq_hz REAL NOT NULL,
+                 band TEXT NOT NULL, mode TEXT NOT NULL, fields TEXT NOT NULL,
+                 created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS qso_log_book_time ON qso_log (book, start_ms);
+             CREATE INDEX IF NOT EXISTS qso_log_call ON qso_log (call);
+             CREATE TABLE IF NOT EXISTS lookup_cache (
+                 source TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, data BLOB NOT NULL, at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (source, key));",
         )
         .map_err(|e| e.to_string())
     }
@@ -127,7 +142,7 @@ impl Db {
         self.path.as_deref()
     }
 
-    fn report<T>(what: &str, r: rusqlite::Result<T>) -> Option<T> {
+    pub(crate) fn report<T>(what: &str, r: rusqlite::Result<T>) -> Option<T> {
         r.map_err(|e| tracing::error!("state: {what}: {e}")).ok()
     }
 
@@ -167,6 +182,48 @@ impl Db {
             t.commit()
         })();
         Self::report("saving the radios", r);
+    }
+
+    // Lookups kept (a QRZ.com record by call, and its picture): by source and key, JSON and bytes, with when kept.
+
+    /// What `source` kept under `key` (its JSON; when it was kept, ms), if kept within `max_age_ms`.
+    pub fn cached(&self, source: &str, key: &str, max_age_ms: i64) -> Option<(String, i64)> {
+        let c = self.c.lock();
+        let r = c
+            .query_row(
+                "SELECT json, at_ms FROM lookup_cache WHERE source = ?1 AND key = ?2 AND at_ms >= ?3",
+                params![source, key, now_ms() - max_age_ms],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional();
+        Self::report("reading a cached lookup", r).flatten()
+    }
+
+    /// The bytes kept with it (a picture), if any, however old.
+    pub fn cached_data(&self, source: &str, key: &str) -> Option<Vec<u8>> {
+        let c = self.c.lock();
+        let r = c.query_row("SELECT data FROM lookup_cache WHERE source = ?1 AND key = ?2", params![source, key], |r| r.get::<_, Vec<u8>>(0)).optional();
+        Self::report("reading a cached lookup's data", r).flatten().filter(|d| !d.is_empty())
+    }
+
+    /// Keep it (now), with its bytes (empty: none); and forget `source`'s older than `drop_after_ms`, so the table
+    /// doesn't grow.
+    pub fn put_cached(&self, source: &str, key: &str, json: &str, data: &[u8], drop_after_ms: i64) {
+        let c = self.c.lock();
+        let r = c.execute(
+            "INSERT INTO lookup_cache (source, key, json, data, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(source, key) DO UPDATE SET json = ?3, data = ?4, at_ms = ?5",
+            params![source, key, json, data, now_ms()],
+        );
+        Self::report("caching a lookup", r);
+        let r = c.execute("DELETE FROM lookup_cache WHERE source = ?1 AND at_ms < ?2", params![source, now_ms() - drop_after_ms]);
+        Self::report("pruning the lookup cache", r);
+    }
+
+    /// Forget everything `source` kept.
+    pub fn clear_cached(&self, source: &str) {
+        let c = self.c.lock();
+        Self::report("clearing the lookup cache", c.execute("DELETE FROM lookup_cache WHERE source = ?1", [source]));
     }
 
     // PureSignal's learnt corrections: a radio's, by key (its band and drive), JSON.
@@ -534,6 +591,27 @@ mod tests {
 
     fn kv(p: &[(&str, &str)]) -> BTreeMap<String, String> {
         p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn lookups_are_cached_for_a_time_with_their_data() {
+        let db = Db::memory();
+        db.put_cached("qrz", "G4ABC", "{\"call\":\"G4ABC\"}", b"JPEG", 7 * 86_400_000);
+        db.put_cached("qrz", "ZZ9ZZZ", "null", b"", 7 * 86_400_000);
+        assert_eq!(db.cached("qrz", "G4ABC", 1000).map(|c| c.0).as_deref(), Some("{\"call\":\"G4ABC\"}"));
+        assert_eq!(db.cached_data("qrz", "G4ABC").as_deref(), Some(&b"JPEG"[..]));
+        assert_eq!(db.cached_data("qrz", "ZZ9ZZZ"), None);
+        assert_eq!(db.cached("other", "G4ABC", 1000), None);
+        // too old for the asker: not given (still kept until dropped)
+        db.c.lock().execute("UPDATE lookup_cache SET at_ms = at_ms - 5000 WHERE key = 'G4ABC'", []).unwrap();
+        assert_eq!(db.cached("qrz", "G4ABC", 1000), None);
+        assert!(db.cached("qrz", "G4ABC", 10_000).is_some());
+        // a put drops the source's older than it says
+        db.put_cached("qrz", "K1ABC", "{}", b"", 2000);
+        assert!(db.cached("qrz", "G4ABC", 10_000).is_none());
+        assert!(db.cached("qrz", "K1ABC", 1000).is_some());
+        db.clear_cached("qrz");
+        assert!(db.cached("qrz", "K1ABC", 1000).is_none());
     }
 
     #[test]

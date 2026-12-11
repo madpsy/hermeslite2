@@ -15,7 +15,6 @@ import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioI
 export interface Store {
   connected: boolean;
   welcome: Welcome | null;
-  radio: RadioInfo | null;
   radios: RadioInfo[];
   scanning: boolean;
   bound: number | null;
@@ -152,7 +151,6 @@ export interface Store {
 export const useStore = create<Store>((set) => ({
   connected: false,
   welcome: null,
-  radio: null,
   radios: [],
   scanning: false,
   bound: null,

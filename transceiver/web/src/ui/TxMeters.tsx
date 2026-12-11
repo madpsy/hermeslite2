@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import type { TxStatus } from '../wire/gen/control_pb';
-import { PeakHold, powerScale, SWR_FULL, swrPos } from '../engine/meters';
+import { ampOut, PeakHold, powerScale, SWR_FULL, swrPos } from '../engine/meters';
 import { toggleMeterStyle, useStore } from '../store';
 import { CrossNeedle } from './AnalogMeters';
 
@@ -91,6 +91,26 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
   const micPos = Math.max(0, Math.min(1, (mic + 40) / 40));
 
   const analog = useStore((x) => x.meterStyle) === 'analog';
+  // A linear amplifier after the radio (its settings, in Radios): its output, the radio's power times its gain.
+  const radio = useStore((x) => x.radios.find((r) => r.radioId === x.bound));
+  const amp = radio?.ampOn && radio.ampGainDb > 0 ? radio.ampGainDb : 0;
+  const linMax = ampOut(maxW, amp);
+  const lin = ampOut(fwd, amp);
+  const ls = powerScale(linMax);
+  const linPos = lin / ls.full;
+  const linBar = amp > 0 && (
+    <Bar
+      label="LIN"
+      pos={linPos}
+      peak={peak('lin', linPos)}
+      text={`${Math.round(lin)} W`}
+      ticks={ls.ticks.map((t) => ({ at: t / ls.full, label: String(t) }))}
+      zones={[{ from: linMax / ls.full, to: 1, level: 'warn' }]}
+      mark={linMax / ls.full}
+      title={`The linear amplifier's output: the radio's ${fmtW(fwd)} W with its ${amp} dB of gain (×${(10 ** (amp / 10)).toFixed(1)}), about ${Math.round(lin)} W. An estimate: an amplifier near its limit gives less (its gain is set in Radios)`}
+      live={keyed}
+    />
+  );
   const gatePos = gate ? Math.max(0, Math.min(1, (gate.level + 80) / 80)) : 0;
   return (
     <div className={`txmeters ${keyed ? 'keyed' : ''}`}>
@@ -115,6 +135,7 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
           </span>
         </div>
       )}
+      {analog && linBar}
       {!analog && (
         <>
       <Bar
@@ -128,6 +149,7 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
         title={`Peak envelope power (PEP, held 0.3 s) ${fmtW(fwd)} W; the limit is ${maxW} W, above it power backs off. On two tones the average is about half the PEP`}
         live={keyed}
       />
+      {linBar}
       <Bar
         label="SWR"
         pos={sPos}

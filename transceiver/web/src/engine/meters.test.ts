@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PeakHold, powerScale, swrPos } from './meters';
+import { ampOut, PeakHold, powerScale, swrPos } from './meters';
 
 describe('meter scales', () => {
   it('scales power a fifth above the ceiling, on round ticks', () => {
@@ -22,5 +22,16 @@ describe('meter scales', () => {
     expect(p.update(0.2, 2000)).toBeCloseTo(0.3); // 1 s past the hold at 0.5/s
     expect(p.update(0.2, 4000)).toBe(0.2);
     expect(p.update(0.9, 4001)).toBe(0.9);
+  });
+});
+
+describe('a linear amplifier', () => {
+  it('its output: the radio\'s power times the gain', () => {
+    expect(ampOut(5, 10)).toBeCloseTo(50);
+    expect(ampOut(5, 20)).toBeCloseTo(500);
+    expect(ampOut(2.5, 13)).toBeCloseTo(49.88, 1);
+    expect([ampOut(0, 10), ampOut(-1, 10), ampOut(5, NaN)]).toEqual([0, 0, 0]);
+    // its scale: the radio's limit times the gain, with room
+    expect(powerScale(ampOut(5, 20)).full).toBe(600);
   });
 });

@@ -1,5 +1,8 @@
-// The QSOs logged by the decoders' sequencing (WSJT-X's "Log QSO"), kept in this browser and written out as ADIF
-// (the format every logging program reads), as WSJT-X's wsjtx_log.adi.
+// A QSO as the decoders' sequencing logs it (FT8, FT4), into the logbook (engine/logbook.ts) as ADIF fields. Before
+// there were logbooks they were kept in the session (hl2trx.qsolog): read once to move them into one.
+
+import * as LF from './logfields';
+import * as LB from './logbook';
 
 export interface Qso {
   call: string;
@@ -20,8 +23,6 @@ export interface Qso {
 }
 
 const KEY = 'hl2trx.qsolog';
-/** At most this many kept (the oldest go first; the ADIF has them all until then). */
-const MAX = 5000;
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
@@ -44,7 +45,8 @@ function clean(v: unknown): Qso | null {
   };
 }
 
-export function load(): Qso[] {
+/** The QSOs kept in the session before there were logbooks. */
+export function loadOld(): Qso[] {
   try {
     const j = JSON.parse(localStorage.getItem(KEY) ?? '[]') as unknown;
     return Array.isArray(j) ? j.map(clean).filter((q): q is Qso => q !== null) : [];
@@ -53,23 +55,45 @@ export function load(): Qso[] {
   }
 }
 
-export function save(list: Qso[]): void {
+/** Moved into a logbook: gone from the session. */
+export function clearOld(): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(list.slice(-MAX)));
+    localStorage.removeItem(KEY);
   } catch {
-    /* (storage blocked: kept for the page) */
+    /* (storage blocked) */
   }
-  for (const f of listeners) f();
 }
 
-const listeners = new Set<() => void>();
-export function onChange(f: () => void): () => void {
-  listeners.add(f);
-  return () => listeners.delete(f);
+/** A QSO as ADIF fields. */
+export function fields(q: Qso): Record<string, string> {
+  const t = (ms: number) => new Date(ms).toISOString();
+  const on = t(q.timeOn);
+  const off = t(q.timeOff || q.timeOn);
+  const m = LF.modeFields(q.mode);
+  const f: Record<string, string> = {
+    CALL: q.call,
+    GRIDSQUARE: q.grid,
+    MODE: m.MODE,
+    SUBMODE: m.SUBMODE,
+    RST_SENT: q.rptSent,
+    RST_RCVD: q.rptRcvd,
+    QSO_DATE: on.slice(0, 10).replace(/-/g, ''),
+    TIME_ON: on.slice(11, 19).replace(/:/g, ''),
+    QSO_DATE_OFF: off.slice(0, 10).replace(/-/g, ''),
+    TIME_OFF: off.slice(11, 19).replace(/:/g, ''),
+    FREQ: q.freqHz > 0 ? (q.freqHz / 1e6).toFixed(6) : '',
+    BAND: adifBand(q.freqHz),
+    STATION_CALLSIGN: q.myCall,
+    MY_GRIDSQUARE: q.myGrid,
+    COMMENT: q.comment,
+  };
+  for (const k of Object.keys(f)) if (!f[k]) delete f[k];
+  return f;
 }
 
-export function add(q: Qso): void {
-  save([...load(), q]);
+/** A QSO logged: into the logbook this session logs into. */
+export function add(q: Qso): Promise<boolean> {
+  return LB.logQso(fields(q));
 }
 
 const BANDS: [number, number, string][] = [

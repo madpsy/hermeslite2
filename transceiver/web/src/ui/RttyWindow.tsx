@@ -22,7 +22,8 @@ import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as cty from '../engine/cty';
 import * as tunectl from './tunectl';
-import { Words } from './CwWindow';
+import { MarkCtx, Words } from './CwWindow';
+import * as LF from '../engine/logfields';
 import { CwMemories } from './CwMemories';
 import { FtWfLines, PLAIN } from '../engine/ftwf';
 import { palette } from '../engine/palette';
@@ -107,6 +108,7 @@ export function RttyWindow({ rx }: { rx: number }) {
   };
 
   return (
+    <MarkCtx.Provider value={{ band: LF.bandOf(dial), mode: 'RTTY' }}>
     <div className="decwin" ref={rootRef}>
       <div className="decbar" role="group" aria-label={`RTTY on ${L}`}>
         <span className="popbar-id on" title={`Decoding receiver ${L}`}>
@@ -195,6 +197,7 @@ export function RttyWindow({ rx }: { rx: number }) {
       />
       <RttySend rx={rx} L={L} inst={inst} st={st} usb={usb} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
     </div>
+    </MarkCtx.Provider>
   );
 }
 

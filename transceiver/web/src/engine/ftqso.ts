@@ -15,7 +15,11 @@ import * as host from './decoders/host';
 import type { FtDecode, FtInstance } from './decoders/ft';
 import { MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
 import { hhmmss } from './decoders/periods';
-import { loadStation, onStation } from './station';
+import { loadStation as sessionStation, onStation } from './station';
+import * as LB from './logbook';
+
+/** The station FT goes out as: the logbook's call and locator where it has its own, else the session's. */
+const loadStation = () => LB.myStation(sessionStation());
 import * as grids from './grids';
 import * as qsolog from './qsolog';
 import type { DataTxState } from '../wire/gen/control_pb';
@@ -163,7 +167,12 @@ export class FtQso {
     this.seq = this.make(mode, {});
     this.stopTick = ticker.every(200, () => this.tick());
     this.offHost = host.onChange(() => this.hook());
-    this.offStation = onStation(() => this.station());
+    const offA = onStation(() => this.station());
+    const offB = LB.onBookStation(() => this.station());
+    this.offStation = () => {
+      offA();
+      offB();
+    };
     this.hook();
   }
 

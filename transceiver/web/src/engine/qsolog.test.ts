@@ -6,6 +6,7 @@ const mem = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage ??= {
   getItem: (k: string) => mem.get(k) ?? null,
   setItem: (k: string, v: string) => void mem.set(k, v),
+  removeItem: (k: string) => void mem.delete(k),
 };
 
 const q: L.Qso = {
@@ -23,15 +24,32 @@ const q: L.Qso = {
 };
 
 describe('the QSO log', () => {
-  beforeEach(() => L.save([]));
+  it('the QSOs kept before there were logbooks: read once to move them, then gone', () => {
+    localStorage.setItem('hl2trx.qsolog', JSON.stringify([q, { ...q, call: 'G4ABC' }, { nope: 1 }]));
+    expect(L.loadOld().map((x) => x.call)).toEqual(['K1ABC', 'G4ABC']);
+    L.clearOld();
+    expect(L.loadOld()).toEqual([]);
+  });
 
-  it('keeps what is logged', () => {
-    expect(L.load()).toEqual([]);
-    L.add(q);
-    L.add({ ...q, call: 'G4ABC' });
-    expect(L.load().map((x) => x.call)).toEqual(['K1ABC', 'G4ABC']);
-    L.save([]);
-    expect(L.load()).toEqual([]);
+  it('a QSO as ADIF fields (FT4 as MFSK and its submode, nothing empty)', () => {
+    expect(L.fields(q)).toEqual({
+      CALL: 'K1ABC',
+      GRIDSQUARE: 'FN42',
+      MODE: 'FT8',
+      RST_SENT: '-12',
+      RST_RCVD: '-09',
+      QSO_DATE: '20261210',
+      TIME_ON: '153000',
+      QSO_DATE_OFF: '20261210',
+      TIME_OFF: '153145',
+      FREQ: '14.075234',
+      BAND: '20m',
+      STATION_CALLSIGN: 'W9XYZ',
+      MY_GRIDSQUARE: 'EN37',
+      COMMENT: 'Tnx',
+    });
+    const f = L.fields({ ...q, mode: 'FT4', grid: '', comment: '' });
+    expect([f.MODE, f.SUBMODE, 'GRIDSQUARE' in f, 'COMMENT' in f]).toEqual(['MFSK', 'FT4', false, false]);
   });
 
   it('writes ADIF as WSJT-X does (lengths in bytes, the band from the frequency)', () => {

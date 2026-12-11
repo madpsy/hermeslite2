@@ -1,4 +1,8 @@
 import { DockSide, edit as dockEdit, FloatLayer, useDock, Workspace } from './Dock';
+import { QrzNeed, QrzWindow } from './Qrz';
+import { LogWindow } from './Logbook';
+import * as LB from '../engine/logbook';
+import * as Q from '../engine/qrz';
 import * as report from '../engine/report';
 import { PaneDecode } from './DecodeButton';
 import * as P from '../engine/prefs';
@@ -515,6 +519,10 @@ export function App() {
   // Panes in windows of their own (not drawn here); opening the ones a restore left out.
   const pops = useStore((s) => s.pops);
   const decWins = useStore((s) => s.decWins);
+  const qrzWin = Q.useQrz((s) => s.win);
+  const logWin = LB.useLog((s) => s.win);
+  // the logbooks: read, and followed as any page changes them
+  useEffect(() => LB.start(), []);
   useEffect(() => popouts.start(), []);
 
   useEffect(() => {
@@ -901,6 +909,9 @@ export function App() {
             }
             break;
           }
+          case 'logVersion':
+            LB.seen(Number(msg.value.version));
+            break;
           case 'hpsdrStatus': {
             const h = msg.value;
             set({
@@ -1298,6 +1309,9 @@ export function App() {
         return spec && p.el ? <PopoutView key={k} spec={spec} el={p.el} rx={p.rx} /> : null;
       })}
       {Object.entries(decWins).map(([k, el]) => (el ? createPortal(<DecoderWindow rx={Number(k)} />, el, `d${k}`) : null))}
+      {qrzWin && createPortal(<QrzWindow />, qrzWin, 'qrz')}
+      {logWin && createPortal(<LogWindow />, logWin, 'log')}
+      <QrzNeed />
     </div>
   );
 }

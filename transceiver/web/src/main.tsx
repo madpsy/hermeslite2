@@ -8,6 +8,8 @@ import '@fontsource/ibm-plex-sans/600.css';
 import '@fontsource/ibm-plex-sans-condensed/500.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
+// (Leaflet's, here: the windows of our own load this page's styles, not the App's; the lookup window's map)
+import 'leaflet/dist/leaflet.css';
 import './ui/style.css';
 import { kv, type Saved } from './engine/kv';
 import * as reset from './engine/reset';

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { QrzAccount } from './Qrz';
 import { StationChip } from './Station';
 import { notify, useStore } from '../store';
 import * as cal from '../engine/calib';
@@ -768,6 +769,40 @@ function RemoteAccess() {
   );
 }
 
+/** A linear amplifier after the radio: on, and its gain (dB); the TX meters then show its output (LIN). */
+function Amp({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const [gain, setGain] = useState(r.ampGainDb > 0 ? String(+r.ampGainDb.toFixed(1)) : '');
+  useEffect(() => setGain(r.ampGainDb > 0 ? String(+r.ampGainDb.toFixed(1)) : ''), [r.ampGainDb]);
+  const g = Number(gain);
+  const ok = gain.trim() !== '' && Number.isFinite(g) && g >= 0.1 && g <= 30;
+  const put = (on: boolean, db: number) => send({ case: 'radioAmpSet', value: { radioId: r.radioId, on, gainDb: db } } as never);
+  const commit = () => {
+    if (ok && Math.abs(g - r.ampGainDb) > 1e-3) put(r.ampOn, g);
+  };
+  return (
+    <div className="radio-amp">
+      <label className="dec-check" title="A linear amplifier after this radio: the TX meters show its output (LIN) from its gain">
+        <input type="checkbox" checked={r.ampOn} disabled={!r.ampOn && !ok} onChange={(e) => put(e.target.checked, ok ? g : r.ampGainDb)} />
+        Linear amplifier
+      </label>
+      <input
+        className="numin"
+        inputMode="decimal"
+        value={gain}
+        placeholder="gain"
+        aria-label="Amplifier gain, dB"
+        onChange={(e) => setGain(e.target.value.replace(/[^0-9.]/g, ''))}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === 'Enter' && commit()}
+      />
+      <span className="dim">
+        dB{ok ? ` (×${(10 ** (g / 10)).toFixed(1)}: the HL2's 5 W in, about ${Math.round(5 * 10 ** (g / 10))} W out)` : ' (0.1–30)'}
+      </span>
+    </div>
+  );
+}
+
 function RadioRow({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
   const bound = useStore((s) => s.bound);
@@ -785,6 +820,7 @@ function RadioRow({ r }: { r: RadioInfo }) {
         </span>
         <Clock r={r} />
         <ReceiveOnly r={r} />
+        {!!(r.capabilities & 1) && <Amp r={r} />}
         {mine && (
           <details className="radio-cal">
             <summary>Calibration</summary>
@@ -905,6 +941,7 @@ export function RadioPicker() {
               </section>
             )}
             {auth === 'local' && <RemoteAccess />}
+            <QrzAccount />
           </div>
         )}
       </section>

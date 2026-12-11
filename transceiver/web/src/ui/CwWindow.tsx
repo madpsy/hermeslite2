@@ -8,7 +8,10 @@
 // as its own lines as it goes out, so the window reads as the conversation. The reader runs in the main window
 // (engine/decoders/cw.ts), so it goes on with this window closed.
 
-import { Fragment, type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import * as qrz from '../engine/qrz';
+import { createContext, Fragment, type ReactElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import * as LB from '../engine/logbook';
+import * as LF from '../engine/logfields';
 import { create } from '@bufbuild/protobuf';
 import { notify, useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
@@ -119,6 +122,7 @@ export function CwWindow({ rx }: { rx: number }) {
   else status = '';
 
   return (
+    <MarkCtx.Provider value={{ band: LF.bandOf(dial), mode: 'CW' }}>
     <div className="decwin" ref={rootRef}>
       <div className="decbar" role="group" aria-label={`CW on ${L}`}>
         <span className="popbar-id on" title={`Decoding receiver ${L}`}>
@@ -171,6 +175,7 @@ export function CwWindow({ rx }: { rx: number }) {
       />
       <CwSend rx={rx} L={L} heardWpm={st.wpm} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
     </div>
+    </MarkCtx.Provider>
   );
 }
 
@@ -258,11 +263,16 @@ function CwWaterfall({
   );
 }
 
+/** The band and mode a window's calls are marked for (worked before, dupe: the logbook's). */
+export const MarkCtx = createContext<{ band: string; mode: string } | null>(null);
+
 /** A call clicked: `onCall`; Shift+click: `onCallShift`, if given. */
 type CallClick = { onCall?: (call: string) => void; onCallShift?: (call: string) => void };
 
 function Word({ w, sure, onCall, onCallShift }: { w: string; sure: string } & CallClick) {
   const kind = wordKind(w);
+  const at = useContext(MarkCtx);
+  const mark = LB.useMark(kind === 'call' && at ? w : '', at?.band ?? '', at?.mode ?? '');
   const unsure = [...sure].some((d) => d < SURE);
   const body = unsure
     ? [...w].map((ch, i) =>
@@ -280,17 +290,28 @@ function Word({ w, sure, onCall, onCallShift }: { w: string; sure: string } & Ca
     const e = cty.lookup(w);
     title =
       (e ? `${w}: ${e.name} (${e.prefix}) · ${e.continent} · CQ ${e.cq} · ITU ${e.itu}` : w) +
+      (mark ? ` · ${LF.MARK_TITLE[mark]}` : '') +
       (onCall ? ' · click: their call, for {CALL}' : '') +
       (onCallShift ? ' · Shift+click: into the message' : '');
   } else if (kind === 'abbr') title = `${w}: ${meaning(w)}`;
   return (
     <span
-      className={`cw-${kind}`}
+      className={`cw-${kind}${mark ? ` wk-${mark}` : ''}`}
       title={title}
-      onClick={kind === 'call' && onCall ? (ev) => (ev.shiftKey && onCallShift ? onCallShift(w) : onCall(w)) : undefined}
+      onClick={
+        kind === 'call'
+          ? (ev) => {
+              // (looked up too, while the lookup window is open)
+              qrz.clicked(w);
+              if (ev.shiftKey && onCallShift) onCallShift(w);
+              else onCall?.(w);
+            }
+          : undefined
+      }
     >
       {kind === 'call' && cty.lookup(w) ? <span className="flag">{cty.flag(cty.lookup(w)!.iso2)}</span> : null}
       {body}
+      {mark && <sup className={`wk wk-${mark}`}>{LF.MARK_LABEL[mark]}</sup>}
     </span>
   );
 }

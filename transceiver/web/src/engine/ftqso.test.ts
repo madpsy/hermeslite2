@@ -111,9 +111,12 @@ describe('a QSO on the clock', () => {
     expect(started[2]!.a).toMatchObject({ slotMs: T0 + 75_000, text: 'K1ABC W9XYZ 73' });
     expect(q.seq.auto).toBe(false);
     expect(q.logAsk).toMatchObject({ call: 'K1ABC', grid: 'FN42', rptSent: '-11', rptRcvd: '-12', mode: 'FT8', freqHz: 14_075_234, myCall: 'W9XYZ' });
+    const LB = await import('./logbook');
+    const logged: Record<string, string>[] = [];
+    const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f), true));
     q.logAnswer(q.logAsk);
-    const L = await import('./qsolog');
-    expect(L.load().map((x) => x.call)).toEqual(['K1ABC']);
+    expect(logged.map((x) => [x.CALL, x.MODE, x.FREQ, x.RST_SENT])).toEqual([['K1ABC', 'FT8', '14.075234', '-11']]);
+    spy.mockRestore();
     started[2]!.on({ id: 3, state: 3 });
     // nothing more: Tx is off
     await at(120_000);

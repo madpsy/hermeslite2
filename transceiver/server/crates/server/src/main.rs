@@ -3,6 +3,9 @@
 //! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
 
 mod cat;
+mod logbook;
+mod scp;
+mod qrz;
 mod spots;
 mod tci;
 mod kenwood;
@@ -95,6 +98,9 @@ pub struct App {
     /// The HPSDR server (one radio at a time).
     pub hpsdr: Arc<hpsdr::Hpsdr>,
     pub psk: spots::Psk,
+    /// QRZ.com lookups (the server's one account).
+    pub qrz: Arc<qrz::Qrz>,
+    pub log: Arc<logbook::Log>,
 }
 
 #[tokio::main]
@@ -161,12 +167,28 @@ async fn main() -> anyhow_free::Result {
     let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };
     let links = links::Links::new(bases, station.db().clone(), stopping.clone());
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default() });
+    let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
+    let log = Arc::new(logbook::Log::new(station.db().clone()));
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log });
+    scp::start(app.clone());
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
         .route("/api/info", get(info))
         .route("/api/spots/pskreporter", get(pskreporter))
+        .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
+        .route("/api/qrz/test", post(qrz::api::test))
+        .route("/api/qrz/lookup", get(qrz::api::lookup))
+        .route("/api/qrz/image", get(qrz::api::image))
+        .route("/api/log/books", get(logbook::api::books).post(logbook::api::book_create))
+        .route("/api/log/books/{id}", axum::routing::put(logbook::api::book_update).delete(logbook::api::book_delete))
+        .route("/api/log/qsos", get(logbook::api::qsos).post(logbook::api::qso_add))
+        .route("/api/log/qsos/{id}", axum::routing::put(logbook::api::qso_update).delete(logbook::api::qso_delete))
+        .route("/api/log/index", get(logbook::api::index))
+        .route("/api/log/scp", get(scp::api::get).put(scp::api::put).delete(scp::api::delete).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
+        .route("/api/log/scp/fetch", post(scp::api::fetch))
+        .route("/api/log/export", get(logbook::api::export))
+        .route("/api/log/import", post(logbook::api::import).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
         .route("/api/sessions", get(sessions::list).post(sessions::create))
         .route("/api/sessions/{id}", get(sessions::get).patch(sessions::patch).delete(sessions::delete))
         .route("/api/sessions/{id}/name", axum::routing::put(sessions::rename))

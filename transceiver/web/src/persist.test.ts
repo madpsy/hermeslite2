@@ -144,7 +144,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
       expect(W.loadSettings()).toEqual(s);
     },
   },
-  'engine/qsolog.ts': { test: 'engine/qsolog.test.ts', calls: ['L.save(', 'L.load('] },
+  'engine/qsolog.ts': { test: 'engine/qsolog.test.ts', calls: ['L.loadOld(', 'L.clearOld('] },
   'engine/devices.ts': {
     roundTrip: async () => {
       const D = await import('./engine/devices');
@@ -224,6 +224,33 @@ describe('every setting is remembered', () => {
 
   // 3. Component state: kept (and loaded from there), or not a setting.
   const STATE: Record<string, string> = {
+    'Qrz.tsx:map': 'prefs:qrzMap',
+    'Radios.tsx:gain': 'runtime: the amplifier gain being typed (the radio\'s, kept by the server)',
+    'CwMemories.tsx:direct': 'prefs:keyerLogDirect',
+    'CwMemories.tsx:rcv': 'runtime: the report received being typed, for this QSO',
+    'CwMemories.tsx:srx': 'runtime: the exchange received being typed, for this QSO',
+    'Logbook.tsx:booksOpen': 'runtime: the logbooks dialog open, for now',
+    'Logbook.tsx:others': 'runtime: the other fields shown, for this entry',
+    'Logbook.tsx:freqText': 'runtime: the frequency being typed (the entry, kept in the log store)',
+    'Logbook.tsx:nowMs': 'runtime: the clock',
+    'Logbook.tsx:name': 'runtime: a field name being typed to add',
+    'Logbook.tsx:sure': 'runtime: a delete being confirmed',
+    'Logbook.tsx:search': 'runtime: the search being typed',
+    'Logbook.tsx:rows': 'runtime: the QSOs read from the server',
+    'Logbook.tsx:more': 'runtime: whether the server has more',
+    'Logbook.tsx:err': 'runtime: the last read failure',
+    'Logbook.tsx:form': 'runtime: a logbook being made or changed',
+    'Logbook.tsx:deleting': 'runtime: a logbook being deleted (its name to type)',
+    'Logbook.tsx:typed': 'runtime: the name typed to delete a logbook (never kept)',
+    'Logbook.tsx:msg': 'runtime: the last thing done',
+    'Logbook.tsx:busy': 'runtime: a request under way',
+    'Qrz.tsx:typed': 'runtime: the call being typed into the lookup window',
+    'Qrz.tsx:': 'runtime: a redraw when the country table arrives',
+    'Qrz.tsx:user': 'runtime: the QRZ.com user name being edited (the server keeps the account)',
+    'Qrz.tsx:pw': 'runtime: a QRZ.com password being typed (the server keeps it, never sent back)',
+    'Qrz.tsx:show': 'runtime: the password shown while typed',
+    'Qrz.tsx:result': 'runtime: what saving or testing the account said',
+    'Qrz.tsx:busy': 'runtime: a test running',
     'controls.tsx:text': 'runtime: a number box\'s text while it is being typed (the value is the caller\'s)',
     // kept: "prefs:<name>" (loaded with P.get), "module:<what>" (loaded by its module)
     'App.tsx:tab': 'prefs:sheetTab',
@@ -446,7 +473,6 @@ describe('every setting is remembered', () => {
       ctl: 'kept by controllers',
       connected: 'runtime',
       welcome: 'runtime',
-      radio: 'runtime',
       radios: 'runtime: the server’s list',
       scanning: 'runtime',
       bound: 'runtime: the radio held (the last one is a pref, lastRadio)',

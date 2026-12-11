@@ -1,6 +1,8 @@
 // Spots: their settings, the sources the page follows (POTA asked here, PSKReporter through the server, the DX
 // cluster and programs' spots from the server), and tuning to one.
 
+import * as LB from '../engine/logbook';
+import * as qrz from '../engine/qrz';
 import * as xvtrctl from './xvtrctl';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
@@ -51,6 +53,9 @@ export function drop(source: S.Source, call: string): void {
 /** Tune the selected receiver to a spot, in its mode if it says one (and data on the transmitter for a data mode,
  * when this receiver is the one that transmits). */
 export function tuneTo(s: S.Spot): void {
+  // (looked up too, while the lookup window is open)
+  qrz.clicked(s.call);
+  LB.clicked(s.call);
   const st = useStore.getState();
   const id = st.selectedRx;
   if (id === null) return;
