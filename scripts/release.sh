@@ -170,8 +170,8 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hermeslite2-linux-arm64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux arm64, e.g. a Raspberry Pi or RK3588 (glibc 2.31+) |"
     echo "| \`hl2tool_amd64\`, \`hl2tool_arm64\` | \`hl2tool\` alone for Linux x86_64 and arm64 (UberSDR's installer puts it in ~/ubersdr) |"
     echo "| \`hl2trx-macos-universal.zip\` | the transceiver, \`hl2trx\` (server and web client in one program), for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
-    echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 |"
-    echo "| \`hl2trx-windows-x86_64.zip\` | the transceiver for Windows x86_64 |"
+    echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
+    echo "| \`hl2trx-windows-x86_64.zip\` | the transceiver for Windows x86_64 (10 or later) |"
     for f in firmware/*.rbf; do
         b=$(basename "$f")
         case "$b" in
