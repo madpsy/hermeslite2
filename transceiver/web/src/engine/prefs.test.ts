@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as P from './prefs';
+import { VOX_DEFAULTS, voxKept } from './vox';
 
 const mem = () => {
   const m = new Map<string, string>();
@@ -37,6 +38,16 @@ describe('every page setting is remembered', () => {
   it('no two settings share a key', () => {
     const keys = names.map((n) => P.PREFS[n].key);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('VOX is never kept on: not as it’s stored, nor from a page of before that kept it', () => {
+    const st = mem();
+    st.setItem('hl2trx.vox', JSON.stringify({ on: true, thresholdDb: -40, hangMs: 1200 }));
+    const v = P.get('vox', st);
+    expect('on' in v).toBe(false);
+    expect([v.thresholdDb, v.hangMs]).toEqual([-40, 1200]);
+    P.put('vox', voxKept({ ...VOX_DEFAULTS, on: true }), st);
+    expect(st.getItem('hl2trx.vox')).not.toContain('"on"');
   });
 
   it('reads what was kept before this module (plain strings, "1"/"0")', () => {

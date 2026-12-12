@@ -23,7 +23,7 @@ import { OffsetControl } from './Offset';
 import * as vfoctl from './vfoctl';
 import { useStore } from '../store';
 import { TxSocket } from '../wire/txsocket';
-import { Mic, type MicCodec } from '../engine/mic';
+import { micDeclined, Mic, type MicCodec } from '../engine/mic';
 import * as hostaudio from '../engine/hostaudio';
 import { Sidetone } from '../engine/sidetone';
 import { Keyer, loadSettings as loadKeyer, saveSettings as saveKeyer, type KeyerSettings, type Paddle } from '../engine/keyer';
@@ -33,7 +33,7 @@ import { VoxPanel } from './Vox';
 import { ThresholdMeter } from './Vox';
 import { ChainStrip, TxScope } from './TxChain';
 import { GATE_DEFAULTS, GATE_LIMITS, HYSTERESIS_DB } from '../engine/gate';
-import { cleanVox, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettings } from '../engine/vox';
+import { cleanVox, voxKept, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettings } from '../engine/vox';
 import { Num, Toggle } from './controls';
 import { TxMeters } from './TxMeters';
 import { Passband } from './TxPassband';
@@ -42,6 +42,7 @@ import { EqEditor } from './EqEditor';
 import type { SpecSource } from './spectra';
 import * as TK from '../engine/txkept';
 import * as DB from '../engine/driveband';
+import * as Dev from '../engine/devices';
 import * as K from '../engine/keys';
 import { Settle } from '../engine/settle';
 import { macKey } from '../engine/kept';
@@ -259,7 +260,7 @@ function TransmitPanelInner() {
   const [lockCustom, setLockCustom] = useState(false);
   const [latchUntil, setLatchUntil] = useState(0);
   const [nowMs, setNowMs] = useState(0);
-  const [vox, setVoxS] = useState<VoxSettings>(() => P.get('vox'));
+  const [vox, setVoxS] = useState<VoxSettings>(() => ({ ...P.get('vox'), on: false }));
   const [voxOpen, setVoxOpen] = usePanel('vox');
   // The noise gate as the page's detector sees the mic (for the meter while the chain isn't running): level, open.
   const [gateLocal, setGateLocal] = useState<{ level: number; open: boolean } | null>(null);
@@ -894,7 +895,8 @@ function TransmitPanelInner() {
     return () => window.removeEventListener('pointerdown', go);
   }, [monOn]);
 
-  // VOX: armed only where speech can transmit; persisted; the mic's lead follows it.
+  // VOX: armed only where speech can transmit; its settings kept, but off with each page (the microphone opens with
+  // it, and a noise in the room mustn't key the radio); the mic's lead follows it.
   const voxOk = vox.on && micOn && !cw && can && !refused && !rehTone && !rehearse && !tones && !tune && !heldBy;
   voxAllowed.current = voxOk;
   useEffect(() => {
@@ -905,7 +907,7 @@ function TransmitPanelInner() {
     }
   }, [voxOk]);
   useEffect(() => {
-    P.put('vox', vox);
+    P.put('vox', voxKept(vox));
     if (tx.current) tx.current.mic.leadMs = vox.leadMs;
   }, [vox]);
   const setVox = (p: Partial<VoxSettings>) => setVoxS((v) => cleanVox({ ...v, ...p }));
@@ -1149,6 +1151,7 @@ function TransmitPanelInner() {
   const toggleMic = async () => {
     const m = tx.current?.mic;
     if (!m) return;
+    P.put('micOn', !m.running);
     if (m.running) {
       m.stop();
       setMicOn(false);
@@ -1158,14 +1161,24 @@ function TransmitPanelInner() {
       setHold(false);
       return;
     }
+    await openMic(true);
+  };
+
+  /** The microphone on: asked for (its button), or with the page (then not being allowed one, or having none, goes
+   * without saying: the button shows it's off). */
+  const openMic = async (asked: boolean): Promise<boolean> => {
+    const m = tx.current?.mic;
+    if (!m) return false;
     const dev = useStore.getState().devices.input;
     try {
       m.codec = codec;
       // (the server computer's device, if chosen: no capture here, nothing for the browser to allow)
       m.host = hostaudio.useHost.getState().input;
       await m.start(dev || undefined);
-      setMicOn(true);
-      setError(null);
+      setMicOn(m.running);
+      if (asked) setError(null);
+      Dev.relist(); // (allowed: the devices' names can be had now)
+      return true;
     } catch (e) {
       // (the chosen input has gone: the default, and say so)
       if (dev && (e as Error).name === 'OverconstrainedError') {
@@ -1173,14 +1186,35 @@ function TransmitPanelInner() {
           await m.start();
           setMicOn(true);
           setError('The chosen microphone isn’t there: using the default (Devices… to choose)');
-          return;
+          Dev.relist();
+          return true;
         } catch {
           /* (reported below) */
         }
       }
-      setError(`Microphone: ${(e as Error).message}`);
+      if (asked || !micDeclined(e)) setError(`Microphone: ${(e as Error).message}`);
+      return false;
     }
   };
+
+  // On with the page, once, where it can transmit (a radio that only receives needs none), unless it was turned off.
+  // Then the devices' names, if the microphone didn't bring them (it's off, or the server computer's; a receive-only
+  // radio's page, where this browser can choose an output): one question at most, and none after a no.
+  const micTried = useRef(false);
+  const rxOnly = bound !== null && status !== null && !status.canTransmit;
+  useEffect(() => {
+    if (!connected || micTried.current) return;
+    if (can) {
+      micTried.current = true;
+      void (async () => {
+        if (!P.get('micOn') || (await openMic(false))) void Dev.ensureNames();
+      })();
+    } else if (rxOnly && Dev.canPickOutput()) {
+      // (a moment, for a radio just taken to say it transmits after all: the microphone's own question is enough then)
+      const t = window.setTimeout(() => void Dev.ensureNames(), 1500);
+      return () => window.clearTimeout(t);
+    }
+  }, [can, connected, rxOnly]);
 
   const cwSet = (c: { wpm?: number; hangMs?: number }) =>
     send({ cw: { wpm: settings?.cw?.wpm ?? 20, hangMs: settings?.cw?.hangMs ?? 400, leadMs: settings?.cw?.leadMs ?? 60, ...c } as never });
@@ -1341,7 +1375,7 @@ function TransmitPanelInner() {
             <button
               className={`btn voxbtn ${vox.on ? 'on' : ''} ${voxKeyed ? 'keyed' : ''}`}
               aria-pressed={vox.on}
-              title={vox.on ? `VOX armed: speech keys the transmitter (threshold ${vox.thresholdDb} dBFS, hang ${vox.hangMs} ms)${voxNote ? ` — ${voxNote}` : ''}` : 'VOX: speech keys the transmitter'}
+              title={vox.on ? `VOX armed: speech keys the transmitter (threshold ${vox.thresholdDb} dBFS, hang ${vox.hangMs} ms)${voxNote ? ` — ${voxNote}` : ''}` : 'VOX: speech keys the transmitter (off each time the page opens, its settings kept)'}
               onClick={() => setVox({ on: !vox.on })}
             >
               VOX
@@ -1363,7 +1397,7 @@ function TransmitPanelInner() {
             />
           </>
         )}
-        <button className={`btn micbtn ${micOn ? 'on' : ''}`} aria-pressed={micOn} onClick={() => void toggleMic()} title="Microphone (the browser's echo cancellation, noise suppression and AGC are off)">
+        <button className={`btn micbtn ${micOn ? 'on' : ''}`} aria-pressed={micOn} onClick={() => void toggleMic()} title="Microphone (the browser's echo cancellation, noise suppression and AGC are off). It comes on with the page unless you turn it off here">
           Mic {micOn ? 'on' : 'off'}
         </button>
         <Meter label="Mic" value={micOn ? micLevel : -120} lo={-60} hi={0} warnAt={-1} />

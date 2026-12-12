@@ -6,7 +6,7 @@
 // (Settings that are larger structures keep their own module and tests: see persist.test.ts's list.)
 
 import { clampOffset } from './vfo';
-import { cleanVox, VOX_DEFAULTS, type VoxSettings } from './vox';
+import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
 import { cleanWin, type WinGeom } from './panes';
 import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
 
@@ -68,6 +68,8 @@ export const PREFS = {
   logBook: p('hl2trx.logBook', null as number | null, (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null), 3),
   logWin: p('hl2trx.logWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 120, y: 60, w: 980, h: 780 }),
   // Transmit
+  /** The microphone opened with the page, where it can transmit (on unless it was turned off). */
+  micOn: p('hl2trx.micOn', true, bool, false),
   micCodec: p('hl2trx.micCodec', 'opus' as 'opus' | 'pcm', oneOf('opus', 'pcm'), 'pcm'),
   pttLock: p('hl2trx.pttLock', false, bool, true),
   pttLockS: p('hl2trx.pttLockS', 60, num(5, 3600), 120),
@@ -108,8 +110,8 @@ export const PREFS = {
   /** RTTY: keep transmitting (diddles) when what was typed has gone, until End. */
   rttyHold: p('hl2trx.rttyHold', false, bool, true),
   // (structures: the sample sets every field away from its default, so each one is tested)
-  vox: p<VoxSettings>('hl2trx.vox', VOX_DEFAULTS, (v) => (v && typeof v === 'object' ? cleanVox(v) : undefined), {
-    on: true,
+  // (VOX's settings are kept, never that it's on: it's turned on by hand each time)
+  vox: p<VoxKept>('hl2trx.vox', voxKept(VOX_DEFAULTS), (v) => (v && typeof v === 'object' ? voxKept(cleanVox(v)) : undefined), {
     thresholdDb: -40,
     hangMs: 1200,
     antiVox: false,

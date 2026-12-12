@@ -63,6 +63,7 @@ import { WSPR_WIN, WsprMapWindow } from './WsprMap';
 import * as ftfilter from '../engine/ftfilter';
 import { loadStation } from '../engine/station';
 import * as DS from '../engine/decoders/spec';
+import * as Dev from '../engine/devices';
 import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
@@ -1202,8 +1203,8 @@ export function App() {
       () => void check(),
       (e: Error) => toDefault(e.message),
     );
-    navigator.mediaDevices?.addEventListener?.('devicechange', check);
-    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', check);
+    // (and once the browser tells which devices there are: a chosen output can't be had before)
+    return Dev.follow(() => void check());
   }, [output, rxAudio]);
 
   // Hardware controllers: opened while the page runs (MIDI if it was on, knobs allowed before).

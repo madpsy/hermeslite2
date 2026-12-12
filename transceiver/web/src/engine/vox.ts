@@ -20,6 +20,11 @@ export interface VoxSettings {
 
 export const VOX_DEFAULTS: VoxSettings = { on: false, thresholdDb: -32, hangMs: 700, antiVox: true, antiVoxDb: -18, leadMs: 100 };
 
+/** What's kept of them between pages: all but its being on, which is by hand each time (a page opens its microphone by
+ * itself: a noise in the room must not key the radio). */
+export type VoxKept = Omit<VoxSettings, 'on'>;
+export const voxKept = ({ on: _, ...kept }: VoxSettings): VoxKept => kept;
+
 export const VOX_LIMITS = {
   thresholdDb: [-70, 0],
   hangMs: [100, 3000],

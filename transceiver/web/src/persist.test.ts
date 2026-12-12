@@ -482,7 +482,7 @@ describe('every setting is remembered', () => {
     'Transmit.tsx:latchUntil': 'runtime: a latched over’s end',
     'Transmit.tsx:lockCustom': 'runtime: the lock time’s editor open',
     'Transmit.tsx:micLevel': 'runtime: the meter',
-    'Transmit.tsx:micOn': 'runtime: the microphone never opens by itself',
+    'Transmit.tsx:micOn': 'runtime: the microphone open now (whether it opens with the page: prefs:micOn)',
     'Transmit.tsx:mox': 'runtime: transmitting (never on by itself)',
     'Transmit.tsx:nowMs': 'runtime: the clock',
     'Transmit.tsx:paddles': 'runtime: the paddles pressed',

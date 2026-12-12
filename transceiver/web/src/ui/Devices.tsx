@@ -44,19 +44,14 @@ function useDeviceList() {
       .catch((e: Error) => setErr(e.message));
   useEffect(() => {
     void refresh();
-    navigator.mediaDevices.addEventListener?.('devicechange', refresh);
-    return () => navigator.mediaDevices.removeEventListener?.('devicechange', refresh);
+    return D.follow(() => void refresh());
   }, []);
-  // (names need the microphone allowed once: asking opens it and closes it again)
-  const allow = async () => {
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-      for (const t of s.getTracks()) t.stop();
-      await refresh();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  };
+  // (by hand, after a no: the page asks by itself the first time, D.ensureNames)
+  const allow = () =>
+    D.askNames().then(
+      () => setErr(''),
+      (e: Error) => setErr(e.message),
+    );
   return { l, err, allow };
 }
 
@@ -166,6 +161,7 @@ function Panel() {
     return () => window.removeEventListener('resize', fit);
   }, [dx]);
   const { l, err, allow } = useDeviceList();
+  useEffect(() => void D.ensureNames(), []);
   const { list: hl, denied } = useHostList();
   const dev = useStore((s) => s.devices);
   const receivers = useStore((s) => s.receivers);

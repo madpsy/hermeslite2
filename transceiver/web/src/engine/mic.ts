@@ -46,6 +46,24 @@ export async function frameTap(ctx: AudioContext, onFrame: (x: Float32Array) => 
   return node;
 }
 
+/** The context running. A page just loaded may not start one before it's been used (the browser's rule for audio):
+ * then it starts with the first click or key. */
+export async function resumed(ctx: Pick<AudioContext, 'state' | 'resume'>, on: Pick<Window, 'addEventListener' | 'removeEventListener'> = window): Promise<void> {
+  if (ctx.state === 'running') return;
+  const again = () => void ctx.resume().catch(() => undefined);
+  const evs = ['pointerdown', 'pointerup', 'keydown'] as const;
+  for (const e of evs) on.addEventListener(e, again, true);
+  try {
+    await ctx.resume();
+  } finally {
+    for (const e of evs) on.removeEventListener(e, again, true);
+  }
+}
+
+/** A microphone that couldn't be opened with the page for a reason that's no fault: not allowed, none there, or a
+ * page that may not have one. (Asked for by hand, it's said.) */
+export const micDeclined = (e: unknown): boolean => ['NotAllowedError', 'NotFoundError', 'SecurityError'].includes((e as Error)?.name);
+
 export class Mic {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -138,6 +156,7 @@ export class Mic {
     let stream: MediaStream | null = null;
     let ctx: AudioContext | null = null;
     try {
+      if (!navigator.mediaDevices) throw new DOMException('the browser allows it only on a secure page (https, or on the server’s own computer)', 'SecurityError');
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
@@ -159,7 +178,7 @@ export class Mic {
       const node = new AudioWorkletNode(ctx, 'hl2trx-mic', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1 });
       node.port.onmessage = (e) => this.frame(e.data as Float32Array);
       src.connect(node);
-      await ctx.resume();
+      await resumed(ctx);
       if (gen !== this.gen) throw new Error('stopped');
       this.stream = stream;
       this.ctx = ctx;
