@@ -112,8 +112,42 @@ message ServerMessage {
     HostAudioState host_audio_state = 126;
     TxHostMicState tx_host_mic_state = 127;
     SkimState skim_state = 130;
+    HostStats host_stats = 131;
     PsState ps_state = 200;
   }
+}
+
+// The server computer's own figures, once a second (signed in, or on that computer). Each is as last measured: the
+// processor and the network every second, the memory and the load every five, the disks every half minute.
+message HostStats {
+  int64 time_ms = 1;                     // Unix, the server's clock
+  float cpu = 2;                         // every core's, % of them all
+  repeated float cores = 3;              // each one's, %
+  float own_cpu = 4;                     // this server's, % of one core
+  uint64 own_mem = 5;                    // bytes
+  double rx_bps = 6;                     // the physical interfaces' together, bits/s
+  double tx_bps = 7;
+  repeated HostNet nets = 8;
+  uint64 mem_used = 9;                   // bytes
+  uint64 mem_total = 10;
+  uint64 swap_used = 11;
+  uint64 swap_total = 12;
+  uint32 mem_pressure = 13;              // macOS's own word for it: 1 normal, 2 warning, 4 critical; 0: not told
+  repeated float load = 14;              // over 1, 5 and 15 minutes; none: not known
+  bool load_estimated = 15;              // (Windows has none: worked out as Unix does, from the server's start)
+  repeated HostDisk disks = 16;          // the server's data's first, then the system's if it's another
+}
+message HostNet {
+  string name = 1;
+  double rx_bps = 2;
+  double tx_bps = 3;
+  uint64 link_bps = 4;                   // 0: not known
+}
+message HostDisk {
+  string mount = 1;
+  uint64 used = 2;                       // bytes
+  uint64 total = 3;
+  bool data = 4;                         // the server keeps its data on it
 }
 
 // A receiver's audio played on one of the server computer's own devices as well (it still comes to the page, for

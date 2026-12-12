@@ -903,6 +903,8 @@ async fn run(
     // (the logbooks' version: now, and at each change)
     let mut log_version = app.log.subscribe();
     log_version.mark_changed();
+    // (this computer's figures, each second: to its operators)
+    let mut host_now = app.host.subscribe();
     let mut cat_link: Option<Arc<crate::links::Link>> = None;
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
     let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
@@ -1592,6 +1594,10 @@ async fn run(
                 }));
                 meter_seq = meter_seq.wrapping_add(1);
                 ws.send(Message::Binary(wire::meters::encode(wire::meters::TYPE_RX, meter_seq, 0, &entries).into())).await?;
+            }
+            Ok(()) = host_now.changed(), if full && user.is_some() => {
+                let s = host_now.borrow_and_update().clone();
+                ws.send(msg(0, S::HostStats(s))).await?;
             }
             _ = status_tick.tick() => {
                 if let Some(b) = bound.as_ref() {

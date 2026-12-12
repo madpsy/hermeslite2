@@ -14,6 +14,7 @@ mod transcripts;
 mod kenwood;
 mod access;
 mod audio;
+mod host;
 mod hostaudio;
 mod data;
 mod encoders;
@@ -118,6 +119,8 @@ pub struct App {
     pub reporting: Arc<report::Reporting>,
     /// The pages' speech models (downloaded on first use).
     pub whisper: Arc<whisper::Whisper>,
+    /// This computer's own figures (processor, memory, network, load, disks).
+    pub host: Arc<host::Host>,
 }
 
 #[tokio::main]
@@ -192,7 +195,8 @@ async fn main() -> anyhow_free::Result {
     let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
     reporting.start();
     let whisper = Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper });
+    let host = host::Host::start(station.db().dir().unwrap_or_else(std::env::temp_dir));
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
@@ -215,6 +219,7 @@ async fn main() -> anyhow_free::Result {
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
         .route("/api/info", get(info))
+        .route("/api/host", get(host::history))
         .route("/api/tx/response", get(tx::response_api))
         .route("/api/audio/host", get(hostaudio::api::list))
         .route("/api/firmware", get(firmware::api::get))

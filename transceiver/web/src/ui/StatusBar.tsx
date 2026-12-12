@@ -6,6 +6,7 @@ import { GainControl, OverloadLamp } from './Gain';
 import { LinkLoss } from '../engine/linkloss';
 import { DevicesButton } from './Devices';
 import { RecButton } from './Recordings';
+import { HostFigures } from './HostStats';
 
 const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback'];
 
@@ -103,6 +104,7 @@ export function StatusBar() {
           {`${pad(kbps.toFixed(0), 5)} kb/s · ${latency?.ms === null ? 'no reply' : `${pad(latency ? fmtMs(latency.ms) : '--', 3)} ms`}`}
         </span>
       </Item>
+      {connected && <HostFigures />}
       {saved && (
         <span className={`session-chip ${savedError ? 'warn' : ''}`} title={savedError ?? 'Everything this page remembers is kept in this session, on the server'}>
           <span className="session-label">Session</span> {saved.name}

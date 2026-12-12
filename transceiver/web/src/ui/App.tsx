@@ -72,6 +72,7 @@ import { SKIM_WIN, SkimMapWindow } from './SkimMap';
 import { onNotice as onSkimNotice, skimmer } from '../engine/skim/skimmer';
 import * as ftfilter from '../engine/ftfilter';
 import { loadStation } from '../engine/station';
+import * as hoststats from '../engine/hoststats';
 import * as DS from '../engine/decoders/spec';
 import * as Dev from '../engine/devices';
 import { FilterTag } from './FilterTag';
@@ -1019,6 +1020,9 @@ export function App() {
           }
           case 'radioStatus':
             set({ status: msg.value });
+            break;
+          case 'hostStats':
+            hoststats.push(msg.value);
             break;
           case 'rxGain':
             set({ rxGain: msg.value });

@@ -28,6 +28,8 @@ in.
 - **PureSignal:** the amplifier's output measured from the radio's own feedback (spectrum, IMD), and corrected:
   adaptive predistortion learnt from that feedback, with its AM/AM and AM/PM curves shown. On an HL2 into a dummy
   load, a two-tone's third-order products fell from −32 to −59 dBc.
+- **The server computer at a glance:** its processor, memory, network, load and disk in the bottom bar, amber or red near
+  a limit, and graphs of each over 5 minutes, an hour or a day on hovering (Linux, macOS and Windows).
 - **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read
   its RF while the HL2 tunes its IF, with its own output pins and a drive ceiling. The power meter and the drive can
   be trimmed per band against a wattmeter (Radios → Power calibration).

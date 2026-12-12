@@ -127,6 +127,8 @@ export const PREFS = {
   wsprMapLabels: p('hl2trx.wsprMapLabels', false, bool, true),
   wsprMapFrom: p('hl2trx.wsprMapFrom', 'decoders' as 'decoders' | 'skimmer', oneOf('decoders', 'skimmer'), 'skimmer'),
   // The skimmer's map: its window, what it shows, over how long (minutes), and the bands and modes left out.
+  /** The server computer's graphs: how far back, seconds. */
+  hostSpan: p('hl2trx.hostSpan', 300, num(60, 86400), 3600),
   skimMapWin: p('hl2trx.skimMapWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 180, y: 120, w: 900, h: 640 }),
   skimMapView: p('hl2trx.skimMapView', 'map' as 'map' | 'table', oneOf('map', 'table'), 'table'),
   skimMapSpan: p('hl2trx.skimMapSpan', 60, num(5, 1440), 240),
