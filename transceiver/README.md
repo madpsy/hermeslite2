@@ -41,12 +41,13 @@ in.
 ./hl2trx --radio 192.168.1.67 # or named (repeat for several); radios can also be added in Radios
 ```
 
-Then open http://127.0.0.1:8073 and choose a session (below). The first page click starts the audio (browsers need a
+The page opens in your browser (on a computer without a desktop, over SSH or as a service it doesn't: open
+http://127.0.0.1:8073 yourself). Choose a session (below). The first page click starts the audio (browsers need a
 gesture).
 
-Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--db FILE` (the database, below), `--gain DB` (a fixed
+Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
-page), `--web DIR` (serve the client from a directory, for development).
+page), `--no-open` (don't open the browser), `--web DIR` (serve the client from a directory, for development).
 
 ## Sessions
 
@@ -84,14 +85,28 @@ smaller model keeps up, or use TLS.
 
 ## Remote access
 
-The server listens on localhost only unless told otherwise (`--listen 0.0.0.0:8073`). Localhost is always open: that
-is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`: a page reached through a
-proxy by another name counts as remote). Anyone else signs in with the password set in Radios → Remote access (from
+The server listens on localhost only unless told otherwise. For other computers, serve it over https too, and open
+`https://` and the server's address or name, with the port, there:
+
+```sh
+./hl2trx --https 0.0.0.0:8443
+```
+
+(`--listen 0.0.0.0:8073` is plain http, where browsers allow no microphone.) The certificate is the server's own,
+made on first use: the browser warns that it doesn't know it, once, and can be told to go on. For no warning (and for
+Safari, iPhones and iPads, which may not go on), install the server's certificate authority on that device, from
+`/ca.crt` on the same address, after comparing its fingerprint with the one the server prints on starting. It's kept in
+`tls/` beside the database: keep `ca.key` to yourself, since whoever has it can pass for any site to a device that
+trusts the authority.
+
+Localhost is always open: that is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`: a
+page reached through a proxy by another name counts as remote). Anyone else signs in with the password set in Radios → Remote access (from
 the server's own machine), or given with `--token` (or the `HL2TRX_TOKEN` environment variable).
 
 Without a password, remote clients may listen but never transmit. Signing in gives the browser a session cookie for
 30 days (until the server restarts, or the password changes); "Sign out" is in the status bar. Behind a reverse proxy
-every client counts as remote. Use TLS (a proxy such as Caddy) for anything beyond your own network.
+every client counts as remote. Beyond your own network, use a VPN, or a proxy with a certificate of its own (such as
+Caddy).
 
 ## Programs: CAT and TCI
 

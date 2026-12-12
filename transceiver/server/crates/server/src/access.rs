@@ -12,7 +12,14 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 pub const COOKIE: &str = "hl2trx_session";
+/// The same over https, where it's never sent in the clear (a name of its own: a browser keeps one cookie of a name for
+/// both, and lets http replace none that https set).
+const SECURE_COOKIE: &str = "__Host-hl2trx_session";
 const SESSION_LIFE: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// On a request that came over https.
+#[derive(Clone, Copy, Debug)]
+pub struct Secure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -70,15 +77,10 @@ impl Access {
         if let Some(b) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
             return eq_ct(b.trim().as_bytes(), t.as_bytes());
         }
-        match cookie(h, COOKIE) {
-            Some(id) => {
-                let mut s = self.sessions.lock();
-                let now = Instant::now();
-                s.retain(|_, until| *until > now);
-                s.contains_key(id)
-            }
-            None => false,
-        }
+        let mut s = self.sessions.lock();
+        let now = Instant::now();
+        s.retain(|_, until| *until > now);
+        [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)).any(|id| s.contains_key(id))
     }
 
     /// A sign-in: a new session id when the token is right.
@@ -95,13 +97,24 @@ impl Access {
     }
 
     pub fn logout(&self, h: &HeaderMap) {
-        if let Some(id) = cookie(h, COOKIE) {
+        for id in [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)) {
             self.sessions.lock().remove(id);
         }
     }
 
-    pub fn session_cookie(id: &str) -> String {
-        format!("{COOKIE}={id}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}", SESSION_LIFE.as_secs())
+    /// The cookie a sign-in gives, over https or not.
+    pub fn session_cookie(id: &str, secure: bool) -> String {
+        Self::set_cookie(id, SESSION_LIFE.as_secs(), secure)
+    }
+
+    /// What takes it away again.
+    pub fn no_cookie(secure: bool) -> String {
+        Self::set_cookie("", 0, secure)
+    }
+
+    fn set_cookie(id: &str, age: u64, secure: bool) -> String {
+        let (name, attr) = if secure { (SECURE_COOKIE, "; Secure") } else { (COOKIE, "") };
+        format!("{name}={id}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{attr}")
     }
 }
 
@@ -209,6 +222,14 @@ mod tests {
         a.logout(&with);
         assert_eq!(a.level(peer, &with), Level::None);
         assert_eq!(a.level(peer, &hm(&[("cookie", &format!("{COOKIE}=00"))])), Level::None);
+        // Over https the cookie is another, sent over https only; an old one of http's beside it does no harm.
+        let id = a.login("s3cret").unwrap();
+        let set = Access::session_cookie(&id, true);
+        assert!(set.starts_with(&format!("__Host-hl2trx_session={id}; Path=/;")) && set.ends_with("; Secure"), "{set}");
+        let with = hm(&[("cookie", &format!("{COOKIE}=00; {SECURE_COOKIE}={id}"))]);
+        assert_eq!(a.level(peer, &with), Level::Full);
+        a.logout(&with);
+        assert_eq!(a.level(peer, &with), Level::None);
     }
 
     /// A new password takes over at once and ends every sign-in; clearing it leaves remote clients listening; one

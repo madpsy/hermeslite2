@@ -25,6 +25,8 @@ mod tx;
 mod txlog;
 mod links;
 mod hpsdr;
+mod browser;
+mod tls;
 mod iqrx;
 mod web;
 mod whisper;
@@ -52,9 +54,18 @@ struct Args {
     /// Address and port to serve the web client on.
     #[arg(long, default_value = "127.0.0.1:8073")]
     listen: SocketAddr,
+    /// Address and port to serve it over https too, for other computers (say 0.0.0.0:8443): browsers give a page from
+    /// another computer the microphone only over https. The certificate is the server's own: a browser warns of it
+    /// once, or not at all where http://ADDRESS:PORT/ca.crt has been installed. "off" for none.
+    #[arg(long, default_value = "off")]
+    https: String,
     /// Serve the web client from this directory (transceiver/web/dist) instead of the one built in.
     #[arg(long)]
     web: Option<PathBuf>,
+    /// Don't open the page in this computer's browser on starting (it isn't over SSH, as a service, or without a
+    /// desktop).
+    #[arg(long)]
+    no_open: bool,
     /// The server's database: its settings and the saved sessions (default: the platform's data directory,
     /// hl2trx/hl2trx.db). Everything in it is set from the pages.
     #[arg(long)]
@@ -177,7 +188,11 @@ async fn main() -> anyhow_free::Result {
     let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
     let fixed = given.is_some();
     let access = access::Access::new(given.or_else(|| station.access_token()), fixed);
-    if !args.listen.ip().is_loopback() {
+    let https = match args.https.as_str() {
+        "off" => None,
+        a => Some(a.parse::<SocketAddr>().map_err(|_| format!("--https: \"{a}\" is not an address:port (or off)"))?),
+    };
+    if !args.listen.ip().is_loopback() || https.is_some_and(|a| !a.ip().is_loopback()) {
         if access.has_token() {
             tracing::info!("remote access: sign in with the token");
         } else {
@@ -288,12 +303,44 @@ async fn main() -> anyhow_free::Result {
         let _ = s.set_nodelay(true);
     });
     tracing::info!("serving http://{}", args.listen);
+    let secure = match https {
+        Some(addr) => {
+            let certs = tls::Certs::open(&app.station.db().dir().unwrap_or_else(std::env::temp_dir).join("tls"))?;
+            tracing::info!("serving https://{addr} (the certificate authority, SHA-256: {})", certs.fingerprint());
+            let pem = certs.ca_pem().to_string();
+            let listener = tls::Https::bind(addr, certs).await?;
+            // Who asks, as the handlers know it, and that it's over https.
+            let router = router
+                .clone()
+                .route("/ca.crt", get(move || async move { ([(header::CONTENT_TYPE, tls::CA_TYPE)], pem) }))
+                .layer(axum::middleware::from_fn(|ConnectInfo(p): ConnectInfo<tls::Peer>, mut r: axum::extract::Request, next: axum::middleware::Next| {
+                    r.extensions_mut().insert(ConnectInfo(p.0));
+                    r.extensions_mut().insert(access::Secure);
+                    next.run(r)
+                }));
+            let mut stop = app.stopping.clone();
+            Some(tokio::spawn(async move {
+                axum::serve(listener, router.into_make_service_with_connect_info::<tls::Peer>())
+                    .with_graceful_shutdown(async move {
+                        let _ = stop.wait_for(|s| *s).await;
+                    })
+                    .await
+            }))
+        }
+        None => None,
+    };
+    if !args.no_open {
+        browser::open(args.listen);
+    }
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             let _ = stop_tx.send(true);
         })
         .await?;
+    if let Some(s) = secure {
+        let _ = s.await;
+    }
     tracing::info!("stopping");
     app.reporting.stop();
     station.stop_all();
@@ -304,6 +351,7 @@ async fn main() -> anyhow_free::Result {
 async fn info(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    secure: Option<axum::Extension<access::Secure>>,
     h: HeaderMap,
 ) -> axum::Json<serde_json::Value> {
     let level = app.access.level(peer, &h);
@@ -317,7 +365,7 @@ async fn info(
         "password": if access::is_local(peer, &h) { serde_json::json!({ "set": app.access.has_token(), "fixed": app.access.fixed() }) } else { serde_json::Value::Null },
         "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
         "setup": { "users_exist": false, "radio_configured": true },
-        "tls": false,
+        "tls": secure.is_some(),
     }))
 }
 
@@ -334,13 +382,13 @@ async fn pskreporter(
 }
 
 /// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing).
-async fn login(State(app): State<Arc<App>>, h: HeaderMap, body: String) -> Response {
+async fn login(State(app): State<Arc<App>>, secure: Option<axum::Extension<access::Secure>>, h: HeaderMap, body: String) -> Response {
     if !access::same_origin(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let token = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("token")?.as_str().map(str::to_owned)).unwrap_or_default();
     match app.access.login(&token) {
-        Some(id) => ([(header::SET_COOKIE, access::Access::session_cookie(&id))], StatusCode::NO_CONTENT).into_response(),
+        Some(id) => ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT).into_response(),
         None => {
             tokio::time::sleep(std::time::Duration::from_millis(750)).await;
             StatusCode::UNAUTHORIZED.into_response()
@@ -348,9 +396,9 @@ async fn login(State(app): State<Arc<App>>, h: HeaderMap, body: String) -> Respo
     }
 }
 
-async fn logout(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
+async fn logout(State(app): State<Arc<App>>, secure: Option<axum::Extension<access::Secure>>, h: HeaderMap) -> Response {
     app.access.logout(&h);
-    ([(header::SET_COOKIE, format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", access::COOKIE))], StatusCode::NO_CONTENT).into_response()
+    ([(header::SET_COOKIE, access::Access::no_cookie(secure.is_some()))], StatusCode::NO_CONTENT).into_response()
 }
 
 /// Errors as boxed std errors, without a dependency for it.
@@ -370,6 +418,18 @@ async fn shutdown_signal() {
             _ = hup.recv() => {}
         }
     }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
+    // (its window closed, or the computer shut down, stops it as Ctrl-C does: Windows waits a few seconds for it)
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let mut brk = windows::ctrl_break().expect("Ctrl-Break handler");
+        let mut close = windows::ctrl_close().expect("window close handler");
+        let mut down = windows::ctrl_shutdown().expect("shutdown handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+            _ = down.recv() => {}
+        }
+    }
 }
