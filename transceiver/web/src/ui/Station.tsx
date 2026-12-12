@@ -4,6 +4,7 @@ import { callProblem, cleanCall, cleanLocator, saveStation, useStation } from '.
 import * as reporting from '../engine/reporting';
 import { kv } from '../engine/kv';
 import { UDP_DEFAULT, loadUdp, sameUdp, saveUdp, type UdpConfig, type UdpStatus } from '../engine/wsjtxudp';
+import { ReportingFields, UdpFields } from './SessionFields';
 
 /** The station (call and locator) in the top bar beside the radio: part of the session, used by everything that
  *  needs them (CW memories, spots, the decoders' transmitting). A click edits them. */
@@ -152,73 +153,9 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
   );
 }
 
-/** Whether the session's decoders' spots are reported (by the server, as this station: never its own calls). */
-export function ReportingFields({ psk, wsprnet, onPsk, onWsprnet }: { psk: boolean; wsprnet: boolean; onPsk: (v: boolean) => void; onWsprnet: (v: boolean) => void }) {
-  return (
-    <div className="station-report" role="group" aria-label="Spot reporting">
-      <span className="st-l">Report</span>
-      <label title="FT8, FT4 and WSPR stations heard, to PSK Reporter (as this station, with the radio's antenna)">
-        <input type="checkbox" checked={psk} onChange={(e) => onPsk(e.target.checked)} /> PSK Reporter
-      </label>
-      <label title="WSPR stations heard, to WSPRnet (as this station)">
-        <input type="checkbox" checked={wsprnet} onChange={(e) => onWsprnet(e.target.checked)} /> WSPRnet
-      </label>
-    </div>
-  );
-}
-
 interface Status {
   psk: { sent: number; send_errors: number; last_error: string } | null;
   wsprnet: { uploads: number; offered: number; added: number; waiting: number; last_reply: string; last_error: string };
-}
-
-/** A session's WSJT-X UDP broadcasting: on or off (off as a session starts), where to, and its id ("": the server
- *  makes one from the session's name; each session's must be its own). */
-export function UdpFields({ v, onChange }: { v: UdpConfig; onChange: (v: UdpConfig) => void }) {
-  return (
-    <div className="station-report station-udp" role="group" aria-label="UDP decodes">
-      <span className="st-l">Send</span>
-      <label title="Every decode (FT8, FT4, WSPR) as UDP messages to a program that takes them (GridTracker, JTAlert, a logger), sent by the server">
-        <input type="checkbox" checked={v.on} onChange={(e) => onChange({ ...v, on: e.target.checked })} /> UDP decodes
-      </label>
-      <input
-        className="udp-host"
-        aria-label="UDP host"
-        title="Where the program listens: an address (127.0.0.1 on this server's computer, a multicast group such as 239.255.0.1) or a computer's name"
-        placeholder="127.0.0.1"
-        spellCheck={false}
-        disabled={!v.on}
-        value={v.host}
-        maxLength={253}
-        onChange={(e) => onChange({ ...v, host: e.target.value.trim() })}
-      />
-      <input
-        className="udp-port"
-        aria-label="UDP port"
-        title="Its port (2237: the one these programs listen on unless set otherwise)"
-        type="number"
-        min={1}
-        max={65535}
-        disabled={!v.on}
-        value={v.port}
-        onChange={(e) => {
-          const n = Math.round(Number(e.target.value));
-          if (n >= 1 && n <= 65535) onChange({ ...v, port: n });
-        }}
-      />
-      <input
-        className="udp-id"
-        aria-label="UDP id"
-        title="The name the program knows these decodes by: each session's its own (leave it empty and one is made from the session's name)"
-        placeholder="id: made for you"
-        spellCheck={false}
-        disabled={!v.on}
-        value={v.id}
-        maxLength={40}
-        onChange={(e) => onChange({ ...v, id: e.target.value })}
-      />
-    </div>
-  );
 }
 
 /** How the session's reporting is going (the server's counts since it started), read as the editor opens. */

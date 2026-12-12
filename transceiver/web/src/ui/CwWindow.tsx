@@ -32,6 +32,7 @@ import { meaning, wordKind } from '../engine/cwwords';
 import { FtWfLines, PLAIN } from '../engine/ftwf';
 import { palette } from '../engine/palette';
 import { useWaterfall } from './wfcanvas';
+import { HI_HZ, LO_HZ, passInView, passband } from './cwpass';
 
 const NONE: CwState = { status: 'loading', lines: [], pending: '', pendingSure: '', pitch: 0, wpm: 0, reading: false };
 const noSub = () => () => {};
@@ -46,8 +47,6 @@ const SURE = '5';
 /** A note this far from the pitch: offered to tune to. */
 const OFF_HZ = 15;
 
-const LO_HZ = 200;
-const HI_HZ = 1400;
 const WF_HEIGHT = 90;
 const LUT = palette('inferno');
 const TICKS = [300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300];
@@ -179,17 +178,6 @@ export function CwWindow({ rx }: { rx: number }) {
   );
 }
 
-/** The receiver's passband in the audio, Hz: in CW around the pitch (CWL's mirrored), else the filter's edges. */
-function passband(p: { mode?: Mode; lowHz?: number; highHz?: number } | undefined, pitch: number): [number, number] | null {
-  if (!p || p.lowHz === undefined || p.highHz === undefined) return null;
-  const lo = p.lowHz;
-  const hi = p.highHz;
-  if (p.mode === Mode.CWU) return [pitch + lo, pitch + hi];
-  if (p.mode === Mode.CWL) return [pitch - hi, pitch - lo];
-  if (p.mode === Mode.LSB) return [-hi, -lo];
-  return [lo, hi];
-}
-
 function CwWaterfall({
   inst,
   pitch,
@@ -230,6 +218,7 @@ function CwWaterfall({
     return LO_HZ + Math.max(0, Math.min(1, (clientX - b.left) / b.width)) * (HI_HZ - LO_HZ);
   };
   const pct = (hz: number) => `${((hz - LO_HZ) / (HI_HZ - LO_HZ)) * 100}%`;
+  const view = passInView(pass);
   return (
     <div
       className="ftwf cwwf"
@@ -255,7 +244,17 @@ function CwWaterfall({
       </div>
       <div className="ftwf-body" style={{ height: WF_HEIGHT }}>
         <canvas ref={cvRef} />
-        <div className="cwwf-hears" style={{ left: pct(HEARS[0]), width: `${((HEARS[1] - HEARS[0]) / (HI_HZ - LO_HZ)) * 100}%` }} />
+        {/* (what the reader can't hear: veiled) */}
+        <div className="cwwf-deaf" style={{ left: 0, width: pct(HEARS[0]) }} title={`The reader hears notes ${HEARS[0]}–${HEARS[1]} Hz`} />
+        <div className="cwwf-deaf" style={{ left: pct(HEARS[1]), right: 0 }} title={`The reader hears notes ${HEARS[0]}–${HEARS[1]} Hz`} />
+        {/* (the receiver's passband, as its filter is now: an edge outside the view isn't drawn) */}
+        {view && (
+          <div
+            className={`cwwf-pass ${view[0] > LO_HZ ? 'lo' : ''} ${view[1] < HI_HZ ? 'hi' : ''}`}
+            style={{ left: pct(view[0]), width: `${((view[1] - view[0]) / (HI_HZ - LO_HZ)) * 100}%` }}
+            title={`The receiver's passband: ${Math.round(pass![0])}–${Math.round(pass![1])} Hz`}
+          />
+        )}
         {cw && <div className="ftwf-mark ftwf-tx" style={{ left: pct(pitch), width: '2px' }} title={`Pitch ${pitch} Hz`} />}
         {heard > 0 && <div className="ftwf-mark cwwf-heard" style={{ left: pct(heard), width: '2px' }} title={`Heard ${Math.round(heard)} Hz`} />}
       </div>

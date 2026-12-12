@@ -1397,7 +1397,10 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .cw-send-wpm { display: inline-flex; align-items: center; gap: 4px; font: 500 11px/16px var(--mono); color: var(--text-3); }
 .cw-send-wpm input { width: 8ch; box-sizing: border-box; height: 26px; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; }
 .cwwf { cursor: crosshair; }
-.cwwf-hears { position: absolute; top: 0; bottom: 0; background: rgba(79, 143, 214, 0.08); border-left: 1px dashed rgba(79, 143, 214, 0.5); border-right: 1px dashed rgba(79, 143, 214, 0.5); pointer-events: none; }
+.cwwf-pass { position: absolute; top: 0; bottom: 0; background: rgba(79, 143, 214, 0.08); pointer-events: none; }
+.cwwf-pass.lo { border-left: 1px dashed rgba(79, 143, 214, 0.7); }
+.cwwf-pass.hi { border-right: 1px dashed rgba(79, 143, 214, 0.7); }
+.cwwf-deaf { position: absolute; top: 0; bottom: 0; background: rgba(0, 0, 0, 0.35); }
 .cwwf-heard { background: var(--ok); }
 .rttywf { cursor: crosshair; }
 .rttywf-pair { position: absolute; top: 0; bottom: 0; background: rgba(166, 111, 214, 0.10); pointer-events: none; }

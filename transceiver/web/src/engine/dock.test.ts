@@ -44,9 +44,9 @@ class Mem {
 describe('dock layout', () => {
   it("starts with every over's controls across the top, the receiver left, the transmitter right, the big editors floating and hidden", () => {
     const l = defaults();
-    expect(l.sides.top.panels).toEqual(['vfo', 'mode', 'drive']);
+    expect(l.sides.top.panels).toEqual(['vfo', 'mode']);
     expect(l.sides.left.panels.slice(0, 3)).toEqual(['meter', 'rxdsp', 'rxaudio']);
-    expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'profile', 'txmeters']);
+    expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'drive', 'profile']);
     expect(l.floats.map((f) => f.id).sort()).toEqual(['ps', 'txaudio']);
     expect(visible(l, 'vfo')).toBe(true);
     expect(visible(l, 'txaudio')).toBe(false);
@@ -57,10 +57,10 @@ describe('dock layout', () => {
     const d = defaults();
     const before = { ...d, sides: { ...d.sides, right: { ...d.sides.right, panels: d.sides.right.panels.filter((p) => p !== 'profile') } } };
     const l = normalize(JSON.parse(JSON.stringify(before)));
-    expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'profile', 'txmeters']);
+    expect(l.sides.right.panels.slice(0, 4)).toEqual(['key', 'drive', 'profile', 'txmeters']);
     expect(visible(l, 'profile')).toBe(true);
     // (the one it follows moved elsewhere: last on its side)
-    const moved = dock(before, 'key', 'left', 0);
+    const moved = dock(before, 'drive', 'left', 0);
     const m = normalize(JSON.parse(JSON.stringify(moved)));
     expect(m.sides.right.panels.at(-1)).toBe('profile');
     // (one first on its side there: first here too)
@@ -76,9 +76,9 @@ describe('dock layout', () => {
     l = dock(l, 'rxdsp', 'right', 0);
     expect(l.sides.right.panels[0]).toBe('rxdsp');
     expect(l.sides.left.panels).not.toContain('rxdsp');
-    // up into the top strip, between the mode and the drive
-    l = dock(l, 'txmeters', 'top', 2);
-    expect(l.sides.top.panels).toEqual(['vfo', 'mode', 'txmeters', 'drive']);
+    // up into the top strip, between the dial and the mode
+    l = dock(l, 'txmeters', 'top', 1);
+    expect(l.sides.top.panels).toEqual(['vfo', 'txmeters', 'mode']);
     expect(places(l)).toEqual(ALL);
   });
 
@@ -173,7 +173,8 @@ describe('dock layout', () => {
     expect(old.sides.left.panels).toContain('mode');
     // (a layout from before the top strip: the strip open, the panels new to it there)
     expect(old.sides.top.open).toBe(true);
-    expect(old.sides.top.panels).toEqual(['vfo', 'drive']);
+    expect(old.sides.top.panels).toEqual(['vfo']);
+    expect(old.sides.right.panels.slice(0, 2)).toEqual(['key', 'drive']);
     expect(old.sides.left.open).toBe(false);
     expect(old.sides.right.w).toBe(SIDE_MAX);
     expect(old.sides.left.w).toBe(defaults().sides.left.w);

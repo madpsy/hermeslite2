@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
-import { ReportingFields, UdpFields } from './Station';
+import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
 
 export interface Info {

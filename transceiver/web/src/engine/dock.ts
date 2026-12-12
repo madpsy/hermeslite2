@@ -63,13 +63,12 @@ export interface PanelDef {
   startHidden?: boolean;
 }
 
-/** Every panel there is, in their default order: across the top, what every over uses (the dial, the mode, the
- * drive); left, the receiver's processing; right, the key and the TX profile with the transmitter's meters and
+/** Every panel there is, in their default order: across the top, what every over uses (the dial, the mode); left,
+ * the receiver's processing; right, the key, the drive and the TX profile with the transmitter's meters and
  * settings. */
 export const PANELS: PanelDef[] = [
   { id: 'vfo', title: 'VFO', home: 'top' },
   { id: 'mode', title: 'Mode', home: 'top' },
-  { id: 'drive', title: 'Drive', home: 'top' },
   { id: 'meter', title: 'Meter', home: 'left' },
   { id: 'rxdsp', title: 'Receiver DSP', home: 'left' },
   { id: 'rxaudio', title: 'Receive audio', home: 'left' },
@@ -77,6 +76,7 @@ export const PANELS: PanelDef[] = [
   { id: 'rxfilter', title: 'RX filters', home: 'left' },
   { id: 'rxtone', title: 'Receive EQ and AGC', home: 'left', startHidden: true },
   { id: 'key', title: 'Keying', home: 'right' },
+  { id: 'drive', title: 'Drive', home: 'right' },
   { id: 'profile', title: 'TX profile', home: 'right' },
   { id: 'txmeters', title: 'TX meters', home: 'right' },
   { id: 'txstatus', title: 'TX status', home: 'right' },
