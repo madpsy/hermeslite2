@@ -1,6 +1,7 @@
 // /ws/tx: the transmitter's control (settings, PTT and its lease) and the mic audio (0x21 frames).
 
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
+import { CLOSED_BLOCKED } from './blocked';
 import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxHistoryPage, type TxHostMicState, type TxOver, type TxStatus } from './gen/control_pb';
 
 export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
@@ -82,9 +83,11 @@ export class TxSocket {
       else if (m.msg.case === 'txHostMicState') this.h.onHostMicState?.(m.msg.value);
       else if (m.msg.case === 'error') this.h.onError(m.msg.value.message, m.reqId);
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       this.h.onState(false);
       this.ws = null;
+      // (this address was blocked: /ws/rx, closed with it, sees to the page)
+      if (ev?.code === CLOSED_BLOCKED) this.stopped = true;
       // (the retry takes the session as it is then, and none is opened over one already there: after a server
       // restart /ws/rx's welcome brings a new session, and connects with it, while this retry may still be pending;
       // a retry holding the old one would put it back, and every hello after would be refused)

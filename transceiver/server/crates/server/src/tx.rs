@@ -88,8 +88,10 @@ pub async fn upgrade(
     if app.access.level(peer, &headers) < crate::access::Level::Full {
         return (axum::http::StatusCode::FORBIDDEN, "sign in to transmit").into_response();
     }
+    let who = crate::visitors::Visitor::of(peer, &headers);
     ws.protocols([wire::SUBPROTOCOL_TX]).on_upgrade(move |s| async move {
-        if let Err(e) = session(s, app).await {
+        let here = app.visitors.open(who, true);
+        if let Err(e) = session(s, app, &here).await {
             tracing::debug!("tx session ended: {e}");
         }
     })
@@ -622,12 +624,12 @@ impl Ps {
     }
 }
 
-async fn session(mut ws: WebSocket, app: Arc<App>) -> Result<(), axum::Error> {
+async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here) -> Result<(), axum::Error> {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let mut bound: Option<Bound> = None;
     let mut ps: Option<Ps> = None;
     let mut data = crate::data::DataSession::default();
-    let r = run(&mut ws, &app, client, &mut bound, &mut ps, &mut data).await;
+    let r = run(&mut ws, &app, here, client, &mut bound, &mut ps, &mut data).await;
     if let (Some(b), Some(mut p)) = (bound.as_ref(), ps.take()) {
         p.stop(&b.engine);
         b.engine.delete_receiver(p.id);
@@ -647,6 +649,9 @@ async fn session(mut ws: WebSocket, app: Arc<App>) -> Result<(), axum::Error> {
     }
 
     app.station.detach(client);
+    if here.is_blocked() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), ws.send(crate::visitors::closed())).await;
+    }
     r
 }
 
@@ -1167,6 +1172,7 @@ fn to_tx(bound: &Option<Bound>) -> Option<crate::hostaudio::ToTx> {
 async fn run(
     ws: &mut WebSocket,
     app: &Arc<App>,
+    here: &crate::visitors::Here,
     client: u64,
     bound: &mut Option<Bound>,
     ps: &mut Option<Ps>,
@@ -1175,7 +1181,12 @@ async fn run(
     // A program's own audio (TCI) for this transmitter, while this user's browser serves CAT.
     let (tci_tx, mut tci_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
     let mut routed: Option<String> = None;
-    let r = run_inner(ws, app, client, bound, ps, data, &tci_tx, &mut tci_rx, &mut routed).await;
+    // (blocked: at once, whatever it was doing, so a transmission ends now)
+    let r = tokio::select! {
+        biased;
+        _ = here.blocked() => Ok(()),
+        r = run_inner(ws, app, client, bound, ps, data, &tci_tx, &mut tci_rx, &mut routed) => r,
+    };
     if let Some(u) = routed {
         app.links.tx_audio_unroute(&u, &tci_tx);
     }

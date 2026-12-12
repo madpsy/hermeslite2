@@ -222,7 +222,21 @@ pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<So
         return refused();
     }
     let db = app.station.db().clone();
-    let list: Vec<_> = db.sessions().iter().map(|s| info_json(&app, s)).collect();
+    // (who's on each, to those with full access)
+    let here = if app.access.level(peer, &h) == Level::Full { app.visitors.connected() } else { vec![] };
+    let list: Vec<_> = db
+        .sessions()
+        .iter()
+        .map(|s| {
+            let mut v = info_json(&app, s);
+            v["connected"] = here
+                .iter()
+                .filter(|c| c.session_id == s.id)
+                .map(|c| serde_json::json!({ "ip": c.who.ip.to_string(), "country": c.who.country, "agent": c.who.agent, "tunnel": c.who.tunnel, "since_ms": c.since_ms }))
+                .collect();
+            v
+        })
+        .collect();
     Json(serde_json::json!({ "sessions": list })).into_response()
 }
 

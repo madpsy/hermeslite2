@@ -30,8 +30,10 @@ pub async fn upgrade(
     }
     let full = app.access.level(peer, &headers) == crate::access::Level::Full;
     let local = full && crate::access::is_local(peer, &headers);
+    let who = crate::visitors::Visitor::of(peer, &headers);
     ws.protocols([wire::SUBPROTOCOL_RX]).on_upgrade(move |s| async move {
-        if let Err(e) = session(s, app, full, local).await {
+        let here = app.visitors.open(who, full);
+        if let Err(e) = session(s, app, &here, full, local).await {
             tracing::debug!("rx session ended: {e}");
         }
     })
@@ -821,13 +823,24 @@ async fn send_radio_state(ws: &mut WebSocket, b: &Bound) -> Result<(), axum::Err
 }
 
 /// `full`: may change radios' settings; `local`: on this machine (may set the remote-access password).
-async fn session(mut ws: WebSocket, app: Arc<App>, full: bool, local: bool) -> Result<(), axum::Error> {
+async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here, full: bool, local: bool) -> Result<(), axum::Error> {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let mut views: BTreeMap<u32, View> = BTreeMap::new();
     let mut bound: Option<Bound> = None;
     let mut rxs: BTreeMap<u32, Rx> = BTreeMap::new();
     // However the session ends (an error included), its views go and the station hears the client has gone.
-    let r = run(&mut ws, &app, client, full, local, &mut views, &mut bound, &mut rxs).await;
+    let r = tokio::select! {
+        r = run(&mut ws, &app, here, client, full, local, &mut views, &mut bound, &mut rxs) => r,
+        // (blocked, and still here: held up by a page that takes nothing. A radio it was taking meanwhile is let go)
+        _ = here.blocked_for(Duration::from_secs(3)) => {
+            let app = app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                app.station.detach(client);
+            });
+            Ok(())
+        }
+    };
     unbind(&mut bound, &mut views, &mut rxs);
     app.station.detach(client);
     app.links.gone(client);
@@ -874,6 +887,7 @@ fn cat_bind(
 async fn run(
     ws: &mut WebSocket,
     app: &Arc<App>,
+    here: &crate::visitors::Here,
     client: u64,
     full: bool,
     local: bool,
@@ -894,6 +908,7 @@ async fn run(
     let mut bind_epoch = 0u32;
     let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     let mut stopping = app.stopping.clone();
+    let mut blocked = std::pin::pin!(here.blocked());
     let mut events = app.station.subscribe();
     // CAT commands for this browser, while it serves CAT; its radio's CAT and TCI (each radio has its own), their
     // states as they change; its CAT state as it last said (passed to a radio taken after).
@@ -965,6 +980,7 @@ async fn run(
                             ws.send(msg(0, m)).await?;
                         }
                         ws.send(msg(0, S::SnapshotEnd(pb::SnapshotEnd {}))).await?;
+                        here.runs(saved_id.as_deref().unwrap_or(""), saved.as_ref().map_or("", |s| s.name.as_str()));
                         user = Some(name);
                     }
                     _ if user.is_none() => {}
@@ -1573,6 +1589,10 @@ async fn run(
                     }
                     Err(_) => break Ok(()),
                 }
+            }
+            _ = &mut blocked => {
+                let _ = ws.send(crate::visitors::closed()).await;
+                break Ok(());
             }
             _ = stopping.changed() => {
                 let _ = ws.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1001, reason: "server stopping".into() }))).await;

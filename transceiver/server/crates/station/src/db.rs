@@ -7,6 +7,7 @@
 //! - `sessions` and `session_kv`: the saved sessions: each one everything a page remembers (its layout, receivers,
 //!   profiles, memories, ...), chosen when a page loads. The browser keeps nothing.
 //! - `transcripts`: what speech-to-text wrote, saved from its window (transcripts.rs).
+//! - `visits` and `blocks`: who has used the pages, and the addresses kept out (visits.rs).
 //! - `blobs`: a session's larger things (voice keyer messages, recordings).
 
 use parking_lot::Mutex;
@@ -158,6 +159,7 @@ impl Db {
         .map_err(|e| e.to_string())?;
         // (columns added since: to a database made before them)
         Self::add_column(c, "qso_log", "sync", "TEXT NOT NULL DEFAULT '{}'")?;
+        Self::visits_schema(c).map_err(|e| e.to_string())?;
         crate::upload::migrate_accounts(c).map_err(|e| e.to_string())
     }
 

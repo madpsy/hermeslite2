@@ -715,25 +715,13 @@ mod sys {
     }
 }
 
-/// What a visitor may ask for before signing in: the page itself, and what it signs in with.
-fn open_to_all(path: &str) -> bool {
-    matches!(path, "/api/info" | "/api/login" | "/api/logout") || !(path.starts_with("/api") || path.starts_with("/ws"))
-}
-
-/// Over the visitors' port: every request marked as theirs, whatever it says of itself, and one for anything but the
-/// page refused here until they've signed in, before any of it is read.
-pub async fn mark(
-    axum::extract::State(app): axum::extract::State<Arc<crate::App>>,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    mut r: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
+/// Over the visitors' port: every request marked as theirs, whatever it says of itself (`visitors::guard`, after this,
+/// lets nothing but the page through before they've signed in).
+pub async fn mark(mut r: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     r.headers_mut().insert(crate::access::TUNNEL, axum::http::HeaderValue::from_static("1"));
+    r.extensions_mut().insert(crate::visitors::ByTunnel);
     // (the browser's end of it is https)
     r.extensions_mut().insert(crate::access::Secure);
-    if !open_to_all(r.uri().path()) && app.access.level(peer, r.headers()) < crate::access::Level::Full {
-        return axum::response::IntoResponse::into_response((axum::http::StatusCode::FORBIDDEN, "sign in to use this server"));
-    }
     next.run(r).await
 }
 
@@ -849,16 +837,6 @@ mod tests {
         }
         assert!(read("t INF |  https://a-b.trycloudflare.com  |").0.is_empty(), "no box");
         assert!(read("t ERR Error unmarshaling QuickTunnel response: error code: 1015 status_code=\"429 Too Many Requests\"").1);
-    }
-
-    #[test]
-    fn before_signing_in_only_the_page() {
-        for p in ["/", "/assets/index-x.js", "/api/info", "/api/login", "/api/logout"] {
-            assert!(open_to_all(p), "{p}");
-        }
-        for p in ["/api/sessions", "/api/info/", "/api/infox", "/api", "/api/log/import", "/ws/rx", "/ws/tx", "/api/tunnel"] {
-            assert!(!open_to_all(p), "{p}");
-        }
     }
 
     #[test]

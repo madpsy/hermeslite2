@@ -29,6 +29,7 @@ mod browser;
 mod fetch;
 mod tls;
 mod tunnel;
+mod visitors;
 mod iqrx;
 mod web;
 mod whisper;
@@ -139,9 +140,10 @@ pub struct App {
     pub whisper: Arc<whisper::Whisper>,
     /// This computer's own figures (processor, memory, network, load, disks).
     pub host: Arc<host::Host>,
-    /// The way in from the internet, if it's on, and the passwords tried through it (one at a time).
+    /// The way in from the internet, if it's on.
     pub tunnel: Arc<tunnel::Tunnel>,
-    pub tries: access::Tries,
+    /// Who uses the pages, who's blocked; and the passwords tried from outside, one at a time.
+    pub visitors: Arc<visitors::Visitors>,
     pub trying: tokio::sync::Mutex<()>,
 }
 
@@ -223,7 +225,25 @@ async fn main() -> anyhow_free::Result {
     let whisper = Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
     let host = host::Host::start(station.db().dir().unwrap_or_else(std::env::temp_dir));
     let tunnel = tunnel::Tunnel::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("tunnel"), station.db().clone());
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, tries: Default::default(), trying: Default::default() });
+    let visitors = visitors::Visitors::new(station.db().clone());
+    {
+        let v = Arc::downgrade(&visitors);
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
+            for n in 0u32.. {
+                t.tick().await;
+                let Some(v) = v.upgrade() else { return };
+                let _ = tokio::task::spawn_blocking(move || {
+                    v.tick();
+                    if n.is_multiple_of(60) {
+                        v.trim();
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
@@ -248,6 +268,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/info", get(info))
         .route("/api/host", get(host::history))
         .route("/api/tunnel", get(tunnel::api::get).put(tunnel::api::put))
+        .route("/api/access", get(visitors::api::get).put(visitors::api::put))
         .route("/api/tx/response", get(tx::response_api))
         .route("/api/audio/host", get(hostaudio::api::list))
         .route("/api/firmware", get(firmware::api::get))
@@ -309,6 +330,7 @@ async fn main() -> anyhow_free::Result {
         }
     }
     .layer(axum::middleware::from_fn(web::isolated))
+    .layer(axum::middleware::from_fn_with_state(app.clone(), visitors::guard))
     .with_state(app.clone());
     // (each message goes as it's written: a small one, a meter reading or a bit of audio, isn't held for the page's
     // acknowledgement of the one before)
@@ -323,7 +345,7 @@ async fn main() -> anyhow_free::Result {
         let l = l.tap_io(|s| {
             let _ = s.set_nodelay(true);
         });
-        let router = router.clone().layer(axum::middleware::from_fn_with_state(app.clone(), tunnel::mark));
+        let router = router.clone().layer(axum::middleware::from_fn(tunnel::mark));
         let mut stop = app.stopping.clone();
         tokio::spawn(async move {
             let _ = axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>())
@@ -424,31 +446,36 @@ async fn pskreporter(
     spots::pskreporter(State(app), q).await
 }
 
-/// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing).
-async fn login(State(app): State<Arc<App>>, secure: Option<axum::Extension<access::Secure>>, h: HeaderMap, body: String) -> Response {
+/// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing), or 429 after too many wrong
+/// ones from an address, with how long it waits (`Retry-After`, s).
+async fn login(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    secure: Option<axum::Extension<access::Secure>>,
+    h: HeaderMap,
+    body: String,
+) -> Response {
     if !access::same_origin(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !app.access.has_token() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let token = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("token")?.as_str().map(str::to_owned)).unwrap_or_default();
-    // From the internet: one at a time, and an address that keeps getting it wrong waits.
-    let from = access::through_tunnel(&h).then(|| access::Tries::who(&h));
-    let _one = match from {
-        Some(_) => Some(app.trying.lock().await),
-        None => None,
-    };
-    if from.is_some_and(|w| !app.tries.may(w, std::time::Instant::now())) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    let id = app.access.login(&token);
-    if let Some(w) = from {
-        app.tries.tried(w, id.is_some(), std::time::Instant::now());
-    }
-    match id {
-        Some(id) => ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT).into_response(),
-        None => {
-            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
-            StatusCode::UNAUTHORIZED.into_response()
+    let who = visitors::Visitor::of(peer, &h);
+    let mut id = None;
+    let tried = visitors::attempt(&app, &who, || {
+        id = app.access.login(&token);
+        id.is_some()
+    })
+    .await;
+    match (tried, id) {
+        (visitors::Tried::Wait(s), _) => visitors::wait(s),
+        (_, Some(id)) => {
+            app.visitors.signed_in(&who);
+            ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT).into_response()
         }
+        _ => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 

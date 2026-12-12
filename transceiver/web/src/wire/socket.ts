@@ -9,6 +9,7 @@ import {
 } from './gen/control_pb';
 import { LineDecoder, parseHeader, type LineHeader } from './spectrum';
 import { kv } from '../engine/kv';
+import { askBlocked, blocked, CLOSED_BLOCKED } from './blocked';
 
 export const SUBPROTOCOL_RX = 'hl2trx.rx.v1';
 const TYPE_CONTROL = 0x01;
@@ -62,7 +63,9 @@ export class RxSocket {
     const ws = new WebSocket(`${proto}//${location.host}/ws/rx`, [SUBPROTOCOL_RX]);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       this.retry = 500;
       this.decoders.clear();
       this.h.onState(true);
@@ -78,9 +81,14 @@ export class RxSocket {
       } as ClientMsg);
     };
     ws.onmessage = (ev) => this.receive(ev.data as ArrayBuffer);
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       this.h.onState(false);
       this.ws = null;
+      if (ev.code === CLOSED_BLOCKED) {
+        this.stopped = true;
+        return blocked();
+      }
+      if (!opened && !this.stopped) askBlocked();
       if (!this.stopped) {
         setTimeout(() => !this.stopped && this.connect(), this.retry);
         this.retry = Math.min(this.retry * 2, 5000);

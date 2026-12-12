@@ -7,6 +7,8 @@
 import { useEffect, useState } from 'react';
 import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
+import { address, browser, tooMany, where, type Connected } from '../engine/visitors';
+import { AccessLog } from './AccessLog';
 import { Internet } from './Internet';
 import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
@@ -30,6 +32,8 @@ interface Listed {
   station: { call: string; locator: string };
   /** Its spots to PSK Reporter and WSPRnet (both on unless turned off). */
   reporting?: { psk: boolean; wsprnet: boolean };
+  /** Who's on it now (not told to a page that may only listen). */
+  connected?: Connected[];
   /** Its WSJT-X UDP broadcasting (off unless turned on). */
   wsjtx_udp?: unknown;
 }
@@ -118,7 +122,7 @@ export function Start({ onStart }: { onStart: (s: Saved, data: Record<string, st
     );
   if (!info) return null;
   if (info.access === 'none') return <SignIn onIn={() => void ask()} />;
-  return <Sessions onStart={(s, d) => onStart(s, d, info)} />;
+  return <Sessions full={info.access === 'full'} onStart={(s, d) => onStart(s, d, info)} />;
 }
 
 function SignIn({ onIn }: { onIn: () => void }) {
@@ -135,7 +139,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
           fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })
             .then((r) => {
               if (r.ok) onIn();
-              else setError(r.status === 401 ? 'That isn’t this server’s password.' : r.status === 429 ? 'Too many wrong passwords: wait a minute, then try again.' : `The server refused (${r.status}).`);
+              else setError(r.status === 401 ? 'That isn’t this server’s password.' : r.status === 429 ? tooMany(r.headers.get('retry-after')) : `The server refused (${r.status}).`);
             })
             .catch((e: unknown) => setError(String(e)))
             .finally(() => setBusy(false));
@@ -157,7 +161,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
   );
 }
 
-function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string>) => void }) {
+function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: Record<string, string>) => void }) {
   const [list, setList] = useState<Listed[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -180,6 +184,7 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
     udpError?: string;
   } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [log, setLog] = useState(false);
 
   const refresh = () =>
     api<{ sessions: Listed[] }>('/api/sessions')
@@ -214,6 +219,22 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
     else void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // (who's on each, kept right while it's looked at; refused altogether: signed out or blocked, which loading says)
+  const shown = list !== null && !busy && !log;
+  useEffect(() => {
+    if (!shown) return;
+    const t = window.setInterval(() => {
+      void fetch('/api/sessions', { cache: 'no-store' }).then(
+        async (r) => {
+          if (r.ok) setList(((await r.json()) as { sessions: Listed[] }).sessions);
+          else if (r.status === 403) location.reload();
+        },
+        () => {}, // (away for a moment)
+      );
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [shown]);
 
   const create = async (copy?: Listed) => {
     setBusy(true);
@@ -279,11 +300,27 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
   }, [deleting]);
 
   if (!list && !error) return null;
+  if (log)
+    return (
+      <AccessLog
+        onClose={() => {
+          setLog(false);
+          void refresh();
+        }}
+      />
+    );
   return (
     <div className="sessions">
       <div className="sessions-card">
         <header>
-          <h1>hl2trx</h1>
+          <div className="access-head">
+            <h1>hl2trx</h1>
+            {full && (
+              <button className="btn" onClick={() => setLog(true)} title="Who has used this server and from where; block an address">
+                Access log
+              </button>
+            )}
+          </div>
           <p>Choose a session. Each one keeps everything the page remembers on the server: its layout, receivers, profiles and memories. Open the same one in another browser and it looks the same, on the same radio.</p>
         </header>
         {list && list.length > 0 && (
@@ -334,9 +371,14 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                             <span className="sessions-dot" /> on {s.radio} now{s.clients > 1 ? ` · ${s.clients} pages` : ''}
                           </>
                         ) : (
-                          `used ${ago(s.used_ms)}`
+                          s.connected?.length ? 'open now' : `used ${ago(s.used_ms)}`
                         )}
                       </span>
+                      {s.connected?.map((c, i) => (
+                        <span key={i} className="sessions-who" title={`Connected since ${new Date(c.since_ms).toLocaleString()}\n${c.agent}`}>
+                          <b>{address(c.ip)}</b> {[where(c), browser(c.agent)].filter(Boolean).join(' · ')}
+                        </span>
+                      ))}
                     </button>
                     <span className="sessions-tools">
                       <button

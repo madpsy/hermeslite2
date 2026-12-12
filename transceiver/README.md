@@ -116,13 +116,23 @@ and stays as it was left when the server restarts. The link is shown there and o
 one each time the link or the server starts.
 
 - It needs the remote-access password, and through it nothing is given without signing in, listening included. After
-  five wrong passwords an address waits a minute. Choose a good one: whoever has it can transmit.
+  five wrong passwords an address can't sign in for five minutes. Choose a good one: whoever has it can transmit.
 - Turned off from a page that came through the link, it cuts that page off (it asks first), and it can be turned on
   again only from the server's own computer or network.
 - The first time, the server downloads Cloudflare's program, cloudflared (20 to 55 MB, from its releases on GitHub,
   checked against the SHA-256 in this build), and keeps it in `tunnel/` beside the database. On a computer that can't
   download it, put `cloudflared` beside the server.
 - The traffic goes through Cloudflare, under its terms; its free tunnels come with no promise of staying up.
+
+### Who's connected
+
+Each session in the list shows who is on it now, by address and browser. **Access log**, at the top of that list, has the
+visits of the last 90 days (a row a visit, not a request), sign-ins and wrong passwords included, to pages with full
+access. From there an address can be blocked: it's disconnected at once (a transmission of its ends) and gets nothing
+from the server until it's unblocked. This computer and private networks can't be blocked, nor can the address you're
+connected from. Five wrong passwords block an address from signing in for five minutes; pages already signed in there
+carry on. An IPv6 address counts as its whole /64 network. The CAT, TCI and HPSDR ports have no sign-in and aren't
+covered.
 
 ## Programs: CAT and TCI
 

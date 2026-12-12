@@ -7,8 +7,8 @@
 
 use axum::http::{HeaderMap, header};
 use parking_lot::Mutex;
-use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 pub const COOKIE: &str = "hl2trx_session";
@@ -18,7 +18,7 @@ const SECURE_COOKIE: &str = "__Host-hl2trx_session";
 const SESSION_LIFE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// On every request that came through the Cloudflare tunnel (`tunnel::mark`: put there by the server, on a port only the
-/// tunnel uses). One that says so of itself elsewhere only gives up being local.
+/// tunnel uses, and taken off any that brings its own elsewhere: `visitors::guard`).
 pub const TUNNEL: &str = "x-hl2trx-tunnel";
 
 pub fn through_tunnel(h: &HeaderMap) -> bool {
@@ -27,41 +27,6 @@ pub fn through_tunnel(h: &HeaderMap) -> bool {
 
 /// The shortest password taken.
 pub const MIN_PASSWORD: usize = 8;
-
-/// Passwords tried through the tunnel: after a few wrong ones, an address waits before the next.
-#[derive(Default)]
-pub struct Tries(Mutex<HashMap<std::net::IpAddr, (u32, Instant)>>);
-
-const TRIES: u32 = 5;
-const TRIES_WAIT: Duration = Duration::from_secs(60);
-const TRIES_FORGET: Duration = Duration::from_secs(15 * 60);
-
-impl Tries {
-    /// Whose try it is: the visitor's address, as Cloudflare gives it (an IPv6 one's network: a home has all of one).
-    pub fn who(h: &HeaderMap) -> std::net::IpAddr {
-        match h.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()) {
-            Some(std::net::IpAddr::V6(a)) => std::net::Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
-            Some(a) => a,
-            None => std::net::Ipv4Addr::UNSPECIFIED.into(),
-        }
-    }
-
-    pub fn may(&self, who: std::net::IpAddr, now: Instant) -> bool {
-        let mut t = self.0.lock();
-        t.retain(|_, (_, at)| now.duration_since(*at) < TRIES_FORGET);
-        t.get(&who).is_none_or(|(n, at)| *n < TRIES || now.duration_since(*at) >= TRIES_WAIT)
-    }
-
-    pub fn tried(&self, who: std::net::IpAddr, right: bool, now: Instant) {
-        let mut t = self.0.lock();
-        if right {
-            t.remove(&who);
-        } else {
-            let e = t.entry(who).or_insert((0, now));
-            *e = (e.0 + 1, now);
-        }
-    }
-}
 
 /// On a request that came over https.
 #[derive(Clone, Copy, Debug)]
@@ -77,11 +42,17 @@ pub enum Level {
     Full,
 }
 
+/// A browser signed in: until when, and the addresses it has been used from.
+struct SignIn {
+    until: Instant,
+    from: HashSet<IpAddr>,
+}
+
 pub struct Access {
     token: Mutex<Option<String>>,
     /// Given on the command line (or in the environment): not changed from the pages.
     fixed: bool,
-    sessions: Mutex<HashMap<String, Instant>>,
+    sessions: Mutex<HashMap<String, SignIn>>,
 }
 
 impl Access {
@@ -112,22 +83,42 @@ impl Access {
         if !same_origin(h) {
             return Level::None;
         }
-        if is_local(peer, h) || self.signed_in(h) {
+        if is_local(peer, h) || self.signed_in(peer, h) {
             return Level::Full;
         }
         // (from the internet nobody even listens without the password)
         if self.has_token() || through_tunnel(h) { Level::None } else { Level::Listen }
     }
 
-    fn signed_in(&self, h: &HeaderMap) -> bool {
-        let Some(t) = self.token.lock().clone() else { return false };
-        if let Some(b) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
-            return eq_ct(b.trim().as_bytes(), t.as_bytes());
+    fn signed_in(&self, peer: SocketAddr, h: &HeaderMap) -> bool {
+        if !self.has_token() {
+            return false;
+        }
+        if bearer(h).is_some() {
+            return self.bearer_right(h);
         }
         let mut s = self.sessions.lock();
         let now = Instant::now();
-        s.retain(|_, until| *until > now);
-        [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)).any(|id| s.contains_key(id))
+        s.retain(|_, i| i.until > now);
+        let Some(id) = [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)).find(|id| s.contains_key(*id)) else { return false };
+        if let Some(i) = s.get_mut(id).filter(|i| i.from.len() < 64) {
+            i.from.insert(crate::visitors::net(crate::visitors::Visitor::of(peer, h).ip));
+        }
+        true
+    }
+
+    /// The password sent with the request is right.
+    pub fn bearer_right(&self, h: &HeaderMap) -> bool {
+        match (bearer(h), self.token.lock().as_deref()) {
+            (Some(b), Some(t)) => eq_ct(b.as_bytes(), t.as_bytes()),
+            _ => false,
+        }
+    }
+
+    /// Every sign-in used from this address (`visitors::net`) ends, but the one `h` is of.
+    pub fn forget(&self, net: IpAddr, h: &HeaderMap) {
+        let own = [SECURE_COOKIE, COOKIE].map(|c| cookie(h, c));
+        self.sessions.lock().retain(|id, i| !i.from.contains(&net) || own.contains(&Some(id.as_str())));
     }
 
     /// A sign-in: a new session id when the token is right.
@@ -139,7 +130,7 @@ impl Access {
         let mut b = [0u8; 32];
         getrandom::fill(&mut b).ok()?;
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        self.sessions.lock().insert(id.clone(), Instant::now() + SESSION_LIFE);
+        self.sessions.lock().insert(id.clone(), SignIn { until: Instant::now() + SESSION_LIFE, from: HashSet::new() });
         Some(id)
     }
 
@@ -197,6 +188,11 @@ pub fn same_origin(h: &HeaderMap) -> bool {
     let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
     let o = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).unwrap_or("");
     o.eq_ignore_ascii_case(host)
+}
+
+/// The password a request brings (`Authorization: Bearer`).
+pub fn bearer(h: &HeaderMap) -> Option<&str> {
+    h.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(str::trim)
 }
 
 fn cookie<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -314,22 +310,20 @@ mod tests {
         }
     }
 
+    /// A blocked address takes the sign-ins used from it along, but never the one who blocked it.
     #[test]
-    fn wrong_passwords_are_slowed_by_address() {
-        let t = Tries::default();
-        let (a, b) = (Tries::who(&hm(&[("cf-connecting-ip", "203.0.113.9")])), Tries::who(&hm(&[("cf-connecting-ip", "2001:db8:1:2:3:4:5:6")])));
-        assert_eq!(b, Tries::who(&hm(&[("cf-connecting-ip", "2001:db8:1:2::9")])));
-        let now = Instant::now();
-        for _ in 0..TRIES {
-            assert!(t.may(a, now));
-            t.tried(a, false, now);
+    fn a_blocked_addresss_sign_ins_end() {
+        let a = Access::new(Some("s3cret".into()), false);
+        let with = |id: &str, ip: &str| hm(&[(TUNNEL, "1"), ("cf-connecting-ip", ip), ("cookie", &format!("{SECURE_COOKIE}={id}"))]);
+        let peer = LOCAL.parse().unwrap();
+        let (bad, own, other) = (a.login("s3cret").unwrap(), a.login("s3cret").unwrap(), a.login("s3cret").unwrap());
+        for (id, ip) in [(&bad, "203.0.113.9"), (&own, "203.0.113.9"), (&own, "198.51.100.7"), (&other, "198.51.100.7")] {
+            assert_eq!(a.level(peer, &with(id, ip)), Level::Full);
         }
-        assert!(!t.may(a, now) && t.may(b, now));
-        assert!(t.may(a, now + TRIES_WAIT));
-        t.tried(a, false, now + TRIES_WAIT);
-        assert!(!t.may(a, now + TRIES_WAIT + Duration::from_secs(1)), "one wrong one more: waits again");
-        t.tried(a, true, now + TRIES_WAIT * 2);
-        assert!(t.may(a, now + TRIES_WAIT * 2));
+        a.forget("203.0.113.9".parse().unwrap(), &with(&own, "198.51.100.7"));
+        assert_eq!(a.level(peer, &with(&bad, "192.0.2.1")), Level::None);
+        assert_eq!(a.level(peer, &with(&own, "198.51.100.7")), Level::Full);
+        assert_eq!(a.level(peer, &with(&other, "198.51.100.7")), Level::Full);
     }
 
     #[test]
