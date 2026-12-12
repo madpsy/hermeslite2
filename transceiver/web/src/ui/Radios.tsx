@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { TopClock } from './Clock';
 import { QrzAccount } from './Qrz';
 import { Gateware } from './Gateware';
 import * as FW from '../engine/firmware';
@@ -1083,16 +1084,12 @@ export function RadioChip() {
   const r = radios.find((x) => x.radioId === bound);
   return (
     <div className="radio-group">
-      <button className="radio-chip" title="Radios: choose one, its settings, and the password for other computers (Remote access)" onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
+      <button className="radio-chip" title={`${r ? `${r.name}: ${r.address}, gateware ${r.gateware}\n` : ''}Radios: choose one, its settings, and the password for other computers (Remote access)`} onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
         <span className={`dot ${connected && status?.streaming ? 'on' : ''}`} aria-hidden />
         <span className="top-name">{r?.name ?? 'No radio'}</span>
-        {r && (
-          <span className="top-meta">
-            {r.address} · gateware {r.gateware}
-            {status?.receiveOnly ? ' · receive only' : ''}
-          </span>
-        )}
+        {r && status?.receiveOnly && <span className="top-meta">receive only</span>}
       </button>
+      <TopClock />
       <StationChip />
     </div>
   );

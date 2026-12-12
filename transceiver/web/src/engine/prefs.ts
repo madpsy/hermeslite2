@@ -5,6 +5,7 @@
 //
 // (Settings that are larger structures keep their own module and tests: see persist.test.ts's list.)
 
+import { CLOCKS, type ClockShown } from './clock';
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
 import { cleanWin, type WinGeom } from './panes';
@@ -67,6 +68,8 @@ export const PREFS = {
   // What the VFO's bar meter reads (a click on it steps on): S-units, dBFS at the ADC, or SNR
   rxFilterView: p('hl2trx.rxFilterView', 'wide' as 'wide' | 'band', oneOf('wide', 'band'), 'band'),
   barMeter: p('hl2trx.barMeter', 's' as 's' | 'dbfs' | 'snr', oneOf('s', 'dbfs', 'snr'), 'snr'),
+  // The top bar's clock: UTC, the server's time, the browser's, or two of them (a click on it steps on)
+  clock: p<ClockShown>('hl2trx.clock', 'utc', oneOf(...CLOCKS), 'server+browser'),
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
   // The meter panel's needle meter: peak hold, speed, face, what it reads on transmit, the VFO's bar kept
   smeter: p<MeterOpts>('hl2trx.smeter', METER_DEFAULTS, cleanOpts, { peak: false, speed: 'slow', face: 'lamp', tx: 'swr', vfoBar: false }),

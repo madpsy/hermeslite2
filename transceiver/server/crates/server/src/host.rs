@@ -25,6 +25,14 @@ const DISKS_STALE: Duration = Duration::from_secs(300);
 /// The history's paces: a point every so many seconds, and how many are kept.
 const PACES: [(i64, usize); 3] = [(1, 600), (10, 360), (120, 720)];
 
+/// This computer's time zone by its name ("Europe/London"), as a browser takes it: TZ's, where that names one, else the
+/// system's. "": not known.
+pub fn time_zone() -> String {
+    let named = |z: &str| !z.is_empty() && z.len() < 64 && !z.starts_with('/') && z.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b));
+    let tz = std::env::var("TZ").ok().map(|z| z.trim_start_matches(':').to_string()).filter(|z| named(z) && (z.contains('/') || z == "UTC"));
+    tz.or_else(|| iana_time_zone::get_timezone().ok().filter(|z| named(z))).unwrap_or_default()
+}
+
 /// One point of the history (NaN: not known).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Point {
@@ -464,6 +472,12 @@ mod tests {
 
     fn at(t_ms: i64, cpu: f64) -> Point {
         Point { t_ms, cpu, cpu_max: cpu, own: 5.0, rx: cpu * 1e6, rx_max: cpu * 1e6, tx: 0.0, tx_max: 0.0, mem: f64::NAN, load: 1.0, disk: cpu }
+    }
+
+    #[test]
+    fn the_time_zone_is_a_name_or_nothing() {
+        let z = time_zone();
+        assert!(z.is_empty() || z == "UTC" || z.contains('/') || z.bytes().all(|b| b.is_ascii_alphanumeric()), "{z}");
     }
 
     #[test]

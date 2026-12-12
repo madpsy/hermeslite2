@@ -961,6 +961,7 @@ async fn run(
                             tick_hz: 76_800_000,
                             lease_ms: 600,
                             renew_ms: 100,
+                            time_zone: crate::host::time_zone(),
                         }))).await?;
                         ws.send(msg(0, S::ServerStatus(pb::ServerStatus {
                             setup: pb::SetupState::Ready as i32,

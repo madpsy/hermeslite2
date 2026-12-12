@@ -222,6 +222,7 @@ message Welcome {
   uint64 tick_hz = 9;
   uint32 lease_ms = 10;
   uint32 renew_ms = 11;
+  string time_zone = 12;                 // the server computer's ("Europe/London"; "": not known)
 }
 
 message Ping { double client_ms = 1; }

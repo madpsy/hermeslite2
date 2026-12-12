@@ -38,7 +38,7 @@ export function StationChip() {
         {st.call ? (
           <>
             <span className="top-name">{st.call}</span>
-            {st.locator && <span className="top-meta">{st.locator}</span>}
+            {st.locator && <span className="top-meta top-loc">{st.locator}</span>}
             {antenna && (
               <span className="top-meta top-ant" title={`The radio's antenna: ${antenna}`}>
                 {antenna}

@@ -3,6 +3,9 @@ import { LookupButton } from './Qrz';
 import { LogButton } from './Logbook';
 import { PanelsMenu } from './Dock';
 import { RadioChip } from './Radios';
+import { useTopFit } from './topfit';
+import { useStation } from '../engine/station';
+import { useRef } from 'react';
 import { SpotsButton } from './Spots';
 import type { Geometry } from '../engine/panadapter';
 import { BAND_HI, BAND_LO } from '../engine/panadapter';
@@ -51,8 +54,15 @@ export function TopBar({
   const onIf = (hz: number) => !!xvtr && xvtrctl.offsetAt(hz) !== 0;
   const hereOf = (lo: number, hi: number) => rxs.filter((r) => !onIf(r.hz) && r.hz >= lo && r.hz <= hi).map((r) => r.letter);
   const xvHere = rxs.filter((r) => onIf(r.hz)).map((r) => r.letter);
+  // (what's in the bar, as far as its width goes)
+  const bar = useRef<HTMLElement>(null);
+  const radio = useStore((s) => s.radios.find((r) => r.radioId === s.bound));
+  const receiveOnly = useStore((s) => !!s.status?.receiveOnly);
+  const clock = useStore((s) => s.clock);
+  const st = useStation();
+  useTopFit(bar, [radio?.name, radio?.antenna, receiveOnly, clock, st.call, st.locator, ...plan.bands.map((b) => b.name), ...xvtrs.map((x) => x.name)].join('\n'));
   return (
-    <header className="top">
+    <header className="top" ref={bar}>
       <RadioChip />
       <nav className="bands" aria-label="Bands">
         <button title="Another pane as this one, with a receiver of its own: the band buttons and the dial then move it (shift-click a band for a pane without one)" aria-label="New pane and receiver" onClick={() => onAdd(focusedGeom())}>

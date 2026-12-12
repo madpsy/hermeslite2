@@ -1,3 +1,4 @@
+import { serverClock } from './Clock';
 import { DockSide, edit as dockEdit, FloatLayer, PanelWindows, useDock, Workspace } from './Dock';
 import { InWindow } from './InWindow';
 import * as windows from '../engine/windows';
@@ -827,6 +828,7 @@ export function App() {
         switch (msg.case) {
           case 'pong':
             latency.pong(msg.value.clientMs, performance.now());
+            serverClock.pong(performance.now() - msg.value.clientMs, Number(msg.value.serverUtcNs / 1000n) / 1000, Date.now());
             break;
           case 'welcome':
             set({ welcome: msg.value, error: null, bound: null });
