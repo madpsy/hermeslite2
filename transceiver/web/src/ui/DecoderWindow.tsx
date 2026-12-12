@@ -4,6 +4,7 @@
 
 import * as qrz from '../engine/qrz';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { NO_PACE, paceText } from '../engine/pace';
 import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
@@ -39,7 +40,7 @@ function keyName(e: KeyboardEvent): string {
   return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + base;
 }
 
-const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: null, behind: 0, stamped: false };
+const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
 const noSub = () => () => {};
 const noGet = () => NONE;
 
@@ -148,6 +149,7 @@ function FtWindow({ rx }: { rx: number }) {
   if (p?.nr?.enabled) warn.push('NR on');
   const onDial = D.onDial(mode, dial);
   const P = D.PERIOD_MS[mode];
+  const slow = paceText(st.pace, name, P, spec?.opts.depth ?? 1);
   const frac = ((now % P) + P) % P / P;
 
   let status: string;
@@ -220,12 +222,16 @@ function FtWindow({ rx }: { rx: number }) {
           </button>
         </div>
       )}
+      {slow && (
+        <div className="dec-warn" role="status">
+          <span>{slow}</span>
+        </div>
+      )}
       <div className="dec-status">
         <div className="dec-prog" title={`${name} period: ${Math.floor((frac * P) / 1000)} of ${P / 1000} s`}>
           <div style={{ width: `${frac * 100}%` }} />
         </div>
         <span className={st.status === 'error' ? 'dec-err' : ''}>{status}</span>
-        {st.behind > 0 && <span className="dec-err" title="Periods skipped: the decoder couldn't keep up (try a lower depth)">{st.behind} behind</span>}
         {!st.stamped && st.last && <span className="dec-err" title="The server didn't time the audio: periods are cut by this browser's clock (DT may be off)">browser clock</span>}
       </div>
       {q && <FtWaterfall rx={rx} inst={inst} q={q} mode={mode} />}

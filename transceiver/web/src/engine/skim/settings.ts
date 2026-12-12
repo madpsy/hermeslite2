@@ -1,0 +1,105 @@
+// What the skimmer is set to: kept with the session, on or off too (a reload carries on).
+
+import { BANDS, MODES, modesOn, type SkimMode } from './modes';
+
+export interface SkimBandSet {
+  band: string;
+  modes: SkimMode[];
+}
+
+export interface SkimSettings {
+  on: boolean;
+  /** Every band, in order of priority (the last give up their DDCs first), with the modes ticked. */
+  bands: SkimBandSet[];
+  depth: Record<SkimMode, number>;
+  psk: boolean;
+  wsprnet: boolean;
+  /** Its bands count in the automatic receive filters' choice. */
+  openFilters: boolean;
+  /** Decoding threads; 0: by the computer's. */
+  threads: number;
+}
+
+export const KEY = 'hl2trx.skimmer';
+/** More threads than this do nothing for it (28 channels at most). */
+export const MAX_THREADS = 12;
+
+export function defaults(): SkimSettings {
+  const first = ['40', '30', '20', '17', '15', '10'];
+  return {
+    on: false,
+    bands: BANDS.map((band) => ({ band, modes: first.includes(band) ? modesOn(band) : [] })),
+    depth: Object.fromEntries(MODES.map((m) => [m.id, m.depth])) as Record<SkimMode, number>,
+    psk: true,
+    wsprnet: true,
+    openFilters: true,
+    threads: 0,
+  };
+}
+
+/** As kept, made sane: every band once, only the modes it has, in the table's order. */
+export function clean(v: unknown): SkimSettings {
+  const d = defaults();
+  const o = (v && typeof v === 'object' ? v : {}) as Partial<Record<keyof SkimSettings, unknown>>;
+  const given = (Array.isArray(o.bands) ? o.bands : []) as { band?: unknown; modes?: unknown }[];
+  const bands: SkimBandSet[] = [];
+  for (const g of given) {
+    const band = String(g?.band);
+    if (!BANDS.includes(band) || bands.some((b) => b.band === band)) continue;
+    const m = Array.isArray(g.modes) ? g.modes : [];
+    bands.push({ band, modes: modesOn(band).filter((x) => m.includes(x)) });
+  }
+  // (a band it doesn't name, as from before there was one: there, with nothing ticked; nothing kept: the first ones)
+  for (const b of d.bands) if (!bands.some((x) => x.band === b.band)) bands.push(given.length ? { ...b, modes: [] } : b);
+  const depth = { ...d.depth };
+  const od = (o.depth && typeof o.depth === 'object' ? o.depth : {}) as Record<string, unknown>;
+  for (const m of MODES) if (Number.isInteger(od[m.id])) depth[m.id] = Math.max(1, Math.min(3, od[m.id] as number));
+  const bool = (x: unknown, dflt: boolean) => (typeof x === 'boolean' ? x : dflt);
+  return {
+    on: bool(o.on, d.on),
+    bands,
+    depth,
+    psk: bool(o.psk, d.psk),
+    wsprnet: bool(o.wsprnet, d.wsprnet),
+    openFilters: bool(o.openFilters, d.openFilters),
+    threads: Number.isInteger(o.threads) ? Math.max(0, Math.min(MAX_THREADS, o.threads as number)) : d.threads,
+  };
+}
+
+export function load(): SkimSettings {
+  try {
+    return clean(JSON.parse(localStorage.getItem(KEY) ?? 'null'));
+  } catch {
+    return defaults();
+  }
+}
+
+export function save(s: SkimSettings): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* (storage blocked: kept for the page) */
+  }
+}
+
+/** The computer's share: all but three of its threads (the page, the operator's own decoders, the server if it's here
+ * too), one at least, eight at most. */
+export function autoThreads(cores: number): number {
+  return Math.max(1, Math.min(8, Math.floor(cores || 4) - 3));
+}
+
+/** A mode ticked or not on a band. */
+export function tick(s: SkimSettings, band: string, mode: SkimMode, on: boolean): SkimSettings {
+  return { ...s, bands: s.bands.map((b) => (b.band === band ? { ...b, modes: modesOn(band).filter((m) => (m === mode ? on : b.modes.includes(m))) } : b)) };
+}
+
+/** A band moved to where another is. */
+export function move(s: SkimSettings, band: string, to: string): SkimSettings {
+  const i = s.bands.findIndex((b) => b.band === band);
+  const j = s.bands.findIndex((b) => b.band === to);
+  if (i < 0 || j < 0 || i === j) return s;
+  const bands = [...s.bands];
+  const [x] = bands.splice(i, 1);
+  bands.splice(j, 0, x!);
+  return { ...s, bands };
+}

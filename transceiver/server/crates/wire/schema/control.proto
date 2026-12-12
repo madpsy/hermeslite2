@@ -69,6 +69,7 @@ message ClientMessage {
     RadioAntennaSet radio_antenna_set = 128;
     // A decoder's cycle, for PSK Reporter and WSPRnet (as the session's settings say, from its station).
     DigiSpots digi_spots = 129;
+    SkimSet skim_set = 130;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -110,6 +111,7 @@ message ServerMessage {
     DataTxChecked data_tx_checked = 123;
     HostAudioState host_audio_state = 126;
     TxHostMicState tx_host_mic_state = 127;
+    SkimState skim_state = 130;
     PsState ps_state = 200;
   }
 }
@@ -324,6 +326,40 @@ message DdcWindow {
   bool tci = 9;
   // A program's slices through HPSDR use it (the same).
   bool hpsdr = 10;
+  // The skimmer's bands on it (SkimBand.key). Its own DDCs are narrower (`rate`), and are given up when a receiver or
+  // a view needs one.
+  repeated string skim = 11;
+}
+
+// The skimmer: slices of I/Q from several bands at once, each band on one DDC, for the page's decoders (frames of
+// type 0x24). The whole of what it's to hear, each time; no bands: off. One a radio: the latest page's. The server
+// knows no modes: a channel is where, how wide and how fast.
+message SkimSet {
+  repeated SkimBand bands = 1;   // the most important first: the last give up their DDCs first
+  bool open_filters = 2;         // its bands count in the automatic receive filters' choice (signed in, or local)
+  bool take = 3;                 // in place of another page's, if one runs it (else it's left, and `replaced` says so)
+}
+message SkimBand { string key = 1; repeated SkimChan chans = 2; }
+message SkimChan {
+  uint32 id = 1;                 // the page's (1-65535): its frames carry it
+  double center_hz = 2;          // the I/Q's zero
+  double half_hz = 3;            // the filter's -6 dB points, each side of it
+  uint32 rate = 4;               // complex samples a second: 768000 over a divisor (4000, 750, 48000...)
+  // A slotted mode: its period, and how much of it the decoder takes (the band's DDC is changed only in between).
+  // 0: continuous.
+  uint32 period_ms = 5;
+  uint32 busy_ms = 6;
+}
+// Where each band is heard, when that changes (and in answer to SkimSet).
+message SkimState {
+  repeated SkimBandState bands = 1;
+  bool replaced = 2;             // another page runs the radio's skimmer: this one's is off
+}
+message SkimBandState {
+  string key = 1;
+  uint32 ddc = 2;                // its index + 1; 0: waiting for one
+  bool shared = 3;               // with receivers or views
+  double rate = 4;               // the DDC's
 }
 
 message DdcWindows { repeated DdcWindow windows = 1; uint32 free = 2; bool puresignal_reserved = 3; }
@@ -396,6 +432,7 @@ message DigiSpots {
   uint32 receiver_id = 6;       // the receiver it was decoded from
   bool no_psk = 7;              // the decoder's own choice: none of it to PSK Reporter (the session's settings still decide first)
   bool no_wsprnet = 8;          // the same, for WSPRnet
+  bool skimmer = 9;             // the skimmer's: not for programs that follow the radio's decoders (UDP)
 }
 message FtHeard {
   int32 snr = 1;

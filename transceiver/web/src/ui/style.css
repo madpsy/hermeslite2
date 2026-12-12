@@ -28,6 +28,8 @@
   --hpsdr: #e86fb0;
   /* A spectrum pane's DDC (the wideband spectrum's zoomed in, or another pane's), with no receiver in it. */
   --pane: #8bd450;
+  /* (the skimmer's own DDCs) */
+  --skim: #f0853e;
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans', system-ui, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -129,6 +131,9 @@ body {
 .cell.s3.tci { background: var(--tci); border-color: var(--tci); }
 .cell.s3.tci.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--tci) 50%); border-color: var(--tci); }
 .btn.tcibtn.on { color: var(--tci); border-color: var(--tci); }
+.cell.s3.skim { background: var(--skim); border-color: var(--skim); }
+.cell.s3.skim.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--skim) 50%); }
+.cell.s3.skim.pshared { background: linear-gradient(90deg, var(--pane) 50%, var(--skim) 50%); }
 .cell.s3.hpsdr { background: var(--hpsdr); border-color: var(--hpsdr); }
 .cell.s3.hpsdr.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--hpsdr) 50%); border-color: var(--hpsdr); }
 .btn.hpsdrbtn.on { color: var(--hpsdr); border-color: var(--hpsdr); }
@@ -1398,6 +1403,64 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .station-req-card { width: min(360px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 10px; padding: 16px; background: var(--bg-1); border: 1px solid var(--line-2); }
 .station-req-card h2 { margin: 0; font: 600 15px/20px var(--sans); color: var(--text-1); }
 .station-req-card p { margin: 0; white-space: normal; line-height: 15px; }
+
+/* The skimmer's panel */
+.skim { display: flex; flex-direction: column; align-items: stretch; gap: 8px; text-align: left; }
+.skim-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; }
+.skim-state { color: var(--text-2); }
+.skim-state b { font-weight: 600; color: var(--text-1); }
+.skim-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font: 12px/16px var(--sans); }
+.skim-grid th { font-weight: 600; color: var(--text-2); text-align: left; padding: 2px 2px; vertical-align: bottom; }
+.skim-grid td { padding: 3px 2px; border-top: 1px solid var(--line-1); vertical-align: top; }
+.skim-grid .skim-c-band { width: 46px; }
+.skim-grid .skim-c-ddc { width: 54px; }
+.skim-grid tbody tr.off td { color: var(--text-3); }
+.skim-grid tbody tr.over td { border-top-color: var(--accent); }
+.skim-name { background: none; border: 0; padding: 0; font: 600 12px/16px var(--sans); color: inherit; cursor: pointer; white-space: nowrap; }
+.skim-name:hover { color: var(--accent); }
+.skim-grip { cursor: grab; color: var(--text-3); margin-right: 2px; touch-action: none; }
+.skim-cell { display: grid; grid-template-columns: 14px 1fr; column-gap: 3px; align-items: center; }
+.skim-cell input { margin: 0; accent-color: var(--accent); }
+.skim-last { font: 600 12px/16px var(--mono); color: var(--text-1); }
+.skim-total { grid-column: 2; font: 11px/13px var(--mono); color: var(--text-3); }
+.skim-ddc { font-size: 11px; line-height: 13px; color: var(--text-2); }
+.skim-ddc .warn-text { display: block; }
+.skim-grid tfoot td { border-top: 1px solid var(--line-2); color: var(--text-2); }
+.skim-grid th { white-space: nowrap; }
+.skim-depth.skim-depth { display: block; width: 38px; min-width: 0; height: 20px; margin-top: 2px; padding: 0 2px; }
+.skim-total, .skim-last { overflow: visible; white-space: nowrap; }
+/* (a narrow side panel: the totals under their boxes, all of it closer) */
+.skim-wrap { container-type: inline-size; }
+@container (max-width: 265px) {
+  .skim-grid .skim-c-band { width: 36px; }
+  .skim-grid .skim-c-ddc { width: 46px; }
+  .skim-grip { display: none; }
+  .skim-cell { grid-template-columns: 13px 1fr; column-gap: 2px; }
+  .skim-cell .skim-total { grid-column: 1 / -1; font-size: 10px; letter-spacing: -0.2px; }
+  .skim-cell .skim-last { font-size: 11px; letter-spacing: -0.3px; }
+  .skim-depth.skim-depth { width: 34px; }
+  .skim-name { font-size: 11px; }
+  .skim-time { font-size: 10px; }
+  .skim-ddc { font-size: 10px; }
+}
+.skim-bar { height: 3px; margin-top: 3px; background: var(--bg-3); }
+.skim-bar i { display: block; height: 100%; background: var(--ok); }
+.skim-bar.close i { background: var(--warn); }
+.skim-bar.behind i { background: var(--tx); }
+.skim-time { font: 11px/13px var(--mono); font-weight: 400; color: var(--text-3); white-space: nowrap; }
+.skim-time.close { color: var(--warn); }
+.skim-time.behind { color: var(--tx); }
+.skim-alert { padding: 5px 8px; border: 1px solid var(--warn); border-radius: 2px; color: var(--warn); font-size: 12px; line-height: 16px; }
+.skim-alert.behind { border-color: var(--tx); color: var(--tx); }
+.skim-alert .skim-row { margin-top: 5px; color: var(--text-2); }
+.panel-mark { margin-left: 6px; font: 600 11px/16px var(--sans); color: var(--warn); }
+.panel-mark.behind { color: var(--tx); }
+.skim-bands { display: flex; flex-wrap: wrap; gap: 2px 4px; }
+.skim-bands button { display: inline-flex; align-items: center; gap: 5px; background: none; border: 1px solid transparent; border-radius: 2px; padding: 1px 5px; font: 11px/16px var(--sans); color: var(--text-1); cursor: pointer; }
+.skim-bands button:hover { border-color: var(--line-2); }
+.skim-bands button[aria-pressed='false'] { color: var(--text-3); text-decoration: line-through; }
+.skim-bands button[aria-pressed='false'] i { opacity: 0.25; }
+.skim-bands i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid #0b0d0f; }
 
 /* RX filters panel */
 .rxfilt.rxfilt { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 6px; text-align: left; }

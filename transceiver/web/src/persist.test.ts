@@ -53,6 +53,8 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
   'engine/driveband.ts': { test: 'engine/driveband.test.ts', calls: ['DB.save(', 'DB.load('] },
   'engine/dock.ts': { test: 'engine/dock.test.ts', calls: ['save(s, l)', 'load(s)'] },
   'engine/monitors.ts': { test: 'engine/monitors.test.ts', calls: ['mon.save(', 'mon.load('] },
+  'engine/skim/settings.ts': { test: 'engine/skim/skim.test.ts', calls: ['S.save(', 'S.load('] },
+  'engine/skim/stats.ts': { test: 'engine/skim/skim.test.ts', calls: ['F.save(', 'F.load('] },
   'engine/memories.ts': { test: 'engine/memories.test.ts', calls: ['save(s, ', 'load(s)'] },
   'engine/bandstack.ts': {
     roundTrip: async () => {
@@ -346,7 +348,14 @@ describe('every setting is remembered', () => {
     'DecoderWindow.tsx:ctyIn': 'runtime: whether the country table is in yet',
     'MultiPick.tsx:open': 'runtime: whether the dropdown is open',
     'FtQsos.tsx:view': 'prefs:ftQsoView',
+    'BandPick.tsx:band': 'runtime: a view of what was heard (as the decoder windows\' filters)',
     'WsprMap.tsx:view': 'prefs:wsprMapView',
+    'SkimMap.tsx:view': 'prefs:skimMapView',
+    'SkimMap.tsx:span': 'prefs:skimMapSpan',
+    'SkimMap.tsx:not': 'prefs:skimMapNot',
+    'SkimMap.tsx:seen': 'runtime: a redraw when stations are heard',
+    'Skimmer.tsx:over': 'runtime: the band a dragged one is over',
+    'Skimmer.tsx:drag': 'runtime: the band being dragged',
     'WsprMap.tsx:place': 'runtime: a view of the stations heard (as the decoder windows\' filters)',
     'FtQsos.tsx:place': 'runtime: a view of the QSOs and stations (as the decoder windows\' filters)',
     'PlaceFilters.tsx:ctyIn': 'runtime: whether the country table is in yet',

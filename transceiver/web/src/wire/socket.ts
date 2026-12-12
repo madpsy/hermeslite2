@@ -39,6 +39,8 @@ export interface MeterEntry {
 export interface RxHandlers {
   onControl(m: ServerMessage): void;
   onAudio(h: AudioHeader, payload: Uint8Array): void;
+  /** A frame of the skimmer's I/Q, whole (its reader is in a worker). */
+  onSkim(frame: ArrayBuffer): void;
   onMeters(entries: MeterEntry[]): void;
   onLine(h: LineHeader, d: LineDecoder): void;
   onState(connected: boolean): void;
@@ -130,6 +132,8 @@ export class RxSocket {
         },
         new Uint8Array(buf, hlen),
       );
+    } else if (type === 0x24) {
+      this.h.onSkim(buf);
     } else if (type === 0x30 && hlen >= 12) {
       const n = dv.getUint8(10);
       const size = dv.getUint8(11);

@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import * as host from '../engine/decoders/host';
+import { skimmer } from '../engine/skim/skimmer';
 import type { WsprDecode } from '../engine/decoders/wspr';
 import * as cty from '../engine/cty';
 import * as grids from '../engine/grids';
@@ -11,16 +12,24 @@ import * as LF from '../engine/logfields';
 import * as P from '../engine/prefs';
 import { heardWspr, type Heard } from '../engine/ftqsos';
 import { fromStation } from '../engine/maidenhead';
+import { create } from 'zustand';
 import { Call, QsoMap } from './FtQsos';
 import * as windows from '../engine/windows';
+import { useBandPick } from './BandPick';
 import { PlaceFilters, useCtyIn } from './PlaceFilters';
 import { placePasses } from '../engine/ftfilter';
 
 /** The window (engine/windows.ts). */
 export const WSPR_WIN = 'wsprmap';
 
-/** The WSPR map window opened (or brought forward). */
-export function openWsprMap(): void {
+type From = 'decoders' | 'skimmer';
+/** Whose decodes it shows: kept, and changed under it by what opens it (null: as kept). */
+const useFrom = create<{ from: From | null }>(() => ({ from: null }));
+const putFrom = (from: From) => (P.put('wsprMapFrom', from), useFrom.setState({ from }));
+
+/** The WSPR map window opened (or brought forward), on the receivers' decoders or the skimmer. */
+export function openWsprMap(from: From): void {
+  putFrom(from);
   windows.open(WSPR_WIN, { size: { w: 900, h: 640 }, at: P.get('wsprMapWin'), onMoved: (g) => P.put('wsprMapWin', g) });
 }
 
@@ -28,10 +37,11 @@ const SPANS = [10, 30, 60, 120, 240, 720, 1440];
 const spanText = (m: number) => (m < 60 ? `${m} min` : `${m / 60} h`);
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
-/** Every WSPR decoder's decodes, in the order heard; again when any changes. */
-function useWsprDecodes(): WsprDecode[] {
+/** Every WSPR decoder's decodes, or the skimmer's, in the order heard; again when any changes. */
+function useWsprDecodes(from: From): WsprDecode[] {
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (from === 'skimmer') return skimmer().onDecodes(() => setTick((n) => n + 1));
     let offs: (() => void)[] = [];
     const watch = () => {
       for (const f of offs) f();
@@ -44,12 +54,13 @@ function useWsprDecodes(): WsprDecode[] {
       offHost();
       for (const f of offs) f();
     };
-  }, []);
+  }, [from]);
   return useMemo(() => {
     void tick;
+    if (from === 'skimmer') return [...skimmer().wsprDecodes()].sort((a, b) => a.periodMs - b.periodMs || a.id - b.id);
     const all = host.wsprInstances().flatMap(([, i]) => i.get().decodes);
     return host.wsprInstances().length > 1 ? all.sort((a, b) => a.periodMs - b.periodMs || a.id - b.id) : all;
-  }, [tick]);
+  }, [tick, from]);
 }
 
 export function WsprMapWindow() {
@@ -63,7 +74,8 @@ export function WsprMapWindow() {
     const t = window.setInterval(() => setNow(Date.now()), 10_000);
     return () => window.clearInterval(t);
   }, []);
-  const decodes = useWsprDecodes();
+  const from = useFrom((s) => s.from) ?? P.get('wsprMapFrom');
+  const { decodes, pick } = useBandPick(useWsprDecodes(from));
   const all = useMemo(() => heardWspr(decodes, Math.max(now, Date.now()), span * 60_000), [decodes, now, span]);
   const heard = useMemo(() => all.filter((h) => placePasses(place, cty.lookup(h.call))), [all, place, ctyIn]);
   const putView = (v: 'table' | 'heard') => (P.put('wsprMapView', v), setView(v));
@@ -94,6 +106,16 @@ export function WsprMapWindow() {
             ))}
           </select>
         </label>
+        {(from === 'skimmer' || skimmer().settings.on) && (
+          <label className="ftq-field" title="Whose WSPR: the receivers’ decoders, or the skimmer’s bands">
+            From
+            <select value={from} onChange={(e) => putFrom(e.target.value as From)}>
+              <option value="decoders">Decoders</option>
+              <option value="skimmer">Skimmer</option>
+            </select>
+          </label>
+        )}
+        {pick}
         <PlaceFilters f={place} onChange={setPlace} what="stations" />
         {view === 'heard' && (
           <label className="dec-check" title="Every call labelled on the map (else on hovering)">
@@ -103,7 +125,7 @@ export function WsprMapWindow() {
         )}
         <span className="ftq-count">{`${heard.length} station${heard.length === 1 ? '' : 's'} heard`}</span>
       </div>
-      {host.wsprInstances().length === 0 && <p className="dim ftq-empty">No WSPR decoder is running: start one from a receiver’s Decode menu.</p>}
+      {from === 'decoders' && host.wsprInstances().length === 0 && <p className="dim ftq-empty">No WSPR decoder is running: start one from a receiver’s Decode menu.</p>}
       {view === 'table' ? <HeardTable heard={heard} /> : <QsoMap view="heard" qsos={[]} heard={heard} labels={labels} />}
     </div>
   );

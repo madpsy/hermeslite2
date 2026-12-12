@@ -7,6 +7,7 @@ import { Cutter, type Period } from './periods';
 import * as pool from './wsprpool';
 import { WSPR_DECODE_AT, WSPR_PERIOD_MS, type WsprSpec } from './spec';
 import * as grids from '../grids';
+import { NO_PACE, Pace, type PaceState } from '../pace';
 
 export interface WsprDecode {
   /** In order of arrival (a React key). */
@@ -35,12 +36,15 @@ export interface WsprState {
   decodes: WsprDecode[];
   last: { periodMs: number; count: number; ms: number } | null;
   decoding: number | null;
-  behind: number;
+  /** Whether it keeps up with the periods. */
+  pace: PaceState;
   stamped: boolean;
 }
 
 export const KEEP = 5000;
 let nextId = 0;
+/** A decode's id: one series for every decoder (and the skimmer), so lists of several can be put together. */
+export const newId = (): number => ++nextId;
 let instances = 0;
 
 /** wsprd's options for WSJT-X's depths: 1 quick, two passes, no block detection (-qB); 2 three passes with block
@@ -63,12 +67,13 @@ export class WsprInstance {
   private dec = new Decimate4();
   private cutter: Cutter;
   private dial: number;
-  private st: WsprState = { status: 'loading', decodes: [], last: null, decoding: null, behind: 0, stamped: false };
+  private st: WsprState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
   private subs = new Set<() => void>();
   private heard = new Set<(d: WsprDecode[], periodMs: number) => void>();
   private audio = new Set<(x: Float32Array, utcMs: number) => void>();
   private offPool: () => void;
   private stopped = false;
+  private pace = new Pace(WSPR_PERIOD_MS);
 
   constructor(
     readonly rx: number,
@@ -99,7 +104,13 @@ export class WsprInstance {
   }
 
   setSpec(spec: WsprSpec): void {
+    const was = this.spec.opts.depth;
     this.spec = spec;
+    if (spec.opts.depth !== was) {
+      // (another depth's times say nothing of this one's)
+      this.pace = new Pace(WSPR_PERIOD_MS);
+      this.put({ pace: NO_PACE });
+    }
   }
 
   progress(): number {
@@ -151,11 +162,13 @@ export class WsprInstance {
   private period(p: Period): void {
     const dial = this.dial;
     this.put({ decoding: p.startMs });
+    const pace = this.pace;
+    const at = Date.now();
     pool.decode(this.key, { dial, ...dateTime(p.startMs), samples: p.samples, opts: depthOpts(this.spec.opts.depth) }).then(
       (r) => {
         if (this.stopped) return;
         const got: WsprDecode[] = r.decodes.map((d) => ({
-          id: ++nextId,
+          id: newId(),
           periodMs: p.startMs,
           snr: Math.round(d.snr),
           dt: d.dt,
@@ -169,11 +182,13 @@ export class WsprInstance {
           line: d.allWsprLine,
         }));
         const all = this.st.decodes.concat(got);
+        pace.took(p.startMs, Date.now() - at);
         this.put({
           decodes: all.length > KEEP ? all.slice(all.length - KEEP) : all,
           last: { periodMs: p.startMs, count: got.length, ms: r.ms },
           decoding: this.st.decoding === p.startMs ? null : this.st.decoding,
           status: 'ready',
+          ...(pace === this.pace ? { pace: pace.get() } : {}),
         });
         // (each sender's locator, for every decoder's distances)
         for (const d of got) if (d.grid && d.call && !d.call.includes('.')) grids.learn(d.call.replace(/[<>]/g, ''), d.grid);
@@ -181,8 +196,10 @@ export class WsprInstance {
       },
       (e: Error) => {
         if (this.stopped) return;
-        if (e instanceof pool.Behind) this.put({ behind: this.st.behind + 1 });
-        else this.put({ status: 'error', error: e.message, decoding: null });
+        if (e instanceof pool.Behind) {
+          pace.dropped(p.startMs);
+          if (pace === this.pace) this.put({ pace: pace.get() });
+        } else this.put({ status: 'error', error: e.message, decoding: null });
       },
     );
   }

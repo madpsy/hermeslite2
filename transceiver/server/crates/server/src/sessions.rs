@@ -77,7 +77,10 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
         wspr: d.wspr,
     };
     // (every decode to the session's WSJT-X UDP listener, if it has one: no station needed)
-    app.reporting.udp.cycle(id, &c, &call, &locator);
+    // (but not the skimmer's, on bands the radio isn't on)
+    if !d.skimmer {
+        app.reporting.udp.cycle(id, &c, &call, &locator);
+    }
     if call.is_empty() || !(psk || wsprnet) {
         return;
     }

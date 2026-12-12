@@ -78,6 +78,8 @@ export interface Cycle {
    *  session's settings still decide first, here and on the server. */
   psk: boolean;
   wsprnet: boolean;
+  /** The skimmer's (no receiver): not passed to the UDP listener, whose programs follow the radio's decoders. */
+  skimmer?: true;
 }
 
 /** A cycle older than this is not sent (nor kept): the server takes none older. */

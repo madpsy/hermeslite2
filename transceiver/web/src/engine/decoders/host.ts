@@ -10,6 +10,12 @@ import { RttyInstance } from './rtty';
 import { MODE_NAME, type DecoderSpec } from './spec';
 import * as reporting from '../reporting';
 
+let notice: (text: string) => void = () => {};
+/** Where a decoder that's falling behind is said (the page's notices). */
+export function onNotice(f: (text: string) => void): void {
+  notice = f;
+}
+
 interface Live {
   spec: DecoderSpec;
   inst: FtInstance | WsprInstance | CwInstance | RttyInstance;
@@ -107,6 +113,16 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
           : spec.kind === 'rtty'
             ? new RttyInstance(rx, spec, () => dial(rx), rttyEnv(rx))
             : new FtInstance(rx, spec, () => dial(rx));
+    if (inst instanceof FtInstance || inst instanceof WsprInstance) {
+      // (said once each time it starts falling behind: its window may be closed or covered)
+      let was = 'ok';
+      inst.subscribe(() => {
+        const { level } = inst.get().pace;
+        if (level === 'behind' && was !== 'behind')
+          notice(`The ${inst instanceof FtInstance ? MODE_NAME[inst.mode] : 'WSPR'} decoder isn't keeping up: some cycles may go undecoded. Try a lower depth.`);
+        was = level;
+      });
+    }
     const offTap = rxtap.listen(rx, (data, channels, _rate, disc, utc) => inst.feed(data, channels, utc, disc));
     // (each cycle decoded, to the server for PSK Reporter and WSPRnet)
     const offSpots =

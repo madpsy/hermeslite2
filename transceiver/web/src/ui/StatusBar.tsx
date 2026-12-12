@@ -121,6 +121,11 @@ export function StatusBar() {
   );
 }
 
+/** A DDC only the skimmer is on: given up the moment anything else needs it, so as good as free. */
+export function skimOnly(w: { skim: string[]; receiverIds: number[]; viewIds: number[]; tci: boolean; hpsdr: boolean }): boolean {
+  return w.skim.length > 0 && !w.receiverIds.length && !w.viewIds.length && !w.tci && !w.hpsdr;
+}
+
 /** The DDCs: one cell each (what it's on, and for whom); how many are free. Receivers and zoomed panes within a
  * window's 768 kHz share it; a band elsewhere takes another. */
 function DdcBudget() {
@@ -131,12 +136,13 @@ function DdcBudget() {
   const letter = (id: number) => (ids.includes(id) ? String.fromCharCode(65 + ids.indexOf(id)) : `#${id}`);
   const usable = ws.filter((w) => w.state !== 4).length;
   const used = ws.filter((w) => w.state === 2 || w.state === 3).length;
+  const skims = ws.filter(skimOnly).length;
   const what = (w: (typeof ws)[number]) => {
     if (w.state === 1) return 'free';
     if (w.state === 4) return 'reserved (PureSignal feedback)';
     const rx = w.receiverIds.map(letter).join(', ');
     const v = w.viewIds.length;
-    const users = [rx && `receiver${w.receiverIds.length > 1 ? 's' : ''} ${rx}`, v && `${v} pane${v > 1 ? 's' : ''}`, w.tci && 'TCI I/Q (a program)', w.hpsdr && 'HPSDR slices (a program)']
+    const users = [rx && `receiver${w.receiverIds.length > 1 ? 's' : ''} ${rx}`, v && `${v} pane${v > 1 ? 's' : ''}`, w.tci && 'TCI I/Q (a program)', w.hpsdr && 'HPSDR slices (a program)', w.skim.length && `the skimmer (${w.skim.join(', ')} m)`]
       .filter(Boolean)
       .join(' and ');
     return `${(w.centerHz / 1e6).toFixed(3)} MHz ±${Math.round(w.rate / 2e3)} kHz${users ? `: ${users}` : ''}${w.state === 2 ? ' (tuning)' : ''}`;
@@ -146,13 +152,15 @@ function DdcBudget() {
   const kindOf = (w: (typeof ws)[number]) => {
     const rx = w.receiverIds.length > 0;
     if (w.hpsdr || w.tci) return `${w.hpsdr ? 'hpsdr' : 'tci'} ${rx || w.viewIds.length ? 'shared' : ''}`;
+    // (the skimmer's: its own, or half whoever's it shares)
+    if (w.skim.length) return `skim ${rx ? 'shared' : w.viewIds.length ? 'pshared' : ''}`;
     return w.viewIds.length ? `pane ${rx ? 'shared' : ''}` : '';
   };
-  const full = ws.length > 0 && windows?.free === 0;
+  const full = ws.length > 0 && windows?.free === 0 && skims === 0;
   return (
     <div
       className={`st ${full ? 'warn-text' : ''}`}
-      title={`The radio's ${ws.length || 10} DDCs, ${ws.length ? `${(ws[0]!.rate / 1e3).toFixed(0)} kHz` : '768 kHz'} each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Cyan: receivers; green: a spectrum pane (the wideband spectrum zoomed in, or another pane; half cyan: a receiver in it too); violet: a TCI program's I/Q; rose: an HPSDR program's slices (half cyan: shared with this browser's). ${
+      title={`The radio's ${ws.length || 10} DDCs, 768 kHz each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Cyan: receivers; green: a spectrum pane (the wideband spectrum zoomed in, or another pane; half cyan: a receiver in it too); violet: a TCI program's I/Q; rose: an HPSDR program's slices (half cyan: shared with this browser's); orange: the skimmer (half cyan or green: on a receiver's or a pane's, at no cost; all orange: its own, narrower, given up when anything else needs one). ${skims ? `${used} in use, ${skims} of them only by the skimmer, so ${usable - used + skims} there for you. ` : ''}${
         full ? 'All in use: a receiver or pane outside them hears or shows the wideband snapshot until one is free (close a pane, or move a receiver into a band in use).' : ''
       }`}
     >

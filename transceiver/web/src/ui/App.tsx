@@ -46,7 +46,7 @@ import { GainMode, Mode, ReceiverStatus, type ViewState } from '../wire/gen/cont
 import { Source } from '../wire/spectrum';
 import { StationRequired } from './Station';
 import { TopBar } from './TopBar';
-import { StatusBar } from './StatusBar';
+import { StatusBar, skimOnly } from './StatusBar';
 import { RadioPicker } from './Radios';
 import { TransmitPanel } from './Transmit';
 import { BandPlanEditor } from './BandPlan';
@@ -59,6 +59,7 @@ import * as V from '../engine/vfos';
 import * as tune from './tunectl';
 import * as decwin from './decwin';
 import * as decoders from '../engine/decoders/host';
+import { onNotice as onDecoderNotice } from '../engine/decoders/host';
 import * as sttruns from '../engine/transcribe/runs';
 import * as sttwin from './sttwin';
 import { TranscribeWindow } from './TranscribeWindow';
@@ -67,6 +68,8 @@ import type { SttSpec } from '../engine/transcribe/spec';
 import * as ftcalls from '../engine/ftcalls';
 import { QSO_WIN, QsoWindow } from './FtQsos';
 import { WSPR_WIN, WsprMapWindow } from './WsprMap';
+import { SKIM_WIN, SkimMapWindow } from './SkimMap';
+import { onNotice as onSkimNotice, skimmer } from '../engine/skim/skimmer';
 import * as ftfilter from '../engine/ftfilter';
 import { loadStation } from '../engine/station';
 import * as DS from '../engine/decoders/spec';
@@ -614,6 +617,7 @@ export function App() {
         rt.pan.clear();
       }
       wide.onBound(false);
+      skimmer().setRadio(null);
       const st = useStore.getState();
       for (const id of Object.keys(st.receivers)) audio.remove(Number(id));
       set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers: {}, streams: {}, selectedRx: null });
@@ -687,7 +691,8 @@ export function App() {
       const radio = st.radios.find((x) => x.radioId === st.bound);
       pan.txBands = radio && radio.capabilities & 1 ? radio.txBands.map((b) => [b.lowHz, b.highHz] as [number, number]) : [];
       pan.ddc = (st.windows?.windows ?? [])
-        .filter((w) => w.state !== 1)
+        // (not the skimmer's own: nothing here is drawn from them)
+        .filter((w) => w.state !== 1 && !skimOnly(w))
         .map((w) => ({ index: w.index, lo: w.flatLowHz, hi: w.flatHighHz, active: w.state === 3 }));
       pan.invalidate();
     };
@@ -780,6 +785,9 @@ export function App() {
       onAudio(h, payload) {
         audio.push(h.receiver, h.codec, h.rate, h.channels, (h.flags & 1) !== 0, payload, h.utcMs);
       },
+      onSkim(frame) {
+        skimmer().onFrame(frame);
+      },
       onMeters(entries) {
         const signal: Record<number, number> = { ...useStore.getState().signal };
         const nrLoad: Record<number, number> = {};
@@ -838,6 +846,7 @@ export function App() {
               createView(key);
             }
             wide.onBound(true);
+            skimmer().setRadio(msg.value.radioId);
             // The station this browser had on this radio, as it was (the server drops a page's receivers when it
             // goes); none kept: one receiver on 20 m, in USB.
             const s2 = useStore.getState();
@@ -1075,7 +1084,12 @@ export function App() {
           case 'ack':
             reporting.acked(m.reqId);
             break;
+          case 'skimState':
+            skimmer().onState(msg.value);
+            break;
           case 'error':
+            // (what the skimmer asked for and can't have: said in its panel)
+            if (skimmer().onError(m.reqId, msg.value.message)) break;
             set({ error: msg.value.message });
             if (useStore.getState().bound !== null) notify(msg.value.message);
             break;
@@ -1112,7 +1126,7 @@ export function App() {
       sock.open
         ? sock.send({
             case: 'digiSpots',
-            value: { mode: c.mode, receiverId: c.receiverId, dialHz: c.dialHz, periodMs: BigInt(c.periodMs), ft: c.ft, wspr: c.wspr, noPsk: !c.psk, noWsprnet: !c.wsprnet },
+            value: { mode: c.mode, receiverId: c.receiverId, dialHz: c.dialHz, periodMs: BigInt(c.periodMs), ft: c.ft, wspr: c.wspr, noPsk: !c.psk, noWsprnet: !c.wsprnet, skimmer: !!c.skimmer },
           } as never)
         : null,
     );
@@ -1129,6 +1143,9 @@ export function App() {
     early.clear();
     set({ send: (m) => sock.send(m) });
     wide.attach((m) => sock.send(m));
+    skimmer().attach((m) => sock.send(m));
+    onSkimNotice(notify);
+    onDecoderNotice(notify);
     sock.connect();
     let lastBytes = 0;
     const meter = window.setInterval(() => {
@@ -1531,6 +1548,9 @@ export function App() {
       </InWindow>
       <InWindow id={WSPR_WIN} title="WSPR map · hl2trx">
         <WsprMapWindow />
+      </InWindow>
+      <InWindow id={SKIM_WIN} title="Skimmer map · hl2trx">
+        <SkimMapWindow />
       </InWindow>
       <QrzNeed />
     </div>

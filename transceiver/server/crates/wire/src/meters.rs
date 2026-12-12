@@ -58,6 +58,59 @@ pub fn encode(ty: u8, seq: u16, tick: u64, entries: &[Entry]) -> Vec<u8> {
     out
 }
 
+/// The skimmer's I/Q (`0x24`): a 24-byte header, then i16 pairs.
+pub mod skim {
+    pub const TYPE: u8 = 0x24;
+    pub const HLEN: usize = 24;
+    /// The samples don't follow on from the channel's last.
+    pub const FLAG_GAP: u8 = 1;
+
+    /// `type, hlen, u16 channel, u16 seq, u8 flags, u8 0, u32 rate, f32 scale, i64 utc_ns`, then I and Q, each an i16
+    /// to be multiplied by `scale` (the block's own: its largest value fills the 16 bits). `utc_ns`: the first
+    /// sample's time at the antenna (0: unknown).
+    pub fn frame(chan: u16, seq: u16, gap: bool, rate: u32, utc_ns: i64, iq: impl Iterator<Item = (f32, f32)> + Clone) -> Vec<u8> {
+        let peak = iq.clone().fold(0f32, |m, (i, q)| m.max(i.abs()).max(q.abs()));
+        let scale = if peak > 0.0 && peak.is_finite() { peak / 32767.0 } else { 1.0 };
+        let mut out = Vec::with_capacity(HLEN + 4 * iq.size_hint().0);
+        out.extend_from_slice(&[TYPE, HLEN as u8]);
+        out.extend_from_slice(&chan.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&[if gap { FLAG_GAP } else { 0 }, 0]);
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&scale.to_le_bytes());
+        out.extend_from_slice(&utc_ns.to_le_bytes());
+        for (i, q) in iq {
+            for v in [i, q] {
+                out.extend_from_slice(&((v / scale).round().clamp(-32767.0, 32767.0) as i16).to_le_bytes());
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_frame_keeps_a_weak_signal() {
+            // (far under what 16 bits of full scale would hold)
+            let iq = [(1e-6f32, -2e-6f32), (0.0, 5e-7)];
+            let f = frame(513, 7, true, 4000, 123_456_789_012, iq.iter().copied());
+            assert_eq!(f.len(), 24 + 8);
+            assert_eq!(f[..12], [0x24, 24, 1, 2, 7, 0, 1, 0, 0xa0, 0x0f, 0, 0]);
+            let scale = f32::from_le_bytes(f[12..16].try_into().unwrap());
+            assert_eq!(i64::from_le_bytes(f[16..24].try_into().unwrap()), 123_456_789_012);
+            let got: Vec<f32> = f[24..].chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 * scale).collect();
+            for (g, w) in got.iter().zip([1e-6, -2e-6, 0.0, 5e-7]) {
+                assert!((g - w).abs() < 1e-10, "{g} {w}");
+            }
+            let silent = frame(1, 0, false, 750, 0, [(0.0f32, 0.0f32)].into_iter());
+            assert_eq!(&silent[24..], [0, 0, 0, 0]);
+            assert_eq!(silent[6], 0);
+        }
+    }
+}
+
 /// Receive audio (`0x20`): the 16-byte header (section 5.1).
 pub mod audio {
     pub const TYPE: u8 = 0x20;

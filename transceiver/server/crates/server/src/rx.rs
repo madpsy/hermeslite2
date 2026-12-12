@@ -165,13 +165,14 @@ fn ddc_windows(engine: &Engine) -> S {
                 pb::WindowState::Free
             } as i32,
             center_hz: w.center_hz,
-            rate: 768e3,
-            flat_low_hz: w.center_hz - 307.2e3,
-            flat_high_hz: w.center_hz + 307.2e3,
+            rate: w.rate,
+            flat_low_hz: w.center_hz - 0.4 * w.rate,
+            flat_high_hz: w.center_hz + 0.4 * w.rate,
             view_ids: w.views.clone(),
             receiver_ids: w.receivers.iter().copied().filter(|id| crate::iqrx::owner(*id).is_none()).collect(),
             tci: w.receivers.iter().any(|id| crate::iqrx::owner(*id) == Some(crate::iqrx::Owner::Tci)),
             hpsdr: w.receivers.iter().any(|id| crate::iqrx::owner(*id) == Some(crate::iqrx::Owner::Hpsdr)),
+            skim: w.skim.clone(),
         })
         .collect();
     let free = windows.iter().filter(|w| w.state == pb::WindowState::Free as i32).count() as u32;
@@ -733,7 +734,49 @@ struct Bound {
     radio: u32,
     engine: Arc<Engine>,
     receive_only: bool,
+    /// The radio's skimmer, while this page runs it.
+    skim: Option<Skim>,
 }
+
+/// The skimmer's frames and state on their way to the page, and each channel's frame count.
+struct Skim {
+    sink: Arc<engine::SkimSink>,
+    seq: BTreeMap<u16, u16>,
+}
+
+impl Skim {
+    fn state(&self) -> pb::SkimState {
+        pb::SkimState {
+            replaced: self.sink.replaced.load(Ordering::Acquire),
+            bands: (self.sink.info.lock().iter())
+                .map(|b| pb::SkimBandState { key: b.key.clone(), ddc: b.window.map_or(0, |w| w as u32 + 1), shared: b.shared, rate: b.rate })
+                .collect(),
+        }
+    }
+}
+
+fn skim_spec(s: pb::SkimSet, full: bool) -> Result<engine::SkimSpec, String> {
+    let mut bands = Vec::new();
+    for b in s.bands {
+        let mut chans = Vec::new();
+        for c in b.chans {
+            let id = u16::try_from(c.id).map_err(|_| format!("channel {}: 1 to 65535", c.id))?;
+            chans.push(engine::ChanSpec { id, center_hz: c.center_hz, half_hz: c.half_hz, rate: c.rate, period_ms: c.period_ms, busy_ms: c.busy_ms });
+        }
+        bands.push(engine::BandSpec { key: b.key, chans });
+    }
+    if bands.iter().map(|b| b.chans.len()).sum::<usize>() > SKIM_CHANS {
+        return Err(format!("{SKIM_CHANS} channels at most"));
+    }
+    let spec = engine::SkimSpec { bands, open_filters: s.open_filters && full };
+    spec.check()?;
+    Ok(spec)
+}
+
+/// The skimmer's channels at most.
+const SKIM_CHANS: usize = 64;
+/// A page's link backed up this long over its own audio and spectra: the skimmer's frames are let go, not added to it.
+const SKIM_LATE: Duration = Duration::from_millis(150);
 
 impl Bound {
     fn receive_only(app: &App, radio: u32) -> bool {
@@ -749,6 +792,9 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
         }
         for id in rxs.keys() {
             b.engine.delete_receiver(*id);
+        }
+        if let Some(s) = b.skim {
+            b.engine.stop_skim(s.sink);
         }
     }
     views.clear();
@@ -908,7 +954,7 @@ async fn run(
                         ws.send(msg(0, radio_list(app, &name))).await?;
                         if let Some((radio, engine)) = app.station.attach(&name, client) {
                             bind_epoch += 1;
-                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine };
+                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine, skim: None };
                             ws.send(msg(0, S::RadioBound(pb::RadioBound { radio_id: radio, bind_epoch }))).await?;
                             send_radio_state(ws, &b).await?;
                             *bound = Some(b);
@@ -1122,7 +1168,7 @@ async fn run(
                         match r {
                             Ok(Ok(engine)) => {
                                 bind_epoch += 1;
-                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine };
+                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine, skim: None };
                                 ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id, bind_epoch }))).await?;
                                 send_radio_state(ws, &b).await?;
                                 for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
@@ -1213,6 +1259,33 @@ async fn run(
                         if views.remove(&d.view_id).is_some() {
                             engine.delete_view(d.view_id);
                             ws.send(msg(req, S::ViewRemoved(pb::ViewRemoved { view_id: d.view_id }))).await?;
+                        }
+                    }
+                    Some(C::SkimSet(s)) => {
+                        let b = bound.as_mut().unwrap();
+                        if s.bands.is_empty() {
+                            if let Some(s) = b.skim.take() {
+                                b.engine.stop_skim(s.sink);
+                            }
+                            ws.send(msg(req, S::SkimState(pb::SkimState::default()))).await?;
+                            continue;
+                        }
+                        let take = s.take;
+                        match skim_spec(s, full) {
+                            Ok(spec) => {
+                                // (one another page took over from is done with: asked for again, it's a new one)
+                                if b.skim.as_ref().is_none_or(|s| s.sink.replaced.load(Ordering::Acquire)) {
+                                    b.skim = Some(Skim { sink: engine::SkimSink::new(notify.clone()), seq: BTreeMap::new() });
+                                }
+                                let sink = b.skim.as_ref().unwrap().sink.clone();
+                                // (its state follows, from the engine, whether or not it's what it was)
+                                sink.info.lock().clear();
+                                match b.engine.set_skim(spec, sink, take) {
+                                    Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                                    Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                                }
+                            }
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                         }
                     }
                     Some(C::ReceiverCreate(c)) => {
@@ -1368,6 +1441,7 @@ async fn run(
                 ws.send(msg(0, m)).await?;
             }
             _ = notify.notified() => {
+                let began = std::time::Instant::now();
                 let eng = bound.as_ref().map(|b| b.engine.clone());
                 let utc = |tick: u64| eng.as_ref().and_then(|e| e.utc_ns_of(tick));
                 for (&id, r) in rxs.iter_mut() {
@@ -1435,6 +1509,25 @@ async fn run(
                     match ws.send(Message::Binary(bytes.into())).await {
                         Ok(()) => v.enc.commit(p, 1000 / v.params.line_rate.unwrap_or(10).clamp(1, 30)),
                         Err(_) => { v.enc.dropped(); break; }
+                    }
+                }
+                // The skimmer's last, and not at all while the link is behind with those.
+                if let Some(s) = bound.as_mut().and_then(|b| b.skim.as_mut()) {
+                    if s.sink.info_changed.swap(false, Ordering::AcqRel) | s.sink.replaced.load(Ordering::Acquire) {
+                        ws.send(msg(0, S::SkimState(s.state()))).await?;
+                    }
+                    let frames: Vec<engine::SkimFrame> = s.sink.frames.lock().drain(..).collect();
+                    for f in frames {
+                        let seq = s.seq.entry(f.id).or_default();
+                        *seq = seq.wrapping_add(1);
+                        if began.elapsed() > SKIM_LATE {
+                            continue;
+                        }
+                        let b = wire::meters::skim::frame(f.id, *seq, f.gap, f.rate, utc(f.tick).unwrap_or(0), f.iq.iter().map(|z| (z.re, z.im)));
+                        ws.send(Message::Binary(b.into())).await?;
+                    }
+                    if s.sink.replaced.load(Ordering::Acquire) {
+                        bound.as_mut().unwrap().skim = None;
                     }
                 }
             }

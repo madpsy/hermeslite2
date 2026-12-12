@@ -11,6 +11,7 @@ import * as D from '../engine/dock';
 import * as windows from '../engine/windows';
 import { InWindow } from './InWindow';
 import * as txctl from './txctl';
+import { SkimMark } from './Skimmer';
 
 interface DockStore {
   /** The dock is in use (a screen wider than a phone's). */
@@ -127,6 +128,7 @@ function WindowedPanel({ id }: { id: string }) {
       <section className="panel windowed" data-panel={id} aria-label={title}>
         <header className="panel-head">
           <span className="panel-title">{title}</span>
+          {id === 'skimmer' && <SkimMark />}
           <button className="btn popbar-dock" title="Back into the main window, where it was" onClick={() => (dockPanel(id), edit((l) => D.show(l, id, true)))}>
             Dock
           </button>
@@ -307,6 +309,7 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
         )}
         <span className="panel-grip" aria-hidden="true" title={title} />
         <span className="panel-title">{title}</span>
+          {id === 'skimmer' && <SkimMark />}
         {pinSide && (
           // (shown on the side's first panel only: see DockSide)
           <button

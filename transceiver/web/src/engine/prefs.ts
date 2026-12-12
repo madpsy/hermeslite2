@@ -125,6 +125,12 @@ export const PREFS = {
   wsprMapView: p('hl2trx.wsprMapView', 'heard' as 'table' | 'heard', oneOf('table', 'heard'), 'table'),
   wsprMapSpan: p('hl2trx.wsprMapSpan', 30, num(2, 1440), 120),
   wsprMapLabels: p('hl2trx.wsprMapLabels', false, bool, true),
+  wsprMapFrom: p('hl2trx.wsprMapFrom', 'decoders' as 'decoders' | 'skimmer', oneOf('decoders', 'skimmer'), 'skimmer'),
+  // The skimmer's map: its window, what it shows, over how long (minutes), and the bands and modes left out.
+  skimMapWin: p('hl2trx.skimMapWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 180, y: 120, w: 900, h: 640 }),
+  skimMapView: p('hl2trx.skimMapView', 'map' as 'map' | 'table', oneOf('map', 'table'), 'table'),
+  skimMapSpan: p('hl2trx.skimMapSpan', 60, num(5, 1440), 240),
+  skimMapNot: p('hl2trx.skimMapNot', [] as string[], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined), ['20', 'wspr']),
   /** FT decodes' calls on the decoder window's waterfall, and on the main waterfall. */
   ftCallsWf: p('hl2trx.ftCallsWf', true, bool, false),
   ftCallsPan: p('hl2trx.ftCallsPan', true, bool, false),

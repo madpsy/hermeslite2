@@ -7,6 +7,7 @@
 // this window closed.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { NO_PACE, paceText } from '../engine/pace';
 import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
@@ -29,7 +30,7 @@ import { useWaterfall } from './wfcanvas';
 import * as wsprhop from '../engine/wsprhop';
 import { fromStation, isLocator } from '../engine/maidenhead';
 
-const NONE: WsprState = { status: 'loading', decodes: [], last: null, decoding: null, behind: 0, stamped: false };
+const NONE: WsprState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
 const noSub = () => () => {};
 const noGet = () => NONE;
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16).replace(':', '');
@@ -91,6 +92,7 @@ export function WsprWindow({ rx }: { rx: number }) {
   if (p?.nr?.enabled) warn.push('NR on');
   const onDial = D.onWsprDial(dial);
   const P = D.WSPR_PERIOD_MS;
+  const slow = paceText(st.pace, 'WSPR', P, spec?.opts.depth ?? 1);
   const frac = (((now % P) + P) % P) / P;
 
   let status: string;
@@ -139,7 +141,7 @@ export function WsprWindow({ rx }: { rx: number }) {
           Lossless
         </label>
         <ReportChecks rx={rx} spec={spec} />
-        <button className="btn" title="The stations heard, as a table or on a map: their own window" onClick={() => openWsprMap()}>
+        <button className="btn" title="The stations heard, as a table or on a map: their own window" onClick={() => openWsprMap('decoders')}>
           Heard &amp; map
         </button>
         <button className="btn dec-stop" title={`Stop decoding ${L} (closes this window)`} onClick={() => decwin.detach(rx)}>
@@ -156,12 +158,16 @@ export function WsprWindow({ rx }: { rx: number }) {
           </button>
         </div>
       )}
+      {slow && (
+        <div className="dec-warn" role="status">
+          <span>{slow}</span>
+        </div>
+      )}
       <div className="dec-status">
         <div className="dec-prog" title={`WSPR period: ${Math.floor((frac * P) / 1000)} of ${P / 1000} s`}>
           <div style={{ width: `${frac * 100}%` }} />
         </div>
         <span className={st.status === 'error' ? 'dec-err' : ''}>{status}</span>
-        {st.behind > 0 && <span className="dec-err" title="Periods skipped: the decoder couldn't keep up (try a lower depth)">{st.behind} behind</span>}
         {!st.stamped && st.last && <span className="dec-err" title="The server didn't time the audio: periods are cut by this browser's clock (DT may be off)">browser clock</span>}
       </div>
       {tx && <WsprWaterfall inst={inst} tx={tx} />}

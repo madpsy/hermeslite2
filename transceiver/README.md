@@ -19,6 +19,9 @@ in.
 - **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW and RTTY, decoded in the browser (WebAssembly), each in
   its own window from the Decode menu with its own waterfall; FT8/FT4 and WSPR sent on their schedules (WSPR with band
   hopping), CW and RTTY typed as you go or from memories.
+- **Skim several bands at once:** FT8, FT4 and WSPR on each band chosen, decoded in the browser on several threads, with
+  a map, counts by band and mode, and a warning if decoding falls behind. It shares the receivers' DDCs where they cover
+  a band, takes narrow ones of its own where they're free, and gives those up when anything else needs one.
 - **Transcribe:** a receiver's speech written down as it's heard (Transcribe, beside Decode), muted or not, in a
   window of its own, and what you transmit too if you like, each line marked RX or TX. Transcripts can be copied,
   downloaded, or saved on the server, to find and read later (Transcripts…).

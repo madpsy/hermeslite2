@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { create } from 'zustand';
 import * as host from '../engine/decoders/host';
+import { skimmer } from '../engine/skim/skimmer';
 import type { FtDecode } from '../engine/decoders/ft';
 import * as cty from '../engine/cty';
 import * as grids from '../engine/grids';
@@ -21,6 +22,7 @@ import { chosen, current, gridOf, logged, type Whose } from '../engine/myqsos';
 import { spread } from '../engine/mapplace';
 import { useStation } from '../engine/station';
 import { useLeaflet } from './leafmap';
+import { useBandPick } from './BandPick';
 import { PlaceFilters, useCtyIn } from './PlaceFilters';
 import { placePasses } from '../engine/ftfilter';
 import * as windows from '../engine/windows';
@@ -29,13 +31,17 @@ import * as D from '../engine/decoders/spec';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 
-/** The window (engine/windows.ts), and the decoder it follows (its receiver; null: every FT decoder). */
-export const QSO_WIN = 'ftqsos';
-const useQsoWin = create<{ rx: number | null }>(() => ({ rx: null }));
+/** What it follows: a decoder (its receiver), every FT decoder of the page's (null), or the skimmer. */
+type Source = number | null | 'skim';
+const isSkim = (s: Source): s is 'skim' => s === 'skim';
 
-/** The QSO window opened (or brought forward), following receiver `rx`'s decoder (that whose button opened it). */
-export function openQsos(rx: number | null = null): void {
-  useQsoWin.setState({ rx });
+/** The window (engine/windows.ts), and what it follows. */
+export const QSO_WIN = 'ftqsos';
+const useQsoWin = create<{ src: Source }>(() => ({ src: null }));
+
+/** The QSO window opened (or brought forward), following what opened it: receiver `src`'s decoder, or the skimmer. */
+export function openQsos(src: Source = null): void {
+  useQsoWin.setState({ src });
   windows.open(QSO_WIN, { size: { w: 900, h: 640 }, at: P.get('ftQsoWin'), onMoved: (g) => P.put('ftQsoWin', g) });
 }
 
@@ -118,6 +124,8 @@ function useLogRows(want: boolean): LB.QsoRow[] {
   }, [want]);
   return rows;
 }
+/** QSOs listed at most (the skimmer hears thousands an hour; the map has them all). */
+const ROWS = 500;
 const STAGE_TEXT: Record<Stage, string> = { calling: 'Calling', report: 'Report', roger: 'Roger', ending: 'RR73', done: 'Done' };
 const STAGE_TITLE: Record<Stage, string> = {
   calling: 'A call answered (a grid sent), no report yet',
@@ -129,12 +137,21 @@ const STAGE_TITLE: Record<Stage, string> = {
 const hhmmss = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
 /** The FT decoders (receivers) followed: one, or all (null). */
-const followed = (rx: number | null) => host.ftInstances().filter(([r]) => rx === null || r === rx);
+const followed = (src: Source) => (isSkim(src) ? [] : host.ftInstances().filter(([r]) => src === null || r === src));
 
-/** The followed FT decoders' decodes, in the order heard; again when any changes. */
-function useDecodes(rx: number | null): FtDecode[] {
+/** The followed FT decoders' decodes, in the order heard; again when any changes. (The skimmer's bands come in all at
+ * once: again once a second at most.) */
+function useDecodes(src: Source): FtDecode[] {
   const [tick, setTick] = useState(0);
+  const skim = isSkim(src);
   useEffect(() => {
+    if (skim) {
+      let t = 0;
+      const off = skimmer().onDecodes(() => {
+        t ||= window.setTimeout(() => ((t = 0), setTick((n) => n + 1)), 1000);
+      });
+      return () => (off(), window.clearTimeout(t));
+    }
     let offs: (() => void)[] = [];
     const watch = () => {
       for (const f of offs) f();
@@ -147,12 +164,17 @@ function useDecodes(rx: number | null): FtDecode[] {
       offHost();
       for (const f of offs) f();
     };
-  }, []);
+  }, [skim]);
   return useMemo(() => {
-    const ins = followed(rx);
+    if (isSkim(src)) {
+      // (its bands' decodes come as they're done: put in the order of their periods; its own list, copied)
+      return [...skimmer().ftDecodes()].sort((a, b) => a.periodMs - b.periodMs || a.id - b.id);
+    }
+    const ins = followed(src);
     const all = ins.flatMap(([, i]) => i.get().decodes);
     return all.length && ins.length > 1 ? all.sort((a, b) => a.periodMs - b.periodMs || a.id - b.id) : all;
-  }, [tick, rx]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick, src]);
 }
 
 /** Where a call is: in its grid square (as sent, or heard before), else around its country's middle (`exact`
@@ -189,14 +211,17 @@ export function QsoWindow() {
     const t = window.setInterval(() => setNow(Date.now()), 5000);
     return () => window.clearInterval(t);
   }, []);
-  const rx = useQsoWin((s) => s.rx);
+  const src = useQsoWin((s) => s.src);
+  // (the receiver followed, if it's one)
+  const rx = isSkim(src) ? null : src;
+  const skims = isSkim(src) || skimmer().settings.on;
   const decoderList = useStore((s) => s.decoders);
   const receivers = useStore((s) => s.receivers);
   const decoderName = (r: number) => {
     const sp = decoderList[r];
     return `${sp ? D.label(sp) : 'FT8'} on ${V.letter(Object.keys(receivers).map(Number), r)}`;
   };
-  const decodes = useDecodes(rx);
+  const { decodes, band: picked, pick } = useBandPick(useDecodes(src));
   const { qsos: allQsos, heard: allHeard } = useMemo(() => track(decodes, Math.max(now, Date.now()), span * 60_000), [decodes, now, span]);
   // (mine: the sequencers' QSOs in hand, the logbook's)
   const me = useStation();
@@ -209,14 +234,15 @@ export function QsoWindow() {
       .filter(([r]) => rx === null || r === rx)
       .map(([, q]) => q.inHand)
       .filter((h): h is NonNullable<typeof h> => !!h)
-      .map((h) => current(h, me.call, me.locator, decodes, t));
-    // (logged: one decoder's band and mode, followed; any FT QSO, all)
+      .map((h) => current(h, me.call, me.locator, decodes, t))
+      .filter((q) => !picked || LF.bandOf(q.dialHz) === picked);
+    // (logged: the band chosen, else one decoder's band and mode, followed; any FT QSO, all)
     const rr = rx === null ? undefined : receivers[rx];
-    const band = rr ? LF.bandOf(vfo.rxHz(rr.params)) : '';
+    const band = picked || (rr ? LF.bandOf(vfo.rxHz(rr.params)) : '');
     const mode = rx === null ? '' : (decoderList[rx]?.kind === 'ft' ? (decoderList[rx]!.opts.mode as string) : '').toUpperCase();
     const before = logged(logRows, me.call, me.locator, t, span * 60_000).filter((q) => (!band || LF.bandOf(q.dialHz) === band) && (!mode || q.mode === mode));
     return { now: nowQ, before };
-  }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, decoderList, receivers]);
+  }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, picked, decoderList, receivers]);
   const whoseQsos = useMemo(() => chosen(whose, allQsos, mine.now, mine.before), [whose, allQsos, mine]);
   // (QRZ.com's grid for the other end of mine, when neither the decodes nor the log have it)
   const askQrz = useMemo(() => (whose === 'all' ? [] : [...new Set(whoseQsos.filter((q) => !q.gridB && !grids.gridOf(q.b)).map((q) => q.b))].sort()), [whose, whoseQsos]);
@@ -252,19 +278,27 @@ export function QsoWindow() {
             </button>
           ))}
         </div>
-        {decoders.length > 1 || (rx !== null && !decoders.some(([r]) => r === rx)) ? (
+        {decoders.length > 1 || skims || (rx !== null && !decoders.some(([r]) => r === rx)) ? (
           <label className="ftq-field" title="Which FT decoder’s QSOs and stations">
             Decoder
-            <select value={rx ?? ''} onChange={(e) => useQsoWin.setState({ rx: e.target.value === '' ? null : Number(e.target.value) })}>
-              <option value="">All</option>
+            <select
+              value={src ?? ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                useQsoWin.setState({ src: v === '' ? null : v === 'skim' ? 'skim' : Number(v) });
+              }}
+            >
+              <option value="">{skims ? 'All decoders' : 'All'}</option>
               {decoders.map(([r]) => (
                 <option key={r} value={r}>
                   {decoderName(r)}
                 </option>
               ))}
+              {skims && <option value="skim">Skimmer</option>}
             </select>
           </label>
         ) : null}
+        {pick}
         <label className="ftq-field" title="How far back to look">
           Last
           <select value={span} onChange={(e) => putSpan(Number(e.target.value))}>
@@ -302,7 +336,8 @@ export function QsoWindow() {
         )}
         <span className="ftq-count">{view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
       </div>
-      {decoders.length === 0 && <p className="dim ftq-empty">No FT8 or FT4 decoder is running: start one from a receiver’s Decode menu.</p>}
+      {isSkim(src) && !skimmer().settings.on && <p className="dim ftq-empty">The skimmer is off (its panel turns it on): these are what it heard before.</p>}
+      {!isSkim(src) && decoders.length === 0 && <p className="dim ftq-empty">No FT8 or FT4 decoder is running: start one from a receiver’s Decode menu.</p>}
       {view === 'table' ? <QsoTable qsos={shown} mine={whose !== 'all'} /> : <QsoMap view={view} qsos={shown} heard={heard} labels={labels} />}
     </div>
   );
@@ -339,7 +374,7 @@ function QsoTable({ qsos, mine }: { qsos: Qso[]; mine: boolean }) {
           </tr>
         </thead>
         <tbody>
-          {qsos.map((q) => {
+          {qsos.slice(0, ROWS).map((q) => {
             const s = Math.round((q.lastMs - q.firstMs) / 1000);
             return (
               <tr key={q.key} className={`${q.stage === 'done' ? 'ftq-done' : ''} ${q.mine === 'now' ? 'ftq-mine' : ''}`}>
@@ -368,6 +403,7 @@ function QsoTable({ qsos, mine }: { qsos: Qso[]; mine: boolean }) {
           })}
         </tbody>
       </table>
+      {qsos.length > ROWS && <p className="dim ftq-empty">{`The newest ${ROWS} of ${qsos.length.toLocaleString('en-GB')}.`}</p>}
       {!qsos.length && <p className="dim ftq-empty">{mine ? 'None of mine in this time.' : 'No QSOs heard in this time.'}</p>}
     </div>
   );

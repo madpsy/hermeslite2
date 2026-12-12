@@ -38,6 +38,10 @@ export class Cutter {
     readonly rate: number,
     private readonly emit: (p: Period) => void,
     use?: number,
+    /** Values a sample (2: I and Q, interleaved). */
+    private readonly width = 1,
+    /** A period with less of it than this isn't emitted. */
+    private readonly minFill = MIN_FILL,
   ) {
     // (a whole number of samples a period: FT8 180,000 and FT4 90,000 at 12 kHz)
     this.n = Math.round((periodMs / 1000) * rate);
@@ -47,7 +51,8 @@ export class Cutter {
   /** A block: `utcMs` its first sample's stamp (NaN: none), `nowMs` the browser's clock now. */
   push(x: Float32Array, utcMs: number, discontinuity: boolean, nowMs: number): void {
     if (!x.length) return;
-    const dur = (x.length * 1000) / this.rate;
+    const len = x.length / this.width;
+    const dur = (len * 1000) / this.rate;
     let t0: number;
     if (Number.isFinite(utcMs)) {
       this.stamped = true;
@@ -62,21 +67,21 @@ export class Cutter {
     // both: the first one's number, then one more each.
     let idx = Math.round((t0 * this.rate) / 1000);
     let i = 0;
-    while (i < x.length) {
+    while (i < len) {
       const pi = Math.floor(idx / this.n);
       const ps = pi * this.periodMs;
       if (ps !== this.start) {
         this.flush();
         this.start = ps;
-        this.buf = new Float32Array(this.n);
+        this.buf = new Float32Array(this.n * this.width);
         this.filled = 0;
         this.sent = false;
       }
       const off = idx - pi * this.n;
-      const k = Math.min(x.length - i, this.n - off);
+      const k = Math.min(len - i, this.n - off);
       if (!this.sent && off < this.use) {
         const kk = Math.min(k, this.use - off);
-        this.buf!.set(x.subarray(i, i + kk), off);
+        this.buf!.set(x.subarray(i * this.width, (i + kk) * this.width), off * this.width);
         this.filled += kk;
         if (off + kk >= this.use) this.flush();
       }
@@ -106,7 +111,7 @@ export class Cutter {
     if (!b || this.sent) return;
     this.sent = true;
     const fill = Math.min(1, this.filled / this.use);
-    if (fill >= MIN_FILL) this.emit({ startMs: this.start, samples: b, fill });
+    if (fill >= this.minFill) this.emit({ startMs: this.start, samples: b, fill });
   }
 }
 

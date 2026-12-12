@@ -8,6 +8,7 @@ import { DECODE_AT, PERIOD_MS, SEARCH, type FtSpec, type FtMode } from './spec';
 import { loadStation } from '../station';
 import * as grids from '../grids';
 import { senderOf } from '../ftseq';
+import { NO_PACE, Pace, type PaceState } from '../pace';
 
 export interface FtDecode {
   /** In order of arrival (a React key). */
@@ -35,14 +36,16 @@ export interface FtState {
   last: { periodMs: number; count: number; ms: number } | null;
   /** A period is being decoded (its start), or null. */
   decoding: number | null;
-  /** Periods dropped because the decoder couldn't keep up. */
-  behind: number;
+  /** Whether it keeps up with the periods. */
+  pace: PaceState;
   /** Times from the server's stamps (false: the browser's clock). */
   stamped: boolean;
 }
 
 export const KEEP = 5000;
 let nextId = 0;
+/** A decode's id: one series for every decoder (and the skimmer), so lists of several can be put together. */
+export const newId = (): number => ++nextId;
 let instances = 0;
 
 export class FtInstance {
@@ -51,12 +54,13 @@ export class FtInstance {
   private dec = new Decimate4();
   private cutter: Cutter;
   private dial: number;
-  private st: FtState = { status: 'loading', decodes: [], last: null, decoding: null, behind: 0, stamped: false };
+  private st: FtState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
   private subs = new Set<() => void>();
   private heard = new Set<(d: FtDecode[], periodMs: number) => void>();
   private audio = new Set<(x: Float32Array, utcMs: number) => void>();
   private offPool: () => void;
   private stopped = false;
+  private pace: Pace;
 
   constructor(
     readonly rx: number,
@@ -66,6 +70,7 @@ export class FtInstance {
     this.spec = spec;
     this.dial = dialNow();
     this.cutter = this.newCutter();
+    this.pace = new Pace(PERIOD_MS[spec.opts.mode]);
     this.offPool = pool.onPoolState(() => this.poolChanged());
     this.poolChanged();
   }
@@ -93,9 +98,14 @@ export class FtInstance {
   }
 
   setSpec(spec: FtSpec): void {
-    const was = this.spec.opts.mode;
+    const was = this.spec.opts;
     this.spec = spec;
-    if (spec.opts.mode !== was) this.cutter = this.newCutter();
+    if (spec.opts.mode !== was.mode) this.cutter = this.newCutter();
+    if (spec.opts.mode !== was.mode || spec.opts.depth !== was.depth) {
+      // (another depth's times say nothing of this one's)
+      this.pace = new Pace(PERIOD_MS[spec.opts.mode]);
+      this.put({ pace: NO_PACE });
+    }
   }
 
   /** How far the current period has got (0–1); NaN before any audio. */
@@ -162,16 +172,20 @@ export class FtInstance {
       ...(me.call ? { myCall: me.call } : {}),
     };
     this.put({ decoding: p.startMs });
+    const pace = this.pace;
+    const at = Date.now();
     pool.decode(this.key, { mode, dial, utc: hhmmss(p.startMs), samples: p.samples, opts }).then(
       (r) => {
         if (this.stopped) return;
-        const got: FtDecode[] = r.decodes.map((d) => ({ id: ++nextId, periodMs: p.startMs, mode, dialHz: dial, ...d }));
+        const got: FtDecode[] = r.decodes.map((d) => ({ id: newId(), periodMs: p.startMs, mode, dialHz: dial, ...d }));
         const all = this.st.decodes.concat(got);
+        pace.took(p.startMs, Date.now() - at);
         this.put({
           decodes: all.length > KEEP ? all.slice(all.length - KEEP) : all,
           last: { periodMs: p.startMs, count: got.length, ms: r.ms },
           decoding: this.st.decoding === p.startMs ? null : this.st.decoding,
           status: 'ready',
+          ...(pace === this.pace ? { pace: pace.get() } : {}),
         });
         // (each sender's locator, for every decoder's distances)
         for (const d of got) {
@@ -182,8 +196,10 @@ export class FtInstance {
       },
       (e: Error) => {
         if (this.stopped) return;
-        if (e instanceof pool.Behind) this.put({ behind: this.st.behind + 1 });
-        else this.put({ status: 'error', error: e.message, decoding: null });
+        if (e instanceof pool.Behind) {
+          pace.dropped(p.startMs);
+          if (pace === this.pace) this.put({ pace: pace.get() });
+        } else this.put({ status: 'error', error: e.message, decoding: null });
       },
     );
   }

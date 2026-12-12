@@ -14,6 +14,7 @@ pub mod ioboard;
 pub mod tx;
 pub mod estop;
 pub mod receivers;
+pub mod skim;
 mod narrow;
 mod views;
 mod windows;
@@ -37,6 +38,7 @@ pub use bands::FilterBoard;
 pub use nr::NrModel;
 pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use dsp::tx::{TxMeters, TxMode, TxParams};
+pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
 pub use receivers::{AudioFrame, AudioSink, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec};
 pub use views::{ViewInfo, ViewSpec};
 pub use wire::spectrum::Line;
@@ -126,6 +128,9 @@ enum Cmd {
     DeleteReceiver(u32),
     /// AGC on or off; a manual gain (dB) when given.
     SetGain(bool, Option<i32>),
+    /// The skimmer: the whole of what to skim; off.
+    SetSkim(SkimSpec, Arc<SkimSink>, bool),
+    StopSkim(Arc<SkimSink>),
     /// Frequency calibration (ppm) and the S-meter's trim (dB).
     Calibrate(f64, f32),
     Stop,
@@ -296,6 +301,19 @@ impl Engine {
         let _ = self.cmd.send(Cmd::SetReceiver(id, spec, sink));
     }
 
+    /// The skimmer: everything it's to hear (checked: an error says what can't be), its frames and state to `sink`.
+    /// One a radio: another's is replaced (its sink told) if `take`; else it's left, and this sink told.
+    pub fn set_skim(&self, spec: SkimSpec, sink: Arc<SkimSink>, take: bool) -> Result<(), String> {
+        spec.check()?;
+        let _ = self.cmd.send(Cmd::SetSkim(spec, sink, take));
+        Ok(())
+    }
+
+    /// The skimmer off, if it's still this sink's.
+    pub fn stop_skim(&self, sink: Arc<SkimSink>) {
+        let _ = self.cmd.send(Cmd::StopSkim(sink));
+    }
+
     /// The clock reference, while running (checked and fallen back from as at start).
     pub fn set_clock(&self, ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) {
         let _ = self.clock.send((ref_in, ref_out));
@@ -359,6 +377,7 @@ struct Dsp {
     views: views::Views,
     rxs: receivers::Receivers,
     windows: windows::Windows,
+    skim: skim::Skimmer,
     last_snapshot_tick: u64,
     snapshots: u32,
     peak: u16,
@@ -373,10 +392,24 @@ struct Dsp {
     last_iq: Instant,
 }
 
+impl Dsp {
+    /// Every frequency listened to, for the automatic receive filters.
+    fn freqs(&self) -> Vec<f64> {
+        let mut f = self.rxs.freqs();
+        f.extend(self.skim.filter_freqs());
+        f
+    }
+}
+
+/// Now, ms since the Unix epoch.
+fn utc_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 impl Sink for Dsp {
     fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32]) {
         self.last_iq = Instant::now();
-        self.windows.iq(epoch, first, data, &mut self.views, &mut self.rxs);
+        self.windows.iq(epoch, first, data, &mut self.views, &mut self.rxs, &mut self.skim);
     }
     fn snapshot(&mut self, s: Snapshot) {
         self.snap.power(&s.samples[..], &mut self.snap_power);
@@ -441,6 +474,7 @@ fn rx_loop(
         views: views::Views::default(),
         rxs: receivers::Receivers::default(),
         windows: windows::Windows::new(writes.clone(), opts.ppm),
+        skim: skim::Skimmer::default(),
         last_snapshot_tick: 0,
         snapshots: 0,
         peak: 0,
@@ -474,21 +508,31 @@ fn rx_loop(
             match c {
                 Cmd::SetView(id, spec, sink) => {
                     d.views.set(id, spec, sink);
-                    d.windows.place(&mut d.views, &mut d.rxs);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
                 }
                 Cmd::DeleteView(id) => {
                     d.views.remove(id);
-                    d.windows.place(&mut d.views, &mut d.rxs);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
                 }
                 Cmd::SetReceiver(id, spec, sink) => {
                     d.rxs.set(id, spec, sink);
-                    d.windows.place(&mut d.views, &mut d.rxs);
-                    *rx_freqs.lock() = d.rxs.freqs();
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
                 }
                 Cmd::DeleteReceiver(id) => {
                     d.rxs.remove(id);
-                    d.windows.place(&mut d.views, &mut d.rxs);
-                    *rx_freqs.lock() = d.rxs.freqs();
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::SetSkim(spec, sink, take) => {
+                    d.skim.set(spec, sink, take);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::StopSkim(sink) => {
+                    d.skim.stop(&sink);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
                 }
                 Cmd::SetGain(on, db) => {
                     agc.on = on;
@@ -578,6 +622,7 @@ fn rx_loop(
             d.views.set_gain(agc.gain as i8);
             d.rxs.lna_db = agc.gain as f32;
             d.rxs.mute = mute.load(Ordering::Acquire);
+            d.windows.skim_tick(&mut d.skim, utc_ms());
         }
         d.views.emit_due(now, d.last_snapshot_tick, &d.windows);
         if now >= next_status {
@@ -689,6 +734,7 @@ mod bench {
             views: views::Views::default(),
             rxs: receivers::Receivers::default(),
             windows: windows::Windows::new(wtx, 0.0),
+            skim: skim::Skimmer::default(),
             last_snapshot_tick: 0,
             snapshots: 0,
             peak: 0,
@@ -708,12 +754,12 @@ mod bench {
         d.views.set(1, view(27.5e6, 55e6), vsinks[0].clone());
         d.views.set(2, view(14.2e6, 192e3), vsinks[1].clone());
         d.views.set(3, view(7.1e6, 24e3), vsinks[2].clone());
-        d.windows.place(&mut d.views, &mut d.rxs);
+        d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
         let specs = [rx(14.2e6, Mode::Usb), rx(14.074e6, Mode::Usb), rx(14.06e6, Mode::Cwu), rx(7.1e6, Mode::Lsb), rx(7.2e6, Mode::Am), rx(7.15e6, Mode::Fm)];
         let sinks: Vec<_> = specs.iter().map(|_| AudioSink::new(notify.clone())).collect();
         for (i, (s, k)) in specs.iter().zip(&sinks).enumerate() {
             d.rxs.set(10 + i as u32, s.clone(), k.clone());
-            d.windows.place(&mut d.views, &mut d.rxs);
+            d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
         }
         let active: Vec<u8> = d.windows.info().iter().filter(|w| w.tuning).map(|w| w.index).collect();
         for &w in &active {

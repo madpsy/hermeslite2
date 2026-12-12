@@ -1,9 +1,14 @@
 //! DDC windows: the radio's ten DDCs, given out to zoomed views. A view whose span is ~600 kHz or less is moved
 //! to a DDC (768 kS/s, flat over ±307 kHz) centred on it, or shares one that already covers it; wider views (with
 //! hysteresis to 700 kHz) and views that find no free DDC use the snapshots.
+//!
+//! The skimmer's bands (`skim.rs`) come after all of them: a free DDC, as narrow as the band needs, given up the
+//! moment a receiver or a view has none; or a wide one that's there anyway and covers the band. Receivers and views
+//! are only ever on a DDC at the full rate.
 
 use crate::Write;
-use crate::receivers::{NbSpec, Receivers, Stream};
+use crate::receivers::{LNA_REF_DB, NbSpec, Receivers, Stream};
+use crate::skim::{SkimBandInfo, Skimmer};
 use crate::views::{Src, Views};
 use dsp::fastconv::Forward;
 use dsp::nb::Blanker;
@@ -38,10 +43,14 @@ enum State {
 pub struct WindowInfo {
     pub index: u8,
     pub center_hz: f64,
+    /// Its rate, Hz (768 kHz; narrower when it's the skimmer's own).
+    pub rate: f64,
     pub active: bool,
     pub tuning: bool,
     pub views: Vec<u32>,
     pub receivers: Vec<u32>,
+    /// The skimmer's bands on it.
+    pub skim: Vec<String>,
 }
 
 /// Who uses a window.
@@ -74,6 +83,8 @@ const RESYNC_EVERY: Duration = Duration::from_secs(1);
 
 struct Win {
     center: f64,
+    /// Its decimation from 768 kHz: 1, or more on the skimmer's own.
+    r2: u16,
     state: State,
     ring: Vec<Complex32>,
     /// Sample index (in the DDC's epoch) of ring[0].
@@ -146,6 +157,10 @@ pub struct Windows {
     scratch: Vec<Complex32>,
     power: Vec<f32>,
     norm: f32,
+    /// The windows the skimmer is on, its most important band's first.
+    held: Vec<u8>,
+    /// Its bands by window, for `info`.
+    skims: Vec<(u8, String)>,
 }
 
 impl Windows {
@@ -157,6 +172,7 @@ impl Windows {
             w: (0..COUNT)
                 .map(|_| Win {
                     center: 0.0,
+                    r2: 1,
                     state: State::Free,
                     ring: Vec::new(),
                     first: 0,
@@ -178,6 +194,8 @@ impl Windows {
             buf: vec![Complex32::new(0.0, 0.0); N],
             power: vec![0.0; N],
             norm: (1.0 / (sum * sum)) as f32,
+            held: Vec::new(),
+            skims: Vec::new(),
         }
     }
 
@@ -192,26 +210,44 @@ impl Windows {
             .map(|(i, w)| WindowInfo {
                 index: i as u8,
                 center_hz: w.center,
+                rate: RATE / w.r2 as f64,
                 active: w.state == State::Active,
                 tuning: w.state == State::Tuning,
                 views: w.users.iter().filter_map(|u| if let User::View(v) = u { Some(*v) } else { None }).collect(),
                 receivers: w.users.iter().filter_map(|u| if let User::Rx(r) = u { Some(*r) } else { None }).collect(),
+                skim: self.skims.iter().filter(|s| s.0 == i as u8).map(|s| s.1.clone()).collect(),
             })
             .collect()
     }
 
+    /// A receiver or view could be on it: at the full rate, and it reaches.
     fn covers(&self, i: usize, lo: f64, hi: f64) -> bool {
+        self.w[i].r2 == 1 && self.reaches(i, lo, hi)
+    }
+
+    fn reaches(&self, i: usize, lo: f64, hi: f64) -> bool {
         let w = &self.w[i];
-        w.state != State::Free && lo >= w.center - FLAT && hi <= w.center + FLAT
+        let flat = FLAT / w.r2 as f64;
+        w.state != State::Free && lo >= w.center - flat && hi <= w.center + flat
     }
 
     fn tune(&mut self, i: usize, center: f64) {
-        let cfg = DdcCfg { r2: 1, bits: 16, enable: true };
+        self.tune_at(i, center, 1);
+    }
+
+    /// Programmed again as it is.
+    fn retune(&mut self, i: usize) {
+        self.tune_at(i, self.w[i].center, self.w[i].r2);
+    }
+
+    fn tune_at(&mut self, i: usize, center: f64, r2: u16) {
+        let cfg = DdcCfg { r2, bits: 16, enable: true };
         for c in cfg.commands(i as u8, center, self.ppm) {
             let _ = self.writes.send(c);
         }
         let w = &mut self.w[i];
         w.center = center;
+        w.r2 = r2;
         w.state = State::Tuning;
         w.ring.clear();
         w.epoch = None;
@@ -243,8 +279,7 @@ impl Windows {
                     if w.state == State::Tuning { "no marker after tuning" } else { "no samples" },
                     quiet.as_secs_f32()
                 );
-                let c = w.center;
-                self.tune(i, c);
+                self.retune(i);
             }
         }
     }
@@ -257,8 +292,7 @@ impl Windows {
             return;
         }
         tracing::warn!("DDC {ddc} ({:.3} MHz): out of step with its marker: programming it again", w.center / 1e6);
-        let c = w.center;
-        self.tune(ddc as usize, c);
+        self.retune(ddc as usize);
     }
 
     /// A new frequency calibration: every window in use retuned with it.
@@ -278,8 +312,7 @@ impl Windows {
     pub(crate) fn retune_all(&mut self) {
         for i in 0..self.w.len() {
             if self.w[i].state != State::Free {
-                let c = self.w[i].center;
-                self.tune(i, c);
+                self.retune(i);
             }
         }
     }
@@ -288,6 +321,7 @@ impl Windows {
         let _ = self.writes.send((0x30, (i as u32) << 28));
         let w = &mut self.w[i];
         w.state = State::Free;
+        w.r2 = 1;
         w.ring.clear();
         w.epoch = None;
         w.fwd = None;
@@ -299,7 +333,7 @@ impl Windows {
     /// Who goes on which window (and which are starved): in passes, so the order of the demands doesn't matter.
     /// 1. A user on a window that still covers it keeps it. 2. A user another window in use covers joins it.
     /// 3. The rest take a window: their own if nobody else is on it, else a free one, else one nobody is on any
-    /// more (a user moved off it this time), retuned.
+    /// more (a user moved off it this time), else one only the skimmer is on (its last band's first), retuned.
     fn assign(&mut self, demands: &[Demand]) -> Vec<(User, Option<u8>, bool)> {
         for w in self.w.iter_mut() {
             w.users.clear();
@@ -333,21 +367,25 @@ impl Windows {
             let found = if let Some(i) = (0..COUNT).find(|&i| self.covers(i, d.lo, d.hi)) {
                 Some(i)
             } else {
-                let own = d.current.map(|i| i as usize).filter(|&i| self.w[i].users.is_empty());
                 let free = || (0..COUNT).find(|&i| self.w[i].state == State::Free && self.w[i].users.is_empty());
+                // (its own, but for one the skimmer is on too while there's another: the band goes on being heard)
+                let held = |i: usize| self.held.contains(&(i as u8));
+                let own = d.current.map(|i| i as usize).filter(|&i| self.w[i].users.is_empty() && !(held(i) && free().is_some()));
                 // A window in use until now that nobody is on, and that no user still to be placed calls its own.
                 let idle = || {
                     (0..COUNT).find(|&i| {
                         self.w[i].users.is_empty()
+                            && !held(i)
                             && !demands.iter().any(|o| o.current == Some(i as u8) && o.user != d.user && !done(&decided, o.user))
                     })
                 };
+                let skimmed = || self.held.iter().rev().map(|&i| i as usize).find(|&i| self.w[i].users.is_empty());
                 // (none left: a receiver takes one that only views are on; they fall back to the snapshots, which
                 // show the band too, where a receiver without a DDC would be silent)
                 let views_only = || {
                     matches!(d.user, User::Rx(_)).then(|| (0..COUNT).find(|&i| self.w[i].users.iter().all(|u| matches!(u, User::View(_))))).flatten()
                 };
-                let pick = own.or_else(free).or_else(idle).or_else(views_only);
+                let pick = own.or_else(free).or_else(idle).or_else(skimmed).or_else(views_only);
                 if let Some(i) = pick {
                     for u in std::mem::take(&mut self.w[i].users) {
                         if let Some(e) = decided.iter_mut().find(|e| e.0 == u) {
@@ -366,8 +404,95 @@ impl Windows {
         decided
     }
 
-    /// Decide every view's source and every receiver's window, and keep the DDCs to what they need.
-    pub(crate) fn place(&mut self, views: &mut Views, rxs: &mut Receivers) {
+    /// The skimmer's bands, each on a DDC nobody else needs or one that's there anyway; `ms`: now, since the epoch.
+    /// A band that has a DDC is moved only between its channels' cycles: onto one of the operator's that covers it
+    /// (its own let go), or, once the operator has left the one it's on, onto one as narrow as it needs. One that has
+    /// none, or whose DDC was taken or tuned away, gets one at once if there is one: a later band's, if need be.
+    fn place_skims(&mut self, skim: &mut Skimmer, ms: i64) {
+        // (one's DDC a moment ago, taken by the operator or tuned away from it)
+        for b in 0..skim.bands.len() {
+            let (lo, hi) = (skim.bands[b].lo, skim.bands[b].hi);
+            if let Some(i) = skim.bands[b].window
+                && !self.reaches(i as usize, lo, hi)
+            {
+                skim.set_window(b, None);
+            }
+        }
+        for b in 0..skim.bands.len() {
+            let (lo, hi, center, r2, now) = {
+                let s = &skim.bands[b];
+                (s.lo, s.hi, s.center(), s.r2, s.window.map(|i| i as usize))
+            };
+            let theirs = (0..COUNT).find(|&i| !self.w[i].users.is_empty() && self.covers(i, lo, hi));
+            if let Some(i) = now {
+                if !self.w[i].users.is_empty() {
+                    continue;
+                }
+                if let Some(t) = theirs {
+                    // (running already: a few ms' break; one still tuning is waited for)
+                    if skim.bands[b].quiet_briefly(ms) && self.w[t].state == State::Active {
+                        skim.set_window(b, Some(t as u8));
+                    }
+                } else if skim.bands[b].quiet(ms)
+                    && self.w[i].r2 < r2
+                    && !skim.bands.iter().enumerate().any(|(o, s)| o != b && s.window == Some(i as u8)) {
+                    self.tune_at(i, center, r2);
+                }
+                continue;
+            }
+            let taken = |w: &Windows, i: usize| !w.w[i].users.is_empty() || skim.on(i as u8);
+            let pick = theirs
+                .or_else(|| (0..COUNT).find(|&i| skim.on(i as u8) && self.reaches(i, lo, hi)))
+                .or_else(|| {
+                    let i = (0..COUNT)
+                        .find(|&i| self.w[i].state == State::Free)
+                        .or_else(|| (0..COUNT).find(|&i| !taken(self, i)))
+                        // (the least important band's, if it's after this one and alone on it)
+                        .or_else(|| {
+                            (b + 1..skim.bands.len()).rev().filter_map(|o| skim.bands[o].window.map(|i| i as usize)).find(|&i| {
+                                self.w[i].users.is_empty() && !skim.bands[..b].iter().any(|s| s.window == Some(i as u8))
+                            })
+                        })?;
+                    self.tune_at(i, center, r2);
+                    Some(i)
+                });
+            if let Some(i) = pick {
+                for o in b + 1..skim.bands.len() {
+                    let (lo, hi) = (skim.bands[o].lo, skim.bands[o].hi);
+                    if skim.bands[o].window == Some(i as u8) && !self.reaches(i, lo, hi) {
+                        skim.set_window(o, None);
+                    }
+                }
+                skim.set_window(b, Some(i as u8));
+            }
+        }
+        self.held = skim.held();
+        self.skims = skim.bands.iter().filter_map(|b| b.window.map(|i| (i, b.spec.key.clone()))).collect();
+        for i in 0..COUNT {
+            if self.w[i].state != State::Free && self.w[i].users.is_empty() && !self.held.contains(&(i as u8)) {
+                self.free(i);
+            }
+        }
+        let info = skim
+            .bands
+            .iter()
+            .map(|b| {
+                let w = b.window.map(|i| &self.w[i as usize]);
+                SkimBandInfo { key: b.spec.key.clone(), window: b.window, shared: w.is_some_and(|w| !w.users.is_empty()), rate: w.map_or(0.0, |w| RATE / w.r2 as f64) }
+            })
+            .collect();
+        skim.publish(info);
+    }
+
+    /// Now and then (every 100 ms): a band whose moment to move has come, or waiting for a DDC.
+    pub(crate) fn skim_tick(&mut self, skim: &mut Skimmer, ms: i64) {
+        if !skim.bands.is_empty() || !self.held.is_empty() {
+            self.place_skims(skim, ms);
+        }
+    }
+
+    /// Decide every view's source and every receiver's window, then the skimmer's, and keep the DDCs to what they need.
+    pub(crate) fn place(&mut self, views: &mut Views, rxs: &mut Receivers, skim: &mut Skimmer, ms: i64) {
         // (receivers first: without a DDC they are silent, a view still has the snapshots)
         let mut demands: Vec<Demand> = rxs.demands();
         demands.extend(views.demands());
@@ -385,15 +510,13 @@ impl Windows {
                 User::Rx(id) => rxs.set_window(id, w),
             }
         }
+        self.place_skims(skim, ms);
         for i in 0..COUNT {
-            if self.w[i].state != State::Free && self.w[i].users.is_empty() {
-                self.free(i);
-            }
             let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
             if !has_rx {
                 self.w[i].nb.clear();
                 // (kept for the finer spectra zoomed in on it, which read the same blocks)
-                if !views.narrow_on(i as u8) {
+                if !views.narrow_on(i as u8) && !skim.on(i as u8) {
                     self.w[i].fwd = None;
                 }
             }
@@ -412,9 +535,10 @@ impl Windows {
         }
     }
 
-    pub(crate) fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32], views: &mut Views, rxs: &mut Receivers) {
+    pub(crate) fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32], views: &mut Views, rxs: &mut Receivers, skim: &mut Skimmer) {
         let i = epoch.ddc as usize;
-        if i >= COUNT || self.w[i].state != State::Active {
+        // (nor what was on its way at another rate)
+        if i >= COUNT || self.w[i].state != State::Active || self.w[i].r2 != epoch.cfg.r2 {
             return;
         }
         self.w[i].heard = Some(Instant::now());
@@ -422,15 +546,19 @@ impl Windows {
         // receiver's channel and each finer spectrum's.
         let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
         let narrow = views.narrow_on(i as u8);
-        if has_rx || narrow {
+        let skims = skim.on(i as u8);
+        if has_rx || narrow || skims {
             let center = self.w[i].center;
+            // (the same 20 ms blocks at any rate)
+            let (n, l) = (RX_N / self.w[i].r2 as usize, RX_L / self.w[i].r2 as usize);
             let w = &mut self.w[i];
             if w.fwd.is_none() || w.fwd_next != first {
                 // New, or samples went missing (the decoder zero-fills losses, so this is a new epoch): restart.
-                w.fwd = Some(Forward::new(RATE, RX_N, RX_L));
+                w.fwd = Some(Forward::new(RATE / w.r2 as f64, n, l));
                 w.fwd_start = first;
                 w.nb.clear();
                 rxs.restart_window(i as u8);
+                skim.restart_window(i as u8);
                 views.narrow_restart(i as u8);
             }
             // The blankers: one per setting in use; a changed setting takes over an unused chain of its kind.
@@ -458,11 +586,15 @@ impl Windows {
             let tick0 = epoch.tick;
             let fwd = w.fwd.as_mut().unwrap();
             // Output sample 0 of a block is input sample start + block·l, less the filter's delay.
-            let tick = |f: &Forward| tick0 + 2 * r * (start + f.block * RX_L as u64).saturating_sub(((RX_N - RX_L) / 2) as u64);
+            let tick = |f: &Forward| tick0 + 2 * r * (start + f.block * l as u64).saturating_sub(((n - l) / 2) as u64);
             let pending: Vec<(NbSpec, u64)> = w.nb.iter().map(|c| (c.spec, c.ready)).collect();
+            let lna = 10f32.powf((LNA_REF_DB - rxs.lna_db) / 20.0);
             fwd.push(data, |f| {
                 if has_rx {
                     rxs.block(i as u8, Stream::Raw(&pending), center, f, tick(f));
+                }
+                if skims {
+                    skim.block(i as u8, center, f, tick(f), lna, rxs.mute);
                 }
                 if narrow {
                     views.narrow_block(i as u8, f, center, tick0 + 2 * r * (start + f.block * RX_L as u64));
@@ -646,7 +778,7 @@ mod tests {
             let notify = Arc::new(tokio::sync::Notify::new());
             let sink = ViewSink::new(notify.clone());
             views.set(1, ViewSpec { center_hz: 7.1e6, span_hz: 24e3, width_px: 800, line_rate: 10, peak: false, allow_ddc: true }, sink.clone());
-            w.place(&mut views, &mut rxs);
+            w.place(&mut views, &mut rxs, &mut Default::default(), 0);
             if with_rx {
                 for (id, hz) in [(2, 7.1e6), (3, 7.105e6)] {
                     let (low_hz, high_hz) = Mode::Lsb.default_passband();
@@ -657,7 +789,7 @@ mod tests {
                         anf: false, apf: None, sam_sideband: 0, binaural: false, ctcss_hz: 0.0, cw_decode: false,
                     };
                     rxs.set(id, s, AudioSink::new(notify.clone()));
-                    w.place(&mut views, &mut rxs);
+                    w.place(&mut views, &mut rxs, &mut Default::default(), 0);
                 }
             }
             let i = w.info().iter().find(|x| x.tuning).expect("a window").index;
@@ -668,14 +800,14 @@ mod tests {
                 .map(|n| Complex32::from_polar(0.01, n as f32 * 0.0123) + Complex32::new(((n as u64 * 7919) % 211) as f32 * 1e-5, ((n as u64 * 104_729) % 197) as f32 * 1e-5))
                 .collect();
             for (k, c) in data.chunks(630).enumerate() {
-                w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs);
+                w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs, &mut Default::default());
             }
             assert!(views.narrow_on(i) && !views.plain_on(i));
             assert!(w.w[i as usize].ring.is_empty(), "no 16k FFTs for a view that doesn't take them");
             if with_rx {
                 rxs.remove(2);
                 rxs.remove(3);
-                w.place(&mut views, &mut rxs);
+                w.place(&mut views, &mut rxs, &mut Default::default(), 0);
                 assert!(w.w[i as usize].fwd.is_some(), "kept for the finer spectrum");
             }
             views.emit_due(Instant::now() + Duration::from_secs(5), 0, &w);
@@ -767,5 +899,202 @@ mod tests {
         assert_eq!(find(User::Rx(1)), Some(w1));
         assert_eq!(find(User::Rx(2)), Some(w2));
         assert!((w.w[w1 as usize].center - 21.2e6).abs() < 1.0);
+    }
+
+    // ---- the skimmer's bands
+
+    use crate::skim::{BandSpec, ChanSpec, SkimSink, SkimSpec};
+
+    /// 2026-12-12 12:00:00 UTC: every cycle's start; and a moment between FT8's cycles.
+    const BUSY: i64 = 1_797_076_800_000;
+    const QUIET_MS: i64 = BUSY + 14_600;
+
+    fn skimmer(bands: &[f64]) -> (Skimmer, Arc<SkimSink>) {
+        let sink = SkimSink::new(Arc::new(tokio::sync::Notify::new()));
+        let mut s = Skimmer::default();
+        s.set(skims(bands), sink.clone(), true);
+        (s, sink)
+    }
+    fn skims(bands: &[f64]) -> SkimSpec {
+        let band = |(i, &f): (usize, &f64)| BandSpec {
+            key: format!("{:.0}", f / 1e6),
+            chans: vec![ChanSpec { id: i as u16, center_hz: f, half_hz: 1700.0, rate: 4000, period_ms: 15_000, busy_ms: 14_400 }],
+        };
+        SkimSpec { bands: bands.iter().enumerate().map(band).collect(), open_filters: false }
+    }
+    /// The operator's part of `place`, then the skimmer's (every DDC tuned at once).
+    fn go(w: &mut Windows, ds: &mut [Demand], skim: &mut Skimmer, ms: i64) -> Vec<(User, Option<u8>, bool)> {
+        let got = w.assign(ds);
+        for d in ds.iter_mut() {
+            d.current = got.iter().find(|g| g.0 == d.user).and_then(|g| g.1);
+        }
+        w.place_skims(skim, ms);
+        for x in &mut w.w {
+            if x.state == State::Tuning {
+                x.state = State::Active;
+            }
+        }
+        got
+    }
+    fn at(s: &Skimmer, b: usize) -> Option<u8> {
+        s.bands[b].window
+    }
+
+    /// Free DDCs only, each as narrow as it needs; never one of the operator's; the last bands wait.
+    #[test]
+    fn the_skimmer_takes_only_free_ddcs() {
+        let mut w = windows();
+        let mut ds: Vec<Demand> = (0..7).map(|i| demand(if i < 4 { User::Rx(i) } else { User::View(i) }, 1e6 + i as f64 * 1e6, None)).collect();
+        let (mut s, sink) = skimmer(&[14.07e6, 18.1e6, 21.07e6, 24.9e6, 28.07e6]);
+        let got = go(&mut w, &mut ds, &mut s, BUSY);
+        assert!(got.iter().all(|g| g.1.is_some() && !g.2));
+        assert!((0..3).all(|b| at(&s, b).is_some()) && (3..5).all(|b| at(&s, b).is_none()), "three free: the first three bands");
+        assert!((0..3).all(|b| w.w[at(&s, b).unwrap() as usize].r2 == 16));
+        let info = sink.info.lock().clone();
+        assert_eq!(info.iter().map(|i| (i.key.as_str(), i.window.is_some(), i.shared, i.rate)).collect::<Vec<_>>()[2..4], [("21", true, false, 48e3), ("25", false, false, 0.0)]);
+        // The operator lets one go: the next band has it, without waiting for a moment.
+        ds.pop();
+        go(&mut w, &mut ds, &mut s, BUSY);
+        assert!(at(&s, 3).is_some() && at(&s, 4).is_none());
+    }
+
+    /// The operator needs one with none free: the skimmer's last band gives its own up, then the one before it;
+    /// receivers and views alike, and before a view loses one to a receiver.
+    #[test]
+    fn the_skimmer_gives_its_ddcs_up_last_band_first() {
+        let mut w = windows();
+        let bands: Vec<f64> = (0..9).map(|i| 5e6 + i as f64 * 2e6).collect();
+        let (mut s, _k) = skimmer(&bands);
+        let mut ds = vec![demand(User::View(100), 1e6, None)];
+        go(&mut w, &mut ds, &mut s, BUSY);
+        assert!((0..9).all(|b| at(&s, b).is_some()), "all ten in use");
+        let was: Vec<_> = (0..9).map(|b| at(&s, b)).collect();
+        for (k, u) in [User::View(101), User::Rx(1), User::View(102)].into_iter().enumerate() {
+            ds.push(demand(u, 30e6 + k as f64 * 1e6, None));
+            let got = go(&mut w, &mut ds, &mut s, BUSY);
+            assert!(got.iter().all(|g| g.1.is_some() && !g.2), "the operator's all have one: {got:?}");
+            let i = got.iter().find(|g| g.0 == u).unwrap().1.unwrap();
+            assert_eq!(Some(i), was[8 - k], "the last band's");
+            assert_eq!(w.w[i as usize].r2, 1, "at the full rate");
+            for b in 0..9 {
+                assert_eq!(at(&s, b), if b >= 8 - k { None } else { was[b] }, "the rest where they were");
+            }
+        }
+    }
+
+    /// A DDC of the operator's that covers a band: the band moves onto it between cycles, its own let go; the
+    /// operator gone, it stays until the next moment, then takes a narrow one again (the same DDC, retuned).
+    #[test]
+    fn the_skimmer_shares_the_operators_ddc() {
+        let mut w = windows();
+        let (mut s, sink) = skimmer(&[14.075e6]);
+        let mut ds = vec![];
+        go(&mut w, &mut ds, &mut s, BUSY);
+        let own = at(&s, 0).unwrap();
+        ds.push(demand(User::Rx(1), 14.2e6, None));
+        let rx = go(&mut w, &mut ds, &mut s, BUSY)[0].1.unwrap();
+        assert_ne!(rx, own, "a receiver is never put on a narrow one");
+        assert_eq!(at(&s, 0), Some(own), "mid-cycle: not moved");
+        w.skim_tick(&mut s, QUIET_MS);
+        assert_eq!(at(&s, 0), Some(rx));
+        assert!(w.w[own as usize].state == State::Free, "its own let go");
+        assert!(sink.info.lock()[0].shared && sink.info.lock()[0].rate == RATE);
+        // A receiver is heard on it just the same; it goes: the band is heard on.
+        ds.clear();
+        go(&mut w, &mut ds, &mut s, BUSY);
+        assert_eq!((at(&s, 0), w.w[rx as usize].r2), (Some(rx), 1));
+        assert!(!sink.info.lock()[0].shared);
+        // (and the operator back on the band meanwhile has that one)
+        ds.push(demand(User::View(5), 14.1e6, None));
+        assert_eq!(go(&mut w, &mut ds, &mut s, BUSY)[0].1, Some(rx));
+        ds.clear();
+        go(&mut w, &mut ds, &mut s, BUSY);
+        w.skim_tick(&mut s, QUIET_MS);
+        assert_eq!((at(&s, 0), w.w[rx as usize].r2), (Some(rx), 16));
+        assert_eq!(w.info().iter().filter(|i| i.active || i.tuning).count(), 1);
+    }
+
+    /// The operator tunes away from a band the skimmer shares: with a DDC free, the operator takes that, and the band
+    /// goes on where it is; with none, it's retuned under the band, which waits (or takes a later band's).
+    #[test]
+    fn the_operator_tuning_away_leaves_the_band_heard() {
+        let mut w = windows();
+        let (mut s, _k) = skimmer(&[14.075e6, 7.075e6]);
+        let mut ds = vec![demand(User::Rx(1), 14.2e6, None)];
+        go(&mut w, &mut ds, &mut s, BUSY);
+        let shared = at(&s, 0).unwrap();
+        assert_eq!(ds[0].current, Some(shared));
+        ds[0] = demand(User::Rx(1), 21.2e6, Some(shared));
+        go(&mut w, &mut ds, &mut s, BUSY);
+        assert_ne!(ds[0].current, Some(shared));
+        assert_eq!(at(&s, 0), Some(shared));
+        // Every DDC in use, back on 20 m, then away.
+        ds[0] = demand(User::Rx(1), 14.2e6, ds[0].current);
+        ds.extend((0..8).map(|i| demand(User::Rx(10 + i), 1e6 + 0.7e6 * i as f64, None)));
+        go(&mut w, &mut ds, &mut s, BUSY);
+        assert_eq!(ds[0].current, Some(shared));
+        let last = at(&s, 1);
+        assert!(last.is_some());
+        ds[0] = demand(User::Rx(1), 21.2e6, Some(shared));
+        let got = go(&mut w, &mut ds, &mut s, BUSY);
+        assert!(got.iter().all(|g| g.1.is_some()));
+        assert_eq!(at(&s, 0).is_some() as u32 + at(&s, 1).is_some() as u32, 1);
+        assert!(at(&s, 0).is_some(), "the first band is the one heard");
+    }
+
+    /// Whatever the operator does, no two bands that don't fit together are on one DDC, and every one that has a DDC is
+    /// covered by it; the operator is never without one the skimmer has.
+    #[test]
+    fn nothing_the_operator_does_confuses_it() {
+        let mut seed = 7u64;
+        let mut r = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let all: Vec<f64> = (0..10).map(|i| 2e6 + i as f64 * 2.9e6).collect();
+        let mut w = windows();
+        let (mut s, sink) = skimmer(&all);
+        let mut ds: Vec<Demand> = vec![];
+        for step in 0..20_000 {
+            match r(6) {
+                0 if ds.len() < 14 => {
+                    let id = 100 + step as u32;
+                    ds.push(demand(if r(2) == 0 { User::Rx(id) } else { User::View(id) }, 1e6 + r(300) as f64 * 1e5, None))
+                }
+                1 if !ds.is_empty() => drop(ds.remove(r(ds.len() as u64) as usize)),
+                2 | 3 if !ds.is_empty() => {
+                    let k = r(ds.len() as u64) as usize;
+                    ds[k] = demand(ds[k].user, 1e6 + r(300) as f64 * 1e5, ds[k].current);
+                }
+                4 if r(10) == 0 => {
+                    let n = r(11) as usize;
+                    let from = r(10) as usize;
+                    let some: Vec<f64> = (0..n).map(|i| all[(from + i) % 10]).collect();
+                    s.set(skims(&some), sink.clone(), true);
+                }
+                _ => {}
+            }
+            let ms = BUSY + r(120_000) as i64;
+            ds.sort_by_key(|d| matches!(d.user, User::View(_)));
+            let got = go(&mut w, &mut ds, &mut s, ms);
+            let starved = got.iter().any(|g| g.2);
+            for (b, x) in s.bands.iter().enumerate() {
+                let Some(i) = x.window else {
+                    assert!(w.w.iter().all(|x| x.state != State::Free), "step {step}: band {b} waits with a DDC free");
+                    continue;
+                };
+                assert!(w.reaches(i as usize, x.lo, x.hi), "step {step}: band {b} isn't on its DDC");
+                assert!(!starved || !w.w[i as usize].users.is_empty(), "step {step}: the operator has none, the skimmer its own");
+            }
+            for d in &ds {
+                if let Some(i) = d.current {
+                    assert!(w.covers(i as usize, d.lo, d.hi), "step {step}: the operator's, not covered");
+                }
+            }
+            // A band waits only while no later band has one of its own.
+            let first = s.bands.iter().position(|b| b.window.is_none()).unwrap_or(99);
+            assert!(s.bands.iter().skip(first).all(|b| b.window.is_none_or(|i| !w.w[i as usize].users.is_empty())), "step {step}: a later band before an earlier one");
+            assert!(w.w.iter().enumerate().all(|(i, x)| x.state == State::Free || !x.users.is_empty() || s.on(i as u8)), "step {step}: a DDC nobody is on");
+        }
     }
 }

@@ -12,6 +12,7 @@ import { notify, useStore } from '../store';
 import * as mem from '../engine/memories';
 import { RxAudioPanel } from './RxAudio';
 import { RxFilterPanel } from './RxFilter';
+import { SkimmerPanel } from './Skimmer';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import * as vfo from '../engine/vfo';
@@ -1014,6 +1015,9 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
         </InPanel>
         <InPanel id="rxfilter">
           <RxFilterPanel />
+        </InPanel>
+        <InPanel id="skimmer">
+          <SkimmerPanel />
         </InPanel>
         <InPanel id="rxdsp">
           {dspPart && (
