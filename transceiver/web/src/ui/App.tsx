@@ -1,4 +1,7 @@
-import { DockSide, edit as dockEdit, FloatLayer, useDock, Workspace } from './Dock';
+import { DockSide, edit as dockEdit, FloatLayer, PanelWindows, useDock, Workspace } from './Dock';
+import { InWindow } from './InWindow';
+import * as windows from '../engine/windows';
+import { useWindows } from '../engine/windows';
 import { QrzNeed, QrzWindow } from './Qrz';
 import { LogWindow } from './Logbook';
 import * as LB from '../engine/logbook';
@@ -22,7 +25,6 @@ import type { PeakMode } from '../engine/peakhold';
 import * as cwtext from '../engine/cwtext';
 import * as zb from './zbctl';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import * as popouts from './popouts';
 import { PopoutBar } from './PopoutBar';
 import { notify, useRadioName, useStore } from '../store';
@@ -56,8 +58,8 @@ import * as tune from './tunectl';
 import * as decwin from './decwin';
 import * as decoders from '../engine/decoders/host';
 import * as ftcalls from '../engine/ftcalls';
-import { QsoWindow, useQsoWin } from './FtQsos';
-import { WsprMapWindow, useWsprMapWin } from './WsprMap';
+import { QSO_WIN, QsoWindow } from './FtQsos';
+import { WSPR_WIN, WsprMapWindow } from './WsprMap';
 import * as ftfilter from '../engine/ftfilter';
 import { loadStation } from '../engine/station';
 import * as DS from '../engine/decoders/spec';
@@ -342,7 +344,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
         <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views and levels" onClick={() => setMenu(!menu)}>
           ◧
         </button>
-        {!overview && !popped && popouts.available() && (
+        {!overview && !popped && windows.available() && (
           <button
             aria-label="Pop out"
             title="Pop this pane's receiver out into a window of its own (the active receiver if it's here)"
@@ -559,11 +561,7 @@ export function App() {
   const keyed = useStore((s) => !!s.tx?.keyed);
   // Panes in windows of their own (not drawn here); opening the ones a restore left out.
   const pops = useStore((s) => s.pops);
-  const decWins = useStore((s) => s.decWins);
-  const qrzWin = Q.useQrz((s) => s.win);
-  const logWin = LB.useLog((s) => s.win);
-  const qsoWin = useQsoWin((s) => s.win);
-  const wsprMapWin = useWsprMapWin((s) => s.win);
+  const decoders = useStore((s) => s.decoders);
   // the logbooks: read, and followed as any page changes them
   useEffect(() => LB.start(), []);
   useEffect(() => popouts.start(), []);
@@ -1437,13 +1435,32 @@ export function App() {
       <StationRequired />
       {Object.entries(pops).map(([k, p]) => {
         const spec = layout.panes.find((x) => x.key === Number(k));
-        return spec && p.el ? <PopoutView key={k} spec={spec} el={p.el} rx={p.rx} /> : null;
+        return (
+          spec && (
+            <InWindow key={k} id={k}>
+              <PopoutView spec={spec} rx={p.rx} />
+            </InWindow>
+          )
+        );
       })}
-      {Object.entries(decWins).map(([k, el]) => (el ? createPortal(<DecoderWindow rx={Number(k)} />, el, `d${k}`) : null))}
-      {qrzWin && createPortal(<QrzWindow />, qrzWin, 'qrz')}
-      {logWin && createPortal(<LogWindow />, logWin, 'log')}
-      {qsoWin && createPortal(<QsoWindow />, qsoWin, 'ftqsos')}
-      {wsprMapWin && createPortal(<WsprMapWindow />, wsprMapWin, 'wsprmap')}
+      {Object.keys(decoders).map((k) => (
+        <InWindow key={k} id={decwin.winId(Number(k))}>
+          <DecoderWindow rx={Number(k)} />
+        </InWindow>
+      ))}
+      <PanelWindows />
+      <InWindow id={Q.WIN} title="Lookup · hl2trx">
+        <QrzWindow />
+      </InWindow>
+      <InWindow id={LB.WIN} title="Log · hl2trx">
+        <LogWindow />
+      </InWindow>
+      <InWindow id={QSO_WIN} title="FT QSOs · hl2trx">
+        <QsoWindow />
+      </InWindow>
+      <InWindow id={WSPR_WIN} title="WSPR map · hl2trx">
+        <WsprMapWindow />
+      </InWindow>
       <QrzNeed />
     </div>
   );
@@ -1453,7 +1470,8 @@ export function App() {
  * has none (a restore), keeps it in view wherever it's tuned from, takes its name for the window's title, and goes
  * back into the main window when the receiver is removed (one made again at the same frequency, after a reconnect,
  * takes its place). */
-function PopoutView({ spec, el, rx }: { spec: panes.PaneSpec; el: HTMLElement; rx: number | null }) {
+function PopoutView({ spec, rx }: { spec: panes.PaneSpec; rx: number | null }) {
+  const el = useWindows((s) => s.els[spec.key]);
   const receivers = useStore((s) => s.receivers);
   const connected = useStore((s) => s.connected);
   const focus = useStore((s) => s.layout.focus);
@@ -1509,16 +1527,15 @@ function PopoutView({ spec, el, rx }: { spec: panes.PaneSpec; el: HTMLElement; r
   const radio = useRadioName();
   const title = r ? `${V.letter(ids, r.receiverId)} ${((hz ?? 0) / 1e3).toFixed(3)} ${MODES.find(([m]) => m === r.params?.mode)?.[1] ?? ''} · ${radio}` : radio;
   useEffect(() => {
-    el.ownerDocument.title = title;
+    if (el) el.ownerDocument.title = title;
   }, [el, title]);
 
-  return createPortal(
+  return (
     <div className="popout">
       <div onPointerDownCapture={() => rx !== null && rx !== sel && useStore.getState().set({ selectedRx: rx })}>
         <PopoutBar rx={rx} onDock={() => popouts.dock(spec.key)} />
       </div>
       <Pane spec={spec} focused={spec.key === focus} many={false} popped />
-    </div>,
-    el,
+    </div>
   );
 }

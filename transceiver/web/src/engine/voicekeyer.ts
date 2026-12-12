@@ -3,6 +3,7 @@
 // server.
 
 import * as B from './blobs';
+import * as ticker from './ticker';
 
 export const RATE = 48_000;
 export const FRAME = 960;
@@ -149,7 +150,7 @@ export async function erase(slot: number): Promise<void> {
 
 /** Plays a message's frames at their pace; `onEnd` once the last has played out (not when stopped). */
 export class Player {
-  private iv = 0;
+  private off: (() => void) | null = null;
   private sent = 0;
   private t0 = 0;
   constructor(
@@ -170,15 +171,16 @@ export class Player {
         this.onEnd();
       }
     };
+    // (the ticker: a window of its own showing and not the main one, the main one's timers are slowed)
+    this.off = ticker.every(10, tick);
     tick();
-    this.iv = window.setInterval(tick, 10);
   }
   stop(): void {
-    if (this.iv) window.clearInterval(this.iv);
-    this.iv = 0;
+    this.off?.();
+    this.off = null;
   }
   get playing(): boolean {
-    return this.iv !== 0;
+    return this.off !== null;
   }
   /** 0..1 of the way through. */
   progress(): number {

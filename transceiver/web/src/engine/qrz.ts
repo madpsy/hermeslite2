@@ -4,6 +4,7 @@
 
 import { create } from 'zustand';
 import * as MH from './maidenhead';
+import * as windows from './windows';
 
 export interface Found {
   record: Record<string, string>;
@@ -30,8 +31,6 @@ export interface Account {
 interface QrzState {
   /** The account (null: not known, or this page may not use lookups). */
   account: Account | null;
-  /** The lookup window's element to draw into: undefined closed, null loading. */
-  win: HTMLElement | null | undefined;
   /** The "set your QRZ.com account" note is showing. */
   need: boolean;
   current: Entry | null;
@@ -39,7 +38,7 @@ interface QrzState {
   history: string[];
 }
 
-export const useQrz = create<QrzState>(() => ({ account: null, win: undefined, need: false, current: null, history: [] }));
+export const useQrz = create<QrzState>(() => ({ account: null, need: false, current: null, history: [] }));
 
 /** Lookups can be made: an account with a password. */
 export const ready = (a: Account | null): boolean => !!a?.user && a.passwordSet;
@@ -115,8 +114,9 @@ export async function lookup(raw: string, fresh = false): Promise<void> {
   if (n === asked) useQrz.setState({ current: e });
 }
 
-/** The window is open. */
-export const windowOpen = (): boolean => useQrz.getState().win !== undefined;
+/** The lookup window (engine/windows.ts), and whether it's open. */
+export const WIN = 'qrz';
+export const windowOpen = (): boolean => windows.isOpen(WIN);
 
 /** A call clicked anywhere (a decoder, the spots): looked up too while the window is open. */
 /** A call's record, for filling in (the logbook's entry): from the server's (kept a week), the window left as it is;

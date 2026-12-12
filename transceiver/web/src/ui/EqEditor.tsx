@@ -1,3 +1,4 @@
+import { winOf } from './winof';
 import { useEffect, useRef, useState } from 'react';
 import * as eq from '../engine/eq';
 
@@ -62,7 +63,7 @@ export function EqEditor({
   // Throttle drags to one change a frame.
   const send = (b: eq.Band[]) => {
     if (pending.current === null)
-      requestAnimationFrame(() => {
+      winOf(ref.current).requestAnimationFrame(() => {
         const p = pending.current;
         pending.current = null;
         if (p) onChange({ bands: p });
@@ -83,13 +84,14 @@ export function EqEditor({
   };
 
   useEffect(() => {
+    const win = winOf(ref.current);
     let raf = 0;
     const buf = new Float32Array(BINS);
     const draw = () => {
-      raf = requestAnimationFrame(draw);
+      raf = win.requestAnimationFrame(draw);
       const c = ref.current;
       if (!c) return;
-      const dpr = devicePixelRatio;
+      const dpr = win.devicePixelRatio;
       if (c.width !== Math.round(c.clientWidth * dpr) || c.height !== Math.round(c.clientHeight * dpr)) {
         c.width = Math.round(c.clientWidth * dpr);
         c.height = Math.round(c.clientHeight * dpr);
@@ -210,8 +212,8 @@ export function EqEditor({
         lx -= 14;
       }
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    raf = win.requestAnimationFrame(draw);
+    return () => win.cancelAnimationFrame(raf);
     // The loop reads the latest props through `state`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

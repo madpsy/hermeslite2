@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import * as K from "../engine/voicekeyer";
 import * as P from "../engine/prefs";
+import * as ticker from "../engine/ticker";
 import type { Mic } from "../engine/mic";
 import { notify } from "../store";
 import { Num, Toggle } from "./controls";
@@ -42,7 +43,7 @@ export function VoiceKeyer({
   const [recording, setRecording] = useState<number | null>(null);
   const [opts, setOptsState] = useState(() => P.get('voiceKeyer'));
   const player = useRef<K.Player | null>(null);
-  const gapTimer = useRef(0);
+  const gapTimer = useRef<(() => void) | null>(null);
   const rec = useRef<Float32Array[]>([]);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -63,7 +64,8 @@ export function VoiceKeyer({
   const stop = () => {
     player.current?.stop();
     player.current = null;
-    window.clearTimeout(gapTimer.current);
+    gapTimer.current?.();
+    gapTimer.current = null;
     setPlaying(null);
     onKey(false);
   };
@@ -89,10 +91,7 @@ export function VoiceKeyer({
           onKey(false);
           if (optsRef.current.repeat) {
             setPlaying({ slot, phase: "gap" });
-            gapTimer.current = window.setTimeout(
-              once,
-              optsRef.current.gapS * 1000,
-            );
+            gapTimer.current = ticker.after(optsRef.current.gapS * 1000, once);
           } else {
             player.current = null;
             setPlaying(null);

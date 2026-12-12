@@ -23,27 +23,20 @@ import { useStation } from '../engine/station';
 import { useLeaflet } from './leafmap';
 import { PlaceFilters, useCtyIn } from './PlaceFilters';
 import { placePasses } from '../engine/ftfilter';
-import * as popouts from './popouts';
+import * as windows from '../engine/windows';
 import { useStore } from '../store';
 import * as D from '../engine/decoders/spec';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 
-const WIN = 'ftqsos';
-
-/** The window's element, and the decoder it follows (its receiver; null: every FT decoder). */
-export const useQsoWin = create<{ win: HTMLElement | null | undefined; rx: number | null }>(() => ({ win: undefined, rx: null }));
+/** The window (engine/windows.ts), and the decoder it follows (its receiver; null: every FT decoder). */
+export const QSO_WIN = 'ftqsos';
+const useQsoWin = create<{ rx: number | null }>(() => ({ rx: null }));
 
 /** The QSO window opened (or brought forward), following receiver `rx`'s decoder (that whose button opened it). */
 export function openQsos(rx: number | null = null): void {
   useQsoWin.setState({ rx });
-  if (popouts.focusWindow(WIN)) return;
-  const win = popouts.openWindow(WIN, P.get('ftQsoWin') ?? undefined, { w: 900, h: 640 }, {
-    onEl: (el) => useQsoWin.setState({ win: el }),
-    onMoved: (g) => P.put('ftQsoWin', g),
-    onClosed: () => useQsoWin.setState({ win: undefined }),
-  });
-  if (win) useQsoWin.setState({ win: null });
+  windows.open(QSO_WIN, { size: { w: 900, h: 640 }, at: P.get('ftQsoWin'), onMoved: (g) => P.put('ftQsoWin', g) });
 }
 
 const SPANS = [2, 5, 10, 15, 30, 60, 180, 360, 720, 1440, 10080];
@@ -319,7 +312,7 @@ export function Call({ call, heard }: { call: string; heard: boolean }) {
   const e = cty.lookup(call);
   const f = e ? cty.flag(e.iso2) : '';
   return (
-    <button type="button" className={`ftq-call ${heard ? '' : 'unheard'}`} title={`${call}${e ? ` · ${e.name}` : ''}${heard ? '' : ' · not heard here (only sent to)'}${Q.useQrz.getState().win ? ' · click: look up' : ''}`} onClick={() => Q.clicked(call)}>
+    <button type="button" className={`ftq-call ${heard ? '' : 'unheard'}`} title={`${call}${e ? ` · ${e.name}` : ''}${heard ? '' : ' · not heard here (only sent to)'}${Q.windowOpen() ? ' · click: look up' : ''}`} onClick={() => Q.clicked(call)}>
       {f ? <span className="flag">{f}</span> : null}
       {call}
     </button>

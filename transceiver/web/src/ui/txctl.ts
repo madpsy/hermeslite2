@@ -1,6 +1,9 @@
 // The transmitter's controls for other parts of the page (CAT): the Transmit panel registers them.
 
 export interface TxCtl {
+  /** Let go of everything that keys ('all'), or of the test tones and the rehearsal ('tests'): the window their
+   * controls were in has gone. */
+  drop(what: 'all' | 'tests'): void;
   /** The transmitter sends data (DIGU/DIGL: the flat chain). */
   data(): boolean;
   setData(on: boolean): void;

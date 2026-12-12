@@ -1062,10 +1062,11 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .dock-side[data-side='top'] .panel-grip { display: block; width: 4px; flex: 1; margin: 6px 0; background: radial-gradient(circle, var(--text-3) 1px, transparent 1.4px) 0 0 / 4px 4px; }
 .dock-side[data-side='top'] .panel-title, .dock-side[data-side='top'] .panel-head > .panel-btn:first-child { display: none; }
 .dock-side[data-side='top'] .panel-head > .panel-btn { position: absolute; top: 1px; z-index: 2; width: 16px; height: 16px; line-height: 16px; font-size: 10px; background: var(--bg-2); opacity: 0; }
-/* (over the grip on the left, float above close: never over a control at the panel's right, whose top corner a
+/* (over the grip on the left, float, pop out and close down it: never over a control at the panel's right, whose top corner a
    click could otherwise land on unseen) */
-.dock-side[data-side='top'] .panel-head > .panel-btn:last-child { left: 0; top: auto; bottom: 1px; }
-.dock-side[data-side='top'] .panel-head > .panel-btn:nth-last-child(2) { left: 0; top: 1px; }
+.dock-side[data-side='top'] .panel-head > .panel-btn { left: 0; height: calc((100% - 2px) / 3); line-height: 1; display: grid; place-items: center; }
+.dock-side[data-side='top'] .panel-head > .panel-btn:nth-last-child(2) { top: calc(1px + (100% - 2px) / 3); }
+.dock-side[data-side='top'] .panel-head > .panel-btn:last-child { top: calc(1px + (100% - 2px) * 2 / 3); }
 .dock-side[data-side='top'] .panel:hover .panel-btn, .dock-side[data-side='top'] .panel-btn:focus-visible { opacity: 1; }
 .dock-side[data-side='top'] .panel-body { padding: 6px 10px; display: flex; align-items: center; }
 .dock-side[data-side='top'] .panel-body > section { flex-wrap: nowrap; }
@@ -1153,12 +1154,14 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .rxp .freq, .rxp .freq-edit { font-size: 30px; line-height: 36px; }
 .rxp .smeter { flex-basis: 100%; }
 .rxp .smeter-bar { flex: 1; width: auto; min-width: 80px; }
-.dock-side .panel:has(.txpanel.keyed) { border-color: var(--tx); }
+.dock-side .panel:has(.txpanel.keyed), .panel.windowed:has(.txpanel.keyed) { border-color: var(--tx); }
 
 .panels-menu .monitors-menu { min-width: 240px; }
 .panels-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; font: 500 12px/18px var(--sans); color: var(--text-1); }
 .panels-row .st-l { margin-left: auto; }
 .panels-row:hover { background: var(--bg-3); }
+.monitors .panels-row .panel-btn { width: 20px; height: 18px; margin: 0 -4px 0 2px; padding: 0; border: 0; background: none; font-size: 12px; line-height: 18px; }
+.monitors .panels-row .panel-btn.on { color: var(--accent); }
 .panels-sep { height: 1px; margin: 4px 0; background: var(--line-1); }
 
 /* A control that can't act now: dimmed (a press says why). */
@@ -1211,19 +1214,26 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .sessions-card > .warn-text { margin: 0; padding: 0 24px 16px; }
 /* The TX profile in a side panel: the presets across its width, wrapping onto another line when they don't fit
    (each its own button then, so a wrapped row reads as buttons, not a broken strip). */
-.dock-side:not([data-side='top']) .seg[aria-label='TX profile'], .panel.floating .seg[aria-label='TX profile'] {
+.dock-side:not([data-side='top']) .seg[aria-label='TX profile'], .panel.floating .seg[aria-label='TX profile'], .panel.windowed .seg[aria-label='TX profile'] {
   display: flex; flex-wrap: wrap; flex: 1 1 100%; gap: 3px; border: 0;
 }
-.dock-side:not([data-side='top']) .seg[aria-label='TX profile'] button, .panel.floating .seg[aria-label='TX profile'] button {
+.dock-side:not([data-side='top']) .seg[aria-label='TX profile'] button, .panel.floating .seg[aria-label='TX profile'] button, .panel.windowed .seg[aria-label='TX profile'] button {
   flex: 1 1 auto; padding-left: 6px; padding-right: 6px; white-space: nowrap; border: 1px solid var(--line-2); border-radius: 2px;
 }
 /* Drive and level: all bands or per band (a small switch beside them). */
 .btn.drive-scope { font-size: 11px; padding: 0 6px; height: 22px; white-space: nowrap; }
 
-/* A receiver in a window of its own (ui/popouts.ts): its bar over its pane, filling the window. */
+/* A receiver in a window of its own (engine/windows.ts): its bar over its pane, filling the window. */
 #popout { height: 100vh; }
 .popout { display: flex; flex-direction: column; height: 100vh; background: var(--bg-0); }
 .popout > .pane { flex: 1 1 auto; min-height: 0; }
+/* A panel in a window of its own: filling it, its title bar with the way back. */
+.popout > .panel.windowed { flex: 1 1 auto; min-height: 0; border-radius: 0; }
+.panel.windowed > .panel-head { height: 30px; padding: 0 4px 0 10px; border-radius: 0; cursor: default; }
+.panel.windowed > .panel-head .btn { height: 22px; padding: 0 10px; }
+.panel.windowed > .panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.panel.windowed:has(> .panel-body:empty) { display: flex; }
+.panel.windowed > .panel-body:empty::after { content: 'Nothing to show here now'; display: block; padding: 24px 0; text-align: center; color: var(--text-3); }
 .popbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; border-bottom: 1px solid var(--line-1); background: var(--bg-1); }
 .popbar select { font: 500 12px/16px var(--mono); color: var(--text-2); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 26px; padding: 0 4px; }
 .popbar input[type='range'] { accent-color: var(--text-2); }

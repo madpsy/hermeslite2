@@ -1,0 +1,255 @@
+// Windows of our own: everything the page can show in a window besides the main one (a pane, a panel, a decoder, the
+// lookup, the log, the maps) is opened, drawn, followed and closed through here.
+//
+// The window loads the page itself (?popout=<id>), which starts nothing of its own: it asks the main window (its
+// opener) to draw into it (attach), as a React portal (ui/InWindow.tsx). So it shares everything the main window has
+// (its connection, its store, every receiver's audio) and nothing is passed between windows. Its keys are handed to
+// the main window's handlers (Space is the PTT there too).
+//
+// What owns a window says how big it starts, where it was last, and what to do when it moves and closes; the ids:
+// a pane's key ("3"), "p-<panel>", "d<receiver id>" (a decoder), "qrz", "log", "ftqsos", "wsprmap".
+//
+// It also answers for all of them whether the operator can see any (alive): transmit is kept up only while one is
+// showing and drawing, whichever it is.
+
+import { create } from 'zustand';
+import * as K from './keys';
+import { cleanWin, type WinGeom } from './panes';
+
+export interface WinDef {
+  /** Its page's size when it has no place kept, and where on the screen it goes then (else near the main window's
+   * corner, each a step from the last). */
+  size: { w: number; h: number };
+  near?: { x: number; y: number };
+  /** Where it was last. */
+  at?: WinGeom | null;
+  /** It moved or was resized: to keep. */
+  onMoved?: (g: WinGeom) => void;
+  /** It was closed (by the operator, or lost; not by close(), nor by the main window going). */
+  onClosed?: () => void;
+  /** Its page went, however it did (closed, docked, reloaded): at once, before onClosed. */
+  onGone?: () => void;
+}
+
+interface Win {
+  win: Window;
+  timer: number;
+  /** Where the window was last seen (to keep it when it moves or resizes). */
+  at: string;
+  /** Its page went, and what was held in it was let go of (until it loads again). */
+  gone: boolean;
+  def: WinDef;
+}
+
+/** Each window open now: the element to draw into (null while it loads or reloads); none: not open. */
+export const useWindows = create<{ els: Record<string, HTMLElement | null> }>(() => ({ els: {} }));
+
+const open_ = new Map<string, Win>();
+/** The main window is going (a reload, or closed): its windows close with it, but stay "out" for the restore. */
+let unloading = false;
+
+/** What a window's frame adds to the page in it (the title bar, a popup's address bar; the borders), px. */
+export const FRAME = { w: 16, h: 80 };
+
+export interface Screen {
+  availLeft: number;
+  availTop: number;
+  availWidth: number;
+  availHeight: number;
+}
+
+/** A window's page size and place, fitted to the screen (its frame included): no bigger than the screen, moved in
+ * where it would run off. A place on another screen (a second monitor) is kept as it was. */
+export function fitToScreen(g: { x: number; y: number; w: number; h: number }, scr: Screen): { x: number; y: number; w: number; h: number } {
+  const { availLeft: l, availTop: t, availWidth: sw, availHeight: sh } = scr;
+  if (!(sw > 0 && sh > 0)) return g;
+  const onIt = g.x + g.w / 2 >= l && g.x + g.w / 2 < l + sw && g.y + g.h / 2 >= t && g.y + g.h / 2 < t + sh;
+  if (!onIt && (g.x < l || g.x >= l + sw || g.y < t || g.y >= t + sh)) return g;
+  const w = Math.max(200, Math.min(g.w, sw - FRAME.w));
+  const h = Math.max(150, Math.min(g.h, sh - FRAME.h));
+  const x = Math.max(l, Math.min(g.x, l + sw - w - FRAME.w));
+  const y = Math.max(t, Math.min(g.y, t + sh - h - FRAME.h));
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+}
+
+/** The screen the main window is on. */
+export function screenNow(): Screen {
+  const s = window.screen as Partial<Screen> & { width?: number; height?: number };
+  return { availLeft: s?.availLeft ?? 0, availTop: s?.availTop ?? 0, availWidth: s?.availWidth ?? s?.width ?? 0, availHeight: s?.availHeight ?? s?.height ?? 0 };
+}
+
+/** Whether windows of our own can be used here (a desktop browser). */
+export function available(): boolean {
+  return typeof window !== 'undefined' && !matchMedia('(max-width: 720px)').matches; // (App's PHONE: no windows)
+}
+
+function setEl(id: string, el: HTMLElement | null | undefined): void {
+  const els = { ...useWindows.getState().els };
+  if (el === undefined) delete els[id];
+  else els[id] = el;
+  useWindows.setState({ els });
+}
+
+/** Open (its window may still be loading). */
+export const isOpen = (id: string): boolean => useWindows.getState().els[id] !== undefined;
+
+/** Opens a window of ours, or brings it forward. False when the browser refused it (no click behind it, or pop-ups
+ * blocked for the page). */
+export function open(id: string, def: WinDef): boolean {
+  if (focus(id)) return true;
+  if (open_.has(id)) close(id); // (closed, not noticed yet)
+  const g = def.at;
+  const step = 80 + 28 * (open_.size % 8);
+  const { x, y, w, h } = fitToScreen({ x: g?.x ?? def.near?.x ?? window.screenX + step, y: g?.y ?? def.near?.y ?? window.screenY + step, w: g?.w ?? def.size.w, h: g?.h ?? def.size.h }, screenNow());
+  const win = window.open(`${location.pathname}?popout=${id}`, `hl2trx-${id}`, `popup=yes,width=${w},height=${h},left=${x},top=${y}`);
+  if (!win) return false;
+  open_.set(id, { win, at: '', gone: false, timer: window.setInterval(() => watch(id), 1000), def });
+  setEl(id, null);
+  return true;
+}
+
+/** Closes a window of ours (onClosed isn't called: whoever closes it knows). */
+export function close(id: string): void {
+  const p = open_.get(id);
+  if (p) {
+    open_.delete(id);
+    window.clearInterval(p.timer);
+    letGo(p);
+    if (!p.win.closed) p.win.close();
+  }
+  if (isOpen(id)) setEl(id, undefined);
+}
+
+/** Brings a window of ours forward; false if it isn't open. */
+export function focus(id: string): boolean {
+  const p = open_.get(id);
+  if (!p || p.win.closed) return false;
+  p.win.focus();
+  return true;
+}
+
+/** A window's page going takes what was held in it along (a key or a button whose release will never come): let go
+ * of, as leaving the main window does. */
+function letGo(p: Win): void {
+  if (p.gone) return;
+  p.gone = true;
+  window.dispatchEvent(new Event('blur'));
+  p.def.onGone?.();
+}
+
+/** Closed (or lost): its owner told; else where it is now, if it moved. */
+function watch(id: string): void {
+  const p = open_.get(id);
+  if (!p) return;
+  if (p.win.closed) {
+    if (!unloading) {
+      close(id);
+      p.def.onClosed?.();
+    }
+    return;
+  }
+  let at = '';
+  try {
+    at = `${p.win.screenX},${p.win.screenY},${p.win.innerWidth},${p.win.innerHeight}`;
+  } catch {
+    return;
+  }
+  if (at === p.at) return;
+  p.at = at;
+  const [x, y, w, h] = at.split(',').map(Number) as [number, number, number, number];
+  const g = cleanWin({ x, y, w, h });
+  if (g) p.def.onMoved?.(g);
+}
+
+/** When any of our windows last drew a frame. */
+let lastFrame = -Infinity;
+
+/** A window's frames, for as long as it's there. */
+function beat(win: Window): () => void {
+  let raf = 0;
+  const f = () => {
+    lastFrame = performance.now();
+    raf = win.requestAnimationFrame(f);
+  };
+  raf = win.requestAnimationFrame(f);
+  return () => win.cancelAnimationFrame(raf);
+}
+
+/** The main window or one of ours is showing (not minimised, covered or in a tab behind). */
+export function showing(): boolean {
+  if (document.visibilityState === 'visible') return true;
+  for (const p of open_.values()) {
+    try {
+      if (!p.win.closed && p.win.document.visibilityState === 'visible') return true;
+    } catch {
+      /* (gone between the two) */
+    }
+  }
+  return false;
+}
+
+/** The operator can see the page, and it's really running: one of its windows is showing, and drew a frame in the
+ * last half second. Transmit is kept up only while this holds. */
+export const alive = (): boolean => showing() && performance.now() - lastFrame < 500;
+
+/** The window asks to be drawn into (when it has loaded, and again after a reload of it). */
+function attach(id: string, win: Window): boolean {
+  const p = open_.get(id);
+  if (!p || p.win !== win || unloading) return false;
+  const el = win.document.getElementById('popout');
+  if (!el) return false;
+  // Its keys to the main window's handlers (the shortcuts; Space for the PTT), except while typing in it.
+  const fwd = (e: KeyboardEvent) => {
+    if (K.typingIn(e.target)) return;
+    const c = new KeyboardEvent(e.type, {
+      key: e.key,
+      code: e.code,
+      repeat: e.repeat,
+      ctrlKey: e.ctrlKey,
+      shiftKey: e.shiftKey,
+      altKey: e.altKey,
+      metaKey: e.metaKey,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(c);
+    if (c.defaultPrevented) e.preventDefault();
+  };
+  win.addEventListener('keydown', fwd);
+  win.addEventListener('keyup', fwd);
+  // (leaving it lets go of the PTT, as leaving the main window does)
+  win.addEventListener('blur', () => window.dispatchEvent(new Event('blur')));
+  // A reload of it: drawn again when it asks; closed: its owner told (by watch, soon).
+  win.addEventListener('pagehide', () => {
+    if (open_.get(id) !== p) return;
+    setEl(id, null);
+    letGo(p);
+    for (const ms of [50, 300]) window.setTimeout(() => open_.get(id) === p && p.win.closed && watch(id), ms);
+  });
+  p.gone = false;
+  beat(win);
+  setEl(id, el);
+  return true;
+}
+
+/** The main window's part: answer its windows, and close them when it goes. Returns the end of it. */
+export function start(): () => void {
+  unloading = false;
+  const w = window as unknown as { hl2trxPopout?: typeof attach };
+  w.hl2trxPopout = attach;
+  const going = () => {
+    unloading = true;
+    for (const p of open_.values()) if (!p.win.closed) p.win.close();
+  };
+  window.addEventListener('pagehide', going);
+  const still = beat(window);
+  return () => {
+    still();
+    window.removeEventListener('pagehide', going);
+    going();
+    for (const p of open_.values()) window.clearInterval(p.timer);
+    open_.clear();
+    useWindows.setState({ els: {} });
+    delete w.hl2trxPopout;
+  };
+}

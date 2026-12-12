@@ -1,3 +1,4 @@
+import { winOf } from './winof';
 import { useEffect, useRef, useState } from 'react';
 import * as PB from '../engine/txpass';
 import { NumberBox } from './controls';
@@ -11,7 +12,7 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setW(Math.max(280, el.clientWidth)));
+    const ro = new (winOf(el).ResizeObserver)(() => setW(Math.max(280, el.clientWidth)));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);

@@ -3,6 +3,7 @@
 // Canvas, drawn at the screen's pixel ratio; colours from the page's (the series' are a validated set, three at most
 // a chart: blue, orange, aqua).
 
+import { winOf } from './winof';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TxOver } from '../wire/gen/control_pb';
 import { occupied, type SeriesKey } from '../engine/txlog';
@@ -21,7 +22,7 @@ function useCanvas(draw: (g: CanvasRenderingContext2D, w: number, h: number) => 
   useLayoutEffect(() => {
     const c = ref.current;
     if (!c) return;
-    const ro = new ResizeObserver(() => setSize([c.clientWidth, c.clientHeight]));
+    const ro = new (winOf(c).ResizeObserver)(() => setSize([c.clientWidth, c.clientHeight]));
     ro.observe(c);
     setSize([c.clientWidth, c.clientHeight]);
     return () => ro.disconnect();
@@ -30,7 +31,7 @@ function useCanvas(draw: (g: CanvasRenderingContext2D, w: number, h: number) => 
     const c = ref.current;
     const [w, h] = size;
     if (!c || !w || !h) return;
-    const r = window.devicePixelRatio || 1;
+    const r = winOf(c).devicePixelRatio || 1;
     if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) {
       c.width = Math.round(w * r);
       c.height = Math.round(h * r);

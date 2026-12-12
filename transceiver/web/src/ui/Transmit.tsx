@@ -1,3 +1,4 @@
+import { winOf } from './winof';
 import * as datatx from '../engine/datatx';
 import { setTxNow } from '../engine/smeter';
 import * as txlog from '../engine/txlog';
@@ -6,6 +7,8 @@ import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
 import { InPanel, useDock, usePanel, useSlot } from './Dock';
 import * as txctl from './txctl';
+import * as windows from '../engine/windows';
+import * as ticker from '../engine/ticker';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { VoiceKeyer, type KeyerCtl } from './VoiceKeyer';
 import { CfcEditor } from './Cfc';
@@ -125,14 +128,16 @@ export const MON_SENT = '#338ced';
 function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
+    const win = winOf(ref.current);
     let raf = 0;
     const bins = new Float32Array(2048);
     const draw = () => {
-      raf = requestAnimationFrame(draw);
+      raf = win.requestAnimationFrame(draw);
       const c = ref.current;
       if (!c) return;
-      const w = c.clientWidth * devicePixelRatio;
-      const h = c.clientHeight * devicePixelRatio;
+      const dpr = win.devicePixelRatio;
+      const w = c.clientWidth * dpr;
+      const h = c.clientHeight * dpr;
       if (c.width !== w || c.height !== h) {
         c.width = w;
         c.height = h;
@@ -159,7 +164,7 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
       }
       g.stroke();
       g.fillStyle = 'rgba(255, 255, 255, 0.45)';
-      g.font = `${10 * devicePixelRatio}px sans-serif`;
+      g.font = `${10 * dpr}px sans-serif`;
       for (let f = 1000; f < fmax; f += 1000) g.fillText(`${f / 1000}k`, x(f) + 2, h - 3);
       // The chain's output (green), and the I/Q as sent (blue, while on the air): the same unless Level, the back-off
       // or PureSignal changed it.
@@ -167,7 +172,7 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
       const now = performance.now();
       const trace = (color: string) => {
         g.strokeStyle = color;
-        g.lineWidth = 1.5 * devicePixelRatio;
+        g.lineWidth = 1.5 * dpr;
         g.beginPath();
         for (let i = 0; i < n; i++) {
           const px = (i / n) * w;
@@ -190,16 +195,16 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
       if (chain || sent) {
         g.textAlign = 'right';
         g.fillStyle = MON_CHAIN;
-        g.fillText('Chain out', w - (sent ? 62 : 4) * devicePixelRatio, 12 * devicePixelRatio);
+        g.fillText('Chain out', w - (sent ? 62 : 4) * dpr, 12 * dpr);
         if (sent) {
           g.fillStyle = MON_SENT;
-          g.fillText('As sent', w - 4 * devicePixelRatio, 12 * devicePixelRatio);
+          g.fillText('As sent', w - 4 * dpr, 12 * dpr);
         }
         g.textAlign = 'left';
       }
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    raf = win.requestAnimationFrame(draw);
+    return () => win.cancelAnimationFrame(raf);
   }, [mon, lo, hi]);
   return <canvas ref={ref} className="monscope" aria-label="TX monitor spectrum" />;
 }
@@ -310,7 +315,6 @@ function TransmitPanelInner() {
   const [rehTone, setRehTone] = useState(false);
   const [monDb, setMonDb] = useState(() => P.get('monitorDb'));
   const tx = useRef<{ sock: TxSocket; mic: Mic; tone: Sidetone; mon: MonitorOut } | null>(null);
-  const lastFrame = useRef(performance.now());
   const lastFam = useRef('');
   const sentKey = useRef<string>('off');
   // Keeping the settings: the radio they're kept for, and the restore not yet answered (its request id).
@@ -427,6 +431,7 @@ function TransmitPanelInner() {
   live.current = { data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy };
   useEffect(() => {
     txctl.register({
+      drop: (what) => dropFor.current(what),
       data: () => live.current.data,
       setData: (on) => live.current.chooseProfile(on ? TxProfile.PROFILE_DATA : TxProfile.PROFILE_FULL),
       xitHz: () => (live.current.xit.on ? live.current.xit.hz : 0),
@@ -499,6 +504,15 @@ function TransmitPanelInner() {
   };
   const dropRef = useRef(dropKeying);
   dropRef.current = dropKeying;
+  // (a window with the controls of these gone: ui/Dock.tsx)
+  const dropFor = useRef<(what: 'all' | 'tests') => void>(() => {});
+  dropFor.current = (what) => {
+    if (tones) setTonesOn(false);
+    if (rehearse) setRehearseOn(false);
+    if (what === 'tests') return;
+    dropKeying();
+    if (liveCw.current.cw) liveCw.current.stop();
+  };
   const rxUp = useStore((s) => s.connected);
   useEffect(() => {
     if (!rxUp || bound === null) dropKeying();
@@ -586,7 +600,7 @@ function TransmitPanelInner() {
       const v = voxRef.current;
       const cfg = voxCfg.current;
       const spk = useStore.getState().rxAudio?.outputDb() ?? -120;
-      const ok = voxAllowed.current && document.visibilityState === 'visible';
+      const ok = voxAllowed.current && windows.showing();
       const k = v.update(db, spk, performance.now(), ok ? cfg : { ...cfg, on: false }, gateOpen);
       if (k !== voxKeyedRef.current) {
         voxKeyedRef.current = k;
@@ -596,13 +610,6 @@ function TransmitPanelInner() {
     };
     const tone = new Sidetone();
     tx.current = { sock, mic, tone, mon };
-    // The frame loop's heartbeat: the lease is renewed only while the page is really running.
-    let raf = 0;
-    const beat = () => {
-      lastFrame.current = performance.now();
-      raf = requestAnimationFrame(beat);
-    };
-    raf = requestAnimationFrame(beat);
     const lvl = window.setInterval(() => {
       setMicLevel(mic.level);
       setGateLocal((g) => {
@@ -615,7 +622,6 @@ function TransmitPanelInner() {
     return () => {
       off();
       window.removeEventListener('pagehide', off);
-      cancelAnimationFrame(raf);
       window.clearInterval(lvl);
       mic.stop();
       tone.close();
@@ -723,8 +729,8 @@ function TransmitPanelInner() {
     return undefined;
   };
 
-  // PTT and its lease: on/off on change, renewals every 100 ms only while the page is visible and drawing (also
-  // while the server runs an ATU tune: its carrier is under the same lease).
+  // PTT and its lease: on/off on change, renewals every 100 ms only while the page is visible and drawing, in the main
+  // window or any of its own (also while the server runs an ATU tune: its carrier is under the same lease).
   const atuBusy = !!status?.atuBusy;
   useEffect(() => {
     const t = tx.current;
@@ -739,11 +745,9 @@ function TransmitPanelInner() {
     // (the voice keyer's or a recording's frames go in place of the mic's)
     t.mic.sending = (want === 'on' && !tones && !vkKeyed && !airKeyed) || (rehearse && !rehTone && want === 'off');
     if (want === 'off' && !cwLive && !atuBusy) return;
-    const iv = window.setInterval(() => {
-      const alive = document.visibilityState === 'visible' && performance.now() - lastFrame.current < 500;
-      if (alive) t.sock.send({ case: 'txRenew', value: {} } as never);
-    }, 100);
-    return () => window.clearInterval(iv);
+    return ticker.every(100, () => {
+      if (windows.alive()) t.sock.send({ case: 'txRenew', value: {} } as never);
+    });
   }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, airKeyed, atuBusy, mox, hold]);
 
   // The PureSignal measurement (again on every new connection).
@@ -853,12 +857,11 @@ function TransmitPanelInner() {
   }
   useEffect(() => {
     if (!mox) return;
-    const iv = window.setInterval(() => {
+    return ticker.every(200, () => {
       const n = performance.now();
       setNowMs(n);
       if (n >= latchUntil) setMox(false);
-    }, 200);
-    return () => window.clearInterval(iv);
+    });
   }, [mox, latchUntil]);
   const setLock = (v: boolean) => {
     setLockOn(v);
@@ -971,7 +974,7 @@ function TransmitPanelInner() {
     t.sock.send({ case: 'txRenew', value: {} } as never);
   };
   const keyer = useRef<Keyer>(null as never);
-  if (!keyer.current) keyer.current = new Keyer((d, at) => edgeFn.current(d, at));
+  if (!keyer.current) keyer.current = new Keyer((d, at) => edgeFn.current(d, at), { setTimeout: (f, ms) => ticker.after(ms, f), clearTimeout: (h) => (h as () => void)() });
   keyer.current.settings = keyerSet;
   keyer.current.wpm = settings?.cw?.wpm ?? 20;
   function paddle(p: Paddle, down: boolean) {
@@ -1884,8 +1887,8 @@ function TransmitPanelInner() {
             running={!!st && (keyed || st.rehearse)}
             data={fam === 'data'}
             send={sendAudio}
-            pick={(id) => {
-              const el = document.querySelector<HTMLElement>(`.txaudio [data-stage="${id === 'out' || id === 'alc' ? 'scope' : id}"]`);
+            pick={(id, from) => {
+              const el = from.ownerDocument.querySelector<HTMLElement>(`.txaudio [data-stage="${id === 'out' || id === 'alc' ? 'scope' : id}"]`);
               if (!el) return;
               el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
               el.classList.remove('flash');

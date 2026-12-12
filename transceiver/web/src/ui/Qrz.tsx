@@ -9,12 +9,10 @@ import { toLatLon } from '../engine/maidenhead';
 import { useStore } from '../store';
 import * as Q from '../engine/qrz';
 import * as P from '../engine/prefs';
-import * as popouts from './popouts';
+import * as windows from '../engine/windows';
 import { useLeaflet } from './leafmap';
 import { useStation } from '../engine/station';
 import * as cty from '../engine/cty';
-
-const WIN = 'qrz';
 
 /** The lookup window opened (or brought forward), with `call` looked up; without an account, the note saying how
  * to set one. */
@@ -24,15 +22,7 @@ export function openLookup(call?: string): void {
     Q.useQrz.setState({ need: true });
     return;
   }
-  if (!popouts.focusWindow(WIN)) {
-    const win = popouts.openWindow(WIN, P.get('qrzWin') ?? undefined, { w: 560, h: 760 }, {
-      onEl: (el) => Q.useQrz.setState({ win: el }),
-      onMoved: (g) => P.put('qrzWin', g),
-      onClosed: () => Q.useQrz.setState({ win: undefined }),
-    });
-    if (!win) return;
-    Q.useQrz.setState({ win: null });
-  }
+  if (!windows.open(Q.WIN, { size: { w: 560, h: 760 }, at: P.get('qrzWin'), onMoved: (g) => P.put('qrzWin', g) })) return;
   if (call) void Q.lookup(call);
 }
 

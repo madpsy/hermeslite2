@@ -17,6 +17,7 @@ import { label as decoderLabel } from './decoders/spec';
 import { loadStation, onStation } from './station';
 import * as report from './report';
 import * as Q from './qrz';
+import * as windows from './windows';
 import * as U from './uploads';
 import { Mode } from '../wire/gen/control_pb';
 import { notify, useStore } from '../store';
@@ -71,8 +72,6 @@ interface LogState {
   version: number;
   /** The logbook can't be used here (signed out, or a page that may only listen): why. */
   denied: string | null;
-  /** The log window's element to draw into: undefined closed, null loading. */
-  win: HTMLElement | null | undefined;
   draft: LF.Draft;
   /** The edited QSO's revision as read (a save over another page's change is refused). */
   editingRev: number | null;
@@ -91,7 +90,6 @@ export const useLog = create<LogState>(() => ({
   lookup: LF.lookupOf(LF.EMPTY_INDEX),
   version: 0,
   denied: null,
-  win: undefined,
   draft: LF.EMPTY_DRAFT,
   editingRev: null,
   status: null,
@@ -302,7 +300,7 @@ export function tuned(st: ReturnType<typeof useStore.getState> = useStore.getSta
   if (id === null) return { hz: 0, mode: '' };
   const p = st.receivers[id]?.params;
   const dec = st.decoders[id];
-  const decMode = dec && dec.kind !== 'wspr' && st.decWins[id] !== undefined ? decoderLabel(dec) : '';
+  const decMode = dec && dec.kind !== 'wspr' && dec.shown ? decoderLabel(dec) : '';
   return { hz: vfo.dialHz(p), mode: decMode || demodMode(p?.mode) };
 }
 
@@ -623,10 +621,13 @@ export async function logFromKeyer(p: { call: string; mode: string; rstSent: str
   return ok;
 }
 
+/** The log window (engine/windows.ts). */
+export const WIN = 'log';
+
 /** A call clicked elsewhere (a spot): into the entry while the log window is open (a new QSO, not one being edited). */
 export function clicked(call: string): void {
   const st = useLog.getState();
-  if (st.win === undefined || st.draft.editing || !call.trim()) return;
+  if (!windows.isOpen(WIN) || st.draft.editing || !call.trim()) return;
   setField('CALL', call.trim().toUpperCase());
 }
 

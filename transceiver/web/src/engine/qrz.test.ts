@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { age, clicked, layout, lookup, ready, subscription, useQrz } from './qrz';
+import { age, clicked, layout, lookup, ready, subscription, useQrz, WIN } from './qrz';
+import { useWindows } from './windows';
 
 const REC = {
   call: 'G4ABC',
@@ -71,7 +72,10 @@ describe('a QRZ.com record laid out', () => {
 });
 
 describe('lookups', () => {
-  beforeEach(() => useQrz.setState({ current: null, history: [], win: undefined }));
+  beforeEach(() => {
+    useQrz.setState({ current: null, history: [] });
+    useWindows.setState({ els: {} });
+  });
 
   it('a later lookup wins over an earlier slower one; clicked calls look up only while the window is open', async () => {
     const answers: Record<string, () => void> = {};
@@ -84,7 +88,7 @@ describe('lookups', () => {
     vi.stubGlobal('fetch', fetchMock);
     clicked('G4ABC'); // (window closed: nothing)
     expect(fetchMock).not.toHaveBeenCalled();
-    useQrz.setState({ win: null });
+    useWindows.setState({ els: { [WIN]: null } });
     const a = lookup('g4abc');
     clicked('DL1XYZ');
     expect(useQrz.getState().current).toEqual({ call: 'DL1XYZ', state: 'loading' });

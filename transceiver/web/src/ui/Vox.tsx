@@ -2,6 +2,7 @@
 // hang running down after the voice stops. Clicking (or dragging on) the meter sets the threshold. The meter
 // itself (ThresholdMeter) is the noise gate's too.
 
+import { winOf } from './winof';
 import { useEffect, useRef } from 'react';
 import { Num, Toggle } from './controls';
 import { VOX_LIMITS, type Vox, type VoxSettings } from '../engine/vox';
@@ -34,13 +35,14 @@ export function ThresholdMeter({ lo, hi, level, threshold, dashed, active, strip
   const live = useRef({ threshold, level, dashed, active, strip });
   live.current = { threshold, level, dashed, active, strip };
   useEffect(() => {
+    const win = winOf(ref.current);
     let raf = 0;
     let shown = -120;
     const draw = () => {
-      raf = requestAnimationFrame(draw);
+      raf = win.requestAnimationFrame(draw);
       const c = ref.current;
       if (!c) return;
-      const dpr = devicePixelRatio;
+      const dpr = win.devicePixelRatio;
       const w = c.clientWidth;
       const h = c.clientHeight;
       if (c.width !== Math.round(w * dpr)) c.width = Math.round(w * dpr);
@@ -81,8 +83,8 @@ export function ThresholdMeter({ lo, hi, level, threshold, dashed, active, strip
       g.stroke();
       g.lineWidth = 1;
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    raf = win.requestAnimationFrame(draw);
+    return () => win.cancelAnimationFrame(raf);
   }, [lo, hi]);
   const pick = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();

@@ -17,27 +17,12 @@ import * as P from '../engine/prefs';
 import * as Q from '../engine/qrz';
 import * as cty from '../engine/cty';
 import * as MH from '../engine/maidenhead';
-import * as popouts from './popouts';
+import * as windows from '../engine/windows';
 import * as M from '../engine/cwmem';
-
-const WIN = 'log';
 
 /** The log window opened, or brought forward; its call field to type in. */
 export function openLog(): void {
-  if (!popouts.focusWindow(WIN)) {
-    const win = popouts.openWindow(
-      WIN,
-      P.get('logWin') ?? undefined,
-      { w: 980, h: 780 },
-      {
-        onEl: (el) => LB.useLog.setState({ win: el }),
-        onMoved: (g) => P.put('logWin', g),
-        onClosed: () => LB.useLog.setState({ win: undefined }),
-      },
-    );
-    if (!win) return;
-    LB.useLog.setState({ win: null });
-  }
+  if (!windows.open(LB.WIN, { size: { w: 980, h: 780 }, at: P.get('logWin'), onMoved: (g) => P.put('logWin', g) })) return;
   setTimeout(() => focusField?.(), 50);
 }
 LB.setOpenHook(openLog);
@@ -222,7 +207,7 @@ export function LogWindow() {
     };
     w.addEventListener('keydown', down, true);
     return () => w.removeEventListener('keydown', down, true);
-  }, [st.win]);
+  }, []);
 
   /** The fields Tab goes through, in order, round again: the QSO's (the frequency, mode and time are the radio's and
    * the clock's: a click to change them). */

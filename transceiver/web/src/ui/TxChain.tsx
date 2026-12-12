@@ -2,6 +2,7 @@
 // its switch and a bar of what it's doing now: a level, a cut or a lift), and the analyser (the mic going in
 // against what the modulator gets, with the output's peaks held).
 
+import { winOf } from './winof';
 import { useEffect, useRef } from 'react';
 import type { TxAudio, TxStatus } from '../wire/gen/control_pb';
 
@@ -80,7 +81,8 @@ export function ChainStrip({
   running: boolean;
   data: boolean;
   send: (a: Partial<TxAudio>) => void;
-  pick: (id: string) => void;
+  /** A stage's bar clicked (`from`: the bar, in whichever window it is). */
+  pick: (id: string, from: Element) => void;
   rehearse: { on: boolean; set: (v: boolean) => void; blocked?: string };
 }) {
   return (
@@ -115,7 +117,7 @@ export function ChainStrip({
               ) : (
                 <span className="txst-name">{d.label}</span>
               )}
-              <button className="txst-bar" aria-label={`${d.label}: ${word ?? b.text}; show its settings`} onClick={() => pick(d.id)}>
+              <button className="txst-bar" aria-label={`${d.label}: ${word ?? b.text}; show its settings`} onClick={(e) => pick(d.id, e.currentTarget)}>
                 <span style={{ height: `${b.pos * 100}%` }} />
               </button>
               <span className="txst-v">{word ?? b.text}</span>
@@ -154,6 +156,7 @@ export function TxScope({
   const live = useRef({ readIn, readOut, readSent, lo, hi, maxHz });
   live.current = { readIn, readOut, readSent, lo, hi, maxHz };
   useEffect(() => {
+    const win = winOf(ref.current);
     let raf = 0;
     const bins = new Float32Array(2048);
     let inS: Float32Array | null = null;
@@ -162,10 +165,10 @@ export function TxScope({
     let peak: Float32Array | null = null;
     let last = performance.now();
     const draw = () => {
-      raf = requestAnimationFrame(draw);
+      raf = win.requestAnimationFrame(draw);
       const c = ref.current;
       if (!c) return;
-      const dpr = devicePixelRatio;
+      const dpr = win.devicePixelRatio;
       const w = c.clientWidth;
       const h = c.clientHeight;
       if (c.width !== Math.round(w * dpr)) c.width = Math.round(w * dpr);
@@ -270,8 +273,8 @@ export function TxScope({
       g.fillStyle = SENT_COLOR;
       g.fillText('As sent', w - 70, 12);
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    raf = win.requestAnimationFrame(draw);
+    return () => win.cancelAnimationFrame(raf);
   }, []);
   return <canvas ref={ref} className="txscope" aria-label="Transmit audio spectrum: the mic in, the chain's output" />;
 }

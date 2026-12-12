@@ -1,7 +1,10 @@
 // The desktop layout: the spectrum in the middle; a strip across the top (the controls used on every over, side by
 // side), a side panel either side (stacks of panels), and panels floated over the spectrum. Each panel is docked in
 // one of the three (in an order) or floats (at a rectangle); any may be hidden, and a docked one collapsed to its
-// title. Kept in this browser.
+// title. A panel may also be in a window of its own (engine/windows.ts): its place here is kept as it was, and it
+// comes back to it when the window closes. Kept with the session.
+
+import { cleanWin, type WinGeom } from './panes';
 
 export type Side = 'top' | 'left' | 'right';
 export const SIDES: Side[] = ['top', 'left', 'right'];
@@ -20,6 +23,9 @@ export interface DockLayout {
   floats: { id: string; r: Rect }[];
   hidden: string[];
   collapsed: string[];
+  /** The panels that are, or have been, in windows of their own: in one now, where it is or was, and whether the panel
+   * was hidden when it went (it's hidden again when the window closes). */
+  windows: Record<string, { out: boolean; at?: WinGeom; hid?: true }>;
   /** The overview over the panes: shown, its height (px), its view, and its display (a pane's, kept as given). */
   overview: Overview;
 }
@@ -106,6 +112,7 @@ export function defaults(vw = 1600, vh = 1000): DockLayout {
     floats: [],
     hidden: [],
     collapsed: [],
+    windows: {},
     overview: cleanOverview(undefined),
   };
   for (const p of PANELS) {
@@ -182,8 +189,23 @@ export function show(l: DockLayout, id: string, on: boolean): DockLayout {
   }
   // (shown in a closed side panel: the side opens)
   const w = whereIs(out, id);
-  if (on && w && 'side' in w && !out.sides[w.side].open) out = { ...out, sides: { ...out.sides, [w.side]: { ...out.sides[w.side], open: true } } };
+  if (on && w && 'side' in w && !inWindow(out, id) && !out.sides[w.side].open) out = { ...out, sides: { ...out.sides, [w.side]: { ...out.sides[w.side], open: true } } };
   return out;
+}
+
+/** Into a window of its own, or back as it was (hidden, if it was hidden); where the window is, if that changed. */
+export function setWindow(l: DockLayout, id: string, out: boolean, at?: WinGeom): DockLayout {
+  const was = l.windows[id];
+  const g = at ?? was?.at;
+  const hid = was?.out ? !!was.hid : l.hidden.includes(id);
+  const hidden = l.hidden.filter((x) => x !== id);
+  if (!out && hid) hidden.push(id);
+  return { ...l, hidden, windows: { ...l.windows, [id]: { out, ...(g ? { at: g } : {}), ...(out && hid ? { hid: true as const } : {}) } } };
+}
+
+/** In a window of its own now. */
+export function inWindow(l: DockLayout, id: string): boolean {
+  return !!l.windows[id]?.out;
 }
 
 export function visible(l: DockLayout, id: string): boolean {
@@ -210,8 +232,10 @@ export function sideOpen(l: DockLayout, side: Side, open: boolean): DockLayout {
 }
 
 /** A rectangle kept usable in a `vw`×`vh` window: at least its minimum size, no bigger than the window, and its
- * title bar on screen (it can always be dragged back). */
+ * title bar on screen (it can always be dragged back). A window with no size (a page loaded in a tab behind has
+ * none yet) says nothing of where it fits: left as it is. */
 export function clampRect(r: Rect, vw: number, vh: number): Rect {
+  if (vw < FLOAT_MIN.w || vh < FLOAT_MIN.h) vw = vh = Infinity;
   const w = Math.max(FLOAT_MIN.w, Math.min(Math.max(FLOAT_MIN.w, vw), r.w || FLOAT_MIN.w));
   const h = Math.max(FLOAT_MIN.h, Math.min(Math.max(FLOAT_MIN.h, vh), r.h || FLOAT_MIN.h));
   const x = Math.max(0, Math.min(Math.max(0, vw - w), Number.isFinite(r.x) ? r.x : 0));
@@ -267,6 +291,7 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     floats,
     hidden: (Array.isArray(x.hidden) ? x.hidden : []).filter((id): id is string => typeof id === 'string' && known.has(id)),
     collapsed: (Array.isArray(x.collapsed) ? x.collapsed : []).filter((id): id is string => typeof id === 'string' && known.has(id)),
+    windows: cleanWindows(x.windows, known),
     overview: cleanOverview(x.overview),
   };
   // New panels: where the defaults put them (after the panel they follow there, if it is on that side; first if
@@ -283,6 +308,17 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     l = { ...l, sides: { top: { ...l.sides.top, open: sides.top.open }, left: { ...l.sides.left, open: sides.left.open }, right: { ...l.sides.right, open: sides.right.open } } };
   }
   return l;
+}
+
+function cleanWindows(v: unknown, known: Set<string>): DockLayout['windows'] {
+  const out: DockLayout['windows'] = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [id, w] of Object.entries(v as Record<string, { out?: unknown; at?: unknown; hid?: unknown } | null>)) {
+    if (!known.has(id) || !w || typeof w !== 'object') continue;
+    const at = cleanWin(w.at);
+    out[id] = { out: w.out === true, ...(at ? { at } : {}), ...(w.out === true && w.hid === true ? { hid: true as const } : {}) };
+  }
+  return out;
 }
 
 export interface Store {

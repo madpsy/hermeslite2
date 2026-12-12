@@ -2,6 +2,7 @@
 // carrier, the feedback level and, with a two-tone test, the IMD; and the correction (adaptive predistortion): its
 // state and the amplifier's curves it has learnt.
 
+import { winOf } from './winof';
 import { useEffect, useRef, useState } from 'react';
 import { PsCorrection, type PsState } from '../wire/gen/control_pb';
 
@@ -21,7 +22,7 @@ function Curves({ ps }: { ps: PsState }) {
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
-    const dpr = devicePixelRatio;
+    const dpr = winOf(c).devicePixelRatio;
     c.width = Math.round(c.clientWidth * dpr);
     c.height = Math.round(c.clientHeight * dpr);
     const g = c.getContext('2d')!;
@@ -97,7 +98,7 @@ function History({ marks }: { marks: Mark[] }) {
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
-    const dpr = devicePixelRatio;
+    const dpr = winOf(c).devicePixelRatio;
     c.width = Math.round(c.clientWidth * dpr);
     c.height = Math.round(c.clientHeight * dpr);
     const g = c.getContext('2d')!;
@@ -198,8 +199,9 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
-    const w = c.clientWidth * devicePixelRatio;
-    const h = c.clientHeight * devicePixelRatio;
+    const dpr = winOf(c).devicePixelRatio;
+    const w = c.clientWidth * dpr;
+    const h = c.clientHeight * dpr;
     c.width = w;
     c.height = h;
     const g = c.getContext('2d')!;
@@ -221,12 +223,12 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
     }
     g.stroke();
     g.fillStyle = 'rgba(255, 255, 255, 0.45)';
-    g.font = `${10 * devicePixelRatio}px sans-serif`;
+    g.font = `${10 * dpr}px sans-serif`;
     for (let d = -20; d > floor; d -= 20) g.fillText(`${d}`, 3, y(d) - 2);
     for (let f = -span + 2000; f < span; f += 2000) g.fillText(f === 0 ? 'carrier' : `${f > 0 ? '+' : ''}${f / 1000}k`, x(f) + 3, h - 4);
     // the carrier and, with a two-tone test, the products' places
     g.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    g.setLineDash([3 * devicePixelRatio, 3 * devicePixelRatio]);
+    g.setLineDash([3 * dpr, 3 * dpr]);
     g.beginPath();
     g.moveTo(x(0), 0);
     g.lineTo(x(0), h);
@@ -250,7 +252,7 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
     const s = ps?.spectrumDb ?? [];
     if (s.length > 1) {
       g.strokeStyle = '#7fd4ff';
-      g.lineWidth = 1.2 * devicePixelRatio;
+      g.lineWidth = 1.2 * dpr;
       g.beginPath();
       s.forEach((v, i) => {
         const px = (i / (s.length - 1)) * w;

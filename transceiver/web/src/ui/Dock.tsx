@@ -1,12 +1,16 @@
 // The desktop layout's frame: the side panels either side of the spectrum, the panels in them and floating over it,
 // dragging (a title bar to another place in a side, to the other side, or over the spectrum to float), resizing,
-// and the Panels menu. Components put their controls into a panel with <InPanel id>: on a phone (no dock) the
+// and the Panels menu; and the panels in windows of their own (engine/windows.ts). Components put their controls into a panel with <InPanel id>: on a phone (no dock) the
 // controls render where they are, in the bottom sheet.
 
 import { createPortal } from 'react-dom';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
+import { notify } from '../store';
 import * as D from '../engine/dock';
+import * as windows from '../engine/windows';
+import { InWindow } from './InWindow';
+import * as txctl from './txctl';
 
 interface DockStore {
   /** The dock is in use (a screen wider than a phone's). */
@@ -37,10 +41,100 @@ export function edit(f: (l: D.DockLayout) => D.DockLayout): void {
   D.save(localStorage, l);
 }
 
-/** A panel's visibility, as a [shown, set] pair (for the buttons that open a panel: Audio…, VOX…). */
+/** A panel's visibility, as a [shown, set] pair (for the buttons that open a panel: Audio…, VOX…). In a window of its
+ * own, it's brought forward either way: the window may be behind others, and its own close puts it away. */
 export function usePanel(id: string): [boolean, (on: boolean) => void] {
   const on = useDock((s) => D.visible(s.layout, id));
-  return [on, (v: boolean) => edit((l) => D.show(l, id, v))];
+  return [on, (v: boolean) => void (windows.focus(winId(id)) || edit((l) => D.show(l, id, v)))];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Panels in windows of their own
+
+const winId = (id: string) => `p-${id}`;
+
+/** What ends when a panel's window goes: all transmitting, for the panels that key it (nothing may stay keyed with
+ * its button gone); the test tones and the rehearsal, for those that start them. */
+const ENDS: Record<string, 'all' | 'tests'> = { key: 'all', cw: 'all', vox: 'all', vk: 'all', txaudio: 'tests', ps: 'tests' };
+
+/** A panel into a window of its own (or that window brought forward): as big as it is here, over where it is here
+ * (`box`, in the page), unless it has had a window before. False when the browser refused it. */
+export function popOutPanel(id: string, box?: DOMRect): boolean {
+  if (windows.focus(winId(id))) return true;
+  const home = D.PANELS.find((p) => p.id === id)?.home;
+  const ok = windows.open(winId(id), {
+    // (a little more than it has here: the title bar is taller, and a scrollbar would rewrap it; the top strip's are
+    // as wide as the page, which they needn't be)
+    size: typeof home === 'object' ? home : box ? { w: Math.round(Math.max(320, Math.min(900, box.width + 8))), h: Math.round(Math.max(160, box.height + 24)) } : { w: 420, h: 420 },
+    ...(box ? { near: { x: Math.round(window.screenX + box.left), y: Math.round(window.screenY + window.outerHeight - window.innerHeight + box.top) } } : {}),
+    at: useDock.getState().layout.windows[id]?.at,
+    onMoved: (g) => edit((l) => D.setWindow(l, id, true, g)),
+    onClosed: () => dockPanel(id),
+    onGone: () => ENDS[id] && txctl.get()?.drop(ENDS[id]),
+  });
+  if (ok) edit((l) => D.setWindow(l, id, true));
+  return ok;
+}
+
+/** popOutPanel, from a click: says so if the browser wouldn't. */
+function popOutAsked(id: string, box?: DOMRect): void {
+  if (!popOutPanel(id, box)) notify('The browser didn’t open the window: pop-ups are blocked for this page');
+}
+
+/** Back as it was (its window closes). */
+export function dockPanel(id: string): void {
+  windows.close(winId(id));
+  if (D.inWindow(useDock.getState().layout, id)) edit((l) => D.setWindow(l, id, false));
+}
+
+/** Every panel back where it was. */
+export function dockPanels(): void {
+  for (const p of D.PANELS) if (D.inWindow(useDock.getState().layout, p.id)) dockPanel(p.id);
+}
+
+/** The panels a restore left out, in their windows again if the browser lets it; how many it wouldn't (back in the
+ * main window). */
+export function restorePanels(): number {
+  let refused = 0;
+  for (const p of D.PANELS) {
+    if (!D.inWindow(useDock.getState().layout, p.id)) continue;
+    if (windows.available() && popOutPanel(p.id)) continue;
+    refused++;
+    edit((l) => D.setWindow(l, p.id, false));
+  }
+  return refused;
+}
+
+/** The panels in windows, each drawn into its own. */
+export function PanelWindows() {
+  const wins = useDock((s) => s.layout.windows);
+  return (
+    <>
+      {D.PANELS.filter((p) => wins[p.id]?.out).map((p) => (
+        <InWindow key={p.id} id={winId(p.id)} title={`${p.title} · ${document.title}`}>
+          <WindowedPanel id={p.id} />
+        </InWindow>
+      ))}
+    </>
+  );
+}
+
+function WindowedPanel({ id }: { id: string }) {
+  const title = D.title(id);
+  const body = useCallback((el: HTMLDivElement | null) => setSlot(id, el), [id]);
+  return (
+    <div className="popout">
+      <section className="panel windowed" data-panel={id} aria-label={title}>
+        <header className="panel-head">
+          <span className="panel-title">{title}</span>
+          <button className="btn popbar-dock" title="Back into the main window, where it was" onClick={() => (dockPanel(id), edit((l) => D.show(l, id, true)))}>
+            Dock
+          </button>
+        </header>
+        <div className="panel-body" ref={body} />
+      </section>
+    </div>
+  );
 }
 
 /** Where a panel's controls go: into the panel (docked; nowhere while it's hidden), or here (no dock). */
@@ -252,6 +346,16 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
         >
           {floating ? '⇲' : '⧉'}
         </button>
+        {windows.available() && (
+          <button
+            className="panel-btn"
+            aria-label={`Pop out ${title}`}
+            title="Into a window of its own (closing it puts the panel back here)"
+            onClick={() => popOutAsked(id, ref.current!.getBoundingClientRect())}
+          >
+            ↗
+          </button>
+        )}
         <button className="panel-btn" aria-label={`Close ${title}`} title="Close (the Panels menu brings it back)" onClick={() => edit((l) => D.show(l, id, false))}>
           ✕
         </button>
@@ -265,6 +369,7 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
 export function DockSide({ side }: { side: D.Side }) {
   const s = useDock((x) => x.layout.sides[side]);
   const hidden = useDock((x) => x.layout.hidden);
+  const wins = useDock((x) => x.layout.windows);
   const dragTo = useDrag((x) => (x.drag?.moved && x.drag.to !== 'float' && x.drag.to.side === side ? x.drag.to.index : null));
   const dragId = useDrag((x) => x.drag?.id);
   const [w, setW] = useState<number | null>(null);
@@ -304,7 +409,7 @@ export function DockSide({ side }: { side: D.Side }) {
     };
   }, [top, s.open]);
   if (!s.open) return null;
-  const shown = s.panels.filter((p) => !hidden.includes(p));
+  const shown = s.panels.filter((p) => !hidden.includes(p) && !wins[p]?.out);
   // The drop line goes before the panel at that index (among all the side's panels, less the one dragged).
   const all = s.panels.filter((p) => p !== dragId);
   const lineBefore = dragTo !== null ? (all[dragTo] ?? null) : undefined;
@@ -365,6 +470,7 @@ function PanelSlot({ id, line }: { id: string; line: boolean }) {
 export function FloatLayer() {
   const floats = useDock((s) => s.layout.floats);
   const hidden = useDock((s) => s.layout.hidden);
+  const wins = useDock((s) => s.layout.windows);
   const drag = useDrag((s) => s.drag);
   // The window resized: floats kept on screen.
   useLayoutEffect(() => {
@@ -381,7 +487,7 @@ export function FloatLayer() {
   return (
     <>
       {floats
-        .filter((f) => !hidden.includes(f.id))
+        .filter((f) => !hidden.includes(f.id) && !wins[f.id]?.out)
         .map((f) => (
           <Panel key={f.id} id={f.id} floating={f.r} />
         ))}
@@ -399,6 +505,8 @@ export function Workspace({ children, docked }: { children: ReactNode; docked: b
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     useDock.setState({ work: ref.current, docked });
+    // (a phone's layout, the main window made that narrow: everything is in its sheet)
+    if (!docked) dockPanels();
   }, [docked]);
   return (
     <div className="work" ref={ref}>
@@ -446,11 +554,22 @@ export function PanelsMenu() {
           {D.PANELS.map((p) => {
             const w = D.whereIs(layout, p.id);
             const on = D.visible(layout, p.id);
+            const out = D.inWindow(layout, p.id);
             return (
               <label key={p.id} className="panels-row" role="menuitemcheckbox" aria-checked={on}>
-                <input type="checkbox" checked={on} onChange={(e) => edit((l) => D.show(l, p.id, e.target.checked))} />
+                <input type="checkbox" checked={on} onChange={(e) => (e.target.checked || dockPanel(p.id), edit((l) => D.show(l, p.id, e.target.checked)))} />
                 {p.title}
-                <span className="st-l">{w && 'float' in w ? 'floating' : w ? w.side : ''}</span>
+                <span className="st-l">{out ? 'window' : w && 'float' in w ? 'floating' : w ? w.side : ''}</span>
+                {windows.available() && (
+                  <button
+                    className={`panel-btn ${out ? 'on' : ''}`}
+                    aria-label={out ? `Bring ${p.title}’s window forward` : `Pop out ${p.title}`}
+                    title={out ? 'In a window of its own: bring it forward' : 'Into a window of its own (closing it puts the panel back)'}
+                    onClick={() => popOutAsked(p.id)}
+                  >
+                    ↗
+                  </button>
+                )}
               </label>
             );
           })}
@@ -460,6 +579,7 @@ export function PanelsMenu() {
             className="btn"
             onClick={() => {
               const [vw, vh] = workSize();
+              dockPanels();
               edit(() => D.defaults(vw, vh));
               setOpen(false);
             }}

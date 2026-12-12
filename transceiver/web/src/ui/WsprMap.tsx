@@ -3,7 +3,6 @@
 // over the last so many minutes (chosen). A click on a call looks it up.
 
 import { useEffect, useMemo, useState } from 'react';
-import { create } from 'zustand';
 import * as host from '../engine/decoders/host';
 import type { WsprDecode } from '../engine/decoders/wspr';
 import * as cty from '../engine/cty';
@@ -13,23 +12,16 @@ import * as P from '../engine/prefs';
 import { heardWspr, type Heard } from '../engine/ftqsos';
 import { fromStation } from '../engine/maidenhead';
 import { Call, QsoMap } from './FtQsos';
-import * as popouts from './popouts';
+import * as windows from '../engine/windows';
 import { PlaceFilters, useCtyIn } from './PlaceFilters';
 import { placePasses } from '../engine/ftfilter';
 
-const WIN = 'wsprmap';
-
-export const useWsprMapWin = create<{ win: HTMLElement | null | undefined }>(() => ({ win: undefined }));
+/** The window (engine/windows.ts). */
+export const WSPR_WIN = 'wsprmap';
 
 /** The WSPR map window opened (or brought forward). */
 export function openWsprMap(): void {
-  if (popouts.focusWindow(WIN)) return;
-  const win = popouts.openWindow(WIN, P.get('wsprMapWin') ?? undefined, { w: 900, h: 640 }, {
-    onEl: (el) => useWsprMapWin.setState({ win: el }),
-    onMoved: (g) => P.put('wsprMapWin', g),
-    onClosed: () => useWsprMapWin.setState({ win: undefined }),
-  });
-  if (win) useWsprMapWin.setState({ win: null });
+  windows.open(WSPR_WIN, { size: { w: 900, h: 640 }, at: P.get('wsprMapWin'), onMoved: (g) => P.put('wsprMapWin', g) });
 }
 
 const SPANS = [10, 30, 60, 120, 240, 720, 1440];

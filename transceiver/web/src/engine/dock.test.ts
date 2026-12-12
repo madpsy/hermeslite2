@@ -8,12 +8,14 @@ import {
   dock,
   dropIndex,
   float,
+  inWindow,
   load,
   normalize,
   PANELS,
   placeFloat,
   raise,
   save,
+  setWindow,
   show,
   sideOpen,
   sidePinned,
@@ -217,5 +219,66 @@ describe('dock layout', () => {
     const old = JSON.parse(JSON.stringify(l));
     delete old.sides.right.pinned;
     expect(normalize(old).sides.right.pinned).toBe(true);
+  });
+});
+
+describe('a page with no size yet (loaded in a tab behind)', () => {
+  it('doesn’t shrink the floats kept, nor move them', () => {
+    const s = new Mem();
+    const l = float(defaults(), 'txaudio', { x: 300, y: 90, w: 980, h: 700 }, 1600, 1000);
+    save(s, l);
+    for (const [vw, vh] of [[0, -100], [0, 0], [1600, 0]] as const) {
+      expect(load(s, vw, vh).floats).toEqual(l.floats);
+      expect(placeFloat(l, 'txaudio', { x: 300, y: 90, w: 980, h: 700 }, vw, vh).floats).toEqual(l.floats);
+    }
+    expect(defaults(0, -100).floats.every((f) => Number.isFinite(f.r.x) && Number.isFinite(f.r.y) && f.r.x >= 0 && f.r.y >= 0)).toBe(true);
+  });
+});
+
+describe('panels in windows of their own', () => {
+  const at = { x: 100, y: 80, w: 700, h: 500 };
+  const placed = (l: DockLayout) => JSON.stringify({ ...l, windows: undefined });
+
+  it('every panel keeps its place while out, and is back in it exactly', () => {
+    for (const p of PANELS) {
+      const l = collapse(show(defaults(), p.id, true), p.id, typeof p.home === 'string');
+      const out = setWindow(l, p.id, true, at);
+      expect(inWindow(out, p.id)).toBe(true);
+      expect(placed(out)).toBe(placed(l));
+      const back = setWindow(out, p.id, false);
+      expect(inWindow(back, p.id)).toBe(false);
+      expect(placed(back), p.id).toBe(placed(l));
+      // (where the window was is kept for the next time)
+      expect(back.windows[p.id]).toEqual({ out: false, at });
+    }
+  });
+
+  it('a hidden panel popped out is shown there, and hidden again after (however it moved); other panels moving meanwhile don’t lose it', () => {
+    let l = setWindow(defaults(), 'vox', true);
+    expect(visible(l, 'vox')).toBe(true);
+    l = dock(l, 'key', 'left', 0);
+    l = normalize(JSON.parse(JSON.stringify(setWindow(l, 'vox', true, at))));
+    l = setWindow(l, 'vox', false);
+    expect(visible(l, 'vox')).toBe(false);
+    expect(l.windows.vox).toEqual({ out: false, at });
+    expect(places(l)).toEqual(ALL);
+    // (one that was showing is showing again)
+    expect(visible(setWindow(setWindow(show(l, 'vox', true), 'vox', true), 'vox', false), 'vox')).toBe(true);
+  });
+
+  it('asking for a panel that is out leaves its closed side closed', () => {
+    const l = sideOpen(setWindow(defaults(), 'vox', true), 'right', false);
+    expect(show(l, 'vox', true).sides.right.open).toBe(false);
+    expect(show(setWindow(l, 'vox', false), 'vox', true).sides.right.open).toBe(true);
+  });
+
+  it('is kept, and cleaned: unknown panels and bad places dropped', () => {
+    const s = new Mem();
+    const l = setWindow(setWindow(defaults(), 'txaudio', true, at), 'ps', false, { ...at, x: -1500 });
+    save(s, l);
+    expect(load(s).windows).toEqual(l.windows);
+    const bad = normalize({ ...l, windows: { nope: { out: true }, key: { out: 'yes', at: { x: 'a' } }, cw: null, txaudio: { out: true, at } } });
+    expect(bad.windows).toEqual({ key: { out: false }, txaudio: { out: true, at } });
+    expect(normalize({ ...l, windows: undefined }).windows).toEqual({});
   });
 });

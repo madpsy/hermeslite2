@@ -118,14 +118,12 @@ export interface Store {
   /** The session's radio's CAT ports (each radio has its own; "" off, both "" while it holds no radio), whether
    * this browser serves them or another does, and the programs on them. */
   cat: { rigctld: string; kenwood: string; slot: number; serving: boolean; served: boolean; programs: number; clients: string[] } | null;
-  /** Panes in windows of their own, by pane key: the element the main window draws into (null while the window
-   * loads), and the receiver it's for (null until one is chosen). */
-  pops: Record<number, { el: HTMLElement | null; rx: number | null }>;
+  /** Panes in windows of their own (engine/windows.ts), by pane key: the receiver each is for (null until one is
+   * chosen). */
+  pops: Record<number, { rx: number | null }>;
   /** Each receiver's decoder, by receiver id (one at most): what runs (engine/decoders/host.ts), kept with the
    * receiver. */
   decoders: Record<number, DecoderSpec>;
-  /** Decoder windows open now, by receiver id: the element the main window draws into (null while it loads). */
-  decWins: Record<number, HTMLElement | null>;
   spotErr: Partial<Record<spots.Source, string>>;
   spotsOpen: boolean;
   /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
@@ -214,7 +212,6 @@ export const useStore = create<Store>((set) => ({
   cat: null,
   pops: {},
   decoders: {},
-  decWins: {},
   spotErr: {},
   spotsOpen: false,
   devices: devices.load(),

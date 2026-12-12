@@ -13,6 +13,7 @@ import 'leaflet/dist/leaflet.css';
 import './ui/style.css';
 import { kv, type Saved } from './engine/kv';
 import * as reset from './engine/reset';
+import { narrowOnly } from './engine/narrow';
 import { Start, type Info } from './ui/Start';
 
 /** A start-up failure (no WebGL2, most often) says what went wrong, instead of a blank page. */
@@ -38,11 +39,24 @@ class Failed extends Component<{ children: ReactNode }, { error: Error | null }>
   }
 }
 
-/** A receiver's or a decoder's own window (?popout=<pane key> or d<receiver id>): it starts nothing of its own; the main window that opened it draws
- * into it (ui/popouts.ts). Without one (opened by hand, or the main window gone) it says so. */
+/** A panel's window looks as the panel does docked: narrow, it's still not a phone. The styles for narrow pages (the
+ * main window's phone layout) are taken out of it. */
+function noPhoneStyles(): void {
+  for (const sheet of document.styleSheets) {
+    try {
+      for (const r of sheet.cssRules) if (r instanceof CSSMediaRule && narrowOnly(r.media.mediaText)) r.media.mediaText = 'not all';
+    } catch {
+      /* (another origin's: not ours) */
+    }
+  }
+}
+
+/** A window of our own (?popout=<id>: engine/windows.ts): it starts nothing of its own; the main window that opened it
+ * draws into it. Without one (opened by hand, or the main window gone) it says so. */
 function popoutPage(key: string): void {
   const host = document.getElementById('root')!;
   host.id = 'popout';
+  if (key.startsWith('p-')) noPhoneStyles();
   const opener = window.opener as (Window & { hl2trxPopout?: (key: string, w: Window) => boolean }) | null;
   let ok = false;
   try {
@@ -56,7 +70,7 @@ function popoutPage(key: string): void {
     const h = document.createElement('h1');
     h.textContent = 'This window has no main window';
     const t = document.createElement('p');
-    t.textContent = 'It shows a receiver or a decoder from hl2trx’s main window, which has closed or reloaded. Close this one, and open it again from the main window.';
+    t.textContent = 'It shows part of hl2trx’s main window (a receiver, a panel, a decoder…), which has closed or reloaded. Close this one, and open it again from the main window.';
     d.append(h, t);
     host.append(d);
   }

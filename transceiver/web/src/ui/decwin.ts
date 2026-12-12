@@ -6,7 +6,7 @@ import * as ftqso from '../engine/ftqso';
 import * as wsprtx from '../engine/wsprtx';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
-import * as popouts from './popouts';
+import * as windows from '../engine/windows';
 import * as tune from './tunectl';
 import * as D from '../engine/decoders/spec';
 import { codecSub } from './Receiver';
@@ -23,20 +23,14 @@ host.setRttyEnv((rx) => ({
   levelDb: () => P.get('rttyLevel'),
 }));
 
-const winId = (rx: number) => `d${rx}`;
+/** Its window's id (engine/windows.ts). */
+export const winId = (rx: number) => `d${rx}`;
 
 function put(rx: number, spec: D.DecoderSpec | null): void {
   const decoders = { ...useStore.getState().decoders };
   if (spec) decoders[rx] = spec;
   else delete decoders[rx];
   useStore.getState().set({ decoders });
-}
-
-function setWin(rx: number, el: HTMLElement | null | undefined): void {
-  const decWins = { ...useStore.getState().decWins };
-  if (el === undefined) delete decWins[rx];
-  else decWins[rx] = el;
-  useStore.getState().set({ decWins });
 }
 
 /** Changes a receiver's decoder (its options, lossless, its window's place). */
@@ -82,7 +76,7 @@ export function fixReceiver(rx: number): void {
 export function attach(rx: number, mode: D.AnyMode, dialHz?: number): void {
   const had = useStore.getState().decoders[rx];
   if (had) {
-    popouts.closeWindow(winId(rx));
+    windows.close(winId(rx));
     if (D.modeOf(had) !== mode) stopTx(rx);
   }
   const spec = D.specFor(mode);
@@ -139,8 +133,7 @@ export function ftQsoOf(rx: number): ftqso.FtQso | null {
 /** The decoder off the receiver (its window closes; the audio goes back to the global choice). */
 export function detach(rx: number): void {
   stopTx(rx);
-  popouts.closeWindow(winId(rx));
-  setWin(rx, undefined);
+  windows.close(winId(rx));
   put(rx, null);
   resubscribe(rx);
 }
@@ -148,23 +141,20 @@ export function detach(rx: number): void {
 /** The decoder's window, opened (or brought forward). False when the browser refused it. */
 export function show(rx: number): boolean {
   const spec = useStore.getState().decoders[rx];
-  if (!spec || !popouts.available()) return false;
+  if (!spec || !windows.available()) return false;
   const id = winId(rx);
-  if (popouts.focusWindow(id)) return true;
+  if (windows.focus(id)) return true;
   // (first opened tall, the decodes need the room, up to the screen's height; after, as it was left; either way
-  // fitted to the screen by openWindow)
-  const scr = popouts.screenNow();
-  const tall = Math.min(1000, (scr.availHeight || 1000) - popouts.FRAME.h);
-  const win = popouts.openWindow(id, spec.win, { w: 1100, h: tall }, {
-    onEl: (el) => setWin(rx, el),
+  // fitted to the screen as it opens)
+  const scr = windows.screenNow();
+  const tall = Math.min(1000, (scr.availHeight || 1000) - windows.FRAME.h);
+  const ok = windows.open(id, {
+    size: { w: 1100, h: tall },
+    at: spec.win,
     onMoved: (g) => update(rx, (s) => ({ ...s, win: g })),
-    onClosed: () => {
-      setWin(rx, undefined);
-      update(rx, (s) => ({ ...s, shown: false }));
-    },
+    onClosed: () => update(rx, (s) => ({ ...s, shown: false })),
   });
-  if (!win) return false;
-  setWin(rx, null);
+  if (!ok) return false;
   update(rx, (s) => ({ ...s, shown: true }));
   return true;
 }
@@ -172,7 +162,6 @@ export function show(rx: number): boolean {
 /** The receiver went: its decoder and window with it. */
 export function gone(rx: number): void {
   stopTx(rx);
-  popouts.closeWindow(winId(rx));
-  setWin(rx, undefined);
+  windows.close(winId(rx));
   put(rx, null);
 }
