@@ -14,6 +14,7 @@ import {
   PANELS,
   placeFloat,
   raise,
+  resized,
   save,
   setWindow,
   show,
@@ -206,6 +207,23 @@ describe('dock layout', () => {
     // (one merely made smaller is left as it is)
     l = placeFloat(l, 'ps', { x: 430, y: 130, w: 500, h: 300 }, 1600, 1000);
     expect(whereIs(show(l, 'ps', true), 'ps')).toEqual({ float: { x: 430, y: 130, w: 500, h: 300 } });
+  });
+
+  it('a floating panel’s size is kept as its corner is dragged, never while it isn’t showing (no size: the radio gone)', () => {
+    const r = { x: 362, y: 23, w: 1044, h: 587 };
+    expect(resized(r, 900, 500)).toEqual({ x: 362, y: 23, w: 900, h: 500 });
+    expect(resized(r, 1045, 586)).toBeNull();
+    for (const [w, h] of [[0, 0], [0, 587], [1044, 0], [NaN, NaN]] as const) expect(resized(r, w, h)).toBeNull();
+  });
+
+  it('one already kept at the very smallest that way loads at its home size, one made small by hand as it was', () => {
+    const at = (w: number, h: number) => {
+      const s = new Mem();
+      save(s, placeFloat(defaults(1600, 1000), 'txaudio', { x: 100, y: 23, w, h }, 1600, 1000));
+      return whereIs(load(s, 1600, 1000), 'txaudio');
+    };
+    expect(at(220, 80)).toEqual({ float: { x: 100, y: 23, w: 980, h: 720 } });
+    expect(at(260, 120)).toEqual({ float: { x: 100, y: 23, w: 260, h: 120 } });
   });
 
   it('pins each side’s first panel by default, keeps a side unpinned, and a layout from before pins', () => {

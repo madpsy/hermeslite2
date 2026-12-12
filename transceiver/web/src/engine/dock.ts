@@ -167,6 +167,14 @@ export function placeFloat(l: DockLayout, id: string, r: Rect, vw: number, vh: n
   return { ...l, floats: l.floats.map((f) => (f.id === id ? { id, r: clampRect(r, vw, vh) } : f)) };
 }
 
+/** A floating panel measured on the page (its corner dragged): its new rectangle, or null when there's nothing to
+ * keep: no change, or no size at all, as a panel has while it isn't showing (its contents go with the radio, and an
+ * empty one is hidden: kept, that came back as the smallest there is). */
+export function resized(r: Rect, w: number, h: number): Rect | null {
+  if (!(w > 0 && h > 0)) return null;
+  return Math.abs(w - r.w) > 2 || Math.abs(h - r.h) > 2 ? { ...r, w, h } : null;
+}
+
 /** A floating panel to the front. */
 export function raise(l: DockLayout, id: string): DockLayout {
   const f = l.floats.find((x) => x.id === id);
@@ -285,7 +293,13 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
   const sides = { top: side('top'), left: side('left'), right: side('right') };
   const floats = (Array.isArray(x.floats) ? x.floats : [])
     .filter((f): f is { id: string; r: Rect } => !!f && typeof f === 'object' && !!f.r && take(f.id))
-    .map((f) => ({ id: f.id, r: clampRect({ x: Number(f.r.x), y: Number(f.r.y), w: Number(f.r.w), h: Number(f.r.h) }, vw, vh) }));
+    .map((f) => {
+      const r = { x: Number(f.r.x), y: Number(f.r.y), w: Number(f.r.w), h: Number(f.r.h) };
+      // (the very smallest: kept from a panel that wasn't showing (see `resized`), so its home size again)
+      const home = PANELS.find((p) => p.id === f.id)?.home;
+      if (r.w === FLOAT_MIN.w && r.h === FLOAT_MIN.h && home && typeof home === 'object') [r.w, r.h] = [home.w, home.h];
+      return { id: f.id, r: clampRect(r, vw, vh) };
+    });
   let l: DockLayout = {
     sides,
     floats,

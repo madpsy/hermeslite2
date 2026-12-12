@@ -1,21 +1,9 @@
 import { winOf } from './winof';
 import { useEffect, useRef, useState } from 'react';
 import * as eq from '../engine/eq';
+import { spectra, type SpecSource } from './spectra';
 
-/** A live audio spectrum to draw under the curve: n/2 bins of 48000/n Hz, dBFS. */
-export interface SpecSource {
-  label: string;
-  /** A CSS colour variable, e.g. --text-2. */
-  color: string;
-  /** Fill `out`; false when there is nothing to show (no audio). */
-  read: (out: Float32Array) => boolean;
-}
-
-const BINS = 2048; // 4096-point analysers
-const BIN_HZ = 48000 / 4096;
 const F_MIN = 20;
-const SPEC_TOP = 0;
-const SPEC_BOTTOM = -100;
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} k` : `${Math.round(f)}`);
 const KIND_NAMES: Record<eq.Kind, string> = { lowShelf: 'Low shelf', peak: 'Peak', highShelf: 'High shelf' };
@@ -58,7 +46,6 @@ export function EqEditor({
   const [sel, setSel] = useState(-1);
   const drag = useRef<{ i: number; id: number } | null>(null);
   const pending = useRef<eq.Band[] | null>(null);
-  const smooth = useRef<Float32Array[]>([]);
 
   // Throttle drags to one change a frame.
   const send = (b: eq.Band[]) => {
@@ -79,14 +66,13 @@ export function EqEditor({
     const f = (px: number) => F_MIN * (top / F_MIN) ** (px / w);
     const y = (db: number) => h / 2 - (db / (eq.MAX_GAIN + 2)) * (h / 2);
     const g = (py: number) => ((h / 2 - py) / (h / 2)) * (eq.MAX_GAIN + 2);
-    const ys = (db: number) => ((SPEC_TOP - db) / (SPEC_TOP - SPEC_BOTTOM)) * h;
-    return { w, h, x, f, y, g, ys };
+    return { w, h, x, f, y, g };
   };
 
   useEffect(() => {
     const win = winOf(ref.current);
     let raf = 0;
-    const buf = new Float32Array(BINS);
+    const spec = spectra();
     const draw = () => {
       raf = win.requestAnimationFrame(draw);
       const c = ref.current;
@@ -99,7 +85,7 @@ export function EqEditor({
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const G = geom(c);
-      const { w, h, x, y, ys } = G;
+      const { w, h, x, y } = G;
       const s = state.current;
       ctx.clearRect(0, 0, w, h);
       // Outside the passband: shaded, so the bandwidth reads at a glance.
@@ -140,31 +126,8 @@ export function EqEditor({
         ctx.textBaseline = 'middle';
         if (d !== 18 && d !== -18) ctx.fillText(`${d > 0 ? '+' : ''}${d}`, 3, yy - 6);
       }
-      // The audio: each source smoothed (fast up, slower down) and filled.
-      s.sources.forEach((src, k) => {
-        if (!src.read(buf)) return;
-        const sm = (smooth.current[k] ??= new Float32Array(BINS).fill(-120));
-        for (let i = 0; i < BINS; i++) sm[i] = buf[i]! > sm[i]! ? 0.6 * buf[i]! + 0.4 * sm[i]! : 0.15 * buf[i]! + 0.85 * sm[i]!;
-        ctx.beginPath();
-        ctx.moveTo(0, h);
-        for (let px = 0; px <= w; px += 2) {
-          const f0 = G.f(px - 1);
-          const f1 = G.f(px + 1);
-          let v = -200;
-          for (let i = Math.max(1, Math.floor(f0 / BIN_HZ)); i <= Math.min(BINS - 1, Math.ceil(f1 / BIN_HZ)); i++) v = Math.max(v, sm[i]!);
-          ctx.lineTo(px, Math.min(h, ys(v)));
-        }
-        ctx.lineTo(w, h);
-        ctx.closePath();
-        const col = css(src.color) || '#888';
-        ctx.fillStyle = col;
-        ctx.globalAlpha = 0.18;
-        ctx.fill();
-        ctx.globalAlpha = 0.7;
-        ctx.strokeStyle = col;
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      });
+      // The audio.
+      spec(ctx, s.sources, w, h, G.f);
       // The curve that runs.
       const run = eq.running(s.bands, s.graphic);
       ctx.beginPath();

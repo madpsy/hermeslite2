@@ -37,7 +37,9 @@ import { cleanVox, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettings } from
 import { Num, Toggle } from './controls';
 import { TxMeters } from './TxMeters';
 import { Passband } from './TxPassband';
-import { EqEditor, type SpecSource } from './EqEditor';
+import { CutMeter } from './CutMeter';
+import { EqEditor } from './EqEditor';
+import type { SpecSource } from './spectra';
 import * as TK from '../engine/txkept';
 import * as DB from '../engine/driveband';
 import * as K from '../engine/keys';
@@ -353,7 +355,7 @@ function TransmitPanelInner() {
   const cwLive = cw && (cwDown || !!status?.ptt);
   const settings = status?.settings;
   const audio = settings?.audio;
-  // The TX EQ's spectra: the mic as it arrives, and the processed audio (from the monitor) when it flows.
+  // The TX EQ's and the passband graph's spectra: the mic as it arrives, and the processed audio (from the monitor) when it flows.
   const txSources = useMemo<SpecSource[]>(
     () => [
       { label: 'Mic', color: '--text-2', read: (out) => (tx.current?.mic.running ? (tx.current.mic.spectrum.db(out), true) : false) },
@@ -1877,6 +1879,10 @@ function TransmitPanelInner() {
       </div>
     </>
   );
+  // (a voice stage's cut for its card's meter: null unless the chain is running with it in)
+  const chainRuns = !!st && (keyed || st.rehearse) && fam !== 'data';
+  const stageDb = (on: boolean | undefined, db: number | undefined) => (chainRuns && on ? (db ?? 0) : null);
+  const stageIdle = (on: boolean | undefined) => (!on ? 'Off' : fam === 'data' ? 'Bypassed in data modes' : 'Transmit or rehearse to see it work');
   const audioSec = (
     <>
       {open && audio && (
@@ -1905,6 +1911,7 @@ function TransmitPanelInner() {
               lo={settings?.lowHz ?? 50}
               hi={settings?.highHz ?? 3000}
               pre={{ hp: audio.prefilterHpHz ?? 0, hpo: audio.prefilterHpOrder ?? 4, lp: audio.prefilterLpHz ?? 0, lpo: audio.prefilterLpOrder ?? 4 }}
+              sources={txSources}
               onPass={(lowHz, highHz) => {
                 setProfile(TxProfile.PROFILE_CUSTOM);
                 setNamed(null);
@@ -2087,6 +2094,15 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.deesserOn ?? false} label="De-esser" title="The 's' sounds (heard in the mic's 4.5–9 kHz) turn the voice above the crossover down, so presence and heavy compression don't make them harsh" onChange={(v) => sendAudio({ deesserOn: v })} />
             </legend>
+            <CutMeter
+              db={stageDb(audio.deesserOn, st?.deesserDb)}
+              scale={Math.max(6, Math.ceil(-(audio.deesserRangeDb ?? -8) * 1.25))}
+              step={(audio.deesserRangeDb ?? -8) < -12 ? 6 : 3}
+              limit={-(audio.deesserRangeDb ?? -8)}
+              idle={stageIdle(audio.deesserOn)}
+              label="De-esser cut"
+              title="How far the top is turned down: now (the white mark: its peak, held) and over the last 8 seconds. It should dip on each 's' and sit at 0 between; the dashed line is the Range, the deepest it goes. Dipping all the time: raise the threshold. Never: lower it"
+            />
             <Num label="Threshold" value={audio.deesserThresholdDbfs ?? -30} min={-60} max={0} step={1} unit="dBFS" title="The 's' band's level where it starts to act (lower: more often)" onChange={(v) => sendAudio({ deesserThresholdDbfs: v })} />
             <Num label="Range" value={audio.deesserRangeDb ?? -8} min={-20} max={0} step={0.5} unit="dB" title="The deepest cut of the top on an 's'" onChange={(v) => sendAudio({ deesserRangeDb: v })} />
             <Num label="Crossover" value={audio.deesserHz ?? 3000} min={1500} max={5000} step={50} unit="Hz" title="What's above this is turned down on an 's'; what's below is never touched" onChange={(v) => sendAudio({ deesserHz: v })} />
@@ -2116,6 +2132,14 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.compressorOn ?? false} label="Compressor" onChange={(v) => sendAudio({ compressorOn: v })} />
             </legend>
+            <CutMeter
+              db={stageDb(audio.compressorOn, st?.compressorDb)}
+              scale={20}
+              step={5}
+              idle={stageIdle(audio.compressorOn)}
+              label="Compressor gain reduction"
+              title="The gain reduction: now (the white mark: its peak, held) and over the last 8 seconds. 5–10 dB on speech is typical for SSB; more: raise the threshold or lower the ratio"
+            />
             <Num label="Threshold" value={audio.compressorThresholdDbfs ?? -20} min={-50} max={0} step={0.5} unit="dBFS" onChange={(v) => sendAudio({ compressorThresholdDbfs: v })} />
             <Num label="Ratio" value={audio.compressorRatio ?? 3} min={1} max={20} step={0.5} unit=":1" onChange={(v) => sendAudio({ compressorRatio: v })} />
             <Num label="Attack" value={audio.compressorAttackMs ?? 5} min={0.1} max={200} step={0.1} unit="ms" onChange={(v) => sendAudio({ compressorAttackMs: v })} />

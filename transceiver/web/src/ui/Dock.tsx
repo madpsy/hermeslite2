@@ -269,12 +269,10 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
       t = window.setTimeout(() => {
         const f = useDock.getState().layout.floats.find((x) => x.id === id);
         if (!f || useDrag.getState().drag) return;
-        const w = el.offsetWidth;
-        const h = el.offsetHeight;
-        if (Math.abs(w - f.r.w) > 2 || Math.abs(h - f.r.h) > 2) {
-          const [vw, vh] = workSize();
-          edit((l) => D.placeFloat(l, id, { ...f.r, w, h }, vw, vh));
-        }
+        const r = D.resized(f.r, el.offsetWidth, el.offsetHeight);
+        if (!r) return;
+        const [vw, vh] = workSize();
+        edit((l) => D.placeFloat(l, id, r, vw, vh));
       }, 250);
     });
     ro.observe(el);

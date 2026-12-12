@@ -4,7 +4,8 @@ import * as N from '../engine/notches';
 import * as notch from './notchctl';
 import * as vfo from '../engine/vfo';
 import { Num } from './controls';
-import { EqEditor, type SpecSource } from './EqEditor';
+import { EqEditor } from './EqEditor';
+import type { SpecSource } from './spectra';
 import { fromWire, toWire } from './eqwire';
 import { useStore } from '../store';
 

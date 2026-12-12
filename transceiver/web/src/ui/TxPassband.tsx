@@ -2,6 +2,7 @@ import { winOf } from './winof';
 import { useEffect, useRef, useState } from 'react';
 import * as PB from '../engine/txpass';
 import { NumberBox } from './controls';
+import { spectra, type SpecSource } from './spectra';
 
 type Line = 'lo' | 'hi' | 'hp' | 'lp';
 
@@ -21,6 +22,40 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] 
 
 const H = 210;
 const PAD = { l: 34, r: 10, t: 10, b: 22 };
+
+/** The live audio behind the graph, on its frequency axis: the mic as it comes in, and what's left after the filters
+ * (and the rest of the chain). */
+function LiveAudio({ sources, width, top }: { sources: SpecSource[]; width: number; top: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const live = useRef({ sources, width, top });
+  live.current = { sources, width, top };
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const win = winOf(c);
+    const spec = spectra();
+    let raf = 0;
+    const draw = () => {
+      raf = win.requestAnimationFrame(draw);
+      const l = live.current;
+      const dpr = win.devicePixelRatio;
+      const w = l.width - PAD.l - PAD.r;
+      const h = H - PAD.t - PAD.b;
+      if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+        c.width = Math.round(w * dpr);
+        c.height = Math.round(h * dpr);
+      }
+      const g = c.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, h);
+      spec(g, l.sources, w, h, (x) => PB.xf(x / w, l.top));
+    };
+    raf = win.requestAnimationFrame(draw);
+    return () => win.cancelAnimationFrame(raf);
+  }, []);
+  return <canvas ref={ref} className="pbg-live" style={{ left: PAD.l, top: PAD.t, width: width - PAD.l - PAD.r, height: H - PAD.t - PAD.b }} aria-hidden="true" />;
+}
+
 const TICKS = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
 
 /** What audio goes on air: the curve (the chain's own filters, from the server), the passband's edges and the
@@ -30,6 +65,7 @@ export function Passband({
   lo,
   hi,
   pre,
+  sources,
   onPass,
   onPre,
 }: {
@@ -38,11 +74,14 @@ export function Passband({
   lo: number;
   hi: number;
   pre: PB.Pre;
+  /** The live audio to draw behind it. */
+  sources: SpecSource[];
   onPass: (lo: number, hi: number) => void;
   onPre: (p: PB.Pre) => void;
 }) {
   const am = mode === 'am' || mode === 'fm';
-  const [box, width] = useWidth<HTMLDivElement>();
+  const [box, full] = useWidth<HTMLDivElement>();
+  const width = full - 2; // (its border)
   // While dragging: the values shown (committed on release).
   const [live, setLive] = useState<{ lo: number; hi: number; pre: PB.Pre } | null>(null);
   const [drag, setDrag] = useState<Line | null>(null);
@@ -153,7 +192,16 @@ export function Passband({
         <span className="pbg-read" title="Where the curve is 6 dB down: the audio that passes">
           {passes ? `Passes ${PB.hzText(passes[0])} – ${PB.hzText(passes[1])} at −6 dB (${PB.hzText(passes[1] - passes[0])} wide)` : '…'}
         </span>
+        <span className="pbg-key" title="The live audio behind the graph (0 to −100 dBFS over its height): the microphone while it’s on, and what comes out of these filters and the rest of the processing while transmitting or rehearsing">
+          {sources.map((s) => (
+            <span key={s.label} style={{ color: `var(${s.color})` }}>
+              {s.label}
+            </span>
+          ))}
+        </span>
       </div>
+      <div className="pbg-box">
+      <LiveAudio sources={sources} width={width} top={top} />
       <svg className={`pbg-plot ${drag ? 'dragging' : ''}`} width={width} height={H} onPointerMove={move} onPointerUp={up} onPointerCancel={up} role="img" aria-label="The TX audio passband">
         {[0, -10, -20, -30, -40, -50, -60].map((d) => (
           <g key={d}>
@@ -200,6 +248,7 @@ export function Passband({
           );
         })}
       </svg>
+      </div>
       <div className="pbg-ctl">
         {!am && (
           <label>
