@@ -836,7 +836,7 @@ async fn run(
     rxs: &mut BTreeMap<u32, Rx>,
 ) -> Result<(), axum::Error> {
     // The DX cluster this page follows (its task ends with the session), and what it hears.
-    let mut _cluster: Option<crate::spots::Task> = None;
+    let mut _cluster: Option<crate::spots::Following> = None;
     let (spot_tx, mut spot_rx) = tokio::sync::mpsc::unbounded_channel::<S>();
     let mut meter_tick = tokio::time::interval(Duration::from_millis(66));
     meter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1157,18 +1157,21 @@ async fn run(
                     }
                     Some(C::CatResult(r)) => app.links.result(client, r.id, r.code, r.why),
                     Some(C::Cluster(c)) => {
-                        _cluster = None;
                         if c.host.trim().is_empty() {
+                            _cluster = None;
                             ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "off".into(), text: String::new() }))).await?;
                         } else if !full {
+                            _cluster = None;
                             // (the server reaches out on the page's word: signed-in operators only)
                             ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: "sign in to follow a DX cluster".into() }))).await?;
                         } else {
                             match crate::spots::check(&c) {
-                                Ok((host, port, call)) => {
-                                    _cluster = Some(crate::spots::Task(tokio::spawn(crate::spots::cluster(host, port, call, spot_tx.clone()))));
+                                // (the one it had goes after: the same again keeps its connection)
+                                Ok(key) => _cluster = Some(app.clusters.join(key, spot_tx.clone())),
+                                Err(why) => {
+                                    _cluster = None;
+                                    ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: why.into() }))).await?;
                                 }
-                                Err(why) => ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: why.into() }))).await?,
                             }
                         }
                     }

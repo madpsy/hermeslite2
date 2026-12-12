@@ -102,6 +102,7 @@ pub struct App {
     /// The HPSDR server (one radio at a time).
     pub hpsdr: Arc<hpsdr::Hpsdr>,
     pub psk: spots::Psk,
+    pub clusters: Arc<spots::Clusters>,
     /// QRZ.com lookups (the server's one account).
     pub qrz: Arc<qrz::Qrz>,
     pub log: Arc<logbook::Log>,
@@ -185,7 +186,7 @@ async fn main() -> anyhow_free::Result {
     let cty = web::asset(args.web.as_deref(), "cty/cty.dat").map(|b| String::from_utf8_lossy(&b).into_owned());
     let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
     reporting.start();
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed

@@ -1,9 +1,10 @@
-//! Spots for the panadapter from sources a browser can't reach itself: a DX cluster (telnet, followed for a session
-//! while its page asks) and PSKReporter (its query API has no cross-origin access: fetched here, at most every five
+//! Spots for the panadapter from sources a browser can't reach itself: a DX cluster (telnet, followed while a page
+//! asks, one connection shared by the pages asking for the same) and PSKReporter (its query API has no cross-origin access: fetched here, at most every five
 //! minutes a band, as it asks). POTA's API is open to pages, so the browser asks it directly.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
@@ -80,24 +81,99 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// Follow a cluster, its spots and its state to `out`, again after a drop (a minute later) until the page stops
-/// asking (the task is ended).
-pub async fn cluster(host: String, port: u16, call: String, out: mpsc::UnboundedSender<S>) {
+/// A cluster's host, port and login.
+type Key = (String, u16, String);
+
+/// The clusters followed now: one connection for each host, port and call, its spots to every page that asks. (A
+/// cluster closes a call's earlier login when it logs in again: a connection a page would have them closing each
+/// other's for ever.)
+#[derive(Default)]
+pub struct Clusters {
+    live: Mutex<HashMap<Key, Shared>>,
+    next: AtomicU64,
+}
+
+struct Shared {
+    /// Which connection this is (a later one to the same cluster has another).
+    run: u64,
+    /// Its state as last said, for a page that comes later.
+    state: S,
+    pages: HashMap<u64, mpsc::UnboundedSender<S>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// A page's part in a cluster's connection: gone, its spots stop, and the last one's ends the connection.
+pub struct Following {
+    hub: Arc<Clusters>,
+    key: Key,
+    id: u64,
+}
+
+impl Clusters {
+    /// The cluster's spots and state to `out`, from the connection there is or a new one.
+    pub fn join(self: &Arc<Self>, key: Key, out: mpsc::UnboundedSender<S>) -> Following {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut live = self.live.lock().unwrap();
+        let shared = live.entry(key.clone()).or_insert_with(|| {
+            let feed = Feed { hub: self.clone(), key: key.clone(), run: id };
+            Shared { run: id, state: status("connecting", format!("{}:{}", key.0, key.1)), pages: HashMap::new(), task: tokio::spawn(cluster(feed)) }
+        });
+        let _ = out.send(shared.state.clone());
+        shared.pages.insert(id, out);
+        drop(live);
+        Following { hub: self.clone(), key, id }
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let mut live = self.hub.live.lock().unwrap();
+        let Some(shared) = live.get_mut(&self.key) else { return };
+        shared.pages.remove(&self.id);
+        if shared.pages.is_empty() {
+            shared.task.abort();
+            live.remove(&self.key);
+        }
+    }
+}
+
+/// Where a connection's spots and state go: every page following it.
+struct Feed {
+    hub: Arc<Clusters>,
+    key: Key,
+    run: u64,
+}
+
+impl Feed {
+    fn send(&self, m: S) {
+        let mut live = self.hub.live.lock().unwrap();
+        // (its pages all gone, or another connection in its place: nobody's)
+        let Some(shared) = live.get_mut(&self.key).filter(|x| x.run == self.run) else { return };
+        for p in shared.pages.values() {
+            let _ = p.send(m.clone());
+        }
+        if matches!(m, S::ClusterStatus(_)) {
+            shared.state = m;
+        }
+    }
+}
+
+/// Follow a cluster, again after a drop (a minute later), until no page asks (the task is ended).
+async fn cluster(out: Feed) {
+    let (host, port, call) = out.key.clone();
     loop {
-        let _ = out.send(status("connecting", format!("{host}:{port}")));
+        out.send(status("connecting", format!("{host}:{port}")));
         let why = match follow(&host, port, &call, &out).await {
             Ok(()) => "the cluster closed the connection".to_string(),
             Err(e) => e,
         };
         tracing::info!("DX cluster {host}:{port}: {why}");
-        if out.send(status("closed", format!("{why}; again in a minute"))).is_err() {
-            return;
-        }
+        out.send(status("closed", format!("{why}; again in a minute")));
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 
-async fn follow(host: &str, port: u16, call: &str, out: &mpsc::UnboundedSender<S>) -> Result<(), String> {
+async fn follow(host: &str, port: u16, call: &str, out: &Feed) -> Result<(), String> {
     let mut s = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect((host, port)))
         .await
         .map_err(|_| "no answer".to_string())?
@@ -129,9 +205,9 @@ async fn follow(host: &str, port: u16, call: &str, out: &mpsc::UnboundedSender<S
                         if let Some(sp) = parse_dx(&l, now_ms()) {
                             if !connected {
                                 connected = true;
-                                let _ = out.send(status("connected", ""));
+                                out.send(status("connected", ""));
                             }
-                            if out.send(S::Spot(sp)).is_err() { return Ok(()); }
+                            out.send(S::Spot(sp));
                         }
                     } else if line.len() < 512 {
                         line.push(b);
@@ -144,25 +220,16 @@ async fn follow(host: &str, port: u16, call: &str, out: &mpsc::UnboundedSender<S
                     logged_in = true;
                     line.clear();
                     connected = true;
-                    let _ = out.send(status("connected", ""));
+                    out.send(status("connected", ""));
                 }
             }
             _ = &mut prompt_wait, if !logged_in => {
                 s.write_all(format!("{call}\r\n").as_bytes()).await.map_err(|e| e.to_string())?;
                 logged_in = true;
                 connected = true;
-                let _ = out.send(status("connected", ""));
+                out.send(status("connected", ""));
             }
         }
-    }
-}
-
-/// A task ended when this goes (the session's cluster).
-pub struct Task(pub tokio::task::JoinHandle<()>);
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 
@@ -288,6 +355,49 @@ mod tests {
         for junk in ["", "WWV de W0MU <18>:   SFI=140, A=5", "DX de X: abc CALL1", "DX de X:  14025.0  ???", "hello"] {
             assert!(parse_dx(junk, 0).is_none(), "{junk}");
         }
+    }
+
+    /// Pages following the same cluster share one login, which ends with the last of them.
+    #[tokio::test]
+    async fn one_connection_for_all_the_pages() {
+        let wait = |d| Duration::from_secs(d);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let key: Key = ("127.0.0.1".into(), l.local_addr().unwrap().port(), "N0CALL".into());
+        let hub = Arc::new(Clusters::default());
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let one = hub.join(key.clone(), tx1);
+        let (mut c, _) = tokio::time::timeout(wait(5), l.accept()).await.unwrap().unwrap();
+        c.write_all(b"login: ").await.unwrap();
+        let mut b = [0u8; 8];
+        tokio::time::timeout(wait(5), c.read_exact(&mut b)).await.unwrap().unwrap();
+        assert_eq!(&b, b"N0CALL\r\n");
+        // Connected, as the first page is told.
+        let connected = status("connected", "");
+        while tokio::time::timeout(wait(5), rx1.recv()).await.unwrap().unwrap() != connected {}
+        // A second page: told so at once, and no second login.
+        let two = hub.join(key.clone(), tx2);
+        assert_eq!(rx2.try_recv().unwrap(), connected);
+        assert!(tokio::time::timeout(Duration::from_millis(200), l.accept()).await.is_err());
+        // A spot goes to both.
+        c.write_all(b"DX de SP5XYZ:  14025.0  DL1ABC  CW  1234Z\r\n").await.unwrap();
+        for rx in [&mut rx1, &mut rx2] {
+            let m = tokio::time::timeout(wait(5), rx.recv()).await.unwrap().unwrap();
+            assert!(matches!(&m, S::Spot(s) if s.call == "DL1ABC"), "{m:?}");
+        }
+        // The first page goes: the other still hears; then none, and the connection closes.
+        drop(one);
+        c.write_all(b"DX de SP5XYZ:  7025.0  K0GUT  CW  1235Z\r\n").await.unwrap();
+        let m = tokio::time::timeout(wait(5), rx2.recv()).await.unwrap().unwrap();
+        assert!(matches!(&m, S::Spot(s) if s.call == "K0GUT"), "{m:?}");
+        assert!(rx1.try_recv().is_err());
+        drop(two);
+        assert_eq!(tokio::time::timeout(wait(5), c.read(&mut b)).await.unwrap().unwrap(), 0);
+        assert!(hub.live.lock().unwrap().is_empty());
+        // Asked for again: a new login.
+        let (tx3, _rx3) = mpsc::unbounded_channel();
+        let _three = hub.join(key, tx3);
+        tokio::time::timeout(wait(5), l.accept()).await.unwrap().unwrap();
     }
 
     #[test]

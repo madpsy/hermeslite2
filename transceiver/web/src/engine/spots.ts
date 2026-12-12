@@ -40,12 +40,16 @@ export interface SpotCfg {
 }
 
 const CFG_KEY = 'hl2trx.spots';
-const CFG_DEFAULTS: SpotCfg = { cluster: false, host: '', pota: false, psk: false, tci: true, labels: true };
+/** The cluster followed unless another is chosen. */
+export const CLUSTER = 'cluster.ubersdr.org:7000';
+const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true };
 
 export function loadCfg(): SpotCfg {
   try {
     const j = JSON.parse(localStorage.getItem(CFG_KEY) ?? 'null') as Partial<SpotCfg> | null;
     const c = { ...CFG_DEFAULTS, ...(j ?? {}) };
+    // (saved with no cluster ever named, before there was a default: the default, followed)
+    if (!String(c.host).trim()) Object.assign(c, { cluster: CFG_DEFAULTS.cluster, host: CFG_DEFAULTS.host });
     return { cluster: !!c.cluster, host: String(c.host).slice(0, 260), pota: !!c.pota, psk: !!c.psk, tci: !!c.tci, labels: !!c.labels };
   } catch {
     return { ...CFG_DEFAULTS };

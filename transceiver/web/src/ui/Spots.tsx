@@ -65,8 +65,11 @@ function Dialog() {
     return spots.filter((s) => edges.some(([, lo, hi]) => s.hz >= lo && s.hz <= hi)).sort((a, b) => a.hz - b.hz);
   }, [spots, scope, layout, sel]);
 
+  // (left empty: the default again)
   const applyHost = () => {
-    if (host !== cfg.host) spotsctl.setCfg({ host: host.trim() });
+    const h = host.trim() || S.CLUSTER;
+    setHost(h);
+    if (h !== cfg.host) spotsctl.setCfg({ host: h });
   };
 
   return (
@@ -82,11 +85,11 @@ function Dialog() {
         <div className="spots-body">
           <section className="spots-src" aria-label="Sources">
             <div className="spots-row">
-              <Toggle on={cfg.cluster} label="DX cluster" title="Follow a DX cluster (the server connects to it and logs in with your call)" onChange={(v) => spotsctl.setCfg({ cluster: v, host: host.trim() })} />
+              <Toggle on={cfg.cluster} label="DX cluster" title="Follow a DX cluster (the server connects to it and logs in with your call)" onChange={(v) => spotsctl.setCfg({ cluster: v, host: host.trim() || S.CLUSTER })} />
               <input
                 className={`spots-host ${hostOk || !host ? '' : 'bad'}`}
                 value={host}
-                placeholder="host:port"
+                placeholder={S.CLUSTER}
                 aria-label="DX cluster host:port"
                 spellCheck={false}
                 autoCapitalize="off"

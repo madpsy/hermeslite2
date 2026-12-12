@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mode } from '../wire/gen/control_pb';
-import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot } from './spots';
+import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg } from './spots';
 
 const sp = (call: string, hz: number, t = 1000, source: Spot['source'] = 'cluster'): Spot => ({
   source,
@@ -106,5 +106,27 @@ describe('a spot’s tooltip', () => {
     expect(spotTitle(base)).toBe('DL1ABC · 14025.0 kHz · CW\nDX cluster (SP5XYZ): 599 tnx\nClick: tune to it in CWU');
     expect(spotTitle({ ...base, mode: '', comment: 'up 5' })).toBe('DL1ABC · 14025.0 kHz · no mode given\nDX cluster (SP5XYZ): up 5\nClick: tune to it (the mode stays as it is)');
     expect(spotTitle({ ...base, source: 'psk', mode: 'FT8', spotter: '', comment: '', hz: 14_075_500 })).toBe('DL1ABC · 14075.5 kHz · FT8\nPSKReporter\nClick: tune to it in USB, data');
+  });
+});
+
+describe('the DX cluster by default', () => {
+  const base = { pota: false, psk: false, tci: true, labels: true };
+  const kept = new Map<string, string>();
+  beforeEach(() => {
+    kept.clear();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  it('is followed where nothing was chosen', () => {
+    expect(loadCfg()).toMatchObject({ cluster: true, host: 'cluster.ubersdr.org:7000' });
+    // (another spot setting saved before there was a default, no cluster named)
+    saveCfg({ ...base, cluster: false, host: '', pota: true });
+    expect(loadCfg()).toMatchObject({ cluster: true, host: CLUSTER, pota: true });
+  });
+  it('stays off, or on another cluster, as chosen', () => {
+    saveCfg({ ...base, cluster: false, host: CLUSTER });
+    expect(loadCfg().cluster).toBe(false);
+    saveCfg({ ...base, cluster: true, host: 'dx.example.net:7300' });
+    expect(loadCfg()).toMatchObject({ cluster: true, host: 'dx.example.net:7300' });
   });
 });
