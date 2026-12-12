@@ -1409,6 +1409,9 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .rxfilt-cut { margin: 0; padding: 4px 8px; list-style: none; border: 1px solid var(--warn); border-radius: 2px; color: var(--warn); font-size: 12px; }
 .rxfilt-note { font-size: 11px; }
 .fgraph { width: 100%; height: auto; display: block; background: var(--bg-1); border: 1px solid var(--line-1); border-radius: 2px; }
+.fgraph-box { position: relative; }
+.fgraph-avg { fill: var(--text-2); fill-opacity: 0.22; stroke: none; }
+.fgraph-peak { fill: none; stroke: var(--text-2); stroke-opacity: 0.55; stroke-width: 0.6; stroke-linejoin: round; }
 .fgraph-grid { stroke: var(--line-1); stroke-width: 0.5; }
 .fgraph-db, .fgraph-bl { fill: var(--text-3); font: 7px var(--mono); }
 .fgraph-band { stroke: var(--text-3); stroke-width: 0.5; }

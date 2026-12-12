@@ -4,7 +4,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { FilterGraph } from './FilterGraph';
-import { gainDb } from '../engine/n2adr';
+import { gainDb, gainOver, WHOLE_DB } from '../engine/n2adr';
+import * as bandplan from '../engine/bandplan';
+import * as P from '../engine/prefs';
 import { notify, useStore } from '../store';
 import * as oc from '../engine/oc';
 import * as vfo from '../engine/vfo';
@@ -18,6 +20,14 @@ const MODES: [string, string, string][] = [
 
 const mhz = (hz: number) => (hz / 1e6).toFixed(3).replace(/\.?0+$/, '');
 
+/** What the filters do to a band, in words (its chart has their curve only where they cut it). */
+function filtersOver(code: number, b: { lo: number; hi: number }): string {
+  const { min, max } = gainOver(code, b.lo, b.hi);
+  if (min > -WHOLE_DB) return 'filters pass it all';
+  const [a, z] = [Math.round(-max), Math.round(-min)];
+  return `filters cut ${a === z ? a : `${a}–${z}`} dB`;
+}
+
 export function RxFilterPanel() {
   const bound = useStore((s) => s.bound);
   const r = useStore((s) => s.radios.find((x) => x.radioId === s.bound));
@@ -26,6 +36,12 @@ export function RxFilterPanel() {
   const send = useStore((s) => s.send);
   // (what a filter button would switch in, while the pointer is on it: drawn dashed)
   const [preview, setPreview] = useState<number | null>(null);
+  // The chart: the whole range, or the band the selected receiver is on (outside one, the whole range again).
+  const [view, setView] = useState(() => P.get('rxFilterView'));
+  const putView = (v: 'wide' | 'band') => (P.put('rxFilterView', v), setView(v));
+  const dial = useStore((s) => (s.selectedRx !== null ? vfo.rxHz(s.receivers[s.selectedRx]?.params) : 0));
+  const plan = useStore((s) => s.bandPlan);
+  const here = bandplan.at(plan, dial).band;
   const board = r?.filterBoard || 'none';
   const code = status?.rxOc ?? 0;
   const lo = status?.rxPassLoHz ?? 0;
@@ -121,7 +137,24 @@ export function RxFilterPanel() {
         {oc.rxFilterText(board, code)} · {hi > 0 && lo >= hi ? 'passes nothing (the high-pass is above the low-pass)' : `passes ${lo > 0 ? mhz(lo) : '0'}–${hi > 0 ? mhz(hi) : '38.4'} MHz`}
         {!manual && ' (worked out)'}
       </div>
-      <FilterGraph code={code} preview={preview} rx={ids.map((id) => ({ label: V.letter(ids, id), hz: vfo.rxHz(receivers[id]?.params) })).filter((x) => x.hz > 0)} />
+      <FilterGraph code={code} preview={preview} band={view === 'band' && here ? here : null} rx={ids.map((id) => ({ label: V.letter(ids, id), hz: vfo.rxHz(receivers[id]?.params) })).filter((x) => x.hz > 0)} />
+      <div className="rxfilt-row">
+        <span className="seg" role="radiogroup" aria-label="The chart shows">
+          <button role="radio" aria-checked={view === 'wide'} className={view === 'wide' ? 'on' : ''} title="The chart: 1.5–40 MHz" onClick={() => putView('wide')}>
+            Wide
+          </button>
+          <button
+            role="radio"
+            aria-checked={view === 'band'}
+            className={view === 'band' ? 'on' : ''}
+            title="The chart: the selected receiver’s band only (4.7 kHz steps: it’s always the wideband data); with the receiver outside a band, the whole range"
+            onClick={() => putView('band')}
+          >
+            Per Band
+          </button>
+        </span>
+        {view === 'band' && <span className="dim rxfilt-now">{here ? `${here.name} m · ${filtersOver(code, here)}` : 'not in a band: all shown'}</span>}
+      </div>
       {cut.length > 0 && (
         <ul className="rxfilt-cut" role="alert">
           {cut.map((c) => (

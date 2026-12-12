@@ -1,6 +1,7 @@
 import { DockSide, edit as dockEdit, FloatLayer, PanelWindows, useDock, Workspace } from './Dock';
 import { InWindow } from './InWindow';
 import * as windows from '../engine/windows';
+import * as wide from '../engine/wide';
 import { useWindows } from '../engine/windows';
 import { QrzNeed, QrzWindow } from './Qrz';
 import { LogWindow } from './Logbook';
@@ -274,7 +275,10 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       const c2 = ctlRef.current;
       const rt = c2?.panes.get(spec.key);
       if (c2 && rt) {
-        if (rt.viewId !== null) c2.sock.send({ case: 'viewDelete', value: { viewId: rt.viewId } } as never);
+        if (rt.viewId !== null) {
+          c2.sock.send({ case: 'viewDelete', value: { viewId: rt.viewId } } as never);
+          wide.gone(rt.viewId);
+        }
         c2.panes.delete(spec.key);
       }
       pan.destroy();
@@ -605,6 +609,7 @@ export function App() {
         rt.views = null;
         rt.pan.clear();
       }
+      wide.onBound(false);
       const st = useStore.getState();
       for (const id of Object.keys(st.receivers)) audio.remove(Number(id));
       set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers: {}, streams: {}, selectedRx: null });
@@ -824,6 +829,7 @@ export function App() {
               rt.viewId = null;
               createView(key);
             }
+            wide.onBound(true);
             // The station this browser had on this radio, as it was (the server drops a page's receivers when it
             // goes); none kept: one receiver on 20 m, in USB.
             const s2 = useStore.getState();
@@ -968,6 +974,10 @@ export function App() {
           }
           case 'viewState': {
             const key = Number(msg.value.clientRef);
+            if (key === wide.WIDE_REF) {
+              wide.onView(msg.value.viewId);
+              break;
+            }
             const rt = paneRts.get(key);
             if (!rt) {
               // A pane closed before its view arrived: the view goes too.
@@ -1077,9 +1087,11 @@ export function App() {
       onLine(h, d) {
         let rt: PaneRt | undefined;
         for (const x of paneRts.values()) if (x.viewId === h.viewId) rt = x;
-        if (!rt) return;
+        if (!rt && !wide.isOwn(h.viewId)) return;
         if (db.length !== d.held.length) db = new Float32Array(d.held.length);
         d.toDb(db);
+        wide.onLine(h.viewId, { db, firstHz: d.firstPxHz, hzPerPt: d.hzPerPx });
+        if (!rt) return;
         // The RBW from the source: the snapshot FFT, or a DDC's (both Blackman-Harris, ~2 bins); a zoomed-in view's
         // finer one (its level depends on the zoom) as the view's state says.
         const rbw =
@@ -1108,6 +1120,7 @@ export function App() {
     }
     early.clear();
     set({ send: (m) => sock.send(m) });
+    wide.attach((m) => sock.send(m));
     sock.connect();
     let lastBytes = 0;
     const meter = window.setInterval(() => {
@@ -1153,6 +1166,7 @@ export function App() {
         const paused = phone && key !== focus;
         if (paused === rt.paused || rt.viewId === null) continue;
         rt.paused = paused;
+        if (paused) wide.gone(rt.viewId);
         sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { paused } } } as never);
         if (!paused) sock.send({ case: 'keyframeRequest', value: { viewId: rt.viewId } } as never);
       }

@@ -65,6 +65,7 @@ export const PREFS = {
   codec: p('hl2trx.codec', 'opus' as 'opus' | 'pcm48' | 'pcm24' | 'pcm12', oneOf('opus', 'pcm48', 'pcm24', 'pcm12'), 'pcm24'),
   wheel: p('hl2trx.wheel', 'zoom' as 'zoom' | 'tune', oneOf('zoom', 'tune'), 'tune'),
   // What the VFO's bar meter reads (a click on it steps on): S-units, dBFS at the ADC, or SNR
+  rxFilterView: p('hl2trx.rxFilterView', 'wide' as 'wide' | 'band', oneOf('wide', 'band'), 'band'),
   barMeter: p('hl2trx.barMeter', 's' as 's' | 'dbfs' | 'snr', oneOf('s', 'dbfs', 'snr'), 'snr'),
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
   // The meter panel's needle meter: peak hold, speed, face, what it reads on transmit, the VFO's bar kept

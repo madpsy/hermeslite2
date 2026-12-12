@@ -1181,7 +1181,8 @@ async fn run(
                     }
                     Some(C::ViewCreate(c)) => {
                         let engine = &bound.as_ref().unwrap().engine;
-                        if views.len() >= 12 {
+                        // (ten panes, the overview, the RX filters panel's, and some room)
+                        if views.len() >= 16 {
                             ws.send(error(req, pb::ErrorCode::LimitExceeded, "too many views")).await?;
                             continue;
                         }

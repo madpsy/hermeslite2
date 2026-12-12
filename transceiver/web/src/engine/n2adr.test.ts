@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cornerHz, gainDb } from './n2adr';
+import { cornerHz, gainDb, gainOver, WHOLE_DB } from './n2adr';
 
 describe('the N2ADR board’s filters', () => {
   it('has each corner where its parts put it', () => {
@@ -24,5 +24,14 @@ describe('the N2ADR board’s filters', () => {
     // Two together: their losses add.
     expect(gainDb(0x48, 1.9e6)).toBeCloseTo(gainDb(0x40, 1.9e6) + gainDb(0x08, 1.9e6), 6);
     expect(gainDb(0, 7e6)).toBe(0);
+  });
+
+  it('says what they do across a band', () => {
+    expect(gainOver(0, 7e6, 7.2e6)).toEqual({ min: 0, max: 0 });
+    const m160 = gainOver(0x40, 1.81e6, 2e6);
+    expect(m160.min).toBeCloseTo(gainDb(0x40, 1.81e6), 6);
+    expect(m160.max).toBeCloseTo(gainDb(0x40, 2e6), 6);
+    expect(gainOver(0x44, 7e6, 7.2e6).min).toBeGreaterThan(-WHOLE_DB);
+    expect(gainOver(0x04, 14e6, 14.35e6).max).toBeLessThan(-20);
   });
 });

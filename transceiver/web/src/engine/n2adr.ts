@@ -90,3 +90,18 @@ export function cornerHz(code: number): number {
   }
   return (lo + hi) / 2;
 }
+
+/** The filters' gain over a range: the least and the most they pass, dB. */
+export function gainOver(code: number, lo: number, hi: number): { min: number; max: number } {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i <= 20; i++) {
+    const g = gainDb(code, lo + ((hi - lo) * i) / 20);
+    min = Math.min(min, g);
+    max = Math.max(max, g);
+  }
+  return { min, max };
+}
+
+/** Within this of nothing, the filters pass a band whole, dB. */
+export const WHOLE_DB = 1;

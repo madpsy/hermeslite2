@@ -400,6 +400,7 @@ describe('every setting is remembered', () => {
     'RttyWindow.tsx:level': 'prefs:rttyLevel',
     'RttyWindow.tsx:hold': 'prefs:rttyHold',
     'FtWaterfall.tsx:hover': 'runtime: the frequency under the pointer',
+    'RxFilter.tsx:view': 'prefs:rxFilterView',
     'RxFilter.tsx:preview': 'runtime: the filter under the pointer',
     'Devices.tsx:err': 'runtime: a message',
     'Devices.tsx:l': 'runtime: the devices there are',
