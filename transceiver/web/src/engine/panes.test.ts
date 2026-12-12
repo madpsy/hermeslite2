@@ -117,6 +117,23 @@ describe('followTune', () => {
   });
 });
 
+describe('the panes that go along with a receiver', () => {
+  const pane = { focused: false, own: false, others: false };
+  it('by a band button: the focused pane and its own window, no other', () => {
+    expect(panes.goesAlong({ ...pane, focused: true }, true, true)).toBe(true);
+    expect(panes.goesAlong({ ...pane, own: true }, true, true)).toBe(true);
+    expect(panes.goesAlong(pane, true, true)).toBe(false);
+    expect(panes.goesAlong(pane, true, false)).toBe(false);
+  });
+  it('by the dial: every pane showing it, but one with another receiver when the focused pane has it', () => {
+    expect(panes.goesAlong(pane, false, true)).toBe(true);
+    expect(panes.goesAlong({ ...pane, others: true }, false, true)).toBe(false);
+    expect(panes.goesAlong({ ...pane, others: true }, false, false)).toBe(true);
+    expect(panes.goesAlong({ ...pane, focused: true, others: true }, false, true)).toBe(true);
+    expect(panes.goesAlong({ ...pane, own: true, others: true }, false, true)).toBe(true);
+  });
+});
+
 describe('the selected receiver in a pane', () => {
   const a = { center: 14.1e6, span: 200e3 };
   const b = { center: 7.05e6, span: 100e3 };

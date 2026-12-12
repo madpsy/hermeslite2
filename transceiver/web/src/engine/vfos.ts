@@ -13,6 +13,9 @@ export interface Tuning {
   rit?: { on: boolean; hz: number };
 }
 
+/** The server's limit on receivers. */
+export const MAX_RX = 16;
+
 export function tuningOf(p: Tuning | undefined): Tuning {
   return {
     freqMhz: p?.freqMhz,
@@ -99,6 +102,11 @@ export function follow(t: Track, id: number, dialA: number, dialB: number, tune:
   const ours = t.sent !== undefined && Math.abs(dialB - t.sent) < 1;
   if (!ours && Math.abs(dialB - (dialA + t.offset)) >= 1) return { ...t, offset: dialB - dialA, sent: undefined };
   return t;
+}
+
+/** A second receiver made from `a`: its tuning, its own RIT off. */
+export function sameAs(a: Tuning | undefined): Tuning {
+  return { ...tuningOf(a), rit: { on: false, hz: 0 } };
 }
 
 /** A split VFO made from `a`: its tuning `upKhz` up (down if negative). */

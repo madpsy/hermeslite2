@@ -94,6 +94,9 @@ interface Ctl {
   createView: (key: number) => void;
   click: (key: number, hz: number) => void;
   syncMarks: (pan: Panadapter) => void;
+  /** Another receiver for a pane showing `view`: tuned as the selected one if that's in it, else in the middle of it;
+   * selected when it comes. */
+  anotherRx: (view: Geometry) => void;
 }
 
 const ctlRef: { current: Ctl | null } = { current: null };
@@ -593,9 +596,17 @@ export function App() {
       for (const id of Object.keys(st.decoders)) decwin.gone(Number(id));
     };
     // A receiver tuned from anywhere but the pane itself (the readout, keys, the wheel's steps, CAT, a memory): the
-    // panes that were showing it keep it in view.
-    tune.follow.fn = (_id, from, to) => {
-      for (const rt of paneRts.values()) {
+    // panes that were showing it keep it in view (the overview too), but not one that is another receiver's as well,
+    // nor by a band button any but the focused one: panes.goesAlong.
+    tune.follow.fn = (id, from, to, band) => {
+      const st = useStore.getState();
+      const focus = st.layout.focus;
+      const fp = paneRts.get(focus);
+      const focusHas = !!fp && panes.shows(fp.pan.geom, from);
+      const others = Object.keys(st.receivers).map(Number).filter((x) => x !== id).map(tune.dialOf);
+      for (const [key, rt] of paneRts) {
+        const p = { focused: key === focus, own: popouts.receiverOf(key) === id, others: others.some((hz) => panes.shows(rt.pan.geom, hz)) };
+        if (key !== OVERVIEW && !panes.goesAlong(p, band, focusHas)) continue;
         const g = panes.followTune(rt.pan.geom, from, to);
         if (g) rt.pan.setGeometry(g);
       }
@@ -698,6 +709,14 @@ export function App() {
         case: 'receiverCreate',
         value: { clientRef: 1n, params: { freqMhz: BigInt(Math.round(hz * 1000)), mode, lowHz, highHz }, audio: codecSub(useStore.getState().codec) },
       } as never);
+    };
+    const anotherRx = (view: Geometry) => {
+      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`));
+      const st = useStore.getState();
+      const p = st.selectedRx !== null ? st.receivers[st.selectedRx]?.params : undefined;
+      if (!p || !panes.shows(view, tune.dialOf(st.selectedRx!))) return createRx(T.snap(view.center, T.stepFor(st.steps, defaultMode(view.center))));
+      selectNew = true;
+      sock.send({ case: 'receiverCreate', value: { clientRef: 1n, params: V.sameAs(p as V.Tuning), audio: codecSub(st.codec) } } as never);
     };
     const click = (key: number, hz: number) => {
       // The first click also starts audio (browsers need a gesture).
@@ -1049,7 +1068,7 @@ export function App() {
           } as never)
         : null,
     );
-    ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks };
+    ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks, anotherRx };
     set({ rxAudio: audio });
     audio.watch = useStore.getState().selectedRx;
     for (const [key, pan] of early) {
@@ -1214,6 +1233,16 @@ export function App() {
     panes.saveLayout(next);
     set({ layout: next });
   };
+  /** The bar's +: another pane, with a receiver of its own (anotherRx), so the band buttons and the
+   * dial then move that one and leave the others. */
+  const addPane = (g: Geometry) => {
+    const st = useStore.getState();
+    if (st.layout.panes.length >= panes.MAX_PANES) return notify(`At most ${panes.MAX_PANES} panes: close one first`);
+    view(g, true);
+    if (st.bound === null) return;
+    if (Object.keys(st.receivers).length >= V.MAX_RX) return notify(`At most ${V.MAX_RX} receivers: the new pane has none of its own`);
+    ctlRef.current?.anotherRx(g);
+  };
   /** A band's button: the selected receiver to the band's register (band stacking: where it was left, or pressed
    * again, the next), and the focused pane to the band; shift: the band in a new pane, nothing tuned. */
   const goBand = (b: bandplan.Band, add = false, xvtr = '') => {
@@ -1254,7 +1283,7 @@ export function App() {
       const { reg, stacks } = bandstack.press(bandStacks, plan, b, cur);
       bandStacks = stacks;
       bandstack.save(stacks);
-      tune.tuneTo(sel, reg.hz, { mode: reg.mode, lowHz: reg.lowHz, highHz: reg.highHz });
+      tune.tuneTo(sel, reg.hz, { mode: reg.mode, lowHz: reg.lowHz, highHz: reg.highHz }, 'band');
     }
     view(g, add);
   };
@@ -1296,7 +1325,7 @@ export function App() {
 
   return (
     <div className={`app ${phone ? '' : 'docked'}`}>
-      <TopBar onView={view} onBand={goBand} onRecall={recall} />
+      <TopBar onView={view} onAdd={addPane} onBand={goBand} onRecall={recall} />
       <Shortcuts ctx={actionCtx.current} />
       <div className="dock-top">{!phone && <DockSide side="top" />}</div>
       <Workspace docked={!phone}>

@@ -202,6 +202,14 @@ export function followTune(view: Geometry, from: number, to: number, margin = 0.
   return { center: view.center + shift, span: view.span };
 }
 
+/** Whether a pane may go along with a receiver as it's tuned: the focused one and the receiver's own window (`own`)
+ * always. Any other: not by a band button (`band`: that's for the focused pane), nor when it shows another receiver
+ * too (`others`) and the focused pane has this one (`focusHas`): it stays with the other. */
+export function goesAlong(p: { focused: boolean; own: boolean; others: boolean }, band: boolean, focusHas: boolean): boolean {
+  if (p.focused || p.own) return true;
+  return !band && !(p.others && focusHas);
+}
+
 export function receiverForClick(rxs: RxAt[], selected: number | null, view: Geometry, hz: number): number | null {
   const lo = view.center - view.span / 2;
   const hi = view.center + view.span / 2;

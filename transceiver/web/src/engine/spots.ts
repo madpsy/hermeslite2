@@ -194,6 +194,18 @@ export function tuneFor(s: Pick<Spot, 'hz' | 'mode'>): { mode: Mode | null; data
   return { mode: null, data: false };
 }
 
+/** A spot's tooltip: who, where, the mode it says, who spotted it and their words, and what a click does. */
+export function spotTitle(s: Spot): string {
+  const t = tuneFor(s);
+  const mode = t.mode === null ? '' : t.data ? ' in USB, data' : ` in ${Mode[t.mode]}`;
+  const by = s.spotter ? ` (${s.spotter})` : '';
+  return [
+    `${s.call} · ${(s.hz / 1e3).toFixed(1)} kHz · ${s.mode || 'no mode given'}`,
+    `${SOURCE_NAME[s.source]}${by}${s.comment ? `: ${s.comment}` : ''}`,
+    `Click: tune to it${mode || ' (the mode stays as it is)'}`,
+  ].join('\n');
+}
+
 /** A label placed: its spot, its left edge, its row and width (px). */
 export interface Placed {
   spot: Spot;

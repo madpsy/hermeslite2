@@ -420,7 +420,11 @@ span.txst-name { line-height: 20px; }
 .radio-clock .radio-rename { padding: 0 6px; font-size: 11px; }
 
 /* the receiver's tone panel */
-.rxaudio { flex-basis: 100%; }
+.rxaudio { flex-basis: 100%; min-width: 0; }
+.rxaudio .txn, .rxaudio .st { min-width: 0; }
+.rxaudio .txn input[type='range'] { flex: 0 1 90px; min-width: 40px; }
+.rxaudio .txn .st-l, .rxaudio .txn .st-v { white-space: nowrap; }
+.rxaudio .st select { min-width: 0; flex: 0 1 auto; }
 .eqcurve { width: 240px; height: 64px; background: var(--bg-0); border: 1px solid var(--line-1); margin-bottom: 4px; }
 
 /* The controls' sheet: on larger screens it isn't there (its parts sit in the app's grid); on a phone it is a
@@ -581,7 +585,8 @@ span.txst-name { line-height: 20px; }
 .txn input:disabled { opacity: 0.4; }
 
 /* The EQ editor (receive and transmit) */
-.eqed { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
+/* (laid out by its own width, not the window's: it is in panels down to 240 px wide) */
+.eqed { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; container-type: inline-size; }
 .eqed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .eqed-read { font: 500 12px/16px var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .eqplot { width: 100%; height: 190px; background: var(--bg-0); border: 1px solid var(--line-1); border-radius: 2px; touch-action: none; }
@@ -596,11 +601,24 @@ span.txst-name { line-height: 20px; }
 .eqtable .st-v.sel { color: var(--accent); }
 .eqtable .btn { height: 24px; padding: 0 6px; }
 .eqtable .eqadd { grid-column: 1 / -1; justify-self: start; }
-.txaudio fieldset.txeq, .rxaudio .eqed { flex: 1 1 520px; max-width: 900px; }
+.txaudio fieldset.txeq { flex: 1 1 520px; max-width: 900px; }
+.rxaudio .eqed { max-width: 900px; }
 @media (max-width: 720px) {
   .eqplot { height: 150px; }
   .eqfaders input { height: 90px; }
   .eqtable { grid-template-columns: 2ch minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 28px; justify-content: stretch; }
+}
+@container (max-width: 400px) {
+  .eqtable { grid-template-columns: 2ch minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 28px; justify-content: stretch; }
+  .eqtable .numin { width: 100%; box-sizing: border-box; }
+}
+/* Narrower still: a band on two lines (its type, then frequency, gain, Q and remove), the faders in two rows. */
+@container (max-width: 320px) {
+  .eqtable { grid-template-columns: 2ch repeat(3, minmax(0, 1fr)) 28px; column-gap: 6px; }
+  .eqtable > :nth-child(6n + 2) { grid-column: 2 / -1; }
+  .eqtable > :nth-child(6n + 3) { grid-column: 2; }
+  .eqtable > .st-l { white-space: nowrap; }
+  .eqfaders { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 
 /* The receivers' mix */
@@ -691,15 +709,12 @@ span.txst-name { line-height: 20px; }
 .notches { display: inline-flex; align-items: center; gap: 4px; }
 .notch-add { min-width: 28px; font-weight: 600; }
 .notch-add.ready { color: var(--warn); border-color: var(--warn); }
-.notchlist { min-width: 280px; }
 .notchlist .dim { color: var(--text-3); font: 400 12px/16px var(--sans); margin: 2px 0 6px; }
-.notchrow { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+.notchrow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 2px 0; }
 .notchrow .chk { display: inline-flex; align-items: center; gap: 6px; min-width: 11ch; }
-.notchrow .txn { flex: 1; }
+.notchrow .txn { flex: 1 1 135px; min-width: 0; }
 .notchbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 @media (max-width: 720px) {
-  .notchlist { min-width: 0; }
-  .notchrow { flex-wrap: wrap; }
   .notchrow .txn { flex: 1 1 60%; }
 }
 @media (pointer: coarse) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Mode } from '../wire/gen/control_pb';
-import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, tuneFor, type Spot } from './spots';
+import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot } from './spots';
 
 const sp = (call: string, hz: number, t = 1000, source: Spot['source'] = 'cluster'): Spot => ({
   source,
@@ -97,5 +97,14 @@ describe('spots', () => {
     expect(age(30_000)).toBe('now');
     expect(age(5 * 60_000)).toBe('5m');
     expect(age(130 * 60_000)).toBe('2h');
+  });
+});
+
+describe('a spot’s tooltip', () => {
+  const base: Spot = { source: 'cluster', call: 'DL1ABC', hz: 14_025_000, mode: 'CW', comment: '599 tnx', spotter: 'SP5XYZ', timeMs: 0, expiresMs: 1, argb: 0 };
+  it('says who, where, the mode, who spotted it, and what a click does', () => {
+    expect(spotTitle(base)).toBe('DL1ABC · 14025.0 kHz · CW\nDX cluster (SP5XYZ): 599 tnx\nClick: tune to it in CWU');
+    expect(spotTitle({ ...base, mode: '', comment: 'up 5' })).toBe('DL1ABC · 14025.0 kHz · no mode given\nDX cluster (SP5XYZ): up 5\nClick: tune to it (the mode stays as it is)');
+    expect(spotTitle({ ...base, source: 'psk', mode: 'FT8', spotter: '', comment: '', hz: 14_075_500 })).toBe('DL1ABC · 14075.5 kHz · FT8\nPSKReporter\nClick: tune to it in USB, data');
   });
 });

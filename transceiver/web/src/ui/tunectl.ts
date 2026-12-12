@@ -23,11 +23,11 @@ export function free(id: number): boolean {
 }
 
 /** Set by the app: the panes that were showing a receiver keep it in view as it is tuned (from, to: its dial, Hz). */
-export const follow: { fn: ((id: number, from: number, to: number) => void) | null } = { fn: null };
+export const follow: { fn: ((id: number, from: number, to: number, band: boolean) => void) | null } = { fn: null };
 
 /** Tune the receiver's dial to `hz`. `keep`: the panes showing it follow (not for a drag or a click in a pane: it is
- * where the pointer is already). */
-export function tuneTo(id: number, hz: number, extra: object = {}, keep = true): void {
+ * where the pointer is already); 'band': a band button's, the other panes staying on the bands they show. */
+export function tuneTo(id: number, hz: number, extra: object = {}, keep: boolean | 'band' = true): void {
   const st = useStore.getState();
   if (!st.receivers[id] || !free(id)) return;
   const f = Math.max(0, Math.min(F_MAX, Math.round(hz)));
@@ -36,7 +36,7 @@ export function tuneTo(id: number, hz: number, extra: object = {}, keep = true):
   if (!p) pending.set(id, (p = new Pending<number>()));
   p.set(f, performance.now());
   st.send({ case: 'receiverUpdate', value: { receiverId: id, params: { freqMhz: BigInt(f * 1000), ...extra } } } as never);
-  if (keep && from !== f) follow.fn?.(id, from, f);
+  if (keep && from !== f) follow.fn?.(id, from, f, keep === 'band');
 }
 
 /** To a frequency someone chose (typed, a spot, a memory): out of the radio's range it is refused and said, not

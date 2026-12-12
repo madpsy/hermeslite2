@@ -18,8 +18,8 @@ const put = (id: number, t: V.Tuning) =>
 export function makeB(): void {
   const st = useStore.getState();
   if (st.selectedRx === null || !st.receivers[st.selectedRx]) return;
-  const t = tuning(st.selectedRx);
-  st.send({ case: 'receiverCreate', value: { clientRef: 4n, params: { ...t, rit: { on: false, hz: 0 } }, audio: codecSub(st.codec) } } as never);
+  const t = V.sameAs(tuning(st.selectedRx));
+  st.send({ case: 'receiverCreate', value: { clientRef: 4n, params: t, audio: codecSub(st.codec) } } as never);
 }
 
 export function swap(): boolean {

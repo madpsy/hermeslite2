@@ -22,10 +22,12 @@ function focusedGeom(): Geometry {
 
 export function TopBar({
   onView,
+  onAdd,
   onBand,
   onRecall,
 }: {
   onView: (g: Geometry, add?: boolean) => void;
+  onAdd: (g: Geometry) => void;
   onBand: (b: Band, add?: boolean, xvtr?: string) => void;
   onRecall: (m: Monitor) => void;
 }) {
@@ -53,7 +55,7 @@ export function TopBar({
     <header className="top">
       <RadioChip />
       <nav className="bands" aria-label="Bands">
-        <button title="Open another pane (shift-click a band to open it in a new pane)" aria-label="New pane" onClick={() => onView(focusedGeom(), true)}>
+        <button title="Another pane as this one, with a receiver of its own: the band buttons and the dial then move it (shift-click a band for a pane without one)" aria-label="New pane and receiver" onClick={() => onAdd(focusedGeom())}>
           +
         </button>
         <button onClick={(e) => onView({ center: (BAND_LO + BAND_HI) / 2, span: BAND_HI - BAND_LO }, e.shiftKey)}>Full</button>

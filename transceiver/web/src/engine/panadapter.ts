@@ -8,7 +8,7 @@ import { palette } from './palette';
 import { Waterfall } from './waterfall';
 import type { Segment } from './bandplan';
 import { notchAt, type NotchItem } from './notches';
-import { argbCss, hit, layout, type Placed, type Spot } from './spots';
+import { argbCss, hit, layout, spotTitle, type Placed, type Spot } from './spots';
 import { hitLabel, layersFor, layoutSlot, slotRows, type FtCall, type Placed as FtPlaced } from './ftcalls';
 
 export const BAND_LO = 0;
@@ -573,7 +573,12 @@ export class Panadapter {
       const [f0, hzpp] = this.disp();
       const g = grabAt(e.offsetX, f0, hzpp, this.rxs, this.tx, 6, this.txEdges);
       const call = e.target === this.wfCanvas && hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
-      (e.target as HTMLElement).style.cursor = call ? 'pointer' : !g ? '' : g.kind === 'rxBody' || g.kind === 'notch' ? 'grab' : 'ew-resize';
+      // (a spot's label: a click tunes to it, said by the hand and the tooltip)
+      const spot = e.target === this.traceCanvas && this.placed.length ? hit(this.placed, e.offsetX, e.offsetY, SPOT_TOP, SPOT_ROW) : null;
+      const el = e.target as HTMLElement;
+      el.style.cursor = call || spot ? 'pointer' : !g ? '' : g.kind === 'rxBody' || g.kind === 'notch' ? 'grab' : 'ew-resize';
+      const title = spot ? spotTitle(this.spotOrig.get(spot) ?? spot) : '';
+      if (el.title !== title) el.title = title;
     }
     if (this.drag) {
       const hzpp = this.geom.span / this.width;
