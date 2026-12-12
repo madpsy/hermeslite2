@@ -172,6 +172,8 @@ export class AudioOut {
   private meterBuf = new Float32Array(1024);
   private streams = new Map<number, Stream>();
   private starting: Promise<void> | null = null;
+  /** Each receiver's gain as last set: audio starts only once the browser allows it (a click), after they're set. */
+  private gains = new Map<number, { gain: number; pan: number; host: boolean }>();
   targetMs = 60;
   onStats: (s: StreamStats[]) => void = () => {};
 
@@ -186,6 +188,7 @@ export class AudioOut {
         await ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
         this.node = new AudioWorkletNode(ctx, 'hl2trx-mixer', { numberOfOutputs: 2, outputChannelCount: [2, 2] });
         this.node.port.onmessage = (e) => this.onStats(e.data as StreamStats[]);
+        for (const [id, g] of this.gains) this.node.port.postMessage({ type: 'gain', id, ...g });
         this.node.connect(ctx.destination, 0);
         // What's heard (after the mix and the volume), here or on the server computer's own device: for anti-VOX.
         this.meter = new AnalyserNode(ctx, { fftSize: 1024 });
@@ -238,6 +241,7 @@ export class AudioOut {
   /** A receiver's gain and pan; `host`: it plays on the server computer's own device instead (not here, though it
    * still counts as heard: anti-VOX, recordings). */
   setGain(id: number, gain: number, pan = 0, host = false): void {
+    this.gains.set(id, { gain, pan, host });
     this.node?.port.postMessage({ type: 'gain', id, gain, pan, host });
   }
 
@@ -245,6 +249,7 @@ export class AudioOut {
     const s = this.streams.get(id);
     if (s?.opus && s.opus.state !== 'closed') s.opus.close();
     this.streams.delete(id);
+    this.gains.delete(id);
     this.node?.port.postMessage({ type: 'remove', id });
   }
 
