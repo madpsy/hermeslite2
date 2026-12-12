@@ -19,6 +19,9 @@ in.
 - **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW and RTTY, decoded in the browser (WebAssembly), each in
   its own window from the Decode menu with its own waterfall; FT8/FT4 and WSPR sent on their schedules (WSPR with band
   hopping), CW and RTTY typed as you go or from memories.
+- **Transcribe:** a receiver's speech written down as it's heard (Transcribe, beside Decode), muted or not, in a
+  window of its own, and what you transmit too if you like, each line marked RX or TX. Transcripts can be copied,
+  downloaded, or saved on the server, to find and read later (Transcripts…).
 - **PureSignal:** the amplifier's output measured from the radio's own feedback (spectrum, IMD), and corrected:
   adaptive predistortion learnt from that feedback, with its AM/AM and AM/PM curves shown. On an HL2 into a dummy
   load, a two-tone's third-order products fell from −32 to −59 dBc.
@@ -63,6 +66,16 @@ The server keeps them, with the sessions, in one SQLite database, `hl2trx.db` in
 (`~/Library/Application Support/hl2trx` on macOS, `~/.local/share/hl2trx` on Linux, `%APPDATA%\hl2trx` on Windows). It
 isn't edited by hand. A `config.toml` from before is imported into a new database once, and renamed
 `config.toml.imported`.
+
+## Transcription
+
+Speech is recognised in the browser, by whisper.cpp in WebAssembly; no audio leaves your machines. The server fetches
+a speech model the first time it's used (about 60 MB for Base, the usual one) and keeps it in `whisper/` beside the
+database, so every page has it from then on and no internet is needed.
+
+It runs on up to four processor threads where the browser allows it, which takes a page opened at `localhost` or over
+HTTPS. At a plain `http://` address on the network it has one, and may fall behind long overs on a slow computer: a
+smaller model keeps up, or use TLS.
 
 ## Remote access
 

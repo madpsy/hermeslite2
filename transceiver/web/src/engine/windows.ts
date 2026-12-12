@@ -7,7 +7,8 @@
 // the main window's handlers (Space is the PTT there too).
 //
 // What owns a window says how big it starts, where it was last, and what to do when it moves and closes; the ids:
-// a pane's key ("3"), "p-<panel>", "d<receiver id>" (a decoder), "qrz", "log", "ftqsos", "wsprmap".
+// a pane's key ("3"), "p-<panel>", "d<receiver id>" (a decoder), "s<receiver id>" (a transcription), "qrz", "log",
+// "ftqsos", "wsprmap".
 //
 // It also answers for all of them whether the operator can see any (alive): transmit is kept up only while one is
 // showing and drawing, whichever it is.

@@ -1,5 +1,6 @@
 import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
+import { TranscribeButton } from './TranscribeButton';
 import { codecFor } from '../engine/decoders/spec';
 import { MeterPanel } from './MeterPanel';
 import * as zb from './zbctl';
@@ -933,6 +934,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
         />
       </span>
       <DecodeButton rx={r.receiverId} />
+      <TranscribeButton rx={r.receiverId} />
     </>
   ) : null;
   const audioPart = r ? (

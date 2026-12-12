@@ -9,6 +9,28 @@ import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
 import { cleanWin, type WinGeom } from './panes';
 import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
+import type { View } from './transcribe/frames';
+
+/** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
+interface SttKept {
+  lang: string;
+  model: 'base' | 'tiny';
+  view: View;
+  /** Settled lines drawn (0: all). */
+  limit: number;
+  timestamps: boolean;
+  autoScroll: boolean;
+  /** The text's size, px. */
+  font: number;
+  speak: boolean;
+  /** The voice, by name ('': chosen for the language). */
+  voice: string;
+  rate: number;
+  /** The receiver silenced while a line is read out. */
+  duck: boolean;
+  /** The operator's own transmissions written down too. */
+  tx: boolean;
+}
 
 type Clean<T> = (v: unknown) => T | undefined;
 
@@ -126,6 +148,29 @@ export const PREFS = {
       return o && typeof o === 'object' && typeof o.gapS === 'number' ? { repeat: o.repeat === true, gapS: Math.max(1, Math.min(120, o.gapS)) } : undefined;
     },
     { repeat: true, gapS: 25 },
+  ),
+  stt: p<SttKept>(
+    'hl2trx.stt',
+    { lang: '', model: 'base', view: 'all', limit: 100, timestamps: false, autoScroll: true, font: 14, speak: false, voice: '', rate: 1, duck: true, tx: false },
+    (v) => {
+      const o = v as Partial<Record<keyof SttKept, unknown>> | null;
+      if (!o || typeof o !== 'object' || typeof o.view !== 'string') return undefined;
+      return {
+        lang: typeof o.lang === 'string' && /^[a-z]{2,3}$/.test(o.lang) ? o.lang : '',
+        model: o.model === 'tiny' ? 'tiny' : 'base',
+        view: o.view === 'done' || o.view === 'live' ? o.view : 'all',
+        limit: num(0, 5000)(o.limit) ?? 100,
+        timestamps: o.timestamps === true,
+        autoScroll: o.autoScroll !== false,
+        font: num(8, 32)(o.font) ?? 14,
+        speak: o.speak === true,
+        voice: str(o.voice) ?? '',
+        rate: num(0.5, 2)(o.rate) ?? 1,
+        duck: o.duck !== false,
+        tx: o.tx === true,
+      };
+    },
+    { lang: 'de', model: 'tiny', view: 'live', limit: 20, timestamps: true, autoScroll: false, font: 20, speak: true, voice: 'Daniel', rate: 1.3, duck: false, tx: true },
   ),
   xit: p<{ on: boolean; hz: number }>(
     'hl2trx.xit',

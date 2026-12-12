@@ -34,13 +34,14 @@ export function heardOnly(ids: number[], sel: number | null, pair: [number, numb
 }
 
 /** What each receiver plays at: gain (master × level, 0 when muted or another is soloed) and pan. With `only`, the
- * receivers outside it are silent, and solo doesn't apply (mute, level and pan still do). */
-export function gains(mix: Mix, ids: number[], master: number, only?: number[]): Map<number, { gain: number; pan: number }> {
+ * receivers outside it are silent, and solo doesn't apply (mute, level and pan still do). `ducked`: silenced for a
+ * moment (a transcribed line is being read out over them). */
+export function gains(mix: Mix, ids: number[], master: number, only?: number[], ducked?: ReadonlySet<number>): Map<number, { gain: number; pan: number }> {
   const soloing = !only && ids.some((id) => strip(mix, id).solo);
   const out = new Map<number, { gain: number; pan: number }>();
   for (const id of ids) {
     const s = strip(mix, id);
-    const audible = !s.mute && (only ? only.includes(id) : !soloing || s.solo);
+    const audible = !s.mute && !ducked?.has(id) && (only ? only.includes(id) : !soloing || s.solo);
     out.set(id, { gain: audible ? master * Math.max(0, Math.min(1.5, s.level)) : 0, pan: Math.max(-1, Math.min(1, s.pan)) });
   }
   return out;

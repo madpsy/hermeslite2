@@ -57,6 +57,11 @@ import * as V from '../engine/vfos';
 import * as tune from './tunectl';
 import * as decwin from './decwin';
 import * as decoders from '../engine/decoders/host';
+import * as sttruns from '../engine/transcribe/runs';
+import * as sttwin from './sttwin';
+import { TranscribeWindow } from './TranscribeWindow';
+import { TranscriptsDialog } from './Transcripts';
+import type { SttSpec } from '../engine/transcribe/spec';
 import * as ftcalls from '../engine/ftcalls';
 import { QSO_WIN, QsoWindow } from './FtQsos';
 import { WSPR_WIN, WsprMapWindow } from './WsprMap';
@@ -139,6 +144,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
   const scaleRef = useRef<HTMLCanvasElement>(null);
   const wfRef = useRef<HTMLCanvasElement>(null);
   const ovRef = useRef<HTMLCanvasElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
   const plan = useStore((s) => s.bandPlan);
   const [menu, setMenu] = useState(false);
   const display = spec.display ?? panes.DEFAULT_DISPLAY;
@@ -177,8 +183,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
             setGeom({ ...pan.geom });
           }, 150);
       },
-      (hz, d) => useStore.getState().set({ cursor: hz === null ? null : { hz, db: d } }),
       ovRef.current,
+      tipRef.current,
     );
     pan.spec = { ...display.spec };
     pan.wfLevels = { ...display.wf };
@@ -331,6 +337,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       <canvas ref={scaleRef} className="pan-scale" />
       <canvas ref={wfRef} className="pan-wf" />
       <canvas ref={ovRef} className="pan-ov" aria-hidden />
+      <div ref={tipRef} className="pan-tip" aria-hidden hidden />
       <div className="pane-tag">
         {overview && <span>Overview{geom.span < 30e6 ? ` · ${paneLabel(plan, geom)}` : ''}</span>}
         {overview && geom.span < 30e6 && (
@@ -472,7 +479,7 @@ function wireNotches(pan: Panadapter): void {
 /** Receivers being created for a recalled layout, by client ref: their place in the mix. */
 const pendingStrips = new Map<bigint, mixer.Strip>();
 /** Receivers being restored (by their clientRef): their roles. Saving waits until they're all back. */
-const restoring = new Map<bigint, { i: number; selected: boolean; tx: boolean; locked: boolean; decoder?: DS.DecoderSpec }>();
+const restoring = new Map<bigint, { i: number; selected: boolean; tx: boolean; locked: boolean; decoder?: DS.DecoderSpec; stt?: SttSpec }>();
 /** The restore's receivers as they come back (index → id), and the dual watch to set once they all have. */
 let restoredIds: number[] = [];
 let pendingTrack: station.Saved['track'] = null;
@@ -480,7 +487,7 @@ let pendingTrack: station.Saved['track'] = null;
 // and the receivers' reports come as new copies of the same, and must not put the save off).
 const stationSave = new Settle(400);
 useStore.subscribe((s, p) => {
-  if (s.receivers === p.receivers && s.mix === p.mix && s.locked === p.locked && s.selectedRx === p.selectedRx && s.txRx === p.txRx && s.track === p.track && s.rxGain === p.rxGain && s.decoders === p.decoders) return;
+  if (s.receivers === p.receivers && s.mix === p.mix && s.locked === p.locked && s.selectedRx === p.selectedRx && s.txRx === p.txRx && s.track === p.track && s.rxGain === p.rxGain && s.decoders === p.decoders && s.transcribe === p.transcribe) return;
   if (s.bound === null || restoring.size > 0 || Object.keys(s.receivers).length === 0) return;
   const r = s.radios.find((x) => x.radioId === s.bound);
   if (!r) return;
@@ -498,6 +505,13 @@ useStore.subscribe((s, p) => {
   decoders.sync(s.decoders, (rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
   // (a WSPR decoder's transmitting runs beside it, window or not: band hopping goes on with the window closed)
   for (const [rx, d] of Object.entries(s.decoders)) if (d.kind === 'wspr') decwin.wsprDriver(Number(rx));
+});
+
+// The transcriptions running, the same way; and their receivers' dials (a retune starts the transcript afresh).
+useStore.subscribe((s, p) => {
+  if (s.transcribe !== p.transcribe) sttruns.sync(s.transcribe, sttwin.env);
+  if (s.receivers !== p.receivers || s.selectedRx !== p.selectedRx || s.txRx !== p.txRx || (s.tx === null) !== (p.tx === null)) sttruns.transmits(sttwin.transmitsOn);
+  if (s.receivers !== p.receivers) sttruns.tuned((rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
 });
 
 let recallRef = 1000n;
@@ -564,6 +578,8 @@ export function App() {
   // Panes in windows of their own (not drawn here); opening the ones a restore left out.
   const pops = useStore((s) => s.pops);
   const decoders = useStore((s) => s.decoders);
+  const transcribe = useStore((s) => s.transcribe);
+  const transcriptsOpen = useStore((s) => s.transcriptsOpen);
   // the logbooks: read, and followed as any page changes them
   useEffect(() => LB.start(), []);
   useEffect(() => popouts.start(), []);
@@ -594,6 +610,7 @@ export function App() {
       set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers: {}, streams: {}, selectedRx: null });
       // (after the receivers: the station kept for the radio keeps its decoders, to come back with them)
       for (const id of Object.keys(st.decoders)) decwin.gone(Number(id));
+      for (const id of Object.keys(st.transcribe)) sttwin.gone(Number(id));
     };
     // A receiver tuned from anywhere but the pane itself (the readout, keys, the wheel's steps, CAT, a memory): the
     // panes that were showing it keep it in view (the overview too), but not one that is another receiver's as well,
@@ -630,13 +647,14 @@ export function App() {
       // gain and pan to play it at)
       const out = hostaudio.useHost.getState().out;
       hostaudio.prune(ids);
-      for (const [id, g] of mixer.gains(st.mix, ids, st.volume, only)) {
+      for (const [id, g] of mixer.gains(st.mix, ids, st.volume, only, sttruns.ducked())) {
         const device = hostaudio.outOf(V.letter(ids, id), out);
         audio.setGain(id, g.gain, g.pan, !!device);
         hostaudio.route(id, { device, gain: g.gain, pan: g.pan }, (m) => st.send(m as never));
       }
     };
     const offHostOut = hostaudio.useHost.subscribe((s, p) => s.out !== p.out && applyMix());
+    const offDuck = sttruns.onDuck(applyMix);
     const syncMarks = (pan: Panadapter) => {
       const st = useStore.getState();
       const many = Object.keys(st.receivers).length > 1;
@@ -825,7 +843,7 @@ export function App() {
                   if (!params) return;
                   const ref = ++recallRef;
                   pendingStrips.set(ref, k.strip);
-                  restoring.set(ref, { i, selected: i === kept.selected, tx: i === kept.tx, locked: k.locked, decoder: k.decoder });
+                  restoring.set(ref, { i, selected: i === kept.selected, tx: i === kept.tx, locked: k.locked, decoder: k.decoder, stt: k.stt });
                   sock.send({ case: 'receiverCreate', value: { clientRef: ref, params, audio: codecSub(DS.codecFor(s2.codec, k.decoder)) } } as never);
                 });
                 // (a restore that never completes doesn't stop saving for good)
@@ -873,11 +891,20 @@ export function App() {
                 ...(back.tx ? { txRx: msg.value.receiverId } : {}),
                 ...(back.locked ? { locked: { ...cur.locked, [msg.value.receiverId]: true as const } } : {}),
                 ...(back.decoder ? { decoders: { ...cur.decoders, [msg.value.receiverId]: back.decoder } } : {}),
+                ...(back.stt ? { transcribe: { ...cur.transcribe, [msg.value.receiverId]: back.stt } } : {}),
               });
               // Its decoder runs again at once; its window, if it was open and the browser allows a window now.
               if (back.decoder?.shown && !decwin.show(msg.value.receiverId)) {
                 decwin.update(msg.value.receiverId, (d) => ({ ...d, shown: false }));
                 notify(`${DS.label(back.decoder)} is decoding again; its window opens from its button (the browser opens windows only on a click)`);
+              }
+              // (a transcription the same; one that was stopped, and whose window can't come back, is let go of)
+              if (back.stt && !(back.stt.shown && sttwin.show(msg.value.receiverId))) {
+                if (!back.stt.on) sttwin.gone(msg.value.receiverId);
+                else {
+                  sttwin.update(msg.value.receiverId, (d) => ({ ...d, shown: false }));
+                  if (back.stt.shown) notify('Transcribing again; the window opens from its button (the browser opens windows only on a click)');
+                }
               }
               // All back: the dual watch between the two it was on.
               const t = pendingTrack;
@@ -912,6 +939,7 @@ export function App() {
             delete receivers[msg.value.receiverId];
             audio.remove(msg.value.receiverId);
             decwin.gone(msg.value.receiverId);
+            sttwin.gone(msg.value.receiverId);
             const ids = Object.keys(receivers).map(Number);
             set({
               receivers,
@@ -1135,6 +1163,7 @@ export function App() {
       mq.removeEventListener('change', pauseHidden);
       unsub();
       offHostOut();
+      offDuck();
       window.clearInterval(meter);
       sock.close();
       ctlRef.current = null;
@@ -1391,6 +1420,7 @@ export function App() {
         <SpotsDialog />
         <ControllersDialog />
         <RecordingsDialog />
+        {transcriptsOpen && <TranscriptsDialog onClose={() => useStore.setState({ transcriptsOpen: false })} />}
         <TxHistoryWindow />
       </main>
       </div>
@@ -1451,6 +1481,11 @@ export function App() {
       {Object.keys(decoders).map((k) => (
         <InWindow key={k} id={decwin.winId(Number(k))}>
           <DecoderWindow rx={Number(k)} />
+        </InWindow>
+      ))}
+      {Object.keys(transcribe).map((k) => (
+        <InWindow key={`stt${k}`} id={sttwin.winId(Number(k))}>
+          <TranscribeWindow rx={Number(k)} />
         </InWindow>
       ))}
       <PanelWindows />

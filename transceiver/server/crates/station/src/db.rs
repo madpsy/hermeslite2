@@ -6,6 +6,7 @@
 //! - `radios`: each radio's settings (by MAC), as JSON.
 //! - `sessions` and `session_kv`: the saved sessions: each one everything a page remembers (its layout, receivers,
 //!   profiles, memories, ...), chosen when a page loads. The browser keeps nothing.
+//! - `transcripts`: what speech-to-text wrote, saved from its window (transcripts.rs).
 //! - `blobs`: a session's larger things (voice keyer messages, recordings).
 
 use parking_lot::Mutex;
@@ -146,6 +147,12 @@ impl Db {
                  id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, callsign TEXT NOT NULL,
                  label TEXT NOT NULL DEFAULT '', config TEXT NOT NULL DEFAULT '{}', held TEXT NOT NULL DEFAULT '',
                  last_ok_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS transcripts (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, radio TEXT NOT NULL, freq_hz INTEGER NOT NULL,
+                 mode TEXT NOT NULL, lang TEXT NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL,
+                 saved_ms INTEGER NOT NULL, count INTEGER NOT NULL, tx_count INTEGER NOT NULL,
+                 text TEXT NOT NULL, data TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS transcripts_time ON transcripts (from_ms);
              CREATE INDEX IF NOT EXISTS log_uploads_due ON log_uploads (failed, due_ms);",
         )
         .map_err(|e| e.to_string())?;

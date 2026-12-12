@@ -3,6 +3,7 @@
 // when the page binds that radio again with no receivers of its own (a reload, a new window, a server restart).
 
 import { clean as cleanDecoder, type DecoderSpec } from './decoders/spec';
+import { clean as cleanStt, type SttSpec } from './transcribe/spec';
 import { fromBinary, toBinary } from '@bufbuild/protobuf';
 import { type ReceiverParams, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import { STRIP, type Strip } from './mixer';
@@ -14,6 +15,8 @@ export interface SavedRx {
   locked: boolean;
   /** Its decoder, if it had one. */
   decoder?: DecoderSpec;
+  /** Its transcription, if it had one. */
+  stt?: SttSpec;
 }
 
 export interface Saved {
@@ -38,6 +41,7 @@ export interface Now {
   track: { a: number; b: number; offset: number } | null;
   rxGain: { mode: number; gainDb: number } | null;
   decoders?: Record<number, DecoderSpec>;
+  transcribe?: Record<number, SttSpec>;
 }
 
 /** GainMode's AGC value (control.proto). */
@@ -59,7 +63,7 @@ const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 /** The station now: receivers in id order (the order their letters go in). */
 export function snapshot(now: Now, at: number): Saved {
-  const { receivers, mix, locked, selectedRx: selected, txRx: tx, track, rxGain, decoders = {} } = now;
+  const { receivers, mix, locked, selectedRx: selected, txRx: tx, track, rxGain, decoders = {}, transcribe = {} } = now;
   const ids = Object.keys(receivers)
     .map(Number)
     .filter((id) => receivers[id]?.params)
@@ -71,6 +75,7 @@ export function snapshot(now: Now, at: number): Saved {
       strip: { ...(mix[id] ?? STRIP) },
       locked: !!locked[id],
       ...(decoders[id] ? { decoder: decoders[id] } : {}),
+      ...(transcribe[id] ? { stt: transcribe[id] } : {}),
     })),
     selected: selected === null ? -1 : ids.indexOf(selected),
     tx: tx === null ? -1 : ids.indexOf(tx),
@@ -107,7 +112,8 @@ export function load(s: Store, radio: string): Saved | null {
       .slice(0, MAX)
       .map((r) => {
         const decoder = cleanDecoder(r.decoder);
-        return { params: r.params, strip: cleanStrip(r.strip), locked: r.locked === true, ...(decoder ? { decoder } : {}) };
+        const stt = cleanStt(r.stt);
+        return { params: r.params, strip: cleanStrip(r.strip), locked: r.locked === true, ...(decoder ? { decoder } : {}), ...(stt ? { stt } : {}) };
       })
       .filter((r) => paramsOf(r) !== null);
     if (!receivers.length) return null;

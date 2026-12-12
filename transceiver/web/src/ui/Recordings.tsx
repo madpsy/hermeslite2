@@ -38,6 +38,9 @@ export function RecButton() {
       <button className="btn" title="The recordings kept in this browser" onClick={() => set({ recOpen: true })}>
         Recordings…
       </button>
+      <button className="btn" title="The transcripts saved on the server (from a Transcribe window)" onClick={() => set({ transcriptsOpen: true })}>
+        Transcripts…
+      </button>
     </span>
   );
 }

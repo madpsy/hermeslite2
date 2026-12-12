@@ -10,6 +10,7 @@ import * as devices from './engine/devices';
 import * as controllers from './engine/controllers';
 import type { AudioOut } from './engine/audio';
 import type { DecoderSpec } from './engine/decoders/spec';
+import type { SttSpec } from './engine/transcribe/spec';
 import type { Mix } from './engine/mixer';
 import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
 
@@ -59,7 +60,6 @@ export interface Store {
   windows: DdcWindows | null;
   view: ViewState | null;
   lineRate: number;
-  cursor: { hz: number; db: number | null } | null;
   linkKbps: number;
   desyncs: number;
   error: string | null;
@@ -124,6 +124,8 @@ export interface Store {
   /** Each receiver's decoder, by receiver id (one at most): what runs (engine/decoders/host.ts), kept with the
    * receiver. */
   decoders: Record<number, DecoderSpec>;
+  /** Each receiver's transcription, by receiver id: what runs (engine/transcribe/runs.ts), kept with the receiver. */
+  transcribe: Record<number, SttSpec>;
   spotErr: Partial<Record<spots.Source, string>>;
   spotsOpen: boolean;
   /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
@@ -138,6 +140,8 @@ export interface Store {
   /** A recording running (since when, Unix ms; with the operator's transmissions), the recordings dialog open. */
   recording: { since: number; withTx: boolean } | null;
   recOpen: boolean;
+  /** The saved transcripts' dialog open. */
+  transcriptsOpen: boolean;
   /** Bumped when the recordings change (the list reads again). */
   recListVersion: number;
   /** The OC pins written now (receive, transmit), from the TX status. */
@@ -185,7 +189,6 @@ export const useStore = create<Store>((set) => ({
   windows: null,
   view: null,
   lineRate: P.get('lineRate'),
-  cursor: null,
   linkKbps: 0,
   desyncs: 0,
   error: null,
@@ -212,6 +215,7 @@ export const useStore = create<Store>((set) => ({
   cat: null,
   pops: {},
   decoders: {},
+  transcribe: {},
   spotErr: {},
   spotsOpen: false,
   devices: devices.load(),
@@ -222,6 +226,7 @@ export const useStore = create<Store>((set) => ({
   stationOpen: false,
   recording: null,
   recOpen: false,
+  transcriptsOpen: false,
   recListVersion: 0,
   ocNow: null,
   xvtr: P.get('xvtr'),

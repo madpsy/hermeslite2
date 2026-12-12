@@ -26,6 +26,17 @@ pub fn asset(dir: Option<&std::path::Path>, path: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// On every answer: the page cross-origin isolated (by a browser that has it, on https or localhost), which is what lets
+/// it have WebAssembly threads (the speech recogniser's, web/whisper/). What comes from elsewhere (the maps' tiles) is
+/// asked for without credentials, and the windows the page opens are the same origin's, so nothing else changes.
+pub async fn isolated(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut r = next.run(req).await;
+    for (k, v) in [("cross-origin-opener-policy", "same-origin"), ("cross-origin-embedder-policy", "credentialless")] {
+        r.headers_mut().insert(k, header::HeaderValue::from_static(v));
+    }
+    r
+}
+
 pub async fn serve(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let (file, name) = match Client::get(path) {
@@ -37,12 +48,18 @@ pub async fn serve(uri: Uri) -> Response {
         },
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();
-    // Vite's assets carry a content hash in their names: they never change. The page itself must be fetched fresh.
-    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    // Vite's assets carry a content hash in their names, and a file asked for with ?v= its version: they never change.
+    // The page itself must be fetched fresh.
+    let versioned = name == path && uri.query().is_some_and(|q| q.starts_with("v="));
+    let cache = if name.starts_with("assets/") || versioned { "public, max-age=31536000, immutable" } else { "no-cache" };
     Response::builder()
         .header(header::CONTENT_TYPE, mime.as_ref())
         .header(header::CACHE_CONTROL, cache)
         .header(header::ETAG, format!("\"{}\"", file.metadata.sha256_hash().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>()))
-        .body(Body::from(file.data.into_owned()))
+        .body(match file.data {
+            // (built in: sent from where it is)
+            std::borrow::Cow::Borrowed(b) => Body::from(axum::body::Bytes::from_static(b)),
+            std::borrow::Cow::Owned(b) => Body::from(b),
+        })
         .unwrap()
 }

@@ -10,6 +10,7 @@ mod upload;
 mod qrz;
 mod spots;
 mod tci;
+mod transcripts;
 mod kenwood;
 mod access;
 mod audio;
@@ -25,6 +26,7 @@ mod links;
 mod hpsdr;
 mod iqrx;
 mod web;
+mod whisper;
 mod report;
 
 use axum::Router;
@@ -113,6 +115,8 @@ pub struct App {
     pub host_audio: Arc<hostaudio::HostAudio>,
     /// Spots to PSK Reporter and WSPRnet, from the pages' decoders.
     pub reporting: Arc<report::Reporting>,
+    /// The pages' speech models (downloaded on first use).
+    pub whisper: Arc<whisper::Whisper>,
 }
 
 #[tokio::main]
@@ -186,7 +190,8 @@ async fn main() -> anyhow_free::Result {
     let cty = web::asset(args.web.as_deref(), "cty/cty.dat").map(|b| String::from_utf8_lossy(&b).into_owned());
     let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
     reporting.start();
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting });
+    let whisper = Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
@@ -216,6 +221,12 @@ async fn main() -> anyhow_free::Result {
         .route("/api/firmware/flash", post(firmware::api::flash))
         .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
         .route("/api/spots/pskreporter", get(pskreporter))
+        .route("/api/whisper", get(whisper::api::get))
+        .route("/api/whisper/download", post(whisper::api::download))
+        .route("/api/whisper/cancel", post(whisper::api::cancel))
+        .route("/api/whisper/model/{sha}", get(whisper::api::model))
+        .route("/api/transcripts", get(transcripts::list).post(transcripts::create).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
+        .route("/api/transcripts/{id}", get(transcripts::get).put(transcripts::update).delete(transcripts::delete).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
         .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
         .route("/api/qrz/test", post(qrz::api::test))
         .route("/api/qrz/lookup", get(qrz::api::lookup))
@@ -263,6 +274,7 @@ async fn main() -> anyhow_free::Result {
             router.fallback(web::serve)
         }
     }
+    .layer(axum::middleware::from_fn(web::isolated))
     .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!("serving http://{}", args.listen);

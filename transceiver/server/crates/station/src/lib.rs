@@ -11,6 +11,7 @@ pub mod adif;
 mod config;
 pub mod db;
 pub mod logbook;
+pub mod transcripts;
 pub mod upload;
 
 pub use config::{Config, RadioConfig, legacy_path};
@@ -530,20 +531,26 @@ impl Station {
         self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user && Arc::ptr_eq(&l.engine, engine)))
     }
 
-    /// A client went away: the last one of a lease starts its grace period.
+    /// A client went away: the last one of a lease starts its grace period. Announced only if it was attached to
+    /// something: a page without a radio detaches at every change it hears of, and announcing those set it off again.
     pub fn detach(&self, client: u64) {
         let mut st = self.state.lock();
+        let mut was = false;
         for r in st.records.iter_mut() {
-            if let Some(l) = r.lease.as_mut()
-                && l.clients.remove(&client)
-                && l.clients.is_empty()
-            {
+            let Some(l) = r.lease.as_mut() else { continue };
+            if !l.clients.remove(&client) {
+                continue;
+            }
+            was = true;
+            if l.clients.is_empty() {
                 l.grace_until = Some(Instant::now() + GRACE);
                 tracing::info!("radio {}: no clients; released in {} s unless one returns", r.id, GRACE.as_secs());
             }
         }
         drop(st);
-        let _ = self.events.send(StationEvent::Changed);
+        if was {
+            let _ = self.events.send(StationEvent::Changed);
+        }
     }
 
     /// Take a radio for `user` (releasing any other radio the user holds). Blocks while the engine starts.
@@ -1402,6 +1409,17 @@ mod tests {
         let e = r.entry();
         assert_eq!(e.availability, Availability::InUse);
         assert_eq!(e.holder.map(|h| (h.user, h.clients)), Some(("bob".to_string(), 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A client attached to nothing goes unannounced: a page with no radio detaches at every change it hears of, so
+    /// announcing that had the server send it the radios thousands of times a second.
+    #[test]
+    fn detaching_from_nothing_is_no_change() {
+        let (st, dir) = quiet_station("detach");
+        let mut ev = st.subscribe();
+        st.detach(5);
+        assert!(ev.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

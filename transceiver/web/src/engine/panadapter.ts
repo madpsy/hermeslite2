@@ -9,6 +9,7 @@ import { Waterfall } from './waterfall';
 import type { Segment } from './bandplan';
 import { notchAt, type NotchItem } from './notches';
 import { argbCss, hit, layout, spotTitle, type Placed, type Spot } from './spots';
+import { tipHz, tipLevel, tipPlace } from './pantip';
 import { hitLabel, layersFor, layoutSlot, slotRows, type FtCall, type Placed as FtPlaced } from './ftcalls';
 
 export const BAND_LO = 0;
@@ -273,6 +274,8 @@ export class Panadapter {
    * main window is hidden), at its pixel ratio. */
   private win: Window = window;
   private cursorX: number | null = null;
+  /** The canvas the pointer is on, its y there, and whether it's a finger. */
+  private cursorOn: { el: HTMLElement; y: number; touch: boolean } | null = null;
   private drag: { x: number; center: number } | null = null;
   /** Fingers (or pointers) down, by id: their x now. Two make a pinch. */
   private pointers = new Map<number, number>();
@@ -284,8 +287,9 @@ export class Panadapter {
     private scaleCanvas: HTMLCanvasElement,
     private wfCanvas: HTMLCanvasElement,
     private onGeometry: (g: Geometry) => void,
-    private onCursor: (hz: number | null, db: number | null) => void,
     private ovCanvas: HTMLCanvasElement | null = null,
+    /** The tooltip at the pointer: the frequency and the level there, drawn with the view. */
+    private tip: HTMLElement | null = null,
   ) {
     this.win = traceCanvas.ownerDocument.defaultView ?? window;
     this.wf = new Waterfall(wfCanvas);
@@ -550,6 +554,8 @@ export class Panadapter {
 
   private move = (e: PointerEvent) => {
     this.cursorX = e.offsetX;
+    this.cursorOn = { el: e.target as HTMLElement, y: e.offsetY, touch: e.pointerType === 'touch' };
+    this.dirty = true;
     if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, e.offsetX);
     if (this.pinch) {
       const p = this.pinch;
@@ -566,7 +572,6 @@ export class Panadapter {
       if (this.grabDown && Math.hypot(e.clientX - this.grabDown.x, e.clientY - this.grabDown.y) < 4) return;
       this.grabDown = null;
       this.onGrab(g, 'offset' in g ? hz - g.offset : hz);
-      this.onCursor(hz, this.dbAt(hz));
       return;
     }
     if (!this.drag && this.pointers.size === 0 && !this.overview) {
@@ -574,19 +579,14 @@ export class Panadapter {
       const g = grabAt(e.offsetX, f0, hzpp, this.rxs, this.tx, 6, this.txEdges);
       const call = e.target === this.wfCanvas && hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
       // (a spot's label: a click tunes to it, said by the hand and the tooltip)
-      const spot = e.target === this.traceCanvas && this.placed.length ? hit(this.placed, e.offsetX, e.offsetY, SPOT_TOP, SPOT_ROW) : null;
+      const spot = this.spotUnder();
       const el = e.target as HTMLElement;
       el.style.cursor = call || spot ? 'pointer' : !g ? '' : g.kind === 'rxBody' || g.kind === 'notch' ? 'grab' : 'ew-resize';
-      const title = spot ? spotTitle(this.spotOrig.get(spot) ?? spot) : '';
-      if (el.title !== title) el.title = title;
     }
     if (this.drag) {
       const hzpp = this.geom.span / this.width;
       this.setGeometry({ center: this.drag.center - (e.clientX - this.drag.x) * hzpp, span: this.geom.span });
     }
-    const hz = this.hzAt(e.offsetX);
-    this.onCursor(hz, this.dbAt(hz));
-    this.dirty = true;
   };
 
   private up = (e: PointerEvent) => {
@@ -625,7 +625,7 @@ export class Panadapter {
 
   private leave = () => {
     this.cursorX = null;
-    this.onCursor(null, null);
+    this.cursorOn = null;
     this.dirty = true;
   };
 
@@ -637,6 +637,33 @@ export class Panadapter {
     this.drawTrace(f0, hzpp, w);
     this.drawScale(f0, hzpp, w);
     this.drawOverlay(f0, hzpp, w);
+    this.drawTip(hzpp);
+  }
+
+  /** The spot whose label the pointer is on, if any. */
+  private spotUnder(): Spot | null {
+    const c = this.cursorOn;
+    if (this.cursorX === null || c?.el !== this.traceCanvas || !this.placed.length) return null;
+    return hit(this.placed, this.cursorX, c.y, SPOT_TOP, SPOT_ROW);
+  }
+
+  /** The tooltip at the pointer. Drawn with every frame the view is (each new line, each pan or zoom), so its level
+   * and frequency are the present ones with the pointer still. */
+  private drawTip(hzpp: number): void {
+    const tip = this.tip;
+    if (!tip) return;
+    const c = this.cursorOn;
+    const hide = this.cursorX === null || !c || !!this.pinch;
+    if (tip.hidden !== hide) tip.hidden = hide;
+    if (hide) return;
+    const hz = this.hzAt(this.cursorX!);
+    const spot = this.drag || this.grab ? null : this.spotUnder();
+    const text = `${tipHz(hz + this.offsetAt(hz), hzpp)}\n${tipLevel(this.dbAt(hz))}${spot ? `\n${spotTitle(this.spotOrig.get(spot) ?? spot)}` : ''}`;
+    if (tip.textContent !== text) tip.textContent = text;
+    const box = tip.offsetParent as HTMLElement | null;
+    if (!box) return;
+    const [x, y] = tipPlace(c!.el.offsetLeft + this.cursorX!, c!.el.offsetTop + c!.y, tip.offsetWidth, tip.offsetHeight, box.clientWidth, box.clientHeight, c!.touch);
+    tip.style.transform = `translate(${x}px, ${y}px)`;
   }
 
   private fit(c: HTMLCanvasElement, ctx: CanvasRenderingContext2D): [number, number] {

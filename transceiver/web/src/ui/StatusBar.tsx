@@ -33,7 +33,6 @@ export function StatusBar() {
   const saved = useStore((x) => x.savedSession);
   const savedError = useStore((x) => x.savedError);
   const view = useStore((x) => x.view);
-  const cursor = useStore((x) => x.cursor);
   const kbps = useStore((x) => x.linkKbps);
   const lineRate = useStore((x) => x.lineRate);
   const set = useStore((x) => x.set);
@@ -76,12 +75,6 @@ export function StatusBar() {
       <DevicesButton />
       <RecButton />
       <span className="grow" />
-      {cursor && (
-        <Item label="Cursor">
-          {pad(fmtHz(cursor.hz), 11)}
-          {cursor.db !== null ? ` · ${pad(cursor.db.toFixed(1), 6)} dB` : ''}
-        </Item>
-      )}
       {s && s.clock && (
         <Item label="Clock" warn={s.clock.includes('retrying')}>
           <span title={`ADC clock: ${s.clock}${s.clockPpm !== undefined ? ` (${s.clockPpm >= 0 ? '+' : ''}${s.clockPpm.toFixed(1)} ppm against the server's clock)` : ''}; CL2 output ${s.clockOut}`}>
