@@ -22,6 +22,20 @@ export interface Geometry {
 }
 
 const KEY_ROWS = 4096;
+/** A passband edge's dashes (a dial is solid). */
+const EDGE_DASH = [5, 4];
+
+/** How a passband's fill fades across it, as a gradient's stops (0 its low edge, 1 its high one; the strength there),
+ * for its edges' and its dial's pixels: strongest at the dial, weakest at the edge furthest from it. */
+export function dialFade(x0: number, x1: number, xc: number): [number, number][] {
+  const t = Math.min(1, Math.max(0, (xc - x0) / Math.max(1, x1 - x0)));
+  const far = Math.max(t, 1 - t);
+  const k = (d: number) => 1.8 - 1.5 * (d / far);
+  // (a dial just inside an edge is at it: an SSB filter that starts at 0 Hz)
+  if (t < 0.02) return [[0, k(0)], [1, k(1)]];
+  if (t > 0.98) return [[0, k(1)], [1, k(0)]];
+  return [[0, k(t)], [t, k(0)], [1, k(1 - t)]];
+}
 
 /** What a press grabs: a receiver's passband edge (its bandwidth) or its passband (to tune it), or the transmitter's
  * edge. `null`: nothing (the press pans the view, or is a click). */
@@ -738,7 +752,7 @@ export class Panadapter {
     this.tags = [];
     if (this.overview) this.overviewMarks(ctx, f0, hzpp, w, h);
     else for (const r of this.rxs) this.passband(ctx, r, f0, hzpp, w, h, true);
-    // The transmitter: its band as a bar along the top and its carrier dashed; red on air, amber where it can't.
+    // The transmitter: its band as a bar along the top, its edges dashed and its dial solid, as a receiver's; red on air, amber where it can't.
     if (this.tx) {
       const t = this.tx;
       const x0 = (t.lo - f0) / hzpp + 0.5;
@@ -746,21 +760,15 @@ export class Panadapter {
       const xc = Math.round((t.freq - f0) / hzpp + 0.5) + 0.5;
       if (x1 >= 0 && x0 <= w) {
         const col = t.keyed ? css('--tx') || '#e5484d' : t.refused ? css('--warn') || '#f5a524' : css('--text-2');
+        this.fillFromDial(ctx, x0, x1, xc, h, col, t.keyed ? 0.22 : 0.1);
         ctx.fillStyle = col;
-        ctx.globalAlpha = t.keyed ? 0.22 : 0.1;
-        ctx.fillRect(x0, 0, Math.max(1, x1 - x0), h);
-        ctx.globalAlpha = 1;
         ctx.fillRect(x0, 0, Math.max(2, x1 - x0), 3);
         ctx.strokeStyle = col;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(xc, 0);
-        ctx.lineTo(xc, h);
-        ctx.stroke();
-        ctx.setLineDash([]);
+        // (off the air, not over the dial of the receiver it goes with)
+        if (t.keyed || !this.rxs.some((r) => Math.abs(r.freq - t.freq) < hzpp)) this.upright(ctx, xc, h, 1, []);
         // Its edges, so the transmitted bandwidth reads at a glance.
         ctx.globalAlpha = 0.9;
-        for (const x of [x0, x1]) ctx.fillRect(Math.round(x) - 0.5, 0, 1, h);
+        for (const x of [x0, x1]) this.upright(ctx, Math.round(x) + 0.5, h, 1, EDGE_DASH);
         ctx.globalAlpha = 1;
         ctx.font = `600 10px "IBM Plex Mono", ui-monospace, monospace`;
         const bw = t.hi - t.lo;
@@ -902,43 +910,50 @@ export class Panadapter {
     }
   }
 
-  /** A receiver's passband: a fill and edge lines; on the spectrum also its carrier line and tag. */
+  /** A passband's fill, between its edges' pixels: strongest at the dial and fading away from it, so the side of the
+   * dial it's on shows (LSB to the left, USB to the right, both for the symmetric modes). */
+  private fillFromDial(ctx: CanvasRenderingContext2D, x0: number, x1: number, xc: number, h: number, col: string, alpha: number): void {
+    const w = Math.max(1, x1 - x0);
+    const [cr, cg, cb] = hexRgb(col).map((v) => Math.round(v * 255));
+    const g = ctx.createLinearGradient(x0, 0, x0 + w, 0);
+    for (const [at, k] of dialFade(x0, x1, xc)) g.addColorStop(at, `rgba(${cr},${cg},${cb},${(alpha * k).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(x0, 0, w, h);
+  }
+
+  /** A line down the canvas at pixel `x`: an edge's dashed, a dial's solid. */
+  private upright(ctx: CanvasRenderingContext2D, x: number, h: number, width: number, dash: number[]): void {
+    ctx.setLineDash(dash);
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1;
+  }
+
+  /** A receiver's passband: a fill, its edges dashed, and its dial solid (so the sideband reads from the lines); on
+   * the spectrum also its tag. */
   private passband(ctx: CanvasRenderingContext2D, r: RxMark, f0: number, hzpp: number, w: number, h: number, trace: boolean): void {
     const x0 = (r.lo - f0) / hzpp + 0.5;
     const x1 = (r.hi - f0) / hzpp + 0.5;
     if (x1 < 0 || x0 > w) return;
     const col = r.selected ? this.colors.accent : css('--text-2');
-    ctx.fillStyle = col;
-    ctx.globalAlpha = r.selected ? (trace ? 0.16 : 0.1) : trace ? 0.08 : 0.05;
-    ctx.fillRect(x0, 0, Math.max(1, x1 - x0), h);
-    ctx.globalAlpha = r.selected ? 0.95 : 0.55;
-    ctx.fillRect(Math.round(x0) - 0.5, 0, 1, h);
-    ctx.fillRect(Math.round(x1) - 0.5, 0, 1, h);
+    const xc = Math.round((r.freq - f0) / hzpp + 0.5) + 0.5;
+    this.fillFromDial(ctx, x0, x1, xc, h, col, r.selected ? (trace ? 0.16 : 0.1) : trace ? 0.08 : 0.05);
+    ctx.strokeStyle = col;
+    ctx.globalAlpha = r.selected ? 0.8 : 0.5;
+    for (const x of [x0, x1]) this.upright(ctx, Math.round(x) + 0.5, h, 1, EDGE_DASH);
     ctx.globalAlpha = 1;
     this.notchMarks(ctx, r, f0, hzpp, h, trace);
-    if (!trace) {
-      if (r.zero) {
-        const xz = Math.round((r.freq - f0) / hzpp + 0.5) + 0.5;
-        ctx.strokeStyle = col;
-        ctx.globalAlpha = r.selected ? 0.7 : 0.4;
-        ctx.setLineDash([2, 4]);
-        ctx.beginPath();
-        ctx.moveTo(xz, 0);
-        ctx.lineTo(xz, h);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.globalAlpha = 1;
-      }
-      return;
-    }
-    const xc = Math.round((r.freq - f0) / hzpp + 0.5) + 0.5;
     ctx.strokeStyle = col;
-    ctx.setLineDash(r.selected ? [] : [3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(xc, 0);
-    ctx.lineTo(xc, h);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // (down the waterfall thinner, and for CW dotted: the signal it's on is a trace under it)
+    ctx.globalAlpha = (r.selected ? 1 : 0.6) * (trace ? 1 : 0.7);
+    if (trace) this.upright(ctx, r.selected ? Math.round(xc) : xc, h, r.selected ? 2 : 1, []);
+    else this.upright(ctx, xc, h, 1, r.zero ? [2, 4] : []);
+    ctx.globalAlpha = 1;
+    if (!trace) return;
     if (r.label) {
       ctx.font = `600 10px "IBM Plex Mono", ui-monospace, monospace`;
       const tw = ctx.measureText(r.label).width + 8;
