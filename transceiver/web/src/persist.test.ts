@@ -585,6 +585,7 @@ describe('every setting is remembered', () => {
       windows: 'runtime',
       view: 'runtime',
       linkKbps: 'runtime',
+      latency: 'runtime',
       desyncs: 'runtime',
       error: 'runtime',
       taken: 'runtime: who stole the radio (it is forgotten as lastRadio, so not taken back by itself)',

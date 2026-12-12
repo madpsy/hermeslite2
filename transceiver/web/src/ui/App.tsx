@@ -2,6 +2,7 @@ import { DockSide, edit as dockEdit, FloatLayer, PanelWindows, useDock, Workspac
 import { InWindow } from './InWindow';
 import * as windows from '../engine/windows';
 import * as wide from '../engine/wide';
+import { Latency, PING_MS } from '../engine/latency';
 import { useWindows } from '../engine/windows';
 import { QrzNeed, QrzWindow } from './Qrz';
 import { LogWindow } from './Logbook';
@@ -602,6 +603,7 @@ export function App() {
     /** A receiver this client asked for: select it when it arrives. */
     let selectNew = false;
     const paneRts = new Map<number, PaneRt>();
+    const latency = new Latency();
     /** The radio's state gone from the page (unbound, or the socket closed): its views, receivers and decoders. */
     const dropRadio = () => {
       for (const rt of paneRts.values()) {
@@ -803,7 +805,8 @@ export function App() {
         if (changed) set({ signal, nrLoad, snr, carrier });
       },
       onState(connected) {
-        set({ connected });
+        set({ connected, latency: null });
+        latency.reset();
         // The server drops a page's views and receivers when its socket closes: the page's go with them, and the
         // station is made again from what was kept when the radio is taken again (as after a reload).
         if (!connected) dropRadio();
@@ -811,6 +814,9 @@ export function App() {
       onControl(m) {
         const msg = m.msg;
         switch (msg.case) {
+          case 'pong':
+            latency.pong(msg.value.clientMs, performance.now());
+            break;
           case 'welcome':
             set({ welcome: msg.value, error: null, bound: null });
             // (a new connection: its receivers are new, their routes sent again)
@@ -1127,6 +1133,14 @@ export function App() {
       set({ linkKbps: ((sock.bytes - lastBytes) * 8) / 1000, desyncs: sock.desyncs });
       lastBytes = sock.bytes;
     }, 1000);
+    const pinger = window.setInterval(() => {
+      // (from the server's welcome on: it answers none before)
+      if (!sock.open || !useStore.getState().connected) return;
+      const now = performance.now();
+      set({ latency: latency.read(now) });
+      latency.sent(now);
+      sock.send({ case: 'ping', value: { clientMs: now } } as never);
+    }, PING_MS);
     const unsub = useStore.subscribe((st, prev) => {
       if (
         st.receivers !== prev.receivers ||
@@ -1179,6 +1193,7 @@ export function App() {
       offHostOut();
       offDuck();
       window.clearInterval(meter);
+      window.clearInterval(pinger);
       sock.close();
       ctlRef.current = null;
       tune.follow.fn = null;

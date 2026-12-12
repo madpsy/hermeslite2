@@ -34,6 +34,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use clap::Parser;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -276,7 +277,11 @@ async fn main() -> anyhow_free::Result {
     }
     .layer(axum::middleware::from_fn(web::isolated))
     .with_state(app.clone());
-    let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    // (each message goes as it's written: a small one, a meter reading or a bit of audio, isn't held for the page's
+    // acknowledgement of the one before)
+    let listener = tokio::net::TcpListener::bind(args.listen).await?.tap_io(|s| {
+        let _ = s.set_nodelay(true);
+    });
     tracing::info!("serving http://{}", args.listen);
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {

@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { signOut, switchSession } from './SignIn';
+import { fmtMs } from '../engine/latency';
 import { useStore } from '../store';
 import { GainControl, OverloadLamp } from './Gain';
 import { LinkLoss } from '../engine/linkloss';
@@ -34,6 +35,7 @@ export function StatusBar() {
   const savedError = useStore((x) => x.savedError);
   const view = useStore((x) => x.view);
   const kbps = useStore((x) => x.linkKbps);
+  const latency = useStore((x) => x.latency);
   const lineRate = useStore((x) => x.lineRate);
   const set = useStore((x) => x.set);
   const connected = useStore((x) => x.connected);
@@ -88,7 +90,19 @@ export function StatusBar() {
         {s ? `${pad(s.streamMbps.toFixed(0), 3)} Mb/s · ${pad(s.snapshotsPerS.toFixed(0), 3)} snap/s · lost ${String(loss.current.lost).padEnd(5)}` : '---'}
         </span>
       </Item>
-      <Item label="Client link">{`${pad(kbps.toFixed(0), 5)} kb/s`}</Item>
+      <Item label="Client link" warn={latency?.ms === null}>
+        <span
+          title={
+            !latency
+              ? undefined
+              : latency.ms === null
+                ? 'The server isn’t answering this page’s pings'
+                : `What this page receives, and the time a message takes between it and the server, one way: half the round trip of ${fmtMs(latency.ms * 2)} ms, measured twice a second on the connection the audio and spectrum come by. Over the last 3 s: ${fmtMs(latency.lo)}–${fmtMs(latency.hi)} ms one way.`
+          }
+        >
+          {`${pad(kbps.toFixed(0), 5)} kb/s · ${latency?.ms === null ? 'no reply' : `${pad(latency ? fmtMs(latency.ms) : '--', 3)} ms`}`}
+        </span>
+      </Item>
       {saved && (
         <span className={`session-chip ${savedError ? 'warn' : ''}`} title={savedError ?? 'Everything this page remembers is kept in this session, on the server'}>
           <span className="session-label">Session</span> {saved.name}

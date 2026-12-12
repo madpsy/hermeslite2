@@ -10,6 +10,7 @@ import * as devices from './engine/devices';
 import * as controllers from './engine/controllers';
 import type { AudioOut } from './engine/audio';
 import type { DecoderSpec } from './engine/decoders/spec';
+import type { LatencyNow } from './engine/latency';
 import type { SttSpec } from './engine/transcribe/spec';
 import type { Mix } from './engine/mixer';
 import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
@@ -61,6 +62,8 @@ export interface Store {
   view: ViewState | null;
   lineRate: number;
   linkKbps: number;
+  /** The time to the server, one way (engine/latency.ts); null before it's known. */
+  latency: LatencyNow | null;
   desyncs: number;
   error: string | null;
   /** This page's radio was stolen: which, and the session that took it (shown with the radio list until a radio is
@@ -190,6 +193,7 @@ export const useStore = create<Store>((set) => ({
   view: null,
   lineRate: P.get('lineRate'),
   linkKbps: 0,
+  latency: null,
   desyncs: 0,
   error: null,
   taken: null,
