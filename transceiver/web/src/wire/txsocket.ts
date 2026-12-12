@@ -2,7 +2,7 @@
 
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { CLOSED_BLOCKED } from './blocked';
-import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type TxHistoryPage, type TxHostMicState, type TxOver, type TxStatus } from './gen/control_pb';
+import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type SweepPlan, type SweepState, type TxHistoryPage, type TxHostMicState, type TxOver, type TxStatus } from './gen/control_pb';
 
 export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
 type ClientMsg = ClientMessage['msg'];
@@ -27,6 +27,8 @@ export interface TxHandlers {
   /** The TX log: an over (`req` 0: one that just ended; else the one asked for), a page of it. */
   onOver?(o: TxOver, req: number): void;
   onHistory?(p: TxHistoryPage, req: number): void;
+  onSweepPlan?(p: SweepPlan): void;
+  onSweep?(s: SweepState): void;
   /** The server computer's microphone (0x23): codec, payload, the frame's number (its header's tick). */
   onHostMic?(codec: number, payload: Uint8Array, frame: number): void;
   /** The device the server computer's microphone is (or why it can't be). */
@@ -80,6 +82,8 @@ export class TxSocket {
       else if (m.msg.case === 'dataTxChecked') this.h.onChecked?.(m.msg.value);
       else if (m.msg.case === 'txOver') this.h.onOver?.(m.msg.value, m.reqId);
       else if (m.msg.case === 'txHistoryPage') this.h.onHistory?.(m.msg.value, m.reqId);
+      else if (m.msg.case === 'sweepPlan') this.h.onSweepPlan?.(m.msg.value);
+      else if (m.msg.case === 'sweepState') this.h.onSweep?.(m.msg.value);
       else if (m.msg.case === 'txHostMicState') this.h.onHostMicState?.(m.msg.value);
       else if (m.msg.case === 'error') this.h.onError(m.msg.value.message, m.reqId);
     };

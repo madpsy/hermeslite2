@@ -483,7 +483,11 @@ impl Ps {
 
     /// Take what the tap has heard: into the analyser while keyed (a new over starts it again).
     fn drain(&mut self, e: &Engine) {
-        let keyed = e.tx.status.lock().keyed;
+        // (an SWR sweep's carrier says nothing about the PA)
+        let keyed = {
+            let s = e.tx.status.lock();
+            s.keyed && !s.sweep
+        };
         if keyed && !self.keyed {
             self.idle = None;
             self.an.reset();
@@ -629,7 +633,8 @@ async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here)
     let mut bound: Option<Bound> = None;
     let mut ps: Option<Ps> = None;
     let mut data = crate::data::DataSession::default();
-    let r = run(&mut ws, &app, here, client, &mut bound, &mut ps, &mut data).await;
+    let mut sweeps = crate::sweep::Sweeps::default();
+    let r = run(&mut ws, &app, here, client, &mut bound, &mut ps, &mut data, &mut sweeps).await;
     if let (Some(b), Some(mut p)) = (bound.as_ref(), ps.take()) {
         p.stop(&b.engine);
         b.engine.delete_receiver(p.id);
@@ -640,6 +645,7 @@ async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here)
     if let Some(b) = bound {
         // The socket is gone: end any over now (the lease would, a little later), any rehearsal, and this session's
         // data transmission.
+        sweeps.stop(&app, &b.engine, true);
         data.stop(&b.engine);
         let _ = b.engine.tx.cmd.send(TxCmd::Ptt(false));
         let _ = b.engine.tx.cmd.send(TxCmd::Rehearse(false));
@@ -1037,7 +1043,7 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
 
 /// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal, a data transmission.
 fn stop_all(engine: &Engine) {
-    for c in [TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
+    for c in [TxCmd::SweepStop, TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
         let _ = engine.tx.cmd.send(c);
     }
 }
@@ -1169,6 +1175,7 @@ fn to_tx(bound: &Option<Bound>) -> Option<crate::hostaudio::ToTx> {
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     ws: &mut WebSocket,
     app: &Arc<App>,
@@ -1177,6 +1184,7 @@ async fn run(
     bound: &mut Option<Bound>,
     ps: &mut Option<Ps>,
     data: &mut crate::data::DataSession,
+    sweeps: &mut crate::sweep::Sweeps,
 ) -> Result<(), axum::Error> {
     // A program's own audio (TCI) for this transmitter, while this user's browser serves CAT.
     let (tci_tx, mut tci_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
@@ -1185,7 +1193,7 @@ async fn run(
     let r = tokio::select! {
         biased;
         _ = here.blocked() => Ok(()),
-        r = run_inner(ws, app, client, bound, ps, data, &tci_tx, &mut tci_rx, &mut routed) => r,
+        r = run_inner(ws, app, client, bound, ps, data, sweeps, &tci_tx, &mut tci_rx, &mut routed) => r,
     };
     if let Some(u) = routed {
         app.links.tx_audio_unroute(&u, &tci_tx);
@@ -1201,6 +1209,7 @@ async fn run_inner(
     bound: &mut Option<Bound>,
     ps: &mut Option<Ps>,
     data: &mut crate::data::DataSession,
+    sweeps: &mut crate::sweep::Sweeps,
     tci_tx: &tokio::sync::mpsc::UnboundedSender<Vec<f32>>,
     tci_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<f32>>,
     routed: &mut Option<String>,
@@ -1286,6 +1295,7 @@ async fn run_inner(
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
+                            sweeps.listen(&b.engine);
                             overs = Some(listen_overs(&b.engine));
                             if let Some(w) = &ps_want {
                                 ps_apply(app, client, b, &spec, ps, w);
@@ -1433,6 +1443,29 @@ async fn run_inner(
                         }
                         let _ = b.engine.tx.cmd.send(TxCmd::Atu(a.on));
                     }
+                    Some(C::SweepPlanGet(g)) => {
+                        if let Some(b) = bound.as_ref() {
+                            ws.send(msg(req, S::SweepPlan(crate::sweep::plan(&b.engine, b.can_transmit, g.points)))).await?;
+                        }
+                    }
+                    Some(C::SweepStart(m)) => {
+                        let st = match bound.as_ref() {
+                            Some(b) => {
+                                let antenna = app.station.radios().into_iter().find(|r| station::mac_string(&r.mac) == b.radio.mac).map(|r| r.antenna).unwrap_or_default();
+                                let info = station::sweeps::Info { mac: b.radio.mac.clone(), radio: b.radio.name.clone(), antenna, ..Default::default() };
+                                sweeps.start(&b.engine, b.can_transmit, info, &m)
+                            }
+                            None => pb::SweepState { id: m.id, state: "refused".into(), reason: "take a radio first".into(), ..Default::default() },
+                        };
+                        ws.send(msg(req, S::SweepState(st))).await?;
+                    }
+                    Some(C::SweepStop(_)) => {
+                        if let Some(b) = bound.as_ref()
+                            && let Some(st) = sweeps.stop(app, &b.engine, false)
+                        {
+                            ws.send(msg(req, S::SweepState(st))).await?;
+                        }
+                    }
                     Some(C::TxClear(_)) => {
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Clear);
@@ -1500,6 +1533,13 @@ async fn run_inner(
                     ws.send(msg(0, S::TxOver(o))).await?;
                 }
             }
+            Some(ev) = sweeps.rx.recv() => {
+                if let Some(b) = bound.as_ref()
+                    && let Some(st) = sweeps.event(app, &b.engine, ev)
+                {
+                    ws.send(msg(0, S::SweepState(st))).await?;
+                }
+            }
             Some(ev) = data.rx.recv() => {
                 if let Some(st) = data.event(ev) {
                     ws.send(msg(0, S::DataTxState(st))).await?;
@@ -1546,6 +1586,11 @@ async fn run_inner(
                         Err(e2) => pb::TxHostMicState { device, error: format!("the device stopped ({e}), and can't be opened again: {e2}"), ..Default::default() },
                     };
                     ws.send(msg(0, S::TxHostMicState(st))).await?;
+                }
+                if let Some(b) = bound.as_ref()
+                    && let Some(st) = sweeps.tick(&b.engine)
+                {
+                    ws.send(msg(0, S::SweepState(st))).await?;
                 }
                 // (a streamed data transmission's progress: what has gone out)
                 if let Some(st) = data.tick() {
@@ -1614,6 +1659,9 @@ async fn run_inner(
                     }
                     if changed {
                         if let Some(old) = bound.take() {
+                            if let Some(st) = sweeps.stop(app, &old.engine, true) {
+                                ws.send(msg(0, S::SweepState(st))).await?;
+                            }
                             data.stop(&old.engine);
                             stop_all(&old.engine);
                             if let Some(mut p) = ps.take() {
@@ -1627,6 +1675,7 @@ async fn run_inner(
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
+                            sweeps.listen(&b.engine);
                             overs = Some(listen_overs(&b.engine));
                             if let Some(w) = &ps_want {
                                 ps_apply(app, client, b, &spec, ps, w);

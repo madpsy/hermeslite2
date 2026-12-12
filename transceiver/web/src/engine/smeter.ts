@@ -2,6 +2,7 @@
 // compression or the mic) while keyed, as a rig's front-panel meter does. Its options, its scales, and the face's
 // geometry; ui/MeterPanel.tsx draws it.
 
+import { swrText } from './swr';
 import { create } from 'zustand';
 import type { TxStatus } from '../wire/gen/control_pb';
 import { powerScale, SWR_FULL, swrPos } from './meters';
@@ -101,8 +102,8 @@ export function txScale(show: TxShow, st: TxStatus | null | undefined, keyed: bo
         show,
         name: 'SWR',
         frac: swr !== undefined ? swrPos(swr) : 0,
-        text: swr !== undefined ? `${swr.toFixed(2)}:1` : '—',
-        short: swr !== undefined ? swr.toFixed(2) : '—',
+        text: swr !== undefined ? `${swrText(swr)}:1` : '—',
+        short: swr !== undefined ? swrText(swr) : '—',
         ticks: [1, 1.5, 2, 3, SWR_FULL].map((v) => ({ at: swrPos(v), label: String(v) })),
         zones: [
           { from: swrPos(bo), to: swrPos(trip), level: 'warn' },

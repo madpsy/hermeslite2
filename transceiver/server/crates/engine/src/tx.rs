@@ -6,11 +6,13 @@
 //! - the PTT lease: no renewal from the client for `LEASE` → cut (abort and TX not allowed, at once);
 //! - the time-out (TOT), SWR back-off and trip, a forward-power limit, temperature back-off and trip;
 //! - the band plan and the TX filter: refused before keying, never switched while keyed;
+//! - an SWR sweep (`sweep.rs`) has limits of its own: about 50 mW, and SWR doesn't stop it;
 //! - underneath, the gateware's watchdog, maximum key-down and reflected-power trip (written before TX is allowed).
 
 use crate::bands::{self, FilterBoard};
 use crate::ioboard;
 use crate::oc::{self, OcConfig, Transverter};
+use crate::sweep;
 use crate::Write;
 use crossbeam_channel::{Receiver, Sender};
 use dsp::tx::{TxChain, TxMeters, TxMode, TxParams, BLOCK};
@@ -459,6 +461,14 @@ pub enum TxCmd {
     ExtIq(Vec<Complex32>),
     /// The operator stops a program's transmission (the PTT button while one has the transmitter).
     ExtStop,
+    /// An SWR sweep of one band (`sweep.rs`): refused while anything has the transmitter. It keeps the lease's rules
+    /// (the page renews it) and anything the operator does stops it; its readings and end go to `Tx::sweeps`.
+    Sweep(sweep::Req),
+    SweepStop,
+    /// The receive filters as a sweep of the band at this frequency wants them (its own low-pass, the high-pass out),
+    /// to hear it before and leave the relays be between bands; None: as they should be. It lasts 5 s unless said
+    /// again or a sweep is running.
+    SweepListen(Option<f64>),
     Stop,
 }
 
@@ -472,6 +482,51 @@ pub struct ExtSpec {
     pub mode: String,
     pub label: String,
 }
+
+/// An SWR sweep under way.
+struct SweepRun {
+    req: sweep::Req,
+    /// The transmitter's own spec, back after it; a config that came meanwhile.
+    saved: TxSpec,
+    cfg: Option<TxConfig>,
+    stage: SweepStage,
+    level_db: f32,
+    reads: Vec<(u16, u16)>,
+    zero: f32,
+    /// I/Q samples made (the first are silence).
+    made: usize,
+    /// Levels tried.
+    levels: usize,
+    /// Forward readings in a row over `sweep::MAX_FWD_W`.
+    over: u32,
+    how: Option<sweep::How>,
+}
+
+enum SweepStage {
+    /// The filters, antennas and limits are written; keyed then.
+    Prep(Instant),
+    /// Keyed, nothing sent: the meter's zero, from the first reading on.
+    Zero(Option<Instant>),
+    /// The level found, and then the band's frequencies (by number): readings count from then.
+    Level(Instant),
+    Point(usize, Instant),
+    /// Unkeying.
+    Ending,
+    /// The radio's own sequence runs out; the spec and limits back then.
+    After(Instant),
+}
+
+/// The filters and antennas get this long before a sweep keys (the writes, then the relays).
+const SWEEP_PREP: Duration = Duration::from_millis(120);
+/// Silence sent first, samples (70 ms), and how much of it the meter's zero is read over.
+const SWEEP_SILENCE: usize = 3_360;
+const SWEEP_ZERO: Duration = Duration::from_millis(45);
+/// After it unkeys: the radio's buffer, hold and relays, with margin.
+const SWEEP_AFTER: Duration = Duration::from_millis(150);
+/// How an over of one that measured all of its band ends.
+const SWEEP_DONE: &str = "band measured";
+/// A sweep's carrier is narrow: the bands are checked over it ± this (its frequencies are `sweep::EDGE_HZ` in).
+const SWEEP_SPAN_HZ: f64 = 400.0;
 
 struct ExtRun {
     saved: TxSpec,
@@ -557,6 +612,8 @@ pub struct TxStatus {
     /// The data transmission in hand (queued or on the air), or the last one, as it ended.
     pub data: Option<DataStatus>,
     pub rehearse: bool,
+    /// An SWR sweep has the transmitter.
+    pub sweep: bool,
 }
 
 pub struct Tx {
@@ -573,9 +630,14 @@ pub struct Tx {
     /// PureSignal), beside `monitor`'s chain output. Only while on the air (rehearsing, nothing is sent).
     pub monitor_sent: Monitor,
     pub pd: Arc<Pd>,
+    /// Where an SWR sweep's readings and end go.
+    pub sweeps: SweepEvents,
+    /// The settings in force.
+    pub config: Arc<Mutex<TxConfig>>,
 }
 
 pub type Monitor = Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<f32>>>>>;
+pub type SweepEvents = Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<sweep::Event>>>>;
 pub type DataEvents = Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<DataStatus>>>>;
 
 /// The data transmission in hand.
@@ -732,6 +794,11 @@ struct State {
     /// The data transmission in hand, and who hears of its changes.
     data: Option<DataRun>,
     data_events: DataEvents,
+    /// The SWR sweep in hand, who hears of it, and the receive filters held for it (the band, until when).
+    sweep: Option<SweepRun>,
+    sweeps: SweepEvents,
+    config: Arc<Mutex<TxConfig>>,
+    rx_hold: Option<(f64, Instant)>,
 }
 
 /// The monitor's demodulator: the chain's I/Q (upper sideband at + frequencies) back to audio.
@@ -830,6 +897,8 @@ pub(crate) fn start(
     let monitor: Monitor = Arc::new(Mutex::new(None));
     let data_events: DataEvents = Arc::new(Mutex::new(Vec::new()));
     let overs: OverEvents = Arc::new(Mutex::new(Vec::new()));
+    let sweeps: SweepEvents = Arc::new(Mutex::new(Vec::new()));
+    let config = Arc::new(Mutex::new(TxConfig::default()));
     let monitor_sent: Monitor = Arc::new(Mutex::new(None));
     let pd = Arc::new(Pd::default());
     let spec = TxSpec::default();
@@ -899,9 +968,13 @@ pub(crate) fn start(
         atu: None,
         data: None,
         data_events: data_events.clone(),
+        sweep: None,
+        sweeps: sweeps.clone(),
+        config: config.clone(),
+        rx_hold: None,
     };
     let t = std::thread::Builder::new().name("hl2-tx".into()).spawn(move || st.run(crx, hls))?;
-    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd }, t))
+    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd, sweeps, config }, t))
 }
 
 impl State {
@@ -935,6 +1008,7 @@ impl State {
             self.generate(now);
             self.data_step(now);
             self.data_feed();
+            self.sweep_step(now);
             self.rehearse_test(now);
             self.cw_schedule();
             self.pace(now);
@@ -956,6 +1030,7 @@ impl State {
     }
 
     fn command(&mut self, c: TxCmd) {
+        let Some(c) = self.sweep_command(c) else { return };
         // The operator wins: PTT, tune, the key or CW text, or the tuner, stops a data transmission (queued or on the
         // air); the operator's own then starts once the transmitter is free (PTT, pressed again).
         let operator = matches!(c, TxCmd::Ptt(true) | TxCmd::Tune(true) | TxCmd::CwKey { down: true, .. } | TxCmd::CwText(..) | TxCmd::Atu(true) | TxCmd::ExtStop);
@@ -968,6 +1043,7 @@ impl State {
         }
         match c {
             TxCmd::Config(c) => {
+                *self.config.lock() = c.clone();
                 self.cfg = c;
                 self.written_spec = None;
                 self.write_spec();
@@ -1007,6 +1083,12 @@ impl State {
             TxCmd::DataCancel { id, now } => self.data_cancel(id, now, "cancelled"),
             // (CW: the key starts an over)
             TxCmd::Ptt(true) if self.spec.cw => tracing::info!("PTT ignored: the transmitter is in CW (the key sends)"),
+            TxCmd::Sweep(r) => self.sweep_start(r),
+            TxCmd::SweepStop => {}
+            TxCmd::SweepListen(hz) => {
+                self.rx_hold = hz.map(|f| (f, Instant::now() + Duration::from_secs(5)));
+                self.write_rx_oc();
+            }
             TxCmd::Ptt(true) => self.key(false),
             // (the page's PTT going off is the operator's over ending, never a program's: that ends from its side)
             TxCmd::Ptt(false) | TxCmd::PttAuto(false) if self.ext.is_some() => {}
@@ -1157,6 +1239,9 @@ impl State {
     /// The occupied band, Hz.
     fn emission(&self) -> (f64, f64) {
         let f = self.spec.freq_hz;
+        if self.sweep.is_some() {
+            return (f - SWEEP_SPAN_HZ, f + SWEEP_SPAN_HZ);
+        }
         let (lo, hi) = self.spec.params.clamped();
         let (lo, hi) = (lo as f64, hi as f64);
         if self.spec.cw {
@@ -1239,8 +1324,12 @@ impl State {
         let _ = w.send((0x33, proto::phase_inc(self.spec.freq_hz, self.ppm)));
         let _ = w.send((0x01, self.spec.freq_hz.round() as u32));
         let _ = w.send(proto::tx_sequencing(oc, SETTLE_MS, RF_DELAY_MS, PTT_OUT_MS));
-        let max_key = (self.cfg.timeout_s + GATEWARE_EXTRA_S).min(255) as u8;
-        let _ = w.send(proto::tx_limits(WATCHDOG_10MS, max_key, power::raw_for_watts(self.cfg.max_reflected_w / 10f32.powf(self.cal().meter_db / 10.0))));
+        // (a sweep's are its own: the band's time and a second, and its power)
+        let (max_key, max_rev) = match &self.sweep {
+            Some(x) => ((sweep::limit_ms(x.req.freqs.len()) as u32).div_ceil(1_000) + 1, self.cfg.max_reflected_w.min(sweep::TRIP_W)),
+            None => (self.cfg.timeout_s + GATEWARE_EXTRA_S, self.cfg.max_reflected_w),
+        };
+        let _ = w.send(proto::tx_limits(WATCHDOG_10MS, max_key.min(255) as u8, power::raw_for_watts(max_rev / 10f32.powf(self.cal().meter_db / 10.0))));
         let _ = w.send(proto::tx_drive(self.drive4(), self.pa_on()));
         let _ = w.send((0x37, 15));
         let _ = w.send((0x17, 20));
@@ -1254,7 +1343,19 @@ impl State {
     fn write_rx_oc(&mut self) {
         let code = {
             let f = self.rx_freqs.lock();
-            oc::rx_code(self.cfg.filter_board, &self.cfg.oc, self.spec.freq_hz, &f, xvtr(&self.cfg, &self.spec).map(|x| x.rx_oc))
+            // (held for a sweep: the band's own low-pass and nothing else; a sweep's frequencies never move them)
+            let held = self.rx_hold.filter(|h| self.sweep.is_some() || Instant::now() < h.1).map(|h| h.0);
+            match held {
+                Some(hz) => {
+                    let lpf = bands::tx_filter(self.cfg.filter_board, hz).unwrap_or(0);
+                    let own = OcConfig { rx_filter: oc::RxFilter::Manual, rx_hpf: false, rx_lpf: lpf, bands: self.cfg.oc.bands.clone() };
+                    oc::rx_code(self.cfg.filter_board, &own, hz, &f, None)
+                }
+                None => {
+                    let s = self.sweep.as_ref().map_or(&self.spec, |x| &x.saved);
+                    oc::rx_code(self.cfg.filter_board, &self.cfg.oc, s.freq_hz, &f, xvtr(&self.cfg, s).map(|x| x.rx_oc))
+                }
+            }
         };
         // (what the receive filters let through: the board can change with the code the same)
         let pass = oc::rx_passband(self.cfg.filter_board, code);
@@ -1294,6 +1395,10 @@ impl State {
     /// key-up: relays.)
     fn write_io(&mut self) {
         if self.io.lock().is_none() {
+            return;
+        }
+        // (a sweep: its band's first frequency, written before it keys, stays)
+        if self.sweep.is_some() && !matches!(self.phase, Phase::Idle) {
             return;
         }
         let f = self.spec.freq_hz.round().max(0.0) as u64;
@@ -1600,6 +1705,20 @@ impl State {
                 self.phase = Phase::Idle;
                 self.ended("tune off");
             }
+            // (a sweep's: the carrier faded out, what was queued of it dropped)
+            Phase::Over(o) if !o.ending && self.sweep.is_some() => {
+                o.ending = true;
+                if o.t0.is_none() {
+                    o.t0 = Some(Instant::now());
+                }
+                let x = self.sweep.as_mut().unwrap();
+                x.stage = SweepStage::Ending;
+                let on = x.made.saturating_sub(self.iq.len()) > SWEEP_SILENCE;
+                self.iq.clear();
+                for i in 0..dsp::tx::RAMP {
+                    self.iq.push_back(Complex32::new(if on { fade(i, dsp::tx::RAMP) } else { 0.0 }, 0.0));
+                }
+            }
             // (a program's: what it sent goes out, then a 5 ms fade carrying on from its last samples (as they were
             // turning), so it ends smoothly however little was queued; there is no chain to flush)
             Phase::Over(o) if !o.ending && self.ext.is_some() => {
@@ -1665,6 +1784,9 @@ impl State {
     }
 
     fn drive_lin(&self) -> f32 {
+        if let Some(x) = &self.sweep {
+            return 10f32.powf(x.level_db.min(sweep::MAX_DB) / 20.0);
+        }
         10f32.powf((self.spec.drive_db.min(0.0) + self.backoff_db + self.cal().drive_db.min(0.0)) / 20.0)
     }
 
@@ -1878,7 +2000,9 @@ impl State {
         // conjugated, as the radio takes it); what goes out is kept for the learning.
         let drive = scale / 32_767.0;
         // (scaled so the corrected peak is full scale: the amplifier's most, linear; see `full_scale`)
-        let pd = self.pd.table.lock().clone().map(|p| {
+        // (a sweep's carrier goes as it is, and nothing is learnt from it)
+        let sweeping = self.sweep.is_some();
+        let pd = self.pd.table.lock().clone().filter(|_| !sweeping).map(|p| {
             let k = p.full_scale();
             (p, k)
         });
@@ -1903,7 +2027,9 @@ impl State {
                 };
                 let x = z.conj() * drive;
                 let u = pd.as_ref().map_or(x, |(p, k)| p.apply(x * *k));
-                sent.push_back(u);
+                if !sweeping {
+                    sent.push_back(u);
+                }
                 self.sent_now.push(u);
                 let w = u.conj() * 32_767.0;
                 self.pairs.push((w.re.round().clamp(-32_767.0, 32_767.0) as i16, w.im.round().clamp(-32_767.0, 32_767.0) as i16));
@@ -1991,7 +2117,11 @@ impl State {
         } else if !ending && !self.data_keyed() && now.duration_since(self.last_renew) > LEASE {
             self.cut("connection lost (no PTT renewal)");
         } else {
-            let limit = if matches!(self.phase, Phase::Tune(_)) { self.cfg.tune_timeout_s } else { self.cfg.timeout_s };
+            let limit = match &self.sweep {
+                Some(x) => (sweep::limit_ms(x.req.freqs.len()) as u32).div_ceil(1_000),
+                None if matches!(self.phase, Phase::Tune(_)) => self.cfg.tune_timeout_s,
+                None => self.cfg.timeout_s,
+            };
             let left = limit as f32 - now.duration_since(start).as_secs_f32();
             if left <= 0.0 {
                 self.cut(&format!("transmit time-out ({limit} s)"));
@@ -1999,7 +2129,7 @@ impl State {
                 let mut s = self.status.lock();
                 s.timeout_s = limit;
                 let tot = s.warning.as_deref().is_some_and(|w| w.starts_with("time-out in"));
-                if left <= 10.0 {
+                if left <= 10.0 && self.sweep.is_none() {
                     s.warning = Some(format!("time-out in {:.0} s", left.ceil()));
                 } else if tot {
                     s.warning = None;
@@ -2028,6 +2158,16 @@ impl State {
 
     fn ended(&mut self, why: &str) {
         self.last_end = Some(Instant::now());
+        // (a sweep's: how it ended; the spec back once the radio's own sequence is over, see `sweep_step`)
+        let swept = self.sweep.as_mut().map(|x| {
+            let how = x.how.get_or_insert_with(|| sweep::How::Stopped(why.to_string()));
+            x.stage = SweepStage::After(Instant::now() + SWEEP_AFTER);
+            match how {
+                sweep::How::Done => SWEEP_DONE.to_string(),
+                sweep::How::Band(r) | sweep::How::Stopped(r) => r.clone(),
+            }
+        });
+        let why = swept.as_deref().unwrap_or(why);
         if self.cw_trim > 0 {
             self.cw_trim = 0;
             let _ = self.writes.send(proto::tx_drive(self.drive4(), self.pa_on()));
@@ -2095,6 +2235,8 @@ impl State {
         }
         let busy = if !matches!(self.phase, Phase::Idle) {
             Some("the transmitter is in use (PTT, tune, the key or another transmission)")
+        } else if self.sweep.is_some() {
+            Some("an SWR sweep has the transmitter")
         } else if self.data.is_some() {
             Some("a data transmission has the transmitter")
         } else {
@@ -2169,6 +2311,249 @@ impl State {
         if matches!(self.phase, Phase::Over(_)) {
             self.unkey();
         }
+    }
+
+    /// While a sweep has the transmitter: what the operator does stops it (and is done again once it's free), what
+    /// anything else asks waits or is refused. None: dealt with.
+    fn sweep_command(&mut self, c: TxCmd) -> Option<TxCmd> {
+        if self.sweep.is_none() {
+            return Some(c);
+        }
+        match c {
+            TxCmd::SweepStop => self.sweep_stop("stopped"),
+            // (PTT let go too: whatever stops everything on the air says it)
+            TxCmd::Ptt(false) | TxCmd::Tune(false) => self.sweep_stop("stopped"),
+            TxCmd::Ptt(true) | TxCmd::Tune(true) | TxCmd::CwKey { down: true, .. } | TxCmd::CwText(..) | TxCmd::Atu(true) | TxCmd::ExtStop => {
+                self.sweep_stop("the operator (PTT, tune or the key)")
+            }
+            TxCmd::Spec(s) => self.sweep.as_mut().unwrap().saved = s,
+            TxCmd::Config(c) => {
+                *self.config.lock() = c.clone();
+                self.sweep.as_mut().unwrap().cfg = Some(c);
+                self.sweep_stop("the transmitter's settings were changed");
+            }
+            TxCmd::PttAuto(true) => {
+                self.status.lock().reason = Some("PTT refused: an SWR sweep has the transmitter".into());
+                self.notify.notify_waiters();
+            }
+            TxCmd::Sweep(_) | TxCmd::SweepListen(_) | TxCmd::Renew | TxCmd::Ppm(_) | TxCmd::TxLna(_) | TxCmd::Data(_) | TxCmd::DataCancel { .. } | TxCmd::ExtKey(Some(_)) => return Some(c),
+            _ => {}
+        }
+        None
+    }
+
+    /// Sweep a band: checked, then the filters and the radio's limits written; keyed by `sweep_step`.
+    fn sweep_start(&mut self, req: sweep::Req) {
+        let busy = if self.sweep.is_some() {
+            Some("a sweep is running already")
+        } else if !matches!(self.phase, Phase::Idle) || self.ext.is_some() || self.atu.is_some() {
+            Some("the transmitter is in use")
+        } else if self.data.is_some() {
+            Some("a data transmission is due")
+        } else if self.spec.xvtr.is_some() {
+            Some("a transverter is chosen: pick an HF band first")
+        } else if self.rehearse {
+            Some("the transmit audio is being rehearsed")
+        } else if self.temp_s.is_some_and(|t| t >= self.cfg.temp_warn_c) {
+            Some("the PA is too warm")
+        } else if req.freqs.is_empty() || req.freqs.len() > 4 * sweep::MAX_POINTS {
+            Some("nothing to measure")
+        } else {
+            None
+        };
+        let id = req.id;
+        let refuse = |s: &State, how: sweep::How| {
+            tracing::info!("SWR sweep refused: {how:?}");
+            s.sweep_emit(sweep::Event::Ended { id, how, level_db: 0.0 });
+        };
+        if let Some(why) = busy {
+            return refuse(self, sweep::How::Stopped(why.into()));
+        }
+        let saved = self.spec.clone();
+        // (the PA on, as for any over: off, the RF leaves by another port. The amplifier's key held off. The radio's
+        // drive at its lowest, so its power has a ceiling whatever the level.)
+        self.spec = TxSpec {
+            freq_hz: req.freqs[0],
+            params: TxParams::data(TxMode::Usb),
+            drive4: sweep::DRIVE4,
+            drive_db: 0.0,
+            pa: true,
+            loopback: false,
+            ptt_out: false,
+            cw: false,
+            test: None,
+            ..saved.clone()
+        };
+        let freqs = req.freqs.clone();
+        self.sweep = Some(SweepRun {
+            req,
+            saved,
+            cfg: None,
+            stage: SweepStage::Prep(Instant::now() + SWEEP_PREP),
+            level_db: sweep::START_DB,
+            reads: Vec::new(),
+            zero: 0.0,
+            made: 0,
+            levels: 0,
+            over: 0,
+            how: None,
+        });
+        // (every frequency of it, before any: inside the bands, and by one filter)
+        let code = tx_oc(&self.cfg, &self.spec);
+        let bad = self.refusal().or_else(|| {
+            freqs.iter().find_map(|&f| {
+                let s = TxSpec { freq_hz: f, ..self.spec.clone() };
+                if !self.allowed(&s, f - SWEEP_SPAN_HZ, f + SWEEP_SPAN_HZ) {
+                    Some(format!("{:.4} MHz is outside the bands allowed here", f / 1e6))
+                } else if tx_oc(&self.cfg, &s) != code || oc::band_name(f) != oc::band_name(freqs[0]) {
+                    Some("more than one band or filter in one sweep".into())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(r) = bad {
+            let x = self.sweep.take().unwrap();
+            self.spec = x.saved;
+            return refuse(self, sweep::How::Stopped(r));
+        }
+        self.status.lock().sweep = true;
+        self.written_spec = None;
+        self.write_spec();
+        self.write_io();
+        self.write_rx_oc();
+        self.notify.notify_waiters();
+    }
+
+    /// The sweep stopped: faded out if it's on the air.
+    fn sweep_stop(&mut self, why: &str) {
+        let Some(x) = &mut self.sweep else { return };
+        if x.how.is_some() {
+            return;
+        }
+        x.how = Some(sweep::How::Stopped(why.into()));
+        if matches!(self.phase, Phase::Idle) {
+            x.stage = SweepStage::After(Instant::now());
+        } else {
+            self.unkey();
+        }
+    }
+
+    /// Keyed when its filters are set, its carrier kept ahead, and the transmitter's own spec back at its end.
+    fn sweep_step(&mut self, now: Instant) {
+        let Some(x) = &mut self.sweep else { return };
+        match x.stage {
+            SweepStage::Prep(at) if now >= at => {
+                x.stage = SweepStage::Zero(None);
+                let band = x.req.band.clone();
+                self.key(false);
+                if matches!(self.phase, Phase::Over(_)) {
+                    (self.log.rec.mode, self.log.rec.label) = ("VSWR sweep".into(), band);
+                } else {
+                    let why = self.status.lock().reason.clone().unwrap_or_else(|| "refused".into());
+                    self.sweep_stop(&why);
+                }
+            }
+            SweepStage::After(at) if now >= at => {
+                let x = self.sweep.take().unwrap();
+                if let Some(c) = x.cfg {
+                    self.cfg = c;
+                }
+                self.written_spec = None;
+                self.set_spec(x.saved);
+                self.write_rx_oc();
+                self.write_io();
+                self.status.lock().sweep = false;
+                let how = x.how.unwrap_or_else(|| sweep::How::Stopped("stopped".into()));
+                self.sweep_emit(sweep::Event::Ended { id: x.req.id, how, level_db: x.level_db });
+                self.notify.notify_waiters();
+                return;
+            }
+            _ => {}
+        }
+        let (Phase::Over(o), Some(x)) = (&mut self.phase, &mut self.sweep) else { return };
+        if o.ending {
+            return;
+        }
+        if o.t0.is_none() {
+            o.t0 = Some(now + JITTER);
+        }
+        while self.iq.len() < 4_800 {
+            let a = match x.made.checked_sub(SWEEP_SILENCE) {
+                None => 0.0,
+                Some(i) if i < dsp::tx::RAMP => fade(dsp::tx::RAMP - 1 - i, dsp::tx::RAMP),
+                Some(_) => 1.0,
+            };
+            self.iq.push_back(Complex32::new(a, 0.0));
+            x.made += 1;
+        }
+    }
+
+    /// A power reading while the sweep is keyed.
+    fn sweep_read(&mut self, now: Instant, fwd: u16, rev: u16) {
+        let k = 10f32.powf(self.cal().meter_db / 10.0);
+        let Some(x) = &mut self.sweep else { return };
+        match x.stage {
+            SweepStage::Zero(None) => {
+                x.reads = vec![(fwd, rev)];
+                x.stage = SweepStage::Zero(Some(now));
+            }
+            SweepStage::Zero(Some(t)) if now < t + SWEEP_ZERO => x.reads.push((fwd, rev)),
+            SweepStage::Zero(Some(t)) => {
+                x.zero = x.reads.iter().map(|r| r.1 as f32).sum::<f32>() / x.reads.len() as f32;
+                x.reads.clear();
+                // (the carrier is all the way up 75 ms in)
+                x.stage = SweepStage::Level(t + Duration::from_millis(100));
+            }
+            SweepStage::Level(from) if now >= from => {
+                x.reads.push((fwd, rev));
+                if x.reads.len() < 4 {
+                    return;
+                }
+                let m = sweep::measure(0.0, &x.reads, x.zero, 1.0);
+                x.reads.clear();
+                if let Some(l) = sweep::next_level(x.level_db, m.fwd_raw).filter(|_| x.levels < sweep::LEVELS) {
+                    x.levels += 1;
+                    x.level_db = l;
+                    x.stage = SweepStage::Level(now + Duration::from_millis(sweep::LEVEL_SETTLE_MS));
+                } else if m.fwd_raw < sweep::MIN_FWD {
+                    x.how = Some(sweep::How::Band(format!("almost no forward power ({:.0} mW): the filter board or the PA?", m.fwd_w * k * 1e3)));
+                    self.unkey();
+                } else {
+                    x.stage = SweepStage::Point(0, now);
+                }
+            }
+            SweepStage::Point(i, from) if now >= from => {
+                x.reads.push((fwd, rev));
+                if x.reads.len() < sweep::READS {
+                    return;
+                }
+                let point = sweep::measure(x.req.freqs[i], &x.reads, x.zero, k);
+                x.reads.clear();
+                let id = x.req.id;
+                let next = x.req.freqs.get(i + 1).copied();
+                match next {
+                    Some(f) => {
+                        x.stage = SweepStage::Point(i + 1, now + Duration::from_millis(sweep::SETTLE_MS));
+                        self.spec.freq_hz = f;
+                        // (at once, and again by the way that's acknowledged and repeated if it's lost)
+                        let w = (0x33, proto::phase_inc(f, self.ppm));
+                        let _ = self.sender.command(w.0, w.1);
+                        let _ = self.writes.send(w);
+                    }
+                    None => {
+                        x.how = Some(sweep::How::Done);
+                        self.unkey();
+                    }
+                }
+                self.sweep_emit(sweep::Event::Point { id, point });
+            }
+            _ => {}
+        }
+    }
+
+    fn sweep_emit(&self, e: sweep::Event) {
+        self.sweeps.lock().retain(|tx| tx.send(e.clone()).is_ok());
     }
 
     /// A data transmission has the transmitter (keyed for it).
@@ -2282,8 +2667,8 @@ impl State {
             }
             _ => return,
         }
-        if !matches!(self.phase, Phase::Idle) || self.atu.is_some() {
-            return self.data_finish(DataState::Refused, "the transmitter is busy (PTT, tune, CW or the tuner)".into());
+        if !matches!(self.phase, Phase::Idle) || self.atu.is_some() || self.sweep.is_some() {
+            return self.data_finish(DataState::Refused, "the transmitter is busy (PTT, tune, CW, the tuner or an SWR sweep)".into());
         }
         // The transmission's own spec: its carrier, USB, the data chain with its passband; the transmitter's back
         // after it.
@@ -2504,8 +2889,19 @@ impl State {
         } else {
             0.0
         };
+        // A sweep: its power is what keeps it safe, not its SWR (`sweep.rs`): cut if there's more than it ever asks for.
+        if active && let Some(x) = &mut self.sweep {
+            self.backoff_db = 0.0;
+            x.over = if fwd > sweep::MAX_FWD_W { x.over + 1 } else { 0 };
+            if x.over >= 2 {
+                self.latched = Some(format!("SWR sweep: {fwd:.2} W, far more than it asked for"));
+                self.cut(&format!("{fwd:.2} W, far more than a sweep asks for"));
+            } else if h.state == TxState::Keyed && h.burst == self.burst {
+                self.sweep_read(now, h.fwd, h.rev);
+            }
+        }
         // SWR: trip after 50 ms over the limit; back-off between the two limits. Forward power over the limit too.
-        if active {
+        else if active {
             match swr {
                 // (not while a tuner is searching: it passes through high SWR on the way, at the tune level; the back-off
                 // and the gateware's reflected-power trip still act)
@@ -2596,7 +2992,7 @@ impl State {
     }
 
     fn publish(&mut self, now: Instant) {
-        let refused = self.refusal();
+        let refused = if self.sweep.is_some() { Some("an SWR sweep is running".into()) } else { self.refusal() };
         let io = *self.io.lock();
         let xv = xvtr(&self.cfg, &self.spec).map(|x| x.name.clone()).unwrap_or_default();
         let live = self.spectrum.take_live();
@@ -2605,6 +3001,7 @@ impl State {
             s.sent_spectrum = v;
         }
         s.refused = refused;
+        s.sweep = self.sweep.is_some();
         s.io = io;
         s.transverter = xv;
         s.keyed_s = match &self.phase {
@@ -3186,6 +3583,8 @@ mod tests {
         faults: Arc<std::sync::atomic::AtomicU16>,
         /// With an underrun only, it stays keyed (the gateware riding through it).
         rides: Arc<AtomicBool>,
+        /// The power meter: W at the digital full scale, and the SWR of what it's into (None: reads 0).
+        load: Arc<Mutex<Option<(f32, f32)>>>,
         writes: Receiver<Write>,
         gate: Arc<crate::KeyGate>,
     }
@@ -3214,7 +3613,8 @@ mod tests {
         let answering = Arc::new(AtomicBool::new(true));
         let faults: Arc<std::sync::atomic::AtomicU16> = Default::default();
         let rides = Arc::new(AtomicBool::new(false));
-        let (d2, a2, f2, r2) = (dgrams.clone(), answering.clone(), faults.clone(), rides.clone());
+        let load: Arc<Mutex<Option<(f32, f32)>>> = Default::default();
+        let (d2, a2, f2, r2, l2) = (dgrams.clone(), answering.clone(), faults.clone(), rides.clone(), load.clone());
         // The radio's acknowledgement of each "on", 5 ms after the key (as the command thread would get it).
         let g2 = gate.clone();
         std::thread::spawn(move || {
@@ -3238,6 +3638,7 @@ mod tests {
             let mut buf = [0u8; 2048];
             let mut burst = 0u16;
             let mut keyed = false;
+            let mut level = 0f32;
             let mut next = Instant::now();
             loop {
                 let mut got = false;
@@ -3272,6 +3673,7 @@ mod tests {
                                 .collect(),
                         };
                         burst = g.burst;
+                        level = g.peak / 32_767.0;
                         keyed = g.flags & (proto::hlt1::LAST | proto::hlt1::ABORT) == 0;
                         d2.lock().push(g);
                         got = true;
@@ -3280,6 +3682,11 @@ mod tests {
                 if a2.load(Ordering::Relaxed) && (got || Instant::now() >= next) {
                     next = Instant::now() + Duration::from_millis(100);
                     let fl = f2.load(Ordering::SeqCst);
+                    let (fwd, rev) = l2.lock().filter(|_| keyed).map_or((0, 2), |(w, swr)| {
+                        let pf = w * level * level;
+                        let rho = (swr - 1.0) / (swr + 1.0);
+                        (power::raw_for_watts(pf), power::raw_for_watts(pf * rho * rho) + 2)
+                    });
                     let h = Hls1 {
                         seq: 0,
                         burst,
@@ -3290,8 +3697,8 @@ mod tests {
                         tick_now: 0,
                         key_on_tick: 0,
                         key_off_tick: 0,
-                        fwd: 0,
-                        rev: 0,
+                        fwd,
+                        rev,
                         temp: 1_005, // 30 °C
                         current: 0,
                         zero_filled: 0,
@@ -3304,7 +3711,7 @@ mod tests {
                 }
             }
         });
-        Fake { tx, dgrams, answering, faults, rides, writes: wrx, gate }
+        Fake { tx, dgrams, answering, faults, rides, load, writes: wrx, gate }
     }
 
     impl Fake {
@@ -4027,6 +4434,208 @@ mod tests {
         f.tx.cmd.send(TxCmd::CwText("E".into(), 0.0)).unwrap();
         f.renew_for(Duration::from_millis(900));
         assert_eq!(f.dgrams.lock().last().unwrap().format, proto::hlt1::FORMAT_CW, "the session's CW not back");
+        let _ = f.tx.cmd.send(TxCmd::Stop);
+    }
+
+    /// A sweep's events until it ends (the lease renewed meanwhile, unless told not to); what it measured and how it
+    /// ended.
+    fn swept(f: &Fake, rx: &mut tokio::sync::mpsc::UnboundedReceiver<sweep::Event>, renew: bool, mut each: impl FnMut(usize)) -> (Vec<sweep::Point>, sweep::How) {
+        let end = Instant::now() + Duration::from_secs(12);
+        let mut pts = Vec::new();
+        loop {
+            if renew {
+                let _ = f.tx.cmd.send(TxCmd::Renew);
+            }
+            while let Ok(e) = rx.try_recv() {
+                match e {
+                    sweep::Event::Point { point, .. } => {
+                        pts.push(point);
+                        each(pts.len());
+                    }
+                    sweep::Event::Ended { how, .. } => return (pts, how),
+                }
+            }
+            assert!(Instant::now() < end, "no end: {} points, {:?}", pts.len(), f.tx.status.lock().reason);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_swr_sweep_with_a_fake_radio() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let (etx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+        f.tx.sweeps.lock().push(etx);
+        let cfg = TxConfig { filter_board: FilterBoard::N2adr, ..TxConfig::default() };
+        let session = TxSpec { freq_hz: 14.2e6, drive_db: 0.0, drive4: 12, ptt_out: true, ..TxSpec::default() };
+        f.tx.cmd.send(TxCmd::Config(cfg.clone())).unwrap();
+        f.tx.cmd.send(TxCmd::Spec(session.clone())).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let freqs = sweep::plan(&cfg, "40m", 9).unwrap();
+        let req = |freqs: &[f64]| TxCmd::Sweep(sweep::Req { id: 5, band: "40m".into(), freqs: freqs.to_vec() });
+        let last = |w: &[Write], a: u8| w.iter().rev().find(|x| x.0 == a).map(|x| x.1);
+
+        // A 1.5:1 antenna, then one at 10:1, then nothing connected: all of the band measured each time, whatever
+        // the SWR, and the same power sent.
+        for swr in [1.5f32, 10.0, 500.0] {
+            f.writes.try_iter().count();
+            *f.load.lock() = Some((0.45, swr));
+            let first = f.dgrams.lock().len();
+            f.tx.cmd.send(req(&freqs)).unwrap();
+            let (pts, how) = swept(&f, &mut ev, true, |_| {});
+            assert_eq!(how, sweep::How::Done);
+            assert_eq!(pts.iter().map(|p| p.freq_hz).collect::<Vec<_>>(), freqs);
+            for p in &pts {
+                let got = p.swr.unwrap();
+                assert!(if swr > 100.0 { got > 50.0 } else { (got / swr - 1.0).abs() < 0.12 }, "{swr}: {p:?}");
+                assert!((0.045..0.09).contains(&p.fwd_w), "{p:?}");
+                assert_eq!(p.zero_raw, 2.0);
+            }
+            let w: Vec<Write> = f.writes.try_iter().collect();
+            // What the radio was set to before the key: the 40 m low-pass, its lowest drive with the PA on, its
+            // reflected-power trip at a quarter of a watt and a key-down limit of seconds; the amplifier's key held off
+            // for all of it.
+            let key = w.iter().position(|x| x.0 == crate::KEY_ON).expect("keyed");
+            let before = &w[..key];
+            assert_eq!(last(before, 0x35).unwrap() & 0x7f, 0x04);
+            assert_eq!(last(before, 0x09).unwrap(), proto::tx_drive(0, true).1);
+            let lim = last(before, 0x36).unwrap();
+            assert_eq!((lim >> 16) as u16, power::raw_for_watts(0.25));
+            assert!((lim >> 8 & 0xff) <= 5, "{} s", lim >> 8 & 0xff);
+            assert!(f.gate.on.load(Ordering::SeqCst) >> 6 & 1 == 1, "the amplifier keyed");
+            assert_eq!(last(before, 0x33).unwrap(), proto::phase_inc(freqs[0], 0.0));
+            // While it's on the air: only the frequency changes.
+            let off = w.iter().rposition(|x| x.0 == 0x33 && x.1 == proto::phase_inc(freqs[8], 0.0)).unwrap();
+            assert!(w[key + 1..=off].iter().all(|x| x.0 == 0x33), "{:x?}", &w[key + 1..=off]);
+            // The session's own back after it: its filter, drive and limits.
+            let after = &w[off..];
+            assert_eq!(last(after, 0x35).unwrap() & 0x7f, 0x08);
+            assert_eq!(last(after, 0x09).unwrap(), proto::tx_drive(12, true).1);
+            assert_eq!((last(after, 0x36).unwrap() >> 16) as u16, power::raw_for_watts(cfg.max_reflected_w));
+            assert!(!f.tx.status.lock().sweep && !f.tx.status.lock().ptt);
+            // One burst: silence, one steady carrier stepped up in level, and a fade; never near full scale.
+            let g = f.dgrams.lock();
+            let iq: Vec<f32> = g[first..].iter().flat_map(|d| d.iq.iter()).map(|&(i, q)| (i as f32).hypot(q as f32)).collect();
+            assert!(g[first..].iter().all(|d| d.burst == g[first].burst && d.flags & proto::hlt1::ABORT == 0));
+            assert!(iq[..SWEEP_SILENCE].iter().all(|v| *v == 0.0) && iq[SWEEP_SILENCE + 300] > 1_000.0);
+            assert!(iq.iter().all(|v| *v < 32_767.0 * 0.6), "{}", iq.iter().copied().fold(0.0, f32::max));
+            assert!(*iq.last().unwrap() < 400.0);
+        }
+
+        // Far more power than it asked for (its level lost, say): cut, and held until acknowledged.
+        *f.load.lock() = Some((0.45, 1.2));
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        let (pts, how) = swept(&f, &mut ev, true, |n| {
+            if n == 2 {
+                *f.load.lock() = Some((5.0, 1.2));
+            }
+        });
+        assert!(pts.len() <= 3 && matches!(&how, sweep::How::Stopped(r) if r.contains("far more")), "{how:?}");
+        assert!(f.dgrams.lock().last().unwrap().flags & proto::hlt1::ABORT != 0);
+        *f.load.lock() = Some((0.45, 1.2));
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        assert!(matches!(swept(&f, &mut ev, true, |_| {}), (_, sweep::How::Stopped(r)) if r.contains("acknowledge")));
+        f.tx.cmd.send(TxCmd::Clear).unwrap();
+
+        // The page gone (no renewals): cut by the lease.
+        let t0 = Instant::now();
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        let (pts, how) = swept(&f, &mut ev, false, |_| {});
+        assert!(pts.len() < freqs.len() && matches!(&how, sweep::How::Stopped(r) if r.contains("connection lost")), "{how:?}");
+        assert!(t0.elapsed() < Duration::from_millis(1_300));
+
+        // The radio silent, and the radio's own trip: cut.
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        let (_, how) = swept(&f, &mut ev, true, |n| if n == 1 { f.answering.store(false, Ordering::SeqCst) });
+        f.answering.store(true, Ordering::SeqCst);
+        assert!(matches!(&how, sweep::How::Stopped(r) if r.contains("no status")), "{how:?}");
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        let (_, how) = swept(&f, &mut ev, true, |n| if n == 1 { f.faults.store(1 << 7, Ordering::SeqCst) });
+        f.faults.store(0, Ordering::SeqCst);
+        assert!(matches!(&how, sweep::How::Stopped(r) if r.contains("radio:")), "{how:?}");
+
+        // The operator's PTT stops it, and doesn't key; a program's is refused; the Stop button stops it.
+        for (c, said) in [(TxCmd::Ptt(true), "operator"), (TxCmd::SweepStop, "stopped"), (TxCmd::Ptt(false), "stopped")] {
+            let mut c = Some(c);
+            f.tx.cmd.send(req(&freqs)).unwrap();
+            let (pts, how) = swept(&f, &mut ev, true, |n| {
+                if n == 1 {
+                    f.tx.cmd.send(TxCmd::PttAuto(true)).unwrap();
+                } else if n == 3
+                    && let Some(c) = c.take()
+                {
+                    f.tx.cmd.send(c).unwrap();
+                }
+            });
+            assert!((3..=4).contains(&pts.len()) && matches!(&how, sweep::How::Stopped(r) if r.contains(said)), "{}: {how:?}", pts.len());
+            assert!(!f.tx.status.lock().ptt);
+            let g = f.dgrams.lock();
+            assert!(g.last().unwrap().flags & proto::hlt1::LAST != 0, "cut, not faded");
+        }
+
+        // Stopped before it keyed: never keyed.
+        let n = f.dgrams.lock().len();
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        f.tx.cmd.send(TxCmd::SweepStop).unwrap();
+        assert!(matches!(swept(&f, &mut ev, true, |_| {}), (p, sweep::How::Stopped(_)) if p.is_empty()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(f.dgrams.lock().len(), n);
+
+        // No power comes out: this band can't be, and it says what to look at.
+        *f.load.lock() = Some((0.002, 1.0));
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        assert!(matches!(swept(&f, &mut ev, true, |_| {}), (p, sweep::How::Band(r)) if p.is_empty() && r.contains("filter board")));
+        *f.load.lock() = Some((0.45, 1.2));
+
+        // Refused: out of the bands (any one of its frequencies), two bands at once, while something has the
+        // transmitter or is due, a transverter chosen.
+        for (bad, said) in [(vec![7.1e6, 7.2e6], "outside the bands"), (vec![7.1e6, 14.1e6], "more than one"), (vec![], "nothing")] {
+            f.tx.cmd.send(req(&bad)).unwrap();
+            let (p, how) = swept(&f, &mut ev, true, |_| {});
+            assert!(p.is_empty() && matches!(&how, sweep::How::Stopped(r) if r.contains(said)), "{how:?}");
+        }
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        assert!(matches!(swept(&f, &mut ev, true, |_| {}), (_, sweep::How::Stopped(r)) if r.contains("in use")));
+        assert!(f.tx.status.lock().ptt, "the operator's over ended");
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        until(&f, "let go", |s| !s.ptt);
+        assert_eq!(f.tx.status.lock().on_air.as_ref().unwrap().freq_hz, 14.2e6, "the session's own frequency");
+        std::thread::sleep(Duration::from_millis(150));
+        f.tx.cmd.send(TxCmd::Data(data_req(9, tone(0.5), Instant::now() + Duration::from_secs(5)))).unwrap();
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        assert!(matches!(swept(&f, &mut ev, true, |_| {}), (_, sweep::How::Stopped(r)) if r.contains("data transmission")));
+        f.tx.cmd.send(TxCmd::DataCancel { id: 9, now: true }).unwrap();
+        // (and a data transmission that falls due during a sweep is refused, the sweep going on)
+        let mut dev = events(&f);
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        let (_, how) = swept(&f, &mut ev, true, |n| if n == 1 { f.tx.cmd.send(TxCmd::Data(data_req(10, tone(0.5), Instant::now()))).unwrap() });
+        assert_eq!(how, sweep::How::Done);
+        wait_for(&mut dev, 10, DataState::Refused, 1.0);
+
+        // The receive filters: the band's own low-pass and no high-pass while held, a sweep's frequencies never
+        // moving them; as they were after.
+        f.writes.try_iter().count();
+        f.tx.cmd.send(TxCmd::SweepListen(Some(7.1e6))).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(last(&f.writes.try_iter().collect::<Vec<_>>(), 0x00), Some(0x04 << 17));
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        swept(&f, &mut ev, true, |_| {});
+        assert_eq!(last(&f.writes.try_iter().collect::<Vec<_>>(), 0x00), None, "the relays moved during a sweep");
+        f.tx.cmd.send(TxCmd::SweepListen(None)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(last(&f.writes.try_iter().collect::<Vec<_>>(), 0x00), Some(0x48 << 17));
+        // (without it, a sweep of another band leaves them where they are)
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        swept(&f, &mut ev, true, |_| {});
+        assert_eq!(last(&f.writes.try_iter().collect::<Vec<_>>(), 0x00), None);
+
+        // Settings changed during one: it stops, and they're in force after.
+        f.tx.cmd.send(req(&freqs)).unwrap();
+        let (_, how) = swept(&f, &mut ev, true, |n| if n == 1 { f.tx.cmd.send(TxCmd::Config(TxConfig { max_power_w: 3.0, ..cfg.clone() })).unwrap() });
+        assert!(matches!(how, sweep::How::Stopped(r) if r.contains("settings")));
         let _ = f.tx.cmd.send(TxCmd::Stop);
     }
 }

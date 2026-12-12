@@ -12,6 +12,7 @@ pub mod bands;
 pub mod oc;
 pub mod ioboard;
 pub mod tx;
+pub mod sweep;
 pub mod estop;
 pub mod receivers;
 pub mod skim;

@@ -9,6 +9,7 @@ mod scp;
 mod upload;
 mod qrz;
 mod spots;
+mod sweep;
 mod tci;
 mod transcripts;
 mod kenwood;
@@ -282,6 +283,8 @@ async fn main() -> anyhow_free::Result {
         .route("/api/whisper/model/{sha}", get(whisper::api::model))
         .route("/api/transcripts", get(transcripts::list).post(transcripts::create).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
         .route("/api/transcripts/{id}", get(transcripts::get).put(transcripts::update).delete(transcripts::delete).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
+        .route("/api/sweeps", get(sweep::api::list))
+        .route("/api/sweeps/{id}", get(sweep::api::get).patch(sweep::api::name).delete(sweep::api::delete))
         .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
         .route("/api/qrz/test", post(qrz::api::test))
         .route("/api/qrz/lookup", get(qrz::api::lookup))

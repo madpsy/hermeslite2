@@ -72,6 +72,8 @@ interface Row {
   /** The scale: fixed bounds, or from the data with a floor/ceiling. */
   min?: number;
   max?: number;
+  /** The most the scale goes to: above it, drawn along the top (an open's VSWR). */
+  cap?: number;
   /** A reference line (VSWR 2: where the back-off starts). */
   ref?: { v: number; label: string };
   digits: number;
@@ -89,7 +91,7 @@ const ROWS: Row[] = [
     min: 0,
     digits: 2,
   },
-  { title: 'VSWR', unit: '', series: [{ key: 'sSwr', label: 'VSWR' }], min: 1, ref: { v: 2, label: 'back-off' }, digits: 2 },
+  { title: 'VSWR', unit: '', series: [{ key: 'sSwr', label: 'VSWR' }], min: 1, cap: 20, ref: { v: 2, label: 'back-off' }, digits: 2 },
   {
     title: 'Audio',
     unit: 'dBFS',
@@ -141,6 +143,7 @@ export function StepCharts({ over, rowH = ROW_H, only }: { over: TxOver; rowH?: 
         let lo = Math.min(...vals);
         let hi = Math.max(...vals);
         if (r.ref) hi = Math.max(hi, r.ref.v * 1.05);
+        if (r.cap) hi = Math.min(hi, r.cap);
         if (!(hi - lo > 1e-6)) {
           const d = Math.max(Math.abs(hi) * 0.1, r.digits ? 0.5 : 1);
           lo -= d;

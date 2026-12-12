@@ -11,6 +11,7 @@ pub mod adif;
 mod config;
 pub mod db;
 pub mod logbook;
+pub mod sweeps;
 pub mod transcripts;
 pub mod upload;
 pub mod visits;
@@ -143,7 +144,7 @@ pub trait Quiet {
 impl Quiet for Engine {
     fn unkey(&self) {
         use engine::TxCmd;
-        for c in [TxCmd::Ptt(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
+        for c in [TxCmd::SweepStop, TxCmd::Ptt(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
             let _ = self.tx.cmd.send(c);
         }
     }

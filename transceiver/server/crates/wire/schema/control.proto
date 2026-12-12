@@ -70,6 +70,10 @@ message ClientMessage {
     // A decoder's cycle, for PSK Reporter and WSPRnet (as the session's settings say, from its station).
     DigiSpots digi_spots = 129;
     SkimSet skim_set = 130;
+    // SWR sweeps (/ws/tx): what each band takes, start, stop.
+    SweepPlanGet sweep_plan_get = 131;
+    SweepStart sweep_start = 132;
+    SweepStop sweep_stop = 133;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -113,6 +117,8 @@ message ServerMessage {
     TxHostMicState tx_host_mic_state = 127;
     SkimState skim_state = 130;
     HostStats host_stats = 131;
+    SweepState sweep_state = 132;
+    SweepPlan sweep_plan = 133;
     PsState ps_state = 200;
   }
 }
@@ -1227,6 +1233,55 @@ message IoBoard { uint32 version = 1; string firmware = 2; uint32 inputs = 3; ui
 // Tune the antenna tuner (the I/O board's if fitted, else an AH-4 on the ATU port): the carrier at the tune
 // power while the tuner asks for it; off stops it.
 message AtuTune { bool on = 1; }
+
+// An SWR sweep: a steady carrier of about 50 mW stepped across each band asked for, the forward and reflected power
+// read at each frequency. The page renews the lease (TxRenew) while it runs. `points`: 0 for the usual.
+message SweepPlanGet { uint32 points = 1; }
+message SweepPlan {
+  repeated SweepBandPlan bands = 1;      // every band, lowest first
+  uint32 points = 2;
+  string refused = 3;                    // why none can be (a receive-only radio); empty otherwise
+  bool filters = 4;                      // a filter board is fitted
+}
+message SweepBandPlan {
+  string band = 1;                       // "40m"
+  uint32 points = 2;
+  float seconds = 3;                     // on the air, about
+  string refused = 4;                    // why this one can't be; empty otherwise
+  double lo_hz = 5;                      // where transmitting is allowed in it, first to last
+  double hi_hz = 6;
+}
+message SweepStart { uint32 id = 1; repeated string bands = 2; uint32 points = 3; }
+message SweepStop {}
+// A frequency: the powers (W), the SWR worked out from them (absent: too little power to say), the meter's counts
+// (the reflected one's zero taken off).
+message SweepPoint {
+  double freq_hz = 1;
+  float fwd_w = 2;
+  float rev_w = 3;
+  optional float swr = 4;
+  float fwd_raw = 5;
+  float rev_raw = 6;
+  float zero_raw = 7;
+}
+message SweepBand {
+  string band = 1;
+  double lo_hz = 2;
+  double hi_hz = 3;
+  uint32 planned = 4;
+  bool done = 5;
+  string note = 6;
+  repeated SweepPoint points = 7;
+  repeated double parts = 8;             // where in it transmitting is allowed: from, to, from, to, ... (Hz)
+}
+message SweepState {
+  uint32 id = 1;
+  string state = 2;                      // listening, measuring; done, stopped, refused
+  string band = 3;
+  SweepBand update = 4;                  // that band so far, whole
+  string reason = 5;
+  int64 saved = 6;                       // at its end: its id among those kept (0: nothing measured)
+}
 
 // The TX monitor: the processed transmit audio (before PureSignal) as 0x22 frames on /ws/tx, while transmitting
 // or rehearsing; rehearse runs the mic (or the test signal) through the chain without keying the radio.

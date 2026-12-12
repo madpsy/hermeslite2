@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TxHistoryPage, TxOver, TxStatus } from '../wire/gen/control_pb';
 import * as L from '../engine/txlog';
 import { useTxLog } from '../engine/txlog';
+import { swrText } from '../engine/swr';
 import { SpectrumChart, StepCharts } from './TxCharts';
 
 const PANEL_ROWS = ['Power', 'VSWR'];
@@ -80,7 +81,7 @@ export function TxSummary({ st, keyed }: { st: TxStatus | null; keyed: boolean }
           </div>
           <div className="txl-tiles">
             <Tile label="Forward" value={num(st.fwdW, 2)} unit="W" />
-            <Tile label="VSWR" value={st.swr !== undefined ? num(st.swr, 2) : '—'} tone={st.swr !== undefined ? swrTone(st.swr) : undefined} />
+            <Tile label="VSWR" value={st.swr !== undefined ? swrText(st.swr) : '—'} tone={st.swr !== undefined ? swrTone(st.swr) : undefined} />
             <Tile label="ALC" value={dbOrNone(st.alcDb)} unit={st.alcDb < -0.05 ? 'dB' : undefined} />
             <Tile label="Output" value={num(st.outDbfs, 1)} unit="dBFS" />
           </div>
@@ -102,7 +103,7 @@ export function TxSummary({ st, keyed }: { st: TxStatus | null; keyed: boolean }
           <div className="txl-tiles">
             <Tile label="Peak" value={num(last.peakW, 2)} unit="W" />
             <Tile label="Average" value={num(last.avgW, 2)} unit="W" />
-            <Tile label="VSWR max" value={last.swrMax > 0 ? num(last.swrMax, 2) : '—'} tone={swrTone(last.swrMax)} />
+            <Tile label="VSWR max" value={last.swrMax > 0 ? swrText(last.swrMax) : '—'} tone={swrTone(last.swrMax)} />
             <Tile label="ALC" value={dbOrNone(last.alcDb)} unit={last.alcDb < -0.05 ? 'dB' : undefined} />
           </div>
           {last.sFwdW.length > 0 && <StepCharts over={last} rowH={44} only={PANEL_ROWS} />}
@@ -127,7 +128,7 @@ export function TxSummary({ st, keyed }: { st: TxStatus | null; keyed: boolean }
                   <span className="f">{(o.freqHz / 1e6).toFixed(3)}</span>
                   <span className="d">{L.duration(o.durationS)}</span>
                   <span className="w">{num(o.peakW, 1)} W</span>
-                  <span className={`s ${swrTone(o.swrMax) ?? ''}`}>{o.swrMax > 0 ? o.swrMax.toFixed(1) : '—'}</span>
+                  <span className={`s ${swrTone(o.swrMax) ?? ''}`}>{o.swrMax > 0 ? (o.swrMax < 10 ? o.swrMax.toFixed(1) : swrText(o.swrMax)) : '—'}</span>
                 </button>
               </li>
             ))}
@@ -367,7 +368,7 @@ function History() {
                 </div>
                 <div className={swrTone(page.swrMax) ?? ''}>
                   <span>Worst VSWR</span>
-                  <b>{page.swrMax > 0 ? page.swrMax.toFixed(2) : '—'}</b>
+                  <b>{page.swrMax > 0 ? swrText(page.swrMax) : '—'}</b>
                 </div>
               </div>
             )}
@@ -407,7 +408,7 @@ function History() {
                       <td className="r mono">{L.duration(o.durationS)}</td>
                       <td className="r mono">{o.peakW.toFixed(2)}</td>
                       <td className="r mono">{o.avgW.toFixed(2)}</td>
-                      <td className={`r mono ${swrTone(o.swrMax) ?? ''}`}>{o.swrMax > 0 ? o.swrMax.toFixed(2) : '—'}</td>
+                      <td className={`r mono ${swrTone(o.swrMax) ?? ''}`}>{o.swrMax > 0 ? swrText(o.swrMax) : '—'}</td>
                       <td className="mono">{o.call || '—'}</td>
                       <td title={`${o.radioAddress} · ${o.radio}`}>{o.radioName || o.radioAddress}</td>
                       <td className="wide">
@@ -540,8 +541,8 @@ function Detail({ id, ids, onDeleted }: { id: bigint; ids: bigint[]; onDeleted: 
             <Tile label="Peak power" value={num(o.peakW, 2)} unit="W" />
             <Tile label="Average power" value={num(o.avgW, 2)} unit="W" />
             <Tile label="Reflected" value={num(o.revW, 2)} unit="W" />
-            <Tile label="VSWR max" value={o.swrMax > 0 ? num(o.swrMax, 2) : '—'} tone={swrTone(o.swrMax)} />
-            <Tile label="VSWR average" value={o.swrAvg > 0 ? num(o.swrAvg, 2) : '—'} tone={swrTone(o.swrAvg)} />
+            <Tile label="VSWR max" value={o.swrMax > 0 ? swrText(o.swrMax) : '—'} tone={swrTone(o.swrMax)} />
+            <Tile label="VSWR average" value={o.swrAvg > 0 ? swrText(o.swrAvg) : '—'} tone={swrTone(o.swrAvg)} />
             <Tile label="Back-off" value={dbOrNone(o.backoffDb)} unit={o.backoffDb < -0.05 ? 'dB' : undefined} tone={o.backoffDb < -0.05 ? 'warn' : undefined} />
             <Tile label="PA temperature" value={num(o.tempC, 0)} unit="°C" tone={o.tempC >= 55 ? 'bad' : o.tempC >= 48 ? 'warn' : undefined} />
             <Tile label="PA current" value={num(o.currentA, 2)} unit="A" />

@@ -28,6 +28,11 @@ in.
 - **PureSignal:** the amplifier's output measured from the radio's own feedback (spectrum, IMD), and corrected:
   adaptive predistortion learnt from that feedback, with its AM/AM and AM/PM curves shown. On an HL2 into a dummy
   load, a two-tone's third-order products fell from −32 to −59 dBc.
+- **VSWR sweep** (TX options): the antenna's SWR across whole bands, a chart for each. A steady tone of about 50 mW is
+  stepped across the band (31 frequencies, or 101), the filters set for it and an amplifier's PTT held off, keeping off
+  signals heard there first: about 3 seconds a band. Each chart marks the lowest and the highest SWR and where the band
+  is usable (3:1, or the limit you set), with the band plan along it; every point has its forward and reflected power.
+  Sweeps are kept, compared, and saved as pictures or CSV.
 - **The server computer at a glance:** its processor, memory, network, load and disk in the bottom bar, amber or red near
   a limit, and graphs of each over 5 minutes, an hour or a day on hovering (Linux, macOS and Windows).
 - **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read

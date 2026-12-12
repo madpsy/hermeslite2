@@ -25,7 +25,11 @@ const CURVE: [(f32, f32); 15] = [
 
 /// Watts from a raw forward or reflected reading.
 pub fn watts(raw: u16) -> f32 {
-    let c = raw as f32;
+    watts_at(raw as f32)
+}
+
+/// The same, from an average of readings.
+pub fn watts_at(c: f32) -> f32 {
     if c <= 0.0 {
         return 0.0;
     }
@@ -58,10 +62,14 @@ pub fn swr(fwd: u16, rev: u16) -> Option<f32> {
     if fwd < MIN_FORWARD_FOR_SWR {
         return None;
     }
-    let vf = watts(fwd).sqrt();
-    let vr = watts(rev).sqrt().min(vf * 0.999);
-    let rho = vr / vf;
-    Some((1.0 + rho) / (1.0 - rho))
+    Some(swr_of(watts(fwd), watts(rev)))
+}
+
+/// SWR from forward and reflected power (as much back as went out, or more: 2000, not infinity).
+pub fn swr_of(fwd_w: f32, rev_w: f32) -> f32 {
+    let vf = fwd_w.max(f32::MIN_POSITIVE).sqrt();
+    let rho = rev_w.max(0.0).sqrt().min(vf * 0.999) / vf;
+    (1.0 + rho) / (1.0 - rho)
 }
 
 /// PA current, amps: the sense resistor's amplifier as in the HL2's own firmware notes

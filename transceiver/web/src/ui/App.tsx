@@ -22,6 +22,7 @@ import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import { ControllersDialog } from './Controllers';
 import { RecordingsDialog } from './Recordings';
+import { SwrSweepWindow } from './SwrSweep';
 import { TxHistoryWindow } from './TxLog';
 import * as ctlctl from './ctlctl';
 import type { PeakMode } from '../engine/peakhold';
@@ -1476,6 +1477,7 @@ export function App() {
         <RecordingsDialog />
         {transcriptsOpen && <TranscriptsDialog onClose={() => useStore.setState({ transcriptsOpen: false })} />}
         <TxHistoryWindow />
+        <SwrSweepWindow />
       </main>
       </div>
       {!phone && <DockSide side="right" />}

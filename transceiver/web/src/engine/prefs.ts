@@ -73,6 +73,9 @@ export const PREFS = {
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
   // The meter panel's needle meter: peak hold, speed, face, what it reads on transmit, the VFO's bar kept
   smeter: p<MeterOpts>('hl2trx.smeter', METER_DEFAULTS, cleanOpts, { peak: false, speed: 'slow', face: 'lamp', tx: 'swr', vfoBar: false }),
+  // The SWR sweep: the SWR that counts as usable, and more points a band
+  swrMax: p('hl2trx.swrMax', 3, num(1.1, 10), 2.2),
+  swrFine: p('hl2trx.swrFine', false, bool, true),
   catOn: p('hl2trx.cat', false, bool, true),
   xvtr: p('hl2trx.xvtr', '', str, '2m'),
   lastRadio: p('hl2trx.lastRadio', '', str, '00:1c:c0:a2:3f:15'),

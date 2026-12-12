@@ -1,3 +1,4 @@
+import { swrText } from '../engine/swr';
 import { useRef } from 'react';
 import type { TxStatus } from '../wire/gen/control_pb';
 import { ampOut, PeakHold, powerScale, SWR_FULL, swrPos } from '../engine/meters';
@@ -122,7 +123,7 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
           aria-valuenow={Math.round(fwd * 100) / 100}
           aria-valuemin={0}
           aria-valuemax={ps.full}
-          aria-valuetext={`${fmtW(fwd)} W, SWR ${swr !== undefined ? swr.toFixed(2) : 'none'}`}
+          aria-valuetext={`${fmtW(fwd)} W, SWR ${swr !== undefined ? swrText(swr) : 'none'}`}
           tabIndex={0}
           onClick={toggleMeterStyle}
           onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleMeterStyle())}
@@ -131,7 +132,7 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
           <CrossNeedle fwd={fwd} rev={rev} full={ps.full} ticks={ps.ticks} keyed={keyed} />
           <span className="mtr-cn-read">
             <span className="mtr-l">PWR</span> <span className="mtr-v">{`${fmtW(fwd)} W`}</span> <span className="mtr-l">SWR</span>{' '}
-            <span className="mtr-v">{swr !== undefined ? `${swr.toFixed(2)}:1` : '—'}</span>
+            <span className="mtr-v">{swr !== undefined ? `${swrText(swr)}:1` : '—'}</span>
           </span>
         </div>
       )}
@@ -154,13 +155,13 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
         label="SWR"
         pos={sPos}
         peak={peak('swr', sPos)}
-        text={swr !== undefined ? `${swr.toFixed(2)}:1` : '—'}
+        text={swr !== undefined ? `${swrText(swr)}:1` : '—'}
         ticks={[1, 1.5, 2, 3, SWR_FULL].map((v) => ({ at: swrPos(v), label: String(v) }))}
         zones={[
           { from: swrPos(bo), to: swrPos(trip), level: 'warn' },
           { from: swrPos(trip), to: 1, level: 'alarm' },
         ]}
-        title={`SWR ${swr !== undefined ? swr.toFixed(2) : '—'}, reflected ${fmtW(rev)} W. Power backs off above ${bo}:1 and TX stops at ${trip}:1`}
+        title={`SWR ${swr !== undefined ? swrText(swr) : '—'}, reflected ${fmtW(rev)} W. Power backs off above ${bo}:1 and TX stops at ${trip}:1`}
         live={keyed}
       />
         </>

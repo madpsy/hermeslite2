@@ -2,6 +2,7 @@ import { SET_PASSWORD } from './access';
 import { winOf } from './winof';
 import * as datatx from '../engine/datatx';
 import { setTxNow } from '../engine/smeter';
+import * as swr from '../engine/swr';
 import * as txlog from '../engine/txlog';
 import { TxSummary } from './TxLog';
 import { DeviceSelect } from './Devices';
@@ -555,6 +556,8 @@ function TransmitPanelInner() {
       onChecked: (c) => datatx.receivedCheck(c),
       onOver: (o, req) => txlog.receivedOver(o, req),
       onHistory: (p, req) => txlog.receivedPage(p, req),
+      onSweepPlan: swr.receivedPlan,
+      onSweep: swr.receivedState,
       onStatus: (s, req) => {
         datatx.setEncoders(s.encoders);
         // (the restore's reply: from here on, what the server reports is what's kept)
@@ -576,6 +579,7 @@ function TransmitPanelInner() {
         if (c) tx.current?.mic.resendHost();
         datatx.attach(c ? (m) => sock.send(m as never) : null);
         txlog.attach(c ? (m) => sock.send(m as never) : null);
+        swr.attach(c ? (m) => sock.send(m as never) : null);
         if (!c) dropRef.current();
         lastFam.current = ''; // (a new connection starts from the server's defaults: send everything again)
         sentKey.current = 'off';
@@ -637,6 +641,7 @@ function TransmitPanelInner() {
       mon.stop();
       datatx.attach(null);
       txlog.attach(null);
+      swr.attach(null);
       sock.close();
       setTxNow(null);
     };
@@ -741,6 +746,9 @@ function TransmitPanelInner() {
   // PTT and its lease: on/off on change, renewals every 100 ms only while the page is visible and drawing, in the main
   // window or any of its own (also while the server runs an ATU tune: its carrier is under the same lease).
   const atuBusy = !!status?.atuBusy;
+  // (an SWR sweep's too)
+  const sweeping = swr.useSwr((s) => swr.running(s.phase));
+  useEffect(() => swr.useSwr.setState({ hz: txFreq === undefined ? null : Number(txFreq) / 1000 }), [txFreq]);
   useEffect(() => {
     const t = tx.current;
     if (!t) return;
@@ -753,11 +761,11 @@ function TransmitPanelInner() {
     }
     // (the voice keyer's or a recording's frames go in place of the mic's)
     t.mic.sending = (want === 'on' && !tones && !vkKeyed && !airKeyed) || (rehearse && !rehTone && want === 'off');
-    if (want === 'off' && !cwLive && !atuBusy) return;
+    if (want === 'off' && !cwLive && !atuBusy && !sweeping) return;
     return ticker.every(100, () => {
       if (windows.alive()) t.sock.send({ case: 'txRenew', value: {} } as never);
     });
-  }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, airKeyed, atuBusy, mox, hold]);
+  }, [keying, tune, tones, cwLive, rehearse, rehTone, vkKeyed, airKeyed, atuBusy, sweeping, mox, hold]);
 
   // The PureSignal measurement (again on every new connection).
   useEffect(() => {
@@ -1684,6 +1692,9 @@ function TransmitPanelInner() {
         Audio…
       </button>
       <Toggle on={psOpen} label="PureSignal…" title="What leaves the radio: its spectrum and two-tone IMD, measured during transmit" onChange={setPsOpen} />
+      <button className={`btn ${sweeping ? 'on' : ''}`} onClick={() => swr.useSwr.setState({ open: true })} title="Measure the antenna's SWR across whole bands, at about 50 mW, and chart it">
+        VSWR sweep…
+      </button>
       <Toggle
         on={monOn}
         label="Monitor"

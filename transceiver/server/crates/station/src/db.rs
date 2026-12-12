@@ -154,6 +154,10 @@ impl Db {
                  saved_ms INTEGER NOT NULL, count INTEGER NOT NULL, tx_count INTEGER NOT NULL,
                  text TEXT NOT NULL, data TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS transcripts_time ON transcripts (from_ms);
+             CREATE TABLE IF NOT EXISTS swr_sweeps (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, mac TEXT NOT NULL, radio TEXT NOT NULL,
+                 antenna TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', best TEXT NOT NULL, data TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS swr_sweeps_mac ON swr_sweeps (mac, at_ms);
              CREATE INDEX IF NOT EXISTS log_uploads_due ON log_uploads (failed, due_ms);",
         )
         .map_err(|e| e.to_string())?;
