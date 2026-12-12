@@ -194,9 +194,9 @@ async fn main() -> anyhow_free::Result {
     };
     if !args.listen.ip().is_loopback() || https.is_some_and(|a| !a.ip().is_loopback()) {
         if access.has_token() {
-            tracing::info!("remote access: sign in with the token");
+            tracing::info!("remote access: other computers sign in with the password");
         } else {
-            tracing::warn!("listening beyond localhost without a token: remote clients may listen, not transmit (set a password in Radios → Remote access)");
+            tracing::warn!("no password is set: other computers may listen, not transmit (to set one, open the page on this computer, click the radio's name at the top left, then Remote access)");
         }
     }
     let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };

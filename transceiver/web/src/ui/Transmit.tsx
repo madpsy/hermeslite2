@@ -1,3 +1,4 @@
+import { SET_PASSWORD } from './access';
 import { winOf } from './winof';
 import * as datatx from '../engine/datatx';
 import { setTxNow } from '../engine/smeter';
@@ -226,7 +227,7 @@ export function TransmitPanel() {
       <InPanel id="key">
         <section className="txpanel txlocked" aria-label="Transmit">
           <span className="st-l">Transmit</span>
-          <span className="st-v dim">This server lets remote clients listen only: transmitting needs a token set on the server.</span>
+          <span className="st-v dim">You can only listen from this computer: the server has no password set. {SET_PASSWORD}</span>
         </section>
       </InPanel>
     );

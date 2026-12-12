@@ -141,7 +141,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
         }}
       >
         <h1>Sign in</h1>
-        <p>You are connecting from another computer. Enter the password set on the server (Radios → Remote access).</p>
+        <p>You are connecting from another computer. Enter the password set on the server’s own computer (in its page there: click the radio’s name at the top left, then Remote access).</p>
         <input type="password" autoComplete="current-password" autoFocus aria-label="Password" value={token} onChange={(e) => setToken(e.target.value)} />
         {error && (
           <p className="warn-text" role="alert">

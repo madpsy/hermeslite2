@@ -4,6 +4,7 @@ import { Gateware } from './Gateware';
 import * as FW from '../engine/firmware';
 import { StationChip } from './Station';
 import { notify, useStore } from '../store';
+import { SET_PASSWORD } from './access';
 import * as cal from '../engine/calib';
 import * as vfo from '../engine/vfo';
 import * as oc from '../engine/oc';
@@ -794,8 +795,8 @@ function AddRadio() {
   );
 }
 
-/** The password remote browsers sign in with: set from this machine only. */
-function RemoteAccess() {
+/** The password remote browsers sign in with: set from the server's own machine only; another is told how. */
+function RemoteAccess({ listen }: { listen: boolean }) {
   const send = useStore((s) => s.send);
   const [pw, setPw] = useState<{ set: boolean; fixed: boolean } | null>(null);
   const [next, setNext] = useState('');
@@ -806,7 +807,15 @@ function RemoteAccess() {
       .then((i) => setPw(i.password ?? null))
       .catch(() => setPw(null));
   useEffect(() => void ask(), []);
-  if (!pw) return null;
+  if (!pw)
+    return !listen ? null : (
+      <section className="picker-section">
+        <h3>
+          Remote access <span className="dim">listening only</span>
+        </h3>
+        <p>The server has no password set, so other computers, this one among them, may listen but never transmit. {SET_PASSWORD}</p>
+      </section>
+    );
   const put = (token: string) => {
     send({ case: 'accessTokenSet', value: { token } } as never);
     setNext('');
@@ -1055,7 +1064,7 @@ export function RadioPicker() {
                 ))}
               </section>
             )}
-            {auth === 'local' && <RemoteAccess />}
+            {(auth === 'local' || auth === 'listen') && <RemoteAccess listen={auth === 'listen'} />}
             <QrzAccount />
           </div>
         )}
@@ -1074,7 +1083,7 @@ export function RadioChip() {
   const r = radios.find((x) => x.radioId === bound);
   return (
     <div className="radio-group">
-      <button className="radio-chip" onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
+      <button className="radio-chip" title="Radios: choose one, its settings, and the password for other computers (Remote access)" onClick={() => set({ pickerOpen: true })} aria-haspopup="dialog">
         <span className={`dot ${connected && status?.streaming ? 'on' : ''}`} aria-hidden />
         <span className="top-name">{r?.name ?? 'No radio'}</span>
         {r && (
