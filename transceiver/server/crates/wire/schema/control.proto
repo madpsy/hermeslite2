@@ -1050,6 +1050,15 @@ message TxStatus {
   float sent_spectrum_hz = 53;
   string ext = 54;                       // a program (HPSDR) has the transmitter: which, or "" while none does
   double on_air_hz = 55;                 // keyed: the over's carrier (a data or a program's may not be this page's)
+  // What the expander, the de-esser (its "s" band) and the compressor hold against their thresholds, dBFS (−120 off)
+  float expander_dbfs = 56;
+  float deesser_dbfs = 57;
+  float compressor_dbfs = 58;
+  float out_avg_dbfs = 59;               // the output's average power (the peak: out_dbfs)
+  float modulation = 60;                 // AM, FM: the audio's peak into the modulator, 0..1
+  // The CFC's gain at each frequency now (the post-EQ apart): one byte a point, (dB + 24) × 4, evenly in log
+  // frequency from 50 Hz to 10 kHz; empty while it's off
+  bytes cfc_gains = 61;
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.

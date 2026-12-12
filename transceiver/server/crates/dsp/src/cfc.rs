@@ -21,6 +21,11 @@ const HOP: usize = N / 4;
 /// A bin's ceiling: a sine's amplitude (−16 dB).
 const CEIL: f32 = 0.158;
 
+/// The meter's points: `GAINS` of them, evenly spaced in log frequency from `GAIN_LO` to `GAIN_HI` Hz.
+pub const GAINS: usize = 48;
+pub const GAIN_LO: f32 = 50.0;
+pub const GAIN_HI: f32 = 10_000.0;
+
 /// A band point: frequency (Hz), compression (0..16 dB), post-EQ (±24 dB).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -102,6 +107,9 @@ pub struct Cfc {
     scratch: Vec<C>,
     /// The last frame's mean boost over its loud bins, dB (a meter).
     pub boost_db: f32,
+    /// The last frame's bins as they came (power) and what each was multiplied by (the post-EQ apart).
+    pow: Vec<f32>,
+    mask: Vec<f32>,
 }
 
 impl Cfc {
@@ -128,6 +136,8 @@ impl Cfc {
             buf: vec![C::default(); N],
             scratch,
             boost_db: 0.0,
+            pow: vec![0.0; N / 2 + 1],
+            mask: vec![1.0; N / 2 + 1],
         };
         c.configure(&CfcSpec::default());
         c
@@ -157,6 +167,26 @@ impl Cfc {
     pub fn small_signal_db(&self, f: f32) -> f32 {
         let k = ((f / self.fs * N as f32).round() as usize).min(N / 2);
         20.0 * (self.gain[k] * self.peq[k]).log10()
+    }
+
+    /// What the compressor is doing at each frequency, dB (the post-EQ apart): the last frame's gain round each of the
+    /// `GAINS` points, the loud bins counting most (the ones that are heard, and held). In silence: what the settings
+    /// would give.
+    pub fn gains_db(&self) -> [f32; GAINS] {
+        let step = (GAIN_HI / GAIN_LO).powf(1.0 / (GAINS - 1) as f32);
+        let bin = |f: f32| f / self.fs * N as f32;
+        std::array::from_fn(|i| {
+            let f = GAIN_LO * step.powi(i as i32);
+            let mid = (bin(f).round() as usize).min(N / 2);
+            let (a, b) = ((bin(f / step.sqrt()).ceil() as usize).min(mid), (bin(f * step.sqrt()).floor() as usize).clamp(mid, N / 2));
+            let (mut s, mut w) = (0f32, 0f32);
+            for k in a..=b {
+                let p = self.pow[k] + 1e-14;
+                s += p * 20.0 * self.mask[k].max(1e-6).log10();
+                w += p;
+            }
+            s / w
+        })
     }
 
     /// In place, a block at a time (any length); the output is `delay()` behind.
@@ -190,6 +220,7 @@ impl Cfc {
                 boost += mag * mag * 20.0 * mask.max(1e-6).log10();
                 wsum += mag * mag;
             }
+            (self.pow[k], self.mask[k]) = (mag * mag, mask);
             let m = mask * self.peq[k];
             self.buf[k] *= m;
             if k > 0 && k < N / 2 {
@@ -266,6 +297,25 @@ mod tests {
         assert!((c2.small_signal_db(1_500.0) - 13.0).abs() < 0.2);
         let q2 = run(&s, 2_000.0, 0.01);
         assert!((20.0 * (q2 / 0.01).log10() - 16.0).abs() < 0.4, "{q2}");
+    }
+
+    #[test]
+    fn the_gains_shown_are_those_applied() {
+        let mut c = Cfc::new(48_000.0);
+        let mut s = CfcSpec { on: true, precomp_db: 10.0, ..Default::default() };
+        s.points[3].compress_db = 6.0; // 3 kHz
+        c.configure(&s);
+        let at = |g: &[f32; GAINS], f: f32| g[((f / GAIN_LO).ln() / (GAIN_HI / GAIN_LO).ln() * (GAINS - 1) as f32).round() as usize];
+        // Silence: what the settings give (the same everywhere but round 3 kHz).
+        c.process(&mut vec![0.0; 4 * N]);
+        let g = c.gains_db();
+        assert!((at(&g, 200.0) - 10.0).abs() < 0.1 && (at(&g, 3_000.0) - 16.0).abs() < 0.7 && (at(&g, 9_000.0) - 10.0).abs() < 0.1, "{g:?}");
+        // A loud 500 Hz held at the ceiling, a quiet 3 kHz raised by all of it: each shown at its own frequency.
+        let mut y: Vec<f32> = tone(500.0, 0.3, 48_000).iter().zip(tone(3_000.0, 0.005, 48_000)).map(|(a, b)| a + b).collect();
+        c.process(&mut y);
+        let g = c.gains_db();
+        assert!(at(&g, 500.0) < 0.0, "loud: {}", at(&g, 500.0));
+        assert!((at(&g, 3_000.0) - 16.0).abs() < 0.7, "quiet: {}", at(&g, 3_000.0));
     }
 
     #[test]

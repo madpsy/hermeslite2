@@ -63,6 +63,8 @@ export const STAGES: StageDef[] = [
 export function barOf(d: StageDef, v: number): { pos: number; text: string } {
   if (!Number.isFinite(v)) return { pos: 0, text: '—' };
   if (d.kind === 'level') return { pos: Math.max(0, Math.min(1, (v - d.scale) / -d.scale)), text: v > -100 ? v.toFixed(0) : '—' };
+  // (the leveller turning a loud voice down: no lift, and the number says so)
+  if (d.kind === 'lift' && v < -0.05) return { pos: 0, text: `−${(-v).toFixed(v > -10 ? 1 : 0)}` };
   const m = Math.abs(v);
   return { pos: Math.max(0, Math.min(1, m / d.scale)), text: m < 0.05 ? '0' : `${d.kind === 'cut' ? '−' : '+'}${m.toFixed(m < 10 ? 1 : 0)}` };
 }

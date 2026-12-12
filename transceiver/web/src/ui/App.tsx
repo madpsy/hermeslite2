@@ -64,6 +64,7 @@ import * as ftfilter from '../engine/ftfilter';
 import { loadStation } from '../engine/station';
 import * as DS from '../engine/decoders/spec';
 import * as Dev from '../engine/devices';
+import { AudioStart } from './AudioStart';
 import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
@@ -1330,6 +1331,9 @@ export function App() {
       <Workspace docked={!phone}>
       {!phone && <DockSide side="left" />}
       <div className="centre">
+      <AudioStart
+        onStart={() => void ctlRef.current?.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`))}
+      />
       {!phone && ov.on && (
         <>
           <div className="overview" style={{ height: ovH ?? ov.h }}>

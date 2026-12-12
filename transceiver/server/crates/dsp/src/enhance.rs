@@ -88,6 +88,8 @@ pub struct DeEsser {
     ms: f32,
     /// The cut in force, dB (≤ 0).
     pub gain_db: f32,
+    /// The "s" band's level now (a sine's peak, dBFS): what the threshold is against.
+    pub level_dbfs: f32,
 }
 
 impl Default for DeEsser {
@@ -105,6 +107,7 @@ impl DeEsser {
             split_hz: 3_000.0,
             ms: 0.0,
             gain_db: 0.0,
+            level_dbfs: -120.0,
         }
     }
 
@@ -125,6 +128,7 @@ impl DeEsser {
         s = self.side_lp.run(s);
         self.ms += coef(2.0) * (s * s - self.ms);
         let lvl = 10.0 * self.ms.max(1e-12).log10() + 3.01;
+        self.level_dbfs = lvl;
         let want = if p.on && lvl > p.threshold_dbfs { (-(lvl - p.threshold_dbfs) * 0.75).max(p.range_db.min(0.0)) } else { 0.0 };
         let a = if want < self.gain_db { coef(0.5) } else { coef(60.0) };
         self.gain_db += a * (want - self.gain_db);

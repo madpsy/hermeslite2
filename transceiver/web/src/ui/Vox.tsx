@@ -25,12 +25,14 @@ export interface ThresholdMeterProps {
   /** The strip along the bottom, 0..1 (the hang left, the gate's gain). */
   strip: () => number;
   set: (db: number) => void;
+  /** The bar's colour while lit (a CSS variable; else the transmit red). */
+  lit?: string;
   label: string;
   title: string;
 }
 
 /** A level against a threshold, drawn every frame; clicking (or dragging on) it sets the threshold. */
-export function ThresholdMeter({ lo, hi, level, threshold, dashed, active, strip, set, label, title }: ThresholdMeterProps) {
+export function ThresholdMeter({ lo, hi, level, threshold, dashed, active, strip, set, lit = '--tx', label, title }: ThresholdMeterProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   const live = useRef({ threshold, level, dashed, active, strip });
   live.current = { threshold, level, dashed, active, strip };
@@ -56,7 +58,7 @@ export function ThresholdMeter({ lo, hi, level, threshold, dashed, active, strip
       shown = Math.max(l.level(), shown - 20 / 60);
       g.fillStyle = css('--bg-0');
       g.fillRect(0, 0, w, h);
-      g.fillStyle = l.active() ? css('--tx') : css('--accent');
+      g.fillStyle = css(l.active() ? lit : '--accent');
       g.globalAlpha = 0.85;
       g.fillRect(0, 3, x(shown), h - 8);
       g.globalAlpha = 1;
@@ -85,7 +87,7 @@ export function ThresholdMeter({ lo, hi, level, threshold, dashed, active, strip
     };
     raf = win.requestAnimationFrame(draw);
     return () => win.cancelAnimationFrame(raf);
-  }, [lo, hi]);
+  }, [lo, hi, lit]);
   const pick = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     const db = lo + ((e.clientX - r.left) / r.width) * (hi - lo);

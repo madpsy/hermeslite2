@@ -969,7 +969,6 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
         <span className="st-l">Vol</span>
         <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Volume" />
       </label>
-      {!audioOn && <span className="st-l warn-text">Click the spectrum to start audio</span>}
     </>
   ) : null;
   const add = ids.length > 0 && ids.length < 16 && (

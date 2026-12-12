@@ -37,7 +37,11 @@ import { cleanVox, voxKept, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettin
 import { Num, Toggle } from './controls';
 import { TxMeters } from './TxMeters';
 import { Passband } from './TxPassband';
-import { CutMeter } from './CutMeter';
+import { BandView } from './BandView';
+import { Cards } from './Cards';
+import { GainMeter } from './GainMeter';
+import { TalkBar } from './TalkBar';
+import { ValueBar } from './ValueBar';
 import { EqEditor } from './EqEditor';
 import type { SpecSource } from './spectra';
 import * as TK from '../engine/txkept';
@@ -368,6 +372,7 @@ function TransmitPanelInner() {
     ],
     [],
   );
+  const txMicOnly = useMemo(() => txSources.slice(0, 1), [txSources]); // (the CFC's graph: its own gain is the green there)
   const can = !!status?.canTransmit && mode !== null;
   // A program (HPSDR) or a data transmission has the transmitter: CAT, TCI and VOX wait for it (the operator's PTT
   // stops it).
@@ -1572,6 +1577,11 @@ function TransmitPanelInner() {
     if (bandNow && d.perBand) putBands(DB.remember(d, bandNow, { ...driveNow, ...p }));
   };
   // The TX profile (presets and saved ones), and the drive (its level and the PA): panels of their own when docked.
+  const putOn = (n: TP.Named) => {
+    send(TP.recall(n));
+    setProfile(TxProfile.PROFILE_CUSTOM);
+    setNamed(n.name);
+  };
   const profilePart = (
     <>
       <div className="seg" role="group" aria-label="TX profile">
@@ -1597,10 +1607,7 @@ function TransmitPanelInner() {
           title="Your saved profiles (Audio… to save, export and import them)"
           onChange={(e) => {
             const n = TP.find(profiles, e.target.value);
-            if (!n) return;
-            send(TP.recall(n));
-            setProfile(TxProfile.PROFILE_CUSTOM);
-            setNamed(n.name);
+            if (n) putOn(n);
           }}
         >
           <option value="" disabled>
@@ -1609,9 +1616,8 @@ function TransmitPanelInner() {
           {profiles.list.map((p) => (
             <option key={p.name} value={p.name}>
               {p.name}
-              {Object.entries(profiles.byFamily)
-                .filter(([, v]) => v === p.name)
-                .map(([f]) => ` · ${f.toUpperCase()}`)
+              {TP.familiesOf(profiles, p.name)
+                .map((f) => ` · ${f.toUpperCase()}`)
                 .join('')}
             </option>
           ))}
@@ -1916,95 +1922,48 @@ function TransmitPanelInner() {
   // (a voice stage's cut for its card's meter: null unless the chain is running with it in)
   const chainRuns = !!st && (keyed || st.rehearse) && fam !== 'data';
   const stageDb = (on: boolean | undefined, db: number | undefined) => (chainRuns && on ? (db ?? 0) : null);
+  const chainAny = !!st && (keyed || st.rehearse);
+  /** A stage's level for its threshold's meter. */
+  const stageLevel = (on: boolean | undefined, db: number | undefined) => () => (chainRuns && on ? (db ?? -120) : -120);
   const stageIdle = (on: boolean | undefined) => (!on ? 'Off' : fam === 'data' ? 'Bypassed in data modes' : 'Transmit or rehearse to see it work');
+  // (the bass meter's top: the most it lifts, on the quietest lows, where its compressor makes up 12 dB)
+  const bassTop = Math.max(6, Math.ceil((20 * Math.log10(1 + 4 * (10 ** ((audio?.bassDb ?? 6) / 20) - 1))) / 3) * 3);
+  // (AM's depth with the audio at full: the audio's share against the carrier's)
+  const amC = Math.max(0.25, Math.min(0.5, audio?.amCarrier ?? 0.5));
+  const amMost = (100 * (1 - amC)) / amC;
   const audioSec = (
     <>
       {open && audio && (
         <div className="txaudio">
-          <ChainStrip
-            st={st ?? undefined}
-            audio={audio}
-            running={!!st && (keyed || st.rehearse)}
-            data={fam === 'data'}
-            send={sendAudio}
-            pick={(id, from) => {
-              const el = from.ownerDocument.querySelector<HTMLElement>(`.txaudio [data-stage="${id === 'out' || id === 'alc' ? 'scope' : id}"]`);
-              if (!el) return;
-              el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-              el.classList.remove('flash');
-              void el.offsetWidth;
-              el.classList.add('flash');
-            }}
-            rehearse={{ on: rehearse, set: setRehearseOn, blocked: !micOn && !rehearse ? 'Turn the mic on first (or rehearse the test tone from Test signal)' : undefined }}
-          />
-          <div className="txa-wide">
-          <fieldset data-stage="pass" className="txpass">
-            <legend>Passband</legend>
-            <Passband
-              mode={(['usb', 'lsb', 'digu', 'digl', 'am', 'fm'] as string[])[settings?.mode ?? TxModeKind.TX_USB] ?? 'usb'}
-              lo={settings?.lowHz ?? 50}
-              hi={settings?.highHz ?? 3000}
-              pre={{ hp: audio.prefilterHpHz ?? 0, hpo: audio.prefilterHpOrder ?? 4, lp: audio.prefilterLpHz ?? 0, lpo: audio.prefilterLpOrder ?? 4 }}
-              sources={txSources}
-              onPass={(lowHz, highHz) => {
-                setProfile(TxProfile.PROFILE_CUSTOM);
-                setNamed(null);
-                send({ lowHz, highHz });
-              }}
-              onPre={(p) => sendAudio({ prefilterHpHz: p.hp, prefilterHpOrder: p.hpo, prefilterLpHz: p.lp, prefilterLpOrder: p.lpo })}
-            />
-          </fieldset>
-          <fieldset data-stage="eq" className="txeq">
-            <legend>Equaliser</legend>
-            <EqEditor
-              on={audio.eqOn ?? false}
-              graphic={audio.eqGraphic ?? false}
-              bands={fromWire(audio.eq)}
-              maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
-              passband={[settings?.lowHz ?? 50, settings?.highHz ?? 3000]}
-              sources={txSources}
-              onChange={(c) => sendAudio({ eqOn: c.on, eqGraphic: c.graphic, eq: c.bands ? (toWire(c.bands) as TxAudio['eq']) : [] })}
-            />
-          </fieldset>
-          <fieldset data-stage="scope" className="txa-scope">
-            <legend>Output</legend>
-            <TxScope
-              readIn={(out) => (tx.current?.mic.running ? (tx.current.mic.spectrum.db(out), true) : false)}
-              readOut={(out) => (tx.current && performance.now() - tx.current.mon.lastAudio < 400 ? (tx.current.mon.audioSpectrum.db(out), true) : false)}
-              readSent={(out) => (tx.current && performance.now() - tx.current.mon.lastSent < 400 ? (tx.current.mon.sentSpectrum.db(out), true) : false)}
-              lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50}
-              hi={settings?.highHz ?? 3000}
-              maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
-            />
-            <span className="txa-hint">{st && (keyed || st.rehearse) ? 'The mic going in, what the modulator gets (the line: its peaks), and the I/Q as sent to the radio (after Level, the back-off and PureSignal)' : 'Transmit or rehearse to see the output'}</span>
-          </fieldset>
-          </div>
-          <div className="txa-cards">
-          <fieldset data-stage="mic">
-            <legend>Gain</legend>
-            <Num label="Mic gain" value={audio.micGainDb ?? 0} min={-20} max={40} step={0.5} unit="dB" title="The pre gain: the mic into the chain (peaks near −10 dBFS on the Mic bar)" onChange={(v) => sendAudio({ micGainDb: v })} />
-            <Num
-              label="Post gain"
-              value={audio.postGainDb ?? 0}
-              min={0}
-              max={12}
-              step={0.5}
-              unit="dB"
-              title={
-                fam === 'ssb'
-                  ? 'The finished audio driven into the ALC (the final look-ahead limiter): more average power with the peaks held. Watch the ALC bar: 3–6 dB is a good drive. For more still, a few dB of clipper depth (with CESSB) raises it most'
-                  : 'SSB voice only (AM’s carrier and FM’s deviation would suffer)'
-              }
-              onChange={(v) => sendAudio({ postGainDb: v })}
-            />
-            <Num label="ALC release" value={audio.alcReleaseMs ?? 100} min={10} max={500} step={5} unit="ms" title="How fast the ALC lets go after a peak: quicker is denser (with post gain), slower is smoother" onChange={(v) => sendAudio({ alcReleaseMs: v })} />
-          </fieldset>
           <fieldset className="txprof">
             <legend>Saved profiles</legend>
+            <div className="txprof-list" role="group" aria-label="Saved profiles">
+              {profiles.list.map((p) => {
+                const fams = TP.familiesOf(profiles, p.name).map((f) => f.toUpperCase());
+                return (
+                  <button
+                    key={p.name}
+                    className={`btn ${named === p.name ? 'on' : ''}`}
+                    aria-pressed={named === p.name}
+                    title={`${named === p.name ? 'In use' : 'Use this profile'}${fams.length ? ` (put on by itself for ${fams.join(', ')})` : ''}`}
+                    onClick={() => putOn(p)}
+                  >
+                    {p.name}
+                    {fams.map((f) => (
+                      <span key={f} className="txprof-fam">
+                        {f}
+                      </span>
+                    ))}
+                  </button>
+                );
+              })}
+              {!profiles.list.length && <span className="txa-hint">None yet: name the settings below and Save keeps them all</span>}
+            </div>
+            <span className="txprof-ctl">
             <input
               className="numin txprof-name"
               value={profName}
-              placeholder={named ?? 'Name'}
+              placeholder={named ?? 'New profile’s name'}
               maxLength={40}
               aria-label="Profile name"
               onChange={(e) => setProfName(e.target.value)}
@@ -2080,6 +2039,104 @@ function TransmitPanelInner() {
                 }}
               />
             </label>
+            </span>
+          </fieldset>
+          <ChainStrip
+            st={st ?? undefined}
+            audio={audio}
+            running={!!st && (keyed || st.rehearse)}
+            data={fam === 'data'}
+            send={sendAudio}
+            pick={(id, from) => {
+              const el = from.ownerDocument.querySelector<HTMLElement>(`.txaudio [data-stage="${id === 'out' || id === 'alc' ? 'scope' : id}"]`);
+              if (!el) return;
+              el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+              el.classList.remove('flash');
+              void el.offsetWidth;
+              el.classList.add('flash');
+            }}
+            rehearse={{ on: rehearse, set: setRehearseOn, blocked: !micOn && !rehearse ? 'Turn the mic on first (or rehearse the test tone from Test signal)' : undefined }}
+          />
+          <div className="txa-wide">
+          <fieldset data-stage="pass" className="txpass">
+            <legend>Passband</legend>
+            <Passband
+              mode={(['usb', 'lsb', 'digu', 'digl', 'am', 'fm'] as string[])[settings?.mode ?? TxModeKind.TX_USB] ?? 'usb'}
+              lo={settings?.lowHz ?? 50}
+              hi={settings?.highHz ?? 3000}
+              pre={{ hp: audio.prefilterHpHz ?? 0, hpo: audio.prefilterHpOrder ?? 4, lp: audio.prefilterLpHz ?? 0, lpo: audio.prefilterLpOrder ?? 4 }}
+              sources={txSources}
+              onPass={(lowHz, highHz) => {
+                setProfile(TxProfile.PROFILE_CUSTOM);
+                setNamed(null);
+                send({ lowHz, highHz });
+              }}
+              onPre={(p) => sendAudio({ prefilterHpHz: p.hp, prefilterHpOrder: p.hpo, prefilterLpHz: p.lp, prefilterLpOrder: p.lpo })}
+            />
+          </fieldset>
+          <fieldset data-stage="eq" className="txeq">
+            <legend>Equaliser</legend>
+            <EqEditor
+              on={audio.eqOn ?? false}
+              graphic={audio.eqGraphic ?? false}
+              bands={fromWire(audio.eq)}
+              maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
+              passband={[settings?.lowHz ?? 50, settings?.highHz ?? 3000]}
+              sources={txSources}
+              onChange={(c) => sendAudio({ eqOn: c.on, eqGraphic: c.graphic, eq: c.bands ? (toWire(c.bands) as TxAudio['eq']) : [] })}
+            />
+          </fieldset>
+          <fieldset data-stage="scope" className="txa-scope">
+            <legend>Output</legend>
+            <TxScope
+              readIn={(out) => (tx.current?.mic.running ? (tx.current.mic.spectrum.db(out), true) : false)}
+              readOut={(out) => (tx.current && performance.now() - tx.current.mon.lastAudio < 400 ? (tx.current.mon.audioSpectrum.db(out), true) : false)}
+              readSent={(out) => (tx.current && performance.now() - tx.current.mon.lastSent < 400 ? (tx.current.mon.sentSpectrum.db(out), true) : false)}
+              lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50}
+              hi={settings?.highHz ?? 3000}
+              maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
+            />
+            <span className="txa-hint">{st && (keyed || st.rehearse) ? 'The mic going in, what the modulator gets (the line: its peaks), and the I/Q as sent to the radio (after Level, the back-off and PureSignal)' : 'Transmit or rehearse to see the output'}</span>
+          </fieldset>
+          </div>
+          <Cards className="txa-cards">
+          <fieldset data-stage="mic">
+            <legend>Gain</legend>
+            <ValueBar
+              name="Mic"
+              value={() => (chainAny ? st.micDbfs : tx.current?.mic.running ? tx.current.mic.level + (audio.micGainDb ?? 0) : null)}
+              lo={-50}
+              hi={0}
+              zone={[-16, -6]}
+              most={-1}
+              text={(v) => `${v < -99 ? '—' : `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(0)} dB`}`}
+              title="The mic’s peaks after the mic gain. Set the gain so that your louder words reach the shaded part (about −10 dBFS); red: it’s about to clip"
+            />
+            <Num label="Mic gain" value={audio.micGainDb ?? 0} min={-20} max={40} step={0.5} unit="dB" title="The pre gain: the mic into the chain (peaks near −10 dBFS on the Mic bar)" onChange={(v) => sendAudio({ micGainDb: v })} />
+            <Num
+              label="Post gain"
+              value={audio.postGainDb ?? 0}
+              min={0}
+              max={12}
+              step={0.5}
+              unit="dB"
+              title={
+                fam === 'ssb'
+                  ? 'The finished audio driven into the ALC (the final look-ahead limiter): more average power with the peaks held. Watch the ALC bar: 3–6 dB is a good drive. For more still, a few dB of clipper depth (with CESSB) raises it most'
+                  : 'SSB voice only (AM’s carrier and FM’s deviation would suffer)'
+              }
+              onChange={(v) => sendAudio({ postGainDb: v })}
+            />
+            <GainMeter
+              db={chainAny ? st.alcDb : null}
+              lo={-12}
+              hi={0}
+              step={3}
+              idle="Transmit or rehearse to see the ALC"
+              label="ALC gain reduction"
+              title="What the ALC (the last limiter) takes off: now (the white mark: the most, held) and over the last 8 seconds. Post gain drives it: 3–6 dB on your peaks is a good drive. ALC release is how quickly each dip comes back to 0"
+            />
+            <Num label="ALC release" value={audio.alcReleaseMs ?? 100} min={10} max={500} step={5} unit="ms" title="How fast the ALC lets go after a peak: quicker is denser (with post gain), slower is smoother" onChange={(v) => sendAudio({ alcReleaseMs: v })} />
           </fieldset>
           <fieldset data-stage="gate" className="gatefs">
             <legend>
@@ -2102,6 +2159,16 @@ function TransmitPanelInner() {
               label="Noise gate threshold"
               title="The mic's voice band after the mic gain (red: the gate open) against the threshold (white: it opens there; dashed: it closes again under that). Click or drag to set it: just above the room's noise, under your quietest speech"
             />
+            <GainMeter
+              db={stageDb(audio.gateOn, st?.gateDb)}
+              lo={Math.min(-12, (audio.gateRangeDb ?? GATE_DEFAULTS.rangeDb) * 1.1)}
+              hi={0}
+              step={(audio.gateRangeDb ?? GATE_DEFAULTS.rangeDb) < -40 ? 20 : 10}
+              limit={audio.gateRangeDb ?? GATE_DEFAULTS.rangeDb}
+              idle={stageIdle(audio.gateOn)}
+              label="Noise gate gain"
+              title="The gate closing (the audio turned down) over the last 8 seconds: it should sit at 0 while you talk and drop to the Range (dashed) in the pauses. Dropping inside words: a lower threshold or a longer Hold. Release is the slope of each drop"
+            />
             <Num label="Threshold" value={audio.gateThresholdDbfs ?? GATE_DEFAULTS.thresholdDb} min={GATE_LIMITS.thresholdDb[0]} max={GATE_LIMITS.thresholdDb[1]} step={1} unit="dBFS" title="Opens when the voice band's level (after the mic gain) passes this" onChange={(v) => sendAudio({ gateThresholdDbfs: v })} />
             <Num label="Range" value={audio.gateRangeDb ?? GATE_DEFAULTS.rangeDb} min={GATE_LIMITS.rangeDb[0]} max={GATE_LIMITS.rangeDb[1]} step={1} unit="dB" title="How far the closed gate turns the audio down (−80: silence)" onChange={(v) => sendAudio({ gateRangeDb: v })} />
             <Num label="Hold" value={audio.gateHoldMs ?? GATE_DEFAULTS.holdMs} min={GATE_LIMITS.holdMs[0]} max={GATE_LIMITS.holdMs[1]} step={10} unit="ms" title="Stays open this long after the voice drops (through the gaps inside words)" onChange={(v) => sendAudio({ gateHoldMs: v })} />
@@ -2121,6 +2188,29 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.expanderOn ?? false} label="Expander" onChange={(v) => sendAudio({ expanderOn: v })} />
             </legend>
+            <ThresholdMeter
+              lo={-90}
+              hi={0}
+              level={stageLevel(audio.expanderOn, st?.expanderDbfs)}
+              threshold={audio.expanderThresholdDbfs ?? -50}
+              active={() => (st?.expanderDb ?? 0) < -0.5}
+              dashed={() => null}
+              strip={() => 0}
+              lit="--warn"
+              set={(db) => sendAudio({ expanderThresholdDbfs: db })}
+              label="Expander threshold"
+              title="The voice’s level against the threshold (white; click or drag to set it). Amber: it’s under the threshold and being turned down. Set it just above the room’s noise"
+            />
+            <GainMeter
+              db={stageDb(audio.expanderOn, st?.expanderDb)}
+              lo={Math.min(-6, (audio.expanderRangeDb ?? -15) * 1.15)}
+              hi={0}
+              step={(audio.expanderRangeDb ?? -15) < -20 ? 10 : 5}
+              limit={audio.expanderRangeDb ?? -15}
+              idle={stageIdle(audio.expanderOn)}
+              label="Expander gain"
+              title="How far the quiet parts are turned down over the last 8 seconds: 0 while you talk, towards the Range (dashed) in the pauses"
+            />
             <Num label="Threshold" value={audio.expanderThresholdDbfs ?? -50} min={-90} max={0} step={1} unit="dBFS" onChange={(v) => sendAudio({ expanderThresholdDbfs: v })} />
             <Num label="Range" value={audio.expanderRangeDb ?? -15} min={-40} max={0} step={1} unit="dB" onChange={(v) => sendAudio({ expanderRangeDb: v })} />
           </fieldset>
@@ -2128,23 +2218,71 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.deesserOn ?? false} label="De-esser" title="The 's' sounds (heard in the mic's 4.5–9 kHz) turn the voice above the crossover down, so presence and heavy compression don't make them harsh" onChange={(v) => sendAudio({ deesserOn: v })} />
             </legend>
-            <CutMeter
+            <ThresholdMeter
+              lo={-70}
+              hi={0}
+              level={stageLevel(audio.deesserOn, st?.deesserDbfs)}
+              threshold={audio.deesserThresholdDbfs ?? -30}
+              active={() => (st?.deesserDb ?? 0) < -0.5}
+              dashed={() => null}
+              strip={() => 0}
+              lit="--warn"
+              set={(db) => sendAudio({ deesserThresholdDbfs: db })}
+              label="De-esser threshold"
+              title="How loud the 's' sounds are (the mic’s 4.5–9 kHz) against the threshold (white; click or drag to set it): only an 's' should pass it. Amber: it’s turning the top down"
+            />
+            <GainMeter
               db={stageDb(audio.deesserOn, st?.deesserDb)}
-              scale={Math.max(6, Math.ceil(-(audio.deesserRangeDb ?? -8) * 1.25))}
+              lo={-Math.max(6, Math.ceil(-(audio.deesserRangeDb ?? -8) * 1.25))}
+              hi={0}
               step={(audio.deesserRangeDb ?? -8) < -12 ? 6 : 3}
-              limit={-(audio.deesserRangeDb ?? -8)}
+              limit={audio.deesserRangeDb ?? -8}
               idle={stageIdle(audio.deesserOn)}
               label="De-esser cut"
               title="How far the top is turned down: now (the white mark: its peak, held) and over the last 8 seconds. It should dip on each 's' and sit at 0 between; the dashed line is the Range, the deepest it goes. Dipping all the time: raise the threshold. Never: lower it"
             />
             <Num label="Threshold" value={audio.deesserThresholdDbfs ?? -30} min={-60} max={0} step={1} unit="dBFS" title="The 's' band's level where it starts to act (lower: more often)" onChange={(v) => sendAudio({ deesserThresholdDbfs: v })} />
             <Num label="Range" value={audio.deesserRangeDb ?? -8} min={-20} max={0} step={0.5} unit="dB" title="The deepest cut of the top on an 's'" onChange={(v) => sendAudio({ deesserRangeDb: v })} />
+            <BandView
+              sources={txSources}
+              hz={audio.deesserHz ?? 3000}
+              side="above"
+              min={1500}
+              max={5000}
+              step={50}
+              set={(hz) => sendAudio({ deesserHz: hz })}
+              on={audio.deesserOn ?? false}
+              label="De-esser crossover"
+              title="What’s turned down on an 's' (shaded), on the live audio: say “sss” and see where it sits. Drag to set the crossover"
+            />
             <Num label="Crossover" value={audio.deesserHz ?? 3000} min={1500} max={5000} step={50} unit="Hz" title="What's above this is turned down on an 's'; what's below is never touched" onChange={(v) => sendAudio({ deesserHz: v })} />
           </fieldset>
           <fieldset data-stage="bass">
             <legend>
               <Toggle on={audio.bassOn ?? false} label="Bass enhancer" title="The bass band compressed and added back: a dense, even bottom end (quiet lows raised more than loud ones), the broadcast rack's 'big bottom'" onChange={(v) => sendAudio({ bassOn: v })} />
             </legend>
+            <BandView
+              sources={txSources}
+              hz={audio.bassHz ?? 120}
+              side="below"
+              min={60}
+              max={250}
+              step={5}
+              set={(hz) => sendAudio({ bassHz: hz })}
+              on={audio.bassOn ?? false}
+              label="Bass band"
+              title="The bass band that’s raised (shaded), on the live audio: your voice’s lowest peak should be in it. Drag to tune it"
+            />
+            <GainMeter
+              db={stageDb(audio.bassOn, st?.bassDb)}
+              lo={0}
+              hi={bassTop}
+              step={bassTop > 12 ? 6 : 3}
+              limit={audio.bassDb ?? 6}
+              idle={stageIdle(audio.bassOn)}
+              label="Bass lift"
+              title="How much the bass band is raised over the last 8 seconds: by about the Amount (dashed) on loud lows, more on quiet ones, which is what evens them out"
+            />
             <Num label="Tune" value={audio.bassHz ?? 120} min={60} max={250} step={5} unit="Hz" title="The bass band's top" onChange={(v) => sendAudio({ bassHz: v })} />
             <Num label="Amount" value={audio.bassDb ?? 6} min={0} max={12} step={0.5} unit="dB" title="How much it lifts the bass at its reference level" onChange={(v) => sendAudio({ bassDb: v })} />
           </fieldset>
@@ -2152,6 +2290,26 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.exciterOn ?? false} label="Exciter" title="Harmonics of the band above the tuning added: brightness and presence that follow the voice, without an EQ boost's hiss" onChange={(v) => sendAudio({ exciterOn: v })} />
             </legend>
+            <BandView
+              sources={txSources}
+              hz={audio.exciterHz ?? 1500}
+              side="above"
+              min={800}
+              max={4000}
+              step={50}
+              set={(hz) => sendAudio({ exciterHz: hz })}
+              on={audio.exciterOn ?? false}
+              label="Exciter band"
+              title="The band whose harmonics are added (shaded), on the live audio: compare the top with the exciter on and off. Drag to tune it"
+            />
+            <ValueBar
+              name="Added"
+              value={() => (chainRuns && audio.exciterOn ? Math.max(-60, st?.exciterDbfs ?? -120) : null)}
+              lo={-60}
+              hi={0}
+              text={(v) => (v <= -60 ? 'none' : `−${Math.abs(v).toFixed(0)} dB`)}
+              title="The harmonics being added, peak dBFS: they come and go with your voice’s top; more Amount, more of them. 20–30 dB under the voice is audible without being harsh"
+            />
             <Num label="Tune" value={audio.exciterHz ?? 1500} min={800} max={4000} step={50} unit="Hz" title="The band that's excited starts here" onChange={(v) => sendAudio({ exciterHz: v })} />
             <Num label="Amount" value={audio.exciterPct ?? 30} min={0} max={100} step={1} unit="%" title="How much of the harmonics is added" onChange={(v) => sendAudio({ exciterPct: v })} />
           </fieldset>
@@ -2159,6 +2317,16 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.levellerOn ?? false} label="Leveller" onChange={(v) => sendAudio({ levellerOn: v })} />
             </legend>
+            <GainMeter
+              db={stageDb(audio.levellerOn, st?.levellerDb)}
+              lo={-10}
+              hi={20}
+              step={10}
+              limit={audio.levellerMaxGainDb ?? 10}
+              idle={stageIdle(audio.levellerOn)}
+              label="Leveller gain"
+              title="The leveller’s gain over the last 8 seconds: up (green) on a quiet voice, down (amber) on a loud one. At the Max gain (dashed) all the time: raise the mic gain. Decay is how quickly it comes up after something loud"
+            />
             <Num label="Max gain" value={audio.levellerMaxGainDb ?? 10} min={0} max={20} step={0.5} unit="dB" onChange={(v) => sendAudio({ levellerMaxGainDb: v })} />
             <Num label="Decay" value={audio.levellerDecayMs ?? 500} min={10} max={5000} step={10} unit="ms" onChange={(v) => sendAudio({ levellerDecayMs: v })} />
           </fieldset>
@@ -2166,9 +2334,23 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.compressorOn ?? false} label="Compressor" onChange={(v) => sendAudio({ compressorOn: v })} />
             </legend>
-            <CutMeter
+            <ThresholdMeter
+              lo={-50}
+              hi={0}
+              level={stageLevel(audio.compressorOn, st?.compressorDbfs)}
+              threshold={audio.compressorThresholdDbfs ?? -20}
+              active={() => (st?.compressorDb ?? 0) < -0.5}
+              dashed={() => null}
+              strip={() => 0}
+              lit="--warn"
+              set={(db) => sendAudio({ compressorThresholdDbfs: db })}
+              label="Compressor threshold"
+              title="The level going in against the threshold (white; click or drag to set it). What’s over it is compressed by the Ratio: amber while it’s doing so"
+            />
+            <GainMeter
               db={stageDb(audio.compressorOn, st?.compressorDb)}
-              scale={20}
+              lo={-20}
+              hi={0}
               step={5}
               idle={stageIdle(audio.compressorOn)}
               label="Compressor gain reduction"
@@ -2183,12 +2365,46 @@ function TransmitPanelInner() {
             <legend>
               <Toggle on={audio.clipperOn ?? false} label="Clipper" onChange={(v) => sendAudio({ clipperOn: v })} />
             </legend>
+            <GainMeter
+              db={stageDb(audio.clipperOn || fam !== 'ssb', -(st?.clipDb ?? 0))}
+              lo={fm ? -24 : -15}
+              hi={0}
+              step={fm ? 6 : 5}
+              limit={audio.clipDb ? -audio.clipDb : undefined}
+              idle={stageIdle(audio.clipperOn || fam !== 'ssb')}
+              label="Clipping"
+              title="How much is cut off the peaks, over the last 8 seconds: about the Depth (dashed) on your loudest. 3–6 dB is clean; more gets rough. (AM and FM always clip at full modulation, FM’s pre-emphasis adding to it.)"
+            />
+            {fam === 'ssb' && <TalkBar avgDb={chainRuns ? (st?.outAvgDbfs ?? null) : null} at={st} />}
             <Num label="Depth" value={audio.clipDb ?? 0} min={0} max={15} step={0.5} unit="dB" onChange={(v) => sendAudio({ clipDb: v })} />
             <Toggle on={audio.cessb ?? false} label="CESSB" title="Controlled-envelope SSB: the clipper's overshoot removed" onChange={(v) => sendAudio({ cessb: v })} />
           </fieldset>
           {(mode === TxModeKind.TX_AM || fm) && (
             <fieldset>
               <legend>{fm ? 'FM' : 'AM'}</legend>
+              {fm ? (
+                <ValueBar
+                  key="fm"
+                  name="Peak"
+                  value={() => (chainAny ? (st.modulation * (audio.fmDeviationHz ?? 2500)) / 1000 : null)}
+                  lo={0}
+                  hi={5}
+                  most={(audio.fmDeviationHz ?? 2500) / 1000}
+                  text={(v) => `${v.toFixed(1)} kHz`}
+                  title="How far your voice swings the carrier now, against the Deviation set (the line: it never goes past it). Well short of it on speech: more mic gain or compression"
+                />
+              ) : (
+                <ValueBar
+                  key="am"
+                  name="Depth"
+                  value={() => (chainAny ? st.modulation * amMost : null)}
+                  lo={0}
+                  hi={Math.max(120, amMost)}
+                  most={100.5}
+                  text={(v) => `${v.toFixed(0)}%`}
+                  title="The modulation depth now: 80–100% on peaks is loud and clean. Past 100% (red, only with the carrier under 50%) ordinary AM receivers distort"
+                />
+              )}
               {fm ? (
                 <>
                   <Num
@@ -2231,9 +2447,9 @@ function TransmitPanelInner() {
             <Toggle on={test?.processed ?? false} label="Processed" title="Through the audio chain (EQ, compressor, clipper…) instead of straight to the modulator" onChange={(v) => sendTest({ processed: v })} />
             <Num label="Tune level" value={settings?.tuneDb ?? -6} min={-30} max={0} step={0.5} unit="dB" onChange={(v) => send({ tuneDb: v })} />
           </fieldset>
-          </div>
+          </Cards>
           <div data-stage="cfc" className="txa-cfc">
-            <CfcEditor cfc={audio.cfc} onChange={(c) => sendAudio({ cfc: c as never })} />
+            <CfcEditor cfc={audio.cfc} onChange={(c) => sendAudio({ cfc: c as never })} gains={chainRuns && st.cfcGains.length ? st.cfcGains : null} sources={txMicOnly} idle={stageIdle(audio.cfc?.on)} />
           </div>
         </div>
       )}

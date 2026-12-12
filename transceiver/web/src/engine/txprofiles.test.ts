@@ -33,6 +33,7 @@ describe('tx profiles', () => {
     expect(P.find(p, 'b')!.audio.micGainDb).toBe(3);
     p = P.setDefault(p, 'ssb', 'b');
     expect(P.forFamily(p, 'ssb')?.name).toBe('b');
+    expect([P.familiesOf(p, 'b'), P.familiesOf(p, 'a')]).toEqual([['ssb'], []]);
     p = P.remove(p, 'b');
     expect(P.forFamily(p, 'ssb')).toBeUndefined();
   });

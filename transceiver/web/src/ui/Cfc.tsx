@@ -1,5 +1,7 @@
 import type { Cfc } from '../wire/gen/control_pb';
+import { CfcView } from './CfcView';
 import { Num, Toggle } from './controls';
+import type { SpecSource } from './spectra';
 
 type Pt = { hz: number; compressDb: number; postEqDb: number };
 type C = { on: boolean; precompDb: number; postEq: boolean; postEqPreDb: number; points: Pt[] };
@@ -8,7 +10,20 @@ const DEFAULT_POINTS: Pt[] = [200, 1000, 2000, 3000, 4000].map((hz) => ({ hz, co
 
 /** The multiband compressor (CFC) and its post-EQ: on, pre-compression, and per band point its frequency,
  * compression and post-EQ gain. */
-export function CfcEditor({ cfc, onChange }: { cfc: Cfc | undefined; onChange: (c: C) => void }) {
+export function CfcEditor({
+  cfc,
+  onChange,
+  gains,
+  sources,
+  idle,
+}: {
+  cfc: Cfc | undefined;
+  onChange: (c: C) => void;
+  /** What it does at each frequency now (TxStatus.cfc_gains), or null while the chain isn't running. */
+  gains: Uint8Array | null;
+  sources: SpecSource[];
+  idle: string;
+}) {
   const cur: C = {
     on: cfc?.on ?? false,
     precompDb: cfc?.precompDb ?? 0,
@@ -28,6 +43,7 @@ export function CfcEditor({ cfc, onChange }: { cfc: Cfc | undefined; onChange: (
           onChange={(v) => set({ on: v })}
         />
       </legend>
+      <CfcView points={cur.points} preDb={cur.precompDb} eqDb={cur.postEq ? cur.postEqPreDb : null} on={cur.on} now={gains} sources={sources} idle={idle} />
       <Num label="Pre-comp" value={cur.precompDb} min={0} max={16} step={0.5} unit="dB" title="Raises every band before its ceiling: the overall amount" onChange={(v) => set({ precompDb: v })} />
       <Toggle on={cur.postEq} label="Post-EQ" title="Shape the compressed voice (the gains below), after the compressor" onChange={(v) => set({ postEq: v })} />
       <Num label="EQ gain" value={cur.postEqPreDb} min={-24} max={24} step={0.5} unit="dB" disabled={!cur.postEq} onChange={(v) => set({ postEqPreDb: v })} />

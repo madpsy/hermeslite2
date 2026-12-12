@@ -66,6 +66,11 @@ export function setDefault(p: Profiles, fam: string, name: string | null): Profi
   return { ...p, byFamily };
 }
 
+/** The families a profile is put on for. */
+export function familiesOf(p: Profiles, name: string): string[] {
+  return FAMILIES.filter((f) => p.byFamily[f] === name);
+}
+
 /** The family's own profile, if it has one. */
 export function forFamily(p: Profiles, fam: string): Named | undefined {
   return find(p, p.byFamily[fam]);

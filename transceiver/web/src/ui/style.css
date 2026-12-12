@@ -237,6 +237,8 @@ body {
   font: 500 12px/16px var(--sans); color: var(--text-1); background: var(--bg-2);
   border: 1px solid var(--line-2); border-radius: 2px; height: 28px; padding: 0 12px; cursor: pointer;
 }
+/* (a file picker's: a label, which doesn't centre its text as a button does) */
+label.btn { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
 .btn:hover:not(:disabled) { background: var(--bg-3); }
 .btn:disabled { color: var(--text-3); cursor: default; }
 .btn.primary:not(:disabled) { border-color: var(--accent); }
@@ -355,11 +357,19 @@ body {
    frame after frame) */
 .txscope { display: block; width: 100%; height: 170px; flex: 1 1 0; min-height: 170px; border: 1px solid var(--line-1); border-radius: 2px; }
 .txa-hint { font: 500 11px/14px var(--mono); color: var(--text-3, #888); }
-.txa-cards { columns: 250px; column-gap: 10px; }
-.txa-cards > fieldset { break-inside: avoid; margin: 0 0 10px; width: 100%; box-sizing: border-box; }
+.txa-cards { position: relative; }
+.txa-cards > fieldset { position: absolute; margin: 0; box-sizing: border-box; }
+/* (a value that wrapped as it was dragged would change its card's height) */
+.txa-cards .st-v { white-space: nowrap; }
+.txa-cards .txn > input[type='range'] { flex: 0 1 auto; min-width: 48px; }
 .txa-cards .voxmeter { width: 100%; }
-.cutmeter { display: block; width: 100%; height: 72px; margin: 2px 0 4px; }
-.txaudio fieldset.txprof { flex-direction: row; flex-wrap: wrap; align-items: center; align-content: flex-start; }
+.gainmeter { display: block; width: 100%; height: 72px; margin: 2px 0 4px; }
+.bandview { display: block; width: 100%; height: 44px; margin: 2px 0 4px; border: 1px solid var(--line-1); border-radius: 2px; box-sizing: border-box; cursor: ew-resize; touch-action: none; }
+.valbar { display: flex; align-items: center; gap: 6px; width: 100%; margin: 2px 0; }
+.valbar canvas { display: block; flex: 1; min-width: 40px; width: 0; height: 12px; }
+.valbar .st-v { min-width: 8ch; text-align: right; }
+.cfcview { display: block; width: 100%; height: 150px; margin: 2px 0 6px; border: 1px solid var(--line-1); border-radius: 2px; box-sizing: border-box; }
+.txaudio fieldset.txprof { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
 .txaudio .txa-cfc fieldset.cfc { max-width: none; }
 .txaudio [data-stage].flash { animation: txa-flash 1s ease-out; }
 @keyframes txa-flash { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
@@ -701,6 +711,23 @@ span.txst-name { line-height: 20px; }
 .sql-now { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; opacity: 0.8; }
 .sql-th { min-width: 5ch; }
 
+/* the receivers' audio waiting for its first click: over the spectrum's top right corner, clear of the controls */
+.audio-start {
+  position: absolute; top: 14px; right: 14px; z-index: 25; display: flex; align-items: center; gap: 12px; padding: 12px 20px 12px 16px;
+  background: var(--accent); color: var(--bg-0); border: 0; border-radius: 6px; cursor: pointer; text-align: left;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.7); animation: audio-start 1.8s ease-out infinite;
+}
+.audio-start:hover, .audio-start:focus-visible { filter: brightness(1.12); }
+.audio-start:focus-visible { outline: 2px solid var(--text-1); outline-offset: 3px; }
+.audio-start > span { display: flex; flex-direction: column; }
+.audio-start b { font: 700 17px/22px var(--sans); }
+.audio-start small { font: 500 12px/16px var(--sans); }
+@keyframes audio-start {
+  0% { outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent); outline-offset: 0; }
+  100% { outline: 2px solid transparent; outline-offset: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .audio-start { animation: none; } }
+
 /* passing messages */
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(560px, calc(100vw - 24px));
@@ -795,7 +822,9 @@ span.txst-name { line-height: 20px; }
 .calib-row input { width: 9ch; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 26px; padding: 0 6px; }
 .calib-row .st-l { min-width: 8ch; }
 @media (pointer: coarse) { .calib-row input, .calib-row .btn { min-height: 40px; } }
-.txprof { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.txprof-list, .txprof-ctl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.txprof-list .btn { display: inline-flex; align-items: center; gap: 6px; }
+.txprof-fam { font: 600 9px/12px var(--mono); padding: 0 4px; border: 1px solid currentColor; border-radius: 2px; opacity: 0.75; }
 .txprof .txprof-name { width: 16ch; font-family: var(--sans); }
 .vk-row { display: inline-flex; gap: 4px; align-items: center; }
 .vk-play.keyed { background: var(--tx, #c0392b); color: #fff; }
@@ -1093,7 +1122,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .dock-side[data-side='top'] .dock-line { width: 3px; height: auto; margin: 0 -2px 0 -3px; }
 .dock-side[data-side='top'] .dock-empty { padding: 8px 12px; }
 .work { display: flex; min-height: 0; min-width: 0; position: relative; overflow: hidden; }
-.centre { flex: 1 1 auto; min-width: 200px; min-height: 0; display: flex; flex-direction: column; }
+.centre { position: relative; flex: 1 1 auto; min-width: 200px; min-height: 0; display: flex; flex-direction: column; }
 .centre > .panes { flex: 1 1 auto; min-height: 0; }
 .overview { flex: none; display: flex; min-height: 0; background: var(--bg-0); }
 .overview > .pane { flex: 1; min-width: 0; }

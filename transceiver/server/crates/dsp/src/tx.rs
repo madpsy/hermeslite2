@@ -664,7 +664,12 @@ pub struct TxMeters {
     pub deesser_db: f32,
     pub bass_db: f32,
     pub exciter_dbfs: f32,
-    /// Expander reduction (≤ 0), leveller gain, compressor reduction (≤ 0), dB.
+    /// The levels the expander, the de-esser (its "s" band) and the compressor hold against their thresholds: the
+    /// loudest, dBFS (−120 while they're off).
+    pub expander_dbfs: f32,
+    pub deesser_dbfs: f32,
+    pub compressor_dbfs: f32,
+    /// Expander reduction (≤ 0), leveller gain (over 0 raising, under it turning down), compressor reduction (≤ 0), dB.
     pub expander_db: f32,
     pub leveller_db: f32,
     pub compressor_db: f32,
@@ -678,6 +683,11 @@ pub struct TxMeters {
     pub alc_db: f32,
     /// Output peak |I + jQ|, dBFS.
     pub out_dbfs: f32,
+    /// The output's mean power |I + jQ|² (1 full scale) over `blocks` of them: the talk power.
+    pub out_pow: f32,
+    pub blocks: u32,
+    /// AM and FM: the audio's peak into the modulator (after its clipper, with the CTCSS tone), 0..1; else 0.
+    pub modulation: f32,
     /// Samples the hard clamp behind the ALC touched (should stay 0).
     pub clamps: u32,
 }
@@ -703,6 +713,15 @@ impl TxMeters {
         hi(&mut self.peak_lev_db, o.peak_lev_db);
         lo(&mut self.alc_db, o.alc_db);
         hi(&mut self.out_dbfs, o.out_dbfs);
+        hi(&mut self.expander_dbfs, o.expander_dbfs);
+        hi(&mut self.deesser_dbfs, o.deesser_dbfs);
+        hi(&mut self.compressor_dbfs, o.compressor_dbfs);
+        hi(&mut self.modulation, o.modulation);
+        let n = self.blocks + o.blocks;
+        if n > 0 {
+            self.out_pow = (self.out_pow * self.blocks as f32 + o.out_pow * o.blocks as f32) / n as f32;
+            self.blocks = n;
+        }
         self.clamps += o.clamps;
     }
 }
@@ -926,6 +945,11 @@ impl TxChain {
         self.p.cfc.on && !self.p.mode.is_data()
     }
 
+    /// What the CFC does at each of its meter's frequencies, dB (`cfc::GAIN_LO`..`GAIN_HI`); none while it's off.
+    pub fn cfc_gains_db(&self) -> Option<[f32; crate::cfc::GAINS]> {
+        self.cfc_on().then(|| self.cfc.gains_db())
+    }
+
     /// Total delay, samples (filters, leveller and ALC look-ahead).
     pub fn delay(&self) -> usize {
         self.gate.delay() + self.bp0.delay() + self.bp1.delay() + self.bp2.delay() + LEV_LOOK + ALC_LOOK + 2 + if self.cfc_on() { self.cfc.delay() } else { 0 }
@@ -959,7 +983,7 @@ impl TxChain {
         assert_eq!(mic.len(), BLOCK);
         let p = self.p.clone();
         let p = &p;
-        let mut m = TxMeters { expander_db: 0.0, ..Default::default() };
+        let mut m = TxMeters { expander_dbfs: -120.0, deesser_dbfs: -120.0, compressor_dbfs: -120.0, blocks: 1, ..Default::default() };
         let mic_g = undb(p.mic_gain_db.clamp(-20.0, 40.0));
         let data = p.mode.is_data();
         // 0, 2: DC block, mic gain.
@@ -995,6 +1019,9 @@ impl TxChain {
                 eq_pk = eq_pk.max(v.abs());
                 v = self.deesser.run(side, v, &p.deesser);
                 des = des.min(self.deesser.gain_db);
+                if p.deesser.on {
+                    m.deesser_dbfs = m.deesser_dbfs.max(self.deesser.level_dbfs);
+                }
                 let e = self.enhancer.run(v, &p.enhancer);
                 bass = bass.max(self.enhancer.bass_lift_db);
                 exc = exc.max(self.enhancer.exciter_level);
@@ -1049,6 +1076,7 @@ impl TxChain {
                         zi.re = 0.85 * zi.re + 0.15 * self.ctcss_phase.sin();
                     }
                 }
+                m.modulation = z.iter().map(|v| v.re.abs()).fold(0f32, f32::max);
                 if p.mode == TxMode::Am {
                     // Carrier c plus (1 − c)·audio: at c = 0.5, full modulation reaches 0 and the peak 1.
                     let c = p.am_carrier.clamp(0.25, 0.5);
@@ -1148,6 +1176,7 @@ impl TxChain {
         };
         let mut min_g = 1f32;
         let mut outp = 0f32;
+        let mut pow = 0f32;
         let n = z.len().max(1) as f32;
         for (i, zi) in z.iter_mut().enumerate() {
             let lev = g0 + (g1 - g0) * (i + 1) as f32 / n;
@@ -1167,10 +1196,12 @@ impl TxChain {
                 *r += 1;
             }
             outp = outp.max(v.norm());
+            pow += v.norm_sqr();
             out.push(v);
         }
         m.alc_db = db(min_g);
         m.out_dbfs = db(outp);
+        m.out_pow = pow / n;
         m
     }
 
@@ -1205,7 +1236,7 @@ impl TxChain {
         };
         // Auto make-up: the curve's reduction at −6 dBFS, so the compressor changes density, not loudness.
         let makeup = -curve(-6.0);
-        let (mut exp_min, mut lev_g, mut comp_min) = (0f32, 0f32, 0f32);
+        let (mut exp_min, mut lev_g, mut comp_min) = (0f32, if lv.on { f32::MIN } else { 0.0 }, 0f32);
         for v in self.audio.iter_mut() {
             let mut x = *v;
             // Expander: an RMS detector on the voice band.
@@ -1213,6 +1244,7 @@ impl TxChain {
                 let b = d.det_lp.run(d.det_hp.run(x));
                 d.det_ms += det_a * (b * b - d.det_ms);
                 let lvl = 10.0 * d.det_ms.max(1e-12).log10() + 3.0; // RMS to sine-peak dBFS
+                m.expander_dbfs = m.expander_dbfs.max(lvl);
                 if lvl >= ex.threshold_dbfs {
                     d.exp_open = true;
                     d.exp_hold = hold;
@@ -1260,6 +1292,7 @@ impl TxChain {
                 let xd = db(d.comp_max.front().map_or(0.0, |&(_, v)| v));
                 let a = if xd > d.comp_env_db { ca } else { cr };
                 d.comp_env_db += a * (xd - d.comp_env_db);
+                m.compressor_dbfs = m.compressor_dbfs.max(d.comp_env_db);
                 let g = curve(d.comp_env_db);
                 comp_min = comp_min.min(g);
                 x *= undb(g + makeup);
@@ -1411,10 +1444,54 @@ mod tests {
         assert!(held.bass_db > 1.0, "bass {}", held.bass_db);
         assert!(held.exciter_dbfs > -70.0, "exciter {}", held.exciter_dbfs);
         assert!(held.compressor_db < -3.0 && held.out_dbfs > -6.0, "{held:?}");
+        // The levels their thresholds are against, and the average power under the peak.
+        assert!((held.deesser_dbfs - -12.5).abs() < 1.5, "the s band (−10.5 less its filter at 6.5 kHz) {}", held.deesser_dbfs);
+        assert!(held.compressor_dbfs > -10.0 && held.compressor_dbfs < 6.0, "into the compressor {}", held.compressor_dbfs);
+        let avg = 10.0 * held.out_pow.log10();
+        assert!(avg < held.out_dbfs - 2.0 && avg > held.out_dbfs - 15.0, "average {avg} peak {}", held.out_dbfs);
+        assert_eq!((held.blocks, held.modulation), (ms.len() as u32 - 10, 0.0));
+        let mean = ms[10..].iter().map(|m| m.out_pow).sum::<f32>() / (ms.len() - 10) as f32;
+        assert!((held.out_pow - mean).abs() < 1e-3 * mean, "held {} mean {mean}", held.out_pow);
         // Off in Full: they read nothing.
         let (_, ms) = run(TxParams::full(TxMode::Usb), &voice);
         let m = ms.last().unwrap();
         assert!(m.deesser_db == 0.0 && m.bass_db == 0.0 && m.exciter_dbfs <= -120.0, "{m:?}");
+        assert_eq!(m.deesser_dbfs, -120.0);
+    }
+
+    /// The leveller's gain is shown as it is: up on a quiet voice (no further than its most), down on a loud one.
+    /// The expander's level is the voice's, whichever side of the threshold it's on.
+    #[test]
+    fn the_leveller_reads_up_and_down_and_the_expander_its_level() {
+        let tone = |a: f32| -> Vec<f32> { (0..BLOCK * 50).map(|i| a * (2.0 * PI * 700.0 * i as f32 / RATE).sin()).collect() };
+        let mut p = TxParams::full(TxMode::Usb);
+        p.eq_on = false;
+        p.leveller = Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 500.0, freeze_dbfs: -50.0 };
+        p.expander.on = true;
+        p.expander.threshold_dbfs = -50.0;
+        let last = |a: f32| *run(p.clone(), &tone(a)).1.last().unwrap();
+        let (quiet, loud) = (last(0.01), last(0.9));
+        assert!((quiet.leveller_db - 15.0).abs() < 0.5, "quiet {}", quiet.leveller_db);
+        assert!(loud.leveller_db < -3.0 && loud.leveller_db > -7.0, "loud {}", loud.leveller_db);
+        assert!((quiet.expander_dbfs - -40.0).abs() < 1.5 && (loud.expander_dbfs - -0.9).abs() < 1.5, "{} {}", quiet.expander_dbfs, loud.expander_dbfs);
+        p.leveller.on = false;
+        assert_eq!(run(p, &tone(0.9)).1.last().unwrap().leveller_db, 0.0);
+    }
+
+    /// AM's and FM's modulation: the audio's peak into the modulator, held at 1 by its clipper.
+    #[test]
+    fn modulation_reads_the_audio_into_the_modulator() {
+        for p in [TxParams::full(TxMode::Am), TxParams::full(TxMode::Fm)] {
+            let at = |a: f32| {
+                let mut p = p.clone();
+                (p.leveller.on, p.compressor.on, p.eq_on, p.expander.on, p.clip_db, p.fm_preemphasis) = (false, false, false, false, None, false);
+                let x: Vec<f32> = (0..BLOCK * 50).map(|i| a * (2.0 * PI * 1_000.0 * i as f32 / RATE).sin()).collect();
+                run(p, &x).1.last().unwrap().modulation
+            };
+            // (−6 dBFS is full modulation)
+            assert!((at(0.25) - 0.5).abs() < 0.05, "half: {}", at(0.25));
+            assert!((at(0.8) - 1.0).abs() < 0.01, "over: {}", at(0.8));
+        }
     }
 
     /// Post gain drives the ALC: the average power rises, the peaks stay under the ceiling (no sample past it),

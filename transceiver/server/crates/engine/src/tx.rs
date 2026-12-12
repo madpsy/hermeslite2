@@ -504,6 +504,8 @@ pub struct TxStatus {
     /// The I/Q as sent, its spectrum now (dB from a full-scale tone, `SPEC_POINTS` points across ±`SPEC_HZ`; the
     /// last over's while idle; empty: none yet).
     pub sent_spectrum: Vec<f32>,
+    /// What the CFC does at each of its meter's frequencies, dB; empty while it's off.
+    pub cfc_gains: Vec<f32>,
     pub ptt: bool,
     pub tune: bool,
     /// RF may be on (the gateware sequencing or keyed, or tune).
@@ -1697,6 +1699,7 @@ impl State {
                 } else {
                     st.meters.merge(&m);
                 }
+                st.cfc_gains = self.chain.cfc_gains_db().map_or(vec![], |g| g.to_vec());
             }
             let mut mon = self.monitor.lock();
             if let Some(tx) = mon.as_ref() {
