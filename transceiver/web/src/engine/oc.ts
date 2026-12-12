@@ -49,14 +49,20 @@ export function boardPins(board: string): number {
   return board === 'n2adr' ? 0x7f : 0;
 }
 
+/** A receive code's filters: whether the high-pass is in, and the low-pass by its bands (null: none); null without a
+ * filter board. */
+export function filtersIn(board: string, code: number): { hpf: boolean; lpf: string | null } | null {
+  if (board !== 'n2adr') return null;
+  return { hpf: !!(code & N2ADR_HPF), lpf: LPFS.find((x) => code & x.code)?.name ?? null };
+}
+
 /** A receive code's filters in words: "HPF + 30/20 m LPF", "HPF only", "no filter". */
 export function rxFilterText(board: string, code: number): string {
-  if (board !== 'n2adr') return 'no filter board';
-  const l = LPFS.find((x) => code & x.code);
-  const hpf = !!(code & N2ADR_HPF);
-  if (hpf && l) return `HPF + ${l.name} m LPF`;
-  if (hpf) return 'HPF only';
-  if (l) return `${l.name} m LPF only`;
+  const f = filtersIn(board, code);
+  if (!f) return 'no filter board';
+  if (f.hpf && f.lpf) return `HPF + ${f.lpf} m LPF`;
+  if (f.hpf) return 'HPF only';
+  if (f.lpf) return `${f.lpf} m LPF only`;
   return 'no filter (bypass)';
 }
 

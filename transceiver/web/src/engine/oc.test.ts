@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bandName, boardPins, cutBy, HPF_CORNER_HZ, pinsText, rxFilterText, txFilter, withBand, workedOut } from './oc';
+import { bandName, boardPins, cutBy, filtersIn, HPF_CORNER_HZ, pinsText, rxFilterText, txFilter, withBand, workedOut } from './oc';
 
 describe('OC pins', () => {
   it('names bands', () => {
@@ -32,6 +32,11 @@ describe('OC pins', () => {
     expect(rxFilterText('n2adr', 0x01)).toBe('160 m LPF only');
     expect(rxFilterText('n2adr', 0)).toBe('no filter (bypass)');
     expect(rxFilterText('none', 0)).toBe('no filter board');
+    expect(filtersIn('n2adr', 0x44)).toEqual({ hpf: true, lpf: '60/40' });
+    expect(filtersIn('n2adr', 0x01)).toEqual({ hpf: false, lpf: '160' });
+    expect(filtersIn('n2adr', 0)).toEqual({ hpf: false, lpf: null });
+    expect(filtersIn('none', 0x44)).toBeNull();
+    expect(filtersIn('', 0)).toBeNull();
     expect(boardPins('n2adr')).toBe(0x7f);
     expect(boardPins('none')).toBe(0);
     const rx = [

@@ -71,6 +71,7 @@ import * as ftfilter from '../engine/ftfilter';
 import { loadStation } from '../engine/station';
 import * as DS from '../engine/decoders/spec';
 import * as Dev from '../engine/devices';
+import { FilterTag } from './FilterTag';
 import { AudioStart } from './AudioStart';
 import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
@@ -344,6 +345,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       <canvas ref={ovRef} className="pan-ov" aria-hidden />
       <div ref={tipRef} className="pan-tip" aria-hidden hidden />
       <div className="pane-tag">
+        {overview && <FilterTag />}
         {overview && <span>Overview{geom.span < 30e6 ? ` · ${paneLabel(plan, geom)}` : ''}</span>}
         {overview && geom.span < 30e6 && (
           <button
