@@ -28,6 +28,8 @@ export interface DockLayout {
   windows: Record<string, { out: boolean; at?: WinGeom; hid?: true }>;
   /** The overview over the panes: shown, its height (px), its view, and its display (a pane's, kept as given). */
   overview: Overview;
+  /** The bottom strip (the status bar) shown. */
+  bottom: boolean;
 }
 
 export interface Overview {
@@ -115,6 +117,7 @@ export function defaults(vw = 1600, vh = 1000): DockLayout {
     collapsed: [],
     windows: {},
     overview: cleanOverview(undefined),
+    bottom: true,
   };
   for (const p of PANELS) {
     if (typeof p.home === 'string') l.sides[p.home].panels.push(p.id);
@@ -236,6 +239,10 @@ export function sidePinned(l: DockLayout, side: Side, pinned: boolean): DockLayo
   return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], pinned } } };
 }
 
+export function bottomShown(l: DockLayout, bottom: boolean): DockLayout {
+  return { ...l, bottom };
+}
+
 export function sideOpen(l: DockLayout, side: Side, open: boolean): DockLayout {
   return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], open } } };
 }
@@ -308,6 +315,7 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     collapsed: (Array.isArray(x.collapsed) ? x.collapsed : []).filter((id): id is string => typeof id === 'string' && known.has(id)),
     windows: cleanWindows(x.windows, known),
     overview: cleanOverview(x.overview),
+    bottom: typeof x.bottom === 'boolean' ? x.bottom : true,
   };
   // New panels: where the defaults put them (after the panel they follow there, if it is on that side; first if
   // they're first there; else last).

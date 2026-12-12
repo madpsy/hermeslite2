@@ -585,6 +585,7 @@ export function App() {
   const [phone, setPhone] = useState(() => matchMedia(PHONE).matches);
   // The overview over the panes (desktop): its settings, and its height while its edge is dragged.
   const ov = useDock((s) => s.layout.overview);
+  const bottomOn = useDock((s) => s.layout.bottom);
   const [ovH, setOvH] = useState<number | null>(null);
   const ovDrag = useRef<{ y: number; h: number } | null>(null);
   const keyed = useStore((s) => !!s.tx?.keyed);
@@ -1519,7 +1520,7 @@ export function App() {
             }}
           />
           <TransmitPanel />
-          <StatusBar />
+          {(phone || bottomOn) && <StatusBar />}
         </div>
       </div>
       <Toast />

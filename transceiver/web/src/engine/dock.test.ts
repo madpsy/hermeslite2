@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bottomShown,
   overviewSet,
   OVERVIEW_H,
   clampRect,
@@ -185,6 +186,15 @@ describe('dock layout', () => {
     expect(old.hidden).toEqual(expect.arrayContaining(['ps', 'vox', 'vk', 'rxtone', 'txaudio']));
     expect(old.hidden).not.toContain('gone');
     expect(visible(old, 'rxdsp')).toBe(true);
+  });
+
+  it('keeps the bottom strip shown or hidden (shown at first, and in a layout from before it could be hidden)', () => {
+    const d = defaults();
+    expect(d.bottom).toBe(true);
+    expect(normalize(JSON.parse(JSON.stringify(bottomShown(d, false)))).bottom).toBe(false);
+    const { bottom: _, ...old } = d;
+    expect(normalize(old).bottom).toBe(true);
+    expect(normalize({ ...d, bottom: 'no' }).bottom).toBe(true);
   });
 
   it('keeps the overview: on at first, its height in range, its view and display', () => {

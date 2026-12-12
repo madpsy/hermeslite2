@@ -547,6 +547,10 @@ export function PanelsMenu() {
               {s === 'top' ? 'Top strip' : s === 'left' ? 'Left side panel' : 'Right side panel'}
             </label>
           ))}
+          <label className="panels-row" role="menuitemcheckbox" aria-checked={layout.bottom} title="The bar along the bottom: the levels, RF gain, CAT, TCI and HPSDR, Devices, recordings, the links and the session">
+            <input type="checkbox" checked={layout.bottom} onChange={(e) => edit((l) => D.bottomShown(l, e.target.checked))} />
+            Bottom strip
+          </label>
           <label className="panels-row" role="menuitemcheckbox" aria-checked={layout.overview.on}>
             <input type="checkbox" checked={layout.overview.on} onChange={(e) => edit((l) => D.overviewSet(l, { on: e.target.checked }))} />
             Full-band overview
