@@ -1065,13 +1065,19 @@ async fn run(
                     }
                     Some(C::AccessTokenSet(c)) => {
                         let token = Some(c.token.trim().to_string()).filter(|t| !t.is_empty());
-                        if token.as_ref().is_some_and(|t| t.chars().count() < 8) {
+                        if token.as_ref().is_some_and(|t| t.chars().count() < crate::access::MIN_PASSWORD) {
                             ws.send(error(req, pb::ErrorCode::InvalidArgument, "the password: at least 8 characters")).await?;
                         } else {
                             match app.access.set_token(token.clone()) {
                                 Ok(()) => {
                                     app.station.set_access_token(token.clone());
                                     tracing::info!("remote access: {}", if token.is_some() { "password set" } else { "no password (remote clients listen only)" });
+                                    // (nobody comes in from the internet without one)
+                                    if token.is_none() && app.tunnel.is_on() {
+                                        tracing::warn!("tunnel: turned off: there's no password any more");
+                                        let t = app.tunnel.clone();
+                                        let _ = tokio::task::spawn_blocking(move || t.set(false)).await;
+                                    }
                                     ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                                 }
                                 Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,

@@ -4,11 +4,10 @@
 //! download at a time, followed by every page that asks. On a computer that never has internet, the files can be put
 //! in that folder by hand: they're checked the same way.
 
+use crate::fetch::file_sha;
 use parking_lot::Mutex;
 use serde::Serialize;
-use sha2::Digest;
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,31 +113,7 @@ pub struct Whisper {
     inner: Mutex<Inner>,
 }
 
-fn hex(h: impl AsRef<[u8]>) -> String {
-    h.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn file_sha(p: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(p).ok()?;
-    let mut h = sha2::Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        match f.read(&mut buf).ok()? {
-            0 => return Some(hex(h.finalize())),
-            n => h.update(&buf[..n]),
-        }
-    }
-}
-
-fn http_err(e: ureq::Error) -> String {
-    match e {
-        ureq::Error::StatusCode(c) => format!("the models' site answered HTTP {c}"),
-        ureq::Error::Timeout(_) => "the models' site didn't answer in time".into(),
-        ureq::Error::HostNotFound => "the models' site wasn't found: the server needs the internet once, to download the speech model".into(),
-        ureq::Error::ConnectionFailed => "couldn't connect to the models' site: the server needs the internet once, to download the speech model".into(),
-        _ => "couldn't reach the models' site".into(),
-    }
-}
+const WHAT: crate::fetch::What = crate::fetch::What { thing: "speech model", site: "the models' site" };
 
 impl Whisper {
     pub fn new(dir: PathBuf) -> Whisper {
@@ -251,7 +226,7 @@ impl Whisper {
 
     /// One file: to a name of its own while it arrives, checked, then put in its place whole.
     fn fetch(&self, p: &Pin, n: u64, cancel: &AtomicBool) -> Result<(), String> {
-        let disk = |e: std::io::Error| format!("the speech model couldn't be kept in {}: {e}", self.dir.display());
+        let disk = |e: std::io::Error| WHAT.disk(&self.dir, e);
         std::fs::create_dir_all(&self.dir).map_err(disk)?;
         let part = self.dir.join(format!("{}.{}.{n}.part", p.file, std::process::id()));
         let r = self.arrive(p, n, cancel, &part).and_then(|()| std::fs::rename(&part, self.dir.join(p.file)).map_err(disk));
@@ -262,47 +237,17 @@ impl Whisper {
     }
 
     fn arrive(&self, p: &Pin, n: u64, cancel: &AtomicBool, part: &Path) -> Result<(), String> {
-        let disk = |e: std::io::Error| format!("the speech model couldn't be kept in {}: {e}", self.dir.display());
-        // (no limit on the whole: it's 60 MB, over whatever the line is; a stall is `status`'s to notice)
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        let mut r = agent.get(&p.url).call().map_err(http_err)?;
-        let mut body = r.body_mut().as_reader();
-        let mut out = std::fs::File::create(part).map_err(disk)?;
-        let mut h = sha2::Sha256::new();
-        let mut buf = vec![0u8; 1 << 16];
-        let mut got = 0u64;
-        loop {
-            let k = body.read(&mut buf).map_err(|_| "The download was cut short. Try again.".to_string())?;
+        // (a stall is `status`'s to notice)
+        WHAT.get(&p.url, p.size, &p.sha256, part, &mut |k| {
             if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
+                return false;
             }
-            if k == 0 {
-                break;
-            }
-            got += k as u64;
-            if got > p.size {
-                return Err("The download was larger than the model should be, so it was thrown away.".into());
-            }
-            h.update(&buf[..k]);
-            out.write_all(&buf[..k]).map_err(disk)?;
-            let mut i = self.inner.lock();
-            if let Some(j) = i.job.as_mut().filter(|j| j.n == n) {
-                j.received += k as u64;
+            if let Some(j) = self.inner.lock().job.as_mut().filter(|j| j.n == n && k > 0) {
+                j.received += k;
                 j.moved = Instant::now();
             }
-        }
-        if got != p.size {
-            return Err(format!("The download stopped short ({got} of {} bytes). Try again.", p.size));
-        }
-        if hex(h.finalize()) != p.sha256 {
-            return Err("The download did not match the model it should be, so it was thrown away. Try again.".into());
-        }
-        out.sync_all().map_err(disk)
+            true
+        })
     }
 }
 
@@ -377,6 +322,7 @@ pub mod api {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
 
     fn dir(name: &str) -> PathBuf {
@@ -416,7 +362,7 @@ mod tests {
     }
 
     fn pin(id: &'static str, base: &str, body: &[u8]) -> Pin {
-        Pin { id, label: id, file: id, url: format!("{base}/{id}"), size: body.len() as u64, sha256: hex(sha2::Sha256::digest(body)) }
+        Pin { id, label: id, file: id, url: format!("{base}/{id}"), size: body.len() as u64, sha256: crate::fetch::hex(<sha2::Sha256 as sha2::Digest>::digest(body)) }
     }
 
     fn until(w: &Arc<Whisper>, f: impl Fn(&Status) -> bool) -> Status {

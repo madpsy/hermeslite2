@@ -26,7 +26,9 @@ mod txlog;
 mod links;
 mod hpsdr;
 mod browser;
+mod fetch;
 mod tls;
+mod tunnel;
 mod iqrx;
 mod web;
 mod whisper;
@@ -59,6 +61,11 @@ struct Args {
     /// once, or not at all where http://ADDRESS:PORT/ca.crt has been installed. "off" for none.
     #[arg(long, default_value = "off")]
     https: String,
+    /// Make the server reachable from the internet through a Cloudflare tunnel, which needs no account: its link is
+    /// printed here, and shown in the list of sessions, where it's also switched on and off. It needs the
+    /// remote-access password set (or --token). Cloudflare's program is downloaded the first time.
+    #[arg(long)]
+    tunnel: bool,
     /// Serve the web client from this directory (transceiver/web/dist) instead of the one built in.
     #[arg(long)]
     web: Option<PathBuf>,
@@ -132,6 +139,10 @@ pub struct App {
     pub whisper: Arc<whisper::Whisper>,
     /// This computer's own figures (processor, memory, network, load, disks).
     pub host: Arc<host::Host>,
+    /// The way in from the internet, if it's on, and the passwords tried through it (one at a time).
+    pub tunnel: Arc<tunnel::Tunnel>,
+    pub tries: access::Tries,
+    pub trying: tokio::sync::Mutex<()>,
 }
 
 #[tokio::main]
@@ -211,7 +222,8 @@ async fn main() -> anyhow_free::Result {
     reporting.start();
     let whisper = Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
     let host = host::Host::start(station.db().dir().unwrap_or_else(std::env::temp_dir));
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host });
+    let tunnel = tunnel::Tunnel::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("tunnel"), station.db().clone());
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, tries: Default::default(), trying: Default::default() });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
@@ -235,6 +247,7 @@ async fn main() -> anyhow_free::Result {
         .route("/ws/tx", get(tx::upgrade))
         .route("/api/info", get(info))
         .route("/api/host", get(host::history))
+        .route("/api/tunnel", get(tunnel::api::get).put(tunnel::api::put))
         .route("/api/tx/response", get(tx::response_api))
         .route("/api/audio/host", get(hostaudio::api::list))
         .route("/api/firmware", get(firmware::api::get))
@@ -303,6 +316,30 @@ async fn main() -> anyhow_free::Result {
         let _ = s.set_nodelay(true);
     });
     tracing::info!("serving http://{}", args.listen);
+    // The tunnel's visitors, on a port of their own (so they're told apart from the operator here).
+    {
+        let l = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        app.tunnel.serves_at(l.local_addr()?.port());
+        let l = l.tap_io(|s| {
+            let _ = s.set_nodelay(true);
+        });
+        let router = router.clone().layer(axum::middleware::from_fn_with_state(app.clone(), tunnel::mark));
+        let mut stop = app.stopping.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    let _ = stop.wait_for(|s| *s).await;
+                })
+                .await;
+        });
+        if args.tunnel || app.tunnel.kept_on() {
+            if app.access.has_token() {
+                app.tunnel.start();
+            } else {
+                tracing::warn!("tunnel: not started: it needs a remote-access password (open the page on this computer, click the radio's name at the top left, then Remote access; or --token)");
+            }
+        }
+    }
     let secure = match https {
         Some(addr) => {
             let certs = tls::Certs::open(&app.station.db().dir().unwrap_or_else(std::env::temp_dir).join("tls"))?;
@@ -338,6 +375,10 @@ async fn main() -> anyhow_free::Result {
             let _ = stop_tx.send(true);
         })
         .await?;
+    {
+        let t = app.tunnel.clone();
+        let _ = tokio::task::spawn_blocking(move || t.halt()).await;
+    }
     if let Some(s) = secure {
         let _ = s.await;
     }
@@ -366,6 +407,8 @@ async fn info(
         "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
         "setup": { "users_exist": false, "radio_configured": true },
         "tls": secure.is_some(),
+        // Whether this page came through the Cloudflare tunnel.
+        "tunnel": access::through_tunnel(&h),
     }))
 }
 
@@ -387,7 +430,20 @@ async fn login(State(app): State<Arc<App>>, secure: Option<axum::Extension<acces
         return StatusCode::FORBIDDEN.into_response();
     }
     let token = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("token")?.as_str().map(str::to_owned)).unwrap_or_default();
-    match app.access.login(&token) {
+    // From the internet: one at a time, and an address that keeps getting it wrong waits.
+    let from = access::through_tunnel(&h).then(|| access::Tries::who(&h));
+    let _one = match from {
+        Some(_) => Some(app.trying.lock().await),
+        None => None,
+    };
+    if from.is_some_and(|w| !app.tries.may(w, std::time::Instant::now())) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let id = app.access.login(&token);
+    if let Some(w) = from {
+        app.tries.tried(w, id.is_some(), std::time::Instant::now());
+    }
+    match id {
         Some(id) => ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT).into_response(),
         None => {
             tokio::time::sleep(std::time::Duration::from_millis(750)).await;

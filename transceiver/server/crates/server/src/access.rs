@@ -17,6 +17,52 @@ pub const COOKIE: &str = "hl2trx_session";
 const SECURE_COOKIE: &str = "__Host-hl2trx_session";
 const SESSION_LIFE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+/// On every request that came through the Cloudflare tunnel (`tunnel::mark`: put there by the server, on a port only the
+/// tunnel uses). One that says so of itself elsewhere only gives up being local.
+pub const TUNNEL: &str = "x-hl2trx-tunnel";
+
+pub fn through_tunnel(h: &HeaderMap) -> bool {
+    h.contains_key(TUNNEL)
+}
+
+/// The shortest password taken.
+pub const MIN_PASSWORD: usize = 8;
+
+/// Passwords tried through the tunnel: after a few wrong ones, an address waits before the next.
+#[derive(Default)]
+pub struct Tries(Mutex<HashMap<std::net::IpAddr, (u32, Instant)>>);
+
+const TRIES: u32 = 5;
+const TRIES_WAIT: Duration = Duration::from_secs(60);
+const TRIES_FORGET: Duration = Duration::from_secs(15 * 60);
+
+impl Tries {
+    /// Whose try it is: the visitor's address, as Cloudflare gives it (an IPv6 one's network: a home has all of one).
+    pub fn who(h: &HeaderMap) -> std::net::IpAddr {
+        match h.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()) {
+            Some(std::net::IpAddr::V6(a)) => std::net::Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
+            Some(a) => a,
+            None => std::net::Ipv4Addr::UNSPECIFIED.into(),
+        }
+    }
+
+    pub fn may(&self, who: std::net::IpAddr, now: Instant) -> bool {
+        let mut t = self.0.lock();
+        t.retain(|_, (_, at)| now.duration_since(*at) < TRIES_FORGET);
+        t.get(&who).is_none_or(|(n, at)| *n < TRIES || now.duration_since(*at) >= TRIES_WAIT)
+    }
+
+    pub fn tried(&self, who: std::net::IpAddr, right: bool, now: Instant) {
+        let mut t = self.0.lock();
+        if right {
+            t.remove(&who);
+        } else {
+            let e = t.entry(who).or_insert((0, now));
+            *e = (e.0 + 1, now);
+        }
+    }
+}
+
 /// On a request that came over https.
 #[derive(Clone, Copy, Debug)]
 pub struct Secure;
@@ -69,7 +115,8 @@ impl Access {
         if is_local(peer, h) || self.signed_in(h) {
             return Level::Full;
         }
-        if self.has_token() { Level::None } else { Level::Listen }
+        // (from the internet nobody even listens without the password)
+        if self.has_token() || through_tunnel(h) { Level::None } else { Level::Listen }
     }
 
     fn signed_in(&self, h: &HeaderMap) -> bool {
@@ -141,7 +188,7 @@ fn loopback_peer(peer: SocketAddr, h: &HeaderMap) -> bool {
         std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(std::net::IpAddr::V6(v6)),
         ip => ip,
     };
-    ip.is_loopback() && !["forwarded", "x-forwarded-for", "x-real-ip"].iter().any(|k| h.contains_key(*k))
+    ip.is_loopback() && ![TUNNEL, "forwarded", "x-forwarded-for", "x-real-ip"].iter().any(|k| h.contains_key(*k))
 }
 
 /// No `Origin` (not a browser), or the page's origin is this server (its host and port).
@@ -249,6 +296,40 @@ mod tests {
         assert_eq!(a.level(peer, &hm(&[])), Level::Listen);
         let f = Access::new(Some("cli".into()), true);
         assert!(f.set_token(None).is_err() && f.has_token());
+    }
+
+    /// The tunnel's visitors connect from this computer, and may say they asked for localhost: they're never the
+    /// operator, and get nothing without the password, even where others may listen.
+    #[test]
+    fn through_the_tunnel_only_with_the_password() {
+        let peer = LOCAL.parse().unwrap();
+        for host in ["a-b.trycloudflare.com", "localhost:8073", "127.0.0.1"] {
+            let open = Access::new(None, false);
+            assert_eq!(open.level(peer, &hm(&[("host", host), (TUNNEL, "1")])), Level::None, "{host}");
+            let a = Access::new(Some("s3cret".into()), false);
+            assert!(!is_local(peer, &hm(&[("host", host), (TUNNEL, "1")])));
+            assert_eq!(a.level(peer, &hm(&[("host", host), (TUNNEL, "1")])), Level::None, "{host}");
+            let id = a.login("s3cret").unwrap();
+            assert_eq!(a.level(peer, &hm(&[("host", host), (TUNNEL, "1"), ("cookie", &format!("{SECURE_COOKIE}={id}"))])), Level::Full);
+        }
+    }
+
+    #[test]
+    fn wrong_passwords_are_slowed_by_address() {
+        let t = Tries::default();
+        let (a, b) = (Tries::who(&hm(&[("cf-connecting-ip", "203.0.113.9")])), Tries::who(&hm(&[("cf-connecting-ip", "2001:db8:1:2:3:4:5:6")])));
+        assert_eq!(b, Tries::who(&hm(&[("cf-connecting-ip", "2001:db8:1:2::9")])));
+        let now = Instant::now();
+        for _ in 0..TRIES {
+            assert!(t.may(a, now));
+            t.tried(a, false, now);
+        }
+        assert!(!t.may(a, now) && t.may(b, now));
+        assert!(t.may(a, now + TRIES_WAIT));
+        t.tried(a, false, now + TRIES_WAIT);
+        assert!(!t.may(a, now + TRIES_WAIT + Duration::from_secs(1)), "one wrong one more: waits again");
+        t.tried(a, true, now + TRIES_WAIT * 2);
+        assert!(t.may(a, now + TRIES_WAIT * 2));
     }
 
     #[test]

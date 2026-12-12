@@ -47,7 +47,7 @@ gesture).
 
 Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
-page), `--no-open` (don't open the browser), `--web DIR` (serve the client from a directory, for development).
+page), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
 
 ## Sessions
 
@@ -105,8 +105,24 @@ the server's own machine), or given with `--token` (or the `HL2TRX_TOKEN` enviro
 
 Without a password, remote clients may listen but never transmit. Signing in gives the browser a session cookie for
 30 days (until the server restarts, or the password changes); "Sign out" is in the status bar. Behind a reverse proxy
-every client counts as remote. Beyond your own network, use a VPN, or a proxy with a certificate of its own (such as
-Caddy).
+every client counts as remote. Beyond your own network, use the internet link (below), a VPN, or a proxy with a
+certificate of its own (such as Caddy).
+
+### From the internet
+
+**Internet link**, under the list of sessions, gives the server a web address that works from anywhere: a Cloudflare
+quick tunnel, with no account and nothing to set up on the router. It's off until turned on there (or with `--tunnel`),
+and stays as it was left when the server restarts. The link is shown there and on the server's own output; it's a new
+one each time the link or the server starts.
+
+- It needs the remote-access password, and through it nothing is given without signing in, listening included. After
+  five wrong passwords an address waits a minute. Choose a good one: whoever has it can transmit.
+- Turned off from a page that came through the link, it cuts that page off (it asks first), and it can be turned on
+  again only from the server's own computer or network.
+- The first time, the server downloads Cloudflare's program, cloudflared (20 to 55 MB, from its releases on GitHub,
+  checked against the SHA-256 in this build), and keeps it in `tunnel/` beside the database. On a computer that can't
+  download it, put `cloudflared` beside the server.
+- The traffic goes through Cloudflare, under its terms; its free tunnels come with no promise of staying up.
 
 ## Programs: CAT and TCI
 

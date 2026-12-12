@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
+import { Internet } from './Internet';
 import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
 
@@ -134,7 +135,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
           fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })
             .then((r) => {
               if (r.ok) onIn();
-              else setError(r.status === 401 ? 'That isn’t this server’s password.' : `The server refused (${r.status}).`);
+              else setError(r.status === 401 ? 'That isn’t this server’s password.' : r.status === 429 ? 'Too many wrong passwords: wait a minute, then try again.' : `The server refused (${r.status}).`);
             })
             .catch((e: unknown) => setError(String(e)))
             .finally(() => setBusy(false));
@@ -402,6 +403,7 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
             {error}
           </p>
         )}
+        <Internet />
       </div>
     </div>
   );
