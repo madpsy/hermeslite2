@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
+import { ReportingFields } from './Station';
 
 export interface Info {
   /** How this client gets in: local (open), token (signs in), listen (remote; the server allows listening only). */
@@ -25,6 +26,8 @@ interface Listed {
   clients: number;
   /** Its station ("" where not set yet: the page asks for them when it opens). */
   station: { call: string; locator: string };
+  /** Its spots to PSK Reporter and WSPRnet (both on unless turned off). */
+  reporting?: { psk: boolean; wsprnet: boolean };
 }
 
 /** The station fields, as the session list's forms take them. */
@@ -160,7 +163,7 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
   const [old] = useState(oldBrowserSettings);
   const hasOld = Object.keys(old).length > 0;
   const [bringOld, setBringOld] = useState(true);
-  const [renaming, setRenaming] = useState<{ id: string; name: string; was: string; call: string; locator: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string; was: string; call: string; locator: string; psk: boolean; wsprnet: boolean } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
 
   const refresh = () =>
@@ -225,7 +228,7 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
       }
       await api(`/api/sessions/${encodeURIComponent(renaming.id)}/station`, {
         method: 'PUT',
-        body: JSON.stringify({ call: renaming.call, locator: cleanLocator(renaming.locator) }),
+        body: JSON.stringify({ call: renaming.call, locator: cleanLocator(renaming.locator), psk: renaming.psk, wsprnet: renaming.wsprnet }),
       });
       setRenaming(null);
       void refresh();
@@ -272,6 +275,12 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                   >
                     <input autoFocus maxLength={40} value={renaming.name} aria-label="Session name" onChange={(e) => setRenaming({ ...renaming, name: e.target.value })} onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)} />
                     <StationFields call={renaming.call} locator={renaming.locator} onCall={(v) => setRenaming({ ...renaming, call: v })} onLocator={(v) => setRenaming({ ...renaming, locator: v })} />
+                    <ReportingFields
+                      psk={renaming.psk}
+                      wsprnet={renaming.wsprnet}
+                      onPsk={(v) => setRenaming({ ...renaming, psk: v })}
+                      onWsprnet={(v) => setRenaming({ ...renaming, wsprnet: v })}
+                    />
                     <button className="btn on" type="submit" disabled={!renaming.name.trim() || !stationOk(renaming.call, renaming.locator)}>
                       Save
                     </button>
@@ -303,7 +312,21 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                       </span>
                     </button>
                     <span className="sessions-tools">
-                      <button className="btn" title="Its name and station (callsign and locator)" onClick={() => setRenaming({ id: s.id, name: s.name, was: s.name, call: s.station.call, locator: s.station.locator })}>
+                      <button
+                        className="btn"
+                        title="Its name, station (callsign and locator) and spot reporting"
+                        onClick={() =>
+                          setRenaming({
+                            id: s.id,
+                            name: s.name,
+                            was: s.name,
+                            call: s.station.call,
+                            locator: s.station.locator,
+                            psk: s.reporting?.psk !== false,
+                            wsprnet: s.reporting?.wsprnet !== false,
+                          })
+                        }
+                      >
                         Edit
                       </button>
                       <button className="btn" title="A new session starting from this one" onClick={() => void create(s)}>

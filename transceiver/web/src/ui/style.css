@@ -411,6 +411,9 @@ span.txst-name { line-height: 20px; }
 .radio-clock .dim { color: var(--text-3); }
 .radio-clock .warn { color: var(--warn); }
 .radio-clock input[type='checkbox'] { margin: 0; accent-color: var(--accent); }
+.radio-clock .radio-antenna { color: var(--text-2); }
+.radio-clock .radio-antenna-in { width: 32ch; font: 500 11px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 22px; padding: 0 4px; }
+.radio-clock .radio-rename { padding: 0 6px; font-size: 11px; }
 
 /* the receiver's tone panel */
 .rxaudio { flex-basis: 100%; }
@@ -1236,6 +1239,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .dec-mode { font: 600 12px/20px var(--sans); color: var(--text-2); padding: 0 4px; }
 .dec-check { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 12px; }
 .dec-check input { margin: 0; accent-color: var(--accent); }
+.dec-check-off { opacity: 0.5; cursor: not-allowed; }
+.dec-check-off input { pointer-events: none; } /* (the label's tooltip shows over the box too) */
 .dec-stop { margin-left: auto; }
 .dec-warn { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--warn); color: var(--fault-text); font-weight: 500; }
 .dec-warn .btn { margin-left: auto; flex: none; background: var(--fault-text); color: var(--warn); border-color: var(--fault-text); font-weight: 600; }
@@ -1287,6 +1292,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .radio-group { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .station { position: relative; flex: none; }
 .station > .radio-chip.unset { color: var(--warn); border-color: currentColor; }
+.station .top-ant { max-width: 22ch; text-transform: none; }
+@media (max-width: 1280px) { .station .top-ant { display: none; } }
 .station-edit button, .station-edit input {
   font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2);
   border: 1px solid var(--line-2); border-radius: 2px; height: 24px; padding: 0 8px; cursor: pointer;
@@ -1303,6 +1310,14 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .station-edit input.bad { border-color: var(--tx, #e5484d); }
 .station-edit > .st-l { white-space: normal; line-height: 15px; }
 .station-btns { display: flex; gap: 4px; justify-content: flex-end; }
+/* (spot reporting: two checkboxes, in the station editor and the sessions list's Edit) */
+.station-report { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font: 500 12px/16px var(--sans); color: var(--text-2); }
+.station-report label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+.station-report input[type='checkbox'] { flex: none; width: auto; height: auto; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.station-edit .station-report > .st-l { width: 64px; flex: none; }
+.sessions-rename .station-report { flex-basis: 100%; order: 1; }
+.sessions-rename .station-report > .st-l { color: var(--text-3); }
+.station-edit > .station-report-status { font: 500 11px/15px var(--mono); color: var(--text-3); }
 .station-btns button.on { color: var(--accent); border-color: var(--accent); }
 .station-btns button:disabled { opacity: 0.5; cursor: default; }
 .station-required { z-index: 60; }

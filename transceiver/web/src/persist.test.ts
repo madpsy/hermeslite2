@@ -205,6 +205,16 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
       expect(S.loadStation()).toEqual(s);
     },
   },
+  'engine/reporting.ts': {
+    roundTrip: async () => {
+      const R = await import('./engine/reporting');
+      const d = R.loadSettings();
+      const s = { psk: false, wsprnet: false };
+      allDiffer(s, d, 'reporting');
+      R.saveSettings(s);
+      expect(R.loadSettings()).toEqual(s);
+    },
+  },
 };
 
 /** Storage that isn't a setting. */
@@ -447,6 +457,9 @@ describe('every setting is remembered', () => {
     'Start.tsx:locator': 'runtime: a new session’s locator being typed (kept in the session it makes)',
     'Station.tsx:call': 'runtime: the callsign being edited (kept on Save: module:station)',
     'Station.tsx:loc': 'runtime: the locator being edited (kept on Save: module:station)',
+    'Station.tsx:psk': 'runtime: PSK Reporter on or off, being edited (kept on Save: module:reporting)',
+    'Station.tsx:wsprnet': 'runtime: WSPRnet on or off, being edited (kept on Save: module:reporting)',
+    'Station.tsx:st': 'runtime: how reporting is going (asked of the server)',
     'Start.tsx:old': 'runtime: the settings this browser kept before the server kept them (brought into a session)',
     'Start.tsx:bringOld': 'runtime: whether a new session starts from them',
     'Start.tsx:renaming': 'runtime: a session being edited (its name and station are kept on the server)',

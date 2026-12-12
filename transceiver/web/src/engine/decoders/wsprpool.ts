@@ -16,6 +16,8 @@ export interface WsprRaw {
   grid: string;
   /** dBm. */
   power: number;
+  /** The decode as wsprd writes it to ALL_WSPR.TXT (what the server reports from). */
+  allWsprLine: string;
 }
 
 export interface WsprJob {

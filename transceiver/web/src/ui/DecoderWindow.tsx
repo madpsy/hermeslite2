@@ -26,6 +26,7 @@ import * as ftcalls from '../engine/ftcalls';
 import * as ftfilter from '../engine/ftfilter';
 import { PlaceFilters } from './PlaceFilters';
 import { openQsos } from './FtQsos';
+import { ReportChecks } from './ReportChecks';
 import { WsprWindow } from './WsprWindow';
 import { CwWindow } from './CwWindow';
 import { RttyWindow } from './RttyWindow';
@@ -201,6 +202,7 @@ function FtWindow({ rx }: { rx: number }) {
           <input type="checkbox" checked={spec.lossless} onChange={(e) => decwin.update(rx, (s) => ({ ...s, lossless: e.target.checked }))} />
           Lossless
         </label>
+        <ReportChecks rx={rx} spec={spec} />
         <button className="btn" title="The QSOs heard going on (a table or a map), and the stations heard (on a map): their own window" onClick={() => openQsos(rx)}>
           QSOs &amp; map
         </button>

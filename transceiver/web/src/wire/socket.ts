@@ -86,6 +86,11 @@ export class RxSocket {
     };
   }
 
+  /** Connected now (a message sent would go). */
+  get open(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
   close(): void {
     this.stopped = true;
     this.ws?.close();

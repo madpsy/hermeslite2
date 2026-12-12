@@ -17,6 +17,15 @@ pub fn embedded() -> bool {
     Client::get("index.html").is_some()
 }
 
+/// One of the client's files (`cty/cty.dat`): from `dir` if the client is served from one (--web), else the one
+/// built in.
+pub fn asset(dir: Option<&std::path::Path>, path: &str) -> Option<Vec<u8>> {
+    match dir {
+        Some(d) => std::fs::read(d.join(path)).ok(),
+        None => Client::get(path).map(|f| f.data.into_owned()),
+    }
+}
+
 pub async fn serve(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let (file, name) = match Client::get(path) {

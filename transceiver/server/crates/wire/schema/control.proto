@@ -66,6 +66,9 @@ message ClientMessage {
     // the microphone taken from one (/ws/tx).
     HostAudioRoute host_audio_route = 126;
     TxHostMic tx_host_mic = 127;
+    RadioAntennaSet radio_antenna_set = 128;
+    // A decoder's cycle, for PSK Reporter and WSPRnet (as the session's settings say, from its station).
+    DigiSpots digi_spots = 129;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -374,7 +377,26 @@ message RadioInfo {
   // times the gain (an estimate: an amplifier near its limit gives less).
   bool amp_on = 34;
   float amp_gain_db = 35;
+  // Its antenna as described (free text, "" none): PSK Reporter shows it with the spots heard on it.
+  string antenna = 36;
 }
+
+// A radio's antenna, as RadioInfo gives it (kept; "" clears it). Up to 100 characters.
+message RadioAntennaSet { uint32 radio_id = 1; string antenna = 2; }
+
+// One of a page's decoders' cycles, all it decoded (none too): the server reports them to PSK Reporter (FT8, FT4,
+// WSPR) and WSPRnet (WSPR) for the session's station, if the session's settings say so. No answer.
+message DigiSpots {
+  string mode = 1;              // "FT8", "FT4" or "WSPR"
+  double dial_hz = 2;           // the dial it was heard on
+  int64 period_ms = 3;          // the cycle's start, ms since 1970 (UTC)
+  repeated FtHeard ft = 4;      // FT8 and FT4: each decode
+  repeated string wspr = 5;     // WSPR: each decode as wsprd's ALL_WSPR.TXT line
+  uint32 receiver_id = 6;       // the receiver it was decoded from
+  bool no_psk = 7;              // the decoder's own choice: none of it to PSK Reporter (the session's settings still decide first)
+  bool no_wsprnet = 8;          // the same, for WSPRnet
+}
+message FtHeard { int32 snr = 1; float freq = 2; string message = 3; }
 
 // A radio's linear amplifier: on (with its gain, dB, 0.1–30) or off (the gain kept for next time).
 message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; }

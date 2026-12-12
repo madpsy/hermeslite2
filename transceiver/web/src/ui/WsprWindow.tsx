@@ -20,6 +20,7 @@ import { useStation } from '../engine/station';
 import { Mode } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import { openWsprMap } from './WsprMap';
+import { ReportChecks } from './ReportChecks';
 import * as grids from '../engine/grids';
 import * as cty from '../engine/cty';
 import { FtWfLines, WSPR_LOOK } from '../engine/ftwf';
@@ -137,6 +138,7 @@ export function WsprWindow({ rx }: { rx: number }) {
           <input type="checkbox" checked={spec.lossless} onChange={(e) => decwin.update(rx, (s) => ({ ...s, lossless: e.target.checked }))} />
           Lossless
         </label>
+        <ReportChecks rx={rx} spec={spec} />
         <button className="btn" title="The stations heard, as a table or on a map: their own window" onClick={() => openWsprMap()}>
           Heard &amp; map
         </button>

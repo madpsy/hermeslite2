@@ -25,6 +25,7 @@ mod links;
 mod hpsdr;
 mod iqrx;
 mod web;
+mod report;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, State};
@@ -109,6 +110,8 @@ pub struct App {
     pub firmware: firmware::Firmware,
     /// The server computer's own audio devices in use (receivers played on them, a microphone taken from one).
     pub host_audio: Arc<hostaudio::HostAudio>,
+    /// Spots to PSK Reporter and WSPRnet, from the pages' decoders.
+    pub reporting: Arc<report::Reporting>,
 }
 
 #[tokio::main]
@@ -177,7 +180,12 @@ async fn main() -> anyhow_free::Result {
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
     let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
     let log = Arc::new(logbook::Log::new(station.db().clone()));
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default() });
+    // (WSPRnet's spool beside the database: what waits survives a restart)
+    let spool = station.db().dir().unwrap_or_else(std::env::temp_dir).join("wsprnet");
+    let cty = web::asset(args.web.as_deref(), "cty/cty.dat").map(|b| String::from_utf8_lossy(&b).into_owned());
+    let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
+    reporting.start();
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting });
     scp::start(app.clone());
     upload::start(app.clone());
     let router = Router::new()
@@ -217,6 +225,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/sessions/{id}", get(sessions::get).patch(sessions::patch).delete(sessions::delete))
         .route("/api/sessions/{id}/name", axum::routing::put(sessions::rename))
         .route("/api/sessions/{id}/station", axum::routing::put(sessions::set_station))
+        .route("/api/sessions/{id}/reporting", get(sessions::reporting))
         .route("/api/sessions/{id}/blobs/{store}", get(sessions::blobs))
         .route(
             "/api/sessions/{id}/blobs/{store}/{key}",
@@ -246,6 +255,7 @@ async fn main() -> anyhow_free::Result {
         })
         .await?;
     tracing::info!("stopping");
+    app.reporting.stop();
     station.stop_all();
     engine::estop::stop_all();
     Ok(())

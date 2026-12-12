@@ -47,6 +47,43 @@ pub(crate) fn station_of(app: &App, id: &str) -> (String, String) {
     (get("call"), get("locator"))
 }
 
+/// How the session's reporting is going (its station's PSK Reporter spots, WSPRnet's uploads).
+pub async fn reporting(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if !allowed(&app, peer, &h) {
+        return refused();
+    }
+    if app.station.db().session(&id).is_none() {
+        return bad(StatusCode::NOT_FOUND, "no such session");
+    }
+    let (call, locator) = station_of(&app, &id);
+    Json(app.reporting.status(&call, &locator)).into_response()
+}
+
+/// A decoder's cycle from a page on session `id` (its radio's antenna given), reported for the session's station as
+/// its settings say. The station's own calls never go anywhere: its call, and every session's station call on this
+/// server (they're all this operator's).
+pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::DigiSpots) {
+    let (call, locator) = station_of(app, id);
+    // (the session's settings, then the decoder's own choice)
+    let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref());
+    let (psk, wsprnet) = (psk && !d.no_psk, wsprnet && !d.no_wsprnet);
+    if call.is_empty() || !(psk || wsprnet) {
+        return;
+    }
+    let others: Vec<String> = app.station.db().sessions().iter().map(|s| station_of(app, &s.id).0).collect();
+    let mut own: Vec<&str> = vec![call.as_str()];
+    own.extend(others.iter().map(String::as_str));
+    let st = crate::report::Station { own: crate::report::calls::OwnCalls::new(&own), call, locator, antenna, psk, wsprnet };
+    let c = crate::report::Cycle {
+        mode: d.mode,
+        dial_hz: d.dial_hz,
+        period_ms: d.period_ms,
+        ft: d.ft.into_iter().map(|h| (h.snr, h.freq, h.message)).collect(),
+        wspr: d.wspr,
+    };
+    app.reporting.submit(&st, &c);
+}
+
 /// A callsign as the page keeps one (letters, digits, '/', 3–16) and a Maidenhead locator (4, 6 or 8).
 fn valid_station(call: &str, locator: &str) -> Result<(), &'static str> {
     let call_ok = (3..=16).contains(&call.len()) && call.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '/');
@@ -69,6 +106,7 @@ fn station_json(call: &str, locator: &str) -> String {
 
 fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
     let (call, locator) = station_of(app, &s.id);
+    let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(&s.id, crate::report::SETTINGS_KEY).as_deref());
     let radio = app.station.radios().into_iter().find(|r| r.holder.as_ref().is_some_and(|h| h.user == s.name));
     serde_json::json!({
         "id": s.id,
@@ -80,6 +118,7 @@ fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
         "radio": radio.as_ref().map(|r| r.name.clone()),
         "clients": radio.as_ref().and_then(|r| r.holder.as_ref()).map(|h| h.clients).unwrap_or(0),
         "station": { "call": call, "locator": locator },
+        "reporting": { "psk": psk, "wsprnet": wsprnet },
     })
 }
 
@@ -317,9 +356,14 @@ fn format_locator(l: &str) -> String {
 pub struct StationSet {
     call: String,
     locator: String,
+    /// Spots to PSK Reporter and WSPRnet (left as they are when not given).
+    #[serde(default)]
+    psk: Option<bool>,
+    #[serde(default)]
+    wsprnet: Option<bool>,
 }
 
-/// `PUT /api/sessions/{id}/station` `{call, locator}`: the session's station changed (from the session list; the page
+/// `PUT /api/sessions/{id}/station` `{call, locator, psk?, wsprnet?}`: the session's station changed (from the session list; the page
 /// changes it through its state).
 pub async fn set_station(
     State(app): State<Arc<App>>,
@@ -335,7 +379,12 @@ pub async fn set_station(
     if let Err(e) = valid_station(&call, st.locator.trim()) {
         return bad(StatusCode::BAD_REQUEST, e);
     }
-    let set = BTreeMap::from([(STATION_KEY.to_string(), station_json(&call, &format_locator(st.locator.trim())))]);
+    let mut set = BTreeMap::from([(STATION_KEY.to_string(), station_json(&call, &format_locator(st.locator.trim())))]);
+    if st.psk.is_some() || st.wsprnet.is_some() {
+        let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(&id, crate::report::SETTINGS_KEY).as_deref());
+        let v = serde_json::json!({ "psk": st.psk.unwrap_or(psk), "wsprnet": st.wsprnet.unwrap_or(wsprnet) });
+        set.insert(crate::report::SETTINGS_KEY.to_string(), v.to_string());
+    }
     match app.station.db().patch_session(&id, &set, &[]) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) if e == "no such session" => bad(StatusCode::NOT_FOUND, e),

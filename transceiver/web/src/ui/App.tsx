@@ -66,6 +66,7 @@ import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
 import * as steal from '../engine/steal';
 import * as hostaudio from '../engine/hostaudio';
+import * as reporting from '../engine/reporting';
 
 const TABS: ['rx' | 'tx' | 'status', string][] = [
   ['rx', 'Receiver'],
@@ -773,6 +774,8 @@ export function App() {
             // (a new connection: its receivers are new, their routes sent again)
             hostaudio.resetRoutes();
             saveSession(msg.value.session);
+            // (decoded cycles the server hasn't taken: again)
+            reporting.connected();
             autoTake = true;
             break;
           case 'radioBound': {
@@ -1004,6 +1007,9 @@ export function App() {
             set({ windows: msg.value });
             for (const rt of paneRts.values()) syncMarks(rt.pan);
             break;
+          case 'ack':
+            reporting.acked(m.reqId);
+            break;
           case 'error':
             set({ error: msg.value.message });
             if (useStore.getState().bound !== null) notify(msg.value.message);
@@ -1034,6 +1040,15 @@ export function App() {
         rt.pan.pushLine(db.slice(), d.firstPxHz, d.hzPerPx, rbw);
       },
     });
+    // (decoded cycles to the server, for PSK Reporter and WSPRnet)
+    reporting.attach((c) =>
+      sock.open
+        ? sock.send({
+            case: 'digiSpots',
+            value: { mode: c.mode, receiverId: c.receiverId, dialHz: c.dialHz, periodMs: BigInt(c.periodMs), ft: c.ft, wspr: c.wspr, noPsk: !c.psk, noWsprnet: !c.wsprnet },
+          } as never)
+        : null,
+    );
     ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks };
     set({ rxAudio: audio });
     audio.watch = useStore.getState().selectedRx;

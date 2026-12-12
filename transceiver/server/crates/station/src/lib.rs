@@ -95,6 +95,8 @@ pub struct RadioEntry {
     /// A linear amplifier after it: on, its gain (dB).
     pub amp_on: bool,
     pub amp_gain_db: f32,
+    /// Its antenna, as described in its settings ("" none).
+    pub antenna: String,
     /// The OC pins: the filter board and its receive filters, each band's own pins.
     pub filter_board: engine::FilterBoard,
     pub oc: engine::oc::OcConfig,
@@ -318,6 +320,7 @@ impl<E> Record<E> {
             level_trim_db: 0.0,
             amp_on: false,
             amp_gain_db: 0.0,
+            antenna: String::new(),
             filter_board: Default::default(),
             oc: Default::default(),
             transverters: Vec::new(),
@@ -415,6 +418,7 @@ impl Station {
                 (e.clock_in, e.clock_out) = st.config.clock(&r.mac);
                 (e.freq_ppb, e.level_trim_db) = st.config.calibration(&r.mac);
                 (e.amp_on, e.amp_gain_db) = st.config.amp(&r.mac);
+                e.antenna = st.config.antenna(&r.mac);
                 let tx = st.config.tx_config(&r.mac);
                 e.tx_bands = engine::bands::bands(tx.region).iter().chain(engine::bands::national(&tx.country)).copied().collect();
                 e.tx_bands.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -870,6 +874,23 @@ impl Station {
         Ok(())
     }
 
+    /// A radio's antenna, kept: free text, spaces collapsed, control characters dropped, at most 100 characters;
+    /// empty clears it. PSK Reporter shows it with the spots.
+    pub fn set_antenna(&self, id: u32, antenna: &str) -> Result<(), String> {
+        let clean: String = antenna.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean: String = clean.chars().take(100).collect();
+        let antenna = (!clean.is_empty()).then_some(clean);
+        {
+            let mut st = self.state.lock();
+            let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
+            let mac = st.records[i].mac;
+            st.config.set_antenna(&mac, antenna.clone());
+        }
+        tracing::info!("radio {id}: antenna {}", antenna.as_deref().unwrap_or("(none)"));
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
     /// A linear amplifier after the radio: on with its gain (dB, 0.1–30), or off (the gain kept). For the meters.
     pub fn set_amp(&self, id: u32, on: bool, gain_db: f32) -> Result<(), String> {
         if !gain_db.is_finite() || !(0.0..=30.0).contains(&gain_db) || (on && gain_db < 0.1) {
@@ -1183,6 +1204,31 @@ mod tests {
 
     /// Marking a saved radio receive only: kept across a restart, the list says so (and that it can't transmit),
     /// and everyone is told at once (each transmitter rebinds on the event, and stops).
+    #[test]
+    fn a_radios_antenna_is_kept() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-antenna-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        let id = st.radios()[0].id;
+        assert_eq!(st.radios()[0].antenna, "");
+        st.set_antenna(id, "  End-fed\thalf  wave ").unwrap();
+        assert_eq!(st.radios()[0].antenna, "End-fed half wave");
+        assert!(st.set_antenna(999, "dipole").is_err());
+        st.set_antenna(id, &"x".repeat(150)).unwrap();
+        assert_eq!(st.radios()[0].antenna.len(), 100);
+        st.set_antenna(id, "Dipole").unwrap();
+        drop(st);
+        let again = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
+        assert_eq!(again.radios()[0].antenna, "Dipole", "kept across a restart");
+        again.set_antenna(id, " ").unwrap();
+        drop(again);
+        assert_eq!(Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].antenna, "", "cleared");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_radios_linear_amplifier_is_kept() {
         let dir = std::env::temp_dir().join(format!("hl2trx-station-amp-{}", std::process::id()));

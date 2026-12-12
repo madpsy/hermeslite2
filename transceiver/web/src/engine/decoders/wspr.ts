@@ -25,6 +25,8 @@ export interface WsprDecode {
   call: string;
   grid: string;
   dbm: number;
+  /** As wsprd writes it to ALL_WSPR.TXT (what the server reports from). */
+  line?: string;
 }
 
 export interface WsprState {
@@ -164,6 +166,7 @@ export class WsprInstance {
           call: d.callsign,
           grid: d.grid,
           dbm: d.power,
+          line: d.allWsprLine,
         }));
         const all = this.st.decodes.concat(got);
         this.put({

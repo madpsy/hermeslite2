@@ -17,6 +17,8 @@ interface Raw {
   callsign: string;
   grid: string;
   power: number;
+  /** The decode as wsprd writes it to ALL_WSPR.TXT. */
+  allWsprLine: string;
 }
 interface WsprDecoder {
   decode(samples: Float32Array, options?: object): { decodes: Raw[] };
@@ -74,7 +76,7 @@ async function decode(m: { [k: string]: unknown }): Promise<void> {
   try {
     const r = d.dec.decode(m.samples as Float32Array, { ...(m.opts as object), dialFreq: dial / 1e6, date: String(m.date), time: String(m.time) });
     d.dec.release();
-    const decodes = r.decodes.map(({ snr, dt, freq, drift, message, callsign, grid, power }) => ({ snr, dt, freq, drift, message, callsign, grid, power }));
+    const decodes = r.decodes.map(({ snr, dt, freq, drift, message, callsign, grid, power, allWsprLine }) => ({ snr, dt, freq, drift, message, callsign, grid, power, allWsprLine }));
     post({ type: 'result', job: m.job, decodes, ms: performance.now() - t });
   } catch (err) {
     post({ type: 'failed', job: m.job, message: String((err as Error)?.message ?? err) });

@@ -109,6 +109,51 @@ function RadioName({ r }: { r: RadioInfo }) {
   );
 }
 
+/** The radio's antenna, free text (optional): kept on the server with the radio, sent with its spots to PSK Reporter
+ *  and shown in the top bar. */
+function RadioAntenna({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const [edit, setEdit] = useState<string | null>(null);
+  const save = () => {
+    if (edit !== null && edit.trim() !== (r.antenna ?? '')) send({ case: 'radioAntennaSet', value: { radioId: r.radioId, antenna: edit.trim() } } as never);
+    setEdit(null);
+  };
+  if (edit === null)
+    return (
+      <span className="radio-clock">
+        <span title="Sent with this radio's spots to PSK Reporter, and shown in the top bar">Antenna</span>
+        <span className={r.antenna ? 'radio-antenna' : 'dim'}>{r.antenna || 'not set'}</span>
+        <button className="btn radio-rename" title="This radio's antenna (kept on the server; optional). Clear it for none" onClick={() => setEdit(r.antenna ?? '')}>
+          Edit
+        </button>
+      </span>
+    );
+  return (
+    <span className="radio-clock">
+      <span>Antenna</span>
+      <input
+        autoFocus
+        className="radio-antenna-in"
+        value={edit}
+        maxLength={100}
+        placeholder="e.g. EFHW 40-10 m at 8 m"
+        aria-label="Antenna"
+        onChange={(e) => setEdit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') save();
+          if (e.key === 'Escape') setEdit(null);
+        }}
+      />
+      <button className="btn radio-rename" onClick={save}>
+        Save
+      </button>
+      <button className="btn radio-rename" onClick={() => setEdit(null)}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
 function ReceiveOnly({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
   const [asking, setAsking] = useState(false);
@@ -887,6 +932,7 @@ function RadioRow({ r }: { r: RadioInfo }) {
           {r.capabilities & 1 ? ' · transmit' : ' · receive only'}
         </span>
         <Clock r={r} />
+        <RadioAntenna r={r} />
         <ReceiveOnly r={r} />
         {!!(r.capabilities & 1) && <Amp r={r} />}
         {mine && (

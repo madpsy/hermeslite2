@@ -539,6 +539,7 @@ fn radio_list(app: &App, user: &str) -> S {
                 level_trim_db: r.level_trim_db,
                 amp_on: r.amp_on,
                 amp_gain_db: r.amp_gain_db,
+                antenna: r.antenna.clone(),
                 filter_board: board_key(r.filter_board).into(),
                 oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
                 oc_rx_hpf: r.oc.rx_hpf,
@@ -842,6 +843,8 @@ async fn run(
     let mut meter_seq = 0u16;
     let notify = Arc::new(Notify::new());
     let mut user: Option<String> = None;
+    // The saved session the page runs (its station reports the page's decoders' spots), if it runs one.
+    let mut saved_id: Option<String> = None;
     let mut bind_epoch = 0u32;
     let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     let mut stopping = app.stopping.clone();
@@ -878,6 +881,7 @@ async fn run(
                         // without one is a user of its own. The connection's id, presented again on a reconnect,
                         // finds its radio.
                         let saved = Some(h.profile.as_str()).filter(|p| !p.is_empty()).and_then(|p| app.station.db().session(p));
+                        saved_id = saved.as_ref().map(|s| s.id.clone());
                         let (session, name, resumed) = match &saved {
                             Some(s) => session_named(&h.session, &s.name),
                             None => session_for(&h.session),
@@ -920,7 +924,7 @@ async fn run(
                         let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
                         ws.send(msg(req, S::Pong(pb::Pong { client_ms: p.client_ms, server_utc_ns: ns, tick: 0 }))).await?;
                     }
-                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioNameSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
+                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioNameSet(_) | C::RadioAntennaSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to change a radio's settings")).await?;
                     }
                     Some(C::RadioOcSet(c)) => match oc_from_wire(&c) {
@@ -1057,6 +1061,21 @@ async fn run(
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
                     },
+                    Some(C::RadioAntennaSet(c)) => match app.station.set_antenna(c.radio_id, &c.antenna) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
+                    },
+                    Some(C::DigiSpots(d)) => {
+                        // A decoder's cycle: the server reports it for the session's station, as its settings say
+                        // (the radio's antenna with it); a page that may only listen reports nothing as the station.
+                        // Taken, whatever comes of it: the page may forget it.
+                        if full && let Some(id) = saved_id.clone() {
+                            let antenna = bound.as_ref().and_then(|b| app.station.radios().into_iter().find(|r| r.id == b.radio)).map(|r| r.antenna).unwrap_or_default();
+                            let app = app.clone();
+                            tokio::task::spawn_blocking(move || crate::sessions::report_cycle(&app, &id, antenna, d));
+                        }
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                    }
                     Some(C::RadioReceiveOnlySet(c)) => match app.station.set_receive_only(c.radio_id, c.on) {
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,

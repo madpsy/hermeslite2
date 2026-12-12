@@ -34,6 +34,9 @@ pub struct RadioConfig {
     pub amp_on: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub amp_gain_db: f32,
+    /// Its antenna, as the operator describes it (free text; sent with spots to PSK Reporter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antenna: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -202,6 +205,23 @@ impl Config {
         };
         self.radios[i].amp_on = on;
         self.radios[i].amp_gain_db = gain_db;
+        self.save();
+    }
+
+    /// A radio's antenna ("" none).
+    pub fn antenna(&self, mac: &[u8; 6]) -> String {
+        self.find(mac).and_then(|i| self.radios[i].antenna.clone()).unwrap_or_default()
+    }
+
+    pub fn set_antenna(&mut self, mac: &[u8; 6], antenna: Option<String>) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        self.radios[i].antenna = antenna;
         self.save();
     }
 

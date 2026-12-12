@@ -7,7 +7,8 @@ import { FtInstance } from './ft';
 import { WsprInstance } from './wspr';
 import { CwInstance } from './cw';
 import { RttyInstance } from './rtty';
-import type { DecoderSpec } from './spec';
+import { MODE_NAME, type DecoderSpec } from './spec';
+import * as reporting from '../reporting';
 
 interface Live {
   spec: DecoderSpec;
@@ -68,6 +69,12 @@ export function onChange(fn: () => void): () => void {
   return () => watchers.delete(fn);
 }
 
+/** A decoder's own choice of where its spots go (its spec as it is now). */
+function choice(rx: number): { psk: boolean; wsprnet: boolean } {
+  const s = live.get(rx)?.spec;
+  return { psk: !s?.noPsk, wsprnet: !s?.noWsprnet };
+}
+
 /** Bring the instances in line with the store's decoders. `dial(rx)`: the receiver's dial now, Hz. */
 export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => number): void {
   let changed = false;
@@ -100,7 +107,35 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
           : spec.kind === 'rtty'
             ? new RttyInstance(rx, spec, () => dial(rx), rttyEnv(rx))
             : new FtInstance(rx, spec, () => dial(rx));
-    const off = rxtap.listen(rx, (data, channels, _rate, disc, utc) => inst.feed(data, channels, utc, disc));
+    const offTap = rxtap.listen(rx, (data, channels, _rate, disc, utc) => inst.feed(data, channels, utc, disc));
+    // (each cycle decoded, to the server for PSK Reporter and WSPRnet)
+    const offSpots =
+      inst instanceof FtInstance
+        ? inst.onDecodes((d, periodMs) => {
+            const first = d[0];
+            if (!first) return;
+            reporting.cycle({
+              mode: MODE_NAME[first.mode] as 'FT8' | 'FT4',
+              receiverId: rx,
+              dialHz: first.dialHz,
+              periodMs,
+              ft: d.map((x) => ({ snr: Math.round(x.snr), freq: x.freq, message: x.message })), // (an int32 on the wire, as jt9 prints it)
+              wspr: [],
+              ...choice(rx),
+            });
+          })
+        : inst instanceof WsprInstance
+          ? inst.onDecodes((d, periodMs) => {
+              const lines = d.flatMap((x) => (x.line ? [x.line] : []));
+              const first = d[0];
+              if (!first || lines.length === 0) return;
+              reporting.cycle({ mode: 'WSPR', receiverId: rx, dialHz: first.dialHz, periodMs, ft: [], wspr: lines, ...choice(rx) });
+            })
+          : () => {};
+    const off = () => {
+      offTap();
+      offSpots();
+    };
     live.set(rx, { spec, inst, off });
     changed = true;
   }

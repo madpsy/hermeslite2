@@ -19,6 +19,12 @@ describe('decoder specs', () => {
     expect(clean('x')).toBeNull();
   });
 
+  it('keep a decoder kept from reporting, only where it reports', () => {
+    expect(clean({ kind: 'wspr', noPsk: true, noWsprnet: true })).toEqual({ kind: 'wspr', opts: { depth: 3 }, lossless: true, noPsk: true, noWsprnet: true });
+    expect(clean({ kind: 'ft', noPsk: true, noWsprnet: true })).toEqual({ kind: 'ft', opts: { mode: 'ft8', depth: 3 }, lossless: true, noPsk: true });
+    expect(clean({ kind: 'cw', noPsk: true })).toEqual({ kind: 'cw', opts: {}, lossless: true });
+    expect(clean({ kind: 'ft', noPsk: false })).toEqual({ kind: 'ft', opts: { mode: 'ft8', depth: 3 }, lossless: true });
+  });
   it('ask for lossless audio unless told not to, or it is already', () => {
     expect(codecFor('opus', ftSpec('ft8'))).toBe('pcm12');
     expect(codecFor('opus', { ...ftSpec('ft8'), lossless: false })).toBe('opus');

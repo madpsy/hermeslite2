@@ -25,6 +25,9 @@ interface Common {
   /** Its window: where it was, and whether it was open (a restore opens it again if the browser lets it). */
   win?: WinGeom;
   shown?: boolean;
+  /** This decoder's spots not to PSK Reporter / WSPRnet (WSPR), though the session reports: kept only when set. */
+  noPsk?: true;
+  noWsprnet?: true;
 }
 
 export type FtSpec = Common & { kind: 'ft'; opts: FtOpts };
@@ -162,7 +165,13 @@ export function clean(v: unknown): DecoderSpec | null {
   const o = (s.opts ?? {}) as Partial<FtOpts>;
   const depth = Number.isInteger(o.depth) ? Math.max(1, Math.min(3, o.depth as number)) : 3;
   const win = cleanWin(s.win);
-  const rest = { lossless: s.lossless !== false, ...(win ? { win } : {}), ...(s.shown === true ? { shown: true } : {}) };
+  const rest = {
+    lossless: s.lossless !== false,
+    ...(win ? { win } : {}),
+    ...(s.shown === true ? { shown: true } : {}),
+    ...(s.noPsk === true && (s.kind === 'ft' || s.kind === 'wspr') ? { noPsk: true as const } : {}),
+    ...(s.noWsprnet === true && s.kind === 'wspr' ? { noWsprnet: true as const } : {}),
+  };
   if (s.kind === 'wspr') return { kind: 'wspr', opts: { depth }, ...rest };
   if (s.kind === 'cw') return { kind: 'cw', opts: {}, ...rest };
   if (s.kind === 'rtty') return { kind: 'rtty', opts: cleanRtty(s.opts), ...rest };
