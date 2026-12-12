@@ -8,6 +8,8 @@
 //! - `POST /api/sessions` `{name, data?, copy?}`: a new one (`data`: its state to start with; `copy`: another's).
 //! - `GET /api/sessions/{id}`: `{id, name, data}`. `PATCH` `{set, del}`: changes. `DELETE`: removed.
 //! - `PUT /api/sessions/{id}/name` `{name}`: renamed. `PUT …/station` `{call, locator}`: its station changed.
+//! - `GET|PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id}`: its WSJT-X UDP broadcasting (`PUT`: only a page
+//!   that may transmit; the id no other session's).
 //!
 //! Every session is a station: its callsign and locator (`station` in the list) are kept in its state under
 //! `STATION_KEY`, as the page writes them; a new one needs both.
@@ -67,6 +69,15 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     // (the session's settings, then the decoder's own choice)
     let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref());
     let (psk, wsprnet) = (psk && !d.no_psk, wsprnet && !d.no_wsprnet);
+    let c = crate::report::Cycle {
+        mode: d.mode,
+        dial_hz: d.dial_hz,
+        period_ms: d.period_ms,
+        ft: d.ft.into_iter().map(|h| crate::report::FtHeard { snr: h.snr, dt: h.dt, freq: h.freq, message: h.message, low_confidence: h.low_confidence }).collect(),
+        wspr: d.wspr,
+    };
+    // (every decode to the session's WSJT-X UDP listener, if it has one: no station needed)
+    app.reporting.udp.cycle(id, &c, &call, &locator);
     if call.is_empty() || !(psk || wsprnet) {
         return;
     }
@@ -74,14 +85,94 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     let mut own: Vec<&str> = vec![call.as_str()];
     own.extend(others.iter().map(String::as_str));
     let st = crate::report::Station { own: crate::report::calls::OwnCalls::new(&own), call, locator, antenna, psk, wsprnet };
-    let c = crate::report::Cycle {
-        mode: d.mode,
-        dial_hz: d.dial_hz,
-        period_ms: d.period_ms,
-        ft: d.ft.into_iter().map(|h| (h.snr, h.freq, h.message)).collect(),
-        wspr: d.wspr,
-    };
     app.reporting.submit(&st, &c);
+}
+
+// ---- WSJT-X UDP: a session's setting, written only here (its id checked against every other session's) ----
+
+use crate::report::wsjtx;
+
+/// Ids checked and written one at a time (two pages saving at once can't both take one).
+static UDP_IDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn udp_config(app: &App, id: &str) -> wsjtx::Config {
+    wsjtx::Config::parse(app.station.db().session_value(id, wsjtx::SETTINGS_KEY).as_deref())
+}
+
+/// Every session's WSJT-X UDP setting (the broadcasters follow them).
+pub(crate) fn udp_configs(app: &App) -> Vec<(String, wsjtx::Config)> {
+    app.station.db().sessions().into_iter().map(|s| (s.id.clone(), udp_config(app, &s.id))).collect()
+}
+
+/// The ids the other sessions have (`but`: this one's own left out), with their sessions' names.
+fn udp_ids_but(app: &App, but: &str) -> Vec<(String, String)> {
+    app.station.db().sessions().into_iter().filter(|s| s.id != but).map(|s| (udp_config(app, &s.id).id, s.name)).filter(|(i, _)| !i.is_empty()).collect()
+}
+
+#[derive(Deserialize)]
+pub struct UdpSet {
+    on: bool,
+    host: String,
+    port: u32,
+    /// "": one made from the session's name.
+    #[serde(default)]
+    id: String,
+}
+
+/// `GET /api/sessions/{id}/wsjtx-udp`: `{config: {on, host, port, id}, status: {to, sent, errors, last_error} | null}`.
+pub async fn get_udp(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if !allowed(&app, peer, &h) {
+        return refused();
+    }
+    if app.station.db().session(&id).is_none() {
+        return bad(StatusCode::NOT_FOUND, "no such session");
+    }
+    Json(serde_json::json!({ "config": udp_config(&app, &id).json(), "status": app.reporting.udp.status(&id) })).into_response()
+}
+
+/// `PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id}`: the session's WSJT-X UDP broadcasting (only a page that
+/// may transmit: it has the server send to any address). Its id must be no other session's (case aside); none given,
+/// one is made. Answers with the setting as kept.
+pub async fn set_udp(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(u): Json<UdpSet>,
+) -> Response {
+    if app.access.level(peer, &h) < Level::Full || !access::same_origin(&h) {
+        return (StatusCode::FORBIDDEN, "only a page that may transmit can change this").into_response();
+    }
+    let Some(sess) = app.station.db().session(&id) else { return bad(StatusCode::NOT_FOUND, "no such session") };
+    let host = u.host.trim().to_string();
+    if let Err(e) = wsjtx::check_host(&host) {
+        return bad(StatusCode::BAD_REQUEST, e);
+    }
+    let Some(port) = u16::try_from(u.port).ok().filter(|p| *p > 0) else { return bad(StatusCode::BAD_REQUEST, "the port is 1 to 65535") };
+    let cfg = {
+        let _one = UDP_IDS.lock().unwrap();
+        let others = udp_ids_but(&app, &id);
+        let want = u.id.trim();
+        let uid = if want.is_empty() {
+            wsjtx::make_id(&sess.name, &others.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>())
+        } else {
+            if let Err(e) = wsjtx::check_id(want) {
+                return bad(StatusCode::BAD_REQUEST, e);
+            }
+            if let Some((_, name)) = others.iter().find(|(i, _)| wsjtx::same_id(i, want)) {
+                return bad(StatusCode::CONFLICT, format!("the id {want} is session {name}'s: each session needs its own"));
+            }
+            want.to_string()
+        };
+        let cfg = wsjtx::Config { on: u.on, host, port, id: uid };
+        let set = BTreeMap::from([(wsjtx::SETTINGS_KEY.to_string(), cfg.json().to_string())]);
+        match app.station.db().patch_session(&id, &set, &[]) {
+            Ok(()) => cfg,
+            Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+        }
+    };
+    app.reporting.udp.reconcile(&udp_configs(&app));
+    Json(serde_json::json!({ "config": cfg.json(), "status": app.reporting.udp.status(&id) })).into_response()
 }
 
 /// A callsign as the page keeps one (letters, digits, '/', 3–16) and a Maidenhead locator (4, 6 or 8).
@@ -119,6 +210,7 @@ fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
         "clients": radio.as_ref().and_then(|r| r.holder.as_ref()).map(|h| h.clients).unwrap_or(0),
         "station": { "call": call, "locator": locator },
         "reporting": { "psk": psk, "wsprnet": wsprnet },
+        "wsjtx_udp": udp_config(app, &s.id).json(),
     })
 }
 
@@ -165,7 +257,17 @@ pub async fn create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         }
         data.insert(STATION_KEY.into(), station_json(&call, &format_locator(locator)));
     }
-    match db.create_session(&c.name, &data) {
+    // (a copy's WSJT-X UDP setting, or one given: an id of its own, made from the new name)
+    let _one = UDP_IDS.lock().unwrap();
+    if data.contains_key(wsjtx::SETTINGS_KEY) {
+        let mut u = wsjtx::Config::parse(data.get(wsjtx::SETTINGS_KEY).map(String::as_str));
+        let taken: Vec<String> = udp_ids_but(&app, "").into_iter().map(|(i, _)| i).collect();
+        u.id = wsjtx::make_id(c.name.trim(), &taken);
+        data.insert(wsjtx::SETTINGS_KEY.into(), u.json().to_string());
+    }
+    let made = db.create_session(&c.name, &data);
+    drop(_one);
+    match made {
         Ok(s) => {
             if let Some(from) = &c.copy {
                 for store in ["voice", "recordings"] {
@@ -215,6 +317,10 @@ pub async fn patch(
     if !allowed(&app, peer, &h) {
         return refused();
     }
+    // (the WSJT-X UDP setting is written only through its own call, where its id is checked)
+    let mut p = p;
+    p.set.remove(wsjtx::SETTINGS_KEY);
+    p.del.retain(|k| k != wsjtx::SETTINGS_KEY);
     match app.station.db().patch_session(&id, &p.set, &p.del) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) if e == "no such session" => bad(StatusCode::NOT_FOUND, e),

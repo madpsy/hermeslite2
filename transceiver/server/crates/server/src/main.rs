@@ -188,6 +188,22 @@ async fn main() -> anyhow_free::Result {
     let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting });
     scp::start(app.clone());
     upload::start(app.clone());
+    // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
+    // them, a session removed too)
+    {
+        let app = Arc::downgrade(&app);
+        let _ = std::thread::Builder::new().name("wsjtx-udp-cfg".into()).spawn(move || {
+            loop {
+                let Some(app) = app.upgrade() else { return };
+                if *app.stopping.borrow() {
+                    return;
+                }
+                app.reporting.udp.reconcile(&sessions::udp_configs(&app));
+                drop(app);
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        });
+    }
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
@@ -226,6 +242,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/sessions/{id}/name", axum::routing::put(sessions::rename))
         .route("/api/sessions/{id}/station", axum::routing::put(sessions::set_station))
         .route("/api/sessions/{id}/reporting", get(sessions::reporting))
+        .route("/api/sessions/{id}/wsjtx-udp", get(sessions::get_udp).put(sessions::set_udp))
         .route("/api/sessions/{id}/blobs/{store}", get(sessions::blobs))
         .route(
             "/api/sessions/{id}/blobs/{store}/{key}",

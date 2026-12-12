@@ -1,11 +1,10 @@
-// Spots to PSK Reporter (FT8, FT4, WSPR) and WSPRnet (WSPR): the server reports them, for the session's station, as
-// the session's settings say. The decoders run here, so the page hands the server each cycle it decoded (every
+// Spots to PSK Reporter (FT8, FT4, WSPR) and WSPRnet (WSPR), and decodes to the session's WSJT-X UDP listener: the
+// server sends them, for the session's station, as the session's settings say. The decoders run here, so the page hands the server each cycle it decoded (every
 // decode, as decoded: the server chooses what is reported, and never the station's own calls) and keeps it until the
 // server has taken it: a cycle not taken (the connection dropped) is sent again when the page is back. The server
 // takes a cycle once, however many pages send it.
 
 import { useSyncExternalStore } from 'react';
-import { loadStation } from './station';
 
 export interface Settings {
   /** Spots to PSK Reporter (FT8, FT4 and WSPR). */
@@ -71,8 +70,8 @@ export interface Cycle {
   dialHz: number;
   /** Its start, ms since 1970. */
   periodMs: number;
-  /** FT8 and FT4: each decode's SNR, audio frequency (Hz) and message. */
-  ft: { snr: number; freq: number; message: string }[];
+  /** FT8 and FT4: each decode's SNR, time offset (s), audio frequency (Hz), message and whether the decoder was unsure. */
+  ft: { snr: number; dt: number; freq: number; message: string; lowConfidence: boolean }[];
   /** WSPR: each decode's ALL_WSPR.TXT line. */
   wspr: string[];
   /** The decoder's own choice (its window's checkboxes): its spots to PSK Reporter, and (WSPR) to WSPRnet. The
@@ -154,14 +153,6 @@ export class Outbox {
   }
 }
 
-/** Whether a cycle of `mode` goes to the server at all: a station that reports somewhere it goes, as the session and
- *  the decoder (`dec`) both say (the server decides again, from what the session keeps). */
-export function wanted(mode: Cycle['mode'], s: Settings, station: { call: string; locator: string }, dec: Settings = { psk: true, wsprnet: true }): boolean {
-  if (!station.call || !station.locator) return false;
-  const psk = s.psk && dec.psk;
-  return mode === 'WSPR' ? psk || (s.wsprnet && dec.wsprnet) : psk;
-}
-
 let outbox: Outbox | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -181,9 +172,10 @@ export function acked(req: number): void {
   outbox?.acked(req);
 }
 
-/** A decoder's cycle: to the server, if this session reports it. Nothing decoded: nothing to send. */
+/** A decoder's cycle: to the server, which decides where it goes (PSK Reporter, WSPRnet, the session's WSJT-X UDP
+ *  listener, as the session's settings and the decoder's own choice say; nowhere, as often as not). Nothing decoded:
+ *  nothing to send. */
 export function cycle(c: Cycle): void {
   if (!outbox || (c.ft.length === 0 && c.wspr.length === 0) || !(c.dialHz > 0)) return;
-  if (!wanted(c.mode, loadSettings(), loadStation(), c)) return;
   outbox.add(c, Date.now());
 }

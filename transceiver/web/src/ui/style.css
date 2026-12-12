@@ -26,6 +26,8 @@
   --tci: #b07ce8;
   /* What HPSDR programs use: their slices' DDCs, the HPSDR button lit. */
   --hpsdr: #e86fb0;
+  /* A spectrum pane's DDC (the wideband spectrum's zoomed in, or another pane's), with no receiver in it. */
+  --pane: #8bd450;
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans', system-ui, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -119,6 +121,8 @@ body {
 .cell.s2 { background: var(--text-3); }
 .cell.s3 { background: var(--accent); border-color: var(--accent); }
 .cell.s4 { background: var(--line-2); }
+.cell.s3.pane { background: var(--pane); border-color: var(--pane); }
+.cell.s3.pane.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--pane) 50%); border-color: var(--pane); }
 .cell.s3.tci { background: var(--tci); border-color: var(--tci); }
 .cell.s3.tci.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--tci) 50%); border-color: var(--tci); }
 .btn.tcibtn.on { color: var(--tci); border-color: var(--tci); }
@@ -1317,6 +1321,12 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .station-edit .station-report > .st-l { width: 64px; flex: none; }
 .sessions-rename .station-report { flex-basis: 100%; order: 1; }
 .sessions-rename .station-report > .st-l { color: var(--text-3); }
+.sessions-rename .sessions-udp-error { flex-basis: 100%; order: 1; }
+.station-udp input:not([type='checkbox']) { min-width: 0; font: 500 12px/16px var(--mono); }
+.station-udp input:disabled { opacity: 0.5; }
+.station-udp .udp-host { width: 13ch; flex: 1 1 13ch; }
+.station-udp .udp-port { width: 8ch; flex: none; }
+.station-udp .udp-id { width: 16ch; flex: 1 1 16ch; }
 .station-edit > .station-report-status { font: 500 11px/15px var(--mono); color: var(--text-3); }
 .station-btns button.on { color: var(--accent); border-color: var(--accent); }
 .station-btns button:disabled { opacity: 0.5; cursor: default; }

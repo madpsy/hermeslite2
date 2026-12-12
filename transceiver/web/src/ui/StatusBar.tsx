@@ -134,11 +134,18 @@ function DdcBudget() {
       .join(' and ');
     return `${(w.centerHz / 1e6).toFixed(3)} MHz ±${Math.round(w.rate / 2e3)} kHz${users ? `: ${users}` : ''}${w.state === 2 ? ' (tuning)' : ''}`;
   };
+  // (a program's colour first, half the receivers' where this browser's share it; else a pane's own, half the
+  // receivers' where one is in it too)
+  const kindOf = (w: (typeof ws)[number]) => {
+    const rx = w.receiverIds.length > 0;
+    if (w.hpsdr || w.tci) return `${w.hpsdr ? 'hpsdr' : 'tci'} ${rx || w.viewIds.length ? 'shared' : ''}`;
+    return w.viewIds.length ? `pane ${rx ? 'shared' : ''}` : '';
+  };
   const full = ws.length > 0 && windows?.free === 0;
   return (
     <div
       className={`st ${full ? 'warn-text' : ''}`}
-      title={`The radio's ${ws.length || 10} DDCs, ${ws.length ? `${(ws[0]!.rate / 1e3).toFixed(0)} kHz` : '768 kHz'} each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Violet: a TCI program's I/Q; rose: an HPSDR program's slices (half: shared with this browser's). ${
+      title={`The radio's ${ws.length || 10} DDCs, ${ws.length ? `${(ws[0]!.rate / 1e3).toFixed(0)} kHz` : '768 kHz'} each: receivers and zoomed panes in one DDC's span share it; a band elsewhere takes another. Cyan: receivers; green: a spectrum pane (the wideband spectrum zoomed in, or another pane; half cyan: a receiver in it too); violet: a TCI program's I/Q; rose: an HPSDR program's slices (half cyan: shared with this browser's). ${
         full ? 'All in use: a receiver or pane outside them hears or shows the wideband snapshot until one is free (close a pane, or move a receiver into a band in use).' : ''
       }`}
     >
@@ -147,7 +154,7 @@ function DdcBudget() {
         {ws.map((w) => (
           <span
             key={w.index}
-            className={`cell s${w.state} ${w.hpsdr ? 'hpsdr' : w.tci ? 'tci' : ''} ${(w.tci || w.hpsdr) && (w.receiverIds.length || w.viewIds.length) ? 'shared' : ''}`}
+            className={`cell s${w.state} ${kindOf(w)}`}
             title={`DDC ${w.index}: ${what(w)}`}
           />
         ))}

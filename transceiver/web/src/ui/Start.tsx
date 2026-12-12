@@ -7,7 +7,8 @@
 import { useEffect, useState } from 'react';
 import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
-import { ReportingFields } from './Station';
+import { ReportingFields, UdpFields } from './Station';
+import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
 
 export interface Info {
   /** How this client gets in: local (open), token (signs in), listen (remote; the server allows listening only). */
@@ -28,6 +29,8 @@ interface Listed {
   station: { call: string; locator: string };
   /** Its spots to PSK Reporter and WSPRnet (both on unless turned off). */
   reporting?: { psk: boolean; wsprnet: boolean };
+  /** Its WSJT-X UDP broadcasting (off unless turned on). */
+  wsjtx_udp?: unknown;
 }
 
 /** The station fields, as the session list's forms take them. */
@@ -163,7 +166,18 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
   const [old] = useState(oldBrowserSettings);
   const hasOld = Object.keys(old).length > 0;
   const [bringOld, setBringOld] = useState(true);
-  const [renaming, setRenaming] = useState<{ id: string; name: string; was: string; call: string; locator: string; psk: boolean; wsprnet: boolean } | null>(null);
+  const [renaming, setRenaming] = useState<{
+    id: string;
+    name: string;
+    was: string;
+    call: string;
+    locator: string;
+    psk: boolean;
+    wsprnet: boolean;
+    udp: UdpConfig;
+    udpWas: UdpConfig;
+    udpError?: string;
+  } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
 
   const refresh = () =>
@@ -230,6 +244,16 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
         method: 'PUT',
         body: JSON.stringify({ call: renaming.call, locator: cleanLocator(renaming.locator), psk: renaming.psk, wsprnet: renaming.wsprnet }),
       });
+      if (!sameUdp(renaming.udp, renaming.udpWas)) {
+        try {
+          await saveUdp(renaming.id, renaming.udp);
+        } catch (e) {
+          // (the rest is saved: the form stays, saying why this wasn't)
+          setRenaming({ ...renaming, was: renaming.name.trim(), udpError: (e as Error).message });
+          void refresh();
+          return;
+        }
+      }
       setRenaming(null);
       void refresh();
     } catch (e) {
@@ -281,6 +305,8 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                       onPsk={(v) => setRenaming({ ...renaming, psk: v })}
                       onWsprnet={(v) => setRenaming({ ...renaming, wsprnet: v })}
                     />
+                    <UdpFields v={renaming.udp} onChange={(v) => setRenaming({ ...renaming, udp: v, udpError: undefined })} />
+                    {renaming.udpError && <div className="st-l warn-text sessions-udp-error">{renaming.udpError}</div>}
                     <button className="btn on" type="submit" disabled={!renaming.name.trim() || !stationOk(renaming.call, renaming.locator)}>
                       Save
                     </button>
@@ -314,7 +340,7 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                     <span className="sessions-tools">
                       <button
                         className="btn"
-                        title="Its name, station (callsign and locator) and spot reporting"
+                        title="Its name, station (callsign and locator), spot reporting and UDP decodes"
                         onClick={() =>
                           setRenaming({
                             id: s.id,
@@ -324,6 +350,8 @@ function Sessions({ onStart }: { onStart: (s: Saved, data: Record<string, string
                             locator: s.station.locator,
                             psk: s.reporting?.psk !== false,
                             wsprnet: s.reporting?.wsprnet !== false,
+                            udp: cleanUdp(s.wsjtx_udp),
+                            udpWas: cleanUdp(s.wsjtx_udp),
                           })
                         }
                       >

@@ -3,6 +3,7 @@ import { useStore } from '../store';
 import { callProblem, cleanCall, cleanLocator, saveStation, useStation } from '../engine/station';
 import * as reporting from '../engine/reporting';
 import { kv } from '../engine/kv';
+import { UDP_DEFAULT, loadUdp, sameUdp, saveUdp, type UdpConfig, type UdpStatus } from '../engine/wsjtxudp';
 
 /** The station (call and locator) in the top bar beside the radio: part of the session, used by everything that
  *  needs them (CW memories, spots, the decoders' transmitting). A click edits them. */
@@ -63,9 +64,43 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
   const [wsprnet, setWsprnet] = useState(rep.wsprnet);
   const locOk = cleanLocator(loc) !== '';
   const problem = call ? callProblem(call) : null;
-  const ok = call.length >= 3 && locOk;
-  const save = () => {
+  // (WSJT-X UDP: the server's setting, read as the editor opens)
+  const [udpWas, setUdpWas] = useState<UdpConfig | null>(null);
+  const [udp, setUdp] = useState<UdpConfig>(UDP_DEFAULT);
+  const [udpStatus, setUdpStatus] = useState<UdpStatus | null>(null);
+  const [udpError, setUdpError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const id = kv.session?.id;
+    if (!id) return;
+    let live = true;
+    loadUdp(id)
+      .then((r) => {
+        if (!live) return;
+        setUdpWas(r.config);
+        setUdp(r.config);
+        setUdpStatus(r.status);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  const ok = call.length >= 3 && locOk && !saving;
+  const save = async () => {
     if (!ok) return;
+    const id = kv.session?.id;
+    if (id && udpWas && !sameUdp(udp, udpWas)) {
+      setSaving(true);
+      try {
+        await saveUdp(id, udp);
+      } catch (e) {
+        setUdpError((e as Error).message);
+        setSaving(false);
+        return;
+      }
+      setSaving(false);
+    }
     saveStation({ call, locator: cleanLocator(loc) });
     if (psk !== rep.psk || wsprnet !== rep.wsprnet) reporting.saveSettings({ psk, wsprnet });
     onDone();
@@ -77,7 +112,7 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
       aria-label="Station"
       onSubmit={(e) => {
         e.preventDefault();
-        save();
+        void save();
       }}
     >
       <label>
@@ -91,7 +126,17 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
       {problem && <div className="st-l warn-text">{problem}: FT8 and FT4 may not be able to send it in full</div>}
       {!locOk && loc !== '' && <div className="st-l warn-text">A locator is 4, 6 or 8 characters: IO91, IO91wm</div>}
       <ReportingFields psk={psk} wsprnet={wsprnet} onPsk={setPsk} onWsprnet={setWsprnet} />
-      {!required && <ReportingStatus />}
+      {udpWas && (
+        <UdpFields
+          v={udp}
+          onChange={(v) => {
+            setUdp(v);
+            setUdpError(null);
+          }}
+        />
+      )}
+      {udpError && <div className="st-l warn-text">{udpError}</div>}
+      {!required && <ReportingStatus udp={udpWas?.on ? udpStatus : null} />}
       <div className="st-l">Kept with this session: every page on it is this station. The decoders send them, CW memories and the DX cluster use the call.</div>
       <div className="station-btns">
         <button type="submit" className="on" disabled={!ok}>
@@ -127,8 +172,57 @@ interface Status {
   wsprnet: { uploads: number; offered: number; added: number; waiting: number; last_reply: string; last_error: string };
 }
 
+/** A session's WSJT-X UDP broadcasting: on or off (off as a session starts), where to, and its id ("": the server
+ *  makes one from the session's name; each session's must be its own). */
+export function UdpFields({ v, onChange }: { v: UdpConfig; onChange: (v: UdpConfig) => void }) {
+  return (
+    <div className="station-report station-udp" role="group" aria-label="UDP decodes">
+      <span className="st-l">Send</span>
+      <label title="Every decode (FT8, FT4, WSPR) as UDP messages to a program that takes them (GridTracker, JTAlert, a logger), sent by the server">
+        <input type="checkbox" checked={v.on} onChange={(e) => onChange({ ...v, on: e.target.checked })} /> UDP decodes
+      </label>
+      <input
+        className="udp-host"
+        aria-label="UDP host"
+        title="Where the program listens: an address (127.0.0.1 on this server's computer, a multicast group such as 239.255.0.1) or a computer's name"
+        placeholder="127.0.0.1"
+        spellCheck={false}
+        disabled={!v.on}
+        value={v.host}
+        maxLength={253}
+        onChange={(e) => onChange({ ...v, host: e.target.value.trim() })}
+      />
+      <input
+        className="udp-port"
+        aria-label="UDP port"
+        title="Its port (2237: the one these programs listen on unless set otherwise)"
+        type="number"
+        min={1}
+        max={65535}
+        disabled={!v.on}
+        value={v.port}
+        onChange={(e) => {
+          const n = Math.round(Number(e.target.value));
+          if (n >= 1 && n <= 65535) onChange({ ...v, port: n });
+        }}
+      />
+      <input
+        className="udp-id"
+        aria-label="UDP id"
+        title="The name the program knows these decodes by: each session's its own (leave it empty and one is made from the session's name)"
+        placeholder="id: made for you"
+        spellCheck={false}
+        disabled={!v.on}
+        value={v.id}
+        maxLength={40}
+        onChange={(e) => onChange({ ...v, id: e.target.value })}
+      />
+    </div>
+  );
+}
+
 /** How the session's reporting is going (the server's counts since it started), read as the editor opens. */
-function ReportingStatus() {
+function ReportingStatus({ udp }: { udp: UdpStatus | null }) {
   const [st, setSt] = useState<Status | null>(null);
   useEffect(() => {
     const id = kv.session?.id;
@@ -154,6 +248,7 @@ function ReportingStatus() {
   return (
     <div className="st-l station-report-status" title={w.last_reply ? `WSPRnet said: ${w.last_reply}` : undefined}>
       PSK Reporter: {psk} · WSPRnet: {wn}
+      {udp && ` · UDP: ${udp.sent} sent${udp.to ? ` to ${udp.to}` : ''}${udp.last_error ? ` (${udp.last_error})` : ''}`}
     </div>
   );
 }

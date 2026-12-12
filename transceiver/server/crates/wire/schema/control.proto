@@ -385,7 +385,8 @@ message RadioInfo {
 message RadioAntennaSet { uint32 radio_id = 1; string antenna = 2; }
 
 // One of a page's decoders' cycles, all it decoded (none too): the server reports them to PSK Reporter (FT8, FT4,
-// WSPR) and WSPRnet (WSPR) for the session's station, if the session's settings say so. No answer.
+// WSPR) and WSPRnet (WSPR) for the session's station, and sends them to its WSJT-X UDP listener, if the session's
+// settings say so. Acked.
 message DigiSpots {
   string mode = 1;              // "FT8", "FT4" or "WSPR"
   double dial_hz = 2;           // the dial it was heard on
@@ -396,7 +397,13 @@ message DigiSpots {
   bool no_psk = 7;              // the decoder's own choice: none of it to PSK Reporter (the session's settings still decide first)
   bool no_wsprnet = 8;          // the same, for WSPRnet
 }
-message FtHeard { int32 snr = 1; float freq = 2; string message = 3; }
+message FtHeard {
+  int32 snr = 1;
+  float freq = 2;               // its audio frequency, Hz above the dial
+  string message = 3;
+  float dt = 4;                 // its time offset, s
+  bool low_confidence = 5;      // the decoder unsure of it
+}
 
 // A radio's linear amplifier: on (with its gain, dB, 0.1–30) or off (the gain kept for next time).
 message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; }

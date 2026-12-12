@@ -119,7 +119,7 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
               receiverId: rx,
               dialHz: first.dialHz,
               periodMs,
-              ft: d.map((x) => ({ snr: Math.round(x.snr), freq: x.freq, message: x.message })), // (an int32 on the wire, as jt9 prints it)
+              ft: d.map((x) => ({ snr: Math.round(x.snr), dt: x.dt, freq: x.freq, message: x.message, lowConfidence: x.lowConfidence })), // (an int32 on the wire, as jt9 prints it)
               wspr: [],
               ...choice(rx),
             });

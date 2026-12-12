@@ -15,6 +15,7 @@ pub mod psk;
 #[cfg(test)]
 mod psk_golden;
 pub mod wspr;
+pub mod wsjtx;
 pub mod wsprnet;
 
 use calls::{OwnCalls, extract_sender};
@@ -34,7 +35,7 @@ const GATHER: Duration = Duration::from_secs(20);
 const SEEN_KEEP: Duration = Duration::from_secs(2 * 3600);
 /// A cycle older than this when it comes is not reported (nor one in the future: a page's clock wrong).
 const MAX_AGE_MS: i64 = 3600 * 1000;
-const MAX_AHEAD_MS: i64 = 120 * 1000;
+pub(crate) const MAX_AHEAD_MS: i64 = 120 * 1000;
 /// A station's PSK reporter idle this long, its queue sent, is closed.
 const PSK_IDLE: Duration = Duration::from_secs(30 * 60);
 /// The session setting (the page's engine/reporting.ts): {"psk": bool, "wsprnet": bool}, each on unless false.
@@ -66,16 +67,30 @@ pub fn settings(json: Option<&str>) -> (bool, bool) {
 }
 
 /// One decoder's cycle, as a page gives it.
+#[derive(Clone, Debug)]
 pub struct Cycle {
     /// "FT8", "FT4" or "WSPR".
     pub mode: String,
     pub dial_hz: f64,
     /// Its start, ms since 1970.
     pub period_ms: i64,
-    /// FT8 and FT4: each decode's SNR, audio frequency (Hz) and message.
-    pub ft: Vec<(i32, f32, String)>,
+    /// FT8 and FT4: each decode.
+    pub ft: Vec<FtHeard>,
     /// WSPR: each decode's ALL_WSPR.TXT line.
     pub wspr: Vec<String>,
+}
+
+/// An FT8 or FT4 decode, as the page's decoder gave it.
+#[derive(Clone, Debug)]
+pub struct FtHeard {
+    pub snr: i32,
+    /// Its time offset, s.
+    pub dt: f32,
+    /// Its audio frequency, Hz above the dial.
+    pub freq: f32,
+    pub message: String,
+    /// The decoder unsure of it (jt9's "?").
+    pub low_confidence: bool,
 }
 
 /// A cycle as one, whichever page gives it: the reporter, the mode, the dial (to the Hz) and its start.
@@ -112,6 +127,8 @@ struct Inner {
 }
 
 pub struct Reporting {
+    /// The sessions' WSJT-X UDP broadcasters.
+    pub udp: wsjtx::Udp,
     inner: Arc<Mutex<Inner>>,
     uploader: Arc<wsprnet::Uploader>,
     cty: Option<Arc<CtyDat>>,
@@ -137,6 +154,7 @@ impl Reporting {
             tracing::warn!("reporting: no cty.dat: no WSPR spot can be reported (only calls it knows are)");
         }
         Reporting {
+            udp: wsjtx::Udp::default(),
             inner,
             uploader: Arc::new(wsprnet::Uploader::new(o)),
             cty,
@@ -171,6 +189,18 @@ impl Reporting {
                     return;
                 }
                 me.housekeep(Instant::now());
+            }
+        });
+        // (the WSJT-X UDP broadcasters' heartbeats, every 15 s to the second)
+        let me = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("wsjtx-udp".into()).spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let Some(me) = me.upgrade() else { return };
+                if me.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                me.udp.tick();
             }
         });
         tracing::info!("reporting: WSPRnet's spool in {}", self.uploader.spool().display());
@@ -216,6 +246,7 @@ impl Reporting {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.udp.stop();
         let all: Vec<_> = self.inner.lock().unwrap().psk.drain().collect();
         drop(all); // (each reporter's thread stopped)
     }
@@ -373,7 +404,7 @@ fn ft_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
         locator: String,
     }
     let mut best: BTreeMap<String, Best> = BTreeMap::new();
-    for (snr, freq, message) in &c.ft {
+    for FtHeard { snr, freq, message, .. } in &c.ft {
         let s = extract_sender(message);
         if s.call.is_empty() || st.own.has(&s.call) {
             continue;
@@ -430,7 +461,7 @@ mod tests {
     }
 
     fn ft(period_ms: i64, decodes: &[(i32, f32, &str)]) -> Cycle {
-        Cycle { mode: "FT8".into(), dial_hz: 14_074_000.0, period_ms, ft: decodes.iter().map(|(s, f, m)| (*s, *f, m.to_string())).collect(), wspr: vec![] }
+        Cycle { mode: "FT8".into(), dial_hz: 14_074_000.0, period_ms, ft: decodes.iter().map(|(s, f, m)| FtHeard { snr: *s, dt: 0.0, freq: *f, message: m.to_string(), low_confidence: false }).collect(), wspr: vec![] }
     }
 
     fn sent(r: &Reporting) -> Vec<psk::Report> {

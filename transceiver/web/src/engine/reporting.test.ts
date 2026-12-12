@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_AGE_MS, MAX_KEPT, Outbox, RESEND_MS, parseSettings, wanted, type Cycle } from './reporting';
+import { MAX_AGE_MS, MAX_KEPT, Outbox, RESEND_MS, parseSettings, type Cycle } from './reporting';
 
 const T = Date.UTC(2026, 11, 11, 12, 0, 0);
 const cyc = (periodMs: number, rx = 1, mode: Cycle['mode'] = 'FT8'): Cycle => ({
@@ -7,7 +7,7 @@ const cyc = (periodMs: number, rx = 1, mode: Cycle['mode'] = 'FT8'): Cycle => ({
   receiverId: rx,
   dialHz: 14_074_000,
   periodMs,
-  ft: [{ snr: -10, freq: 1200.4, message: 'CQ DL1ABC JO62' }],
+  ft: [{ snr: -10, dt: 0.1, freq: 1200.4, message: 'CQ DL1ABC JO62', lowConfidence: false }],
   wspr: [],
   psk: true,
   wsprnet: true,
@@ -32,31 +32,6 @@ describe('the session’s settings', () => {
     expect(parseSettings('{"psk":true,"wsprnet":false}')).toEqual({ psk: true, wsprnet: false });
     expect(parseSettings('nonsense')).toEqual({ psk: true, wsprnet: true });
     expect(parseSettings('[]')).toEqual({ psk: true, wsprnet: true });
-  });
-
-  it('decide what goes to the server: a station, reporting where the mode goes', () => {
-    const st = { call: 'M9PSY', locator: 'IO86ha' };
-    const on = { psk: true, wsprnet: true };
-    expect(wanted('FT8', on, st)).toBe(true);
-    expect(wanted('FT8', on, { call: '', locator: 'IO86' })).toBe(false);
-    expect(wanted('FT8', on, { call: 'M9PSY', locator: '' })).toBe(false);
-    expect(wanted('FT4', { psk: false, wsprnet: true }, st)).toBe(false);
-    expect(wanted('WSPR', { psk: false, wsprnet: true }, st)).toBe(true);
-    expect(wanted('WSPR', { psk: true, wsprnet: false }, st)).toBe(true);
-    expect(wanted('WSPR', { psk: false, wsprnet: false }, st)).toBe(false);
-  });
-
-  it('and the decoder’s own choice, where the session reports', () => {
-    const st = { call: 'M9PSY', locator: 'IO86ha' };
-    const on = { psk: true, wsprnet: true };
-    expect(wanted('FT8', on, st, { psk: false, wsprnet: true })).toBe(false);
-    expect(wanted('FT8', on, st, { psk: true, wsprnet: false })).toBe(true);
-    expect(wanted('WSPR', on, st, { psk: false, wsprnet: true })).toBe(true);
-    expect(wanted('WSPR', on, st, { psk: true, wsprnet: false })).toBe(true);
-    expect(wanted('WSPR', on, st, { psk: false, wsprnet: false })).toBe(false);
-    // (the decoder's yes doesn't outvote the session's no)
-    expect(wanted('WSPR', { psk: false, wsprnet: true }, st, { psk: true, wsprnet: false })).toBe(false);
-    expect(wanted('FT4', { psk: false, wsprnet: true }, st, { psk: true, wsprnet: true })).toBe(false);
   });
 });
 
