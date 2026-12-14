@@ -4,7 +4,7 @@
 //! Threads: `rx` owns the stream socket, decodes, computes spectra and emits lines (it never blocks on anything but
 //! its socket); `ctl` owns the command socket, so a slow command reply never stalls the stream.
 
-pub mod acom;
+pub mod amp;
 pub mod agc;
 pub mod cw;
 pub mod ps;
@@ -107,8 +107,8 @@ pub struct Options {
     pub ref_out: hl2::clock::RefOut,
     /// Where the clock chip's crystal settings are kept.
     pub clock_state: Option<std::path::PathBuf>,
-    /// An ACOM amplifier on a serial port (its band follows the transmit frequency), if one is set.
-    pub acom: Option<acom::Config>,
+    /// A linear amplifier with a link on a serial port (its band follows the transmit frequency), if one is set.
+    pub amp: Option<amp::Config>,
 }
 
 impl Default for Options {
@@ -122,7 +122,7 @@ impl Default for Options {
             ref_in: Default::default(),
             ref_out: Default::default(),
             clock_state: None,
-            acom: None,
+            amp: None,
         }
     }
 }
@@ -137,6 +137,7 @@ enum Cmd {
     /// The skimmer: the whole of what to skim; off.
     SetSkim(SkimSpec, Arc<SkimSink>, bool),
     StopSkim(Arc<SkimSink>),
+    StopSkimAny(Option<Arc<SkimSink>>),
     /// Frequency calibration (ppm) and the S-meter's trim (dB).
     Calibrate(f64, f32),
     Stop,
@@ -152,8 +153,8 @@ pub struct Engine {
     pub tx: tx::Tx,
     pub radio: proto::Reply,
     pub ip: Ipv4Addr,
-    /// The ACOM amplifier's link (off unless a port is set).
-    pub acom: acom::Acom,
+    /// The amplifier's link (off unless a port is set).
+    pub amp: amp::Amp,
     estop_id: u64,
     clock: Sender<(hl2::clock::RefIn, hl2::clock::RefOut)>,
     /// Views' and receivers' ids in use on this engine (binary frames carry ids as 16 bits: new ones skip these).
@@ -261,12 +262,12 @@ impl Engine {
         let keyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let rx_freqs: tx::RxFreqs = Default::default();
-        let amp: acom::Shared = Default::default();
-        let (txh, txt) = tx::start(sender.try_clone()?, wtx.clone(), gate, hls_rx, keyed.clone(), mute.clone(), opts.ppm, rx_freqs.clone(), io, amp.clone(), ip.to_string(), radio.long_key())?;
+        let amp_now: amp::Shared = Default::default();
+        let (txh, txt) = tx::start(sender.try_clone()?, wtx.clone(), gate, hls_rx, keyed.clone(), mute.clone(), opts.ppm, rx_freqs.clone(), io, amp_now.clone(), ip.to_string(), radio.long_key())?;
         sender.run(true, false)?;
         let estop_id = estop::register(sender.try_clone()?);
-        let acom = acom::Acom::new(txh.status.clone(), amp);
-        acom.set(opts.acom.clone());
+        let amp = amp::Amp::new(txh.status.clone(), amp_now);
+        amp.set(opts.amp.clone());
         let (ctx, crx) = unbounded();
         let status_notify = Arc::new(Notify::new());
         let st = status.clone();
@@ -274,7 +275,7 @@ impl Engine {
         let rx = std::thread::Builder::new()
             .name("hl2-rx".into())
             .spawn(move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs))?;
-        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, acom, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e })
+        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, amp, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e })
     }
 
     /// A tick's time, ns since the Unix epoch (the host's clock): what receive audio is stamped with. None while the
@@ -325,6 +326,12 @@ impl Engine {
         let _ = self.cmd.send(Cmd::StopSkim(sink));
     }
 
+    /// The radio's skimmer off, whichever page runs it (`by`: the page asking's own sink, if it has one; another's is
+    /// told it was stopped).
+    pub fn stop_skim_any(&self, by: Option<Arc<SkimSink>>) {
+        let _ = self.cmd.send(Cmd::StopSkimAny(by));
+    }
+
     /// The clock reference, while running (checked and fallen back from as at start).
     pub fn set_clock(&self, ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) {
         let _ = self.clock.send((ref_in, ref_out));
@@ -354,7 +361,7 @@ impl Engine {
     /// Stop everything now: the transmitter (TX cut first), then the stream; with both gone the command thread ends
     /// too (its queue's senders are theirs), whoever still holds this engine.
     pub fn shutdown(&self) {
-        self.acom.release();
+        self.amp.release();
         let _ = self.tx.cmd.send(TxCmd::Stop);
         let _ = self.cmd.send(Cmd::Stop);
     }
@@ -367,7 +374,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.acom.release();
+        self.amp.release();
         let _ = self.tx.cmd.send(TxCmd::Stop);
         if let Some(t) = self.txt.take() {
             let _ = t.join();
@@ -544,6 +551,11 @@ fn rx_loop(
                 }
                 Cmd::StopSkim(sink) => {
                     d.skim.stop(&sink);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::StopSkimAny(by) => {
+                    d.skim.stop_any(by.as_ref());
                     d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
                     *rx_freqs.lock() = d.freqs();
                 }

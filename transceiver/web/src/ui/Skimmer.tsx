@@ -55,6 +55,8 @@ export function SkimmerPanel() {
   const threads = s.threads || autoThreads(cores);
   const loss = (band: string) => (n2adr && status ? Math.max(...modesOn(band).map((m) => -gainDb(status.rxOc, dialOf(band, m)!))) : 0);
   const noStation = !station.call || !station.locator;
+  // (off here, and the radio's skimmer running all the same: another page's, or another session's)
+  const others = useStore((x) => v.state === 'off' && !!x.windows?.windows.some((w) => w.skim.length > 0));
 
   const drop = (to: string) => {
     if (drag && drag !== to) put(move(s, drag, to));
@@ -69,7 +71,9 @@ export function SkimmerPanel() {
           {s.on ? 'On' : 'Off'}
         </button>
         <span className="skim-state" role="status">
-          {v.state === 'off' ? (
+          {others ? (
+            'Off here, but another page runs this radio’s skimmer'
+          ) : v.state === 'off' ? (
             `${ticked.length} band${ticked.length === 1 ? '' : 's'} ticked`
           ) : v.state === 'no radio' ? (
             'Waiting for a radio'
@@ -84,6 +88,11 @@ export function SkimmerPanel() {
         {v.state === 'elsewhere' && (
           <button className="btn" onClick={() => skimmer().take()}>
             Run it here
+          </button>
+        )}
+        {(others || v.state === 'elsewhere') && (
+          <button className="btn" title="Turn the radio’s skimmer off, whichever page runs it (that page turns its own off too)" onClick={() => skimmer().stopRadio()}>
+            Turn it off
           </button>
         )}
       </div>

@@ -396,6 +396,57 @@ describe('the skimmer', () => {
     expect(live()).toBe(0);
   });
 
+  it('on or off is each radio’s own', () => {
+    const { s, sent, live } = setup();
+    s.setRadio(1, '00:1c:c0:a2:3f:15');
+    s.set({ ...s.settings, on: true });
+    expect([s.get().state, live()]).toEqual(['running', 5]);
+    // the receive-only radio: off there, nothing asked
+    s.setRadio(null);
+    const n = sent.length;
+    s.setRadio(2, '00:1c:c0:a2:3f:14');
+    expect([s.get().state, live(), sent.length]).toEqual(['off', 0, n]);
+    // and back: on again
+    s.setRadio(null);
+    s.setRadio(1, '00:1c:c0:a2:3f:15');
+    expect([s.get().state, live(), sent.at(-1)!.bands.length]).toEqual(['running', 5, 6]);
+    expect([S.onFor('00:1c:c0:a2:3f:15'), S.onFor('00:1c:c0:a2:3f:14')]).toEqual([true, false]);
+  });
+
+  it('turned off here: off for the radio, whichever page runs it', () => {
+    const { s, sent, live } = setup();
+    s.set({ ...s.settings, on: true });
+    s.setRadio(1);
+    s.onState({ replaced: true, bands: [] } as never);
+    expect(s.get().state).toBe('elsewhere');
+    s.set({ ...s.settings, on: false });
+    expect([sent.at(-1)!.bands, sent.at(-1)!.take]).toEqual([[], true]);
+    expect([s.get().state, live()]).toEqual(['off', 0]);
+  });
+
+  it('off here, another page running it: turned off from here', () => {
+    const { s, sent } = setup();
+    s.setRadio(1, '00:1c:c0:a2:3f:15');
+    const n = sent.length;
+    s.stopRadio();
+    expect(sent.length).toBe(n + 1);
+    expect([sent.at(-1)!.bands, sent.at(-1)!.take]).toEqual([[], true]);
+    expect(s.get().state).toBe('off');
+  });
+
+  it('turned off in another page: off here too, and not asked for again', () => {
+    const { s, sent, live, at } = setup();
+    s.setRadio(1, '00:1c:c0:a2:3f:15');
+    s.set({ ...s.settings, on: true });
+    expect(live()).toBe(5);
+    s.onState({ replaced: false, stopped: true, bands: [] } as never);
+    expect([s.get().state, live(), s.settings.on, S.onFor('00:1c:c0:a2:3f:15')]).toEqual(['off', 0, false, false]);
+    const n = sent.length;
+    at(T0 + 60_000);
+    s.tick();
+    expect(sent.length).toBe(n);
+  });
+
   it('another page runs it: stands aside, looks again, and takes it when told to', () => {
     const { s, sent, live, at } = setup();
     s.set({ ...s.settings, on: true });

@@ -18,10 +18,11 @@ export function lastAfter(u: Unbound, last: string): string {
   return takenBy(u) === null ? last : '';
 }
 
-/** The radio a page takes by itself once connected: the one it used last, if it's free. */
+/** The radio a page takes by itself once connected: the one it used last, if it's free, or still this session's (held
+ *  for it a while after its pages went, as after a server restart or a reload: the server gives it straight back). */
 export function autoTake(radios: readonly RadioInfo[], last: string): RadioInfo | undefined {
   if (!last) return undefined;
-  return radios.find((r) => macKey(r.mac) === last && r.availability === Availability.AVAILABLE);
+  return radios.find((r) => macKey(r.mac) === last && (r.availability === Availability.AVAILABLE || (r.availability === Availability.IN_USE && !!r.holder?.you)));
 }
 
 /** Whether the list offers to steal this radio: another session holds it (not starting) and this page may. */

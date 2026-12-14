@@ -630,6 +630,7 @@ impl Ps {
 
 async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here) -> Result<(), axum::Error> {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
+    tracing::info!("client {client}: transmit link");
     let mut bound: Option<Bound> = None;
     let mut ps: Option<Ps> = None;
     let mut data = crate::data::DataSession::default();
@@ -950,48 +951,6 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
     }
 }
 
-/// An ACOM amplifier's state for the page.
-fn acom_pb(a: &engine::acom::Status, freq_hz: f64, transverter: bool) -> pb::AcomStatus {
-    use engine::acom;
-    // (the transmit frequency's band as it numbers them: none through a transverter)
-    let tx_band = if transverter { None } else { acom::band_of(freq_hz) };
-    pb::AcomStatus {
-        port: a.port.clone(),
-        link: match a.link {
-            acom::Link::Opening => "opening",
-            acom::Link::NoAnswer => "no answer",
-            acom::Link::Up => "up",
-        }
-        .into(),
-        error: a.error.clone(),
-        model: if a.link == acom::Link::Up { acom::model_name(a.model).into() } else { String::new() },
-        firmware: a.firmware.clone(),
-        serial: a.serial.clone(),
-        mode: a.mode as u32,
-        mode_name: acom::mode_name(a.mode).into(),
-        band: acom::amp_band_name(a.band).into(),
-        band_lo_khz: a.band_lo_khz as u32,
-        band_hi_khz: a.band_hi_khz as u32,
-        fwd_w: a.fwd_w,
-        rev_w: a.rev_w,
-        swr: a.swr,
-        drive_w: a.drive_w,
-        temp_c: if a.temp_raw > 0 { a.temp_c() } else { 0.0 },
-        fan: a.fan as u32,
-        fault: a.fault.map(|c| match acom::fault_name(c) {
-            "" => format!("fault {c}"),
-            n => n.to_string(),
-        })
-        .unwrap_or_default(),
-        fault_code: a.fault.map_or(255, |c| c as u32),
-        follow: a.follow,
-        want: if a.want > 0 { acom::amp_band_name(a.want).into() } else { String::new() },
-        note: a.note.clone(),
-        powering: a.powering,
-        tx_band: tx_band.map_or(String::new(), |b| b.name.to_string()),
-        band_ok: tx_band.is_some_and(|b| a.band != 0 && b.amp == a.band),
-    }
-}
 
 fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: bool) -> S {
     let Some(b) = bound else {
@@ -1071,7 +1030,7 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         compressor_dbfs: t.meters.compressor_dbfs,
         out_avg_dbfs: 10.0 * t.meters.out_pow.max(1e-12).log10(),
         modulation: t.meters.modulation,
-        acom: b.engine.acom.status().map(|a| acom_pb(&a, t.freq_hz, !t.transverter.is_empty())),
+        amp: b.engine.amp.status().map(|a| crate::amp::status_pb(&a, t.freq_hz, !t.transverter.is_empty())),
         cfc_gains: t.cfc_gains.iter().map(|g| ((g + 24.0) * 4.0).round().clamp(0.0, 255.0) as u8).collect(),
         cfc_db: t.meters.cfc_db,
         clip_db: t.meters.clip_db,
@@ -1512,18 +1471,10 @@ async fn run_inner(
                             ws.send(msg(req, S::SweepState(st))).await?;
                         }
                     }
-                    Some(C::AcomCommand(c)) => {
-                        use engine::acom::Command;
-                        let r = match (bound.as_ref(), pb::AcomAction::try_from(c.action)) {
-                            (None, _) => Err("take a radio first".to_string()),
-                            (Some(b), Ok(a)) => match a {
-                                pb::AcomAction::AcomOperate => b.engine.acom.command(Command::Operate),
-                                pb::AcomAction::AcomStandby => b.engine.acom.command(Command::Standby),
-                                pb::AcomAction::AcomPowerOff => b.engine.acom.command(Command::PowerOff),
-                                pb::AcomAction::AcomPowerOn => b.engine.acom.command(Command::PowerOn),
-                                pb::AcomAction::Unspecified => Err("no action".to_string()),
-                            },
-                            (Some(_), Err(_)) => Err("an action this server doesn't know".to_string()),
+                    Some(C::AmpCommand(c)) => {
+                        let r = match bound.as_ref() {
+                            None => Err("take a radio first".to_string()),
+                            Some(b) => crate::amp::command(&c).and_then(|c| b.engine.amp.command(c)),
                         };
                         match r {
                             Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,

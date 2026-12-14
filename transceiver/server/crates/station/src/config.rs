@@ -34,18 +34,23 @@ pub struct RadioConfig {
     pub amp_on: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub amp_gain_db: f32,
-    /// An ACOM amplifier's serial port on this computer (its band follows the transmit frequency unless
-    /// `acom_follow` is false), if one is set.
+    /// A linear amplifier with a link: its family (`engine::amp::Kind`'s id; None with a port: "acom", as settings
+    /// from before there were others), its serial port on this computer, the port's speed (0: the family's own, or
+    /// found), whether its band follows the transmit frequency (None: yes), whether it's switched on with the radio
+    /// taken and off when it's let go, and whether transmitting waits while it's in line on another band (None: yes).
+    /// The `acom_*` names are the same settings as they were kept before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acom_port: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acom_follow: Option<bool>,
-    /// Switch it on with the radio taken and off when it's let go.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub acom_auto_power: bool,
-    /// Transmitting waits while it's in line on another band (None: yes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acom_guard: Option<bool>,
+    pub amp_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "acom_port")]
+    pub amp_port: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub amp_baud: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "acom_follow")]
+    pub amp_follow: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", alias = "acom_auto_power")]
+    pub amp_auto_power: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "acom_guard")]
+    pub amp_guard: Option<bool>,
     /// Its antenna, as the operator describes it (free text; sent with spots to PSK Reporter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antenna: Option<String>,
@@ -172,7 +177,7 @@ impl Config {
             o.ppm = self.radios[i].freq_ppb * 1e-3;
             o.level_trim_db = self.radios[i].level_trim_db;
         }
-        o.acom = self.acom(mac);
+        o.amp = self.amp_link(mac);
         o.clock_state = self
             .dir()
             .map(|d| d.join(format!("clock-{}.txt", crate::mac_string(mac).replace(':', ""))));
@@ -221,13 +226,17 @@ impl Config {
         self.save();
     }
 
-    /// A radio's ACOM amplifier link, if a port is set.
-    pub fn acom(&self, mac: &[u8; 6]) -> Option<engine::acom::Config> {
+    /// A radio's amplifier link, if a port is set (and its family is one this server has).
+    pub fn amp_link(&self, mac: &[u8; 6]) -> Option<engine::amp::Config> {
         let r = &self.radios[self.find(mac)?];
-        Some(engine::acom::Config { port: r.acom_port.clone()?, follow: r.acom_follow.unwrap_or(true), auto_power: r.acom_auto_power, guard: r.acom_guard.unwrap_or(true) })
+        let kind = match r.amp_kind.as_deref() {
+            None => engine::amp::Kind::Acom,
+            Some(k) => engine::amp::Kind::from_id(k)?,
+        };
+        Some(engine::amp::Config { kind, port: r.amp_port.clone()?, baud: r.amp_baud, follow: r.amp_follow.unwrap_or(true), auto_power: r.amp_auto_power, guard: r.amp_guard.unwrap_or(true) })
     }
 
-    pub fn set_acom(&mut self, mac: &[u8; 6], cfg: Option<engine::acom::Config>) {
+    pub fn set_amp_link(&mut self, mac: &[u8; 6], cfg: Option<engine::amp::Config>) {
         let i = match self.find(mac) {
             Some(i) => i,
             None => {
@@ -235,10 +244,13 @@ impl Config {
                 self.radios.len() - 1
             }
         };
-        self.radios[i].acom_port = cfg.as_ref().map(|c| c.port.clone());
-        self.radios[i].acom_auto_power = cfg.as_ref().is_some_and(|c| c.auto_power);
-        self.radios[i].acom_guard = cfg.as_ref().and_then(|c| (!c.guard).then_some(false));
-        self.radios[i].acom_follow = cfg.filter(|c| !c.follow).map(|_| false);
+        let r = &mut self.radios[i];
+        r.amp_kind = cfg.as_ref().map(|c| c.kind.id().to_string());
+        r.amp_port = cfg.as_ref().map(|c| c.port.clone());
+        r.amp_baud = cfg.as_ref().map_or(0, |c| c.baud);
+        r.amp_auto_power = cfg.as_ref().is_some_and(|c| c.auto_power);
+        r.amp_guard = cfg.as_ref().and_then(|c| (!c.guard).then_some(false));
+        r.amp_follow = cfg.filter(|c| !c.follow).map(|_| false);
         self.save();
     }
 

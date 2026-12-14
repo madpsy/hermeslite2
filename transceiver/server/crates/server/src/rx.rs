@@ -31,9 +31,11 @@ pub async fn upgrade(
     let full = app.access.level(peer, &headers) == crate::access::Level::Full;
     let local = full && crate::access::is_local(peer, &headers);
     let who = crate::visitors::Visitor::of(peer, &headers);
+    // (a page in the log: where from, and its browser)
+    let tag = format!("{} {}", who.ip, browser(&who.agent));
     ws.protocols([wire::SUBPROTOCOL_RX]).on_upgrade(move |s| async move {
         let here = app.visitors.open(who, full);
-        if let Err(e) = session(s, app, &here, full, local).await {
+        if let Err(e) = session(s, app, &here, full, local, tag).await {
             tracing::debug!("rx session ended: {e}");
         }
     })
@@ -542,10 +544,12 @@ fn radio_list(app: &App, user: &str) -> S {
                 level_trim_db: r.level_trim_db,
                 amp_on: r.amp_on,
                 amp_gain_db: r.amp_gain_db,
-                acom_port: r.acom_port.clone(),
-                acom_follow: r.acom_follow,
-                acom_auto_power: r.acom_auto_power,
-                acom_guard: r.acom_guard,
+                amp_kind: r.amp_link.as_ref().map_or(String::new(), |c| c.kind.id().into()),
+                amp_port: r.amp_link.as_ref().map_or(String::new(), |c| c.port.clone()),
+                amp_baud: r.amp_link.as_ref().map_or(0, |c| c.baud),
+                amp_follow: r.amp_link.as_ref().is_none_or(|c| c.follow),
+                amp_auto_power: r.amp_link.as_ref().is_some_and(|c| c.auto_power),
+                amp_guard: r.amp_link.as_ref().is_none_or(|c| c.guard),
                 antenna: r.antenna.clone(),
                 filter_board: board_key(r.filter_board).into(),
                 oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
@@ -686,6 +690,8 @@ pub(crate) fn error(req: u32, code: pb::ErrorCode, message: impl Into<String>) -
 }
 
 pub(crate) static NEXT_CLIENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Each page open: where from, and its browser (for the log).
+static PAGES: parking_lot::Mutex<BTreeMap<u64, String>> = parking_lot::Mutex::new(BTreeMap::new());
 
 /// Until accounts exist, a browser is a user: the session ids this server issued, each with its own name (random, not
 /// taken from the id: the name is shown to everyone, the id is the browser's secret). Only an id issued here is
@@ -758,6 +764,7 @@ impl Skim {
     fn state(&self) -> pb::SkimState {
         pb::SkimState {
             replaced: self.sink.replaced.load(Ordering::Acquire),
+            stopped: self.sink.stopped.load(Ordering::Acquire),
             bands: (self.sink.info.lock().iter())
                 .map(|b| pb::SkimBandState { key: b.key.clone(), ddc: b.window.map_or(0, |w| w as u32 + 1), shared: b.shared, rate: b.rate })
                 .collect(),
@@ -830,9 +837,20 @@ async fn send_radio_state(ws: &mut WebSocket, b: &Bound) -> Result<(), axum::Err
     ws.send(msg(0, rx_gain(&b.engine))).await
 }
 
+/// The browser a user agent names, for the log ("" not known). Edge and Opera say Chrome too, and Chrome says Safari:
+/// the most particular first.
+fn browser(agent: &str) -> &'static str {
+    [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari")]
+        .into_iter()
+        .find(|(k, _)| agent.contains(k))
+        .map_or("", |(_, n)| n)
+}
+
 /// `full`: may change radios' settings; `local`: on this machine (may set the remote-access password).
-async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here, full: bool, local: bool) -> Result<(), axum::Error> {
+async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here, full: bool, local: bool, tag: String) -> Result<(), axum::Error> {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
+    tracing::info!("page {client}: receive link from {tag}");
+    PAGES.lock().insert(client, tag);
     let mut views: BTreeMap<u32, View> = BTreeMap::new();
     let mut bound: Option<Bound> = None;
     let mut rxs: BTreeMap<u32, Rx> = BTreeMap::new();
@@ -849,6 +867,7 @@ async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here,
             Ok(())
         }
     };
+    PAGES.lock().remove(&client);
     unbind(&mut bound, &mut views, &mut rxs);
     app.station.detach(client);
     app.links.gone(client);
@@ -997,7 +1016,7 @@ async fn run(
                         let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
                         ws.send(msg(req, S::Pong(pb::Pong { client_ms: p.client_ms, server_utc_ns: ns, tick: 0 }))).await?;
                     }
-                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioAcomSet(_) | C::RadioNameSet(_) | C::RadioAntennaSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
+                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioAmpLinkSet(_) | C::RadioNameSet(_) | C::RadioAntennaSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to change a radio's settings")).await?;
                     }
                     Some(C::RadioOcSet(c)) => match oc_from_wire(&c) {
@@ -1192,9 +1211,12 @@ async fn run(
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                     },
-                    Some(C::RadioAcomSet(c)) => {
-                        let cfg = (!c.port.trim().is_empty()).then(|| engine::acom::Config { port: c.port.clone(), follow: c.follow, auto_power: c.auto_power, guard: c.guard });
-                        match app.station.set_acom(c.radio_id, cfg) {
+                    Some(C::RadioAmpLinkSet(c)) => {
+                        let cfg = crate::amp::kind(&c.kind).map(|k| {
+                            k.filter(|_| !c.port.trim().is_empty())
+                                .map(|kind| engine::amp::Config { kind, port: c.port.clone(), baud: c.baud, follow: c.follow, auto_power: c.auto_power, guard: c.guard })
+                        });
+                        match cfg.and_then(|cfg| app.station.set_amp_link(c.radio_id, cfg)) {
                             Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                             Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                         }
@@ -1332,9 +1354,19 @@ async fn run(
                     }
                     Some(C::SkimSet(s)) => {
                         let b = bound.as_mut().unwrap();
+                        tracing::info!(
+                            "skimmer: page {client} ({}) asks for {}{}",
+                            PAGES.lock().get(&client).map_or("", |t| t.as_str()),
+                            if s.bands.is_empty() { "it off".to_string() } else { format!("{} bands", s.bands.len()) },
+                            if s.take { ", taking it" } else { "" }
+                        );
                         if s.bands.is_empty() {
-                            if let Some(s) = b.skim.take() {
-                                b.engine.stop_skim(s.sink);
+                            // (off with `take`: the radio's, whichever page runs it; else only this page's)
+                            let mine = b.skim.take().map(|s| s.sink);
+                            if s.take {
+                                b.engine.stop_skim_any(mine);
+                            } else if let Some(sink) = mine {
+                                b.engine.stop_skim(sink);
                             }
                             ws.send(msg(req, S::SkimState(pb::SkimState::default()))).await?;
                             continue;
@@ -1582,7 +1614,8 @@ async fn run(
                 }
                 // The skimmer's last, and not at all while the link is behind with those.
                 if let Some(s) = bound.as_mut().and_then(|b| b.skim.as_mut()) {
-                    if s.sink.info_changed.swap(false, Ordering::AcqRel) | s.sink.replaced.load(Ordering::Acquire) {
+                    let gone = s.sink.replaced.load(Ordering::Acquire) || s.sink.stopped.load(Ordering::Acquire);
+                    if s.sink.info_changed.swap(false, Ordering::AcqRel) | gone {
                         ws.send(msg(0, S::SkimState(s.state()))).await?;
                     }
                     let frames: Vec<engine::SkimFrame> = s.sink.frames.lock().drain(..).collect();
@@ -1595,7 +1628,7 @@ async fn run(
                         let b = wire::meters::skim::frame(f.id, *seq, f.gap, f.rate, utc(f.tick).unwrap_or(0), f.iq.iter().map(|z| (z.re, z.im)));
                         ws.send(Message::Binary(b.into())).await?;
                     }
-                    if s.sink.replaced.load(Ordering::Acquire) {
+                    if gone {
                         bound.as_mut().unwrap().skim = None;
                     }
                 }
@@ -1682,6 +1715,15 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_s_browser_is_named() {
+        let chrome = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        let firefox = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0";
+        let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+        let safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+        assert_eq!([chrome, firefox, edge, safari, "curl/8"].map(super::browser), ["Chrome", "Firefox", "Edge", "Safari", ""]);
+    }
+
     use super::*;
 
     fn params() -> pb::ReceiverParams {

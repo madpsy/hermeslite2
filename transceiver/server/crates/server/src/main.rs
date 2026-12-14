@@ -20,6 +20,7 @@ mod hostaudio;
 mod data;
 mod encoders;
 mod eq;
+mod amp;
 mod rx;
 mod sessions;
 mod tx;
@@ -274,6 +275,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/audio/host", get(hostaudio::api::list))
         .route("/api/serial", get(serial_ports))
         .route("/api/serial/test", post(serial_test))
+        .route("/api/amps", get(amps))
         .route("/api/firmware", get(firmware::api::get))
         .route("/api/firmware/job", get(firmware::api::job))
         .route("/api/firmware/flash", post(firmware::api::flash))
@@ -421,7 +423,7 @@ async fn serial_ports(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInf
     if app.access.level(peer, &h) < access::Level::Full {
         return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "sign in to see the server computer's serial ports" }))).into_response();
     }
-    match tokio::task::spawn_blocking(engine::acom::ports).await {
+    match tokio::task::spawn_blocking(engine::amp::ports).await {
         Ok(Ok(ports)) => axum::Json(serde_json::json!({ "ports": ports })).into_response(),
         Ok(Err(e)) => axum::Json(serde_json::json!({ "ports": [], "error": e })).into_response(),
         Err(e) => axum::Json(serde_json::json!({ "ports": [], "error": e.to_string() })).into_response(),
@@ -431,10 +433,21 @@ async fn serial_ports(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInf
 #[derive(serde::Deserialize)]
 struct SerialTest {
     port: String,
+    /// The amplifier family to ask as ("" or absent: ACOM, as before families).
+    #[serde(default)]
+    kind: String,
+    /// The speed to ask at (0: the family's own, or each in turn where it finds its speed).
+    #[serde(default)]
+    baud: u32,
 }
 
-/// POST /api/serial/test {port}: is an ACOM amplifier there? Its versions asked for (nothing else sent); or, if a
-/// running radio's link has the port open, what that link knows.
+/// GET /api/amps: the amplifier families there are drivers for, and what each can do.
+async fn amps() -> axum::Json<serde_json::Value> {
+    axum::Json(amp::caps_json())
+}
+
+/// POST /api/serial/test {port, kind, baud}: is an amplifier of that family there? It's asked what it is, as the
+/// family asks (nothing that changes it is sent); or, if a running radio's link has the port open, what that link knows.
 async fn serial_test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, axum::Json(t): axum::Json<SerialTest>) -> Response {
     if app.access.level(peer, &h) < access::Level::Full {
         return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "sign in to test the server computer's serial ports" }))).into_response();
@@ -443,18 +456,26 @@ async fn serial_test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo
     if port.is_empty() || port.len() > 200 {
         return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": "a serial port, please" }))).into_response();
     }
-    use engine::acom;
-    if let Some(s) = app.station.acom_on(&port) {
+    let kind = match amp::kind(if t.kind.is_empty() { "acom" } else { &t.kind }) {
+        Ok(Some(k)) => k,
+        Ok(None) | Err(_) => return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": format!("no amplifier family \"{}\" here", t.kind) }))).into_response(),
+    };
+    if t.baud != 0 && !kind.caps().bauds.contains(&t.baud) {
+        return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": format!("{} bit/s isn't one of its speeds", t.baud) }))).into_response();
+    }
+    use engine::amp::{self as eamp, Link};
+    if let Some(s) = app.station.amp_on(&port) {
         return axum::Json(match s.link {
-            acom::Link::Up => serde_json::json!({ "ok": true, "live": true, "model": acom::model_name(s.model), "firmware": s.firmware, "serial": s.serial, "mode": acom::mode_name(s.mode), "band": acom::amp_band_name(s.band) }),
+            Link::Up => serde_json::json!({ "ok": true, "live": true, "model": s.model, "firmware": s.firmware, "serial": s.serial, "baud": s.baud, "mode": if s.state_name.is_empty() { s.state.name().to_string() } else { s.state_name.clone() }, "band": eamp::bands_name(s.band) }),
             _ if !s.error.is_empty() => serde_json::json!({ "ok": false, "live": true, "error": format!("{port}: {}", s.error) }),
             _ => serde_json::json!({ "ok": false, "live": true, "error": format!("{port}: open, but the amplifier doesn't answer (is it on?)") }),
         })
         .into_response();
     }
     let p = port.clone();
-    match tokio::task::spawn_blocking(move || acom::probe(&p, std::time::Duration::from_secs(2))).await {
-        Ok(Ok(r)) => axum::Json(serde_json::json!({ "ok": true, "live": false, "model": r.model, "firmware": r.firmware, "serial": r.serial, "mode": r.mode, "band": r.band })).into_response(),
+    let wait = std::time::Duration::from_secs(if t.baud == 0 && kind.caps().baud_auto { 4 } else { 2 });
+    match tokio::task::spawn_blocking(move || eamp::probe(kind, &p, t.baud, wait)).await {
+        Ok(Ok(r)) => axum::Json(serde_json::json!({ "ok": true, "live": false, "model": r.model, "firmware": r.firmware, "serial": r.serial, "baud": r.baud, "mode": r.mode, "band": r.band })).into_response(),
         Ok(Err(e)) => axum::Json(serde_json::json!({ "ok": false, "live": false, "error": e })).into_response(),
         Err(e) => axum::Json(serde_json::json!({ "ok": false, "live": false, "error": e.to_string() })).into_response(),
     }

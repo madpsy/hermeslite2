@@ -143,12 +143,14 @@ pub struct SkimSink {
     pub info_changed: AtomicBool,
     /// Another session's (or page's) skimmer took this one's place.
     pub replaced: AtomicBool,
+    /// Turned off from another page: this one's page is to be off too.
+    pub stopped: AtomicBool,
     pub notify: Arc<Notify>,
 }
 
 impl SkimSink {
     pub fn new(notify: Arc<Notify>) -> Arc<SkimSink> {
-        Arc::new(SkimSink { frames: Default::default(), info: Default::default(), info_changed: AtomicBool::new(false), replaced: AtomicBool::new(false), notify })
+        Arc::new(SkimSink { frames: Default::default(), info: Default::default(), info_changed: AtomicBool::new(false), replaced: AtomicBool::new(false), stopped: AtomicBool::new(false), notify })
     }
 }
 
@@ -221,12 +223,22 @@ pub struct Skimmer {
     pub(crate) bands: Vec<Band>,
     sink: Option<Arc<SkimSink>>,
     pub(crate) open_filters: bool,
+    /// Turned off by hand (in a page): off for the radio until one turns it on by hand (`take`); a page asking by
+    /// itself (a reconnect, another page's looking again) is told it was `stopped`.
+    off_by_hand: bool,
 }
 
 impl Skimmer {
     /// The whole of what to skim (checked). Channels that stay as they were go on without a break.
     /// Another's is replaced only if `take`.
     pub(crate) fn set(&mut self, spec: SkimSpec, sink: Arc<SkimSink>, take: bool) {
+        if take {
+            self.off_by_hand = false;
+        } else if self.off_by_hand && self.sink.is_none() {
+            sink.stopped.store(true, Ordering::Release);
+            sink.notify.notify_one();
+            return;
+        }
         if !take && self.sink.as_ref().is_some_and(|s| !Arc::ptr_eq(s, &sink)) {
             sink.replaced.store(true, Ordering::Release);
             sink.notify.notify_one();
@@ -264,6 +276,19 @@ impl Skimmer {
         if self.sink.as_ref().is_some_and(|s| Arc::ptr_eq(s, sink)) {
             *self = Skimmer::default();
         }
+    }
+
+    /// Off, whichever page runs it (turned off in one page: off for the radio). Another page's is told it was
+    /// `stopped`, so it turns itself off too and doesn't ask again.
+    pub(crate) fn stop_any(&mut self, by: Option<&Arc<SkimSink>>) {
+        if let Some(s) = self.sink.as_ref()
+            && by.is_none_or(|b| !Arc::ptr_eq(s, b))
+        {
+            s.frames.lock().clear();
+            s.stopped.store(true, Ordering::Release);
+            s.notify.notify_one();
+        }
+        *self = Skimmer { off_by_hand: true, ..Skimmer::default() };
     }
 
     /// The channels' frequencies, where they count for the receive filters.
@@ -481,6 +506,7 @@ mod tests {
         let a = SkimSink::new(Arc::new(Notify::new()));
         let mut s = Skimmer::default();
         let b20 = band("20", 14.074e6, 14.08e6, 14.0956e6, 1);
+        let b20x = b20.clone();
         let b40 = band("40", 7.074e6, 7.0475e6, 7.0386e6, 4);
         s.set(SkimSpec { bands: vec![b20.clone(), b40.clone()], open_filters: true }, a.clone(), true);
         assert_eq!(s.filter_freqs().len(), 6);
@@ -494,7 +520,7 @@ mod tests {
         // 40 m first now, and 20 m without FT4.
         let mut less = b20.clone();
         less.chans.retain(|c| c.id != 2);
-        s.set(SkimSpec { bands: vec![b40, less], open_filters: false }, a.clone(), true);
+        s.set(SkimSpec { bands: vec![b40.clone(), less], open_filters: false }, a.clone(), true);
         assert_eq!(s.held(), [5, 4]);
         assert!(s.bands.iter().all(|b| b.chans.iter().all(|c| !c.gap)), "no break in what stayed");
         assert!(s.filter_freqs().is_empty());
@@ -511,5 +537,28 @@ mod tests {
         assert_eq!(s.bands.len(), 1);
         s.stop(&b);
         assert!(s.bands.is_empty());
+        // Turned off in a page that isn't running it: off for the radio, and the page running it told so.
+        let c = SkimSink::new(Arc::new(Notify::new()));
+        s.set(SkimSpec { bands: vec![b40.clone()], open_filters: false }, b.clone(), true);
+        assert_eq!(s.bands.len(), 1);
+        s.stop(&c);
+        assert_eq!(s.bands.len(), 1, "only its own, without take");
+        s.stop_any(Some(&c));
+        assert!(s.bands.is_empty() && s.sink.is_none());
+        assert!(b.stopped.load(Ordering::Acquire) && !c.stopped.load(Ordering::Acquire));
+        // (by the page running it: nobody else to tell)
+        let d = SkimSink::new(Arc::new(Notify::new()));
+        s.set(SkimSpec { bands: vec![b40], open_filters: false }, d.clone(), true);
+        s.stop_any(Some(&d));
+        assert!(s.bands.is_empty() && !d.stopped.load(Ordering::Acquire));
+        // Off by hand: a page asking by itself (a reconnect, one that was taken from looking again) is told so...
+        let e = SkimSink::new(Arc::new(Notify::new()));
+        s.set(SkimSpec { bands: vec![b20x.clone()], open_filters: false }, e.clone(), false);
+        assert!(s.bands.is_empty() && e.stopped.load(Ordering::Acquire));
+        // ...until one turns it on by hand.
+        let f = SkimSink::new(Arc::new(Notify::new()));
+        s.set(SkimSpec { bands: vec![b20x], open_filters: false }, f.clone(), true);
+        assert!(s.bands.len() == 1 && !f.stopped.load(Ordering::Acquire));
+        s.stop_any(None);
     }
 }

@@ -14,7 +14,7 @@ import * as txctl from './txctl';
 import * as steal from '../engine/steal';
 import { Availability, type RadioInfo, type TxLimits } from '../wire/gen/control_pb';
 import * as atu from '../engine/atu';
-import * as ACOM from '../engine/acom';
+import * as AMP from '../engine/amp';
 import { useTxNow } from '../engine/smeter';
 
 const mac = (m: Uint8Array) => Array.from(m, (b) => b.toString(16).padStart(2, '0')).join(':');
@@ -911,43 +911,70 @@ function RemoteAccess({ listen }: { listen: boolean }) {
   );
 }
 
-type AmpMode = 'off' | 'gain' | 'acom';
+/** None, the gain only, or a family with a link (`link:` and its id). */
+type AmpMode = string;
 
-/** A linear amplifier after the radio: none; its gain only (the TX meters estimate its output, LIN); or an ACOM on a
- *  serial port of the server computer (its band follows the transmit frequency, its state read back). Keying stays the
- *  radio's PTT output either way. */
+/** A linear amplifier after the radio: none; its gain only (the TX meters estimate its output, LIN); or one with a link
+ *  to a serial port of the server computer (its state read back, its band following the transmit frequency where it
+ *  can), chosen by maker and family from what this server has drivers for. Keying stays the radio's PTT output. */
 function Amp({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
-  const saved: AmpMode = r.acomPort ? 'acom' : r.ampOn ? 'gain' : 'off';
+  const saved: AmpMode = r.ampKind ? `link:${r.ampKind}` : r.ampOn ? 'gain' : 'off';
   const [mode, setMode] = useState<AmpMode>(saved);
   useEffect(() => setMode(saved), [saved]);
+  const [families, setFamilies] = useState<AMP.AmpFamily[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    AMP.families()
+      .then((l) => live && setFamilies(l))
+      .catch(() => live && setFamilies([]));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [gain, setGain] = useState(r.ampGainDb > 0 ? String(+r.ampGainDb.toFixed(1)) : '');
   useEffect(() => setGain(r.ampGainDb > 0 ? String(+r.ampGainDb.toFixed(1)) : ''), [r.ampGainDb]);
   const g = Number(gain);
   const ok = gain.trim() !== '' && Number.isFinite(g) && g >= 0.1 && g <= 30;
   const putAmp = (on: boolean, db: number) => send({ case: 'radioAmpSet', value: { radioId: r.radioId, on, gainDb: db } } as never);
-  const putAcom = (port: string, follow: boolean, autoPower = r.acomAutoPower, guard = r.acomGuard) => {
-    // (an ACOM's own readings take the gain estimate's place)
-    if (port && r.ampOn) putAmp(false, r.ampGainDb);
-    send({ case: 'radioAcomSet', value: { radioId: r.radioId, port, follow, autoPower, guard } } as never);
+  const putLink = (l: Partial<LinkSettings> & { kind: string; port: string }) => {
+    // (a link's own readings take the gain estimate's place)
+    if (l.port && r.ampOn) putAmp(false, r.ampGainDb);
+    const v: LinkSettings = { baud: r.ampBaud, follow: r.ampFollow, autoPower: r.ampAutoPower, guard: r.ampGuard, ...l };
+    send({ case: 'radioAmpLinkSet', value: { radioId: r.radioId, ...v } } as never);
   };
   const choose = (m: AmpMode) => {
     setMode(m);
-    if (m !== 'acom' && r.acomPort) putAcom('', r.acomFollow);
+    const kind = m.startsWith('link:') ? m.slice(5) : '';
+    // (another family on the same port: its own speed, its settings kept)
+    if (kind && r.ampPort && kind !== r.ampKind) putLink({ kind, port: r.ampPort, baud: 0 });
+    if (!kind && r.ampKind) putLink({ kind: '', port: '' });
     if (m === 'off' && r.ampOn) putAmp(false, r.ampGainDb);
     if (m === 'gain' && ok && !r.ampOn) putAmp(true, g);
   };
   const commit = () => {
     if (ok && (Math.abs(g - r.ampGainDb) > 1e-3 || !r.ampOn)) putAmp(true, g);
   };
+  const kind = mode.startsWith('link:') ? mode.slice(5) : '';
+  const fam = families?.find((f) => f.kind === kind);
   return (
     <div className="radio-amp-box">
       <div className="radio-amp">
         <span>Linear amplifier</span>
-        <select value={mode} aria-label="Linear amplifier" onChange={(e) => choose(e.target.value as AmpMode)}>
+        <select value={mode} aria-label="Linear amplifier" onChange={(e) => choose(e.target.value)}>
           <option value="off">None</option>
           <option value="gain">Gain only (the meters estimate its output)</option>
-          <option value="acom">ACOM, on a serial port (band follows the radio)</option>
+          {families &&
+            AMP.byMaker(families).map(([maker, l]) => (
+              <optgroup key={maker} label={maker}>
+                {l.map((f) => (
+                  <option key={f.kind} value={`link:${f.kind}`}>
+                    {f.family}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          {kind && !fam && <option value={mode}>{families === null ? 'Reading the amplifiers…' : `${kind} (not on this server)`}</option>}
         </select>
         {mode === 'gain' && (
           <>
@@ -965,27 +992,40 @@ function Amp({ r }: { r: RadioInfo }) {
           </>
         )}
       </div>
-      {mode === 'acom' && <AcomLink r={r} put={putAcom} />}
+      {fam && <AmpLink key={fam.kind} r={r} fam={fam} put={(l) => putLink({ kind: fam.kind, ...(r.ampKind === fam.kind ? { port: r.ampPort } : { port: '', baud: 0 }), ...l })} />}
     </div>
   );
 }
 
+interface LinkSettings {
+  kind: string;
+  port: string;
+  baud: number;
+  follow: boolean;
+  autoPower: boolean;
+  guard: boolean;
+}
+
 const OTHER = '\u0000other';
 
-/** An ACOM's link: its serial port on the server computer (the system's names: COM3, /dev/ttyUSB0 or its
- *  /dev/serial/by-id name, /dev/cu.usbserial-...), a test, band following, and how it's doing. */
-function AcomLink({ r, put }: { r: RadioInfo; put: (port: string, follow: boolean, autoPower?: boolean, guard?: boolean) => void }) {
-  const live = useTxNow((s) => s.st?.acom);
+/** An amplifier's link: its serial port on the server computer (the system's names: COM3, /dev/ttyUSB0 or its
+ *  /dev/serial/by-id name, /dev/cu.usbserial-...), its speed where it has a choice, a test, the settings its family
+ *  offers, and how it's doing. */
+function AmpLink({ r, fam, put }: { r: RadioInfo; fam: AMP.AmpFamily; put: (l: Partial<LinkSettings>) => void }) {
+  const live = useTxNow((s) => s.st?.amp);
   const bound = useStore((s) => s.bound === r.radioId);
-  const [ports, setPorts] = useState<ACOM.SerialPort[] | null>(null);
+  const mine = r.ampKind === fam.kind;
+  const set = mine && !!r.ampPort;
+  const [ports, setPorts] = useState<AMP.SerialPort[] | null>(null);
   const [portsErr, setPortsErr] = useState('');
-  const [port, setPort] = useState(r.acomPort);
-  useEffect(() => setPort(r.acomPort), [r.acomPort]);
+  const [port, setPort] = useState(mine ? r.ampPort : '');
+  useEffect(() => setPort(mine ? r.ampPort : ''), [mine, r.ampPort]);
   const [typing, setTyping] = useState(false);
-  const [test, setTest] = useState<{ busy: boolean; res?: ACOM.TestResult } | null>(null);
+  const [test, setTest] = useState<{ busy: boolean; res?: AMP.TestResult } | null>(null);
+  const baud = mine ? r.ampBaud : 0;
   const load = () => {
     setPortsErr('');
-    ACOM.ports()
+    AMP.ports()
       .then(setPorts)
       .catch((e: Error) => setPortsErr(e.message));
   };
@@ -999,18 +1039,18 @@ function AcomLink({ r, put }: { r: RadioInfo; put: (port: string, follow: boolea
     setTyping(false);
     setPort(v);
     setTest(null);
-    if (v) put(v, r.acomFollow);
+    if (v) put({ port: v });
   };
   const run = () => {
     setTest({ busy: true });
-    ACOM.test(port).then((res) => setTest({ busy: false, res }));
+    AMP.test(fam.kind, port, baud).then((res) => setTest({ busy: false, res }));
   };
-  const st = bound && live && live.port === r.acomPort ? ACOM.statusText(live) : null;
+  const st = bound && set && live && live.port === r.ampPort && live.caps?.kind === fam.kind ? AMP.statusText(live) : null;
   return (
-    <div className="radio-acom">
+    <div className="radio-amplink">
       <div className="radio-amp">
         <span className="dim">Port on the server computer</span>
-        <select value={typing ? OTHER : port} aria-label="ACOM serial port" onChange={(e) => pick(e.target.value)} onFocus={load}>
+        <select value={typing ? OTHER : port} aria-label="Amplifier serial port" onChange={(e) => pick(e.target.value)} onFocus={load}>
           <option value="">{ports === null && !portsErr ? 'Reading the ports…' : 'Choose a port…'}</option>
           {ports?.map((p) => (
             <option key={p.name} value={p.name}>
@@ -1024,10 +1064,32 @@ function AcomLink({ r, put }: { r: RadioInfo; put: (port: string, follow: boolea
         <button className="btn" type="button" onClick={load} title="Read the server computer's serial ports again">
           Refresh
         </button>
-        <button className="btn" type="button" disabled={!port || test?.busy} onClick={run} title="Ask what's on the port for an ACOM's model and versions (nothing else is sent)">
+        <button className="btn" type="button" disabled={!port || test?.busy} onClick={run} title={`Ask what's on the port, as ${fam.maker} ${fam.family} is asked (nothing that changes it is sent)`}>
           {test?.busy ? 'Testing…' : 'Test'}
         </button>
       </div>
+      {fam.bauds.length > 1 && (
+        <div className="radio-amp">
+          <span className="dim">Speed</span>
+          <select
+            value={baud}
+            aria-label="Serial speed"
+            disabled={!set}
+            onChange={(e) => {
+              setTest(null);
+              put({ port: r.ampPort, baud: Number(e.target.value) });
+            }}
+          >
+            <option value={0}>{fam.baudAuto ? 'Find it (each speed in turn)' : `${fam.defaultBaud} bit/s (as it comes)`}</option>
+            {fam.bauds.map((b) => (
+              <option key={b} value={b}>
+                {b} bit/s
+              </option>
+            ))}
+          </select>
+          {!fam.baudAuto && <span className="dim">the speed the amplifier is set to</span>}
+        </div>
+      )}
       {typing && (
         <form
           className="radio-amp"
@@ -1035,45 +1097,44 @@ function AcomLink({ r, put }: { r: RadioInfo; put: (port: string, follow: boolea
             e.preventDefault();
             if (port.trim()) {
               setTyping(false);
-              put(port.trim(), r.acomFollow);
+              put({ port: port.trim() });
             }
           }}
         >
-          <input
-            value={port}
-            placeholder="COM3, /dev/ttyUSB0, /dev/cu.usbserial-…"
-            aria-label="Serial port name"
-            autoFocus
-            onChange={(e) => setPort(e.target.value)}
-          />
+          <input value={port} placeholder="COM3, /dev/ttyUSB0, /dev/cu.usbserial-…" aria-label="Serial port name" autoFocus onChange={(e) => setPort(e.target.value)} />
           <button className="btn primary" type="submit" disabled={!port.trim()}>
             Use
           </button>
         </form>
       )}
       {portsErr && <div className="warn">{portsErr}</div>}
-      {test?.res && <div className={test.res.ok ? '' : 'warn'}>Test: {ACOM.testText(test.res)}</div>}
-      <label className="dec-check" title="Set the amplifier's band from the transmit frequency, while unkeyed, once the frequency rests on a band">
-        <input type="checkbox" checked={r.acomFollow} disabled={!r.acomPort} onChange={(e) => put(r.acomPort, e.target.checked)} />
-        Band follows the transmit frequency
-      </label>
-      <label
-        className="dec-check"
-        title="Switch the amplifier on (its remote power-on lines, DTR and RTS) when you take this radio, and off when you let it go. Changing settings meanwhile leaves it as it is"
-      >
-        <input type="checkbox" checked={r.acomAutoPower} disabled={!r.acomPort} onChange={(e) => put(r.acomPort, r.acomFollow, e.target.checked)} />
-        Auto power: on with the radio taken, off when it's let go
-      </label>
-      <label
-        className="dec-check"
-        title="Refuse to transmit while the amplifier is in operate on another band than the transmit frequency's (moving to it, its band not known, or a frequency it has no band for). In standby it's bypassed: no check"
-      >
-        <input type="checkbox" checked={r.acomGuard} disabled={!r.acomPort} onChange={(e) => put(r.acomPort, r.acomFollow, r.acomAutoPower, e.target.checked)} />
-        Transmit only when its band matches (in operate)
-      </label>
-      {r.acomPort && (
-        <div className={st ? st.tone : 'dim'}>{st ? st.text : bound ? 'Connecting…' : 'Connects while this radio is in use by you (its PTT output keys the amplifier)'}</div>
+      {test?.res && <div className={test.res.ok ? '' : 'warn'}>Test: {AMP.testText(test.res)}</div>}
+      {fam.bandSet && (
+        <label className="dec-check" title="Set the amplifier's band from the transmit frequency, while unkeyed, once the frequency rests on a band">
+          <input type="checkbox" checked={!set || r.ampFollow} disabled={!set} onChange={(e) => put({ port: r.ampPort, follow: e.target.checked })} />
+          Band follows the transmit frequency
+        </label>
       )}
+      {fam.powerOn && fam.powerOff && (
+        <label className="dec-check" title="Switch the amplifier on when you take this radio, and off when you let it go. Changing settings meanwhile leaves it as it is">
+          <input type="checkbox" checked={set && r.ampAutoPower} disabled={!set} onChange={(e) => put({ port: r.ampPort, autoPower: e.target.checked })} />
+          Auto power: on with the radio taken, off when it's let go
+        </label>
+      )}
+      {fam.guard && (
+        <label
+          className="dec-check"
+          title="Refuse to transmit while the amplifier is in operate on another band than the transmit frequency's (moving to it, its band not known, or a frequency it has no band for). In standby it's bypassed: no check"
+        >
+          <input type="checkbox" checked={!set || r.ampGuard} disabled={!set} onChange={(e) => put({ port: r.ampPort, guard: e.target.checked })} />
+          Transmit only when its band matches (in operate)
+        </label>
+      )}
+      <div className="dim">
+        {fam.note}
+        {fam.driveFullW > 5 ? ` It wants about ${fam.driveFullW} W of drive for full output (${fam.driveMaxW} W at most): the HL2's 5 W gives less.` : ''}
+      </div>
+      {set && <div className={st ? st.tone : 'dim'}>{st ? st.text : bound ? 'Connecting…' : 'Connects while this radio is in use by you (its PTT output keys the amplifier)'}</div>}
     </div>
   );
 }

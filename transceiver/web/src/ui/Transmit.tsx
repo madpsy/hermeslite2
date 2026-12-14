@@ -62,8 +62,8 @@ import * as airplay from '../engine/airplay';
 const strip = (m: TxSettings): Partial<TxSettings> =>
   Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== '$typeName' && v !== undefined)) as Partial<TxSettings>;
 import { fromWire, toWire } from './eqwire';
-import { AcomPanel } from './AcomPanel';
-import type { AcomAction } from '../wire/gen/control_pb';
+import { AmpPanel } from './AmpPanel';
+import type { AmpAction } from '../wire/gen/control_pb';
 import { DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
@@ -139,6 +139,10 @@ function Meter({ label, value, lo, hi, gr, unit = 'dB', warnAt, title }: { label
 /** Said when the chosen microphone can't be had and the default stands in. */
 const MIC_GONE = 'The chosen microphone isn’t there: using the default (Devices… to choose)';
 const MON_CHAIN = '#4cb860';
+/** The two-tone's second tone: 190 Hz above the first (1 kHz), as an ACOM amplifier counts the drive's frequency
+ * before it amplifies and can't count two tones 200 Hz or more apart (it keys, with no output). */
+const TONE_SPACING_HZ = 190;
+const TONE_F2_HZ = 1000 + TONE_SPACING_HZ;
 export const MON_SENT = '#338ced';
 
 function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number }) {
@@ -251,8 +255,8 @@ function TransmitPanelInner() {
   const xvtr = useStore((s) => s.xvtr);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [acomErr, setAcomErr] = useState<string | null>(null);
-  const acomReq = useRef(0);
+  const [ampErr, setAmpErr] = useState<string | null>(null);
+  const ampReq = useRef(0);
   const [micOn, setMicOn] = useState(false);
   const [micLevel, setMicLevel] = useState(-120);
   const [codec, setCodec] = useState<MicCodec>(() => P.get('micCodec'));
@@ -583,7 +587,7 @@ function TransmitPanelInner() {
         if (o?.rx !== s.rxOc || o?.tx !== s.filterOc || JSON.stringify(o?.io ?? null) !== JSON.stringify(io)) useStore.setState({ ocNow: { rx: s.rxOc, tx: s.filterOc, io } });
       },
       onError: (m, req) => {
-        if (req && req === acomReq.current) setAcomErr(m);
+        if (req && req === ampReq.current) setAmpErr(m);
         else if (!txlog.receivedError(m, req)) setError(m);
       },
       onState: (c) => {
@@ -1098,7 +1102,7 @@ function TransmitPanelInner() {
   // The test signal: its settings as the server has them, with `on` following the Tones button.
   const test = settings?.test;
   const sendTest = (t: Partial<TestSignal>) =>
-    send({ test: { on: tones, f1Hz: test?.f1Hz ?? 1000, f2Hz: test?.f2Hz ?? 1900, levelDbfs: test?.levelDbfs ?? -6, processed: test?.processed ?? false, ...t } as TestSignal });
+    send({ test: { on: tones, f1Hz: test?.f1Hz ?? 1000, f2Hz: test?.f2Hz ?? TONE_F2_HZ, levelDbfs: test?.levelDbfs ?? -6, processed: test?.processed ?? false, ...t } as TestSignal });
   const setTonesOn = (v: boolean) => {
     // The generator is set before PTT, so the first samples are already tones (and off only after PTT is up).
     if (v) {
@@ -1711,7 +1715,7 @@ function TransmitPanelInner() {
   const testPart = (
     <>
       <span className="st-l txtest-l">Test signal</span>
-      <Toggle on={!!test?.f2Hz} label="Two tones" onChange={(v) => sendTest({ f2Hz: v ? Math.max(1900, (test?.f1Hz ?? 1000) + 500) : 0 })} />
+      <Toggle on={!!test?.f2Hz} label="Two tones" title={`A second tone ${TONE_SPACING_HZ} Hz above the first: an ACOM amplifier keys but gives no output for tones 200 Hz or more apart (the second tone also waits half a second, so it counts the first)`} onChange={(v) => sendTest({ f2Hz: v ? (test?.f1Hz ?? 1000) + TONE_SPACING_HZ : 0 })} />
       <Num label="F1" value={test?.f1Hz ?? 1000} min={100} max={3000} step={10} unit="Hz" onChange={(v) => sendTest({ f1Hz: v })} />
       {!!test?.f2Hz && <Num label="F2" value={test.f2Hz} min={100} max={3000} step={10} unit="Hz" onChange={(v) => sendTest({ f2Hz: v })} />}
       <Num label="Peak" value={test?.levelDbfs ?? -6} min={-40} max={0} step={0.5} unit="dB" onChange={(v) => sendTest({ levelDbfs: v })} />
@@ -1803,11 +1807,11 @@ function TransmitPanelInner() {
       />
     </>
   );
-  const acomAct = (action: AcomAction) => {
-    setAcomErr(null);
-    acomReq.current = tx.current?.sock.send({ case: 'acomCommand', value: { action } } as never) ?? 0;
+  const ampAct = (action: AmpAction, arg = 0) => {
+    setAmpErr(null);
+    ampReq.current = tx.current?.sock.send({ case: 'ampCommand', value: { action, arg } } as never) ?? 0;
   };
-  const acomSec = st?.acom && <AcomPanel a={st.acom} keyed={keyed} radioW={st.fwdW} maxDriveW={st.maxPowerW || 5} act={acomAct} err={acomErr} />;
+  const ampSec = st?.amp && <AmpPanel a={st.amp} keyed={keyed} radioW={st.fwdW} maxDriveW={st.maxPowerW || 5} act={ampAct} err={ampErr} />;
   const psSec = (
     <>
       {psOpen && (
@@ -2553,7 +2557,7 @@ function TransmitPanelInner() {
             {stateRow}
           </section>
         </InPanel>
-        <InPanel id="acom">{acomSec && <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="ACOM amplifier">{acomSec}</section>}</InPanel>
+        <InPanel id="acom">{ampSec && <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="Amplifier">{ampSec}</section>}</InPanel>
         <InPanel id="txmeters">
           <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX meters">
             {metersSec}
@@ -2577,7 +2581,7 @@ function TransmitPanelInner() {
       <div ref={setVkSlot} />
       {voxSec}
       {metersSec}
-      {acomSec}
+      {ampSec}
       {psSec}
       {monSec}
       {cwRow}

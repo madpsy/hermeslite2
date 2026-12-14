@@ -74,10 +74,10 @@ message ClientMessage {
     SweepPlanGet sweep_plan_get = 131;
     SweepStart sweep_start = 132;
     SweepStop sweep_stop = 133;
-    RadioAcomSet radio_acom_set = 134;
-    // The radio's ACOM amplifier (/ws/tx, the radio held): operate, standby, switch off or on. Acked, or an error
-    // saying why not (never while transmitting).
-    AcomCommand acom_command = 135;
+    RadioAmpLinkSet radio_amp_link_set = 134;
+    // The radio's amplifier (/ws/tx, the radio held): operate, standby, switch off or on, and the rest its family
+    // can do. Acked, or an error saying why not (never while transmitting).
+    AmpCommand amp_command = 135;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -382,7 +382,8 @@ message DdcWindow {
 message SkimSet {
   repeated SkimBand bands = 1;   // the most important first: the last give up their DDCs first
   bool open_filters = 2;         // its bands count in the automatic receive filters' choice (signed in, or local)
-  bool take = 3;                 // in place of another page's, if one runs it (else it's left, and `replaced` says so)
+  bool take = 3;                 // in place of another page's, if one runs it (else it's left, and `replaced` says so);
+                                 // with no bands: the radio's off, whichever page runs it (that page told `stopped`)
 }
 message SkimBand { string key = 1; repeated SkimChan chans = 2; }
 message SkimChan {
@@ -399,6 +400,7 @@ message SkimChan {
 message SkimState {
   repeated SkimBandState bands = 1;
   bool replaced = 2;             // another page runs the radio's skimmer: this one's is off
+  bool stopped = 3;              // turned off from another page: this page's is to be off too
 }
 message SkimBandState {
   string key = 1;
@@ -458,12 +460,14 @@ message RadioInfo {
   // times the gain (an estimate: an amplifier near its limit gives less).
   bool amp_on = 34;
   float amp_gain_db = 35;
-  // An ACOM amplifier on a serial port of the server computer ("" none: GET /api/serial lists them), and whether its
-  // band follows the transmit frequency. Its state comes in TxStatus while the radio is running.
-  string acom_port = 37;
-  bool acom_follow = 38;
-  bool acom_auto_power = 39;    // switched on with the radio taken, off when it's let go
-  bool acom_guard = 40;         // transmitting waits while it's in operate on another band than the radio's
+  // A linear amplifier with a link to the server computer (RadioAmpLinkSet; amp_kind "" none). Its state comes in
+  // TxStatus while the radio is running.
+  string amp_kind = 41;
+  string amp_port = 37;
+  uint32 amp_baud = 42;
+  bool amp_follow = 38;
+  bool amp_auto_power = 39;     // switched on with the radio taken, off when it's let go
+  bool amp_guard = 40;          // transmitting waits while it's in operate on another band than the radio's
   // Its antenna as described (free text, "" none): PSK Reporter shows it with the spots heard on it.
   string antenna = 36;
 }
@@ -496,47 +500,149 @@ message FtHeard {
 // A radio's linear amplifier: on (with its gain, dB, 0.1–30) or off (the gain kept for next time).
 message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; }
 
-// A radio's ACOM amplifier: its serial port on the server computer ("": none) and whether its band follows the
-// transmit frequency. Kept, and applied at once if the radio is running.
-message RadioAcomSet { uint32 radio_id = 1; string port = 2; bool follow = 3; bool auto_power = 4; bool guard = 5; }
+// A radio's linear amplifier with a link to the server computer: its family ("" none: GET /api/amps lists them, with
+// what each can do), its serial port there (GET /api/serial lists them), the port's speed (0: the family's own, or
+// found where it can be), whether its band follows the transmit frequency, whether it's switched on with the radio
+// taken and off when it's let go, and whether transmitting waits while it's in operate on another band. Kept, and
+// applied at once if the radio is running.
+message RadioAmpLinkSet { uint32 radio_id = 1; string kind = 2; string port = 3; uint32 baud = 4; bool follow = 5; bool auto_power = 6; bool guard = 7; }
 
-// An ACOM amplifier's state (TxStatus, while its radio runs with a port set).
-message AcomStatus {
-  string port = 1;
-  string link = 2;               // "opening" (error says why if it can't), "no answer", "up"
-  string error = 3;
-  string model = 4;              // "ACOM 700S"
-  string firmware = 5;
-  string serial = 6;
-  uint32 mode = 7;               // 5 standby, 6 operate, 7 transmitting, 10 switching off, 162 cooling; 0 not known
-  string mode_name = 8;
-  string band = 9;               // its band ("20 m"; "" not known)
-  uint32 band_lo_khz = 10;       // its band's edges as it gives them (0: not known)
-  uint32 band_hi_khz = 11;
-  float fwd_w = 12;
-  float rev_w = 13;
-  float swr = 14;
-  float drive_w = 15;
-  float temp_c = 16;
-  uint32 fan = 17;               // the fan's step (0 off)
-  string fault = 18;             // what it reports ("" none)
-  uint32 fault_code = 19;        // 255: none
-  bool follow = 20;
-  string want = 21;              // the band the transmit frequency is on ("" none: off its bands, or a transverter)
-  string note = 22;              // band following went wrong ("" fine)
-  bool powering = 23;            // being switched on (its remote power-on lines raised until it answers)
-  string tx_band = 24;           // the transmit frequency's band, as the amplifier numbers them ("": none of its bands)
-  bool band_ok = 25;             // its band is the transmit frequency's
+// Its state, in the words common to all.
+enum AmpState {
+  AMP_STATE_UNKNOWN = 0;
+  AMP_STARTING = 1;
+  AMP_STANDBY = 2;               // bypassed: the radio's signal goes straight through
+  AMP_OPERATE = 3;               // in line: it amplifies when keyed
+  AMP_TRANSMITTING = 4;
+  AMP_TUNING = 5;                // its tuner tuning
+  AMP_MENU = 6;                  // in its own menus or a service mode
+  AMP_SWITCHING_OFF = 7;
+  AMP_COOLING = 8;
 }
 
-enum AcomAction {
-  ACOM_ACTION_UNSPECIFIED = 0;
-  ACOM_OPERATE = 1;              // in line: it amplifies when keyed
-  ACOM_STANDBY = 2;              // bypassed: the radio's signal straight through
-  ACOM_POWER_OFF = 3;            // its own switch-off (and cooling)
-  ACOM_POWER_ON = 4;             // its remote power-on lines (DTR and RTS) raised until it answers
+// A reading an amplifier gives (AmpCaps.readings).
+enum AmpReading {
+  AMP_READING_UNSPECIFIED = 0;
+  AMP_FWD = 1;                   // output power
+  AMP_REV = 2;                   // reflected power
+  AMP_SWR = 3;                   // SWR at the antenna
+  AMP_DRIVE = 4;                 // its input
+  AMP_TEMP = 5;
+  AMP_SUPPLY_V = 6;              // the PA's supply
+  AMP_HIGH_V = 7;                // the PA's high voltage (ACOM)
+  AMP_DRAIN_A = 8;
+  AMP_DISS = 9;                  // what the PA turns into heat
+  AMP_DC_IN = 10;
+  AMP_RAILS = 11;                // its control supplies (ACOM 5 V, 26 V)
+  AMP_MEASURED_KHZ = 12;         // the drive's frequency by its own counter
+  AMP_OP_TIME = 13;
+  AMP_FAN = 14;
+  AMP_SWR_ATU = 15;              // the SWR before its tuner
 }
-message AcomCommand { AcomAction action = 1; }
+
+// What a family can do (each control and setting shown only where it can).
+message AmpCaps {
+  string kind = 1;
+  string maker = 2;
+  string family = 3;
+  repeated uint32 bauds = 4;
+  uint32 default_baud = 5;
+  bool baud_auto = 6;            // its speed is found (baud 0) by trying each
+  bool power_on = 7;
+  string power_on_how = 8;       // "lines" (DTR and RTS raised until it answers), "command"
+  bool power_off = 9;
+  bool tx_reported = 10;         // it says when it transmits (else told from its output)
+  bool band_set = 11;            // band following offered
+  bool guard = 12;               // "transmit only when its band matches" offered
+  repeated AmpReading readings = 13;
+  bool fault_clear = 14;
+  bool atu_modes = 15;           // its tuner's mode can be set (auto, manual, bypass), when one is fitted
+  uint32 antennas = 16;          // antenna outputs (0 none; AmpStatus.antennas has the unit's)
+  bool antenna_next_only = 17;   // only "the next" can be asked for
+  bool levels = 18;              // its power level steps (cycled)
+  uint32 inputs = 19;
+  bool serial_ptt = 20;          // it can be keyed over its link (none yet)
+  float drive_full_w = 21;       // the drive it wants for full output, and the most it takes (0: not known)
+  float drive_max_w = 22;
+  string note = 23;              // for the Radios window: its cable, speed, what keys it
+}
+
+// A linear amplifier's state (TxStatus, while its radio runs with a link set). Readings are 0 where not known or not
+// sent; caps says which it gives.
+message AmpStatus {
+  AmpCaps caps = 1;
+  string port = 2;
+  uint32 baud = 3;               // the speed in use (found, where it's looked for)
+  string link = 4;               // "opening" (error says why if it can't), "no answer", "up"
+  string error = 5;
+  string model = 6;              // "ACOM 700S", "KXPA100", "SPE Expert 1.5K-FA"
+  string firmware = 7;
+  string serial = 8;
+  AmpState state = 9;
+  string state_name = 10;        // its own word where it says more ("system menu"; "" the common one)
+  string band = 11;              // its band ("20 m", "60/40 m"; "" not known)
+  uint32 band_lo_khz = 12;       // its band's edges as it gives them (0: not known)
+  uint32 band_hi_khz = 13;
+  string tx_band = 14;           // the transmit frequency's band ("": none of its bands, or a transverter)
+  bool band_ok = 15;             // its band covers the transmit frequency
+  bool follow = 16;
+  string want = 17;              // the band it's being moved to ("" none)
+  string note = 18;              // band following went wrong ("" fine)
+  bool powering = 19;            // being switched on
+  float fwd_w = 20;
+  float rev_w = 21;
+  float swr = 22;
+  float swr_atu = 23;
+  float drive_w = 24;
+  float temp_c = 25;             // its PA's (°C, or as it's set where temp_unit_unknown)
+  float temp2_c = 26;            // more sensors (SPE 2K-FA: the lower heat sink, the combiner)
+  float temp3_c = 27;
+  bool temp_unit_unknown = 28;   // °C or °F as the amplifier is set (SPE: the unit isn't sent)
+  float supply_v = 29;
+  float hv_v = 30;
+  float drain_a = 31;
+  float diss_w = 32;
+  float dc_in_w = 33;
+  float vcc5_v = 34;
+  float vcc26_v = 35;
+  uint32 carrier_khz = 36;
+  uint32 op_time_s = 37;
+  uint32 fan = 38;               // the fan's step (0 off)
+  string fault = 39;             // a fault it reports, its protection acting ("" none): shown, as its own display shows it
+  string fault_code = 40;        // as it sends it
+  string fault_detail = 41;      // a parameter or reading with it
+  uint32 hard_faults = 42;       // faults on record (ACOM)
+  uint32 antenna = 43;           // the antenna in use (0 none or not known) of the unit's
+  uint32 antennas = 44;
+  string atu = 45;               // its tuner: "" none, "auto", "manual", "bypass", "fitted"
+  string level = 46;             // its power level ("MAX", "MID", "LOW"; "" none)
+  uint32 input = 47;
+  bool attenuator = 48;
+  string atten_reason = 49;
+  // The model's meter limits (0: not known): its rated output and the most it should give, the reflected power it's
+  // rated to take and the most, and where its temperature is a warning.
+  float rated_w = 50;
+  float max_w = 51;
+  float rev_rated_w = 52;
+  float rev_max_w = 53;
+  float hot_c = 54;
+  string warning = 55;           // a warning or notice it reports, no fault (ACOM's CAT error; "" none): shown, nothing to clear
+  string warning_code = 56;      // as it sends it
+}
+
+enum AmpAction {
+  AMP_ACTION_UNSPECIFIED = 0;
+  AMP_OPERATE_CMD = 1;           // in line: it amplifies when keyed
+  AMP_STANDBY_CMD = 2;           // bypassed: the radio's signal straight through
+  AMP_POWER_OFF = 3;             // its own switch-off (and cooling)
+  AMP_POWER_ON = 4;
+  AMP_CLEAR_FAULTS = 5;          // clear its faults (a condition that still stands stays reported)
+  AMP_ANTENNA = 6;               // arg: the antenna (0: the next)
+  AMP_ATU_MODE = 7;              // arg: 1 auto, 2 manual, 3 bypass
+  AMP_LEVEL = 8;                 // its next power level
+  AMP_INPUT = 9;                 // its next input
+}
+message AmpCommand { AmpAction action = 1; uint32 arg = 2; }
 
 // A radio's name, as the pages show it (kept by the server; "": none, the pages show "HL2" and the end of its MAC).
 // Up to 40 characters.
@@ -1201,7 +1307,7 @@ message TxStatus {
   bytes cfc_gains = 61;
   bool atu_failed = 62;                // the last tune failed (no match, a fault, given up)
   float atu_swr = 63;                   // the SWR the last tune ended at (0: none read; 100 or more: infinite)
-  AcomStatus acom = 64;                 // an ACOM amplifier on a serial port, if one is set
+  AmpStatus amp = 64;                   // a linear amplifier with a link, if one is set
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.

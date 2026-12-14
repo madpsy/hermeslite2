@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import type { TxStatus } from '../wire/gen/control_pb';
 import { lines, range, tempRange, Trend, type TrendSample } from '../engine/trend';
 import { swrText } from '../engine/swr';
-import { antenna, rated } from '../engine/acom';
+import { antenna, limits } from '../engine/amp';
 
 const W = 96;
 const H = 22;
@@ -35,9 +35,9 @@ export function TxTrend({ st, keyed }: { st: TxStatus | null | undefined; keyed:
   // (a sample for each status from the server, not for each render)
   if (st && st !== seen.current) {
     seen.current = st;
-    // (power and SWR at the antenna: an ACOM's while it transmits; its temperature while it answers)
+    // (power and SWR at the antenna: an amplifier's while it transmits; its temperature (°C) while it answers)
     const a = antenna(st);
-    trend.current.push(performance.now(), keyed, a.fwd, a.swr ?? NaN, st.tempC ?? NaN, st.acom?.link === 'up' ? st.acom.tempC : NaN);
+    trend.current.push(performance.now(), keyed, a.fwd, a.swr ?? NaN, st.tempC ?? NaN, st.amp?.link === 'up' && !st.amp.tempUnitUnknown && st.amp.tempC > 0 ? st.amp.tempC : NaN);
   }
   const s = trend.current.samples;
   // (still the same over through a short key-up: VOX between words)
@@ -49,8 +49,8 @@ export function TxTrend({ st, keyed }: { st: TxStatus | null | undefined; keyed:
   const ac = s.map((x) => x.amp);
   const acMin = min(ac);
   const acMax = max(ac);
-  const ampName = st?.acom?.model || 'amplifier';
-  const pwrTop = Math.max(st?.maxPowerW || 5, st?.acom?.link === 'up' ? rated(st.acom.model) : 0);
+  const ampName = st?.amp?.model || 'amplifier';
+  const pwrTop = Math.max(st?.maxPowerW || 5, st?.amp?.link === 'up' ? limits(st.amp).fwd : 0);
   const pwMax = max(pw);
   const swMax = max(sw);
   const bo = st?.swrBackoff || 2;

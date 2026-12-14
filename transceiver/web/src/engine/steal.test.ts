@@ -20,6 +20,9 @@ describe('a stolen radio', () => {
     expect(kept).toBe(LAST);
     expect(autoTake([radio(Availability.AVAILABLE)], kept)?.radioId).toBe(7);
     expect(autoTake([radio(Availability.IN_USE)], kept)).toBeUndefined();
+    // (still this session's, held a while after its pages went: given straight back; another session's: not)
+    expect(autoTake([radio(Availability.IN_USE, { holder: create(HolderSchema, { user: 'TXer', you: true }) })], kept)?.radioId).toBe(7);
+    expect(autoTake([radio(Availability.IN_USE, { holder: create(HolderSchema, { user: 'contest' }) })], kept)).toBeUndefined();
     // Stolen: forgotten, so not even when the thief lets it go.
     const after = lastAfter({ reason: UnbindReason.STOLEN, by: 'contest' }, LAST);
     expect(after).toBe('');

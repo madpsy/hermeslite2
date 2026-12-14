@@ -192,6 +192,25 @@ pub fn effective_timeout_s(timeout_s: u32, long_key: bool) -> u32 {
     timeout_s.min(cap - GATEWARE_EXTRA_S)
 }
 
+/// A two-tone's second tone waits this long into the over (samples at 48 kHz), then rises over `TONE_RISE`: an
+/// amplifier that counts the drive's frequency before it amplifies (an ACOM) can't count two tones far apart, and
+/// stays keyed with no output; once it has counted the first tone alone it carries on with both.
+const TONE_LEAD: usize = 24_000;
+/// The second tone's default: 190 Hz above the first's 1 kHz, as an ACOM amplifies two tones under 200 Hz apart.
+pub const TONE_F2_HZ: f32 = 1_190.0;
+const TONE_RISE: usize = 960;
+
+/// The second tone's gain, `made` samples into the over.
+fn second_tone_gain(made: usize) -> f32 {
+    if made < TONE_LEAD {
+        0.0
+    } else if made < TONE_LEAD + TONE_RISE {
+        1.0 - fade(made - TONE_LEAD, TONE_RISE)
+    } else {
+        1.0
+    }
+}
+
 /// A raised-cosine fade from 1 to 0 over `n` samples: sample `i`'s gain.
 fn fade(i: usize, n: usize) -> f32 {
     0.5 * (1.0 + (std::f32::consts::PI * (i + 1) as f32 / n as f32).cos())
@@ -317,7 +336,7 @@ impl Default for TxSpec {
             pa: true,
             loopback: false,
             test: None,
-            test_cfg: TestSignal { f1: 1_000.0, f2: Some(1_900.0), level_db: -6.0, processed: false },
+            test_cfg: TestSignal { f1: 1_000.0, f2: Some(TONE_F2_HZ), level_db: -6.0, processed: false },
             tune_db: -12.0,
             cw: false,
             cw_cfg: CwSpec::default(),
@@ -804,6 +823,8 @@ struct State {
     /// The power meter's readings over the last moment, for its peak (PEP).
     pep: Pep,
     tone_phase: [f64; 2],
+    /// Test-signal samples made since the over began (the second tone's lead-in).
+    tone_made: usize,
     monitor: Monitor,
     mon: Demod,
     pd: Arc<Pd>,
@@ -813,8 +834,8 @@ struct State {
     rx_freqs: RxFreqs,
     rx_oc: Option<u8>,
     io: ioboard::Shared,
-    /// An ACOM amplifier's readings while it transmits: the power and SWR at the antenna (`acom::Reading`).
-    amp: crate::acom::Shared,
+    /// An amplifier's readings while it transmits: the power and SWR at the antenna (`amp::AmpNow`).
+    amp: crate::amp::Shared,
     tx_lna: i32,
     /// The TX frequency and antennas written to the I/O board.
     io_written: Option<(u64, u8)>,
@@ -953,7 +974,7 @@ pub(crate) fn start(
     ppm: f64,
     rx_freqs: RxFreqs,
     io: ioboard::Shared,
-    amp: crate::acom::Shared,
+    amp: crate::amp::Shared,
     radio: String,
     long_key: bool,
 ) -> std::io::Result<(Tx, std::thread::JoinHandle<()>)> {
@@ -980,6 +1001,7 @@ pub(crate) fn start(
         cfg: TxConfig::default(),
         chain: TxChain::new(spec.chain_params()),
         tone_phase: [0.0; 2],
+        tone_made: 0,
         spec,
         phase: Phase::Idle,
         mic: VecDeque::new(),
@@ -1328,7 +1350,7 @@ impl State {
         if oc::tx_code(self.cfg.filter_board, &self.cfg.oc, self.spec.freq_hz, None).is_none() {
             return Some("no TX filter covers this frequency".into());
         }
-        // An ACOM in line on another band than this frequency's (its settings: "transmit only on its band").
+        // An amplifier in line on another band than this frequency's (its settings: "transmit only on its band").
         if self.spec.xvtr.is_none()
             && let Some(r) = self.amp.lock().as_ref().and_then(|a| a.refusal(self.spec.freq_hz))
         {
@@ -1850,6 +1872,7 @@ impl State {
         } else {
             self.chain.start();
             self.tone_phase = [0.0; 2];
+            self.tone_made = 0;
             self.mic.clear();
             self.iq.clear();
             self.burst = self.burst.wrapping_add(1);
@@ -2127,9 +2150,11 @@ impl State {
         for _ in 0..BLOCK {
             let mut v = 0.0;
             for (i, f) in tones.iter().enumerate() {
-                v += amp * (self.tone_phase[i] * std::f64::consts::TAU).sin() as f32;
+                let g = if i == 0 { 1.0 } else { second_tone_gain(self.tone_made) };
+                v += g * amp * (self.tone_phase[i] * std::f64::consts::TAU).sin() as f32;
                 self.tone_phase[i] = (self.tone_phase[i] + *f as f64 / 48_000.0).fract();
             }
+            self.tone_made = self.tone_made.saturating_add(1);
             self.mic.push_back(v);
         }
     }
@@ -3608,7 +3633,7 @@ impl OverLog {
 
     /// The radio's own output (the amplifier's drive, with one in line); an ACOM amplifier's temperature, and its name
     /// once its readings stood in for the power and SWR (`used`).
-    fn amp(&mut self, t_ms: u64, radio_w: f32, amp: Option<&crate::acom::AmpNow>, used: bool) {
+    fn amp(&mut self, t_ms: u64, radio_w: f32, amp: Option<&crate::amp::AmpNow>, used: bool) {
         self.rec.drive_w = self.rec.drive_w.max(radio_w);
         let Some(a) = amp else { return };
         if used && self.rec.amp.is_empty() {
@@ -3721,7 +3746,7 @@ mod tests {
         assert_eq!(log.rec.series[1].fwd_avg_w, 3.0);
         assert_eq!(log.rec.series.last().unwrap().fwd_w, 5.0);
         // An ACOM: its temperature each step; named once its readings stood in (transmitting), the radio's the drive.
-        let mut amp = crate::acom::Status { link: crate::acom::Link::Up, model: 3, mode: crate::acom::MODE_OPERATE, temp_raw: 322, ..Default::default() }
+        let mut amp = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state: crate::amp::State::Operate, temp_c: 40.0, ..Default::default() }
             .now(Instant::now(), true)
             .unwrap();
         log.amp(50, 4.5, Some(&amp), false);
@@ -3917,7 +3942,7 @@ mod tests {
         writes: Receiver<Write>,
         gate: Arc<crate::KeyGate>,
         /// An ACOM amplifier as the transmitter sees it.
-        amp: crate::acom::Shared,
+        amp: crate::amp::Shared,
     }
 
     impl Fake {
@@ -3939,7 +3964,7 @@ mod tests {
         let (wtx, wrx) = crossbeam_channel::unbounded();
         let (htx, hrx) = crossbeam_channel::unbounded();
         let gate: Arc<crate::KeyGate> = Default::default();
-        let amp: crate::acom::Shared = Default::default();
+        let amp: crate::amp::Shared = Default::default();
         let (tx, _t) = start(stream.sender().unwrap(), wtx, gate.clone(), hrx, Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), 0.0, Default::default(), Default::default(), amp.clone(), "test".into(), true).unwrap();
         let dgrams = Arc::new(Mutex::new(Vec::new()));
         let answering = Arc::new(AtomicBool::new(true));
@@ -4139,6 +4164,19 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let st = f.tx.status.lock().clone();
         assert!(!st.keyed && !st.atu_busy && st.reason.as_deref().is_some_and(|r| r.contains("no antenna tuner")), "{st:?}");
+    }
+
+    #[test]
+    fn a_two_tone_starts_with_its_first_tone_alone() {
+        // half a second of the first tone alone (an ACOM counts it), then the second rises smoothly to full
+        assert_eq!(second_tone_gain(0), 0.0);
+        assert_eq!(second_tone_gain(TONE_LEAD - 1), 0.0);
+        let rise: Vec<f32> = (TONE_LEAD..TONE_LEAD + TONE_RISE).map(second_tone_gain).collect();
+        assert!(rise.windows(2).all(|w| w[1] >= w[0]), "rises without a step back");
+        assert!(rise.windows(2).all(|w| w[1] - w[0] < 0.01), "no click");
+        assert!(rise[0] < 0.01 && *rise.last().unwrap() > 0.99);
+        assert_eq!(second_tone_gain(TONE_LEAD + TONE_RISE), 1.0);
+        assert_eq!(second_tone_gain(usize::MAX), 1.0);
     }
 
     #[test]
@@ -4862,12 +4900,12 @@ mod tests {
         let (data, _cmd) = fake_ports();
         let f = fake(data);
         f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.074e6, drive_db: 0.0, drive4: 8, ..TxSpec::default() })).unwrap();
-        let set = |mode: u8, guard: bool| {
-            let st = crate::acom::Status { link: crate::acom::Link::Up, model: 3, mode, band: 5, ..Default::default() };
+        let set = |state: crate::amp::State, guard: bool| {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state, band: 1 << 5, ..Default::default() };
             *f.amp.lock() = st.now(Instant::now(), guard);
         };
         // In operate on 20m: 40m waits (the status says why), 20m goes.
-        set(crate::acom::MODE_OPERATE, true);
+        set(crate::amp::State::Operate, true);
         until(&f, "refused", |s| s.refused.as_deref().unwrap_or("").contains("is on 20 m, not 40 m"));
         f.tx.cmd.send(ext(7.074e6, 8)).unwrap();
         until(&f, "not keyed on 40m", |s| s.reason.as_deref().unwrap_or("").contains("is on 20 m"));
@@ -4877,8 +4915,8 @@ mod tests {
         f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
         until(&f, "unkeyed", |s| !s.ptt);
         // In standby (bypassed), or the guard off: anywhere.
-        for (mode, guard) in [(crate::acom::MODE_STANDBY, true), (crate::acom::MODE_OPERATE, false)] {
-            set(mode, guard);
+        for (state, guard) in [(crate::amp::State::Standby, true), (crate::amp::State::Operate, false)] {
+            set(state, guard);
             until(&f, "not refused", |s| s.refused.is_none());
             std::thread::sleep(Duration::from_millis(150));
             f.tx.cmd.send(ext(7.074e6, 8)).unwrap();

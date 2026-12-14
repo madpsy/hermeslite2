@@ -48,13 +48,17 @@ in.
   without one. None hides the button. After a tune the button shows the SWR it ended at, green for a match, red for none.
   On a band change it can tune by itself: Instant (a second after the transmit band changes) or Pre-PTT (before the
   first transmission on the new band, whatever starts it; a decoder's FT8, FT4 or WSPR then goes out late, or not at all).
-- **ACOM amplifiers** (600S, 700S, 1200S and others on the same protocol), on a serial port of the server computer,
-  set in the Radios window (with a test): the amplifier's band follows the transmit frequency, and transmitting waits
-  while it's in operate on another band. Its panel shows the state, band (green on the transmit band, red off it),
-  output, reflected power, SWR, drive and temperature as bars, with operate, standby and switching it on and off (on by
-  its remote power-on lines, DTR and RTS); auto power switches it on with the radio taken and off when it's let go.
-  While it transmits, its readings stand in for the radio's in the meters, the generic tuner and the TX history (the
-  radio's own SWR protection stays). Keying stays the radio's PTT output.
+- **Amplifiers with a link**, on a serial port of the server computer, chosen by maker in the Radios window (with a
+  test): ACOM (500S, 600S, 700S, 1200S, 2020S), Elecraft KXPA100 and KPA500, and SPE Expert 1.3K-FA, 1.5K-FA and
+  2K-FA. Each family's panel shows what it can read and do, nothing more: its state, band (green on the transmit band,
+  red off it), output, reflected power, SWR, drive and temperature as bars, operate and standby, and where the family
+  has them, switching it on and off, clearing faults, antennas, its tuner's mode (KXPA100), power level and input
+  (SPE). Its band follows the transmit frequency, unkeyed, where the family can be told one, and transmitting waits
+  while it's in operate on another band (ACOM, SPE); auto power switches it on with the radio taken and off when it's
+  let go (ACOM, by its remote power-on lines; KPA500). While it transmits, its readings stand in for the radio's in the
+  meters, the generic tuner and the TX history (the radio's own SWR protection stays). Keying stays the radio's PTT
+  output. Tested on hardware: the ACOM 700S. The Elecraft and SPE drivers follow their makers' programming documents
+  and are tested against simulations of them only.
 - **The server computer at a glance:** its processor, memory, network, load and disk in the bottom bar, amber or red near
   a limit, and graphs of each over 5 minutes, an hour or a day on hovering (Linux, macOS and Windows).
 - **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read

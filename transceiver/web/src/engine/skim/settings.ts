@@ -1,4 +1,5 @@
-// What the skimmer is set to: kept with the session, on or off too (a reload carries on).
+// What the skimmer is set to: kept with the session, on or off too (a reload carries on). On or off is each radio's
+// own (by its MAC: a receive-only radio's isn't the transmitting one's); the bands, modes and depths are shared.
 
 import { BANDS, MODES, modesOn, type SkimMode } from './modes';
 
@@ -21,6 +22,8 @@ export interface SkimSettings {
 }
 
 export const KEY = 'hl2trx.skimmer';
+/** On or off, by radio (MAC → true while on). */
+export const ON_KEY = 'hl2trx.skimmer.on';
 /** More threads than this do nothing for it (28 channels at most). */
 export const MAX_THREADS = 12;
 
@@ -77,6 +80,31 @@ export function load(): SkimSettings {
 export function save(s: SkimSettings): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* (storage blocked: kept for the page) */
+  }
+}
+
+function ons(): Record<string, boolean> {
+  try {
+    const v = JSON.parse(localStorage.getItem(ON_KEY) ?? 'null') as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Whether it's on for this radio (never set: off). */
+export function onFor(mac: string): boolean {
+  return ons()[mac] === true;
+}
+
+export function setOnFor(mac: string, on: boolean): void {
+  const m = ons();
+  if (on) m[mac] = true;
+  else delete m[mac];
+  try {
+    localStorage.setItem(ON_KEY, JSON.stringify(m));
   } catch {
     /* (storage blocked: kept for the page) */
   }

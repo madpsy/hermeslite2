@@ -4,6 +4,7 @@
 // left empty keeps what it has.
 
 import { useEffect, useState } from 'react';
+import { Confirm } from './Confirm';
 import * as LB from '../engine/logbook';
 import * as P from '../engine/prefs';
 import * as U from '../engine/uploads';
@@ -313,6 +314,7 @@ function AccountEditor({
   const [fields, setFields] = useState<Record<string, string>>(() => ({ ...(acc?.config ?? {}) }));
   const [sec, setSec] = useState<Record<string, string>>({});
   const [forget, setForget] = useState<string[]>([]);
+  const [askDelete, setAskDelete] = useState(false);
   const body = () => ({ service: svc, callsign: call, label, ...fields, ...Object.fromEntries(Object.entries(sec).filter(([, x]) => x.trim())), clear: forget });
   const dirty =
     !acc || call.trim().toUpperCase() !== acc.callsign || label !== acc.label || JSON.stringify(fields) !== JSON.stringify(acc.config) || Object.values(sec).some((x) => x.trim()) || forget.length > 0;
@@ -410,11 +412,7 @@ function AccountEditor({
             className="btn"
             disabled={busy}
             title="Delete the account (its credentials with it): the logbooks using it stop uploading to this service"
-            onClick={() => {
-              const n = acc.books.length;
-              if (!window.confirm(`Delete the ${meta.name} account ${U.accountName(acc)}?${n ? ` ${n} logbook${n > 1 ? 's' : ''} using it will stop uploading to ${meta.name}.` : ''}`)) return;
-              void run(async () => (await U.deleteAccount(acc.id), await onDeleted(), 'Account deleted'));
-            }}
+            onClick={() => setAskDelete(true)}
           >
             Delete account
           </button>
@@ -424,6 +422,23 @@ function AccountEditor({
           </button>
         )}
       </div>
+      {askDelete && acc && (
+        <Confirm
+          title={`Delete the ${meta.name} account ${U.accountName(acc)}?`}
+          yes="Delete account"
+          danger
+          onNo={() => setAskDelete(false)}
+          onYes={() => {
+            setAskDelete(false);
+            void run(async () => (await U.deleteAccount(acc.id), await onDeleted(), 'Account deleted'));
+          }}
+        >
+          <p>
+            Its credentials go with it.
+            {acc.books.length ? ` ${acc.books.length} logbook${acc.books.length > 1 ? 's' : ''} using it will stop uploading to ${meta.name}.` : ''}
+          </p>
+        </Confirm>
+      )}
     </div>
   );
 }
@@ -431,6 +446,7 @@ function AccountEditor({
 /** A QSO's uploads in the list: a letter per service, its colour how it went. A "changed" one clicked: cleared. */
 export function UpMarks({ row }: { row: LB.QsoRow }) {
   const up = row.up ?? {};
+  const [ask, setAsk] = useState<(typeof U.SERVICES)[number] | null>(null);
   return (
     <span className="log-up-marks">
       {U.SERVICES.filter((s) => up[s.key]).map((s) => {
@@ -443,13 +459,26 @@ export function UpMarks({ row }: { row: LB.QsoRow }) {
             onClick={(e) => {
               if (u.state !== 'changed') return;
               e.stopPropagation();
-              if (window.confirm(`Clear the "changed" mark for ${row.fields.CALL} on ${s.name}? (Do this once it's put right there.)`)) void U.seen(row.id, s.key);
+              setAsk(s);
             }}
           >
             {U.SHORT[s.key]}
           </span>
         );
       })}
+      {ask && (
+        <Confirm
+          title={`Clear the "changed" mark for ${row.fields.CALL} on ${ask.name}?`}
+          yes="Clear the mark"
+          onNo={() => setAsk(null)}
+          onYes={() => {
+            setAsk(null);
+            void U.seen(row.id, ask.key);
+          }}
+        >
+          <p>Do this once it's put right there.</p>
+        </Confirm>
+      )}
     </span>
   );
 }

@@ -100,11 +100,8 @@ pub struct RadioEntry {
     /// A linear amplifier after it: on, its gain (dB).
     pub amp_on: bool,
     pub amp_gain_db: f32,
-    /// An ACOM amplifier on a serial port: the port ("" none) and whether its band follows the transmit frequency.
-    pub acom_port: String,
-    pub acom_follow: bool,
-    pub acom_auto_power: bool,
-    pub acom_guard: bool,
+    /// A linear amplifier with a link on a serial port (None: none).
+    pub amp_link: Option<engine::amp::Config>,
     /// Its antenna, as described in its settings ("" none).
     pub antenna: String,
     /// The OC pins: the filter board and its receive filters, each band's own pins.
@@ -331,10 +328,7 @@ impl<E> Record<E> {
             level_trim_db: 0.0,
             amp_on: false,
             amp_gain_db: 0.0,
-            acom_port: String::new(),
-            acom_follow: true,
-            acom_auto_power: false,
-            acom_guard: true,
+            amp_link: None,
             antenna: String::new(),
             filter_board: Default::default(),
             oc: Default::default(),
@@ -433,9 +427,7 @@ impl Station {
                 (e.clock_in, e.clock_out) = st.config.clock(&r.mac);
                 (e.freq_ppb, e.level_trim_db) = st.config.calibration(&r.mac);
                 (e.amp_on, e.amp_gain_db) = st.config.amp(&r.mac);
-                let acom = st.config.acom(&r.mac);
-                (e.acom_port, e.acom_follow, e.acom_auto_power, e.acom_guard) =
-                    acom.map_or((String::new(), true, false, true), |c| (c.port, c.follow, c.auto_power, c.guard));
+                e.amp_link = st.config.amp_link(&r.mac);
                 e.antenna = st.config.antenna(&r.mac);
                 let tx = st.config.tx_config(&r.mac);
                 e.tx_bands = engine::bands::bands(tx.region).iter().chain(engine::bands::national(&tx.country)).copied().collect();
@@ -538,7 +530,9 @@ impl Station {
         let mut st = self.state.lock();
         let r = st.records.iter_mut().find(|r| r.lease.as_ref().is_some_and(|l| l.user == user))?;
         let l = r.lease.as_mut().unwrap();
-        l.clients.insert(client);
+        if l.clients.insert(client) {
+            tracing::info!("radio {}: client {client} on ({} now)", r.id, l.clients.len());
+        }
         l.grace_until = None;
         Some((r.id, l.engine.clone()))
     }
@@ -559,6 +553,7 @@ impl Station {
                 continue;
             }
             was = true;
+            tracing::info!("radio {}: client {client} off ({} left)", r.id, l.clients.len());
             if l.clients.is_empty() {
                 l.grace_until = Some(Instant::now() + GRACE);
                 tracing::info!("radio {}: no clients; released in {} s unless one returns", r.id, GRACE.as_secs());
@@ -595,7 +590,9 @@ impl Station {
             if seized.is_none() {
                 if let Some(l) = r.lease.as_mut() {
                     if l.user == user {
-                        l.clients.insert(client);
+                        if l.clients.insert(client) {
+                            tracing::info!("radio {id}: client {client} on, taking it ({} now)", l.clients.len());
+                        }
                         l.grace_until = None;
                         return Ok(l.engine.clone());
                     }
@@ -931,32 +928,38 @@ impl Station {
         Ok(())
     }
 
-    /// The live link of a running radio's ACOM amplifier on this port, if one has it open.
-    pub fn acom_on(&self, port: &str) -> Option<engine::acom::Status> {
+    /// The live link of a running radio's amplifier on this port, if one has it open.
+    pub fn amp_on(&self, port: &str) -> Option<engine::amp::Status> {
         let engines: Vec<_> = self.state.lock().records.iter().filter_map(|r| r.lease.as_ref().map(|l| l.engine.clone())).collect();
-        engines.iter().filter_map(|e| e.acom.status()).find(|s| s.port == port)
+        engines.iter().filter_map(|e| e.amp.status()).find(|s| s.port == port)
     }
 
-    /// An ACOM amplifier on a serial port of this computer (None: none): kept, and applied at once if the radio is
-    /// running (its link opened, moved or closed).
-    pub fn set_acom(&self, id: u32, cfg: Option<engine::acom::Config>) -> Result<(), String> {
-        let cfg = cfg.filter(|c| !c.port.trim().is_empty()).map(|c| engine::acom::Config { port: c.port.trim().to_string(), ..c });
+    /// An amplifier with a link on a serial port of this computer (None: none): kept, and applied at once if the radio
+    /// is running (its link opened, moved or closed).
+    pub fn set_amp_link(&self, id: u32, cfg: Option<engine::amp::Config>) -> Result<(), String> {
+        let cfg = cfg.filter(|c| !c.port.trim().is_empty()).map(|c| engine::amp::Config { port: c.port.trim().to_string(), ..c });
         if cfg.as_ref().is_some_and(|c| c.port.len() > 200) {
             return Err("serial port: too long a name".into());
+        }
+        if let Some(c) = cfg.as_ref()
+            && c.baud != 0
+            && !c.kind.caps().bauds.contains(&c.baud)
+        {
+            return Err(format!("{} bit/s isn't one of the {}'s speeds", c.baud, c.kind.caps().family));
         }
         let engine = {
             let mut st = self.state.lock();
             let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
             let mac = st.records[i].mac;
-            st.config.set_acom(&mac, cfg.clone());
+            st.config.set_amp_link(&mac, cfg.clone());
             st.records[i].lease.as_ref().map(|l| l.engine.clone())
         };
         if let Some(e) = engine {
-            e.acom.set(cfg.clone());
+            e.amp.set(cfg.clone());
         }
         match &cfg {
-            Some(c) => tracing::info!("radio {id}: ACOM amplifier on {}, band following {}, auto power {}, band guard {}", c.port, if c.follow { "on" } else { "off" }, if c.auto_power { "on" } else { "off" }, if c.guard { "on" } else { "off" }),
-            None => tracing::info!("radio {id}: no ACOM amplifier"),
+            Some(c) => tracing::info!("radio {id}: {} {} on {}{}, band following {}, auto power {}, band guard {}", c.kind.caps().maker, c.kind.caps().family, c.port, if c.baud != 0 { format!(" at {} bit/s", c.baud) } else { String::new() }, if c.follow { "on" } else { "off" }, if c.auto_power { "on" } else { "off" }, if c.guard { "on" } else { "off" }),
+            None => tracing::info!("radio {id}: no amplifier link"),
         }
         let _ = self.events.send(StationEvent::Changed);
         Ok(())
@@ -1285,8 +1288,9 @@ mod tests {
     }
 
     #[test]
-    fn a_radios_acom_port_is_kept() {
-        let dir = std::env::temp_dir().join(format!("hl2trx-station-acom-{}", std::process::id()));
+    fn a_radios_amplifier_link_is_kept() {
+        use engine::amp::{Config as Link, Kind};
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-amplink-{}", std::process::id()));
         let path = dir.join("hl2trx.db");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1294,19 +1298,34 @@ mod tests {
         Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&mac, Some("bench".into()));
         let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         let id = st.radios()[0].id;
-        assert_eq!((st.radios()[0].acom_port.as_str(), st.radios()[0].acom_follow), ("", true));
-        assert!(st.set_acom(999, None).is_err());
-        st.set_acom(id, Some(engine::acom::Config { port: " /dev/ttyUSB0 ".into(), follow: false, auto_power: true, guard: false })).unwrap();
-        assert_eq!((st.radios()[0].acom_port.as_str(), st.radios()[0].acom_follow, st.radios()[0].acom_auto_power, st.radios()[0].acom_guard), ("/dev/ttyUSB0", false, true, false));
+        assert_eq!(st.radios()[0].amp_link, None);
+        assert!(st.set_amp_link(999, None).is_err());
+        let kxpa = Link { kind: Kind::Kxpa100, port: " /dev/ttyUSB0 ".into(), baud: 19200, follow: false, auto_power: true, guard: false };
+        st.set_amp_link(id, Some(kxpa.clone())).unwrap();
+        let kept = Link { port: "/dev/ttyUSB0".into(), ..kxpa.clone() };
+        assert_eq!(st.radios()[0].amp_link, Some(kept.clone()));
+        assert!(st.set_amp_link(id, Some(Link { baud: 1234, ..kxpa })).unwrap_err().contains("isn't one of"));
         drop(st);
         let again = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
-        assert_eq!((again.radios()[0].acom_port.as_str(), again.radios()[0].acom_follow, again.radios()[0].acom_auto_power, again.radios()[0].acom_guard), ("/dev/ttyUSB0", false, true, false));
+        assert_eq!(again.radios()[0].amp_link, Some(kept.clone()));
         let opts = Config::open(Arc::new(Db::open(Some(path))), None).engine_opts(&mac, &engine::Options::default());
-        assert_eq!(opts.acom, Some(engine::acom::Config { port: "/dev/ttyUSB0".into(), follow: false, auto_power: true, guard: false }));
+        assert_eq!(opts.amp, Some(kept));
         // an empty port: none
-        again.set_acom(id, Some(engine::acom::Config { port: " ".into(), follow: true, auto_power: false, guard: true })).unwrap();
-        assert_eq!((again.radios()[0].acom_port.as_str(), again.radios()[0].acom_follow), ("", true));
+        again.set_amp_link(id, Some(Link { kind: Kind::Acom, port: " ".into(), baud: 0, follow: true, auto_power: false, guard: true })).unwrap();
+        assert_eq!(again.radios()[0].amp_link, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings kept before there were other families: an ACOM's, under their old names.
+    #[test]
+    fn an_acom_kept_under_the_old_names_is_read() {
+        let r: config::RadioConfig = serde_json::from_str(r#"{"mac":"00:1c:c0:a2:3f:15","acom_port":"/dev/ttyUSB0","acom_follow":false,"acom_auto_power":true}"#).unwrap();
+        let mut c = config::Config::default();
+        c.radios.push(r);
+        let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15];
+        assert_eq!(c.amp_link(&mac), Some(engine::amp::Config { kind: engine::amp::Kind::Acom, port: "/dev/ttyUSB0".into(), baud: 0, follow: false, auto_power: true, guard: true }));
+        let j = serde_json::to_string(&c.radios[0]).unwrap();
+        assert!(j.contains("\"amp_port\"") && !j.contains("acom"), "{j}");
     }
 
     #[test]

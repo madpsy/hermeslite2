@@ -4,7 +4,7 @@ import type { TxStatus } from '../wire/gen/control_pb';
 import { ampOut, PeakHold, powerScale, SWR_FULL, swrPos } from '../engine/meters';
 import { toggleMeterStyle, useStore } from '../store';
 import { CrossNeedle } from './AnalogMeters';
-import { limits, rated, through } from '../engine/acom';
+import { limits, through } from '../engine/amp';
 
 interface Zone {
   from: number; // scale fraction
@@ -55,7 +55,7 @@ export function Bar({ label, pos, peak, text, ticks, zones = [], mark, title, li
 }
 
 /** An amplifier's scale: to `max`, ticks at a round step. */
-export function acomScale(max: number): { full: number; ticks: number[] } {
+export function ampScale(max: number): { full: number; ticks: number[] } {
   const step = max > 1000 ? 500 : max > 400 ? 200 : max > 150 ? 50 : 25;
   const ticks: number[] = [];
   for (let t = 0; t <= max + 1e-9; t += step) ticks.push(t);
@@ -89,7 +89,7 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
   const pwrPos = fwd / ps.full;
 
   // SWR only means something with power going out.
-  // (an ACOM transmitting: its SWR, the antenna's; the radio's bridge sees only the amplifier's input)
+  // (an amplifier with a link, transmitting: its SWR, the antenna's; the radio's bridge sees only its input)
   const thru = through(st);
   const swr = thru ? (thru.fwdW >= 1 && thru.swr >= 1 ? thru.swr : undefined) : st?.swr !== undefined && fwd > 0.05 ? st.swr : undefined;
   const bo = st?.swrBackoff || 2;
@@ -103,19 +103,18 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
   const micPos = Math.max(0, Math.min(1, (mic + 40) / 40));
 
   const analog = useStore((x) => x.meterStyle) === 'analog';
-  // A linear amplifier after the radio (its settings, in Radios): an ACOM's output as it measures it, while its link is
-  // up; else the radio's power times the gain set.
+  // A linear amplifier after the radio (its settings, in Radios): its output as it measures it, while its link is up;
+  // else the radio's power times the gain set.
   const radio = useStore((x) => x.radios.find((r) => r.radioId === x.bound));
-  const acom = st?.acom?.link === 'up' ? st.acom : undefined;
-  // (an ACOM: its rated output marked, the scale to the most it should give, amber between)
-  const lim = acom ? limits(acom.model) : null;
-  const acomMax = acom ? lim?.fwd || rated(acom.model) : 0;
-  const amp = !acom && radio?.ampOn && radio.ampGainDb > 0 ? radio.ampGainDb : 0;
-  const linMax = acom ? acomMax || 1000 : ampOut(maxW, amp);
-  const lin = acom ? acom.fwdW : ampOut(fwd, amp);
-  const ls = lim ? acomScale(lim.fwdMax) : powerScale(linMax);
+  const link = st?.amp?.link === 'up' ? st.amp : undefined;
+  // (its rated output marked, the scale to the most it should give, amber between)
+  const lim = link ? limits(link) : null;
+  const amp = !link && radio?.ampOn && radio.ampGainDb > 0 ? radio.ampGainDb : 0;
+  const linMax = lim ? lim.fwd : ampOut(maxW, amp);
+  const lin = link ? link.fwdW : ampOut(fwd, amp);
+  const ls = lim ? ampScale(lim.fwdMax) : powerScale(linMax);
   const linPos = lin / ls.full;
-  const linBar = (amp > 0 || !!acom) && (
+  const linBar = (amp > 0 || !!link) && (
     <Bar
       label="LIN"
       pos={linPos}
@@ -125,8 +124,8 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
       zones={[{ from: linMax / ls.full, to: 1, level: 'warn' }]}
       mark={linMax / ls.full}
       title={
-        acom
-          ? `The ${acom.model}'s output as it measures it: ${Math.round(lin)} W forward, ${Math.round(acom.revW)} W reflected${acom.swr > 0 ? `, SWR ${acom.swr.toFixed(2)}` : ''} (${acom.modeName}${acom.band ? `, ${acom.band}` : ''})`
+        link
+          ? `The ${link.model}'s output as it measures it: ${Math.round(lin)} W forward${link.revW > 0 ? `, ${Math.round(link.revW)} W reflected` : ''}${link.swr > 0 ? `, SWR ${link.swr.toFixed(2)}` : ''} (${link.stateName}${link.band ? `, ${link.band}` : ''})`
           : `The linear amplifier's output: the radio's ${fmtW(fwd)} W with its ${amp} dB of gain (×${(10 ** (amp / 10)).toFixed(1)}), about ${Math.round(lin)} W. An estimate: an amplifier near its limit gives less (its gain is set in Radios)`
       }
       live={keyed}

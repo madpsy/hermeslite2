@@ -64,6 +64,8 @@ export class Skimmer {
   private pool: SkimPool;
   private send: ((m: { case: 'skimSet'; value: SkimSet }) => number) | null = null;
   private radio: number | null = null;
+  /** The radio's MAC (its own on or off), while it has one. */
+  private mac: string | null = null;
   private elsewhere = false;
   private bands: Record<string, SkimBandState> = {};
   private error: string | null = null;
@@ -103,10 +105,18 @@ export class Skimmer {
     this.send = send;
   }
 
-  /** The page's radio (null: none, or the connection's gone). */
-  setRadio(radio: number | null): void {
-    if (radio === this.radio) return;
+  /** The page's radio (null: none, or the connection's gone), and its MAC: on or off is the radio's own. */
+  setRadio(radio: number | null, mac?: string): void {
+    if (radio === this.radio && (radio === null || !mac || mac === this.mac)) return;
     this.radio = radio;
+    if (radio !== null && mac) {
+      this.mac = mac;
+      const on = S.onFor(mac);
+      if (on !== this.settings.on) {
+        if (!on) this.halt();
+        this.settings = { ...this.settings, on };
+      }
+    }
     this.elsewhere = false;
     this.bands = {};
     this.error = null;
@@ -119,15 +129,34 @@ export class Skimmer {
     const was = this.settings;
     this.settings = s;
     S.save(s);
+    if (this.mac && was.on !== s.on) S.setOnFor(this.mac, s.on);
     // (a lower depth or another thread: how it did before says nothing about now)
     for (const m of MODES) if (was.depth[m.id] !== s.depth[m.id]) this.timing.clear(m.id);
     if (was.threads !== s.threads) this.timing.clear();
     if (was.on && !s.on) {
       this.halt();
       this.save();
+      // (turned off here: off for the radio, whichever page runs it, that one told so)
+      if (this.radio !== null && this.send) {
+        this.asked = false;
+        this.req = this.send({ case: 'skimSet', value: create(SkimSetSchema, { bands: [], openFilters: this.settings.openFilters, take: true }) });
+      }
+      this.elsewhere = false;
     }
     // (turned on by hand: here, whoever else runs it)
     this.apply(!was.on && s.on);
+  }
+
+  /** The radio's skimmer off, whichever page runs it (that page told, and off too); off here as well. */
+  stopRadio(): void {
+    if (this.settings.on) {
+      this.set({ ...this.settings, on: false });
+      return;
+    }
+    if (this.radio !== null && this.send) {
+      this.asked = false;
+      this.req = this.send({ case: 'skimSet', value: create(SkimSetSchema, { bands: [], openFilters: this.settings.openFilters, take: true }) });
+    }
   }
 
   /** In place of another page's. */
@@ -205,7 +234,18 @@ export class Skimmer {
   // ---- what comes
 
   onState(s: SkimState): void {
-    if (s.replaced) {
+    if (s.stopped) {
+      // (turned off in another page: off here too, for this radio, and not asked for again)
+      this.settings = { ...this.settings, on: false };
+      S.save(this.settings);
+      if (this.mac) S.setOnFor(this.mac, false);
+      this.halt();
+      this.save();
+      this.asked = false;
+      this.elsewhere = false;
+      this.bands = {};
+      this.poolTo([]);
+    } else if (s.replaced) {
       this.elsewhere = true;
       this.bands = {};
       this.lastAgain = this.env.now();

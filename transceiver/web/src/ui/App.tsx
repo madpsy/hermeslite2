@@ -851,7 +851,7 @@ export function App() {
               createView(key);
             }
             wide.onBound(true);
-            skimmer().setRadio(msg.value.radioId);
+            skimmer().setRadio(msg.value.radioId, r ? macKey(r.mac) : undefined);
             // The station this browser had on this radio, as it was (the server drops a page's receivers when it
             // goes); none kept: one receiver on 20 m, in USB.
             const s2 = useStore.getState();

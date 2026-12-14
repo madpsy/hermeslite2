@@ -216,6 +216,18 @@ mod tests {
     }
 
     #[test]
+    fn close_tones_imd_is_read_out() {
+        // The default pair, 190 Hz apart (an ACOM amplifies no wider two-tone): the products as well read
+        let mut a = PsAnalyser::new(24_000.0);
+        a.push(&two_tone(1_000.0, 1_190.0, -32.0, -45.0, 48_000));
+        let imd = a.result(Some((1_000.0, 1_190.0))).imd.unwrap();
+        assert!((imd.imd3_dbc + 32.0).abs() < 0.5, "{imd:?}");
+        assert!((imd.imd5_dbc + 45.0).abs() < 0.5, "{imd:?}");
+        assert!(imd.imd7_dbc < -80.0, "{imd:?}");
+        assert!(imd.tone_balance_db.abs() < 0.2);
+    }
+
+    #[test]
     fn two_tone_imd_is_read_out() {
         let mut a = PsAnalyser::new(24_000.0);
         a.push(&two_tone(700.0, 1_900.0, -32.0, -45.0, 48_000));
