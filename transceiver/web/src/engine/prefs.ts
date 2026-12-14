@@ -1,0 +1,234 @@
+// The page's settings that are single values, kept in this browser: every one is here, with its storage key, its
+// default, how a stored value is checked, and (for the tests) a value other than the default. prefs.test.ts
+// round-trips every entry, so one added here is tested without anything else changing; persist.test.ts fails
+// when a setting is kept anywhere else.
+//
+// (Settings that are larger structures keep their own module and tests: see persist.test.ts's list.)
+
+import { CLOCKS, type ClockShown } from './clock';
+import { clampOffset } from './vfo';
+import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
+import { cleanWin, type WinGeom } from './panes';
+import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
+import type { View } from './transcribe/frames';
+
+/** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
+interface SttKept {
+  lang: string;
+  model: 'base' | 'tiny';
+  view: View;
+  /** Settled lines drawn (0: all). */
+  limit: number;
+  timestamps: boolean;
+  autoScroll: boolean;
+  /** The text's size, px. */
+  font: number;
+  speak: boolean;
+  /** The voice, by name ('': chosen for the language). */
+  voice: string;
+  rate: number;
+  /** The receiver silenced while a line is read out. */
+  duck: boolean;
+  /** The operator's own transmissions written down too. */
+  tx: boolean;
+}
+
+type Clean<T> = (v: unknown) => T | undefined;
+
+interface Pref<T> {
+  key: string;
+  def: T;
+  clean: Clean<T>;
+  /** A valid value other than `def` (the tests). */
+  sample: T;
+}
+
+const num =
+  (lo: number, hi: number): Clean<number> =>
+  (v) => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : undefined;
+  };
+const bool: Clean<boolean> = (v) => (v === true || v === '1' || v === 1 ? true : v === false || v === '0' || v === 0 ? false : undefined);
+const oneOf =
+  <T extends string>(...vs: T[]): Clean<T> =>
+  (v) =>
+    vs.find((x) => x === v);
+const str: Clean<string> = (v) => (typeof v === 'string' ? v : undefined);
+
+const p = <T>(key: string, def: T, clean: Clean<T>, sample: T): Pref<T> => ({ key, def, clean, sample });
+
+export const PREFS = {
+  // The page
+  lineRate: p('hl2trx.lineRate', 10, num(1, 30), 25),
+  volume: p('hl2trx.volume', 0.8, num(0, 1.5), 0.35),
+  hear: p('hl2trx.hear', 'sel' as 'sel' | 'all', oneOf('sel', 'all'), 'all'),
+  codec: p('hl2trx.codec', 'opus' as 'opus' | 'pcm48' | 'pcm24' | 'pcm12', oneOf('opus', 'pcm48', 'pcm24', 'pcm12'), 'pcm24'),
+  wheel: p('hl2trx.wheel', 'zoom' as 'zoom' | 'tune', oneOf('zoom', 'tune'), 'tune'),
+  // What the VFO's bar meter reads (a click on it steps on): S-units, dBFS at the ADC, or SNR
+  rxFilterView: p('hl2trx.rxFilterView', 'wide' as 'wide' | 'band', oneOf('wide', 'band'), 'band'),
+  barMeter: p('hl2trx.barMeter', 's' as 's' | 'dbfs' | 'snr', oneOf('s', 'dbfs', 'snr'), 'snr'),
+  // The top bar's clock: UTC, the server's time, the browser's, or two of them (a click on it steps on)
+  clock: p<ClockShown>('hl2trx.clock', 'utc', oneOf(...CLOCKS), 'server+browser'),
+  meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
+  // The meter panel's needle meter: peak hold, speed, face, what it reads on transmit, the VFO's bar kept
+  smeter: p<MeterOpts>('hl2trx.smeter', METER_DEFAULTS, cleanOpts, { peak: false, speed: 'slow', face: 'lamp', tx: 'swr', vfoBar: false }),
+  // The SWR sweep: the SWR that counts as usable, and more points a band
+  swrMax: p('hl2trx.swrMax', 3, num(1.1, 10), 2.2),
+  swrFine: p('hl2trx.swrFine', false, bool, true),
+  catOn: p('hl2trx.cat', false, bool, true),
+  xvtr: p('hl2trx.xvtr', '', str, '2m'),
+  lastRadio: p('hl2trx.lastRadio', '', str, '00:1c:c0:a2:3f:15'),
+  sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
+  spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
+  recTx: p('hl2trx.recTx', true, bool, false),
+  // The QRZ.com lookup window's place (null: near the main window, the first time)
+  // Its map (off: no internet for the map's tiles)
+  qrzMap: p('hl2trx.qrzMap', true, bool, false),
+  qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
+  logEsm: p('hl2trx.logEsm', false, bool, true),
+  keyerLogDirect: p('hl2trx.keyerLogDirect', false, bool, true),
+  logUploadsOff: p(
+    'hl2trx.logUploadsOff',
+    [] as string[],
+    (v) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && ['qrz', 'clublog', 'eqsl', 'lotw'].includes(s)) : undefined),
+    ['qrz'],
+  ),
+  logBook: p('hl2trx.logBook', null as number | null, (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null), 3),
+  logWin: p('hl2trx.logWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 120, y: 60, w: 980, h: 780 }),
+  // Transmit
+  /** The microphone opened with the page, where it can transmit (on unless it was turned off). */
+  micOn: p('hl2trx.micOn', true, bool, false),
+  micCodec: p('hl2trx.micCodec', 'opus' as 'opus' | 'pcm', oneOf('opus', 'pcm'), 'pcm'),
+  pttLock: p('hl2trx.pttLock', false, bool, true),
+  pttLockS: p('hl2trx.pttLockS', 60, num(5, 3600), 120),
+  splitUpKhz: p('hl2trx.splitUpKhz', 5, num(-1000, 1000), 2),
+  sidetoneDb: p('hl2trx.sidetoneDb', -12, num(-60, 0), -20),
+  monitorDb: p('hl2trx.monitorDb', -12, num(-60, 0), -30),
+  monitorOn: p('hl2trx.monitorOn', false, bool, true),
+  // PureSignal: on (measuring and correcting) unless turned off. (New keys: the old ones, off by default, held off.)
+  psOn: p('hl2trx.ps', true, bool, false),
+  psCorrect: p('hl2trx.psCorrect2', true, bool, false),
+  psAuto: p('hl2trx.psAuto', true, bool, false),
+  /** CW: text sent at the speed heard (the decoder's), not the set speed. */
+  cwMatch: p('hl2trx.cwMatch', false, bool, true),
+  /** The FT QSO window: its place, what it shows (the QSOs as a table or a map, or the stations heard on a map), over
+   * how many minutes, whether finished QSOs show, whether the calls are labelled on the map, and whose QSOs (everyone's
+   * heard, or one's own: the one in hand, those logged earlier, or both). */
+  ftQsoWin: p('hl2trx.ftQsoWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 140, y: 90, w: 900, h: 640 }),
+  ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard', oneOf('table', 'map', 'heard'), 'heard'),
+  ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
+  ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
+  ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),
+  /** The server computer's own audio devices chosen: each receiver's (by its letter; none: it plays here), and the
+   * microphone's ('': this browser's). */
+  hostOut: p('hl2trx.hostOut', {} as Record<string, string>, (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k, x]) => /^[A-Z]$/.test(k) && typeof x === 'string' && x)) as Record<string, string> : undefined), { A: 'coreaudio:x' }),
+  hostIn: p('hl2trx.hostIn', '', str, 'wasapi:y'),
+  ftQsoWhose: p('hl2trx.ftQsoWhose', 'all' as 'all' | 'now' | 'before' | 'both', oneOf('all', 'now', 'before', 'both'), 'both'),
+  /** The WSPR map window: its place, what it shows (the stations heard as a table or on a map), over how many minutes,
+   * whether the calls are labelled. */
+  wsprMapWin: p('hl2trx.wsprMapWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 160, y: 100, w: 900, h: 640 }),
+  wsprMapView: p('hl2trx.wsprMapView', 'heard' as 'table' | 'heard', oneOf('table', 'heard'), 'table'),
+  wsprMapSpan: p('hl2trx.wsprMapSpan', 30, num(2, 1440), 120),
+  wsprMapLabels: p('hl2trx.wsprMapLabels', false, bool, true),
+  wsprMapFrom: p('hl2trx.wsprMapFrom', 'decoders' as 'decoders' | 'skimmer', oneOf('decoders', 'skimmer'), 'skimmer'),
+  // The skimmer's map: its window, what it shows, over how long (minutes), and the bands and modes left out.
+  /** The server computer's graphs: how far back, seconds. */
+  hostSpan: p('hl2trx.hostSpan', 300, num(60, 86400), 3600),
+  skimMapWin: p('hl2trx.skimMapWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 180, y: 120, w: 900, h: 640 }),
+  skimMapView: p('hl2trx.skimMapView', 'map' as 'map' | 'table', oneOf('map', 'table'), 'table'),
+  skimMapSpan: p('hl2trx.skimMapSpan', 60, num(5, 1440), 240),
+  skimMapNot: p('hl2trx.skimMapNot', [] as string[], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined), ['20', 'wspr']),
+  /** FT decodes' calls on the decoder window's waterfall, and on the main waterfall. */
+  ftCallsWf: p('hl2trx.ftCallsWf', true, bool, false),
+  ftCallsPan: p('hl2trx.ftCallsPan', true, bool, false),
+  /** RTTY's level, dB from the drive (−30..0). */
+  rttyLevel: p('hl2trx.rttyLevel', 0, num(-30, 0), -6),
+  /** SSTV's level, dB from the drive (−30..0). */
+  sstvLevel: p('hl2trx.sstvLevel', 0, num(-30, 0), -6),
+  /** RTTY: keep transmitting (diddles) when what was typed has gone, until End. */
+  rttyHold: p('hl2trx.rttyHold', false, bool, true),
+  // (structures: the sample sets every field away from its default, so each one is tested)
+  // (VOX's settings are kept, never that it's on: it's turned on by hand each time)
+  vox: p<VoxKept>('hl2trx.vox', voxKept(VOX_DEFAULTS), (v) => (v && typeof v === 'object' ? voxKept(cleanVox(v)) : undefined), {
+    thresholdDb: -40,
+    hangMs: 1200,
+    antiVox: false,
+    antiVoxDb: -30,
+    leadMs: 150,
+  }),
+  voiceKeyer: p<{ repeat: boolean; gapS: number }>(
+    'hl2trx.voiceKeyer',
+    { repeat: false, gapS: 10 },
+    (v) => {
+      const o = v as { repeat?: unknown; gapS?: unknown } | null;
+      return o && typeof o === 'object' && typeof o.gapS === 'number' ? { repeat: o.repeat === true, gapS: Math.max(1, Math.min(120, o.gapS)) } : undefined;
+    },
+    { repeat: true, gapS: 25 },
+  ),
+  stt: p<SttKept>(
+    'hl2trx.stt',
+    { lang: '', model: 'base', view: 'all', limit: 100, timestamps: false, autoScroll: true, font: 14, speak: false, voice: '', rate: 1, duck: true, tx: false },
+    (v) => {
+      const o = v as Partial<Record<keyof SttKept, unknown>> | null;
+      if (!o || typeof o !== 'object' || typeof o.view !== 'string') return undefined;
+      return {
+        lang: typeof o.lang === 'string' && /^[a-z]{2,3}$/.test(o.lang) ? o.lang : '',
+        model: o.model === 'tiny' ? 'tiny' : 'base',
+        view: o.view === 'done' || o.view === 'live' ? o.view : 'all',
+        limit: num(0, 5000)(o.limit) ?? 100,
+        timestamps: o.timestamps === true,
+        autoScroll: o.autoScroll !== false,
+        font: num(8, 32)(o.font) ?? 14,
+        speak: o.speak === true,
+        voice: str(o.voice) ?? '',
+        rate: num(0.5, 2)(o.rate) ?? 1,
+        duck: o.duck !== false,
+        tx: o.tx === true,
+      };
+    },
+    { lang: 'de', model: 'tiny', view: 'live', limit: 20, timestamps: true, autoScroll: false, font: 20, speak: true, voice: 'Daniel', rate: 1.3, duck: false, tx: true },
+  ),
+  xit: p<{ on: boolean; hz: number }>(
+    'hl2trx.xit',
+    { on: false, hz: 0 },
+    (v) => {
+      const o = v as { on?: unknown; hz?: unknown } | null;
+      return o && typeof o === 'object' && typeof o.hz === 'number' ? { on: o.on === true, hz: clampOffset(o.hz) } : undefined;
+    },
+    { on: true, hz: 150 },
+  ),
+} satisfies Record<string, Pref<unknown>>;
+
+export type PrefName = keyof typeof PREFS;
+type ValueOf<N extends PrefName> = (typeof PREFS)[N]['def'];
+
+interface Store {
+  getItem(k: string): string | null;
+  setItem(k: string, v: string): void;
+}
+const ls = (): Store | null => (typeof localStorage === 'undefined' ? null : localStorage);
+
+/** A setting as kept (its default when missing or not valid). Values kept before this module (plain strings,
+ * "1"/"0") read the same. */
+export function get<N extends PrefName>(n: N, st: Store | null = ls()): ValueOf<N> {
+  const pref = PREFS[n] as Pref<ValueOf<N>>;
+  const raw = st?.getItem(pref.key);
+  if (raw === null || raw === undefined) return pref.def;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    // (not JSON: a plain string, as kept before this module, unless it's the start of something broken)
+    return /^[[{"]/.test(raw.trim()) ? pref.def : (pref.clean(raw) ?? pref.def);
+  }
+  return pref.clean(v) ?? pref.def;
+}
+
+export function put<N extends PrefName>(n: N, v: ValueOf<N>, st: Store | null = ls()): void {
+  try {
+    st?.setItem(PREFS[n].key, JSON.stringify(v));
+  } catch {
+    /* (storage blocked: kept for the page) */
+  }
+}

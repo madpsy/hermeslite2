@@ -1,0 +1,485 @@
+//! The server's encoders: text in, the transmitter's waveform out (`plans/transceiver-decoders.md` section 4). The
+//! browser sends a message and a time; the signal is made here, on the radio's clock, never from the browser's audio.
+//!
+//! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (RTTY) are fed text as it's
+//! typed and make the waveform as it goes (`data.rs`).
+//!
+//! Each declares its signal's envelope (`Envelope`): a constant one goes out at the radio's full power, a moving
+//! one (PSK, multi-tone, OFDM) 1.5 dB under it, its peaks kept clear of the ALC. A new encoder must say which, and
+//! why, beside it.
+
+use engine::tx::Envelope;
+use wire::pb;
+
+/// The transmitter's audio rate.
+pub const RATE: u32 = 48_000;
+
+/// The encoders this server has, as `TxStatus.encoders` lists them.
+pub fn infos() -> Vec<pb::EncoderInfo> {
+    let mut v: Vec<pb::EncoderInfo> = [ft::Mode::Ft8, ft::Mode::Ft4].into_iter().map(ft_info).collect();
+    v.push(wspr_info());
+    v.push(rtty_info());
+    v.push(sstv_info());
+    v
+}
+
+/// SSTV (analog modes, `sstv`): one whole picture at once, then the station's callsign in FSK (MMSSTV's FSK ID).
+/// Options: mode (an `sstv::modes` id: "m1", "s1", "r36", "pd120" ...), call (the callsign to send after it; none:
+/// no ID), lsb ("1": on the lower sideband, as SSTV goes below 10 MHz). The picture comes in `DataTx.image`; its tones are the mode's own (`audio_hz` unused).
+pub fn sstv_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "sstv".into(),
+        name: "SSTV".into(),
+        shape: pb::encoder_info::Shape::Whole as i32,
+        audio_lo_hz: SSTV_LO_HZ,
+        audio_hi_hz: SSTV_HI_HZ,
+        bandwidth_hz: SSTV_HI_HZ - SSTV_LO_HZ,
+        options: vec!["mode".into(), "call".into(), "lsb".into()],
+        ..Default::default()
+    }
+}
+
+/// Where SSTV's tones are: the header's 1100 Hz to white's 2300 Hz.
+pub const SSTV_LO_HZ: f32 = 1_100.0;
+pub const SSTV_HI_HZ: f32 = 2_300.0;
+/// The largest picture file taken, and the largest picture (either side) decoded from one.
+pub const SSTV_MAX_BYTES: usize = 12 << 20;
+const SSTV_MAX_SIDE: u32 = 12_000;
+/// A lower-sideband SSTV transmission goes out on the upper, its carrier this far under the dial and each tone `f` at
+/// this less `f`: 1100–2300 Hz stays 1100–2300 Hz, every tone where the lower sideband puts it.
+pub const SSTV_MIRROR_HZ: f64 = 3_400.0;
+/// The fade at either end of a picture, samples (5 ms: no click, the leader's first few cycles softened).
+const SSTV_RAMP: usize = 240;
+
+/// A picture file decoded (its orientation as the camera recorded it, transparency over black), as `sstv`'s RGB.
+pub fn sstv_picture(bytes: &[u8]) -> Result<sstv::Image, String> {
+    use image::ImageDecoder;
+    if bytes.is_empty() {
+        return Err("no picture".into());
+    }
+    if bytes.len() > SSTV_MAX_BYTES {
+        return Err(format!("the picture is too big ({} MB; at most {} MB)", bytes.len() >> 20, SSTV_MAX_BYTES >> 20));
+    }
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(SSTV_MAX_SIDE);
+    limits.max_image_height = Some(SSTV_MAX_SIDE);
+    limits.max_alloc = Some(512 << 20);
+    r.limits(limits);
+    let bad = |e: image::ImageError| match e {
+        image::ImageError::Unsupported(_) => "not a picture this can read (JPEG, PNG, GIF, WebP or BMP)".to_string(),
+        image::ImageError::Limits(_) => format!("the picture is too large (at most {SSTV_MAX_SIDE} pixels a side)"),
+        e => format!("the picture can't be read: {e}"),
+    };
+    let mut d = r.into_decoder().map_err(bad)?;
+    let orientation = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(d).map_err(bad)?;
+    img.apply_orientation(orientation);
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    let mut px = Vec::with_capacity(w * h * 3);
+    for p in rgba.pixels() {
+        let a = p[3] as u32;
+        px.extend(p.0[..3].iter().map(|&v| ((v as u32 * a + 127) / 255) as u8));
+    }
+    Ok(sstv::Image { w, h, px })
+}
+
+/// An SSTV transmission's mode, its picture cropped to the mode's shape and the callsign's ID after it: the waveform
+/// (48 kHz, peak 1), what the TX log says it sent, and the picture as it goes (the mode's size).
+/// `lsb`: for a lower-sideband transmission, made on the upper: its tones turned over within the same band
+/// ([`SSTV_MIRROR_HZ`]), to go out on a carrier that much under the dial.
+pub fn render_sstv(bytes: &[u8], mode: &str, call: &str, lsb: bool) -> Result<(Rendered, sstv::Image), String> {
+    let m = sstv::modes::by_id(mode).ok_or_else(|| format!("no SSTV mode {mode:?}"))?;
+    let call = call.trim().to_ascii_uppercase();
+    if !call.is_empty() && !sstv::fskid::valid_call(&call) {
+        return Err(format!("{call:?} can't go as an FSK ID (3–10 letters and digits, with / or -)"));
+    }
+    let pic = sstv_picture(bytes)?.fit(m.width, m.height);
+    let mirror_hz = if lsb { SSTV_MIRROR_HZ } else { 0.0 };
+    let o = sstv::tx::TxOpts { fs: RATE as f64, lead_ms: 0.0, tail_ms: 0.0, amp: 1.0, mirror_hz, ..Default::default() };
+    let (mut audio, ph) = sstv::tx::encode_with_phase(m, &pic, &o);
+    if !call.is_empty() {
+        // (MMSSTV's: from 1500 Hz, or after a narrow mode's picture 1900 Hz; at the picture's level, its phase carried on)
+        let lead = if m.is_narrow() { 1_900.0 } else { 1_500.0 };
+        audio.extend(sstv::fskid::tx_from(&call, RATE as f64, lead, ph, mirror_hz).into_iter().map(|v| v / 0.7));
+    }
+    let n = audio.len();
+    for i in 0..SSTV_RAMP.min(n / 2) {
+        let g = (0.5 - 0.5 * (std::f64::consts::PI * i as f64 / SSTV_RAMP as f64).cos()) as f32;
+        audio[i] *= g;
+        audio[n - 1 - i] *= g;
+    }
+    let sent = format!("{} {}×{}{}", m.name, m.width, m.height, if call.is_empty() { String::new() } else { format!(", ID {call}") });
+    let r = Rendered {
+        audio,
+        sent,
+        period_ms: 0,
+        start_ms: 0,
+        late_ms: 0,
+        low_hz: SSTV_LO_HZ - EDGE_HZ,
+        high_hz: SSTV_HI_HZ + EDGE_HZ,
+        // (FM, continuous phase: a constant envelope, its ramps only at the ends)
+        envelope: Envelope::Constant,
+    };
+    Ok((r, pic))
+}
+
+/// RTTY: streamed; `audio_hz` is the mark (the higher tone, as amateurs send on USB; `reverse`: the lower). Options:
+/// baud (45.45, 50, 75), shift (170, 200, 425, 450, 850 Hz), reverse (1).
+pub fn rtty_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "rtty".into(),
+        name: "RTTY".into(),
+        shape: pb::encoder_info::Shape::Streamed as i32,
+        audio_lo_hz: RTTY_LO_HZ,
+        audio_hi_hz: RTTY_HI_HZ,
+        bandwidth_hz: 170.0,
+        options: vec!["baud".into(), "shift".into(), "reverse".into()],
+        ..Default::default()
+    }
+}
+
+/// Where RTTY's two tones may be, Hz in the passband.
+pub const RTTY_LO_HZ: f32 = 300.0;
+pub const RTTY_HI_HZ: f32 = 2_900.0;
+
+/// An RTTY transmission's settings and tones (`audio_hz` the mark): its settings and the passband it needs; or why not.
+pub fn rtty_plan<'a>(options: impl IntoIterator<Item = (&'a str, &'a str)>, audio_hz: f32) -> Result<(rtty::Settings, f32, f32), String> {
+    let s = rtty::Settings::from_options(options)?;
+    let space = s.space_hz(audio_hz as f64) as f32;
+    let (lo, hi) = (audio_hz.min(space), audio_hz.max(space));
+    if lo < RTTY_LO_HZ || hi > RTTY_HI_HZ {
+        return Err(format!("its tones ({lo:.0} and {hi:.0} Hz) must be within {RTTY_LO_HZ:.0}–{RTTY_HI_HZ:.0} Hz"));
+    }
+    Ok((s, (lo - EDGE_HZ).max(50.0), hi + EDGE_HZ))
+}
+
+/// WSPR (WSJT-X's): two-minute periods in even minutes, the signal 1 s in; the Tx frequency is the middle of its
+/// four tones, 1400–1600 Hz as WSJT-X allows.
+fn wspr_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "wspr".into(),
+        name: "WSPR".into(),
+        shape: pb::encoder_info::Shape::Slotted as i32,
+        period_ms: wspr::PERIOD_S * 1000,
+        start_ms: wspr::START_MS,
+        length_ms: (wspr::DURATION * 1e3).round() as u32,
+        // (WSJT-X starts one at the period's start; a little late still decodes, losing a symbol or two)
+        late_ms: 2_000,
+        audio_lo_hz: 1_400.0,
+        audio_hi_hz: 1_600.0,
+        bandwidth_hz: (4.0 * wspr::TONE_SPACING) as f32,
+        max_chars: 22,
+        options: vec![],
+    }
+}
+
+fn ft_id(m: ft::Mode) -> &'static str {
+    match m {
+        ft::Mode::Ft8 => "ft8",
+        ft::Mode::Ft4 => "ft4",
+    }
+}
+
+fn ft_mode(id: &str) -> Option<ft::Mode> {
+    match id {
+        "ft8" => Some(ft::Mode::Ft8),
+        "ft4" => Some(ft::Mode::Ft4),
+        _ => None,
+    }
+}
+
+/// Where the signal starts in its slot (WSJT-X's modulator: FT8 0.5 s, FT4 0.3 s).
+fn ft_start_ms(m: ft::Mode) -> u32 {
+    match m {
+        ft::Mode::Ft8 => 500,
+        ft::Mode::Ft4 => 300,
+    }
+}
+
+fn ft_info(m: ft::Mode) -> pb::EncoderInfo {
+    let period_ms = (m.period() * 1e3).round() as u32;
+    pb::EncoderInfo {
+        id: ft_id(m).into(),
+        name: ft_id(m).to_uppercase(),
+        shape: pb::encoder_info::Shape::Slotted as i32,
+        period_ms,
+        start_ms: ft_start_ms(m),
+        length_ms: (m.duration() * 1e3).round() as u32,
+        // (WSJT-X starts late up to 75% of the way into the slot, part way into the message)
+        late_ms: period_ms * 3 / 4,
+        audio_lo_hz: 100.0,
+        audio_hi_hz: 3_000.0,
+        bandwidth_hz: m.tones() as f32 * m.tone_spacing(),
+        max_chars: 37,
+        options: vec![],
+    }
+}
+
+/// The data passband either side of the signal's tones.
+const EDGE_HZ: f32 = 250.0;
+
+/// A rendered message: its waveform (48 kHz, peak 1) and where it goes.
+pub struct Rendered {
+    pub audio: Vec<f32>,
+    /// The message as it goes out (what the other end decodes).
+    pub sent: String,
+    /// The slot's length and where in it the signal starts.
+    pub period_ms: u32,
+    pub start_ms: u32,
+    pub late_ms: u32,
+    /// The audio passband it needs, Hz above the carrier.
+    pub low_hz: f32,
+    pub high_hz: f32,
+    /// Its envelope (constant: full power; see `Envelope`).
+    pub envelope: Envelope,
+}
+
+/// One session's encoders and what they keep between messages (FT8/FT4: the hash tables of calls sent in full, so a
+/// later `<...>` names them, as a WSJT-X session does).
+#[derive(Default)]
+pub struct Encoders {
+    packer: ft::Packer,
+}
+
+impl Encoders {
+    /// What `text` would go out as, without sending it or learning anything.
+    pub fn check(&self, encoder: &str, text: &str) -> pb::DataTxChecked {
+        if encoder == "rtty" {
+            return pb::DataTxChecked { ok: true, sent: rtty::sendable(text), kind: "Baudot".into(), ..Default::default() };
+        }
+        if encoder == "wspr" {
+            return match wspr::pack(text) {
+                Ok(p) => pb::DataTxChecked { ok: true, sent: p.sent, kind: format!("type {}", p.kind), ..Default::default() },
+                Err(e) => pb::DataTxChecked { error: e.to_string(), ..Default::default() },
+            };
+        }
+        let Some(m) = ft_mode(encoder) else {
+            return pb::DataTxChecked { error: format!("no encoder {encoder:?}"), ..Default::default() };
+        };
+        match self.packer.check(m, text) {
+            Ok(p) => pb::DataTxChecked { ok: true, sent: p.sent.clone(), kind: p.kind().into(), ..Default::default() },
+            Err(e) => pb::DataTxChecked { error: e.to_string(), ..Default::default() },
+        }
+    }
+
+    /// Make the waveform for `text` with its lowest tone at `audio_hz`; the calls it sends in full are learnt.
+    pub fn render(&mut self, encoder: &str, text: &str, audio_hz: f32) -> Result<Rendered, String> {
+        if encoder == "wspr" {
+            return render_wspr(text, audio_hz);
+        }
+        let m = ft_mode(encoder).ok_or_else(|| format!("no encoder {encoder:?}"))?;
+        let info = ft_info(m);
+        if !(info.audio_lo_hz..=info.audio_hi_hz).contains(&audio_hz) {
+            return Err(format!("{audio_hz:.0} Hz is outside {}–{} Hz", info.audio_lo_hz, info.audio_hi_hz));
+        }
+        if text.trim().is_empty() {
+            return Err("no message".into());
+        }
+        let p = self.packer.pack_for(m, text).map_err(|e| e.to_string())?;
+        let audio = m.wave(&p.bits, audio_hz, RATE);
+        Ok(Rendered {
+            audio,
+            sent: p.sent,
+            period_ms: info.period_ms,
+            start_ms: info.start_ms,
+            late_ms: info.late_ms,
+            // (the chain's filter flat over the signal: its skirts are some 200 Hz wide, and a tone on one would come
+            // out weaker than the rest, the GFSK's envelope rippling; 250 Hz either side keeps it within 0.01 dB)
+            low_hz: (audio_hz - EDGE_HZ).max(50.0),
+            high_hz: audio_hz + info.bandwidth_hz + EDGE_HZ,
+            // (GFSK, continuous phase: a constant envelope, its ramps only at the ends)
+            envelope: Envelope::Constant,
+        })
+    }
+}
+
+/// A WSPR message's waveform, `audio_hz` the middle of its tones (WSJT-X's Tx frequency).
+fn render_wspr(text: &str, audio_hz: f32) -> Result<Rendered, String> {
+    let info = wspr_info();
+    if !(info.audio_lo_hz..=info.audio_hi_hz).contains(&audio_hz) {
+        return Err(format!("{audio_hz:.0} Hz is outside {}–{} Hz", info.audio_lo_hz, info.audio_hi_hz));
+    }
+    let p = wspr::pack(text).map_err(|e| e.to_string())?;
+    let audio = wspr::wave(&wspr::symbols(&p.data), audio_hz as f64, RATE);
+    let half = info.bandwidth_hz / 2.0;
+    Ok(Rendered {
+        audio,
+        sent: p.sent,
+        period_ms: info.period_ms,
+        start_ms: info.start_ms,
+        late_ms: info.late_ms,
+        low_hz: audio_hz - half - EDGE_HZ,
+        high_hz: audio_hz + half + EDGE_HZ,
+        // (4-FSK, continuous phase: a constant envelope)
+        envelope: Envelope::Constant,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ft8_and_ft4_are_offered_with_wsjtx_timing() {
+        let i = infos();
+        assert_eq!(i.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ft8", "ft4", "wspr", "rtty", "sstv"]);
+        assert_eq!(i[4].shape, pb::encoder_info::Shape::Whole as i32);
+        assert_eq!(i[3].shape, pb::encoder_info::Shape::Streamed as i32);
+        assert_eq!((i[2].period_ms, i[2].start_ms, i[2].length_ms), (120_000, 1_000, 110_592));
+        assert_eq!((i[0].period_ms, i[0].start_ms, i[0].length_ms, i[0].late_ms), (15_000, 500, 12_640, 11_250));
+        assert_eq!((i[1].period_ms, i[1].start_ms, i[1].length_ms, i[1].late_ms), (7_500, 300, 5_040, 5_625));
+    }
+
+    #[test]
+    fn a_message_renders_at_48_khz_and_says_what_went() {
+        let mut e = Encoders::default();
+        let r = e.render("ft8", "cq  k1abc fn42", 1_500.0).unwrap();
+        assert_eq!(r.sent, "CQ K1ABC FN42");
+        assert_eq!(r.audio.len(), 79 * 7_680);
+        let r = e.render("ft4", "K1ABC W9XYZ -05", 1_000.0).unwrap();
+        assert_eq!(r.audio.len(), 105 * 2_304);
+        assert!(e.render("ft8", "CQ K1ABC FN42", 3_500.0).is_err());
+        assert!(e.render("ft8", "", 1_500.0).is_err());
+        assert!(e.render("psk31", "CQ", 1_500.0).is_err());
+        let r = e.render("wspr", "k1abc fn42 35", 1_500.0).unwrap();
+        assert_eq!((r.sent.as_str(), r.audio.len(), r.period_ms, r.start_ms), ("K1ABC FN42 37", 162 * 32_768, 120_000, 1_000));
+        assert!(e.render("wspr", "K1ABC FN42 37", 1_300.0).is_err());
+        let w = e.check("wspr", "PJ4/K1ABC 37");
+        assert!(w.ok && w.kind == "type 2", "{w:?}");
+        let r = e.check("rtty", "cq de k1abc+");
+        assert!(r.ok && r.sent == "CQ DE K1ABC", "{r:?}");
+        assert_eq!(rtty_plan([], 1_585.0).unwrap().1..rtty_plan([], 1_585.0).unwrap().2, 1_165.0..1_835.0);
+        assert!(rtty_plan([("shift", "850")], 1_000.0).is_err());
+        assert!(rtty_plan([("reverse", "1")], 1_585.0).is_ok());
+        assert!(rtty_plan([("baud", "110")], 1_585.0).is_err());
+        let c = e.check("ft8", "CQ K1ABC FN42");
+        assert!(c.ok && c.sent == "CQ K1ABC FN42" && c.kind == "standard", "{c:?}");
+    }
+
+    /// A test picture as a PNG file: a gradient, `w` × `h`.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 128]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn an_sstv_picture_goes_out_and_decodes_with_its_callsign() {
+        let (r, pic) = render_sstv(&png(640, 480), "r36", "m0abc", false).unwrap();
+        assert_eq!((pic.w, pic.h), (320, 240));
+        assert_eq!(r.sent, "Robot 36 320×240, ID M0ABC");
+        assert_eq!(r.envelope, Envelope::Constant);
+        assert!(r.audio.iter().all(|v| v.abs() <= 1.0) && r.audio.iter().any(|v| v.abs() > 0.999));
+        assert!(r.audio[0].abs() < 1e-3 && r.audio.last().unwrap().abs() < 1e-3);
+        // (the header, 36 s of picture, the ID)
+        let s = r.audio.len() as f64 / RATE as f64;
+        assert!((37.5..40.0).contains(&s), "{s}");
+        // Heard back at 12 kHz, as the page's receiver hears it: the picture, then the callsign attached to it.
+        let x: Vec<f32> = r.audio.chunks(4).map(|c| c.iter().sum::<f32>() / 4.0 * 0.5).collect();
+        let mut x2 = vec![0f32; 6_000];
+        x2.extend(x);
+        x2.extend(vec![0f32; 24_000]);
+        let mut l = sstv::live::Live::new(12_000.0);
+        let mut ev = Vec::new();
+        for c in x2.chunks(960) {
+            l.push(c);
+            ev.extend(l.take_events());
+        }
+        let p = ev.iter().find_map(|e| if let sstv::live::Event::Picture(p) = e { Some(p) } else { None }).expect("a picture");
+        assert_eq!((p.mode.id, p.partial), ("r36", false));
+        let err = p.image.px.iter().zip(&pic.px).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>() / pic.px.len() as f64;
+        assert!(err < 6.0, "mean error {err}");
+        assert!(ev.iter().any(|e| matches!(e, sstv::live::Event::Call { call, picture: Some(1) } if call == "M0ABC")));
+    }
+
+    #[test]
+    fn a_lower_sideband_picture_is_the_upper_turned_over() {
+        let (u, _) = render_sstv(&png(64, 64), "r36", "M0ABC", false).unwrap();
+        let (l, _) = render_sstv(&png(64, 64), "r36", "M0ABC", true).unwrap();
+        assert_eq!(u.audio.len(), l.audio.len());
+        assert_eq!((l.low_hz, l.high_hz), (u.low_hz, u.high_hz));
+        // (the leader: 1900 Hz as 1500, by its zero crossings)
+        let f = |x: &[f32]| {
+            let ups: Vec<usize> = (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).collect();
+            (ups.len() - 1) as f64 * RATE as f64 / (ups[ups.len() - 1] - ups[0]) as f64
+        };
+        assert!((f(&u.audio[1_000..13_000]) - 1_900.0).abs() < 2.0);
+        assert!((f(&l.audio[1_000..13_000]) - 1_500.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn a_lower_sideband_picture_is_heard_on_the_lower_sideband_with_its_callsign() {
+        // On the air its tones are at the carrier + (3400 - f), the carrier 3400 Hz under the dial: an LSB receiver at the
+        // dial hears 3400 less that, f. Here: mixed with 3400 Hz, the sum filtered off (a windowed sinc, 2.9 kHz), to
+        // 12 kHz, as the page's receiver hears it.
+        let (r, pic) = render_sstv(&png(640, 480), "r36", "M0ABC", true).unwrap();
+        let k = 2.0 * std::f64::consts::PI * SSTV_MIRROR_HZ / RATE as f64;
+        let mixed: Vec<f32> = r.audio.iter().enumerate().map(|(i, &v)| v * (k * i as f64).cos() as f32).collect();
+        let taps: Vec<f32> = (0..255)
+            .map(|i| {
+                let n = i as f64 - 127.0;
+                let fc = 2_900.0 / RATE as f64;
+                let sinc = if n == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * n).sin() / (std::f64::consts::PI * n) };
+                (sinc * (0.54 - 0.46 * (2.0 * std::f64::consts::PI * i as f64 / 254.0).cos())) as f32
+            })
+            .collect();
+        let mut x = vec![0f32; 6_000];
+        for j in (0..mixed.len().saturating_sub(255)).step_by(4) {
+            x.push(taps.iter().zip(&mixed[j..j + 255]).map(|(a, b)| a * b).sum::<f32>());
+        }
+        x.extend(vec![0f32; 24_000]);
+        let mut l = sstv::live::Live::new(12_000.0);
+        let mut ev = Vec::new();
+        for c in x.chunks(960) {
+            l.push(c);
+            ev.extend(l.take_events());
+        }
+        let p = ev.iter().find_map(|e| if let sstv::live::Event::Picture(p) = e { Some(p) } else { None }).expect("a picture");
+        assert_eq!((p.mode.id, p.partial), ("r36", false));
+        assert!(p.status.offset.abs() < 3.0, "{}", p.status.offset);
+        let err = p.image.px.iter().zip(&pic.px).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>() / pic.px.len() as f64;
+        assert!(err < 8.0, "mean error {err}");
+        assert!(ev.iter().any(|e| matches!(e, sstv::live::Event::Call { call, picture: Some(1) } if call == "M0ABC")), "no ID");
+    }
+
+    #[test]
+    fn an_sstv_picture_is_refused_for_good_reasons() {
+        let render_sstv = |b: &[u8], m: &str, c: &str| render_sstv(b, m, c, false).map(|(_, p)| p);
+        assert!(render_sstv(&png(64, 64), "xx", "").unwrap_err().contains("no SSTV mode"));
+        assert!(render_sstv(&png(64, 64), "m1", "not a call").unwrap_err().contains("FSK ID"));
+        assert_eq!(render_sstv(&[], "m1", "").unwrap_err(), "no picture");
+        assert!(render_sstv(b"hello, world", "m1", "").unwrap_err().contains("not a picture"));
+        assert!(render_sstv(&vec![0u8; SSTV_MAX_BYTES + 1], "m1", "").unwrap_err().contains("too big"));
+        // (without a callsign: the picture alone, a narrow mode at its own size)
+        let pic = render_sstv(&png(100, 300), "mp73n", "").unwrap();
+        assert_eq!((pic.w, pic.h), (320, 256));
+    }
+
+    #[test]
+    fn a_pictures_orientation_and_transparency_are_kept() {
+        // (a transparent PNG: over black)
+        let img = image::RgbaImage::from_fn(4, 2, |x, _| image::Rgba([255, 255, 255, if x < 2 { 0 } else { 255 }]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let p = sstv_picture(&out.into_inner()).unwrap();
+        assert_eq!((p.w, p.h), (4, 2));
+        assert_eq!(&p.px[..12], &[0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_picture_prepared_at_the_modes_size_goes_as_it_is() {
+        // (the page sends a PNG cropped and sized to the mode: no crop or resize here, every pixel as sent; a busy
+        // pattern, which any resampling would change)
+        for (mode, w, h) in [("m1", 320u32, 256u32), ("r36", 320, 240), ("pd120", 640, 496)] {
+            let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7 + y) as u8, (y * 13) as u8, ((x ^ y) * 3) as u8]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            let (_, pic) = render_sstv(&out.into_inner(), mode, "", false).map_err(|e| e.to_string()).unwrap();
+            assert_eq!((pic.w, pic.h), (w as usize, h as usize), "{mode}");
+            assert!(pic.px == img.into_raw(), "{mode}: the picture changed");
+        }
+    }
+}

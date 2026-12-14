@@ -1,0 +1,205 @@
+# hl2trx: a transceiver for the Hermes-Lite 2
+
+A server that runs next to one or more Hermes-Lite 2 radios with the kiwi-offload TX gateware (`gateware/tx`), and a
+web client that runs in any current browser, on a desktop or a phone. The server is one file with the client built
+in.
+
+- **See the band:** the whole 0–38 MHz from the radio's full-band snapshots, and any number of panes (up to ten), each
+  zoomed on a band from a DDC, with its spectrum, waterfall or both, automatic or manual levels, the band plan along
+  the scale and where the radio may transmit.
+- **Listen:** receivers in USB, LSB, CW, AM, synchronous AM and FM, many at once, each with its passband shown and
+  dragged on the spectrum, its own EQ (parametric or graphic) and AGC, and a mixer (level, pan, mute, solo). Monitoring
+  layouts recall a set of panes, their receivers and the mix.
+- **Transmit:** SSB, AM, FM, CW and data, from the browser's microphone, through an EQ, leveller, compressor, clipper
+  and CESSB, with power, SWR, ALC, compressor and microphone meters, the tune carrier, two-tone test, and every
+  interlock (bands, power, SWR, temperature, time-out, the gateware's own watchdog).
+- **Key it your way:** a push-to-talk button (always in reach on a phone) or the space bar; a lock that latches it
+  for a set time, with a countdown, a tap to release; VOX with threshold, hang time, a pre-trigger lead (the first
+  syllable isn't clipped) and anti-VOX (the speaker's audio doesn't key it); CW from a key, the space bar or text.
+- **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW, RTTY and SSTV, decoded in the browser (WebAssembly),
+  each in its own window from the Decode menu; FT8/FT4 and WSPR sent on their schedules (WSPR with band hopping), CW and
+  RTTY typed as you go or from memories.
+- **SSTV:** the 35 analog modes (Robot, Scottie, Martin, PD, Wraase, Pasokon, B/W, FAX480, MMSSTV's narrow modes),
+  received by the header or from the sync pulses, the picture line by line, a callsign sent after it (FSK ID) attached
+  to it, and every picture kept on the server. A picture to send is made in the page at the mode's size: cropped to its
+  shape, with a template over it if one is chosen. Templates (text with variables for the callsigns, report, time,
+  frequency and the received picture's S/N, offset and clock error; boxes, ellipses, lines, pictures) are drawn in a
+  designer and kept on the server with their background pictures. Reply on a received picture gets the answer ready:
+  its callsign, an RSV report (readability and video from its S/N, strength from the S-meter while it came in) and the
+  Report template. It goes out on the receiver's sideband (LSB below 10 MHz), the callsign after it. The receiver and encoder are a step-by-step port of
+  [SSTV Next](https://github.com/hg0mv/SSTV-Next) (GPL-3.0) by hg0mv, tested sample for sample against it.
+- **Skim several bands at once:** FT8, FT4 and WSPR on each band chosen, decoded in the browser on several threads, with
+  a map, counts by band and mode, and a warning if decoding falls behind. It shares the receivers' DDCs where they cover
+  a band, takes narrow ones of its own where they're free, and gives those up when anything else needs one.
+- **Transcribe:** a receiver's speech written down as it's heard (Transcribe, beside Decode), muted or not, in a
+  window of its own, and what you transmit too if you like, each line marked RX or TX. Transcripts can be copied,
+  downloaded, or saved on the server, to find and read later (Transcripts…).
+- **PureSignal:** the amplifier's output measured from the radio's own feedback (spectrum, IMD), and corrected:
+  adaptive predistortion learnt from that feedback, with its AM/AM and AM/PM curves shown. On an HL2 into a dummy
+  load, a two-tone's third-order products fell from −32 to −59 dBc.
+- **VSWR sweep** (TX options): the antenna's SWR across whole bands, a chart for each. A steady tone of about 50 mW is
+  stepped across the band (31 frequencies, or 101), the filters set for it and an amplifier's PTT held off, keeping off
+  signals heard there first: about 3 seconds a band. Each chart marks the lowest and the highest SWR and where the band
+  is usable (3:1, or the limit you set), with the band plan along it; every point has its forward and reflected power.
+  Sweeps are kept, compared, and saved as pictures or CSV.
+- **ATU:** each radio's antenna tuner is set in the Radios window. Generic (the default) suits a tuner that tunes when
+  it senses RF: the tune carrier goes out until the SWR holds steady for 2 seconds at the maximum set (1.3:1) or under,
+  for at most the longest time set (6 seconds). I/O board tunes the I/O board's tuner, or an AH-4 on the ATU port
+  without one. None hides the button. After a tune the button shows the SWR it ended at, green for a match, red for none.
+  On a band change it can tune by itself: Instant (a second after the transmit band changes) or Pre-PTT (before the
+  first transmission on the new band, whatever starts it; a decoder's FT8, FT4 or WSPR then goes out late, or not at all).
+- **ACOM amplifiers** (600S, 700S, 1200S and others on the same protocol), on a serial port of the server computer,
+  set in the Radios window (with a test): the amplifier's band follows the transmit frequency, and transmitting waits
+  while it's in operate on another band. Its panel shows the state, band (green on the transmit band, red off it),
+  output, reflected power, SWR, drive and temperature as bars, with operate, standby and switching it on and off (on by
+  its remote power-on lines, DTR and RTS); auto power switches it on with the radio taken and off when it's let go.
+  While it transmits, its readings stand in for the radio's in the meters, the generic tuner and the TX history (the
+  radio's own SWR protection stays). Keying stays the radio's PTT output.
+- **The server computer at a glance:** its processor, memory, network, load and disk in the bottom bar, amber or red near
+  a limit, and graphs of each over 5 minutes, an hour or a day on hovering (Linux, macOS and Windows).
+- **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read
+  its RF while the HL2 tunes its IF, with its own output pins and a drive ceiling. The power meter and the drive can
+  be trimmed per band against a wattmeter (Radios → Power calibration).
+
+## Run it
+
+```sh
+./hl2trx                      # radios are found by discovery
+./hl2trx --radio 192.168.1.67 # or named (repeat for several); radios can also be added in Radios
+```
+
+The page opens in your browser (on a computer without a desktop, over SSH or as a service it doesn't: open
+http://127.0.0.1:8073 yourself). Choose a session (below). The first page click starts the audio (browsers need a
+gesture).
+
+Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
+receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
+page), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
+
+## Sessions
+
+Everything the page remembers (its layout, receivers, profiles, memories, voice keyer messages, recordings, ...) is
+kept on the server, in a saved session; the browser keeps nothing. When the page loads it lists the sessions: open
+one, or start a new one. Any browser that opens a session looks as it was left, and shares its radio: open yours on
+the laptop and it joins the radio the shack PC is using. Each session is someone's own: two people use two sessions
+(and two radios). The session open is in the page's address, so a reload carries on with it; Switch, in the status
+bar, goes back to the list.
+
+The first time a browser that kept settings itself opens the page, a new session can start from them (they then move
+to the server).
+
+## Settings
+
+Every setting is made in the page. The station's own are in the Radios window: each radio's name, receive only,
+clock reference, calibration, OC pins and filter board, power calibration, transverters and transmit limits (region,
+power, SWR, time-outs, temperatures, the antenna tuner); adding a radio by address (one discovery doesn't reach) and removing one; and
+the remote-access password.
+
+The server keeps them, with the sessions, in one SQLite database, `hl2trx.db` in the platform's data directory
+(`~/Library/Application Support/hl2trx` on macOS, `~/.local/share/hl2trx` on Linux, `%APPDATA%\hl2trx` on Windows). It
+isn't edited by hand. A `config.toml` from before is imported into a new database once, and renamed
+`config.toml.imported`.
+
+## Transcription
+
+Speech is recognised in the browser, by whisper.cpp in WebAssembly; no audio leaves your machines. The server fetches
+a speech model the first time it's used (about 60 MB for Base, the usual one) and keeps it in `whisper/` beside the
+database, so every page has it from then on and no internet is needed.
+
+It runs on up to four processor threads where the browser allows it, which takes a page opened at `localhost` or over
+HTTPS. At a plain `http://` address on the network it has one, and may fall behind long overs on a slow computer: a
+smaller model keeps up, or use TLS.
+
+## Remote access
+
+The server listens on localhost only unless told otherwise. For other computers, serve it over https too, and open
+`https://` and the server's address or name, with the port, there:
+
+```sh
+./hl2trx --https 0.0.0.0:8443
+```
+
+(`--listen 0.0.0.0:8073` is plain http, where browsers allow no microphone.) The certificate is the server's own,
+made on first use: the browser warns that it doesn't know it, once, and can be told to go on. For no warning (and for
+Safari, iPhones and iPads, which may not go on), install the server's certificate authority on that device, from
+`/ca.crt` on the same address, after comparing its fingerprint with the one the server prints on starting. It's kept in
+`tls/` beside the database: keep `ca.key` to yourself, since whoever has it can pass for any site to a device that
+trusts the authority.
+
+The page installs as an app, with its own window and icon: in Chrome or Edge, Install in the address bar's menu; on an
+iPhone or iPad, Share → Add to Home Screen; on Android, Add to home screen. Browsers offer it on `https://` (or
+localhost), not plain http.
+
+Localhost is always open: that is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`: a
+page reached through a proxy by another name counts as remote). Anyone else signs in with the password set in Radios → Remote access (from
+the server's own machine), or given with `--token` (or the `HL2TRX_TOKEN` environment variable).
+
+Without a password, remote clients may listen but never transmit. Signing in gives the browser a session cookie for
+30 days (until the server restarts, or the password changes); "Sign out" is in the status bar. Behind a reverse proxy
+every client counts as remote. Beyond your own network, use the internet link (below), a VPN, or a proxy with a
+certificate of its own (such as Caddy).
+
+### From the internet
+
+**Internet link**, under the list of sessions, gives the server a web address that works from anywhere: a Cloudflare
+quick tunnel, with no account and nothing to set up on the router. It's off until turned on there (or with `--tunnel`),
+and stays as it was left when the server restarts. The link is shown there and on the server's own output; it's a new
+one each time the link or the server starts.
+
+- It needs the remote-access password, and through it nothing is given without signing in, listening included. After
+  five wrong passwords an address can't sign in for five minutes. Choose a good one: whoever has it can transmit.
+- Turned off from a page that came through the link, it cuts that page off (it asks first), and it can be turned on
+  again only from the server's own computer or network.
+- The first time, the server downloads Cloudflare's program, cloudflared (20 to 55 MB, from its releases on GitHub,
+  checked against the SHA-256 in this build), and keeps it in `tunnel/` beside the database. On a computer that can't
+  download it, put `cloudflared` beside the server.
+- The traffic goes through Cloudflare, under its terms; its free tunnels come with no promise of staying up.
+
+### Who's connected
+
+Each session in the list shows who is on it now, by address and browser. **Access log**, at the top of that list, has the
+visits of the last 90 days (a row a visit, not a request), sign-ins and wrong passwords included, to pages with full
+access. From there an address can be blocked: it's disconnected at once (a transmission of its ends) and gets nothing
+from the server until it's unblocked. This computer and private networks can't be blocked, nor can the address you're
+connected from. Five wrong passwords block an address from signing in for five minutes; pages already signed in there
+carry on. An IPv6 address counts as its whole /64 network. The CAT, TCI and HPSDR ports have no sign-in and aren't
+covered.
+
+## Programs: CAT and TCI
+
+Programs on the server's machine control the radio through a browser: the one with **CAT** on in the status bar (the
+latest turned on serves). Its VFOs, mode and transmitter are theirs to change, with the browser's microphone (or a
+virtual audio cable) as the transmit audio.
+
+- **CAT:** rigctld (Hamlib "NET rigctl", `localhost:4532`) for WSJT-X, fldigi and loggers, and the Kenwood TS-2000
+  dialect (`localhost:4533`). The ports listen only while a browser serves CAT: with CAT off in every browser they
+  close and the programs on them are disconnected. A page reloading keeps them open for 10 s.
+- **TCI** (`ws://localhost:40001`): CAT with the receiver's audio, and the program's own audio when it transmits, for
+  JTDX, MSHV, SDC, CW Skimmer and loggers. Also I/Q at 48, 96, 192 or 384 kHz round the DDS, from a receiver of the
+  program's own on the serving browser's radio: it shares a DDC when within one's span, or takes one; the DDC cells
+  in the status bar show TCI's in violet. The **TCI** button switches the port on or off for every browser (off
+  disconnects the programs); signed-in operators only.
+
+`--cat`, `--cat-kenwood` and `--tci` set the addresses, or `off`.
+
+## Build
+
+Needs Rust (stable) and Node 20 or later.
+
+```sh
+cd web && npm ci && npm run build      # the client, built into the server next
+cd ../server && cargo build --release  # target/release/hl2trx
+```
+
+Tests: `cargo test --workspace` in `server`, `npx vitest run` in `web`.
+
+## Packages
+
+`package/package.sh` builds the release archives into `package/out`:
+
+```sh
+package/package.sh macos            # macOS universal (arm64 + x86_64), on a Mac
+package/package.sh linux windows    # Linux x86_64 and arm64, Windows x86_64, in Docker on an x86_64 Linux host
+```
+
+From a Mac the Linux and Windows builds run over SSH on `BUILD_HOST` (the source is copied there).

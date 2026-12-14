@@ -1,0 +1,10 @@
+[package]
+name = "rtty"
+description = "RTTY: the encoder (Baudot with US TTY figures, asynchronous framing, a shaped continuous-phase FSK waveform fed as text arrives; the server's) and the receiver (rx; built to WebAssembly for the browser by rttywasm)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

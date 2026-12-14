@@ -1,0 +1,5805 @@
+[
+ {
+  "name": "gen: both standard, default RRR",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -12
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -12
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -12",
+    "tx3": "K1ABC W9XYZ R-12",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9564-9735"
+ },
+ {
+  "name": "gen: RR73 option",
+  "settings": {
+   "sendRR73": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -12
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -12
+  },
+  "expect": {
+   "sendRR73": true,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -12",
+    "tx3": "K1ABC W9XYZ R-12",
+    "tx4": "K1ABC W9XYZ RR73",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9693"
+ },
+ {
+  "name": "gen: FT4 forces RR73",
+  "settings": {
+   "mode": "FT4"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": 3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": 3
+  },
+  "expect": {
+   "sendRR73": true,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ +03",
+    "tx3": "K1ABC W9XYZ R+03",
+    "tx4": "K1ABC W9XYZ RR73",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:10929 (on_actionFT4_triggered m_send_RR73=true)"
+ },
+ {
+  "name": "gen: report formatting positive single digit",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": 5
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": 5
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ +05",
+    "tx3": "K1ABC W9XYZ R+05",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9628"
+ },
+ {
+  "name": "gen: report formatting zero",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": 0
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": 0
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ +00",
+    "tx3": "K1ABC W9XYZ R+00",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9628"
+ },
+ {
+  "name": "gen: report formatting -5",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -5
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -5
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -05",
+    "tx3": "K1ABC W9XYZ R-05",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9628"
+ },
+ {
+  "name": "gen: DX nonstandard (prefix) -> his call hashed in Tx1-3, mine hashed in Tx4-5",
+  "settings": {},
+  "state": {
+   "dxCall": "PJ4/K1ABC",
+   "rpt": -12
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -12
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "<PJ4/K1ABC> W9XYZ EN37",
+    "tx2": "<PJ4/K1ABC> W9XYZ -12",
+    "tx3": "<PJ4/K1ABC> W9XYZ R-12",
+    "tx4": "PJ4/K1ABC <W9XYZ> RRR",
+    "tx5": "PJ4/K1ABC <W9XYZ> 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9600-9650,9694-9706"
+ },
+ {
+  "name": "gen: my call nonstandard -> Tx1 has no grid, Tx2/3 hash my call, Tx4/5 hash his call, CQ without grid",
+  "settings": {},
+  "state": {
+   "myCall": "PJ4/W9XYZ",
+   "dxCall": "K1ABC",
+   "rpt": -12
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -12
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "<K1ABC> PJ4/W9XYZ",
+    "tx2": "K1ABC <PJ4/W9XYZ> -12",
+    "tx3": "K1ABC <PJ4/W9XYZ> R-12",
+    "tx4": "<K1ABC> PJ4/W9XYZ RRR",
+    "tx5": "<K1ABC> PJ4/W9XYZ 73",
+    "tx6": "CQ PJ4/W9XYZ"
+   }
+  },
+  "source": "mainwindow.cpp:9602-9645,9466-9495"
+ },
+ {
+  "name": "gen: /P and /R calls are 'standard' (stdCall) and sent in full, no hashing",
+  "settings": {},
+  "state": {
+   "myCall": "W9XYZ/P",
+   "dxCall": "K1ABC/R",
+   "rpt": 3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": 3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC/R W9XYZ/P EN37",
+    "tx2": "K1ABC/R W9XYZ/P +03",
+    "tx3": "K1ABC/R W9XYZ/P R+03",
+    "tx4": "K1ABC/R W9XYZ/P RRR",
+    "tx5": "K1ABC/R W9XYZ/P 73",
+    "tx6": "CQ W9XYZ/P EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9541-9552,9592"
+ },
+ {
+  "name": "gen: both calls nonstandard (unsupported by 77-bit; WSJT-X still builds these strings)",
+  "settings": {},
+  "state": {
+   "myCall": "PJ4/W9XYZ",
+   "dxCall": "VP2E/K1ABC",
+   "rpt": -1
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -1
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "<VP2E/K1ABC> PJ4/W9XYZ EN37",
+    "tx2": "<VP2E/K1ABC> PJ4/W9XYZ -01",
+    "tx3": "<VP2E/K1ABC> PJ4/W9XYZ R-01",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ PJ4/W9XYZ"
+   }
+  },
+  "source": "mainwindow.cpp:9600-9650",
+  "note": "The packer cannot encode two nonstandard calls; these become free text or fail. A port may refuse instead."
+ },
+ {
+  "name": "gen: 6-char my grid -> Tx1 and CQ use first 4 chars",
+  "settings": {},
+  "state": {
+   "myGrid": "EN37AB",
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -03",
+    "tx3": "K1ABC W9XYZ R-03",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9580,9491"
+ },
+ {
+  "name": "gen: empty DX call clears Tx1-Tx4, keeps Tx5 when not unconditional, Tx6 regenerated",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3,
+   "tx5": "K1ABC W9XYZ TNX 73 GL"
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "dxCall": "",
+   "rpt": 0,
+   "unconditional": false
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "",
+    "tx2": "",
+    "tx3": "",
+    "tx4": "",
+    "tx5": "K1ABC W9XYZ TNX 73 GL",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9567-9577"
+ },
+ {
+  "name": "gen: empty DX call with unconditional=true also clears Tx5",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "dxCall": "",
+   "rpt": 0,
+   "unconditional": true
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "",
+    "tx2": "",
+    "tx3": "",
+    "tx4": "",
+    "tx5": "",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9574"
+ },
+ {
+  "name": "gen: Tx5 kept (user-edited) while base call unchanged",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3,
+   "lastCallsign": "K1ABC",
+   "tx5": "TNX 73 GL"
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -9
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -09",
+    "tx3": "K1ABC W9XYZ R-09",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "TNX 73 GL",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9717-9721"
+ },
+ {
+  "name": "gen: Tx5 regenerated when base call changes",
+  "settings": {},
+  "state": {
+   "dxCall": "G4ABC",
+   "rpt": -3,
+   "lastCallsign": "K1ABC",
+   "tx5": "TNX 73 GL"
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -9
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "G4ABC W9XYZ EN37",
+    "tx2": "G4ABC W9XYZ -09",
+    "tx3": "G4ABC W9XYZ R-09",
+    "tx4": "G4ABC W9XYZ RRR",
+    "tx5": "G4ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9717-9721"
+ },
+ {
+  "name": "gen: CQ modifier typed into Tx6 (m_CQtype 'CQ DX') persists into generated CQ",
+  "settings": {},
+  "state": {
+   "dxCall": "",
+   "cqType": "CQ DX"
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": 0
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "",
+    "tx2": "",
+    "tx3": "",
+    "tx4": "",
+    "tx5": "",
+    "tx6": "CQ DX W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:10074-10085,9490"
+ },
+ {
+  "name": "gen: NA VHF contest exchange is the grid; Tx1 disabled",
+  "settings": {
+   "specOp": "NA_VHF"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ EN37",
+    "tx3": "K1ABC W9XYZ R EN37",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ TEST W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9636-9655,9506-9524,8239-8249"
+ },
+ {
+  "name": "gen: ARRL Field Day exchange",
+  "settings": {
+   "specOp": "FIELD_DAY",
+   "fdExchange": "1A EMA"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ 1A EMA",
+    "tx3": "K1ABC W9XYZ R 1A EMA",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ FD W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9640,9653-9654"
+ },
+ {
+  "name": "gen: RTTY Roundup exchange (RST from report + state)",
+  "settings": {
+   "specOp": "RTTY",
+   "rttyExchange": "MA"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ 559 MA",
+    "tx3": "K1ABC W9XYZ R 559 MA",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ RU W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9631-9652"
+ },
+ {
+  "name": "gen: EU VHF contest: both calls hashed, RS+serial+6-char grid",
+  "settings": {
+   "specOp": "EU_VHF",
+   "serial": 1,
+   "myGrid6": "EN37AB"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "<K1ABC> <W9XYZ> 550001 EN37AB",
+    "tx3": "<K1ABC> <W9XYZ> R 550001 EN37AB",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ TEST W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9647-9652"
+ },
+ {
+  "name": "gen: WW Digi CQ 'CQ WW'",
+  "settings": {
+   "specOp": "WW_DIGI"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgs",
+   "rpt": -3
+  },
+  "expect": {
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ EN37",
+    "tx3": "K1ABC W9XYZ R EN37",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ WW W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9503-9527"
+ },
+ {
+  "name": "tx4 toggle: RRR -> RR73",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "toggleTx4"
+  },
+  "expect": {
+   "sendRR73": true,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -03",
+    "tx3": "K1ABC W9XYZ R-03",
+    "tx4": "K1ABC W9XYZ RR73",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8711-8719"
+ },
+ {
+  "name": "tx4 toggle twice: back to RRR",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "toggleTx4",
+   "times": 2
+  },
+  "expect": {
+   "sendRR73": false,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -03",
+    "tx3": "K1ABC W9XYZ R-03",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8711-8719"
+ },
+ {
+  "name": "tx4 toggle: compound my call not on short list (K1ABC/R) can never select RR73 in FT8",
+  "settings": {},
+  "state": {
+   "myCall": "W9XYZ/R",
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "toggleTx4"
+  },
+  "expect": {
+   "sendRR73": false,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ/R EN37",
+    "tx2": "K1ABC W9XYZ/R -03",
+    "tx3": "K1ABC W9XYZ/R R-03",
+    "tx4": "K1ABC W9XYZ/R RRR",
+    "tx5": "K1ABC W9XYZ/R 73",
+    "tx6": "CQ W9XYZ/R EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8714-8716,12943-12952"
+ },
+ {
+  "name": "tx4 toggle: FT4 always RR73",
+  "settings": {
+   "mode": "FT4"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "rpt": -3
+  },
+  "input": {
+   "kind": "toggleTx4"
+  },
+  "expect": {
+   "sendRR73": true,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -03",
+    "tx3": "K1ABC W9XYZ R-03",
+    "tx4": "K1ABC W9XYZ RR73",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8717"
+ },
+ {
+  "name": "dblclick CQ in odd period: Tx1, REPLYING, Tx even/1st on, Tx+Rx freq to decode, Tx enabled",
+  "settings": {},
+  "state": {
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "rpt": "-07",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -07",
+    "tx3": "K1ABC W9XYZ R-07",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8831,8963-8967,9023-9041,9363-9374,9375-9451"
+ },
+ {
+  "name": "dblclick CQ in even period: Tx odd/2nd",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123030",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:8963-8967"
+ },
+ {
+  "name": "dblclick CQ with Tx1 skipped (disabled): Tx2, REPORT",
+  "settings": {
+   "tx1Enabled": false
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -07",
+    "tx3": "K1ABC W9XYZ R-07",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9363-9374,8677-8684"
+ },
+ {
+  "name": "dblclick CQ with Hold Tx Freq: Tx freq unchanged, Rx freq follows",
+  "settings": {
+   "holdTxFreq": true
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9023-9041,9378-9380"
+ },
+ {
+  "name": "dblclick CQ with Hold Tx Freq + Shift: Tx freq moves, Rx freq unchanged",
+  "settings": {
+   "holdTxFreq": true
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   },
+   "modifiers": [
+    "shift"
+   ]
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9023-9041,9378-9380"
+ },
+ {
+  "name": "dblclick CQ with Hold Tx Freq + Ctrl: both move",
+  "settings": {
+   "holdTxFreq": true
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   },
+   "modifiers": [
+    "ctrl"
+   ]
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9023-9041,9378-9380"
+ },
+ {
+  "name": "dblclick CQ with Alt: everything set up but Tx left/turned off",
+  "settings": {},
+  "state": {
+   "txEnabled": true
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   },
+   "modifiers": [
+    "alt"
+   ]
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:8889-8893"
+ },
+ {
+  "name": "dblclick CQ with 'Double-click on call sets Tx enable' off",
+  "settings": {
+   "quickCall": false
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9450"
+ },
+ {
+  "name": "dblclick directed CQ (CQ DX): treated exactly like CQ, no directed-CQ check",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ DX K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9023-9024,decodedtext.cpp:24-31"
+ },
+ {
+  "name": "dblclick directed CQ (CQ NA)",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123045",
+    "snr": -11,
+    "dt": 0.1,
+    "freq": 800,
+    "message": "CQ NA K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 800,
+   "rxFreq": 800,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9023-9024"
+ },
+ {
+  "name": "dblclick CQ POTA (4-letter modifier)",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123045",
+    "snr": 2,
+    "dt": 0.1,
+    "freq": 900,
+    "message": "CQ POTA K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 900,
+   "rxFreq": 900,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "decodedtext.cpp:24-31"
+ },
+ {
+  "name": "dblclick CQ without grid",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123045",
+    "snr": -3,
+    "dt": 0.1,
+    "freq": 900,
+    "message": "CQ K1ABC",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 900,
+   "rxFreq": 900,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9363-9374"
+ },
+ {
+  "name": "dblclick reply to my CQ with grid: Tx2, REPORT; Tx freq stays (message is to me)",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -09",
+    "tx3": "K1ABC W9XYZ R-09",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9107-9137,9027-9031"
+ },
+ {
+  "name": "dblclick reply to my CQ with report: Tx3, ROGER_REPORT",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC -15",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "rptRcvd": "-15"
+  },
+  "source": "mainwindow.cpp:9262-9288"
+ },
+ {
+  "name": "dblclick reply to my CQ with R+report: Tx4, ROGERS",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC R-15",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "rptRcvd": "-15"
+  },
+  "source": "mainwindow.cpp:9265-9269"
+ },
+ {
+  "name": "dblclick RR73 to me while CALLING: Tx5, progress stays CALLING",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC RR73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "CALLING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9172-9249"
+ },
+ {
+  "name": "dblclick RRR to me while CALLING: Tx5",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC RRR",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "CALLING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9172-9249"
+ },
+ {
+  "name": "dblclick the final 73 of my own QSO: ignored (but Tx parity already changed, double-click flag left set)",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txFirst": false
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC 73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "doubleClickedFlag": true
+  },
+  "source": "mainwindow.cpp:8976-8981,8963-8967"
+ },
+ {
+  "name": "dblclick a station answering someone else with report: call the sender (Tx1), grid cleared",
+  "settings": {},
+  "state": {
+   "dxCall": "G7XYZ",
+   "dxGrid": "IO91"
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -5,
+    "dt": 0.1,
+    "freq": 1900,
+    "message": "G4ABC K1ABC -05",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1900,
+   "rxFreq": 1900,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9363-9374,9402-9413"
+ },
+ {
+  "name": "dblclick a station answering someone else with grid: call the sender, grid taken",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -5,
+    "dt": 0.1,
+    "freq": 1900,
+    "message": "G4ABC K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1900,
+   "rxFreq": 1900,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9363-9374,9414-9416"
+ },
+ {
+  "name": "dblclick someone else's 73: tail-end the sender",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -5,
+    "dt": 0.1,
+    "freq": 1900,
+    "message": "G4ABC K1ABC 73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1900,
+   "rxFreq": 1900,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9363-9374"
+ },
+ {
+  "name": "dblclick a call to me from a different station mid-QSO: switch partner, act on its report",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123030",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1650,
+    "message": "W9XYZ G4ABC -10",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1650,
+   "dxCall": "G4ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9107-9110,9262-9288,9402-9413"
+ },
+ {
+  "name": "dblclick a decode whose sender is my own base call: refused",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -5,
+    "dt": 0.1,
+    "freq": 1900,
+    "message": "CQ W9XYZ EN37",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:8976-8977"
+ },
+ {
+  "name": "dblclick hashed-call CQ (type 4): Tx1 hashes his call",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -5,
+    "dt": 0.1,
+    "freq": 1900,
+    "message": "CQ PJ4/K1ABC",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1900,
+   "rxFreq": 1900,
+   "dxCall": "PJ4/K1ABC",
+   "dxGrid": "",
+   "txMessages": {
+    "tx1": "<PJ4/K1ABC> W9XYZ EN37",
+    "tx2": "<PJ4/K1ABC> W9XYZ -05",
+    "tx3": "<PJ4/K1ABC> W9XYZ R-05",
+    "tx4": "PJ4/K1ABC <W9XYZ> RRR",
+    "tx5": "PJ4/K1ABC <W9XYZ> 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9363-9374,9600-9650"
+ },
+ {
+  "name": "dblclick type-4 reply to my CQ '<W9XYZ> PJ4/K1ABC': Tx2",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1100,
+    "message": "<W9XYZ> PJ4/K1ABC",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1100,
+   "dxCall": "PJ4/K1ABC",
+   "dxGrid": "",
+   "txMessages": {
+    "tx1": "<PJ4/K1ABC> W9XYZ EN37",
+    "tx2": "<PJ4/K1ABC> W9XYZ -07",
+    "tx3": "<PJ4/K1ABC> W9XYZ R-07",
+    "tx4": "PJ4/K1ABC <W9XYZ> RRR",
+    "tx5": "PJ4/K1ABC <W9XYZ> 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9315-9338"
+ },
+ {
+  "name": "dblclick CQ when my call is nonstandard: Tx1 = '<HIS> MYCALL' (no grid)",
+  "settings": {},
+  "state": {
+   "myCall": "PJ4/W9XYZ"
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "<K1ABC> PJ4/W9XYZ",
+    "tx2": "K1ABC <PJ4/W9XYZ> -07",
+    "tx3": "K1ABC <PJ4/W9XYZ> R-07",
+    "tx4": "<K1ABC> PJ4/W9XYZ RRR",
+    "tx5": "<K1ABC> PJ4/W9XYZ 73",
+    "tx6": "CQ PJ4/W9XYZ"
+   }
+  },
+  "source": "mainwindow.cpp:9602-9645"
+ },
+ {
+  "name": "dblclick CQ from /P station",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC/P FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC/P",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC/P W9XYZ EN37",
+    "tx2": "K1ABC/P W9XYZ -07",
+    "tx3": "K1ABC/P W9XYZ R-07",
+    "tx4": "K1ABC/P W9XYZ RRR",
+    "tx5": "K1ABC/P W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8983-8990"
+ },
+ {
+  "name": "dblclick 2-word call to me 'W9XYZ K1ABC' (no grid): Tx2",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1100,
+    "message": "W9XYZ K1ABC",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1100,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9315-9338"
+ },
+ {
+  "name": "dblclick free-text 73 message: Tx5, SIGNOFF",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1100,
+    "message": "TNX BOB 73 GL",
+    "isStandard": false,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1100,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9359-9362"
+ },
+ {
+  "name": "dblclick free text without 73: ignored (parity still changes)",
+  "settings": {},
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1100,
+    "message": "HELLO WORLD",
+    "isStandard": false,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:9003-9009"
+ },
+ {
+  "name": "dblclick while Tx even/1st is frozen to odd and the station is odd too: refused",
+  "settings": {
+   "txFirstFrozen": false
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "trace": "refused"
+  },
+  "source": "mainwindow.cpp:8879-8887"
+ },
+ {
+  "name": "FT4 parity: decode at :07 -> Tx even/1st",
+  "settings": {
+   "mode": "FT4"
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123007",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "+"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:8963-8964,5398-5404"
+ },
+ {
+  "name": "FT4 parity: decode at :15 -> Tx odd/2nd",
+  "settings": {
+   "mode": "FT4"
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "+"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:8963-8964"
+ },
+ {
+  "name": "FT4 parity: decode at :52 -> Tx even/1st",
+  "settings": {
+   "mode": "FT4"
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123052",
+    "snr": -7,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "+"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1234,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:8963-8964"
+ },
+ {
+  "name": "dblclick my own echoed Tx line with Ctrl: Rx and Tx freq to it, nothing else",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "ntx": 2,
+   "qsoProgress": "REPORT"
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123030",
+    "snr": 0,
+    "dt": 0.1,
+    "freq": 1600,
+    "message": "K1ABC W9XYZ -12",
+    "isStandard": true,
+    "modeChar": "~",
+    "isTxLine": true
+   },
+   "modifiers": [
+    "ctrl"
+   ]
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1600,
+   "rxFreq": 1600,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:8938-8946"
+ },
+ {
+  "name": "dblclick report to me sets the received report",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC -15",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "rptRcvd": "-15",
+   "rpt": "-09"
+  },
+  "source": "mainwindow.cpp:9420-9424,decodedtext.cpp:185-226"
+ },
+ {
+  "name": "answering CQ: DX replies with report -> Tx3 R+report; Rx freq follows, Tx freq kept",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC -12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "rpt": "-12",
+   "rptRcvd": "-12",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -12",
+    "tx3": "K1ABC W9XYZ R-12",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:7434,7540-7559,9262-9288"
+ },
+ {
+  "name": "answering CQ: DX replies with R+report (skipped report) -> Tx4",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC R-12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9250-9261"
+ },
+ {
+  "name": "answering CQ: after my R+report DX sends RR73 -> Tx5 73, SIGNOFF",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC RR73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9172-9249"
+ },
+ {
+  "name": "answering CQ: after my R+report DX sends RRR -> Tx5",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC RRR",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9172-9249"
+ },
+ {
+  "name": "answering CQ: after my R+report DX sends plain 73 -> no change, Tx3 repeats (quirk)",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC 73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9172-9175,9262-9288"
+ },
+ {
+  "name": "answering CQ: DX repeats report (missed my R) -> Tx3 again",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -14,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC -14",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "rpt": "-14",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -14",
+    "tx3": "K1ABC W9XYZ R-14",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9262-9288"
+ },
+ {
+  "name": "answering CQ: DX answers another station within 50 Hz of my Tx freq -> Halt Tx",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1530,
+    "message": "G4ABC K1ABC -05",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "halted": true
+  },
+  "source": "mainwindow.cpp:7533-7541,12291"
+ },
+ {
+  "name": "answering CQ: DX answers another station far from my Tx freq -> keep calling",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1800,
+    "message": "G4ABC K1ABC -05",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "halted": false
+  },
+  "source": "mainwindow.cpp:7533-7541"
+ },
+ {
+  "name": "answering CQ with Tx1 skipped (sending Tx2): DX answers another station on my Tx freq -> Halt Tx",
+  "settings": {
+   "tx1Enabled": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1510,
+    "message": "G4ABC K1ABC -05",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "halted": true
+  },
+  "source": "mainwindow.cpp:7534"
+ },
+ {
+  "name": "answering CQ: DX calls CQ again -> ignored, keep calling",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "CQ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7540-7559"
+ },
+ {
+  "name": "answering CQ: another station calls me mid-QSO -> ignored",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1600,
+    "message": "W9XYZ G4ABC -15",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7546-7548"
+ },
+ {
+  "name": "CQ side: caller sends R+report after my report -> Tx4",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "txFirst": false,
+   "rpt": -9,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC R-10",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -10",
+    "tx3": "K1ABC W9XYZ R-10",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9250-9261"
+ },
+ {
+  "name": "CQ side: caller repeats grid (missed my report) -> Tx2 again",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "rpt": -9,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9111-9137"
+ },
+ {
+  "name": "CQ side: caller sends plain report (no R) -> Tx3",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "rpt": -9,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC -10",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9262-9288"
+ },
+ {
+  "name": "RRR sent (ROGERS), caller sends 73 -> log prompt (defaults: dialog), Tx6, auto off",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC 73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "logPrompt": "dialog",
+   "logCount": 1
+  },
+  "source": "mainwindow.cpp:9216-9233,10530-10540,logqso.cpp:352-363"
+ },
+ {
+  "name": "RRR sent, caller sends 73, prompt and autolog both off -> no log, auto off",
+  "settings": {
+   "promptToLog": false,
+   "autoLog": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC 73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "logPrompt": null,
+   "logCount": 0
+  },
+  "source": "mainwindow.cpp:9216-9233,10518-10528"
+ },
+ {
+  "name": "RRR sent, caller's RR73 crosses -> Tx5",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC RR73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9210-9215"
+ },
+ {
+  "name": "empty DX call, not calling CQ: any station calling me is accepted (contains('') quirk)",
+  "settings": {},
+  "state": {
+   "dxCall": "",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "callingCQ": false
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -15,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ G4ABC -15",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "G4ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:7546-7548,9107-9110"
+ },
+ {
+  "name": "calling CQ with 'CQ: None': reply is not answered automatically",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:7540-7559,7020-7032"
+ },
+ {
+  "name": "calling CQ with 'CQ: First' (Call 1st): first reply answered with Tx2",
+  "settings": {
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -09",
+    "tx3": "K1ABC W9XYZ R-09",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:7020-7032"
+ },
+ {
+  "name": "calling CQ with 'CQ: First': only the first of several callers in a period is taken",
+  "settings": {
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   },
+   "moreDecodes": [
+    {
+     "utc": "123015",
+     "snr": 3,
+     "dt": 0.1,
+     "freq": 1900,
+     "message": "W9XYZ G4ABC IO91",
+     "isStandard": true,
+     "modeChar": "~"
+    }
+   ]
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7022-7029"
+ },
+ {
+  "name": "calling CQ with 'CQ: First': caller who sends a report gets Tx3",
+  "settings": {
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC -15",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:7020-7032,9262-9288"
+ },
+ {
+  "name": "calling CQ with 'CQ: First' but Tx disabled: nothing",
+  "settings": {
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": false,
+   "callingCQ": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:7020-7021"
+ },
+ {
+  "name": "Wait & Reply: Tx off after my RR73, DX repeats R+report -> Tx re-enabled with Tx4",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC R-10",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:6433-6447"
+ },
+ {
+  "name": "Wait & Reply disabled: DX repeat is ignored while Tx is off",
+  "settings": {
+   "waitFeatures": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC R-10",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:6433-6436"
+ },
+ {
+  "name": "Wait & Reply never fires on RR73/73",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC RR73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:6435"
+ },
+ {
+  "name": "free-text 73 at my Rx freq after my R+report -> Tx5",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 1240,
+    "message": "TNX BOB 73 GL",
+    "isStandard": false,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1240,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7505-7512,7549-7551,9359-9362"
+ },
+ {
+  "name": "free-text 73 far from Rx/Tx freq -> ignored",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 2200,
+    "message": "TNX BOB 73 GL",
+    "isStandard": false,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7503-7504"
+ },
+ {
+  "name": "multi-stream 'MYCALL RR73; NEXT <DX> rpt' from my DX -> QSO complete, log prompt, Tx6",
+  "settings": {},
+  "state": {
+   "dxCall": "KH1DX",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "lastCallsign": "KH1DX"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -10,
+    "dt": 0.1,
+    "freq": 700,
+    "message": "W9XYZ RR73; G4ABC <KH1DX> -10",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": false,
+   "txFirst": true,
+   "txFreq": 700,
+   "rxFreq": 700,
+   "dxCall": "KH1DX",
+   "dxGrid": "",
+   "logPrompt": "dialog",
+   "logCount": 1
+  },
+  "source": "mainwindow.cpp:7548,9295-9306"
+ },
+ {
+  "name": "hashed DX: reply 'W9XYZ <PJ4/K1ABC> -12' -> Tx3 with hashed DX call",
+  "settings": {},
+  "state": {
+   "dxCall": "PJ4/K1ABC",
+   "dxGrid": "",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ <PJ4/K1ABC> -12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "PJ4/K1ABC",
+   "dxGrid": "",
+   "txMessages": {
+    "tx1": "<PJ4/K1ABC> W9XYZ EN37",
+    "tx2": "<PJ4/K1ABC> W9XYZ -12",
+    "tx3": "<PJ4/K1ABC> W9XYZ R-12",
+    "tx4": "PJ4/K1ABC <W9XYZ> RRR",
+    "tx5": "PJ4/K1ABC <W9XYZ> 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:7546-7548,9262-9288"
+ },
+ {
+  "name": "unresolved hash 'W9XYZ <...> -12' is not auto-sequenced",
+  "settings": {},
+  "state": {
+   "dxCall": "PJ4/K1ABC",
+   "dxGrid": "",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ <...> -12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "PJ4/K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:7502,decodedtext.cpp:24-46"
+ },
+ {
+  "name": "my call nonstandard: reply '<PJ4/W9XYZ> K1ABC -12' -> Tx3",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC",
+   "myCall": "PJ4/W9XYZ"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "<PJ4/W9XYZ> K1ABC -12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "<K1ABC> PJ4/W9XYZ",
+    "tx2": "K1ABC <PJ4/W9XYZ> -12",
+    "tx3": "K1ABC <PJ4/W9XYZ> R-12",
+    "tx4": "<K1ABC> PJ4/W9XYZ RRR",
+    "tx5": "<K1ABC> PJ4/W9XYZ 73",
+    "tx6": "CQ PJ4/W9XYZ"
+   }
+  },
+  "source": "mainwindow.cpp:7546-7548,9087-9093"
+ },
+ {
+  "name": "FT4: DX replies with report -> Tx3 (same rules)",
+  "settings": {
+   "mode": "FT4"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123022",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC -12",
+    "isStandard": true,
+    "modeChar": "+"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9447"
+ },
+ {
+  "name": "auto-seq after my 73 was sent (sentFirst73 set) -> ignored",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "SIGNOFF",
+   "ntx": 5,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC",
+   "sentFirst73": true
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC RR73",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7545"
+ },
+ {
+  "name": "decode processed while transmitting (late decode) -> message regenerated mid-transmission",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC",
+   "transmitting": true
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC -12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1234,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "restart": true
+  },
+  "source": "mainwindow.cpp:9446,7890-7893"
+ },
+ {
+  "name": "Auto Seq off: reply to me is not sequenced",
+  "settings": {
+   "autoSeq": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "rpt": -7,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123030",
+    "snr": -12,
+    "dt": 0.1,
+    "freq": 1234,
+    "message": "W9XYZ K1ABC -12",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:7542-7543"
+ },
+ {
+  "name": "Tx start sending RR73: first 73 -> log (dialog), Tx disabled, Tx6/CALLING",
+  "settings": {
+   "sendRR73": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "lastMessageSent": "",
+   "currentMessage": "K1ABC W9XYZ -09",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "logPrompt": "dialog",
+   "callingCQ": false,
+   "logCount": 1,
+   "trace": "tx:K1ABC W9XYZ RR73"
+  },
+  "source": "mainwindow.cpp:8099-8141"
+ },
+ {
+  "name": "Tx start sending RRR: not a 73, Tx stays on",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ -09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "logPrompt": null,
+   "logCount": 0,
+   "trace": "tx:K1ABC W9XYZ RRR"
+  },
+  "source": "mainwindow.cpp:8099-8127"
+ },
+ {
+  "name": "Tx start sending 73 after RR73 received -> log, Tx off, Tx6",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "SIGNOFF",
+   "ntx": 5,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ R-09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "logPrompt": "dialog",
+   "logCount": 1,
+   "trace": "tx:K1ABC W9XYZ 73"
+  },
+  "source": "mainwindow.cpp:8099-8141"
+ },
+ {
+  "name": "Tx start sending 73 with Auto Seq off and 'Disable Tx after sending 73' off -> Tx stays on, Tx5 repeats",
+  "settings": {
+   "autoSeq": false,
+   "disableTxOn73": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "SIGNOFF",
+   "ntx": 5,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ R-09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "logPrompt": "dialog",
+   "logCount": 1,
+   "trace": "tx:K1ABC W9XYZ 73"
+  },
+  "source": "mainwindow.cpp:8125-8141"
+ },
+ {
+  "name": "Tx start sending 73 with Auto Seq off, 'Disable Tx after 73' on -> Tx off, Tx5 stays selected",
+  "settings": {
+   "autoSeq": false,
+   "disableTxOn73": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "SIGNOFF",
+   "ntx": 5,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ R-09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "logPrompt": "dialog",
+   "logCount": 1,
+   "trace": "tx:K1ABC W9XYZ 73"
+  },
+  "source": "mainwindow.cpp:8125-8141"
+ },
+ {
+  "name": "Tx start sending a 73 from CALLING state (free text) -> no log, Tx off",
+  "settings": {},
+  "state": {
+   "dxCall": "",
+   "qsoProgress": "CALLING",
+   "ntx": 5,
+   "txEnabled": true,
+   "tx5": "TNX 73 GL",
+   "currentMessage": "CQ W9XYZ EN37"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "logPrompt": null,
+   "logCount": 0,
+   "trace": "tx:TNX 73 GL"
+  },
+  "source": "mainwindow.cpp:8108-8124"
+ },
+ {
+  "name": "Tx start sending RR73 again (previous Tx was the same RR73) -> no second log prompt",
+  "settings": {
+   "sendRR73": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ RR73"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "logPrompt": null,
+   "logCount": 0,
+   "trace": "tx:K1ABC W9XYZ RR73"
+  },
+  "source": "mainwindow.cpp:8106-8108,7908-7914"
+ },
+ {
+  "name": "Tx start: autolog with 'Contesting only' off logs without dialog; 'Clear DX call after QSO' then clears",
+  "settings": {
+   "sendRR73": true,
+   "autoLog": true,
+   "contestingOnly": false,
+   "clearDXcall": true,
+   "clearDXgrid": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ -09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "logPrompt": "auto",
+   "logCount": 1,
+   "txMessages": {
+    "tx1": "",
+    "tx2": "",
+    "tx3": "",
+    "tx4": "",
+    "tx5": "",
+    "tx6": "CQ W9XYZ EN37"
+   },
+   "trace": "tx:K1ABC W9XYZ RR73"
+  },
+  "source": "logqso.cpp:352-363,mainwindow.cpp:10664-10667,9807-9841"
+ },
+ {
+  "name": "Tx start: autolog in a contest (Contesting only on) logs without dialog",
+  "settings": {
+   "sendRR73": true,
+   "autoLog": true,
+   "contestingOnly": true,
+   "specOp": "NA_VHF"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ R EN37"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "logPrompt": "auto",
+   "logCount": 1,
+   "trace": "tx:K1ABC W9XYZ RR73"
+  },
+  "source": "logqso.cpp:352-363"
+ },
+ {
+  "name": "Tx start sending Tx2 records the sent report",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "rpt": -12,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "rptSent": "-12",
+   "callingCQ": false,
+   "trace": "tx:K1ABC W9XYZ -12"
+  },
+  "source": "mainwindow.cpp:8154-8178,8204-8212"
+ },
+ {
+  "name": "Tx start sending Tx3 records the sent report (R stripped)",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "ROGER_REPORT",
+   "ntx": 3,
+   "txEnabled": true,
+   "rpt": -12,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "rptSent": "-12",
+   "trace": "tx:K1ABC W9XYZ R-12"
+  },
+  "source": "mainwindow.cpp:8166-8176"
+ },
+ {
+  "name": "Tx start with an empty selected message -> Halt Tx (Tx disabled)",
+  "settings": {},
+  "state": {
+   "dxCall": "",
+   "qsoProgress": "REPLYING",
+   "ntx": 1,
+   "txEnabled": true
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "REPLYING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "halted": true,
+   "trace": "emptyHalt"
+  },
+  "source": "mainwindow.cpp:7801-7808"
+ },
+ {
+  "name": "Tx start sending CQ sets 'calling CQ'",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": false
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "callingCQ": true,
+   "trace": "tx:CQ W9XYZ EN37"
+  },
+  "source": "mainwindow.cpp:8079-8080"
+ },
+ {
+  "name": "'Calling CQ forces Call 1st': first CQ switches Auto Seq on and respond to 'CQ: First'",
+  "settings": {
+   "forceCallFirst": true,
+   "respondCQ": "CQ: None",
+   "autoSeq": false
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "settingsAfter": {
+    "autoSeq": true,
+    "respondCQ": "CQ: First"
+   },
+   "trace": "tx:CQ W9XYZ EN37"
+  },
+  "source": "mainwindow.cpp:8542-8546"
+ },
+ {
+  "name": "watchdog: minute tick with Tx enabled counts up",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "idleMinutes": 2
+  },
+  "input": {
+   "kind": "minuteTick"
+  },
+  "expect": {
+   "idleMinutes": 3,
+   "txEnabled": true
+  },
+  "source": "mainwindow.cpp:1409-1411,14062-14064"
+ },
+ {
+  "name": "watchdog: minute tick with Tx disabled keeps count at 0",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": false,
+   "idleMinutes": 2
+  },
+  "input": {
+   "kind": "minuteTick"
+  },
+  "expect": {
+   "idleMinutes": 0,
+   "txEnabled": false
+  },
+  "source": "mainwindow.cpp:14064"
+ },
+ {
+  "name": "watchdog: count reaches limit -> Tx disabled ('Runaway Tx watchdog')",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "idleMinutes": 6
+  },
+  "input": {
+   "kind": "guiTick"
+  },
+  "expect": {
+   "idleMinutes": 6,
+   "txEnabled": false,
+   "watchdogTripped": true,
+   "trace": "watchdog"
+  },
+  "source": "mainwindow.cpp:7787-7791,14035-14052"
+ },
+ {
+  "name": "watchdog: a changed Tx message resets the count",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "idleMinutes": 5,
+   "msgSent0": "CQ W9XYZ EN37",
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "idleMinutes": 0,
+   "txEnabled": true,
+   "trace": "tx:K1ABC W9XYZ +00"
+  },
+  "source": "mainwindow.cpp:8187-8192"
+ },
+ {
+  "name": "watchdog: same message repeated does not reset",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "idleMinutes": 5,
+   "msgSent0": "CQ W9XYZ EN37"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "idleMinutes": 5,
+   "txEnabled": true,
+   "trace": "tx:CQ W9XYZ EN37"
+  },
+  "source": "mainwindow.cpp:8187-8192"
+ },
+ {
+  "name": "watchdog disabled (0 minutes): count stays 0",
+  "settings": {
+   "watchdogMin": 0
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "idleMinutes": 0
+  },
+  "input": {
+   "kind": "minuteTick",
+   "times": 10
+  },
+  "expect": {
+   "idleMinutes": 0,
+   "txEnabled": true
+  },
+  "source": "mainwindow.cpp:1409-1414"
+ },
+ {
+  "name": "Halt Tx: Tx off, calling-CQ cleared",
+  "settings": {},
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "haltTx"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "callingCQ": false,
+   "halted": true
+  },
+  "source": "mainwindow.cpp:12291-12301"
+ },
+ {
+  "name": "NA VHF: CQ-er receives caller's grid -> Tx3 'R grid' directly",
+  "settings": {
+   "specOp": "NA_VHF"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "callingCQ": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500
+  },
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ EN37",
+    "tx3": "K1ABC W9XYZ R EN37",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ TEST W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:9111-9116"
+ },
+ {
+  "name": "NA VHF: caller receives 'MYCALL HIS R GRID' -> Tx4",
+  "settings": {
+   "specOp": "NA_VHF"
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC"
+  },
+  "input": {
+   "kind": "decode",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "W9XYZ K1ABC R FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:9250-9261"
+ },
+ {
+  "name": "NA VHF: dblclick CQ -> Tx2 (Tx1 disabled in contests)",
+  "settings": {
+   "specOp": "NA_VHF"
+  },
+  "state": {},
+  "input": {
+   "kind": "doubleClick",
+   "decode": {
+    "utc": "123015",
+    "snr": -9,
+    "dt": 0.1,
+    "freq": 1712,
+    "message": "CQ TEST K1ABC FN42",
+    "isStandard": true,
+    "modeChar": "~"
+   }
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1712,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ EN37",
+    "tx3": "K1ABC W9XYZ R EN37",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ TEST W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:8239-8249,9363-9374"
+ },
+ {
+  "name": "FLOW (b) answer a CQ with Tx1, RRR option, to the end",
+  "settings": {
+   "sendRR73": false
+  },
+  "state": {},
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "doubleClick",
+      "decode": {
+       "utc": "120015",
+       "snr": -7,
+       "dt": 0.1,
+       "freq": 1234,
+       "message": "CQ K1ABC FN42",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "msgs": true,
+     "expect": {
+      "ntx": 1,
+      "qsoProgress": "REPLYING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "txMessages": {
+       "tx1": "K1ABC W9XYZ EN37",
+       "tx2": "K1ABC W9XYZ -07",
+       "tx3": "K1ABC W9XYZ R-07",
+       "tx4": "K1ABC W9XYZ RRR",
+       "tx5": "K1ABC W9XYZ 73",
+       "tx6": "CQ W9XYZ EN37"
+      }
+     },
+     "trace": null
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 1,
+      "qsoProgress": "REPLYING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": "tx:K1ABC W9XYZ EN37"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1234,
+       "message": "W9XYZ K1ABC -12",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 3,
+      "qsoProgress": "ROGER_REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 3,
+      "qsoProgress": "ROGER_REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": "tx:K1ABC W9XYZ R-09"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120115",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1234,
+       "message": "W9XYZ K1ABC RR73",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 5,
+      "qsoProgress": "SIGNOFF",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount",
+      "rptSent",
+      "rptRcvd"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1,
+      "rptSent": "-09",
+      "rptRcvd": "-12"
+     },
+     "trace": "tx:K1ABC W9XYZ 73"
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:8831,7496,7661"
+ },
+ {
+  "name": "FLOW (b) answer a CQ with Tx1 skipped (Tx2 first), RR73 option, to the end",
+  "settings": {
+   "sendRR73": true,
+   "tx1Enabled": false
+  },
+  "state": {},
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "doubleClick",
+      "decode": {
+       "utc": "120015",
+       "snr": -7,
+       "dt": 0.1,
+       "freq": 1234,
+       "message": "CQ K1ABC FN42",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "msgs": true,
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "txMessages": {
+       "tx1": "K1ABC W9XYZ EN37",
+       "tx2": "K1ABC W9XYZ -07",
+       "tx3": "K1ABC W9XYZ R-07",
+       "tx4": "K1ABC W9XYZ RR73",
+       "tx5": "K1ABC W9XYZ 73",
+       "tx6": "CQ W9XYZ EN37"
+      }
+     },
+     "trace": null
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": "tx:K1ABC W9XYZ -07"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1234,
+       "message": "W9XYZ K1ABC R-12",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 4,
+      "qsoProgress": "ROGERS",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount",
+      "rptSent",
+      "rptRcvd"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1234,
+      "rxFreq": 1234,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1,
+      "rptSent": "-07",
+      "rptRcvd": "-12"
+     },
+     "trace": "tx:K1ABC W9XYZ RR73"
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:8831,7496,7661"
+ },
+ {
+  "name": "FLOW (a) call CQ with 'CQ: First', answered with grid, RR73 option",
+  "settings": {
+   "sendRR73": true,
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "txFirst": true
+  },
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "callingCQ"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1500,
+      "dxCall": "",
+      "dxGrid": "",
+      "callingCQ": true
+     },
+     "trace": "tx:CQ W9XYZ EN37"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120015",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC FN42",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "msgs": true,
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "txMessages": {
+       "tx1": "K1ABC W9XYZ EN37",
+       "tx2": "K1ABC W9XYZ -09",
+       "tx3": "K1ABC W9XYZ R-09",
+       "tx4": "K1ABC W9XYZ RR73",
+       "tx5": "K1ABC W9XYZ 73",
+       "tx6": "CQ W9XYZ EN37"
+      }
+     },
+     "trace": [
+      [
+       "cqFirst",
+       "ignored"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "callingCQ",
+      "rptSent"
+     ],
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "callingCQ": false,
+      "rptSent": "-09"
+     },
+     "trace": "tx:K1ABC W9XYZ -09"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -10,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC R-10",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 4,
+      "qsoProgress": "ROGERS",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount",
+      "rptSent",
+      "rptRcvd"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1,
+      "rptSent": "-09",
+      "rptRcvd": "-10"
+     },
+     "trace": "tx:K1ABC W9XYZ RR73"
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:7020,7496,7661"
+ },
+ {
+  "name": "FLOW (a) call CQ with 'CQ: First', answered straight with a report, RRR then 73",
+  "settings": {
+   "sendRR73": false,
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "txFirst": true
+  },
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1500,
+      "dxCall": "",
+      "dxGrid": ""
+     },
+     "trace": "tx:CQ W9XYZ EN37"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120015",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC -15",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "msgs": true,
+     "expect": {
+      "ntx": 3,
+      "qsoProgress": "ROGER_REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "",
+      "txMessages": {
+       "tx1": "K1ABC W9XYZ EN37",
+       "tx2": "K1ABC W9XYZ -09",
+       "tx3": "K1ABC W9XYZ R-09",
+       "tx4": "K1ABC W9XYZ RRR",
+       "tx5": "K1ABC W9XYZ 73",
+       "tx6": "CQ W9XYZ EN37"
+      }
+     },
+     "trace": [
+      [
+       "cqFirst",
+       "ignored"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 3,
+      "qsoProgress": "ROGER_REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": ""
+     },
+     "trace": "tx:K1ABC W9XYZ R-09"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -10,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC RR73",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 5,
+      "qsoProgress": "SIGNOFF",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": ""
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount",
+      "rptSent",
+      "rptRcvd"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "",
+      "logPrompt": "dialog",
+      "logCount": 1,
+      "rptSent": "-09",
+      "rptRcvd": "-15"
+     },
+     "trace": "tx:K1ABC W9XYZ 73"
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:7020,7496,7661,9216"
+ },
+ {
+  "name": "FLOW (a) CQ with 'CQ: First', RRR sent, caller's 73 ends it",
+  "settings": {
+   "sendRR73": false,
+   "respondCQ": "CQ: First"
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "txFirst": true
+  },
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1500,
+      "dxCall": "",
+      "dxGrid": ""
+     },
+     "trace": "tx:CQ W9XYZ EN37"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120015",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC FN42",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "cqFirst",
+       "ignored"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": "tx:K1ABC W9XYZ -09"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -10,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC R-10",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 4,
+      "qsoProgress": "ROGERS",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 4,
+      "qsoProgress": "ROGERS",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": "tx:K1ABC W9XYZ RRR"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120115",
+       "snr": -10,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC 73",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "SIGNOFF",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:9216-9233"
+ },
+ {
+  "name": "FLOW (a) CQ with 'CQ: None': operator double-clicks the caller",
+  "settings": {
+   "sendRR73": true
+  },
+  "state": {
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "txFirst": true
+  },
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1500,
+      "dxCall": "",
+      "dxGrid": ""
+     },
+     "trace": "tx:CQ W9XYZ EN37"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120015",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC FN42",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1500,
+      "dxCall": "",
+      "dxGrid": ""
+     },
+     "trace": [
+      [
+       "ignored"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "doubleClick",
+      "decode": {
+       "utc": "120015",
+       "snr": -9,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC FN42",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": null
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "expect": {
+      "ntx": 2,
+      "qsoProgress": "REPORT",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": "tx:K1ABC W9XYZ -09"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -10,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC R-10",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 4,
+      "qsoProgress": "ROGERS",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1
+     },
+     "trace": "tx:K1ABC W9XYZ RR73"
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:8831,9104"
+ },
+ {
+  "name": "FLOW RR73 lost: partner repeats R-report after my Tx stopped -> Wait & Reply resends RR73 without a second log prompt",
+  "settings": {
+   "sendRR73": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ -09",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "sequence",
+   "steps": [
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": false,
+      "txFreq": 1500,
+      "rxFreq": 1500,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1
+     },
+     "trace": "tx:K1ABC W9XYZ RR73"
+    },
+    {
+     "input": {
+      "kind": "decode",
+      "decode": {
+       "utc": "120045",
+       "snr": -10,
+       "dt": 0.1,
+       "freq": 1712,
+       "message": "W9XYZ K1ABC R-10",
+       "isStandard": true,
+       "modeChar": "~"
+      }
+     },
+     "expect": {
+      "ntx": 4,
+      "qsoProgress": "ROGERS",
+      "txEnabled": true,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42"
+     },
+     "trace": [
+      [
+       "waitReply",
+       "processed:reacted"
+      ]
+     ]
+    },
+    {
+     "input": {
+      "kind": "txStart"
+     },
+     "keys": [
+      "ntx",
+      "qsoProgress",
+      "txEnabled",
+      "txFirst",
+      "txFreq",
+      "rxFreq",
+      "dxCall",
+      "dxGrid",
+      "logPrompt",
+      "logCount"
+     ],
+     "expect": {
+      "ntx": 6,
+      "qsoProgress": "CALLING",
+      "txEnabled": false,
+      "txFirst": true,
+      "txFreq": 1500,
+      "rxFreq": 1712,
+      "dxCall": "K1ABC",
+      "dxGrid": "FN42",
+      "logPrompt": "dialog",
+      "logCount": 1
+     },
+     "trace": "tx:K1ABC W9XYZ RR73"
+    }
+   ]
+  },
+  "source": "mainwindow.cpp:6433-6447,8106"
+ },
+ {
+  "name": "Alternate F1-F6 bindings: F1 -> Enable Tx + Tx6 (button: progress set too)",
+  "settings": {
+   "alternateBindings": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F1"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "altF"
+  },
+  "source": "mainwindow.cpp:3869-3925,8745-8817"
+ },
+ {
+  "name": "Alternate F1-F6 bindings: F2 -> Enable Tx + Tx2 (button: progress set too)",
+  "settings": {
+   "alternateBindings": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F2"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "altF"
+  },
+  "source": "mainwindow.cpp:3869-3925,8745-8817"
+ },
+ {
+  "name": "Alternate F1-F6 bindings: F3 -> Enable Tx + Tx3 (button: progress set too)",
+  "settings": {
+   "alternateBindings": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F3"
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "altF"
+  },
+  "source": "mainwindow.cpp:3869-3925,8745-8817"
+ },
+ {
+  "name": "Alternate F1-F6 bindings: F4 -> Enable Tx + Tx4 (button: progress set too)",
+  "settings": {
+   "alternateBindings": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F4"
+  },
+  "expect": {
+   "ntx": 4,
+   "qsoProgress": "ROGERS",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "altF"
+  },
+  "source": "mainwindow.cpp:3869-3925,8745-8817"
+ },
+ {
+  "name": "Alternate F1-F6 bindings: F5 -> Enable Tx + Tx5 (button: progress set too)",
+  "settings": {
+   "alternateBindings": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": false,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F5"
+  },
+  "expect": {
+   "ntx": 5,
+   "qsoProgress": "SIGNOFF",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "altF"
+  },
+  "source": "mainwindow.cpp:3869-3925,8745-8817"
+ },
+ {
+  "name": "Alternate F1-F6 bindings: F6 cycles CQ: None -> CQ: First",
+  "settings": {
+   "alternateBindings": true
+  },
+  "state": {},
+  "input": {
+   "kind": "key",
+   "key": "F6"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "settingsAfter": {
+    "respondCQ": "CQ: First"
+   },
+   "trace": "respond"
+  },
+  "source": "mainwindow.cpp:3947-3952"
+ },
+ {
+  "name": "Alt+C cycles respond selector: CQ: Max Dist -> CQ: None (wraps after index 2)",
+  "settings": {
+   "respondCQ": "CQ: Max Dist"
+  },
+  "state": {},
+  "input": {
+   "kind": "key",
+   "key": "Alt+C"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "settingsAfter": {
+    "respondCQ": "CQ: None"
+   },
+   "trace": "respond"
+  },
+  "source": "mainwindow.cpp:3885-3891"
+ },
+ {
+  "name": "Default bindings: F4 clears the DX call (clearDX): Tx off, Tx6, grid cleared by the DX-call textChanged",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F4"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "txMessages": {
+    "tx1": "",
+    "tx2": "",
+    "tx3": "",
+    "tx4": "",
+    "tx5": "",
+    "tx6": "CQ W9XYZ EN37"
+   },
+   "trace": "clearDX"
+  },
+  "source": "mainwindow.cpp:3928-3936,9807-9841,10438-10449"
+ },
+ {
+  "name": "Default bindings: F2 opens Settings, no flow change",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "F2"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "help/dialog"
+  },
+  "source": "mainwindow.cpp:3910-3918"
+ },
+ {
+  "name": "Escape: Halt Tx and abort the QSO (clearDX)",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "Escape"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "",
+   "halted": true,
+   "trace": "abort"
+  },
+  "source": "mainwindow.cpp:3992-3996,9533-9539"
+ },
+ {
+  "name": "Alt+R selects RR73 (Tx4 regenerated)",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "Alt+R"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "sendRR73": true,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -09",
+    "tx3": "K1ABC W9XYZ R-09",
+    "tx4": "K1ABC W9XYZ RR73",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   },
+   "trace": "rr73"
+  },
+  "source": "mainwindow.cpp:4067-4070,8711"
+ },
+ {
+  "name": "Ctrl+R selects RRR",
+  "settings": {
+   "sendRR73": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "Ctrl+R"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "sendRR73": false,
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -09",
+    "tx3": "K1ABC W9XYZ R-09",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   },
+   "trace": "rr73"
+  },
+  "source": "mainwindow.cpp:4071-4074,8711"
+ },
+ {
+  "name": "Ctrl+E sets Tx even/1st",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "key",
+   "key": "Ctrl+E"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": true,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "even"
+  },
+  "source": "mainwindow.cpp:3997-4006"
+ },
+ {
+  "name": "Shift+E sets Tx odd/2nd",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9,
+   "txFirst": true
+  },
+  "input": {
+   "kind": "key",
+   "key": "Shift+E"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "trace": "odd"
+  },
+  "source": "mainwindow.cpp:3997-4006"
+ },
+ {
+  "name": "Tx 3 button: ntx 3 and progress ROGER_REPORT; mid-transmission regenerates",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9,
+   "transmitting": true
+  },
+  "input": {
+   "kind": "txButton",
+   "n": 3
+  },
+  "expect": {
+   "ntx": 3,
+   "qsoProgress": "ROGER_REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "restart": true
+  },
+  "source": "mainwindow.cpp:8766-8772"
+ },
+ {
+  "name": "Tx 1 button with Tx1 skipped -> Tx 2",
+  "settings": {
+   "tx1Enabled": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "txButton",
+   "n": 1
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:8745-8755"
+ },
+ {
+  "name": "Generate Std Msgs with a DX call: messages regenerated, Tx1 selected (progress unchanged)",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "CALLING",
+   "ntx": 6,
+   "rpt": -3
+  },
+  "input": {
+   "kind": "genStdMsgsButton"
+  },
+  "expect": {
+   "ntx": 1,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "txMessages": {
+    "tx1": "K1ABC W9XYZ EN37",
+    "tx2": "K1ABC W9XYZ -03",
+    "tx3": "K1ABC W9XYZ R-03",
+    "tx4": "K1ABC W9XYZ RRR",
+    "tx5": "K1ABC W9XYZ 73",
+    "tx6": "CQ W9XYZ EN37"
+   }
+  },
+  "source": "mainwindow.cpp:10502-10516"
+ },
+ {
+  "name": "Generate Std Msgs with Tx1 skipped selects Tx2",
+  "settings": {
+   "tx1Enabled": false
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "qsoProgress": "CALLING",
+   "ntx": 6
+  },
+  "input": {
+   "kind": "genStdMsgsButton"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": ""
+  },
+  "source": "mainwindow.cpp:10502-10516"
+ },
+ {
+  "name": "Tx<-Rx button copies the Rx freq to Tx",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9,
+   "txFreq": 1500,
+   "rxFreq": 1712
+  },
+  "input": {
+   "kind": "txToRx"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1712,
+   "rxFreq": 1712,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:12331-12334"
+ },
+ {
+  "name": "Rx<-Tx button copies the Tx freq to Rx",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9,
+   "txFreq": 1500,
+   "rxFreq": 1712
+  },
+  "input": {
+   "kind": "rxToTx"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:12336-12341"
+ },
+ {
+  "name": "Tune switches Enable Tx off",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "tune"
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42"
+  },
+  "source": "mainwindow.cpp:12208-12226"
+ },
+ {
+  "name": "Band change with Tx freq still inside the waterfall: QSO state and Enable Tx kept",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "bandChange",
+   "txOutsideSpan": false
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": true,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "halted": false,
+   "trace": "kept"
+  },
+  "source": "mainwindow.cpp:12071-12105"
+ },
+ {
+  "name": "Band change with Tx freq outside the new waterfall span: Halt Tx",
+  "settings": {},
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "REPORT",
+   "ntx": 2,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "rpt": -9
+  },
+  "input": {
+   "kind": "bandChange",
+   "txOutsideSpan": true
+  },
+  "expect": {
+   "ntx": 2,
+   "qsoProgress": "REPORT",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "halted": true,
+   "trace": "halt"
+  },
+  "source": "mainwindow.cpp:12071-12105"
+ },
+ {
+  "name": "Clear DX Grid after QSO (alone): grid cleared after the log, call kept",
+  "settings": {
+   "sendRR73": true,
+   "autoLog": true,
+   "contestingOnly": false,
+   "clearDXgrid": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ -09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "K1ABC",
+   "dxGrid": "",
+   "logPrompt": "auto",
+   "logCount": 1,
+   "trace": "tx:K1ABC W9XYZ RR73"
+  },
+  "source": "mainwindow.cpp:10664-10667"
+ },
+ {
+  "name": "Clear DX Call after QSO (alone): call cleared, grid kept (blocked during acceptQSO), Tx6",
+  "settings": {
+   "sendRR73": true,
+   "autoLog": true,
+   "contestingOnly": false,
+   "clearDXcall": true
+  },
+  "state": {
+   "dxCall": "K1ABC",
+   "dxGrid": "FN42",
+   "qsoProgress": "ROGERS",
+   "ntx": 4,
+   "txEnabled": true,
+   "lastCallsign": "K1ABC",
+   "currentMessage": "K1ABC W9XYZ -09"
+  },
+  "input": {
+   "kind": "txStart"
+  },
+  "expect": {
+   "ntx": 6,
+   "qsoProgress": "CALLING",
+   "txEnabled": false,
+   "txFirst": false,
+   "txFreq": 1500,
+   "rxFreq": 1500,
+   "dxCall": "",
+   "dxGrid": "FN42",
+   "logPrompt": "auto",
+   "logCount": 1,
+   "txMessages": {
+    "tx1": "",
+    "tx2": "",
+    "tx3": "",
+    "tx4": "",
+    "tx5": "",
+    "tx6": "CQ W9XYZ EN37"
+   },
+   "trace": "tx:K1ABC W9XYZ RR73"
+  },
+  "source": "mainwindow.cpp:10664-10668,9807-9841"
+ }
+]

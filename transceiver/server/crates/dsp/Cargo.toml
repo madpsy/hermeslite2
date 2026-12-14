@@ -1,0 +1,20 @@
+[package]
+name = "dsp"
+description = "Signal processing: FFT spectra, averaging, binning, filters, demodulators and modulators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+realfft.workspace = true
+rustfft.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.7", default-features = false }
+
+[[bench]]
+name = "spectrum"
+harness = false

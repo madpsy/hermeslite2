@@ -1,0 +1,220 @@
+// Band panes: several views of the band at once, each with its own spectrum, waterfall and DDC. The layout (which
+// panes, where each looks) is kept in this browser and comes back next time.
+
+import type { Geometry, Levels } from './panadapter';
+import type { PeakMode } from './peakhold';
+
+export type Show = 'both' | 'spectrum' | 'waterfall';
+
+/** How a pane draws: which views, the spectrum's share of the height, and each view's levels. */
+export interface Display {
+  show: Show;
+  split: number; // the spectrum's share of the height when both show, 0.15..0.85
+  spec: Levels;
+  wf: Levels;
+  /** The spectrum's peak-hold trace. */
+  peak: PeakMode;
+  /** Time marks down the waterfall. */
+  times: boolean;
+}
+
+export const DEFAULT_DISPLAY: Display = {
+  show: 'both',
+  split: 0.32,
+  spec: { auto: true, lo: -140, hi: -60 },
+  wf: { auto: true, lo: -130, hi: -90 },
+  peak: 'off',
+  times: true,
+};
+
+export interface PaneSpec {
+  key: number;
+  /** The band it was opened for (its label), if any. */
+  band?: string;
+  center: number;
+  span: number;
+  display?: Display;
+  /** In a window of its own (a receiver's): kept, so a restore opens it again (or, when the browser won't open a
+   * window without a click, leaves it in the main window with its pop-out button). */
+  out?: boolean;
+  /** Where its own window was last (screen pixels): where it opens next time. */
+  win?: WinGeom;
+}
+
+export interface WinGeom {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function cleanWin(v: unknown): WinGeom | undefined {
+  const g = v as Partial<WinGeom> | undefined;
+  if (!g || typeof g !== 'object') return undefined;
+  const ok = (n: unknown, lo: number, hi: number) => typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi;
+  if (!ok(g.x, -20000, 20000) || !ok(g.y, -20000, 20000) || !ok(g.w, 200, 10000) || !ok(g.h, 120, 10000)) return undefined;
+  return { x: Math.round(g.x!), y: Math.round(g.y!), w: Math.round(g.w!), h: Math.round(g.h!) };
+}
+
+const levels = (v: unknown, d: Levels): Levels => {
+  const x = v as Partial<Levels> | undefined;
+  if (!x || typeof x.lo !== 'number' || typeof x.hi !== 'number' || !Number.isFinite(x.lo) || !Number.isFinite(x.hi) || x.hi - x.lo < 5) return d;
+  return { auto: x.auto !== false, lo: Math.max(-200, x.lo), hi: Math.min(20, x.hi) };
+};
+
+/** A display from what was saved: anything odd takes the default. */
+export function cleanDisplay(v: unknown): Display {
+  const x = v as Partial<Display> | undefined;
+  if (!x) return DEFAULT_DISPLAY;
+  return {
+    show: x.show === 'spectrum' || x.show === 'waterfall' ? x.show : 'both',
+    split: typeof x.split === 'number' && Number.isFinite(x.split) ? Math.min(0.85, Math.max(0.15, x.split)) : DEFAULT_DISPLAY.split,
+    spec: levels(x.spec, DEFAULT_DISPLAY.spec),
+    wf: levels(x.wf, DEFAULT_DISPLAY.wf),
+    peak: x.peak === 'hold' || x.peak === 'decay' ? x.peak : 'off',
+    times: x.times !== false,
+  };
+}
+
+export function setPaneDisplay(l: Layout, key: number, d: Display): Layout {
+  return { ...l, panes: l.panes.map((p) => (p.key === key ? { ...p, display: cleanDisplay(d) } : p)) };
+}
+
+export interface Layout {
+  panes: PaneSpec[];
+  focus: number;
+}
+
+export const MAX_PANES = 10;
+const KEY = 'hl2trx.layout';
+
+export function defaultLayout(): Layout {
+  return { panes: [{ key: 1, center: 19.2e6, span: 38.4e6 }], focus: 1 };
+}
+
+/** A stored layout made safe, or null when it is not one. */
+export function cleanLayout(v: unknown): Layout | null {
+  const l = v as Layout | null;
+  if (!l || !Array.isArray(l.panes) || l.panes.length === 0 || l.panes.length > MAX_PANES) return null;
+  const panes = l.panes
+    .filter((p) => p && Number.isInteger(p.key) && p.key > 0 && Number.isFinite(p.center) && Number.isFinite(p.span) && p.span > 0)
+    .map((p) => {
+      const { out, win, ...rest } = p;
+      const w = cleanWin(win);
+      return { ...rest, ...(p.display ? { display: cleanDisplay(p.display) } : {}), ...(out === true ? { out: true } : {}), ...(w ? { win: w } : {}) };
+    });
+  if (!panes.length) return null;
+  return { panes, focus: panes.some((p) => p.key === l.focus) ? l.focus : panes[0]!.key };
+}
+
+export function loadLayout(): Layout {
+  try {
+    return cleanLayout(JSON.parse(localStorage.getItem(KEY) ?? 'null')) ?? defaultLayout();
+  } catch {
+    return defaultLayout();
+  }
+}
+
+export function saveLayout(l: Layout): void {
+  localStorage.setItem(KEY, JSON.stringify(l));
+}
+
+/** A new pane for a band (or a copy of the focused view), or null when there are already MAX_PANES. */
+export function addPane(l: Layout, g: Geometry, band?: string): Layout | null {
+  if (l.panes.length >= MAX_PANES) return null;
+  const key = Math.max(0, ...l.panes.map((p) => p.key)) + 1;
+  return { panes: [...l.panes, { key, band, center: g.center, span: g.span }], focus: key };
+}
+
+/** Without a pane (the last one stays). */
+export function removePane(l: Layout, key: number): Layout {
+  if (l.panes.length <= 1) return l;
+  const panes = l.panes.filter((p) => p.key !== key);
+  return { panes, focus: l.focus === key ? panes[0]!.key : l.focus };
+}
+
+/** A pane into its own window (`out`), or back into the main window; where its window is, if given. */
+export function setOut(l: Layout, key: number, out: boolean, win?: WinGeom): Layout {
+  return {
+    ...l,
+    panes: l.panes.map((p) => {
+      if (p.key !== key) return p;
+      const { out: _o, ...rest } = p;
+      void _o;
+      return { ...rest, ...(out ? { out: true } : {}), ...((win ?? p.win) ? { win: win ?? p.win } : {}) };
+    }),
+  };
+}
+
+/** The receiver a pane pops out with: the selected one if it's in view, else the one nearest the middle; none if the
+ * pane shows none. */
+export function paneReceiver(rxs: RxAt[], selected: number | null, view: Geometry): number | null {
+  return receiverForClick(rxs, selected, view, view.center);
+}
+
+export function setPaneGeometry(l: Layout, key: number, g: Geometry, band?: string | null): Layout {
+  return {
+    ...l,
+    panes: l.panes.map((p) => (p.key === key ? { ...p, center: g.center, span: g.span, band: band === null ? undefined : (band ?? p.band) } : p)),
+  };
+}
+
+export interface RxAt {
+  id: number;
+  freq: number;
+}
+
+/** Whether a pane's view shows `hz` (Hz). */
+export function shows(view: Geometry, hz: number): boolean {
+  return Math.abs(hz - view.center) <= view.span / 2;
+}
+
+/** The receivers no pane shows (the overview is not a pane: a receiver only it shows has no pane). */
+export function unshown(rxs: RxAt[], views: Geometry[]): number[] {
+  return rxs.filter((r) => r.freq > 0 && !views.some((v) => shows(v, r.freq))).map((r) => r.id);
+}
+
+/** The selected receiver kept in a pane: where the focused pane goes so one shows `hz` (its span kept, `hz` in the
+ * middle), or null when a pane already shows it (or there is no pane to move). */
+export function bringIntoView(views: [number, Geometry][], focus: number, hz: number): { key: number; g: Geometry } | null {
+  if (!(hz > 0) || views.some(([, v]) => shows(v, hz))) return null;
+  const f = views.find(([k]) => k === focus) ?? views[0];
+  if (!f) return null;
+  return { key: f[0], g: { center: hz, span: f[1].span } };
+}
+
+/**
+ * Which receiver a click in a pane tunes: the selected one if it is in the pane's view, else another receiver in
+ * the view (nearest the click), else none (a click there makes a new receiver). A pane's clicks never pull a
+ * receiver from another band.
+ */
+/** Where a pane goes when a receiver it was showing is tuned from `from` to `to` (Hz): null to stay. A step past the
+ * edge scrolls it along (the receiver kept `margin` of the span inside it); a jump of more than half the span centres
+ * the receiver. A receiver it wasn't showing doesn't move it. */
+export function followTune(view: Geometry, from: number, to: number, margin = 0.05): Geometry | null {
+  const lo = view.center - view.span / 2;
+  const hi = view.center + view.span / 2;
+  if (!(from >= lo && from <= hi)) return null;
+  const m = view.span * margin;
+  if (to >= lo + m && to <= hi - m) return null;
+  if (Math.abs(to - from) > view.span / 2) return { center: to, span: view.span };
+  const shift = to > hi - m ? to - (hi - m) : to - (lo + m);
+  return { center: view.center + shift, span: view.span };
+}
+
+/** Whether a pane may go along with a receiver as it's tuned: the focused one and the receiver's own window (`own`)
+ * always. Any other: not by a band button (`band`: that's for the focused pane), nor when it shows another receiver
+ * too (`others`) and the focused pane has this one (`focusHas`): it stays with the other. */
+export function goesAlong(p: { focused: boolean; own: boolean; others: boolean }, band: boolean, focusHas: boolean): boolean {
+  if (p.focused || p.own) return true;
+  return !band && !(p.others && focusHas);
+}
+
+export function receiverForClick(rxs: RxAt[], selected: number | null, view: Geometry, hz: number): number | null {
+  const lo = view.center - view.span / 2;
+  const hi = view.center + view.span / 2;
+  const inside = rxs.filter((r) => r.freq >= lo && r.freq <= hi);
+  if (selected !== null && inside.some((r) => r.id === selected)) return selected;
+  if (!inside.length) return null;
+  return inside.reduce((a, b) => (Math.abs(b.freq - hz) < Math.abs(a.freq - hz) ? b : a)).id;
+}

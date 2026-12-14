@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Builds and publishes a GitHub release of this repository: hl2tool and hl2relay for macOS (universal) and Linux
+# (x86_64 and arm64), hl2tool on its own for Linux (hl2tool_amd64, hl2tool_arm64: what UberSDR's installer fetches),
+# the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, the gateware
+# images in firmware/, and SHA256SUMS.
+#
+#   scripts/release.sh VERSION [--linux-host HOST] [--notes FILE] [--dry-run]
+#
+# VERSION is like 0.2.0 (or v0.2.0). The script
+#   1. checks that the tree is clean, on main and the same as origin/main, and that the tag is new;
+#   2. builds from a clean export of HEAD: macOS natively (arm64 + x86_64), Linux x86_64 and arm64 in Ubuntu 20.04
+#      containers (glibc 2.31, libstdc++ linked in, so the binaries run on most distributions). The containers run on
+#      HOST over SSH when --linux-host is given (any machine with Docker that can run both architectures, natively or
+#      with QEMU), else in the local Docker (emulated where the architecture differs: slower); the transceiver with
+#      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine);
+#   3. tags HEAD vVERSION, pushes the tag and creates the release "vVERSION" with the assets, marked latest (the
+#      assets are gathered on HOST and uploaded from there: what HOST built never comes back, and only what this
+#      Mac built goes there, once);
+#   4. moves the tag "latest" to the same commit and recreates the release "latest" with the same assets, so that
+#      https://github.com/OWNER/REPO/releases/download/latest/ASSET always gets the newest.
+# The asset names carry no version (the programs print it with --version), so those URLs never change.
+#
+# --notes FILE: text to put at the top of the release notes (the assets, checksums and the commits since the last
+# release follow). --dry-run: build and package only; print what would be published, change nothing.
+#
+# Needs: git, cmake, a C++17 compiler, gh (logged in, here and on HOST), Docker (locally or on HOST), shasum or sha256sum; for the
+# transceiver Rust (with the aarch64-apple-darwin, x86_64-apple-darwin and wasm32-unknown-unknown targets), Node 20+,
+# zip, and --linux-host. The transceiver's version (transceiver/server/Cargo.toml) must be VERSION.
+#
+# Copyright (c) 2026 madpsy. GPL v3 or later.
+set -euo pipefail
+
+die() { echo "release: $*" >&2; exit 1; }
+say() { echo "release: $*" >&2; }
+
+VERSION= LINUX_HOST= NOTES= DRY=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --linux-host) LINUX_HOST=${2:?--linux-host needs a host}; shift 2 ;;
+        --notes) NOTES=${2:?--notes needs a file}; shift 2 ;;
+        --dry-run) DRY=1; shift ;;
+        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) die "unknown option $1" ;;
+        *) [ -z "$VERSION" ] || die "one version only"; VERSION=${1#v}; shift ;;
+    esac
+done
+[ -n "$VERSION" ] || die "usage: scripts/release.sh VERSION [--linux-host HOST] [--notes FILE] [--dry-run]"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "version must look like 1.2.3: $VERSION"
+TAG=v$VERSION
+[ -z "$NOTES" ] || [ -f "$NOTES" ] || die "no such notes file: $NOTES"
+
+cd "$(git rev-parse --show-toplevel)"
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
+# ---------------------------------------------------------------------------------------------------- checks
+command -v gh >/dev/null || die "gh (GitHub CLI) not found"
+gh auth status >/dev/null 2>&1 || die "gh is not logged in (gh auth login)"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit or stash them first"
+[ "$(git branch --show-current)" = main ] || die "not on main"
+git fetch -q origin main --tags
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "HEAD is not origin/main: push or pull first"
+git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG exists already"
+git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && die "tag $TAG exists on origin already"
+ls firmware/*.rbf >/dev/null 2>&1 || die "no gateware images in firmware/"
+# firmware/gateware.json: each image it lists must be the file it names (SHA-256), the transmit image's version must be
+# the one its source reports, and a changed image must have a new version (hosts tell them apart by that alone)
+command -v python3 >/dev/null || die "python3 not found (the gateware manifest's checks)"
+PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | head -1)
+TX_MINOR=$(sed -n "s/^localparam *VERSION_MINOR = 8'd\([0-9]*\).*/\1/p" gateware/tx/rtl/hermeslite_core.v)
+python3 - "$PREV_TAG" "74.$TX_MINOR" <<'PY' || die "firmware/gateware.json: see above"
+import hashlib, json, subprocess, sys
+prev, tx_version = sys.argv[1], sys.argv[2]
+try:
+    m = json.load(open('firmware/gateware.json'))
+except Exception as e:
+    sys.exit(f'release: firmware/gateware.json: {e}')
+def old(path, tag):
+    try:
+        return subprocess.run(['git', 'show', f'{tag}:{path}'], check=True, capture_output=True).stdout
+    except Exception:
+        return None
+prev_m = json.loads(old('firmware/gateware.json', prev) or b'{}') if prev else {}
+prev_v = {e['name']: e.get('version') for e in prev_m.get('images', [])}
+bad = []
+for e in m.get('images', []):
+    name, ver = e.get('name', ''), e.get('version', '')
+    try:
+        data = open(f'firmware/{name}', 'rb').read()
+    except OSError:
+        bad.append(f'{name}: listed, but not in firmware/'); continue
+    if hashlib.sha256(data).hexdigest() != e.get('sha256'):
+        bad.append(f'{name}: its sha256 there is not the file\'s')
+    if name == 'hl2b5up_kotx.rbf' and ver != tx_version:
+        bad.append(f'{name}: version {ver} there, but gateware/tx/rtl/hermeslite_core.v says {tx_version}')
+    before = old(f'firmware/{name}', prev) if prev else None
+    if before is not None and before != data and prev_v.get(name, '74.201') == ver:
+        bad.append(f'{name}: changed since {prev}, but its version is still {ver}: raise it (and rebuild)')
+if not any(e.get('name') == 'hl2b5up_kotx.rbf' for e in m.get('images', [])):
+    bad.append('hl2b5up_kotx.rbf is not listed')
+for b in bad:
+    print(f'release: firmware/gateware.json: {b}', file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+[ "$(uname -s)" = Darwin ] || die "the macOS binaries are built natively: run this on a Mac"
+if [ -z "$LINUX_HOST" ]; then command -v docker >/dev/null || die "no local Docker: give --linux-host HOST"; fi
+[ -n "$LINUX_HOST" ] || die "the transceiver's Linux and Windows builds need an x86_64 Linux host: give --linux-host HOST"
+for c in cargo npm zip; do command -v $c >/dev/null || die "$c not found (the transceiver's build)"; done
+TRX_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' transceiver/server/Cargo.toml | head -1)
+[ "$TRX_VERSION" = "$VERSION" ] || die "the transceiver is $TRX_VERSION (transceiver/server/Cargo.toml): make it $VERSION"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/hl2release.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+OUT=$WORK/assets
+mkdir -p "$OUT" "$WORK/src"
+git archive HEAD | tar -x -C "$WORK/src"
+say "building $TAG from $(git rev-parse --short HEAD) in $WORK"
+
+package() {     # package DIR-WITH-BINARIES PLATFORM
+    local d=$WORK/pkg-$2/hermeslite2-$VERSION-$2
+    mkdir -p "$d"
+    cp "$1/hl2tool" "$1/hl2relay" "$d/"
+    cp README.md "$d/README.md"
+    cp src/hl2relay/README.md "$d/hl2relay-README.md"
+    # (no macOS extended attributes or ._ files: GNU tar warns about them)
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "$OUT/hermeslite2-$2.tar.gz" -C "$WORK/pkg-$2" \
+        "hermeslite2-$VERSION-$2"
+}
+
+# ---------------------------------------------------------------------------------------------------- macOS
+say "macOS: universal build"
+cmake -S "$WORK/src" -B "$WORK/mac" -DCMAKE_BUILD_TYPE=Release -DHL2_VERSION="$VERSION" \
+    -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 >/dev/null
+cmake --build "$WORK/mac" -j 8 >/dev/null
+for p in hl2tool hl2relay; do
+    archs=$(lipo -archs "$WORK/mac/$p")
+    [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || die "$p is not universal: $archs"
+    [ "$("$WORK/mac/$p" --version)" = "$p $VERSION" ] || die "$p reports the wrong version"
+done
+package "$WORK/mac" macos-universal
+
+# ---------------------------------------------------------------------------------------------------- Linux
+# (the build's log goes to stderr; stdout carries only the tar of the two binaries)
+linux_build() {     # linux_build DOCKER-PLATFORM PACKAGE-SUFFIX FILE-PATTERN
+    local platform=$1 suffix=$2 pattern=$3 dir=$WORK/linux-$2 log=$WORK/linux-$2.log
+    local build="docker run --rm -i --platform $platform ubuntu:20.04 sh -c '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >&2 && apt-get install -y -qq --no-install-recommends g++ make cmake >&2
+mkdir /s && cd /s && tar -xf -
+cmake -S . -B b -DCMAKE_BUILD_TYPE=Release -DHL2_VERSION=$VERSION \
+  -DCMAKE_EXE_LINKER_FLAGS=\"-static-libstdc++ -static-libgcc\" >&2
+cmake --build b -j 8 >&2
+b/hl2tool --version >&2 && b/hl2relay --version >&2
+tar -cf - -C b hl2tool hl2relay'"
+    mkdir -p "$dir"
+    if [ -n "$LINUX_HOST" ]; then
+        say "Linux $suffix: building on $LINUX_HOST (Ubuntu 20.04 container, $platform)"
+        tar -cf - -C "$WORK/src" . | ssh "$LINUX_HOST" "$build" 2>"$log" | tar -xf - -C "$dir" ||
+            { tail -20 "$log" >&2; die "Linux $suffix build failed"; }
+    else
+        say "Linux $suffix: building in the local Docker (Ubuntu 20.04 container, $platform)"
+        tar -cf - -C "$WORK/src" . | sh -c "$build" 2>"$log" | tar -xf - -C "$dir" ||
+            { tail -20 "$log" >&2; die "Linux $suffix build failed"; }
+    fi
+    for p in hl2tool hl2relay; do
+        [ -x "$dir/$p" ] || die "Linux $suffix build gave no $p"
+        grep -q "^$p $VERSION\$" "$log" || die "Linux $suffix $p reports the wrong version"
+        file "$dir/$p" | grep -q "ELF 64-bit.*$pattern" || die "Linux $suffix $p is not a $pattern ELF"
+    done
+    package "$dir" "linux-$suffix"
+}
+linux_build linux/amd64 x86_64 x86-64
+linux_build linux/arm64 arm64 aarch64
+# hl2tool on its own, named as UberSDR's installer fetches it (releases/download/latest/hl2tool_<arch>)
+cp "$WORK/linux-x86_64/hl2tool" "$OUT/hl2tool_amd64"
+cp "$WORK/linux-arm64/hl2tool" "$OUT/hl2tool_arm64"
+
+# ---------------------------------------------------------------------------------------------------- transceiver
+# (package.sh builds the web client, then the server with the client inside it; archives in its package/out)
+say "transceiver: macOS here, Linux and Windows on $LINUX_HOST"
+(cd "$WORK/src/transceiver" && BUILD_HOST=$LINUX_HOST PACKAGE_KEEP_REMOTE=1 sh package/package.sh macos linux windows) >&2 ||
+    die "the transceiver's build failed"
+TRX=$WORK/src/transceiver/package/out
+archs=$(lipo -archs "$TRX/hl2trx-$VERSION-macos-universal/hl2trx")
+[[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || die "hl2trx is not universal: $archs"
+[ "$("$TRX/hl2trx-$VERSION-macos-universal/hl2trx" --version)" = "hl2trx $VERSION" ] || die "hl2trx reports the wrong version"
+# (the others stay on HOST: checked there, and gathered with the rest in RA, where they're published from)
+RT=hl2trx-build/package/out/hl2trx-$VERSION
+RA=hl2release-$TAG
+remote() { ssh "$LINUX_HOST" "$@"; }
+remote "file $RT-linux-x86_64/hl2trx" | grep -q "ELF 64-bit.*x86-64" || die "hl2trx for Linux x86_64 is not one"
+remote "file $RT-linux-arm64/hl2trx" | grep -q "ELF 64-bit.*aarch64" || die "hl2trx for Linux arm64 is not one"
+remote "file $RT-windows-x86_64/hl2trx.exe" | grep -q "PE32+ executable.*x86-64" ||
+    die "hl2trx.exe is not a Windows x86_64 executable"
+# (no version in the asset names, as the others)
+remote "rm -rf $RA && mkdir $RA && cp $RT-linux-x86_64.tar.gz $RA/hl2trx-linux-x86_64.tar.gz &&
+    cp $RT-linux-arm64.tar.gz $RA/hl2trx-linux-arm64.tar.gz && cp $RT-windows-x86_64.zip $RA/hl2trx-windows-x86_64.zip" ||
+    die "couldn't gather the assets on $LINUX_HOST"
+cp "$TRX/hl2trx-$VERSION-macos-universal.zip" "$OUT/hl2trx-macos-universal.zip"
+
+# ---------------------------------------------------------------------------------------------------- gateware
+cp firmware/*.rbf firmware/gateware.json "$OUT/"
+say "sending this Mac's assets to $LINUX_HOST"
+rsync -a "$OUT/" "$LINUX_HOST:$RA/" || die "couldn't send the assets to $LINUX_HOST"
+remote "cd $RA && rm -f SHA256SUMS && sha256sum * > SHA256SUMS && cat SHA256SUMS" > "$OUT/SHA256SUMS" ||
+    die "couldn't sum the assets on $LINUX_HOST"
+
+# ---------------------------------------------------------------------------------------------------- notes
+PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
+{
+    if [ -n "$NOTES" ]; then cat "$NOTES"; echo; fi
+    echo "## Assets"
+    echo
+    echo "| File | |"
+    echo "|---|---|"
+    echo "| \`hermeslite2-macos-universal.tar.gz\` | \`hl2tool\` and \`hl2relay\` for macOS 11+ (Apple silicon and Intel) |"
+    echo "| \`hermeslite2-linux-x86_64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux x86_64 (glibc 2.31+) |"
+    echo "| \`hermeslite2-linux-arm64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux arm64, e.g. a Raspberry Pi or RK3588 (glibc 2.31+) |"
+    echo "| \`hl2tool_amd64\`, \`hl2tool_arm64\` | \`hl2tool\` alone for Linux x86_64 and arm64 (UberSDR's installer puts it in ~/ubersdr) |"
+    echo "| \`hl2trx-macos-universal.zip\` | the transceiver, \`hl2trx\` (server and web client in one program), for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
+    echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
+    echo "| \`hl2trx-windows-x86_64.zip\` | the transceiver for Windows x86_64 (10 or later) |"
+    for f in firmware/*.rbf; do
+        b=$(basename "$f")
+        case "$b" in
+            hl2b5up_kotx*) d="gateware $(python3 -c 'import json; print(next(e["version"] for e in json.load(open("firmware/gateware.json"))["images"] if e["name"]=="hl2b5up_kotx.rbf"))'): the kiwi-offload gateware with transmit: 10 receivers, scheduled I/Q and CW, PureSignal, VNA (see [gateware/tx/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/gateware/tx/README.md)); flash with \`hl2tool flash --latest kotx\`" ;;
+            hl2b5up_ko*) d="the receive-only kiwi-offload gateware (see [gateware/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/gateware/README.md)); flash with \`hl2tool flash $b\`" ;;
+            hl2b5up_cicrx*) d="the stock Hermes-Lite 2 74.2 cicrx gateware, to go back to it" ;;
+            *) d="gateware image" ;;
+        esac
+        echo "| \`$b\` | $d |"
+    done
+    echo "| \`gateware.json\` | the gateware images' versions, for hosts (hl2trx) to tell whether a radio is up to date |"
+    echo "| \`SHA256SUMS\` | checksums of the above |"
+    echo
+    echo "The same files are always at the release \`latest\`: \`releases/download/latest/<file>\`."
+    echo
+    echo '```'
+    cat "$OUT/SHA256SUMS"
+    echo '```'
+    echo
+    if [ -n "$PREV" ]; then echo "## Changes since $PREV"; else echo "## Changes"; fi
+    echo
+    git log --no-merges --format='- %s (%h)' ${PREV:+"$PREV"..}HEAD
+} > "$WORK/notes.md"
+
+say "assets (on $LINUX_HOST, in ~/$RA):"
+remote "cd $RA && ls -l | tail -n +2" >&2
+if [ "$DRY" = 1 ]; then
+    say "dry run: would tag $TAG and latest at $(git rev-parse --short HEAD) and publish these notes:"
+    cat "$WORK/notes.md"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------------------------------- publish
+git tag -a "$TAG" -m "hermeslite2 $TAG"
+git push -q origin "refs/tags/$TAG"
+REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+scp -q "$WORK/notes.md" "$LINUX_HOST:$RA.notes.md"
+remote "cd $RA && gh release create $TAG * --repo $REPO --verify-tag --latest --title 'hermeslite2 $TAG' --notes-file ../$RA.notes.md" ||
+    die "publishing $TAG from $LINUX_HOST failed"
+say "published $TAG"
+
+# the moving "latest": its old release goes (its files are in their versioned release too), the tag moves
+if gh release view latest >/dev/null 2>&1; then gh release delete latest --yes; fi
+git tag -f -a latest -m "hermeslite2 latest ($TAG)" >/dev/null
+git push -q -f origin refs/tags/latest
+{
+    echo "The newest release, currently **$TAG**: the same files as [$TAG](../$TAG)."
+    echo "This release and its tag move with every new version."
+    echo
+    cat "$WORK/notes.md"
+} > "$WORK/notes-latest.md"
+scp -q "$WORK/notes-latest.md" "$LINUX_HOST:$RA.notes-latest.md"
+remote "cd $RA && gh release create latest * --repo $REPO --verify-tag --latest=false --title 'latest ($TAG)' --notes-file ../$RA.notes-latest.md" ||
+    die "publishing latest from $LINUX_HOST failed"
+remote "rm -rf $RA $RA.notes.md $RA.notes-latest.md"
+say "published latest -> $TAG"
+gh release view "$TAG" --json url -q .url

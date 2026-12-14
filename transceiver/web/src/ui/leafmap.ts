@@ -1,0 +1,117 @@
+// A Leaflet map drawn by the main window into a box (in its own window or a popout): OpenStreetMap's tiles (no key,
+// darkened by the page's styles), resized with its box. The lookup window's map and the FT/WSPR map windows'.
+//
+// In a popout the map pans itself: Leaflet's drag follows the pointer on the main window's document (its moves and
+// release would have to be copied there from the popout's), and that left the map stuck to the pointer with the
+// button up. Here the box takes the pointer once it moves (pointer capture: the release comes to it, wherever it
+// is), pans by each move, and stops at the release, or at any move without the button down. Zooming (the wheel,
+// a double-click, the buttons), the markers and their tooltips are Leaflet's own, on the box itself.
+
+import { useEffect, useState, type RefObject } from 'react';
+import L from 'leaflet';
+
+export const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+export const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
+
+/** A press that moves less than this (px) is a click, not a pan. */
+const CLICK_PX = 4;
+
+/** The map in `box` (null until it's made). */
+export function useLeaflet(box: RefObject<HTMLDivElement | null>): L.Map | null {
+  const [map, setMap] = useState<L.Map | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const doc = el.ownerDocument;
+    const win = doc.defaultView ?? window;
+    const popout = doc !== document;
+    const m = L.map(el, { worldCopyJump: true, trackResize: false, attributionControl: true, zoomSnap: 0.5, dragging: !popout, boxZoom: !popout });
+    L.tileLayer(TILES, { maxZoom: 18, attribution: ATTRIBUTION }).addTo(m);
+    // (no browser drag of a tile's image, nor text selected, by a press and a move)
+    const prevent = (e: Event) => e.preventDefault();
+    el.addEventListener('dragstart', prevent);
+    el.addEventListener('selectstart', prevent);
+    const offPan = popout ? panByPointer(el, win, m) : () => {};
+    const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? ResizeObserver;
+    const ro = new RO(() => m.invalidateSize());
+    ro.observe(el);
+    setMap(m);
+    return () => {
+      ro.disconnect();
+      offPan();
+      el.removeEventListener('dragstart', prevent);
+      el.removeEventListener('selectstart', prevent);
+      // (a map's removal never takes the window down with it: a pan cut short could leave Leaflet half-way)
+      try {
+        m.remove();
+      } catch (e) {
+        console.warn('map removal:', e);
+      }
+      setMap(null);
+    };
+  }, [box]);
+  return map;
+}
+
+/** Panning `m` by the pointer, in the box's own window. Gives a function that stops it. */
+export function panByPointer(el: HTMLElement, win: Window, m: L.Map): () => void {
+  let at: { id: number; x: number; y: number } | null = null;
+  let panning = false;
+  let panned = false;
+  const end = () => {
+    if (at && panning && el.hasPointerCapture?.(at.id)) el.releasePointerCapture(at.id);
+    if (panning) el.classList.remove('lmap-panning');
+    at = null;
+    panning = false;
+  };
+  const down = (e: PointerEvent) => {
+    if (e.button !== 0 || e.shiftKey) return;
+    // (not on the zoom buttons or the attribution's links)
+    if ((e.target as Element | null)?.closest?.('.leaflet-control')) return;
+    at = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    panning = false;
+    panned = false;
+  };
+  const move = (e: PointerEvent) => {
+    if (!at || e.pointerId !== at.id) return;
+    // (the button up without a release seen: the pan is over, it never follows a pointer with no button down)
+    if ((e.buttons & 1) === 0) return end();
+    const dx = e.clientX - at.x;
+    const dy = e.clientY - at.y;
+    if (!panning) {
+      if (Math.abs(dx) + Math.abs(dy) < CLICK_PX) return;
+      panning = true;
+      panned = true;
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('lmap-panning');
+    }
+    e.preventDefault();
+    m.panBy([-dx, -dy], { animate: false });
+    at.x = e.clientX;
+    at.y = e.clientY;
+  };
+  // (the click that ends a pan isn't a click on what's under it)
+  const click = (e: MouseEvent) => {
+    if (!panned) return;
+    panned = false;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', end);
+  el.addEventListener('click', click, true);
+  win.addEventListener('blur', end);
+  return () => {
+    end();
+    el.removeEventListener('pointerdown', down);
+    el.removeEventListener('pointermove', move);
+    el.removeEventListener('pointerup', end);
+    el.removeEventListener('pointercancel', end);
+    el.removeEventListener('lostpointercapture', end);
+    el.removeEventListener('click', click, true);
+    win.removeEventListener('blur', end);
+  };
+}

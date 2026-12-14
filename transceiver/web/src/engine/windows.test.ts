@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as W from './windows';
+import { FRAME, fitToScreen } from './windows';
+
+const laptop = { availLeft: 0, availTop: 25, availWidth: 1440, availHeight: 875 };
+
+describe('pop-out windows fit the screen', () => {
+  it('a window taller than the screen is cut to it, frame included, and moved up to fit', () => {
+    const g = fitToScreen({ x: 100, y: 105, w: 1100, h: 1000 }, laptop);
+    expect(g.h).toBe(875 - FRAME.h);
+    expect(g.y).toBe(25);
+    expect(g.y + g.h + FRAME.h).toBeLessThanOrEqual(25 + 875);
+  });
+
+  it('one that fits stays as it is; one running off the right is moved in', () => {
+    expect(fitToScreen({ x: 100, y: 100, w: 800, h: 500 }, laptop)).toEqual({ x: 100, y: 100, w: 800, h: 500 });
+    expect(fitToScreen({ x: 1000, y: 100, w: 800, h: 500 }, laptop).x).toBe(1440 - 800 - FRAME.w);
+  });
+
+  it('a window kept on another screen (a second monitor) is left where it was', () => {
+    const g = { x: 2000, y: 100, w: 1100, h: 1200 };
+    expect(fitToScreen(g, laptop)).toEqual(g);
+  });
+
+  it('a screen not known: as asked', () => {
+    const g = { x: 10, y: 10, w: 5000, h: 5000 };
+    expect(fitToScreen(g, { availLeft: 0, availTop: 0, availWidth: 0, availHeight: 0 })).toEqual(g);
+  });
+});
+
+/** A window as far as the core uses one: events, frames (run by hand), a document with the element to draw into. */
+class FakeWin extends EventTarget {
+  closed = false;
+  focused = 0;
+  screenX = 10;
+  screenY = 20;
+  innerWidth = 640;
+  innerHeight = 480;
+  el = { id: 'popout' } as unknown as HTMLElement;
+  document = { visibilityState: 'visible' as string, getElementById: (id: string) => (id === 'popout' ? this.el : null) };
+  private frames: (() => void)[] = [];
+  requestAnimationFrame(f: () => void) {
+    return this.frames.push(f);
+  }
+  cancelAnimationFrame() {
+    this.frames = [];
+  }
+  frame() {
+    const f = this.frames;
+    this.frames = [];
+    for (const x of f) x();
+  }
+  focus() {
+    this.focused++;
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.dispatchEvent(new Event('pagehide'));
+  }
+}
+
+describe('windows of our own', () => {
+  let main: FakeWin & Record<string, unknown>;
+  let opened: { url: string; name: string; feat: string; win: FakeWin }[];
+  let refuse: boolean;
+  let end: () => void;
+  const attach = (id: string, w: FakeWin) => (main.hl2trxPopout as (id: string, w: unknown) => boolean)(id, w);
+  const size = { w: 400, h: 300 };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    opened = [];
+    refuse = false;
+    main = Object.assign(new FakeWin(), {
+      screen: { availLeft: 0, availTop: 0, availWidth: 1600, availHeight: 1000 },
+      open: (url: string, name: string, feat: string) => {
+        if (refuse) return null;
+        const win = new FakeWin();
+        opened.push({ url, name, feat, win });
+        return win;
+      },
+      setInterval: (f: () => void, ms: number) => setInterval(f, ms),
+      clearInterval: (h: ReturnType<typeof setInterval>) => clearInterval(h),
+      setTimeout: (f: () => void, ms: number) => setTimeout(f, ms),
+    }) as unknown as typeof main;
+    vi.stubGlobal('window', main);
+    vi.stubGlobal('document', main.document);
+    vi.stubGlobal('location', { pathname: '/' });
+    end = W.start();
+  });
+  afterEach(() => {
+    end();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('opens once, draws when its page asks, brings forward after', () => {
+    expect(W.open('p-key', { size })).toBe(true);
+    expect(opened[0]!.url).toBe('/?popout=p-key');
+    expect(W.useWindows.getState().els['p-key']).toBeNull(); // (loading)
+    expect(W.isOpen('p-key')).toBe(true);
+    expect(attach('p-key', opened[0]!.win)).toBe(true);
+    expect(W.useWindows.getState().els['p-key']).toBe(opened[0]!.win.el);
+    expect(W.open('p-key', { size })).toBe(true);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.win.focused).toBe(1);
+    // (another page asking in its name, or for one not open: no)
+    expect(attach('p-key', new FakeWin())).toBe(false);
+    expect(attach('p-vox', new FakeWin())).toBe(false);
+  });
+
+  it('goes where it was last; else where it’s asked to be; else a step from the one before', () => {
+    const at = (i: number) => opened[i]!.feat.replace(/^popup=yes,/, '');
+    W.open('a', { size, at: { x: 500, y: 300, w: 600, h: 500 }, near: { x: 1, y: 1 } });
+    W.open('b', { size, at: null, near: { x: 700, y: 200 } });
+    W.open('c', { size });
+    W.open('d', { size });
+    expect(at(0)).toBe('width=600,height=500,left=500,top=300');
+    expect(at(1)).toBe('width=400,height=300,left=700,top=200');
+    expect(at(2)).toBe('width=400,height=300,left=146,top=156');
+    expect(at(3)).toBe('width=400,height=300,left=174,top=184');
+  });
+
+  it('refused by the browser: false, and nothing is open', () => {
+    refuse = true;
+    expect(W.open('p-key', { size })).toBe(false);
+    expect(W.isOpen('p-key')).toBe(false);
+  });
+
+  it('closed by the operator: what was held in it let go of at once, then its owner told, once each', () => {
+    const on: string[] = [];
+    main.addEventListener('blur', () => on.push('blur'));
+    W.open('p-key', { size, onClosed: () => on.push('closed'), onGone: () => on.push('gone') });
+    const w = opened[0]!.win;
+    attach('p-key', w);
+    w.close();
+    expect(on).toEqual(['blur', 'gone']);
+    vi.advanceTimersByTime(2000);
+    expect(on).toEqual(['blur', 'gone', 'closed']);
+    expect(W.isOpen('p-key')).toBe(false);
+    expect(W.open('p-key', { size })).toBe(true); // (and opens again)
+    expect(opened).toHaveLength(2);
+  });
+
+  it('closed from here (docked): let go of too, the owner not told it closed', () => {
+    const on: string[] = [];
+    W.open('p-key', { size, onClosed: () => on.push('closed'), onGone: () => on.push('gone') });
+    attach('p-key', opened[0]!.win);
+    W.close('p-key');
+    vi.advanceTimersByTime(2000);
+    expect(on).toEqual(['gone']);
+    expect(opened[0]!.win.closed).toBe(true);
+  });
+
+  it('a reload of it: let go of, and drawn again when it asks', () => {
+    const on: string[] = [];
+    W.open('3', { size, onClosed: () => on.push('closed'), onGone: () => on.push('gone') });
+    const w = opened[0]!.win;
+    attach('3', w);
+    w.dispatchEvent(new Event('pagehide'));
+    expect(W.useWindows.getState().els['3']).toBeNull();
+    vi.advanceTimersByTime(2000);
+    expect(attach('3', w)).toBe(true);
+    expect(on).toEqual(['gone']);
+    w.close();
+    vi.advanceTimersByTime(2000);
+    expect(on).toEqual(['gone', 'gone', 'closed']);
+  });
+
+  it('where it is is kept as it moves', () => {
+    const at: unknown[] = [];
+    W.open('3', { size, onMoved: (g) => at.push(g) });
+    const w = opened[0]!.win;
+    attach('3', w);
+    vi.advanceTimersByTime(3000);
+    w.screenX = 300;
+    vi.advanceTimersByTime(3000);
+    expect(at).toEqual([
+      { x: 10, y: 20, w: 640, h: 480 },
+      { x: 300, y: 20, w: 640, h: 480 },
+    ]);
+  });
+
+  it('the main window going closes them, their owners not told (they come back with a restore)', () => {
+    const closed = vi.fn();
+    W.open('3', { size, onClosed: closed });
+    attach('3', opened[0]!.win);
+    main.dispatchEvent(new Event('pagehide'));
+    vi.advanceTimersByTime(2000);
+    expect(opened[0]!.win.closed).toBe(true);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it('transmit stays up only while one of the windows is showing and drawing', () => {
+    main.frame();
+    expect(W.alive()).toBe(true);
+    W.open('p-key', { size });
+    const w = opened[0]!.win;
+    attach('p-key', w);
+    // the main one behind: the panel's keeps it
+    main.document.visibilityState = 'hidden';
+    vi.advanceTimersByTime(400);
+    w.frame();
+    vi.advanceTimersByTime(400);
+    expect(W.alive()).toBe(true);
+    // showing, but not drawing (hung)
+    vi.advanceTimersByTime(200);
+    expect(W.alive()).toBe(false);
+    w.frame();
+    expect(W.alive()).toBe(true);
+    // neither showing
+    w.document.visibilityState = 'hidden';
+    expect(W.alive()).toBe(false);
+    w.document.visibilityState = 'visible';
+    w.frame();
+    expect(W.alive()).toBe(true);
+    // the window closed: only the main one is left, and it isn't showing
+    w.close();
+    expect(W.alive()).toBe(false);
+  });
+});
+
+describe('every window goes through here, and what may be in one goes by its own', () => {
+  const FILES = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts'], { query: '?raw', import: 'default', eager: true });
+
+  it('nothing else opens a window of ours', () => {
+    const others = Object.entries(FILES).filter(([f, s]) => !f.endsWith('/windows.ts') && /window\.open\(.*popout/.test(s));
+    expect(others.map(([f]) => f)).toEqual([]);
+  });
+
+  it('what the panels draw uses their window’s frames, pixels and sizes (ui/winof.ts), not the main one’s', () => {
+    const PANELS = ['EqEditor', 'PureSignal', 'TxCharts', 'TxChain', 'TxPassband', 'Vox', 'Transmit', 'Cfc', 'VoiceKeyer', 'Receiver', 'Mixer', 'CwMemories', 'Gain', 'MeterPanel', 'AnalogMeters', 'RxAudio', 'RxFilter', 'TxMeters', 'TxLog', 'Offset', 'FilterGraph', 'controls'];
+    for (const p of PANELS) {
+      const s = Object.entries(FILES).find(([f]) => f.endsWith(`/ui/${p}.tsx`))?.[1];
+      expect(s, `ui/${p}.tsx: gone? take it out of this list`).toBeDefined();
+      expect(s!.match(/(?<![.\w])(?:window\.)?(?:requestAnimationFrame|devicePixelRatio)\b|new ResizeObserver|document\.querySelector/g), `ui/${p}.tsx`).toBeNull();
+    }
+  });
+});

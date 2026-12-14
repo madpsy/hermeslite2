@@ -1,0 +1,567 @@
+//! hl2trx: the transceiver server (the name is a placeholder until the application has one).
+//!
+//! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
+
+mod cat;
+mod logbook;
+mod firmware;
+mod scp;
+mod upload;
+mod qrz;
+mod spots;
+mod sweep;
+mod tci;
+mod transcripts;
+mod kenwood;
+mod access;
+mod audio;
+mod host;
+mod hostaudio;
+mod data;
+mod encoders;
+mod eq;
+mod rx;
+mod sessions;
+mod tx;
+mod txlog;
+mod links;
+mod hpsdr;
+mod browser;
+mod fetch;
+mod tls;
+mod tunnel;
+mod visitors;
+mod iqrx;
+mod web;
+mod whisper;
+mod report;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::serve::ListenerExt;
+use clap::Parser;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tower_http::services::ServeDir;
+
+#[derive(Parser, Debug)]
+#[command(name = "hl2trx", version, about = "HL2 transceiver server")]
+struct Args {
+    /// A radio's IP address (repeat for several), asked at every scan. Radios are also found by discovery, or added
+    /// by address in the Radios window, and remembered by MAC.
+    #[arg(long)]
+    radio: Vec<Ipv4Addr>,
+    /// Address and port to serve the web client on.
+    #[arg(long, default_value = "127.0.0.1:8073")]
+    listen: SocketAddr,
+    /// Address and port to serve it over https too, for other computers (say 0.0.0.0:8443): browsers give a page from
+    /// another computer the microphone only over https. The certificate is the server's own: a browser warns of it
+    /// once, or not at all where http://ADDRESS:PORT/ca.crt has been installed. "off" for none.
+    #[arg(long, default_value = "off")]
+    https: String,
+    /// Make the server reachable from the internet through a Cloudflare tunnel, which needs no account: its link is
+    /// printed here, and shown in the list of sessions, where it's also switched on and off. It needs the
+    /// remote-access password set (or --token). Cloudflare's program is downloaded the first time.
+    #[arg(long)]
+    tunnel: bool,
+    /// Serve the web client from this directory (transceiver/web/dist) instead of the one built in.
+    #[arg(long)]
+    web: Option<PathBuf>,
+    /// Don't open the page in this computer's browser on starting (it isn't over SSH, as a service, or without a
+    /// desktop).
+    #[arg(long)]
+    no_open: bool,
+    /// The server's database: its settings and the saved sessions (default: the platform's data directory,
+    /// hl2trx/hl2trx.db). Everything in it is set from the pages.
+    #[arg(long)]
+    db: Option<PathBuf>,
+    /// A fixed receive LNA gain, dB (−12..48), instead of the AGC.
+    #[arg(long, allow_negative_numbers = true)]
+    gain: Option<i32>,
+    /// The password remote clients sign in with, in place of the one set in Radios → Remote access (also from
+    /// the HL2TRX_TOKEN environment variable). Localhost needs none. Without one, remote clients may only listen.
+    #[arg(long)]
+    token: Option<String>,
+    /// The CAT (rigctld) port for digital-mode programs, fldigi and loggers, served by the operator's browser (it
+    /// listens while a browser serves CAT: the CAT button); "off" for none. The first radio's: each radio has its own,
+    /// this plus 10 for the second, 20 for the third (kept per radio), and so for the Kenwood and TCI ports.
+    /// It has no sign-in: keep it on localhost unless the network is yours.
+    #[arg(long, default_value = "127.0.0.1:4532")]
+    cat: String,
+    /// The same in the Kenwood TS-2000 dialect (with the ZZ extensions), for loggers; "off" for none.
+    #[arg(long, default_value = "127.0.0.1:4533")]
+    cat_kenwood: String,
+    /// The TCI (ExpertSDR3) WebSocket port: CAT with the receiver's audio and the program's own TX audio, for
+    /// programs that speak it; "off" for none (the pages then can't switch it on). No sign-in either (web pages are
+    /// refused). Switched on and off from the pages (the TCI button).
+    #[arg(long, default_value = "127.0.0.1:40001")]
+    tci: String,
+    /// The HPSDR (openHPSDR Protocol 1) port, where programs that drive an HL2 find a radio here (one radio at a
+    /// time, switched on from its pages: the HPSDR button); "off" for none. Programs find radios by broadcast, so it
+    /// listens on the network: no sign-in is possible in the protocol, so a program on the network may use the
+    /// radio while it's switched on (transmitting only while a browser serves it). 127.0.0.1:1024 keeps it local.
+    #[arg(long, default_value = "0.0.0.0:1024")]
+    hpsdr: String,
+}
+
+/// A base port (the first radio's), if `spec` is an address (not "off").
+fn base_port(name: &str, spec: &str) -> Option<SocketAddr> {
+    if spec == "off" {
+        return None;
+    }
+    spec.parse::<SocketAddr>().map_err(|_| tracing::warn!("{name}: \"{spec}\" is not an address:port (or off)")).ok()
+}
+
+pub struct App {
+    pub station: Arc<station::Station>,
+    /// Becomes true when the server is stopping: sessions close.
+    pub stopping: tokio::sync::watch::Receiver<bool>,
+    pub access: access::Access,
+    /// Each radio's CAT and TCI.
+    pub links: Arc<links::Links>,
+    /// The HPSDR server (one radio at a time).
+    pub hpsdr: Arc<hpsdr::Hpsdr>,
+    pub psk: spots::Psk,
+    pub clusters: Arc<spots::Clusters>,
+    /// QRZ.com lookups (the server's one account).
+    pub qrz: Arc<qrz::Qrz>,
+    pub log: Arc<logbook::Log>,
+    pub uploads: Arc<upload::Uploads>,
+    /// Gateware updates (one at a time).
+    pub firmware: firmware::Firmware,
+    /// The server computer's own audio devices in use (receivers played on them, a microphone taken from one).
+    pub host_audio: Arc<hostaudio::HostAudio>,
+    /// Spots to PSK Reporter and WSPRnet, from the pages' decoders.
+    pub reporting: Arc<report::Reporting>,
+    /// The pages' speech models (downloaded on first use).
+    pub whisper: Arc<whisper::Whisper>,
+    /// This computer's own figures (processor, memory, network, load, disks).
+    pub host: Arc<host::Host>,
+    /// The way in from the internet, if it's on.
+    pub tunnel: Arc<tunnel::Tunnel>,
+    /// Who uses the pages, who's blocked; and the passwords tried from outside, one at a time.
+    pub visitors: Arc<visitors::Visitors>,
+    pub trying: tokio::sync::Mutex<()>,
+}
+
+#[tokio::main]
+async fn main() -> anyhow_free::Result {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let args = Args::parse();
+    // A panic (the release build aborts) must not leave radios streaming.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        engine::estop::stop_all();
+        default_hook(info);
+    }));
+    let opts = engine::Options { lna_db: args.gain.unwrap_or(20), agc: args.gain.is_none(), ..Default::default() };
+    let db = Arc::new(station::Db::open(args.db.clone()));
+    let station = station::Station::new(db, station::legacy_path(), args.radio.clone(), opts);
+    {
+        let st = station.clone();
+        tokio::task::spawn_blocking(move || st.scan()).await?;
+    }
+    for r in station.radios() {
+        tracing::info!(
+            "radio {}: {} {} {:?}{}",
+            r.id,
+            station::mac_string(&r.mac),
+            r.address.map(|a| a.to_string()).unwrap_or_default(),
+            r.availability,
+            if r.receive_only { ", receive only" } else { "" }
+        );
+    }
+    // Grace periods every second; discovery every 30 s.
+    {
+        let st = station.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut n = 0u32;
+            loop {
+                t.tick().await;
+                let s2 = st.clone();
+                n += 1;
+                let scan = n.is_multiple_of(30);
+                let _ = tokio::task::spawn_blocking(move || {
+                    s2.tick();
+                    if scan {
+                        s2.scan();
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    let (stop_tx, stopping) = tokio::sync::watch::channel(false);
+    let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
+    let fixed = given.is_some();
+    let access = access::Access::new(given.or_else(|| station.access_token()), fixed);
+    let https = match args.https.as_str() {
+        "off" => None,
+        a => Some(a.parse::<SocketAddr>().map_err(|_| format!("--https: \"{a}\" is not an address:port (or off)"))?),
+    };
+    if !args.listen.ip().is_loopback() || https.is_some_and(|a| !a.ip().is_loopback()) {
+        if access.has_token() {
+            tracing::info!("remote access: other computers sign in with the password");
+        } else {
+            tracing::warn!("no password is set: other computers may listen, not transmit (to set one, open the page on this computer, click the radio's name at the top left, then Remote access)");
+        }
+    }
+    let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };
+    let links = links::Links::new(bases, station.db().clone(), stopping.clone());
+    let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
+    let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
+    let log = Arc::new(logbook::Log::new(station.db().clone()));
+    // (WSPRnet's spool beside the database: what waits survives a restart)
+    let spool = station.db().dir().unwrap_or_else(std::env::temp_dir).join("wsprnet");
+    let cty = web::asset(args.web.as_deref(), "cty/cty.dat").map(|b| String::from_utf8_lossy(&b).into_owned());
+    let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
+    reporting.start();
+    let whisper = Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
+    let host = host::Host::start(station.db().dir().unwrap_or_else(std::env::temp_dir));
+    let tunnel = tunnel::Tunnel::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("tunnel"), station.db().clone());
+    let visitors = visitors::Visitors::new(station.db().clone());
+    {
+        let v = Arc::downgrade(&visitors);
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
+            for n in 0u32.. {
+                t.tick().await;
+                let Some(v) = v.upgrade() else { return };
+                let _ = tokio::task::spawn_blocking(move || {
+                    v.tick();
+                    if n.is_multiple_of(60) {
+                        v.trim();
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
+    scp::start(app.clone());
+    upload::start(app.clone());
+    // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
+    // them, a session removed too)
+    {
+        let app = Arc::downgrade(&app);
+        let _ = std::thread::Builder::new().name("wsjtx-udp-cfg".into()).spawn(move || {
+            loop {
+                let Some(app) = app.upgrade() else { return };
+                if *app.stopping.borrow() {
+                    return;
+                }
+                app.reporting.udp.reconcile(&sessions::udp_configs(&app));
+                drop(app);
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        });
+    }
+    let router = Router::new()
+        .route("/ws/rx", get(rx::upgrade))
+        .route("/ws/tx", get(tx::upgrade))
+        .route("/api/info", get(info))
+        .route("/api/host", get(host::history))
+        .route("/api/tunnel", get(tunnel::api::get).put(tunnel::api::put))
+        .route("/api/access", get(visitors::api::get).put(visitors::api::put))
+        .route("/api/tx/response", get(tx::response_api))
+        .route("/api/audio/host", get(hostaudio::api::list))
+        .route("/api/serial", get(serial_ports))
+        .route("/api/serial/test", post(serial_test))
+        .route("/api/firmware", get(firmware::api::get))
+        .route("/api/firmware/job", get(firmware::api::job))
+        .route("/api/firmware/flash", post(firmware::api::flash))
+        .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
+        .route("/api/spots/pskreporter", get(pskreporter))
+        .route("/api/whisper", get(whisper::api::get))
+        .route("/api/whisper/download", post(whisper::api::download))
+        .route("/api/whisper/cancel", post(whisper::api::cancel))
+        .route("/api/whisper/model/{sha}", get(whisper::api::model))
+        .route("/api/transcripts", get(transcripts::list).post(transcripts::create).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
+        .route("/api/transcripts/{id}", get(transcripts::get).put(transcripts::update).delete(transcripts::delete).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
+        .route("/api/sweeps", get(sweep::api::list))
+        .route("/api/sweeps/{id}", get(sweep::api::get).patch(sweep::api::name).delete(sweep::api::delete))
+        .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
+        .route("/api/qrz/test", post(qrz::api::test))
+        .route("/api/qrz/lookup", get(qrz::api::lookup))
+        .route("/api/qrz/image", get(qrz::api::image))
+        .route("/api/log/books", get(logbook::api::books).post(logbook::api::book_create))
+        .route("/api/log/books/{id}", axum::routing::put(logbook::api::book_update).delete(logbook::api::book_delete))
+        .route("/api/log/qsos", get(logbook::api::qsos).post(logbook::api::qso_add))
+        .route("/api/log/qsos/{id}", axum::routing::put(logbook::api::qso_update).delete(logbook::api::qso_delete))
+        .route("/api/log/index", get(logbook::api::index))
+        .route("/api/log/scp", get(scp::api::get).put(scp::api::put).delete(scp::api::delete).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
+        .route("/api/log/scp/fetch", post(scp::api::fetch))
+        .route("/api/log/uploads", get(upload::api::get).put(upload::api::put))
+        .route("/api/log/accounts", post(upload::api::account_create))
+        .route("/api/log/accounts/test", post(upload::api::account_test))
+        .route("/api/log/accounts/{id}", axum::routing::put(upload::api::account_update).delete(upload::api::account_delete))
+        .route("/api/log/uploads/retry", post(upload::api::retry))
+        .route("/api/log/uploads/queue", post(upload::api::queue))
+        .route("/api/log/uploads/drop", post(upload::api::drop))
+        .route("/api/log/uploads/mark", post(upload::api::mark))
+        .route("/api/log/uploads/seen", post(upload::api::seen))
+        .route("/api/log/export", get(logbook::api::export))
+        .route("/api/log/import", post(logbook::api::import).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
+        .route("/api/sessions", get(sessions::list).post(sessions::create))
+        .route("/api/sessions/{id}", get(sessions::get).patch(sessions::patch).delete(sessions::delete))
+        .route("/api/sessions/{id}/name", axum::routing::put(sessions::rename))
+        .route("/api/sessions/{id}/station", axum::routing::put(sessions::set_station))
+        .route("/api/sessions/{id}/reporting", get(sessions::reporting))
+        .route("/api/sessions/{id}/wsjtx-udp", get(sessions::get_udp).put(sessions::set_udp))
+        .route("/api/sessions/{id}/blobs/{store}", get(sessions::blobs))
+        .route(
+            "/api/sessions/{id}/blobs/{store}/{key}",
+            get(sessions::blob_get)
+                .put(sessions::blob_put)
+                .delete(sessions::blob_delete)
+                .layer(axum::extract::DefaultBodyLimit::max(station::db::MAX_BLOB_BYTES)),
+        )
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout));
+    let router = match &args.web {
+        Some(dir) => router.fallback_service(ServeDir::new(dir)),
+        None => {
+            if !web::embedded() {
+                tracing::warn!("this build has no web client: build transceiver/web first, or pass --web");
+            }
+            router.fallback(web::serve)
+        }
+    }
+    .layer(axum::middleware::from_fn(web::isolated))
+    .layer(axum::middleware::from_fn_with_state(app.clone(), visitors::guard))
+    .with_state(app.clone());
+    // (each message goes as it's written: a small one, a meter reading or a bit of audio, isn't held for the page's
+    // acknowledgement of the one before)
+    let listener = tokio::net::TcpListener::bind(args.listen).await?.tap_io(|s| {
+        let _ = s.set_nodelay(true);
+    });
+    tracing::info!("serving http://{}", args.listen);
+    // The tunnel's visitors, on a port of their own (so they're told apart from the operator here).
+    {
+        let l = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        app.tunnel.serves_at(l.local_addr()?.port());
+        let l = l.tap_io(|s| {
+            let _ = s.set_nodelay(true);
+        });
+        let router = router.clone().layer(axum::middleware::from_fn(tunnel::mark));
+        let mut stop = app.stopping.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    let _ = stop.wait_for(|s| *s).await;
+                })
+                .await;
+        });
+        if args.tunnel || app.tunnel.kept_on() {
+            if app.access.has_token() {
+                app.tunnel.start();
+            } else {
+                tracing::warn!("tunnel: not started: it needs a remote-access password (open the page on this computer, click the radio's name at the top left, then Remote access; or --token)");
+            }
+        }
+    }
+    let secure = match https {
+        Some(addr) => {
+            let certs = tls::Certs::open(&app.station.db().dir().unwrap_or_else(std::env::temp_dir).join("tls"))?;
+            tracing::info!("serving https://{addr} (the certificate authority, SHA-256: {})", certs.fingerprint());
+            let pem = certs.ca_pem().to_string();
+            let listener = tls::Https::bind(addr, certs).await?;
+            // Who asks, as the handlers know it, and that it's over https.
+            let router = router
+                .clone()
+                .route("/ca.crt", get(move || async move { ([(header::CONTENT_TYPE, tls::CA_TYPE)], pem) }))
+                .layer(axum::middleware::from_fn(|ConnectInfo(p): ConnectInfo<tls::Peer>, mut r: axum::extract::Request, next: axum::middleware::Next| {
+                    r.extensions_mut().insert(ConnectInfo(p.0));
+                    r.extensions_mut().insert(access::Secure);
+                    next.run(r)
+                }));
+            let mut stop = app.stopping.clone();
+            Some(tokio::spawn(async move {
+                axum::serve(listener, router.into_make_service_with_connect_info::<tls::Peer>())
+                    .with_graceful_shutdown(async move {
+                        let _ = stop.wait_for(|s| *s).await;
+                    })
+                    .await
+            }))
+        }
+        None => None,
+    };
+    if !args.no_open {
+        browser::open(args.listen);
+    }
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = stop_tx.send(true);
+        })
+        .await?;
+    {
+        let t = app.tunnel.clone();
+        let _ = tokio::task::spawn_blocking(move || t.halt()).await;
+    }
+    if let Some(s) = secure {
+        let _ = s.await;
+    }
+    tracing::info!("stopping");
+    app.reporting.stop();
+    station.stop_all();
+    engine::estop::stop_all();
+    Ok(())
+}
+
+/// GET /api/serial: the server computer's serial ports, for an amplifier's link (signed in, or on this computer).
+async fn serial_ports(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    if app.access.level(peer, &h) < access::Level::Full {
+        return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "sign in to see the server computer's serial ports" }))).into_response();
+    }
+    match tokio::task::spawn_blocking(engine::acom::ports).await {
+        Ok(Ok(ports)) => axum::Json(serde_json::json!({ "ports": ports })).into_response(),
+        Ok(Err(e)) => axum::Json(serde_json::json!({ "ports": [], "error": e })).into_response(),
+        Err(e) => axum::Json(serde_json::json!({ "ports": [], "error": e.to_string() })).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SerialTest {
+    port: String,
+}
+
+/// POST /api/serial/test {port}: is an ACOM amplifier there? Its versions asked for (nothing else sent); or, if a
+/// running radio's link has the port open, what that link knows.
+async fn serial_test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, axum::Json(t): axum::Json<SerialTest>) -> Response {
+    if app.access.level(peer, &h) < access::Level::Full {
+        return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "sign in to test the server computer's serial ports" }))).into_response();
+    }
+    let port = t.port.trim().to_string();
+    if port.is_empty() || port.len() > 200 {
+        return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": "a serial port, please" }))).into_response();
+    }
+    use engine::acom;
+    if let Some(s) = app.station.acom_on(&port) {
+        return axum::Json(match s.link {
+            acom::Link::Up => serde_json::json!({ "ok": true, "live": true, "model": acom::model_name(s.model), "firmware": s.firmware, "serial": s.serial, "mode": acom::mode_name(s.mode), "band": acom::amp_band_name(s.band) }),
+            _ if !s.error.is_empty() => serde_json::json!({ "ok": false, "live": true, "error": format!("{port}: {}", s.error) }),
+            _ => serde_json::json!({ "ok": false, "live": true, "error": format!("{port}: open, but the amplifier doesn't answer (is it on?)") }),
+        })
+        .into_response();
+    }
+    let p = port.clone();
+    match tokio::task::spawn_blocking(move || acom::probe(&p, std::time::Duration::from_secs(2))).await {
+        Ok(Ok(r)) => axum::Json(serde_json::json!({ "ok": true, "live": false, "model": r.model, "firmware": r.firmware, "serial": r.serial, "mode": r.mode, "band": r.band })).into_response(),
+        Ok(Err(e)) => axum::Json(serde_json::json!({ "ok": false, "live": false, "error": e })).into_response(),
+        Err(e) => axum::Json(serde_json::json!({ "ok": false, "live": false, "error": e.to_string() })).into_response(),
+    }
+}
+
+async fn info(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    secure: Option<axum::Extension<access::Secure>>,
+    h: HeaderMap,
+) -> axum::Json<serde_json::Value> {
+    let level = app.access.level(peer, &h);
+    axum::Json(serde_json::json!({
+        "server": concat!("hl2trx ", env!("CARGO_PKG_VERSION")),
+        "subprotocols": [wire::SUBPROTOCOL_RX],
+        // How this client gets in: "local" (open), "token" (signs in), "listen" (remote, no token set: listen only).
+        "auth": if access::is_local(peer, &h) { "local" } else if app.access.has_token() { "token" } else { "listen" },
+        // The remote-access password, to this machine's pages (they set it): whether one is set, and whether it was
+        // given on the command line (then not changed from the pages).
+        "password": if access::is_local(peer, &h) { serde_json::json!({ "set": app.access.has_token(), "fixed": app.access.fixed() }) } else { serde_json::Value::Null },
+        "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
+        "setup": { "users_exist": false, "radio_configured": true },
+        "tls": secure.is_some(),
+        // Whether this page came through the Cloudflare tunnel.
+        "tunnel": access::through_tunnel(&h),
+    }))
+}
+
+async fn pskreporter(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    q: axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if app.access.level(peer, &h) < access::Level::Listen {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    spots::pskreporter(State(app), q).await
+}
+
+/// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing), or 429 after too many wrong
+/// ones from an address, with how long it waits (`Retry-After`, s).
+async fn login(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    secure: Option<axum::Extension<access::Secure>>,
+    h: HeaderMap,
+    body: String,
+) -> Response {
+    if !access::same_origin(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !app.access.has_token() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let token = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("token")?.as_str().map(str::to_owned)).unwrap_or_default();
+    let who = visitors::Visitor::of(peer, &h);
+    let mut id = None;
+    let tried = visitors::attempt(&app, &who, || {
+        id = app.access.login(&token);
+        id.is_some()
+    })
+    .await;
+    match (tried, id) {
+        (visitors::Tried::Wait(s), _) => visitors::wait(s),
+        (_, Some(id)) => {
+            app.visitors.signed_in(&who);
+            ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT).into_response()
+        }
+        _ => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+async fn logout(State(app): State<Arc<App>>, secure: Option<axum::Extension<access::Secure>>, h: HeaderMap) -> Response {
+    app.access.logout(&h);
+    ([(header::SET_COOKIE, access::Access::no_cookie(secure.is_some()))], StatusCode::NO_CONTENT).into_response()
+}
+
+/// Errors as boxed std errors, without a dependency for it.
+mod anyhow_free {
+    pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        let mut hup = signal(SignalKind::hangup()).expect("SIGHUP handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+        }
+    }
+    // (its window closed, or the computer shut down, stops it as Ctrl-C does: Windows waits a few seconds for it)
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let mut brk = windows::ctrl_break().expect("Ctrl-Break handler");
+        let mut close = windows::ctrl_close().expect("window close handler");
+        let mut down = windows::ctrl_shutdown().expect("shutdown handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+            _ = down.recv() => {}
+        }
+    }
+}

@@ -1,0 +1,19 @@
+# Receive-only kiwi-offload gateware for Hermes-Lite 2 board 5 (hl2b5up). WIDEBAND=1
+set_global_assignment -name VERILOG_MACRO "BETA5=1"
+set_global_assignment -name VERILOG_MACRO "USE_ALTSYNCRAM=1"
+set_global_assignment -name VERILOG_MACRO "KO_WIDEBAND=1"
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY build
+source ../../hl2/boards/general.tcl
+source ../../hl2/boards/pins.tcl
+source ../../hl2/boards/veth_2p5.tcl
+source ../../hl2/boards/vlvds_2p5.tcl
+source ../../hl2/boards/configurable_io.tcl
+source ../location.tcl
+source ../files.tcl
+set_global_assignment -name TOP_LEVEL_ENTITY hermeslite
+set_global_assignment -name SDC_FILE ../timing.sdc
+set_global_assignment -name LAST_QUARTUS_VERSION "20.1.1 Lite Edition"
+set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top
+
+# Keep each mixer's phase-select register its own: merged into one, its fanout to all eight mixers fails timing at 153.6 MHz
+set_instance_assignment -name DONT_MERGE_REGISTER ON -to "*|mix2:*|state"

@@ -1,0 +1,11 @@
+{
+  "images": [
+    {
+      "name": "hl2b5up_kotx.rbf",
+      "version": "74.204",
+      "sha256": "4fa050de395b74452089a1ad6cfafaad65b2691dda875c34ec69dc731650f78c",
+      "seed": 11,
+      "tested": "2026-12-14 on .67 into a dummy load: 260 s and 5 s key-down limits, tune power, a drive sweep up and down, 10 DDCs 30 s, I/Q bursts, flashing in and out with another host scanning, 12 restarts with clean start-up counts, restarts from CL1 back on the crystal, a clock glitch cut with the clock fault"
+    }
+  ]
+}

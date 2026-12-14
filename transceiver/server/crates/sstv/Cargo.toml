@@ -1,0 +1,10 @@
+[package]
+name = "sstv"
+description = "Analog SSTV, ported from SSTV Next: the modes, the encoder (a picture to its waveform, and the FSK ID after it; the server's) and the receiver (VIS and narrow headers, sync tracking, slant correction, the live engine; built to WebAssembly for the browser by sstvwasm)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

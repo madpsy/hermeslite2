@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+public/ft/
+public/wspr/
+public/cwnn/
+public/whisper/
+public/rtty/
+public/sstv/

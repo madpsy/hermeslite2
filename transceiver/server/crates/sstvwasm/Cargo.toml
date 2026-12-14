@@ -1,0 +1,14 @@
+[package]
+name = "sstvwasm"
+description = "The SSTV receiver for the browser: sstv::live behind a C ABI, built to wasm32-unknown-unknown (web/scripts/build-sstv.mjs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sstv = { path = "../sstv" }

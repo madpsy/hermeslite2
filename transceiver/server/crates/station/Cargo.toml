@@ -1,0 +1,22 @@
+[package]
+name = "station"
+description = "Radios, users and ownership: discovery, the radio list, taking and releasing, saved settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+hl2 = { path = "../hl2" }
+engine = { path = "../engine" }
+parking_lot = "0.12"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing = "0.1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+if-addrs = "0.16"
+dirs = "7"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde_json = "1.0.157"
+getrandom = "0.3"

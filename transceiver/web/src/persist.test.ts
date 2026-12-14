@@ -1,0 +1,704 @@
+// Every setting is remembered: this test fails when one isn't, including ones added later.
+//
+//  1. Each module that keeps settings round-trips a value with every field away from its default.
+//  2. No code keeps anything in storage except those modules (a new setting kept some other way fails here).
+//  3. Every piece of component state (useState in ui/) and every field of the store is accounted for: kept (and
+//     loaded from where it's kept), or not a setting, with the reason. Something new fails until it's one of those.
+// The single-value settings are tested in engine/prefs.test.ts, the receivers in engine/kept.test.ts and the
+// transmitter in engine/txkept.test.ts, each by enumerating what they hold.
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mem = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => mem.get(k) ?? null,
+  setItem: (k: string, v: string) => void mem.set(k, String(v)),
+  removeItem: (k: string) => void mem.delete(k),
+  clear: () => mem.clear(),
+  key: (i: number) => [...mem.keys()][i] ?? null,
+  get length() {
+    return mem.size;
+  },
+});
+beforeEach(() => mem.clear());
+
+/** The source, as text, by path from src/ (e.g. "ui/App.tsx"). */
+const FILES: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob<string>(['./**/*.ts', './**/*.tsx'], { query: '?raw', import: 'default', eager: true })).map(([k, v]) => [k.slice(2), v]),
+);
+const read = (f: string) => {
+  const s = FILES[f];
+  if (s === undefined) throw new Error(`no such file: ${f}`);
+  return s;
+};
+
+/** A value with every field different from the defaults, and the defaults: each field is checked to differ. */
+function allDiffer(sample: object, defaults: object, what: string) {
+  for (const k of Object.keys(defaults)) {
+    expect((sample as Record<string, unknown>)[k], `${what}.${k}: the sample must differ from the default`).not.toEqual((defaults as Record<string, unknown>)[k]);
+  }
+}
+
+// 1. The modules that keep a structure of settings, each round-tripped here or in its own tests (named).
+// (`test`: its own test file, which must call these to save and load)
+const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: () => Promise<void> }> = {
+  'engine/prefs.ts': { test: 'engine/prefs.test.ts', calls: ['P.put(', 'P.get('] },
+  'engine/kept.ts': { test: 'engine/kept.test.ts', calls: ['S.save(', 'S.load('] },
+  'engine/txkept.ts': { test: 'engine/txkept.test.ts', calls: ['K.save(', 'K.load('] },
+  'engine/bandplan.ts': { test: 'engine/bandplan.test.ts', calls: ['bp.save(', 'bp.load('] },
+  'engine/keys.ts': { test: 'engine/keys.test.ts', calls: ['K.save(', 'K.load('] },
+  'engine/panes.ts': { test: 'engine/panes.test.ts', calls: ['panes.saveLayout(', 'panes.loadLayout('] },
+  'engine/repeater.ts': { test: 'engine/repeater.test.ts', calls: ['R.save(', 'R.load('] },
+  'engine/txprofiles.ts': { test: 'engine/txprofiles.test.ts', calls: ['P.save(', 'P.load('] },
+  'engine/driveband.ts': { test: 'engine/driveband.test.ts', calls: ['DB.save(', 'DB.load('] },
+  'engine/dock.ts': { test: 'engine/dock.test.ts', calls: ['save(s, l)', 'load(s)'] },
+  'engine/monitors.ts': { test: 'engine/monitors.test.ts', calls: ['mon.save(', 'mon.load('] },
+  'engine/skim/settings.ts': { test: 'engine/skim/skim.test.ts', calls: ['S.save(', 'S.load('] },
+  'engine/skim/stats.ts': { test: 'engine/skim/skim.test.ts', calls: ['F.save(', 'F.load('] },
+  'engine/memories.ts': { test: 'engine/memories.test.ts', calls: ['save(s, ', 'load(s)'] },
+  'engine/bandstack.ts': {
+    roundTrip: async () => {
+      const B = await import('./engine/bandstack');
+      expect(B.load()).toEqual({});
+      const s = {
+        '20m': {
+          regs: [
+            { hz: 14_025_000, mode: 3, lowHz: -250, highHz: 250 },
+            { hz: 14_230_000, mode: 2, lowHz: 100, highHz: 2800 },
+          ],
+          i: 1,
+        },
+      };
+      B.save(s);
+      expect(B.load()).toEqual(s);
+    },
+  },
+  'engine/controllers.ts': {
+    roundTrip: async () => {
+      const C = await import('./engine/controllers');
+      const d = C.load();
+      const s = { midi: true, bindings: [{ input: 'midi:dev:cc7', name: 'Knob 7', kind: 'knob', target: { t: 'volume' } }] } as unknown as ReturnType<typeof C.load>;
+      allDiffer(s, d, 'controllers');
+      C.save(s);
+      expect(C.load()).toEqual(s);
+    },
+  },
+  'engine/cwmem.ts': {
+    roundTrip: async () => {
+      const M = await import('./engine/cwmem');
+      const d = M.load();
+      const s = { list: d.list.map((m, i) => ({ label: `L${i}`, text: `TEXT ${i}`, key: `F${i + 1}` })), nr: 42, rst: '579', cut: !d.cut };
+      allDiffer(s, d, 'cwmem');
+      M.save(s);
+      expect(M.load()).toEqual(s);
+    },
+  },
+  'engine/ftqso.ts': {
+    roundTrip: async () => {
+      const F = await import('./engine/ftqso');
+      const d = F.loadSettings();
+      const s: typeof d = {
+        seq: {
+          autoSeq: !d.seq.autoSeq,
+          respondCQ: 'CQ: First',
+          quickCall: !d.seq.quickCall,
+          disableTxOn73: !d.seq.disableTxOn73,
+          forceCallFirst: !d.seq.forceCallFirst,
+          promptToLog: !d.seq.promptToLog,
+          autoLog: !d.seq.autoLog,
+          contestingOnly: !d.seq.contestingOnly,
+          clearDXcall: !d.seq.clearDXcall,
+          clearDXgrid: !d.seq.clearDXgrid,
+          watchdogMin: 15,
+          holdTxFreq: !d.seq.holdTxFreq,
+          waitFeatures: !d.seq.waitFeatures,
+          specOp: 'FIELD_DAY',
+          tx1Enabled: !d.seq.tx1Enabled,
+          sendRR73: !d.seq.sendRR73,
+          alternateBindings: !d.seq.alternateBindings,
+          fdExchange: '2B WMA',
+          rttyExchange: 'NY',
+          serial: 7,
+          myGrid6: 'EN37ab',
+        },
+        txFreq: 1234,
+        rxFreq: 987,
+        txFirst: !d.txFirst,
+        levelDb: -6,
+        clearTx: !d.clearTx,
+      };
+      allDiffer(s, d, 'ftTx');
+      allDiffer(s.seq, d.seq, 'ftTx.seq');
+      F.saveSettings(s);
+      expect(F.loadSettings()).toEqual(s);
+    },
+  },
+  'engine/wsprtx.ts': {
+    roundTrip: async () => {
+      const W = await import('./engine/wsprtx');
+      const d = W.loadSettings();
+      const table = d.hopTable.map((r, i) => r.map((_, j) => (i + j) % 3 === 0));
+      const s: typeof d = {
+        txPct: 33,
+        txFreq: 1420,
+        dbm: 23,
+        autoPower: !d.autoPower,
+        measured: { '20 m': { w: 0.99, at: 1765390000000, db: -6 }, '40 m': { w: 4.2, at: 1765390120000 } },
+        preferType1: !d.preferType1,
+        levelDb: -4,
+        hopping: !d.hopping,
+        hopTable: table,
+        grayMin: 45,
+      };
+      allDiffer(s, d, 'wsprTx');
+      W.saveSettings(s);
+      expect(W.loadSettings()).toEqual(s);
+    },
+  },
+  'engine/qsolog.ts': { test: 'engine/qsolog.test.ts', calls: ['L.loadOld(', 'L.clearOld('] },
+  'engine/devices.ts': {
+    roundTrip: async () => {
+      const D = await import('./engine/devices');
+      const d = D.load();
+      const s = { input: 'mic-2', output: 'speaker-3' };
+      allDiffer(s, d, 'devices');
+      D.save(s);
+      expect(D.load()).toEqual(s);
+    },
+  },
+  'engine/keyer.ts': {
+    roundTrip: async () => {
+      const K = await import('./engine/keyer');
+      const d = K.loadSettings();
+      const s = { mode: d.mode === 'iambicA' ? 'iambicB' : 'iambicA', weight: d.weight === 60 ? 40 : 60, reverse: !d.reverse, autoSpace: !d.autoSpace, ctrlPaddles: !d.ctrlPaddles } as typeof d;
+      allDiffer(s, d, 'keyer');
+      K.saveSettings(s);
+      expect(K.loadSettings()).toEqual(s);
+    },
+  },
+  'engine/spots.ts': {
+    roundTrip: async () => {
+      const S = await import('./engine/spots');
+      const d = S.loadCfg();
+      const s = { cluster: !d.cluster, host: 'dx.example.net:7300', pota: !d.pota, psk: !d.psk, tci: !d.tci, labels: !d.labels };
+      allDiffer(s, d, 'spot settings');
+      S.saveCfg(s);
+      expect(S.loadCfg()).toEqual(s);
+    },
+  },
+  'engine/tuning.ts': {
+    roundTrip: async () => {
+      const T = await import('./engine/tuning');
+      const d = T.loadSteps();
+      const pick = (v: number) => T.STEPS.find((x) => x !== v)!;
+      const s = Object.fromEntries(Object.entries(d).map(([k, v]) => [k, pick(v)])) as typeof d;
+      allDiffer(s, d, 'tuning steps');
+      T.saveSteps(s);
+      expect(T.loadSteps()).toEqual(s);
+    },
+  },
+  'engine/station.ts': {
+    roundTrip: async () => {
+      const S = await import('./engine/station');
+      const d = S.loadStation();
+      const s = { call: 'M9PSY/P', locator: 'IO75tv' };
+      allDiffer(s, d, 'station');
+      S.saveStation(s);
+      expect(S.loadStation()).toEqual(s);
+    },
+  },
+  'engine/reporting.ts': {
+    roundTrip: async () => {
+      const R = await import('./engine/reporting');
+      const d = R.loadSettings();
+      const s = { psk: false, wsprnet: false };
+      allDiffer(s, d, 'reporting');
+      R.saveSettings(s);
+      expect(R.loadSettings()).toEqual(s);
+    },
+  },
+};
+
+/** Storage that isn't a setting. */
+const NOT_SETTINGS: Record<string, string> = {
+  'wire/socket.ts': 'the session id the server gave this browser',
+};
+
+function sources(): string[] {
+  return Object.keys(FILES).filter((f) => !/\.test\.tsx?$/.test(f) && !f.startsWith('test/') && !f.includes('/gen/'));
+}
+
+describe('every setting is remembered', () => {
+  it.each(Object.entries(MODULES))('%s keeps what it is given', async (file, how) => {
+    if ('test' in how) {
+      const t = read(how.test);
+      for (const c of how.calls) expect(t, `${how.test} must save and load what ${file} keeps (${c})`).toContain(c);
+    } else await how.roundTrip();
+  });
+
+  it('nothing is kept in storage except by those modules', () => {
+    const direct = sources().filter((f) => /localStorage\.(getItem|setItem|removeItem)\(/.test(read(f)));
+    for (const f of direct) {
+      expect(f in MODULES || f in NOT_SETTINGS, `${f} keeps something in storage itself: use engine/prefs.ts (a single value), or a module listed in persist.test.ts with a round-trip test`).toBe(
+        true,
+      );
+    }
+  });
+
+  // 3. Component state: kept (and loaded from there), or not a setting.
+  const STATE: Record<string, string> = {
+    'Qrz.tsx:map': 'prefs:qrzMap',
+    'Radios.tsx:gain': "runtime: the amplifier gain being typed (the radio's, kept by the server)",
+    'Radios.tsx:mode': "runtime: the amplifier kind chosen before it's saved (none, gain, ACOM: the server keeps the radio's)",
+    'Radios.tsx:ports': "runtime: the server computer's serial ports, read when the ACOM panel opens",
+    'Radios.tsx:portsErr': 'runtime: why the serial ports could not be read',
+    'Radios.tsx:port': "runtime: an ACOM's serial port being chosen or typed (the server keeps the radio's)",
+    'Radios.tsx:typing': 'runtime: typing a serial port name the list does not have',
+    'Radios.tsx:test': "runtime: a serial port's test, running or its answer",
+    'CwMemories.tsx:direct': 'prefs:keyerLogDirect',
+    'CwMemories.tsx:rcv': 'runtime: the report received being typed, for this QSO',
+    'CwMemories.tsx:srx': 'runtime: the exchange received being typed, for this QSO',
+    'Logbook.tsx:uploadsOpen': 'runtime: the Uploads window open, for now',
+    'MeterPanel.tsx:more': "runtime: the meter's options shown, for now (the options themselves: prefs:smeter, in the store)",
+    'TxPassband.tsx:w': 'runtime: the graph’s width, measured',
+    'TxPassband.tsx:live': 'runtime: the values while a line is dragged (sent to the server when it is let go)',
+    'TxPassband.tsx:drag': 'runtime: the line being dragged',
+    'TxPassband.tsx:curve': 'runtime: the curve, from the server (the chain’s own filters)',
+    'Gateware.tsx:list': 'runtime: the newest release, as the server lists it (read when the panel opens)',
+    'Gateware.tsx:loading': 'runtime: the list being read',
+    'Gateware.tsx:choice': 'runtime: the image chosen, for now (the recommended one when it opens)',
+    'Gateware.tsx:file': "runtime: a file of the user's, for this flash only",
+    'Gateware.tsx:sure': 'runtime: the first of the two clicks, for a few seconds',
+    'Gateware.tsx:err': 'runtime: why a flash could not start',
+    'Gateware.tsx:job': 'runtime: the update running or last run, polled from the server (kept there)',
+    'Radios.tsx:open': "runtime: whether a radio's gateware panel is open (opens by itself when it needs flashing)",
+    'Radios.tsx:l': 'runtime: the newest release, shared with the gateware panels (for the version lines; the server keeps it)',
+    'Uploads.tsx:view': "runtime: the logbook's upload settings as the server has them (read when it opens)",
+    'Uploads.tsx:err': 'runtime: why they could not be read',
+    'Uploads.tsx:cfg': "runtime: the logbook's settings being edited, until saved to the server (kept there)",
+    'Uploads.tsx:editing': 'runtime: the account shown for editing, for now',
+    'Uploads.tsx:call': "runtime: an account's callsign being typed (saved to the server)",
+    'Uploads.tsx:label': "runtime: an account's name being typed (saved to the server)",
+    'Uploads.tsx:fields': "runtime: an account's settings being typed (saved to the server)",
+    'Uploads.tsx:sec': 'runtime: secrets being typed, sent on Save (the server keeps them; never stored in the page)',
+    'Uploads.tsx:forget': 'runtime: secrets to forget on Save',
+    'Uploads.tsx:msg': 'runtime: how the last save or test went',
+    'Uploads.tsx:busy': 'runtime: a save or test under way',
+    'Uploads.tsx:mine': 'prefs:logUploadsOff',
+    'Logbook.tsx:booksOpen': 'runtime: the logbooks dialog open, for now',
+    'Logbook.tsx:others': 'runtime: the other fields shown, for this entry',
+    'Logbook.tsx:freqText': 'runtime: the frequency being typed (the entry, kept in the log store)',
+    'Logbook.tsx:nowMs': 'runtime: the clock',
+    'Logbook.tsx:name': 'runtime: a field name being typed to add',
+    'Logbook.tsx:sure': 'runtime: a delete being confirmed',
+    'Logbook.tsx:search': 'runtime: the search being typed',
+    'Logbook.tsx:rows': 'runtime: the QSOs read from the server',
+    'Logbook.tsx:more': 'runtime: whether the server has more',
+    'Logbook.tsx:err': 'runtime: the last read failure',
+    'Logbook.tsx:form': 'runtime: a logbook being made or changed',
+    'Logbook.tsx:deleting': 'runtime: a logbook being deleted (its name to type)',
+    'Logbook.tsx:typed': 'runtime: the name typed to delete a logbook (never kept)',
+    'Logbook.tsx:msg': 'runtime: the last thing done',
+    'Logbook.tsx:busy': 'runtime: a request under way',
+    'Qrz.tsx:typed': 'runtime: the call being typed into the lookup window',
+    'Qrz.tsx:': 'runtime: a redraw when the country table arrives',
+    'Qrz.tsx:user': 'runtime: the QRZ.com user name being edited (the server keeps the account)',
+    'Qrz.tsx:pw': 'runtime: a QRZ.com password being typed (the server keeps it, never sent back)',
+    'Qrz.tsx:show': 'runtime: the password shown while typed',
+    'Qrz.tsx:result': 'runtime: what saving or testing the account said',
+    'Qrz.tsx:busy': 'runtime: a test running',
+    'controls.tsx:text': "runtime: a number box's text while it is being typed (the value is the caller's)",
+    // kept: "prefs:<name>" (loaded with P.get), "module:<what>" (loaded by its module)
+    'App.tsx:tab': 'prefs:sheetTab',
+    'CwMemories.tsx:mem': 'module:cwmem',
+    'Monitors.tsx:list': 'module:monitors',
+    'Receiver.tsx:list': 'module:memories',
+    'Recordings.tsx:withTx': 'prefs:recTx',
+    'Spots.tsx:scope': 'prefs:spotScope',
+    'Transmit.tsx:flash': 'runtime: a tune’s end shown on the ATU button, for a few seconds',
+    'Transmit.tsx:codec': 'prefs:micCodec',
+    'Transmit.tsx:keyerSet': 'module:keyer',
+    'Transmit.tsx:lockOn': 'prefs:pttLock',
+    'Transmit.tsx:lockS': 'prefs:pttLockS',
+    'Transmit.tsx:monDb': 'prefs:monitorDb',
+    'Transmit.tsx:monOn': 'prefs:monitorOn',
+    'Transmit.tsx:profiles': 'module:txprofiles',
+    'Transmit.tsx:bandsTick': 'runtime: a redraw when the drive per band changes (kept by driveband)',
+    'Transmit.tsx:psAuto': 'prefs:psAuto',
+    'Transmit.tsx:psCorrect': 'prefs:psCorrect',
+    'Transmit.tsx:psOn': 'prefs:psOn',
+    'Transmit.tsx:shift': 'module:repeater',
+    'Transmit.tsx:sidetoneDb': 'prefs:sidetoneDb',
+    'Transmit.tsx:splitUp': 'prefs:splitUpKhz',
+    'Transmit.tsx:vox': 'prefs:vox',
+    'Transmit.tsx:xit': 'prefs:xit',
+    'Transmit.tsx:profile': 'module:txkept (with each kind of mode)',
+    'Transmit.tsx:named': 'module:txkept (with each kind of mode)',
+    'VoiceKeyer.tsx:opts': 'prefs:voiceKeyer',
+    'VoiceKeyer.tsx:msgs': 'module:voicekeyer (the recordings, in the browser’s database)',
+    // not settings
+    'App.tsx:geom': 'runtime: the pane’s view as drawn (kept in the layout by panes)',
+    'App.tsx:menu': 'runtime: a menu open',
+    'DecodeButton.tsx:menu': 'runtime: a menu open',
+    'TranscribeWindow.tsx:': 'runtime: a redraw when transcriptions come or go, and the "last heard" clock',
+    'TranscribeWindow.tsx:copied': 'runtime: "Copied" for a moment',
+    'TranscribeWindow.tsx:voices': 'runtime: the voices the browser has',
+    'TranscribeWindow.tsx:saving': 'runtime: a save on its way to the server, or why it failed',
+    'TranscribeWindow.tsx:browse': 'runtime: the saved transcripts open over the window',
+    'Transcripts.tsx:search': 'runtime: what is being looked for',
+    'Transcripts.tsx:page': 'runtime: the list, as the server has it',
+    'Transcripts.tsx:offset': 'runtime: the list\'s page',
+    'Transcripts.tsx:version': 'runtime: the list read again after a delete',
+    'Transcripts.tsx:one': 'runtime: the transcript being read',
+    'Transcripts.tsx:err': 'runtime: the last error',
+    'Transcripts.tsx:sure': 'runtime: a Delete clicked once',
+    'Transcripts.tsx:copied': 'runtime: "Copied" for a moment',
+    'DecoderWindow.tsx:ctyIn': 'runtime: whether the country table is in yet',
+    'MultiPick.tsx:open': 'runtime: whether the dropdown is open',
+    'FtQsos.tsx:view': 'prefs:ftQsoView',
+    'BandPick.tsx:band': 'runtime: a view of what was heard (as the decoder windows\' filters)',
+    'WsprMap.tsx:view': 'prefs:wsprMapView',
+    'HostStats.tsx:open': 'runtime: whether the panel is open',
+    'HostStats.tsx:kept': 'runtime: whether a click keeps it open',
+    'HostStats.tsx:past': 'runtime: the figures\' past, as the server has it',
+    'HostStats.tsx:err': 'runtime: the last error',
+    'HostStats.tsx:span': 'prefs:hostSpan',
+    'HostStats.tsx:at': 'runtime: the moment under the pointer',
+    'HostStats.tsx:dx': 'runtime: the panel kept on the screen',
+    'SkimMap.tsx:view': 'prefs:skimMapView',
+    'SkimMap.tsx:span': 'prefs:skimMapSpan',
+    'SkimMap.tsx:not': 'prefs:skimMapNot',
+    'SkimMap.tsx:seen': 'runtime: a redraw when stations are heard',
+    'Skimmer.tsx:over': 'runtime: the band a dragged one is over',
+    'Skimmer.tsx:drag': 'runtime: the band being dragged',
+    'WsprMap.tsx:place': 'runtime: a view of the stations heard (as the decoder windows\' filters)',
+    'FtQsos.tsx:place': 'runtime: a view of the QSOs and stations (as the decoder windows\' filters)',
+    'PlaceFilters.tsx:ctyIn': 'runtime: whether the country table is in yet',
+    'WsprMap.tsx:span': 'prefs:wsprMapSpan',
+    'WsprMap.tsx:labels': 'prefs:wsprMapLabels',
+    'WsprMap.tsx:now': 'runtime: the clock, for the time span',
+    'WsprMap.tsx:tick': 'runtime: a redraw when decodes come',
+    'FtQsos.tsx:span': 'prefs:ftQsoSpan',
+    'FtQsos.tsx:whose': 'prefs:ftQsoWhose',
+    'FtQsos.tsx:rows': 'runtime: the logbook\'s QSOs, read again as it changes',
+    'FtQsos.tsx:n': 'runtime: a count of the sequencers\' changes',
+    'FtQsos.tsx:got': 'runtime: a count of QRZ.com grids come in',
+    'FtQsos.tsx:done': 'prefs:ftQsoDone',
+    'FtQsos.tsx:labels': 'prefs:ftQsoLabels',
+    'FtQsos.tsx:now': 'runtime: the clock, for the time span',
+    'FtQsos.tsx:tick': 'runtime: a redraw when decodes come',
+    'FtQsos.tsx:fitNow': 'runtime: the map fitted to what is shown, on asking',
+    'MultiPick.tsx:search': 'runtime: a search in the dropdown',
+    'DecoderWindow.tsx:follow': 'runtime: whether the list is scrolled back',
+    'DecoderWindow.tsx:now': 'runtime: the clock, for the period’s progress',
+    'DecoderWindow.tsx:': 'runtime: a redraw when decoders come or go',
+    'App.tsx:ovH': 'runtime: the overview’s height while its edge is dragged (kept by dock on release)',
+    'App.tsx:phone': 'runtime: the screen’s size',
+    'BandPlan.tsx:draft': 'runtime: the editor’s unsaved edits (saved by bandplan)',
+    'BandPlan.tsx:error': 'runtime: a message',
+    'Controllers.tsx:err': 'runtime: a message',
+    'Controllers.tsx:pick': 'runtime: learning a control',
+    'CwMemories.tsx:': 'runtime: a tick a second, to show the report heard',
+    'CwMemories.tsx:rec': 'runtime: the memory whose key is being set',
+    'CwMemories.tsx:editing': 'runtime: the editor open',
+    'FtTx.tsx:opts': 'runtime: the options box open',
+    'FtTx.tsx:v': 'runtime: the log dialog being edited',
+    'WsprWindow.tsx:filter': 'runtime: a search in the decodes',
+    'WsprWindow.tsx:follow': 'runtime: whether the list is scrolled back',
+    'WsprWindow.tsx:now': 'runtime: the clock, for the period’s progress',
+    'WsprWindow.tsx:': 'runtime: a redraw when decoders come or go',
+    'WsprWindow.tsx:hover': 'runtime: the frequency under the pointer',
+    'WsprWindow.tsx:sched': 'runtime: whether the hopping schedule is shown',
+    'CwWindow.tsx:': 'runtime: a redraw when decoders come or go, or the country table arrives',
+    'CwWindow.tsx:hover': 'runtime: the note under the pointer',
+    'CwWindow.tsx:follow': 'runtime: whether the text is scrolled back',
+    'CwWindow.tsx:copied': 'runtime: "Copied" for a moment',
+    'CwWindow.tsx:msg': 'runtime: the message being typed',
+    'CwWindow.tsx:match': 'prefs:cwMatch',
+    'CwWindow.tsx:wpm': "runtime: the transmitter's speed, as the server has it (kept with the transmitter)",
+    'RttyWindow.tsx:': 'runtime: a redraw when decoders come or go, or the country table arrives',
+    'RttyWindow.tsx:hover': 'runtime: the frequency under the pointer',
+    'RttyWindow.tsx:follow': 'runtime: whether the text is scrolled back',
+    'RttyWindow.tsx:copied': 'runtime: "Copied" for a moment',
+    'RttyWindow.tsx:msg': 'runtime: the message being typed',
+    'RttyWindow.tsx:level': 'prefs:rttyLevel',
+    'RttyWindow.tsx:hold': 'prefs:rttyHold',
+    'SstvWindow.tsx:': 'runtime: a redraw when decoders come or go',
+    'SstvWindow.tsx:picked': 'runtime: the gallery picture shown in place of the one coming in',
+    'SstvWindow.tsx:level': 'prefs:sstvLevel',
+    'SstvWindow.tsx:file': 'runtime: the picture chosen to send (a file of this browser)',
+    'SstvWindow.tsx:shown': 'runtime: that picture as it will go',
+    'SstvWindow.tsx:now': 'runtime: the clock, for how far a picture being sent has got',
+    'SstvWindow.tsx:url': 'runtime: a kept picture’s address, once fetched',
+    'SstvWindow.tsx:entries': 'server: the SSTV templates (blob store sstvtpl)',
+    'SstvWindow.tsx:backgrounds': 'server: the SSTV background pictures (blob store sstvbg)',
+    'SstvWindow.tsx:qso': 'runtime: the QSO a picture is sent in (the other call, the report, the picture answered)',
+    'SstvWindow.tsx:chosen': 'runtime: the picture chosen, opened',
+    'SstvWindow.tsx:pics': 'runtime: the pictures a template draws, loaded',
+    'SstvWindow.tsx:designing': 'runtime: the template designer open',
+    'SstvWindow.tsx:minute': 'runtime: the clock, for a template’s time',
+    'SstvDesigner.tsx:key': 'runtime: the template being edited (the one chosen to send with is kept with the decoder)',
+    'SstvDesigner.tsx:draft': 'server: the template being edited, until saved (blob store sstvtpl)',
+    'SstvDesigner.tsx:dirty': 'runtime: changed since saved',
+    'SstvDesigner.tsx:sel': 'runtime: the object picked',
+    'SstvDesigner.tsx:sure': 'runtime: a delete asked once, to be clicked again',
+    'SstvDesigner.tsx:pics': 'runtime: the pictures the template being edited draws, loaded',
+    'SstvDesigner.tsx:room': 'runtime: the room for the picture (the window’s size)',
+    'FtWaterfall.tsx:hover': 'runtime: the frequency under the pointer',
+    'RxFilter.tsx:view': 'prefs:rxFilterView',
+    'RxFilter.tsx:preview': 'runtime: the filter under the pointer',
+    'Devices.tsx:err': 'runtime: a message',
+    'Devices.tsx:l': 'runtime: the devices there are',
+    'Devices.tsx:open': 'runtime: the dialog open',
+    'Clock.tsx:now': 'runtime: the time',
+    'Dock.tsx:open': 'runtime: the menu open',
+    'Dock.tsx:w': 'runtime: a side’s width while dragged (kept by dock on release)',
+    'EqEditor.tsx:sel': 'runtime: the band being edited',
+    'EqEditor.tsx:text': 'runtime: a value being typed',
+    'Gain.tsx:drag': 'runtime: the slider while dragged (the gain is kept with the station)',
+    'Gain.tsx:lit': 'runtime: a flash',
+    'Keys.tsx:rec': 'runtime: waiting for a key',
+    'Monitors.tsx:name': 'runtime: a name being typed',
+    'Monitors.tsx:open': 'runtime: the menu open',
+    'Monitors.tsx:armed': 'runtime: the reset waiting for its second click',
+    'Offset.tsx:': 'runtime: a redraw',
+    'PureSignal.tsx:': 'runtime: the history graph scrolling',
+    'Offset.tsx:edit': 'runtime: a value being typed',
+    'Radios.tsx:asking': 'runtime: clearing receive only waiting for its second click (the mark is kept on the server)',
+    'Radios.tsx:edit': 'runtime: a name being typed (kept on the server)',
+    'Radios.tsx:v': 'runtime: transmit limits being edited (saved to the server)',
+    'Radios.tsx:addr': 'runtime: an address being typed',
+    'Radios.tsx:pw': 'runtime: whether the server has a remote-access password (asked of it)',
+    'Radios.tsx:next': 'runtime: a password being typed (never kept here)',
+    'Radios.tsx:show': 'runtime: showing the password being typed',
+    'Radios.tsx:sure': 'runtime: a steal waiting for its second click',
+    'Radios.tsx:gen': 'runtime: the calibration generator’s level, for this run',
+    'Radios.tsx:list': 'runtime: the transverter editor’s rows (saved to the server’s config)',
+    'Radios.tsx:meter': 'runtime: a reading being typed',
+    'Radios.tsx:note': 'runtime: a message',
+    'Radios.tsx:ppb': 'runtime: a value being typed (saved to the server’s config)',
+    'Radios.tsx:run': 'runtime: a calibration running',
+    'Radios.tsx:trim': 'runtime: a value being typed (saved to the server’s config)',
+    'Receiver.tsx:': 'runtime: a redraw',
+    'Receiver.tsx:edit': 'runtime: a frequency being typed',
+    'Receiver.tsx:naming': 'runtime: a memory being named',
+    'Recordings.tsx:err': 'runtime: a message',
+    'Devices.tsx:dx': 'runtime: where the popup sits, from the window’s size',
+    'SwrSweep.tsx:w': 'runtime: a chart’s width',
+    'SwrSweep.tsx:at': 'runtime: the point under the pointer',
+    'SwrSweep.tsx:table': 'runtime: a band’s table open',
+    'SwrSweep.tsx:text': 'runtime: the limit as it is typed',
+    'SwrSweep.tsx:sure': 'runtime: a Delete clicked once',
+    'SwrSweep.tsx:naming': 'runtime: a name being typed',
+    'SwrSweep.tsx:fine': 'prefs:swrFine',
+    'SwrSweep.tsx:max': 'prefs:swrMax',
+    'SwrSweep.tsx:chosen': 'runtime: the bands to sweep (it opens on the current one)',
+    'SwrSweep.tsx:list': 'runtime: the sweeps kept, as the server has them',
+    'SwrSweep.tsx:browse': 'runtime: the list of them open',
+    'SwrSweep.tsx:past': 'runtime: the one shown',
+    'SwrSweep.tsx:under': 'runtime: the one compared',
+    'SwrSweep.tsx:big': 'runtime: the band enlarged',
+    'SwrSweep.tsx:shoot': 'runtime: a picture being made',
+    'SwrSweep.tsx:err': 'runtime: the last error',
+    'TxLog.tsx:page': 'runtime: the page of the TX log shown (it starts at the newest)',
+    'TxLog.tsx:list': 'runtime: the TX log as the server has it',
+    'TxLog.tsx:f': 'runtime: the history window’s filters (it opens on the whole log)',
+    'TxLog.tsx:search': 'runtime: what is typed in the history window’s search',
+    'TxLog.tsx:sort': 'runtime: the history window’s sorting (it opens newest first)',
+    'TxLog.tsx:size': 'runtime: the history window’s page size',
+    'TxLog.tsx:offset': 'runtime: where in the TX log the history window is',
+    'TxLog.tsx:err': 'runtime: a message',
+    'TxLog.tsx:busy': 'runtime: a request in hand',
+    'TxLog.tsx:confirmAll': 'runtime: a confirmation in hand',
+    'TxLog.tsx:confirm': 'runtime: a confirmation in hand',
+    'TxLog.tsx:o': 'runtime: the over shown, from the server',
+    'TxCharts.tsx:size': 'runtime: the chart’s size on screen',
+    'TxCharts.tsx:hover': 'runtime: the pointer',
+    'Recordings.tsx:list': 'runtime: the recordings there are',
+    'Recordings.tsx:now': 'runtime: the clock',
+    'Recordings.tsx:playing': 'runtime: playback',
+    'Recordings.tsx:paused': 'runtime: playback',
+    'Recordings.tsx:air': 'runtime: off each time the window opens, so playing never keys the transmitter by surprise',
+    'Recordings.tsx:onAir': 'runtime: keyed now',
+    'Recordings.tsx:at': 'runtime: the playing position',
+    'Recordings.tsx:len': "runtime: the playing recording's length",
+    'AccessLog.tsx:log': 'runtime: the access log, the server’s',
+    'AccessLog.tsx:error': 'runtime: a message',
+    'AccessLog.tsx:asking': 'runtime: a block waiting to be confirmed',
+    'AccessLog.tsx:busy': 'runtime: a change under way',
+    'Start.tsx:log': 'runtime: the access log shown in place of the sessions',
+    'Internet.tsx:st': 'runtime: how the internet link is (the server keeps whether it’s on)',
+    'Internet.tsx:busy': 'runtime: a change under way',
+    'Internet.tsx:error': 'runtime: a message',
+    'Internet.tsx:leaving': 'runtime: turning it off waiting to be confirmed',
+    'Internet.tsx:gone': 'runtime: this page was cut off by turning it off',
+    'Internet.tsx:password': 'runtime: the password being typed (never kept here)',
+    'Internet.tsx:copied': 'runtime: just copied',
+    'Start.tsx:busy': 'runtime: signing in, or opening a session',
+    'Start.tsx:error': 'runtime: a message',
+    'Start.tsx:failed': 'runtime: a message',
+    'Start.tsx:info': 'runtime: the server’s answer',
+    'Start.tsx:token': 'runtime: the password being typed (never kept)',
+    'Start.tsx:list': 'runtime: the saved sessions, from the server',
+    'Start.tsx:name': 'runtime: a new session’s name being typed',
+    'Start.tsx:call': 'runtime: a new session’s callsign being typed (kept in the session it makes)',
+    'Start.tsx:locator': 'runtime: a new session’s locator being typed (kept in the session it makes)',
+    'Station.tsx:call': 'runtime: the callsign being edited (kept on Save: module:station)',
+    'Station.tsx:loc': 'runtime: the locator being edited (kept on Save: module:station)',
+    'Station.tsx:psk': 'runtime: PSK Reporter on or off, being edited (kept on Save: module:reporting)',
+    'Station.tsx:wsprnet': 'runtime: WSPRnet on or off, being edited (kept on Save: module:reporting)',
+    'Station.tsx:st': 'runtime: how reporting is going (asked of the server)',
+    'Station.tsx:udpWas': "runtime: the session's WSJT-X UDP setting as the server keeps it (the server's, asked of it)",
+    'Station.tsx:udp': 'runtime: the WSJT-X UDP setting being edited (kept on Save, by the server)',
+    'Station.tsx:udpStatus': 'runtime: how WSJT-X UDP is going (asked of the server)',
+    'Station.tsx:udpError': "runtime: why the WSJT-X UDP setting wasn't saved (the server's answer)",
+    'Station.tsx:saving': 'runtime: a save under way',
+    'Start.tsx:old': 'runtime: the settings this browser kept before the server kept them (brought into a session)',
+    'Start.tsx:bringOld': 'runtime: whether a new session starts from them',
+    'Start.tsx:renaming': 'runtime: a session being edited (its name and station are kept on the server)',
+    'Start.tsx:deleting': 'runtime: removing a session waiting for its second click',
+    'Spots.tsx:host': 'runtime: the cluster address being typed (kept by spots when applied)',
+    'Spots.tsx:now': 'runtime: the clock',
+    'Toast.tsx:shown': 'runtime: a notice showing',
+    'Transmit.tsx:catKey': 'runtime: a program keying',
+    'Transmit.tsx:connected': 'runtime: the connection',
+    'Transmit.tsx:cwDown': 'runtime: the key down',
+    'Transmit.tsx:cwText': 'runtime: text being typed to send',
+    'Transmit.tsx:data': 'runtime: follows the profile',
+    'Transmit.tsx:error': 'runtime: a message',
+    'Transmit.tsx:acomErr': 'runtime: why an amplifier command was refused',
+    'Transmit.tsx:hold': 'runtime: PTT held',
+    'Transmit.tsx:latchUntil': 'runtime: a latched over’s end',
+    'Transmit.tsx:lockCustom': 'runtime: the lock time’s editor open',
+    'Transmit.tsx:micLevel': 'runtime: the meter',
+    'Transmit.tsx:micOn': 'runtime: the microphone open now (whether it opens with the page: prefs:micOn)',
+    'Transmit.tsx:mox': 'runtime: transmitting (never on by itself)',
+    'Transmit.tsx:nowMs': 'runtime: the clock',
+    'Transmit.tsx:paddles': 'runtime: the paddles pressed',
+    'Transmit.tsx:profName': 'runtime: a profile name being typed',
+    'Transmit.tsx:ps': 'runtime: PureSignal’s measurement',
+    'Transmit.tsx:rehearse': 'runtime: a rehearsal (never on by itself)',
+    'Transmit.tsx:rehTone': 'runtime: the rehearsal tone',
+    'Transmit.tsx:status': 'runtime: the server’s report',
+    'Transmit.tsx:tones': 'runtime: transmitting the test signal (never on by itself)',
+    'Transmit.tsx:tune': 'runtime: tuning (never on by itself)',
+    'Transmit.tsx:vkKeyed': 'runtime: the voice keyer transmitting',
+    'Transmit.tsx:airKeyed': 'runtime: a recording transmitting',
+    'Transmit.tsx:vkSlot': 'runtime: where the voice keyer’s panel goes',
+    'Transmit.tsx:voxKeyed': 'runtime: VOX keyed',
+    'Transmit.tsx:gateLocal': "runtime: the page's gate detector, for the meter",
+    'VoiceKeyer.tsx:playing': 'runtime: playback',
+    'VoiceKeyer.tsx:recording': 'runtime: a recording being made',
+  };
+
+  it('every piece of component state is kept, or says why it isn’t', () => {
+    const found = new Map<string, string>();
+    for (const p of Object.keys(FILES).filter((x) => /^ui\/[^/]+\.tsx$/.test(x))) {
+      const f = p.slice(3);
+      const s = read(p);
+      for (const m of s.matchAll(/const \[(\w*)(?:, \w+)?\] = useState\b[^(]*\(([^;]*)/g)) found.set(`${f}:${m[1]}`, m[2]!);
+    }
+    for (const [k, init] of found) {
+      const how = STATE[k];
+      expect(how, `${k}: is it a setting? Keep it (engine/prefs.ts, loaded with P.get) and list it here as "prefs:<name>", or list it here as "runtime: <why it isn't kept>"`).toBeDefined();
+      if (how!.startsWith('prefs:')) {
+        const n = how!.slice(6);
+        expect(init, `${k} must be loaded with P.get('${n}')`).toContain(`P.get('${n}')`);
+        expect(read(`ui/${k.split(':')[0]}`), `${k} must be saved when it changes, with P.put('${n}', …)`).toContain(`P.put('${n}'`);
+      }
+    }
+    for (const k of Object.keys(STATE)) expect(found.has(k), `${k} is listed here but no longer exists: remove it`).toBe(true);
+  });
+
+  it('every field of the store is kept, or says why it isn’t', async () => {
+    const { useStore, STORE_PREFS } = await import('./store');
+    const STORE: Record<string, string> = {
+      volume: 'prefs',
+      hear: 'prefs',
+      lineRate: 'prefs',
+      codec: 'prefs',
+      meterStyle: 'prefs',
+      smeter: 'prefs',
+      barMeter: 'prefs',
+      clock: 'prefs',
+      wheel: 'prefs',
+      catOn: 'prefs',
+      xvtr: 'prefs',
+      receivers: 'kept with the station (engine/kept.ts): every receiver setting',
+      mix: 'kept with the station',
+      locked: 'kept with the station',
+      selectedRx: 'kept with the station',
+      txRx: 'kept with the station',
+      track: 'kept with the station',
+      rxGain: 'kept with the station (the radio’s RF gain)',
+      bandPlan: 'kept by bandplan',
+      layout: 'kept by panes',
+      steps: 'kept by tuning',
+      keymap: 'kept by keys',
+      spotCfg: 'kept by spots',
+      devices: 'kept by devices',
+      ctl: 'kept by controllers',
+      connected: 'runtime',
+      welcome: 'runtime',
+      radios: 'runtime: the server’s list',
+      scanning: 'runtime',
+      bound: 'runtime: the radio held (the last one is a pref, lastRadio)',
+      pickerOpen: 'runtime',
+      status: 'runtime',
+      bandPlanOpen: 'runtime',
+      streams: 'runtime',
+      signal: 'runtime',
+      nrLoad: 'runtime',
+      snr: 'runtime',
+      audioOn: 'runtime: browsers need a click first',
+      buffered: 'runtime',
+      send: 'runtime',
+      rxAudio: 'runtime',
+      access: 'runtime',
+      auth: 'runtime',
+      savedSession: 'runtime: the saved session chosen on the start page (it holds every setting)',
+      savedError: 'runtime: a message',
+      windows: 'runtime',
+      view: 'runtime',
+      linkKbps: 'runtime',
+      latency: 'runtime',
+      desyncs: 'runtime',
+      error: 'runtime',
+      taken: 'runtime: who stole the radio (it is forgotten as lastRadio, so not taken back by itself)',
+      notice: 'runtime',
+      keysOpen: 'runtime',
+      carrier: 'runtime',
+      cwText: 'runtime: decoded text',
+      spots: 'runtime: spots heard',
+      clusterStatus: 'runtime',
+      tci: "runtime: the session's radio's TCI, from the server",
+      hpsdr: "runtime: the HPSDR server as it concerns the session's radio, from the server",
+      cat: "runtime: the session's radio's CAT ports, from the server",
+      pops: 'runtime: the windows open now (which panes are out, and where, is kept in the layout)',
+      decoders: 'engine/kept.ts: with each receiver (hl2trx.rxs.<mac>), restored with it',
+      transcribe: 'engine/kept.ts: with each receiver (hl2trx.rxs.<mac>), restored with it',
+      spotErr: 'runtime',
+      spotsOpen: 'runtime',
+      ctlLast: 'runtime',
+      ctlDevices: 'runtime',
+      ctlOpen: 'runtime',
+      stationOpen: 'runtime',
+      recording: 'runtime',
+      recOpen: 'runtime',
+      transcriptsOpen: 'runtime',
+      recListVersion: 'runtime',
+      ocNow: 'runtime: the radio’s pins now',
+      tx: 'runtime: the transmitter now',
+      txEdge: 'runtime',
+      set: 'runtime',
+    };
+    const fields = Object.keys(useStore.getState());
+    for (const f of fields) expect(STORE[f], `the store's ${f}: is it a setting? Keep it and say how here, or "runtime"`).toBeDefined();
+    for (const f of Object.keys(STORE)) expect(fields, `${f} is listed here but no longer in the store`).toContain(f);
+    for (const f of fields.filter((x) => STORE[x] === 'prefs')) expect(STORE_PREFS as readonly string[], `${f} must be in STORE_PREFS`).toContain(f);
+    // and kept as it changes
+    const { get } = await import('./engine/prefs');
+    useStore.getState().set({ lineRate: 25, volume: 0.35, codec: 'pcm24', meterStyle: 'analog', wheel: 'tune', catOn: true, xvtr: '2m' });
+    for (const f of STORE_PREFS) expect(get(f), `${f} wasn't kept when it changed`).toEqual(useStore.getState()[f]);
+  });
+});

@@ -1,0 +1,40 @@
+// A receiver's filter edge dragged on a pane: its new edges (offsets from the carrier, Hz, signed: below is negative).
+// CW, AM, SAM and FM are centred on the carrier, so either edge sets the width, both moving; USB's passband stays
+// above the carrier and LSB's below, an edge never crossing it or the other edge. Each mode's width is kept to what
+// it can use.
+
+import { Mode } from '../wire/gen/control_pb';
+
+/** Least and most width a centred mode's filter may be dragged to, Hz. */
+const CENTRED: Partial<Record<Mode, [number, number]>> = {
+  [Mode.CWU]: [50, 3000],
+  [Mode.CWL]: [50, 3000],
+  [Mode.AM]: [2000, 24000],
+  [Mode.SAM]: [2000, 24000],
+  [Mode.FM]: [4000, 32000],
+};
+/** SSB: the far edge at most this far from the carrier; the edges at least MIN_GAP apart. */
+const SSB_MAX = 10_000;
+const MIN_GAP = 50;
+
+export function isCentred(mode: Mode | undefined): boolean {
+  return mode !== undefined && CENTRED[mode] !== undefined;
+}
+
+/** The edges after the `which` edge is dragged to `d` Hz from the carrier (10 Hz steps; 5 Hz a side for a centred
+ * mode's, so its width moves 10 Hz at a time). */
+export function dragEdge(mode: Mode | undefined, lo: number, hi: number, which: 'lo' | 'hi', d: number): [number, number] {
+  const c = mode !== undefined ? CENTRED[mode] : undefined;
+  if (c) {
+    const half = Math.max(c[0] / 2, Math.min(c[1] / 2, Math.round(Math.abs(d) / 5) * 5));
+    return [-half, half];
+  }
+  const s = Math.round(d / 10) * 10;
+  if (mode === Mode.USB) {
+    return which === 'lo' ? [Math.max(0, Math.min(s, hi - MIN_GAP)), hi] : [lo, Math.min(SSB_MAX, Math.max(s, lo + MIN_GAP))];
+  }
+  if (mode === Mode.LSB) {
+    return which === 'lo' ? [Math.max(-SSB_MAX, Math.min(s, hi - MIN_GAP)), hi] : [lo, Math.min(0, Math.max(s, lo + MIN_GAP))];
+  }
+  return which === 'lo' ? [Math.min(s, hi - MIN_GAP), hi] : [lo, Math.max(s, lo + MIN_GAP)];
+}

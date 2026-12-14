@@ -1,0 +1,843 @@
+//! One radio's runtime. M1: the receive stream, the full-band spectrum from snapshots, DDC windows for zoomed views,
+//! and spectrum lines averaged to each view's line rate and binned to its width.
+//!
+//! Threads: `rx` owns the stream socket, decodes, computes spectra and emits lines (it never blocks on anything but
+//! its socket); `ctl` owns the command socket, so a slow command reply never stalls the stream.
+
+pub mod acom;
+pub mod agc;
+pub mod cw;
+pub mod ps;
+mod clock;
+pub mod bands;
+pub mod oc;
+pub mod ioboard;
+pub mod atu;
+pub mod tx;
+pub mod sweep;
+pub mod estop;
+pub mod receivers;
+pub mod skim;
+mod narrow;
+mod views;
+mod windows;
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use hl2::io::{Control, Packet, Stream, StreamSender};
+use hl2::proto;
+use hl2::stream::{Decoder, Epoch, Event, Sink, Snapshot};
+use num_complex::Complex32;
+use parking_lot::Mutex;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+pub use dsp::demod::{AgcSpeed, AgcTuning, Mode};
+pub use dsp::eq::{EqBand, EqKind};
+pub use bands::FilterBoard;
+pub use nr::NrModel;
+pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
+pub use dsp::tx::{TxMeters, TxMode, TxParams};
+pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
+pub use receivers::{AudioFrame, AudioSink, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec};
+pub use views::{ViewInfo, ViewSpec};
+pub use wire::spectrum::Line;
+
+/// Where a view's lines and state go: newest wins (a line not yet taken is replaced by the next one).
+pub struct ViewSink {
+    pub line: Mutex<Option<Arc<Line>>>,
+    pub info: Mutex<ViewInfo>,
+    pub info_changed: AtomicBool,
+    pub notify: Arc<Notify>,
+}
+
+impl ViewSink {
+    pub fn new(notify: Arc<Notify>) -> Arc<ViewSink> {
+        Arc::new(ViewSink {
+            line: Mutex::new(None),
+            info: Mutex::new(ViewInfo::default()),
+            info_changed: AtomicBool::new(false),
+            notify,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub streaming: bool,
+    pub lna_db: f32,
+    pub agc: bool,
+    pub agc_state: Option<agc::State>,
+    pub agc_ceiling: Option<i32>,
+    pub agc_why: String,
+    /// Clipped samples since the start (the client's clip light keys on its change).
+    pub adc_clips_total: u64,
+    pub adc_peak_dbfs: f32,
+    pub adc_clips: u32,
+    pub datagrams: u64,
+    pub lost: u64,
+    pub corrupt: u64,
+    pub snapshots_per_s: f32,
+    pub stream_mbps: f32,
+    pub windows: Vec<windows::WindowInfo>,
+    /// The ADC clock: "crystal", or the reference and its state ("76.8 MHz on CL1: locked"); CL2's output.
+    pub clock: String,
+    pub clock_out: String,
+    /// The ADC clock against the host's, ppm (an external reference's check).
+    pub clock_ppm: Option<f64>,
+    /// Times the stream was restarted after the radio's data stopped.
+    pub stream_restarts: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub lna_db: i32,
+    /// The LNA AGC (from `lna_db`) rather than a fixed gain.
+    pub agc: bool,
+    /// Snapshots per second from the radio (the views average them down to their own line rates).
+    pub snapshot_rate: f32,
+    pub ppm: f64,
+    /// The S-meter's trim (dB) on top of receivers::LEVEL_DBM_REF.
+    pub level_trim_db: f32,
+    /// The clock reference: CL1's input and CL2's output.
+    pub ref_in: hl2::clock::RefIn,
+    pub ref_out: hl2::clock::RefOut,
+    /// Where the clock chip's crystal settings are kept.
+    pub clock_state: Option<std::path::PathBuf>,
+    /// An ACOM amplifier on a serial port (its band follows the transmit frequency), if one is set.
+    pub acom: Option<acom::Config>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            lna_db: 20,
+            agc: true,
+            snapshot_rate: 100.0,
+            ppm: 0.0,
+            level_trim_db: 0.0,
+            ref_in: Default::default(),
+            ref_out: Default::default(),
+            clock_state: None,
+            acom: None,
+        }
+    }
+}
+
+enum Cmd {
+    SetView(u32, ViewSpec, Arc<ViewSink>),
+    DeleteView(u32),
+    SetReceiver(u32, ReceiverSpec, Arc<AudioSink>),
+    DeleteReceiver(u32),
+    /// AGC on or off; a manual gain (dB) when given.
+    SetGain(bool, Option<i32>),
+    /// The skimmer: the whole of what to skim; off.
+    SetSkim(SkimSpec, Arc<SkimSink>, bool),
+    StopSkim(Arc<SkimSink>),
+    /// Frequency calibration (ppm) and the S-meter's trim (dB).
+    Calibrate(f64, f32),
+    Stop,
+}
+
+pub struct Engine {
+    cmd: Sender<Cmd>,
+    status: Arc<Mutex<Status>>,
+    pub status_notify: Arc<Notify>,
+    rx: Option<JoinHandle<()>>,
+    ctl: Option<JoinHandle<()>>,
+    txt: Option<JoinHandle<()>>,
+    pub tx: tx::Tx,
+    pub radio: proto::Reply,
+    pub ip: Ipv4Addr,
+    /// The ACOM amplifier's link (off unless a port is set).
+    pub acom: acom::Acom,
+    estop_id: u64,
+    clock: Sender<(hl2::clock::RefIn, hl2::clock::RefOut)>,
+    /// Views' and receivers' ids in use on this engine (binary frames carry ids as 16 bits: new ones skip these).
+    ids: Mutex<std::collections::HashSet<u32>>,
+    ticks: Arc<Mutex<clock::Ticks>>,
+}
+
+/// A register write for the command thread.
+pub(crate) type Write = (u8, u32);
+
+/// Not a register: the transmitter's "on" write (0x34, TX allowed, with the tune carrier or not), queued behind the
+/// band's writes so it reaches the radio after them. Its data is the key epoch it was made in: an unkey or a cut since
+/// (they go straight to the radio) makes it stale, and it is dropped; one that lands while it is on its way is
+/// followed by the "off" again.
+pub(crate) const KEY_ON: u8 = 0xff;
+#[derive(Default)]
+pub(crate) struct KeyGate {
+    pub epoch: std::sync::atomic::AtomicU32,
+    pub on: std::sync::atomic::AtomicU32,
+    pub off: std::sync::atomic::AtomicU32,
+    /// The epoch + 1 whose "on" the radio has acknowledged (0: none yet). A burst's datagrams wait for it: sent
+    /// before TX is allowed, the radio drops them (and then every later one of the burst, as late).
+    pub acked: std::sync::atomic::AtomicU32,
+}
+
+impl KeyGate {
+    /// The radio has TX allowed for the current key.
+    pub fn open(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.acked.load(SeqCst) == self.epoch.load(SeqCst).wrapping_add(1)
+    }
+}
+
+impl Engine {
+    /// Probe the radio, configure it and start its stream. Writes no transmit register.
+    pub fn start(ip: Ipv4Addr, opts: Options) -> std::io::Result<Engine> {
+        let ctl = Control::new(ip)?;
+        let radio = ctl
+            .probe(Duration::from_millis(500))?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("no HL2 answers at {ip}")))?;
+        if radio.running {
+            return Err(std::io::Error::other(format!("the HL2 at {ip} is streaming to another program")));
+        }
+        // All DDCs off, snapshots on, the LNA gain.
+        for n in 0..10u32 {
+            ctl.write(0x30, n << 28)?;
+        }
+        let period = (76.8e6 / 1024.0 / opts.snapshot_rate as f64).round().clamp(1.0, 65535.0) as u16;
+        let snap = proto::snapshots(true, period);
+        ctl.write(snap.0, snap.1)?;
+        let lna = proto::lna(opts.lna_db);
+        ctl.write(lna.0, lna.1)?;
+
+        let status = Arc::new(Mutex::new(Status { lna_db: opts.lna_db as f32, ..Default::default() }));
+        let ticks = Arc::new(Mutex::new(clock::Ticks::default()));
+        let ticks_e = ticks.clone();
+        let mut clk = clock::Supervisor::start(&ctl, ip.to_string(), &opts, ticks.clone(), status.clone());
+
+        let io: ioboard::Shared = Default::default();
+        let mut iob = ioboard::Poller::probe(&ctl, &io);
+        let (wtx, wrx) = unbounded::<Write>();
+        let (clk_tx, clk_rx) = unbounded::<(hl2::clock::RefIn, hl2::clock::RefOut)>();
+        let io_ctl = io.clone();
+        let gate: Arc<KeyGate> = Default::default();
+        let gate_ctl = gate.clone();
+        let ctl_thread = std::thread::Builder::new().name("hl2-ctl".into()).spawn(move || {
+            loop {
+                while let Ok((i, o)) = clk_rx.try_recv() {
+                    clk.set(&ctl, i, o);
+                }
+                match wrx.recv_timeout(Duration::from_millis(250)) {
+                    Ok((KEY_ON, ep)) => {
+                        use std::sync::atomic::Ordering::SeqCst;
+                        if gate_ctl.epoch.load(SeqCst) == ep {
+                            match ctl.write(0x34, gate_ctl.on.load(SeqCst)) {
+                                Ok(_) => gate_ctl.acked.store(ep.wrapping_add(1), SeqCst),
+                                Err(e) => tracing::warn!("command 0x34 (TX on): {e}"),
+                            }
+                            if gate_ctl.epoch.load(SeqCst) != ep {
+                                let _ = ctl.write(0x34, gate_ctl.off.load(SeqCst));
+                            }
+                        }
+                    }
+                    Ok((a, d)) => {
+                        if let Err(e) = ctl.write(a, d) {
+                            tracing::warn!("command 0x{a:02x}: {e}");
+                        }
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                    Err(_) => break,
+                }
+                clk.tick(&ctl);
+                if let Some(p) = iob.as_mut() {
+                    p.tick(&ctl, &io_ctl);
+                }
+            }
+            clk.stop(&ctl);
+        })?;
+
+        let stream = Stream::new(ip)?;
+        let sender = stream.sender()?;
+        // TX allowed off before anything else (a previous program may have left it on).
+        let _ = sender.command(0x34, proto::tx_control(false, true, false, false, 0).1);
+        let (hls_tx, hls_rx) = unbounded();
+        let keyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rx_freqs: tx::RxFreqs = Default::default();
+        let amp: acom::Shared = Default::default();
+        let (txh, txt) = tx::start(sender.try_clone()?, wtx.clone(), gate, hls_rx, keyed.clone(), mute.clone(), opts.ppm, rx_freqs.clone(), io, amp.clone(), ip.to_string(), radio.long_key())?;
+        sender.run(true, false)?;
+        let estop_id = estop::register(sender.try_clone()?);
+        let acom = acom::Acom::new(txh.status.clone(), amp);
+        acom.set(opts.acom.clone());
+        let (ctx, crx) = unbounded();
+        let status_notify = Arc::new(Notify::new());
+        let st = status.clone();
+        let sn = status_notify.clone();
+        let rx = std::thread::Builder::new()
+            .name("hl2-rx".into())
+            .spawn(move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs))?;
+        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, acom, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e })
+    }
+
+    /// A tick's time, ns since the Unix epoch (the host's clock): what receive audio is stamped with. None while the
+    /// radio's ticks can't be placed (no snapshots).
+    pub fn utc_ns_of(&self, tick: u64) -> Option<i64> {
+        let at = self.ticks.lock().instant_of(tick)?;
+        let now = Instant::now();
+        let sys = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
+        Some(if at <= now { sys - now.duration_since(at).as_nanos() as i64 } else { sys + at.duration_since(now).as_nanos() as i64 })
+    }
+
+    /// A new id for a view or a receiver: 1–65535 (what binary frames carry), never one in use here.
+    pub fn new_id(&self, counter: &std::sync::atomic::AtomicU32) -> u32 {
+        let ids = self.ids.lock();
+        loop {
+            let id = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 0xffff + 1;
+            if !ids.contains(&id) || ids.len() >= 0xfff0 {
+                return id;
+            }
+        }
+    }
+
+    pub fn set_view(&self, id: u32, spec: ViewSpec, sink: Arc<ViewSink>) {
+        self.ids.lock().insert(id);
+        let _ = self.cmd.send(Cmd::SetView(id, spec, sink));
+    }
+
+    pub fn delete_view(&self, id: u32) {
+        self.ids.lock().remove(&id);
+        let _ = self.cmd.send(Cmd::DeleteView(id));
+    }
+
+    pub fn set_receiver(&self, id: u32, spec: ReceiverSpec, sink: Arc<AudioSink>) {
+        self.ids.lock().insert(id);
+        let _ = self.cmd.send(Cmd::SetReceiver(id, spec, sink));
+    }
+
+    /// The skimmer: everything it's to hear (checked: an error says what can't be), its frames and state to `sink`.
+    /// One a radio: another's is replaced (its sink told) if `take`; else it's left, and this sink told.
+    pub fn set_skim(&self, spec: SkimSpec, sink: Arc<SkimSink>, take: bool) -> Result<(), String> {
+        spec.check()?;
+        let _ = self.cmd.send(Cmd::SetSkim(spec, sink, take));
+        Ok(())
+    }
+
+    /// The skimmer off, if it's still this sink's.
+    pub fn stop_skim(&self, sink: Arc<SkimSink>) {
+        let _ = self.cmd.send(Cmd::StopSkim(sink));
+    }
+
+    /// The clock reference, while running (checked and fallen back from as at start).
+    pub fn set_clock(&self, ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) {
+        let _ = self.clock.send((ref_in, ref_out));
+    }
+
+    /// Frequency calibration (ppm: the radio's clock fast by this much) and the S-meter's trim, while running.
+    pub fn set_calibration(&self, ppm: f64, level_trim_db: f32) {
+        let _ = self.cmd.send(Cmd::Calibrate(ppm, level_trim_db));
+        let _ = self.tx.cmd.send(TxCmd::Ppm(ppm));
+    }
+
+    pub fn delete_receiver(&self, id: u32) {
+        self.ids.lock().remove(&id);
+        let _ = self.cmd.send(Cmd::DeleteReceiver(id));
+    }
+
+    pub fn set_gain(&self, agc: bool, db: Option<i32>) {
+        let _ = self.cmd.send(Cmd::SetGain(agc, db));
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().clone()
+    }
+
+    /// Stop the radio now (the threads are joined when the last handle goes). Views and gain commands sent after
+    /// this are ignored.
+    /// Stop everything now: the transmitter (TX cut first), then the stream; with both gone the command thread ends
+    /// too (its queue's senders are theirs), whoever still holds this engine.
+    pub fn shutdown(&self) {
+        self.acom.release();
+        let _ = self.tx.cmd.send(TxCmd::Stop);
+        let _ = self.cmd.send(Cmd::Stop);
+    }
+
+    /// The stream thread has ended (shut down, or the socket failed).
+    pub fn is_stopped(&self) -> bool {
+        self.rx.as_ref().is_none_or(|t| t.is_finished())
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.acom.release();
+        let _ = self.tx.cmd.send(TxCmd::Stop);
+        if let Some(t) = self.txt.take() {
+            let _ = t.join();
+        }
+        let _ = self.cmd.send(Cmd::Stop);
+        if let Some(t) = self.rx.take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.ctl.take() {
+            let _ = t.join();
+        }
+        estop::unregister(self.estop_id);
+    }
+}
+
+/// The decoder's sink: spectra into the views.
+struct Dsp {
+    snap: dsp::snapshot::SnapshotSpectrum,
+    snap_power: Vec<f32>,
+    views: views::Views,
+    rxs: receivers::Receivers,
+    windows: windows::Windows,
+    skim: skim::Skimmer,
+    last_snapshot_tick: u64,
+    snapshots: u32,
+    peak: u16,
+    clips: u32,
+    clips_total: u64,
+    last_clip_total: Option<u16>,
+    last_window: Option<u32>,
+    block: agc::Block,
+    recycle: Option<Box<[i16; hl2::stream::SNAP_SAMPLES]>>,
+    ticks: Arc<Mutex<clock::Ticks>>,
+    /// When the last DDC samples came (the snapshots alone don't show the DDCs are running).
+    last_iq: Instant,
+}
+
+impl Dsp {
+    /// Every frequency listened to, for the automatic receive filters.
+    fn freqs(&self) -> Vec<f64> {
+        let mut f = self.rxs.freqs();
+        f.extend(self.skim.filter_freqs());
+        f
+    }
+}
+
+/// Now, ms since the Unix epoch.
+fn utc_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+impl Sink for Dsp {
+    fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32]) {
+        self.last_iq = Instant::now();
+        self.windows.iq(epoch, first, data, &mut self.views, &mut self.rxs, &mut self.skim);
+    }
+    fn snapshot(&mut self, s: Snapshot) {
+        self.snap.power(&s.samples[..], &mut self.snap_power);
+        self.views.add_snapshot(&self.snap_power, s.tick);
+        self.last_snapshot_tick = s.tick;
+        self.ticks.lock().add(Instant::now(), s.tick);
+        self.snapshots += 1;
+        self.recycle = Some(s.samples);
+    }
+    fn adc_status(&mut self, window: u32, peak: u16, clips_total: u16) {
+        // One call per datagram, so the same window repeats: windows are counted from the window number, clipped
+        // samples from the radio's running count (so none are missed).
+        if let Some(w0) = self.last_window
+            && window != w0
+        {
+            self.block.windows += window.wrapping_sub(w0).min(1000);
+        }
+        self.last_window = Some(window);
+        self.peak = self.peak.max(peak);
+        self.block.peak = self.block.peak.max(peak);
+        if let Some(l) = self.last_clip_total {
+            let d = clips_total.wrapping_sub(l) as u32;
+            if d > 0 {
+                self.clips += d;
+                self.clips_total += d as u64;
+                self.block.clip_samples += d;
+                self.block.clip_windows += 1;
+            }
+        }
+        self.last_clip_total = Some(clips_total);
+    }
+    fn event(&mut self, ev: Event) {
+        match ev {
+            Event::Marker { ddc } => self.windows.marker(ddc, &mut self.views),
+            Event::Desync { ddc } => self.windows.desync(ddc),
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rx_loop(
+    mut stream: Stream,
+    sender: StreamSender,
+    cmds: Receiver<Cmd>,
+    writes: Sender<Write>,
+    keepalive: Write,
+    status: Arc<Mutex<Status>>,
+    status_notify: Arc<Notify>,
+    opts: Options,
+    hls: Sender<hl2::hls1::Hls1>,
+    keyed: Arc<std::sync::atomic::AtomicBool>,
+    mute: Arc<std::sync::atomic::AtomicBool>,
+    ticks: Arc<Mutex<clock::Ticks>>,
+    rx_freqs: tx::RxFreqs,
+) {
+    dsp::flush_denormals();
+    let mut dec = Decoder::new();
+    let mut d = Dsp {
+        snap: dsp::snapshot::SnapshotSpectrum::new(),
+        snap_power: vec![0.0; dsp::snapshot::BINS],
+        views: views::Views::default(),
+        rxs: receivers::Receivers::default(),
+        windows: windows::Windows::new(writes.clone(), opts.ppm),
+        skim: skim::Skimmer::default(),
+        last_snapshot_tick: 0,
+        snapshots: 0,
+        peak: 0,
+        clips: 0,
+        clips_total: 0,
+        last_clip_total: None,
+        last_window: None,
+        block: agc::Block::default(),
+        recycle: None,
+        ticks,
+        last_iq: Instant::now(),
+    };
+    d.rxs.level_db = receivers::LEVEL_DBM_REF + opts.level_trim_db;
+    d.views.level_trim_db = opts.level_trim_db;
+    let t0 = Instant::now();
+    let mut agc = agc::Agc::new(opts.agc, opts.lna_db);
+    let mut next_block = Instant::now() + Duration::from_millis(100);
+    let mut next_keepalive = Instant::now();
+    // Stream recovery (as the radiod driver): no data for 3 s, the stream is set up and started again; retries back
+    // off from 5 s to a minute. The DDCs too: their samples gone for 3 s while the snapshots go on (as after the
+    // clock reference is switched under them), the same; not while transmitting, nor in the 3 s after a window is
+    // first placed.
+    let (mut seen_dg, mut seen_at, mut restart_at, mut restart_wait) = (0u64, Instant::now(), Instant::now(), 1u32);
+    let mut placed = false;
+    let mut next_status = Instant::now() + Duration::from_secs(1);
+    let mut bytes = 0u64;
+    let stopping = AtomicBool::new(false);
+    while !stopping.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        while let Ok(c) = cmds.try_recv() {
+            match c {
+                Cmd::SetView(id, spec, sink) => {
+                    d.views.set(id, spec, sink);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                }
+                Cmd::DeleteView(id) => {
+                    d.views.remove(id);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                }
+                Cmd::SetReceiver(id, spec, sink) => {
+                    d.rxs.set(id, spec, sink);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::DeleteReceiver(id) => {
+                    d.rxs.remove(id);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::SetSkim(spec, sink, take) => {
+                    d.skim.set(spec, sink, take);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::StopSkim(sink) => {
+                    d.skim.stop(&sink);
+                    d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+                    *rx_freqs.lock() = d.freqs();
+                }
+                Cmd::SetGain(on, db) => {
+                    agc.on = on;
+                    if let Some(db) = db {
+                        let db = db.clamp(-12, 48);
+                        let w = proto::lna(db);
+                        let _ = writes.send(w);
+                        agc.applied(db, t0.elapsed().as_secs_f64());
+                        d.views.set_gain(db as i8);
+                    }
+                    agc.state = if on { agc::State::Holding } else { agc::State::Manual };
+                    let mut st = status.lock();
+                    st.lna_db = agc.gain as f32;
+                    st.agc = agc.on;
+                    st.agc_state = Some(agc.state);
+                    st.agc_ceiling = None;
+                }
+                Cmd::Calibrate(ppm, trim) => {
+                    d.rxs.level_db = receivers::LEVEL_DBM_REF + trim;
+                    d.views.level_trim_db = trim;
+                    d.windows.set_ppm(ppm);
+                }
+                Cmd::Stop => stopping.store(true, Ordering::Relaxed),
+            }
+        }
+        let was_placed = std::mem::replace(&mut placed, d.windows.any_placed());
+        if (placed && !was_placed) || keyed.load(Ordering::Acquire) {
+            d.last_iq = now;
+        }
+        let ddc_quiet = placed && now.duration_since(d.last_iq) > Duration::from_secs(3);
+        if dec.stats.datagrams != seen_dg && !ddc_quiet {
+            seen_dg = dec.stats.datagrams;
+            seen_at = now;
+            restart_wait = 1;
+        } else if (ddc_quiet || now.duration_since(seen_at) > Duration::from_secs(3)) && now >= restart_at {
+            if ddc_quiet && dec.stats.datagrams != seen_dg {
+                seen_dg = dec.stats.datagrams;
+                seen_at = now;
+                tracing::warn!(
+                    "no DDC data from the radio for {:.0} s (its snapshots still come): restarting its stream ({:?})",
+                    now.duration_since(d.last_iq).as_secs_f32(),
+                    dec.stats
+                );
+            } else {
+                tracing::warn!(
+                    "no data from the radio for {:.0} s: restarting its stream ({:?}, clips {})",
+                    now.duration_since(seen_at).as_secs_f32(),
+                    dec.stats,
+                    d.clips_total
+                );
+            }
+            let _ = sender.run(false, false);
+            std::thread::sleep(Duration::from_millis(50));
+            for n in 0..10u32 {
+                let _ = writes.send((0x30, n << 28));
+            }
+            let _ = writes.send(keepalive);
+            let _ = writes.send(proto::lna(agc.gain));
+            d.windows.retune_all();
+            let _ = sender.run(true, false);
+            status.lock().stream_restarts += 1;
+            d.last_iq = now;
+            restart_at = now + Duration::from_secs(5 * restart_wait as u64);
+            restart_wait = (restart_wait * 2).min(12);
+        }
+        // One window gone quiet among others that aren't (the stream restart above sees only all of them).
+        d.windows.watch(now, keyed.load(Ordering::Acquire) || now.duration_since(seen_at) > Duration::from_millis(500));
+        if now >= next_keepalive {
+            // Keepalive from the stream socket (the transmit watchdog counts host packets).
+            let _ = sender.command(keepalive.0, keepalive.1);
+            next_keepalive = now + Duration::from_millis(100);
+        }
+        if now >= next_block {
+            next_block += Duration::from_millis(100);
+            if next_block < now {
+                next_block = now + Duration::from_millis(100);
+            }
+            let b = std::mem::take(&mut d.block);
+            let t = t0.elapsed().as_secs_f64();
+            // The ADC status from the stream's first second carries a start-up transient: not the band.
+            // Frozen while transmitting (the ADC sees our own signal) and for a moment after.
+            let g = if t < 1.0 || keyed.load(Ordering::Acquire) { agc.gain } else { agc.step(&b, t) };
+            if g != agc.gain {
+                let _ = writes.send(proto::lna(g));
+                agc.applied(g, t);
+            }
+            d.views.set_gain(agc.gain as i8);
+            d.rxs.lna_db = agc.gain as f32;
+            d.rxs.mute = mute.load(Ordering::Acquire);
+            d.windows.skim_tick(&mut d.skim, utc_ms());
+        }
+        d.views.emit_due(now, d.last_snapshot_tick, &d.windows);
+        if now >= next_status {
+            let mut s = status.lock();
+            s.streaming = dec.stats.datagrams > 0;
+            s.adc_peak_dbfs = 20.0 * (d.peak.max(1) as f32 / 2047.0).log10();
+            s.adc_clips = d.clips;
+            s.adc_clips_total = d.clips_total;
+            s.lna_db = agc.gain as f32;
+            s.agc = agc.on;
+            s.agc_state = Some(agc.state);
+            s.agc_ceiling = (agc.on && agc.state == agc::State::Ceiling).then_some(agc.ceiling);
+            s.agc_why = agc.why.clone();
+            s.datagrams = dec.stats.datagrams;
+            s.lost = dec.stats.lost;
+            s.corrupt = dec.stats.corrupt;
+            s.snapshots_per_s = d.snapshots as f32;
+            tracing::trace!(
+                "rx: {} snapshots/s, ADC peak {:.1} dBFS, {} clips/s, {:.0} Mb/s, {:?}",
+                d.snapshots, s.adc_peak_dbfs, d.clips, bytes as f32 * 8.0 / 1e6, dec.stats
+            );
+            s.stream_mbps = bytes as f32 * 8.0 / 1e6;
+            s.windows = d.windows.info();
+            drop(s);
+            status_notify.notify_waiters();
+            d.peak = 0;
+            d.clips = 0;
+            d.snapshots = 0;
+            bytes = 0;
+            next_status = now + Duration::from_secs(1);
+        }
+        match stream.recv(Duration::from_millis(5)) {
+            Ok(Some(Packet::Status(p))) => {
+                if let Some(h) = hl2::hls1::Hls1::parse(p) {
+                    let _ = hls.send(h);
+                }
+            }
+            Ok(Some(Packet::Stream(p))) => {
+                bytes += p.len() as u64 + 28;
+                dec.datagram(p, &mut d);
+                if let Some(b) = d.recycle.take() {
+                    dec.recycle(b);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!("stream socket: {e}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    let _ = sender.run(false, false);
+    for n in 0..10u32 {
+        let _ = writes.send((0x30, n << 28));
+    }
+    let _ = writes.send((0x38, 0));
+    drop(writes);
+}
+
+/// The receive path's cost, measured: run by hand (`cargo test --release -p engine bench -- --ignored --nocapture`;
+/// `BENCH_SECS` for longer, to profile it).
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use dsp::demod::AgcSpeed;
+    use hl2::proto::DdcCfg;
+
+    fn rx(freq_hz: f64, mode: Mode) -> ReceiverSpec {
+        let (low_hz, high_hz) = mode.default_passband();
+        ReceiverSpec {
+            freq_hz,
+            mode,
+            low_hz,
+            high_hz,
+            cw_pitch_hz: 600.0,
+            agc: AgcSpeed::Medium,
+            agc_tuning: Default::default(),
+            eq_on: false,
+            eq_graphic: false,
+            eq: vec![],
+            gain_db: 0.0,
+            rate: 48_000,
+            nr: None,
+            raw: false,
+            squelch: None,
+            squelch_hang_s: 0.5,
+            nb: None,
+            notches: vec![],
+            anf: false,
+            apf: None,
+            sam_sideband: 0,
+            binaural: false,
+            ctcss_hz: 0.0,
+            cw_decode: false,
+        }
+    }
+
+    /// As the radio's thread runs it, with a full-band view (snapshots, 100/s), a 192 kHz view and a 24 kHz one (the
+    /// finer spectrum), and six receivers on two DDC windows; the audio taken away as a session would.
+    #[test]
+    #[ignore]
+    fn rx_path() {
+        dsp::flush_denormals();
+        let secs: usize = std::env::var("BENCH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let (wtx, _wrx) = unbounded::<Write>();
+        let mut d = Dsp {
+            snap: dsp::snapshot::SnapshotSpectrum::new(),
+            snap_power: vec![0.0; dsp::snapshot::BINS],
+            views: views::Views::default(),
+            rxs: receivers::Receivers::default(),
+            windows: windows::Windows::new(wtx, 0.0),
+            skim: skim::Skimmer::default(),
+            last_snapshot_tick: 0,
+            snapshots: 0,
+            peak: 0,
+            clips: 0,
+            clips_total: 0,
+            last_clip_total: None,
+            last_window: None,
+            block: agc::Block::default(),
+            recycle: None,
+            ticks: Default::default(),
+            last_iq: Instant::now(),
+        };
+        d.rxs.level_db = receivers::LEVEL_DBM_REF;
+        let notify = Arc::new(Notify::new());
+        let view = |c: f64, span: f64| ViewSpec { center_hz: c, span_hz: span, width_px: 1600, line_rate: 25, peak: false, allow_ddc: true };
+        let vsinks: Vec<_> = (0..3).map(|_| ViewSink::new(notify.clone())).collect();
+        d.views.set(1, view(27.5e6, 55e6), vsinks[0].clone());
+        d.views.set(2, view(14.2e6, 192e3), vsinks[1].clone());
+        d.views.set(3, view(7.1e6, 24e3), vsinks[2].clone());
+        d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+        let specs = [rx(14.2e6, Mode::Usb), rx(14.074e6, Mode::Usb), rx(14.06e6, Mode::Cwu), rx(7.1e6, Mode::Lsb), rx(7.2e6, Mode::Am), rx(7.15e6, Mode::Fm)];
+        let sinks: Vec<_> = specs.iter().map(|_| AudioSink::new(notify.clone())).collect();
+        for (i, (s, k)) in specs.iter().zip(&sinks).enumerate() {
+            d.rxs.set(10 + i as u32, s.clone(), k.clone());
+            d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+        }
+        let active: Vec<u8> = d.windows.info().iter().filter(|w| w.tuning).map(|w| w.index).collect();
+        for &w in &active {
+            d.windows.marker(w, &mut d.views);
+        }
+        assert_eq!(active.len(), 2, "{:?}", d.windows.info());
+        // A second of noise with carriers, for every window (the same samples each second).
+        let mut seed = 1u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 - 0.5
+        };
+        let data: Vec<Complex32> = (0..768_000)
+            .map(|n| {
+                let t = n as f32 / 768e3;
+                let tone = |hz: f32, a: f32| Complex32::from_polar(a, std::f32::consts::TAU * hz * t);
+                Complex32::new(rnd(), rnd()) * 1e-3 + tone(1_000.0, 1e-2) + tone(-126_000.0, 3e-3) + tone(50_000.0, 1e-3)
+            })
+            .collect();
+        let snap: Vec<i16> = (0..hl2::stream::SNAP_SAMPLES).map(|n| (rnd() * 40.0 + 300.0 * (n as f32 * 0.37).sin()) as i16).collect();
+        let epochs: Vec<Epoch> = active.iter().map(|&w| Epoch { ddc: w, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 }).collect();
+        const CHUNK: usize = 630; // (about a datagram's worth)
+        let t0 = Instant::now();
+        let (mut t_snap, mut t_iq, mut t_emit) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let mut first = 0u64;
+        let mut frames = 0usize;
+        for s in 0..secs {
+            // 10 ms at a time: each window's samples, a snapshot, the views' lines due, the audio taken.
+            for k in 0..100 {
+                let a = Instant::now();
+                for e in &epochs {
+                    for (j, c) in data[k * 7680..(k + 1) * 7680].chunks(CHUNK).enumerate() {
+                        d.iq(e, first + (j * CHUNK) as u64, c);
+                    }
+                }
+                first += 7680;
+                let b = Instant::now();
+                let mut samples = Box::new([0i16; hl2::stream::SNAP_SAMPLES]);
+                samples.copy_from_slice(&snap);
+                d.snapshot(Snapshot { tick: (s * 100 + k) as u64 * 768_000, samples });
+                let c = Instant::now();
+                d.views.emit_due(t0 + Duration::from_millis((s * 1000 + k * 10) as u64), 0, &d.windows);
+                for v in &vsinks {
+                    v.line.lock().take();
+                }
+                for k in &sinks {
+                    frames += k.frames.lock().drain(..).count();
+                }
+                let e = Instant::now();
+                t_iq += b - a;
+                t_snap += c - b;
+                t_emit += e - c;
+            }
+        }
+        let all = t0.elapsed().as_secs_f64();
+        let pct = |t: Duration| 100.0 * t.as_secs_f64() / secs as f64;
+        println!(
+            "rx path: {:.1} % of a core ({secs} s of data in {all:.2} s): DDC windows and receivers {:.1} %, snapshots {:.1} %, view lines {:.1} %; {frames} audio frames",
+            100.0 * all / secs as f64,
+            pct(t_iq),
+            pct(t_snap),
+            pct(t_emit)
+        );
+        assert_eq!(frames, specs.len() * 50 * secs, "every receiver's audio, every 20 ms");
+    }
+}

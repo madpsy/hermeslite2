@@ -1,0 +1,10 @@
+[package]
+name = "wspr"
+description = "The WSPR encoder: WSJT-X's message packing, K=32 r=1/2 convolutional code, interleaver, sync vector and 4-FSK waveform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
