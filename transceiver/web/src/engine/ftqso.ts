@@ -34,6 +34,7 @@ import { loadStation as sessionStation, onStation } from './station';
 import * as LB from './logbook';
 import * as cand from './candidates';
 import * as gridfill from './gridfill';
+import * as RS from './runstats';
 
 /** The station FT goes out as: the logbook's call and locator where it has its own, else the session's. */
 const loadStation = () => LB.myStation(sessionStation());
@@ -195,8 +196,19 @@ export class FtQso {
   seq: FtSeq;
   mode: FtMode;
   cur: Cur | null = null;
-  /** The last thing worth telling (a refusal, the watchdog...), or ''. */
-  note = '';
+  /** The last thing worth telling (a refusal, the watchdog...), or ''. Each said goes in the run's record too. */
+  get note(): string {
+    return this.noteText;
+  }
+  set note(v: string) {
+    if (v && v !== this.noteText) RS.said(this.run, v, Date.now());
+    this.noteText = v;
+  }
+  private noteText = '';
+  /** The run's record (the Run window). */
+  run: RS.RunStats = RS.newRun(Date.now());
+  /** The stations the hunt called this run (base calls). */
+  private hunted = new Set<string>();
   /** Which of the page's decoders transmits when two want overlapping slots: the one the operator turned to last
    * (Enable Tx turned on, a double-click), higher first. */
   prio = 0;
@@ -324,6 +336,39 @@ export class FtQso {
     if (!on && this.cur && this.cur.state === 'queued' && serverNow() < this.cur.slotMs) this.stop(false);
     if (on) this.note = '';
     this.tick();
+  }
+
+  /** The Run window's Start: Auto Seq on, callers answered (CQ: Max dB if it was None), CQ unless a QSO is in hand,
+   *  Enable Tx on. An operator's action, as the buttons are. */
+  startRun(): void {
+    this.act((s) => {
+      s.s.autoSeq = true;
+      if (s.s.respondCQ === 'CQ: None') s.s.respondCQ = 'CQ: Max dB';
+      if (!s.dxCall || s.ntx === 6) s.backToCq();
+    });
+    this.enableTx(true);
+    RS.said(this.run, 'Run started', Date.now());
+    this.changed();
+  }
+
+  /** Stop: Enable Tx off (an over on the air finishes); `now`: halted, the over cut too. */
+  stopRun(now: boolean): void {
+    if (now) this.act((s) => s.haltTx());
+    else this.enableTx(false);
+    RS.said(this.run, now ? 'Run halted' : 'Run stopped', Date.now());
+    this.changed();
+  }
+
+  /** The run's record cleared. */
+  clearRun(): void {
+    this.run = RS.newRun(Date.now());
+    this.hunted.clear();
+    this.changed();
+  }
+
+  /** When the operator timeout stops Enable Tx (ms), if it's on. */
+  get awayAt(): number | null {
+    return this.seq.auto ? this.seq.touchedAt + this.seq.s.operatorMin * 60_000 : null;
   }
 
   /** The Tx frequency (a transmission in progress moves with it). */
@@ -489,6 +534,12 @@ export class FtQso {
     // (the same QSO again, its last message repeated (my RR73 or theirs not copied): logged once)
     if (!this.mem.logged(this.band(), baseCallsign(q.call), MODE_NAME[this.mode])) return;
     cand.worked(q.call);
+    {
+      const band = this.band();
+      const news = cand.newsOf(q.call, q.grid, cand.workedOn(band));
+      this.run.qsos.push({ call: q.call, ms: Date.now(), band, news: [...news], hunted: this.hunted.has(baseCallsign(q.call)) });
+      RS.said(this.run, `Logged ${q.call}${news.size ? ` (${[...news].map((n) => cand.NEW_TEXT[n]).join(', ')})` : ''}`, Date.now());
+    }
     if (this.chased === baseCallsign(q.call)) this.chased = '';
     if (how === 'auto') qsolog.add(q);
     else this.logAsks = [...this.logAsks, q];
@@ -694,6 +745,8 @@ export class FtQso {
     if (!best) return;
     this.mem.initiated(band, best.call);
     this.chased = best.call;
+    this.hunted.add(best.call);
+    this.run.hunts += 1;
     const was = s.txFreq;
     s.doubleClick(best.d, []);
     // (not on the DX's own frequency, where everyone calling it piles up (it decodes the whole passband): at mine if
@@ -911,12 +964,14 @@ export class FtQso {
       const dx = s.dxCall;
       const why0 = capped ? `${HARD_CAP} overs to ${dx}` : `No answer from ${dx} after ${lim.n} calls`;
       this.mem.gaveUpOn(this.band(), baseCallsign(dx));
+      this.run.giveUps += 1;
       // (one the hunt chose that hears me, as PSK Reporter says, and still didn't answer: counted, ignored at the
       // limit)
       let ignored = false;
       if (this.chased === baseCallsign(dx)) {
         this.chased = '';
         if (cand.evidence(dx, this.band(), MODE_NAME[this.mode], Date.now()).kind === 'hears') ignored = cand.attemptFailed(dx, this.band(), s.s.ignoreAfter, s.s.ignoreWithinMin * 60_000);
+        if (ignored) this.run.ignored += 1;
       }
       this.retune(`no answer from ${dx}`);
       const why = ignored ? `${why0} (it hears me: ignored now)` : why0;
@@ -1016,6 +1071,7 @@ export class FtQso {
     const why = cand.flipWhy({ flip: s.s.flip, after: s.s.flipAfter, stay: s.s.flipStay, overs: this.sideOvers, unanswered: this.unanswered, ...scores });
     if (!why) return;
     s.txFirst = !s.txFirst;
+    this.run.flips += 1;
     this.side = s.txFirst;
     this.sideOvers = 0;
     this.unanswered = 0;
@@ -1130,6 +1186,8 @@ export class FtQso {
           this.txPeriods.add(c.slotMs);
           if (this.txPeriods.size > 64) this.txPeriods.delete(Math.min(...this.txPeriods));
           cand.sentOver(this.band(), MODE_NAME[this.mode], c.slotMs);
+          this.run.overs += 1;
+          if (/^CQ\b/.test(c.sent || c.text)) this.run.cqs += 1;
           this.lastOver = Math.max(this.lastOver, c.slotMs);
           // (counted for the cycle it went in: one keyed as the run moved is the old cycle's)
           const first = Math.round(c.slotMs / PERIOD_MS[this.mode]) % 2 === 0;

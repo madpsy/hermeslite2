@@ -70,6 +70,7 @@ import { TranscriptsDialog } from './Transcripts';
 import type { SttSpec } from '../engine/transcribe/spec';
 import * as ftcalls from '../engine/ftcalls';
 import { QSO_WIN, QsoWindow } from './FtQsos';
+import { RUN_WIN, RunWindow } from './RunWindow';
 import { WSPR_WIN, WsprMapWindow } from './WsprMap';
 import { SKIM_WIN, SkimMapWindow } from './SkimMap';
 import { onNotice as onSkimNotice, skimmer } from '../engine/skim/skimmer';
@@ -1556,6 +1557,9 @@ export function App() {
       </InWindow>
       <InWindow id={QSO_WIN} title="FT QSOs · hl2trx">
         <QsoWindow />
+      </InWindow>
+      <InWindow id={RUN_WIN} title="FT Run · hl2trx">
+        <RunWindow />
       </InWindow>
       <InWindow id={WSPR_WIN} title="WSPR map · hl2trx">
         <WsprMapWindow />

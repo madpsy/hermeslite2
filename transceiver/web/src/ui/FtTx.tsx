@@ -4,9 +4,8 @@
 // runs in the main window (ftqso.ts), so it goes on with this window closed.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { FLIP_AFTER, FLIP_STAY, HUNT_AGAIN_MIN, HUNT_CALLS, IGNORE_AFTER, IGNORE_FOR_MIN, IGNORE_WITHIN_MIN, MAX_CALLS, OPERATOR_MIN, type FtQso } from '../engine/ftqso';
-import * as cand from '../engine/candidates';
-import { PlaceFilters } from './PlaceFilters';
+import { MAX_CALLS, type FtQso } from '../engine/ftqso';
+import { openRun } from './RunWindow';
 import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
 import * as LB from '../engine/logbook';
 import { openLog } from './Logbook';
@@ -234,16 +233,6 @@ function Options({ q }: { q: FtQso }) {
         <input type="number" min={0} max={99} value={set.watchdogMin} onChange={(e) => q.act((x) => (x.s.watchdogMin = Math.max(0, Math.min(99, Math.round(Number(e.target.value) || 0)))))} />
         min
       </label>
-      <label className="dec-check" title="Enable Tx goes off this long after my last key or click in any of the page's windows, however many QSOs the run has made (the watchdog starts again with each new message; this doesn't). A QSO in hand is finished first, for 3 minutes at most">
-        Away stop
-        <select value={set.operatorMin} onChange={(e) => q.act((x) => (x.s.operatorMin = Number(e.target.value)))}>
-          {OPERATOR_MIN.map((n) => (
-            <option key={n} value={n}>
-              {n < 60 ? `${n} min` : `${n / 60} h`}
-            </option>
-          ))}
-        </select>
-      </label>
       <label className="dec-check" title="The same message to a station this many times in a row with no answer, and no more (the watchdog still applies)">
         Give up after
         <select value={set.maxCalls} onChange={(e) => q.act((x) => (x.s.maxCalls = Number(e.target.value)))}>
@@ -265,140 +254,9 @@ function Options({ q }: { q: FtQso }) {
           <option value="stop">stop</option>
         </select>
       </label>
-      <div className="ftx-hunt" role="group" aria-label="Hunting">
-        <label className="dec-check ftx-hunt-on" title="Nobody calling me after a CQ of mine: call the best station heard instead of another CQ into silence (never switches Enable Tx on; Away stop ends it)">
-          <input type="checkbox" checked={set.hunt} onChange={(e) => q.act((x) => (x.s.hunt = e.target.checked))} />
-          Hunt when nobody calls
-        </label>
-        <label className="dec-check" title="Whom the hunt calls: stations calling CQ, or those and stations just finishing a QSO (their RR73 or 73 to another)">
-          Chase
-          <select value={set.huntWho} onChange={(e) => q.act((x) => (x.s.huntWho = e.target.value as 'cq' | 'free'))}>
-            <option value="cq">CQ only</option>
-            <option value="free">CQ and finishing</option>
-          </select>
-        </label>
-        <label className="dec-check" title="Ranked by: my report of them; those PSK Reporter shows hearing me first (by the weaker way of the path), the rest after, any shown not hearing me never; or only those hearing me">
-          By
-          <select value={set.huntBy} onChange={(e) => q.act((x) => (x.s.huntBy = e.target.value as 'signal' | 'hears' | 'only'))}>
-            <option value="hears">hears me first</option>
-            <option value="only">hears me only</option>
-            <option value="signal">signal only</option>
-          </select>
-        </label>
-        <label className="dec-check" title="Against the logbook on this band (worked on this band and mode are never called): any not worked, or only a new country or square, or only a new country">
-          Want
-          <select value={set.huntNeed} onChange={(e) => q.act((x) => (x.s.huntNeed = e.target.value as 'any' | 'new' | 'dxcc'))}>
-            <option value="any">any not worked</option>
-            <option value="new">new country or square</option>
-            <option value="dxcc">new country</option>
-          </select>
-        </label>
-        <Priority value={set.huntPriority} onChange={(v) => q.act((x) => (x.s.huntPriority = v))} />
-        <label className="dec-check" title="Stations heard without a locator: their square looked up on QRZ.com (through the server, each once; with a QRZ account set), so a new square and the distance are known">
-          <input type="checkbox" checked={set.qrzGrids} onChange={(e) => q.act((x) => (x.s.qrzGrids = e.target.checked))} />
-          Squares from QRZ
-        </label>
-        <label className="dec-check" title="Calls to a station the hunt chose, unanswered, before moving on">
-          Give up after
-          <select value={set.huntCalls} onChange={(e) => q.act((x) => (x.s.huntCalls = Number(e.target.value)))}>
-            {HUNT_CALLS.map((n) => (
-              <option key={n} value={n}>
-                {n} {n === 1 ? 'call' : 'calls'}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="dec-check" title="A station the hunt called that didn't answer isn't called again for this long">
-          Again after
-          <select value={set.huntAgainMin} onChange={(e) => q.act((x) => (x.s.huntAgainMin = Number(e.target.value)))}>
-            {HUNT_AGAIN_MIN.map((n) => (
-              <option key={n} value={n}>
-                {n} min
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="dec-check" title="A station PSK Reporter says hears me that the hunt has given up on this many times (each attempt its calls above, unanswered) is ignored: never hunted again until taken off the list (one calling me is still answered)">
-          Ignore after
-          <select value={set.ignoreAfter} onChange={(e) => q.act((x) => (x.s.ignoreAfter = Number(e.target.value)))}>
-            {IGNORE_AFTER.map((n) => (
-              <option key={n} value={n}>
-                {n === 0 ? 'never' : `${n} attempts`}
-              </option>
-            ))}
-          </select>
-          {set.ignoreAfter > 0 && (
-            <select value={set.ignoreWithinMin} aria-label="Within" title="The attempts counted within this long, however far apart in it" onChange={(e) => q.act((x) => (x.s.ignoreWithinMin = Number(e.target.value)))}>
-              {IGNORE_WITHIN_MIN.map((n) => (
-                <option key={n} value={n}>
-                  within {n < 60 ? `${n} min` : n < 1440 ? `${n / 60} h` : n === 1440 ? '1 day' : `${n / 1440} days`}
-                </option>
-              ))}
-            </select>
-          )}
-        </label>
-        {set.ignoreAfter > 0 && (
-          <label className="dec-check" title="How long a station stays ignored (conditions change): then it may be hunted again">
-            for
-            <select value={set.ignoreForMin} onChange={(e) => q.act((x) => (x.s.ignoreForMin = Number(e.target.value)))}>
-              {IGNORE_FOR_MIN.map((n) => (
-                <option key={n} value={n}>
-                  {n === 0 ? 'until removed' : n < 1440 ? `${n / 60} h` : n === 1440 ? '1 day' : `${n / 1440} days`}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <IgnoreList forMin={set.ignoreForMin} />
-        <label className="dec-check" title="The hunt, and stations who called while I was busy, not from my own country (England, Scotland, Wales... count as one); a station calling me now is still answered">
-          <input type="checkbox" checked={set.skipHome} onChange={(e) => q.act((x) => (x.s.skipHome = e.target.checked))} />
-          Skip my own country
-        </label>
-        <PlaceFilters
-          what="stations hunted"
-          f={{ countries: cand.placesOf(set.huntCountries, '').countries, continents: cand.placesOf('', set.huntContinents).continents }}
-          onChange={(f) =>
-            q.act((x) => {
-              x.s.huntCountries = cand.joinPlaces(f.countries);
-              x.s.huntContinents = cand.joinPlaces(f.continents);
-            })
-          }
-        />
-      </div>
-      <div className="ftx-hunt" role="group" aria-label="Odd and even">
-        <label className="dec-check" title="Sending in one cycle I can't hear the stations sending in it, nor they me: between QSOs, move to the other cycle. Smart: after CQs unanswered, or sooner when the stations heard in the other were worth more (hearing me, wanted, calling CQ). Every: after so many overs. Never with Tx even/1st frozen (right-click it) or the watchdog off">
-          Odd/even
-          <select value={set.flip} onChange={(e) => q.act((x) => (x.s.flip = e.target.value as 'off' | 'smart' | 'every'))}>
-            <option value="smart">smart</option>
-            <option value="every">every</option>
-            <option value="off">never</option>
-          </select>
-        </label>
-        {set.flip !== 'off' && (
-          <label className="dec-check" title={set.flip === 'every' ? 'Overs on a cycle before moving to the other' : 'CQs in a row nobody answered before trying the other cycle'}>
-            after
-            <select value={set.flipAfter} onChange={(e) => q.act((x) => (x.s.flipAfter = Number(e.target.value)))}>
-              {FLIP_AFTER.map((n) => (
-                <option key={n} value={n}>
-                  {n} {set.flip === 'every' ? 'overs' : 'CQs unanswered'}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {set.flip === 'smart' && (
-          <label className="dec-check" title="At least this many overs on a cycle before moving for the stations heard in the other">
-            stay
-            <select value={set.flipStay} onChange={(e) => q.act((x) => (x.s.flipStay = Number(e.target.value)))}>
-              {FLIP_STAY.map((n) => (
-                <option key={n} value={n}>
-                  {n} overs
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
+      <button className="btn ftx-runlink" title="The run's own window: start and stop, what it's doing, its numbers, the candidates, and its settings (hunting, priority, odd and even, the ignore list, Away stop)" onClick={() => openRun(q.rx)}>
+        ▶ Run window…
+      </button>
       <label className="dec-check" title="A DX station (another continent, or over 3000 km) is worth more calls before giving up">
         DX: give up after
         <select value={set.dxCalls} onChange={(e) => q.act((x) => (x.s.dxCalls = Number(e.target.value)))}>
@@ -458,89 +316,6 @@ function Options({ q }: { q: FtQso }) {
         </label>
       )}
     </div>
-  );
-}
-
-const NEWS: cand.New[] = ['cont', 'dxcc', 'grid'];
-
-/** The hunt's priority: up to three of a new continent, country, square, in order ('—' ends it). */
-function Priority({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const list = cand.priorityOf(value);
-  const set = (i: number, v: string) => {
-    const next = list.slice(0, i);
-    if (v) next.push(v as cand.New);
-    // (the rest kept, less the one now chosen)
-    for (const x of list.slice(i + 1)) if (v && x !== v) next.push(x);
-    onChange(next.join(','));
-  };
-  return (
-    <span className="dec-check ftx-prio" title="What the hunt goes for first, by what's new on this band in the logbook; then whether they hear me, then signal">
-      Priority
-      {[0, 1, 2].slice(0, list.length + 1).map((i) => (
-        <select key={i} aria-label={`Priority ${i + 1}`} value={list[i] ?? ''} onChange={(e) => set(i, e.target.value)}>
-          <option value="">{i === 0 ? 'none' : '—'}</option>
-          {NEWS.filter((n) => n === list[i] || !list.slice(0, i).includes(n)).map((n) => (
-            <option key={n} value={n}>
-              {cand.NEW_TEXT[n]}
-            </option>
-          ))}
-        </select>
-      ))}
-    </span>
-  );
-}
-
-/** The stations ignored (they hear me and never answer): taken off one, several or all at a time. */
-function IgnoreList({ forMin }: { forMin: number }) {
-  const ignored = cand.useIgnore((s) => s.ignored);
-  const [open, setOpen] = useState(false);
-  const [picked, setPicked] = useState<string[]>([]);
-  // (the expired taken off as the list is looked at, and each minute)
-  useEffect(() => {
-    cand.expireIgnored(forMin * 60_000);
-    const t = window.setInterval(() => cand.expireIgnored(forMin * 60_000), 60_000);
-    return () => window.clearInterval(t);
-  }, [forMin, open]);
-  const calls = Object.keys(ignored).sort((a, b) => ignored[b]!.at - ignored[a]!.at);
-  return (
-    <span className="ftx-ign">
-      <button className={`btn ${open ? 'on' : ''}`} aria-expanded={open} disabled={!calls.length && !open} title="Stations that hear me (PSK Reporter) and never answered the hunt" onClick={() => setOpen(!open)}>
-        Ignored ({calls.length})
-      </button>
-      {open && (
-        <div className="ftx-ign-box" role="dialog" aria-label="Ignored stations">
-          {calls.length ? (
-            <select multiple size={Math.min(8, Math.max(3, calls.length))} value={picked} onChange={(e) => setPicked([...e.target.selectedOptions].map((o) => o.value))}>
-              {calls.map((c) => (
-                <option key={c} value={c}>
-                  {c} · {ignored[c]!.band} · {new Date(ignored[c]!.at).toISOString().slice(5, 16).replace('T', ' ')}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="ftx-ign-none">Nobody ignored</span>
-          )}
-          <div className="ftx-row">
-            <button
-              className="btn"
-              disabled={!picked.length}
-              onClick={() => {
-                cand.unignore(picked);
-                setPicked([]);
-              }}
-            >
-              Remove {picked.length > 1 ? `${picked.length}` : ''}
-            </button>
-            <button className="btn" disabled={!calls.length} onClick={() => cand.unignore('all')}>
-              Remove all
-            </button>
-            <button className="btn" onClick={() => setOpen(false)}>
-              Close
-            </button>
-          </div>
-        </div>
-      )}
-    </span>
   );
 }
 

@@ -126,6 +126,7 @@ export const PREFS = {
   /** The FT QSO window: its place, what it shows (the QSOs as a table or a map, or the stations heard on a map), over
    * how many minutes, whether finished QSOs show, whether the calls are labelled on the map, and whose QSOs (everyone's
    * heard, or one's own: the one in hand, those logged earlier, or both). */
+  ftRunWin: p('hl2trx.ftRunWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 160, y: 100, w: 1040, h: 720 }),
   ftQsoWin: p('hl2trx.ftQsoWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 140, y: 90, w: 900, h: 640 }),
   ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard' | 'worked' | 'hearing', oneOf('table', 'map', 'heard', 'worked', 'hearing'), 'heard'),
   /** The Hearing map's band: the one I'm on ('now'), every band ('all'), or one ("20m"). */

@@ -27,11 +27,11 @@ import { FtWaterfall, useCallsShown } from './FtWaterfall';
 import * as ftcalls from '../engine/ftcalls';
 import * as ftfilter from '../engine/ftfilter';
 import { PlaceFilters } from './PlaceFilters';
-import * as H from '../engine/hearing';
-import * as cand from '../engine/candidates';
-import * as gridfill from '../engine/gridfill';
-import { baseCallsign } from '../engine/ftseq';
+import type * as cand from '../engine/candidates';
+import { CandidatesPopup, useCandidates } from './Candidates';
+import { FtMark, PathCells, RowHears } from './FtCells';
 import { openQsos } from './FtQsos';
+import { openRun } from './RunWindow';
 import { ReportChecks } from './ReportChecks';
 import { WsprWindow } from './WsprWindow';
 import { CwWindow } from './CwWindow';
@@ -145,43 +145,13 @@ function FtWindow({ rx }: { rx: number }) {
   }, [st.decodes, flt, ctyIn]);
 
   // Who hears me (PSK Reporter, followed while a decoder runs): each row's badge, and the candidates.
-  const spots = H.useHearing((x) => x.spots);
-  const info = H.useHearing((x) => x.info);
-  const feed = H.useHearing((x) => x.status);
   const band = LF.bandOf(dial);
-  const evFor = (call: string) => cand.evidenceOf(call, band, name, Date.now(), spots, cand.reporterIn(call, info), cand.oversOn(band, name));
   const [candOpen, setCandOpen] = useState(false);
-  const mine = me ? [me, baseCallsign(me)] : [];
-  // (ranked as the hunt ranks: the operator's priority (what's new on the band) after what each is doing)
-  const worked = cand.workedOn(band);
-  const prio = cand.priorityOf(q?.seq.s.huntPriority ?? '');
-  const newsFor = (call: string, message: string) => cand.newsOf(call, senderOf(message).grid, worked);
-  const cands = cand.candidatesOf(
-    st.decodes,
-    now - cand.LIST_MS,
-    mine,
-    evFor,
-    (call) => {
-      const m = LB.markNow(call, band, name);
-      return m === 'dupe' || m === 'b4' || !ftfilter.placePasses(flt, cty.lookup(call));
-    },
-    (call, message) => cand.tierOf(newsFor(call, message), prio),
-  );
-  const ignored = cand.useIgnore((x) => x.ignored);
-  const nReady = cands.filter((c) => cand.ready(c) && !(baseCallsign(c.call) in ignored)).length;
-  // (the stations heard lately asked about at PSK Reporter: whether they report, so silence from them means something)
-  const nDec = st.decodes.length;
-  useEffect(() => {
-    const since = Date.now() - cand.LIST_MS;
-    const calls = new Set<string>();
-    for (let i = st.decodes.length - 1; i >= 0 && st.decodes[i]!.periodMs >= since; i--) {
-      const x = cand.doingOf(st.decodes[i]!.message, mine);
-      if (x) calls.add(baseCallsign(x.call));
-    }
-    H.askAbout([...calls]);
-    // (and their locators from QRZ, those heard without one)
-    if (q?.seq.s.qrzGrids) gridfill.want([...calls].filter((c) => !grids.gridOf(c)));
-  }, [nDec]);
+  // (the window's countries and continents narrow them too)
+  const cands = useCandidates(st.decodes, band, name, me, q, now, (call) => ftfilter.placePasses(flt, cty.lookup(call)));
+  const evFor = cands.evFor;
+  const nReady = cands.ready;
+  const feed = cands.feed;
 
 
   if (!spec) return <div className="decwin" ref={rootRef} />;
@@ -260,6 +230,11 @@ function FtWindow({ rx }: { rx: number }) {
         <button className="btn" title="The QSOs heard going on (a table or a map), and the stations heard (on a map): their own window" onClick={() => openQsos(rx)}>
           QSOs &amp; map
         </button>
+        {spec.kind === 'ft' && (
+          <button className={`btn dec-run-btn ${q?.seq.auto ? 'running' : ''}`} title="The Run window: start and stop the automatic run, what it's doing, its numbers, the candidates and its settings" onClick={() => openRun(rx)}>
+            ▶ Run
+          </button>
+        )}
         <button className="btn dec-stop" title={`Stop decoding ${L} (closes this window)`} onClick={() => decwin.detach(rx)}>
           Stop
         </button>
@@ -324,7 +299,7 @@ function FtWindow({ rx }: { rx: number }) {
       <div className={`dec-panes ${q ? 'split' : ''}`}>
         <DecList label="Band Activity" rows={newestFirst(merge(rows, txl))} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} evFor={evFor} />
         {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} evFor={evFor} />}
-        {q && candOpen && <Candidates list={cands} q={q} at={{ band, mode: name }} now={now} feed={feed} newsFor={newsFor} prio={prio} ignored={ignored} onClose={() => setCandOpen(false)} />}
+        {q && candOpen && <CandidatesPopup c={cands} q={q} at={{ band, mode: name }} now={now} onClose={() => setCandOpen(false)} />}
       </div>
       {q && <FtTx q={q} />}
     </div>
@@ -363,167 +338,8 @@ function merge(rows: FtDecode[], tx: TxLine[]): (FtDecode | { tx: TxLine })[] {
   return out;
 }
 
-/** The sender's distance and bearing (blank: no locator heard from it, or none set for this station). */
-function PathCells({ message }: { message: string }) {
-  const { call } = senderOf(message);
-  const e = call ? cty.lookup(call) : null;
-  const f = e ? cty.flag(e.iso2) : '';
-  const p = call ? grids.pathTo(call) : null;
-  const g = call ? grids.gridOf(call) : '';
-  return (
-    <>
-      <td className="num" title={p ? `${call} in ${g}` : undefined}>
-        {p ? Math.round(p.km) : ''}
-      </td>
-      <td className="num">{p ? Math.round(p.deg) % 360 : ''}</td>
-      <td className="dec-cont" title={e ? cty.CONTINENTS[e.continent] : undefined}>
-        {e?.continent ?? ''}
-      </td>
-      <td className="dec-cty" title={e ? `${e.name} (${e.prefix}) · ${e.continent} · CQ ${e.cq} · ITU ${e.itu}` : undefined}>
-        {e ? (
-          <>
-            {f ? <span className="flag">{f}</span> : null}
-            {e.name}
-          </>
-        ) : (
-          ''
-        )}
-      </td>
-    </>
-  );
-}
-
 /** A pane of decodes (newest cycle at the top, a rule between cycles): Band Activity, wide (distance, bearing,
  * country), or Rx Frequency. It follows the newest unless scrolled down; then what's in view stays put. */
-/** The sender's standing in the logbook (dupe, worked before...), as a badge. */
-function FtMark({ message, at }: { message: string; at: { band: string; mode: string } }) {
-  const { call } = senderOf(message);
-  const m = LB.useMark(call ?? '', at.band, at.mode);
-  return m ? (
-    <span className={`wk wk-${m}`} title={`${call}: ${LF.MARK_TITLE[m]}`}>
-      {LF.MARK_LABEL[m]}
-    </span>
-  ) : null;
-}
-
-/** Whether the sender hears me, as PSK Reporter says: "⇄ −12" (it spotted me lately, at that), "✗" (it reports, and
- *  hasn't spotted me in my last overs), nothing (not known). */
-function HearsMark({ ev, call }: { ev: cand.Evidence; call: string }) {
-  if (ev.kind === 'hears')
-    return (
-      <span className="hm hm-yes" title={`${call} heard me ${agoText(ev.ageMs)} ago${ev.snr === null ? '' : ` at ${ev.snr} dB`} (PSK Reporter)`}>
-        <span className="hm-g">⇄</span>
-        {ev.snr === null ? '' : `${ev.snr > 0 ? '+' : ''}${ev.snr}`}
-      </span>
-    );
-  if (ev.kind === 'not')
-    return (
-      <span className="hm hm-no" title={`${call} reports to PSK Reporter but hasn't reported me in my last ${ev.overs} overs: it likely can't hear me`}>
-        ✗
-      </span>
-    );
-  return null;
-}
-
-const agoText = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 60_000)} min`);
-
-const DOING_TEXT: Record<cand.Doing, [string, string]> = {
-  me: ['me', 'Calling me'],
-  cq: ['CQ', 'Calling CQ'],
-  free: ['73', 'Just finished a QSO: free next'],
-  busy: ['QSO', 'In a QSO with another station'],
-};
-
-/** Who to call: the stations heard lately, not worked here, ranked by whether they hear me and are free.
- *  Double-click answers, as in the lists. */
-const NEW_SHORT: Record<cand.New, string> = { cont: 'CONT', dxcc: 'DXCC', grid: 'SQ' };
-
-function Candidates({ list, q, at, now, feed, newsFor, prio, ignored, onClose }: { list: cand.Cand<FtDecode>[]; q: ftqso.FtQso; at: { band: string; mode: string }; now: number; feed: H.Status; newsFor: (call: string, message: string) => Set<cand.New>; prio: cand.New[]; ignored: Record<string, cand.Ignored>; onClose: () => void }) {
-  const [hearsOnly, setHearsOnly] = useState(false);
-  const rows = hearsOnly ? list.filter((c) => c.ev.kind === 'hears') : list;
-  return (
-    <div className="dec-cand" role="dialog" aria-label="Candidates">
-      <div className="dec-cand-head">
-        <b>Candidates</b>
-        <span className="dec-cand-sub">
-          {at.band} {at.mode} · heard in the last 2 min, not worked here{feed === 'live' ? '' : feed === 'off' ? ' · no callsign: who hears me not known' : ` · PSK Reporter ${feed}`}
-        </span>
-        <label className="dec-check">
-          <input type="checkbox" checked={hearsOnly} onChange={(e) => setHearsOnly(e.target.checked)} />
-          Hearing me only
-        </label>
-        <button className="btn" aria-label="Close" onClick={onClose}>
-          ✕
-        </button>
-      </div>
-      <div className="dec-cand-list">
-        <table>
-          <thead>
-            <tr>
-              <th title="What it's doing, by its latest message">Now</th>
-              <th>Call</th>
-              <th title={`New on ${at.band} to the logbook: a continent, a country, a square (the hunt's priority: ${prio.map((p) => cand.NEW_TEXT[p]).join(', ') || 'none'})`}>New</th>
-              <th className="num" title="My report of it, dB">I hear</th>
-              <th title="Its report of me, dB (PSK Reporter, the last 20 min); ✗: it reports, and hasn't reported me">Hears me</th>
-              <th className="num">km</th>
-              <th className="num">°</th>
-              <th></th>
-              <th>Country</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((c) => {
-              const news = newsFor(c.call, c.d.message);
-              const top = (['cont', 'dxcc', 'grid'] as const).find((n) => news.has(n));
-              const ign = ignored[baseCallsign(c.call)];
-              return (
-              <tr
-                key={c.call}
-                className={`dc-${c.doing} ev-${c.ev.kind} ${ign ? 'ign' : ''}`}
-                title={`Double-click: answer ${c.call} (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx). Heard ${agoText(Math.max(0, now - c.d.periodMs))} ago: ${c.d.message}`}
-                onClick={() => qrz.clicked(c.call)}
-                onDoubleClick={(e) => {
-                  e.preventDefault();
-                  void q.doubleClick(c.d, modsOf(e));
-                }}
-              >
-                <td>
-                  <span className={`dc dc-${c.doing}`} title={DOING_TEXT[c.doing][1]}>
-                    {DOING_TEXT[c.doing][0]}
-                  </span>
-                </td>
-                <td className="dec-cand-call">
-                  {c.call}
-                  <FtMark message={c.d.message} at={at} />
-                  {ign && (
-                    <span className="wk wk-other" title={`Ignored by the hunt since ${new Date(ign.at).toISOString().slice(11, 16)} UTC: heard me, never answered (${ign.n} attempts). Take it off in Tx options (⚙)`}>
-                      IGN
-                    </span>
-                  )}
-                </td>
-                <td>{top && <span className={`nw nw-${top}`} title={[...news].map((n) => cand.NEW_TEXT[n]).join(', ')}>{NEW_SHORT[top]}</span>}</td>
-                <td className="num">{c.d.snr}</td>
-                <td>
-                  <HearsMark ev={c.ev} call={c.call} />
-                </td>
-                <PathCells message={c.d.message} />
-              </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!rows.length && <div className="dec-cand-none">{hearsOnly ? 'Nobody heard lately has reported hearing me.' : 'Nobody heard lately who isn’t worked here.'}</div>}
-      </div>
-    </div>
-  );
-}
-
-/** A row's HearsMark, for its sender. */
-function RowHears({ message, evFor }: { message: string; evFor: (call: string) => cand.Evidence }) {
-  const { call } = senderOf(message);
-  return call ? <HearsMark ev={evFor(call)} call={call} /> : null;
-}
-
 function DecList({ label, rows, q, me, wide, at, picked, onPick, evFor }: { label: string; rows: Row[]; q: ftqso.FtQso | null; me: string; wide: boolean; at: { band: string; mode: string }; picked: Picked | null; onPick: (p: Picked) => void; evFor: (call: string) => cand.Evidence }) {
   const [follow, setFollow] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);

@@ -1015,6 +1015,44 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('the Run window: Start calls CQ with Enable Tx on; a QSO goes in the run record; Stop and Clear', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    q.act((s) => (s.s.respondCQ = 'CQ: None'));
+    await at(5_000);
+    q.startRun();
+    expect(q.seq.auto).toBe(true);
+    expect(q.seq.s.respondCQ).toBe('CQ: Max dB');
+    const over = async (k: number, slot: number) => {
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+    };
+    await over(0, 15_000);
+    expect(final(0).text).toBe('CQ W9XYZ EN37');
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC FN42', -7)], T0 + 30_000);
+    await over(1, 45_000);
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ K1ABC R-10', -8)], T0 + 60_000);
+    await over(2, 75_000);
+    expect(final(2).text).toBe('K1ABC W9XYZ RR73');
+    expect(q.run.qsos.map((x) => x.call)).toEqual(['K1ABC']);
+    expect(q.run.qsos[0]!.hunted).toBe(false);
+    expect(q.run.overs).toBe(3);
+    expect(q.run.cqs).toBe(1);
+    expect(q.run.events.map((e) => e.text)).toContain('Run started');
+    expect(q.run.events.some((e) => /^Logged K1ABC/.test(e.text))).toBe(true);
+    expect(q.awayAt).toBe(q.seq.touchedAt + 30 * 60_000);
+    q.stopRun(false);
+    expect(q.seq.auto).toBe(false);
+    expect(q.awayAt).toBeNull();
+    q.clearRun();
+    expect(q.run.qsos).toEqual([]);
+    F.drop(1);
+  });
+
   it('odd/even every 2 overs: the queued over of the old cycle goes, the new cycle starts a period after my last over', async () => {
     const F = await import('./ftqso');
     const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'every'), (s.s.flipAfter = 2), (s.s.hunt = false))));
