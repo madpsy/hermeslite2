@@ -143,6 +143,9 @@ interface Cur {
 export type LogAsk = qsolog.Qso;
 
 /** How long after my slot's start to wait for the other period's decodes before going without them (ms). */
+/** A transmission on the air moved to a new Tx frequency at most this often (a marker dragged). */
+const MOVE_MS = 250;
+
 /** How long before my slot (by the server's clock) its transmission is asked for: with the message as it stands
  * then, the server keying 250 ms before the signal (0.5 s into an FT8 slot, 0.3 s into FT4's) and never late. The
  * period before's decodes, coming in after it, change it where it waits, or on the air while it's still in its first
@@ -287,9 +290,26 @@ export class FtQso {
   setTxFreq(f: number): void {
     this.act((s) => {
       s.txFreq = Math.max(100, Math.min(3200, Math.round(f)));
-      if (s.transmitting) s.restart = true;
+      if (!s.transmitting) return;
+      // (a marker dragged gives a move each pointer event: the over on the air moved at most every MOVE_MS, the
+      // last place it's dragged to always sent)
+      const wait = this.movedAt + MOVE_MS - Date.now();
+      if (wait <= 0) {
+        this.movedAt = Date.now();
+        s.restart = true;
+      } else
+        this.moveTimer ??= setTimeout(() => {
+          this.moveTimer = undefined;
+          this.movedAt = Date.now();
+          if (this.cur) {
+            this.seq.restart = true;
+            this.after();
+          }
+        }, wait);
     });
   }
+  private movedAt = 0;
+  private moveTimer: ReturnType<typeof setTimeout> | undefined;
 
   get clearTx(): boolean {
     return this.settings.clearTx;

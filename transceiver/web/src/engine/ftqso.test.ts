@@ -746,6 +746,27 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('the Tx marker dragged during an over: the over moved at most every 250 ms, ending where it was dropped', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    await at(10_000);
+    q.enableTx(true);
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    const id = started[0]!.id;
+    // (a drag: a move every 16 ms for a second)
+    for (let i = 0; i <= 60; i++) {
+      q.setTxFreq(700 + i * 5);
+      await vi.advanceTimersByTimeAsync(16);
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    const u = updates.filter((u) => u.id === id && u.audioHz);
+    expect(u.length).toBeGreaterThan(2);
+    expect(u.length).toBeLessThanOrEqual(6);
+    expect(u.at(-1)!.audioHz).toBe(1000);
+    F.drop(1);
+  });
+
   it('a band change: the QSO there dropped (its station not called on the new band), and never while my over is on the air', async () => {
     const F = await import('./ftqso');
     let dial = 7_074_000;
