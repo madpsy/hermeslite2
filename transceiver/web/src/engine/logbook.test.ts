@@ -28,6 +28,31 @@ describe("a session's logbook, by its callsign", () => {
   });
 });
 
+describe("QRZ.com into the entry on asking (a QSO being edited, logged without its record)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Q.useQrz.setState({ account: null });
+    LB.useLog.setState({ draft: { f: {}, mode: '', freqHz: 0, when: '', editing: null } });
+  });
+  const qrzSays = (record: Record<string, string> | null) =>
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(record ? { found: true, result: { record } } : { found: false }), { status: 200 }));
+  const editing = (f: Record<string, string>) =>
+    LB.useLog.setState({ draft: { f, mode: 'FT8', freqHz: 0, when: '', editing: { id: 7, book: 2, updated_ms: 1000 } as never } });
+
+  it('fills the empty fields, keeps the rest, and says what it did', async () => {
+    editing({ CALL: 'K1ABC', GRIDSQUARE: 'FN42', NAME: 'Jo' });
+    expect(await LB.qrzIntoDraft()).toMatch(/account/);
+    Q.useQrz.setState({ account: { user: 'MM3NDH', passwordSet: true } });
+    qrzSays({ fname: 'JOHN', name: 'SMITH', addr2: 'Boston', grid: 'FN42ab', country: 'United States', cqzone: '5' });
+    expect(await LB.qrzIntoDraft()).toBe('QRZ.com: Grid, QTH, country, CQ zone (Save keeps them)');
+    expect(LB.useLog.getState().draft.f).toMatchObject({ CALL: 'K1ABC', NAME: 'Jo', QTH: 'Boston', GRIDSQUARE: 'FN42ab', COUNTRY: 'United States', CQZ: '5' });
+    expect(await LB.qrzIntoDraft()).toMatch(/nothing new/);
+    qrzSays(null);
+    editing({ CALL: 'K1XYZ' });
+    expect(await LB.qrzIntoDraft()).toMatch(/has nothing for K1XYZ/);
+  });
+});
+
 describe('a QSO logged before QRZ.com answered', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

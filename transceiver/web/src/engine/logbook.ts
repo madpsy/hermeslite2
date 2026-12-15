@@ -572,6 +572,26 @@ export async function fillDraft(call: string): Promise<void> {
   useLog.setState({ draft: { ...d, f: LF.qrzInto(d.f, r) } });
 }
 
+/** QRZ.com's name, QTH, grid... into the entry's empty fields on asking (a QSO being edited too: one logged with no
+ * account then, or before QRZ.com answered), to be saved as any change: what it did, said. */
+export async function qrzIntoDraft(): Promise<string> {
+  const d0 = useLog.getState().draft;
+  const c = (d0.f.CALL ?? '').trim().toUpperCase();
+  if (!LF.lookupable(c)) return 'No call to look up';
+  if (!Q.ready(Q.useQrz.getState().account)) return 'No QRZ.com account (Settings → QRZ.com)';
+  const r = await qrzRecord(c, 10_000);
+  const d = useLog.getState().draft;
+  if ((d.f.CALL ?? '').trim().toUpperCase() !== c) return '';
+  if (!r) return `QRZ.com has nothing for ${c} (or didn't answer)`;
+  const f = LF.qrzInto(d.f, r);
+  const got = Object.keys(f).filter((k) => f[k] !== d.f[k]);
+  if (!got.length) return `QRZ.com: nothing new for ${c} (its fields already filled)`;
+  useLog.setState({ draft: { ...d, f } });
+  const QRZ_NAMES: Record<string, string> = { COUNTRY: 'country', DXCC: 'DXCC', CQZ: 'CQ zone', ITUZ: 'ITU zone', STATE: 'state' };
+  const name = (k: string) => QRZ_NAMES[k] ?? LF.ENTRY.find((e) => e.adif === k)?.label ?? k;
+  return `QRZ.com: ${got.map(name).join(', ')}${d.editing ? ' (Save keeps them)' : ''}`;
+}
+
 /** A QSO from elsewhere (the decoders' sequencing) logged into the active logbook as it is: true if it was. */
 export async function logQso(fields: LF.Fields): Promise<boolean> {
   const q = await withQrzGot(fields);

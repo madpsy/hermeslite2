@@ -8,7 +8,7 @@
 // typing a name.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useStore } from '../store';
+import { notify, useStore } from '../store';
 import * as LB from '../engine/logbook';
 import { UploadsDialog, UpMarks } from './Uploads';
 import * as U from '../engine/uploads';
@@ -112,6 +112,7 @@ export function LogWindow() {
   useEffect(() => setFreqText(d.freqHz ? (d.freqHz / 1e6).toFixed(6) : ''), [d.freqHz]);
   // (looked at again with the clock, each second: the report sent's placeholder)
   const heard = d.editing ? '' : LB.heardRst();
+  const qrzOk = Q.ready(Q.useQrz((s) => s.account));
 
   const fields = LF.ENTRY.filter((f) => contest || !f.contest);
   const call = (d.f.CALL ?? '').trim().toUpperCase();
@@ -393,6 +394,14 @@ export function LogWindow() {
             {d.editing ? 'Cancel' : 'Wipe'}
           </button>
           {d.editing && <DeleteQso id={d.editing.id} call={d.f.CALL ?? ''} />}
+          <button
+            className="btn"
+            disabled={!qrzOk || !LF.lookupable(d.f.CALL ?? '')}
+            onClick={() => void LB.qrzIntoDraft().then((m) => m && notify(m))}
+            title={qrzOk ? "QRZ.com's name, QTH, grid, country and zones into the fields still empty (a QSO logged without them too: Save keeps them)" : 'No QRZ.com account (Settings → QRZ.com)'}
+          >
+            QRZ.com
+          </button>
           <button className={`btn ${others ? 'on' : ''}`} onClick={() => setOthers(!others)} title="Every other ADIF field of this QSO">
             Other fields{countOthers(d.f, fields)}
           </button>
