@@ -162,12 +162,16 @@ export function airtime(s: number): string {
   return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')} m`;
 }
 
+// (made once: a locale's formatter is slow to make, and the history's rows ask for one each)
+let fmt: { time: Intl.DateTimeFormat; day: Intl.DateTimeFormat } | null = null;
+
 /** An over's start, local time: "14:03:15" today, else "11 Dec 14:03:15". */
 export function when(ms: bigint | number, now = Date.now()): string {
+  fmt ??= { time: new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }), day: new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }) };
   const d = new Date(Number(ms));
-  const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  const t = fmt.time.format(d);
   if (new Date(now).toDateString() === d.toDateString()) return t;
-  return `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${t}`;
+  return `${fmt.day.format(d)} ${t}`;
 }
 
 /** A CSV of overs (the history window's export). */

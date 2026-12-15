@@ -4,7 +4,7 @@
 // it, what comes through them now, on its own scale: the whole band's spectrum, its mean filled and the strongest in
 // each column a line; under the pointer, the frequency, the strongest there and what the filters take off.
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { gainDb, gainOver, WHOLE_DB } from '../engine/n2adr';
 import { tipHz, tipLevel, tipPlace } from '../engine/pantip';
 import * as wide from '../engine/wide';
@@ -142,9 +142,13 @@ export function FilterGraph({ code, preview, band, rx }: { code: number; preview
     over.current = null;
     showTip();
   };
-  const cuts = (c: number) => axis === WIDE || gainOver(c, axis.f0, axis.f1).min <= -WHOLE_DB;
-  const curve = cuts(code);
-  const dashed = preview !== null && preview !== code && (curve || cuts(preview));
+  // (the curves worked out when the filters or the band change, not each time the graph is drawn again)
+  const wideAxis = axis === WIDE;
+  const cuts = (c: number) => wideAxis || gainOver(c, axis.f0, axis.f1).min <= -WHOLE_DB;
+  const curve = useMemo(() => cuts(code), [code, wideAxis, axis.f0, axis.f1]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dashed = useMemo(() => preview !== null && preview !== code && (curve || cuts(preview)), [preview, code, curve, wideAxis, axis.f0, axis.f1]); // eslint-disable-line react-hooks/exhaustive-deps
+  const codePath = useMemo(() => (curve || dashed ? path(code, axis) : ''), [code, curve, dashed, axis.f0, axis.f1]); // eslint-disable-line react-hooks/exhaustive-deps
+  const previewPath = useMemo(() => (dashed && preview !== null ? path(preview, axis) : ''), [preview, dashed, axis.f0, axis.f1]); // eslint-disable-line react-hooks/exhaustive-deps
   const t = axis === WIDE ? null : wide.ticks(axis.f0, axis.f1);
   const marks: [string, number][] = t ? t.hz.map((hz) => [(hz / 1e6).toFixed(t.digits), hz]) : BANDS;
   return (
@@ -194,8 +198,8 @@ export function FilterGraph({ code, preview, band, rx }: { code: number; preview
             </g>
           );
         })}
-        {dashed && <path className="fgraph-preview" d={path(preview, axis)} />}
-        {(curve || dashed) && <path className="fgraph-curve" d={path(code, axis)} />}
+        {dashed && <path className="fgraph-preview" d={previewPath} />}
+        {(curve || dashed) && <path className="fgraph-curve" d={codePath} />}
       </svg>
       <div ref={tipRef} className="pan-tip" aria-hidden hidden />
     </div>

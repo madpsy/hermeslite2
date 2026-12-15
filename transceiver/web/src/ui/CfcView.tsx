@@ -37,12 +37,17 @@ export function CfcView({
     const spec = spectra();
     let shown: Float32Array | null = null;
     let raf = 0;
+    // (drawn only when something changes (a font loading too): the settings, its size, live audio, or the gains while the chain runs)
+    let was = '';
     const draw = () => {
       raf = win.requestAnimationFrame(draw);
       const l = live.current;
       const dpr = win.devicePixelRatio;
       const w = c.clientWidth;
       const h = c.clientHeight;
+      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([l.points, l.preDb, l.eqDb, l.on, l.idle, l.sources])}`;
+      if (!spec.poll(l.sources) && !l.now?.length && !shown && key === was) return;
+      was = key;
       if (c.width !== Math.round(w * dpr)) c.width = Math.round(w * dpr);
       if (c.height !== Math.round(h * dpr)) c.height = Math.round(h * dpr);
       const g = c.getContext('2d')!;

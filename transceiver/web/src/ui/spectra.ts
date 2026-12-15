@@ -27,16 +27,33 @@ export function loudest(db: Float32Array, f0: number, f1: number): number {
 export const settle = (was: number, now: number): number => (now > was ? 0.6 * now + 0.4 * was : 0.15 * now + 0.85 * was);
 
 /** Draws `sources` into `ctx` (CSS px, `w` × `h`); `f` gives the frequency at x. Make one for each graph: it keeps the
- * smoothing. */
-export function spectra(): (ctx: CanvasRenderingContext2D, sources: SpecSource[], w: number, h: number, f: (x: number) => number) => void {
+ * smoothing. `poll` first, once a frame, reads the sources and says whether there's anything new to draw: one with
+ * audio, or one whose audio has just stopped (its trace to take away); with nothing new, the graph needn't redraw. */
+export interface Spectra {
+  (ctx: CanvasRenderingContext2D, sources: SpecSource[], w: number, h: number, f: (x: number) => number): void;
+  poll(sources: SpecSource[]): boolean;
+}
+
+export function spectra(): Spectra {
   const buf = new Float32Array(BINS);
   const smooth: Float32Array[] = [];
-  return (ctx, sources, w, h, f) => {
-    ctx.lineWidth = 1;
-    sources.forEach((src, k) => {
-      if (!src.read(buf)) return;
+  /** Each source with audio at the last poll; null: not polled since the last draw (the draw reads them itself). */
+  let had: boolean[] = [];
+  let polled: boolean[] | null = null;
+  const read = (sources: SpecSource[]): boolean[] =>
+    sources.map((src, k) => {
+      if (!src.read(buf)) return false;
       const sm = (smooth[k] ??= new Float32Array(BINS).fill(-120));
       for (let i = 0; i < BINS; i++) sm[i] = settle(sm[i]!, buf[i]!);
+      return true;
+    });
+  const draw = (ctx: CanvasRenderingContext2D, sources: SpecSource[], w: number, h: number, f: (x: number) => number) => {
+    const on = polled ?? read(sources);
+    polled = null;
+    ctx.lineWidth = 1;
+    sources.forEach((src, k) => {
+      if (!on[k]) return;
+      const sm = smooth[k]!;
       ctx.beginPath();
       ctx.moveTo(0, h);
       for (let px = 0; px <= w; px += 2) ctx.lineTo(px, Math.min(h, ((TOP - loudest(sm, f(px - 1), f(px + 1))) / (TOP - BOTTOM)) * h));
@@ -52,4 +69,12 @@ export function spectra(): (ctx: CanvasRenderingContext2D, sources: SpecSource[]
       ctx.globalAlpha = 1;
     });
   };
+  draw.poll = (sources: SpecSource[]): boolean => {
+    const on = read(sources);
+    const news = on.some(Boolean) || had.some(Boolean);
+    had = on;
+    polled = on;
+    return news;
+  };
+  return draw;
 }

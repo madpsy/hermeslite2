@@ -44,12 +44,17 @@ export function BandView({
     const win = winOf(c);
     const spec = spectra();
     let raf = 0;
+    // (drawn only when something changes (a font loading too): the setting, its size, or live audio)
+    let was = '';
     const draw = () => {
       raf = win.requestAnimationFrame(draw);
       const l = live.current;
       const dpr = win.devicePixelRatio;
       const w = c.clientWidth;
       const h = c.clientHeight;
+      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([l.hz, l.side, l.on, l.sources])}`;
+      if (!spec.poll(l.sources) && key === was) return;
+      was = key;
       if (c.width !== Math.round(w * dpr)) c.width = Math.round(w * dpr);
       if (c.height !== Math.round(h * dpr)) c.height = Math.round(h * dpr);
       const g = c.getContext('2d')!;

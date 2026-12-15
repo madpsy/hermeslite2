@@ -44,3 +44,16 @@ describe('the TX log', () => {
     expect(ticks(1, 1, 3)).toEqual([1]);
   });
 });
+
+describe('an over’s start as the history shows it', () => {
+  it('the same text as the locale’s own time and date formats', async () => {
+    const { when } = await import('./txlog');
+    const now = new Date(2026, 11, 15, 19, 30, 0).getTime();
+    for (const t of [new Date(2026, 11, 15, 9, 5, 7), new Date(2026, 11, 15, 23, 59, 59), new Date(2026, 11, 14, 0, 0, 1), new Date(2025, 0, 3, 12, 0, 0)]) {
+      const time = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+      const want = t.toDateString() === new Date(now).toDateString() ? time : `${t.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
+      expect(when(t.getTime(), now)).toBe(want);
+      expect(when(BigInt(t.getTime()), now)).toBe(want);
+    }
+  });
+});

@@ -44,4 +44,33 @@ describe('the live spectra behind the filter graphs', () => {
     expect(top[1]).toBeCloseTo(60, 1); // (−30 of 100 dB, over 200 px)
     vi.unstubAllGlobals();
   });
+
+  it('polled: new to draw while a source has audio, once more as it stops (its trace taken away), then nothing', () => {
+    let on = false;
+    const src: SpecSource = { label: 'mic', color: '--text-2', read: (out) => (on ? (out.set(tone(1000, -30)), true) : false) };
+    const spec = spectra();
+    expect(spec.poll([src])).toBe(false);
+    expect(spec.poll([src])).toBe(false);
+    on = true;
+    expect(spec.poll([src])).toBe(true);
+    expect(spec.poll([src])).toBe(true);
+    on = false;
+    expect(spec.poll([src])).toBe(true);
+    expect(spec.poll([src])).toBe(false);
+  });
+
+  it('a draw after a poll uses what the poll read (each source read once a frame)', () => {
+    vi.stubGlobal('document', { documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '#fff' }));
+    let reads = 0;
+    const src: SpecSource = { label: 'mic', color: '--text-2', read: (out) => (reads++, out.set(tone(1000, -30)), true) };
+    const ctx = { beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {} } as unknown as CanvasRenderingContext2D;
+    const spec = spectra();
+    spec.poll([src]);
+    spec(ctx, [src], 100, 50, (x) => x * 10);
+    expect(reads).toBe(1);
+    spec(ctx, [src], 100, 50, (x) => x * 10);
+    expect(reads).toBe(2);
+    vi.unstubAllGlobals();
+  });
 });

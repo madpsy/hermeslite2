@@ -4,7 +4,6 @@ import * as eq from '../engine/eq';
 import { spectra, type SpecSource } from './spectra';
 
 const F_MIN = 20;
-const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} k` : `${Math.round(f)}`);
 const KIND_NAMES: Record<eq.Kind, string> = { lowShelf: 'Low shelf', peak: 'Peak', highShelf: 'High shelf' };
 
@@ -73,11 +72,20 @@ export function EqEditor({
     const win = winOf(ref.current);
     let raf = 0;
     const spec = spectra();
+    // (drawn only when something changes (a font loading too): its settings, the pointer on a node, its size, or live audio; the curve
+    // worked out again only when the bands or the scale change)
+    let was = '';
+    let curveKey = '';
+    let curve = new Float32Array(0);
     const draw = () => {
       raf = win.requestAnimationFrame(draw);
       const c = ref.current;
       if (!c) return;
       const dpr = win.devicePixelRatio;
+      const s = state.current;
+      const key = `${c.clientWidth}|${c.clientHeight}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([s.bands, s.graphic, s.on, s.passband, s.maxHz, s.fs, s.sel, s.hover, s.sources])}`;
+      if (!spec.poll(s.sources) && key === was) return;
+      was = key;
       if (c.width !== Math.round(c.clientWidth * dpr) || c.height !== Math.round(c.clientHeight * dpr)) {
         c.width = Math.round(c.clientWidth * dpr);
         c.height = Math.round(c.clientHeight * dpr);
@@ -86,7 +94,8 @@ export function EqEditor({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const G = geom(c);
       const { w, h, x, y } = G;
-      const s = state.current;
+      const cs = getComputedStyle(document.documentElement);
+      const css = (v: string) => cs.getPropertyValue(v).trim();
       ctx.clearRect(0, 0, w, h);
       // Outside the passband: shaded, so the bandwidth reads at a glance.
       if (s.passband) {
@@ -129,13 +138,17 @@ export function EqEditor({
       // The audio.
       spec(ctx, s.sources, w, h, G.f);
       // The curve that runs.
-      const run = eq.running(s.bands, s.graphic);
+      const ck = `${w}|${JSON.stringify([s.bands, s.graphic, s.maxHz, s.fs])}`;
+      if (ck !== curveKey) {
+        curveKey = ck;
+        const run = eq.running(s.bands, s.graphic);
+        curve = new Float32Array(Math.floor(w) + 1);
+        for (let px = 0; px < curve.length; px++) curve[px] = eq.response(run, Math.min(G.f(px), 0.49 * s.fs), s.fs);
+      }
       ctx.beginPath();
-      for (let px = 0; px <= w; px += 1) {
-        const f = G.f(px);
-        const v = eq.response(run, Math.min(f, 0.49 * s.fs), s.fs);
-        if (px === 0) ctx.moveTo(px, y(v));
-        else ctx.lineTo(px, y(v));
+      for (let px = 0; px < curve.length; px++) {
+        if (px === 0) ctx.moveTo(px, y(curve[px]!));
+        else ctx.lineTo(px, y(curve[px]!));
       }
       ctx.strokeStyle = s.on ? css('--accent') : css('--text-3');
       ctx.lineWidth = 2;

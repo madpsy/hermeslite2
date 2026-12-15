@@ -35,12 +35,17 @@ function LiveAudio({ sources, width, top }: { sources: SpecSource[]; width: numb
     const win = winOf(c);
     const spec = spectra();
     let raf = 0;
+    // (drawn only when something changes (a font loading too): its size, the scale, or live audio)
+    let was = '';
     const draw = () => {
       raf = win.requestAnimationFrame(draw);
       const l = live.current;
       const dpr = win.devicePixelRatio;
       const w = l.width - PAD.l - PAD.r;
       const h = H - PAD.t - PAD.b;
+      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${l.top}|${JSON.stringify(l.sources)}`;
+      if (!spec.poll(l.sources) && key === was) return;
+      was = key;
       if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
         c.width = Math.round(w * dpr);
         c.height = Math.round(h * dpr);
