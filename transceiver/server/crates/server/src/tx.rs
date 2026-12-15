@@ -952,6 +952,26 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
 }
 
 
+/// Idle, whether `now` says nothing new beside `last`: the levels that move on their own (the mic's, and the
+/// amplifier's readings: its voltages, temperatures, power, current, hours) left out, as those go once a second
+/// then; its state, band, faults and settings still count. (Its 5 V and 26 V readings move on almost every poll:
+/// counted, the status went out about 8 times a second for nothing.)
+fn same_when_idle(last: &pb::TxStatus, now: &pb::TxStatus) -> bool {
+    let quiet = |st: &pb::TxStatus| {
+        let mut q = st.clone();
+        q.mic_rx_dbfs = 0.0;
+        q.mic_dbfs = 0.0;
+        if let Some(a) = q.amp.as_mut() {
+            (a.fwd_w, a.rev_w, a.swr, a.swr_atu, a.drive_w) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            (a.temp_c, a.temp2_c, a.temp3_c) = (0.0, 0.0, 0.0);
+            (a.supply_v, a.hv_v, a.drain_a, a.diss_w, a.dc_in_w, a.vcc5_v, a.vcc26_v) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            (a.carrier_khz, a.op_time_s) = (0, 0);
+        }
+        q
+    };
+    quiet(last) == quiet(now)
+}
+
 fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: bool) -> S {
     let Some(b) = bound else {
         return S::TxStatus(pb::TxStatus {
@@ -1639,7 +1659,7 @@ async fn run_inner(
                 let S::TxStatus(st) = status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()) else { unreachable!() };
                 // Every tick while anything is happening; once a second when idle and unchanged.
                 let busy = st.ptt || st.tune || st.keyed;
-                let same = last_sent.as_ref().is_some_and(|l| { let mut a = l.clone(); a.mic_rx_dbfs = st.mic_rx_dbfs; a.mic_dbfs = st.mic_dbfs; a == st });
+                let same = last_sent.as_ref().is_some_and(|l| same_when_idle(l, &st));
                 if busy || !same || last_send.elapsed() > Duration::from_secs(1) {
                     ws.send(msg(0, S::TxStatus(st.clone()))).await?;
                     last_sent = Some(st);
@@ -1711,6 +1731,23 @@ async fn run_inner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn idle_the_amplifiers_readings_are_no_change_its_state_is() {
+        use super::{pb, same_when_idle};
+        let amp = |vcc5: f32, op: u32, state: i32, fault: &str| pb::AmpStatus { vcc5_v: vcc5, vcc26_v: 25.3, hv_v: 43.7, op_time_s: op, temp_c: 31.0, state, fault: fault.into(), model: "ACOM 700S".into(), ..Default::default() };
+        let st = |a: pb::AmpStatus, mic: f32| pb::TxStatus { amp: Some(a), mic_dbfs: mic, temp_c: 40.0, ..Default::default() };
+        let last = st(amp(5.088, 1768261, 1, ""), -60.0);
+        // (its readings and the mic's moving: nothing new)
+        assert!(same_when_idle(&last, &st(amp(5.091, 1768262, 1, ""), -55.0)));
+        assert!(same_when_idle(&last, &st(pb::AmpStatus { temp_c: 33.0, supply_v: 13.9, drain_a: 0.1, ..amp(5.07, 1768261, 1, "") }, -60.0)));
+        // (its state, a fault, the radio's own readings: new)
+        assert!(!same_when_idle(&last, &st(amp(5.088, 1768261, 2, ""), -60.0)));
+        assert!(!same_when_idle(&last, &st(amp(5.088, 1768261, 1, "SWR"), -60.0)));
+        assert!(!same_when_idle(&last, &pb::TxStatus { temp_c: 41.0, ..st(amp(5.088, 1768261, 1, ""), -60.0) }));
+        // (the amplifier gone or come)
+        assert!(!same_when_idle(&last, &pb::TxStatus { amp: None, ..st(amp(5.088, 1768261, 1, ""), -60.0) }));
+    }
+
     #[test]
     fn the_test_signal_is_set_while_it_is_off() {
         let mut spec = super::TxSpec::default();
