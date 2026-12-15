@@ -186,7 +186,8 @@ function FtWindow({ rx }: { rx: number }) {
           value={onDial ?? ''}
           onChange={(e) => {
             const hz = Number(e.target.value);
-            if (hz) decwin.tuneToDial(rx, hz);
+            // (never while an over of mine is on the air: after it, Enable Tx off)
+            if (hz) (q ? q.whenOff(() => decwin.tuneToDial(rx, hz)) : decwin.tuneToDial(rx, hz));
           }}
         >
           {onDial === null && <option value="">Band…</option>}

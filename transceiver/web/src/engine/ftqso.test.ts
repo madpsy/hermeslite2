@@ -746,6 +746,32 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('a band change: the QSO there dropped (its station not called on the new band), and never while my over is on the air', async () => {
+    const F = await import('./ftqso');
+    let dial = 7_074_000;
+    const q = F.of(1, 'ft8', { dialHz: () => dial, source: () => 'FT8 on A' });
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7, 1500);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    // (asked for mid-over: waits for it to end, Enable Tx off meanwhile)
+    let moved = false;
+    q.whenOff(() => ((dial = 3_573_000), (moved = true)));
+    expect(moved).toBe(false);
+    expect(q.seq.auto).toBe(false);
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    expect(moved).toBe(true);
+    await at(29_000);
+    expect(q.seq.dxCall).toBe('');
+    q.enableTx(true);
+    await at(44_000);
+    expect(final(1).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
   it('reads CQs, minimal ones too', async () => {
     const F = await import('./ftqso');
     const w = (m: string) => m.split(' ');

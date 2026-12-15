@@ -660,6 +660,22 @@ export class FtQso {
     if (this.cur) s.restart = true;
   }
 
+  /** The band at the last tick. */
+  private bandWas = '';
+  /** Changes waiting for my over to end. */
+  private afterOvers: (() => void)[] = [];
+
+  /** `f` once nothing of mine is on the air or asked for (at once if nothing is): a band change never under power,
+   *  as an amplifier or filter board switching with RF present can fault (or worse). Enable Tx goes off first, so no
+   *  next over is asked for meanwhile. */
+  whenOff(f: () => void): void {
+    if (!this.cur) return f();
+    if (this.seq.auto) this.enableTx(false);
+    this.afterOvers.push(f);
+    this.note = 'Band change: after this over';
+    this.changed();
+  }
+
   /** After the sequencer moved: a halt, a new message for the transmission in hand, the window told. */
   private after(): void {
     const s = this.seq;
@@ -697,6 +713,16 @@ export class FtQso {
     const now = serverNow();
     const s = this.seq;
     let moved = false;
+    // (the band changed: a QSO going on there is over, its station not called on this one; CQ's rules here)
+    const band = this.band();
+    if (this.bandWas && band !== this.bandWas && s.dxCall) {
+      const dx = s.dxCall;
+      s.callCq();
+      s.freshCq = false;
+      this.note = `${band}: ${dx} dropped (that QSO was on ${this.bandWas})`;
+      moved = true;
+    }
+    this.bandWas = band;
     const m = Math.floor(now / 60000);
     if (m !== this.minute) {
       this.minute = m;
@@ -910,6 +936,7 @@ export class FtQso {
         // (over: done, cancelled, refused, failed)
         this.cur = null;
         this.seq.transmitting = false;
+        for (const f of this.afterOvers.splice(0)) f();
         if (c.replacing && st.state === DataState.REFUSED && /already has a data transmission/.test(st.reason)) {
           // (the one it was to replace started first: it keeps the slot, this waits for a later one)
           this.note = `Holding: ${c.replacing.env.source()} has this slot`;
