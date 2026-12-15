@@ -36,6 +36,7 @@ import * as vfo from '../engine/vfo';
 import * as W from '../engine/worked';
 import { WorkedMap } from './WorkedMap';
 import { HearingMap } from './HearingMap';
+import { HeardBoard } from './HeardBoard';
 import * as hearing from '../engine/hearing';
 import * as hearrun from '../engine/hearrun';
 import { drawWorking } from './mapmine';
@@ -696,9 +697,22 @@ export function QsoMap({ view, qsos, heard, labels, working = [], look = 'marker
     } else if (fitted.current !== want && !pts.length) m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
   }, [map, view, qsos, heard, labels, me.locator, me.call, fitNow, working, look, cov, cover]);
 
+  const hereAt = useMemo(() => (me.locator ? toLatLon(me.locator) : null), [me.locator]);
+  // (a station picked on the board: brought into the middle of what the board leaves open, and looked up)
+  const show = (call: string) => {
+    Q.clicked(call);
+    const h = heard.find((x) => x.call === call);
+    const p = h ? placeOf(h.call, h.grid) : null;
+    if (!map || !p) return;
+    const z = Math.max(map.getZoom(), 5);
+    const board = box.current?.parentElement?.querySelector('.wk-board')?.getBoundingClientRect().width ?? 0;
+    map.flyTo(map.unproject(map.project([p.at.lat, p.at.lon], z).add([board / 2, 0]), z), z, { duration: 0.8 });
+  };
+
   return (
     <div className="ftq-mapwrap">
       <div ref={box} className="qrz-map ftq-map" aria-label={view === 'heard' ? 'A map of the stations heard' : 'A map of the QSOs heard'} />
+      {view === 'heard' && <HeardBoard heard={heard} here={hereAt} placeOf={placeOf} show={show} />}
       <div className="ftq-key">
         {cover ? (
           <CovKey look={look} unplaced={unplaced} />

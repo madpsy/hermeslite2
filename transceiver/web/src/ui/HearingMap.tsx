@@ -16,6 +16,8 @@ import { WAC } from '../engine/worked';
 import { useStation } from '../engine/station';
 import type { Qso } from '../engine/ftqsos';
 import { useLeaflet } from './leafmap';
+import { CountryRanks } from './CountryRanks';
+import * as MS from '../engine/mapstats';
 import { drawSquares, HeatLayer } from './coverage';
 import { CovKey } from './CovKey';
 import { square, type MapLook } from '../engine/coverage';
@@ -54,12 +56,12 @@ const FRESH_MS = 90_000;
 export const PANELS: [string, string, string][] = [
   ['summary', 'Summary', 'How many hear me, in how many countries, the furthest; the best and median report; both ways'],
   ['continents', 'Continents', 'The continents hearing me, with how many'],
+  ['countries', 'Countries', 'The countries hearing me: the five with the most receivers and the five with the fewest'],
   ['directions', 'Directions', 'Which way I’m heard: receivers by bearing from here (great circle)'],
   ['distance', 'Distance', 'Receivers by distance from here'],
   ['signals', 'Signals', 'Receivers by how well they hear me'],
   ['time', 'Over time', 'Receivers hearing me through the time chosen'],
   ['bands', 'Bands', 'Receivers on each band (a click shows one)'],
-  ['countries', 'Countries', 'The countries hearing me, most receivers first'],
   ['dx', 'Furthest by continent', 'The furthest receiver in each continent'],
   ['list', 'Receivers', 'Every receiver, sorted as chosen'],
 ];
@@ -73,12 +75,7 @@ const ago = (ms: number, now: number) => {
 };
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 const db = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : ''}${v}`);
-const median = (v: number[]) => {
-  if (!v.length) return null;
-  const s = [...v].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m]! : Math.round((s[m - 1]! + s[m]!) / 2);
-};
+const median = MS.median;
 const bandText = (b: string) => b.replace(/(c?m)$/, ' $1');
 
 interface Placed extends H.Hearer {
@@ -351,37 +348,7 @@ export function HearingMap({
     return [...placed].sort(k[sort]);
   }, [placed, sort]);
   const rose = useMemo(() => H.sectors(placed), [placed]);
-  const topCountries = useMemo(() => {
-    const by = new Map<
-      string,
-      {
-        name: string;
-        iso2: string;
-        calls: string[];
-        best: number | null;
-        far: Placed;
-      }
-    >();
-    for (const p of placed) {
-      if (!p.e) continue;
-      let c = by.get(p.e.name);
-      if (!c)
-        by.set(
-          p.e.name,
-          (c = {
-            name: p.e.name,
-            iso2: p.e.iso2,
-            calls: [],
-            best: null,
-            far: p,
-          }),
-        );
-      c.calls.push(p.call);
-      if (p.best !== null && (c.best === null || p.best > c.best)) c.best = p.best;
-      if ((p.km ?? -1) > (c.far.km ?? -1)) c.far = p;
-    }
-    return [...by.values()].sort((a, b) => b.calls.length - a.calls.length || (b.best ?? -99) - (a.best ?? -99)).slice(0, 12);
-  }, [placed]);
+  const ranked = useMemo(() => MS.rankCountries(placed, { entity: (p) => p.e, best: (p) => p.best, km: (p) => (p.exact ? p.km : null) }), [placed]);
   const farBy = useMemo(() => {
     const m = new Map<string, Placed>();
     for (const p of placed) if (p.e && p.km !== null && p.exact && (!m.has(p.e.continent) || p.km > m.get(p.e.continent)!.km!)) m.set(p.e.continent, p);
@@ -486,6 +453,17 @@ export function HearingMap({
               ))}
             </div>
           )}
+          {panels.has('countries') && (
+            <CountryRanks
+              title="Countries"
+              ranked={ranked}
+              unit="receivers"
+              extra={(c) => db(c.best)}
+              extraTip="the best report"
+              onPick={(c) => show(c.pick.call)}
+              pickTip={(c) => `Click: ${c.pick.call}${c.pick.km !== null && c.pick.exact ? `, ${c.pick.km.toLocaleString('en-GB')} km` : ''}`}
+            />
+          )}
           {panels.has('directions') && placed.length > 0 && <Rose sectors={rose} onPick={show} />}
           {panels.has('distance') && placed.length > 0 && (
             <Bars
@@ -567,21 +545,6 @@ export function HearingMap({
                   <span className="hr-band-c">{n}</span>
                 </button>
               ))}
-            </div>
-          )}
-          {panels.has('countries') && placed.length > 0 && (
-            <div className="hr-sec">
-              <span className="hr-sec-h">Countries</span>
-              <div className="hr-table">
-                {topCountries.map((c) => (
-                  <button key={c.name} type="button" className="hr-trow" title={`${c.calls.slice(0, 12).join(', ')}${c.calls.length > 12 ? '…' : ''}`} onClick={() => show(c.far.call)}>
-                    <span className="flag">{cty.flag(c.iso2)}</span>
-                    <span className="hr-tname">{c.name}</span>
-                    <span className="hr-tn">{c.calls.length}</span>
-                    <span className="hr-tdb">{db(c.best)}</span>
-                  </button>
-                ))}
-              </div>
             </div>
           )}
           {panels.has('dx') && placed.length > 0 && (

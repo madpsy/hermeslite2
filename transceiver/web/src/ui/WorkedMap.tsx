@@ -1,7 +1,8 @@
 // The FT QSO window's Worked map: what the logbook has worked on the band, as its 4-character squares lit on the map
 // (brighter for more QSOs) over the Maidenhead fields, and the stations heard now that would be new, pulsing (a
 // country not worked on the band, else a square), each with its great circle from here. A scoreboard over the map:
-// the countries, squares and continents worked, and the needed stations (a click shows one on the map). A needed
+// the countries, squares and continents worked (with how many countries in each), the furthest square, the countries
+// worked most and fewest (a click shows one), and the needed stations (a click shows one on the map). A needed
 // station calling CQ now (its newest decode a CQ of the last 2 minutes) is marked green: a double-click on it, in the
 // list or on the map, answers it as a double-click in its decoder's window does.
 
@@ -9,7 +10,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import * as cty from '../engine/cty';
 import * as Q from '../engine/qrz';
-import { toLatLon, type LatLon } from '../engine/maidenhead';
+import { between, toLatLon, type LatLon } from '../engine/maidenhead';
+import * as MS from '../engine/mapstats';
+import { CountryRanks } from './CountryRanks';
 import type { Heard } from '../engine/ftqsos';
 import { WAC, gridBounds, type Needed, type Worked, type WorkedModes } from '../engine/worked';
 import { useStation } from '../engine/station';
@@ -198,6 +201,29 @@ export function WorkedMap({
     map.flyTo(c, z, { duration: 0.8 });
   };
   const newConts = new Set(needed.filter((n) => n.newContinent).map((n) => n.continent));
+  // (the board's figures: countries by QSOs; the furthest square worked; the stations)
+  const ranked = useMemo(() => (worked ? MS.rankCountries([...worked.countries], { entity: ([name, c]) => ({ name, iso2: c.iso2, continent: c.continent }), weight: ([, c]) => c.n }) : []), [worked]);
+  const ctyPer = useMemo(() => MS.perContinent(ranked), [ranked]);
+  const furthest = useMemo(() => {
+    const here = me.locator ? toLatLon(me.locator) : null;
+    if (!worked || !here) return null;
+    let f: { grid: string; call: string; km: number } | null = null;
+    for (const [g, w] of worked.grids) {
+      const at = toLatLon(g);
+      const km = at ? between(here, at).km : -1;
+      if (at && (!f || km > f.km)) f = { grid: g, call: w.calls[0] ?? '', km };
+    }
+    return f;
+  }, [worked, me.locator]);
+  const stations = useMemo(() => (worked ? new Set([...worked.countries.values()].flatMap((c) => c.calls)).size : 0), [worked]);
+  // (a country picked: its middle, beside the board)
+  const showCountry = (name: string, call: string) => {
+    const e = cty.lookup(call);
+    if (!map || !e || e.name !== name) return;
+    const z = Math.max(Math.min(map.getZoom(), 4), 3);
+    const board = box.current?.parentElement?.querySelector('.wk-board')?.getBoundingClientRect().width ?? 0;
+    map.flyTo(map.unproject(map.project([e.lat, e.lon], z).add([board / 2, 0]), z), z, { duration: 0.8 });
+  };
   const dxcc = needed.filter((n) => n.need === 'dxcc').length;
 
   return (
@@ -227,13 +253,37 @@ export function WorkedMap({
                 <span>QSOs</span>
               </div>
             </div>
-            <div className="wk-conts" title="Continents worked on this band (lit); pulsing: a station heard on one not worked">
+            {(furthest || stations > 0) && (
+              <div className="hr-facts">
+                {furthest && (
+                  <span title={`The furthest square worked: ${furthest.grid}${furthest.call ? `, ${furthest.call}` : ''} (from the middle of the square)`}>
+                    Furthest <b>{Math.round(furthest.km).toLocaleString('en-GB')} km</b> {furthest.call || furthest.grid}
+                  </span>
+                )}
+                {stations > 0 && (
+                  <span title="Different stations worked">
+                    Stations <b>{stations}</b>
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="wk-conts" title="Continents worked on this band (lit), with how many countries in each; pulsing: a station heard on one not worked">
               {WAC.map((c) => (
-                <span key={c} className={`${worked.continents.has(c) ? 'on' : ''} ${newConts.has(c) ? 'new' : ''}`} title={cty.CONTINENTS[c]}>
+                <span key={c} className={`${worked.continents.has(c) ? 'on' : ''} ${newConts.has(c) ? 'new' : ''}`} title={`${cty.CONTINENTS[c]}: ${ctyPer.get(c) ?? 0} countr${ctyPer.get(c) === 1 ? 'y' : 'ies'}`}>
                   {c}
+                  {ctyPer.has(c) ? <sub>{ctyPer.get(c)}</sub> : null}
                 </span>
               ))}
             </div>
+            <CountryRanks
+              title="Countries"
+              ranked={ranked}
+              unit="QSOs"
+              extra={(c) => c.continent}
+              extraTip="in"
+              onPick={(c) => showCountry(c.name, c.pick[1].calls[0] ?? '')}
+              pickTip={(c) => `${c.pick[1].calls.length} station${c.pick[1].calls.length === 1 ? '' : 's'}: ${c.pick[1].calls.slice(0, 8).join(', ')}${c.pick[1].calls.length > 8 ? '…' : ''}\nClick: show it`}
+            />
             <div className="wk-need-h">
               {cqOnly ? 'Needed, calling CQ' : 'Needed now'}
               <span>

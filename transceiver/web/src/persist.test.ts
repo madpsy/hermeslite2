@@ -446,6 +446,7 @@ describe('every setting is remembered', () => {
     'HearingMap.tsx:sort': 'prefs:hearSort',
     'HearingMap.tsx:panelList': 'prefs:hearPanels',
     'HearingMap.tsx:boardOn': 'prefs:hearBoard',
+    'HeardBoard.tsx:on': 'prefs:heardBoard',
     'HearingMap.tsx:choosing': 'runtime: the board\'s panel choice open',
     'FtQsos.tsx:now': 'runtime: the clock, for the time span',
     'FtQsos.tsx:tick': 'runtime: a redraw when decodes come',

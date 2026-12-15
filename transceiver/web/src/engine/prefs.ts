@@ -136,8 +136,10 @@ export const PREFS = {
   hearPaths: p('hl2trx.hearPaths', true, bool, false),
   hearSort: p('hl2trx.hearSort', 'new' as 'new' | 'snr' | 'km' | 'n', oneOf('new', 'snr', 'km', 'n'), 'km'),
   /** The Hearing board's panels shown (HearingMap.tsx PANELS), and the board itself. */
-  hearPanels: p('hl2trx.hearPanels', 'summary,continents,directions,distance,signals,bands,list', str, 'summary,list'),
+  hearPanels: p('hl2trx.hearPanels', 'summary,continents,countries,directions,distance,signals,bands,list', str, 'summary,list'),
   hearBoard: p('hl2trx.hearBoard', true, bool, false),
+  /** The Heard map's board shown. */
+  heardBoard: p('hl2trx.heardBoard', true, bool, false),
   /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */
   ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'any', oneOf('ft', 'any'), 'any'),
   /** The Worked map: only the stations calling CQ. */
