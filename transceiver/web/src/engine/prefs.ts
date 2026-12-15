@@ -87,6 +87,15 @@ export const PREFS = {
   qrzMap: p('hl2trx.qrzMap', true, bool, false),
   qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
   logEsm: p('hl2trx.logEsm', false, bool, true),
+  /** The log window: the entry and its QSOs, or the logbook's analytics. */
+  logView: p('hl2trx.logView', 'entry' as 'entry' | 'stats', oneOf('entry', 'stats'), 'stats'),
+  /** The analytics: the page shown, the period, the time step, what the activity's columns are split by. */
+  statsTab: p('hl2trx.statsTab', 'summary', str, 'where'),
+  /** The page a contest's logbook opens on. */
+  statsTabContest: p('hl2trx.statsTabContest', 'contest', str, 'summary'),
+  statsPeriod: p('hl2trx.statsPeriod', 'all', str, '30d'),
+  statsStep: p('hl2trx.statsStep', 'auto', str, 'month'),
+  statsSplit: p('hl2trx.statsSplit', 'group' as 'group' | 'band' | 'new' | 'none', oneOf('group', 'band', 'new', 'none'), 'band'),
   keyerLogDirect: p('hl2trx.keyerLogDirect', false, bool, true),
   logUploadsOff: p(
     'hl2trx.logUploadsOff',

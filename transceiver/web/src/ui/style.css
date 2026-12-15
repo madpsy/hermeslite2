@@ -1991,7 +1991,7 @@ canvas.sstv-canvas { width: 100%; height: 100%; object-fit: contain; }
 .qrz-tip { background: var(--bg-1); color: var(--text-1); border: 1px solid var(--line-2); font: 600 11px/14px var(--mono); box-shadow: none; }
 .qrz-tip::before { display: none; }
 /* (OpenStreetMap's light tiles made dark: inverted, the hues turned back, dimmed a little) */
-.qrz-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9) saturate(0.6); }
+.qrz-map .leaflet-tile-pane, .ls-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9) saturate(0.6); }
 .qrz-map-wrap { margin-top: 4px; }
 .qrzwin .qrz-map-wrap { flex: 1; min-height: 260px; }
 .qrzwin .qrz-map { flex: 1; height: auto; min-height: 240px; }
@@ -2372,3 +2372,78 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 @keyframes mine-march { to { stroke-dashoffset: -24; } }
 .leaflet-tooltip.qrz-tip.mine-tip { background: #ff3b47; border-color: #ff3b47; color: #fff; font-weight: 700; box-shadow: 0 0 10px rgba(255, 59, 71, 0.6); }
 .leaflet-tooltip.qrz-tip.mine-tip::before { display: none; }
+
+/* The log window's analytics */
+.ls { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
+.ls-msg { padding: 16px; }
+.ls-bar { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; padding: 6px 8px; background: var(--bg-1); border: 1px solid var(--line-1); border-radius: 3px; }
+.ls-f { display: flex; flex-direction: column; gap: 1px; }
+.ls-f-in { flex-direction: row; align-items: center; gap: 6px; }
+.ls-f select, .ls-f input { background: var(--bg-2); color: var(--text-1); border: 1px solid var(--line-2); border-radius: 2px; font: 400 12px/18px var(--sans); padding: 1px 4px; color-scheme: dark; }
+.ls-count { align-self: center; color: var(--text-2); display: flex; align-items: center; gap: 8px; }
+.ls-count b { color: var(--text-1); font: 600 13px/18px var(--mono); }
+.ls-bar-r { margin-left: auto; display: flex; gap: 6px; align-self: center; flex-wrap: wrap; }
+.ls-tabs { align-self: flex-start; flex-wrap: wrap; }
+.ls-tabs button { height: 26px; padding: 0 12px; font-size: 13px; }
+.ls-scroll { flex: 1; min-height: 0; overflow: auto; padding-right: 2px; }
+.ls-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 10px; align-items: start; }
+.ls-grid > .wide { grid-column: 1 / -1; }
+.ls-card { background: var(--bg-1); border: 1px solid var(--line-1); border-radius: 3px; padding: 8px 10px 10px; min-width: 0; }
+.ls-card-h { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.ls-card-h h3 { margin: 0; font: 600 13px/18px var(--sans); color: var(--text-1); flex: 1; }
+.ls-card-tools { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
+.ls-x { height: 22px; padding: 0 7px; font-size: 11px; }
+.ls-note { margin: 2px 0 8px; color: var(--text-2); font-size: 12px; line-height: 16px; max-width: 90ch; }
+.ls-body { position: relative; }
+.ls-empty { padding: 18px 4px; color: var(--text-3); }
+.ls-chart { position: relative; width: 100%; user-select: none; }
+.ls-chart svg { display: block; overflow: visible; }
+.ls-ax { fill: var(--text-3); font: 400 10px/12px var(--mono); }
+.ls-ax-row { fill: var(--text-2); font-size: 11px; }
+.ls-ax-v { fill: var(--text-1); font-size: 11px; }
+.ls-cellv { font: 500 10px/12px var(--mono); pointer-events: none; }
+.ls-grid line, line.ls-grid, circle.ls-grid { stroke: var(--line-1); stroke-width: 1; }
+.ls-base { stroke: var(--line-2); stroke-width: 1; }
+.ls-cross { stroke: var(--text-3); stroke-width: 1; }
+.ls-center { display: flex; justify-content: center; }
+.ls-tip {
+  position: absolute; z-index: 5; pointer-events: none; min-width: 120px; max-width: 260px;
+  background: var(--bg-3); border: 1px solid var(--line-2); border-radius: 3px; padding: 5px 8px;
+  font: 400 12px/16px var(--sans); color: var(--text-1); box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+}
+.ls-tip-h { font-weight: 600; margin-bottom: 2px; }
+.ls-tip-r { display: flex; align-items: center; gap: 6px; color: var(--text-2); }
+.ls-tip-r i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.ls-tip-r b { margin-left: auto; padding-left: 10px; color: var(--text-1); font: 500 12px/16px var(--mono); }
+.ls-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 6px; color: var(--text-2); font-size: 12px; }
+.ls-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ls-legend i { width: 10px; height: 10px; border-radius: 2px; }
+.ls-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.ls-tile { display: flex; flex-direction: column; gap: 2px; background: var(--bg-1); border: 1px solid var(--line-1); border-radius: 3px; padding: 8px 10px; min-width: 0; }
+.ls-tile-l { color: var(--text-2); font-size: 12px; }
+.ls-tile-v { font: 600 20px/26px var(--mono); color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ls-tile-s { color: var(--text-3); font-size: 11px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ls-sms { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.ls-sm-h { color: var(--text-2); font-size: 12px; margin-bottom: 2px; }
+.ls-sm-h b { color: var(--text-1); font: 600 13px/16px var(--mono); margin-left: 4px; }
+.ls-table-box { max-height: 420px; overflow: auto; border: 1px solid var(--line-1); border-radius: 2px; }
+.ls-table { width: 100%; border-collapse: collapse; font: 400 12px/16px var(--sans); }
+.ls-table th { position: sticky; top: 0; background: var(--bg-2); color: var(--text-2); font-weight: 500; text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line-2); cursor: pointer; white-space: nowrap; }
+.ls-table th:hover { color: var(--text-1); }
+.ls-table td { padding: 3px 8px; border-bottom: 1px solid var(--line-1); white-space: nowrap; }
+.ls-table .n { text-align: right; font-family: var(--mono); }
+.ls-table tbody tr:hover td { background: var(--bg-2); }
+.ls-more { padding: 4px 8px; }
+.ls-map { height: 420px; border-radius: 2px; overflow: hidden; }
+.ls-meters { display: flex; flex-direction: column; gap: 10px; }
+.ls-meter { display: grid; grid-template-columns: minmax(160px, 260px) 1fr 140px; align-items: center; gap: 12px; }
+.ls-meter-n b { font-weight: 600; margin-right: 4px; }
+.ls-meter-n .dim { font-size: 12px; }
+.ls-meter-bar { position: relative; height: 12px; background: var(--bg-2); border-radius: 2px; overflow: hidden; }
+.ls-meter-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: #338ced; border-radius: 0 4px 4px 0; }
+.ls-meter-bar i.conf { background: #1757ac; }
+.ls-meter-v { font: 500 13px/16px var(--mono); }
+.ls-meter-v small { color: var(--text-3); font-size: 11px; }
+.ls-zones { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.ls-zones span { display: grid; place-items: center; height: 26px; background: var(--bg-2); border-radius: 2px; color: var(--text-3); font: 500 11px/12px var(--mono); }
+.ls-meter-none { font-size: 11px; }

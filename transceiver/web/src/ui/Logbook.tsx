@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { notify, useStore } from '../store';
 import * as LB from '../engine/logbook';
 import { UploadsDialog, UpMarks } from './Uploads';
+import { LogStats } from './LogStats';
 import * as U from '../engine/uploads';
 import * as LF from '../engine/logfields';
 import * as P from '../engine/prefs';
@@ -103,6 +104,8 @@ export function LogWindow() {
   const [others, setOthers] = useState(false);
   const [freqText, setFreqText] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [view, setView] = useState(() => P.get('logView'));
+  const putView = (v: 'entry' | 'stats') => (P.put('logView', v), setView(v));
 
   // the clock (the time a QSO is logged at unless typed)
   useEffect(() => {
@@ -134,6 +137,12 @@ export function LogWindow() {
     if (el instanceof HTMLInputElement) el.select();
   };
   useEffect(() => () => void (focusField = null), []);
+  // (a call put in the entry from elsewhere, a spot or a decode clicked, brings the entry back from the analytics)
+  const lastCall = useRef(call);
+  useEffect(() => {
+    if (call && call !== lastCall.current && view === 'stats') putView('entry');
+    lastCall.current = call;
+  }, [call]);
 
   /** The call typed and left (Space, Tab, Enter, a click away): the report sent from what's heard now (while they're
    * still sending), and from QRZ.com their name, QTH, grid, country and zones, into fields still empty. */
@@ -276,6 +285,22 @@ export function LogWindow() {
             ))}
           </select>
         </label>
+        <div className="seg" role="radiogroup" aria-label="Show">
+          <button type="button" role="radio" aria-checked={view === 'entry'} className={`btn ${view === 'entry' ? 'on' : ''}`} title="The entry, the checks and the logbook’s QSOs" onClick={() => putView('entry')}>
+            Log
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={view === 'stats'}
+            className={`btn ${view === 'stats' ? 'on' : ''}`}
+            title="This logbook’s analytics: activity, bands and modes, where, signals, stations, awards, contest rates; charts, tables and exports"
+            disabled={!book}
+            onClick={() => putView('stats')}
+          >
+            Analytics
+          </button>
+        </div>
         <button className="btn" onClick={() => setBooksOpen(true)}>
           Logbooks…
         </button>
@@ -310,6 +335,10 @@ export function LogWindow() {
         </div>
       )}
 
+      {view === 'stats' && book ? (
+        <LogStats key={book.id} book={book} />
+      ) : (
+        <>
       <section className={`log-entry ${d.editing ? 'editing' : ''}`} aria-label="QSO entry">
         {d.editing && (
           <div className="log-editing">
@@ -472,6 +501,8 @@ export function LogWindow() {
       </section>
 
       {book && <QsoList book={book} contest={contest} />}
+        </>
+      )}
       {booksOpen && <Books onClose={() => setBooksOpen(false)} />}
       {uploadsOpen && book && <UploadsDialog book={book} onClose={() => setUploadsOpen(false)} />}
     </div>
