@@ -6,7 +6,8 @@
 // sequencer in order, and the next message is fixed then; my slot's transmission is asked for straight after (the
 // server starts it on the slot, 0.5 s in). With no decodes by a moment after the slot's start, it goes with what it
 // has; a decode that changes the message later changes the rest of the transmission (WSJT-X's restart). Enable Tx
-// can start a transmission up to 75% into my slot (part way, as WSJT-X).
+// can start a transmission part way into my slot, but only while it can still be decoded (`LATE_MS`: WSJT-X goes up
+// to 75% in, which sends what no one can decode); later, it waits for my next slot.
 
 import { inMyCycle, myCycle, pickTxFreq, SIGNAL_HZ } from './ftclear';
 import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, type Decode, type Mod, type Progress, type SeqSettings, type SeqState } from './ftseq';
@@ -15,7 +16,15 @@ import { DataState } from './datatx';
 import * as host from './decoders/host';
 import type { FtDecode, FtInstance } from './decoders/ft';
 import { MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
+
+/** How far into my slot a transmission may still start (ms from the slot's start; the message nominally starts 0.5 s
+ *  in): about 2 s of FT8's 12.6 s, 1 s of FT4's 5 s, lost from its start, and it still decodes. */
+export const LATE_MS: Record<FtMode, number> = { ft8: 2500, ft4: 1500 };
+
+/** The choices for how many times a message goes to a station unanswered (0: no limit). */
+export const MAX_CALLS = [0, 3, 4, 5, 6, 8, 10];
 import { hhmmss } from './decoders/periods';
+import { serverNow } from './clock';
 import { loadStation as sessionStation, onStation } from './station';
 import * as LB from './logbook';
 
@@ -40,7 +49,11 @@ export interface FtTxSettings {
   clearTx: boolean;
 }
 
-const { mode: _m, ...SEQ_DEFAULTS } = DEFAULT_SETTINGS;
+const { mode: _m, ...WSJTX_DEFAULTS } = DEFAULT_SETTINGS;
+/** The sequencer's defaults here: WSJT-X's, but for running (as many QSOs as the band gives): a caller to my CQ
+ * answered at once (CQ: First), RR73 (the QSO done in my over, not waiting a period for the DX's 73), and every QSO
+ * seen through to its end logged as it ends (not only in a contest: no dialog to answer, none lost). */
+const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: First', sendRR73: true, contestingOnly: false };
 export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0, clearTx: false };
 
 const KEY = 'hl2trx.ftTx';
@@ -60,6 +73,9 @@ function cleanSeq(v: unknown): FtTxSettings['seq'] {
   if (!['CQ: None', 'CQ: First', 'CQ: Max Dist', 'CQ: Max dB', 'CQ: Min dB'].includes(s.respondCQ)) s.respondCQ = 'CQ: None';
   if (!['NONE', 'NA_VHF', 'EU_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(s.specOp)) s.specOp = 'NONE';
   s.watchdogMin = Math.max(0, Math.min(99, Math.round(s.watchdogMin)));
+  s.maxCalls = MAX_CALLS.includes(s.maxCalls) ? s.maxCalls : DEFAULT_SETTINGS.maxCalls;
+  if (s.afterMaxCalls !== 'stop' && s.afterMaxCalls !== 'cq') s.afterMaxCalls = DEFAULT_SETTINGS.afterMaxCalls;
+  if (s.afterQso !== 'stop' && s.afterQso !== 'cq') s.afterQso = DEFAULT_SETTINGS.afterQso;
   return s;
 }
 
@@ -116,7 +132,11 @@ interface Cur {
 export type LogAsk = qsolog.Qso;
 
 /** How long after my slot's start to wait for the other period's decodes before going without them (ms). */
-const WAIT_MS: Record<FtMode, number> = { ft8: 1200, ft4: 600 };
+/** How long before my slot (by the server's clock) its transmission is asked for: with the message as it stands
+ * then, the server keying 250 ms before the signal (0.5 s into an FT8 slot, 0.3 s into FT4's) and never late. The
+ * period before's decodes, coming in after it, change it where it waits, or on the air while it's still in its first
+ * sync tones (the same in every message: nothing lost). */
+export const ASK_MS: Record<FtMode, number> = { ft8: 1500, ft4: 1000 };
 /** CQ: First takes one caller in this long. */
 const LATCH_MS = 6000;
 
@@ -137,7 +157,13 @@ export class FtQso {
    * (Enable Tx turned on, a double-click), higher first. */
   prio = 0;
   private wasAuto = false;
-  logAsk: LogAsk | null = null;
+  /** QSOs waiting for the log dialog's answer, oldest first: one finished while another waits joins the queue
+   * (never replaces it: in a run they come faster than they're answered). */
+  logAsks: LogAsk[] = [];
+  /** The one the dialog shows. */
+  get logAsk(): LogAsk | null {
+    return this.logAsks[0] ?? null;
+  }
   txLines: TxLine[] = [];
   /** The decodes that went in the Rx Frequency pane (by id: decided as each came, as WSJT-X does). */
   rxIds = new Set<number>();
@@ -150,8 +176,10 @@ export class FtQso {
   /** My last CQ's slot (a CQ in the slot after it goes on where it was). */
   private lastCq = -Infinity;
   private chain: Promise<void> = Promise.resolve();
-  private minute = Math.floor(Date.now() / 60000);
+  private minute = Math.floor(serverNow() / 60000);
   private latchAt = 0;
+  /** The slot of the operator's CQ (the CQ button, Tx 6) once it went out: see `FtSeq.freshCq`. */
+  private cqSlot: number | null = null;
   private wr: { until: number; calls: number } | null = null;
   private qsoStart: number | null = null;
   private lastDx = '';
@@ -231,7 +259,7 @@ export class FtQso {
   enableTx(on: boolean): void {
     this.wr = null;
     this.act((s) => s.autoTxMode(on));
-    if (!on && this.cur && this.cur.state === 'queued' && Date.now() < this.cur.slotMs) this.stop(false);
+    if (!on && this.cur && this.cur.state === 'queued' && serverNow() < this.cur.slotMs) this.stop(false);
     if (on) this.note = '';
     this.tick();
   }
@@ -278,9 +306,11 @@ export class FtQso {
   logAnswer(q: LogAsk | null): void {
     if (q) {
       qsolog.add(q);
-      this.seq.acceptQso();
+      // (what logging clears, only while it's still that QSO: not one begun since the dialog opened)
+      const dx = this.seq.dxCall;
+      if (!dx || baseCallsign(dx) === baseCallsign(q.call)) this.seq.acceptQso();
     }
-    this.logAsk = null;
+    this.logAsks = this.logAsks.slice(1);
     this.after();
   }
 
@@ -341,10 +371,13 @@ export class FtQso {
   private station(): void {
     const me = loadStation();
     const s = this.seq;
-    s.myCall = me.call || 'NOCALL';
+    const call = me.call || 'NOCALL';
+    // (a new call of my own: Tx5 too, which is otherwise kept while it's the same station)
+    const newCall = call !== s.myCall;
+    s.myCall = call;
     s.myGrid = me.locator.slice(0, 4);
     s.baseCall = baseCallsign(s.myCall);
-    s.genStdMsgs(String(s.rpt));
+    s.genStdMsgs(String(s.rpt), newCall);
     this.changed();
   }
 
@@ -359,7 +392,7 @@ export class FtQso {
   private logged(how: 'dialog' | 'auto'): void {
     const me = loadStation();
     const s = this.seq;
-    const now = Date.now();
+    const now = serverNow();
     const q: qsolog.Qso = {
       call: s.dxCall,
       grid: s.dxGrid,
@@ -375,7 +408,7 @@ export class FtQso {
     };
     if (!q.call) return;
     if (how === 'auto') qsolog.add(q);
-    else this.logAsk = q;
+    else this.logAsks = [...this.logAsks, q];
   }
 
   private async standard(message: string): Promise<boolean> {
@@ -399,6 +432,10 @@ export class FtQso {
   /** A period's decodes: through the sequencer in order (after any still in hand). */
   private heard(ds: FtDecode[], periodMs: number): void {
     this.chain = this.chain.then(async () => {
+      if (this.seq.freshCq && this.cqSlot !== null && periodMs > this.cqSlot) {
+        this.seq.freshCq = false;
+        this.cqSlot = null;
+      }
       const mine = this.txPeriods.has(periodMs);
       if (!mine) {
         const P = PERIOD_MS[this.mode];
@@ -412,15 +449,41 @@ export class FtQso {
         for (const [i, d] of decs.entries()) {
           const out = this.seq.onDecode(d);
           if (this.seq.rxPane(d)) this.rxIds.add(ds[i]!.id);
-          if (out.includes('cqFirst')) this.latchAt = Date.now();
-          if (out.includes('waitReply')) this.wr = { until: Date.now() + 8 * PERIOD_MS[this.mode], calls: this.seq.autoCalls };
+          if (out.includes('cqFirst')) this.latchAt = serverNow();
+          if (out.includes('waitReply')) this.wr = { until: serverNow() + 8 * PERIOD_MS[this.mode], calls: this.seq.autoCalls };
         }
+        this.answerAnother(decs, periodMs);
       }
       while (this.rxIds.size > 2000) this.rxIds.delete(this.rxIds.values().next().value!);
       this.doneFor = Math.max(this.doneFor, periodMs);
       this.after();
       this.tick();
     });
+  }
+
+  /** The DX gone quiet before its roger (a period of theirs, nothing from them to me in it) and another station
+   * calling me in it: that one answered instead, as a double-click on it would (the strongest of them). */
+  private answerAnother(decs: Decode[], periodMs: number): void {
+    const s = this.seq;
+    if (!s.s.answerOthers || !s.auto || !s.dxCall || !s.s.autoSeq) return;
+    // (only replying or sending my report: the DX hasn't given me a roger, nothing of the QSO is lost)
+    if (s.qsoProgress !== 1 && s.qsoProgress !== 2) return;
+    if (inMyCycle(periodMs, PERIOD_MS[this.mode], s.txFirst)) return;
+    const me = [s.myCall, s.baseCall].filter(Boolean);
+    const dx = baseCallsign(s.dxCall);
+    const toMe = decs
+      .map((d) => ({ d, w: d.message.trim().toUpperCase().replace(/[<>]/g, '').split(/\s+/) }))
+      .filter((x) => x.w.length >= 2 && me.includes(x.w[0]!));
+    if (toMe.some((x) => baseCallsign(x.w[1]!) === dx)) return;
+    const others = toMe.filter((x) => !x.w.includes('73') && !x.w.includes('RR73') && !x.w.includes('RRR') && x.d.isStandard && /^[A-Z0-9/]{3,}$/.test(x.w[1]!));
+    if (!others.length) return;
+    const pick = others.reduce((a, b) => (b.d.snr > a.d.snr ? b : a));
+    const was = s.dxCall;
+    s.doubleClick(pick.d, []);
+    if (s.dxCall !== was) {
+      this.prio = ++turnedTo;
+      this.note = `${was} gone quiet: answering ${s.dxCall}`;
+    }
   }
 
   /** Clear Tx for CQ: with CQ the message selected (not answering anyone) and Hold Tx Freq off, the Tx frequency
@@ -451,7 +514,11 @@ export class FtQso {
       else if (text !== this.cur.text || s.txFreq !== this.cur.audioHz) {
         datatx.update(this.cur.id, { text: text === this.cur.text ? undefined : text, audioHz: s.txFreq === this.cur.audioHz ? undefined : s.txFreq });
         this.cur.text = text;
+        this.cur.sent = text;
         this.cur.audioHz = s.txFreq;
+        // (on the air already: its Tx line is what it now sends)
+        const c = this.cur;
+        this.txLines = this.txLines.map((l) => (l.periodMs === c.slotMs ? { ...l, freq: c.audioHz, message: text } : l));
       }
     }
     s.restart = false;
@@ -466,7 +533,7 @@ export class FtQso {
 
   /** The clock: the watchdog, the timers, and my slot's transmission. */
   private tick(): void {
-    const now = Date.now();
+    const now = serverNow();
     const s = this.seq;
     let moved = false;
     const m = Math.floor(now / 60000);
@@ -496,17 +563,15 @@ export class FtQso {
       if (this.cur.slotMs !== S && this.cur.state === 'queued' && now < this.cur.slotMs) this.stop(false);
       return;
     }
-    if (!s.auto || this.logAsk) {
+    // (the log dialog waiting for an answer holds nothing up: it has the QSO it asks about, and the next goes on)
+    if (!s.auto) {
       if (this.note.startsWith('Holding: ')) {
         this.note = '';
         this.changed();
       }
       return;
     }
-    const prev = S - P;
-    // (no decodes heard yet: none to wait for)
-    const ready = this.doneFor >= prev || this.doneFor === -Infinity || this.txPeriods.has(prev) || !this.inst || now >= S + WAIT_MS[this.mode];
-    if (!ready) return;
+    if (now < S - ASK_MS[this.mode]) return;
     if (!datatx.ready()) {
       this.note = 'Transmitting needs the Transmit panel connected (and an encoder on the server)';
       s.haltTx();
@@ -529,6 +594,23 @@ export class FtQso {
       }
     }
     if (this.note.startsWith('Holding: ')) this.note = '';
+    // (the same message to a station, unanswered, as many times as allowed: stop, or back to CQ, as set)
+    const next = s.tx[s.ntx] ?? '';
+    const limit = s.s.maxCalls;
+    if (limit > 0 && s.dxCall && next && !/^CQ\b/.test(next) && this.repeats(next) >= limit) {
+      const dx = s.dxCall;
+      if (s.s.afterMaxCalls === 'cq') {
+        s.backToCq();
+        this.note = `No answer from ${dx} after ${limit} calls: calling CQ`;
+      } else {
+        s.haltTx();
+        this.note = `No answer from ${dx} after ${limit} calls: Enable Tx is off`;
+      }
+      if (s.s.afterMaxCalls !== 'cq') {
+        this.after();
+        return;
+      }
+    }
     const text = s.txStart(true);
     if (!text) {
       this.after();
@@ -553,13 +635,28 @@ export class FtQso {
     this.after();
   }
 
+  /** How many times in a row (the last transmissions, back to back in my cycle) this message went out. */
+  private repeats(text: string): number {
+    const P2 = 2 * PERIOD_MS[this.mode];
+    let n = 0;
+    let at: number | null = null;
+    for (let i = this.txLines.length - 1; i >= 0; i--) {
+      const t = this.txLines[i]!;
+      if (t.message.trim().toUpperCase() !== text.trim().toUpperCase()) break;
+      if (at !== null && at - t.periodMs > P2) break;
+      at = t.periodMs;
+      n += 1;
+    }
+    return n;
+  }
+
   /** My slot: the one now (if early enough to start part way) or the next of my parity, its start (ms). */
   private slotFrom(now: number): number {
     const P = PERIOD_MS[this.mode];
     const n = Math.floor(now / P);
     const parity = this.seq.txFirst ? 0 : 1;
     let slot = ((n % 2) + 2) % 2 === parity ? n : n + 1;
-    if (slot === n && now - n * P >= 0.75 * P) slot = n + 2;
+    if (slot === n && now - n * P > LATE_MS[this.mode]) slot = n + 2;
     return slot * P;
   }
 
@@ -572,7 +669,7 @@ export class FtQso {
       if (o === this) continue;
       const p = PERIOD_MS[o.mode];
       if (o.cur && over(o.cur.slotMs, p)) return o;
-      if (!o.cur && o.prio > this.prio && o.seq.auto && !o.logAsk && over(o.slotFrom(now), p)) return o;
+      if (!o.cur && o.prio > this.prio && o.seq.auto && over(o.slotFrom(now), p)) return o;
     }
     return null;
   }
@@ -602,6 +699,8 @@ export class FtQso {
         c.state = 'armed';
         break;
       case DataState.ON_AIR:
+        // (the operator's CQ on the air: callers heard after this slot are answering it)
+        if (this.seq.freshCq && /^CQ\b/.test(c.sent || c.text)) this.cqSlot = c.slotMs;
         if (c.state !== 'on') {
           c.state = 'on';
           this.txPeriods.add(c.slotMs);

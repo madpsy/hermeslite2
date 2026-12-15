@@ -40,6 +40,13 @@ export class ServerClock {
   }
 }
 
+/** The server's clock, as the pings on /ws/rx tell it. */
+export const serverClock = new ServerClock();
+
+/** Now by the server's clock (what the transmitter and the decoders' audio go by), ms since 1970; this browser's
+ * until the first ping is answered. */
+export const serverNow = (): number => Date.now() + (serverClock.offset() ?? 0);
+
 const formats = new Map<string, Intl.DateTimeFormat>();
 
 /** A format in a time zone ('': the browser's own); one this browser doesn't know: in UTC. */

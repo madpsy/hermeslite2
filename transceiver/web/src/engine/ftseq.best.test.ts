@@ -82,3 +82,21 @@ describe('the Rx Frequency pane', () => {
     expect(at('K1ABC G4ABC R-05', 700)).toBe(false); // (the order WSJT-X looks for: my call, then the DX's)
   });
 });
+
+describe('Tx5 and my own call', () => {
+  it('is made again for a new call of mine', () => {
+    const w = new FtSeq({ autoSeq: true }, { myCall: 'MM3NDH', myGrid: 'IO86', txFreq: 1500, rxFreq: 1500 });
+    w.setDxCall('DJ0MAB');
+    w.genStdMsgs('-4');
+    expect(w.tx[5]).toBe('DJ0MAB MM3NDH 73');
+    // (the same station: Tx5 kept, as edited)
+    w.tx[5] = 'DJ0MAB MM3NDH TNX 73';
+    w.genStdMsgs('-4');
+    expect(w.tx[5]).toBe('DJ0MAB MM3NDH TNX 73');
+    // my call changed (the station's settings): made again
+    w.myCall = 'M9PSY';
+    w.baseCall = 'M9PSY';
+    w.genStdMsgs('-4', true);
+    expect(w.tx.slice(1)).toEqual(['DJ0MAB M9PSY IO86', 'DJ0MAB M9PSY -04', 'DJ0MAB M9PSY R-04', 'DJ0MAB M9PSY RRR', 'DJ0MAB M9PSY 73', 'CQ M9PSY IO86']);
+  });
+});

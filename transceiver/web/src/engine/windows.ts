@@ -32,8 +32,25 @@ export interface WinDef {
   onGone?: () => void;
 }
 
+/** A window shown inside the main page, where the browser won't open one (pop-ups blocked): its page in a frame. */
+export interface InPage {
+  win: Window;
+  /** Takes it away (its page goes with it: `win.closed`). */
+  remove: () => void;
+  /** Brings it to the front. */
+  raise: () => void;
+}
+
+/** Makes one (`inPageFrame`; replaceable for tests): null where it can't. */
+let makeInPage: (id: string, url: string, g: { w: number; h: number }) => InPage | null = (id, url, g) => inPageFrame(id, url, g);
+export function setInPage(f: typeof makeInPage): void {
+  makeInPage = f;
+}
+
 interface Win {
   win: Window;
+  /** Shown inside the main page (pop-ups blocked), not a window of its own. */
+  frame?: InPage;
   timer: number;
   /** Where the window was last seen (to keep it when it moves or resizes). */
   at: string;
@@ -102,9 +119,13 @@ export function open(id: string, def: WinDef): boolean {
   const g = def.at;
   const step = 80 + 28 * (open_.size % 8);
   const { x, y, w, h } = fitToScreen({ x: g?.x ?? def.near?.x ?? window.screenX + step, y: g?.y ?? def.near?.y ?? window.screenY + step, w: g?.w ?? def.size.w, h: g?.h ?? def.size.h }, screenNow());
-  const win = window.open(`${location.pathname}?popout=${id}`, `hl2trx-${id}`, `popup=yes,width=${w},height=${h},left=${x},top=${y}`);
+  const url = `${location.pathname}?popout=${id}`;
+  const popup = window.open(url, `hl2trx-${id}`, `popup=yes,width=${w},height=${h},left=${x},top=${y}`);
+  // (pop-ups blocked: inside the page instead, so it opens all the same)
+  const frame = popup ? undefined : (makeInPage(id, url, { w, h }) ?? undefined);
+  const win = popup ?? frame?.win;
   if (!win) return false;
-  open_.set(id, { win, at: '', gone: false, timer: window.setInterval(() => watch(id), 1000), def });
+  open_.set(id, { win, frame, at: '', gone: false, timer: window.setInterval(() => watch(id), 1000), def });
   setEl(id, null);
   return true;
 }
@@ -116,7 +137,8 @@ export function close(id: string): void {
     open_.delete(id);
     window.clearInterval(p.timer);
     letGo(p);
-    if (!p.win.closed) p.win.close();
+    if (p.frame) p.frame.remove();
+    else if (!p.win.closed) p.win.close();
   }
   if (isOpen(id)) setEl(id, undefined);
 }
@@ -125,7 +147,8 @@ export function close(id: string): void {
 export function focus(id: string): boolean {
   const p = open_.get(id);
   if (!p || p.win.closed) return false;
-  p.win.focus();
+  if (p.frame) p.frame.raise();
+  else p.win.focus();
   return true;
 }
 
@@ -149,6 +172,8 @@ function watch(id: string): void {
     }
     return;
   }
+  // (inside the page: no place on the screen to keep)
+  if (p.frame) return;
   let at = '';
   try {
     at = `${p.win.screenX},${p.win.screenY},${p.win.innerWidth},${p.win.innerHeight}`;
@@ -240,7 +265,8 @@ export function start(): () => void {
   w.hl2trxPopout = attach;
   const going = () => {
     unloading = true;
-    for (const p of open_.values()) if (!p.win.closed) p.win.close();
+    for (const p of open_.values()) if (p.frame) p.frame.remove();
+    else if (!p.win.closed) p.win.close();
   };
   window.addEventListener('pagehide', going);
   const still = beat(window);
@@ -253,4 +279,61 @@ export function start(): () => void {
     useWindows.setState({ els: {} });
     delete w.hl2trxPopout;
   };
+}
+
+/** Inside the page: its page in a frame, with a bar to drag it by and close it; on top of what's there. */
+let topZ = 9000;
+function inPageFrame(id: string, url: string, g: { w: number; h: number }): InPage | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const box = document.createElement('div');
+  box.className = 'inpage-win';
+  const vw = window.innerWidth || 1200;
+  const vh = window.innerHeight || 800;
+  const w = Math.min(g.w, vw - 20);
+  const h = Math.min(g.h, vh - 20);
+  const step = 24 * (document.querySelectorAll('.inpage-win').length % 6);
+  Object.assign(box.style, { left: `${Math.max(10, (vw - w) / 2 + step)}px`, top: `${Math.max(10, (vh - h) / 2 + step)}px`, width: `${w}px`, height: `${h}px`, zIndex: String(++topZ) });
+  const bar = document.createElement('div');
+  bar.className = 'inpage-bar';
+  bar.title = 'Pop-ups are blocked for this page: shown inside it (allow pop-ups for a window of its own). Drag to move';
+  const name = document.createElement('span');
+  name.textContent = id.startsWith('d') ? 'Decoder' : id.startsWith('s') ? 'Transcription' : id.startsWith('p-') ? id.slice(2) : id;
+  const x = document.createElement('button');
+  x.className = 'btn';
+  x.textContent = '✕';
+  x.title = 'Close';
+  bar.append(name, x);
+  const f = document.createElement('iframe');
+  f.src = url;
+  f.title = name.textContent;
+  box.append(bar, f);
+  document.body.append(box);
+  const raise = () => void (box.style.zIndex = String(++topZ));
+  box.addEventListener('pointerdown', raise, true);
+  // (dragged by its bar)
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.target === x) return;
+    const r = box.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    bar.setPointerCapture(e.pointerId);
+    const move = (m: PointerEvent) => {
+      box.style.left = `${Math.max(0, Math.min(window.innerWidth - 60, m.clientX - dx))}px`;
+      box.style.top = `${Math.max(0, Math.min(window.innerHeight - 30, m.clientY - dy))}px`;
+    };
+    const up = () => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+  });
+  const remove = () => box.remove();
+  x.addEventListener('click', remove);
+  const win = f.contentWindow;
+  if (!win) {
+    box.remove();
+    return null;
+  }
+  return { win, remove, raise };
 }

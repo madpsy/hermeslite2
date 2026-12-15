@@ -2,11 +2,10 @@
 // all three are told.
 
 import { useEffect, useState } from 'react';
-import { apart, clocksOf, nextClock, readings, ServerClock, toNext } from '../engine/clock';
+import { apart, clocksOf, nextClock, readings, serverClock, toNext } from '../engine/clock';
 import { useStore } from '../store';
 
-/** The server's clock, as the pings on /ws/rx tell it. */
-export const serverClock = new ServerClock();
+export { serverClock };
 
 export function TopClock() {
   const shown = useStore((s) => s.clock);

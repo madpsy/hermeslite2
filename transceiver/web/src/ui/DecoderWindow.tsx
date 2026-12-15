@@ -171,6 +171,11 @@ function FtWindow({ rx }: { rx: number }) {
           {L}
         </span>
         <span className="dec-freq">{(dial / 1e3).toFixed(1)} kHz</span>
+        {q?.cur?.state === 'on' && (
+          <span className="dec-onair" role="status" title="Transmitting now">
+            TX {q.cur.sent || q.cur.text}
+          </span>
+        )}
         <select aria-label="Mode" value={mode} onChange={(e) => decwin.update(rx, (s) => (s.kind === 'ft' ? { ...s, opts: { ...s.opts, mode: e.target.value as D.FtMode } } : s))}>
           <option value="ft8">FT8</option>
           <option value="ft4">FT4</option>
@@ -257,7 +262,7 @@ function FtWindow({ rx }: { rx: number }) {
         </button>
       </div>
       <div className={`dec-panes ${q ? 'split' : ''}`}>
-        <DecList label="Band Activity" rows={newestFirst(rows)} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} />
+        <DecList label="Band Activity" rows={newestFirst(merge(rows, txl))} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} />
         {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} />}
       </div>
       {q && <FtTx q={q} />}

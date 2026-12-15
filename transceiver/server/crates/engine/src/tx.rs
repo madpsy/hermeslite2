@@ -3089,6 +3089,7 @@ impl State {
         }
         match &mut self.data {
             Some(d) if d.req.id == r.id => {
+                let mut wider = None;
                 if d.req.stream.is_some() || r.stream.is_some() {
                     // (a streamed one changes through its stream)
                 } else if d.state == DataState::Queued {
@@ -3098,6 +3099,17 @@ impl State {
                     // short crossfade into it: cut over mid-cycle, the step would ring in the filter, over full scale.)
                     let old = std::mem::replace(&mut d.req.audio, r.audio);
                     d.fade = Some((old, d.pos));
+                    d.req.text = r.text;
+                    // (at another frequency: the passband moved with it, wide enough for both while the old fades out;
+                    // kept, the new tones would fall outside it and hardly go out)
+                    if (r.low_hz, r.high_hz) != (d.req.low_hz, d.req.high_hz) {
+                        (d.req.low_hz, d.req.high_hz) = (d.req.low_hz.min(r.low_hz), d.req.high_hz.max(r.high_hz));
+                        wider = Some((d.req.low_hz, d.req.high_hz));
+                    }
+                }
+                if let Some((lo, hi)) = wider {
+                    (self.spec.params.low_hz, self.spec.params.high_hz) = (lo, hi);
+                    self.chain.configure(self.spec.chain_params());
                 }
                 let st = self.data_status("").unwrap();
                 self.data_emit(st);
@@ -3320,9 +3332,16 @@ impl State {
         let swr = power::swr(h.fwd, h.rev);
         let now = Instant::now();
         // An amplifier transmitting, reporting: its readings are the antenna's (the radio's bridge sees its input). The
-        // protection stays on the radio's own (it guards the radio); the tuner and the log go by the antenna's.
+        // tuner and the log go by the antenna's; the SWR protection by the worse of the two, so a mismatch past the
+        // amplifier backs off and trips as one at the radio does (the radio's power limit stays on its own bridge).
         let amp_now = self.amp.lock().clone().filter(|a| a.fresh(now));
         let amp = amp_now.as_ref().and_then(|a| a.reading(now)).cloned();
+        let amp_swr = amp.as_ref().and_then(|a| a.swr).filter(|s| s.is_finite() && *s >= 1.0);
+        let guard_swr = match (swr, amp_swr) {
+            (Some(r), Some(a)) => Some(r.max(a)),
+            (r, a) => r.or(a),
+        };
+        let at_amp = amp_swr.is_some_and(|a| swr.is_none_or(|r| a > r));
         let (pf, pr) = self.pep.push(now, h.fwd, h.rev);
         // Temperature: implausible readings dropped (a raw value over 12 bits, or outside −20..150 °C); a jump of
         // over 15 °C only counts once it persists (~10 readings); then smoothed over about a second.
@@ -3401,13 +3420,13 @@ impl State {
             if let (Some(AtuRun { how: AtuHow::Generic(g), .. }), Phase::Tune(_), TxState::Tune) = (&mut self.atu, &self.phase, h.state) {
                 g.push(now, amp.as_ref().map_or(swr, |a| a.swr));
             }
-            match swr {
+            match guard_swr {
                 // (not while a tuner is searching: it passes through high SWR on the way, at the tune level; the back-off
                 // and the gateware's reflected-power trip still act)
                 Some(s) if s >= cfg.swr_trip && self.atu.is_none() => {
                     let since = *self.swr_over_since.get_or_insert(now);
                     if now.duration_since(since) > Duration::from_millis(50) {
-                        let why = format!("SWR {s:.1}:1");
+                        let why = if at_amp { format!("SWR {s:.1}:1 at the amplifier's output") } else { format!("SWR {s:.1}:1") };
                         self.latched = Some(why.clone());
                         self.cut(&why);
                     }
@@ -3416,7 +3435,7 @@ impl State {
             }
             // (nor the back-off for a generic tuner: it passes through high SWR as it searches, and needs its power to find
             // a match; the tune level keeps it low, and the power limit and the gateware's reflected-power trip still act)
-            let over_swr = swr.is_some_and(|s| s > cfg.swr_backoff) && !generic;
+            let over_swr = guard_swr.is_some_and(|s| s > cfg.swr_backoff) && !generic;
             let over_power = fwd > cfg.max_power_w * 1.05;
             if over_swr || over_power {
                 self.backoff_db = (self.backoff_db - 0.5).max(-20.0);
@@ -5055,6 +5074,26 @@ mod tests {
             let most = peaks.iter().copied().fold(0.0, f32::max);
             assert!(most <= steady * 1.02, "peak {most:.0} against {steady:.0} steady");
         }
+
+        // Changed on the air to another frequency (another station answered, the Tx frequency moved): the passband
+        // goes with it, the new tone out at the old one's level (not left outside the old passband).
+        std::thread::sleep(Duration::from_millis(300));
+        let at_hz = |hz: f32, secs: f64| Arc::new((0..(secs * 48_000.0) as usize).map(|i| (2.0 * std::f32::consts::PI * hz * i as f32 / 48_000.0).sin()).collect::<Vec<f32>>());
+        let narrow = |id: u32, hz: f32, at: Instant| DataReq { low_hz: hz - 250.0, high_hz: hz + 250.0, ..data_req(id, at_hz(hz, 1.5), at) };
+        let at = Instant::now() + Duration::from_millis(300);
+        f.tx.cmd.send(TxCmd::Data(narrow(10, 1_300.0, at))).unwrap();
+        wait_for(&mut ev, 10, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(400));
+        f.tx.cmd.send(TxCmd::Data(narrow(10, 2_400.0, at))).unwrap();
+        wait_for(&mut ev, 10, DataState::Done, 2.5);
+        {
+            let g = f.dgrams.lock();
+            let b = g.last().unwrap().burst;
+            let peaks: Vec<f32> = g.iter().filter(|d| d.burst == b).map(|d| d.peak).skip_while(|&p| p == 0.0).collect();
+            let on: Vec<f32> = peaks.iter().copied().filter(|&p| p > 1_000.0).collect();
+            let (before, after) = (on[on.len() / 5], on[on.len() * 4 / 5]);
+            assert!(after > before * 0.9, "after the change {after:.0}, before {before:.0}");
+        }
         std::thread::sleep(Duration::from_millis(50));
         let _ = f.tx.cmd.send(TxCmd::Stop);
     }
@@ -5085,6 +5124,56 @@ mod tests {
             assert!(Instant::now() < end, "{what}: {:?}", f.tx.status.lock().reason);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_mismatch_past_the_amplifier_backs_off_and_trips() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        // The radio's own bridge sees the amplifier's input, a good match.
+        *f.load.lock() = Some((5.0, 1.2));
+        let amp = |state: crate::amp::State, fwd_w: f32, swr: f32| {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state, band: 1 << 5, fwd_w, swr, ..Default::default() };
+            *f.amp.lock() = st.now(Instant::now(), true);
+        };
+        amp(crate::amp::State::Operate, 0.0, 0.0);
+        let mut phase = 0.0;
+        // Transmitting into 2.5:1 past it: backed off, not tripped.
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(600) {
+            amp(crate::amp::State::Transmitting, 120.0, 2.5);
+            ext_feed(&f, 1_000.0, 0.5, 0.05, &mut phase);
+        }
+        let st = f.tx.status.lock().clone();
+        assert!(st.ptt && st.backoff_db < -2.0, "backed off: {st:?}");
+        // Over the trip (3:1): cut, latched, naming the amplifier's output.
+        let t1 = Instant::now();
+        while f.tx.status.lock().ptt && t1.elapsed() < Duration::from_secs(1) {
+            amp(crate::amp::State::Transmitting, 120.0, 3.5);
+            ext_feed(&f, 1_000.0, 0.5, 0.02, &mut phase);
+        }
+        let st = f.tx.status.lock().clone();
+        assert!(!st.ptt && st.reason.as_deref().unwrap_or("").contains("SWR 3.5:1 at the amplifier's output"), "{st:?}");
+        assert!(t1.elapsed() < Duration::from_millis(500), "{:?}", t1.elapsed());
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        f.tx.cmd.send(TxCmd::Clear).unwrap();
+        amp(crate::amp::State::Operate, 0.0, 0.0);
+        std::thread::sleep(Duration::from_millis(200));
+        // In standby (bypassed) a reading of the radio's own power passing through is no matter: the amplifier isn't
+        // transmitting, so only the radio's bridge counts.
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed again", |s| s.ptt);
+        let t2 = Instant::now();
+        while t2.elapsed() < Duration::from_millis(500) {
+            amp(crate::amp::State::Standby, 5.0, 4.0);
+            ext_feed(&f, 1_000.0, 0.5, 0.05, &mut phase);
+        }
+        let st = f.tx.status.lock().clone();
+        assert!(st.ptt && st.backoff_db > -0.5, "{st:?}");
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
     }
 
     /// The writes queued so far: 0x34 with the gated "on" as written, and the drive (0x09).

@@ -96,7 +96,8 @@ function check(w: FtSeq, want: Record<string, unknown>): void {
 describe('FT8/FT4 sequencing as WSJT-X', () => {
   for (const c of cases as unknown as Case[]) {
     it(c.name, () => {
-      const w = new FtSeq(c.settings, c.state);
+      // (the cases are WSJT-X's own: Enable Tx off after a 73, as it has it)
+      const w = new FtSeq({ ...c.settings, afterQso: 'stop' }, c.state);
       if (c.input.kind === 'sequence') {
         c.input.steps!.forEach((st, n) => {
           run(w, st.input);

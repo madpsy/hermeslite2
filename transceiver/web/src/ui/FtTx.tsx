@@ -4,7 +4,7 @@
 // runs in the main window (ftqso.ts), so it goes on with this window closed.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { FtQso } from '../engine/ftqso';
+import { MAX_CALLS, type FtQso } from '../engine/ftqso';
 import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
 import * as LB from '../engine/logbook';
 import { openLog } from './Logbook';
@@ -118,6 +118,9 @@ export function FtTx({ q }: { q: FtQso }) {
         <button className="btn" title="Clear the DX call: the QSO dropped, back to CQ (F4)" onClick={() => q.act((x) => x.clearDx())}>
           Clear
         </button>
+        <button className="btn" title="Call CQ: the QSO dropped, CQ selected and Enable Tx on, from my next period" onClick={() => q.act((x) => x.backToCq())}>
+          CQ
+        </button>
         <label className="ftx-field ftx-rpt" title="The report sent: set from each decode worked">
           Report
           <input type="number" min={-50} max={49} value={s.rpt} onChange={(e) => q.act((x) => x.setRpt(num(e.target.value, -50, 49, x.rpt)))} />
@@ -164,7 +167,7 @@ export function FtTx({ q }: { q: FtQso }) {
                 value={s.tx[n]}
                 onChange={(e) => q.act((x) => (x.tx[n] = e.target.value.toUpperCase()))}
               />
-              <button className="btn" title={`Tx ${n}: this message next, and the QSO at this step${n === 6 ? ' (CQ)' : ''}`} onClick={() => q.act((x) => x.txButton(n))}>
+              <button className="btn" title={`Tx ${n}: this message next, and the QSO at this step${n === 6 ? ' (CQ)' : ''}`} onClick={() => q.act((x) => (n === 6 ? x.callCq() : x.txButton(n)))}>
                 Tx {n}
               </button>
               {n === 1 && (
@@ -229,6 +232,31 @@ function Options({ q }: { q: FtQso }) {
         <input type="number" min={0} max={99} value={set.watchdogMin} onChange={(e) => q.act((x) => (x.s.watchdogMin = Math.max(0, Math.min(99, Math.round(Number(e.target.value) || 0)))))} />
         min
       </label>
+      <label className="dec-check" title="The same message to a station this many times in a row with no answer, and no more (the watchdog still applies)">
+        Give up after
+        <select value={set.maxCalls} onChange={(e) => q.act((x) => (x.s.maxCalls = Number(e.target.value)))}>
+          {MAX_CALLS.map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? 'never' : `${n} calls`}
+            </option>
+          ))}
+        </select>
+        <select value={set.afterMaxCalls} aria-label="Then" onChange={(e) => q.act((x) => (x.s.afterMaxCalls = e.target.value as 'stop' | 'cq'))}>
+          <option value="stop">then stop</option>
+          <option value="cq">then call CQ</option>
+        </select>
+      </label>
+      <label className="dec-check" title="With Auto Seq, once my 73 is sent: go back to calling CQ (Enable Tx stays on; the watchdog still stops it), or stop">
+        After a QSO
+        <select value={set.afterQso} onChange={(e) => q.act((x) => (x.s.afterQso = e.target.value as 'stop' | 'cq'))}>
+          <option value="cq">call CQ</option>
+          <option value="stop">stop</option>
+        </select>
+      </label>
+      <label className="dec-check" title="While the station I'm working hasn't sent me a roger yet: if it goes quiet for a period and another station is calling me in it, answer that one instead">
+        <input type="checkbox" checked={set.answerOthers} onChange={(e) => q.act((x) => (x.s.answerOthers = e.target.checked))} />
+        Answer another caller when the DX goes quiet
+      </label>
       <label className="dec-check" title="A special operating activity: its CQ and exchanges">
         Activity
         <select value={set.specOp} onChange={(e) => q.act((x) => {
@@ -290,6 +318,7 @@ function LogDialog({ q }: { q: FtQso }) {
       <div className="ftx-log-title">
         Log QSO into {book ? book.name : 'the logbook'}
         {book?.station_call ? ` (as ${book.station_call})` : ''}: {v.mode} {(v.freqHz / 1e6).toFixed(6)} MHz, {t(v.timeOn)}–{t(v.timeOff)} UTC
+        {q.logAsks.length > 1 && <span className="ftx-log-more"> · {q.logAsks.length - 1} more waiting</span>}
       </div>
       <div className="ftx-row">
         {f('call', 'Call')}

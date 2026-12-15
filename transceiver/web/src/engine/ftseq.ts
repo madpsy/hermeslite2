@@ -44,6 +44,15 @@ export interface SeqSettings {
   clearDXgrid: boolean;
   /** Tx watchdog, minutes (0: off). */
   watchdogMin: number;
+  /** The same message to a station this many times in a row, unanswered, and no more (0: no limit; not WSJT-X's: it
+   *  has only the watchdog), then Enable Tx off or back to calling CQ. */
+  maxCalls: number;
+  afterMaxCalls: 'stop' | 'cq';
+  /** With Auto Seq, my 73 sent: Enable Tx left on and CQ called next ('cq'), or off as WSJT-X has it ('stop'). */
+  afterQso: 'stop' | 'cq';
+  /** Before the DX's roger: another station calling me in a period of the DX's with nothing from the DX to me in it
+   *  is answered instead (the strongest; not WSJT-X's, which keeps to the DX until the operator turns). */
+  answerOthers: boolean;
   holdTxFreq: boolean;
   /** Enable Wait features (Wait & Reply). */
   waitFeatures: boolean;
@@ -74,6 +83,10 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   clearDXcall: false,
   clearDXgrid: false,
   watchdogMin: 6,
+  maxCalls: 5,
+  afterMaxCalls: 'cq',
+  afterQso: 'cq',
+  answerOthers: true,
   holdTxFreq: false,
   waitFeatures: true,
   specOp: 'NONE',
@@ -509,6 +522,14 @@ export class FtSeq {
     this.log = how;
     this.onLog?.({ dxCall: this.dxCall, dxGrid: this.dxGrid, rptSent: this.rptSent, rptRcvd: this.rptRcvd, how });
     if (how === 'auto') this.acceptQso();
+    this.resumeCq();
+  }
+
+  /** Not WSJT-X's: a QSO over (my 73 sent, or logged) with Auto Seq and After a QSO "call CQ": Enable Tx kept on, CQ
+   * next, and whoever is calling me answered (CQ: First). The DX's call stays, so a repeat of its last message (my
+   * 73 not copied) is still answered. */
+  private resumeCq(): void {
+    if (this.s.afterQso === 'cq' && this.s.autoSeq && !this.auto && this.ntx === 6 && this.qsoProgress === CALLING) this.autoTxMode(true);
   }
 
   /** The QSO logged (the dialog's OK, or automatically). */
@@ -516,6 +537,31 @@ export class FtSeq {
     if (this.s.clearDXcall) this.clearDx(true);
     if (this.s.clearDXgrid) this.dxGrid = '';
   }
+
+  /** Back to calling CQ, at once: the QSO dropped, Tx6 selected, Enable Tx on. */
+  backToCq(): void {
+    this.clearDx();
+    this.setTxMsg(6);
+    this.autoTxMode(true);
+    this.freshCq = true;
+    if (this.transmitting) this.restart = true;
+  }
+
+  /** Tx 6 (not quite WSJT-X's, which keeps the DX): CQ next, the QSO dropped so its station's next message doesn't
+   * take Tx back to it; Enable Tx left as it is. */
+  callCq(): void {
+    const on = this.auto;
+    this.qsoProgress = CALLING;
+    this.clearDx();
+    this.setTxMsg(6);
+    if (on) this.autoTxMode(true);
+    this.freshCq = true;
+    if (this.transmitting) this.restart = true;
+  }
+
+  /** CQ asked for by the operator (the CQ button, Tx 6): stations heard calling me before it went out aren't
+   * answered, only those answering it (not WSJT-X's). */
+  freshCq = false;
 
   /** Clear the DX call (F4, Escape): the QSO dropped, back to CQ. */
   clearDx(blocked = false): void {
@@ -1021,7 +1067,9 @@ export class FtSeq {
       out.push('waitReply');
     }
     // CQ: First 7020
-    if (this.auto && this.callingCQ && text.includes(' ' + this.myCall + ' ') && !this.selected && this.s.autoSeq && this.s.respondCQ === 'CQ: First') {
+    // (not WSJT-X's: a sign-off to me isn't a call; calling CQ straight after a QSO, the last one's 73 comes in then)
+    const signOff = /\b(73|RR73|RRR)$/.test(text.trim()) || this.freshCq;
+    if (this.auto && this.callingCQ && text.includes(' ' + this.myCall + ' ') && !signOff && !this.selected && this.s.autoSeq && this.s.respondCQ === 'CQ: First') {
       this.doubleClicked = true;
       this.selected = true;
       this.autoTxMode(true);
@@ -1037,7 +1085,8 @@ export class FtSeq {
       this.callingCQ &&
       this.s.autoSeq &&
       text.includes(' ' + this.myCall + ' ') &&
-      !text.includes('73 ')
+      !text.includes('73 ') &&
+      !signOff
     ) {
       const [deCall, deGrid] = dd.deCallAndGrid();
       let better = false;
@@ -1152,6 +1201,7 @@ export class FtSeq {
       this.logAfter = false;
       this.logQso();
     }
+    if (is73) this.resumeCq();
     return msgsent;
   }
 

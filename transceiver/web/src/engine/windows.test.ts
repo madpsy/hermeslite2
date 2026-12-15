@@ -110,6 +110,28 @@ describe('windows of our own', () => {
     expect(attach('p-vox', new FakeWin())).toBe(false);
   });
 
+  it('pop-ups blocked: shown inside the page instead, drawn, raised, removed', () => {
+    refuse = true;
+    const made: { id: string; url: string; win: FakeWin; raised: number; removed: boolean }[] = [];
+    W.setInPage((id, url) => {
+      const m = { id, url, win: new FakeWin(), raised: 0, removed: false };
+      made.push(m);
+      return { win: m.win as unknown as Window, raise: () => void m.raised++, remove: () => ((m.removed = true), m.win.close()) };
+    });
+    expect(W.open('d10', { size })).toBe(true);
+    expect(made.map((m) => [m.id, m.url])).toEqual([['d10', '/?popout=d10']]);
+    expect(attach('d10', made[0]!.win)).toBe(true);
+    expect(W.useWindows.getState().els['d10']).toBe(made[0]!.win.el);
+    expect(W.open('d10', { size })).toBe(true);
+    expect([made.length, made[0]!.raised]).toEqual([1, 1]);
+    W.close('d10');
+    expect(made[0]!.removed).toBe(true);
+    expect(W.isOpen('d10')).toBe(false);
+    // (nowhere to show it at all: no)
+    W.setInPage(() => null);
+    expect(W.open('d11', { size })).toBe(false);
+  });
+
   it('goes where it was last; else where it’s asked to be; else a step from the one before', () => {
     const at = (i: number) => opened[i]!.feat.replace(/^popup=yes,/, '');
     W.open('a', { size, at: { x: 500, y: 300, w: 600, h: 500 }, near: { x: 1, y: 1 } });

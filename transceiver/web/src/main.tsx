@@ -57,7 +57,8 @@ function popoutPage(key: string): void {
   const host = document.getElementById('root')!;
   host.id = 'popout';
   if (key.startsWith('p-')) noPhoneStyles();
-  const opener = window.opener as (Window & { hl2trxPopout?: (key: string, w: Window) => boolean }) | null;
+  // (its opener: the main window; or, shown inside it (pop-ups blocked), the page it's framed in)
+  const opener = (window.opener ?? (window.parent !== window ? window.parent : null)) as (Window & { hl2trxPopout?: (key: string, w: Window) => boolean }) | null;
   let ok = false;
   try {
     ok = !!opener?.hl2trxPopout?.(key, window);

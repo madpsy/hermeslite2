@@ -60,6 +60,16 @@ async function at(ms: number) {
   await vi.advanceTimersByTimeAsync(T0 + ms - Date.now());
 }
 
+/** What slot i's transmission finally sends: as asked for, then as changed (the period before's decodes come in after
+ * it's asked for, ASK_MS ahead). */
+function final(i: number): Started['a'] {
+  const x = started[i]!;
+  const u = updates.filter((u) => u.id === x.id);
+  const text = u.filter((u) => u.text).at(-1)?.text ?? x.a.text;
+  const audioHz = u.filter((u) => u.audioHz).at(-1)?.audioHz ?? x.a.audioHz;
+  return { ...x.a, text, audioHz };
+}
+
 describe('a QSO on the clock', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -75,6 +85,8 @@ describe('a QSO on the clock', () => {
   it('answers a CQ, sequences each period, logs at the end', async () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    // (the log dialog, not logging by itself)
+    q.act((s) => (s.s.contestingOnly = true));
     // :00's decodes at 14.4 s; nothing transmitted on its own
     await at(14_500);
     const cq = dec(T0, 'CQ K1ABC FN42', -7);
@@ -87,7 +99,7 @@ describe('a QSO on the clock', () => {
     expect(q.seq.auto).toBe(true);
     expect(q.seq.txFirst).toBe(false);
     expect(started).toHaveLength(1);
-    expect(started[0]!.a).toMatchObject({ slotMs: T0 + 15_000, text: 'K1ABC W9XYZ EN37', audioHz: 1234, encoder: 'ft8' });
+    expect(final(0)).toMatchObject({ slotMs: T0 + 15_000, text: 'K1ABC W9XYZ EN37', audioHz: 1234, encoder: 'ft8' });
     started[0]!.on({ id: 1, state: 2, sent: 'K1ABC W9XYZ EN37' });
     await at(28_000);
     started[0]!.on({ id: 1, state: 3 });
@@ -98,18 +110,18 @@ describe('a QSO on the clock', () => {
     heard!([dec(T0 + 30_000, 'W9XYZ K1ABC -12', -11), dec(T0 + 30_000, 'CQ G4XYZ IO91', 3, 800)], T0 + 30_000);
     await at(44_700);
     expect(started).toHaveLength(2);
-    expect(started[1]!.a).toMatchObject({ slotMs: T0 + 45_000, text: 'K1ABC W9XYZ R-11' });
+    expect(final(1)).toMatchObject({ slotMs: T0 + 45_000, text: 'K1ABC W9XYZ R-11' });
     started[1]!.on({ id: 2, state: 2 });
     await at(58_000);
     started[1]!.on({ id: 2, state: 3 });
 
-    // RR73: 73, Enable Tx off as it goes, the log asked for
+    // RR73: 73, the log asked for, Enable Tx kept on for CQ after it
     await at(74_450);
     heard!([dec(T0 + 60_000, 'W9XYZ K1ABC RR73', -10)], T0 + 60_000);
     await at(74_700);
     expect(started).toHaveLength(3);
-    expect(started[2]!.a).toMatchObject({ slotMs: T0 + 75_000, text: 'K1ABC W9XYZ 73' });
-    expect(q.seq.auto).toBe(false);
+    expect(final(2)).toMatchObject({ slotMs: T0 + 75_000, text: 'K1ABC W9XYZ 73' });
+    expect([q.seq.auto, q.seq.ntx]).toEqual([true, 6]);
     expect(q.logAsk).toMatchObject({ call: 'K1ABC', grid: 'FN42', rptSent: '-11', rptRcvd: '-12', mode: 'FT8', freqHz: 14_075_234, myCall: 'W9XYZ' });
     const LB = await import('./logbook');
     const logged: Record<string, string>[] = [];
@@ -117,10 +129,304 @@ describe('a QSO on the clock', () => {
     q.logAnswer(q.logAsk);
     expect(logged.map((x) => [x.CALL, x.MODE, x.FREQ, x.RST_SENT])).toEqual([['K1ABC', 'FT8', '14.075234', '-11']]);
     spy.mockRestore();
+    await at(76_200);
+    started[2]!.on({ id: 3, state: 2 });
+    await at(88_000);
     started[2]!.on({ id: 3, state: 3 });
-    // nothing more: Tx is off
+    // then CQ in my next slot
     await at(120_000);
-    expect(started).toHaveLength(3);
+    expect(started.map((x, i) => [(x.a.slotMs ?? 0) - T0, final(i).text]).slice(3)).toEqual([[105_000, 'CQ W9XYZ EN37']]);
+    F.drop(1);
+  });
+
+  it('goes on with the next QSO while the log dialog waits', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    // (the log dialog, not logging by itself)
+    q.act((s) => (s.s.contestingOnly = true));
+    q.act((s) => (s.s.clearDXcall = true));
+    // a QSO run to its end: the dialog asks, nobody answers it
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    await at(16_200);
+    started[0]!.on({ id: 1, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: 1, state: 3 });
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC -12', -11)], T0 + 30_000);
+    await at(58_000);
+    started[1]!.on({ id: 2, state: 3 });
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ K1ABC RR73', -10)], T0 + 60_000);
+    await at(88_000);
+    started[2]!.on({ id: 3, state: 3 });
+    const asked = q.logAsk;
+    expect(asked).toMatchObject({ call: 'K1ABC' });
+    // another CQ double-clicked with it still open: Enable Tx on, and transmitted in my next slot
+    await at(104_450);
+    const cq2 = dec(T0 + 90_000, 'CQ G4XYZ IO91', -3, 800);
+    heard!([cq2], T0 + 90_000);
+    await q.doubleClick(cq2, []);
+    await at(106_000);
+    expect(q.seq.auto).toBe(true);
+    expect(started.map((x, i) => [(x.a.slotMs ?? 0) - T0, final(i).text])).toContainEqual([105_000, 'G4XYZ W9XYZ EN37']);
+    expect(q.logAsk).toBe(asked);
+    // the old dialog answered now: logged, the new QSO left as it is
+    const LB = await import('./logbook');
+    const spy = vi.spyOn(LB, 'logQso').mockImplementation(async () => true);
+    q.logAnswer(asked);
+    spy.mockRestore();
+    expect(q.seq.dxCall).toBe('G4XYZ');
+    expect(q.seq.auto).toBe(true);
+    F.drop(1);
+  });
+
+  for (const [after, sixth] of [
+    ['stop', null],
+    ['cq', 'CQ W9XYZ EN37'],
+  ] as const) {
+    it(`gives up after 5 unanswered calls, then ${after === 'stop' ? 'stops' : 'calls CQ'}`, async () => {
+      const F = await import('./ftqso');
+      const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+      q.act((s) => (s.s.afterMaxCalls = after));
+      expect(q.seq.s.maxCalls).toBe(5);
+      await at(14_500);
+      const cq = dec(T0, 'CQ K1ABC FN42', -7);
+      heard!([cq], T0);
+      await q.doubleClick(cq, []);
+      // my odd slots, nothing heard back: Tx1 five times
+      for (let i = 0; i < 6; i++) {
+        await at(15_000 + 30_000 * i + 3_000);
+        const st = started[i];
+        if (!st) break;
+        st.on({ id: st.id, state: 2, sent: st.a.text });
+        await at(15_000 + 30_000 * i + 14_000);
+        st.on({ id: st.id, state: 3 });
+      }
+      const texts = started.map((_, i) => final(i).text);
+      expect(texts.slice(0, 5)).toEqual(Array(5).fill('K1ABC W9XYZ EN37'));
+      if (sixth === null) {
+        expect(texts).toHaveLength(5);
+        expect(q.seq.auto).toBe(false);
+        expect(q.note).toBe('No answer from K1ABC after 5 calls: Enable Tx is off');
+      } else {
+        expect(texts[5]).toBe(sixth);
+        expect(q.seq.auto).toBe(true);
+        expect(q.seq.dxCall).toBe('');
+        expect(q.note).toBe('No answer from K1ABC after 5 calls: calling CQ');
+      }
+      F.drop(1);
+    });
+  }
+
+  it('a CQ enabled late in my slot waits for the next, then calls every slot of mine', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    // Enable Tx (CQ, my odd slots) 9.8 s into one: asked for the next of mine, not this one
+    await at(15_000 + 9_800);
+    q.act((s) => s.backToCq());
+    await at(15_000 + 10_500);
+    expect(started).toHaveLength(0);
+    // asked for 1.5 s before it (by the server's clock)
+    await at(45_000 - 1_400);
+    expect(started.map((x) => (x.a.slotMs ?? 0) - T0)).toEqual([45_000]);
+    // then each of my slots, whole, nobody answering, Enable Tx staying on
+    for (let i = 0; i < 4; i++) {
+      await at(45_000 + 30_000 * i + 3_000);
+      const st = started[i]!;
+      expect(st.a).toMatchObject({ slotMs: T0 + 45_000 + 30_000 * i, text: 'CQ W9XYZ EN37' });
+      st.on({ id: st.id, state: 2, sent: st.a.text });
+      await at(45_000 + 30_000 * i + 14_000);
+      st.on({ id: st.id, state: 3 });
+      expect(q.seq.auto).toBe(true);
+    }
+    F.drop(1);
+  });
+
+  for (const [what, alsoDx, off, expectNext] of [
+    ['answers another caller when the DX goes quiet before its roger', false, false, 'G4ABC W9XYZ -05'],
+    ['keeps to the DX while it still calls me', true, false, 'K1ABC W9XYZ RR73'],
+    ['keeps to the DX with the setting off', false, true, 'K1ABC W9XYZ -07'],
+  ] as const) {
+    it(what, async () => {
+      const F = await import('./ftqso');
+      const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+      q.act((s) => (s.s.respondCQ = 'CQ: First'));
+      if (off) q.act((s) => (s.s.answerOthers = false));
+      // (what a slot's transmission ended up as: started, then changed while it was starting)
+      const sent = (i: number) => updates.filter((u) => u.id === started[i]!.id && u.text).at(-1)?.text ?? started[i]!.a.text;
+      await at(14_500);
+      q.act((s) => s.backToCq());
+      await at(16_200);
+      started[0]!.on({ id: started[0]!.id, state: 2 });
+      await at(28_000);
+      started[0]!.on({ id: started[0]!.id, state: 3 });
+      // K1ABC answers my CQ: my report to it
+      await at(44_450);
+      heard!([dec(T0 + 30_000, 'W9XYZ K1ABC FN42', -7)], T0 + 30_000);
+      await at(46_000);
+      expect(sent(1)).toBe('K1ABC W9XYZ -07');
+      started[1]!.on({ id: started[1]!.id, state: 2 });
+      await at(58_000);
+      started[1]!.on({ id: started[1]!.id, state: 3 });
+      // its next period: G4ABC calls me (and K1ABC, or nothing from it)
+      await at(74_450);
+      const ds = [dec(T0 + 60_000, 'W9XYZ G4ABC IO91', -5, 900)];
+      if (alsoDx) ds.push(dec(T0 + 60_000, 'W9XYZ K1ABC R-08', -8));
+      heard!(ds, T0 + 60_000);
+      await at(76_000);
+      expect(sent(2)).toBe(expectNext);
+      F.drop(1);
+    });
+  }
+
+  for (const [mode, P, heardAt, endAt] of [
+    ['ft8', 15_000, 14_450, 13_000],
+    ['ft4', 7_500, 6_100, 5_600],
+  ] as const) {
+    it(`runs (${mode}): from one QSO straight to the next caller, CQ only when nobody is calling`, async () => {
+      const F = await import('./ftqso');
+      const q = F.of(1, mode, { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+      const sent = (i: number) => (started[i] ? (updates.filter((u) => u.id === started[i]!.id && u.text).at(-1)?.text ?? started[i]!.a.text) : undefined);
+      // (my slots the odd periods, theirs the even ones: period k starts at k × P)
+      const over = async (i: number, k: number) => {
+        await at(k * P + 1_200);
+        started[i]!.on({ id: started[i]!.id, state: 2 });
+        await at(k * P + endAt);
+        started[i]!.on({ id: started[i]!.id, state: 3 });
+      };
+      const hear = async (k: number, ...ds: [string, number, number?][]) => {
+        await at(k * P + heardAt);
+        heard!(ds.map(([m, snr, f]) => dec(T0 + k * P, m, snr, f)), T0 + k * P);
+      };
+      await at(P - 500);
+      q.act((s) => s.backToCq());
+      await over(0, 1);
+      expect(sent(0)).toBe('CQ W9XYZ EN37');
+      const LB = await import('./logbook');
+      const logged: string[] = [];
+      const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
+      await hear(2, ['W9XYZ K1ABC FN42', -7]);
+      await over(1, 3);
+      expect(sent(1)).toBe('K1ABC W9XYZ -07');
+      await hear(4, ['W9XYZ K1ABC R-10', -8], ['W9XYZ G4ABC IO91', -5, 900]);
+      await over(2, 5);
+      expect(sent(2)).toBe('K1ABC W9XYZ RR73');
+      expect(q.seq.auto).toBe(true);
+      // K1ABC's 73 and G4ABC still calling: G4ABC's report, no CQ between
+      await hear(6, ['W9XYZ K1ABC 73', -8], ['W9XYZ G4ABC IO91', -6, 900]);
+      await over(3, 7);
+      expect(sent(3)).toBe('G4ABC W9XYZ -06');
+      await hear(8, ['W9XYZ G4ABC R-09', -6, 900]);
+      await over(4, 9);
+      expect(sent(4)).toBe('G4ABC W9XYZ RR73');
+      // that one done, nobody else calling: CQ again
+      await hear(10, ['W9XYZ G4ABC 73', -6, 900]);
+      await over(5, 11);
+      expect(sent(5)).toBe('CQ W9XYZ EN37');
+      expect(q.seq.auto).toBe(true);
+      // both logged as they ended, nothing asked
+      await vi.advanceTimersByTimeAsync(0);
+      expect([logged, q.logAsk]).toEqual([['K1ABC', 'G4ABC'], null]);
+      spy.mockRestore();
+      F.drop(1);
+    });
+
+    it(`${mode}: another station double-clicked mid-over changes the over at once, its Tx line too`, async () => {
+      const F = await import('./ftqso');
+      const q = F.of(1, mode, { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+      await at(P - 500);
+      q.act((s) => s.backToCq());
+      await at(P + 1_200);
+      started[0]!.on({ id: started[0]!.id, state: 2, sent: 'CQ W9XYZ EN37' });
+      expect(q.txLines.at(-1)!.message).toBe('CQ W9XYZ EN37');
+      // well into my CQ: a station double-clicked
+      await at(P + 4_000);
+      const cq = dec(T0, 'CQ K1ABC FN42', -7);
+      heard!([cq], T0);
+      await q.doubleClick(cq, []);
+      expect(updates.at(-1)).toMatchObject({ id: started[0]!.id, text: 'K1ABC W9XYZ EN37' });
+      expect(q.txLines.at(-1)!.message).toBe('K1ABC W9XYZ EN37');
+      expect(q.cur!.sent).toBe('K1ABC W9XYZ EN37');
+      F.drop(1);
+    });
+  }
+
+  it('goes back to calling CQ with one click', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    q.act((s) => s.haltTx());
+    expect(q.seq.auto).toBe(false);
+    q.act((s) => s.backToCq());
+    expect([q.seq.auto, q.seq.dxCall, q.seq.ntx, q.seq.tx[6]]).toEqual([true, '', 6, 'CQ W9XYZ EN37']);
+    F.drop(1);
+  });
+
+  it('CQ pressed: callers from before it are not answered, those answering it are', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.act((s) => (s.s.respondCQ = 'CQ: First'));
+    const sent = (i: number) => (started[i] ? (updates.filter((u) => u.id === started[i]!.id && u.text).at(-1)?.text ?? started[i]!.a.text) : undefined);
+    // DL3MIB calling me already; CQ pressed in their period
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(14_450);
+    heard!([dec(T0, 'W9XYZ DL3MIB JN57', 5)], T0);
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2, sent: 'CQ W9XYZ EN37' });
+    // its next call, decoded as my CQ ends (the period before it): still not answered
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    expect(sent(0)).toBe('CQ W9XYZ EN37');
+    expect(q.seq.dxCall).toBe('');
+    // the period after my CQ: SP6SR answering it, DL3MIB too: the first of them answered
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ SP6SR JO81', 0), dec(T0 + 30_000, 'W9XYZ DL3MIB JN57', 5)], T0 + 30_000);
+    await at(46_000);
+    expect(sent(1)).toBe('SP6SR W9XYZ +00');
+    F.drop(1);
+  });
+
+  it('Tx 6 drops the QSO: its station answering again does not take Tx back', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    q.act((s) => s.callCq());
+    expect([q.seq.auto, q.seq.dxCall, q.seq.ntx]).toEqual([true, '', 6]);
+    await at(15_000 + 1_200);
+    const last = started.at(-1)!;
+    expect(updates.filter((u) => u.id === last.id && u.text).at(-1)?.text ?? last.a.text).toBe('CQ W9XYZ EN37');
+    // and off stays off
+    q.act((s) => s.haltTx());
+    q.act((s) => s.callCq());
+    expect(q.seq.auto).toBe(false);
+    F.drop(1);
+  });
+
+  it('starts part way into my slot only while it can still be decoded', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7);
+    heard!([cq], T0);
+    // 3 s into my (odd) slot: too late to decode; my next one, 30 s on
+    await at(18_000);
+    await q.doubleClick(cq, []);
+    await at(18_200);
+    expect(q.seq.auto).toBe(true);
+    expect(started).toHaveLength(0);
+    await at(47_000);
+    expect(started).toHaveLength(1);
+    expect(started[0]!.a.slotMs).toBe(T0 + 45_000);
     F.drop(1);
   });
 
@@ -156,7 +462,7 @@ describe('a QSO on the clock', () => {
     F.drop(2);
   });
 
-  it('waits for the other period’s decodes, then goes without them', async () => {
+  it('asks for my slot 1.5 s ahead without waiting for the period before’s decodes', async () => {
     const F = await import('./ftqso');
     const q = F.of(3, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on C' });
     q.act((s) => (s.txFirst = false));
@@ -164,10 +470,10 @@ describe('a QSO on the clock', () => {
     heard!([], T0 - 15_000);
     await at(10_000);
     q.enableTx(true);
-    // my slot is :15; the :00 period's decodes don't come
-    await at(15_800);
+    // my slot is :15; the :00 period's decodes not in yet
+    await at(13_400);
     expect(started).toHaveLength(0);
-    await at(16_400);
+    await at(13_600);
     expect(started.at(-1)!.a).toMatchObject({ slotMs: T0 + 15_000, text: 'CQ W9XYZ EN37' });
     F.drop(3);
   });
@@ -248,7 +554,9 @@ describe('several decoders, one transmitter', () => {
     a.enableTx(true);
     b.enableTx(true);
     await at(2_000);
-    // (A even: the slot it's in, part way; B odd: the next)
+    // (A even: the slot it's in, part way; B odd: the next, asked for 1.5 s before it)
+    expect(started.map((s) => s.a.slotMs)).toEqual([T0]);
+    await at(13_600);
     expect(started.map((s) => s.a.slotMs).sort()).toEqual([T0, T0 + 15_000]);
     expect(a.seq.auto && b.seq.auto).toBe(true);
   });
@@ -260,12 +568,12 @@ describe('several decoders, one transmitter', () => {
     for (const q of [a, b]) q.act((s) => (s.txFirst = true));
     await at(16_000); // (even slots: :00, :30)
     a.enableTx(true);
-    await at(16_500);
+    await at(28_600);
     expect(started.length).toBe(1);
     expect(started[0]!.a.slotMs).toBe(T0 + 30_000);
     // B turned to later, while A's is only queued: B's replaces it
     b.enableTx(true);
-    await at(17_000);
+    await at(28_800);
     expect(started.length).toBe(2);
     const sb = started[1]!;
     expect(sb.a.slotMs).toBe(T0 + 30_000);
@@ -276,7 +584,7 @@ describe('several decoders, one transmitter', () => {
     expect(a.note).toMatch(/^Holding: FT8 on B/);
     // B on the air: A doesn't ask for that slot again
     sb.on({ id: sb.id, state: 2 });
-    await at(20_000);
+    await at(31_000);
     expect(started.length).toBe(2);
   });
 
