@@ -56,6 +56,13 @@ export function filtersIn(board: string, code: number): { hpf: boolean; lpf: str
   return { hpf: !!(code & N2ADR_HPF), lpf: LPFS.find((x) => code & x.code)?.name ?? null };
 }
 
+/** A transmit code's low-pass by its bands ('': none covers the frequency, transmit refused); null without a filter
+ * board. */
+export function txLpf(board: string, code: number): string | null {
+  if (board !== 'n2adr') return null;
+  return LPFS.find((x) => code & x.code)?.name ?? '';
+}
+
 /** A receive code's filters in words: "HPF + 30/20 m LPF", "HPF only", "no filter". */
 export function rxFilterText(board: string, code: number): string {
   const f = filtersIn(board, code);

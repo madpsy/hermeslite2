@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bandName, boardPins, cutBy, filtersIn, HPF_CORNER_HZ, pinsText, rxFilterText, txFilter, withBand, workedOut } from './oc';
+import { bandName, boardPins, cutBy, filtersIn, HPF_CORNER_HZ, pinsText, rxFilterText, txFilter, txLpf, withBand, workedOut } from './oc';
 
 describe('OC pins', () => {
   it('names bands', () => {
@@ -15,6 +15,15 @@ describe('OC pins', () => {
     expect(workedOut('none', 'auto', '40m')).toEqual({ rx: 0, tx: 0 });
     expect(workedOut('n2adr', 'auto', 'gen')).toEqual({ rx: 0, tx: null });
     expect(workedOut('n2adr', 'manual', '20m', 0x40)).toEqual({ rx: 0x40, tx: 0x08 });
+  });
+  it('names the transmit low-pass', () => {
+    expect(txLpf('n2adr', 0x04)).toBe('60/40');
+    expect(txLpf('n2adr', 0x01)).toBe('160');
+    expect(txLpf('n2adr', 0x20)).toBe('12/10');
+    expect(txLpf('n2adr', txFilter('n2adr', 14.074e6)!)).toBe('30/20');
+    expect(txLpf('n2adr', 0)).toBe('');
+    expect(txLpf('none', 0x04)).toBeNull();
+    expect(txLpf('', 0)).toBeNull();
   });
   it('edits the band list', () => {
     let l = withBand([], '20m', { rx: 1 });

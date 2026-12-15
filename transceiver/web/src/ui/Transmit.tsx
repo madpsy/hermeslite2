@@ -3,6 +3,7 @@ import { winOf } from './winof';
 import * as datatx from '../engine/datatx';
 import { setTxNow } from '../engine/smeter';
 import * as atu from '../engine/atu';
+import * as oc from '../engine/oc';
 import * as swr from '../engine/swr';
 import * as txlog from '../engine/txlog';
 import { TxSummary } from './TxLog';
@@ -347,6 +348,7 @@ function TransmitPanelInner() {
   // The radio's antenna tuner (Radios → Antenna tuner): none hides the ATU button.
   const atuKind = useStore((s) => atu.kindOf(s.radios.find((x) => x.radioId === s.bound)?.limits?.atu));
   const atuMaxSwr = useStore((s) => s.radios.find((x) => x.radioId === s.bound)?.limits?.atuMaxSwr || 1.3);
+  const filterBoard = useStore((s) => s.radios.find((x) => x.radioId === s.bound)?.filterBoard ?? '');
   // (an amplifier fitted, a gain or a link: how the tune treats it)
   const atuAmp = useStore((s) => {
     const r = s.radios.find((x) => x.radioId === s.bound);
@@ -1981,6 +1983,20 @@ function TransmitPanelInner() {
           <span className="st-l">PA</span>
           <span className="st-v">{st && st.tempC > 0 ? `${st.tempC.toFixed(1)} °C · ${st.currentA.toFixed(2)} A` : '---'}</span>
         </div>
+        {(() => {
+          // (the filter board's low-pass the radio switches in at key-on: the server's, by the transmit frequency)
+          const lpf = status?.canTransmit ? oc.txLpf(filterBoard, st?.filterOc ?? 0) : null;
+          if (lpf === null) return null;
+          return (
+            <div
+              className="st"
+              title={lpf ? `Low-pass filter used on transmit: ${lpf} m (the filter board's, by the transmit frequency)` : 'No low-pass filter on the filter board covers the transmit frequency: transmit refused'}
+            >
+              <span className="st-l">LPF</span>
+              <span className={`st-v ${lpf ? '' : 'dim'}`}>{lpf || '—'}</span>
+            </div>
+          );
+        })()}
         {keyed && (
           <div className="st" title="Time on air, and the countdown to the transmit time-out (orange from 20 s, red from 10 s)">
             <span className="st-l">Time</span>
