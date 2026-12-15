@@ -12,29 +12,94 @@ use std::time::{Duration, Instant};
 
 const ADC_HZ: f64 = 76.8e6;
 
-/// Snapshot ticks against the host's clock (one every 100 ms or so, the last 15 s).
-#[derive(Default)]
+/// Where a pairing of a tick with an arrival came from. Each is a bound: the datagram can't have arrived before its
+/// tick was, so the least-delayed pairing places the ticks best.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// A stream frame showing a new ADC status window: the radio latches window w at tick w * 2^16, exactly, and the
+    /// first frame after that carries it. Thousands of frames a second, in every build of the gateware.
+    Window,
+    /// The TX status (HLS1): its tick is read as the datagram is made, then sent at once (every 100 ms while TX is
+    /// allowed; on a change otherwise).
+    Status,
+    /// A full-band snapshot, once its last chunk is in: paced at most one group every 1,024 ticks, that chunk can't
+    /// leave before [`SNAP_LAST`] ticks after the snapshot's first sample.
+    Snapshot,
+}
+
+/// The earliest a snapshot's last chunk can leave the radio, in ticks after its first sample: chunk 0 holds samples
+/// 0-29, and each of the 546 chunks after it waits at least 1,024 ticks for the one before.
+pub const SNAP_LAST: u64 = 546 * 1024 + 29;
+
+/// The radio's ticks against the host's clock: the least-delayed pairing in each 100 ms, the last 15 s.
 pub struct Ticks {
     v: VecDeque<(Instant, u64)>,
+    /// The radio's ticks a second, as measured (the nominal 76.8 MHz until a measurement is had).
+    hz: f64,
+    measured: Option<Instant>,
+    /// When each source last gave a pairing.
+    seen: [Option<Instant>; 3],
+}
+
+impl Default for Ticks {
+    fn default() -> Ticks {
+        Ticks { v: VecDeque::new(), hz: ADC_HZ, measured: None, seen: [None; 3] }
+    }
+}
+
+/// What the tick clock has to go on: its sources lately, and the radio's clock as measured.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TickInfo {
+    /// Sources seen in the last 2 s: "window", "status", "snapshot".
+    pub sources: Vec<&'static str>,
+    /// The radio's clock against this machine's, ppm (None: not measured yet).
+    pub ppm: Option<f64>,
 }
 
 impl Ticks {
+    #[cfg(test)]
     pub fn add(&mut self, t: Instant, tick: u64) {
-        if self.v.back().is_some_and(|&(b, _)| t.duration_since(b) < Duration::from_millis(100)) {
-            return;
+        self.add_from(t, tick, Source::Snapshot);
+    }
+
+    /// A pairing: `tick` happened at `t` or before. Within 100 ms of the last one kept, it replaces it if it's the
+    /// tighter bound (arrived the less late for its tick).
+    pub fn add_from(&mut self, t: Instant, tick: u64, src: Source) {
+        self.seen[src as usize] = Some(t);
+        if let Some(&(b, k)) = self.v.back() {
+            if t >= b && t.duration_since(b) < Duration::from_millis(100) {
+                // (later by the clock than the ticks say: a looser bound)
+                if t.duration_since(b).as_secs_f64() < tick.wrapping_sub(k) as i64 as f64 / self.hz {
+                    *self.v.back_mut().unwrap() = (t, tick);
+                }
+                return;
+            }
+            if t < b {
+                // (a datagram read out of order: it can still be the tighter bound for the last slot)
+                if b.duration_since(t) < Duration::from_millis(100) && (k as i64 - tick as i64) as f64 / self.hz > b.duration_since(t).as_secs_f64() {
+                    *self.v.back_mut().unwrap() = (t, tick);
+                }
+                return;
+            }
         }
         self.v.push_back((t, tick));
         while self.v.front().is_some_and(|&(f, _)| t.duration_since(f) > Duration::from_secs(15)) {
             self.v.pop_front();
         }
+        // (the radio's clock measured again every few seconds: a reference a few hundred ppm off moves a tick
+        // placed 5 s from the last pairing by a millisecond or more at the nominal rate)
+        if self.measured.is_none_or(|m| t.duration_since(m) >= Duration::from_secs(5)) {
+            self.measured = Some(t);
+            self.hz = self.rate_robust(Duration::from_secs(10)).filter(|r| (r / ADC_HZ - 1.0).abs() < 2e-3).unwrap_or(ADC_HZ);
+        }
     }
 
-    /// When a tick was at the antenna, by the host's clock: each snapshot of the last 5 s bounds it from above (it
-    /// can't have arrived before it was taken), so the tightest bound wins, at the nominal 76.8 MHz (a reference's
-    /// few hundred ppm are under 2 ms over 5 s). None with no snapshot for 2 s (the stream stopped: ticks may start
-    /// again from 0), or for a tick more than a minute from them.
+    /// When a tick was at the antenna, by the host's clock: each pairing of the last 5 s bounds it from above (it
+    /// can't have arrived before it was taken), so the tightest bound wins, counted at the radio's measured rate.
+    /// None with no pairing for 2 s (the stream stopped: ticks may start again from 0), or for a tick more than a
+    /// minute from them.
     pub fn instant_of(&self, tick: u64) -> Option<Instant> {
-        const F: f64 = 76.8e6;
+        let f = self.hz;
         let &(last_t, last_k) = self.v.back()?;
         if last_t.elapsed() > Duration::from_secs(2) {
             return None;
@@ -44,17 +109,26 @@ impl Ticks {
             .v
             .iter()
             .filter(|&&(t, _)| last_t.duration_since(t) <= Duration::from_secs(5))
-            .map(|&(t, k)| -last_t.duration_since(t).as_secs_f64() + (last_k as f64 - k as f64) / F)
+            .map(|&(t, k)| -last_t.duration_since(t).as_secs_f64() + (last_k as f64 - k as f64) / f)
             .fold(f64::INFINITY, f64::min);
-        let dt = at_last + (tick as f64 - last_k as f64) / F;
+        let dt = at_last + (tick as f64 - last_k as f64) / f;
         if !dt.is_finite() || dt.abs() > 60.0 {
             return None;
         }
         Some(if dt >= 0.0 { last_t + Duration::from_secs_f64(dt) } else { last_t - Duration::from_secs_f64(-dt) })
     }
 
+    /// The sources lately, and the radio's clock as measured.
+    pub fn info(&self) -> TickInfo {
+        const NAMES: [&str; 3] = ["window", "status", "snapshot"];
+        let sources = (0..3).filter(|&i| self.seen[i].is_some_and(|t| t.elapsed() < Duration::from_secs(2))).map(|i| NAMES[i]).collect();
+        TickInfo { sources, ppm: self.measured.filter(|_| self.hz != ADC_HZ).map(|_| (self.hz / ADC_HZ - 1.0) * 1e6) }
+    }
+
     fn clear(&mut self) {
         self.v.clear();
+        self.hz = ADC_HZ;
+        self.measured = None;
     }
 
     fn age(&self) -> Option<Duration> {
@@ -424,6 +498,83 @@ mod tests {
             let got = (r / ADC_HZ - 1.0) * 1e6;
             assert!((got - ppm).abs() < 40.0, "{ppm} ppm read as {got:.1}");
         }
+    }
+
+    /// A radio whose tick k is at t0 + k / hz, and a datagram's delay on the way (s).
+    fn err_us(t: &Ticks, t0: Instant, hz: f64, k: u64) -> f64 {
+        let got = t.instant_of(k).unwrap();
+        let want = t0 + Duration::from_secs_f64(k as f64 / hz);
+        (if got > want { (got - want).as_secs_f64() } else { -(want - got).as_secs_f64() }) * 1e6
+    }
+
+    #[test]
+    fn snapshots_are_placed_by_their_last_chunk_not_their_first_sample() {
+        // Snapshots 100 a second, each in once its last chunk is (7.3 ms after its first sample at the fastest, more
+        // when the stream is busy), then 0.1-1 ms on the way: paired with the first sample's tick, every stamp was
+        // 7.3 ms late; with the last chunk's earliest, the error is the way's least delay.
+        let t0 = Instant::now() - Duration::from_secs(5);
+        let mut t = Ticks::default();
+        for i in 0..400u64 {
+            let first = i * 768_000;
+            let sent = (SNAP_LAST + (i * 7919 % 11) * 60_000) as f64 / ADC_HZ;
+            let way = 1e-4 + (i * 104_729 % 9) as f64 * 1e-4;
+            t.add_from(t0 + Duration::from_secs_f64(first as f64 / ADC_HZ + sent + way), first + SNAP_LAST, Source::Snapshot);
+        }
+        let e = err_us(&t, t0, ADC_HZ, 380 * 768_000);
+        assert!((0.0..=150.0).contains(&e), "{e:.0} µs");
+    }
+
+    #[test]
+    fn stream_windows_place_ticks_to_tens_of_microseconds() {
+        // Window w ends at tick w * 2^16 (853 µs); the first datagram after it leaves 0-400 µs later (one every
+        // 400 µs or so), then 60 µs on the way, one in five held up 2-30 ms by a busy host or network.
+        let t0 = Instant::now() - Duration::from_secs(4);
+        let mut t = Ticks::default();
+        for w in 1..4_500u64 {
+            let wait = (w * 7919 % 400) as f64 * 1e-6;
+            let held = if w % 5 == 0 { (2 + w * 104_729 % 28) as f64 * 1e-3 } else { 0.0 };
+            t.add_from(t0 + Duration::from_secs_f64((w << 16) as f64 / ADC_HZ + wait + 60e-6 + held), w << 16, Source::Window);
+        }
+        for k in [4_000u64 << 16, (4_400 << 16) + 12_345] {
+            let e = err_us(&t, t0, ADC_HZ, k);
+            assert!((0.0..=80.0).contains(&e), "{e:.0} µs");
+        }
+        assert_eq!(t.info().sources, vec!["window"]);
+    }
+
+    #[test]
+    fn a_radio_clock_far_off_is_measured_and_counted_at_its_rate() {
+        // A reference 400 ppm fast: at the nominal rate a tick placed 5 s from its tightest pairing was 2 ms out.
+        let hz = ADC_HZ * (1.0 + 400e-6);
+        let t0 = Instant::now() - Duration::from_secs(20);
+        let mut t = Ticks::default();
+        for i in 0..200u64 {
+            // (every second, the tightest pairing at its start; the rest of the second's 1-3 ms late)
+            let k = (i as f64 * 0.1 * hz) as u64;
+            let late = if i % 10 == 0 { 50e-6 } else { 1e-3 + (i % 3) as f64 * 1e-3 };
+            t.add_from(t0 + Duration::from_secs_f64(k as f64 / hz + late), k, Source::Window);
+        }
+        let ppm = t.info().ppm.unwrap();
+        assert!((ppm - 400.0).abs() < 20.0, "{ppm:.1} ppm");
+        let e = err_us(&t, t0, hz, (19.95 * hz) as u64);
+        assert!((0.0..=120.0).contains(&e), "{e:.0} µs");
+    }
+
+    #[test]
+    fn the_tightest_pairing_in_each_100_ms_is_kept() {
+        let t0 = Instant::now();
+        let mut t = Ticks::default();
+        t.add_from(t0 + Duration::from_millis(5), 0, Source::Window);
+        // 1 ms of ticks later, arriving 0.2 ms later: the tick was 0.8 ms closer to its arrival (tighter)
+        t.add_from(t0 + Duration::from_micros(5_200), 76_800, Source::Status);
+        // a looser one after it changes nothing
+        t.add_from(t0 + Duration::from_millis(50), 80_000, Source::Snapshot);
+        assert_eq!(t.v.len(), 1);
+        assert_eq!(t.v[0], (t0 + Duration::from_micros(5_200), 76_800));
+        // 100 ms on: a new slot
+        t.add_from(t0 + Duration::from_millis(106), 7_680_000, Source::Window);
+        assert_eq!(t.v.len(), 2);
+        assert_eq!(t.info().sources, vec!["window", "status", "snapshot"]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apart, CLOCKS, clocksOf, nextClock, readings, ServerClock, timeIn, toNext, zoneText, type ClockShown } from './clock';
+import { apart, CLOCKS, errText, hostText, refsText, clocksOf, nextClock, readings, ServerClock, timeIn, toNext, zoneText, type ClockShown } from './clock';
 
 const T = Date.UTC(2026, 11, 12, 23, 30, 5, 250);
 
@@ -58,5 +58,26 @@ describe('the top bar’s clock', () => {
     expect(toNext(1250, 500)).toBe(252);
     expect(toNext(1250, -500)).toBe(252);
     expect(toNext(2000, 0)).toBe(1002);
+  });
+});
+
+describe('the server computer’s clock', () => {
+  it('errors in µs below a millisecond, else ms', () => {
+    expect(errText(0.002)).toBe('±2 µs');
+    expect(errText(0.0001)).toBe('±1 µs');
+    expect(errText(0.603)).toBe('±603 µs');
+    expect(errText(1.5)).toBe('±1.5 ms');
+    expect(errText(12.4)).toBe('±12 ms');
+  });
+  it('says what the kernel says, warning when it isn’t synchronised or is far out', () => {
+    expect(hostText(undefined, undefined)).toEqual(['Server’s clock: its computer doesn’t say whether it’s synchronised', false]);
+    expect(hostText(false, undefined)[1]).toBe(true);
+    expect(hostText(true, undefined)).toEqual(['Server’s clock: synchronised', false]);
+    expect(hostText(true, 0.603)).toEqual(['Server’s clock: synchronised, ±603 µs (its computer’s estimate)', false]);
+    expect(hostText(true, 250)[1]).toBe(true);
+  });
+  it('names the references timing the samples', () => {
+    expect(refsText(['window', 'status'])).toBe('samples timed by stream frames, Tx status');
+    expect(refsText([])).toBe('samples not timed (no references from the radio)');
   });
 });

@@ -1,7 +1,10 @@
 // A decoder's audio cut into its periods on UTC (FT8 15 s, FT4 7.5 s): each sample placed by its time, so a period
 // starts exactly on its boundary. Times come from the audio's stamps (the server's clock: when the sample was at
-// the antenna); between stamps the samples are counted (a stamp within 50 ms of the count is noise, not a jump, so
-// no sample is dropped or repeated); with no stamps, the browser's clock at arrival.
+// the antenna); between stamps the samples are counted, so none is dropped or repeated within a period. The count
+// runs at the radio's clock and the stamps at the server's, which drift apart by their ppm: at each period boundary
+// the stamps are taken again if the count is more than ANCHOR_MS from them (what moves there is past the decode
+// point, never decoded). A stamp more than 50 ms from the count is a jump, taken at once. With no stamps, the
+// browser's clock at arrival.
 //
 // A period goes to the decoder when its decode point's sample is in, not at its end: WSJT-X decodes FT8 at half-symbol
 // step 50 (50 × 3456 samples, 14.4 s) and FT4 at 21 (6.05 s), so a reply is ready before the next period starts.
@@ -15,6 +18,9 @@ export interface Period {
   /** How much of it came, to the decode point (0–1). */
   fill: number;
 }
+
+/** How far the count may be from the stamps at a period boundary before they're taken again (3 samples at 12 kHz). */
+export const ANCHOR_MS = 0.25;
 
 /** What a period needs to be worth decoding. */
 export const MIN_FILL = 0.5;
@@ -56,7 +62,11 @@ export class Cutter {
     let t0: number;
     if (Number.isFinite(utcMs)) {
       this.stamped = true;
-      t0 = !Number.isFinite(this.next) || discontinuity || Math.abs(utcMs - this.next) > 50 ? utcMs : this.next;
+      const apart = Math.abs(utcMs - this.next);
+      const jump = !Number.isFinite(this.next) || discontinuity || apart > 50;
+      // (a boundary in this block: the stamps again, if the count has drifted from them)
+      const boundary = Math.floor(this.next / this.periodMs) !== Math.floor((this.next + dur) / this.periodMs);
+      t0 = jump || (boundary && apart > ANCHOR_MS) ? utcMs : this.next;
     } else {
       this.stamped = false;
       const arrived = nowMs - dur;

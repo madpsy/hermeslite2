@@ -134,6 +134,15 @@ pub fn mantissa_code(bits: u8) -> Option<u8> {
 }
 
 impl DdcCfg {
+    /// How long the DDC's filters hold a signal (ADC ticks): a sample dated by its marker (the release tick + 2R·n)
+    /// was at the antenna this long before. Measured on the gateware's own CIC and FIR code in a simulator, a pulse
+    /// through ko_s1, ko_cic_engine, the scaler and ko_fir: 975·r2 + 53 ticks for every r2 from 1 to 20, to the
+    /// tick (both filters are linear phase, so it's the same at every frequency): 13.4 µs at 768 kHz, 255 µs at
+    /// r2 = 20. (Within a few ticks of the release: the mixer's and the ADC's own pipelines are left out.)
+    pub fn delay_ticks(&self) -> u64 {
+        975 * u64::from(self.r2) + 53
+    }
+
     pub fn rate(&self) -> f64 {
         768e3 / self.r2 as f64
     }
@@ -212,6 +221,14 @@ mod tests {
         // R = 1000 needs bit 9, which lives in cfg bit 24.
         let c = DdcCfg { r2: 20, bits: 16, enable: true };
         assert_eq!(c.word() & (1 << 24), 1 << 24);
+    }
+
+    #[test]
+    fn the_ddc_delay_is_the_simulated_one() {
+        // (Icarus Verilog on ko_s1 + ko_cic_engine + the scaler + ko_fir: a Gaussian's centroid, out against in)
+        for (r2, ticks) in [(1, 1028), (2, 2003), (4, 3953), (5, 4928), (8, 7853), (10, 9803), (16, 15653), (20, 19553)] {
+            assert_eq!(DdcCfg { r2, bits: 16, enable: true }.delay_ticks(), ticks, "r2 {r2}");
+        }
     }
 
     #[test]

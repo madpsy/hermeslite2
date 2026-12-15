@@ -2,7 +2,7 @@
 // all three are told.
 
 import { useEffect, useState } from 'react';
-import { apart, clocksOf, nextClock, readings, serverClock, toNext } from '../engine/clock';
+import { apart, clocksOf, hostText, nextClock, readings, serverClock, toNext } from '../engine/clock';
 import { useStore } from '../store';
 
 export { serverClock };
@@ -24,8 +24,11 @@ export function TopClock() {
   const all = readings(now, serverClock.offset(), zone);
   const on = clocksOf(shown).map((w) => all.find((r) => r.which === w)!);
   const off = apart(serverClock.offset());
+  // (the server computer's clock, as its kernel reports it: with the radio's status)
+  const st = useStore((s) => s.status);
+  const [host, hostWarn] = st ? hostText(st.hostSynced, st.hostErrorMs) : ['', false];
   return (
-    <div className="clock">
+    <div className={`clock ${hostWarn ? 'unsynced' : ''}`}>
       <button className={on.length > 1 ? 'two' : ''} aria-label={`Clock: ${on.map((r) => r.name).join(' and ')}. Click for the next`} onClick={() => set({ clock: nextClock(shown) })}>
         {on.map((r) => (
           <span key={r.which}>
@@ -43,6 +46,7 @@ export function TopClock() {
           </div>
         ))}
         {off && <p className="warn-text">{off}</p>}
+        {host && <p className={hostWarn ? 'warn-text' : ''}>{host}</p>}
         <p>Click to change what’s shown: one, or two together</p>
       </div>
     </div>

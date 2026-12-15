@@ -40,6 +40,27 @@ export class ServerClock {
   }
 }
 
+/** An error as the tooltips give it: "±20 µs", "±0.6 ms", "±12 ms". */
+export function errText(ms: number): string {
+  if (ms < 1) return `±${Math.max(1, Math.round(ms * 1000))} µs`;
+  return `±${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
+}
+
+/** The server computer's clock as its kernel reports it (absent: not known, as on Windows): the clock's line about
+ *  it, and whether it's a warning (not synchronised, or out by more than 100 ms: FT8 starts to suffer). */
+export function hostText(synced: boolean | undefined, errorMs: number | undefined): [string, boolean] {
+  if (synced === undefined) return ['Server’s clock: its computer doesn’t say whether it’s synchronised', false];
+  if (!synced) return ['Server’s clock: not synchronised: UTC, and the timing of FT8 and the other modes, may be off', true];
+  if (errorMs === undefined) return ['Server’s clock: synchronised', false];
+  return [`Server’s clock: synchronised, ${errText(errorMs)} (its computer’s estimate)`, errorMs > 100];
+}
+
+/** What places the radio's samples in time, for the status bar: the references seen lately. */
+export function refsText(refs: string[]): string {
+  const names: Record<string, string> = { window: 'stream frames', status: 'Tx status', snapshot: 'snapshots' };
+  return refs.length ? `samples timed by ${refs.map((r) => names[r] ?? r).join(', ')}` : 'samples not timed (no references from the radio)';
+}
+
 /** The server's clock, as the pings on /ws/rx tell it. */
 export const serverClock = new ServerClock();
 

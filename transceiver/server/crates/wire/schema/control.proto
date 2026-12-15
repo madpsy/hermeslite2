@@ -844,6 +844,14 @@ message RadioStatus {
   uint32 rx_oc = 16;
   double rx_pass_lo_hz = 17;
   double rx_pass_hi_hz = 18;
+  // What places the radio's samples in time (receive audio's UTC stamps): the pairings of its ticks with datagram
+  // arrivals seen in the last 2 s, "window" (stream frames), "status" (the TX status), "snapshot"; none: the stamps
+  // are off.
+  repeated string time_refs = 19;
+  // This computer's clock, as its kernel reports it: synchronised (absent: not known, as on Windows), and its
+  // estimated error in milliseconds (absent: not known).
+  optional bool host_synced = 20;
+  optional double host_error_ms = 21;
 }
 
 enum GainMode {

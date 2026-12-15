@@ -95,6 +95,8 @@ body {
 .clock:hover .clock-tip, .clock > button:focus-visible + .clock-tip { display: grid; grid-template-columns: repeat(4, auto); column-gap: 14px; }
 .clock-tip > div { display: contents; }
 .clock-tip b { font: 500 13px/20px var(--mono); font-variant-numeric: tabular-nums; color: var(--text-1); }
+/* The server's clock not synchronised: the time in amber. */
+.clock.unsynced > button span { color: var(--warn, #ffb020); }
 .clock-tip > div.on > span:first-child { color: var(--accent); }
 .clock-tip p { grid-column: 1 / -1; margin: 4px 0 0; font-size: 11px; line-height: 16px; color: var(--text-3); }
 .clock-tip p.warn-text { color: var(--warn); }

@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { signOut, switchSession } from './SignIn';
+import { refsText } from '../engine/clock';
 import { fmtMs } from '../engine/latency';
 import { useStore } from '../store';
 import { GainControl, OverloadLamp } from './Gain';
@@ -80,7 +81,7 @@ export function StatusBar() {
       <span className="grow" />
       {s && s.clock && (
         <Item label="Clock" warn={s.clock.includes('retrying')}>
-          <span title={`ADC clock: ${s.clock}${s.clockPpm !== undefined ? ` (${s.clockPpm >= 0 ? '+' : ''}${s.clockPpm.toFixed(1)} ppm against the server's clock)` : ''}; CL2 output ${s.clockOut}`}>
+          <span title={`ADC clock: ${s.clock}${s.clockPpm !== undefined ? ` (${s.clockPpm >= 0 ? '+' : ''}${s.clockPpm.toFixed(1)} ppm against the server's clock)` : ''}; CL2 output ${s.clockOut}; ${refsText(s.timeRefs)}`}>
             {s.clock.startsWith('crystal') ? (s.clock.includes('retrying') ? 'crystal (ref. failed)' : 'crystal') : s.clock.replace(' on CL1', '')}
             {s.clockOut && s.clockOut !== 'off' ? ` · CL2 ${s.clockOut}` : ''}
           </span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Cutter, hhmmss, type Period } from './periods';
+import { ANCHOR_MS, Cutter, hhmmss, type Period } from './periods';
 
 const RATE = 12000;
 const T0 = Date.UTC(2026, 11, 10, 13, 30, 0);
@@ -19,8 +19,9 @@ describe('periods', () => {
   it('starts each period exactly on its boundary, by the stamps, through their jitter', () => {
     const got: Period[] = [];
     const c = new Cutter(15000, RATE, (p) => got.push(p));
-    // starts 4.3 s into a period; later stamps wobble ±3 ms (noise: the samples are counted through it)
-    feed(c, 4.3, 41, (ms, b) => (b === 0 ? ms : ms + ((b * 37) % 7) - 3));
+    // starts 4.3 s into a period; later stamps wobble ±0.15 ms (the server's: tens of µs; the samples are counted
+    // through it)
+    feed(c, 4.3, 41, (ms, b) => (b === 0 ? ms : ms + (((b * 37) % 7) - 3) * 0.05));
     expect(got.map((p) => p.startMs - T0)).toEqual([0, 15000, 30000]);
     expect(got[0]!.fill).toBeCloseTo((15 - 4.3) / 15, 2);
     // every sample where it belongs: sample k at (k / RATE) s from T0
@@ -28,6 +29,26 @@ describe('periods', () => {
     for (const i of [0, 1, 12345, 179999]) expect(p.samples[i]).toBe(15 * RATE + i);
     expect(c.stamped).toBe(true);
     expect(hhmmss(got[1]!.startMs)).toBe(133015);
+  });
+
+  it('follows the stamps when the count drifts from them (the radio clock 20 ppm off the server’s)', () => {
+    // 20 ppm: 0.3 ms a period, 6 ms over 20 periods; the old 50 ms tolerance let it run 40 minutes before a resync
+    const got: Period[] = [];
+    const c = new Cutter(15000, RATE, (p) => got.push(p));
+    const per = RATE / 50;
+    const ppm = 20e-6;
+    for (let b = 0; b < 50 * 300; b++) {
+      const k0 = b * per;
+      const ms = T0 + 13000 + ((k0 * 1000) / RATE) * (1 + ppm);
+      c.push(Float32Array.from({ length: per }, (_, i) => k0 + i), ms, false, ms);
+    }
+    expect(got.length).toBe(19);
+    for (const p of got) {
+      // the sample at the period's start was taken this far from it (ms): within the anchor and one period's drift
+      const k = p.samples[0]!;
+      const at = 13000 + ((k * 1000) / RATE) * (1 + ppm);
+      expect(Math.abs(at - (p.startMs - T0))).toBeLessThan(ANCHOR_MS + 0.35);
+    }
   });
 
   it('skips a period that is mostly missing, and resyncs on a jump', () => {

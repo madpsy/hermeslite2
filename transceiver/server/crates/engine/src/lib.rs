@@ -287,6 +287,11 @@ impl Engine {
         Some(if at <= now { sys - now.duration_since(at).as_nanos() as i64 } else { sys + at.duration_since(now).as_nanos() as i64 })
     }
 
+    /// What places the radio's ticks in time lately, and the radio's clock as measured against this one.
+    pub fn tick_info(&self) -> clock::TickInfo {
+        self.ticks.lock().info()
+    }
+
     /// A new id for a view or a receiver: 1–65535 (what binary frames carry), never one in use here.
     pub fn new_id(&self, counter: &std::sync::atomic::AtomicU32) -> u32 {
         let ids = self.ids.lock();
@@ -410,6 +415,9 @@ struct Dsp {
     ticks: Arc<Mutex<clock::Ticks>>,
     /// When the last DDC samples came (the snapshots alone don't show the DDCs are running).
     last_iq: Instant,
+    /// When the datagram being decoded arrived (the kernel's time of it, on this clock): what places the radio's
+    /// ticks in time.
+    arrived: Instant,
 }
 
 impl Dsp {
@@ -422,6 +430,16 @@ impl Dsp {
 }
 
 /// Now, ms since the Unix epoch.
+/// A time by the system clock (a datagram's arrival) as an instant on the monotonic clock the ticks are placed on.
+fn on_this_clock(at: std::time::SystemTime) -> Instant {
+    let (now, sys) = (Instant::now(), std::time::SystemTime::now());
+    match sys.duration_since(at) {
+        Ok(ago) => now.checked_sub(ago).unwrap_or(now),
+        // (stamped "after now": the clocks a hair apart; now is as close as can be had)
+        Err(_) => now,
+    }
+}
+
 fn utc_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -429,13 +447,16 @@ fn utc_ms() -> i64 {
 impl Sink for Dsp {
     fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32]) {
         self.last_iq = Instant::now();
-        self.windows.iq(epoch, first, data, &mut self.views, &mut self.rxs, &mut self.skim);
+        // (dated at the antenna: the DDC's filters' delay taken off the marker's tick)
+        let epoch = Epoch { tick: epoch.tick.saturating_sub(epoch.cfg.delay_ticks()), ..*epoch };
+        self.windows.iq(&epoch, first, data, &mut self.views, &mut self.rxs, &mut self.skim);
     }
     fn snapshot(&mut self, s: Snapshot) {
         self.snap.power(&s.samples[..], &mut self.snap_power);
         self.views.add_snapshot(&self.snap_power, s.tick);
         self.last_snapshot_tick = s.tick;
-        self.ticks.lock().add(Instant::now(), s.tick);
+        // (complete once its last chunk is in, which can't have left before SNAP_LAST ticks after its first sample)
+        self.ticks.lock().add_from(self.arrived, s.tick + clock::SNAP_LAST, clock::Source::Snapshot);
         self.snapshots += 1;
         self.recycle = Some(s.samples);
     }
@@ -446,6 +467,8 @@ impl Sink for Dsp {
             && window != w0
         {
             self.block.windows += window.wrapping_sub(w0).min(1000);
+            // (the radio latched window w at tick w * 2^16 exactly: this datagram left after it)
+            self.ticks.lock().add_from(self.arrived, u64::from(window) << 16, clock::Source::Window);
         }
         self.last_window = Some(window);
         self.peak = self.peak.max(peak);
@@ -504,8 +527,9 @@ fn rx_loop(
         last_window: None,
         block: agc::Block::default(),
         recycle: None,
-        ticks,
+        ticks: ticks.clone(),
         last_iq: Instant::now(),
+        arrived: Instant::now(),
     };
     d.rxs.level_db = receivers::LEVEL_DBM_REF + opts.level_trim_db;
     d.views.level_trim_db = opts.level_trim_db;
@@ -679,14 +703,19 @@ fn rx_loop(
             bytes = 0;
             next_status = now + Duration::from_secs(1);
         }
-        match stream.recv(Duration::from_millis(5)) {
-            Ok(Some(Packet::Status(p))) => {
+        match stream.recv_at(Duration::from_millis(5)) {
+            Ok(Some((Packet::Status(p), at))) => {
                 if let Some(h) = hl2::hls1::Hls1::parse(p) {
+                    // (its tick was read as the datagram was made, then it went at once)
+                    if h.tick_now != 0 {
+                        ticks.lock().add_from(on_this_clock(at), h.tick_now, clock::Source::Status);
+                    }
                     let _ = hls.send(h);
                 }
             }
-            Ok(Some(Packet::Stream(p))) => {
+            Ok(Some((Packet::Stream(p), at))) => {
                 bytes += p.len() as u64 + 28;
+                d.arrived = on_this_clock(at);
                 dec.datagram(p, &mut d);
                 if let Some(b) = d.recycle.take() {
                     dec.recycle(b);
@@ -771,6 +800,7 @@ mod bench {
             recycle: None,
             ticks: Default::default(),
             last_iq: Instant::now(),
+            arrived: Instant::now(),
         };
         d.rxs.level_db = receivers::LEVEL_DBM_REF;
         let notify = Arc::new(Notify::new());
@@ -851,5 +881,132 @@ mod bench {
             pct(t_emit)
         );
         assert_eq!(frames, specs.len() * 50 * secs, "every receiver's audio, every 20 ms");
+    }
+}
+
+/// Receive audio's stamps against the samples: a burst at a known ADC tick, through a DDC window and a receiver,
+/// comes out stamped at that tick. The I/Q here stands for the DDC's output, so the burst was at the antenna the
+/// DDC's delay before it.
+#[cfg(test)]
+mod timing {
+    use super::*;
+    use dsp::demod::{AgcSpeed, Mode};
+    use hl2::proto::DdcCfg;
+
+    fn dsp() -> Dsp {
+        let (wtx, _wrx) = unbounded::<Write>();
+        // (the sender is dropped: the windows' register writes go nowhere, as in a test they should)
+        Dsp {
+            snap: dsp::snapshot::SnapshotSpectrum::new(),
+            snap_power: vec![0.0; dsp::snapshot::BINS],
+            views: views::Views::default(),
+            rxs: receivers::Receivers::default(),
+            windows: windows::Windows::new(wtx, 0.0),
+            skim: skim::Skimmer::default(),
+            last_snapshot_tick: 0,
+            snapshots: 0,
+            peak: 0,
+            clips: 0,
+            clips_total: 0,
+            last_clip_total: None,
+            last_window: None,
+            block: agc::Block::default(),
+            recycle: None,
+            ticks: Default::default(),
+            last_iq: Instant::now(),
+            arrived: Instant::now(),
+        }
+    }
+
+    /// Where a burst centred on `at_tick` comes out of a receiver, by the stamps: the energy's centroid, in ticks.
+    fn heard_at(mode: Mode, rate: u32, at_tick: u64, marker_tick: u64) -> f64 {
+        dsp::flush_denormals();
+        let mut d = dsp();
+        d.rxs.level_db = receivers::LEVEL_DBM_REF;
+        let notify = Arc::new(Notify::new());
+        let freq = 14.074e6;
+        let (low_hz, high_hz) = mode.default_passband();
+        let spec = ReceiverSpec {
+            freq_hz: freq,
+            mode,
+            low_hz,
+            high_hz,
+            cw_pitch_hz: 600.0,
+            agc: AgcSpeed::Off,
+            agc_tuning: Default::default(),
+            eq_on: false,
+            eq_graphic: false,
+            eq: vec![],
+            gain_db: 0.0,
+            rate,
+            nr: None,
+            raw: false,
+            squelch: None,
+            squelch_hang_s: 0.5,
+            nb: None,
+            notches: vec![],
+            anf: false,
+            apf: None,
+            sam_sideband: 0,
+            binaural: false,
+            ctcss_hz: 0.0,
+            cw_decode: false,
+        };
+        let sink = AudioSink::new(notify);
+        d.rxs.set(1, spec, sink.clone());
+        d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
+        let w = d.windows.info().into_iter().find(|w| w.receivers.contains(&1)).expect("a window for the receiver");
+        d.windows.marker(w.index, &mut d.views);
+        let e = Epoch { ddc: w.index, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: marker_tick };
+        // the burst: at the passband's middle (CW: the receiver's frequency, heard at the pitch), a Gaussian 2 ms wide
+        let off = if matches!(mode, Mode::Cwu | Mode::Cwl) { 0.0 } else { (low_hz + high_hz) / 2.0 };
+        let f = freq + off - w.center_hz;
+        let (fs, centre, sigma) = (windows::RATE, at_tick as f64 / 100.0, 1536.0);
+        let n = 2 * 768_000usize;
+        let data: Vec<Complex32> = (0..n)
+            .map(|k| {
+                let a = (-0.5 * ((k as f64 - centre) / sigma).powi(2)).exp() * 1e-2;
+                Complex32::from_polar(a as f32, (std::f64::consts::TAU * f * k as f64 / fs) as f32)
+            })
+            .collect();
+        for (j, c) in data.chunks(630).enumerate() {
+            d.iq(&e, (j * 630) as u64, c);
+        }
+        // the frames: each sample at its stamp's tick, its energy weighed
+        let (mut sum, mut wsum) = (0.0f64, 0.0f64);
+        for fr in sink.frames.lock().drain(..) {
+            let per = 76_800_000.0 / fr.rate as f64;
+            let ch = fr.channels as usize;
+            for (j, s) in fr.samples.chunks(ch).enumerate() {
+                let e2: f64 = s.iter().map(|&v| v as f64 * v as f64).sum();
+                let t = fr.tick as f64 + j as f64 * per;
+                sum += t * e2;
+                wsum += e2;
+            }
+        }
+        assert!(wsum > 0.0, "{mode:?}: nothing heard");
+        sum / wsum
+    }
+
+    /// The DDC's delay at r2 = 1 (the windows here).
+    const DDC: u64 = 975 + 53;
+
+    #[test]
+    fn a_burst_comes_out_stamped_at_its_tick() {
+        let at: u64 = 1_200_000 * 100 / 768 * 768 / 100 * 100; // (1.2 s in, on a sample)
+        let mut worst = (0.0f64, String::new());
+        for rate in [48_000u32, 12_000] {
+            for mode in [Mode::Usb, Mode::Lsb, Mode::Cwu, Mode::Cwl, Mode::Iq] {
+                let err_us = (heard_at(mode, rate, at, 0) - (at - DDC) as f64) / 76.8;
+                eprintln!("{mode:?} at {rate}: {err_us:+.1} µs");
+                if err_us.abs() > worst.0.abs() {
+                    worst = (err_us, format!("{mode:?} at {rate}"));
+                }
+            }
+        }
+        assert!(worst.0.abs() < 25.0, "{}: {:+.1} µs", worst.1, worst.0);
+        // (the measure sees an error: the same samples under a marker 1 ms later come out 1 ms later)
+        let moved = (heard_at(Mode::Usb, 12_000, at, 76_800) - (at - DDC) as f64) / 76.8;
+        assert!((moved - 1000.0).abs() < 1.0, "{moved:+.1} µs");
     }
 }

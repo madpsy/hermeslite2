@@ -98,6 +98,7 @@ fn view_state(id: u32, v: &View) -> S {
 
 fn radio_status(radio_id: u32, engine: &Engine, receive_only: bool) -> S {
     let s = engine.status();
+    let host = crate::hostclock::read();
     let (rx_oc, (lo, hi)) = {
         let t = engine.tx.status.lock();
         (t.rx_oc, t.rx_pass)
@@ -121,6 +122,9 @@ fn radio_status(radio_id: u32, engine: &Engine, receive_only: bool) -> S {
         rx_oc: rx_oc as u32,
         rx_pass_lo_hz: lo,
         rx_pass_hi_hz: if hi.is_finite() { hi } else { 0.0 },
+        time_refs: engine.tick_info().sources.iter().map(|s| s.to_string()).collect(),
+        host_synced: host.synced,
+        host_error_ms: host.error_ms,
     })
 }
 

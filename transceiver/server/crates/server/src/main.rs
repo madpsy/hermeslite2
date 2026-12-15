@@ -9,6 +9,7 @@ mod scp;
 mod upload;
 mod qrz;
 mod hearing;
+mod hostclock;
 mod spots;
 mod sweep;
 mod tci;
