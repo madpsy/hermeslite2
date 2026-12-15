@@ -6,11 +6,12 @@ import type { TxHistoryPage, TxOver, TxStatus } from '../wire/gen/control_pb';
 import * as L from '../engine/txlog';
 import { useTxLog } from '../engine/txlog';
 import { swrText } from '../engine/swr';
+import { antenna } from '../engine/amp';
 import { SpectrumChart, StepCharts } from './TxCharts';
 
 const PANEL_ROWS = ['Power', 'VSWR'];
 
-function Tile({ label, value, unit, tone, title }: { label: string; value: string; unit?: string; tone?: 'warn' | 'bad'; title?: string }) {
+function Tile({ label, value, unit, tone, title, sub }: { label: string; value: string; unit?: string; tone?: 'warn' | 'bad'; title?: string; sub?: string }) {
   return (
     <div className={`txl-tile ${tone ?? ''}`} title={title}>
       <span>{label}</span>
@@ -18,6 +19,7 @@ function Tile({ label, value, unit, tone, title }: { label: string; value: strin
         {value}
         {unit && <small>{unit}</small>}
       </b>
+      {sub && <i>{sub}</i>}
     </div>
   );
 }
@@ -70,6 +72,8 @@ export function TxSummary({ st, keyed }: { st: TxStatus | null; keyed: boolean }
     };
   }, [connected, page, version]);
   const spec = useMemo(() => (st?.sentSpectrum?.length ? L.spectrumDb(st.sentSpectrum) : null), [st?.sentSpectrum]);
+  // (the power and SWR at the antenna: an amplifier's while it transmits, as the over's log has them)
+  const ant = antenna(st);
   const pages = list ? Math.max(1, Math.ceil(list.total / L.RECENT)) : 1;
 
   return (
@@ -80,8 +84,14 @@ export function TxSummary({ st, keyed }: { st: TxStatus | null; keyed: boolean }
             <span className="txl-dot" /> On the air <span className="dim">{st.keyedS.toFixed(1)} s</span>
           </div>
           <div className="txl-tiles">
-            <Tile label="Forward" value={num(st.fwdW, 2)} unit="W" />
-            <Tile label="VSWR" value={st.swr !== undefined ? swrText(st.swr) : '—'} tone={st.swr !== undefined ? swrTone(st.swr) : undefined} />
+            <Tile
+              label="Forward"
+              value={num(ant.fwd, ant.fwd < 10 ? 2 : 0)}
+              unit="W"
+              sub={ant.amp ? `HL2 ${num(st.fwdW, 2)} W` : undefined}
+              title={ant.amp ? `At the ${ant.amp}'s output; the HL2's own, driving it, under` : "The HL2's output"}
+            />
+            <Tile label="VSWR" value={ant.swr !== undefined ? swrText(ant.swr) : '—'} tone={ant.swr !== undefined ? swrTone(ant.swr) : undefined} title={ant.amp ? `At the ${ant.amp}'s output` : undefined} />
             <Tile label="ALC" value={dbOrNone(st.alcDb)} unit={st.alcDb < -0.05 ? 'dB' : undefined} />
             <Tile label="Output" value={num(st.outDbfs, 1)} unit="dBFS" />
           </div>

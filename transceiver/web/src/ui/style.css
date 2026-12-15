@@ -1870,6 +1870,7 @@ canvas.sstv-canvas { width: 100%; height: 100%; object-fit: contain; }
 .txl-tile span { font: 400 10px/13px var(--sans); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .txl-tile b { font: 500 15px/19px var(--mono); color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .txl-tile b small, .txh-kpis b small { font: 400 10px/1 var(--sans); color: var(--text-3); margin-left: 3px; }
+.txl-tile i { font: 400 10px/12px var(--mono); font-style: normal; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .txl-tile.warn { border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
 .txl-tile.warn b { color: var(--warn); }
 .txl-tile.bad { border-color: color-mix(in srgb, var(--tx) 60%, transparent); }
