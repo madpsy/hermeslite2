@@ -91,6 +91,15 @@ pub fn reported_band(n: u8) -> u16 {
     }
 }
 
+/// The bands a band message's edges (kHz) fall in: 7000–7300 is 40 m; 0 for none (no edges, or off the bands).
+pub fn edges_band(lo_khz: u16, hi_khz: u16) -> u16 {
+    if lo_khz == 0 || hi_khz < lo_khz {
+        return 0;
+    }
+    let mid = (lo_khz as f64 + hi_khz as f64) / 2.0 * 1e3;
+    super::band_of(mid).map_or(0, |b| 1 << b)
+}
+
 /// Its band command's number for a band (`HAM` index; ACOM Director's segments 1–11, 60 m apart from 40 m). Seen on a
 /// 700S: command 6 put it on 20 m, reported as 5, edges 14000–14350 kHz, within 0.2 s.
 pub fn band_cmd(b: usize) -> Option<u8> {
@@ -297,6 +306,9 @@ pub struct Acom {
     /// The band byte last logged when it gave no band, and whether a short status was logged.
     raw_said: Option<u8>,
     short_said: bool,
+    /// The band its band message's edges give, and the band its status last gave (0: none).
+    edge_band: u16,
+    status_band: u16,
     probe: bool,
     hello_at: Instant,
     last_rx: Option<Instant>,
@@ -312,6 +324,8 @@ impl Acom {
             detected: false,
             raw_said: None,
             short_said: false,
+            edge_band: 0,
+            status_band: 0,
             probe: false,
             hello_at: now,
             last_rx: None,
@@ -407,7 +421,13 @@ impl Driver for Acom {
                     self.st.fault_code = fault.map_or(String::new(), |c| c.to_string());
                     self.st.fault_detail = if fault.is_some() && param != 0xFFFF { format!("parameter {param}") } else { String::new() };
                     if f.len() >= 71 {
-                        let band = reported_band(f[69] & 0x0F);
+                        // (none in it: the band its band message gives, which a 700S kept sending, 7000–7300 kHz, while
+                        // its status gave none after a mid-over clock failure)
+                        let band = match reported_band(f[69] & 0x0F) {
+                            0 => self.edge_band,
+                            b => b,
+                        };
+                        self.status_band = reported_band(f[69] & 0x0F);
                         // (what it sent, when it gives no band: seen on a 700S after a mid-over clock failure, its
                         // display still on the band, a band command not taken)
                         if band == 0 && (self.st.band != 0 || self.raw_said != Some(f[69])) {
@@ -426,6 +446,10 @@ impl Driver for Acom {
                 MSG_BAND if f.len() >= 13 => {
                     self.st.band_lo_khz = u16le(&f, 8);
                     self.st.band_hi_khz = u16le(&f, 10);
+                    self.edge_band = edges_band(self.st.band_lo_khz, self.st.band_hi_khz);
+                    if self.status_band == 0 && self.st.link == Link::Up {
+                        self.st.band = self.edge_band;
+                    }
                 }
                 _ => {}
             }
@@ -697,6 +721,33 @@ mod tests {
         assert!(s.st().note.is_empty());
         // 60 m: the same setting covers it (it reports 60/40 m as one)
         assert!(s.tick(ms(3700), tx(5.357e6)).is_empty() && s.tick(ms(4100), tx(5.357e6)).is_empty());
+    }
+
+    fn band_msg(lo: u16, hi: u16) -> Vec<u8> {
+        let mut p = vec![0u8; 0x15 - 4];
+        p[5..7].copy_from_slice(&lo.to_le_bytes()); // 8
+        p[7..9].copy_from_slice(&hi.to_le_bytes()); // 10
+        frame(MSG_BAND, &p)
+    }
+
+    #[test]
+    fn no_band_in_its_status_its_band_message_gives_it() {
+        // (as a 700S sent after a mid-over clock failure: status band 0, band message 7000–7300 kHz again and again)
+        let t0 = Instant::now();
+        let mut a = up(t0);
+        assert_eq!(hex(&band_msg(7000, 7300)), "55 27 15 00 00 00 00 00 58 1B 84 1C 00 00 00 00 00 00 00 00 5C");
+        a.on_bytes(&status(MODE_OPERATE, 0, 0xFF), t0);
+        assert_eq!(a.st.band, 0);
+        a.on_bytes(&band_msg(7000, 7300), t0);
+        assert_eq!(a.st.band, 1 << 3, "40 m");
+        a.on_bytes(&status(MODE_OPERATE, 0, 0xFF), t0);
+        assert_eq!(a.st.band, 1 << 3, "kept");
+        // its status giving a band again: that one
+        a.on_bytes(&status(MODE_OPERATE, 5, 0xFF), t0);
+        assert_eq!(a.st.band, 1 << 5);
+        a.on_bytes(&band_msg(7000, 7300), t0);
+        assert_eq!(a.st.band, 1 << 5, "the status's own first");
+        assert_eq!((edges_band(14000, 14350), edges_band(0, 0), edges_band(19000, 19100)), (1 << 5, 0, 0));
     }
 
     #[test]
