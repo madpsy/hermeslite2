@@ -1,9 +1,10 @@
-// The analog meter style of the transmit meters: a cross-needle power/SWR meter. The needles move by CSS transitions
-// (a meter movement's ballistics); the faces are drawn once from engine/analog.ts.
+// The analog meter style of the transmit meters: a cross-needle power/SWR meter. The needles move as a meter
+// movement's would (Needle.tsx); the faces are drawn once from engine/analog.ts.
 
 import { useMemo } from 'react';
 import * as A from '../engine/analog';
 import { niceStep } from '../engine/meters';
+import { Needle } from './Needle';
 
 const pts = (p: A.Pt[]) => p.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' ');
 
@@ -84,12 +85,8 @@ export function CrossNeedle({ fwd, rev, full, ticks, keyed }: { fwd: number; rev
   return (
     <svg className={`am am-cn ${keyed ? 'live' : ''}`} viewBox={`0 0 ${A.CN.W} ${A.CN.H}`} aria-hidden>
       {face}
-      <g className="am-needle" style={{ transform: `rotate(${-A.fwdAngle(ff)}deg)`, transformOrigin: `${A.leftPivot.x}px ${A.leftPivot.y}px` }}>
-        <line x1={A.leftPivot.x} y1={A.leftPivot.y} x2={A.leftPivot.x + len} y2={A.leftPivot.y} />
-      </g>
-      <g className="am-needle rev" style={{ transform: `rotate(${-A.revAngle(fr)}deg)`, transformOrigin: `${A.rightPivot.x}px ${A.rightPivot.y}px` }}>
-        <line x1={A.rightPivot.x} y1={A.rightPivot.y} x2={A.rightPivot.x + len} y2={A.rightPivot.y} />
-      </g>
+      <Needle className="am-needle" cx={A.leftPivot.x} cy={A.leftPivot.y} deg={A.fwdAngle(ff)} r0={0} r1={len} ms={140} />
+      <Needle className="am-needle rev" cx={A.rightPivot.x} cy={A.rightPivot.y} deg={A.revAngle(fr)} r0={0} r1={len} ms={140} />
     </svg>
   );
 }

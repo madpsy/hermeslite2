@@ -14,6 +14,7 @@ import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import { useStore } from '../store';
 import { inLine } from '../engine/amp';
+import { Needle } from './Needle';
 import type { TxStatus } from '../wire/gen/control_pb';
 
 const pts = (p: A.Pt[]) => p.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' ');
@@ -173,11 +174,8 @@ export function MeterView({
   const peak = hold.update(frac, performance.now());
   const level = keyed ? S.levelOf(tx) : '';
   const s = cal.sUnits(v, hz);
-  const rot = (f: number) => ({ transform: `rotate(${90 - S.angle(f)}deg)`, transformOrigin: `${S.pivot.x}px ${S.pivot.y}px` });
   const needle = (cls: string, f: number, len = S.MF.R + 12) => (
-    <g className={cls} style={rot(f)}>
-      <line x1={S.pivot.x} y1={S.pivot.y - S.MF.D - 4} x2={S.pivot.x} y2={S.pivot.y - len} />
-    </g>
+    <Needle className={cls} cx={S.pivot.x} cy={S.pivot.y} deg={S.angle(f)} r0={S.MF.D + 4} r1={len} ms={cls.includes('peak') ? 60 : S.SPEED_MS[opts.speed]} />
   );
   const twin = keyed && tx.frac2 !== undefined;
   const H = S.MF.H;
@@ -193,7 +191,7 @@ export function MeterView({
         aria-valuetext={keyed ? tx.text : has ? `${s.label}, ${v.toFixed(0)} dBm` : 'no signal'}
         title={keyed ? TX_TITLES[opts.tx] : 'Signal in the selected receiver’s passband: S-units (S9 = −73 dBm on HF, −93 dBm above 30 MHz; 6 dB a unit) and dBm at the antenna'}
       >
-        <svg viewBox={`0 0 ${S.MF.W} ${H}`} style={{ ['--mp-ms' as string]: `${S.SPEED_MS[opts.speed]}ms` }} aria-hidden>
+        <svg viewBox={`0 0 ${S.MF.W} ${H}`} aria-hidden>
           <rect className="mp-bg" x={0} y={0} width={S.MF.W} height={H} />
           <Face tx={tx} keyed={keyed} />
           {opts.peak && peak > frac + 0.004 && needle('mp-needle peak', peak)}

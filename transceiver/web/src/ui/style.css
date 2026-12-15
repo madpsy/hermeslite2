@@ -963,9 +963,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .mp-zone.alarm { stroke: var(--mp-over); }
 .mp-scale-s, .mp-scale-tx { transition: opacity 200ms; }
 .mp-scale-s.off, .mp-scale-tx.off { opacity: 0.32; }
-.mp-needle { transition: transform var(--mp-ms, 160ms) linear; }
 .mp-needle line { stroke: var(--mp-needle); stroke-width: 2; stroke-linecap: round; }
-.mp-needle.peak { transition: transform 60ms linear; }
 .mp-needle.peak line { stroke: var(--mp-peak); stroke-width: 1.4; }
 .mp.keyed .mp-needle:not(.peak) line { stroke: var(--mp-over); }
 .mp-band { fill: var(--mp-band); }
@@ -995,7 +993,6 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .am-unit { fill: var(--text-3); font: 600 9px var(--sans); letter-spacing: 0.06em; }
 .am-read { fill: var(--text-1); font: 600 11px var(--mono); }
 .am-read.dim { fill: var(--text-2); font-weight: 500; font-size: 9px; }
-.am-needle { transition: transform 140ms linear; }
 .am-needle line { stroke: var(--text-1); stroke-width: 1.6; stroke-linecap: round; }
 .am-cn .am-needle.rev line { stroke: var(--accent); }
 .am-cn.live .am-needle line { stroke: var(--warn); }
