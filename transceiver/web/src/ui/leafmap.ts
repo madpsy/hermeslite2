@@ -13,6 +13,19 @@ import L from 'leaflet';
 export const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 export const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
 
+/** A map's options for no animation. */
+export const STILL = { fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false, inertia: false } as const;
+
+/** Every move of `m` at once: a view set, a pan, a flight. */
+export function still(m: L.Map): void {
+  const setView = m.setView.bind(m);
+  const panBy = m.panBy.bind(m);
+  m.setView = (c, z, o) => setView(c, z, (o as unknown) === true ? o : { ...o, animate: false });
+  m.panBy = (off, o) => panBy(off, { ...o, animate: false });
+  m.flyTo = (c, z) => m.setView(c, z ?? m.getZoom());
+  m.flyToBounds = (b, o) => m.fitBounds(b, o);
+}
+
 /** A press that moves less than this (px) is a click, not a pan. */
 const CLICK_PX = 4;
 
@@ -25,7 +38,11 @@ export function useLeaflet(box: RefObject<HTMLDivElement | null>): L.Map | null 
     const doc = el.ownerDocument;
     const win = doc.defaultView ?? window;
     const popout = doc !== document;
-    const m = L.map(el, { worldCopyJump: true, trackResize: false, attributionControl: true, zoomSnap: 0.5, dragging: !popout, boxZoom: !popout });
+    // (in a popout nothing animated: Leaflet times its animations by the main window's frames, which stop while that
+    // window is minimised or covered; a tile came in invisible and waited there for a fade that never ran, the map
+    // went blank under its markers, and a move or a zoom stopped half-way)
+    const m = L.map(el, { worldCopyJump: true, trackResize: false, attributionControl: true, zoomSnap: 0.5, dragging: !popout, boxZoom: !popout, ...(popout ? STILL : {}) });
+    if (popout) still(m);
     L.tileLayer(TILES, { maxZoom: 18, attribution: ATTRIBUTION }).addTo(m);
     // (no browser drag of a tile's image, nor text selected, by a press and a move)
     const prevent = (e: Event) => e.preventDefault();
