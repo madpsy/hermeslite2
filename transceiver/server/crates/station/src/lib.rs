@@ -97,9 +97,10 @@ pub struct RadioEntry {
     /// Calibration: frequency (ppb) and the S-meter's trim (dB).
     pub freq_ppb: f64,
     pub level_trim_db: f32,
-    /// A linear amplifier after it: on, its gain (dB).
+    /// A linear amplifier after it: on, its gain (dB), its rated output (W; 0 not given).
     pub amp_on: bool,
     pub amp_gain_db: f32,
+    pub amp_rated_w: f32,
     /// A linear amplifier with a link on a serial port (None: none).
     pub amp_link: Option<engine::amp::Config>,
     /// Its antenna, as described in its settings ("" none).
@@ -328,6 +329,7 @@ impl<E> Record<E> {
             level_trim_db: 0.0,
             amp_on: false,
             amp_gain_db: 0.0,
+            amp_rated_w: 0.0,
             amp_link: None,
             antenna: String::new(),
             filter_board: Default::default(),
@@ -426,7 +428,7 @@ impl Station {
                 let mut e = r.entry();
                 (e.clock_in, e.clock_out) = st.config.clock(&r.mac);
                 (e.freq_ppb, e.level_trim_db) = st.config.calibration(&r.mac);
-                (e.amp_on, e.amp_gain_db) = st.config.amp(&r.mac);
+                (e.amp_on, e.amp_gain_db, e.amp_rated_w) = st.config.amp(&r.mac);
                 e.amp_link = st.config.amp_link(&r.mac);
                 e.antenna = st.config.antenna(&r.mac);
                 let tx = st.config.tx_config(&r.mac);
@@ -912,16 +914,20 @@ impl Station {
         Ok(())
     }
 
-    /// A linear amplifier after the radio: on with its gain (dB, 0.1–30), or off (the gain kept). For the meters.
-    pub fn set_amp(&self, id: u32, on: bool, gain_db: f32) -> Result<(), String> {
+    /// A linear amplifier after the radio: on with its gain (dB, 0.1–30) and its max power (W, 10–2000; 0 not
+    /// given), or off (both kept). For the meters.
+    pub fn set_amp(&self, id: u32, on: bool, gain_db: f32, rated_w: f32) -> Result<(), String> {
         if !gain_db.is_finite() || !(0.0..=30.0).contains(&gain_db) || (on && gain_db < 0.1) {
             return Err("amplifier gain: 0.1 to 30 dB".into());
+        }
+        if !rated_w.is_finite() || !(rated_w == 0.0 || (10.0..=2000.0).contains(&rated_w)) {
+            return Err("amplifier max power: 10 to 2000 W".into());
         }
         let (engine, tx) = {
             let mut st = self.state.lock();
             let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
             let mac = st.records[i].mac;
-            st.config.set_amp(&mac, on, gain_db);
+            st.config.set_amp(&mac, on, gain_db, rated_w);
             (st.records[i].lease.as_ref().map(|l| l.engine.clone()), st.config.tx_config(&mac))
         };
         // (an amplifier fitted or not: how the tuner tunes)
@@ -1343,18 +1349,25 @@ mod tests {
         Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
         let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         let id = st.radios()[0].id;
-        assert_eq!((st.radios()[0].amp_on, st.radios()[0].amp_gain_db), (false, 0.0));
-        st.set_amp(id, true, 13.0).unwrap();
-        assert!(st.set_amp(id, true, 0.0).is_err());
-        assert!(st.set_amp(id, true, 31.0).is_err());
-        assert!(st.set_amp(id, true, f32::NAN).is_err());
-        assert!(st.set_amp(999, true, 10.0).is_err());
+        assert_eq!((st.radios()[0].amp_on, st.radios()[0].amp_gain_db, st.radios()[0].amp_rated_w), (false, 0.0, 0.0));
+        st.set_amp(id, true, 13.0, 0.0).unwrap();
+        assert!(st.set_amp(id, true, 0.0, 0.0).is_err());
+        assert!(st.set_amp(id, true, 31.0, 0.0).is_err());
+        assert!(st.set_amp(id, true, f32::NAN, 0.0).is_err());
+        assert!(st.set_amp(999, true, 10.0, 0.0).is_err());
+        assert!(st.set_amp(id, true, 13.0, 9.0).is_err(), "a max power under 10 W");
+        assert!(st.set_amp(id, true, 13.0, 2001.0).is_err(), "over 2000 W");
+        st.set_amp(id, true, 13.0, 2000.0).unwrap();
+        st.set_amp(id, true, 13.0, 10.0).unwrap();
+        assert!(st.set_amp(id, true, 13.0, f32::INFINITY).is_err());
         assert_eq!((st.radios()[0].amp_on, st.radios()[0].amp_gain_db), (true, 13.0));
-        // off keeps the gain for next time; kept across a restart
-        st.set_amp(id, false, 13.0).unwrap();
+        st.set_amp(id, true, 13.0, 100.0).unwrap();
+        assert_eq!(st.radios()[0].amp_rated_w, 100.0);
+        // off keeps the gain and rating for next time; kept across a restart
+        st.set_amp(id, false, 13.0, 100.0).unwrap();
         drop(st);
         let again = Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default());
-        assert_eq!((again.radios()[0].amp_on, again.radios()[0].amp_gain_db), (false, 13.0));
+        assert_eq!((again.radios()[0].amp_on, again.radios()[0].amp_gain_db, again.radios()[0].amp_rated_w), (false, 13.0, 100.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

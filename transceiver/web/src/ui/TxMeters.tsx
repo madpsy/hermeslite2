@@ -108,9 +108,9 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
   const radio = useStore((x) => x.radios.find((r) => r.radioId === x.bound));
   const link = st?.amp?.link === 'up' ? st.amp : undefined;
   // (its rated output marked, the scale to the most it should give, amber between)
-  const lim = link ? limits(link) : null;
+  const lim = link ? limits(link, radio?.ampRatedW ?? 0) : null;
   const amp = !link && radio?.ampOn && radio.ampGainDb > 0 ? radio.ampGainDb : 0;
-  const linMax = lim ? lim.fwd : ampOut(maxW, amp);
+  const linMax = lim ? lim.fwd : radio?.ampRatedW ? radio.ampRatedW : ampOut(maxW, amp);
   const lin = link ? link.fwdW : ampOut(fwd, amp);
   const ls = lim ? ampScale(lim.fwdMax) : powerScale(linMax);
   const linPos = lin / ls.full;

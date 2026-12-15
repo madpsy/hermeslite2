@@ -2,12 +2,25 @@
  *  ports, a port's test, its state in words, and its readings standing in for the radio's while it transmits. What the
  *  page shows comes from what the family can do (`AmpCaps`), never from its name. */
 import { AmpReading, AmpState, type AmpStatus, type TxStatus } from '../wire/gen/control_pb';
+import { estimatedAmp, type AmpIn } from './smeter';
 
 /** The amplifier transmitting through (in operate, keyed): its readings are the antenna's (the radio's bridge sees its
  *  input). */
 export function through(st: TxStatus | null | undefined): AmpStatus | undefined {
   const a = st?.amp;
   return a && a.link === 'up' && a.state === AmpState.AMP_TRANSMITTING ? a : undefined;
+}
+
+/** The amplifier in line, for the meters: one with a link in Operate or transmitting (its readings), else one set up
+ *  with a gain and no link (estimated); null in Standby, or with none. */
+export function inLine(st: TxStatus | null | undefined, radio: { ampOn: boolean; ampGainDb: number; ampRatedW?: number } | undefined): AmpIn | null {
+  const a = st?.amp;
+  if (a && a.link === 'up') {
+    if (a.state !== AmpState.AMP_OPERATE && a.state !== AmpState.AMP_TRANSMITTING) return null;
+    const l = limits(a, radio?.ampRatedW ?? 0);
+    return { w: a.fwdW, ratedW: l.fwd, maxW: l.fwdMax, est: false, model: a.model };
+  }
+  return radio?.ampOn && radio.ampGainDb > 0 ? estimatedAmp(st, radio.ampGainDb, radio.ampRatedW ?? 0) : null;
 }
 
 /** It gives this reading. */
@@ -133,7 +146,8 @@ export function statusText(a: AmpStatus): { text: string; tone: '' | 'warn' | 'd
   return { text: parts.filter(Boolean).join(' · '), tone: a.note ? 'warn' : '' };
 }
 
-/** The meters' limits (W, °C): the model's where it gives them, else from its rated output; the SWR it's rated to work
+/** The meters' limits (W, °C): the model's where it gives them (its rated output as set in Radios, if it is), else from
+ *  its rated output; the SWR it's rated to work
  *  into at full power (about 2.5:1) and where that meter turns amber. */
 export const SWR_RATED = 2.5;
 export const SWR_WARN = 2;
@@ -146,9 +160,12 @@ export interface Limits {
   hotC: number;
 }
 
-export function limits(a: AmpStatus): Limits {
-  const fwd = a.ratedW || 1000;
-  const fwdMax = a.maxW || Math.round(fwd * 1.15);
+export function limits(a: AmpStatus, ratedW = 0): Limits {
+  // (the max power set in Radios, if any, in place of the model's: the most it should give as far above it as the
+  // model's is above its own, else 15 %)
+  const margin = a.ratedW > 0 && a.maxW > a.ratedW ? a.maxW / a.ratedW : 1.15;
+  const fwd = ratedW > 0 ? ratedW : a.ratedW || 1000;
+  const fwdMax = ratedW > 0 ? Math.round(ratedW * margin) : a.maxW || Math.round(fwd * 1.15);
   const rev = a.revRatedW || Math.round(fwd * 0.18);
   return { fwd, fwdMax, rev, revMax: a.revMaxW || Math.round(rev * 1.3), hotC: a.hotC || 65 };
 }

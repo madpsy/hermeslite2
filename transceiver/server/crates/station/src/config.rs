@@ -34,6 +34,9 @@ pub struct RadioConfig {
     pub amp_on: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub amp_gain_db: f32,
+    /// Its rated output (W; 0 not given), for the meters.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub amp_rated_w: f32,
     /// A linear amplifier with a link: its family (`engine::amp::Kind`'s id; None with a port: "acom", as settings
     /// from before there were others), its serial port on this computer, the port's speed (0: the family's own, or
     /// found), whether its band follows the transmit frequency (None: yes), whether it's switched on with the radio
@@ -211,12 +214,12 @@ impl Config {
         self.db.as_ref().and_then(|d| d.dir())
     }
 
-    /// A radio's linear amplifier: on, and its gain (dB).
-    pub fn amp(&self, mac: &[u8; 6]) -> (bool, f32) {
-        self.find(mac).map(|i| (self.radios[i].amp_on, self.radios[i].amp_gain_db)).unwrap_or_default()
+    /// A radio's linear amplifier: on, its gain (dB) and its rated output (W; 0 not given).
+    pub fn amp(&self, mac: &[u8; 6]) -> (bool, f32, f32) {
+        self.find(mac).map(|i| (self.radios[i].amp_on, self.radios[i].amp_gain_db, self.radios[i].amp_rated_w)).unwrap_or_default()
     }
 
-    pub fn set_amp(&mut self, mac: &[u8; 6], on: bool, gain_db: f32) {
+    pub fn set_amp(&mut self, mac: &[u8; 6], on: bool, gain_db: f32, rated_w: f32) {
         let i = match self.find(mac) {
             Some(i) => i,
             None => {
@@ -226,6 +229,7 @@ impl Config {
         };
         self.radios[i].amp_on = on;
         self.radios[i].amp_gain_db = gain_db;
+        self.radios[i].amp_rated_w = rated_w;
         self.save();
     }
 

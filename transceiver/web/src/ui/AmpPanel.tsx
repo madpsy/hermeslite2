@@ -10,6 +10,7 @@ import { PeakHold, powerScale, SWR_FULL, swrPos } from '../engine/meters';
 import { swrText } from '../engine/swr';
 import { Confirm } from './Confirm';
 import { ampScale, Bar, fmtW } from './TxMeters';
+import { useStore } from '../store';
 
 /** How long after Clear a fault still reported counts as standing. */
 const CLEAR_WAIT_MS = 2000;
@@ -37,6 +38,8 @@ export function AmpPanel({
   err: string | null;
 }) {
   const peaks = useRef<Record<string, PeakHold>>({});
+  // (its max power as set in Radios, if it is)
+  const ratedW = useStore((x) => x.radios.find((r) => r.radioId === x.bound)?.ampRatedW ?? 0);
   const [askOff, setAskOff] = useState(false);
   const noOff = useCallback(() => setAskOff(false), []);
   // Clear pressed: the fault it was pressed for, then whether it's still reported once the amplifier has had time to
@@ -76,7 +79,7 @@ export function AmpPanel({
       : `Not the transmit frequency's band: that's ${a.txBand}${a.follow && caps?.bandSet ? ' (band following moves it once the frequency rests, unkeyed)' : caps?.bandSet ? '' : ' (it changes band from the drive itself)'}`;
   // The drive: its own reading, or the radio's output while keyed (the same thing, measured at the other end).
   const drive = a.driveW > 0 ? a.driveW : keyed ? radioW : 0;
-  const lim = limits(a);
+  const lim = limits(a, ratedW);
   const fs = ampScale(lim.fwdMax);
   const rs = ampScale(lim.revMax);
   const ds = powerScale(maxDriveW);

@@ -544,6 +544,7 @@ fn radio_list(app: &App, user: &str) -> S {
                 level_trim_db: r.level_trim_db,
                 amp_on: r.amp_on,
                 amp_gain_db: r.amp_gain_db,
+                amp_rated_w: r.amp_rated_w,
                 amp_kind: r.amp_link.as_ref().map_or(String::new(), |c| c.kind.id().into()),
                 amp_port: r.amp_link.as_ref().map_or(String::new(), |c| c.port.clone()),
                 amp_baud: r.amp_link.as_ref().map_or(0, |c| c.baud),
@@ -1219,7 +1220,7 @@ async fn run(
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
                     },
-                    Some(C::RadioAmpSet(c)) => match app.station.set_amp(c.radio_id, c.on, c.gain_db) {
+                    Some(C::RadioAmpSet(c)) => match app.station.set_amp(c.radio_id, c.on, c.gain_db, c.rated_w) {
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                     },

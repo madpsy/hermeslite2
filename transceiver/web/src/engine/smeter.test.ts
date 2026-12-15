@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { angle, cleanOpts, levelOf, METER_DEFAULTS, MF, pivot, txScale } from './smeter';
+import { angle, cleanOpts, estimatedAmp, levelOf, logAt, METER_DEFAULTS, MF, pivot, twinPower, txScale, wattLabel } from './smeter';
 import { along } from './analog';
 import type { TxStatus } from '../wire/gen/control_pb';
 
@@ -53,5 +53,41 @@ describe('the meter panel', () => {
     }
     expect(angle(0.5)).toBe(90);
     expect(angle(-1)).toBe(angle(0));
+  });
+
+  it('with an amplifier in line: its output and the drive on one log scale, the gap its gain', () => {
+    const amp = { w: 121, ratedW: 700, maxW: 800, est: false, model: 'ACOM 700S' };
+    const t = twinPower(st({ fwdW: 2.1, maxPowerW: 5 }), true, amp);
+    // (0.1 W to 1 kW: four decades)
+    expect(logAt(0.1, 1000)).toBe(0);
+    expect(logAt(10, 1000)).toBeCloseTo(0.5);
+    expect(logAt(1000, 1000)).toBe(1);
+    expect(t.frac).toBeCloseTo(logAt(121, 1000));
+    expect(t.frac2).toBeCloseTo(logAt(2.1, 1000));
+    expect(t.text).toBe('121 W');
+    expect(t.sub).toBe('IN 2.10 W · +17.6 dB');
+    expect(levelOf(t)).toBe('');
+    expect(t.zones).toEqual([
+      { from: logAt(700, 1000), to: logAt(800, 1000), level: 'warn' },
+      { from: logAt(800, 1000), to: 1, level: 'alarm' },
+    ]);
+    expect(t.marks).toEqual([{ at: logAt(5, 1000), title: "The radio's limit, 5 W" }]);
+    // labels where there's room, each tick at its place
+    const labels = t.ticks.filter((x) => x.label).map((x) => x.label);
+    expect(labels).toEqual(['.1', '.5', '1', '5', '10', '50', '100', '500', '1k']);
+    expect(t.ticks.length).toBe(13);
+    expect(levelOf(twinPower(st({ fwdW: 5 }), true, { ...amp, w: 750 }))).toBe('warn');
+    expect(levelOf(twinPower(st({ fwdW: 5 }), true, { ...amp, w: 850 }))).toBe('alarm');
+    // at rest unkeyed; through txScale; an estimate marked
+    expect(twinPower(st({ fwdW: 2 }), false, amp)).toMatchObject({ frac: 0, frac2: 0 });
+    expect(txScale('pwr', st({ fwdW: 2 }), true, amp).frac2).toBeDefined();
+    expect(txScale('pwr', st({ fwdW: 2 }), true, null).frac2).toBeUndefined();
+    const e = estimatedAmp(st({ fwdW: 2, maxPowerW: 5 }), 20);
+    expect(e).toMatchObject({ w: 200, ratedW: 500, est: true });
+    expect(twinPower(st({ fwdW: 2, maxPowerW: 5 }), true, e).text).toBe('≈200 W');
+    expect(estimatedAmp(st({ fwdW: 2, maxPowerW: 5 }), 20, 400)).toMatchObject({ w: 200, ratedW: 400 });
+    expect(estimatedAmp(st({ fwdW: 2, maxPowerW: 5 }), 20, 400).maxW).toBeCloseTo(460);
+    expect(wattLabel(2000)).toBe('2k');
+    expect(wattLabel(0.2)).toBe('.2');
   });
 });

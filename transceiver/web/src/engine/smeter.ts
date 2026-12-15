@@ -5,7 +5,7 @@
 import { swrText } from './swr';
 import { create } from 'zustand';
 import type { TxStatus } from '../wire/gen/control_pb';
-import { powerScale, SWR_FULL, swrPos } from './meters';
+import { ampOut, powerScale, SWR_FULL, swrPos } from './meters';
 import type { Pt } from './analog';
 
 export type TxShow = 'pwr' | 'swr' | 'alc' | 'comp' | 'mic';
@@ -68,6 +68,86 @@ export interface TxScale {
   short: string;
   ticks: { at: number; label: string }[];
   zones: Zone[];
+  /** A second needle (the radio's drive, under an amplifier's output): its place. */
+  frac2?: number;
+  /** What goes beside the reading (the drive and the gain). */
+  sub?: string;
+  /** Marks on the scale (the radio's own limit). */
+  marks?: { at: number; title: string }[];
+}
+
+/** A linear amplifier in line (in Operate, or transmitting): its output, as it reads it or as estimated from its gain,
+ *  its rated output and the most it should give. */
+export interface AmpIn {
+  w: number;
+  ratedW: number;
+  maxW: number;
+  /** Estimated from the gain set (no link to read it). */
+  est: boolean;
+  model: string;
+}
+
+/** The low end of the twin-needle power scale (W). */
+export const LOG_LO = 0.1;
+/** The top of the twin-needle power scale: the first of these at or above the amplifier's most. */
+const LOG_TOPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+
+/** Power on a log scale, LOG_LO to `top` W: its place (0..1). */
+export function logAt(w: number, top: number): number {
+  return w <= LOG_LO ? 0 : clamp01(Math.log10(w / LOG_LO) / Math.log10(top / LOG_LO));
+}
+
+/** Watts as the log scale labels them: .1, .5, 1, 5, 10, 500, 1k, 2k. */
+export function wattLabel(w: number): string {
+  return w >= 1000 ? `${+(w / 1000).toFixed(1)}k` : w < 1 ? `.${Math.round(w * 10)}` : String(+w.toFixed(1));
+}
+
+/** The twin-needle power scale: the amplifier's output (the needle) and the radio's drive (the second, shorter one)
+ *  on one log scale, LOG_LO to past the amplifier's most; the gap between them is its gain. Its rated output to its
+ *  most amber, past that red; the radio's own limit marked. */
+export function twinPower(st: TxStatus | null | undefined, keyed: boolean, amp: AmpIn): TxScale {
+  const live = keyed && !!st;
+  const top = LOG_TOPS.find((t) => t >= amp.maxW) ?? LOG_TOPS.at(-1)!;
+  const at = (w: number) => logAt(w, top);
+  const drive = live ? (st?.fwdW ?? 0) : 0;
+  const out = live ? amp.w : 0;
+  // 1-2-5 in each decade: the decades labelled, the 5s and 2s where a decade is wide enough for them, and the top
+  const decade = 1 / Math.log10(top / LOG_LO);
+  const ticks: { at: number; label: string }[] = [];
+  for (let d = LOG_LO; d < top * 1.001; d *= 10)
+    for (const m of [1, 2, 5]) {
+      const w = +(d * m).toPrecision(3);
+      if (w > top * 1.001) break;
+      const room = m === 1 || (m === 5 ? decade * Math.log10(2) >= 0.06 : decade * Math.log10(2) >= 0.09);
+      ticks.push({ at: at(w), label: room || Math.abs(w - top) < 1e-9 ? wattLabel(w) : '' });
+    }
+  // (the top labelled: one just under it, too close, isn't)
+  const n = ticks.length;
+  if (n > 1 && ticks[n - 2]!.label && ticks[n - 1]!.at - ticks[n - 2]!.at < 0.06) ticks[n - 2]!.label = '';
+  const gain = drive > 0.05 && out > drive ? 10 * Math.log10(out / drive) : null;
+  const sign = amp.est ? '≈' : '';
+  return {
+    show: 'pwr',
+    name: 'PO',
+    frac: at(out),
+    frac2: at(drive),
+    text: `${sign}${out >= 10 ? Math.round(out) : fmtW(out)} W`,
+    short: `${sign}${out >= 10 ? Math.round(out) : fmtW(out)}`,
+    sub: `IN ${fmtW(drive)} W${gain !== null ? ` · +${gain.toFixed(1)} dB` : ''}`,
+    ticks,
+    zones: [
+      { from: at(amp.ratedW), to: at(amp.maxW), level: 'warn' },
+      { from: at(amp.maxW), to: 1, level: 'alarm' },
+    ],
+    marks: [{ at: at(st?.maxPowerW || 5), title: `The radio's limit, ${st?.maxPowerW || 5} W` }],
+  };
+}
+
+/** An amplifier estimated from the gain set for it (no link): its output at the radio's power; its rated output as
+ *  set (`ratedW`, 0 none: the radio's limit times the gain). */
+export function estimatedAmp(st: TxStatus | null | undefined, gainDb: number, ratedW = 0): AmpIn {
+  const full = ratedW > 0 ? ratedW : ampOut(st?.maxPowerW || 5, gainDb);
+  return { w: ampOut(st?.fwdW ?? 0, gainDb), ratedW: full, maxW: full * 1.15, est: true, model: '' };
 }
 
 const fmtW = (w: number) => (w < 10 ? w.toFixed(2) : w.toFixed(1));
@@ -75,10 +155,11 @@ const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
 /** The transmit readings as the meter shows them (the same scales as the transmit meters; power on a square-root
  *  scale, as a needle meter reads it). Nothing keyed: each at rest. */
-export function txScale(show: TxShow, st: TxStatus | null | undefined, keyed: boolean): TxScale {
+export function txScale(show: TxShow, st: TxStatus | null | undefined, keyed: boolean, amp?: AmpIn | null): TxScale {
   const live = keyed && !!st;
   switch (show) {
     case 'pwr': {
+      if (amp) return twinPower(st, keyed, amp);
       const maxW = st?.maxPowerW || 5;
       const ps = powerScale(maxW);
       const w = live ? (st?.fwdW ?? 0) : 0;

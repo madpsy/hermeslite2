@@ -3,6 +3,7 @@ import type { TxStatus } from '../wire/gen/control_pb';
 import { lines, range, tempRange, Trend, type TrendSample } from '../engine/trend';
 import { swrText } from '../engine/swr';
 import { antenna, limits } from '../engine/amp';
+import { useStore } from '../store';
 
 const W = 96;
 const H = 22;
@@ -30,6 +31,7 @@ const min = (v: number[]) => v.filter(Number.isFinite).reduce((a, b) => Math.min
 /** Power, SWR and the PA's temperature over the last 10 s of an over (the last over's, until the next begins; a key-up
  * under 2 s, VOX between words, doesn't end it). */
 export function TxTrend({ st, keyed }: { st: TxStatus | null | undefined; keyed: boolean }) {
+  const ratedW = useStore((x) => x.radios.find((r) => r.radioId === x.bound)?.ampRatedW ?? 0);
   const trend = useRef(new Trend());
   const seen = useRef<TxStatus | null | undefined>(undefined);
   // (a sample for each status from the server, not for each render)
@@ -50,7 +52,7 @@ export function TxTrend({ st, keyed }: { st: TxStatus | null | undefined; keyed:
   const acMin = min(ac);
   const acMax = max(ac);
   const ampName = st?.amp?.model || 'amplifier';
-  const pwrTop = Math.max(st?.maxPowerW || 5, st?.amp?.link === 'up' ? limits(st.amp).fwd : 0);
+  const pwrTop = Math.max(st?.maxPowerW || 5, st?.amp?.link === 'up' ? limits(st.amp, ratedW).fwd : 0);
   const pwMax = max(pw);
   const swMax = max(sw);
   const bo = st?.swrBackoff || 2;

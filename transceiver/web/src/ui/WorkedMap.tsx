@@ -63,6 +63,9 @@ export function WorkedMap({
   const [fitNow, setFitNow] = useState(0);
   // (the station last answered, flashed: n restarts it)
   const [answered, setAnswered] = useState<{ call: string; n: number } | null>(null);
+  // (the station clicked, in the list or on the map: its pin targeted and labelled, its row outlined)
+  const [sel, setSel] = useState<string | null>(null);
+  const selRef = useRef(setSel);
   const doAnswer = (call: string, mods: Mod[]) => {
     if (answer(call, mods)) setAnswered((a) => ({ call, n: (a?.n ?? 0) + 1 }));
   };
@@ -138,14 +141,18 @@ export function WorkedMap({
       if (!p) continue;
       const colour = n.need === 'dxcc' ? NEED_DXCC : NEED_GRID;
       const cq = answerable.has(n.heard.call);
-      if (here) g.addLayer(L.polyline(Q.greatCircle(here, p.at), { color: colour, weight: 1.5, opacity: 0.55, dashArray: '4 8', className: 'wk-path', interactive: false }));
+      const on = sel === n.heard.call;
+      if (here) g.addLayer(L.polyline(Q.greatCircle(here, p.at), { color: on ? '#ffffff' : colour, weight: on ? 2.5 : 1.5, opacity: on ? 0.95 : 0.55, dashArray: '4 8', className: 'wk-path', interactive: false }));
       const pin = L.marker([p.at.lat, p.at.lon], {
-        icon: L.divIcon({ className: cq ? 'wk-pin-cq' : '', html: `<span class="wk-pin wk-${n.need}${p.exact ? '' : ' wk-rough'}${cq ? ' wk-cq' : ''}"><i></i></span>${cq ? '<b class="wk-pin-tag">CQ</b>' : ''}`, iconSize: [16, 16], iconAnchor: [8, 8] }),
-        zIndexOffset: (n.need === 'dxcc' ? 1000 : 500) + (cq ? 2000 : 0),
+        icon: L.divIcon({ className: cq ? 'wk-pin-cq' : '', html: `<span class="wk-pin wk-${n.need}${p.exact ? '' : ' wk-rough'}${cq ? ' wk-cq' : ''}${on ? ' wk-sel' : ''}"><i></i>${on ? '<s></s>' : ''}</span>${cq ? '<b class="wk-pin-tag">CQ</b>' : ''}`, iconSize: [16, 16], iconAnchor: [8, 8] }),
+        zIndexOffset: (n.need === 'dxcc' ? 1000 : 500) + (cq ? 2000 : 0) + (on ? 5000 : 0),
       });
       const what = n.need === 'dxcc' ? `new country${n.newContinent ? ' and continent' : ''}: ${n.country}` : `new square: ${n.grid}`;
-      pin.bindTooltip(labels ? n.heard.call : `${n.heard.call} · ${what} · ${n.heard.snr} dB · ${n.grid || 'no square heard'}${cq ? ' · calling CQ: double-click to answer' : ''}`, { permanent: labels, direction: 'top', className: 'qrz-tip', offset: L.point(0, -8) });
-      pin.on('click', () => Q.clicked(n.heard.call));
+      pin.bindTooltip(labels || on ? n.heard.call : `${n.heard.call} · ${what} · ${n.heard.snr} dB · ${n.grid || 'no square heard'}${cq ? ' · calling CQ: double-click to answer' : ''}`, { permanent: labels || on, direction: 'top', className: `qrz-tip${on ? ' wk-sel-tip' : ''}`, offset: L.point(0, on ? -14 : -8) });
+      pin.on('click', () => {
+        selRef.current(n.heard.call);
+        Q.clicked(n.heard.call);
+      });
       if (cq)
         pin.on('dblclick', (e) => {
           L.DomEvent.stop(e);
@@ -166,12 +173,23 @@ export function WorkedMap({
       if (pts.length) m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 5 });
       else m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
     }
-  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf, answerable]);
+  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf, answerable, sel]);
+
+  // (a station picked on the map: its row brought into view)
+  useEffect(() => {
+    if (sel) box.current?.parentElement?.querySelector(`.wk-row[data-call="${CSS.escape(sel)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [sel]);
 
   const flyTo = (call: string) => {
+    setSel(call);
     Q.clicked(call);
     const p = where.get(call);
-    if (map && p) map.flyTo([p.at.lat, p.at.lon], Math.max(map.getZoom(), 5), { duration: 0.8 });
+    if (!map || !p) return;
+    // (to the middle of what the scoreboard leaves open)
+    const z = Math.max(map.getZoom(), 5);
+    const board = box.current?.parentElement?.querySelector('.wk-board')?.getBoundingClientRect().width ?? 0;
+    const c = map.unproject(map.project([p.at.lat, p.at.lon], z).add([board / 2, 0]), z);
+    map.flyTo(c, z, { duration: 0.8 });
   };
   const newConts = new Set(needed.filter((n) => n.newContinent).map((n) => n.continent));
   const dxcc = needed.filter((n) => n.need === 'dxcc').length;
@@ -230,7 +248,8 @@ export function WorkedMap({
                   <button
                     key={n.heard.call}
                     type="button"
-                    className={`wk-row wk-${n.need}${cq ? ' wk-cq' : ''}${flash}`}
+                    data-call={n.heard.call}
+                    className={`wk-row wk-${n.need}${cq ? ' wk-cq' : ''}${sel === n.heard.call ? ' wk-on' : ''}${flash}`}
                     title={`${n.country || 'unknown country'}${n.grid ? ` · ${n.grid}` : ''} · last heard ${ago(n.heard.lastMs, now)} ago · ${n.heard.last}${cq ? '\nCalling CQ: double-click to answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)' : ''}`}
                     onClick={() => flyTo(n.heard.call)}
                     onDoubleClick={(e) => {

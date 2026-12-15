@@ -936,7 +936,15 @@ function Amp({ r }: { r: RadioInfo }) {
   useEffect(() => setGain(r.ampGainDb > 0 ? String(+r.ampGainDb.toFixed(1)) : ''), [r.ampGainDb]);
   const g = Number(gain);
   const ok = gain.trim() !== '' && Number.isFinite(g) && g >= 0.1 && g <= 30;
-  const putAmp = (on: boolean, db: number) => send({ case: 'radioAmpSet', value: { radioId: r.radioId, on, gainDb: db } } as never);
+  // Its max power: as set here (0: the default, the model's own as it reports it, or for the gain only the radio's
+  // 5 W times the gain)
+  const [rated, setRated] = useState(r.ampRatedW > 0 ? String(Math.round(r.ampRatedW)) : '');
+  useEffect(() => setRated(r.ampRatedW > 0 ? String(Math.round(r.ampRatedW)) : ''), [r.ampRatedW]);
+  const w = rated.trim() === '' ? 0 : Number(rated);
+  const wOk = w === 0 || (Number.isFinite(w) && w >= 10 && w <= 2000);
+  const live = useTxNow((s) => s.st?.amp);
+  const bound = useStore((s) => s.bound === r.radioId);
+  const putAmp = (on: boolean, db: number, ratedW = r.ampRatedW) => send({ case: 'radioAmpSet', value: { radioId: r.radioId, on, gainDb: db, ratedW } } as never);
   const putLink = (l: Partial<LinkSettings> & { kind: string; port: string }) => {
     // (a link's own readings take the gain estimate's place)
     if (l.port && r.ampOn) putAmp(false, r.ampGainDb);
@@ -951,9 +959,18 @@ function Amp({ r }: { r: RadioInfo }) {
     if (!kind && r.ampKind) putLink({ kind: '', port: '' });
     if (m === 'off' && r.ampOn) putAmp(false, r.ampGainDb);
     if (m === 'gain' && ok && !r.ampOn) putAmp(true, g);
+    // (another amplifier: its own max power, not the last one's)
+    if (m !== saved && r.ampRatedW > 0) putAmp(m === 'gain' && ok, m === 'gain' && ok ? g : r.ampGainDb, 0);
   };
   const commit = () => {
     if (ok && (Math.abs(g - r.ampGainDb) > 1e-3 || !r.ampOn)) putAmp(true, g);
+  };
+  const putRated = (v: number) => {
+    if (Math.abs(v - r.ampRatedW) > 1e-3) putAmp(r.ampOn, r.ampGainDb, v);
+  };
+  const commitRated = () => {
+    if (wOk) putRated(w);
+    else setRated(r.ampRatedW > 0 ? String(Math.round(r.ampRatedW)) : '');
   };
   const kind = mode.startsWith('link:') ? mode.slice(5) : '';
   const fam = families?.find((f) => f.kind === kind);
@@ -992,6 +1009,42 @@ function Amp({ r }: { r: RadioInfo }) {
           </>
         )}
       </div>
+      {mode !== 'off' &&
+        (() => {
+          // (the default: the model's own, as it reports it; the gain only: the radio's 5 W times the gain)
+          const model = kind && bound && live?.link === 'up' && live.ratedW > 0 ? { w: live.ratedW, name: live.model } : null;
+          const def = mode === 'gain' ? (ok ? Math.round(5 * 10 ** (g / 10)) : 0) : model ? Math.round(model.w) : 0;
+          const defText = mode === 'gain' ? (def ? `${def} W: the HL2's 5 W times the gain` : 'the HL2’s 5 W times the gain') : model ? `${def} W: the ${model.name}'s rating` : 'its model’s rating, once it has answered';
+          return (
+            <div className="radio-amp radio-amp-max">
+              <span>Max power</span>
+              <input
+                className="numin"
+                inputMode="numeric"
+                value={rated}
+                placeholder={def ? String(def) : 'default'}
+                aria-label="Amplifier max power, W"
+                title={`Its rated output (W): the meters' power scales turn amber above it, red past the most it should give. Empty: the default (${defText})`}
+                onChange={(e) => setRated(e.target.value.replace(/[^0-9]/g, ''))}
+                onBlur={commitRated}
+                onKeyDown={(e) => e.key === 'Enter' && commitRated()}
+              />
+              <span className={!wOk ? 'warn' : 'dim'}>{!wOk ? 'W: 10 to 2000' : r.ampRatedW > 0 ? 'W, set here' : `W (default: ${defText})`}</span>
+              <button
+                type="button"
+                className="btn"
+                disabled={r.ampRatedW <= 0 && !rated}
+                title={`Back to the default: ${defText}`}
+                onClick={() => {
+                  setRated('');
+                  putRated(0);
+                }}
+              >
+                Default
+              </button>
+            </div>
+          );
+        })()}
       {fam && <AmpLink key={fam.kind} r={r} fam={fam} put={(l) => putLink({ kind: fam.kind, ...(r.ampKind === fam.kind ? { port: r.ampPort } : { port: '', baud: 0 }), ...l })} />}
       {mode !== 'off' && <AmpTuneChoice r={r} />}
     </div>

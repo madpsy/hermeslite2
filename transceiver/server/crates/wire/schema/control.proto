@@ -460,6 +460,7 @@ message RadioInfo {
   // times the gain (an estimate: an amplifier near its limit gives less).
   bool amp_on = 34;
   float amp_gain_db = 35;
+  float amp_rated_w = 43;       // its max power as set (W, 10–2000; 0: the default): where the meters' scales turn amber
   // A linear amplifier with a link to the server computer (RadioAmpLinkSet; amp_kind "" none). Its state comes in
   // TxStatus while the radio is running.
   string amp_kind = 41;
@@ -498,7 +499,7 @@ message FtHeard {
 }
 
 // A radio's linear amplifier: on (with its gain, dB, 0.1–30) or off (the gain kept for next time).
-message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; }
+message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; float rated_w = 4; }  // rated_w: its max power (W, 10–2000; 0: the default)
 
 // A radio's linear amplifier with a link to the server computer: its family ("" none: GET /api/amps lists them, with
 // what each can do), its serial port there (GET /api/serial lists them), the port's speed (0: the family's own, or
