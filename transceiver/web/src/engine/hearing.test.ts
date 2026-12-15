@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apply, byBand, byDistance, isMine, bySignal, chosenSpots, hearers, kmStepText, overTime, pointOf, sectors, snrBinText, spotOf, useHearing, type Spot } from './hearing';
+import { RETRY_FIRST, RETRY_MAX, nextWait, pauseFor, apply, byBand, byDistance, isMine, bySignal, chosenSpots, hearers, kmStepText, overTime, pointOf, sectors, snrBinText, spotOf, useHearing, type Spot } from './hearing';
 
 // (as the feed and the query API sent them, 2026-12-15)
 const LIVE = {
@@ -186,5 +186,26 @@ describe('my own receivers', () => {
         ['K1ABC', 'KH1ABC'],
       ].map(([a, b]) => isMine(a!, b!)),
     ).toEqual([true, true, true, true, true, false, false, false]);
+  });
+});
+
+describe('reconnecting to the server', () => {
+  it('backs off 5, 10, 20, 40, then 60 s for ever; the jitter never past a minute nor below the wait', () => {
+    let w = RETRY_FIRST;
+    const seen: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      seen.push(w / 1000);
+      w = nextWait(w);
+    }
+    expect(seen.slice(0, 6)).toEqual([5, 10, 20, 40, 60, 60]);
+    expect(seen.every((x) => x <= 60)).toBe(true);
+    for (const wait of [5000, 10000, 20000, 40000, 60000])
+      for (const r of [0, 0.25, 0.5, 0.999]) {
+        const p = pauseFor(wait, r);
+        expect(p).toBeGreaterThanOrEqual(wait);
+        expect(p).toBeLessThanOrEqual(RETRY_MAX);
+      }
+    expect(pauseFor(40000, 0.999)).toBe(49990);
+    expect(pauseFor(60000, 0.999)).toBe(RETRY_MAX);
   });
 });

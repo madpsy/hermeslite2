@@ -154,9 +154,22 @@ export function apply(s: State, m: Record<string, unknown>, now: number, seen: S
 // ---------------------------------------------------------------------------------------------------------------
 // The connection: one, for the call followed, while anything follows it.
 
+/** Reconnecting to this server: the first wait, and the longest (ms). */
+export const RETRY_FIRST = 5000;
+export const RETRY_MAX = 60_000;
+
+/** The wait after the one given: doubled, to a minute at most (the server's feed backs off the same way). */
+export const nextWait = (ms: number): number => Math.min(ms * 2, RETRY_MAX);
+
+/** The pause before trying again: the wait and up to a quarter more (`r` in [0, 1): pages that lost the server
+ *  together don't all come back at once), never past a minute. */
+export const pauseFor = (ms: number, r: number): number => Math.min(Math.round(ms * (1 + r / 4)), RETRY_MAX);
+
 let ws: WebSocket | null = null;
 let followers = 0;
 let retry = 0;
+/** The wait before the next try: reset once a connection opens. */
+let wait = RETRY_FIRST;
 let flush = 0;
 let seen = new Set<string>();
 /** Receivers asked about (their records), and those to ask. */
@@ -173,6 +186,7 @@ function open(call: string): void {
   ws = w;
   useHearing.setState({ status: 'connecting', error: '' });
   w.onopen = () => {
+    wait = RETRY_FIRST;
     // (a new connection on the server: every receiver asked about again)
     toAsk = new Set([...asked, ...toAsk]);
     asked = new Set();
@@ -190,13 +204,16 @@ function open(call: string): void {
   w.onclose = () => {
     if (ws !== w) return;
     ws = null;
+    // (never given up while anything follows the call)
     if (followers > 0) {
+      const pause = pauseFor(wait, Math.random());
+      wait = nextWait(wait);
       useHearing.setState({
         status: 'retrying',
         error: 'the connection to this server was lost',
-        retryAt: Date.now() + 5000,
+        retryAt: Date.now() + pause,
       });
-      retry = window.setTimeout(() => followers > 0 && open(useHearing.getState().call), 5000);
+      retry = window.setTimeout(() => followers > 0 && open(useHearing.getState().call), pause);
     }
   };
 }
@@ -279,6 +296,7 @@ export function follow(call: string): () => void {
 function close(): void {
   window.clearTimeout(retry);
   retry = 0;
+  wait = RETRY_FIRST;
   window.clearInterval(flush);
   flush = 0;
   const w = ws;

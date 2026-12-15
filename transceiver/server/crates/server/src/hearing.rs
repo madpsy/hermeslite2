@@ -11,7 +11,8 @@
 //! `{"rx":["CALL",...]}`, receivers to have records of.
 //!
 //! MQTT 3.1.1, only what a subscriber needs: CONNECT, SUBSCRIBE (QoS 0), PUBLISH in (a PUBACK for any at QoS 1),
-//! PINGREQ; reconnecting gently (5 s, doubling to 2 min, a little random), as the feed asks.
+//! PINGREQ; reconnecting for as long as the page wants it, never giving up, gently (5 s, doubling to 60 s at most, a
+//! little random below that), as the feed asks.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
@@ -39,6 +40,21 @@ const MAX_RX: usize = 3000;
 /// The query API: how far back, how often for a call.
 const BACK_S: u32 = 6 * 3600;
 const BACK_EVERY: Duration = Duration::from_secs(300);
+/// Reconnecting: the first wait, and the longest (jitter included).
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// The wait after the one given: doubled, to [`RETRY_MAX`] at most.
+pub fn next_wait(wait: Duration) -> Duration {
+    (wait * 2).min(RETRY_MAX)
+}
+
+/// The pause before trying again: the wait and up to a quarter more (`r`, random, spreading out pages that lost the
+/// feed together), never past [`RETRY_MAX`].
+pub fn pause_for(wait: Duration, r: u32) -> Duration {
+    let jitter = Duration::from_millis(u64::from(r % 1000) * wait.as_millis() as u64 / 4000);
+    (wait + jitter).min(RETRY_MAX)
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // MQTT, the subscriber's part.
@@ -378,7 +394,8 @@ async fn session(mut ws: WebSocket, call: String, mut stopping: tokio::sync::wat
         });
     }
     let mut rx_calls: BTreeSet<String> = BTreeSet::new();
-    let mut wait = Duration::from_secs(5);
+    let mut wait = RETRY_FIRST;
+    // (never given up: only the page going, or the server stopping, ends it)
     loop {
         if ws
             .send(Message::Text(state("connecting", None, None).into()))
@@ -397,11 +414,10 @@ async fn session(mut ws: WebSocket, call: String, mut stopping: tokio::sync::wat
             return;
         }
         // (a connection that lasted: the next try soon again)
-        if started.elapsed() > Duration::from_secs(120) {
-            wait = Duration::from_secs(5);
+        if started.elapsed() > RETRY_MAX {
+            wait = RETRY_FIRST;
         }
-        let jitter = Duration::from_millis(u64::from(rand_u32() % 1000) * wait.as_millis() as u64 / 4000);
-        let pause = wait + jitter;
+        let pause = pause_for(wait, rand_u32());
         tracing::info!("hearing {call}: {e}; again in {} s", pause.as_secs());
         if ws
             .send(Message::Text(state("retrying", Some(pause), Some(&e)).into()))
@@ -427,7 +443,7 @@ async fn session(mut ws: WebSocket, call: String, mut stopping: tokio::sync::wat
                 _ = stopping.changed() => return,
             }
         }
-        wait = (wait * 2).min(Duration::from_secs(120));
+        wait = next_wait(wait);
     }
 }
 
@@ -694,6 +710,28 @@ mod tests {
         );
         assert!(v[1].get("rp").is_none());
         assert_eq!(v[1]["rl"], "");
+    }
+
+    #[test]
+    /// Reconnecting: 5, 10, 20, 40, then 60 s for ever; the jitter never takes a pause past 60 s, nor below the wait.
+    #[test]
+    fn reconnects_back_off_to_a_minute() {
+        let mut w = RETRY_FIRST;
+        let mut seen = vec![];
+        for _ in 0..50 {
+            seen.push(w.as_secs());
+            w = next_wait(w);
+        }
+        assert_eq!(&seen[..6], &[5, 10, 20, 40, 60, 60]);
+        assert!(seen.iter().all(|s| *s <= 60) && *seen.last().unwrap() == 60);
+        for wait in [5, 10, 20, 40, 60].map(Duration::from_secs) {
+            for r in [0, 1, 499, 999, 1000, u32::MAX] {
+                let p = pause_for(wait, r);
+                assert!(p >= wait && p <= RETRY_MAX, "{wait:?} {r} {p:?}");
+            }
+        }
+        assert_eq!(pause_for(Duration::from_secs(40), 999), Duration::from_millis(49_990));
+        assert_eq!(pause_for(Duration::from_secs(60), 999), RETRY_MAX);
     }
 
     #[test]
