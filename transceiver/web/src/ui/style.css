@@ -2532,6 +2532,10 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .ftq-key i.hr-ring { background: transparent; border: 2px solid #fff; width: 8px; height: 8px; }
 .ftq-key .hr-credit { color: var(--text-3); font-size: 10px; }
 @media (prefers-reduced-motion: reduce) { .hr-state.hr-live, .hr-row.hr-new, .hr-fresh { animation: none; } }
+/* (the Worked and Hearing maps with Animate unticked: still markers; the pins' rings hidden, a spot just come in a still ring, the selected station's target unturned) */
+.ftq-still .ftq-map .wk-pin::before, .ftq-still .ftq-map .wk-pin::after { animation: none; opacity: 0; }
+.ftq-still .ftq-map .hr-fresh { animation: none; opacity: 0.8; }
+.ftq-still .ftq-map .wk-pin s, .ftq-still .ftq-map .leaflet-overlay-pane path.wk-need-tile, .ftq-still .ftq-map .leaflet-overlay-pane path.wk-path, .ftq-still .ftq-map .leaflet-overlay-pane path.mine-path { animation: none; }
 .hr-board .wk-need.hr-list { overflow-x: hidden; }
 .hr-row .wk-call { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

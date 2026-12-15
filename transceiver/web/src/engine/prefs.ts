@@ -140,6 +140,8 @@ export const PREFS = {
   ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'any', oneOf('ft', 'any'), 'any'),
   /** The Worked map: only the stations calling CQ. */
   ftWorkedCq: p('hl2trx.ftWorkedCq', false, bool, true),
+  /** The Worked and Hearing maps: their markers animated (rings pulsing, needed squares blinking, paths marching), or still. */
+  ftMapAnim: p('hl2trx.ftMapAnim', true, bool, false),
   ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
   ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
   ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),

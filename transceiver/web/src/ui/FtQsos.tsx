@@ -336,6 +336,9 @@ export function QsoWindow() {
   const putHearBand = (v: string) => (P.put('hearBand', v), setHearBand(v));
   const putHearColour = (v: 'snr' | 'age' | 'band') => (P.put('hearColour', v), setHearColour(v));
   const putHearPaths = (v: boolean) => (P.put('hearPaths', v), setHearPaths(v));
+  // (the Worked and Hearing maps' markers animated, or still)
+  const [mapAnim, setMapAnim] = useState(() => P.get('ftMapAnim'));
+  const putMapAnim = (v: boolean) => (P.put('ftMapAnim', v), setMapAnim(v));
   const txOn = useStore((s) => s.txRx ?? s.selectedRx);
   const bandNow = (txOn !== null && receivers[txOn] ? LF.bandOf(vfo.rxHz(receivers[txOn]!.params)) : '') || band;
   const hearShown = hearBand === 'now' ? bandNow : hearBand === 'all' ? '' : hearBand;
@@ -361,7 +364,7 @@ export function QsoWindow() {
   const putWhose = (v: Whose) => (P.put('ftQsoWhose', v), setWhose(v));
 
   return (
-    <div className="ftq">
+    <div className={`ftq${!mapAnim && (view === 'worked' || view === 'hearing') ? ' ftq-still' : ''}`}>
       <div className="ftq-bar">
         <div className="seg" role="radiogroup" aria-label="Show">
           {(
@@ -467,6 +470,12 @@ export function QsoWindow() {
           <label className="dec-check" title="A great circle from here to each station hearing me">
             <input type="checkbox" checked={hearPaths} onChange={(e) => putHearPaths(e.target.checked)} />
             Paths
+          </label>
+        )}
+        {(view === 'worked' || view === 'hearing') && (
+          <label className="dec-check" title="Markers pulse and fade, paths march: untick for still markers">
+            <input type="checkbox" checked={mapAnim} onChange={(e) => putMapAnim(e.target.checked)} />
+            Animate
           </label>
         )}
         {view !== 'heard' && view !== 'worked' && view !== 'hearing' && (
