@@ -31,6 +31,7 @@ export function WorkedMap({
   heard,
   band,
   modes,
+  cqOnly,
   book,
   labels,
   placeOf,
@@ -40,6 +41,7 @@ export function WorkedMap({
   heard: Heard[];
   band: string;
   modes: WorkedModes;
+  cqOnly: boolean;
   book: string;
   labels: boolean;
   placeOf: (call: string, grid: string) => { at: LatLon; exact: boolean } | null;
@@ -160,6 +162,7 @@ export function WorkedMap({
           <span className="wk-title">Worked</span>
           <span className="wk-sub">
             {band || 'All bands'} · {modes === 'ft' ? 'FT8 + FT4' : 'any mode'} · {book || 'no logbook'}
+            {cqOnly ? ' · CQ only' : ''}
           </span>
         </div>
         {worked ? (
@@ -186,7 +189,7 @@ export function WorkedMap({
               ))}
             </div>
             <div className="wk-need-h">
-              Needed now
+              {cqOnly ? 'Needed, calling CQ' : 'Needed now'}
               <span>
                 {dxcc ? <em className="wk-dxcc">{dxcc} DXCC</em> : null}
                 {needed.length - dxcc ? <em className="wk-grid">{needed.length - dxcc} square{needed.length - dxcc === 1 ? '' : 's'}</em> : null}
@@ -203,7 +206,7 @@ export function WorkedMap({
                 </button>
               ))}
               {needed.length > LISTED && <p className="dim">{`and ${needed.length - LISTED} more on the map`}</p>}
-              {!needed.length && <p className="dim">Nothing new heard in this time.</p>}
+              {!needed.length && <p className="dim">{cqOnly ? 'Nothing new calling CQ in this time.' : 'Nothing new heard in this time.'}</p>}
             </div>
           </>
         ) : (

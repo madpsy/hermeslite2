@@ -403,6 +403,7 @@ describe('every setting is remembered', () => {
     'FtQsos.tsx:tick': 'runtime: a redraw when decodes come',
     'FtQsos.tsx:fitNow': 'runtime: the map fitted to what is shown, on asking',
     'FtQsos.tsx:wModes': 'prefs:ftWorkedModes',
+    'FtQsos.tsx:wCq': 'prefs:ftWorkedCq',
     'WorkedMap.tsx:fitNow': 'runtime: the map fitted to what is shown, on asking',
     'MultiPick.tsx:search': 'runtime: a search in the dropdown',
     'DecoderWindow.tsx:follow': 'runtime: whether the list is scrolled back',

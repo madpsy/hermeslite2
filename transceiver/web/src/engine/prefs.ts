@@ -119,6 +119,8 @@ export const PREFS = {
   ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard' | 'worked', oneOf('table', 'map', 'heard', 'worked'), 'heard'),
   /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */
   ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'any', oneOf('ft', 'any'), 'any'),
+  /** The Worked map: only the stations calling CQ. */
+  ftWorkedCq: p('hl2trx.ftWorkedCq', false, bool, true),
   ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
   ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
   ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),
