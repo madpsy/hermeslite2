@@ -1015,38 +1015,6 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
-  it('a run goes on after a QSO ending in my RRR and their 73 (logged as it signs off): CQ after CQ, Enable Tx kept on', async () => {
-    const F = await import('./ftqso');
-    const q = F.of(1, 'ft8', { dialHz: () => 10_136_000, source: () => 'FT8 on A' });
-    q.act((s) => { s.s.autoLog = true; if (s.sendRR73) s.toggleTx4(); });
-    await at(5_000);
-    q.startRun();
-    const over = async (k: number, slot: number) => {
-      await at(slot + 1_200);
-      started[k]!.on({ id: started[k]!.id, state: 2 });
-      await at(slot + 13_000);
-      started[k]!.on({ id: started[k]!.id, state: 3 });
-    };
-    await over(0, 15_000);
-    await at(44_450);
-    heard!([dec(T0 + 30_000, 'W9XYZ M7TUC IO91', -7)], T0 + 30_000);
-    await over(1, 45_000);
-    await at(74_450);
-    heard!([dec(T0 + 60_000, 'W9XYZ M7TUC R-10', -8)], T0 + 60_000);
-    await over(2, 75_000);
-    await at(104_450);
-    heard!([dec(T0 + 90_000, 'W9XYZ M7TUC 73', -8)], T0 + 90_000);
-    await over(3, 105_000);
-    await at(134_450);
-    heard!([], T0 + 120_000);
-    await at(170_000);
-    expect(started.map((_, i) => final(i).text)).toEqual(['CQ W9XYZ EN37', 'M7TUC W9XYZ -07', 'M7TUC W9XYZ RRR', 'CQ W9XYZ EN37', 'CQ W9XYZ EN37']);
-    expect(q.seq.auto).toBe(true);
-    expect(q.run.qsos.map((x) => x.call)).toEqual(['M7TUC']);
-
-    F.drop(1);
-  });
-
   it('the Run window: Start calls CQ with Enable Tx on; a QSO goes in the run record; Stop and Clear', async () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
@@ -1318,6 +1286,175 @@ describe('a QSO on the clock', () => {
     q.setClearTx(false);
     F.drop(4);
   });
+});
+
+// Every way a QSO ends, calling CQ or answering one: the run goes on to CQ with Enable Tx kept on (After a QSO: call
+// CQ), logging it once; a station gone silent is given up on and the run goes on; After a QSO: stop ends it, saying so.
+describe('a run never stops after a QSO, however it ends', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    mem.clear();
+    mem.set('hl2trx.station', JSON.stringify({ call: 'W9XYZ', locator: 'EN37ab' }));
+    started.length = 0;
+    updates.length = 0;
+    cancels.length = 0;
+  });
+  afterEach(() => vi.useRealTimers());
+  const CQ = 'CQ W9XYZ EN37';
+  const me = (m: string) => `M7TUC W9XYZ ${m}`;
+  const they = (m: string) => `W9XYZ M7TUC ${m}`;
+  const cqs = (n: number) => Array<string>(n).fill(CQ);
+  interface Case {
+    name: string;
+    /** Calling CQ (they answer it), or answering their CQ. */
+    how: 'cq' | 'answer';
+    /** Their message in each period I listen in (null: nothing heard from them). */
+    theirs: (string | null)[];
+    o?: { rrr?: boolean; skip73?: boolean; stop?: boolean; dialog?: boolean };
+    mine: string[];
+    logged: string[];
+    auto?: boolean;
+    asks?: string[];
+    note?: RegExp;
+  }
+  const cases: Case[] = [
+    { name: 'they call me; my RR73, their 73', how: 'cq', theirs: [they('IO91'), they('R-10'), they('73')], mine: [CQ, me('-09'), me('RR73'), ...cqs(4)], logged: ['M7TUC'] },
+    { name: 'they call me; my RR73, nothing back', how: 'cq', theirs: [they('IO91'), they('R-10'), null], mine: [CQ, me('-09'), me('RR73'), ...cqs(4)], logged: ['M7TUC'] },
+    { name: 'they call me; my RRR, their 73 (logged as it signs off)', how: 'cq', theirs: [they('IO91'), they('R-10'), they('73')], o: { rrr: true }, mine: [CQ, me('-09'), me('RRR'), ...cqs(4)], logged: ['M7TUC'] },
+    { name: 'they call me; my RRR not copied, again, then their 73', how: 'cq', theirs: [they('IO91'), they('R-10'), they('R-10'), they('73')], o: { rrr: true }, mine: [CQ, me('-09'), me('RRR'), me('RRR'), ...cqs(4)], logged: ['M7TUC'] },
+    { name: 'they call me; my RRR, then silence: given up on, not logged', how: 'cq', theirs: [they('IO91'), they('R-10'), null, null, null, null], o: { rrr: true }, mine: [CQ, me('-09'), ...Array<string>(5).fill(me('RRR')), ...cqs(3)], logged: [], note: /No answer from M7TUC after 5 calls/ },
+    { name: 'they call me with a report; their RR73, my 73', how: 'cq', theirs: [they('-10'), they('RR73')], mine: [CQ, me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
+    { name: 'they call me with a report; their RRR, my 73', how: 'cq', theirs: [they('-10'), they('RRR')], mine: [CQ, me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
+    { name: 'they call me, then silence: given up on', how: 'cq', theirs: [they('IO91'), null, null, null, null], mine: [CQ, ...Array<string>(5).fill(me('-09')), ...cqs(3)], logged: [], note: /No answer from M7TUC after 5 calls/ },
+    { name: 'I answer; their RR73, my 73', how: 'answer', theirs: [they('-10'), they('RR73')], mine: [me('EN37'), me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
+    { name: 'I answer; their RR73, my 73 (Skip 73 off)', how: 'answer', theirs: [they('-10'), they('RR73')], o: { skip73: false }, mine: [me('EN37'), me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
+    { name: 'I answer; their RRR, my 73', how: 'answer', theirs: [they('-10'), they('RRR')], mine: [me('EN37'), me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
+    { name: 'I answer; their bare 73 to my roger: my roger again (as WSJT-X), then given up on', how: 'answer', theirs: [they('-10'), they('73'), null, null, null, null], mine: [me('EN37'), ...Array<string>(5).fill(me('R-09')), ...cqs(4)], logged: [], note: /No answer from M7TUC after 5 calls/ },
+    { name: 'I answer; never answered: given up on', how: 'answer', theirs: [null, null, null, null, null], mine: [...Array<string>(5).fill(me('EN37')), ...cqs(4)], logged: [], note: /No answer from M7TUC after 5 calls/ },
+    { name: 'the log dialog: asked, and the run goes on while it waits', how: 'cq', theirs: [they('IO91'), they('R-10'), they('73')], o: { dialog: true }, mine: [CQ, me('-09'), me('RR73'), ...cqs(4)], logged: [], asks: ['M7TUC'] },
+    { name: 'After a QSO: stop: Enable Tx off once it is logged, saying so', how: 'cq', theirs: [they('IO91'), they('R-10'), they('73')], o: { stop: true }, mine: [CQ, me('-09'), me('RR73')], logged: ['M7TUC'], auto: false, note: /QSO over: Enable Tx is off/ },
+  ];
+  for (const c of cases)
+    it(c.name, async () => {
+      const o = c.o ?? {};
+      const F = await import('./ftqso');
+      const LB = await import('./logbook');
+      const logged: string[] = [];
+      const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
+      const q = F.of(1, 'ft8', { dialHz: () => 10_136_000, source: () => 'FT8 on A' });
+      q.act((s) => {
+        s.s.autoLog = !o.dialog;
+        if (o.dialog) [s.s.contestingOnly, s.s.promptToLog] = [true, true];
+        if (o.skip73 === false) s.s.skip73 = false;
+        if (o.stop) s.s.afterQso = 'stop';
+        if (!!o.rrr === s.sendRR73) s.toggleTx4();
+      });
+      await at(14_500);
+      q.startRun();
+      if (c.how === 'answer') {
+        const cq = dec(T0, 'CQ M7TUC IO91', -7);
+        heard!([cq], T0);
+        await q.doubleClick(cq, []);
+      }
+      // (my overs in the odd periods, theirs in the even; each period's decodes at 14.45 s)
+      const over = async (k: number, slot: number) => {
+        await at(slot + 1_200);
+        if (!started[k]) return;
+        started[k]!.on({ id: started[k]!.id, state: 2 });
+        await at(slot + 13_000);
+        started[k]!.on({ id: started[k]!.id, state: 3 });
+      };
+      await over(0, 15_000);
+      for (let k = 0; k < c.theirs.length + 3; k++) {
+        const p = 30_000 * (k + 1);
+        await at(p + 14_450);
+        const t = c.theirs[k];
+        heard!(t ? [dec(T0 + p, t)] : [], T0 + p);
+        await over(k + 1, p + 15_000);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started.map((_, i) => final(i).text)).toEqual(c.mine);
+      expect(q.seq.auto).toBe(c.auto ?? true);
+      expect(logged).toEqual(c.logged);
+      expect(q.logAsks.map((x) => x.call)).toEqual(c.asks ?? []);
+      // (the run's record: the QSO once, whether logged now or asked about)
+      expect(q.run.qsos.map((x) => x.call)).toEqual(c.logged.length || c.asks?.length ? ['M7TUC'] : []);
+      if (c.note) expect(q.run.events.map((e) => e.text).join(' ; ')).toMatch(c.note);
+      spy.mockRestore();
+      F.drop(1);
+    });
+});
+
+// A run over several QSOs: CQ and the hunt taking turns while nobody calls, never two hunts without a CQ of mine
+// between; QSO after QSO, a station calling as the last signs off answered at once.
+describe('a run, QSO after QSO', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    mem.clear();
+    mem.set('hl2trx.station', JSON.stringify({ call: 'W9XYZ', locator: 'EN37ab' }));
+    started.length = 0;
+    updates.length = 0;
+    cancels.length = 0;
+  });
+  afterEach(() => vi.useRealTimers());
+  const C = (call: string, grid: string) => `CQ ${call} ${grid}`;
+  const runs: { name: string; theirs: (string[] | null)[]; mine: string[]; logged: string[]; hunts: number; events: string[] }[] = [
+    {
+      name: 'nobody calling: CQ, a station hunted (2 calls), CQ, the next hunted...',
+      theirs: [[C('K1ABC', 'FN42')], [C('K1ABC', 'FN42')], [C('K1ABC', 'FN42')], [C('G4AAA', 'IO91')], [C('G4AAA', 'IO91')], [C('G4AAA', 'IO91')], [C('JA1AA', 'PM95')], [C('JA1AA', 'PM95')]],
+      mine: ['CQ W9XYZ EN37', 'K1ABC W9XYZ EN37', 'K1ABC W9XYZ EN37', 'CQ W9XYZ EN37', 'G4AAA W9XYZ EN37', 'G4AAA W9XYZ EN37', 'CQ W9XYZ EN37', 'JA1AA W9XYZ EN37', 'JA1AA W9XYZ EN37'],
+      logged: [],
+      hunts: 3,
+      events: ['Run started', "Nobody calling: answering K1ABC's CQ", 'No answer from K1ABC after 2 calls: calling CQ', "Nobody calling: answering G4AAA's CQ", 'No answer from G4AAA after 2 calls: calling CQ', "Nobody calling: answering JA1AA's CQ"],
+    },
+    {
+      name: 'three QSOs: one calling as the last signs off answered at once, then CQ, then one hunted',
+      theirs: [['W9XYZ M7TUC IO91'], ['W9XYZ M7TUC R-10'], ['W9XYZ M7TUC 73', 'W9XYZ G4AAA IO91'], ['W9XYZ G4AAA R-05'], ['W9XYZ G4AAA RR73'], null, [C('JA1AA', 'PM95')], ['W9XYZ JA1AA R-15'], ['W9XYZ JA1AA RR73'], null],
+      mine: ['CQ W9XYZ EN37', 'M7TUC W9XYZ -09', 'M7TUC W9XYZ RRR', 'G4AAA W9XYZ -09', 'G4AAA W9XYZ RRR', 'G4AAA W9XYZ 73', 'CQ W9XYZ EN37', 'JA1AA W9XYZ EN37', 'JA1AA W9XYZ RRR', 'JA1AA W9XYZ 73', 'CQ W9XYZ EN37'],
+      logged: ['M7TUC', 'G4AAA', 'JA1AA'],
+      hunts: 1,
+      events: ['Run started', 'Logged M7TUC', 'Logged G4AAA', "Nobody calling: answering JA1AA's CQ", 'Logged JA1AA'],
+    },
+  ];
+  for (const r of runs)
+    it(r.name, async () => {
+      const theirs = r.theirs;
+      const F = await import('./ftqso');
+      const LB = await import('./logbook');
+      const logged: string[] = [];
+      const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
+      const q = F.of(1, 'ft8', { dialHz: () => 10_136_000, source: () => 'FT8 on A' });
+      q.act((s) => {
+        s.s.autoLog = true;
+        if (s.sendRR73) s.toggleTx4();
+      });
+      await at(14_500);
+      q.startRun();
+      const over = async (k: number, slot: number) => {
+        await at(slot + 1_200);
+        if (!started[k]) return;
+        started[k]!.on({ id: started[k]!.id, state: 2 });
+        await at(slot + 13_000);
+        started[k]!.on({ id: started[k]!.id, state: 3 });
+      };
+      await over(0, 15_000);
+      for (let k = 0; k < theirs.length; k++) {
+        const p = 30_000 * (k + 1);
+        await at(p + 14_450);
+        heard!((theirs[k] ?? []).map((t, i) => dec(T0 + p, t, -9, 1000 + 300 * i)), T0 + p);
+        await over(k + 1, p + 15_000);
+      }
+      expect(started.map((_, i) => final(i).text)).toEqual(r.mine);
+      expect(q.seq.auto).toBe(true);
+      expect(logged).toEqual(r.logged);
+      expect(q.run.qsos.map((x) => x.call)).toEqual(r.logged);
+      expect([q.run.hunts, q.run.overs, q.run.cqs]).toEqual([r.hunts, r.mine.length, r.mine.filter((m) => m.startsWith('CQ ')).length]);
+      expect(q.run.events.map((e) => e.text)).toEqual(r.events);
+      spy.mockRestore();
+      F.drop(1);
+    });
 });
 
 describe('several decoders, one transmitter', () => {

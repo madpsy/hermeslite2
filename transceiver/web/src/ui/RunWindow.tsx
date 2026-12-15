@@ -188,7 +188,7 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
             <div className="run-sub">Activity</div>
             <ol>
               {[...run.events].reverse().map((e, i) => (
-                <li key={`${e.ms}-${i}`} className={/^Logged /.test(e.text) ? 'ok' : /No answer|ignored|Away|watchdog|cut|refused|Halt/i.test(e.text) ? 'warn' : ''}>
+                <li key={`${e.ms}-${i}`} className={/^(Logged|QSO complete) /.test(e.text) ? 'ok' : /No answer|ignored|Away|watchdog|cut|refused|Halt/i.test(e.text) ? 'warn' : ''}>
                   <time>{hms(e.ms)}</time>
                   <span>{e.text}</span>
                 </li>

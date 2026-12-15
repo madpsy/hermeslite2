@@ -69,7 +69,7 @@ export const FLIP_STAY = [2, 3, 4, 6, 8];
 /** `ignoreAfter`'s choices. */
 export const IGNORE_AFTER = [0, 2, 3, 4, 5, 8];
 /** `operatorMin`'s choices (never off). */
-export const OPERATOR_MIN = [10, 15, 20, 30, 45, 60, 120, 240];
+export const OPERATOR_MIN = [10, 15, 20, 30, 45, 60, 120, 240, 720, 1440];
 /** The operator timeout tripped in a QSO: finished first, for at most this long. */
 export const RUN_GRACE_MS = 3 * 60_000;
 /** `ignoreWithinMin`'s choices. */
@@ -538,7 +538,7 @@ export class FtQso {
       const band = this.band();
       const news = cand.newsOf(q.call, q.grid, cand.workedOn(band));
       this.run.qsos.push({ call: q.call, ms: Date.now(), band, news: [...news], hunted: this.hunted.has(baseCallsign(q.call)) });
-      RS.said(this.run, `Logged ${q.call}${news.size ? ` (${[...news].map((n) => cand.NEW_TEXT[n]).join(', ')})` : ''}`, Date.now());
+      RS.said(this.run, `${how === 'auto' ? 'Logged' : 'QSO complete, the log dialog asks:'} ${q.call}${news.size ? ` (${[...news].map((n) => cand.NEW_TEXT[n]).join(', ')})` : ''}`, Date.now());
     }
     if (this.chased === baseCallsign(q.call)) this.chased = '';
     if (how === 'auto') qsolog.add(q);
