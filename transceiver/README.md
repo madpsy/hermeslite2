@@ -65,6 +65,21 @@ in.
   its RF while the HL2 tunes its IF, with its own output pins and a drive ceiling. The power meter and the drive can
   be trimmed per band against a wattmeter (Radios → Power calibration).
 
+## Install
+
+**Linux** (x86_64 or arm64; a Raspberry Pi 4 or 5 on a 64-bit system): one line installs it as a service that starts
+with the computer, and the same line updates it later:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/madpsy/hermeslite2/main/transceiver/package/install-linux.sh | sudo sh
+```
+
+Then open `https://` and the computer's address with `:8443` (As a service on Linux, below, says what it set up).
+
+**macOS, Windows, or Linux by hand:** download `hl2trx-macos-universal.zip`, `hl2trx-windows-x86_64.zip` or
+`hl2trx-linux-*.tar.gz` from the [latest release](https://github.com/madpsy/hermeslite2/releases/latest), unpack it,
+and run `hl2trx` in it (below).
+
 ## Run it
 
 ```sh
@@ -82,9 +97,9 @@ page), `--no-open` (don't open the browser), `--tunnel` (the internet link, belo
 
 ### As a service on Linux
 
-`package/install-linux.sh` installs it as a systemd service that starts with the computer, and updates it: run it
-again at any time (it changes only what isn't as it should be, and restarts the service only when something new went
-in).
+`package/install-linux.sh` (the one line in Install, above) installs it as a systemd service that starts with the
+computer, and updates it: run it again at any time (it changes only what isn't as it should be, and restarts the
+service only when something new went in).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/madpsy/hermeslite2/main/transceiver/package/install-linux.sh | sudo sh
