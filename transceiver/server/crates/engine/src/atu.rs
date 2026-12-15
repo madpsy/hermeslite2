@@ -101,6 +101,10 @@ impl AmpTune {
 /// How long the transmit frequency must stay on a new band before an instant tune (clicking through bands tunes none).
 pub const SETTLE: Duration = Duration::from_secs(1);
 
+/// A page's first frequencies (a default, then its own) come within this of the first: the band in hand after it is
+/// taken to be the tuner's until a transmission says otherwise, so the first band change after a restart tunes too.
+pub const OPENING: Duration = Duration::from_secs(3);
+
 /// An instant tune that can't start yet (an amplifier still moving to the band, the transmitter busy): tried again
 /// this often, for at most this long after it fell due.
 pub const AUTO_RETRY: Duration = Duration::from_millis(250);

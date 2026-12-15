@@ -882,6 +882,8 @@ struct State {
     /// (`AtuAuto`). None until the first transmission: a page's frequencies as it opens (a default, then its own) aren't
     /// band changes.
     atu_band: Option<&'static str>,
+    /// When the first transmit frequency came (`atu::OPENING`).
+    atu_opened: Option<Instant>,
     /// An instant tune due then (the transmit frequency on a new band since a moment before).
     atu_due: Option<Instant>,
     /// When the instant tune first fell due: it waits (an amplifier still moving to the band, the transmitter busy) up
@@ -1106,6 +1108,7 @@ pub(crate) fn start(
         io_written: None,
         atu: None,
         atu_band: None,
+        atu_opened: None,
         atu_due: None,
         atu_due_from: None,
         atu_then: None,
@@ -1492,6 +1495,13 @@ impl State {
         // (a change makes an instant tune due a moment later, if it's still new then; not before the first transmission,
         // nor a tune's own move to a data transmission's frequency, nor its way back)
         let band = oc::band_name(s.freq_hz);
+        // (nothing sent yet: once the page has opened, the band it holds is the tuner's as far as anyone knows; a band
+        // change after that, before any transmission, tunes as any other)
+        let opened = *self.atu_opened.get_or_insert_with(Instant::now);
+        let held = oc::band_name(self.spec.freq_hz);
+        if self.atu_band.is_none() && opened.elapsed() >= atu::OPENING && held != oc::GENERAL && self.spec.xvtr.is_none() {
+            self.atu_band = Some(held);
+        }
         if self.atu.is_none()
             && self.data.is_none()
             && self.cfg.atu_auto == AtuAuto::Instant
@@ -4511,6 +4521,26 @@ mod tests {
         }
         assert!(status().atu_busy && status().on_air.map(|o| o.freq_hz) == Some(14.1e6), "a tune once it's there: {:?}", status());
         f.tx.cmd.send(TxCmd::Atu(false)).unwrap();
+    }
+
+    #[test]
+    fn a_band_change_before_any_transmission_tunes_once_the_page_has_opened() {
+        // (after a restart: the page opens on 7 MHz, nothing sent; the operator moves to 14 MHz)
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let status = || f.tx.status.lock().clone();
+        let test = TestSignal { f1: 1_000.0, f2: None, level_db: -10.0, processed: false };
+        let spec = |mhz: f64| TxCmd::Spec(TxSpec { freq_hz: mhz * 1e6, test: Some(test.clone()), ..TxSpec::default() });
+        f.tx.cmd.send(TxCmd::Config(TxConfig { atu_auto: AtuAuto::Instant, ..TxConfig::default() })).unwrap();
+        f.tx.cmd.send(spec(14.2)).unwrap();
+        std::thread::sleep(Duration::from_millis(90));
+        f.tx.cmd.send(spec(7.1)).unwrap();
+        f.renew_for(atu::OPENING + Duration::from_millis(200));
+        assert!(!status().atu_busy && !status().keyed, "the page opening: no tune");
+        f.tx.cmd.send(spec(14.1)).unwrap();
+        let took = auto_tune(&f, true, || f.renew_for(Duration::from_millis(1_200)));
+        assert!(status().atu.starts_with("tuned") && status().on_air.map(|o| o.freq_hz) == Some(14.1e6), "{:?} {took}", status());
     }
 
     #[test]
