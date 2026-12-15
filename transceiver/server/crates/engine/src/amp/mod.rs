@@ -127,6 +127,8 @@ pub struct Caps {
     pub power_off: bool,
     /// It says when it transmits (else told from its output power).
     pub tx_reported: bool,
+    /// Operate and standby can be set over the link (a tune that bypasses it puts it in standby first).
+    pub standby: bool,
     /// Its band can be set over the link (band following is offered).
     pub band_set: bool,
     /// Transmitting can wait while it's in operate on another band (offered where a wrong band is a fault or a
@@ -398,6 +400,7 @@ impl Status {
                 temp_c: if self.temp_unit_unknown { 0.0 } else { self.temp_c },
                 moving: self.follow && self.want.is_some_and(|b| self.band & (1 << b) == 0),
                 guard: guard && caps.guard,
+                standby: caps.standby,
             }
         })
     }
@@ -426,6 +429,8 @@ pub struct AmpNow {
     pub moving: bool,
     /// Transmitting waits while it's in line on another band (the setting, where offered).
     pub guard: bool,
+    /// Standby can be asked of it over the link (`Caps::standby`).
+    pub standby: bool,
 }
 
 pub type Shared = Arc<Mutex<Option<AmpNow>>>;
@@ -513,7 +518,7 @@ pub fn check(st: &Status, c: Command, keyed: bool) -> Result<(), String> {
         Command::AtuMode(m) => caps.atu_modes && !matches!(st.atu, Atu::None) && matches!(m, Atu::Auto | Atu::Manual | Atu::Bypass),
         Command::Level => caps.levels,
         Command::Input => caps.inputs > 1,
-        Command::Operate | Command::Standby => true,
+        Command::Operate | Command::Standby => caps.standby,
     };
     if !can {
         return Err(format!("the {} can't {} over its link", if st.model.is_empty() { caps.family } else { &st.model }, c.name()));
@@ -581,6 +586,9 @@ pub struct TxView {
     pub keyed: bool,
     pub transverter: bool,
 }
+
+/// Standby for a tune is asked again after this, if it hasn't gone.
+const BYPASS_ASK: Duration = Duration::from_millis(1000);
 
 /// The frequency must rest on a band this long before the amplifier is moved to it.
 pub const SETTLE: Duration = Duration::from_millis(300);
@@ -1011,6 +1019,9 @@ fn run_port(l: LinkCtx) {
         let mut s = Session::new(kind.driver(&name, opened_at));
         // The fault and warning codes last logged.
         let mut said = (String::new(), String::new());
+        // Put in standby here for a tune that bypasses it (to be put in operate again after), and when it was asked.
+        let mut bypassed = false;
+        let mut bypass_asked: Option<Instant> = None;
         s.d.st_mut().follow = l.cfg.lock().follow;
         s.d.st_mut().baud = speeds[speed_i];
         let mut last = Instant::now() - GAP;
@@ -1088,8 +1099,27 @@ fn run_port(l: LinkCtx) {
                 if s.st().link == Link::Up {
                     speed_since = Instant::now();
                 }
-                let keyed = l.tx.lock().keyed;
+                let (keyed, bypass) = {
+                    let t = l.tx.lock();
+                    (t.keyed, t.amp_bypass)
+                };
                 let mut wanted: Vec<Command> = l.cmds.try_iter().collect();
+                // A tune bypassing it: standby (asked again after a moment if it hasn't gone), then operate again
+                // after, only if it was put in standby here and is still there.
+                if s.st().link == Link::Up && !keyed && caps.standby {
+                    let state = s.st().state;
+                    if bypass && state == State::Operate && bypass_asked.is_none_or(|t| t.elapsed() >= BYPASS_ASK) {
+                        tracing::info!("amplifier on {name}: standby for the antenna tuner's tune");
+                        wanted.push(Command::Standby);
+                        (bypassed, bypass_asked) = (true, Some(Instant::now()));
+                    } else if !bypass && bypassed {
+                        if state == State::Standby {
+                            tracing::info!("amplifier on {name}: operate again after the tune");
+                            wanted.push(Command::Operate);
+                        }
+                        (bypassed, bypass_asked) = (false, None);
+                    }
+                }
                 if auto_on && powering.is_none() {
                     if s.st().link == Link::Up {
                         auto_on = false;

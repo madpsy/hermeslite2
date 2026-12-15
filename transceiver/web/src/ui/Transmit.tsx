@@ -347,6 +347,11 @@ function TransmitPanelInner() {
   // The radio's antenna tuner (Radios → Antenna tuner): none hides the ATU button.
   const atuKind = useStore((s) => atu.kindOf(s.radios.find((x) => x.radioId === s.bound)?.limits?.atu));
   const atuMaxSwr = useStore((s) => s.radios.find((x) => x.radioId === s.bound)?.limits?.atuMaxSwr || 1.3);
+  // (an amplifier fitted, a gain or a link: how the tune treats it)
+  const atuAmp = useStore((s) => {
+    const r = s.radios.find((x) => x.radioId === s.bound);
+    return r && (r.ampOn || !!r.ampPort) ? atu.ampTuneOf(r.limits?.ampTune) : null;
+  });
   const keptFor = useRef<string | null>(null);
   const restoreReq = useRef(0);
   // Drive and level for all bands, or each band's own (this radio's choice): read when the radio is, so the restore
@@ -1456,7 +1461,7 @@ function TransmitPanelInner() {
         <AtuButton
           busy={atuBusy}
           st={st}
-          title={atu.title(atuKind, atuMaxSwr)}
+          title={atu.title(atuKind, atuMaxSwr, atuAmp)}
           onChange={(v) => {
             if (v && (!can || refused || keyed || tune || tones)) return;
             tx.current?.sock.send({ case: 'atuTune', value: { on: v } } as never);

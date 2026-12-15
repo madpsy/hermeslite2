@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoNote, autoOf, flashOf, kindOf, swrText, title } from './atu';
+import { AMP_TUNES, ampTuneNote, ampTuneOf, autoNote, autoOf, flashOf, kindOf, swrText, title } from './atu';
 
 const st = (atu: string, atuFailed: boolean, atuSwr: number, atuBusy = false) => ({ atu, atuFailed, atuSwr, atuBusy });
 
@@ -23,6 +23,9 @@ describe('the ATU button', () => {
     expect([kindOf('none'), kindOf('generic'), kindOf('ioboard'), kindOf(''), kindOf(undefined)]).toEqual(['none', 'generic', 'ioboard', 'ioboard', 'ioboard']);
     expect(title('generic', 1.3)).toContain('1.3:1 or under');
     expect(title('ioboard', 1.3)).toContain('AH-4');
+    expect(title('generic', 1.3, 'bypass')).toContain('full-power carrier, the amplifier bypassed');
+    expect(title('generic', 1.3, 'through')).toContain('through the amplifier');
+    expect(title('generic', 1.3)).not.toContain('amplifier');
     expect(swrText(99.9)).toBe('99.9:1');
   });
 
@@ -31,5 +34,19 @@ describe('the ATU button', () => {
     expect(autoNote('preptt')).toContain('late');
     expect(autoNote('instant')).toContain('by itself');
     expect(autoNote('none')).toBe('');
+  });
+
+  it('reads the amplifier while tuning: bypassed at full power unless set otherwise', () => {
+    expect(ampTuneOf(undefined)).toBe('bypass');
+    expect(ampTuneOf('')).toBe('bypass');
+    expect(ampTuneOf('nonsense')).toBe('bypass');
+    expect(ampTuneOf('bypass_level')).toBe('bypass_level');
+    expect(ampTuneOf('through')).toBe('through');
+    // (each choice the server takes, as it names them)
+    expect(AMP_TUNES.map((k) => k[0])).toEqual(['bypass', 'bypass_level', 'through']);
+    // (what bypassing relies on: the PTT line alone; a link adds standby and the interlock)
+    expect(ampTuneNote('bypass', false)).toContain('not RF sense');
+    expect(ampTuneNote('bypass_level', true)).toContain('standby first');
+    expect(ampTuneNote('through', true)).toContain("amplifier's output");
   });
 });

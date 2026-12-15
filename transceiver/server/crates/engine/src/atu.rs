@@ -68,6 +68,36 @@ impl AtuAuto {
     }
 }
 
+/// An amplifier after the radio, while the antenna tuner tunes (`[radio.tx] amp_tune`): the operator's choice, as they
+/// know their tuner and amplifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum AmpTune {
+    /// Bypassed (its key held off, in standby over a link), the radio alone at its full power: what a tuner wants.
+    #[default]
+    #[serde(rename = "bypass")]
+    Bypass,
+    /// Bypassed, at the tune level.
+    #[serde(rename = "bypass_level")]
+    BypassLevel,
+    /// Through it, at the tune level (a tuner made for its power).
+    #[serde(rename = "through")]
+    Through,
+}
+
+impl AmpTune {
+    pub fn key(self) -> &'static str {
+        match self {
+            AmpTune::Bypass => "bypass",
+            AmpTune::BypassLevel => "bypass_level",
+            AmpTune::Through => "through",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AmpTune> {
+        [AmpTune::Bypass, AmpTune::BypassLevel, AmpTune::Through].into_iter().find(|k| k.key() == s)
+    }
+}
+
 /// How long the transmit frequency must stay on a new band before an instant tune (clicking through bands tunes none).
 pub const SETTLE: Duration = Duration::from_secs(1);
 

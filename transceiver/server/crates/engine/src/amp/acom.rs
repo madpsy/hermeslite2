@@ -25,6 +25,7 @@ pub const CAPS: Caps = Caps {
     power_on: PowerOn::Lines,
     power_off: true,
     tx_reported: true,
+    standby: true,
     band_set: true,
     guard: true,
     bands: HF_6M,

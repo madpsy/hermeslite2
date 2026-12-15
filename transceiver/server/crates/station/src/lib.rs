@@ -917,11 +917,16 @@ impl Station {
         if !gain_db.is_finite() || !(0.0..=30.0).contains(&gain_db) || (on && gain_db < 0.1) {
             return Err("amplifier gain: 0.1 to 30 dB".into());
         }
-        {
+        let (engine, tx) = {
             let mut st = self.state.lock();
             let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
             let mac = st.records[i].mac;
             st.config.set_amp(&mac, on, gain_db);
+            (st.records[i].lease.as_ref().map(|l| l.engine.clone()), st.config.tx_config(&mac))
+        };
+        // (an amplifier fitted or not: how the tuner tunes)
+        if let Some(e) = engine {
+            let _ = e.tx.cmd.send(engine::TxCmd::Config(tx));
         }
         tracing::info!("radio {id}: linear amplifier {}", if on { format!("on, {gain_db:.1} dB") } else { "off".into() });
         let _ = self.events.send(StationEvent::Changed);
@@ -947,15 +952,16 @@ impl Station {
         {
             return Err(format!("{} bit/s isn't one of the {}'s speeds", c.baud, c.kind.caps().family));
         }
-        let engine = {
+        let (engine, tx) = {
             let mut st = self.state.lock();
             let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
             let mac = st.records[i].mac;
             st.config.set_amp_link(&mac, cfg.clone());
-            st.records[i].lease.as_ref().map(|l| l.engine.clone())
+            (st.records[i].lease.as_ref().map(|l| l.engine.clone()), st.config.tx_config(&mac))
         };
         if let Some(e) = engine {
             e.amp.set(cfg.clone());
+            let _ = e.tx.cmd.send(engine::TxCmd::Config(tx));
         }
         match &cfg {
             Some(c) => tracing::info!("radio {id}: {} {} on {}{}, band following {}, auto power {}, band guard {}", c.kind.caps().maker, c.kind.caps().family, c.port, if c.baud != 0 { format!(" at {} bit/s", c.baud) } else { String::new() }, if c.follow { "on" } else { "off" }, if c.auto_power { "on" } else { "off" }, if c.guard { "on" } else { "off" }),

@@ -165,7 +165,10 @@ impl Config {
     }
 
     pub fn tx_config(&self, mac: &[u8; 6]) -> engine::TxConfig {
-        self.find(mac).and_then(|i| self.radios[i].tx.clone()).unwrap_or_default()
+        let Some(i) = self.find(mac) else { return Default::default() };
+        let r = &self.radios[i];
+        // (an amplifier fitted: a gain set on, or a link)
+        engine::TxConfig { amp_fitted: r.amp_on || r.amp_port.is_some(), ..r.tx.clone().unwrap_or_default() }
     }
 
     /// The engine's options for this radio: its clock reference, and where its clock chip's crystal settings are kept.
@@ -301,9 +304,8 @@ impl Config {
         tx.filter_board = board;
         tx.oc = oc;
         tx.transverters = xv;
-        let tx = tx.clone();
         self.save();
-        tx
+        self.tx_config(mac)
     }
 
     /// Set a radio's power calibration (the rest of its TX config kept); the TX config now.
@@ -317,9 +319,8 @@ impl Config {
         };
         let tx = self.radios[i].tx.get_or_insert_with(Default::default);
         tx.power_cal = cal;
-        let tx = tx.clone();
         self.save();
-        tx
+        self.tx_config(mac)
     }
 
     pub fn receive_only(&self, mac: &[u8; 6]) -> bool {
@@ -381,9 +382,8 @@ impl Config {
         };
         let tx = self.radios[i].tx.get_or_insert_with(Default::default);
         f(tx);
-        let tx = tx.clone();
         self.save();
-        tx
+        self.tx_config(mac)
     }
 
     /// The remote-access password ("" or None: none).

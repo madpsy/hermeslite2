@@ -597,6 +597,7 @@ fn radio_list(app: &App, user: &str) -> S {
                     atu_max_s: r.tx.atu_max_s,
                     atu_max_swr: r.tx.atu_max_swr,
                     atu_auto: r.tx.atu_auto.key().into(),
+                    amp_tune: r.tx.amp_tune.key().into(),
                 }),
                 removed: r.removed,
             }
@@ -1166,9 +1167,20 @@ async fn run(
                                 }
                             },
                         };
+                        let amp_tune = match l.amp_tune.as_str() {
+                            "" => None,
+                            k => match engine::atu::AmpTune::parse(k) {
+                                Some(k) => Some(k),
+                                None => {
+                                    ws.send(error(req, pb::ErrorCode::InvalidArgument, format!("an amplifier while tuning {k:?}: bypass, bypass_level or through"))).await?;
+                                    continue;
+                                }
+                            },
+                        };
                         let r = app.station.set_limits(c.radio_id, c.region.min(255) as u8, &c.country, |t| {
                             t.atu = atu.unwrap_or(t.atu);
                             t.atu_auto = auto.unwrap_or(t.atu_auto);
+                            t.amp_tune = amp_tune.unwrap_or(t.amp_tune);
                             if l.atu_max_s != 0.0 {
                                 t.atu_max_s = l.atu_max_s;
                             }

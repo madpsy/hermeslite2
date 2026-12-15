@@ -537,3 +537,26 @@ fn an_spe_is_read_stepped_to_the_band_and_keyed_only_to_change() {
     assert_eq!((st.fwd_w, st.swr, st.swr_atu, st.supply_v, st.drain_a), (1450.0, 1.25, 1.1, 48.0, 40.2));
     assert_eq!(r.sim.lock().got.iter().filter(|c| *c == "0D").count(), 1);
 }
+
+#[test]
+fn a_tune_that_bypasses_it_puts_it_in_standby_and_back() {
+    let r = rig(Kind::Kpa500, 0, 5, 14.074e6);
+    until(&r, "answering", |s| s.link == Link::Up && s.band == 1 << 5);
+    r.amp.command(Command::Operate).unwrap();
+    until(&r, "operate", |s| s.state == State::Operate);
+    // a tune asks for it bypassed: standby; and once it's done, operate again
+    r.tx.lock().amp_bypass = true;
+    until(&r, "standby for the tune", |s| s.state == State::Standby);
+    r.tx.lock().amp_bypass = false;
+    until(&r, "operate after it", |s| s.state == State::Operate);
+    // one already in standby is left there after (it wasn't put there by the tune)
+    r.amp.command(Command::Standby).unwrap();
+    until(&r, "standby by hand", |s| s.state == State::Standby);
+    r.tx.lock().amp_bypass = true;
+    std::thread::sleep(Duration::from_millis(400));
+    r.tx.lock().amp_bypass = false;
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(r.amp.status().unwrap().state, State::Standby);
+    let got = r.sim.lock().got.clone();
+    assert_eq!(got.iter().filter(|c| *c == "^os1").count(), 2, "operate asked by hand, then after the tune: {got:?}");
+}

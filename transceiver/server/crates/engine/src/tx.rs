@@ -9,7 +9,7 @@
 //! - an SWR sweep (`sweep.rs`) has limits of its own: about 50 mW, and SWR doesn't stop it;
 //! - underneath, the gateware's watchdog, maximum key-down and reflected-power trip (written before TX is allowed).
 
-use crate::atu::{self, AtuAuto, AtuKind};
+use crate::atu::{self, AmpTune, AtuAuto, AtuKind};
 use crate::bands::{self, FilterBoard};
 use crate::ioboard;
 use crate::oc::{self, OcConfig, Transverter};
@@ -33,6 +33,23 @@ pub const LEASE: Duration = Duration::from_millis(600);
 const HLS_SILENCE: Duration = Duration::from_millis(500);
 /// Mic audio is buffered this long before the first datagram (network jitter).
 const JITTER: Duration = Duration::from_millis(40);
+/// A tune that bypasses the amplifier waits this long for it to leave operate (and what follows a Pre-PTT tune, for
+/// it to be in operate again).
+const BYPASS_WAIT: Duration = Duration::from_secs(3);
+/// An amplifier bypassed for a tune that reads more than this (W) has keyed: the tune stops.
+const BYPASS_MAX_W: f32 = 2.0;
+/// After a tune that bypassed the amplifier, its key stays held off this long after the carrier stops.
+const PTT_RELEASE: Duration = Duration::from_millis(200);
+
+/// What the ATU says while it tunes.
+fn atu_text(why: AtuWhy, via_io: bool) -> String {
+    match why {
+        AtuWhy::Before { .. } => "tuning first: a new band".into(),
+        AtuWhy::Band => "tuning: a new band".into(),
+        AtuWhy::Asked if via_io => "waiting for the I/O board's tuner".into(),
+        AtuWhy::Asked => "tuning".into(),
+    }
+}
 /// The radio's FIFO level aimed for while keyed (samples): about `rf_delay`.
 const FIFO_TARGET: f64 = 1_440.0;
 const RF_DELAY_MS: u8 = 30;
@@ -77,6 +94,12 @@ pub struct TxConfig {
     pub atu_max_swr: f32,
     /// Tuning by itself on a band change: never, at once, or before the band's first transmission.
     pub atu_auto: AtuAuto,
+    /// An amplifier after the radio while the tuner tunes: bypassed (at full power or the tune level), or through it.
+    pub amp_tune: AmpTune,
+    /// An amplifier is fitted (a gain, or a link): set from the radio's settings, not kept here. Without one a tune is
+    /// as it always was.
+    #[serde(skip)]
+    pub amp_fitted: bool,
 }
 
 /// A band's power calibration: the forward/reflected meter read against a wattmeter (dB added to what the
@@ -169,6 +192,8 @@ impl Default for TxConfig {
             atu_max_s: atu::DEFAULT_MAX_S,
             atu_max_swr: atu::DEFAULT_MAX_SWR,
             atu_auto: AtuAuto::default(),
+            amp_tune: AmpTune::default(),
+            amp_fitted: false,
         }
     }
 }
@@ -644,6 +669,8 @@ pub struct TxStatus {
     /// The ATU: tuning now, and what the last tune came to (failed: no match, a fault, given up; not one stopped).
     pub atu_busy: bool,
     pub atu_failed: bool,
+    /// A tune wants the amplifier bypassed: a link puts it in standby (and in operate again after, if it was).
+    pub amp_bypass: bool,
     /// The SWR the last tune ended at (a generic tuner's settled reading; else the meter's then), if one was read.
     pub atu_swr: Option<f32>,
     /// The TX-time LNA gain written (dB).
@@ -825,6 +852,13 @@ struct State {
     tone_phase: [f64; 2],
     /// Test-signal samples made since the over began (the second tone's lead-in).
     tone_made: usize,
+    /// The PTT output held off (a tune bypassing the amplifier), and the tune at the radio's full power.
+    ptt_hold: bool,
+    tune_full: bool,
+    /// After a bypassing tune, the PTT output held off until then: the carrier gone before an amplifier can key.
+    ptt_release: Option<Instant>,
+    /// What a Pre-PTT tune held back, waiting (since) for the amplifier to be in operate again.
+    resume: Option<(Instant, TxCmd)>,
     monitor: Monitor,
     mon: Demod,
     pd: Arc<Pd>,
@@ -935,6 +969,9 @@ struct AtuRun {
     rf: bool,
     /// The gateware has reported a tuner state (this build may report none).
     seen: bool,
+    /// The amplifier bypassed for it; the carrier waiting (since) for it to leave operate.
+    bypass: bool,
+    waiting: Option<Instant>,
 }
 
 /// Why a tune runs.
@@ -1002,6 +1039,10 @@ pub(crate) fn start(
         chain: TxChain::new(spec.chain_params()),
         tone_phase: [0.0; 2],
         tone_made: 0,
+        ptt_hold: false,
+        tune_full: false,
+        ptt_release: None,
+        resume: None,
         spec,
         phase: Phase::Idle,
         mic: VecDeque::new(),
@@ -1107,6 +1148,8 @@ impl State {
             self.pace(now);
             self.watch(now);
             self.atu_step(now);
+            self.release_step(now);
+            self.resume_step(now);
             self.atu_auto_step(now);
             if now >= next_status {
                 next_status = now + Duration::from_millis(66);
@@ -1524,7 +1567,64 @@ impl State {
 
     /// The 4-bit drive, under a transverter's ceiling.
     fn drive4(&self) -> u8 {
-        xvtr(&self.cfg, &self.spec).map_or(self.spec.drive4, |x| self.spec.drive4.min(x.max_drive))
+        // (a tune bypassing the amplifier at full power: the radio's full drive)
+        let d = if self.tune_full { 15 } else { self.spec.drive4 };
+        xvtr(&self.cfg, &self.spec).map_or(d, |x| d.min(x.max_drive))
+    }
+
+    /// The PTT output follows transmit: as set, and not while a tune bypasses the amplifier.
+    fn ptt_out_on(&self) -> bool {
+        self.spec.ptt_out && !self.ptt_hold
+    }
+
+    /// A tune bypasses the amplifier: one fitted, and not set to tune through it.
+    fn bypass_for_tune(&self) -> bool {
+        self.cfg.amp_fitted && self.cfg.amp_tune != AmpTune::Through
+    }
+
+    /// The amplifier is in line (operate) over a link that answers: a tune that bypasses it waits for its standby.
+    fn amp_in_line(&self) -> bool {
+        let now = Instant::now();
+        // (one that can't be put in standby over its link is bypassed by its key alone: nothing to wait for)
+        self.amp.lock().as_ref().is_some_and(|a| a.standby && a.fresh(now) && matches!(a.state, crate::amp::State::Operate | crate::amp::State::Transmitting))
+    }
+
+    /// The amplifier bypassed for a tune (its key held off, standby asked of a link), at full power if so set.
+    fn bypass_on(&mut self) {
+        self.ptt_hold = true;
+        self.ptt_release = None;
+        self.tune_full = self.cfg.amp_tune == AmpTune::Bypass;
+        self.status.lock().amp_bypass = true;
+        self.write_spec();
+    }
+
+    /// And back, once the carrier is off: the drive as set at once; the key held off for `PTT_RELEASE` more (the
+    /// gateware's carrier and its PTT hang gone, so an amplifier never keys on what's left of a full-power tune), then
+    /// following transmit again, and a link putting it in operate again if it was.
+    fn bypass_off(&mut self) {
+        self.tune_full = false;
+        self.write_spec();
+        self.ptt_release = Some(Instant::now() + PTT_RELEASE);
+    }
+
+    /// The PTT output following transmit again, when it's due (or at once: a transmission about to key, which the
+    /// gateware's own sequencing puts after the PTT output).
+    fn release_step(&mut self, now: Instant) {
+        if self.ptt_release.is_some_and(|t| now >= t) && matches!(self.phase, Phase::Idle) {
+            self.release_now();
+        }
+    }
+
+    fn release_now(&mut self) {
+        if self.ptt_release.take().is_none() {
+            return;
+        }
+        self.ptt_hold = false;
+        self.status.lock().amp_bypass = false;
+        if self.spec.ptt_out {
+            let _ = self.writes.send(self.ctl(false, false, false, 0));
+        }
+        tracing::info!("ATU: the PTT output follows transmit again");
     }
 
     /// The PA: as set, never in loopback, and only if a transverter in use takes it.
@@ -1588,26 +1688,18 @@ impl State {
             AtuKind::IoBoard if self.io.lock().is_some() => AtuHow::Io,
             AtuKind::IoBoard => AtuHow::Ah4,
         };
-        if let AtuHow::Generic(_) = how {
-            // The carrier at the tune level: the tuner tunes when it senses it.
-            self.key(true);
-            if !matches!(self.phase, Phase::Tune(_)) {
-                return false;
+        // An amplifier bypassed (as set): its key held off from here; one in operate over a link is put in standby
+        // first, the carrier waiting for it.
+        let bypass = self.bypass_for_tune();
+        if bypass {
+            self.bypass_on();
+        }
+        let waiting = (bypass && self.amp_in_line()).then(Instant::now);
+        if waiting.is_none() && !self.atu_key(&how) {
+            if bypass {
+                self.bypass_off();
             }
-        } else if let AtuHow::Io = how {
-            // The board's tuner asks for the carrier when it's ready.
-            let _ = self.writes.send(ioboard::write(ioboard::reg::TUNER, ioboard::tuner::REQUEST_TUNE));
-        } else {
-            // The gateware holds RF off but in the tuner's window: the tuner enabled before the carrier is asked
-            // for (the band's writes first, so key's own can't clear it).
-            self.write_spec();
-            let (a, d) = proto::tx_drive(self.drive4(), self.pa_on());
-            let _ = self.writes.send((a, d | 1 << 20));
-            self.key(true);
-            if !matches!(self.phase, Phase::Tune(_)) {
-                let _ = self.writes.send((a, d));
-                return false;
-            }
+            return false;
         }
         let via_io = matches!(how, AtuHow::Io);
         let which = match how {
@@ -1615,21 +1707,68 @@ impl State {
             AtuHow::Ah4 => "AH-4 port",
             AtuHow::Generic(_) => "generic",
         };
-        self.atu = Some(AtuRun { start: Instant::now(), how, why, restore, rf: !via_io, seen: false });
+        self.atu = Some(AtuRun { start: Instant::now(), how, why, restore, rf: !via_io && waiting.is_none(), seen: false, bypass, waiting });
         self.atu_band = Some(oc::band_name(self.spec.freq_hz));
         self.atu_due = None;
         let mut s = self.status.lock();
         s.atu_busy = true;
         s.atu_failed = false;
         s.atu_swr = None;
-        s.atu = match why {
-            AtuWhy::Before { .. } => "tuning first: a new band".into(),
-            AtuWhy::Band => "tuning: a new band".into(),
-            AtuWhy::Asked if via_io => "waiting for the I/O board's tuner".into(),
-            AtuWhy::Asked => "tuning".into(),
-        };
-        tracing::info!("ATU tune ({which}, {why:?}) at {:.6} MHz", self.spec.freq_hz / 1e6);
+        s.atu = if waiting.is_some() { "putting the amplifier in standby".into() } else { atu_text(why, via_io) };
+        drop(s);
+        tracing::info!(
+            "ATU tune ({which}, {why:?}) at {:.6} MHz{}",
+            self.spec.freq_hz / 1e6,
+            match (bypass, waiting.is_some()) {
+                (false, _) => "",
+                (true, false) => ", the amplifier bypassed",
+                (true, true) => ", the amplifier bypassed: waiting for its standby",
+            }
+        );
         true
+    }
+
+    /// A tune's carrier, as its tuner wants it: false if it didn't start.
+    fn atu_key(&mut self, how: &AtuHow) -> bool {
+        match how {
+            AtuHow::Generic(_) => {
+                // The carrier at the tune level: the tuner tunes when it senses it.
+                self.key(true);
+                matches!(self.phase, Phase::Tune(_))
+            }
+            AtuHow::Io => {
+                // The board's tuner asks for the carrier when it's ready.
+                let _ = self.writes.send(ioboard::write(ioboard::reg::TUNER, ioboard::tuner::REQUEST_TUNE));
+                true
+            }
+            AtuHow::Ah4 => {
+                // The gateware holds RF off but in the tuner's window: the tuner enabled before the carrier is asked
+                // for (the band's writes first, so key's own can't clear it).
+                self.write_spec();
+                let (a, d) = proto::tx_drive(self.drive4(), self.pa_on());
+                let _ = self.writes.send((a, d | 1 << 20));
+                self.key(true);
+                if !matches!(self.phase, Phase::Tune(_)) {
+                    let _ = self.writes.send((a, d));
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    /// What held back after a Pre-PTT tune that bypassed the amplifier: once it's in operate again (or it isn't
+    /// answering, or `BYPASS_WAIT` has gone by).
+    fn resume_step(&mut self, now: Instant) {
+        let Some((since, _)) = &self.resume else { return };
+        let back = self.amp.lock().as_ref().is_none_or(|a| !a.fresh(now) || matches!(a.state, crate::amp::State::Operate));
+        if back || now.duration_since(*since) >= BYPASS_WAIT {
+            if !back {
+                tracing::info!("ATU: the amplifier isn't in operate again yet: transmitting anyway");
+            }
+            let (_, then) = self.resume.take().unwrap();
+            self.command(then);
+        }
     }
 
     /// Auto-tuning: whether a transmission at `hz` must wait for a tune first (Pre-PTT, an amateur band the tuner wasn't
@@ -1688,6 +1827,43 @@ impl State {
     }
 
     fn atu_step(&mut self, now: Instant) {
+        // The carrier waiting for the amplifier's standby: once it's out of line, the tune proper; or given up.
+        if let Some(since) = self.atu.as_ref().and_then(|a| a.waiting) {
+            if self.amp_in_line() {
+                if now.duration_since(since) >= BYPASS_WAIT {
+                    self.atu_end("the amplifier didn't go to standby: not tuned");
+                }
+                return;
+            }
+            let mut a = self.atu.take().unwrap();
+            if let AtuHow::Generic(g) = &mut a.how {
+                *g = atu::Settle::new(now);
+            }
+            let keyed = self.atu_key(&a.how);
+            let via_io = matches!(a.how, AtuHow::Io);
+            (a.start, a.waiting, a.rf) = (now, None, !via_io);
+            let why = a.why;
+            self.atu = Some(a);
+            if !keyed {
+                return self.atu_end("the carrier was refused");
+            }
+            self.status.lock().atu = atu_text(why, via_io);
+            tracing::info!("ATU: the amplifier is in standby: tuning ({:.1} s)", now.duration_since(since).as_secs_f32());
+            return;
+        }
+        // The interlock: an amplifier that should be bypassed but says it's transmitting, or puts out power, stops the
+        // tune at once (keyed some other way: RF sense, a footswitch, its own fault).
+        let amp_now = self.amp.lock().clone();
+        if self.atu.as_ref().is_some_and(|a| a.bypass && a.rf)
+            && let Some(w) = amp_now.as_ref().filter(|x| x.fresh(now)).and_then(|x| {
+                // (in standby its meter may read the radio's own power passing through: not keyed)
+                let keyed = x.state == crate::amp::State::Transmitting || (x.state == crate::amp::State::Operate && x.fwd_w > BYPASS_MAX_W);
+                keyed.then(|| format!("{} ({:.0} W)", x.model, x.fwd_w))
+            })
+        {
+            tracing::warn!("ATU: the amplifier {w} transmitted while bypassed for the tune: stopped");
+            return self.atu_end("stopped: the amplifier transmitted while it should have been bypassed");
+        }
         let Some(a) = self.atu.as_ref() else { return };
         let (el, via_io, rf, seen) = (now.duration_since(a.start), matches!(a.how, AtuHow::Io), a.rf, a.seen);
         // The carrier stopped some other way (the operator, a time-out, a protection trip).
@@ -1763,6 +1939,11 @@ impl State {
         if let Some(spec) = a.restore {
             self.set_spec(spec);
         }
+        // (the amplifier was in line: what waits for the tune waits for it to be in operate again too)
+        let in_line_before = a.bypass && self.amp.lock().as_ref().is_some_and(|x| x.fresh(Instant::now()));
+        if a.bypass {
+            self.bypass_off();
+        }
         {
             let mut s = self.status.lock();
             s.atu_busy = false;
@@ -1779,9 +1960,13 @@ impl State {
         }
         // (Pre-PTT: what waited for it, now, matched or not; "stopped" is the operator letting go, or the button)
         if let Some(then) = self.atu_then.take()
-            && how != "stopped"
+            && !how.starts_with("stopped")
         {
-            self.command(then);
+            if in_line_before {
+                self.resume = Some((Instant::now(), then));
+            } else {
+                self.command(then);
+            }
         }
     }
 
@@ -1806,6 +1991,10 @@ impl State {
             drop(s);
             self.notify.notify_waiters();
             return;
+        }
+        // (anything but a tune bypassing the amplifier: its key follows transmit again first, as set)
+        if !self.atu.as_ref().is_some_and(|a| a.bypass) {
+            self.release_now();
         }
         self.write_spec();
         let now = Instant::now();
@@ -2055,11 +2244,15 @@ impl State {
     /// `0x34` with this spec's loopback and PTT-output bits.
     fn ctl(&self, allowed: bool, clear: bool, tune: bool, amp: u16) -> (u8, u32) {
         let (a, v) = proto::tx_control(allowed, clear, self.spec.loopback && allowed, tune, amp);
-        (a, v | (!self.spec.ptt_out as u32) << 6)
+        (a, v | (!self.ptt_out_on() as u32) << 6)
     }
 
     /// The tune carrier's amplitude (0x34): the drive, the back-off, the band's trim and the tune level.
     fn tune_amp(&self) -> u16 {
+        if self.tune_full && self.sweep.is_none() {
+            // (full power: the back-off and the band's trim still count, not the drive's level nor the tune level)
+            return (65_535.0 * 10f32.powf((self.backoff_db + self.cal().drive_db.min(0.0)) / 20.0)) as u16;
+        }
         (65_535.0 * self.drive_lin() * 10f32.powf(self.spec.tune_db.min(0.0) / 20.0)) as u16
     }
 
@@ -3117,7 +3310,7 @@ impl State {
         // allowed, as after any over.)
         if self.lpbk_set && matches!(self.phase, Phase::Idle) && h.state == TxState::Idle {
             let (a, v) = proto::tx_control(true, false, false, false, 0);
-            let _ = self.writes.send((a, v | (!self.spec.ptt_out as u32) << 6));
+            let _ = self.writes.send((a, v | (!self.ptt_out_on() as u32) << 6));
             self.lpbk_set = false;
         }
         let cfg = self.cfg.clone();
@@ -4891,6 +5084,185 @@ mod tests {
         while !ok(&f.tx.status.lock()) {
             assert!(Instant::now() < end, "{what}: {:?}", f.tx.status.lock().reason);
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The writes queued so far: 0x34 with the gated "on" as written, and the drive (0x09).
+    fn writes_now(f: &Fake) -> Vec<Write> {
+        f.writes
+            .try_iter()
+            .filter_map(|w| match w.0 {
+                0x34 | 0x09 => Some(w),
+                crate::KEY_ON => Some((0x34, f.gate.on.load(Ordering::SeqCst))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tune_bypasses_the_amplifier_as_set() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let status = || f.tx.status.lock().clone();
+        let amp = |state: crate::amp::State| {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state, band: 1 << 5, ..Default::default() };
+            *f.amp.lock() = st.now(Instant::now(), true);
+        };
+        let keyed_on = |w: &[Write]| w.iter().filter(|w| w.0 == 0x34 && w.1 & 1 != 0).copied().collect::<Vec<_>>();
+        let config = |amp_tune: AmpTune, amp_fitted: bool| f.tx.cmd.send(TxCmd::Config(TxConfig { amp_tune, amp_fitted, ..TxConfig::default() })).unwrap();
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 14.2e6, drive4: 8, tune_db: -6.0, ..TxSpec::default() })).unwrap();
+
+        // An amplifier fitted, in standby already: the tune at once, its key held off, at the radio's full drive
+        // and amplitude; the drive and the key as set again after.
+        config(AmpTune::Bypass, true);
+        amp(crate::amp::State::Standby);
+        std::thread::sleep(Duration::from_millis(100));
+        while f.writes.try_recv().is_ok() {}
+        let (_, st) = generic_tune(&f, |_| 1.2);
+        assert!(st.atu.starts_with("tuned") && !st.amp_bypass, "{st:?}");
+        let w = writes_now(&f);
+        let on = keyed_on(&w);
+        assert!(!on.is_empty() && on.iter().all(|w| w.1 & 1 << 6 != 0 && w.1 & 1 << 4 != 0), "keyed with the PTT output off: {w:x?}");
+        assert!(on.iter().all(|w| w.1 >> 16 > 60_000), "the full amplitude: {on:x?}");
+        let drives: Vec<u32> = w.iter().filter(|w| w.0 == 0x09).map(|w| w.1 >> 28).collect();
+        assert!(drives.first() == Some(&15) && drives.last() == Some(&8), "full drive, then as set: {drives:?}");
+
+        // At the tune level: the key still held off, the amplitude the tune level's (-6 dB of the drive's).
+        config(AmpTune::BypassLevel, true);
+        std::thread::sleep(Duration::from_millis(100));
+        while f.writes.try_recv().is_ok() {}
+        let (_, st) = generic_tune(&f, |_| 1.2);
+        assert!(st.atu.starts_with("tuned"), "{st:?}");
+        let on = keyed_on(&writes_now(&f));
+        assert!(!on.is_empty() && on.iter().all(|w| w.1 & 1 << 6 != 0 && (30_000..36_000).contains(&(w.1 >> 16))), "{on:x?}");
+
+        // In operate: the tune waits for its standby (the link asked for it), then goes.
+        config(AmpTune::Bypass, true);
+        amp(crate::amp::State::Operate);
+        std::thread::sleep(Duration::from_millis(100));
+        f.tx.cmd.send(TxCmd::Atu(true)).unwrap();
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(400) {
+            amp(crate::amp::State::Operate);
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let st = status();
+        assert!(st.atu_busy && st.amp_bypass && !st.tune && st.atu == "putting the amplifier in standby", "{st:?}");
+        amp(crate::amp::State::Standby);
+        *f.tune.lock() = Some((Instant::now(), |_| 1.2));
+        let t1 = Instant::now();
+        while !status().tune && t1.elapsed() < Duration::from_secs(1) {
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(status().tune && status().atu == "tuning", "{:?}", status());
+        f.tx.cmd.send(TxCmd::Atu(false)).unwrap();
+        *f.tune.lock() = None;
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!status().amp_bypass && !status().tune);
+
+        // In operate but with no standby over its link: bypassed by its key alone, the tune at once.
+        let no_standby = || {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state: crate::amp::State::Operate, band: 1 << 5, ..Default::default() };
+            *f.amp.lock() = st.now(Instant::now(), true).map(|n| crate::amp::AmpNow { standby: false, ..n });
+        };
+        no_standby();
+        std::thread::sleep(Duration::from_millis(100));
+        while f.writes.try_recv().is_ok() {}
+        f.tx.cmd.send(TxCmd::Atu(true)).unwrap();
+        *f.tune.lock() = Some((Instant::now(), |_| 1.2));
+        let t3 = Instant::now();
+        while !status().tune && t3.elapsed() < Duration::from_secs(1) {
+            no_standby();
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(status().tune && t3.elapsed() < Duration::from_millis(500), "{:?}", status());
+        f.tx.cmd.send(TxCmd::Atu(false)).unwrap();
+        *f.tune.lock() = None;
+        std::thread::sleep(Duration::from_millis(250));
+        let on = keyed_on(&writes_now(&f));
+        assert!(!on.is_empty() && on.iter().all(|w| w.1 & 1 << 6 != 0), "its key held off: {on:x?}");
+
+        // The key follows transmit again only 200 ms after the carrier stops.
+        config(AmpTune::Bypass, true);
+        amp(crate::amp::State::Standby);
+        std::thread::sleep(Duration::from_millis(100));
+        while f.writes.try_recv().is_ok() {}
+        f.tx.cmd.send(TxCmd::Atu(true)).unwrap();
+        *f.tune.lock() = Some((Instant::now(), |_| 1.2));
+        f.renew_for(Duration::from_millis(300));
+        let w = writes_now(&f);
+        assert!(keyed_on(&w).iter().all(|w| w.1 & 1 << 6 != 0), "{w:x?}");
+        f.tx.cmd.send(TxCmd::Atu(false)).unwrap();
+        let off = Instant::now();
+        let mut freed = None;
+        while off.elapsed() < Duration::from_millis(600) {
+            for w in writes_now(&f) {
+                if w.0 == 0x34 && w.1 & 1 << 6 == 0 && freed.is_none() {
+                    freed = Some(off.elapsed());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        *f.tune.lock() = None;
+        let freed = freed.expect("the PTT output let go of");
+        assert!((Duration::from_millis(190)..Duration::from_millis(400)).contains(&freed), "{freed:?}");
+        assert!(!status().amp_bypass);
+
+        // The interlock: in standby its meter reading the radio's power is no matter; transmitting stops the tune.
+        let amp_w = |state: crate::amp::State, fwd_w: f32| {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state, band: 1 << 5, fwd_w, ..Default::default() };
+            *f.amp.lock() = st.now(Instant::now(), true);
+        };
+        f.tx.cmd.send(TxCmd::Atu(true)).unwrap();
+        *f.tune.lock() = Some((Instant::now(), |_| 2.0));
+        let t4 = Instant::now();
+        while t4.elapsed() < Duration::from_millis(500) {
+            amp_w(crate::amp::State::Standby, 5.0);
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(status().tune && status().atu_busy, "{:?}", status());
+        let t5 = Instant::now();
+        while status().atu_busy && t5.elapsed() < Duration::from_secs(1) {
+            amp_w(crate::amp::State::Transmitting, 150.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let st = status();
+        assert!(!st.tune && st.atu_failed && st.atu.contains("transmitted while it should have been bypassed") && t5.elapsed() < Duration::from_millis(200), "{st:?}");
+        *f.tune.lock() = None;
+        std::thread::sleep(Duration::from_millis(300));
+
+        // One that stays in operate: given up, no carrier.
+        while f.writes.try_recv().is_ok() {}
+        f.tx.cmd.send(TxCmd::Atu(true)).unwrap();
+        let t2 = Instant::now();
+        while status().atu_busy || t2.elapsed() < Duration::from_millis(100) {
+            assert!(t2.elapsed() < Duration::from_secs(5), "{:?}", status());
+            amp(crate::amp::State::Operate);
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let took = t2.elapsed().as_secs_f32();
+        std::thread::sleep(Duration::from_millis(300));
+        let st = status();
+        assert!(st.atu == "the amplifier didn't go to standby: not tuned" && st.atu_failed && !st.amp_bypass, "{st:?}");
+        assert!((2.9..3.8).contains(&took), "{took}");
+        assert!(keyed_on(&writes_now(&f)).is_empty(), "never keyed");
+
+        // Through it: as any transmission, the key following; and with no amplifier fitted, whatever the setting.
+        for (tune, fitted) in [(AmpTune::Through, true), (AmpTune::Bypass, false)] {
+            config(tune, fitted);
+            *f.amp.lock() = None;
+            std::thread::sleep(Duration::from_millis(100));
+            while f.writes.try_recv().is_ok() {}
+            let (_, st) = generic_tune(&f, |_| 1.2);
+            assert!(st.atu.starts_with("tuned") && !st.amp_bypass, "{tune:?} {fitted}: {st:?}");
+            let on = keyed_on(&writes_now(&f));
+            assert!(!on.is_empty() && on.iter().all(|w| w.1 & 1 << 6 == 0 && (30_000..36_000).contains(&(w.1 >> 16))), "{tune:?} {fitted}: {on:x?}");
         }
     }
 

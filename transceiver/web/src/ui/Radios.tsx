@@ -623,7 +623,7 @@ const ATU_GROUP = 'Antenna tuner';
 
 /** A radio's transmit limits: where it may transmit (IARU region, national additions) and the protection the server
  * enforces. Kept on the server; applied at once if the radio is running. */
-type LimitKey = Exclude<keyof TxLimits, '$typeName' | '$unknown' | 'atu' | 'atuAuto'>;
+type LimitKey = Exclude<keyof TxLimits, '$typeName' | '$unknown' | 'atu' | 'atuAuto' | 'ampTune'>;
 const LIMITS: { key: LimitKey; group: string; label: string; unit: string; min: number; max: number; step: number; title: string; dflt?: number }[] = [
   { key: 'maxPowerW', group: 'Power', label: 'Maximum', unit: 'W', min: 0.1, max: 10, step: 0.1, title: 'The most forward power it will make (the drive is held under it)' },
   { key: 'maxReflectedW', group: 'Power', label: 'Reflected', unit: 'W', min: 0.05, max: 10, step: 0.05, title: 'Reflected power that stops transmitting at once (in the gateware)' },
@@ -993,6 +993,38 @@ function Amp({ r }: { r: RadioInfo }) {
         )}
       </div>
       {fam && <AmpLink key={fam.kind} r={r} fam={fam} put={(l) => putLink({ kind: fam.kind, ...(r.ampKind === fam.kind ? { port: r.ampPort } : { port: '', baud: 0 }), ...l })} />}
+      {mode !== 'off' && <AmpTuneChoice r={r} />}
+    </div>
+  );
+}
+
+/** How the amplifier is treated while the antenna tuner tunes (kept with the radio's transmit limits). */
+function AmpTuneChoice({ r }: { r: RadioInfo }) {
+  const send = useStore((s) => s.send);
+  const now = atu.ampTuneOf(r.limits?.ampTune);
+  const put = (t: atu.AmpTune) =>
+    send({
+      case: 'radioLimitsSet',
+      value: {
+        radioId: r.radioId,
+        region: r.region || 1,
+        country: r.country ?? '',
+        // (the limits as the server has them; the tuner's own settings kept: "")
+        limits: { ...Object.fromEntries(LIMITS.map((l) => [l.key, r.limits?.[l.key] ?? 0])), atu: '', atuAuto: '', ampTune: t },
+      },
+    } as never);
+  const noTuner = atu.kindOf(r.limits?.atu) === 'none';
+  return (
+    <div className="radio-amp">
+      <span>While the tuner tunes</span>
+      <select value={now} aria-label="The amplifier while the antenna tuner tunes" title={atu.AMP_TUNES.find((k) => k[0] === now)?.[2]} onChange={(e) => put(e.target.value as atu.AmpTune)}>
+        {atu.AMP_TUNES.map(([k, label, note]) => (
+          <option key={k} value={k} title={note}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <span className="dim">{noTuner ? '(no antenna tuner set for this radio)' : atu.ampTuneNote(now, !!r.ampKind && !!r.ampPort)}</span>
     </div>
   );
 }

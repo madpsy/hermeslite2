@@ -680,6 +680,10 @@ message TxLimits {
   // "preptt" (before the first transmission on the new band, a decoder's too: a timed one goes out late, or not at all).
   // Setting: "" keeps it.
   string atu_auto = 14;
+  // A linear amplifier after the radio, while the tuner tunes: "bypass" (its key held off, in standby over a link; the
+  // radio alone at its full power), "bypass_level" (the same at the tune level) or "through" (through it, at the tune
+  // level). Without an amplifier a tune is as ever. Setting: "" keeps it.
+  string amp_tune = 15;
 }
 // Set them, with the IARU region (1–3) and the country ("" or "GB": national additions) that say where it may
 // transmit. Kept, and applied at once if the radio is running. Out-of-range values are refused, not changed.

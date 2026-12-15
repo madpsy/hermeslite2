@@ -27,6 +27,28 @@ export function autoOf(s: string | undefined): AtuAuto {
   return s === 'instant' || s === 'preptt' ? s : 'none';
 }
 
+/** A linear amplifier after the radio while the tuner tunes (the operator knows their tuner and amplifier). */
+export type AmpTune = 'bypass' | 'bypass_level' | 'through';
+
+export const AMP_TUNES: [AmpTune, string, string][] = [
+  ['bypass', 'Bypass it, the radio at full power', 'Its key held off (and in standby over a link) while the tuner tunes, the radio alone at its full 5 W: what most tuners want'],
+  ['bypass_level', 'Bypass it, at the tune level', 'Its key held off (and in standby over a link) while the tuner tunes, the radio alone at the tune level'],
+  ['through', 'Through it, at the tune level', 'The tune goes through the amplifier as any transmission does: only for a tuner rated for its power, and an amplifier that tolerates the mismatch while it tunes'],
+];
+
+/** What the choice relies on, said under it: bypassing holds the radio's PTT line, so the amplifier must key from it
+ *  alone; a link adds standby and an interlock, gain only adds nothing. */
+export function ampTuneNote(t: AmpTune, linked: boolean): string {
+  if (t === 'through') return 'The tuner sees the amplifier\'s output while it tunes.';
+  return linked
+    ? 'Put in standby first (the tune waits up to 3 s for it, else doesn\'t start); stopped at once if it transmits. It must key only from the PTT line, not RF sense.'
+    : 'Bypassed by holding the PTT line off: it must key only from that line, not RF sense, as nothing can watch it without a link.';
+}
+
+export function ampTuneOf(s: string | undefined): AmpTune {
+  return s === 'bypass_level' || s === 'through' ? s : 'bypass';
+}
+
 /** What the setting says about its choice (shown when it's chosen). */
 export function autoNote(a: AtuAuto): string {
   return a === 'instant'
@@ -37,10 +59,12 @@ export function autoNote(a: AtuAuto): string {
 }
 
 /** What the ATU button's tooltip says it does. */
-export function title(kind: AtuKind, maxSwr: number): string {
+export function title(kind: AtuKind, maxSwr: number, amp: AmpTune | null = null): string {
+  // (an amplifier fitted: bypassed, at full power or the tune level, or through it, as set)
+  const carrier = amp === 'bypass' ? "the radio's full-power carrier, the amplifier bypassed," : amp === 'bypass_level' ? 'the carrier at the tune level, the amplifier bypassed,' : amp === 'through' ? 'the carrier at the tune level through the amplifier' : 'the carrier at the tune level';
   return kind === 'generic'
-    ? `Tune the antenna tuner: the carrier at the tune level until the SWR holds steady for 2 s at ${maxSwr.toFixed(1)}:1 or under (Radios → Antenna tuner)`
-    : "Tune the antenna tuner: the I/O board's if one is fitted, else an AH-4 on the ATU port; the carrier at the tune level while the tuner asks for it";
+    ? `Tune the antenna tuner: ${carrier} until the SWR holds steady for 2 s at ${maxSwr.toFixed(1)}:1 or under (Radios → Antenna tuner)`
+    : `Tune the antenna tuner: the I/O board's if one is fitted, else an AH-4 on the ATU port; ${carrier} while the tuner asks for it`;
 }
 
 /** How long the button shows a tune's end. */
