@@ -22,6 +22,9 @@ import { chosen, current, gridOf, logged, type Whose } from '../engine/myqsos';
 import { spread } from '../engine/mapplace';
 import { useStation } from '../engine/station';
 import { useLeaflet } from './leafmap';
+import { drawSquares, HeatLayer } from './coverage';
+import { CovKey } from './CovKey';
+import { LOOKS, square, type MapLook } from '../engine/coverage';
 import { useBandPick } from './BandPick';
 import { PlaceFilters, useCtyIn } from './PlaceFilters';
 import { placePasses } from '../engine/ftfilter';
@@ -337,6 +340,9 @@ export function QsoWindow() {
   const putHearColour = (v: 'snr' | 'age' | 'band') => (P.put('hearColour', v), setHearColour(v));
   const putHearPaths = (v: boolean) => (P.put('hearPaths', v), setHearPaths(v));
   // (the Worked and Hearing maps' markers animated, or still)
+  // (the Heard and Hearing maps: markers, squares or a heat map)
+  const [look, setLook] = useState(() => P.get('ftMapLook'));
+  const putLook = (v: MapLook) => (P.put('ftMapLook', v), setLook(v));
   const [mapAnim, setMapAnim] = useState(() => P.get('ftMapAnim'));
   const putMapAnim = (v: boolean) => (P.put('ftMapAnim', v), setMapAnim(v));
   const txOn = useStore((s) => s.txRx ?? s.selectedRx);
@@ -443,7 +449,16 @@ export function QsoWindow() {
             CQ only
           </label>
         )}
-        {view === 'hearing' && (
+        {(view === 'heard' || view === 'hearing') && (
+          <div className="seg ftq-look" role="radiogroup" aria-label="Show">
+            {LOOKS.map(([k, t, title]) => (
+              <button key={k} type="button" role="radio" aria-checked={look === k} className={`btn ${look === k ? 'on' : ''}`} title={title} onClick={() => putLook(k)}>
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
+        {view === 'hearing' && look === 'markers' && (
           <label className="ftq-field" title="What a receiver’s colour shows: how well it heard me (its best report), how lately, or the band">
             Colour
             <select value={hearColour} onChange={(e) => putHearColour(e.target.value as 'snr' | 'age' | 'band')}>
@@ -512,6 +527,7 @@ export function QsoWindow() {
             heardHere={heardHere}
             placeOf={placeOf}
             working={working}
+            look={look}
           />
         ) : (
           <p className="dim ftq-empty">No callsign set for this session: set one (Station) to see who hears it.</p>
@@ -521,7 +537,7 @@ export function QsoWindow() {
       ) : view === 'worked' ? (
         <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} cqOnly={wCq} answerable={answerable} answer={answer} book={book?.name ?? ''} labels={labels} placeOf={placeOf} working={working} />
       ) : (
-        <QsoMap view={view as 'map' | 'heard'} qsos={shown} heard={heard} labels={labels} working={working} />
+        <QsoMap view={view as 'map' | 'heard'} qsos={shown} heard={heard} labels={labels} working={working} look={look} />
       )}
     </div>
   );
@@ -593,7 +609,7 @@ function QsoTable({ qsos, mine }: { qsos: Qso[]; mine: boolean }) {
   );
 }
 
-export function QsoMap({ view, qsos, heard, labels, working = [] }: { view: 'map' | 'heard'; qsos: Qso[]; heard: Heard[]; labels: boolean; working?: Qso[] }) {
+export function QsoMap({ view, qsos, heard, labels, working = [], look = 'markers' }: { view: 'map' | 'heard'; qsos: Qso[]; heard: Heard[]; labels: boolean; working?: Qso[]; look?: MapLook }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useLeaflet(box);
   const layer = useRef<L.LayerGroup | null>(null);
@@ -605,12 +621,22 @@ export function QsoMap({ view, qsos, heard, labels, working = [] }: { view: 'map
     layer.current = L.layerGroup().addTo(map);
     return () => void (layer.current = null);
   }, [map]);
+  // (the coverage looks: each station heard at its locator, with my latest report of it)
+  const cover = view === 'heard' && look !== 'markers';
+  const heat = useRef(new HeatLayer());
+  const cov = useMemo(() => (cover ? heard.map((h) => ({ call: h.call, grid: h.grid || grids.gridOf(h.call), snr: h.snr })) : []), [cover, heard]);
+  const unplaced = useMemo(() => cov.filter((p) => !square(p.grid)).length, [cov]);
   useEffect(() => {
     const m = map;
     const g = layer.current;
     if (!m || !g) return;
     g.clearLayers();
     const pts: [number, number][] = [];
+    if (cover && look === 'heat') {
+      if (!m.hasLayer(heat.current)) heat.current.addTo(m);
+      heat.current.setPoints(cov);
+    } else if (m.hasLayer(heat.current)) m.removeLayer(heat.current);
+    if (cover && look === 'squares') drawSquares(g, cov, (call) => Q.clicked(call), labels);
     const tip = () => ({ permanent: labels, direction: 'top' as const, className: 'qrz-tip', offset: L.point(0, -4) });
     const dot = (at: [number, number], o: { colour: string; filled: boolean; exact: boolean; r?: number }, text: string, call?: string) => {
       const c = L.circleMarker(at, { radius: o.r ?? 5, color: o.filled ? '#0b0d0f' : o.colour, weight: o.filled ? 1.5 : 2, dashArray: o.exact ? undefined : '2 3', fillColor: o.colour, fillOpacity: o.filled ? 0.95 : 0.15 });
@@ -625,9 +651,16 @@ export function QsoMap({ view, qsos, heard, labels, working = [] }: { view: 'map
       for (const h of [...heard].sort((a, b) => a.snr - b.snr)) {
         const p = placeOf(h.call, h.grid);
         if (!p) continue;
+        if (look === 'squares') {
+          pts.push([p.at.lat, p.at.lon]);
+          continue;
+        }
         const e = cty.lookup(h.call);
         const where = h.grid || grids.gridOf(h.call) || (e ? `${e.name} (country)` : '');
-        dot([p.at.lat, p.at.lon], { colour: snrColour(h.snr), filled: true, exact: p.exact }, labels ? h.call : `${h.call} · ${h.snr} dB (best ${h.best})${h.dbm !== undefined ? ` · ${h.dbm} dBm` : ''} · ${where} · ${LF.bandOf(h.dialHz)} · ${hhmmss(h.lastMs)}`, h.call);
+        const text = labels ? h.call : `${h.call} · ${h.snr} dB (best ${h.best})${h.dbm !== undefined ? ` · ${h.dbm} dBm` : ''} · ${where} · ${LF.bandOf(h.dialHz)} · ${hhmmss(h.lastMs)}`;
+        // (on the heat map, small dots where the stations are)
+        if (look === 'heat') dot([p.at.lat, p.at.lon], { colour: '#ffffff', filled: true, exact: p.exact, r: 2.5 }, text, h.call);
+        else dot([p.at.lat, p.at.lon], { colour: snrColour(h.snr), filled: true, exact: p.exact }, text, h.call);
       }
     } else {
       for (const q of [...qsos].reverse()) {
@@ -661,13 +694,15 @@ export function QsoMap({ view, qsos, heard, labels, working = [] }: { view: 'map
       fitted.current = want;
       m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 6 });
     } else if (fitted.current !== want && !pts.length) m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
-  }, [map, view, qsos, heard, labels, me.locator, me.call, fitNow, working]);
+  }, [map, view, qsos, heard, labels, me.locator, me.call, fitNow, working, look, cov, cover]);
 
   return (
     <div className="ftq-mapwrap">
       <div ref={box} className="qrz-map ftq-map" aria-label={view === 'heard' ? 'A map of the stations heard' : 'A map of the QSOs heard'} />
       <div className="ftq-key">
-        {view === 'heard' ? (
+        {cover ? (
+          <CovKey look={look} unplaced={unplaced} />
+        ) : view === 'heard' ? (
           <>
             {SNR_STEPS.map((s) => (
               <span key={s.text}>
@@ -706,10 +741,12 @@ export function QsoMap({ view, qsos, heard, labels, working = [] }: { view: 'map
             </span>
           </>
         )}
-        <span>
-          <i className="hollow dashed" />
-          Placed by country (no grid heard)
-        </span>
+        {!cover && (
+          <span>
+            <i className="hollow dashed" />
+            Placed by country (no grid heard)
+          </span>
+        )}
         <button type="button" className="btn" title="Fit the map to what's shown" onClick={() => setFitNow((n) => n + 1)}>
           Fit
         </button>

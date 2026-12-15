@@ -11,6 +11,7 @@ import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
 import { cleanWin, type WinGeom } from './panes';
 import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
 import type { View } from './transcribe/frames';
+import type { MapLook } from './coverage';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
 interface SttKept {
@@ -143,6 +144,7 @@ export const PREFS = {
   ftWorkedCq: p('hl2trx.ftWorkedCq', false, bool, true),
   /** The Worked and Hearing maps: their markers animated (rings pulsing, needed squares blinking, paths marching), or still. */
   ftMapAnim: p('hl2trx.ftMapAnim', true, bool, false),
+  ftMapLook: p('hl2trx.ftMapLook', 'markers' as MapLook, oneOf('markers', 'squares', 'heat'), 'heat'),
   ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
   ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
   ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),

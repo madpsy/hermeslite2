@@ -452,6 +452,7 @@ describe('every setting is remembered', () => {
     'FtQsos.tsx:wModes': 'prefs:ftWorkedModes',
     'FtQsos.tsx:wCq': 'prefs:ftWorkedCq',
     'FtQsos.tsx:mapAnim': 'prefs:ftMapAnim',
+    'FtQsos.tsx:look': 'prefs:ftMapLook',
     'WorkedMap.tsx:answered': 'runtime: the station last answered, flashed',
     'WorkedMap.tsx:sel': 'runtime: the station last clicked, marked',
     'WorkedMap.tsx:fitNow': 'runtime: the map fitted to what is shown, on asking',

@@ -16,6 +16,10 @@ import { WAC } from '../engine/worked';
 import { useStation } from '../engine/station';
 import type { Qso } from '../engine/ftqsos';
 import { useLeaflet } from './leafmap';
+import { drawSquares, HeatLayer } from './coverage';
+import { CovKey } from './CovKey';
+import { square, type MapLook } from '../engine/coverage';
+import * as grids from '../engine/grids';
 import { drawWorking } from './mapmine';
 import { SNR_STEPS, snrColour } from './FtQsos';
 
@@ -101,6 +105,7 @@ export function HearingMap({
   heardHere,
   placeOf,
   working,
+  look,
 }: {
   hearers: H.Hearer[];
   /** The spots chosen (the board's time line). */
@@ -121,6 +126,8 @@ export function HearingMap({
   heardHere: Map<string, number>;
   placeOf: (call: string, grid: string) => { at: LatLon; exact: boolean } | null;
   working: Qso[];
+  /** Markers, or a coverage look. */
+  look: MapLook;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useLeaflet(box);
@@ -187,6 +194,10 @@ export function HearingMap({
     layer.current = L.layerGroup().addTo(map);
     return () => void (layer.current = null);
   }, [map]);
+  // (the coverage looks: each receiver at its locator, with its best report of me)
+  const heat = useRef(new HeatLayer());
+  const cov = useMemo(() => placed.map((p) => ({ call: p.call, grid: p.grid || grids.gridOf(p.call), snr: p.best })), [placed]);
+  const unplaced = useMemo(() => cov.filter((p) => !square(p.grid)).length, [cov]);
 
   useEffect(() => {
     const m = map;
@@ -214,19 +225,37 @@ export function HearingMap({
         );
       }
     }
+    const pick = (call: string) => {
+      selRef.current(call);
+      Q.clicked(call);
+    };
+    if (look === 'heat') {
+      if (!m.hasLayer(heat.current)) heat.current.addTo(m);
+      heat.current.setPoints(cov);
+    } else if (m.hasLayer(heat.current)) m.removeLayer(heat.current);
+    if (look === 'squares') drawSquares(g, cov, pick, labels);
     for (const p of order) {
       const on = p.call === sel;
       const c = colourOf(p);
       const both = heardHere.get(p.call);
-      const r = 4 + Math.min(4, Math.sqrt(p.n) - 1);
-      const dot = L.circleMarker([p.at.lat, p.at.lon], {
-        radius: on ? r + 2 : r,
-        color: both !== undefined || on ? '#ffffff' : '#0b0d0f',
-        weight: both !== undefined || on ? 2 : 1.2,
-        dashArray: p.exact ? undefined : '2 3',
-        fillColor: c,
-        fillOpacity: p.exact ? 0.95 : 0.35,
-      });
+      // (a coverage look: the squares say it all (the one picked marked); on the heat map, small dots where the
+      // receivers are)
+      if (look !== 'markers') {
+        pts.push([p.at.lat, p.at.lon]);
+        if (look === 'squares' && !on) continue;
+      }
+      const r = look === 'heat' && !on ? 2.5 : 4 + Math.min(4, Math.sqrt(p.n) - 1);
+      const dot =
+        look === 'heat' && !on
+          ? L.circleMarker([p.at.lat, p.at.lon], { radius: r, color: '#0b0d0f', weight: 0.8, fillColor: '#ffffff', fillOpacity: p.exact ? 0.9 : 0.35 })
+          : L.circleMarker([p.at.lat, p.at.lon], {
+              radius: on ? r + 2 : r,
+              color: both !== undefined || on ? '#ffffff' : '#0b0d0f',
+              weight: both !== undefined || on ? 2 : 1.2,
+              dashArray: p.exact ? undefined : '2 3',
+              fillColor: c,
+              fillOpacity: p.exact ? 0.95 : 0.35,
+            });
       const i = info.get(p.call);
       const kit = i ? [i.rig, i.antenna, i.decoder].filter(Boolean).join(' · ') : '';
       const text = [
@@ -243,20 +272,17 @@ export function HearingMap({
         offset: L.point(0, -4),
       });
       if (labels && !on) dot.on('mouseover', () => dot.setTooltipContent(text)).on('mouseout', () => dot.setTooltipContent(p.call));
-      dot.on('click', () => {
-        selRef.current(p.call);
-        Q.clicked(p.call);
-      });
+      dot.on('click', () => pick(p.call));
       g.addLayer(dot);
       // (just come in: a ring going out)
-      if (p.gotMs && now - p.gotMs < FRESH_MS)
+      if (p.gotMs && now - p.gotMs < FRESH_MS && look === 'markers')
         g.addLayer(
           L.marker([p.at.lat, p.at.lon], {
             icon: L.divIcon({
               className: '',
               html: `<span class="hr-fresh" style="--hr-c:${c}"></span>`,
-              iconSize: [26, 26],
-              iconAnchor: [13, 13],
+              iconSize: [r * 2 + 4, r * 2 + 4],
+              iconAnchor: [r + 2, r + 2],
             }),
             interactive: false,
             keyboard: false,
@@ -287,7 +313,7 @@ export function HearingMap({
       else m.setView(here ? [here.lat, here.lon] : [30, 0], here ? 4 : 2);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, placed, labels, paths, colour, sel, heardHere, st.info, working, band, fitNow, me.call]);
+  }, [map, placed, labels, paths, colour, sel, heardHere, st.info, working, band, fitNow, me.call, look, cov]);
 
   useEffect(() => {
     if (sel) box.current?.parentElement?.querySelector(`.hr-row[data-call="${CSS.escape(sel)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -638,21 +664,22 @@ export function HearingMap({
         </div>
       )}
       <div className="ftq-key">
-        {colour === 'snr' &&
+        {look !== 'markers' && <CovKey look={look} unplaced={unplaced} />}
+        {look === 'markers' && colour === 'snr' &&
           [...SNR_STEPS, { colour: NO_SNR, text: 'no report' }].map((s) => (
             <span key={s.text}>
               <i style={{ background: s.colour }} />
               {s.text}
             </span>
           ))}
-        {colour === 'age' &&
+        {look === 'markers' && colour === 'age' &&
           AGE_STEPS.map((s) => (
             <span key={s.text}>
               <i style={{ background: s.colour }} />
               {s.text}
             </span>
           ))}
-        {colour === 'band' &&
+        {look === 'markers' && colour === 'band' &&
           [...new Set(placed.flatMap((p) => p.bands))]
             .sort((a, b) => parseFloat(b) - parseFloat(a))
             .map((b) => (
@@ -661,14 +688,18 @@ export function HearingMap({
                 {bandText(b)}
               </span>
             ))}
-        <span>
-          <i className="hr-ring" />
-          Heard here too
-        </span>
-        <span>
-          <i className="hollow dashed" />
-          Placed by country
-        </span>
+        {look === 'markers' && (
+          <>
+            <span>
+              <i className="hr-ring" />
+              Heard here too
+            </span>
+            <span>
+              <i className="hollow dashed" />
+              Placed by country
+            </span>
+          </>
+        )}
         <span className="hr-credit" title="The spots of me, live">
           Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.
         </span>
