@@ -336,6 +336,7 @@ describe('every setting is remembered', () => {
     'Logbook.tsx:msg': 'runtime: the last thing done',
     'Logbook.tsx:busy': 'runtime: a request under way',
     'Qrz.tsx:typed': 'runtime: the call being typed into the lookup window',
+    'Qrz.tsx:big': 'runtime: the picture shown large, for now',
     'Qrz.tsx:': 'runtime: a redraw when the country table arrives',
     'Qrz.tsx:user': 'runtime: the QRZ.com user name being edited (the server keeps the account)',
     'Qrz.tsx:pw': 'runtime: a QRZ.com password being typed (the server keeps it, never sent back)',

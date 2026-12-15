@@ -2447,3 +2447,17 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .ls-zones { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
 .ls-zones span { display: grid; place-items: center; height: 26px; background: var(--bg-2); border-radius: 2px; color: var(--text-3); font: 500 11px/12px var(--mono); }
 .ls-meter-none { font-size: 11px; }
+.qrz-photo-btn { padding: 0; border: 0; background: none; cursor: zoom-in; flex: none; align-self: flex-start; }
+.qrz-photo-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.qrz-photo-btn .qrz-photo { display: block; }
+.qrz-modal { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgb(11 13 15 / 0.82); outline: none; }
+.qrz-modal figure { position: relative; margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.qrz-modal img { max-width: 90vw; max-height: 84vh; object-fit: contain; border: 1px solid var(--line-2); background: var(--bg-2); box-shadow: 0 10px 40px rgb(0 0 0 / 0.6); }
+.qrz-modal figcaption { color: var(--text-2); font: 500 13px/18px var(--mono); }
+.qrz-modal-x {
+  position: absolute; top: -14px; right: -14px; width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid var(--line-2); background: var(--bg-3); color: var(--text-1); font: 400 20px/1 var(--sans); cursor: pointer;
+  display: grid; place-items: center; padding: 0 0 2px;
+}
+.qrz-modal-x:hover { background: var(--bg-2); border-color: var(--text-3); }
+.qrz-modal-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

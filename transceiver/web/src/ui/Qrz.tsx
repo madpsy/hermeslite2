@@ -92,6 +92,7 @@ export function QrzWindow() {
   const station = useStation();
   const [typed, setTyped] = useState('');
   const [, redraw] = useState(0);
+  const [big, setBig] = useState(false);
   // (the country table, fetched on first use: the flag once it's in)
   useEffect(() => {
     const stop = cty.onReady(() => redraw((n) => n + 1));
@@ -109,6 +110,8 @@ export function QrzWindow() {
   const call = r.call ?? current?.call ?? '';
   const l = f ? Q.layout(r, station.locator) : null;
   const e = call ? cty.lookup(call) : null;
+  // (another call looked up: its picture not shown large)
+  useEffect(() => setBig(false), [call]);
   return (
     <div className="qrzwin">
       <form
@@ -141,7 +144,12 @@ export function QrzWindow() {
       {f && l && (
         <article className="qrz-card">
           <div className="qrz-head">
-            {f.image && <img className="qrz-photo" src={Q.imageUrl(call, f.at_ms)} alt={`${call}’s picture on QRZ.com`} />}
+            {f.image && (
+              <button type="button" className="qrz-photo-btn" title="Click: a larger view" onClick={() => setBig(true)}>
+                <img className="qrz-photo" src={Q.imageUrl(call, f.at_ms)} alt={`${call}’s picture on QRZ.com`} />
+              </button>
+            )}
+            {f.image && big && <PhotoModal src={Q.imageUrl(call, f.at_ms)} call={call} onClose={() => setBig(false)} />}
             <div>
               <h1>
                 {e && <span className="flag">{cty.flag(e.iso2)}</span>} {call}
@@ -308,4 +316,36 @@ function QrzMap({ there, here, call, me }: { there: LatLon; here: LatLon | null;
     }
   }, [map, there.lat, there.lon, here?.lat, here?.lon, call, me]);
   return <div ref={box} className="qrz-map" aria-label={`A map: ${call}${here ? ', and the path from here' : ''}`} />;
+}
+
+/** A station's picture, large, over the window: × (or Esc, or a click beside it) closes it. */
+function PhotoModal({ src, call, onClose }: { src: string; call: string; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const el = box.current;
+    const w = el?.ownerDocument.defaultView;
+    if (!el || !w) return;
+    el.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close.current();
+      }
+    };
+    w.addEventListener('keydown', key, true);
+    return () => w.removeEventListener('keydown', key, true);
+  }, []);
+  return (
+    <div ref={box} className="qrz-modal" role="dialog" aria-modal="true" aria-label={`${call}’s picture`} tabIndex={-1} onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <figure>
+        <img src={src} alt={`${call}’s picture on QRZ.com`} />
+        <figcaption>{call}</figcaption>
+        <button type="button" className="qrz-modal-x" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+          ×
+        </button>
+      </figure>
+    </div>
+  );
 }
