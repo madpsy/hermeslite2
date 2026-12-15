@@ -2623,6 +2623,12 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .run-hunted { color: var(--accent); font: 600 10px/16px var(--sans); }
 .run-right { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .run-tabs { padding: 8px 10px 0; display: flex; gap: 4px; }
+/* The flag before each call, in a column of its own so the calls line up with or without one. */
+.run-qsos .run-flag { flex: none; width: 1.4em; text-align: center; }
+.run-qsos .run-flag .flag { margin-right: 0; }
+/* The station in hand, in the state line: flag, call, (country). */
+.run-dx { overflow: hidden; text-overflow: ellipsis; }
+.run-dx-cty { font-weight: 500; color: var(--text-2); }
 .run-ready { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 8px; color: #0b2a12; background: var(--ok); font: 700 11px/16px var(--mono); }
 .run-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin: 8px 10px 10px; border: 1px solid var(--line-2); border-radius: 3px; background: var(--bg-1); overflow: hidden; }
 .run-panebar { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-bottom: 1px solid var(--line-2); color: var(--text-3); font-size: 12px; }

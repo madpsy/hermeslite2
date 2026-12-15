@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import * as cand from '../engine/candidates';
+import * as cty from '../engine/cty';
 import * as H from '../engine/hearing';
 import * as LF from '../engine/logfields';
 import * as P from '../engine/prefs';
@@ -93,11 +94,22 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
   const onAir = cur?.state === 'on';
   const running = s.auto;
 
-  // What it's doing now
-  let doing: string;
+  // What it's doing now: with the station in hand, its flag, call and country
+  let doing: React.ReactNode;
   if (!running) doing = 'Stopped';
-  else if (s.dxCall && s.ntx !== 6) doing = `${s.progress === 'CALLING' ? 'Calling' : (PROGRESS[s.progress] ?? 'Working')} ${s.dxCall}`;
-  else doing = 'Calling CQ';
+  else if (s.dxCall && s.ntx !== 6) {
+    const e = cty.lookup(s.dxCall);
+    doing = (
+      <>
+        {s.progress === 'CALLING' ? 'Calling' : (PROGRESS[s.progress] ?? 'Working')}
+        <span className="run-dx">
+          <Flag call={s.dxCall} />
+          {s.dxCall}
+          {e && <span className="run-dx-cty"> ({e.name})</span>}
+        </span>
+      </>
+    );
+  } else doing = 'Calling CQ';
   const awayAt = q.awayAt;
   const last = run.events.at(-1);
 
@@ -202,7 +214,10 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
               {[...run.qsos].reverse().map((x, i) => (
                 <li key={`${x.ms}-${i}`}>
                   <time>{hms(x.ms)}</time>
-                  <b>{x.call}</b>
+                  <span className="run-flag">
+                    <Flag call={x.call} />
+                  </span>
+                  <b title={cty.lookup(x.call)?.name}>{x.call}</b>
                   <span className="run-band">{x.band}</span>
                   {x.news.map((n) => (
                     <span key={n} className={`nw nw-${n}`}>
@@ -437,4 +452,15 @@ function IgnoreList({ forMin }: { forMin: number }) {
       {!calls.length && <div className="dec-cand-none">Nobody ignored</div>}
     </div>
   );
+}
+
+/** A call's country flag (none while the country table loads, or for a call it doesn't place), its name on hovering. */
+function Flag({ call }: { call: string }) {
+  const e = cty.lookup(call);
+  const f = e ? cty.flag(e.iso2) : '';
+  return f ? (
+    <span className="flag" title={e?.name}>
+      {f}
+    </span>
+  ) : null;
 }
