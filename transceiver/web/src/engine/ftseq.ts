@@ -50,6 +50,16 @@ export interface SeqSettings {
   afterMaxCalls: 'stop' | 'cq';
   /** With Auto Seq, my 73 sent: Enable Tx left on and CQ called next ('cq'), or off as WSJT-X has it ('stop'). */
   afterQso: 'stop' | 'cq';
+  /** With nobody calling me, in a period of the other cycle: the best station heard calling CQ answered, rather than
+   *  my CQ into silence (not WSJT-X's). */
+  hunt: boolean;
+  /** `hunt` and the caller queue pass over stations in my own country (its ISO code: England, Scotland, Wales... all
+   *  one), as not worth the time; one calling me now is still answered. */
+  skipHome: boolean;
+  /** A station `hunt` called that didn't answer isn't called by it again for this many minutes. */
+  huntAgainMin: number;
+  /** Give up after this many calls to a DX station (another continent, or over 3000 km) instead of maxCalls. */
+  dxCalls: number;
   /** Their RR73 to mine: the QSO logged then and done, no 73 of mine after it (not WSJT-X's, which sends it): the
    *  next caller or CQ in that slot instead. */
   skip73: boolean;
@@ -89,6 +99,10 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   maxCalls: 5,
   afterMaxCalls: 'cq',
   afterQso: 'cq',
+  hunt: false,
+  skipHome: false,
+  huntAgainMin: 10,
+  dxCalls: 5,
   skip73: false,
   answerOthers: true,
   holdTxFreq: false,
@@ -1045,6 +1059,12 @@ export class FtSeq {
       !new RegExp('(^(CQ|QRZ))|' + esc).test(W(2)) &&
       W(3).includes(dxb)
     ) {
+      // (not WSJT-X's with "then call CQ" after unanswered calls: the DX dropped, Enable Tx kept, on with the run)
+      if (this.s.afterMaxCalls === 'cq') {
+        this.callCq();
+        this.freshCq = false;
+        return 'dropped';
+      }
       this.haltTx();
       return 'halted';
     }

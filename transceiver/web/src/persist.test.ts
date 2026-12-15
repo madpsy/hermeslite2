@@ -100,7 +100,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
       const s: typeof d = {
         seq: {
           autoSeq: !d.seq.autoSeq,
-          respondCQ: 'CQ: Max dB',
+          respondCQ: 'CQ: Min dB',
           quickCall: !d.seq.quickCall,
           disableTxOn73: !d.seq.disableTxOn73,
           forceCallFirst: !d.seq.forceCallFirst,
@@ -114,7 +114,11 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
           afterMaxCalls: 'stop',
       answerOthers: false,
       afterQso: 'stop',
-      skip73: false,
+      skip73: true,
+      hunt: false,
+      dxCalls: 8,
+      huntAgainMin: 30,
+      skipHome: false,
           holdTxFreq: !d.seq.holdTxFreq,
           waitFeatures: !d.seq.waitFeatures,
           specOp: 'FIELD_DAY',

@@ -9,13 +9,16 @@
 // can start a transmission part way into my slot, but only while it can still be decoded (`LATE_MS`: WSJT-X goes up
 // to 75% in, which sends what no one can decode); later, it waits for my next slot.
 
-import { inMyCycle, myCycle, pickTxFreq, SIGNAL_HZ } from './ftclear';
+import { inMyCycle, interference, myCycle, pickTxFreq, quietestTxFreq, SIGNAL_HZ, type Heard } from './ftclear';
 import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, type Decode, type Mod, type Progress, type SeqSettings, type SeqState } from './ftseq';
 import * as datatx from './datatx';
 import { DataState } from './datatx';
 import * as host from './decoders/host';
 import type { FtDecode, FtInstance } from './decoders/ft';
 import { MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
+import { bandOf } from './logfields';
+import * as cty from './cty';
+import { path as gridPath } from './maidenhead';
 
 /** How far into my slot a transmission may still start (ms from the slot's start; the message nominally starts 0.5 s
  *  in): about 2 s of FT8's 12.6 s, 1 s of FT4's 5 s, lost from its start, and it still decodes. */
@@ -53,7 +56,12 @@ const { mode: _m, ...WSJTX_DEFAULTS } = DEFAULT_SETTINGS;
 /** The sequencer's defaults here: WSJT-X's, but for running (as many QSOs as the band gives): a caller to my CQ
  * answered at once (CQ: First), RR73 (the QSO done in my over, not waiting a period for the DX's 73), and every QSO
  * seen through to its end logged as it ends (not only in a contest: no dialog to answer, none lost). */
-const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: First', sendRR73: true, contestingOnly: false, skip73: true };
+const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true };
+
+/** `huntAgainMin`'s choices. */
+export const HUNT_AGAIN_MIN = [2, 5, 10, 20, 30, 60];
+/** Further than this, or on another continent: DX (`dxCalls`). */
+const DX_KM = 3000;
 export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0, clearTx: false };
 
 const KEY = 'hl2trx.ftTx';
@@ -74,6 +82,8 @@ function cleanSeq(v: unknown): FtTxSettings['seq'] {
   if (!['NONE', 'NA_VHF', 'EU_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(s.specOp)) s.specOp = 'NONE';
   s.watchdogMin = Math.max(0, Math.min(99, Math.round(s.watchdogMin)));
   s.maxCalls = MAX_CALLS.includes(s.maxCalls) ? s.maxCalls : DEFAULT_SETTINGS.maxCalls;
+  s.dxCalls = MAX_CALLS.includes(s.dxCalls) ? s.dxCalls : DEFAULT_SETTINGS.dxCalls;
+  s.huntAgainMin = HUNT_AGAIN_MIN.includes(s.huntAgainMin) ? s.huntAgainMin : DEFAULT_SETTINGS.huntAgainMin;
   if (s.afterMaxCalls !== 'stop' && s.afterMaxCalls !== 'cq') s.afterMaxCalls = DEFAULT_SETTINGS.afterMaxCalls;
   if (s.afterQso !== 'stop' && s.afterQso !== 'cq') s.afterQso = DEFAULT_SETTINGS.afterQso;
   return s;
@@ -173,8 +183,14 @@ export class FtQso {
   private txPeriods = new Set<number>();
   /** The periods heard (not transmitted in): their signals' frequencies, Hz (a clear Tx frequency for CQ). */
   private heardHz = new Map<number, number[]>();
+  /** The last minute's signals (both cycles), for `retune`. */
+  private heardSig = new Map<number, Heard[]>();
+  /** My CQs in a row that nobody answered. */
+  private cqMisses = 0;
   /** My last CQ's slot (a CQ in the slot after it goes on where it was). */
   private lastCq = -Infinity;
+  /** The slots my CQs were asked for, lately. */
+  private cqSlots = new Set<number>();
   private chain: Promise<void> = Promise.resolve();
   private minute = Math.floor(serverNow() / 60000);
   private latchAt = 0;
@@ -409,6 +425,7 @@ export class FtQso {
       comment: '',
     };
     if (!q.call) return;
+    this.tried.set(baseCallsign(q.call), now);
     // (the same QSO again, its last message repeated (my RR73 or theirs not copied): logged once)
     const key = `${baseCallsign(q.call)} ${MODE_NAME[this.mode]} ${Math.round(q.freqHz / 1e6)}`;
     const last = this.loggedAt.get(key);
@@ -447,6 +464,8 @@ export class FtQso {
       if (!mine) {
         const P = PERIOD_MS[this.mode];
         this.heardHz.set(periodMs, ds.map((d) => d.freq));
+        this.heardSig.set(periodMs, ds.map((d) => ({ hz: d.freq, snr: d.snr })));
+        for (const k of this.heardSig.keys()) if (k < periodMs - 4 * P) this.heardSig.delete(k);
         for (const k of this.heardHz.keys()) if (k < periodMs - 12 * P) this.heardHz.delete(k);
         // (my cycle heard: the Tx frequency still clear in it, or moved to where it is; transmitting or not)
         if (inMyCycle(periodMs, P, this.seq.txFirst)) this.keepClear(myCycle(this.heardHz, periodMs + 2 * P, P));
@@ -460,7 +479,10 @@ export class FtQso {
           if (out.includes('waitReply')) this.wr = { until: serverNow() + 8 * PERIOD_MS[this.mode], calls: this.seq.autoCalls };
         }
         this.answerAnother(decs, periodMs);
-      }
+        this.remember(decs, periodMs);
+        this.hunt(decs, periodMs);
+        this.countMisses(decs, periodMs);
+      } else if (!mine) this.countMisses([], periodMs);
       while (this.rxIds.size > 2000) this.rxIds.delete(this.rxIds.values().next().value!);
       this.doneFor = Math.max(this.doneFor, periodMs);
       this.after();
@@ -491,6 +513,115 @@ export class FtQso {
       this.prio = ++turnedTo;
       this.note = `${was} gone quiet: answering ${s.dxCall}`;
     }
+  }
+
+  /** The last minute's decodes, by period (to see who is calling whom). */
+  private recent: { periodMs: number; w: string[]; d: Decode }[] = [];
+  /** Stations `hunt` called, and when. */
+  private tried = new Map<string, number>();
+
+  private remember(decs: Decode[], periodMs: number): void {
+    const P = PERIOD_MS[this.mode];
+    this.recent = [...this.recent.filter((r) => r.periodMs >= periodMs - 4 * P), ...decs.map((d) => ({ periodMs, w: words(d.message), d }))];
+  }
+
+  /** In the logbook on this band and mode already (B4, or a dupe by its rule). */
+  private workedHere(call: string): boolean {
+    const m = LB.markNow(call, bandOf(this.env.dialHz()), MODE_NAME[this.mode]);
+    return m === 'dupe' || m === 'b4';
+  }
+
+  /** DX: on another continent from mine, or further than DX_KM. */
+  private isDx(call: string, grid: string): boolean {
+    const me = cty.lookup(this.seq.myCall)?.continent;
+    const them = cty.lookup(call)?.continent;
+    if (me && them && me !== them) return true;
+    const g = grid || grids.gridOf(call);
+    const p = g ? gridPath(this.seq.myLocator || this.seq.myGrid, g) : null;
+    return !!p && p.km > DX_KM;
+  }
+
+  /** Nobody calling me in a period of the other cycle, CQ next: rather than CQ into silence, the best station heard
+   * calling CQ in it answered (its signal less 4 dB for each station seen calling it lately: a pile-up is a poor
+   * bet), as a double-click would. Not: one worked on this band and mode, one I called lately that didn't answer, a CQ
+   * to somewhere else (CQ DX from my own continent too), or below -18 dB. Not straight after the operator's CQ. */
+  private hunt(decs: Decode[], periodMs: number): void {
+    const s = this.seq;
+    const P = PERIOD_MS[this.mode];
+    if (!s.auto || !s.s.autoSeq || s.ntx !== 6 || s.qsoProgress !== 0 || s.freshCq) return;
+    if (inMyCycle(periodMs, P, s.txFirst)) return;
+    const me = [s.myCall, s.baseCall].filter(Boolean);
+    const toMe = (w: string[]) => w.length >= 2 && me.includes(w[0]!) && !/^(73|RR73|RRR)$/.test(w.at(-1)!);
+    if (decs.some((d) => toMe(words(d.message)))) return;
+    const now = serverNow();
+    const home = cty.lookup(s.myCall)?.iso2 ?? '';
+    const away = (call: string) => !s.s.skipHome || !home || (cty.lookup(call)?.iso2 ?? '') !== home;
+    // first, a station that called me while I was busy and has stopped (the queue): the strongest of the last 2 minutes
+    // (each station's latest message only: one that has since sent its 73, or turned to someone else, isn't queued)
+    const latest = new Map<string, (typeof this.recent)[number]>();
+    for (const r of this.recent) if (r.periodMs < periodMs && r.periodMs >= periodMs - 4 * P && r.w[1]) latest.set(r.w[0] === 'CQ' ? (cqOf(r.w)?.call ?? '') : r.w[1], r);
+    const queued = s.s.answerOthers && [...latest.values()]
+      .filter((r) => toMe(r.w) && r.d.isStandard && away(r.w[1]!))
+      .filter((r) => !me.includes(r.w[1]!) && baseCallsign(r.w[1]!) !== baseCallsign(s.dxCall) && (this.tried.get(baseCallsign(r.w[1]!)) ?? -Infinity) <= now - s.s.huntAgainMin * 60_000)
+      .filter((r) => !this.workedHere(r.w[1]!))
+      .sort((a, b) => b.d.snr - a.d.snr)[0];
+    if (queued) {
+      this.tried.set(baseCallsign(queued.w[1]!), now);
+      s.doubleClick(queued.d, []);
+      this.prio = ++turnedTo;
+      this.note = `Answering ${queued.w[1]}, who called while I was busy`;
+      return;
+    }
+    if (!s.s.hunt) return;
+    const myCont = cty.lookup(s.myCall)?.continent ?? '';
+    let best: { d: Decode; call: string; score: number } | null = null;
+    for (const d of decs) {
+      const c = cqOf(words(d.message));
+      if (!c || !d.isStandard || d.snr < -18) continue;
+      const call = baseCallsign(c.call);
+      if (me.includes(c.call) || call === s.baseCall || !away(c.call)) continue;
+      const cont = cty.lookup(c.call)?.continent ?? '';
+      if (c.to && !(c.to === 'DX' ? cont !== myCont || !myCont : c.to === myCont)) continue;
+      if ((this.tried.get(call) ?? -Infinity) > now - s.s.huntAgainMin * 60_000) continue;
+      if (this.workedHere(c.call)) continue;
+      const pile = new Set(this.recent.filter((r) => r.w[0] === c.call && r.w[1] && !me.includes(r.w[1])).map((r) => r.w[1])).size;
+      const score = d.snr - 4 * pile;
+      if (!best || score > best.score) best = { d, call, score };
+    }
+    if (!best) return;
+    this.tried.set(best.call, now);
+    const was = s.txFreq;
+    s.doubleClick(best.d, []);
+    // (not on the DX's own frequency, where everyone calling it piles up (it decodes the whole passband): at mine if
+    // it's clean, else the least interference)
+    const heard = [...this.heardSig.values()].flat();
+    const W = SIGNAL_HZ[this.mode];
+    s.txFreq = !this.settings.clearTx || s.s.holdTxFreq || interference(heard, W, was) < 0.1 ? was : quietestTxFreq(heard, W, was, 0);
+    this.prio = ++turnedTo;
+    this.note = `Nobody calling: answering ${best.call}'s CQ`;
+  }
+
+  /** Nobody answering (2 CQs in a row, or a station given up on): the Tx moved, with Clear Tx for CQ on and Hold Tx
+   *  Freq off, to where the last minute's signals would interfere least, at least 100 Hz from here. */
+  private retune(why: string): void {
+    const s = this.seq;
+    if (!this.settings.clearTx || s.s.holdTxFreq) return;
+    const f = quietestTxFreq([...this.heardSig.values()].flat(), SIGNAL_HZ[this.mode], s.txFreq);
+    this.cqMisses = 0;
+    if (f === s.txFreq) return;
+    this.note = `Tx ${s.txFreq} → ${f} Hz: ${why}, to the quietest spot`;
+    s.txFreq = f;
+    if (this.cur) s.restart = true;
+  }
+
+  /** A period of the other cycle heard: nobody calling me after my CQ counted, 2 in a row a retune. */
+  private countMisses(decs: Decode[], periodMs: number): void {
+    const s = this.seq;
+    const P = PERIOD_MS[this.mode];
+    if (inMyCycle(periodMs, P, s.txFirst)) return;
+    const me = [s.myCall, s.baseCall].filter(Boolean);
+    if (decs.some((d) => me.includes(words(d.message)[0]!))) this.cqMisses = 0;
+    else if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0 && ++this.cqMisses >= 2) this.retune('no answer to my CQ');
   }
 
   /** Clear Tx for CQ: with CQ the message selected (not answering anyone) and Hold Tx Freq off, the Tx frequency
@@ -603,9 +734,11 @@ export class FtQso {
     if (this.note.startsWith('Holding: ')) this.note = '';
     // (the same message to a station, unanswered, as many times as allowed: stop, or back to CQ, as set)
     const next = s.tx[s.ntx] ?? '';
-    const limit = s.s.maxCalls;
+    const limit = s.dxCall && this.isDx(s.dxCall, s.dxGrid) ? s.s.dxCalls : s.s.maxCalls;
     if (limit > 0 && s.dxCall && next && !/^CQ\b/.test(next) && this.repeats(next) >= limit) {
       const dx = s.dxCall;
+      this.tried.set(baseCallsign(dx), serverNow());
+      this.retune(`no answer from ${dx}`);
       if (s.s.afterMaxCalls === 'cq') {
         s.backToCq();
         this.note = `No answer from ${dx} after ${limit} calls: calling CQ`;
@@ -628,6 +761,8 @@ export class FtQso {
       // (a CQ starting, not one going on: a clear frequency in my cycle, from the last of it heard)
       if (this.lastCq !== S - 2 * P) this.keepClear(myCycle(this.heardHz, S, P));
       this.lastCq = S;
+      this.cqSlots.add(S);
+      for (const k of this.cqSlots) if (k < S - 8 * P) this.cqSlots.delete(k);
     }
     const audioHz = s.txFreq;
     const id = datatx.start(
@@ -732,6 +867,30 @@ export class FtQso {
     }
     this.changed();
   }
+}
+
+/** A message's words, as sent (upper case, no brackets). */
+function words(m: string): string[] {
+  return m.trim().toUpperCase().replace(/[<>]/g, '').split(/\s+/);
+}
+
+/** A CQ's caller and where it's to ('' anyone; DX, a continent): `CQ CALL [GRID]`, `CQ DX|EU|.. CALL [GRID]`; null
+ * when it isn't one (a CQ for an activity, POTA, a contest...). */
+export function cqOf(w: string[]): { call: string; to: string } | null {
+  if (w[0] !== 'CQ') return null;
+  let i = 1;
+  let to = '';
+  if (w.length >= 3 && /^(DX|EU|NA|SA|AS|AF|OC|AN)$/.test(w[1]!)) {
+    to = w[1]!;
+    i = 2;
+  }
+  const call = w[i];
+  const grid = w[i + 1];
+  const core = call ? call.split('/').reduce((x, y) => (y.length > x.length ? y : x), '') : '';
+  if (!call || !/^[A-Z0-9]{0,3}\d[A-Z0-9]*[A-Z]$/.test(core) || !/^[A-Z0-9/]+$/.test(call)) return null;
+  if (grid !== undefined && !/^[A-R]{2}\d\d$/.test(grid)) return null;
+  if (w.length > i + 2) return null;
+  return { call, to };
 }
 
 /** "hhmmss" of a period's start. */

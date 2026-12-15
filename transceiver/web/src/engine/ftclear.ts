@@ -51,6 +51,40 @@ export function pickTxFreq(cycles: readonly (readonly number[])[], width: number
   return widestGap(cycles.flat(), width) ?? widestGap(newest, width) ?? cur;
 }
 
+/** A signal heard: its lowest tone, Hz, and its SNR, dB. */
+export interface Heard {
+  hz: number;
+  snr: number;
+}
+
+/** What a transmission at `f` (lowest tone, `width` Hz wide) would sit under: each signal's power (linear, from its
+ *  SNR) times the share of my band (and GUARD_HZ either side) it overlaps. A weak one grazing an edge costs next to nothing (FT8/FT4 decode
+ *  through slight overlap); a strong one on top, its whole power. */
+export function interference(heard: readonly Heard[], width: number, f: number): number {
+  let sum = 0;
+  for (const h of heard) {
+    // (GUARD_HZ either side: next to each other isn't clear, drift and keying spread a signal a little)
+    const ov = Math.min(f + width + GUARD_HZ, h.hz + width) - Math.max(f - GUARD_HZ, h.hz);
+    if (ov > 0) sum += 10 ** (h.snr / 10) * Math.min(1, ov / width);
+  }
+  return sum;
+}
+
+/** The Tx frequency, every `step` Hz inside lo–hi and at least `away` Hz from `cur`, with the least `interference`
+ *  from `heard`; of equals, the nearest to the passband's middle (where most receivers' filters are flat), or with
+ *  `away` 0 the nearest to `cur`. */
+export function quietestTxFreq(heard: readonly Heard[], width: number, cur: number, away = 100, step = 10, lo = LO_HZ, hi = HI_HZ): number {
+  const mid = away > 0 ? (lo + hi - width) / 2 : cur;
+  let best = cur;
+  let cost = Infinity;
+  for (let f = lo; f + width <= hi; f += step) {
+    if (Math.abs(f - cur) < away) continue;
+    const c = interference(heard, width, f) + Math.abs(f - mid) * 1e-6;
+    if (c < cost) [best, cost] = [f, c];
+  }
+  return best;
+}
+
 /** Whether the period starting at `periodMs` is in my cycle (Tx even/1st: the even periods; else the odd). */
 export const inMyCycle = (periodMs: number, periodLen: number, txFirst: boolean): boolean => (((Math.round(periodMs / periodLen) % 2) + 2) % 2 === 0) === txFirst;
 

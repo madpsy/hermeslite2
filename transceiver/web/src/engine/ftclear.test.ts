@@ -69,3 +69,24 @@ describe('a clear Tx frequency for CQ', () => {
     expect([0, 7.5, 15, 22.5].map((s) => inMyCycle(T + s * 1000, 7_500, true))).toEqual([true, false, true, false]);
   });
 });
+
+describe('the quietest Tx frequency, by interference', () => {
+  it('a weak signal grazing an edge costs next to nothing; a strong one on top, its power', async () => {
+    const { interference } = await import('./ftclear');
+    expect(interference([{ hz: 1055, snr: -20 }], 50, 1000)).toBeCloseTo(0.01 * 0.1);
+    expect(interference([{ hz: 1000, snr: 10 }], 50, 1000)).toBeCloseTo(10);
+    expect(interference([{ hz: 1100, snr: 10 }], 50, 1000)).toBe(0);
+    expect(interference([{ hz: 1050, snr: 10 }], 50, 1000)).toBeGreaterThan(0);
+  });
+  it('moves at least 100 Hz, to the least interference, and prefers slight overlap with a weak one to a strong one', async () => {
+    const { quietestTxFreq, LO_HZ, HI_HZ } = await import('./ftclear');
+    // the band full every 60 Hz, strong, but for weak ones around 2000
+    const heard = [];
+    for (let f = LO_HZ; f < HI_HZ; f += 60) heard.push({ hz: f, snr: f > 1900 && f < 2100 ? -18 : 5 });
+    const f = quietestTxFreq(heard, 50, 1000);
+    expect(f).toBeGreaterThan(1880);
+    expect(f).toBeLessThan(2120);
+    expect(quietestTxFreq([], 50, 1350)).not.toBe(1350);
+    expect(Math.abs(quietestTxFreq([], 50, 1350) - 1350)).toBeGreaterThanOrEqual(100);
+  });
+});

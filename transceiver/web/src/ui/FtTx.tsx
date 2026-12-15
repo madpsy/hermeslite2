@@ -4,7 +4,7 @@
 // runs in the main window (ftqso.ts), so it goes on with this window closed.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { MAX_CALLS, type FtQso } from '../engine/ftqso';
+import { HUNT_AGAIN_MIN, MAX_CALLS, type FtQso } from '../engine/ftqso';
 import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
 import * as LB from '../engine/logbook';
 import { openLog } from './Logbook';
@@ -251,6 +251,34 @@ function Options({ q }: { q: FtQso }) {
         <select value={set.afterQso} onChange={(e) => q.act((x) => (x.s.afterQso = e.target.value as 'stop' | 'cq'))}>
           <option value="cq">call CQ</option>
           <option value="stop">stop</option>
+        </select>
+      </label>
+      <label className="dec-check" title="Nobody calling me in a period: answer the best station calling CQ in it (strongest, fewest others calling it, not worked on this band, not one called lately) instead of my CQ into silence">
+        <input type="checkbox" checked={set.hunt} onChange={(e) => q.act((x) => (x.s.hunt = e.target.checked))} />
+        When nobody calls, answer the best CQ
+      </label>
+      <label className="dec-check" title="CQs answered when nobody calls, and stations who called while I was busy, not from my own country (England, Scotland, Wales... count as one); a station calling me now is still answered">
+        <input type="checkbox" checked={set.skipHome} onChange={(e) => q.act((x) => (x.s.skipHome = e.target.checked))} />
+        Skip my own country
+      </label>
+      <label className="dec-check" title="A station answered that way that didn't answer back isn't tried again for this long">
+        Try a CQ again after
+        <select value={set.huntAgainMin} onChange={(e) => q.act((x) => (x.s.huntAgainMin = Number(e.target.value)))}>
+          {HUNT_AGAIN_MIN.map((n) => (
+            <option key={n} value={n}>
+              {n} min
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="dec-check" title="A DX station (another continent, or over 3000 km) is worth more calls before giving up">
+        DX: give up after
+        <select value={set.dxCalls} onChange={(e) => q.act((x) => (x.s.dxCalls = Number(e.target.value)))}>
+          {MAX_CALLS.filter((n) => n > 0).map((n) => (
+            <option key={n} value={n}>
+              {n} calls
+            </option>
+          ))}
         </select>
       </label>
       <label className="dec-check" title="Their RR73 after my roger: the QSO is logged then and done; no 73 of mine after it, the next caller or CQ in that slot instead">

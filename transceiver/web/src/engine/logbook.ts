@@ -226,6 +226,14 @@ export async function clearScp(): Promise<void> {
   await refresh();
 }
 
+/** As `useMark`, now (not a hook). */
+export function markNow(call: string, band: string, mode: string): LF.Mark {
+  const s = useLog.getState();
+  const b = activeBook(s);
+  if (!b || !call) return null;
+  return LF.markOf(LF.workedOf(s.lookup, call), b.id, band, mode, dupeRule(b));
+}
+
 /** How a decoded call stands against the logbook this session logs into, on this band and mode (null: new). */
 export function useMark(call: string, band: string, mode: string): LF.Mark {
   return useLog((s) => {

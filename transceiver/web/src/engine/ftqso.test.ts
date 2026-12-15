@@ -147,6 +147,7 @@ describe('a QSO on the clock', () => {
     const logged: string[] = [];
     const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
     await at(14_500);
+    q.act((s) => (s.s.skip73 = true));
     const cq = dec(T0, 'CQ K1ABC FN42', -7);
     heard!([cq], T0);
     await q.doubleClick(cq, []);
@@ -468,6 +469,172 @@ describe('a QSO on the clock', () => {
     await at(46_000);
     expect([final(1).text, q.seq.dxCall]).toEqual(['CQ W9XYZ EN37', '']);
     F.drop(1);
+  });
+
+  for (const [what, extra, want] of [
+    ['nobody calling: answers the best CQ, a pile-up counting against it', [] as string[], 'G4ABC W9XYZ EN37'],
+    ['someone calling me: the caller, not a CQ', ['W9XYZ SP6SR JO81'], 'SP6SR W9XYZ +00'],
+  ] as const) {
+    it(what, async () => {
+      const F = await import('./ftqso');
+      const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+      await at(5_000);
+      q.act((s) => s.backToCq());
+      await at(16_200);
+      started[0]!.on({ id: started[0]!.id, state: 2, sent: 'CQ W9XYZ EN37' });
+      await at(28_000);
+      started[0]!.on({ id: started[0]!.id, state: 3 });
+      // :30: two CQs, the stronger with three others calling it; a CQ to NA; a POTA CQ
+      await at(44_450);
+      const ds = [
+        dec(T0 + 30_000, 'CQ G4ABC IO91', -5, 600),
+        dec(T0 + 30_000, 'CQ F5XYZ JN18', 3, 900),
+        dec(T0 + 30_000, 'F5XYZ K1AAA FN42', -10, 950),
+        dec(T0 + 30_000, 'F5XYZ DL1BBB JO50', -10, 960),
+        dec(T0 + 30_000, 'F5XYZ OH2CCC KP20', -10, 970),
+        dec(T0 + 30_000, 'CQ NA EA1DDD IN73', 9, 1100),
+        dec(T0 + 30_000, 'CQ POTA K4EEE EM73', 9, 1200),
+        ...extra.map((m) => dec(T0 + 30_000, m, 0, 1300)),
+      ];
+      heard!(ds, T0 + 30_000);
+      await at(46_000);
+      expect(final(1).text).toBe(want);
+      // (answering a CQ: from my own clean spot, not on the DX's frequency)
+      if (!extra.length) expect(final(1).audioHz).toBe(final(0).audioHz);
+      F.drop(1);
+    });
+  }
+
+  it('a station that called while I was busy and stopped: answered at the end, before any CQ', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    const over = async (k: number, slot: number) => {
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+    };
+    await over(0, 15_000);
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC FN42', -7), dec(T0 + 30_000, 'W9XYZ SP3BLK JO82', -12, 1300)], T0 + 30_000);
+    await at(45_000);
+    expect(final(1).text).toBe('K1ABC W9XYZ -07');
+    await over(1, 45_000);
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ K1ABC R-10', -8)], T0 + 60_000);
+    await over(2, 75_000);
+    expect(final(2).text).toBe('K1ABC W9XYZ RR73');
+    await at(104_450);
+    heard!([dec(T0 + 90_000, 'W9XYZ K1ABC 73', -8)], T0 + 90_000);
+    await at(106_000);
+    expect(final(3).text).toBe('SP3BLK W9XYZ -12');
+    F.drop(1);
+  });
+
+  it('nobody calling: a CQ from my own country passed over', async () => {
+    const cty = await import('./cty');
+    const ent = (iso2: string, continent: string) => ({ name: iso2, iso2, prefix: '', continent, cq: 0, itu: 0, lat: 0, lon: 0 }) as never;
+    const spy = vi.spyOn(cty, 'lookup').mockImplementation((c: string) => (/^[WK]\d/.test(c) ? ent('US', 'NA') : /^F/.test(c) ? ent('FR', 'EU') : null));
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'CQ K4ABC EM73', 5, 600), dec(T0 + 30_000, 'CQ F5XYZ JN18', -8, 900)], T0 + 30_000);
+    await at(46_000);
+    expect(final(1).text).toBe('F5XYZ W9XYZ EN37');
+    spy.mockRestore();
+    F.drop(1);
+  });
+
+  it('2 CQs nobody answered: the Tx moved to the least interference, 100 Hz or more away', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.setClearTx(true);
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    const over = async (k: number, slot: number) => {
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+    };
+    await over(0, 15_000);
+    const f0 = final(0).audioHz;
+    // strong stations all over but 2000-2100 (none calling me, no CQ to answer)
+    const hz: number[] = [];
+    for (let f = 300; f < 2700; f += 60) if (f < 1950 || f > 2100) hz.push(f);
+    const busy = (t: number) => hz.map((f) => dec(t, 'K1ABC G4XYZ IO91', 5, f));
+    await at(44_450);
+    heard!(busy(T0 + 30_000), T0 + 30_000);
+    await over(1, 45_000);
+    expect(final(1).audioHz).toBe(f0);
+    await at(74_450);
+    heard!(busy(T0 + 60_000), T0 + 60_000);
+    await at(76_000);
+    const f2 = final(2).audioHz;
+    expect(Math.abs(f2 - f0)).toBeGreaterThanOrEqual(100);
+    expect(f2 > 1750 && f2 < 2250).toBe(true);
+    F.drop(1);
+  });
+
+  it('nobody calling: a CQ from a station in the log on this band and mode (B4) passed over', async () => {
+    const LB = await import('./logbook');
+    const spy = vi.spyOn(LB, 'markNow').mockImplementation((c: string, band: string, mode: string) => (c === 'F5XYZ' && band === '20m' && mode === 'FT8' ? 'b4' : null));
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'CQ F5XYZ JN18', 5, 900), dec(T0 + 30_000, 'CQ G4ABC IO91', -9, 600)], T0 + 30_000);
+    await at(46_000);
+    expect(final(1).text).toBe('G4ABC W9XYZ EN37');
+    spy.mockRestore();
+    F.drop(1);
+  });
+
+  it('the DX answers someone else on my frequency: dropped, the run goes on (Enable Tx kept)', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7, 1500);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    q.act((s) => (s.txFreq = 1500));
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'R4HHN K1ABC -05', 2, 1500)], T0 + 30_000);
+    await at(46_000);
+    expect(q.seq.auto).toBe(true);
+    expect(final(1).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  it('reads CQs, minimal ones too', async () => {
+    const F = await import('./ftqso');
+    const w = (m: string) => m.split(' ');
+    expect([w('CQ SP6CA'), w('CQ SP6CA JO80'), w('CQ DX SP6CA JO80'), w('CQ EU SP6CA'), w('CQ POTA K1ABC FN42'), w('CQ EA8/DL1ABC IL18'), w('CQ K1ABC/P FN42')].map((x) => F.cqOf(x))).toEqual([
+      { call: 'SP6CA', to: '' },
+      { call: 'SP6CA', to: '' },
+      { call: 'SP6CA', to: 'DX' },
+      { call: 'SP6CA', to: 'EU' },
+      null,
+      { call: 'EA8/DL1ABC', to: '' },
+      { call: 'K1ABC/P', to: '' },
+    ]);
   });
 
   it('Tx 6 drops the QSO: its station answering again does not take Tx back', async () => {
