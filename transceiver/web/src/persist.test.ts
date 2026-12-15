@@ -131,6 +131,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
       flipAfter: 10,
       flipStay: 8,
       huntPriority: 'grid,cont',
+      qrzGrids: false,
       ignoreAfter: 5,
       ignoreWithinMin: 180,
       ignoreForMin: 360,

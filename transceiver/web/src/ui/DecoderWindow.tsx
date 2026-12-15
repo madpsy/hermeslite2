@@ -29,6 +29,7 @@ import * as ftfilter from '../engine/ftfilter';
 import { PlaceFilters } from './PlaceFilters';
 import * as H from '../engine/hearing';
 import * as cand from '../engine/candidates';
+import * as gridfill from '../engine/gridfill';
 import { baseCallsign } from '../engine/ftseq';
 import { openQsos } from './FtQsos';
 import { ReportChecks } from './ReportChecks';
@@ -178,6 +179,8 @@ function FtWindow({ rx }: { rx: number }) {
       if (x) calls.add(baseCallsign(x.call));
     }
     H.askAbout([...calls]);
+    // (and their locators from QRZ, those heard without one)
+    if (q?.seq.s.qrzGrids) gridfill.want([...calls].filter((c) => !grids.gridOf(c)));
   }, [nDec]);
 
 

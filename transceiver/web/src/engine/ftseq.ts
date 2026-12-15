@@ -80,6 +80,8 @@ export interface SeqSettings {
   /** The hunt's priority, most wanted first: what's new on the band to the logbook ('cont', 'dxcc', 'grid', a comma
    *  between); before signal and hearing me. Empty: none. */
   huntPriority: string;
+  /** Locators looked up on QRZ.com for stations heard without one (gridfill.ts): their square and distance known. */
+  qrzGrids: boolean;
   /** Given up on this many times by the hunt (0: never) while PSK Reporter says it hears me: ignored (candidates.ts). */
   ignoreAfter: number;
   /** `ignoreAfter`'s attempts counted within this many minutes (however far apart in it). */
@@ -145,6 +147,7 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   huntWho: 'cq',
   huntCalls: 2,
   huntPriority: '',
+  qrzGrids: false,
   ignoreAfter: 0,
   ignoreWithinMin: 720,
   ignoreForMin: 0,

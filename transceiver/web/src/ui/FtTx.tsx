@@ -294,6 +294,10 @@ function Options({ q }: { q: FtQso }) {
           </select>
         </label>
         <Priority value={set.huntPriority} onChange={(v) => q.act((x) => (x.s.huntPriority = v))} />
+        <label className="dec-check" title="Stations heard without a locator: their square looked up on QRZ.com (through the server, each once; with a QRZ account set), so a new square and the distance are known">
+          <input type="checkbox" checked={set.qrzGrids} onChange={(e) => q.act((x) => (x.s.qrzGrids = e.target.checked))} />
+          Squares from QRZ
+        </label>
         <label className="dec-check" title="Calls to a station the hunt chose, unanswered, before moving on">
           Give up after
           <select value={set.huntCalls} onChange={(e) => q.act((x) => (x.s.huntCalls = Number(e.target.value)))}>

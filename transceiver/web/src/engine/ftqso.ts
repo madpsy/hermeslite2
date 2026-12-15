@@ -33,6 +33,7 @@ import { serverNow } from './clock';
 import { loadStation as sessionStation, onStation } from './station';
 import * as LB from './logbook';
 import * as cand from './candidates';
+import * as gridfill from './gridfill';
 
 /** The station FT goes out as: the logbook's call and locator where it has its own, else the session's. */
 const loadStation = () => LB.myStation(sessionStation());
@@ -59,7 +60,7 @@ const { mode: _m, ...WSJTX_DEFAULTS } = DEFAULT_SETTINGS;
 /** The sequencer's defaults here: WSJT-X's, but for running (as many QSOs as the band gives): a caller to my CQ
  * answered at once (CQ: First), RR73 (the QSO done in my over, not waiting a period for the DX's 73), and every QSO
  * seen through to its end logged as it ends (not only in a contest: no dialog to answer, none lost). */
-const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true, maxCalls: 3, dxCalls: 5, huntBy: 'hears', flip: 'smart', huntPriority: 'cont,dxcc,grid', ignoreAfter: 3, ignoreForMin: 1440 };
+const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true, maxCalls: 3, dxCalls: 5, huntBy: 'hears', flip: 'smart', huntPriority: 'cont,dxcc,grid', qrzGrids: true, ignoreAfter: 3, ignoreForMin: 1440 };
 
 /** `flipAfter`'s and `flipStay`'s choices. */
 export const FLIP_AFTER = [2, 3, 4, 6, 8, 10, 15, 20];
@@ -688,6 +689,8 @@ export class FtQso {
       const tier = cand.tierOf(news, priority);
       if (!best || tier < best.tier || (tier === best.tier && score > best.score)) best = { d, call, score, ev, cq: w[0] === 'CQ', tier, news };
     }
+    // (the CQs heard without a locator: looked up, for the next period's choice)
+    if (s.s.qrzGrids) gridfill.want(decs.map((d) => cqOf(words(d.message))).flatMap((c) => (c && !c.grid ? [c.call] : [])));
     if (!best) return;
     this.mem.initiated(band, best.call);
     this.chased = best.call;
