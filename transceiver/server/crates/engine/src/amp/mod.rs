@@ -1196,6 +1196,11 @@ fn run_port(l: LinkCtx) {
                     let st = s.st();
                     tracing::info!("amplifier on {name}: answering at {} bit/s ({}, firmware {}, serial {})", st.baud, st.model, st.firmware, st.serial);
                 }
+                // (and when it goes quiet: with the radio keyed or not, to tell a lead picking up RF from the rest)
+                if was == Link::Up && s.st().link != Link::Up {
+                    let keyed = if l.tx.lock().keyed { ", the radio keyed" } else { "" };
+                    tracing::warn!("amplifier on {name}: stopped answering{keyed}");
+                }
                 // (each band it reports, as it changes)
                 if s.st().link == Link::Up && s.st().band != band_said {
                     band_said = s.st().band;
