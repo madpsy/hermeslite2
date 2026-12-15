@@ -787,6 +787,14 @@ describe('a QSO on the clock', () => {
     expect(moved).toBe(true);
     await at(29_000);
     expect(q.seq.dxCall).toBe('');
+    expect(q.note).toMatch(/Enable Tx off/);
+    // (a band change with Enable Tx on and nothing on the air: off at once)
+    q.enableTx(true);
+    dial = 7_074_000;
+    await at(29_400);
+    expect(q.seq.auto).toBe(false);
+    dial = 3_573_000;
+    await at(29_600);
     q.enableTx(true);
     await at(44_000);
     expect(final(1).text).toBe('CQ W9XYZ EN37');

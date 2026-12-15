@@ -735,11 +735,18 @@ export class FtQso {
     let moved = false;
     // (the band changed: a QSO going on there is over, its station not called on this one; CQ's rules here)
     const band = this.band();
-    if (this.bandWas && band !== this.bandWas && s.dxCall) {
+    // (and Enable Tx off: a new band's antenna wants tuning, its amplifier band settling, before anything is sent)
+    if (this.bandWas && band !== this.bandWas) {
       const dx = s.dxCall;
-      s.callCq();
-      s.freshCq = false;
-      this.note = `${band}: ${dx} dropped (that QSO was on ${this.bandWas})`;
+      if (dx) {
+        s.callCq();
+        s.freshCq = false;
+      }
+      if (s.auto) {
+        s.autoTxMode(false);
+        if (this.cur && this.cur.state === 'queued') this.stop(false);
+      }
+      this.note = `${band}: Enable Tx off, tune the antenna first${dx ? ` (${dx} dropped: that QSO was on ${this.bandWas})` : ''}`;
       moved = true;
     }
     this.bandWas = band;
