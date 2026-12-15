@@ -414,6 +414,23 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('in hand: the station called or worked; calling CQ none, the last call kept or not', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7);
+    heard!([cq], T0);
+    expect(q.inHand).toBeNull();
+    await q.doubleClick(cq, []);
+    expect(q.inHand?.call).toBe('K1ABC');
+    q.act((s) => s.txButton(6));
+    expect(q.seq.dxCall).toBe('K1ABC');
+    expect(q.inHand).toBeNull();
+    q.act((s) => s.txButton(2));
+    expect(q.inHand?.call).toBe('K1ABC');
+    F.drop(1);
+  });
+
   it('goes back to calling CQ with one click', async () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });

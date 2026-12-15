@@ -248,10 +248,11 @@ export class FtQso {
     return this.settings.levelDb;
   }
 
-  /** The QSO in hand (a call being called, or worked), or null: for the QSO window's map. */
+  /** The QSO in hand (a call being called, or worked), or null: for the FT maps. Calling CQ (Tx6) is no QSO in hand,
+   *  whatever call the DX call still holds from the last. */
   get inHand(): { call: string; grid: string; progress: Progress; dialHz: number; txFreq: number; startMs: number | null; rptSent: string; rptRcvd: string } | null {
     const s = this.seq;
-    if (!s.dxCall) return null;
+    if (!s.dxCall || s.ntx === 6) return null;
     return { call: s.dxCall, grid: s.dxGrid, progress: s.progress, dialHz: this.env.dialHz(), txFreq: s.txFreq, startMs: this.qsoStart, rptSent: s.rptSent, rptRcvd: s.rptRcvd };
   }
 
