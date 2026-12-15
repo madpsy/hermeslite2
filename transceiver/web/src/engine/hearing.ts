@@ -162,6 +162,8 @@ let seen = new Set<string>();
 /** Receivers asked about (their records), and those to ask. */
 let asked = new Set<string>();
 let toAsk = new Set<string>();
+/** When each was asked (its record, if it has one, comes back within a second or two). */
+let askedAt = new Map<string, number>();
 let pending: Record<string, unknown>[] = [];
 let drain = 0;
 
@@ -174,6 +176,7 @@ function open(call: string): void {
     // (a new connection on the server: every receiver asked about again)
     toAsk = new Set([...asked, ...toAsk]);
     asked = new Set();
+    askedAt = new Map();
   };
   w.onmessage = (e) => {
     try {
@@ -227,8 +230,23 @@ function askNow(): void {
   if (!ws || ws.readyState !== WebSocket.OPEN || !toAsk.size) return;
   const calls = [...toAsk];
   toAsk = new Set();
-  for (const c of calls) asked.add(c);
+  const t = Date.now();
+  for (const c of calls) {
+    asked.add(c);
+    askedAt.set(c, t);
+  }
   ws.send(JSON.stringify({ rx: calls }));
+}
+
+/** Stations' records at PSK Reporter wanted (whether they report, what with): asked for with the next batch. */
+export function askAbout(calls: string[]): void {
+  for (const c of calls) if (c && !asked.has(c)) toAsk.add(c);
+}
+
+/** Asked about long enough ago, over this connection, that no record means it has none (it doesn't report). */
+export function askedLongAgo(call: string, now = Date.now()): boolean {
+  const t = askedAt.get(call);
+  return t !== undefined && now - t > 20_000 && !!ws && ws.readyState === WebSocket.OPEN;
 }
 
 /** Spots of `call` followed (as long as anything follows it): stop following with the function given. */
@@ -242,6 +260,7 @@ export function follow(call: string): () => void {
     seen = new Set();
     asked = new Set();
     toAsk = new Set();
+    askedAt = new Map();
     useHearing.setState({ ...EMPTY(), call, startedMs: Date.now() });
   }
   followers++;

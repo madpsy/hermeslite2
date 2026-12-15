@@ -2534,3 +2534,42 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 @media (prefers-reduced-motion: reduce) { .hr-state.hr-live, .hr-row.hr-new, .hr-fresh { animation: none; } }
 .hr-board .wk-need.hr-list { overflow-x: hidden; }
 .hr-row .wk-call { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Who hears me (PSK Reporter), on a decode's row and in the candidates. */
+.hm { display: inline-flex; align-items: center; gap: 2px; font: 700 10px/12px var(--mono); padding: 0 3px; border-radius: 2px; margin: 0 4px 0 0; vertical-align: 1px; white-space: nowrap; }
+.hm.hm-yes { color: #0b2a12; background: var(--ok); }
+.hm.hm-no { color: var(--text-3); border: 1px solid var(--line-2); }
+.dec-cand-btn { font-family: var(--mono); }
+.dec-cand-btn.ready { color: #0b2a12; background: var(--ok); border-color: var(--ok); font-weight: 700; }
+.btn.dec-cand-btn.ready.on { color: #0b2a12; background: var(--ok); box-shadow: inset 0 0 0 2px #0b2a12; }
+.hm-g { font: 400 13px/12px var(--sans); }
+.dec-panes { position: relative; }
+.dec-cand { position: absolute; top: 4px; right: 4px; width: min(560px, calc(100% - 8px)); max-height: calc(100% - 8px); display: flex; flex-direction: column; background: var(--bg-1); border: 1px solid var(--line-2); border-radius: 3px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55); z-index: 6; }
+.dec-cand-head { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--line-2); font: 500 12px/16px var(--sans); }
+.dec-cand-sub { color: var(--text-3); font-size: 11px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dec-cand-list { overflow: auto; min-height: 0; }
+.dec-cand table { width: 100%; border-collapse: collapse; font: 500 12px/18px var(--mono); }
+.dec-cand th { position: sticky; top: 0; background: var(--bg-2); color: var(--text-3); font-weight: 500; text-align: left; padding: 0 6px; }
+.dec-cand td { padding: 0 6px; white-space: nowrap; }
+.dec-cand th.num, .dec-cand td.num { text-align: right; }
+.dec-cand tbody tr { cursor: pointer; }
+.dec-cand tbody tr:hover { background: var(--bg-2); }
+.dec-cand tr.dc-busy, .dec-cand tr.ev-not { opacity: 0.55; }
+.dec-cand-call { font-weight: 700; }
+.dec-cand tr.ign { opacity: 0.45; }
+.nw { font: 700 9px/12px var(--mono); padding: 0 3px; border-radius: 2px; }
+.nw.nw-cont { color: #0b2a12; background: #e8c547; }
+.nw.nw-dxcc { color: #0b2a12; background: var(--accent); }
+.nw.nw-grid { color: var(--accent); border: 1px solid var(--accent); }
+.ftx-prio select { margin-left: 4px; }
+.ftx-ign { position: relative; }
+.ftx-ign-box { position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 7; display: flex; flex-direction: column; gap: 6px; padding: 8px; min-width: 260px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 3px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+.ftx-ign-box select { font: 500 12px/16px var(--mono); background: var(--bg-0); color: var(--text-1); border: 1px solid var(--line-2); }
+.ftx-ign-none { color: var(--text-3); font: 500 12px/16px var(--sans); }
+.dc { display: inline-block; min-width: 3ch; text-align: center; font: 700 9px/13px var(--mono); padding: 0 3px; border-radius: 2px; color: var(--text-2); border: 1px solid var(--line-2); }
+.dc.dc-me { color: #0b2a12; background: #e8c547; border-color: #e8c547; }
+.dc.dc-cq { color: #0b2a12; background: var(--ok); border-color: var(--ok); }
+.dc.dc-free { color: var(--ok); border-color: var(--ok); }
+.dec-cand-none { padding: 10px; color: var(--text-3); font: 500 12px/16px var(--sans); }
+.ftx-hunt { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 6px; border: 1px solid var(--line-2); border-radius: 2px; }
+.ftx-hunt-on { font-weight: 600; }

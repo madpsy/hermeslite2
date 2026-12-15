@@ -44,6 +44,10 @@ export interface SeqSettings {
   clearDXgrid: boolean;
   /** Tx watchdog, minutes (0: off). */
   watchdogMin: number;
+  /** The operator timeout, minutes (never off; not WSJT-X's): Enable Tx off this long after the operator's last key
+   *  or click, however many QSOs the run has made (the watchdog starts again with each new message, so a run finding
+   *  station after station never trips it). A QSO in hand is finished first, for at most RUN_GRACE_MS more. */
+  operatorMin: number;
   /** The same message to a station this many times in a row, unanswered, and no more (0: no limit; not WSJT-X's: it
    *  has only the watchdog), then Enable Tx off or back to calling CQ. */
   maxCalls: number;
@@ -58,6 +62,37 @@ export interface SeqSettings {
   skipHome: boolean;
   /** A station `hunt` called that didn't answer isn't called by it again for this many minutes. */
   huntAgainMin: number;
+  /** What `hunt` ranks by: my report of the CQ ('signal'), or those PSK Reporter says hear me first ('hears'), or
+   *  only those ('only'). See candidates.ts. */
+  huntBy: 'signal' | 'hears' | 'only';
+  /** `hunt` and the queue against the logbook on this band: any not worked ('any'), only a new country or square
+   *  ('new'), only a new country ('dxcc'). */
+  huntNeed: 'any' | 'new' | 'dxcc';
+  /** `hunt` and the queue only to these countries (cty.dat names) and continents, '|' between them; empty: any. */
+  huntCountries: string;
+  huntContinents: string;
+  /** Whom `hunt` calls: stations calling CQ ('cq'), or those and stations just finishing a QSO with another, their
+   *  RR73 or 73 sent ('free'). */
+  huntWho: 'cq' | 'free';
+  /** A station `hunt` called gets this many calls, unanswered, before it's given up on (not maxCalls or dxCalls: a
+   *  station I chose, not one that chose me; quick to move on). */
+  huntCalls: number;
+  /** The hunt's priority, most wanted first: what's new on the band to the logbook ('cont', 'dxcc', 'grid', a comma
+   *  between); before signal and hearing me. Empty: none. */
+  huntPriority: string;
+  /** Given up on this many times by the hunt (0: never) while PSK Reporter says it hears me: ignored (candidates.ts). */
+  ignoreAfter: number;
+  /** `ignoreAfter`'s attempts counted within this many minutes (however far apart in it). */
+  ignoreWithinMin: number;
+  /** An ignored station taken off the list after this many minutes on it (0: only by the operator). */
+  ignoreForMin: number;
+  /** Moving between odd and even, nothing going on, to hear and be heard by the other half (candidates.ts):
+   *  never, every `flipAfter` overs, or 'smart'. */
+  flip: 'off' | 'smart' | 'every';
+  /** 'every': overs on a cycle before moving; 'smart': CQs in a row unanswered before looking at the other. */
+  flipAfter: number;
+  /** 'smart': overs on a cycle at least, before moving for the stations in the other. */
+  flipStay: number;
   /** Give up after this many calls to a DX station (another continent, or over 3000 km) instead of maxCalls. */
   dxCalls: number;
   /** Their RR73 to mine: the QSO logged then and done, no 73 of mine after it (not WSJT-X's, which sends it): the
@@ -96,12 +131,26 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   clearDXcall: false,
   clearDXgrid: false,
   watchdogMin: 6,
+  operatorMin: 30,
   maxCalls: 5,
   afterMaxCalls: 'cq',
   afterQso: 'cq',
   hunt: false,
   skipHome: false,
   huntAgainMin: 10,
+  huntBy: 'signal',
+  huntNeed: 'any',
+  huntCountries: '',
+  huntContinents: '',
+  huntWho: 'cq',
+  huntCalls: 2,
+  huntPriority: '',
+  ignoreAfter: 0,
+  ignoreWithinMin: 720,
+  ignoreForMin: 0,
+  flip: 'off',
+  flipAfter: 6,
+  flipStay: 4,
   dxCalls: 5,
   skip73: false,
   answerOthers: true,
@@ -1263,9 +1312,13 @@ export class FtSeq {
     } else this.idleMinutes = 0;
   }
 
-  /** The operator did something (a key, a click): the watchdog starts again. */
+  /** The operator's last action (a key, a click, in any of the page's windows), ms. */
+  touchedAt = Date.now();
+
+  /** The operator did something (a key, a click): the watchdog starts again, and the operator timeout. */
   touched(): void {
     this.idleMinutes = 0;
+    this.touchedAt = Date.now();
   }
 
   /** The watchdog's check: true when it trips (Enable Tx off, the transmission cut). */

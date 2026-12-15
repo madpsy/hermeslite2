@@ -32,6 +32,7 @@ import { hhmmss } from './decoders/periods';
 import { serverNow } from './clock';
 import { loadStation as sessionStation, onStation } from './station';
 import * as LB from './logbook';
+import * as cand from './candidates';
 
 /** The station FT goes out as: the logbook's call and locator where it has its own, else the session's. */
 const loadStation = () => LB.myStation(sessionStation());
@@ -58,8 +59,23 @@ const { mode: _m, ...WSJTX_DEFAULTS } = DEFAULT_SETTINGS;
 /** The sequencer's defaults here: WSJT-X's, but for running (as many QSOs as the band gives): a caller to my CQ
  * answered at once (CQ: First), RR73 (the QSO done in my over, not waiting a period for the DX's 73), and every QSO
  * seen through to its end logged as it ends (not only in a contest: no dialog to answer, none lost). */
-const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true, maxCalls: 3, dxCalls: 5 };
+const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true, maxCalls: 3, dxCalls: 5, huntBy: 'hears', flip: 'smart', huntPriority: 'cont,dxcc,grid', ignoreAfter: 3, ignoreForMin: 1440 };
 
+/** `flipAfter`'s and `flipStay`'s choices. */
+export const FLIP_AFTER = [2, 3, 4, 6, 8, 10, 15, 20];
+export const FLIP_STAY = [2, 3, 4, 6, 8];
+/** `ignoreAfter`'s choices. */
+export const IGNORE_AFTER = [0, 2, 3, 4, 5, 8];
+/** `operatorMin`'s choices (never off). */
+export const OPERATOR_MIN = [10, 15, 20, 30, 45, 60, 120, 240];
+/** The operator timeout tripped in a QSO: finished first, for at most this long. */
+export const RUN_GRACE_MS = 3 * 60_000;
+/** `ignoreWithinMin`'s choices. */
+export const IGNORE_WITHIN_MIN = [30, 60, 180, 720, 1440, 10080];
+/** `ignoreForMin`'s choices (0: until taken off). */
+export const IGNORE_FOR_MIN = [60, 180, 360, 720, 1440, 4320, 10080, 0];
+/** `huntCalls`' choices. */
+export const HUNT_CALLS = [1, 2, 3, 4, 5];
 /** `huntAgainMin`'s choices. */
 export const HUNT_AGAIN_MIN = [2, 5, 10, 20, 30, 60];
 /** Further than this, or on another continent: DX (`dxCalls`). */
@@ -88,6 +104,18 @@ function cleanSeq(v: unknown): FtTxSettings['seq'] {
   s.huntAgainMin = HUNT_AGAIN_MIN.includes(s.huntAgainMin) ? s.huntAgainMin : DEFAULT_SETTINGS.huntAgainMin;
   if (s.afterMaxCalls !== 'stop' && s.afterMaxCalls !== 'cq') s.afterMaxCalls = DEFAULT_SETTINGS.afterMaxCalls;
   if (s.afterQso !== 'stop' && s.afterQso !== 'cq') s.afterQso = DEFAULT_SETTINGS.afterQso;
+  if (!['signal', 'hears', 'only'].includes(s.huntBy)) s.huntBy = SEQ_DEFAULTS.huntBy;
+  if (!['any', 'new', 'dxcc'].includes(s.huntNeed)) s.huntNeed = SEQ_DEFAULTS.huntNeed;
+  if (s.huntWho !== 'cq' && s.huntWho !== 'free') s.huntWho = SEQ_DEFAULTS.huntWho;
+  s.huntCalls = HUNT_CALLS.includes(s.huntCalls) ? s.huntCalls : SEQ_DEFAULTS.huntCalls;
+  if (!['off', 'smart', 'every'].includes(s.flip)) s.flip = SEQ_DEFAULTS.flip;
+  s.huntPriority = cand.priorityOf(s.huntPriority).join(',');
+  s.operatorMin = OPERATOR_MIN.includes(s.operatorMin) ? s.operatorMin : SEQ_DEFAULTS.operatorMin;
+  s.ignoreAfter = IGNORE_AFTER.includes(s.ignoreAfter) ? s.ignoreAfter : SEQ_DEFAULTS.ignoreAfter;
+  s.ignoreWithinMin = IGNORE_WITHIN_MIN.includes(s.ignoreWithinMin) ? s.ignoreWithinMin : SEQ_DEFAULTS.ignoreWithinMin;
+  s.ignoreForMin = IGNORE_FOR_MIN.includes(s.ignoreForMin) ? s.ignoreForMin : SEQ_DEFAULTS.ignoreForMin;
+  s.flipAfter = FLIP_AFTER.includes(s.flipAfter) ? s.flipAfter : SEQ_DEFAULTS.flipAfter;
+  s.flipStay = FLIP_STAY.includes(s.flipStay) ? s.flipStay : SEQ_DEFAULTS.flipStay;
   return s;
 }
 
@@ -459,6 +487,8 @@ export class FtQso {
     if (!q.call) return;
     // (the same QSO again, its last message repeated (my RR73 or theirs not copied): logged once)
     if (!this.mem.logged(this.band(), baseCallsign(q.call), MODE_NAME[this.mode])) return;
+    cand.worked(q.call);
+    if (this.chased === baseCallsign(q.call)) this.chased = '';
     if (how === 'auto') qsolog.add(q);
     else this.logAsks = [...this.logAsks, q];
   }
@@ -510,9 +540,14 @@ export class FtQso {
         this.dropBlocked(dxWas);
         this.answerAnother(decs, periodMs);
         this.remember(decs, periodMs);
+        this.see(decs, periodMs);
         this.countMisses(decs, periodMs);
         this.hunt(decs, periodMs);
-      } else if (!mine) this.countMisses([], periodMs);
+        this.maybeFlip(periodMs);
+      } else if (!mine) {
+        this.countMisses([], periodMs);
+        this.maybeFlip(periodMs);
+      }
       while (this.rxIds.size > 2000) this.rxIds.delete(this.rxIds.values().next().value!);
       this.doneFor = Math.max(this.doneFor, periodMs);
       this.after();
@@ -588,9 +623,12 @@ export class FtQso {
   }
 
   /** Nobody calling me in a period of the other cycle, CQ next: rather than CQ into silence, the best station heard
-   * calling CQ in it answered (its signal less 4 dB for each station seen calling it lately: a pile-up is a poor
-   * bet), as a double-click would. Not: one worked on this band and mode, one I called lately that didn't answer, a CQ
-   * to somewhere else (CQ DX from my own continent too), or below -18 dB. Not straight after the operator's CQ. */
+   * calling CQ in it answered (or, with `huntWho` 'free', just finishing a QSO with another), as a double-click
+   * would. Best by `huntBy` (candidates.ts: my report of it, or what PSK Reporter says of it hearing me; less 4 dB
+   * for each station seen calling it lately: a pile-up is a poor bet). Not: one worked on this band and mode, one I
+   * called lately that didn't answer, a CQ to somewhere else (CQ DX from my own continent too), below -18 dB, outside
+   * the chosen countries and continents, or not new enough by `huntNeed`, or ignored. Not straight after the
+   * operator's CQ. The station called gets `huntCalls`. (The operator timeout stops it all: see tick.) */
   private hunt(decs: Decode[], periodMs: number): void {
     const s = this.seq;
     const P = PERIOD_MS[this.mode];
@@ -607,8 +645,13 @@ export class FtQso {
     // (each station's latest message only: one that has since sent its 73, or turned to someone else, isn't queued)
     const latest = new Map<string, (typeof this.recent)[number]>();
     for (const r of this.recent) if (r.periodMs <= periodMs && r.periodMs >= periodMs - 4 * P && r.w[1]) latest.set(r.w[0] === 'CQ' ? (cqOf(r.w)?.call ?? '') : r.w[1], r);
+    const worked = cand.workedOn(band);
+    cand.expireIgnored(s.s.ignoreForMin * 60_000);
+    const wanted = (call: string, grid: string) =>
+      cand.placeOk(call, s.s.huntCountries, s.s.huntContinents) && (s.s.huntNeed === 'any' || cand.needPasses(cand.needOf(call, grid, worked), s.s.huntNeed));
+    const priority = cand.priorityOf(s.s.huntPriority);
     const queued = s.s.answerOthers && s.s.respondCQ !== 'CQ: None' && [...latest.values()]
-      .filter((r) => toMe(r.w) && r.d.isStandard && away(r.w[1]!))
+      .filter((r) => toMe(r.w) && r.d.isStandard && away(r.w[1]!) && wanted(r.w[1]!, ''))
       .filter((r) => !me.includes(r.w[1]!) && baseCallsign(r.w[1]!) !== s.baseCall && baseCallsign(r.w[1]!) !== baseCallsign(s.myCall) && baseCallsign(r.w[1]!) !== baseCallsign(s.dxCall) && this.mem.mayCall(band, baseCallsign(r.w[1]!), wait))
       .filter((r) => !this.workedHere(r.w[1]!))
       .sort((a, b) => b.d.snr - a.d.snr)[0];
@@ -623,9 +666,11 @@ export class FtQso {
     // unanswered)
     if (!s.s.hunt || this.cqMisses < 1) return;
     const myCont = cty.lookup(s.myCall)?.continent ?? '';
-    let best: { d: Decode; call: string; score: number } | null = null;
+    const now = Date.now();
+    let best: { d: Decode; call: string; score: number; ev: cand.Evidence; cq: boolean; tier: number; news: Set<cand.New> } | null = null;
     for (const d of decs) {
-      const c = cqOf(words(d.message));
+      const w = words(d.message);
+      const c = cqOf(w) ?? (s.s.huntWho === 'free' ? finishing(w, me) : null);
       if (!c || !d.isStandard || d.snr < -18) continue;
       const call = baseCallsign(c.call);
       if (me.includes(c.call) || call === s.baseCall || !away(c.call)) continue;
@@ -633,12 +678,19 @@ export class FtQso {
       if (c.to && !(c.to === 'DX' ? cont !== myCont || !myCont : c.to === myCont)) continue;
       if (!this.mem.mayCall(band, call, wait)) continue;
       if (this.workedHere(c.call)) continue;
+      if (!wanted(c.call, c.grid) || cand.isIgnored(c.call)) continue;
       const pile = new Set(this.recent.filter((r) => r.w[0] === c.call && r.w[1] && !me.includes(r.w[1])).map((r) => r.w[1])).size;
-      const score = d.snr - 4 * pile;
-      if (!best || score > best.score) best = { d, call, score };
+      const ev = cand.evidence(c.call, band, MODE_NAME[this.mode], now);
+      const score = cand.huntScore(d.snr, ev, pile, s.s.huntBy);
+      if (score === null) continue;
+      // (the operator's priority first (a new continent, country, square on this band), then the score)
+      const news = cand.newsOf(c.call, c.grid, worked);
+      const tier = cand.tierOf(news, priority);
+      if (!best || tier < best.tier || (tier === best.tier && score > best.score)) best = { d, call, score, ev, cq: w[0] === 'CQ', tier, news };
     }
     if (!best) return;
     this.mem.initiated(band, best.call);
+    this.chased = best.call;
     const was = s.txFreq;
     s.doubleClick(best.d, []);
     // (not on the DX's own frequency, where everyone calling it piles up (it decodes the whole passband): at mine if
@@ -647,7 +699,9 @@ export class FtQso {
     const W = SIGNAL_HZ[this.mode];
     s.txFreq = !this.settings.clearTx || s.s.holdTxFreq || interference(heard, W, was) < 0.1 ? was : quietestTxFreq(heard, W, was, 0);
     this.prio = ++turnedTo;
-    this.note = `Nobody calling: answering ${best.call}'s CQ`;
+    const top = priority.find((p) => best.news.has(p));
+    const hears = (top ? `, ${cand.NEW_TEXT[top]}` : '') + (best.ev.kind === 'hears' ? ` (hears me${best.ev.snr === null ? '' : ` ${best.ev.snr > 0 ? '+' : ''}${best.ev.snr} dB`})` : '');
+    this.note = best.cq ? `Nobody calling: answering ${best.call}'s CQ${hears}` : `Nobody calling: calling ${best.call}, finishing its QSO${hears}`;
   }
 
   /** Nobody answering (2 CQs in a row, or a station given up on): the Tx moved, with Clear Tx for CQ on and Hold Tx
@@ -669,8 +723,11 @@ export class FtQso {
     const P = PERIOD_MS[this.mode];
     if (inMyCycle(periodMs, P, s.txFirst)) return;
     const me = [s.myCall, s.baseCall].filter(Boolean);
-    if (decs.some((d) => me.includes(words(d.message)[0]!))) this.cqMisses = 0;
-    else if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0) {
+    if (decs.some((d) => me.includes(words(d.message)[0]!))) {
+      this.cqMisses = 0;
+      this.unanswered = 0;
+    } else if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0) {
+      this.unanswered += 1;
       if (++this.cqMisses >= 2) {
         this.retune('no answer to my CQ');
         this.cqMisses = 1;
@@ -777,6 +834,16 @@ export class FtQso {
       s.watchdogTripped = false;
       moved = true;
     }
+    // (the operator timeout: nobody at the page for so long, Enable Tx off; a QSO in hand finished first, not for ever)
+    if (s.auto) {
+      const late = Date.now() - s.touchedAt - s.s.operatorMin * 60_000;
+      if (late > 0 && (s.qsoProgress === 0 || !s.dxCall || late > RUN_GRACE_MS)) {
+        s.autoTxMode(false);
+        if (this.cur && this.cur.state === 'queued') this.stop(false);
+        this.note = `No operator action for ${s.s.operatorMin} min: Enable Tx is off`;
+        moved = true;
+      }
+    }
     if (s.selected && now - this.latchAt > LATCH_MS) s.release();
     if (this.wr && now > this.wr.until) {
       if (this.wr.calls === s.autoCalls && s.auto) s.autoTxMode(false);
@@ -787,6 +854,8 @@ export class FtQso {
 
     const P = PERIOD_MS[this.mode];
     const S = this.slotFrom(now);
+    // (just moved to the other cycle: a period's rest after my last over, never two back to back)
+    if (!this.cur && S < this.restUntil) return;
     if (this.cur) {
       // (one asked for another slot, not started: the slot moved, it goes)
       if (this.cur.slotMs !== S && this.cur.state === 'queued' && now < this.cur.slotMs) this.stop(false);
@@ -837,9 +906,17 @@ export class FtQso {
     }
     if (s.dxCall && next && ((lim.n > 0 && n >= lim.n) || capped)) {
       const dx = s.dxCall;
-      const why = capped ? `${HARD_CAP} overs to ${dx}` : `No answer from ${dx} after ${lim.n} calls`;
+      const why0 = capped ? `${HARD_CAP} overs to ${dx}` : `No answer from ${dx} after ${lim.n} calls`;
       this.mem.gaveUpOn(this.band(), baseCallsign(dx));
+      // (one the hunt chose that hears me, as PSK Reporter says, and still didn't answer: counted, ignored at the
+      // limit)
+      let ignored = false;
+      if (this.chased === baseCallsign(dx)) {
+        this.chased = '';
+        if (cand.evidence(dx, this.band(), MODE_NAME[this.mode], Date.now()).kind === 'hears') ignored = cand.attemptFailed(dx, this.band(), s.s.ignoreAfter, s.s.ignoreWithinMin * 60_000);
+      }
       this.retune(`no answer from ${dx}`);
+      const why = ignored ? `${why0} (it hears me: ignored now)` : why0;
       if (s.s.afterMaxCalls === 'cq') {
         s.backToCq();
         s.freshCq = false;
@@ -879,6 +956,83 @@ export class FtQso {
     this.after();
   }
 
+  /** My CQs in a row with nobody calling (since the last caller, or moving cycle). */
+  private unanswered = 0;
+  /** The cycle my overs are counted for (txFirst), and how many since moving to it. */
+  private side: boolean | null = null;
+  private sideOvers = 0;
+  /** My last over's slot, and no slot before this one (a period's rest after moving cycle). */
+  private lastOver = 0;
+  private restUntil = 0;
+  /** Each station's cycle, as last heard (base call). */
+  private seen = new Map<string, cand.Seen>();
+
+  /** Who was heard in which cycle (a period of mine heard only when I wasn't sending in it). */
+  private see(decs: Decode[], periodMs: number): void {
+    const P = PERIOD_MS[this.mode];
+    const parity = (Math.round(periodMs / P) % 2) as 0 | 1;
+    const me = [this.seq.myCall, this.seq.baseCall].filter(Boolean);
+    for (const d of decs) {
+      const w = words(d.message);
+      const c = cqOf(w);
+      const call = c ? c.call : w.length >= 2 && /\d/.test(w[1]!) && /^[A-Z0-9/]{3,}$/.test(w[1]!) ? w[1]! : '';
+      if (!call || me.includes(call)) continue;
+      this.seen.set(baseCallsign(call), { parity, ms: Date.now(), cq: !!c });
+    }
+    if (this.seen.size > 3000) for (const [k, v] of this.seen) if (Date.now() - v.ms > cand.FLIP_SEEN_MS) this.seen.delete(k);
+  }
+
+  /** Nothing going on (CQ, nobody calling, between QSOs), by `flip`: Tx moved to the other cycle (candidates.ts).
+   *  Not with Tx even/1st frozen or Enable Tx off; never two overs back to back (a CQ on the air
+   *  as it moves goes on; the first in the new cycle is the one after the period following it). */
+  private maybeFlip(periodMs: number): void {
+    const s = this.seq;
+    const P = PERIOD_MS[this.mode];
+    if (s.s.flip === 'off' || !s.auto || !s.s.autoSeq || s.s.txFirstFrozen !== undefined) return;
+    if (inMyCycle(periodMs, P, s.txFirst)) return;
+    if (s.ntx !== 6 || s.qsoProgress !== 0 || s.freshCq) return;
+    if (this.side !== s.txFirst) return;
+    const band = this.band();
+    const mode = MODE_NAME[this.mode];
+    const now = Date.now();
+    const wait = s.s.huntAgainMin * 60_000;
+    const worked = s.s.huntNeed === 'any' ? null : cand.workedOn(band);
+    const priority = cand.priorityOf(s.s.huntPriority);
+    const allWorked = cand.workedOn(band);
+    const worth = (call: string) => {
+      if (!this.mem.mayCall(band, call, wait) || this.workedHere(call) || cand.isIgnored(call)) return 0;
+      if (!cand.placeOk(call, s.s.huntCountries, s.s.huntContinents)) return 0;
+      if (s.s.huntNeed !== 'any' && !cand.needPasses(cand.needOf(call, '', worked), s.s.huntNeed)) return 0;
+      // (one new by the priority: worth twice)
+      const fresh = cand.tierOf(cand.newsOf(call, '', allWorked), priority) < priority.length;
+      return cand.worthOf(cand.evidence(call, band, mode, now)) * (fresh ? 2 : 1);
+    };
+    const mine = (s.txFirst ? 0 : 1) as 0 | 1;
+    const listening = (1 - mine) as 0 | 1;
+    const scores = s.s.flip === 'smart' ? { mine: cand.sideScore(this.seen, mine, now, worth), listening: cand.sideScore(this.seen, listening, now, worth) } : { mine: 0, listening: 0 };
+    const why = cand.flipWhy({ flip: s.s.flip, after: s.s.flipAfter, stay: s.s.flipStay, overs: this.sideOvers, unanswered: this.unanswered, ...scores });
+    if (!why) return;
+    s.txFirst = !s.txFirst;
+    this.side = s.txFirst;
+    this.sideOvers = 0;
+    this.unanswered = 0;
+    this.cqMisses = 0;
+    // (an over going out (keyed, or about to be) finishes, and the next is a period after it; one only asked for
+    // goes, as its slot is the old cycle's)
+    const going = this.cur && this.cur.state !== 'queued' ? this.cur.slotMs : 0;
+    this.restUntil = Math.max(this.lastOver, going) + 2 * P;
+    const to = s.txFirst ? 'even' : 'odd';
+    this.note =
+      why === 'every'
+        ? `Tx → ${to}: ${s.s.flipAfter} overs on the other, to hear its half`
+        : why === 'quiet'
+          ? `Tx → ${to}: ${s.s.flipAfter} CQs unanswered, trying the other half`
+          : `Tx → ${to}: more worth calling there (${Math.round(scores.mine)} to ${Math.round(scores.listening)})`;
+    this.prio = ++turnedTo;
+  }
+
+  /** The station the hunt called last (its base call): it gets `huntCalls`. */
+  private chased = '';
   /** Stations I've moved my Tx for (once each). */
   private movedFor = new Set<string>();
 
@@ -887,6 +1041,9 @@ export class FtQso {
    * (another continent, or far). */
   private callLimit(S: number): { n: number; extended: boolean } {
     const s = this.seq;
+    // (the hunt's station dropped for another: its mark goes, so it gets the usual calls if it calls me later)
+    if (this.chased && (!s.dxCall || baseCallsign(s.dxCall) !== this.chased)) this.chased = '';
+    if (s.dxCall && this.chased === baseCallsign(s.dxCall)) return { n: s.s.huntCalls, extended: false };
     const base = s.s.maxCalls;
     if (!s.dxCall || base === 0) return { n: base, extended: false };
     const more = Math.max(base, s.s.dxCalls);
@@ -969,6 +1126,15 @@ export class FtQso {
           c.state = 'on';
           this.txPeriods.add(c.slotMs);
           if (this.txPeriods.size > 64) this.txPeriods.delete(Math.min(...this.txPeriods));
+          cand.sentOver(this.band(), MODE_NAME[this.mode], c.slotMs);
+          this.lastOver = Math.max(this.lastOver, c.slotMs);
+          // (counted for the cycle it went in: one keyed as the run moved is the old cycle's)
+          const first = Math.round(c.slotMs / PERIOD_MS[this.mode]) % 2 === 0;
+          if (this.side !== first) {
+            this.side = first;
+            this.sideOvers = 0;
+          }
+          this.sideOvers += 1;
           this.txLines = [...this.txLines.slice(-199), { periodMs: c.slotMs, freq: c.audioHz, message: c.sent || c.text }];
           const to = words(c.sent || c.text);
           if (to[0] !== 'CQ' && to.length >= 2) this.mem.over(this.band(), baseCallsign(to[0]!), c.slotMs);
@@ -994,13 +1160,20 @@ export class FtQso {
 }
 
 /** A message's words, as sent (upper case, no brackets). */
+/** A station's last message of a QSO with another ("OTHER CALL RR73", "... 73"): it's free next. */
+function finishing(w: string[], me: string[]): { call: string; to: string; grid: string } | null {
+  if (w.length !== 3 || !/^(RR73|73)$/.test(w[2]!) || me.includes(w[0]!) || w[0] === 'CQ') return null;
+  const call = w[1]!;
+  return /^[A-Z0-9/]{3,}$/.test(call) && /\d/.test(call) ? { call, to: '', grid: '' } : null;
+}
+
 function words(m: string): string[] {
   return m.trim().toUpperCase().replace(/[<>]/g, '').split(/\s+/);
 }
 
 /** A CQ's caller and where it's to ('' anyone; DX, a continent): `CQ CALL [GRID]`, `CQ DX|EU|.. CALL [GRID]`; null
  * when it isn't one (a CQ for an activity, POTA, a contest...). */
-export function cqOf(w: string[]): { call: string; to: string } | null {
+export function cqOf(w: string[]): { call: string; to: string; grid: string } | null {
   if (w[0] !== 'CQ') return null;
   let i = 1;
   let to = '';
@@ -1014,7 +1187,7 @@ export function cqOf(w: string[]): { call: string; to: string } | null {
   if (!call || !/^[A-Z0-9]{0,3}\d[A-Z0-9]*[A-Z]$/.test(core) || !/^[A-Z0-9/]+$/.test(call)) return null;
   if (grid !== undefined && !/^[A-R]{2}\d\d$/.test(grid)) return null;
   if (w.length > i + 2) return null;
-  return { call, to };
+  return { call, to, grid: grid ?? '' };
 }
 
 /** "hhmmss" of a period's start. */

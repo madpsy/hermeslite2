@@ -867,17 +867,195 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  // (my CQ at 15 s, nobody answering; then `heard` the period after it, at 44.45 s)
+  const cqThen = async (F: typeof import('./ftqso'), decs: (t: number) => FtDecode[], setup?: (q: import('./ftqso').FtQso) => void) => {
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    setup?.(q);
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    await at(44_450);
+    heard!(decs(T0 + 30_000), T0 + 30_000);
+    await at(46_000);
+    return q;
+  };
+
+  it('the hunt: the station it chose gets 2 calls (Give up after), then CQ', async () => {
+    const F = await import('./ftqso');
+    const cq = (t: number) => [dec(t, 'CQ F5XYZ JN18', -8, 900)];
+    const q = await cqThen(F, cq);
+    expect(q.seq.s.huntCalls).toBe(2);
+    expect(final(1).text).toBe('F5XYZ W9XYZ EN37');
+    started[1]!.on({ id: started[1]!.id, state: 2 });
+    await at(58_000);
+    started[1]!.on({ id: started[1]!.id, state: 3 });
+    await at(74_450);
+    heard!(cq(T0 + 60_000), T0 + 60_000);
+    await at(76_200);
+    expect(final(2).text).toBe('F5XYZ W9XYZ EN37');
+    started[2]!.on({ id: started[2]!.id, state: 2 });
+    await at(88_000);
+    started[2]!.on({ id: started[2]!.id, state: 3 });
+    await at(104_450);
+    heard!(cq(T0 + 90_000), T0 + 90_000);
+    await at(106_000);
+    expect(final(3).text).toBe('CQ W9XYZ EN37');
+    expect(q.note).toMatch(/No answer from F5XYZ after 2 calls/);
+    F.drop(1);
+  });
+
+  it('the hunt: only the countries chosen', async () => {
+    const cty = await import('./cty');
+    const ent = (name: string, continent: string) => ({ name, iso2: name, prefix: '', continent, cq: 0, itu: 0, lat: 0, lon: 0 }) as never;
+    const spy = vi.spyOn(cty, 'lookup').mockImplementation((c: string) => (/^[WK]\d/.test(c) ? ent('United States', 'NA') : /^F/.test(c) ? ent('France', 'EU') : /^JA/.test(c) ? ent('Japan', 'AS') : null));
+    const F = await import('./ftqso');
+    await cqThen(F, (t) => [dec(t, 'CQ F5XYZ JN18', 5, 900), dec(t, 'CQ JA1ABC PM95', -15, 1200), dec(t, 'CQ K4ABC EM73', 0, 600)], (q) =>
+      q.act((s) => ((s.s.huntCountries = 'Japan|United States'), (s.s.huntContinents = 'AS'), (s.s.skipHome = false))),
+    );
+    expect(final(1).text).toBe('JA1ABC W9XYZ EN37');
+    spy.mockRestore();
+    F.drop(1);
+  });
+
+  it('the hunt, hearing me only: a CQ without a spot of me passed over, one with answered', async () => {
+    const H = await import('./hearing');
+    const F = await import('./ftqso');
+    const spot = { rx: 'F5XYZ', rxGrid: 'JN18', hz: 14_074_500, band: '20m', mode: 'FT8', snr: -14, tMs: T0, gotMs: T0 };
+    H.useHearing.setState({ spots: [spot] });
+    await cqThen(F, (t) => [dec(t, 'CQ G4ABC IO91', 9, 900), dec(t, 'CQ F5XYZ JN18', -16, 1200)], (q) => q.act((s) => (s.s.huntBy = 'only')));
+    expect(final(1).text).toBe('F5XYZ W9XYZ EN37');
+    expect(F.existing(1)!.note).toMatch(/hears me -14 dB/);
+    F.drop(1);
+    H.useHearing.setState({ spots: [] });
+  });
+
+  it('the hunt, chasing finishing stations too: one sending its RR73 to another called; by default only CQs', async () => {
+    const F = await import('./ftqso');
+    await cqThen(F, (t) => [dec(t, 'G4XYZ EA1ZZ RR73', -6, 900)], (q) => q.act((s) => ((s.s.huntWho = 'free'), (s.s.skipHome = false))));
+    expect(final(1).text).toBe('EA1ZZ W9XYZ EN37');
+    expect(F.existing(1)!.note).toMatch(/calling EA1ZZ, finishing its QSO/);
+    F.drop(1);
+  });
+
+  it('the hunt by default: a station finishing its QSO not called (CQs only)', async () => {
+    const F = await import('./ftqso');
+    await cqThen(F, (t) => [dec(t, 'G4XYZ EA1ZZ RR73', -6, 900)], (q) => q.act((s) => (s.s.skipHome = false)));
+    expect(final(1).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  it('the hunt skips Tx1 when skip is ticked: its report first', async () => {
+    const F = await import('./ftqso');
+    await cqThen(F, (t) => [dec(t, 'CQ F5XYZ JN18', -8, 900)], (q) =>
+      q.act((s) => {
+        s.s.tx1Enabled = false;
+        s.tx1Enabled = false;
+      }),
+    );
+    expect(final(1).text).toBe('F5XYZ W9XYZ -08');
+    F.drop(1);
+  });
+
+  it('odd/even every 2 overs: the queued over of the old cycle goes, the new cycle starts a period after my last over', async () => {
+    const F = await import('./ftqso');
+    const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'every'), (s.s.flipAfter = 2), (s.s.hunt = false))));
+    expect(q.seq.txFirst).toBe(false);
+    started[1]!.on({ id: started[1]!.id, state: 2 });
+    await at(58_000);
+    started[1]!.on({ id: started[1]!.id, state: 3 });
+    // (the old cycle's next over asked for at 73.5 s, the period before decoded at 74.45 s: moved, that over cancelled)
+    await at(74_450);
+    heard!([], T0 + 60_000);
+    await at(76_000);
+    expect(q.seq.txFirst).toBe(true);
+    expect(started[2]!.a.slotMs).toBe(T0 + 75_000);
+    expect(cancels.some((c) => c.id === started[2]!.id)).toBe(true);
+    expect(q.note).toMatch(/Tx → even: 2 overs/);
+    started[2]!.on({ id: started[2]!.id, state: 4 });
+    await at(89_000);
+    expect(started[3]!.a.slotMs).toBe(T0 + 90_000);
+    expect(final(3).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  it('odd/even: an over on the air as it moves goes on, and the next is not back to back with it', async () => {
+    const F = await import('./ftqso');
+    const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'every'), (s.s.flipAfter = 2), (s.s.hunt = false))));
+    started[1]!.on({ id: started[1]!.id, state: 2 });
+    await at(58_000);
+    started[1]!.on({ id: started[1]!.id, state: 3 });
+    // (the decodes late: my 75 s over already keyed)
+    await at(75_100);
+    started[2]!.on({ id: started[2]!.id, state: 2 });
+    heard!([], T0 + 60_000);
+    await at(76_000);
+    expect(q.seq.txFirst).toBe(true);
+    expect(cancels.some((c) => c.id === started[2]!.id)).toBe(false);
+    await at(88_000);
+    started[2]!.on({ id: started[2]!.id, state: 3 });
+    await at(100_000);
+    // (not at 90 s, straight after the 75 s over: at 120 s)
+    expect(started.length).toBe(3);
+    await at(119_000);
+    expect(started[3]!.a.slotMs).toBe(T0 + 120_000);
+    F.drop(1);
+  });
+
+  it('odd/even: never with Tx even/1st frozen', async () => {
+    const F = await import('./ftqso');
+    const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'every'), (s.s.flipAfter = 1), (s.s.hunt = false), (s.s.txFirstFrozen = false))));
+    expect(q.seq.txFirst).toBe(false);
+    F.drop(1);
+  });
+
+  it('the operator timeout: a run making QSO after QSO stops with nobody at the page (the watchdog never trips: each message new)', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.act((s) => ((s.s.operatorMin = 10), (s.s.watchdogMin = 6)));
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    // (a new caller every other period: QSO after QSO, every message a new one)
+    let k = 0;
+    for (let t = 15_000; t < 15 * 60_000; t += 30_000) {
+      await at(t + 1_200);
+      const x = started[k];
+      if (x) {
+        x.on({ id: x.id, state: 2 });
+        await at(t + 13_000);
+        x.on({ id: x.id, state: 3 });
+        k++;
+      }
+      await at(t + 29_450);
+      const n = Math.floor((t - 15_000) / 30_000);
+      const who = `K${Math.floor(n / 3)}ABC`;
+      heard!([dec(T0 + t + 15_000, `W9XYZ ${who} ${['FN42', 'R-10', '73'][n % 3]}`, -7)], T0 + t + 15_000);
+    }
+    const last = started.at(-1)!.a.slotMs! - T0;
+    // (QSOs all along until then: many stations worked, many different messages)
+    expect(new Set(started.map((x) => x.a.text.split(' ')[0])).size).toBeGreaterThan(5);
+    expect(started.filter((x) => /RR73$/.test(final(started.indexOf(x)).text)).length).toBeGreaterThan(3);
+    // (nobody at the page from 5 s: off by 10 min 5 s, the QSO then in hand given at most 3 min more)
+    expect(last).toBeLessThan(13 * 60_000 + 5_000);
+    expect(last).toBeGreaterThan(9 * 60_000);
+    expect(q.seq.auto).toBe(false);
+    expect(q.note).toMatch(/No operator action for 10 min/);
+    F.drop(1);
+  });
+
   it('reads CQs, minimal ones too', async () => {
     const F = await import('./ftqso');
     const w = (m: string) => m.split(' ');
     expect([w('CQ SP6CA'), w('CQ SP6CA JO80'), w('CQ DX SP6CA JO80'), w('CQ EU SP6CA'), w('CQ POTA K1ABC FN42'), w('CQ EA8/DL1ABC IL18'), w('CQ K1ABC/P FN42')].map((x) => F.cqOf(x))).toEqual([
-      { call: 'SP6CA', to: '' },
-      { call: 'SP6CA', to: '' },
-      { call: 'SP6CA', to: 'DX' },
-      { call: 'SP6CA', to: 'EU' },
+      { call: 'SP6CA', to: '', grid: '' },
+      { call: 'SP6CA', to: '', grid: 'JO80' },
+      { call: 'SP6CA', to: 'DX', grid: 'JO80' },
+      { call: 'SP6CA', to: 'EU', grid: '' },
       null,
-      { call: 'EA8/DL1ABC', to: '' },
-      { call: 'K1ABC/P', to: '' },
+      { call: 'EA8/DL1ABC', to: '', grid: 'IL18' },
+      { call: 'K1ABC/P', to: '', grid: 'FN42' },
     ]);
   });
 

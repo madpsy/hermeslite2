@@ -30,6 +30,7 @@ import * as cwtext from '../engine/cwtext';
 import * as zb from './zbctl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as popouts from './popouts';
+import * as hearrun from '../engine/hearrun';
 import { PopoutBar } from './PopoutBar';
 import { notify, useRadioName, useStore } from '../store';
 import * as notch from './notchctl';
@@ -597,6 +598,7 @@ export function App() {
   // the logbooks: read, and followed as any page changes them
   useEffect(() => LB.start(), []);
   useEffect(() => popouts.start(), []);
+  useEffect(() => hearrun.start(), []);
 
   useEffect(() => {
     const mq = matchMedia(PHONE);

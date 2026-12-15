@@ -34,6 +34,7 @@ import * as W from '../engine/worked';
 import { WorkedMap } from './WorkedMap';
 import { HearingMap } from './HearingMap';
 import * as hearing from '../engine/hearing';
+import * as hearrun from '../engine/hearrun';
 import { drawWorking } from './mapmine';
 import * as decwin from './decwin';
 import { senderOf, type Mod } from '../engine/ftseq';
@@ -241,7 +242,7 @@ export function QsoWindow() {
   // (mine: the sequencers' QSOs in hand, the logbook's)
   const me = useStation();
   // (who hears me: followed while this window is open, whatever it shows, so the Hearing map never starts empty)
-  useEffect(() => hearing.follow(me.call), [me.call]);
+  useEffect(() => hearrun.want(), []);
   const inHand = useInHand();
   // (the band: the one chosen, else the decoder's followed; '' all)
   const rr0 = rx === null ? undefined : receivers[rx];
