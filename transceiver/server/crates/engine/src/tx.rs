@@ -803,8 +803,9 @@ struct State {
     seq: u32,
     last_renew: Instant,
     latched: Option<String>,
-    /// The latch is an SWR trip: a tune (Tune or the tuner) acknowledges it, as tuning is what puts it right; anything
-    /// else (PTT, a decoder's Enable Tx, a program) waits for Acknowledge.
+    /// The latch is an SWR trip: it holds only what keys by itself (a decoder's data, a program, VOX); the operator's own
+    /// press (PTT, tune, the tuner, the key) is never blocked by it and acknowledges it, each transmission still cut if
+    /// the SWR goes over the trip.
     latched_swr: bool,
     temp_hold: bool,
     backoff_db: f32,
@@ -1183,7 +1184,7 @@ impl State {
         if operator && self.data.is_some() {
             self.data_cancel(0, true, "the operator (PTT, tune or the key)");
         }
-        if self.latched_swr && matches!(c, TxCmd::Tune(true) | TxCmd::Atu(true)) {
+        if self.latched_swr && operator && !matches!(c, TxCmd::ExtStop) {
             tracing::info!("{}: acknowledged by the operator's press", self.latched.as_deref().unwrap_or("SWR trip"));
             self.latched = None;
             self.latched_swr = false;

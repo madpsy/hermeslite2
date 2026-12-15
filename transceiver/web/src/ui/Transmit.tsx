@@ -405,11 +405,17 @@ function TransmitPanelInner() {
     : dataSt === DataTxState_State.ARMED || dataSt === DataTxState_State.ON_AIR
       ? 'a data transmission'
       : '';
-  const refused = !rx
+  const refusedAll = !rx
     ? 'Choose a receiver to transmit on (click the spectrum to make one)'
     : mode === null
       ? 'This mode can’t transmit (USB, LSB, CW, AM and FM can)'
       : status?.refused || '';
+  // (a protection trip held: Acknowledge lets it go. An SWR trip (not a sweep's) holds only what keys by itself (a
+  // decoder's Enable Tx, a program): the operator's own PTT, Tune, tones, key and ATU are never blocked by it, each
+  // cut as before if the SWR is over the trip, and the server takes any of them as the acknowledgement)
+  const tripHeld = /acknowledge to transmit again$/.test(refusedAll);
+  const swrTrip = tripHeld && /^SWR \d/.test(refusedAll);
+  const refused = swrTrip ? '' : refusedAll;
 
   // A recording on the air (the recordings window): only when nothing else transmits, stopped by anything else that
   // keys, by the transmitter becoming unavailable, and when this panel goes.
@@ -1086,7 +1092,7 @@ function TransmitPanelInner() {
       : [f + lo, f + hi];
     // (a program's signal is whatever it sends: the span the bands are checked over)
     if (air !== null && status?.ext) [a, b] = [f - 3000, f + 3000];
-    setStore({ tx: { freq: f, lo: a, hi: b, keyed: !!status?.keyed, refused: !!refused } });
+    setStore({ tx: { freq: f, lo: a, hi: b, keyed: !!status?.keyed, refused: !!refusedAll } });
     // Dragging an edge on the spectrum: the audio edges it means, in the mode's sense (LSB mirrors; AM is symmetric).
     const setEdges = (l: number, h: number) => {
       const lo2 = Math.max(0, Math.min(Math.round(l / 10) * 10, 1000));
@@ -1102,7 +1108,7 @@ function TransmitPanelInner() {
             else e === 'lo' ? setEdges(hz - f, hi) : setEdges(lo, hz - f);
           };
     setStore({ txEdge: edge });
-  }, [settings?.freqMhz, settings?.lowHz, settings?.highHz, settings?.mode, status?.keyed, status?.onAirHz, status?.ext, status?.canTransmit, refused, connected, setStore]);
+  }, [settings?.freqMhz, settings?.lowHz, settings?.highHz, settings?.mode, status?.keyed, status?.onAirHz, status?.ext, status?.canTransmit, refusedAll, connected, setStore]);
 
   // The test signal: its settings as the server has them, with `on` following the Tones button.
   const test = settings?.test;
@@ -1987,14 +1993,13 @@ function TransmitPanelInner() {
         )}
         {!!st && st.backoffDb > 0 && <span className="txwarn">Power backed off {st.backoffDb.toFixed(1)} dB</span>}
         {st?.warning && <span className="txwarn">{st.warning}</span>}
-        {st?.reason && !keyed && !refused && <span className="txreason">{st.reason}</span>}
-        {/* (a protection trip held: Tune or the tuner acknowledges an SWR one; this, anything) */}
-        {!!st?.reason && !keyed && /acknowledge to transmit again$/.test(st.reason) && (
-          <button className="btn" title="Transmit again: Tune or ATU does this too after an SWR trip" onClick={() => tx.current?.sock.send({ case: 'txClear', value: {} } as never)}>
+        {st?.reason && !keyed && !refusedAll && <span className="txreason">{st.reason}</span>}
+        {refusedAll && <span className="txreason">{swrTrip ? `${refusedAll.replace(/: acknowledge to transmit again$/, '')}: automatic transmitting (decoders, programs) held` : refusedAll}</span>}
+        {tripHeld && !keyed && (
+          <button className="btn" title="Let the decoders and programs transmit again (PTT, Tune, ATU and the key are never held by an SWR trip)" onClick={() => tx.current?.sock.send({ case: 'txClear', value: {} } as never)}>
             Acknowledge
           </button>
         )}
-        {refused && <span className="txreason">{refused}</span>}
         {!!st && st.faults.length > 0 && (
           <button className="btn" title={`Radio faults: ${st.faults.join(', ')}`} onClick={() => tx.current?.sock.send({ case: 'txClear', value: {} } as never)}>
             Clear faults
