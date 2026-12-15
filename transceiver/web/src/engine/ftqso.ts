@@ -828,6 +828,8 @@ export class FtQso {
       // (a note that Enable Tx went off is stale once it's back on, however it came on: a double-click, a key...)
       if (/Enable Tx (is )?off/.test(this.note)) this.note = '';
     }
+    // (Enable Tx gone off with nothing said why: said, so a run never stops in silence)
+    if (!s.auto && this.wasAuto && !this.note) this.note = s.s.afterQso === 'stop' && s.ntx === 6 ? 'QSO over: Enable Tx is off (After a QSO: stop)' : 'Enable Tx is off';
     this.wasAuto = s.auto;
     if (s.halted) {
       s.halted = false;

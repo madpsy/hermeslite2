@@ -1015,6 +1015,38 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('a run goes on after a QSO ending in my RRR and their 73 (logged as it signs off): CQ after CQ, Enable Tx kept on', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 10_136_000, source: () => 'FT8 on A' });
+    q.act((s) => { s.s.autoLog = true; if (s.sendRR73) s.toggleTx4(); });
+    await at(5_000);
+    q.startRun();
+    const over = async (k: number, slot: number) => {
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+    };
+    await over(0, 15_000);
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ M7TUC IO91', -7)], T0 + 30_000);
+    await over(1, 45_000);
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ M7TUC R-10', -8)], T0 + 60_000);
+    await over(2, 75_000);
+    await at(104_450);
+    heard!([dec(T0 + 90_000, 'W9XYZ M7TUC 73', -8)], T0 + 90_000);
+    await over(3, 105_000);
+    await at(134_450);
+    heard!([], T0 + 120_000);
+    await at(170_000);
+    expect(started.map((_, i) => final(i).text)).toEqual(['CQ W9XYZ EN37', 'M7TUC W9XYZ -07', 'M7TUC W9XYZ RRR', 'CQ W9XYZ EN37', 'CQ W9XYZ EN37']);
+    expect(q.seq.auto).toBe(true);
+    expect(q.run.qsos.map((x) => x.call)).toEqual(['M7TUC']);
+
+    F.drop(1);
+  });
+
   it('the Run window: Start calls CQ with Enable Tx on; a QSO goes in the run record; Stop and Clear', async () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });

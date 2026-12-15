@@ -597,9 +597,12 @@ export class FtSeq {
 
   /** Not WSJT-X's: a QSO over (my 73 sent, or logged) with Auto Seq and After a QSO "call CQ": Enable Tx kept on, CQ
    * next, and whoever is calling me answered (CQ: First). The DX's call stays, so a repeat of its last message (my
-   * 73 not copied) is still answered. */
+   * 73 not copied) is still answered. A QSO logged as it signs off (their 73 to my RRR: Tx6 selected, the progress
+   * left at SIGNOFF, as WSJT-X leaves it) is over too: back to calling. */
   private resumeCq(): void {
-    if (this.s.afterQso === 'cq' && this.s.autoSeq && !this.auto && this.ntx === 6 && this.qsoProgress === CALLING) this.autoTxMode(true);
+    if (this.s.afterQso !== 'cq' || !this.s.autoSeq || this.auto || this.ntx !== 6) return;
+    if (this.qsoProgress === SIGNOFF) this.qsoProgress = CALLING;
+    if (this.qsoProgress === CALLING) this.autoTxMode(true);
   }
 
   /** The QSO logged (the dialog's OK, or automatically). */
