@@ -465,6 +465,15 @@ fn audio_width(spec: &ReceiverSpec) -> f64 {
     }
 }
 
+/// The codec a receiver's frames go in: the one asked for, but I/Q never as Opus (the samples themselves, not a
+/// lossy codec's idea of them; at 48 kHz when Opus was asked).
+fn codec_for(sub: &pb::AudioSubscribe, spec: &ReceiverSpec) -> pb::Codec {
+    match pb::Codec::try_from(sub.codec).unwrap_or(pb::Codec::PcmS16le) {
+        pb::Codec::Opus if spec.mode == Mode::Iq => pb::Codec::PcmS16le,
+        c => c,
+    }
+}
+
 fn subscribe_spec(spec: &mut ReceiverSpec, sub: &pb::AudioSubscribe) {
     spec.rate = if sub.codec == pb::Codec::Opus as i32 {
         48_000
@@ -1421,7 +1430,7 @@ async fn run(
                         let sub = c.audio.unwrap_or_default();
                         subscribe_spec(&mut spec, &sub);
                         let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
-                        let codec = pb::Codec::try_from(sub.codec).unwrap_or(pb::Codec::PcmS16le);
+                        let codec = codec_for(&sub, &spec);
                         let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
                         stream.set(codec, sub.opus_bps, audio_width(&spec));
                         let rate = engine::receivers::effective_rate(&spec);
@@ -1446,7 +1455,9 @@ async fn run(
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
                         subscribe_spec(&mut spec, &r.sub);
-                        let codec = r.stream.codec;
+                        // (a mode to or from I/Q can change the codec)
+                        let was = r.stream.codec;
+                        let codec = codec_for(&r.sub, &spec);
                         r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
                         let rate = engine::receivers::effective_rate(&spec);
                         let channels = spec.channels() as u32;
@@ -1454,7 +1465,7 @@ async fn run(
                         r.params = params;
                         r.revision += 1;
                         ws.send(msg(req, receiver_state(u.receiver_id, r, req))).await?;
-                        if rate != r.rate {
+                        if rate != r.rate || codec != was {
                             r.rate = rate;
                             ws.send(msg(0, stream_state(u.receiver_id, r, channels))).await?;
                         }
@@ -1468,7 +1479,7 @@ async fn run(
                         let mut params = r.params.clone();
                         let Ok(mut spec) = normalise(&mut params) else { continue };
                         subscribe_spec(&mut spec, &a);
-                        let codec = pb::Codec::try_from(a.codec).unwrap_or(pb::Codec::PcmS16le);
+                        let codec = codec_for(&a, &spec);
                         r.stream.set(codec, a.opus_bps, audio_width(&spec));
                         r.rate = engine::receivers::effective_rate(&spec);
                         let channels = spec.channels() as u32;
@@ -1749,6 +1760,26 @@ mod tests {
 
     /// A page whose radio was stolen is told so, and by whom (its client then doesn't take it back by itself); any
     /// other reason names no one.
+    #[test]
+    fn i_q_is_never_opus() {
+        let sub = |codec: pb::Codec, rate: u32| pb::AudioSubscribe { codec: codec as i32, sample_rate: rate, ..Default::default() };
+        let spec_of = |mode: pb::Mode, sub: &pb::AudioSubscribe| {
+            let mut p = pb::ReceiverParams { mode: Some(mode as i32), ..params() };
+            let mut spec = normalise(&mut p).unwrap();
+            subscribe_spec(&mut spec, sub);
+            spec
+        };
+        // Opus asked: I/Q as PCM at 48 kHz, its full ±24 kHz; the rest as asked
+        let opus = sub(pb::Codec::Opus, 0);
+        let iq = spec_of(pb::Mode::Iq, &opus);
+        assert_eq!((codec_for(&opus, &iq), engine::receivers::effective_rate(&iq), iq.channels()), (pb::Codec::PcmS16le, 48_000, 2));
+        assert_eq!(codec_for(&opus, &spec_of(pb::Mode::Usb, &opus)), pb::Codec::Opus);
+        // PCM asked: as asked (I/Q's rate raised to its passband)
+        let pcm = sub(pb::Codec::PcmS16le, 12_000);
+        let iq = spec_of(pb::Mode::Iq, &pcm);
+        assert_eq!((codec_for(&pcm, &iq), engine::receivers::effective_rate(&iq)), (pb::Codec::PcmS16le, 48_000));
+    }
+
     #[test]
     fn a_stolen_radio_names_who_took_it() {
         let S::RadioUnbound(u) = unbound(&UnbindReason::Stolen("contest".into()), 3) else { panic!() };

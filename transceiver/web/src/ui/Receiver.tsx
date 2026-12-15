@@ -38,6 +38,7 @@ export const MODES: [Mode, string][] = [
   [Mode.AM, 'AM'],
   [Mode.SAM, 'SAM'],
   [Mode.FM, 'FM'],
+  [Mode.IQ, 'IQ'],
 ];
 
 export const AGCS: [RxAgc, string][] = [
@@ -61,6 +62,8 @@ export function widths(mode: Mode): number[] {
       return [6000, 8000, 10000, 12000, 16000, 20000, 24000];
     case Mode.FM:
       return [8000, 12000, 16000, 25000, 32000];
+    case Mode.IQ:
+      return [10000, 20000, 40000];
     default:
       return [];
   }
@@ -88,6 +91,7 @@ export const DEFAULT_WIDTH: Partial<Record<Mode, number>> = {
   [Mode.AM]: 10000,
   [Mode.SAM]: 10000,
   [Mode.FM]: 12000,
+  [Mode.IQ]: 40000,
 };
 
 /** A change of mode: the filter kept if the new mode has its width, else the mode's usual one. */
@@ -474,6 +478,13 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
             {n}
           </button>
         ))}
+      </span>
+    );
+  }
+  if (mode === Mode.IQ) {
+    return (
+      <span className="st-l mode-x" title="The channel's I/Q as stereo (I left, Q right), always uncompressed: 48 kHz unless PCM 24 k or 12 k is chosen and the filter fits">
+        I left · Q right
       </span>
     );
   }
