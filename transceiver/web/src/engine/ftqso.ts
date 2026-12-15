@@ -699,7 +699,11 @@ export class FtQso {
   /** After the sequencer moved: a halt, a new message for the transmission in hand, the window told. */
   private after(): void {
     const s = this.seq;
-    if (s.auto && !this.wasAuto) this.prio = ++turnedTo;
+    if (s.auto && !this.wasAuto) {
+      this.prio = ++turnedTo;
+      // (a note that Enable Tx went off is stale once it's back on, however it came on: a double-click, a key...)
+      if (/Enable Tx (is )?off/.test(this.note)) this.note = '';
+    }
     this.wasAuto = s.auto;
     if (s.halted) {
       s.halted = false;

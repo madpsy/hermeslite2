@@ -218,6 +218,21 @@ export function showing(): boolean {
  * last half second. Transmit is kept up only while this holds. */
 export const alive = (): boolean => showing() && performance.now() - lastFrame < 500;
 
+const operatorFns = new Set<() => void>();
+const operated = () => operatorFns.forEach((f) => f());
+let mainHooked = false;
+/** Told of each click and key press in any of the page's windows, the main one or a popout (the operator is there:
+ *  the FT Tx watchdog). Gives a function that stops it. */
+export function onOperator(f: () => void): () => void {
+  if (!mainHooked && typeof document !== 'undefined') {
+    mainHooked = true;
+    document.addEventListener('pointerdown', operated, true);
+    document.addEventListener('keydown', operated, true);
+  }
+  operatorFns.add(f);
+  return () => void operatorFns.delete(f);
+}
+
 /** The window asks to be drawn into (when it has loaded, and again after a reload of it). */
 function attach(id: string, win: Window): boolean {
   const p = open_.get(id);
@@ -243,6 +258,9 @@ function attach(id: string, win: Window): boolean {
   };
   win.addEventListener('keydown', fwd);
   win.addEventListener('keyup', fwd);
+  // (the operator's there: clicks and keys in it count, as in the main window)
+  win.document.addEventListener('pointerdown', operated, true);
+  win.document.addEventListener('keydown', operated, true);
   // (leaving it lets go of the PTT, as leaving the main window does)
   win.addEventListener('blur', () => window.dispatchEvent(new Event('blur')));
   // A reload of it: drawn again when it asks; closed: its owner told (by watch, soon).

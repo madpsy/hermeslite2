@@ -37,7 +37,7 @@ class FakeWin extends EventTarget {
   innerWidth = 640;
   innerHeight = 480;
   el = { id: 'popout' } as unknown as HTMLElement;
-  document = { visibilityState: 'visible' as string, getElementById: (id: string) => (id === 'popout' ? this.el : null) };
+  document = Object.assign(new EventTarget(), { visibilityState: 'visible' as string, getElementById: (id: string) => (id === 'popout' ? this.el : null) });
   private frames: (() => void)[] = [];
   requestAnimationFrame(f: () => void) {
     return this.frames.push(f);
@@ -108,6 +108,21 @@ describe('windows of our own', () => {
     // (another page asking in its name, or for one not open: no)
     expect(attach('p-key', new FakeWin())).toBe(false);
     expect(attach('p-vox', new FakeWin())).toBe(false);
+  });
+
+  it('the operator: a click or key in the main window or a popout told (the FT Tx watchdog)', () => {
+    let n = 0;
+    const off = W.onOperator(() => n++);
+    main.document.dispatchEvent(new Event('pointerdown'));
+    expect(W.open('p-op', { size })).toBe(true);
+    const w = opened[0]!.win;
+    expect(attach('p-op', w)).toBe(true);
+    w.document.dispatchEvent(new Event('pointerdown'));
+    w.document.dispatchEvent(new Event('keydown'));
+    expect(n).toBe(3);
+    off();
+    w.document.dispatchEvent(new Event('pointerdown'));
+    expect(n).toBe(3);
   });
 
   it('pop-ups blocked: shown inside the page instead, drawn, raised, removed', () => {

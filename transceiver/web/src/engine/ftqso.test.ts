@@ -397,6 +397,23 @@ describe('a QSO on the clock', () => {
     });
   }
 
+  it('the watchdog: Enable Tx off with a note, the note gone once Enable Tx is back on by a double-click', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.act((s) => (s.s.watchdogMin = 1));
+    q.act((s) => s.backToCq());
+    expect(q.seq.auto).toBe(true);
+    // (two minute boundaries with nothing from the operator)
+    await at(121_000);
+    expect(q.seq.auto).toBe(false);
+    expect(q.note).toMatch(/^Tx watchdog: .*Enable Tx is off$/);
+    const cq = dec(T0 + 120_000, 'CQ K1ABC FN42', -7);
+    await q.doubleClick(cq, []);
+    expect(q.seq.auto).toBe(true);
+    expect(q.note).toBe('');
+    F.drop(1);
+  });
+
   it('goes back to calling CQ with one click', async () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });

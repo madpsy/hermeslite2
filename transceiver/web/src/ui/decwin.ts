@@ -133,8 +133,16 @@ function stopTx(rx: number): void {
   wsprtx.drop(rx);
 }
 
+let presence = false;
+
 /** The QSO driver of receiver `rx`'s FT decoder (made if its window hasn't yet), or null without one. */
 export function ftQsoOf(rx: number): ftqso.FtQso | null {
+  // (a click or key in any of the page's windows restarts every FT decoder's Tx watchdog, as a click or key in its
+  // own window does: the operator is there)
+  if (!presence) {
+    presence = true;
+    windows.onOperator(() => ftqso.all().forEach(([, q]) => q.seq.touched()));
+  }
   const spec = useStore.getState().decoders[rx];
   if (!spec || spec.kind !== 'ft') return null;
   return ftqso.of(rx, spec.opts.mode, {
