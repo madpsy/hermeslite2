@@ -106,6 +106,7 @@ function cleanSeq(v: unknown): FtTxSettings['seq'] {
   s.huntAgainMin = HUNT_AGAIN_MIN.includes(s.huntAgainMin) ? s.huntAgainMin : DEFAULT_SETTINGS.huntAgainMin;
   if (s.afterMaxCalls !== 'stop' && s.afterMaxCalls !== 'cq') s.afterMaxCalls = DEFAULT_SETTINGS.afterMaxCalls;
   if (s.afterQso !== 'stop' && s.afterQso !== 'cq') s.afterQso = DEFAULT_SETTINGS.afterQso;
+  s.logOnRrr = s.logOnRrr !== false;
   if (!['signal', 'hears', 'only'].includes(s.huntBy)) s.huntBy = SEQ_DEFAULTS.huntBy;
   if (!['any', 'new', 'dxcc'].includes(s.huntNeed)) s.huntNeed = SEQ_DEFAULTS.huntNeed;
   if (s.huntWho !== 'cq' && s.huntWho !== 'free') s.huntWho = SEQ_DEFAULTS.huntWho;
@@ -168,6 +169,8 @@ interface Cur {
   sent: string;
   /** Another decoder's queued one this replaces: it lets go once the server takes this one. */
   replacing?: FtQso;
+  /** Asked for in the cycle just left (odd/even moved): it goes all the same, the new cycle's first a period after it. */
+  keep?: boolean;
 }
 
 /** A QSO for the log dialog. */
@@ -207,6 +210,10 @@ export class FtQso {
   private noteText = '';
   /** The run's record (the Run window). */
   run: RS.RunStats = RS.newRun(Date.now());
+  /** A run started in the Run window, going: Away stop, the give-up limits and the cap per station govern it, not the
+   *  Tx watchdog (the same message for so many minutes: a CQ into silence, a station's repeats). Over once Enable Tx
+   *  is off, however; Enable Tx turned on by hand is operating by hand, the watchdog's. */
+  running = false;
   /** The stations the hunt called this run (base calls). */
   private hunted = new Set<string>();
   /** Which of the page's decoders transmits when two want overlapping slots: the one the operator turned to last
@@ -347,6 +354,7 @@ export class FtQso {
       if (!s.dxCall || s.ntx === 6) s.backToCq();
     });
     this.enableTx(true);
+    this.running = this.seq.auto;
     RS.said(this.run, 'Run started', Date.now());
     this.changed();
   }
@@ -828,6 +836,7 @@ export class FtQso {
       // (a note that Enable Tx went off is stale once it's back on, however it came on: a double-click, a key...)
       if (/Enable Tx (is )?off/.test(this.note)) this.note = '';
     }
+    if (!s.auto) this.running = false;
     // (Enable Tx gone off with nothing said why: said, so a run never stops in silence)
     if (!s.auto && this.wasAuto && !this.note) this.note = s.s.afterQso === 'stop' && s.ntx === 6 ? 'QSO over: Enable Tx is off (After a QSO: stop)' : 'Enable Tx is off';
     this.wasAuto = s.auto;
@@ -886,7 +895,8 @@ export class FtQso {
       s.minuteTick();
       moved = true;
     }
-    if (s.guiTick()) {
+    if (this.running) s.idleMinutes = 0;
+    else if (s.guiTick()) {
       this.note = `Tx watchdog: no operator action for ${s.s.watchdogMin} min, Enable Tx is off`;
       this.stop(true);
       s.watchdogTripped = false;
@@ -916,7 +926,7 @@ export class FtQso {
     if (!this.cur && S < this.restUntil) return;
     if (this.cur) {
       // (one asked for another slot, not started: the slot moved, it goes)
-      if (this.cur.slotMs !== S && this.cur.state === 'queued' && now < this.cur.slotMs) this.stop(false);
+      if (this.cur.slotMs !== S && this.cur.state === 'queued' && now < this.cur.slotMs && !this.cur.keep) this.stop(false);
       return;
     }
     // (the log dialog waiting for an answer holds nothing up: it has the QSO it asks about, and the next goes on)
@@ -1078,9 +1088,10 @@ export class FtQso {
     this.sideOvers = 0;
     this.unanswered = 0;
     this.cqMisses = 0;
-    // (an over going out (keyed, or about to be) finishes, and the next is a period after it; one only asked for
-    // goes, as its slot is the old cycle's)
-    const going = this.cur && this.cur.state !== 'queued' ? this.cur.slotMs : 0;
+    // (an over in hand, keyed or only asked for, goes in the cycle being left (never cut: the server may have keyed it,
+    // its word not here yet), and the new cycle's first is a period after it: never two back to back, no slot lost)
+    if (this.cur) this.cur.keep = true;
+    const going = this.cur ? this.cur.slotMs : 0;
     this.restUntil = Math.max(this.lastOver, going) + 2 * P;
     const to = s.txFirst ? 'even' : 'odd';
     this.note =

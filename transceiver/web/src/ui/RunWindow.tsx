@@ -289,7 +289,7 @@ function RunSettings({ q }: { q: FtQso }) {
       <Row name="Away stop" help="Enable Tx off this long after your last key or click in any window of the page, however many QSOs; a QSO in hand finished first (3 min at most). Never off.">
         {pick(set.operatorMin, OPERATOR_MIN.map((n) => [n, n < 60 ? `${n} min` : `${n / 60} h`]), (v) => q.act((x) => (x.s.operatorMin = v)), 'Away stop')}
       </Row>
-      <Row name="Watchdog" help="Enable Tx off after this long with the same message going out (it starts again with each new one). 0: off.">
+      <Row name="Watchdog" help="Operating by hand: Enable Tx off after this long with the same message going out (it starts again with each new one). 0: off. A run started here isn't stopped by it: Away stop is its limit.">
         <input type="number" min={0} max={99} value={set.watchdogMin} onChange={(e) => q.act((x) => (x.s.watchdogMin = Math.max(0, Math.min(99, Math.round(Number(e.target.value) || 0)))))} /> min
       </Row>
 

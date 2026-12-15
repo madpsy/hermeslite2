@@ -116,6 +116,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
           afterMaxCalls: 'stop',
       answerOthers: false,
       afterQso: 'stop',
+      logOnRrr: !d.seq.logOnRrr,
       skip73: true,
       hunt: false,
       dxCalls: 8,

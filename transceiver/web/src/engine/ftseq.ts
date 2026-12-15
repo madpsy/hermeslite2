@@ -54,6 +54,8 @@ export interface SeqSettings {
   afterMaxCalls: 'stop' | 'cq';
   /** With Auto Seq, my 73 sent: Enable Tx left on and CQ called next ('cq'), or off as WSJT-X has it ('stop'). */
   afterQso: 'stop' | 'cq';
+  /** Not WSJT-X's: my first RRR logs the QSO, as RR73 does (WSJT-X waits for their 73). */
+  logOnRrr: boolean;
   /** With nobody calling me, in a period of the other cycle: the best station heard calling CQ answered, rather than
    *  my CQ into silence (not WSJT-X's). */
   hunt: boolean;
@@ -137,6 +139,7 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   maxCalls: 5,
   afterMaxCalls: 'cq',
   afterQso: 'cq',
+  logOnRrr: true,
   hunt: false,
   skipHome: false,
   huntAgainMin: 10,
@@ -583,16 +586,18 @@ export class FtSeq {
     if (n === 1 && !this.tx1Enabled) this.ntx = 2;
   }
 
-  private logQso(): void {
+  /** The QSO logged; `over`: and over (Enable Tx off, or on to CQ by After a QSO), else it goes on (my RRR: their
+   *  73 still waited for, the QSO not cleared). */
+  private logQso(over = true): void {
     this.logCount += 1;
-    this.ceaseAutoTxAfterQso();
+    if (over) this.ceaseAutoTxAfterQso();
     const spec = this.s.specOp;
     const contest = ['NA_VHF', 'EU_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(spec);
     const how = this.s.autoLog && (contest || !this.s.contestingOnly) ? 'auto' : 'dialog';
     this.log = how;
     this.onLog?.({ dxCall: this.dxCall, dxGrid: this.dxGrid, rptSent: this.rptSent, rptRcvd: this.rptRcvd, how });
-    if (how === 'auto') this.acceptQso();
-    this.resumeCq();
+    if (how === 'auto' && over) this.acceptQso();
+    if (over) this.resumeCq();
   }
 
   /** Not WSJT-X's: a QSO over (my 73 sent, or logged) with Auto Seq and After a QSO "call CQ": Enable Tx kept on, CQ
@@ -1268,6 +1273,9 @@ export class FtSeq {
       if ((this.s.promptToLog || this.s.autoLog) && this.qsoProgress !== CALLING) this.logAfter = true;
       else this.ceaseAutoTxAfterQso();
     }
+    // (not WSJT-X's: my first RRR to the station in hand logs the QSO, as RR73 does when it goes (the same roger,
+    // reports both ways by now): one whose 73 never comes isn't lost. Their 73 later doesn't log it again.)
+    const rrrFirst = parts.length === 3 && parts[2] === 'RRR' && !!this.dxCall && parts[0] === this.dxCall && words(this.lastMessageSent)[2] !== 'RRR';
     const b = this.s.autoSeq;
     if (is73 && (this.s.disableTxOn73 || b)) {
       this.autoTxMode(false);
@@ -1298,6 +1306,7 @@ export class FtSeq {
       this.logAfter = false;
       this.logQso();
     }
+    if (rrrFirst && this.s.logOnRrr && (this.s.promptToLog || this.s.autoLog)) this.logQso(false);
     if (is73) this.resumeCq();
     return msgsent;
   }

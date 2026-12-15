@@ -1,7 +1,7 @@
 // A QSO run by the driver on the clock: the decodes arrive at the decode point, the transmissions are asked for on
 // my slots, a late decode changes the rest of one, Halt cuts one, the log is asked for at the end.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FtDecode } from './decoders/ft';
 import { HARD_CAP } from './ftrun';
 
@@ -1053,7 +1053,7 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
-  it('odd/even every 2 overs: the queued over of the old cycle goes, the new cycle starts a period after my last over', async () => {
+  it('odd/even every 2 overs: the over asked for in the old cycle goes (never cut: the server may have keyed it already), the new cycle starting a period after it', async () => {
     const F = await import('./ftqso');
     const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'every'), (s.s.flipAfter = 2), (s.s.hunt = false))));
     expect(q.seq.txFirst).toBe(false);
@@ -1066,11 +1066,17 @@ describe('a QSO on the clock', () => {
     await at(76_000);
     expect(q.seq.txFirst).toBe(true);
     expect(started[2]!.a.slotMs).toBe(T0 + 75_000);
-    expect(cancels.some((c) => c.id === started[2]!.id)).toBe(true);
+    expect(cancels.some((c) => c.id === started[2]!.id)).toBe(false);
     expect(q.note).toMatch(/Tx → even: 2 overs/);
-    started[2]!.on({ id: started[2]!.id, state: 4 });
-    await at(89_000);
-    expect(started[3]!.a.slotMs).toBe(T0 + 90_000);
+    await at(76_200);
+    started[2]!.on({ id: started[2]!.id, state: 2 });
+    await at(88_000);
+    started[2]!.on({ id: started[2]!.id, state: 3 });
+    // (not at 90 s, straight after the 75 s over: at 120 s)
+    await at(100_000);
+    expect(started.length).toBe(3);
+    await at(119_000);
+    expect(started[3]!.a.slotMs).toBe(T0 + 120_000);
     expect(final(3).text).toBe('CQ W9XYZ EN37');
     F.drop(1);
   });
@@ -1323,7 +1329,7 @@ describe('a run never stops after a QSO, however it ends', () => {
     { name: 'they call me; my RR73, nothing back', how: 'cq', theirs: [they('IO91'), they('R-10'), null], mine: [CQ, me('-09'), me('RR73'), ...cqs(4)], logged: ['M7TUC'] },
     { name: 'they call me; my RRR, their 73 (logged as it signs off)', how: 'cq', theirs: [they('IO91'), they('R-10'), they('73')], o: { rrr: true }, mine: [CQ, me('-09'), me('RRR'), ...cqs(4)], logged: ['M7TUC'] },
     { name: 'they call me; my RRR not copied, again, then their 73', how: 'cq', theirs: [they('IO91'), they('R-10'), they('R-10'), they('73')], o: { rrr: true }, mine: [CQ, me('-09'), me('RRR'), me('RRR'), ...cqs(4)], logged: ['M7TUC'] },
-    { name: 'they call me; my RRR, then silence: given up on, not logged', how: 'cq', theirs: [they('IO91'), they('R-10'), null, null, null, null], o: { rrr: true }, mine: [CQ, me('-09'), ...Array<string>(5).fill(me('RRR')), ...cqs(3)], logged: [], note: /No answer from M7TUC after 5 calls/ },
+    { name: 'they call me; my RRR, then silence: logged as my RRR went, then given up on', how: 'cq', theirs: [they('IO91'), they('R-10'), null, null, null, null], o: { rrr: true }, mine: [CQ, me('-09'), ...Array<string>(5).fill(me('RRR')), ...cqs(3)], logged: ['M7TUC'], note: /No answer from M7TUC after 5 calls/ },
     { name: 'they call me with a report; their RR73, my 73', how: 'cq', theirs: [they('-10'), they('RR73')], mine: [CQ, me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
     { name: 'they call me with a report; their RRR, my 73', how: 'cq', theirs: [they('-10'), they('RRR')], mine: [CQ, me('R-09'), me('73'), ...cqs(3)], logged: ['M7TUC'] },
     { name: 'they call me, then silence: given up on', how: 'cq', theirs: [they('IO91'), null, null, null, null], mine: [CQ, ...Array<string>(5).fill(me('-09')), ...cqs(3)], logged: [], note: /No answer from M7TUC after 5 calls/ },
@@ -1384,6 +1390,66 @@ describe('a run never stops after a QSO, however it ends', () => {
       spy.mockRestore();
       F.drop(1);
     });
+});
+
+// The Tx watchdog and a run: a run started in the Run window isn't stopped by it (Away stop is its limit); Enable Tx
+// turned on by hand is, as ever; a run stopped and Enable Tx turned on again by hand is operating by hand.
+describe('the watchdog and a run', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    mem.clear();
+    mem.set('hl2trx.station', JSON.stringify({ call: 'W9XYZ', locator: 'EN37ab' }));
+    started.length = 0;
+    updates.length = 0;
+    cancels.length = 0;
+  });
+  afterEach(() => vi.useRealTimers());
+  /** CQ after CQ into silence for `min` minutes: Enable Tx at the end. */
+  const silence = async (q: { seq: { auto: boolean } }, fromMs: number, min: number) => {
+    for (let p = fromMs; p < fromMs + min * 60_000; p += 15_000) {
+      const i = started.findIndex((x) => x.a.slotMs === T0 + p);
+      if (i >= 0) {
+        await at(p + 1_200);
+        started[i]!.on({ id: started[i]!.id, state: 2 });
+        await at(p + 13_000);
+        started[i]!.on({ id: started[i]!.id, state: 3 });
+      } else {
+        await at(p + 14_450);
+        heard!([], T0 + p);
+      }
+    }
+    return q.seq.auto;
+  };
+  it('a run: CQ into silence for 10 min with the watchdog at 2 min goes on; Away stop still ends it', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    q.act((s) => ((s.s.watchdogMin = 2), (s.s.hunt = false), (s.s.flip = 'off'), (s.s.operatorMin = 15)));
+    await at(14_500);
+    q.startRun();
+    expect(q.running).toBe(true);
+    expect(await silence(q, 15_000, 10)).toBe(true);
+    expect(q.run.events.map((e) => e.text).join(' ; ')).not.toMatch(/watchdog/);
+    // (Away stop: 15 min after the last operator action)
+    expect(await silence(q, 15_000 + 10 * 60_000, 6)).toBe(false);
+    expect(q.note).toMatch(/No operator action for 15 min/);
+    expect(q.running).toBe(false);
+    F.drop(1);
+  });
+  it('by hand: Enable Tx on, CQ into silence: the watchdog stops it at 2 min; after a run, Enable Tx by hand is by hand', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    q.act((s) => ((s.s.watchdogMin = 2), (s.s.hunt = false), (s.s.flip = 'off')));
+    await at(14_500);
+    q.startRun();
+    q.stopRun(false);
+    expect(q.running).toBe(false);
+    q.enableTx(true);
+    expect(q.running).toBe(false);
+    expect(await silence(q, 15_000, 4)).toBe(false);
+    expect(q.note).toMatch(/Tx watchdog: no operator action for 2 min/);
+    F.drop(1);
+  });
 });
 
 // A run over several QSOs: CQ and the hunt taking turns while nobody calls, never two hunts without a CQ of mine
@@ -1454,6 +1520,204 @@ describe('a run, QSO after QSO', () => {
       expect(q.run.events.map((e) => e.text)).toEqual(r.events);
       spy.mockRestore();
       F.drop(1);
+    });
+});
+
+// A run over a simulated band, for many combinations of the settings: stations call my CQs, answer my calls, miss
+// my messages and send theirs again, or go quiet; others call CQ (for the hunt). Whatever happens, the run keeps
+// going (Enable Tx never off by itself), sends in every slot of its cycle (never two periods running), logs each QSO
+// once and only a real one (reports both ways), and never calls a station past the cap.
+describe('a run on a simulated band, every combination of settings', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    mem.clear();
+    mem.set('hl2trx.station', JSON.stringify({ call: 'W9XYZ', locator: 'EN37ab' }));
+    started.length = 0;
+    updates.length = 0;
+    cancels.length = 0;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  interface Combo {
+    rrr: boolean;
+    skip73: boolean;
+    watchdog: number;
+    maxCalls: number;
+    hunt: boolean;
+    huntWho: 'cq' | 'free';
+    huntBy: 'hears' | 'signal' | 'only';
+    operatorMin: number;
+    huntCalls: number;
+    flip: 'off' | 'smart' | 'every';
+    dialog: boolean;
+    /** How likely a station copies my message (else it sends its last again, or nothing). */
+    copy: number;
+  }
+  const axes = {
+    rrr: [false, true],
+    skip73: [false, true],
+    watchdog: [0, 2, 6],
+    maxCalls: [0, 1, 3, 5],
+    hunt: [false, true],
+    huntWho: ['cq', 'free'] as const,
+    huntBy: ['hears', 'signal', 'only'] as const,
+    operatorMin: [30, 240],
+    huntCalls: [1, 2],
+    flip: ['off', 'smart', 'every'] as const,
+    dialog: [false, true],
+    copy: [0.5, 0.85],
+  };
+  // (every value of each setting with every value of each other one at least once: pairwise, by a seeded pick;
+  // and the settings this run was stopped with on the air)
+  let seed = 12345;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const pickOf = <T,>(a: readonly T[]) => a[Math.floor(rnd() * a.length)]!;
+  const combos: Combo[] = [{ rrr: true, skip73: false, watchdog: 2, maxCalls: 3, hunt: true, huntWho: 'cq', huntBy: 'hears', operatorMin: 30, huntCalls: 2, flip: 'smart', dialog: false, copy: 0.6 }];
+  const keys = Object.keys(axes) as (keyof typeof axes)[];
+  const pairs = new Set<string>();
+  for (const a of keys) for (const b of keys) if (a < b) for (const x of axes[a]) for (const y of axes[b]) pairs.add(`${a}=${x}|${b}=${y}`);
+  const covered = (c: Combo) => {
+    for (const a of keys) for (const b of keys) if (a < b) pairs.delete(`${a}=${c[a]}|${b}=${c[b]}`);
+  };
+  covered(combos[0]!);
+  while (pairs.size) {
+    // (the candidate that covers the most pairs not yet covered, of 40)
+    let best: Combo | null = null;
+    let bestN = -1;
+    for (let t = 0; t < 40; t++) {
+      const c = Object.fromEntries(keys.map((k) => [k, pickOf(axes[k] as readonly unknown[])])) as unknown as Combo;
+      let n = 0;
+      for (const a of keys) for (const b of keys) if (a < b && pairs.has(`${a}=${c[a]}|${b}=${c[b]}`)) n++;
+      if (n > bestN) [best, bestN] = [c, n];
+    }
+    combos.push(best!);
+    covered(best!);
+  }
+
+  const P = 15_000;
+  const MINUTES = 20;
+  for (const [ci, c] of combos.entries())
+    for (const band of [1, 2, 3])
+    it(`#${ci} band ${band} ${JSON.stringify(c)}`, async () => {
+      const F = await import('./ftqso');
+      const LB = await import('./logbook');
+      const logged: string[] = [];
+      const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
+      onTestFinished(() => (spy.mockRestore(), F.drop(1)));
+      const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+      q.act((s) => {
+        s.s.autoLog = !c.dialog;
+        if (c.dialog) [s.s.contestingOnly, s.s.promptToLog] = [true, true];
+        s.s.skip73 = c.skip73;
+        s.s.watchdogMin = c.watchdog;
+        s.s.maxCalls = c.maxCalls;
+        s.s.hunt = c.hunt;
+        s.s.huntWho = c.huntWho;
+        s.s.huntBy = c.huntBy;
+        s.s.huntCalls = c.huntCalls;
+        s.s.flip = c.flip;
+        s.s.flipAfter = 2;
+        s.s.operatorMin = c.operatorMin;
+        if (c.rrr === s.sendRR73) s.toggleTx4();
+      });
+      let r = 1000 + ci * 7 + band * 7919;
+      const roll = () => ((r = (r * 16807) % 2147483647) / 2147483647);
+      let n = 0;
+      const fresh = () => `K${++n}AB`;
+      const gridOf = (call: string) => `FN${String(10 + (call.length * 7 + n) % 80).padStart(2, '0')}`;
+      // each station's last message to me, and what it has had from me (its report, my roger)
+      const last = new Map<string, string>();
+      const got = new Map<string, { report: boolean; roger: boolean; theirR: boolean }>();
+      const reply = (to: string, mine: string): string | null => {
+        const w = mine.split(' ');
+        const x = w[2] ?? '';
+        const g = got.get(to) ?? { report: false, roger: false, theirR: false };
+        got.set(to, g);
+        let m: string | null = null;
+        if (/^[A-R]{2}\d\d$/.test(x)) m = `W9XYZ ${to} -${String(5 + Math.floor(roll() * 15)).padStart(2, '0')}`;
+        else if (/^[+-]\d\d$/.test(x)) {
+          g.report = true;
+          m = `W9XYZ ${to} R-${String(5 + Math.floor(roll() * 15)).padStart(2, '0')}`;
+          g.theirR = true;
+        } else if (/^R[+-]\d\d$/.test(x)) {
+          g.report = true;
+          m = `W9XYZ ${to} ${roll() < 0.5 ? 'RR73' : 'RRR'}`;
+        } else if (x === 'RRR' || x === 'RR73') {
+          g.roger = true;
+          m = `W9XYZ ${to} 73`;
+        }
+        return m;
+      };
+      await at(14_500);
+      q.startRun();
+      const offs: string[] = [];
+      let partner = '';
+      for (let p = P; p < MINUTES * 60_000; p += P) {
+        const slot = T0 + p;
+        // (an over asked for and let go before its slot: the server says so, and it isn't sent)
+        await at(p - 200);
+        for (const x of started) if (x.a.slotMs === slot && cancels.some((k) => k.id === x.id)) x.on({ id: x.id, state: 4 });
+        const mine = started.findIndex((x) => x.a.slotMs === slot && !cancels.some((k) => k.id === x.id));
+        if (mine >= 0) {
+          await at(p + 1_200);
+          started[mine]!.on({ id: started[mine]!.id, state: 2 });
+          await at(p + 13_000);
+          started[mine]!.on({ id: started[mine]!.id, state: 3 });
+          continue;
+        }
+        await at(p + 14_450);
+        const decs: string[] = [];
+        // (the other stations: a CQ or two, for the hunt)
+        if (roll() < 0.8) decs.push(`CQ ${fresh()} FN42`);
+        if (roll() < 0.4) decs.push(`K0ZZ ${fresh()} RR73`);
+        // (answering my over in the period before, or not)
+        const prev = started.findIndex((x) => x.a.slotMs === slot - P && !cancels.some((k) => k.id === x.id));
+        if (prev >= 0) {
+          const text = final(prev).text;
+          if (text.startsWith('CQ ')) {
+            if (roll() < 0.45) {
+              partner = fresh();
+              decs.push(roll() < 0.7 ? `W9XYZ ${partner} ${gridOf(partner)}` : `W9XYZ ${partner} -${String(5 + Math.floor(roll() * 15)).padStart(2, '0')}`);
+            }
+          } else {
+            const to = text.split(' ')[0]!;
+            if (roll() < c.copy) {
+              const m = reply(to, text);
+              if (m) {
+                decs.push(m);
+                last.set(to, m);
+              }
+            } else if (last.has(to) && roll() < 0.5) decs.push(last.get(to)!);
+          }
+        }
+        heard!(decs.map((t, i) => dec(slot, t, -12, 600 + 400 * i)), slot);
+        if (!q.seq.auto) offs.push(`${(p / 60_000).toFixed(2)} min: ${q.note}`);
+        // (the log dialog answered as it asks)
+        while (q.logAsk) q.logAnswer(q.logAsk);
+        if (offs.length) break;
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      const sent = started.flatMap((x, i) => (cancels.some((k) => k.id === x.id) ? [] : [{ slot: x.a.slotMs! - T0, text: final(i).text }]));
+      // the run went on by itself
+      expect(offs).toEqual([]);
+      // never two periods running, and no stall: the next over 2 periods on (3 after moving cycle; 4 when a station
+      // answered in the other cycle moves it back at once)
+      for (let i = 1; i < sent.length; i++) {
+        const gap = sent[i]!.slot - sent[i - 1]!.slot;
+        expect(gap, `${sent[i - 1]!.text} → ${sent[i]!.text}`).toBeGreaterThanOrEqual(2 * P);
+        expect(gap, `${sent[i - 1]!.text} → ${sent[i]!.text}`).toBeLessThanOrEqual(4 * P);
+      }
+      expect(sent.at(-1)!.slot).toBeGreaterThan(MINUTES * 60_000 - 5 * P);
+      // each QSO once, and only with reports both ways
+      expect(new Set(logged).size).toBe(logged.length);
+      for (const call of logged) expect(got.get(call)?.report, `${call} logged without its report`).toBe(true);
+      // never past the cap to one station
+      const to = new Map<string, number>();
+      for (const s of sent) if (!s.text.startsWith('CQ ')) to.set(s.text.split(' ')[0]!, (to.get(s.text.split(' ')[0]!) ?? 0) + 1);
+      for (const [call, k] of to) expect(k, call).toBeLessThanOrEqual(HARD_CAP);
+      // and it made QSOs
+      expect(logged.length).toBeGreaterThan(0);
     });
 });
 
