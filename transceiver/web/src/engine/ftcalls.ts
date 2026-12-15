@@ -91,9 +91,13 @@ export function layoutSlot(calls: readonly FtCall[], xOf: (c: FtCall) => number,
     // (one label a call a slot: the same station decoded twice, the stronger)
     const k = `${c.rx}|${c.call}`;
     if (seen.has(k)) continue;
-    const x = xOf(c);
+    const at = xOf(c);
     const w = widthOf(c);
-    if (x + w < 0 || x > width) continue;
+    if (at + w < 0 || at > width) continue;
+    // (one at an edge slid inside: a label sticking out of a decoder window's waterfall widened the window's page,
+    // its scrollbars then narrowed the waterfall, the labels were laid out again inside it, the scrollbars went, and
+    // round again, many times a second)
+    const x = Math.max(0, Math.min(at, width - w));
     for (let l = 0; l < layers; l++) {
       const row = taken[l]!;
       if (row.some(([a, b]) => x < b + GAP && x + w + GAP > a)) continue;

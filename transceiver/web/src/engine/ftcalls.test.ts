@@ -87,6 +87,9 @@ describe('callsigns on the waterfall', () => {
         500,
       ),
     ).toEqual([]);
+    // at an edge: slid inside the pane
+    expect(layoutSlot([mk('A', 0, 100)], () => 480, () => 50, 0, 3, 500).map((x) => x.x)).toEqual([450]);
+    expect(layoutSlot([mk('A', 0, 100)], () => -20, () => 50, 0, 3, 500).map((x) => x.x)).toEqual([0]);
     const twice = layoutSlot(
       [mk('A', -3, 100), mk('A', 7, 900)],
       (c) => c.rf,

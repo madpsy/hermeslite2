@@ -1461,7 +1461,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .dec-menu-row > .btn:first-child { min-width: 72px; }
 .btn.dec-band { min-width: 30px; padding: 0 4px; font-family: var(--mono); }
 .btn.dec-btn { font-family: var(--mono); }
-.decwin { display: flex; flex-direction: column; height: 100vh; background: var(--bg-0); color: var(--text-1); font: 400 13px/18px var(--sans); position: relative; }
+.decwin { display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: var(--bg-0); color: var(--text-1); font: 400 13px/18px var(--sans); position: relative; }
 .decbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; border-bottom: 1px solid var(--line-1); background: var(--bg-1); }
 .decbar select { font: 500 12px/16px var(--mono); color: var(--text-2); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; height: 26px; padding: 0 4px; }
 .decbar .freq { font-size: 18px; }
@@ -1483,10 +1483,10 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .dec-err { color: var(--warn); }
 /* The FT window's waterfall: a scale, the lines, the Rx/Tx markers over them. */
 .ftwf { flex: 0 0 auto; position: relative; border-bottom: 1px solid var(--line-1); cursor: crosshair; user-select: none; touch-action: none; }
-.ftwf-scale { position: relative; height: 14px; background: var(--bg-1); font: 500 10px/14px var(--mono); color: var(--text-3); }
+.ftwf-scale { position: relative; overflow: hidden; height: 14px; background: var(--bg-1); font: 500 10px/14px var(--mono); color: var(--text-3); }
 .ftwf-scale span { position: absolute; top: 0; transform: translateX(-50%); }
 .ftwf-scale .ftwf-hover { color: var(--text-1); background: var(--bg-2); padding: 0 3px; border-radius: 2px; }
-.ftwf-body { position: relative; height: 96px; }
+.ftwf-body { position: relative; height: 96px; overflow: hidden; }
 .ftwf-body canvas { display: block; width: 100%; height: 96px; }
 .ftwf-mark { position: absolute; top: 0; bottom: 0; pointer-events: none; border-left: 2px solid; border-right: 2px solid; }
 .ftwf-rx { border-color: var(--ok); background: rgba(76, 184, 96, 0.12); }
