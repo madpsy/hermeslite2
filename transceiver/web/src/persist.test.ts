@@ -114,6 +114,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
           afterMaxCalls: 'stop',
       answerOthers: false,
       afterQso: 'stop',
+      skip73: false,
           holdTxFreq: !d.seq.holdTxFreq,
           waitFeatures: !d.seq.waitFeatures,
           specOp: 'FIELD_DAY',

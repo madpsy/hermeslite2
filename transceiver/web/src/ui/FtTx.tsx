@@ -253,6 +253,10 @@ function Options({ q }: { q: FtQso }) {
           <option value="stop">stop</option>
         </select>
       </label>
+      <label className="dec-check" title="Their RR73 after my roger: the QSO is logged then and done; no 73 of mine after it, the next caller or CQ in that slot instead">
+        <input type="checkbox" checked={set.skip73} onChange={(e) => q.act((x) => (x.s.skip73 = e.target.checked))} />
+        No 73 after their RR73
+      </label>
       <label className="dec-check" title="While the station I'm working hasn't sent me a roger yet: if it goes quiet for a period and another station is calling me in it, answer that one instead">
         <input type="checkbox" checked={set.answerOthers} onChange={(e) => q.act((x) => (x.s.answerOthers = e.target.checked))} />
         Answer another caller when the DX goes quiet

@@ -50,6 +50,9 @@ export interface SeqSettings {
   afterMaxCalls: 'stop' | 'cq';
   /** With Auto Seq, my 73 sent: Enable Tx left on and CQ called next ('cq'), or off as WSJT-X has it ('stop'). */
   afterQso: 'stop' | 'cq';
+  /** Their RR73 to mine: the QSO logged then and done, no 73 of mine after it (not WSJT-X's, which sends it): the
+   *  next caller or CQ in that slot instead. */
+  skip73: boolean;
   /** Before the DX's roger: another station calling me in a period of the DX's with nothing from the DX to me in it
    *  is answered instead (the strongest; not WSJT-X's, which keeps to the DX until the operator turns). */
   answerOthers: boolean;
@@ -86,6 +89,7 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   maxCalls: 5,
   afterMaxCalls: 'cq',
   afterQso: 'cq',
+  skip73: false,
   answerOthers: true,
   holdTxFreq: false,
   waitFeatures: true,
@@ -544,6 +548,7 @@ export class FtSeq {
     this.setTxMsg(6);
     this.autoTxMode(true);
     this.freshCq = true;
+    this.cqPresses += 1;
     if (this.transmitting) this.restart = true;
   }
 
@@ -556,12 +561,15 @@ export class FtSeq {
     this.setTxMsg(6);
     if (on) this.autoTxMode(true);
     this.freshCq = true;
+    this.cqPresses += 1;
     if (this.transmitting) this.restart = true;
   }
 
   /** CQ asked for by the operator (the CQ button, Tx 6): stations heard calling me before it went out aren't
    * answered, only those answering it (not WSJT-X's). */
   freshCq = false;
+  /** Each such CQ asked for, counted (to tell one from the next). */
+  cqPresses = 0;
 
   /** Clear the DX call (F4, Escape): the QSO dropped, back to CQ. */
   clearDx(blocked = false): void {
@@ -894,8 +902,16 @@ export class FtSeq {
           const w3 = W(4);
           const w3n = qint(w3);
           if (w3 === 'RRR' || (w3n === 73 && this.qsoProgress === ROGERS) || w3 === 'RR73' || (w3 === 'R' && this.qsoProgress !== REPORT)) {
+            let done = false;
             if (/^R(?!R73|RR)/.test(w3) && this.qsoProgress !== ROGER_REPORT) this.ntx = 4;
-            else if ((this.qsoProgress > CALLING && this.qsoProgress < ROGERS) || /^RR(?:R|73)$/.test(w3)) this.ntx = 5;
+            else if (w3 === 'RR73' && this.s.skip73 && this.s.autoSeq && this.qsoProgress >= ROGER_REPORT) {
+              // (their RR73 to my roger: done; logged now, CQ next, no 73)
+              if (this.s.promptToLog || this.s.autoLog) this.pendingLog = true;
+              else this.ceaseAutoTxAfterQso();
+              this.ntx = 6;
+              this.qsoProgress = CALLING;
+              done = true;
+            } else if ((this.qsoProgress > CALLING && this.qsoProgress < ROGERS) || /^RR(?:R|73)$/.test(w3)) this.ntx = 5;
             else if (this.qsoProgress === ROGERS) {
               if (this.s.promptToLog || this.s.autoLog) this.pendingLog = true;
               else this.ceaseAutoTxAfterQso();
@@ -907,7 +923,7 @@ export class FtSeq {
               this.ntx = 2;
               this.qsoProgress = REPORT;
             }
-            if (this.qsoProgress >= ROGER_REPORT) this.qsoProgress = SIGNOFF;
+            if (!done && this.qsoProgress >= ROGER_REPORT) this.qsoProgress = SIGNOFF;
           } else if (this.qsoProgress >= REPLYING && w3.startsWith('R')) {
             this.ntx = 4;
             this.qsoProgress = ROGERS;
@@ -1068,7 +1084,13 @@ export class FtSeq {
     }
     // CQ: First 7020
     // (not WSJT-X's: a sign-off to me isn't a call; calling CQ straight after a QSO, the last one's 73 comes in then)
-    const signOff = /\b(73|RR73|RRR)$/.test(text.trim()) || this.freshCq;
+    // (nor is my own call as the sender: my signal heard back, or someone using my call)
+    const fromMe = (() => {
+      const w = d.message.trim().toUpperCase().replace(/[<>]/g, '').split(/\s+/);
+      const de = w[0] === this.myCall || w[0] === this.baseCall ? w[1] : undefined;
+      return !!de && (baseCallsign(de) === this.baseCall || de === this.myCall);
+    })();
+    const signOff = /\b(73|RR73|RRR)$/.test(text.trim()) || this.freshCq || fromMe;
     if (this.auto && this.callingCQ && text.includes(' ' + this.myCall + ' ') && !signOff && !this.selected && this.s.autoSeq && this.s.respondCQ === 'CQ: First') {
       this.doubleClicked = true;
       this.selected = true;

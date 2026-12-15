@@ -119,6 +119,10 @@ export const PERIOD_MS: Record<FtMode, number> = { ft8: 15000, ft4: 7500 };
  * 41 and 47 look only at their own first 41 and 47 steps, so they decode the same then), FT4 at 21 (6.05 s). Steps of
  * 3456 samples (half of symspec's 6912). */
 export const DECODE_AT: Record<FtMode, number> = { ft8: 50 * 3456, ft4: 21 * 3456 };
+/** Where the decoder window decodes, the one that transmits: FT8 at step 47 (13.5 s, WSJT-X's early pass: after every
+ * signal starting by 0.9 s into the period has ended, 0.5 s + 12.64 s); at 50 its decodes would arrive after my over
+ * in the next period had started. FT4 as above. */
+export const OPERATE_AT: Record<FtMode, number> = { ft8: 47 * 3456, ft4: 21 * 3456 };
 
 /** The usual dial frequencies, Hz (USB): 160 m to 10 m, the HL2's range. */
 export const DIALS: Record<FtMode, number[]> = {

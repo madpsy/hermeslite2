@@ -87,6 +87,7 @@ describe('a QSO on the clock', () => {
     const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
     // (the log dialog, not logging by itself)
     q.act((s) => (s.s.contestingOnly = true));
+    q.act((s) => (s.s.skip73 = false));
     // :00's decodes at 14.4 s; nothing transmitted on its own
     await at(14_500);
     const cq = dec(T0, 'CQ K1ABC FN42', -7);
@@ -136,6 +137,45 @@ describe('a QSO on the clock', () => {
     // then CQ in my next slot
     await at(120_000);
     expect(started.map((x, i) => [(x.a.slotMs ?? 0) - T0, final(i).text]).slice(3)).toEqual([[105_000, 'CQ W9XYZ EN37']]);
+    F.drop(1);
+  });
+
+  it('their RR73: logged at once and on to CQ, no 73 of mine; their RR73 again: not logged twice', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    const LB = await import('./logbook');
+    const logged: string[] = [];
+    const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    const over = async (k: number, slot: number) => {
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+    };
+    await over(0, 15_000);
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC -12', -11)], T0 + 30_000);
+    await over(1, 45_000);
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ K1ABC RR73', -10)], T0 + 60_000);
+    await at(76_000);
+    started[2]!.on({ id: started[2]!.id, state: 2 });
+    expect([final(1).text, final(2).text]).toEqual(['K1ABC W9XYZ R-11', 'CQ W9XYZ EN37']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logged).toEqual(['K1ABC']);
+    expect(q.seq.auto).toBe(true);
+    await at(88_000);
+    started[2]!.on({ id: started[2]!.id, state: 3 });
+    await at(104_450);
+    heard!([dec(T0 + 90_000, 'W9XYZ K1ABC RR73', -10)], T0 + 90_000);
+    await at(120_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logged).toEqual(['K1ABC']);
+    spy.mockRestore();
     F.drop(1);
   });
 
@@ -390,6 +430,43 @@ describe('a QSO on the clock', () => {
     heard!([dec(T0 + 30_000, 'W9XYZ SP6SR JO81', 0), dec(T0 + 30_000, 'W9XYZ DL3MIB JN57', 5)], T0 + 30_000);
     await at(46_000);
     expect(sent(1)).toBe('SP6SR W9XYZ +00');
+    F.drop(1);
+  });
+
+  it('CQ pressed: a reply to it decoded only once the next CQ is on the air is still answered', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.act((s) => (s.s.respondCQ = 'CQ: First'));
+    const sent = (i: number) => (started[i] ? (updates.filter((u) => u.id === started[i]!.id && u.text).at(-1)?.text ?? started[i]!.a.text) : undefined);
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2, sent: 'CQ W9XYZ EN37' });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    // the next CQ on the air before the :30 period's decodes are in
+    await at(45_300);
+    started[1]!.on({ id: started[1]!.id, state: 2, sent: 'CQ W9XYZ EN37' });
+    heard!([dec(T0 + 30_000, 'W9XYZ 9A4ZM JN86', 5, 917)], T0 + 30_000);
+    await at(45_500);
+    expect(sent(1)).toBe('9A4ZM W9XYZ +05');
+    F.drop(1);
+  });
+
+  it('never answers my own call heard back', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.act((s) => (s.s.respondCQ = 'CQ: First'));
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2, sent: 'CQ W9XYZ EN37' });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ W9XYZ EN37', 9), dec(T0 + 30_000, 'W9XYZ W9XYZ/P EN37', 9)], T0 + 30_000);
+    await at(46_000);
+    expect([final(1).text, q.seq.dxCall]).toEqual(['CQ W9XYZ EN37', '']);
     F.drop(1);
   });
 

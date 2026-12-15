@@ -53,7 +53,7 @@ const { mode: _m, ...WSJTX_DEFAULTS } = DEFAULT_SETTINGS;
 /** The sequencer's defaults here: WSJT-X's, but for running (as many QSOs as the band gives): a caller to my CQ
  * answered at once (CQ: First), RR73 (the QSO done in my over, not waiting a period for the DX's 73), and every QSO
  * seen through to its end logged as it ends (not only in a contest: no dialog to answer, none lost). */
-const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: First', sendRR73: true, contestingOnly: false };
+const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: First', sendRR73: true, contestingOnly: false, skip73: true };
 export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0, clearTx: false };
 
 const KEY = 'hl2trx.ftTx';
@@ -179,7 +179,9 @@ export class FtQso {
   private minute = Math.floor(serverNow() / 60000);
   private latchAt = 0;
   /** The slot of the operator's CQ (the CQ button, Tx 6) once it went out: see `FtSeq.freshCq`. */
-  private cqSlot: number | null = null;
+  private cqSlot: { ms: number; press: number } | null = null;
+  /** QSOs logged lately (call, mode, MHz): when, so one isn't logged twice. */
+  private loggedAt = new Map<string, number>();
   private wr: { until: number; calls: number } | null = null;
   private qsoStart: number | null = null;
   private lastDx = '';
@@ -407,6 +409,11 @@ export class FtQso {
       comment: '',
     };
     if (!q.call) return;
+    // (the same QSO again, its last message repeated (my RR73 or theirs not copied): logged once)
+    const key = `${baseCallsign(q.call)} ${MODE_NAME[this.mode]} ${Math.round(q.freqHz / 1e6)}`;
+    const last = this.loggedAt.get(key);
+    if (last !== undefined && now - last < 10 * 60_000) return;
+    this.loggedAt.set(key, now);
     if (how === 'auto') qsolog.add(q);
     else this.logAsks = [...this.logAsks, q];
   }
@@ -432,7 +439,7 @@ export class FtQso {
   /** A period's decodes: through the sequencer in order (after any still in hand). */
   private heard(ds: FtDecode[], periodMs: number): void {
     this.chain = this.chain.then(async () => {
-      if (this.seq.freshCq && this.cqSlot !== null && periodMs > this.cqSlot) {
+      if (this.seq.freshCq && this.cqSlot !== null && this.cqSlot.press === this.seq.cqPresses && periodMs > this.cqSlot.ms) {
         this.seq.freshCq = false;
         this.cqSlot = null;
       }
@@ -473,7 +480,7 @@ export class FtQso {
     const dx = baseCallsign(s.dxCall);
     const toMe = decs
       .map((d) => ({ d, w: d.message.trim().toUpperCase().replace(/[<>]/g, '').split(/\s+/) }))
-      .filter((x) => x.w.length >= 2 && me.includes(x.w[0]!));
+      .filter((x) => x.w.length >= 2 && me.includes(x.w[0]!) && !me.includes(x.w[1]!) && baseCallsign(x.w[1]!) !== s.baseCall);
     if (toMe.some((x) => baseCallsign(x.w[1]!) === dx)) return;
     const others = toMe.filter((x) => !x.w.includes('73') && !x.w.includes('RR73') && !x.w.includes('RRR') && x.d.isStandard && /^[A-Z0-9/]{3,}$/.test(x.w[1]!));
     if (!others.length) return;
@@ -700,7 +707,8 @@ export class FtQso {
         break;
       case DataState.ON_AIR:
         // (the operator's CQ on the air: callers heard after this slot are answering it)
-        if (this.seq.freshCq && /^CQ\b/.test(c.sent || c.text)) this.cqSlot = c.slotMs;
+        // (the first of them for that press: the next goes out before the period after this one is decoded)
+        if (this.seq.freshCq && /^CQ\b/.test(c.sent || c.text) && (this.cqSlot === null || this.cqSlot.press !== this.seq.cqPresses)) this.cqSlot = { ms: c.slotMs, press: this.seq.cqPresses };
         if (c.state !== 'on') {
           c.state = 'on';
           this.txPeriods.add(c.slotMs);

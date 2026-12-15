@@ -4,7 +4,7 @@
 import { Decimate4, mono } from './decimate';
 import { Cutter, hhmmss, type Period } from './periods';
 import * as pool from './ftpool';
-import { DECODE_AT, PERIOD_MS, SEARCH, type FtSpec, type FtMode } from './spec';
+import { OPERATE_AT, PERIOD_MS, SEARCH, type FtSpec, type FtMode } from './spec';
 import { loadStation } from '../station';
 import * as grids from '../grids';
 import { senderOf } from '../ftseq';
@@ -147,7 +147,7 @@ export class FtInstance {
 
   private newCutter(): Cutter {
     const m = this.spec.opts.mode;
-    return new Cutter(PERIOD_MS[m], 12000, (p) => this.period(p), DECODE_AT[m]);
+    return new Cutter(PERIOD_MS[m], 12000, (p) => this.period(p), OPERATE_AT[m]);
   }
 
   private poolChanged(): void {
