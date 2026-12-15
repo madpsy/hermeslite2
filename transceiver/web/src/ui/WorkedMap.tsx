@@ -1,7 +1,9 @@
 // The FT QSO window's Worked map: what the logbook has worked on the band, as its 4-character squares lit on the map
 // (brighter for more QSOs) over the Maidenhead fields, and the stations heard now that would be new, pulsing (a
 // country not worked on the band, else a square), each with its great circle from here. A scoreboard over the map:
-// the countries, squares and continents worked, and the needed stations (a click shows one on the map).
+// the countries, squares and continents worked, and the needed stations (a click shows one on the map). A needed
+// station calling CQ now (its newest decode a CQ of the last 2 minutes) is marked green: a double-click on it, in the
+// list or on the map, answers it as a double-click in its decoder's window does.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
@@ -11,6 +13,7 @@ import { toLatLon, type LatLon } from '../engine/maidenhead';
 import type { Heard } from '../engine/ftqsos';
 import { WAC, gridBounds, type Needed, type Worked, type WorkedModes } from '../engine/worked';
 import { useStation } from '../engine/station';
+import { modsOf, type Mod } from '../engine/ftseq';
 import { useLeaflet } from './leafmap';
 
 const TILE = '#2fe0c8';
@@ -32,6 +35,8 @@ export function WorkedMap({
   band,
   modes,
   cqOnly,
+  answerable,
+  answer,
   book,
   labels,
   placeOf,
@@ -42,6 +47,10 @@ export function WorkedMap({
   band: string;
   modes: WorkedModes;
   cqOnly: boolean;
+  /** The needed stations calling CQ now (a double-click answers). */
+  answerable: Set<string>;
+  /** Their CQ answered (false: no longer answerable). */
+  answer: (call: string, mods: Mod[]) => boolean;
   book: string;
   labels: boolean;
   placeOf: (call: string, grid: string) => { at: LatLon; exact: boolean } | null;
@@ -52,6 +61,13 @@ export function WorkedMap({
   const me = useStation();
   const fitted = useRef('');
   const [fitNow, setFitNow] = useState(0);
+  // (the station last answered, flashed: n restarts it)
+  const [answered, setAnswered] = useState<{ call: string; n: number } | null>(null);
+  const doAnswer = (call: string, mods: Mod[]) => {
+    if (answer(call, mods)) setAnswered((a) => ({ call, n: (a?.n ?? 0) + 1 }));
+  };
+  const answerRef = useRef(doAnswer);
+  answerRef.current = doAnswer;
   const now = Date.now();
   // (where each needed station is drawn: the list's clicks fly there)
   const where = useMemo(() => new Map(needed.map((n) => [n.heard.call, placeOf(n.heard.call, n.grid)] as const)), [needed, placeOf]);
@@ -121,14 +137,20 @@ export function WorkedMap({
       const p = where.get(n.heard.call);
       if (!p) continue;
       const colour = n.need === 'dxcc' ? NEED_DXCC : NEED_GRID;
+      const cq = answerable.has(n.heard.call);
       if (here) g.addLayer(L.polyline(Q.greatCircle(here, p.at), { color: colour, weight: 1.5, opacity: 0.55, dashArray: '4 8', className: 'wk-path', interactive: false }));
       const pin = L.marker([p.at.lat, p.at.lon], {
-        icon: L.divIcon({ className: '', html: `<span class="wk-pin wk-${n.need}${p.exact ? '' : ' wk-rough'}"><i></i></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }),
-        zIndexOffset: n.need === 'dxcc' ? 1000 : 500,
+        icon: L.divIcon({ className: cq ? 'wk-pin-cq' : '', html: `<span class="wk-pin wk-${n.need}${p.exact ? '' : ' wk-rough'}${cq ? ' wk-cq' : ''}"><i></i></span>${cq ? '<b class="wk-pin-tag">CQ</b>' : ''}`, iconSize: [16, 16], iconAnchor: [8, 8] }),
+        zIndexOffset: (n.need === 'dxcc' ? 1000 : 500) + (cq ? 2000 : 0),
       });
       const what = n.need === 'dxcc' ? `new country${n.newContinent ? ' and continent' : ''}: ${n.country}` : `new square: ${n.grid}`;
-      pin.bindTooltip(labels ? n.heard.call : `${n.heard.call} · ${what} · ${n.heard.snr} dB · ${n.grid || 'no square heard'}`, { permanent: labels, direction: 'top', className: 'qrz-tip', offset: L.point(0, -8) });
+      pin.bindTooltip(labels ? n.heard.call : `${n.heard.call} · ${what} · ${n.heard.snr} dB · ${n.grid || 'no square heard'}${cq ? ' · calling CQ: double-click to answer' : ''}`, { permanent: labels, direction: 'top', className: 'qrz-tip', offset: L.point(0, -8) });
       pin.on('click', () => Q.clicked(n.heard.call));
+      if (cq)
+        pin.on('dblclick', (e) => {
+          L.DomEvent.stop(e);
+          answerRef.current(n.heard.call, modsOf(e.originalEvent));
+        });
       g.addLayer(pin);
       pts.push([p.at.lat, p.at.lon]);
     }
@@ -144,7 +166,7 @@ export function WorkedMap({
       if (pts.length) m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 5 });
       else m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
     }
-  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf]);
+  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf, answerable]);
 
   const flyTo = (call: string) => {
     Q.clicked(call);
@@ -191,20 +213,42 @@ export function WorkedMap({
             <div className="wk-need-h">
               {cqOnly ? 'Needed, calling CQ' : 'Needed now'}
               <span>
+                {answerable.size ? (
+                  <em className="wk-cqn" title="Calling CQ now: double-click one to answer">
+                    {answerable.size} CQ
+                  </em>
+                ) : null}
                 {dxcc ? <em className="wk-dxcc">{dxcc} DXCC</em> : null}
                 {needed.length - dxcc ? <em className="wk-grid">{needed.length - dxcc} square{needed.length - dxcc === 1 ? '' : 's'}</em> : null}
               </span>
             </div>
             <div className="wk-need">
-              {needed.slice(0, LISTED).map((n) => (
-                <button key={n.heard.call} type="button" className={`wk-row wk-${n.need}`} title={`${n.country || 'unknown country'}${n.grid ? ` · ${n.grid}` : ''} · last heard ${ago(n.heard.lastMs, now)} ago · ${n.heard.last}`} onClick={() => flyTo(n.heard.call)}>
-                  <span className="flag">{n.iso2 ? cty.flag(n.iso2) : ''}</span>
-                  <span className="wk-call">{n.heard.call}</span>
-                  <span className="wk-sq">{n.grid}</span>
-                  <span className="wk-snr">{n.heard.snr}</span>
-                  <span className="wk-tag">{n.need === 'dxcc' ? (n.newContinent ? 'NEW CONT' : 'NEW DXCC') : 'NEW SQ'}</span>
-                </button>
-              ))}
+              {needed.slice(0, LISTED).map((n) => {
+                const cq = answerable.has(n.heard.call);
+                const flash = answered?.call === n.heard.call ? ` wk-answered${answered.n % 2}` : '';
+                return (
+                  <button
+                    key={n.heard.call}
+                    type="button"
+                    className={`wk-row wk-${n.need}${cq ? ' wk-cq' : ''}${flash}`}
+                    title={`${n.country || 'unknown country'}${n.grid ? ` · ${n.grid}` : ''} · last heard ${ago(n.heard.lastMs, now)} ago · ${n.heard.last}${cq ? '\nCalling CQ: double-click to answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)' : ''}`}
+                    onClick={() => flyTo(n.heard.call)}
+                    onDoubleClick={(e) => {
+                      e.preventDefault();
+                      if (cq) doAnswer(n.heard.call, modsOf(e));
+                    }}
+                  >
+                    <span className="flag">{n.iso2 ? cty.flag(n.iso2) : ''}</span>
+                    <span className="wk-call">
+                      {n.heard.call}
+                      {cq ? <b className="wk-cqb">CQ</b> : null}
+                    </span>
+                    <span className="wk-sq">{n.grid}</span>
+                    <span className="wk-snr">{n.heard.snr}</span>
+                    <span className="wk-tag">{n.need === 'dxcc' ? (n.newContinent ? 'NEW CONT' : 'NEW DXCC') : 'NEW SQ'}</span>
+                  </button>
+                );
+              })}
               {needed.length > LISTED && <p className="dim">{`and ${needed.length - LISTED} more on the map`}</p>}
               {!needed.length && <p className="dim">{cqOnly ? 'Nothing new calling CQ in this time.' : 'Nothing new heard in this time.'}</p>}
             </div>
@@ -229,6 +273,10 @@ export function WorkedMap({
         <span>
           <i style={{ background: NEED_GRID }} />
           New square
+        </span>
+        <span>
+          <i className="cq" />
+          Calling CQ: double-click to answer
         </span>
         <span>
           <i style={{ background: HEARD }} />

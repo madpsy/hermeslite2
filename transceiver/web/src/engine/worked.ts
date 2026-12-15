@@ -122,3 +122,17 @@ export function neededOf<H extends HeardStation>(heard: H[], w: Worked, placeOf:
   }
   return out.sort((a, b) => (a.need === b.need ? b.heard.snr - a.heard.snr : a.need === 'dxcc' ? -1 : 1));
 }
+
+/** How long a CQ stays answerable from the Worked map: 2 minutes (8 FT8 periods). */
+export const CQ_ANSWER_MS = 120_000;
+
+/** A station's newest decode (`decodes` in the order heard) if it's a CQ heard in the last `maxAgeMs`; null if it isn't
+ * (none, too old, or the station has gone on to something else since). */
+export function cqNow<D extends { periodMs: number; message: string }>(decodes: readonly D[], call: string, nowMs: number, maxAgeMs: number, senderOf: (message: string) => string): D | null {
+  for (let i = decodes.length - 1; i >= 0; i--) {
+    const d = decodes[i]!;
+    if (senderOf(d.message) !== call) continue;
+    return /^CQ\b/.test(d.message) && nowMs - d.periodMs <= maxAgeMs ? d : null;
+  }
+  return null;
+}

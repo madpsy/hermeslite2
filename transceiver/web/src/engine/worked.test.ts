@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Index } from './logfields';
-import { grid4, gridBounds, neededOf, workedOn, type PlaceOf } from './worked';
+import { CQ_ANSWER_MS, cqNow, grid4, gridBounds, neededOf, workedOn, type PlaceOf } from './worked';
 
 const PLACES: Record<string, { name: string; continent: string; iso2: string }> = {
   G: { name: 'England', continent: 'EU', iso2: 'GB' },
@@ -84,5 +84,19 @@ describe('worked on a band', () => {
       ['K9AAA', 'dxcc', 'EN52', true],
       ['G4NEW', 'grid', 'IO83', false],
     ]);
+  });
+
+  it('a CQ answerable: the station’s newest decode, a CQ, in the last 2 minutes', () => {
+    const sender = (m: string) => (m.startsWith('CQ') ? m.split(' ').slice(-2, -1)[0]! : m.split(' ')[1]!);
+    const d = (periodMs: number, message: string) => ({ periodMs, message });
+    const heard = [d(0, 'CQ JA1XYZ PM95'), d(15_000, 'CQ DX K1ABC FN42'), d(30_000, 'G4AAA JA1XYZ -12'), d(45_000, 'CQ ZS6AB KG44')];
+    const now = 60_000;
+    expect(cqNow(heard, 'K1ABC', now, CQ_ANSWER_MS, sender)).toBe(heard[1]);
+    // (gone on to a QSO since)
+    expect(cqNow(heard, 'JA1XYZ', now, CQ_ANSWER_MS, sender)).toBeNull();
+    // (too old)
+    expect(cqNow(heard, 'K1ABC', 15_000 + CQ_ANSWER_MS + 1, CQ_ANSWER_MS, sender)).toBeNull();
+    expect(cqNow(heard, 'ZS6AB', 45_000 + CQ_ANSWER_MS, CQ_ANSWER_MS, sender)).toBe(heard[3]);
+    expect(cqNow(heard, 'VK2ABC', now, CQ_ANSWER_MS, sender)).toBeNull();
   });
 });

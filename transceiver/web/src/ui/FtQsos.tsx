@@ -32,6 +32,8 @@ import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as W from '../engine/worked';
 import { WorkedMap } from './WorkedMap';
+import * as decwin from './decwin';
+import { senderOf, type Mod } from '../engine/ftseq';
 
 /** What it follows: a decoder (its receiver), every FT decoder of the page's (null), or the skimmer. */
 type Source = number | null | 'skim';
@@ -272,6 +274,32 @@ export function QsoWindow() {
   // (CQ only: those whose newest message is a CQ, calling now rather than in a QSO)
   const bandHeard = useMemo(() => heard.filter((h) => (!band || LF.bandOf(h.dialHz) === band) && (!wCq || /^CQ\b/.test(h.last))), [heard, band, wCq]);
   const needed = useMemo(() => (worked ? W.neededOf(bandHeard, worked, placeForWorked, grids.gridOf) : []), [worked, bandHeard]);
+  // (a needed station's CQ, answerable: its newest decode a CQ of the last 2 minutes, heard by an FT decoder of this
+  // page's (not the skimmer) on the band)
+  const cqOf = (call: string, t: number): { rx: number; d: FtDecode } | null => {
+    if (isSkim(src)) return null;
+    let best: { rx: number; d: FtDecode } | null = null;
+    for (const [r, inst] of followed(src)) {
+      const rr = receivers[r];
+      if (band && (!rr || LF.bandOf(vfo.rxHz(rr.params)) !== band)) continue;
+      const d = W.cqNow(inst.get().decodes, call, t, W.CQ_ANSWER_MS, (m) => senderOf(m).call);
+      if (d && (!best || d.periodMs > best.d.periodMs)) best = { rx: r, d };
+    }
+    return best;
+  };
+  const answerable = useMemo(() => {
+    const t = Math.max(now, Date.now());
+    return new Set(view === 'worked' ? needed.filter((n) => cqOf(n.heard.call, t)).map((n) => n.heard.call) : []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, needed, decodes, now, src, band, receivers]);
+  /** A double-click on a needed station: its CQ answered, as a double-click on it in its decoder's window. */
+  const answer = (call: string, mods: Mod[]): boolean => {
+    const c = cqOf(call, Date.now());
+    const q = c ? decwin.ftQsoOf(c.rx) : null;
+    if (!c || !q) return false;
+    void q.doubleClick(c.d, mods);
+    return true;
+  };
   const decoders = host.ftInstances();
   const putView = (v: 'table' | 'map' | 'heard' | 'worked') => (P.put('ftQsoView', v), setView(v));
   const putWModes = (v: W.WorkedModes) => (P.put('ftWorkedModes', v), setWModes(v));
@@ -376,7 +404,7 @@ export function QsoWindow() {
       {view === 'table' ? (
         <QsoTable qsos={shown} mine={whose !== 'all'} />
       ) : view === 'worked' ? (
-        <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} cqOnly={wCq} book={book?.name ?? ''} labels={labels} placeOf={placeOf} />
+        <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} cqOnly={wCq} answerable={answerable} answer={answer} book={book?.name ?? ''} labels={labels} placeOf={placeOf} />
       ) : (
         <QsoMap view={view} qsos={shown} heard={heard} labels={labels} />
       )}
