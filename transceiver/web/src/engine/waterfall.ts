@@ -3,6 +3,8 @@
 // line period). The texture is as wide as the widest line yet; when a wider one comes it grows, the history copied
 // over (a copy is kept here for that), so a resize never loses it.
 
+import { sizeOf } from './elsize';
+
 const ROWS = 1024;
 
 const VS = `#version 300 es
@@ -171,8 +173,9 @@ export class Waterfall {
     const gl = this.gl;
     const c = this.canvas;
     const dpr = (c.ownerDocument.defaultView ?? window).devicePixelRatio; // (the canvas's window: a pop-out may be on another screen)
-    const w = Math.max(1, Math.round(c.clientWidth * dpr));
-    const h = Math.max(1, Math.round(c.clientHeight * dpr));
+    const size = sizeOf(c);
+    const w = Math.max(1, Math.round(size.w * dpr));
+    const h = Math.max(1, Math.round(size.h * dpr));
     if (c.width !== w || c.height !== h) {
       c.width = w;
       c.height = h;
@@ -195,7 +198,7 @@ export class Waterfall {
     gl.uniform1f(this.u.dispHzpp!, hzPerPx);
     gl.uniform1f(this.u.dispWidth!, cssWidth);
     // One row per CSS pixel.
-    gl.uniform1f(this.u.rowsShown!, c.clientHeight);
+    gl.uniform1f(this.u.rowsShown!, size.h);
     gl.uniform2f(this.u.range!, range[0], range[1]);
     gl.uniform3f(this.u.nodata!, nodata[0], nodata[1], nodata[2]);
     gl.uniform1f(this.u.rbw!, rbw);

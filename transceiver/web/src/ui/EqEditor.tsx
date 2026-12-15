@@ -2,6 +2,7 @@ import { winOf } from './winof';
 import { useEffect, useRef, useState } from 'react';
 import * as eq from '../engine/eq';
 import { spectra, type SpecSource } from './spectra';
+import { forget, sizeOf } from '../engine/elsize';
 
 const F_MIN = 20;
 const fmtHz = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} k` : `${Math.round(f)}`);
@@ -58,8 +59,7 @@ export function EqEditor({
   };
 
   const geom = (c: HTMLCanvasElement) => {
-    const w = c.clientWidth;
-    const h = c.clientHeight;
+    const { w, h } = sizeOf(c);
     const top = state.current.maxHz;
     const x = (f: number) => (Math.log(Math.max(f, F_MIN) / F_MIN) / Math.log(top / F_MIN)) * w;
     const f = (px: number) => F_MIN * (top / F_MIN) ** (px / w);
@@ -83,12 +83,13 @@ export function EqEditor({
       if (!c) return;
       const dpr = win.devicePixelRatio;
       const s = state.current;
-      const key = `${c.clientWidth}|${c.clientHeight}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([s.bands, s.graphic, s.on, s.passband, s.maxHz, s.fs, s.sel, s.hover, s.sources])}`;
+      const size = sizeOf(c);
+      const key = `${size.w}|${size.h}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([s.bands, s.graphic, s.on, s.passband, s.maxHz, s.fs, s.sel, s.hover, s.sources])}`;
       if (!spec.poll(s.sources) && key === was) return;
       was = key;
-      if (c.width !== Math.round(c.clientWidth * dpr) || c.height !== Math.round(c.clientHeight * dpr)) {
-        c.width = Math.round(c.clientWidth * dpr);
-        c.height = Math.round(c.clientHeight * dpr);
+      if (c.width !== Math.round(size.w * dpr) || c.height !== Math.round(size.h * dpr)) {
+        c.width = Math.round(size.w * dpr);
+        c.height = Math.round(size.h * dpr);
       }
       const ctx = c.getContext('2d')!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -189,7 +190,11 @@ export function EqEditor({
       }
     };
     raf = win.requestAnimationFrame(draw);
-    return () => win.cancelAnimationFrame(raf);
+    const el = ref.current;
+    return () => {
+      win.cancelAnimationFrame(raf);
+      if (el) forget(el);
+    };
     // The loop reads the latest props through `state`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react';
 import { spectra, type SpecSource } from './spectra';
 import { winOf } from './winof';
+import { forget, sizeOf } from '../engine/elsize';
 
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const F0 = 50;
@@ -50,8 +51,7 @@ export function BandView({
       raf = win.requestAnimationFrame(draw);
       const l = live.current;
       const dpr = win.devicePixelRatio;
-      const w = c.clientWidth;
-      const h = c.clientHeight;
+      const { w, h } = sizeOf(c);
       const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([l.hz, l.side, l.on, l.sources])}`;
       if (!spec.poll(l.sources) && key === was) return;
       was = key;
@@ -76,7 +76,10 @@ export function BandView({
       for (const [f, t] of [[100, '100'], [300, '300'], [1000, '1k'], [3000, '3k']] as const) g.fillText(t, xAt(f) * w + 2, h - 3);
     };
     raf = win.requestAnimationFrame(draw);
-    return () => win.cancelAnimationFrame(raf);
+    return () => {
+      win.cancelAnimationFrame(raf);
+      forget(c);
+    };
   }, []);
   const pick = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();

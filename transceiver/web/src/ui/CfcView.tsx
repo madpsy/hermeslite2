@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import * as G from '../engine/cfcgain';
 import { spectra, type SpecSource } from './spectra';
 import { winOf } from './winof';
+import { forget, sizeOf } from '../engine/elsize';
 
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
@@ -43,8 +44,7 @@ export function CfcView({
       raf = win.requestAnimationFrame(draw);
       const l = live.current;
       const dpr = win.devicePixelRatio;
-      const w = c.clientWidth;
-      const h = c.clientHeight;
+      const { w, h } = sizeOf(c);
       const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([l.points, l.preDb, l.eqDb, l.on, l.idle, l.sources])}`;
       if (!spec.poll(l.sources) && !l.now?.length && !shown && key === was) return;
       was = key;
@@ -127,7 +127,10 @@ export function CfcView({
       }
     };
     raf = win.requestAnimationFrame(draw);
-    return () => win.cancelAnimationFrame(raf);
+    return () => {
+      win.cancelAnimationFrame(raf);
+      forget(c);
+    };
   }, []);
   return (
     <canvas

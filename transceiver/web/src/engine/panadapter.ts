@@ -6,6 +6,7 @@ import { PeakHold, markLabel, markStep } from './peakhold';
 import { Wheel } from './tuning';
 import { palette } from './palette';
 import { Waterfall } from './waterfall';
+import { forget, sizeOf } from './elsize';
 import type { Segment } from './bandplan';
 import { notchAt, type NotchItem } from './notches';
 import { argbCss, hit, layout, spotTitle, type Placed, type Spot } from './spots';
@@ -228,6 +229,23 @@ export class Panadapter {
   spotAt: (hz: number) => number | null = (hz) => hz;
   /** The spots as drawn, back to the spots they are (a click tunes to the RF spotted). */
   private spotOrig = new Map<Spot, Spot>();
+  /** Spot calls' widths in their font, measured once (again once a font has loaded). */
+  private callWidths = new Map<string, number>();
+  private callFonts = '';
+  private callWidth(ctx: CanvasRenderingContext2D, call: string): number {
+    const fonts = this.wfCanvas.ownerDocument.fonts?.status ?? '';
+    if (fonts !== this.callFonts) {
+      this.callFonts = fonts;
+      this.callWidths.clear();
+    }
+    let w = this.callWidths.get(call);
+    if (w === undefined) {
+      w = ctx.measureText(call).width;
+      if (this.callWidths.size > 5000) this.callWidths.clear();
+      this.callWidths.set(call, w);
+    }
+    return w;
+  }
   /** The spectrum's scale (bottom and top) and the waterfall's colour range (black to white), each auto or set. */
   spec: Levels = { auto: true, lo: -140, hi: -60 };
   wfLevels: Levels = { auto: true, lo: -130, hi: -90 };
@@ -328,6 +346,8 @@ export class Panadapter {
       c.addEventListener('dblclick', this.dbl);
       c.addEventListener('contextmenu', this.context);
     }
+    // (the canvases' sizes kept, not read each frame: drawn again when one changes)
+    for (const c of this.sized()) sizeOf(c, this.resized);
     const loop = () => {
       if (this.dirty) {
         this.dirty = false;
@@ -338,13 +358,22 @@ export class Panadapter {
     this.raf = this.win.requestAnimationFrame(loop);
   }
 
+  private sized(): HTMLCanvasElement[] {
+    return [this.traceCanvas, this.scaleCanvas, this.wfCanvas, ...(this.ovCanvas ? [this.ovCanvas] : [])];
+  }
+
+  private resized = () => {
+    this.dirty = true;
+  };
+
   destroy(): void {
     this.win.cancelAnimationFrame(this.raf);
     this.wf.destroy();
+    for (const c of this.sized()) forget(c);
   }
 
   get width(): number {
-    return Math.max(16, Math.round(this.wfCanvas.clientWidth));
+    return Math.max(16, sizeOf(this.wfCanvas).w);
   }
 
   /** The display's first pixel centre and Hz per pixel. */
@@ -682,8 +711,7 @@ export class Panadapter {
 
   private fit(c: HTMLCanvasElement, ctx: CanvasRenderingContext2D): [number, number] {
     const dpr = this.win.devicePixelRatio;
-    const w = c.clientWidth;
-    const h = c.clientHeight;
+    const { w, h } = sizeOf(c);
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
       c.width = Math.round(w * dpr);
       c.height = Math.round(h * dpr);
@@ -806,7 +834,7 @@ export class Panadapter {
       this.spotOrig.set(c, s);
       here.push(c);
     }
-    this.placed = layout(here, f0, hzpp, w, rows, (s) => ctx.measureText(s.call).width + 8);
+    this.placed = layout(here, f0, hzpp, w, rows, (s) => this.callWidth(ctx, s.call) + 8);
     const now = Date.now();
     ctx.textBaseline = 'middle';
     const cols: Record<string, string> = {};
