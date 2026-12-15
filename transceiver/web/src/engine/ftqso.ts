@@ -20,6 +20,7 @@ import { bandOf } from './logfields';
 import { HARD_CAP, RunMemory } from './ftrun';
 import * as cty from './cty';
 import { path as gridPath } from './maidenhead';
+import * as Q from './qrz';
 
 /** How far into my slot a transmission may still start (ms from the slot's start; the message nominally starts 0.5 s
  *  in): about 2 s of FT8's 12.6 s, 1 s of FT4's 5 s, lost from its start, and it still decodes. */
@@ -204,6 +205,8 @@ export class FtQso {
   private mem = new RunMemory('hl2trx.ftrun', () => serverNow());
   private wr: { until: number; calls: number } | null = null;
   private qsoStart: number | null = null;
+  /** The station in hand last sent to the lookup window. */
+  private lookedUp = '';
   private lastDx = '';
   private stopTick: () => void;
   private offInst: (() => void) | null = null;
@@ -266,6 +269,13 @@ export class FtQso {
     if (this.seq.dxCall !== this.lastDx) {
       this.lastDx = this.seq.dxCall;
       this.qsoStart = null;
+    }
+    // (a station now in hand, however it came to be (a double-click, the Worked map, an answer to my CQ, a hunt):
+    // looked up in the lookup window, if it's open, as a click on it would)
+    const hand = this.inHand?.call ?? '';
+    if (hand !== this.lookedUp) {
+      this.lookedUp = hand;
+      if (hand) lookUp(hand);
     }
     this.version++;
     for (const f of this.subs) f();
@@ -1015,6 +1025,12 @@ function hhmmss6(ms: number): string {
 // ---------------------------------------------------------------------------------------------------- one per decoder
 
 const live = new Map<number, FtQso>();
+
+/** A station coming into hand: to the lookup window (if open). Replaced by the tests. */
+let lookUp = (call: string): void => Q.clicked(call);
+export function setLookUp(f: (call: string) => void): void {
+  lookUp = f;
+}
 /** The operator's turns to a decoder, counted (FtQso.prio). */
 let turnedTo = 0;
 

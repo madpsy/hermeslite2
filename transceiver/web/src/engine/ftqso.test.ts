@@ -431,6 +431,38 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('a station coming into hand is looked up (the lookup window): answered by me, or answering my CQ; once each time', async () => {
+    const F = await import('./ftqso');
+    const looked: string[] = [];
+    F.setLookUp((c) => looked.push(c));
+    const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+    q.act((s) => (s.s.respondCQ = 'CQ: First'));
+    await at(14_500);
+    // calling CQ: nobody in hand
+    q.act((s) => s.backToCq());
+    expect(looked).toEqual([]);
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    // K1ABC answers my CQ, no click anywhere: looked up
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC FN42', -7)], T0 + 30_000);
+    await at(46_000);
+    expect(looked).toEqual(['K1ABC']);
+    // (the QSO going on: not again)
+    q.act((s) => s.txButton(3));
+    expect(looked).toEqual(['K1ABC']);
+    // back to CQ, then a double-click on another CQ
+    q.act((s) => s.txButton(6));
+    const cq = dec(T0 + 60_000, 'CQ G4ABC IO91', -5, 900);
+    heard!([cq], T0 + 60_000);
+    await q.doubleClick(cq, []);
+    expect(looked).toEqual(['K1ABC', 'G4ABC']);
+    F.setLookUp(() => {});
+    F.drop(1);
+  });
+
   it('goes back to calling CQ with one click', async () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
