@@ -294,6 +294,9 @@ pub struct Acom {
     pub mode: u8,
     pub model: u8,
     detected: bool,
+    /// The band byte last logged when it gave no band, and whether a short status was logged.
+    raw_said: Option<u8>,
+    short_said: bool,
     probe: bool,
     hello_at: Instant,
     last_rx: Option<Instant>,
@@ -307,6 +310,8 @@ impl Acom {
             mode: 0,
             model: 0,
             detected: false,
+            raw_said: None,
+            short_said: false,
             probe: false,
             hello_at: now,
             last_rx: None,
@@ -402,8 +407,18 @@ impl Driver for Acom {
                     self.st.fault_code = fault.map_or(String::new(), |c| c.to_string());
                     self.st.fault_detail = if fault.is_some() && param != 0xFFFF { format!("parameter {param}") } else { String::new() };
                     if f.len() >= 71 {
-                        self.st.band = reported_band(f[69] & 0x0F);
+                        let band = reported_band(f[69] & 0x0F);
+                        // (what it sent, when it gives no band: seen on a 700S after a mid-over clock failure, its
+                        // display still on the band, a band command not taken)
+                        if band == 0 && (self.st.band != 0 || self.raw_said != Some(f[69])) {
+                            tracing::info!("{}: no band in its status: byte 69 {:#04x}, mode {:#04x}, {} bytes: {:02x?}", self.st.model, f[69], f[3], f.len(), &f[..]);
+                        }
+                        self.raw_said = (band == 0).then_some(f[69]);
+                        self.st.band = band;
                         self.st.fan = f[69] >> 4;
+                    } else if self.st.band != 0 || !self.short_said {
+                        tracing::info!("{}: a status of {} bytes, no band in it", self.st.model, f.len());
+                        self.short_said = true;
                     }
                     // (already streaming, as a previous program left it: answering is enough)
                     self.up();
