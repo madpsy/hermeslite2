@@ -10,6 +10,7 @@ import { Mixer } from './Mixer';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
 import * as mem from '../engine/memories';
+import * as vol from '../engine/volume';
 import { RxAudioPanel } from './RxAudio';
 import { RxFilterPanel } from './RxFilter';
 import { SkimmerPanel } from './Skimmer';
@@ -972,6 +973,15 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
         <span className="st-l">Vol</span>
         <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Volume" />
       </label>
+      <button
+        type="button"
+        className={`btn rx-mute ${volume === 0 ? 'on' : ''}`}
+        aria-pressed={volume === 0}
+        title={volume === 0 ? 'Muted (the volume at 0): click to bring the volume back' : 'Mute the receive audio (click again: the volume back)'}
+        onClick={() => set({ volume: vol.toggled(volume) })}
+      >
+        {volume === 0 ? 'Muted' : 'Mute'}
+      </button>
     </>
   ) : null;
   const add = ids.length > 0 && ids.length < 16 && (

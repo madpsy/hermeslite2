@@ -2461,3 +2461,5 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 }
 .qrz-modal-x:hover { background: var(--bg-2); border-color: var(--text-3); }
 .qrz-modal-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn.rx-mute { min-width: 54px; }
+.btn.rx-mute.on { background: var(--warn); color: var(--bg-0); border-color: transparent; }

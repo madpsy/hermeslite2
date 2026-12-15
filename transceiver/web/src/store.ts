@@ -14,6 +14,7 @@ import type { DecoderSpec } from './engine/decoders/spec';
 import type { LatencyNow } from './engine/latency';
 import type { SttSpec } from './engine/transcribe/spec';
 import type { Mix } from './engine/mixer';
+import * as vol from './engine/volume';
 import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
 
 export interface Store {
@@ -258,6 +259,7 @@ export function toggleMeterStyle(): void {
 export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'smeter', 'barMeter', 'clock', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
 useStore.subscribe((s, prev) => {
   for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
+  if (s.volume !== prev.volume) vol.changed(s.volume);
 });
 
 /** What window titles end with: the connected radio's name (its default unless renamed), or the app's before one is. */
