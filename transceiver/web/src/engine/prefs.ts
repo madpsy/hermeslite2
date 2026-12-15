@@ -127,7 +127,15 @@ export const PREFS = {
    * how many minutes, whether finished QSOs show, whether the calls are labelled on the map, and whose QSOs (everyone's
    * heard, or one's own: the one in hand, those logged earlier, or both). */
   ftQsoWin: p('hl2trx.ftQsoWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 140, y: 90, w: 900, h: 640 }),
-  ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard' | 'worked', oneOf('table', 'map', 'heard', 'worked'), 'heard'),
+  ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard' | 'worked' | 'hearing', oneOf('table', 'map', 'heard', 'worked', 'hearing'), 'heard'),
+  /** The Hearing map's band: the one I'm on ('now'), every band ('all'), or one ("20m"). */
+  hearBand: p('hl2trx.hearBand', 'now', str, 'all'),
+  hearColour: p('hl2trx.hearColour', 'snr' as 'snr' | 'age' | 'band', oneOf('snr', 'age', 'band'), 'age'),
+  hearPaths: p('hl2trx.hearPaths', true, bool, false),
+  hearSort: p('hl2trx.hearSort', 'new' as 'new' | 'snr' | 'km' | 'n', oneOf('new', 'snr', 'km', 'n'), 'km'),
+  /** The Hearing board's panels shown (HearingMap.tsx PANELS), and the board itself. */
+  hearPanels: p('hl2trx.hearPanels', 'summary,continents,directions,distance,signals,bands,list', str, 'summary,list'),
+  hearBoard: p('hl2trx.hearBoard', true, bool, false),
   /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */
   ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'any', oneOf('ft', 'any'), 'any'),
   /** The Worked map: only the stations calling CQ. */

@@ -8,6 +8,7 @@ mod firmware;
 mod scp;
 mod upload;
 mod qrz;
+mod hearing;
 mod spots;
 mod sweep;
 mod tci;
@@ -267,6 +268,7 @@ async fn main() -> anyhow_free::Result {
     let router = Router::new()
         .route("/ws/rx", get(rx::upgrade))
         .route("/ws/tx", get(tx::upgrade))
+        .route("/ws/hearing", get(hearing::upgrade))
         .route("/api/info", get(info))
         .route("/api/host", get(host::history))
         .route("/api/tunnel", get(tunnel::api::get).put(tunnel::api::put))

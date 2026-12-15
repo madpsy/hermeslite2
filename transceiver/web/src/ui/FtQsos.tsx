@@ -32,6 +32,8 @@ import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as W from '../engine/worked';
 import { WorkedMap } from './WorkedMap';
+import { HearingMap } from './HearingMap';
+import * as hearing from '../engine/hearing';
 import { drawWorking } from './mapmine';
 import * as decwin from './decwin';
 import { senderOf, type Mod } from '../engine/ftseq';
@@ -51,6 +53,8 @@ export function openQsos(src: Source = null): void {
 }
 
 const SPANS = [2, 5, 10, 15, 30, 60, 180, 360, 720, 1440, 10080];
+/** The Hearing map's time at least (min): a receiver sends PSK Reporter what it heard every few minutes. */
+const HEAR_MIN = 10;
 const spanText = (m: number) => (m < 60 ? `${m} min` : m < 1440 ? `${m / 60} h` : m === 1440 ? '24 h' : `${m / 1440} days`);
 const WHOSE_TEXT: [Whose, string, string][] = [
   ['all', 'Everyone’s', 'Every QSO heard going on'],
@@ -236,6 +240,8 @@ export function QsoWindow() {
   const { qsos: allQsos, heard: allHeard } = useMemo(() => track(decodes, Math.max(now, Date.now()), span * 60_000), [decodes, now, span]);
   // (mine: the sequencers' QSOs in hand, the logbook's)
   const me = useStation();
+  // (who hears me: followed while this window is open, whatever it shows, so the Hearing map never starts empty)
+  useEffect(() => hearing.follow(me.call), [me.call]);
   const inHand = useInHand();
   // (the band: the one chosen, else the decoder's followed; '' all)
   const rr0 = rx === null ? undefined : receivers[rx];
@@ -322,8 +328,30 @@ export function QsoWindow() {
     void q.doubleClick(c.d, mods);
     return true;
   };
+  // (who hears me: the band I'm on, the transmitter's, followed as it changes; or every band, or one)
+  const [hearBand, setHearBand] = useState(() => P.get('hearBand'));
+  const [hearColour, setHearColour] = useState(() => P.get('hearColour'));
+  const [hearPaths, setHearPaths] = useState(() => P.get('hearPaths'));
+  const putHearBand = (v: string) => (P.put('hearBand', v), setHearBand(v));
+  const putHearColour = (v: 'snr' | 'age' | 'band') => (P.put('hearColour', v), setHearColour(v));
+  const putHearPaths = (v: boolean) => (P.put('hearPaths', v), setHearPaths(v));
+  const txOn = useStore((s) => s.txRx ?? s.selectedRx);
+  const bandNow = (txOn !== null && receivers[txOn] ? LF.bandOf(vfo.rxHz(receivers[txOn]!.params)) : '') || band;
+  const hearShown = hearBand === 'now' ? bandNow : hearBand === 'all' ? '' : hearBand;
+  const hearSpan = Math.max(span, HEAR_MIN);
+  const spots = hearing.useHearing((s) => s.spots);
+  const hear = useMemo(() => {
+    if (view !== 'hearing') return null;
+    const sinceMs = Math.max(now, Date.now()) - hearSpan * 60_000;
+    // (my own reports of me left out: the skimmer's, the decoders' uploads)
+    const ok = (call: string) => !hearing.isMine(call, me.call) && placePasses(place, cty.lookup(call));
+    const pick = { band: hearShown, modes: wModes, sinceMs, ok };
+    return { sinceMs, hearers: hearing.hearers(spots, pick), spots: hearing.chosenSpots(spots, { ...pick, band: '' }), bands: hearing.byBand(spots, { modes: wModes, sinceMs, ok }) };
+  }, [view, spots, hearShown, wModes, hearSpan, now, place, ctyIn, me.call]);
+  // (those I hear too, on the band shown: both ways)
+  const heardHere = useMemo(() => new Map(allHeard.filter((h) => !hearShown || LF.bandOf(h.dialHz) === hearShown).map((h) => [h.call, h.best] as const)), [allHeard, hearShown]);
   const decoders = host.ftInstances();
-  const putView = (v: 'table' | 'map' | 'heard' | 'worked') => (P.put('ftQsoView', v), setView(v));
+  const putView = (v: 'table' | 'map' | 'heard' | 'worked' | 'hearing') => (P.put('ftQsoView', v), setView(v));
   const putWModes = (v: W.WorkedModes) => (P.put('ftWorkedModes', v), setWModes(v));
   const putWCq = (v: boolean) => (P.put('ftWorkedCq', v), setWCq(v));
   const putSpan = (v: number) => (P.put('ftQsoSpan', v), setSpan(v));
@@ -341,6 +369,7 @@ export function QsoWindow() {
               ['map', 'QSO map', 'The QSOs heard going on, on a map: each one’s great circle'],
               ['heard', 'Heard', 'The stations heard (decoded here), on a map, by SNR'],
               ['worked', 'Worked', 'What the logbook in use has worked on the band (its countries, grid squares and continents), and the stations heard now that would be new'],
+              ['hearing', 'Hearing', 'Who hears me: the stations reporting my signal to PSK Reporter, live, on the band I’m on'],
             ] as const
           ).map(([k, t, title]) => (
             <button key={k} type="button" role="radio" aria-checked={view === k} className={`btn ${view === k ? 'on' : ''}`} title={title} onClick={() => putView(k)}>
@@ -348,7 +377,7 @@ export function QsoWindow() {
             </button>
           ))}
         </div>
-        {decoders.length > 1 || skims || (rx !== null && !decoders.some(([r]) => r === rx)) ? (
+        {view !== 'hearing' && (decoders.length > 1 || skims || (rx !== null && !decoders.some(([r]) => r === rx))) ? (
           <label className="ftq-field" title="Which FT decoder’s QSOs and stations">
             Decoder
             <select
@@ -368,19 +397,35 @@ export function QsoWindow() {
             </select>
           </label>
         ) : null}
-        {pick}
-        <label className="ftq-field" title="How far back to look">
+        {view !== 'hearing' && pick}
+        {view === 'hearing' && (
+          <label className="ftq-field" title="Which band’s spots: the band I’m on (it follows a band change), every band, or one">
+            Band
+            <select value={hearBand === 'now' || hearBand === 'all' ? hearBand : hearBand} onChange={(e) => putHearBand(e.target.value)}>
+              <option value="now">{bandNow ? `On now (${bandNow.replace(/(c?m)$/, ' $1')})` : 'On now'}</option>
+              <option value="all">All bands</option>
+              {[...new Set([...(hear?.bands.map((b) => b[0]) ?? []), ...(hearBand !== 'now' && hearBand !== 'all' ? [hearBand] : [])])]
+                .sort((a, b) => parseFloat(b) * (b.endsWith('cm') ? 0.01 : 1) - parseFloat(a) * (a.endsWith('cm') ? 0.01 : 1))
+                .map((b) => (
+                  <option key={b} value={b}>
+                    {b.replace(/(c?m)$/, ' $1')}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        <label className="ftq-field" title={view === 'hearing' ? `How far back to look (${HEAR_MIN} minutes at least here: receivers send their spots every few minutes)` : 'How far back to look'}>
           Last
-          <select value={span} onChange={(e) => putSpan(Number(e.target.value))}>
-            {SPANS.map((m) => (
+          <select value={view === 'hearing' ? hearSpan : span} onChange={(e) => putSpan(Number(e.target.value))}>
+            {SPANS.filter((m) => view !== 'hearing' || m >= HEAR_MIN).map((m) => (
               <option key={m} value={m}>
                 {spanText(m)}
               </option>
             ))}
           </select>
         </label>
-        {view === 'worked' && (
-          <label className="ftq-field" title="Which of the logbook’s QSOs count as worked">
+        {(view === 'worked' || view === 'hearing') && (
+          <label className="ftq-field" title={view === 'hearing' ? 'Which modes’ spots of me count' : 'Which of the logbook’s QSOs count as worked'}>
             Count
             <select value={wModes} onChange={(e) => putWModes(e.target.value as W.WorkedModes)}>
               <option value="ft">FT8 + FT4</option>
@@ -394,7 +439,17 @@ export function QsoWindow() {
             CQ only
           </label>
         )}
-        {view !== 'heard' && view !== 'worked' && (
+        {view === 'hearing' && (
+          <label className="ftq-field" title="What a receiver’s colour shows: how well it heard me (its best report), how lately, or the band">
+            Colour
+            <select value={hearColour} onChange={(e) => putHearColour(e.target.value as 'snr' | 'age' | 'band')}>
+              <option value="snr">Signal</option>
+              <option value="age">Age</option>
+              <option value="band">Band</option>
+            </select>
+          </label>
+        )}
+        {view !== 'heard' && view !== 'worked' && view !== 'hearing' && (
           <label className="ftq-field" title="Whose QSOs: everyone’s heard, or only mine (the one in hand, those logged earlier)">
             Whose
             <select value={whose} onChange={(e) => putWhose(e.target.value as Whose)}>
@@ -406,8 +461,14 @@ export function QsoWindow() {
             </select>
           </label>
         )}
-        <PlaceFilters f={place} onChange={setPlace} what={view === 'heard' || view === 'worked' ? 'stations' : 'QSOs with a station'} />
-        {view !== 'heard' && view !== 'worked' && (
+        <PlaceFilters f={place} onChange={setPlace} what={view === 'hearing' ? 'stations hearing me' : view === 'heard' || view === 'worked' ? 'stations' : 'QSOs with a station'} />
+        {view === 'hearing' && (
+          <label className="dec-check" title="A great circle from here to each station hearing me">
+            <input type="checkbox" checked={hearPaths} onChange={(e) => putHearPaths(e.target.checked)} />
+            Paths
+          </label>
+        )}
+        {view !== 'heard' && view !== 'worked' && view !== 'hearing' && (
           <label className="dec-check" title="QSOs finished (73 sent) too">
             <input type="checkbox" checked={done} onChange={(e) => putDone(e.target.checked)} />
             Finished too
@@ -419,16 +480,38 @@ export function QsoWindow() {
             Calls
           </label>
         )}
-        <span className="ftq-count">{view === 'worked' ? `${needed.length} new of ${bandHeard.length} ${wCq ? 'calling CQ' : 'heard'}` : view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
+        <span className="ftq-count">{view === 'hearing' ? `${hear?.hearers.length ?? 0} hearing ${me.call || 'me'}` : view === 'worked' ? `${needed.length} new of ${bandHeard.length} ${wCq ? 'calling CQ' : 'heard'}` : view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
       </div>
-      {isSkim(src) && !skimmer().settings.on && <p className="dim ftq-empty">The skimmer is off (its panel turns it on): these are what it heard before.</p>}
-      {!isSkim(src) && decoders.length === 0 && <p className="dim ftq-empty">No FT8 or FT4 decoder is running: start one from a receiver’s Decode menu.</p>}
-      {view === 'table' ? (
+      {view !== 'hearing' && isSkim(src) && !skimmer().settings.on && <p className="dim ftq-empty">The skimmer is off (its panel turns it on): these are what it heard before.</p>}
+      {view !== 'hearing' && !isSkim(src) && decoders.length === 0 && <p className="dim ftq-empty">No FT8 or FT4 decoder is running: start one from a receiver’s Decode menu.</p>}
+      {view === 'hearing' ? (
+        me.call ? (
+          <HearingMap
+            hearers={hear?.hearers ?? []}
+            spots={hear?.spots ?? []}
+            bands={hear?.bands ?? []}
+            band={hearShown}
+            bandNow={bandNow}
+            pickBand={putHearBand}
+            modes={wModes}
+            spanMin={hearSpan}
+            sinceMs={hear?.sinceMs ?? 0}
+            colour={hearColour}
+            paths={hearPaths}
+            labels={labels}
+            heardHere={heardHere}
+            placeOf={placeOf}
+            working={working}
+          />
+        ) : (
+          <p className="dim ftq-empty">No callsign set for this session: set one (Station) to see who hears it.</p>
+        )
+      ) : view === 'table' ? (
         <QsoTable qsos={shown} mine={whose !== 'all'} />
       ) : view === 'worked' ? (
         <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} cqOnly={wCq} answerable={answerable} answer={answer} book={book?.name ?? ''} labels={labels} placeOf={placeOf} working={working} />
       ) : (
-        <QsoMap view={view} qsos={shown} heard={heard} labels={labels} working={working} />
+        <QsoMap view={view as 'map' | 'heard'} qsos={shown} heard={heard} labels={labels} working={working} />
       )}
     </div>
   );
