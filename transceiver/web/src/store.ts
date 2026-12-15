@@ -55,7 +55,7 @@ export interface Store {
   rxAudio: AudioOut | null;
   /** What this client may do (from the server), and how it got in. */
   access: 'full' | 'listen' | 'none';
-  auth: 'local' | 'token' | 'listen';
+  auth: 'local' | 'token' | 'listen' | 'closed';
   /** The saved session this page runs (everything it remembers is kept there, on the server), and a failure to save
    * to it, if the last save failed. */
   savedSession: { id: string; name: string } | null;

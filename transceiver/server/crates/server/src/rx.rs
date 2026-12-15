@@ -1111,8 +1111,8 @@ async fn run(
                     }
                     Some(C::AccessTokenSet(c)) => {
                         let token = Some(c.token.trim().to_string()).filter(|t| !t.is_empty());
-                        if token.as_ref().is_some_and(|t| t.chars().count() < crate::access::MIN_PASSWORD) {
-                            ws.send(error(req, pb::ErrorCode::InvalidArgument, "the password: at least 8 characters")).await?;
+                        if let Some(e) = token.as_deref().and_then(crate::access::password_problem) {
+                            ws.send(error(req, pb::ErrorCode::InvalidArgument, format!("the password needs {e}"))).await?;
                         } else {
                             match app.access.set_token(token.clone()) {
                                 Ok(()) => {

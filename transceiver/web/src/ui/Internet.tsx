@@ -2,7 +2,9 @@
 // see Start.tsx.)
 
 import { useEffect, useRef, useState } from 'react';
-import { MIN_PASSWORD, ask, every, says, turn, type TunnelStatus } from '../engine/tunnel';
+import { ask, every, says, turn, type TunnelStatus } from '../engine/tunnel';
+import { passwordProblem } from '../engine/password';
+import { PasswordField } from './PasswordField';
 
 export function Internet() {
   const [st, setSt] = useState<TunnelStatus | null>(null);
@@ -69,6 +71,8 @@ export function Internet() {
     else pick();
   };
   const needs = !st.on && !st.password;
+  // (a password from before the rule, or given on the command line, too weak for the internet: changed first)
+  const weak = !st.on && st.password && !!st.weak;
   const said = says(st);
 
   return (
@@ -78,7 +82,7 @@ export function Internet() {
           Internet link {st.state === 'up' && <span className="sessions-dot" aria-hidden />}
         </span>
         {!leaving && !(needs && st.local) && (
-          <button className={`btn ${st.on ? '' : 'on'}`} disabled={busy || needs} onClick={() => (st.on && st.via ? setLeaving(true) : void set(!st.on))}>
+          <button className={`btn ${st.on ? '' : 'on'}`} disabled={busy || needs || weak} onClick={() => (st.on && st.via ? setLeaving(true) : void set(!st.on))}>
             {st.on ? 'Turn off' : 'Turn on'}
           </button>
         )}
@@ -113,17 +117,18 @@ export function Internet() {
             className="sessions-net-pw"
             onSubmit={(e) => {
               e.preventDefault();
-              if (password.trim().length >= MIN_PASSWORD) void set(true);
+              if (!passwordProblem(password.trim())) void set(true);
             }}
           >
-            <input type="password" autoComplete="new-password" aria-label="Password for other computers" placeholder={`First, a password (${MIN_PASSWORD} or more characters)`} value={password} onChange={(e) => setPassword(e.target.value)} />
-            <button className="btn on" type="submit" disabled={busy || password.trim().length < MIN_PASSWORD}>
+            <PasswordField value={password} onChange={setPassword} label="Password for other computers" placeholder="First, a password" />
+            <button className="btn on" type="submit" disabled={busy || passwordProblem(password.trim()) !== null}>
               Set and turn on
             </button>
           </form>
         ) : (
           <p className="warn-text">It needs a password, set from this page on the server’s own computer.</p>
         ))}
+      {weak && <p className="warn-text">The password is too weak for the internet: change it first (click the radio’s name at the top left, then Remote access).</p>}
       {leaving && (
         <div className="sessions-net-leave" role="alertdialog" aria-label="Turn off the internet link">
           <p className="warn-text">You’re connected through this link. Turning it off disconnects you at once, and you can’t turn it on again from here: only from the server’s own computer or network.</p>

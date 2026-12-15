@@ -1200,6 +1200,12 @@ impl Station {
     }
 }
 
+/// Keep the remote-access password in `db` without a station running (the server's `--set-password`): what the
+/// server reads at its next start. (A config file from before is taken in first, as a new station's would be.)
+pub fn store_access_token(db: Arc<Db>, legacy: Option<PathBuf>, token: Option<String>) {
+    Config::open(db, legacy).set_token(token);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,6 @@
-//! Who may use the server. Localhost is open (the operator at the radio); anyone else signs in with the password
-//! set in the Radios window (or `--token`), and only then may transmit. With none set, remote clients may listen only.
+//! Who may use the server. Localhost is open (the operator at the radio; not with `--no-local-trust`); anyone else
+//! signs in with the password set in the Radios window (or `--token`), and only then may transmit. With none set, a
+//! private network's clients may listen only, and the internet's get nothing.
 //!
 //! A browser signs in once (`POST /api/login`) and gets an HttpOnly session cookie; other clients send
 //! `Authorization: Bearer <token>`. Every WebSocket upgrade also checks that a browser's `Origin` is this server's own
@@ -9,6 +10,8 @@ use axum::http::{HeaderMap, header};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const COOKIE: &str = "hl2trx_session";
@@ -26,7 +29,77 @@ pub fn through_tunnel(h: &HeaderMap) -> bool {
 }
 
 /// The shortest password taken.
-pub const MIN_PASSWORD: usize = 8;
+pub const MIN_PASSWORD: usize = 12;
+/// The longest.
+pub const MAX_PASSWORD: usize = 128;
+
+/// The rule, as said to the operator (the page says it the same way).
+pub const RULE: &str = "12 or more characters, with three of: lower case, upper case, digits, symbols";
+
+/// Letters and digits that can't be taken for one another (no 0/O, 1/l/I): the page's generator's too.
+pub const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// A new password as the page makes one, like `k7Rm2-Qx9Lp-W4tZc-8NbHd`: four groups of five from [`ALPHABET`]
+/// (about 116 bits), always with lower case, upper case and digits, so it meets [`password_problem`]'s rule.
+pub fn generate_password() -> String {
+    let below = |n: usize| -> usize {
+        let limit = 256 - (256 % n);
+        loop {
+            let mut b = [0u8; 1];
+            getrandom::fill(&mut b).expect("the system's random numbers");
+            if (b[0] as usize) < limit {
+                return b[0] as usize % n;
+            }
+        }
+    };
+    loop {
+        let pw = (0..4).map(|_| (0..5).map(|_| ALPHABET[below(ALPHABET.len())] as char).collect::<String>()).collect::<Vec<_>>().join("-");
+        if pw.chars().any(|c| c.is_ascii_lowercase()) && pw.chars().any(|c| c.is_ascii_uppercase()) && pw.chars().any(|c| c.is_ascii_digit()) && password_problem(&pw).is_none() {
+            return pw;
+        }
+    }
+}
+
+/// What's wrong with a password set from the pages, if anything: at least [`MIN_PASSWORD`] characters (as given:
+/// the server trims it first), at most [`MAX_PASSWORD`], with three of the four kinds: lower case, upper case,
+/// digits, anything else (a symbol, a space, a letter outside A to Z). The page's rule is this one, word for word
+/// (web/src/engine/password.ts), and its generator's passwords pass it.
+pub fn password_problem(pw: &str) -> Option<String> {
+    let n = pw.chars().count();
+    if n < MIN_PASSWORD {
+        return Some(format!("at least {MIN_PASSWORD} characters ({n} now)"));
+    }
+    if n > MAX_PASSWORD {
+        return Some(format!("at most {MAX_PASSWORD} characters"));
+    }
+    let kinds = [pw.chars().any(|c| c.is_ascii_lowercase()), pw.chars().any(|c| c.is_ascii_uppercase()), pw.chars().any(|c| c.is_ascii_digit()), pw.chars().any(|c| !c.is_ascii_alphanumeric())];
+    let have = kinds.iter().filter(|k| **k).count();
+    if have < 3 {
+        return Some(format!("three of: lower case, upper case, digits, symbols ({have} of them now)"));
+    }
+    None
+}
+
+/// Whether this computer's own requests are the operator's (`--no-local-trust`: not; everyone signs in). (Per thread
+/// under test, so that tests of both run side by side.)
+#[cfg(not(test))]
+static LOCAL_TRUST: AtomicBool = AtomicBool::new(true);
+#[cfg(test)]
+thread_local! { static LOCAL_TRUST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+
+pub fn set_local_trust(on: bool) {
+    #[cfg(not(test))]
+    LOCAL_TRUST.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    LOCAL_TRUST.with(|c| c.set(on));
+}
+
+pub fn local_trust() -> bool {
+    #[cfg(not(test))]
+    return LOCAL_TRUST.load(Ordering::Relaxed);
+    #[cfg(test)]
+    LOCAL_TRUST.with(|c| c.get())
+}
 
 /// On a request that came over https.
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +141,12 @@ impl Access {
         self.fixed
     }
 
+    /// The password set is weaker than [`password_problem`] asks (one from before the rule, or given on the command
+    /// line): it still works.
+    pub fn weak(&self) -> bool {
+        self.token.lock().as_deref().is_some_and(|t| password_problem(t).is_some())
+    }
+
     /// A new password (None or blank: none). Every sign-in ends. Refused when it was given on the command line.
     pub fn set_token(&self, token: Option<String>) -> Result<(), &'static str> {
         if self.fixed {
@@ -86,8 +165,8 @@ impl Access {
         if is_local(peer, h) || self.signed_in(peer, h) {
             return Level::Full;
         }
-        // (from the internet nobody even listens without the password)
-        if self.has_token() || through_tunnel(h) { Level::None } else { Level::Listen }
+        // (without a password a private network's clients may listen; the internet's, by the tunnel or not, get nothing)
+        if self.has_token() || closed(peer, h) { Level::None } else { Level::Listen }
     }
 
     fn signed_in(&self, peer: SocketAddr, h: &HeaderMap) -> bool {
@@ -156,11 +235,20 @@ impl Access {
     }
 }
 
-/// The operator's own machine: a loopback peer that no proxy forwarded (a proxy on this host would make every remote
+/// No password set, would this client be shut out: one from the internet (by the tunnel, or an address outside the
+/// private networks, as a proxy here gives it), as opposed to a private network's, which may listen. With
+/// `--no-local-trust` this computer's own address is the internet's too: a proxy here that doesn't say whom it
+/// forwards looks like it.
+pub fn closed(peer: SocketAddr, h: &HeaderMap) -> bool {
+    let ip = crate::visitors::client_ip(peer, h);
+    through_tunnel(h) || !crate::visitors::private(ip) || (!local_trust() && ip.is_loopback())
+}
+
+/// The operator's own machine (unless `--no-local-trust`): a loopback peer that no proxy forwarded (a proxy on this host would make every remote
 /// client look local), asking for a loopback name (a page whose own name was pointed at 127.0.0.1 afterwards, DNS
 /// rebinding, passes the origin check but names itself, not localhost).
 pub fn is_local(peer: SocketAddr, h: &HeaderMap) -> bool {
-    loopback_peer(peer, h) && h.get(header::HOST).and_then(|v| v.to_str().ok()).is_none_or(loopback_host)
+    local_trust() && loopback_peer(peer, h) && h.get(header::HOST).and_then(|v| v.to_str().ok()).is_none_or(loopback_host)
 }
 
 /// `localhost` (or a name under it), 127.x.x.x or [::1], with or without a port.
@@ -334,6 +422,78 @@ mod tests {
         assert_eq!(a.level(peer, &hm(&[("host", "127.0.0.1:8073"), ("origin", "https://evil.example")])), Level::None);
         assert_eq!(a.level(peer, &hm(&[("host", "127.0.0.1:8073"), ("origin", "http://127.0.0.1:9999")])), Level::None);
         assert_eq!(a.level(peer, &hm(&[("origin", "http://127.0.0.1:8073")])), Level::None);
+    }
+
+    /// The rule, with the same cases as the page's (web/src/engine/password.test.ts).
+    #[test]
+    fn the_password_rule() {
+        for ok in ["abcdefGHIJ12", "abcdefghij1!", "ABCDEFGHIJ1 ", "Pa55word-xyz", "k7Rm2-Qx9Lp-W4tZc-8NbHd", "abcDEF!@#$%^", "ábcdefgh1234"] {
+            assert_eq!(password_problem(ok), None, "{ok}");
+        }
+        for (bad, why) in [("abcDEF123", "at least 12"), ("abcdefghijkl", "three of"), ("ABCDEFGH1234", "three of"), ("abcdefgh!!!!", "three of"), ("", "at least 12")] {
+            assert!(password_problem(bad).is_some_and(|e| e.contains(why)), "{bad}");
+        }
+        assert!(password_problem(&format!("aA1{}", "x".repeat(126))).is_some_and(|e| e.contains("at most")));
+        assert_eq!(password_problem(&format!("aA1{}", "x".repeat(125))), None);
+        // (counted in characters, not bytes)
+        assert!(password_problem("ééééééééAA1").is_some());
+        assert!(Access::new(Some("short".into()), false).weak() && !Access::new(Some("abcdefGHIJ12".into()), false).weak());
+        assert!(!Access::new(None, false).weak());
+    }
+
+    /// No password: a private network's clients listen; the internet's (an address outside them, as the peer or as a
+    /// proxy here says, the tunnel, or one a proxy doesn't say) get nothing.
+    #[test]
+    fn without_a_password_the_internet_gets_nothing() {
+        let open = Access::new(None, false);
+        for peer in ["192.168.9.20:5", "10.1.2.3:5", "172.16.0.9:5", "[fd00::1]:5", "[fe80::1]:5"] {
+            assert_eq!(open.level(peer.parse().unwrap(), &hm(&[])), Level::Listen, "{peer}");
+        }
+        for peer in ["203.0.113.9:5", "8.8.8.8:5", "[2001:db8::1]:5", "[::ffff:203.0.113.9]:5"] {
+            assert_eq!(open.level(peer.parse().unwrap(), &hm(&[])), Level::None, "{peer}");
+            assert!(closed(peer.parse().unwrap(), &hm(&[])));
+        }
+        let lo = LOCAL.parse().unwrap();
+        assert_eq!(open.level(lo, &hm(&[("x-forwarded-for", "203.0.113.9")])), Level::None, "a proxy here, for the internet");
+        assert_eq!(open.level(lo, &hm(&[("x-forwarded-for", "192.168.9.20")])), Level::Listen, "a proxy here, for the network");
+        assert_eq!(open.level(lo, &hm(&[("forwarded", "for=192.168.9.20")])), Level::None, "a proxy that doesn't say in a way read");
+        assert_eq!(open.level(lo, &hm(&[(TUNNEL, "1"), ("cf-connecting-ip", "192.168.9.20")])), Level::None, "the tunnel");
+        // (a remote peer's own headers say nothing)
+        assert_eq!(open.level("203.0.113.9:5".parse().unwrap(), &hm(&[("x-forwarded-for", "192.168.1.2")])), Level::None);
+        assert_eq!(open.level("192.168.9.20:5".parse().unwrap(), &hm(&[("x-forwarded-for", "203.0.113.9")])), Level::Listen);
+    }
+
+    /// `--no-local-trust`: this computer is nobody special: it signs in; without a password, it's the internet's.
+    #[test]
+    fn without_local_trust_this_computer_signs_in() {
+        set_local_trust(false);
+        let peer = LOCAL.parse().unwrap();
+        let h = hm(&[("host", "127.0.0.1:8073")]);
+        assert!(!is_local(peer, &h));
+        let a = Access::new(Some("abcdefGHIJ12".into()), false);
+        assert_eq!(a.level(peer, &h), Level::None);
+        assert_eq!(a.level(peer, &hm(&[("host", "127.0.0.1:8073"), ("authorization", "Bearer abcdefGHIJ12")])), Level::Full);
+        let open = Access::new(None, false);
+        assert_eq!(open.level(peer, &h), Level::None, "a proxy here that doesn't say: not the network's");
+        assert_eq!(open.level(peer, &hm(&[("x-forwarded-for", "192.168.9.20")])), Level::Listen);
+        assert_eq!(open.level("192.168.9.20:5".parse().unwrap(), &hm(&[])), Level::Listen);
+        set_local_trust(true);
+        assert!(is_local(peer, &h));
+        assert_eq!(a.level(peer, &h), Level::Full);
+    }
+
+    /// The command line's generator: the page's shape and alphabet, always meeting the rule, never the same twice.
+    #[test]
+    fn generated_passwords_meet_the_rule() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..3000 {
+            let pw = generate_password();
+            assert_eq!(password_problem(&pw), None, "{pw}");
+            let groups: Vec<&str> = pw.split('-').collect();
+            assert!(groups.len() == 4 && groups.iter().all(|g| g.len() == 5 && g.bytes().all(|c| ALPHABET.contains(&c))), "{pw}");
+            assert!(seen.insert(pw));
+        }
+        assert_eq!(ALPHABET.len(), 56);
     }
 
     #[test]

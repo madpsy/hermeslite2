@@ -55,26 +55,34 @@ impl Visitor {
     /// from this computer is a header believed: anyone can write one. A proxy adds the address it saw last.)
     pub fn of(peer: SocketAddr, h: &HeaderMap) -> Visitor {
         let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
-        let peer = peer.ip().to_canonical();
-        let tunnel = peer.is_loopback() && access::through_tunnel(h);
-        let unknown = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
-        let given = |a: Option<&str>| a.and_then(|a| a.parse::<IpAddr>().ok()).map_or(unknown, |a| a.to_canonical());
-        let ip = if !peer.is_loopback() {
-            peer
-        } else if tunnel {
-            given(text("cf-connecting-ip"))
-        } else if let Some(v) = h.get_all("x-forwarded-for").iter().next_back() {
-            given(v.to_str().ok().and_then(|v| v.rsplit(',').next()).map(str::trim))
-        } else if h.contains_key("x-real-ip") {
-            given(text("x-real-ip"))
-        } else if h.contains_key("forwarded") {
-            unknown
-        } else {
-            peer
-        };
+        let tunnel = peer.ip().to_canonical().is_loopback() && access::through_tunnel(h);
+        let ip = client_ip(peer, h);
         let country = text("cf-ipcountry").filter(|c| tunnel && c.len() == 2 && *c != "XX" && c.bytes().all(|b| b.is_ascii_alphanumeric()));
         let agent: String = h.get(header::USER_AGENT).map(|v| String::from_utf8_lossy(v.as_bytes()).chars().filter(|c| !c.is_control()).take(300).collect()).unwrap_or_default();
         Visitor { ip, tunnel, country: country.unwrap_or("").to_string(), agent }
+    }
+}
+
+/// Who a request is from: the peer; or, from this computer, whom a proxy here (or the tunnel) says it forwards
+/// (unknown, 0.0.0.0, when it doesn't say in a way this reads). Only a loopback peer's headers are read: nobody else's
+/// say who they are.
+pub fn client_ip(peer: SocketAddr, h: &HeaderMap) -> IpAddr {
+    let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
+    let peer = peer.ip().to_canonical();
+    let unknown = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    let given = |a: Option<&str>| a.and_then(|a| a.parse::<IpAddr>().ok()).map_or(unknown, |a| a.to_canonical());
+    if !peer.is_loopback() {
+        peer
+    } else if access::through_tunnel(h) {
+        given(text("cf-connecting-ip"))
+    } else if let Some(v) = h.get_all("x-forwarded-for").iter().next_back() {
+        given(v.to_str().ok().and_then(|v| v.rsplit(',').next()).map(str::trim))
+    } else if h.contains_key("x-real-ip") {
+        given(text("x-real-ip"))
+    } else if h.contains_key("forwarded") {
+        unknown
+    } else {
+        peer
     }
 }
 

@@ -218,10 +218,21 @@ if [ ! -f "$envfile" ]; then
 # --https 0.0.0.0:8443   the page for other computers (https://this-computer:8443); any port, 443 too
 # --listen 127.0.0.1:8073  plain http (no microphone in browsers but on this computer); 0.0.0.0:80 for the network
 # --radio 192.168.1.67   a radio discovery doesn't reach (repeat for several)
+# --no-local-trust       nobody is trusted as the operator, this computer included: everyone signs in. For a reverse
+#                        proxy here that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make
+#                        every visitor look local. The password then goes in HL2TRX_TOKEN, below.
 HL2TRX_ARGS="--https 0.0.0.0:8443"
+#
+# The remote-access password, instead of setting it in the page (this file is root's alone):
+# HL2TRX_TOKEN=
 EOF
     changed=1
     say "Made $envfile (the server's options)."
+fi
+# (root's alone: it may hold the password)
+if [ "$(stat -c %a "$envfile")" != 600 ]; then
+    chmod 600 "$envfile"
+    say "Made $envfile readable by root only."
 fi
 
 # --- the service --------------------------------------------------------------------------------------------------

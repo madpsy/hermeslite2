@@ -349,6 +349,8 @@ impl Tunnel {
                     if !was_up && (c == Check::Answers || blind) {
                         was_up = true;
                         let url = format!("https://{h}/");
+                        // (in the log as well as the banner: a service's log is where its address is looked for)
+                        tracing::info!("tunnel: up: the internet link is {url} (sign in there with the remote-access password; a new address each time it starts)");
                         banner(&url);
                         self.now(State::Up, |s| {
                             s.url = Some(url);
@@ -741,6 +743,8 @@ pub mod api {
         // Whether the page asking came by it; whether there's a password, and may be set from here.
         v["via"] = access::through_tunnel(h).into();
         v["password"] = app.access.has_token().into();
+        // (one weaker than the rule: the link won't turn on with it)
+        v["weak"] = app.access.weak().into();
         v["local"] = access::is_local(peer, h).into();
         ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
     }
@@ -776,14 +780,17 @@ pub mod api {
             if !access::is_local(peer, &h) {
                 return no(StatusCode::FORBIDDEN, "the remote-access password is set from the server's own machine");
             }
-            if pw.chars().count() < access::MIN_PASSWORD {
-                return no(StatusCode::BAD_REQUEST, "the password: at least 8 characters");
+            if let Some(e) = access::password_problem(&pw) {
+                return no(StatusCode::BAD_REQUEST, &format!("the password needs {e}"));
             }
             if let Err(e) = app.access.set_token(Some(pw.clone())) {
                 return no(StatusCode::CONFLICT, e);
             }
             app.station.set_access_token(Some(pw));
             tracing::info!("remote access: password set");
+        } else if p.on && app.access.weak() {
+            // (one from before the rule, or given on the command line: fine on a private network, not the internet)
+            return no(StatusCode::CONFLICT, "the password is too weak for the internet: change it first (Remote access, in the Radios window)");
         }
         let t = app.tunnel.clone();
         if !p.on && access::through_tunnel(&h) {

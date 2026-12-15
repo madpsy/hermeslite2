@@ -6,6 +6,8 @@ import * as FW from '../engine/firmware';
 import { StationChip } from './Station';
 import { notify, useStore } from '../store';
 import { SET_PASSWORD } from './access';
+import { PasswordField } from './PasswordField';
+import { passwordProblem } from '../engine/password';
 import * as cal from '../engine/calib';
 import * as vfo from '../engine/vfo';
 import * as oc from '../engine/oc';
@@ -842,12 +844,11 @@ function AddRadio() {
 /** The password remote browsers sign in with: set from the server's own machine only; another is told how. */
 function RemoteAccess({ listen }: { listen: boolean }) {
   const send = useStore((s) => s.send);
-  const [pw, setPw] = useState<{ set: boolean; fixed: boolean } | null>(null);
+  const [pw, setPw] = useState<{ set: boolean; fixed: boolean; weak?: boolean } | null>(null);
   const [next, setNext] = useState('');
-  const [show, setShow] = useState(false);
   const ask = () =>
     fetch('/api/info', { cache: 'no-store' })
-      .then((r) => r.json() as Promise<{ password?: { set: boolean; fixed: boolean } | null }>)
+      .then((r) => r.json() as Promise<{ password?: { set: boolean; fixed: boolean; weak?: boolean } | null }>)
       .then((i) => setPw(i.password ?? null))
       .catch(() => setPw(null));
   useEffect(() => void ask(), []);
@@ -857,7 +858,7 @@ function RemoteAccess({ listen }: { listen: boolean }) {
         <h3>
           Remote access <span className="dim">listening only</span>
         </h3>
-        <p>The server has no password set, so other computers, this one among them, may listen but never transmit. {SET_PASSWORD}</p>
+        <p>The server has no password set, so other computers on this network, this one among them, may listen but never transmit, and none from the internet may connect. {SET_PASSWORD}</p>
       </section>
     );
   const put = (token: string) => {
@@ -873,38 +874,34 @@ function RemoteAccess({ listen }: { listen: boolean }) {
       <p>
         {pw.set
           ? 'Other computers sign in with this password to use the radios and transmit. Changing it signs every one of them out.'
-          : 'Other computers may listen but never transmit. Set a password to let them sign in and operate.'}{' '}
+          : 'Other computers on this network may listen but never transmit, and none from the internet may connect. Set a password to let them sign in and operate.'}{' '}
         This machine never needs it.
       </p>
+      {pw.set && pw.weak && (
+        <p className="warn-text" role="status">
+          The password set is weaker than the rule now asks: it still works, but the internet link won’t turn on with it. {pw.fixed ? 'Change it where it was given.' : 'Set a new one below.'}
+        </p>
+      )}
       {pw.fixed ? (
         <p className="dim">It was given when the server started (--token or HL2TRX_TOKEN): change it there.</p>
       ) : (
         <form
-          className="picker-line"
           onSubmit={(e) => {
             e.preventDefault();
-            if (next.trim().length >= 8) put(next.trim());
+            if (!passwordProblem(next.trim())) put(next.trim());
           }}
         >
-          <input
-            type={show ? 'text' : 'password'}
-            autoComplete="new-password"
-            value={next}
-            placeholder={pw.set ? 'A new password' : 'A password (8 or more characters)'}
-            aria-label="Remote access password"
-            onChange={(e) => setNext(e.target.value)}
-          />
-          <button className="btn" type="button" onClick={() => setShow(!show)} aria-pressed={show}>
-            {show ? 'Hide' : 'Show'}
-          </button>
-          <button className="btn primary" type="submit" disabled={next.trim().length < 8}>
-            {pw.set ? 'Change' : 'Set'}
-          </button>
-          {pw.set && (
-            <button className="btn" type="button" onClick={() => put('')} title="Remote computers may then only listen">
-              Clear
+          <PasswordField value={next} onChange={setNext} label="Remote access password" placeholder={pw.set ? 'A new password' : 'A password'} />
+          <div className="picker-line">
+            <button className="btn primary" type="submit" disabled={passwordProblem(next.trim()) !== null}>
+              {pw.set ? 'Change' : 'Set'}
             </button>
-          )}
+            {pw.set && (
+              <button className="btn" type="button" onClick={() => put('')} title="Other computers on this network may then only listen, and the internet's none">
+                Clear
+              </button>
+            )}
+          </div>
         </form>
       )}
     </section>

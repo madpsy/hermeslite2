@@ -15,6 +15,8 @@ export interface TunnelStatus {
   via: boolean;
   /** Whether the remote-access password is set (it must be), and may be from here. */
   password: boolean;
+  /** The password set is weaker than the rule: the link won't turn on with it. */
+  weak?: boolean;
   local: boolean;
 }
 
@@ -45,8 +47,6 @@ const inTime = (s: number) => (s <= 1 ? 'now' : s < 90 ? `in ${s} s` : `in ${Mat
 /** How long until the page asks again, ms: often while something's happening. */
 export const every = (s: TunnelStatus | null): number => (!s || s.state === 'off' || s.state === 'up' || s.state === 'failed' ? 5000 : 1000);
 
-/** The shortest password the server takes. */
-export const MIN_PASSWORD = 8;
 
 const URL = '/api/tunnel';
 

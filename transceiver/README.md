@@ -93,7 +93,7 @@ gesture).
 
 Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
-page), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
+page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
 
 ### As a service on Linux
 
@@ -122,6 +122,9 @@ installs ALSA's library if it's missing.
   `--user NAME`, and the service reaches their sound server (lingering is turned on for them, so it's there from boot
   without a login).
 - **Ports:** `--https` and `--listen` in `/etc/default/hl2trx` (`HL2TRX_ARGS`), then `sudo systemctl restart hl2trx`.
+- **The password:** set in the page on the server's own computer, or `--set-password` (Remote access, below), or
+  `HL2TRX_TOKEN=` in `/etc/default/hl2trx` (readable by root only). Behind a reverse proxy on the same computer, see
+  Remote access too.
 
 Options (after `sh -s --` when piped): `--version v0.6.1` (a release, not the latest), `--from FILE` (a release archive,
 its folder or the program, instead of downloading), `--user NAME` and `--data DIR` (another user, or an install's data
@@ -181,24 +184,47 @@ The page installs as an app, with its own window and icon: in Chrome or Edge, In
 iPhone or iPad, Share → Add to Home Screen; on Android, Add to home screen. Browsers offer it on `https://` (or
 localhost), not plain http.
 
-Localhost is always open: that is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`: a
-page reached through a proxy by another name counts as remote). Anyone else signs in with the password set in Radios → Remote access (from
-the server's own machine), or given with `--token` (or the `HL2TRX_TOKEN` environment variable).
+Localhost is open: that is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`, with no
+proxy saying it forwards someone else). Anyone else signs in with the password set in Radios → Remote access (from the
+server's own machine), or given with `--token` (or the `HL2TRX_TOKEN` environment variable, which keeps it out of the
+process list). A password set in the page needs 12 or more characters with three of: lower case, upper case, digits,
+symbols; **Generate** makes one that does (copy it with **Copy** and keep it somewhere safe).
 
-Without a password, remote clients may listen but never transmit. Signing in gives the browser a session cookie for
-30 days (until the server restarts, or the password changes); "Sign out" is in the status bar. Behind a reverse proxy
-every client counts as remote. Beyond your own network, use the internet link (below), a VPN, or a proxy with a
-certificate of its own (such as Caddy).
+From the command line, with the server stopped (it refuses while one runs on the same database), then started again
+without it:
+
+```sh
+./hl2trx --set-password          # asked for twice, not shown, the same rule
+./hl2trx --set-password auto     # a new one, shown once
+sudo systemctl stop hl2trx && sudo -u hl2trx /opt/hl2trx/hl2trx --db /var/lib/hl2trx/hl2trx.db --set-password \
+  && sudo systemctl start hl2trx # as the service (run as its user, so the files it makes stay the service's)
+```
+
+Without a password, other computers on your own network (private addresses) may listen but never transmit, and none
+from the internet may connect at all. Signing in gives the browser a session cookie for 30 days (until the server
+restarts, or the password changes); "Sign out" is in the status bar. After five wrong passwords from an internet
+address, it can't sign in for five minutes.
+
+Beyond your own network: the internet link (below), a VPN, your router forwarding the https port to the server (forward
+https only: over plain http the password crosses the internet unencrypted), or a reverse proxy. **A reverse proxy on the
+same computer must say whom it forwards** with `X-Forwarded-For`: Caddy, Traefik and Apache do by default; nginx needs
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Without it, every visitor arrives from this computer
+by a loopback name and is taken for the operator, with no password. Where that can't be made sure of, start the server
+with `--no-local-trust`: nobody is the operator then, this computer included, and everyone signs in (the password is
+then given with `--token` or `HL2TRX_TOKEN`, since it's set from a page on this computer otherwise).
 
 ### From the internet
 
 **Internet link**, under the list of sessions, gives the server a web address that works from anywhere: a Cloudflare
 quick tunnel, with no account and nothing to set up on the router. It's off until turned on there (or with `--tunnel`),
-and stays as it was left when the server restarts. The link is shown there and on the server's own output; it's a new
-one each time the link or the server starts.
+and stays as it was left when the server restarts. The link is shown there and in the server's log (`tunnel: up: the
+internet link is https://…`; as a service: `journalctl -u hl2trx | grep 'tunnel: up'`); it's a new one each time the
+link or the server starts.
 
-- It needs the remote-access password, and through it nothing is given without signing in, listening included. After
-  five wrong passwords an address can't sign in for five minutes. Choose a good one: whoever has it can transmit.
+- It needs the remote-access password, one that meets the rule above (an older, weaker one keeps working on your own
+  network, but the link won't turn on with it), and through it nothing is given without signing in, listening
+  included. After five wrong passwords an address can't sign in for five minutes. Whoever has the password can
+  transmit.
 - Turned off from a page that came through the link, it cuts that page off (it asks first), and it can be turned on
   again only from the server's own computer or network.
 - The first time, the server downloads Cloudflare's program, cloudflared (20 to 55 MB, from its releases on GitHub,

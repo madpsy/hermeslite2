@@ -14,8 +14,9 @@ import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
 
 export interface Info {
-  /** How this client gets in: local (open), token (signs in), listen (remote; the server allows listening only). */
-  auth: 'local' | 'token' | 'listen';
+  /** How this client gets in: local (open), token (signs in), listen (this network's; the server allows listening
+   *  only), closed (the internet's, the server having no password: nothing). */
+  auth: 'local' | 'token' | 'listen' | 'closed';
   /** What it may do now. */
   access: 'full' | 'listen' | 'none';
 }
@@ -121,8 +122,24 @@ export function Start({ onStart }: { onStart: (s: Saved, data: Record<string, st
       </div>
     );
   if (!info) return null;
+  if (info.access === 'none' && info.auth === 'closed') return <Closed />;
   if (info.access === 'none') return <SignIn onIn={() => void ask()} />;
   return <Sessions full={info.access === 'full'} onStart={(s, d) => onStart(s, d, info)} />;
+}
+
+/** From the internet, to a server with no password: nothing to sign in with, and nothing open without one. */
+function Closed() {
+  return (
+    <div className="signin">
+      <div>
+        <h1>Not open to the internet</h1>
+        <p>This server has no password set, so it takes nobody from outside its own network. Its operator sets one on the server’s own computer (in its page there: click the radio’s name at the top left, then Remote access); then reload this page and sign in.</p>
+        <button className="btn" onClick={() => location.reload()}>
+          Reload
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function SignIn({ onIn }: { onIn: () => void }) {

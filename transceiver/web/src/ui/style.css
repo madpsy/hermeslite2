@@ -244,6 +244,10 @@ body {
 .picker-line input { flex: 1; min-width: 14ch; height: 26px; padding: 0 8px; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; }
 .picker-line input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ok-text { color: var(--ok); }
+/* A new password: its line (the field, Show, Generate, Copy), and the rule or what it lacks under it. */
+.pw-field { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; margin-bottom: 6px; }
+.pw-field > p { margin: 0; font: 400 11px/16px var(--sans); }
+.pw-field input { letter-spacing: 0.02em; }
 @media (max-width: 640px) { .picker-foot { grid-template-columns: 1fr; } .picker-foot > .picker-section { border-right: 0 !important; } }
 .radio-remove { color: var(--text-3); }
 .radio-cal summary .dim { color: var(--text-3); font: 400 11px/16px var(--mono); }

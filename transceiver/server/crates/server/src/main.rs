@@ -37,6 +37,7 @@ mod iqrx;
 mod web;
 mod whisper;
 mod report;
+mod setpw;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, State};
@@ -85,9 +86,21 @@ struct Args {
     #[arg(long, allow_negative_numbers = true)]
     gain: Option<i32>,
     /// The password remote clients sign in with, in place of the one set in Radios → Remote access (also from
-    /// the HL2TRX_TOKEN environment variable). Localhost needs none. Without one, remote clients may only listen.
+    /// the HL2TRX_TOKEN environment variable, which keeps it out of the process list). Localhost needs none. Without
+    /// one, a private network's clients may only listen, and the internet's get nothing.
     #[arg(long)]
     token: Option<String>,
+    /// Set the remote-access password, then end (start the server again without it): asked for twice, not shown, or
+    /// `--set-password auto` for a new one, shown once. The same rule as the page's. With --db for a database not in
+    /// the usual place; as a service, run it as the service's user (sudo -u hl2trx ... --db /var/lib/hl2trx/hl2trx.db),
+    /// with the service stopped.
+    #[arg(long, value_name = "auto", num_args = 0..=1, default_missing_value = "ask")]
+    set_password: Option<String>,
+    /// Trust nobody as the operator, this computer included: everyone signs in. For a reverse proxy on this computer
+    /// that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make every visitor look local.
+    /// The password is then given with --token or HL2TRX_TOKEN (it's set from a page on this computer otherwise).
+    #[arg(long)]
+    no_local_trust: bool,
     /// The CAT (rigctld) port for digital-mode programs, fldigi and loggers, served by the operator's browser (it
     /// listens while a browser serves CAT: the CAT button); "off" for none. The first radio's: each radio has its own,
     /// this plus 10 for the second, 20 for the third (kept per radio), and so for the Kenwood and TCI ports.
@@ -163,7 +176,24 @@ async fn main() -> anyhow_free::Result {
         default_hook(info);
     }));
     let opts = engine::Options { lna_db: args.gain.unwrap_or(20), agc: args.gain.is_none(), ..Default::default() };
+    // (a password given on the command line refused before anything is opened)
+    if let Some(e) = args.set_password.as_deref().and_then(|h| setpw::how(h).err()) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     let db = Arc::new(station::Db::open(args.db.clone()));
+    // (one server to a database: it writes its settings back whole; and no password set beside a running one)
+    let _lock = match setpw::lock(&db) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    if let Some(how) = args.set_password.as_deref() {
+        let overridden = args.token.as_deref().or(std::env::var("HL2TRX_TOKEN").ok().as_deref()).is_some_and(|t| !t.trim().is_empty());
+        std::process::exit(setpw::run(db, how, overridden));
+    }
     let station = station::Station::new(db, station::legacy_path(), args.radio.clone(), opts);
     {
         let st = station.clone();
@@ -203,7 +233,18 @@ async fn main() -> anyhow_free::Result {
     let (stop_tx, stopping) = tokio::sync::watch::channel(false);
     let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
     let fixed = given.is_some();
+    if let Some(e) = given.as_deref().and_then(|t| access::password_problem(t.trim())) {
+        tracing::warn!("the password given (--token or HL2TRX_TOKEN) is weak: it should have {e}; it's used all the same");
+    }
+    access::set_local_trust(!args.no_local_trust);
     let access = access::Access::new(given.or_else(|| station.access_token()), fixed);
+    if args.no_local_trust {
+        if access.has_token() {
+            tracing::info!("--no-local-trust: everyone signs in, on this computer too");
+        } else {
+            tracing::warn!("--no-local-trust without a password: nobody can operate, and nobody can set one from a page: give it with --token or HL2TRX_TOKEN");
+        }
+    }
     let https = match args.https.as_str() {
         "off" => None,
         a => Some(a.parse::<SocketAddr>().map_err(|_| format!("--https: \"{a}\" is not an address:port (or off)"))?),
@@ -212,7 +253,7 @@ async fn main() -> anyhow_free::Result {
         if access.has_token() {
             tracing::info!("remote access: other computers sign in with the password");
         } else {
-            tracing::warn!("no password is set: other computers may listen, not transmit (to set one, open the page on this computer, click the radio's name at the top left, then Remote access)");
+            tracing::warn!("no password is set: other computers on this network may listen, not transmit, and the internet's get nothing (to set one, open the page on this computer, click the radio's name at the top left, then Remote access)");
         }
     }
     let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };
@@ -365,6 +406,9 @@ async fn main() -> anyhow_free::Result {
         });
         if args.tunnel || app.tunnel.kept_on() {
             if app.access.has_token() {
+                if app.access.weak() {
+                    tracing::warn!("tunnel: the password is weaker than the rule asks (12 or more characters, three kinds): change it soon, the link is open to anyone");
+                }
                 app.tunnel.start();
             } else {
                 tracing::warn!("tunnel: not started: it needs a remote-access password (open the page on this computer, click the radio's name at the top left, then Remote access; or --token)");
@@ -493,11 +537,12 @@ async fn info(
     axum::Json(serde_json::json!({
         "server": concat!("hl2trx ", env!("CARGO_PKG_VERSION")),
         "subprotocols": [wire::SUBPROTOCOL_RX],
-        // How this client gets in: "local" (open), "token" (signs in), "listen" (remote, no token set: listen only).
-        "auth": if access::is_local(peer, &h) { "local" } else if app.access.has_token() { "token" } else { "listen" },
-        // The remote-access password, to this machine's pages (they set it): whether one is set, and whether it was
-        // given on the command line (then not changed from the pages).
-        "password": if access::is_local(peer, &h) { serde_json::json!({ "set": app.access.has_token(), "fixed": app.access.fixed() }) } else { serde_json::Value::Null },
+        // How this client gets in: "local" (open), "token" (signs in), "listen" (a private network's, no token set:
+        // listen only), "closed" (the internet's, no token set: nothing).
+        "auth": if access::is_local(peer, &h) { "local" } else if app.access.has_token() { "token" } else if access::closed(peer, &h) { "closed" } else { "listen" },
+        // The remote-access password, to this machine's pages (they set it): whether one is set, whether it was
+        // given on the command line (then not changed from the pages), and whether it's weaker than the rule asks.
+        "password": if access::is_local(peer, &h) { serde_json::json!({ "set": app.access.has_token(), "fixed": app.access.fixed(), "weak": app.access.weak() }) } else { serde_json::Value::Null },
         "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
         "setup": { "users_exist": false, "radio_configured": true },
         "tls": secure.is_some(),
