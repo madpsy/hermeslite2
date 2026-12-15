@@ -1988,6 +1988,12 @@ function TransmitPanelInner() {
         {!!st && st.backoffDb > 0 && <span className="txwarn">Power backed off {st.backoffDb.toFixed(1)} dB</span>}
         {st?.warning && <span className="txwarn">{st.warning}</span>}
         {st?.reason && !keyed && !refused && <span className="txreason">{st.reason}</span>}
+        {/* (a protection trip held: Tune or the tuner acknowledges an SWR one; this, anything) */}
+        {!!st?.reason && !keyed && /acknowledge to transmit again$/.test(st.reason) && (
+          <button className="btn" title="Transmit again: Tune or ATU does this too after an SWR trip" onClick={() => tx.current?.sock.send({ case: 'txClear', value: {} } as never)}>
+            Acknowledge
+          </button>
+        )}
         {refused && <span className="txreason">{refused}</span>}
         {!!st && st.faults.length > 0 && (
           <button className="btn" title={`Radio faults: ${st.faults.join(', ')}`} onClick={() => tx.current?.sock.send({ case: 'txClear', value: {} } as never)}>

@@ -803,6 +803,9 @@ struct State {
     seq: u32,
     last_renew: Instant,
     latched: Option<String>,
+    /// The latch is an SWR trip: a tune (Tune or the tuner) acknowledges it, as tuning is what puts it right; anything
+    /// else (PTT, a decoder's Enable Tx, a program) waits for Acknowledge.
+    latched_swr: bool,
     temp_hold: bool,
     backoff_db: f32,
     swr_over_since: Option<Instant>,
@@ -1053,6 +1056,7 @@ pub(crate) fn start(
         seq: 0,
         last_renew: Instant::now(),
         latched: None,
+        latched_swr: false,
         temp_hold: false,
         backoff_db: 0.0,
         swr_over_since: None,
@@ -1178,6 +1182,11 @@ impl State {
         let operator = matches!(c, TxCmd::Ptt(true) | TxCmd::Tune(true) | TxCmd::CwKey { down: true, .. } | TxCmd::CwText(..) | TxCmd::Atu(true) | TxCmd::ExtStop);
         if operator && self.data.is_some() {
             self.data_cancel(0, true, "the operator (PTT, tune or the key)");
+        }
+        if self.latched_swr && matches!(c, TxCmd::Tune(true) | TxCmd::Atu(true)) {
+            tracing::info!("{}: acknowledged by the operator's press", self.latched.as_deref().unwrap_or("SWR trip"));
+            self.latched = None;
+            self.latched_swr = false;
         }
         if operator && self.ext.is_some() {
             tracing::info!("a program's transmission stopped: the operator (PTT, tune or the key)");
@@ -1356,6 +1365,7 @@ impl State {
             TxCmd::Atu(false) => self.atu_end("stopped"),
             TxCmd::Clear => {
                 self.latched = None;
+                self.latched_swr = false;
                 let _ = self.writes.send(self.ctl(false, true, false, 0));
                 self.lpbk_set = false;
             }
@@ -3408,6 +3418,7 @@ impl State {
             x.over = if fwd > sweep::MAX_FWD_W { x.over + 1 } else { 0 };
             if x.over >= 2 {
                 self.latched = Some(format!("SWR sweep: {fwd:.2} W, far more than it asked for"));
+                self.latched_swr = false;
                 self.cut(&format!("{fwd:.2} W, far more than a sweep asks for"));
             } else if h.state == TxState::Keyed && h.burst == self.burst {
                 self.sweep_read(now, h.fwd, h.rev);
@@ -3428,6 +3439,7 @@ impl State {
                     if now.duration_since(since) > Duration::from_millis(50) {
                         let why = if at_amp { format!("SWR {s:.1}:1 at the amplifier's output") } else { format!("SWR {s:.1}:1") };
                         self.latched = Some(why.clone());
+                        self.latched_swr = true;
                         self.cut(&why);
                     }
                 }
@@ -5159,7 +5171,22 @@ mod tests {
         assert!(!st.ptt && st.reason.as_deref().unwrap_or("").contains("SWR 3.5:1 at the amplifier's output"), "{st:?}");
         assert!(t1.elapsed() < Duration::from_millis(500), "{:?}", t1.elapsed());
         f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
-        f.tx.cmd.send(TxCmd::Clear).unwrap();
+        // (held: a program keying again is refused until acknowledged; a tune acknowledges an SWR trip)
+        std::thread::sleep(Duration::from_millis(100));
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let st = f.tx.status.lock().clone();
+        assert!(!st.ptt && st.reason.as_deref().unwrap_or("").contains("acknowledge"), "{st:?}");
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        amp(crate::amp::State::Standby, 0.0, 0.0);
+        let _ = f.writes.try_iter().count();
+        f.tx.cmd.send(TxCmd::Renew).unwrap();
+        f.tx.cmd.send(TxCmd::Tune(true)).unwrap();
+        f.renew_for(Duration::from_millis(200));
+        let keyed = f.writes.try_iter().any(|w| w.0 == crate::KEY_ON);
+        assert!(keyed && f.tx.status.lock().reason.is_none(), "a tune keys, the trip acknowledged by it: {:?}", f.tx.status.lock().reason);
+        f.tx.cmd.send(TxCmd::Tune(false)).unwrap();
+        until(&f, "tune off", |s| !s.ptt);
         amp(crate::amp::State::Operate, 0.0, 0.0);
         std::thread::sleep(Duration::from_millis(200));
         // In standby (bypassed) a reading of the radio's own power passing through is no matter: the amplifier isn't
