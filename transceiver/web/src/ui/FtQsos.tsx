@@ -32,6 +32,7 @@ import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as W from '../engine/worked';
 import { WorkedMap } from './WorkedMap';
+import { drawWorking } from './mapmine';
 import * as decwin from './decwin';
 import { senderOf, type Mod } from '../engine/ftseq';
 
@@ -199,7 +200,8 @@ export const SNR_STEPS: { min: number; colour: string; text: string }[] = [
   { min: -Infinity, colour: '#d0453a', text: '< −20' },
 ];
 export const snrColour = (snr: number) => SNR_STEPS.find((s) => snr >= s.min)!.colour;
-const MINE_COLOUR = '#e86fb0';
+/** My QSO in hand: the transmit colour (red), on every map; my own place stays pink. */
+export const MINE_COLOUR = '#ff3b47';
 /** A call's country, as the Worked map counts it. */
 const placeForWorked: W.PlaceOf = (call) => {
   const e = cty.lookup(call);
@@ -255,8 +257,28 @@ export function QsoWindow() {
   }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, picked, decoderList, band]);
   const whoseQsos = useMemo(() => chosen(whose, allQsos, mine.now, mine.before), [whose, allQsos, mine]);
   // (QRZ.com's grid for the other end of mine, when neither the decodes nor the log have it)
-  const askQrz = useMemo(() => (whose === 'all' ? [] : [...new Set(whoseQsos.filter((q) => !q.gridB && !grids.gridOf(q.b)).map((q) => q.b))].sort()), [whose, whoseQsos]);
+  // (the stations I'm working now are asked about too: every map shows them)
+  const inHandCalls = ftqso
+    .all()
+    .map(([, q]) => q.inHand)
+    .filter((h): h is NonNullable<typeof h> => !!h && !h.grid && !grids.gridOf(h.call))
+    .map((h) => h.call.toUpperCase());
+  const askQrz = useMemo(
+    () => [...new Set([...(whose === 'all' ? [] : whoseQsos).filter((q) => !q.gridB && !grids.gridOf(q.b)).map((q) => q.b), ...inHandCalls])].sort(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [whose, whoseQsos, inHandCalls.join(' ')],
+  );
   const qrzGot = useQrzGrids(askQrz);
+  // (every decoder's, whatever the map's filters: the decoder followed, the band, places, CQ only)
+  const working = useMemo(() => {
+    const t = Math.max(now, Date.now());
+    return ftqso
+      .all()
+      .map(([, q]) => q.inHand)
+      .filter((h): h is NonNullable<typeof h> => !!h)
+      .map((h) => current(h, me.call, me.locator, decodes, t))
+      .map((q) => ({ ...q, gridB: gridOf(q, (c) => qrzGrids.get(c) ?? undefined) }));
+  }, [inHand, decodes, me.call, me.locator, now, qrzGot]);
   // (by place: a QSO with either end there, a station heard there)
   const { qsos, heard } = useMemo(() => {
     const ok = (call: string) => placePasses(place, cty.lookup(call));
@@ -404,9 +426,9 @@ export function QsoWindow() {
       {view === 'table' ? (
         <QsoTable qsos={shown} mine={whose !== 'all'} />
       ) : view === 'worked' ? (
-        <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} cqOnly={wCq} answerable={answerable} answer={answer} book={book?.name ?? ''} labels={labels} placeOf={placeOf} />
+        <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} cqOnly={wCq} answerable={answerable} answer={answer} book={book?.name ?? ''} labels={labels} placeOf={placeOf} working={working} />
       ) : (
-        <QsoMap view={view} qsos={shown} heard={heard} labels={labels} />
+        <QsoMap view={view} qsos={shown} heard={heard} labels={labels} working={working} />
       )}
     </div>
   );
@@ -478,7 +500,7 @@ function QsoTable({ qsos, mine }: { qsos: Qso[]; mine: boolean }) {
   );
 }
 
-export function QsoMap({ view, qsos, heard, labels }: { view: 'map' | 'heard'; qsos: Qso[]; heard: Heard[]; labels: boolean }) {
+export function QsoMap({ view, qsos, heard, labels, working = [] }: { view: 'map' | 'heard'; qsos: Qso[]; heard: Heard[]; labels: boolean; working?: Qso[] }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useLeaflet(box);
   const layer = useRef<L.LayerGroup | null>(null);
@@ -533,6 +555,8 @@ export function QsoMap({ view, qsos, heard, labels }: { view: 'map' | 'heard'; q
         if (pb && atB) dot(atB, { colour, filled: q.heardB, exact: pb.exact }, labels ? q.b : text, q.b);
       }
     }
+    // (the station I'm working: on every view; the QSO map's own drawing of it, where it has one, kept)
+    drawWorking(g, working, here, placeOf, new Set(view === 'map' ? qsos.filter((q) => q.mine === 'now').map((q) => q.b) : []));
     if (here) {
       const c = L.circleMarker([here.lat, here.lon], { radius: 6, color: '#0b0d0f', weight: 2, fillColor: '#e86fb0', fillOpacity: 1 });
       c.bindTooltip(me.call || 'You', { direction: 'top', className: 'qrz-tip' });
@@ -544,19 +568,27 @@ export function QsoMap({ view, qsos, heard, labels }: { view: 'map' | 'heard'; q
       fitted.current = want;
       m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 6 });
     } else if (fitted.current !== want && !pts.length) m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
-  }, [map, view, qsos, heard, labels, me.locator, me.call, fitNow]);
+  }, [map, view, qsos, heard, labels, me.locator, me.call, fitNow, working]);
 
   return (
     <div className="ftq-mapwrap">
       <div ref={box} className="qrz-map ftq-map" aria-label={view === 'heard' ? 'A map of the stations heard' : 'A map of the QSOs heard'} />
       <div className="ftq-key">
         {view === 'heard' ? (
-          SNR_STEPS.map((s) => (
-            <span key={s.text}>
-              <i style={{ background: s.colour }} />
-              {s.text}
-            </span>
-          ))
+          <>
+            {SNR_STEPS.map((s) => (
+              <span key={s.text}>
+                <i style={{ background: s.colour }} />
+                {s.text}
+              </span>
+            ))}
+            {working.length > 0 && (
+              <span>
+                <i style={{ background: MINE_COLOUR }} />
+                Working now
+              </span>
+            )}
+          </>
         ) : (
           <>
             <span>

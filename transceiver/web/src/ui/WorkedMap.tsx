@@ -15,6 +15,8 @@ import { WAC, gridBounds, type Needed, type Worked, type WorkedModes } from '../
 import { useStation } from '../engine/station';
 import { modsOf, type Mod } from '../engine/ftseq';
 import { useLeaflet } from './leafmap';
+import { drawWorking } from './mapmine';
+import type { Qso } from '../engine/ftqsos';
 
 const TILE = '#2fe0c8';
 const NEED_DXCC = '#ff4fd8';
@@ -40,6 +42,7 @@ export function WorkedMap({
   book,
   labels,
   placeOf,
+  working,
 }: {
   worked: Worked | null;
   needed: Needed<Heard>[];
@@ -54,6 +57,8 @@ export function WorkedMap({
   book: string;
   labels: boolean;
   placeOf: (call: string, grid: string) => { at: LatLon; exact: boolean } | null;
+  /** The stations I'm working now. */
+  working: Qso[];
 }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useLeaflet(box);
@@ -161,6 +166,7 @@ export function WorkedMap({
       g.addLayer(pin);
       pts.push([p.at.lat, p.at.lon]);
     }
+    drawWorking(g, working, here, placeOf);
     if (here) {
       const c = L.circleMarker([here.lat, here.lon], { radius: 6, color: '#0b0d0f', weight: 2, fillColor: '#e86fb0', fillOpacity: 1 });
       c.bindTooltip(me.call || 'You', { direction: 'top', className: 'qrz-tip' });
@@ -173,7 +179,7 @@ export function WorkedMap({
       if (pts.length) m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 5 });
       else m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
     }
-  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf, answerable, sel]);
+  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf, answerable, sel, working]);
 
   // (a station picked on the map: its row brought into view)
   useEffect(() => {
@@ -297,6 +303,12 @@ export function WorkedMap({
           <i className="cq" />
           Calling CQ: double-click to answer
         </span>
+        {working.length > 0 && (
+          <span>
+            <i style={{ background: '#ff3b47' }} />
+            Working now
+          </span>
+        )}
         <span>
           <i style={{ background: HEARD }} />
           Heard, nothing new
