@@ -479,8 +479,8 @@ export class FtQso {
         this.dropBlocked(dxWas);
         this.answerAnother(decs, periodMs);
         this.remember(decs, periodMs);
-        this.hunt(decs, periodMs);
         this.countMisses(decs, periodMs);
+        this.hunt(decs, periodMs);
       } else if (!mine) this.countMisses([], periodMs);
       while (this.rxIds.size > 2000) this.rxIds.delete(this.rxIds.values().next().value!);
       this.doneFor = Math.max(this.doneFor, periodMs);
@@ -588,7 +588,9 @@ export class FtQso {
       this.note = `Answering ${queued.w[1]}, who called while I was busy`;
       return;
     }
-    if (!s.s.hunt) return;
+    // (a CQ of mine first, after a QSO: stations wait to call me then; another's CQ answered only once mine went
+    // unanswered)
+    if (!s.s.hunt || this.cqMisses < 1) return;
     const myCont = cty.lookup(s.myCall)?.continent ?? '';
     let best: { d: Decode; call: string; score: number } | null = null;
     for (const d of decs) {
@@ -637,7 +639,12 @@ export class FtQso {
     if (inMyCycle(periodMs, P, s.txFirst)) return;
     const me = [s.myCall, s.baseCall].filter(Boolean);
     if (decs.some((d) => me.includes(words(d.message)[0]!))) this.cqMisses = 0;
-    else if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0 && ++this.cqMisses >= 2) this.retune('no answer to my CQ');
+    else if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0) {
+      if (++this.cqMisses >= 2) {
+        this.retune('no answer to my CQ');
+        this.cqMisses = 1;
+      }
+    } else if (!this.cqSlots.has(periodMs - P)) this.cqMisses = 0;
   }
 
   /** Clear Tx for CQ: with CQ the message selected (not answering anyone) and Hold Tx Freq off, the Tx frequency

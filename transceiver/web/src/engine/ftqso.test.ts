@@ -716,6 +716,36 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it("after a QSO: my own CQ first, another station's CQ answered only once mine went unanswered", async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    const over = async (k: number, slot: number) => {
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+    };
+    await over(0, 15_000);
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC FN42', -7)], T0 + 30_000);
+    await over(1, 45_000);
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ K1ABC R-10', -8)], T0 + 60_000);
+    await over(2, 75_000);
+    expect(final(2).text).toBe('K1ABC W9XYZ RR73');
+    await at(104_450);
+    heard!([dec(T0 + 90_000, 'W9XYZ K1ABC 73', -8), dec(T0 + 90_000, 'CQ F5XYZ JN18', 3, 900)], T0 + 90_000);
+    await over(3, 105_000);
+    expect(final(3).text).toBe('CQ W9XYZ EN37');
+    await at(134_450);
+    heard!([dec(T0 + 120_000, 'CQ F5XYZ JN18', 3, 900)], T0 + 120_000);
+    await at(136_000);
+    expect(final(4).text).toBe('F5XYZ W9XYZ EN37');
+    F.drop(1);
+  });
+
   it('reads CQs, minimal ones too', async () => {
     const F = await import('./ftqso');
     const w = (m: string) => m.split(' ');
