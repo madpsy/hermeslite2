@@ -2612,6 +2612,16 @@ impl State {
     fn watch(&mut self, now: Instant) {
         let (start, ending) = match &self.phase {
             Phase::Idle => {
+                // A radio gone quiet mid-over (cut for it): its last word, keyed, isn't left standing once the over is
+                // cut and the radio told to stop; it reports only when asked, so nothing else would clear it (an
+                // amplifier's band following waits on it, for good: seen on .67 when its reference failed mid-over).
+                if now.duration_since(self.last_hls_at) > HLS_SILENCE {
+                    let mut s = self.status.lock();
+                    if s.keyed {
+                        s.keyed = false;
+                        s.state = None;
+                    }
+                }
                 // Held off for the temperature, TX not allowed: the radio reports only when asked, so an empty abort
                 // once a second (it aborts nothing) keeps the temperature coming, and the hold can end.
                 if self.temp_hold && self.stray_off_at.is_none_or(|t| now >= t + Duration::from_secs(1)) {
@@ -4771,6 +4781,9 @@ mod tests {
         f.renew_for(Duration::from_millis(900));
         assert!(!status().ptt);
         assert!(status().reason.unwrap().contains("no status"), "{:?}", status().reason);
+        // (its last word, keyed, not left standing: an amplifier's band following waits on it)
+        f.renew_for(Duration::from_millis(200));
+        assert!(!status().keyed, "{:?}", status().state);
         f.answering.store(true, Ordering::Relaxed);
 
         // A voice over released normally ends with the last flag, not an abort.
