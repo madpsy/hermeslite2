@@ -884,6 +884,9 @@ struct State {
     atu_band: Option<&'static str>,
     /// An instant tune due then (the transmit frequency on a new band since a moment before).
     atu_due: Option<Instant>,
+    /// When the instant tune first fell due: it waits (an amplifier still moving to the band, the transmitter busy) up
+    /// to `atu::AUTO_WAIT` from then.
+    atu_due_from: Option<Instant>,
     /// What waits for a Pre-PTT tune: started when the tune ends (the operator letting go drops it).
     atu_then: Option<TxCmd>,
     /// Rehearsing, and the test signal's pace while rehearsing (start, samples made).
@@ -1104,6 +1107,7 @@ pub(crate) fn start(
         atu: None,
         atu_band: None,
         atu_due: None,
+        atu_due_from: None,
         atu_then: None,
         data: None,
         data_events: data_events.clone(),
@@ -1495,6 +1499,7 @@ impl State {
             && band != oc::band_name(self.spec.freq_hz)
         {
             self.atu_due = Some(Instant::now() + atu::SETTLE);
+            self.atu_due_from = None;
         }
         self.spec = s;
         if ptt_changed {
@@ -1830,10 +1835,30 @@ impl State {
         }
         self.atu_due = None;
         let band = oc::band_name(self.spec.freq_hz);
-        let free = matches!(self.phase, Phase::Idle) && self.atu.is_none() && self.data.is_none() && self.ext.is_none() && self.sweep.is_none();
         let on_a_band = band != oc::GENERAL;
-        if self.cfg.atu_auto == AtuAuto::Instant && self.cfg.atu != AtuKind::None && self.spec.xvtr.is_none() && on_a_band && free && self.atu_band != Some(band) && self.refusal().is_none() {
-            self.atu_begin(AtuWhy::Band, None);
+        if !(self.cfg.atu_auto == AtuAuto::Instant && self.cfg.atu != AtuKind::None && self.spec.xvtr.is_none() && on_a_band && self.atu_band != Some(band)) {
+            self.atu_due_from = None;
+            return;
+        }
+        // (not yet: an amplifier still moving to the band (it follows the frequency as this does), the transmitter busy;
+        // tried again shortly, up to AUTO_WAIT, and said why if it never could)
+        let free = matches!(self.phase, Phase::Idle) && self.atu.is_none() && self.data.is_none() && self.ext.is_none() && self.sweep.is_none();
+        let wait = if free { self.refusal() } else { Some(format!("the transmitter is busy ({})", self.phase_name())) };
+        match wait {
+            None => {
+                self.atu_due_from = None;
+                self.atu_begin(AtuWhy::Band, None);
+            }
+            Some(why) => {
+                let from = *self.atu_due_from.get_or_insert(due);
+                if now.duration_since(from) < atu::AUTO_WAIT {
+                    self.atu_due = Some(now + atu::AUTO_RETRY);
+                } else {
+                    self.atu_due_from = None;
+                    tracing::info!("ATU: no tune for the band change to {band}: {why}");
+                    self.status.lock().atu = format!("not tuned for {band}: {why}");
+                }
+            }
         }
     }
 
@@ -4449,6 +4474,43 @@ mod tests {
     /// The I/Q datagrams sent since `t`.
     fn iq_since(f: &Fake, t: Instant) -> usize {
         f.dgrams.lock().iter().filter(|d| d.at >= t && d.format == proto::hlt1::FORMAT_IQ).count()
+    }
+
+    #[test]
+    fn an_instant_tune_waits_for_the_amplifier_to_reach_the_band() {
+        // (the amplifier follows the frequency as the tune does: still moving when the second is up, the tune waits for it
+        // rather than being dropped)
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let status = || f.tx.status.lock().clone();
+        let amp = |band_hz: f64, moving: bool| {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state: crate::amp::State::Operate, band: 1 << crate::amp::band_of(band_hz).unwrap(), ..Default::default() };
+            *f.amp.lock() = st.now(Instant::now(), true).map(|n| crate::amp::AmpNow { moving, standby: false, ..n });
+        };
+        let spec = |mhz: f64| TxCmd::Spec(TxSpec { freq_hz: mhz * 1e6, ..TxSpec::default() });
+        f.tx.cmd.send(TxCmd::Config(TxConfig { atu_auto: AtuAuto::Instant, amp_tune: AmpTune::Through, ..TxConfig::default() })).unwrap();
+        amp(7.1e6, false);
+        f.tx.cmd.send(spec(7.1)).unwrap();
+        // (a band the tuner's taken to be on: a tune there first)
+        let took = auto_tune(&f, true, || f.tx.cmd.send(TxCmd::Atu(true)).unwrap());
+        assert!(status().atu.starts_with("tuned"), "{:?} {took}", status().atu);
+        f.tx.cmd.send(spec(14.1)).unwrap();
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(2_000) {
+            amp(7.1e6, true);
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!status().atu_busy, "the amplifier still moving: not yet");
+        let t1 = Instant::now();
+        while !status().atu_busy && t1.elapsed() < Duration::from_millis(1_500) {
+            amp(14.1e6, false);
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(status().atu_busy && status().on_air.map(|o| o.freq_hz) == Some(14.1e6), "a tune once it's there: {:?}", status());
+        f.tx.cmd.send(TxCmd::Atu(false)).unwrap();
     }
 
     #[test]

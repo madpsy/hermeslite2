@@ -101,6 +101,11 @@ impl AmpTune {
 /// How long the transmit frequency must stay on a new band before an instant tune (clicking through bands tunes none).
 pub const SETTLE: Duration = Duration::from_secs(1);
 
+/// An instant tune that can't start yet (an amplifier still moving to the band, the transmitter busy): tried again
+/// this often, for at most this long after it fell due.
+pub const AUTO_RETRY: Duration = Duration::from_millis(250);
+pub const AUTO_WAIT: Duration = Duration::from_secs(5);
+
 /// How long the SWR must hold steady.
 pub const STEADY: Duration = Duration::from_secs(2);
 /// Readings this soon after the carrier starts are ignored (the PA keying, the meter settling).
