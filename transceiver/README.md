@@ -80,6 +80,38 @@ Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (f
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
 page), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
 
+### As a service on Linux
+
+`package/install-linux.sh` installs it as a systemd service that starts with the computer, and updates it: run it
+again at any time (it changes only what isn't as it should be, and restarts the service only when something new went
+in).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/madpsy/hermeslite2/main/transceiver/package/install-linux.sh | sudo sh
+```
+
+It downloads the latest release for the computer (x86_64 or arm64), checked against the release's `SHA256SUMS`, and
+installs ALSA's library if it's missing.
+
+- **Where:** the program in `/opt/hl2trx` (the one before kept as `hl2trx.prev`); the database, `hl2trx.db`, and
+  everything kept beside it (`tls/`, `whisper/`, `wsprnet/`) in `/var/lib/hl2trx`; the server's options in
+  `/etc/default/hl2trx`, made once and then yours to edit; its log: `journalctl -u hl2trx -f`.
+- **As whom:** its own user, `hl2trx` (no login, no home, no root), with the groups for serial ports (`dialout`;
+  `uucp` on Arch), for an amplifier or tuner, and for the computer's sound devices (`audio`). It may open ports below
+  1024 (`--https 0.0.0.0:443`) and nothing else a normal user can't. Serial ports are listed by their stable names
+  (`/dev/serial/by-id/...`). The installer says if ModemManager or brltty is running: both take serial ports
+  (ModemManager probes each new one with modem commands).
+- **The computer's own sound devices** (only for playing receivers or taking a microphone at the server; pages'
+  audio needs none of this): as `hl2trx`, ALSA's devices directly, which suits a computer without a desktop. On a
+  desktop, the devices belong to the logged-in user's sound server (PipeWire, PulseAudio): install it as that user,
+  `--user NAME`, and the service reaches their sound server (lingering is turned on for them, so it's there from boot
+  without a login).
+- **Ports:** `--https` and `--listen` in `/etc/default/hl2trx` (`HL2TRX_ARGS`), then `sudo systemctl restart hl2trx`.
+
+Options (after `sh -s --` when piped): `--version v0.6.1` (a release, not the latest), `--from FILE` (a release archive,
+its folder or the program, instead of downloading), `--user NAME` and `--data DIR` (another user, or an install's data
+where it is already), `--no-start`, and `--uninstall` (the service and program go; the data, options and user stay).
+
 ## Sessions
 
 Everything the page remembers (its layout, receivers, profiles, memories, voice keyer messages, recordings, ...) is

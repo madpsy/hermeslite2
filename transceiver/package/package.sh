@@ -18,8 +18,9 @@ web() {
     (cd "$top/web" && npm ci --silent && npm run -s build)
 }
 
-docs() { # the files that go in every archive
+docs() { # the files that go in every archive (Linux's: its installer too)
     cp "$top/README.md" "$1/"
+    case $1 in *-linux-*) cp "$here/install-linux.sh" "$1/" ;; esac
 }
 
 macos() {
