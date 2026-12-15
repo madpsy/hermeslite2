@@ -303,7 +303,7 @@ function RunSettings({ q }: { q: FtQso }) {
       <Row name="Ranked by" help="Hears me first: every station PSK Reporter shows hearing me before any not known; one shown not hearing me, never.">
         {pick(set.huntBy, [['hears', 'hears me first'], ['only', 'hears me only'], ['signal', 'signal only']], (v) => q.act((x) => (x.s.huntBy = v)), 'Ranked by')}
       </Row>
-      <Row name="Priority" help="What's new on the band in the logbook comes first, in this order; then the ranking above.">
+      <Row name="Priority" help="What's new on the band in the logbook comes first, in this order; then the ranking above. With hears me first, a station that hears me comes before any that doesn't say, and the priority orders each of the two.">
         <Priority value={set.huntPriority} onChange={(v) => q.act((x) => (x.s.huntPriority = v))} />
       </Row>
       <Row name="Want" help="Stations worked on this band and mode are never called. Narrow it to only what's new.">

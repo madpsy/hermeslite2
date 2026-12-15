@@ -61,6 +61,7 @@ export function useCandidates(decodes: readonly FtDecode[], band: string, mode: 
       return m === 'dupe' || m === 'b4' || !place(call);
     },
     (call, message) => cand.tierOf(newsFor(call, message), prio),
+    (q?.seq.s.huntBy ?? 'hears') === 'hears',
   );
   const ready = list.filter((c) => cand.ready(c) && !(baseCallsign(c.call) in ignored)).length;
   const n = decodes.length;

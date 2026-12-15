@@ -133,6 +133,9 @@ describe('priority', () => {
   it('the list ranked by tier after what each is doing', () => {
     const d = (message: string, snr: number) => ({ periodMs: NOW - MIN, message, snr });
     const list = C.candidatesOf([d('CQ DL1ABC JO62', 0), d('CQ JA1ABC PM95', -20), d('CQ ZS1AA KF05', -15)], NOW - C.LIST_MS, ['M9PSY'], () => ({ kind: 'unknown' }), () => false, (c) => (c === 'ZS1AA' ? 0 : c === 'JA1ABC' ? 1 : 3));
+    // (hearing me first, as the hunt's 'hears me first': DL1ABC, hearing me, before the priority's)
+    const hears = (c: string) => (c === 'DL1ABC' ? { kind: 'hears' as const, snr: -10 } : { kind: 'unknown' as const });
+    expect(C.candidatesOf([d('CQ DL1ABC JO62', 0), d('CQ JA1ABC PM95', -20), d('CQ ZS1AA KF05', -15)], NOW - C.LIST_MS, ['M9PSY'], hears as never, () => false, (c) => (c === 'ZS1AA' ? 0 : c === 'JA1ABC' ? 1 : 3), true).map((c) => c.call)).toEqual(['DL1ABC', 'ZS1AA', 'JA1ABC']);
     expect(list.map((c) => c.call)).toEqual(['ZS1AA', 'JA1ABC', 'DL1ABC']);
   });
   it('wants: a new continent is a new country', () => {

@@ -68,6 +68,9 @@ export type HuntNeed = 'any' | 'new' | 'dxcc';
  *  (by the weaker way of the path) before any not known; one that likely doesn't, never. Only those hearing me: the
  *  rest never. */
 export const HEARS_FIRST = 1000;
+/** The hunt's first sort, before the operator's priority: with 'hears me first', a station that hears me (0) before
+ *  one that doesn't say (1), so a new country that may not hear me never comes before one that does. */
+export const huntGroup = (ev: Evidence, by: HuntBy): number => (by === 'hears' && ev.kind !== 'hears' ? 1 : 0);
 export function huntScore(mySnr: number, ev: Evidence, pile: number, by: HuntBy): number | null {
   const crowd = 4 * pile;
   if (by === 'signal') return mySnr - crowd;
@@ -266,9 +269,10 @@ export function doingOf(message: string, me: readonly string[]): { call: string;
 }
 
 /** The stations heard since `sinceMs` (`decodes` oldest first), each by its latest message, ranked: calling me,
- *  CQ, free, busy; then hearing me, not known, not; then the weaker way of the path (my report of them, theirs of
- *  me). `skip`: not listed (worked, mine...). */
-export function candidatesOf<D extends { periodMs: number; message: string; snr: number }>(decodes: readonly D[], sinceMs: number, me: readonly string[], evidenceFor: (call: string) => Evidence, skip: (call: string) => boolean, tier: (call: string, message: string) => number = () => 0): Cand<D>[] {
+ *  CQ, free, busy; then the priority's `tier`, and hearing me, not known, not (`hearsFirst`, the hunt's 'hears me
+ *  first': hearing me before the tier, as the hunt has it); then the weaker way of the path (my report of them,
+ *  theirs of me). `skip`: not listed (worked, mine...). */
+export function candidatesOf<D extends { periodMs: number; message: string; snr: number }>(decodes: readonly D[], sinceMs: number, me: readonly string[], evidenceFor: (call: string) => Evidence, skip: (call: string) => boolean, tier: (call: string, message: string) => number = () => 0, hearsFirst = false): Cand<D>[] {
   const latest = new Map<string, Cand<D>>();
   for (const d of decodes) {
     if (d.periodMs < sinceMs) continue;
@@ -285,7 +289,7 @@ export function candidatesOf<D extends { periodMs: number; message: string; snr:
   }
   const weaker = (c: Cand<D>) => Math.min(c.d.snr, c.ev.kind === 'hears' && c.ev.snr !== null ? c.ev.snr : c.d.snr);
   return out
-    .sort((a, b) => DOING_RANK[a.doing] - DOING_RANK[b.doing] || a.tier - b.tier || EV_RANK[a.ev.kind] - EV_RANK[b.ev.kind] || weaker(b) - weaker(a))
+    .sort((a, b) => DOING_RANK[a.doing] - DOING_RANK[b.doing] || (hearsFirst ? EV_RANK[a.ev.kind] - EV_RANK[b.ev.kind] || a.tier - b.tier : a.tier - b.tier || EV_RANK[a.ev.kind] - EV_RANK[b.ev.kind]) || weaker(b) - weaker(a))
     .map(({ tier: _t, ...c }) => c);
 }
 

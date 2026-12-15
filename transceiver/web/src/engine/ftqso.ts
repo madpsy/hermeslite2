@@ -685,7 +685,8 @@ export class FtQso {
   /** Nobody calling me in a period of the other cycle, CQ next: rather than CQ into silence, the best station heard
    * calling CQ in it answered (or, with `huntWho` 'free', just finishing a QSO with another), as a double-click
    * would. Best by `huntBy` (candidates.ts: my report of it, or what PSK Reporter says of it hearing me; less 4 dB
-   * for each station seen calling it lately: a pile-up is a poor bet). Not: one worked on this band and mode, one I
+   * for each station seen calling it lately: a pile-up is a poor bet), after the operator's priority (with 'hears me
+   * first', one hearing me before any that doesn't say, then the priority). Not: one worked on this band and mode, one I
    * called lately that didn't answer, a CQ to somewhere else (CQ DX from my own continent too), below -18 dB, outside
    * the chosen countries and continents, or not new enough by `huntNeed`, or ignored. Not straight after the
    * operator's CQ. The station called gets `huntCalls`. (The operator timeout stops it all: see tick.) */
@@ -727,7 +728,7 @@ export class FtQso {
     if (!s.s.hunt || this.cqMisses < 1) return;
     const myCont = cty.lookup(s.myCall)?.continent ?? '';
     const now = Date.now();
-    let best: { d: Decode; call: string; score: number; ev: cand.Evidence; cq: boolean; tier: number; news: Set<cand.New> } | null = null;
+    let best: { d: Decode; call: string; score: number; ev: cand.Evidence; cq: boolean; group: number; tier: number; news: Set<cand.New> } | null = null;
     for (const d of decs) {
       const w = words(d.message);
       const c = cqOf(w) ?? (s.s.huntWho === 'free' ? finishing(w, me) : null);
@@ -743,10 +744,12 @@ export class FtQso {
       const ev = cand.evidence(c.call, band, MODE_NAME[this.mode], now);
       const score = cand.huntScore(d.snr, ev, pile, s.s.huntBy);
       if (score === null) continue;
-      // (the operator's priority first (a new continent, country, square on this band), then the score)
+      // (hearing me first with 'hears me first'; then the operator's priority (a new continent, country, square on this
+      // band); then the score)
+      const group = cand.huntGroup(ev, s.s.huntBy);
       const news = cand.newsOf(c.call, c.grid, worked);
       const tier = cand.tierOf(news, priority);
-      if (!best || tier < best.tier || (tier === best.tier && score > best.score)) best = { d, call, score, ev, cq: w[0] === 'CQ', tier, news };
+      if (!best || group < best.group || (group === best.group && (tier < best.tier || (tier === best.tier && score > best.score)))) best = { d, call, score, ev, cq: w[0] === 'CQ', group, tier, news };
     }
     // (the CQs heard without a locator: looked up, for the next period's choice)
     if (s.s.qrzGrids) gridfill.want(decs.map((d) => cqOf(words(d.message))).flatMap((c) => (c && !c.grid ? [c.call] : [])));

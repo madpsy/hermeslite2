@@ -975,6 +975,28 @@ describe('a QSO on the clock', () => {
     ww.mockRestore();
   });
 
+  it.each([
+    ['hears', 'F5XYZ W9XYZ EN37'],
+    ['signal', 'JA1ABC W9XYZ EN37'],
+  ] as const)('the hunt ranked by %s: hears me first, one hearing me before a new continent that may not; by signal the priority first', async (by, want) => {
+    const cty = await import('./cty');
+    const C = await import('./candidates');
+    const H = await import('./hearing');
+    const ent = (name: string, continent: string) => ({ name, iso2: name, prefix: '', continent, cq: 0, itu: 0, lat: 0, lon: 0 }) as never;
+    const spy = vi.spyOn(cty, 'lookup').mockImplementation((c: string) => (/^[WK]\d/.test(c) ? ent('United States', 'NA') : /^F/.test(c) ? ent('France', 'EU') : /^JA/.test(c) ? ent('Japan', 'AS') : null));
+    const w = { qsos: 2, countries: new Map([['France', { n: 1, continent: 'EU', iso2: 'FR', calls: ['F1AA'] }]]), grids: new Map([['JN18', { n: 1, calls: ['F1AA'], lastMs: 0 }], ['PM95', { n: 1, calls: ['JA9ZZ'], lastMs: 0 }]]), continents: new Set(['EU', 'NA']) };
+    const ww = vi.spyOn(C, 'workedOn').mockReturnValue(w as never);
+    H.useHearing.setState({ spots: [{ rx: 'F5XYZ', rxGrid: 'JN18', hz: 14_074_500, band: '20m', mode: 'FT8', snr: -14, tMs: T0, gotMs: T0 }] });
+    const F = await import('./ftqso');
+    const band = (t: number) => [dec(t, 'CQ F5XYZ JN18', -12, 900), dec(t, 'CQ JA1ABC PM95', 4, 1200)];
+    await cqThen(F, band, (q) => q.act((s) => ((s.s.skipHome = false), (s.s.huntBy = by))));
+    expect(final(1).text).toBe(want);
+    F.drop(1);
+    H.useHearing.setState({ spots: [] });
+    spy.mockRestore();
+    ww.mockRestore();
+  });
+
   it('the hunt: a station hearing me that never answers, given up on: counted, ignored at the limit, then never hunted', async () => {
     const H = await import('./hearing');
     const C = await import('./candidates');
