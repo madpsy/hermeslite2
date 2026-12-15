@@ -12,6 +12,7 @@ function index(rows: [number, number, string, number, string, string][]): LF.Ind
     at: rows.map((r) => r[3]),
     band: rows.map((r) => r[4]),
     mode: rows.map((r) => r[5]),
+    grid: rows.map(() => ''),
   };
 }
 

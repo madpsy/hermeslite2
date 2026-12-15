@@ -154,7 +154,9 @@ export function refresh(): Promise<void> {
   }
   refreshing = (async () => {
     try {
-      const [b, idx] = await Promise.all([api<{ books: Book[]; version: number; scp: ScpInfo; uploads?: U.Problem[] }>('/api/log/books'), api<LF.Index>('/api/log/index')]);
+      const [b, got] = await Promise.all([api<{ books: Book[]; version: number; scp: ScpInfo; uploads?: U.Problem[] }>('/api/log/books'), api<LF.Index>('/api/log/index')]);
+      // (a server from before the grids: none)
+      const idx: LF.Index = { ...got, grid: got.grid ?? got.id.map(() => '') };
       const was = useLog.getState().scpInfo;
       const before = useLog.getState().uploads;
       useLog.setState({ books: b.books, lookup: LF.lookupOf(idx), version: idx.version, denied: null, scpInfo: b.scp, uploads: b.uploads ?? [] });
@@ -505,8 +507,8 @@ function addToIndex(q: QsoRow) {
   const idx = st.lookup.idx;
   const i = idx.id.indexOf(q.id);
   const at = LF.fromAdif(q.fields.QSO_DATE ?? '', q.fields.TIME_ON ?? '');
-  const n: LF.Index = { ...idx, id: [...idx.id], book: [...idx.book], call: [...idx.call], at: [...idx.at], band: [...idx.band], mode: [...idx.mode] };
-  const row = [q.id, q.book, q.fields.CALL ?? '', at, q.fields.BAND ?? '', LF.modeOf(q.fields)] as const;
+  const n: LF.Index = { ...idx, id: [...idx.id], book: [...idx.book], call: [...idx.call], at: [...idx.at], band: [...idx.band], mode: [...idx.mode], grid: [...idx.grid] };
+  const row = [q.id, q.book, q.fields.CALL ?? '', at, q.fields.BAND ?? '', LF.modeOf(q.fields), q.fields.GRIDSQUARE ?? ''] as const;
   const put = (j: number) => {
     n.id[j] = row[0];
     n.book[j] = row[1];
@@ -514,6 +516,7 @@ function addToIndex(q: QsoRow) {
     n.at[j] = row[3];
     n.band[j] = row[4];
     n.mode[j] = row[5];
+    n.grid[j] = row[6];
   };
   put(i >= 0 ? i : n.id.length);
   useLog.setState({ lookup: LF.lookupOf(n) });

@@ -237,9 +237,11 @@ export interface Index {
   at: number[];
   band: string[];
   mode: string[];
+  /** Their locator as logged, or ''. */
+  grid: string[];
 }
 
-export const EMPTY_INDEX: Index = { version: 0, id: [], book: [], call: [], at: [], band: [], mode: [] };
+export const EMPTY_INDEX: Index = { version: 0, id: [], book: [], call: [], at: [], band: [], mode: [], grid: [] };
 
 /** The index made ready to look in: its rows by call, and its calls (each once, sorted). */
 export interface Lookup {

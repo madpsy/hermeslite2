@@ -51,6 +51,8 @@ pub struct IndexRow {
     pub start_ms: i64,
     pub band: String,
     pub mode: String,
+    /// Their locator as logged (GRIDSQUARE, as written), or ''.
+    pub grid: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
@@ -421,8 +423,15 @@ impl Db {
     pub fn qso_index(&self) -> Vec<IndexRow> {
         let c = self.c.lock();
         let r = (|| {
-            let mut s = c.prepare("SELECT id, book, call, start_ms, band, mode FROM qso_log ORDER BY start_ms, id")?;
-            s.query_map([], |r| Ok(IndexRow { id: r.get(0)?, book: r.get(1)?, call: r.get(2)?, start_ms: r.get(3)?, band: r.get(4)?, mode: r.get(5)? }))?
+            let mut s = c.prepare("SELECT id, book, call, start_ms, band, mode, COALESCE(json_extract(fields, '$.GRIDSQUARE'), '') FROM qso_log ORDER BY start_ms, id")?;
+            s.query_map([], |r| {
+                // (a number where a locator was written comes back as one: kept as its text)
+                let grid = match r.get_ref(6)? {
+                    rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                    _ => String::new(),
+                };
+                Ok(IndexRow { id: r.get(0)?, book: r.get(1)?, call: r.get(2)?, start_ms: r.get(3)?, band: r.get(4)?, mode: r.get(5)?, grid })
+            })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })();
         Self::report("reading the QSO index", r).unwrap_or_default()
@@ -612,7 +621,7 @@ mod tests {
         let d = db("search");
         let b = d.logbook_create(&book("Main", "", "")).unwrap();
         for (i, call) in ["G4ABC", "DL1ABC", "K1XYZ", "G4XYZ"].iter().enumerate() {
-            d.qso_add(b, &f(&[("CALL", call), ("QSO_DATE", "20261201"), ("TIME_ON", &format!("12{i:02}")), ("MODE", "SSB"), ("NAME", if i == 2 { "Bob_100%" } else { "" })])).unwrap();
+            d.qso_add(b, &f(&[("CALL", call), ("QSO_DATE", "20261201"), ("TIME_ON", &format!("12{i:02}")), ("MODE", "SSB"), ("NAME", if i == 2 { "Bob_100%" } else { "" }), ("GRIDSQUARE", if i == 1 { "JO31" } else { "" })])).unwrap();
         }
         let calls = |v: Vec<QsoRow>| v.into_iter().map(|r| r.fields["CALL"].clone()).collect::<Vec<_>>();
         assert_eq!(calls(d.qsos(b, "", 10, None)), ["G4XYZ", "K1XYZ", "DL1ABC", "G4ABC"]);
@@ -626,6 +635,7 @@ mod tests {
         let idx = d.qso_index();
         assert_eq!(idx.len(), 4);
         assert_eq!((idx[0].call.as_str(), idx[0].mode.as_str(), idx[0].band.as_str()), ("G4ABC", "SSB", ""));
+        assert_eq!(idx.iter().map(|r| r.grid.as_str()).collect::<Vec<_>>(), ["", "JO31", "", ""], "their locator as logged");
     }
 
     #[test]

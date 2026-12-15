@@ -30,6 +30,8 @@ import { useStore } from '../store';
 import * as D from '../engine/decoders/spec';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
+import * as W from '../engine/worked';
+import { WorkedMap } from './WorkedMap';
 
 /** What it follows: a decoder (its receiver), every FT decoder of the page's (null), or the skimmer. */
 type Source = number | null | 'skim';
@@ -196,6 +198,11 @@ export const SNR_STEPS: { min: number; colour: string; text: string }[] = [
 ];
 export const snrColour = (snr: number) => SNR_STEPS.find((s) => snr >= s.min)!.colour;
 const MINE_COLOUR = '#e86fb0';
+/** A call's country, as the Worked map counts it. */
+const placeForWorked: W.PlaceOf = (call) => {
+  const e = cty.lookup(call);
+  return e ? { name: e.name, continent: e.continent, iso2: e.iso2 } : null;
+};
 const STAGE_COLOUR: Record<Stage, string> = { calling: '#6aa9ff', report: '#6aa9ff', roger: '#6aa9ff', ending: '#9b8cff', done: '#7d8590' };
 
 export function QsoWindow() {
@@ -226,6 +233,9 @@ export function QsoWindow() {
   // (mine: the sequencers' QSOs in hand, the logbook's)
   const me = useStation();
   const inHand = useInHand();
+  // (the band: the one chosen, else the decoder's followed; '' all)
+  const rr0 = rx === null ? undefined : receivers[rx];
+  const band = picked || (rr0 ? LF.bandOf(vfo.rxHz(rr0.params)) : '');
   const logRows = useLogRows(whose === 'before' || whose === 'both');
   const mine = useMemo(() => {
     const t = Math.max(now, Date.now());
@@ -237,12 +247,10 @@ export function QsoWindow() {
       .map((h) => current(h, me.call, me.locator, decodes, t))
       .filter((q) => !picked || LF.bandOf(q.dialHz) === picked);
     // (logged: the band chosen, else one decoder's band and mode, followed; any FT QSO, all)
-    const rr = rx === null ? undefined : receivers[rx];
-    const band = picked || (rr ? LF.bandOf(vfo.rxHz(rr.params)) : '');
     const mode = rx === null ? '' : (decoderList[rx]?.kind === 'ft' ? (decoderList[rx]!.opts.mode as string) : '').toUpperCase();
     const before = logged(logRows, me.call, me.locator, t, span * 60_000).filter((q) => (!band || LF.bandOf(q.dialHz) === band) && (!mode || q.mode === mode));
     return { now: nowQ, before };
-  }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, picked, decoderList, receivers]);
+  }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, picked, decoderList, band]);
   const whoseQsos = useMemo(() => chosen(whose, allQsos, mine.now, mine.before), [whose, allQsos, mine]);
   // (QRZ.com's grid for the other end of mine, when neither the decodes nor the log have it)
   const askQrz = useMemo(() => (whose === 'all' ? [] : [...new Set(whoseQsos.filter((q) => !q.gridB && !grids.gridOf(q.b)).map((q) => q.b))].sort()), [whose, whoseQsos]);
@@ -255,8 +263,16 @@ export function QsoWindow() {
     return { qsos: withGrids.filter((q) => (mineOnly ? ok(q.b) : ok(q.a) || ok(q.b))), heard: allHeard.filter((h) => ok(h.call)) };
   }, [whoseQsos, allHeard, place, ctyIn, qrzGot, whose]);
   const shown = done ? qsos : qsos.filter((q) => q.stage !== 'done');
+  // (worked: the logbook in use, on the band; the stations heard on it that would be new)
+  const [wModes, setWModes] = useState(() => P.get('ftWorkedModes'));
+  const lookup = LB.useLog((s) => s.lookup);
+  const book = LB.useLog((s) => LB.activeBook(s));
+  const worked = useMemo(() => (view === 'worked' && book ? W.workedOn(lookup.idx, book.id, band, wModes, placeForWorked, grids.gridOf) : null), [view, book, lookup, band, wModes, ctyIn]);
+  const bandHeard = useMemo(() => (band ? heard.filter((h) => LF.bandOf(h.dialHz) === band) : heard), [heard, band]);
+  const needed = useMemo(() => (worked ? W.neededOf(bandHeard, worked, placeForWorked, grids.gridOf) : []), [worked, bandHeard]);
   const decoders = host.ftInstances();
-  const putView = (v: 'table' | 'map' | 'heard') => (P.put('ftQsoView', v), setView(v));
+  const putView = (v: 'table' | 'map' | 'heard' | 'worked') => (P.put('ftQsoView', v), setView(v));
+  const putWModes = (v: W.WorkedModes) => (P.put('ftWorkedModes', v), setWModes(v));
   const putSpan = (v: number) => (P.put('ftQsoSpan', v), setSpan(v));
   const putDone = (v: boolean) => (P.put('ftQsoDone', v), setDone(v));
   const putLabels = (v: boolean) => (P.put('ftQsoLabels', v), setLabels(v));
@@ -271,6 +287,7 @@ export function QsoWindow() {
               ['table', 'QSOs', 'The QSOs heard going on, as a table'],
               ['map', 'QSO map', 'The QSOs heard going on, on a map: each one’s great circle'],
               ['heard', 'Heard', 'The stations heard (decoded here), on a map, by SNR'],
+              ['worked', 'Worked', 'What the logbook in use has worked on the band (its countries, grid squares and continents), and the stations heard now that would be new'],
             ] as const
           ).map(([k, t, title]) => (
             <button key={k} type="button" role="radio" aria-checked={view === k} className={`btn ${view === k ? 'on' : ''}`} title={title} onClick={() => putView(k)}>
@@ -309,7 +326,16 @@ export function QsoWindow() {
             ))}
           </select>
         </label>
-        {view !== 'heard' && (
+        {view === 'worked' && (
+          <label className="ftq-field" title="Which of the logbook’s QSOs count as worked">
+            Count
+            <select value={wModes} onChange={(e) => putWModes(e.target.value as W.WorkedModes)}>
+              <option value="ft">FT8 + FT4</option>
+              <option value="any">Any mode</option>
+            </select>
+          </label>
+        )}
+        {view !== 'heard' && view !== 'worked' && (
           <label className="ftq-field" title="Whose QSOs: everyone’s heard, or only mine (the one in hand, those logged earlier)">
             Whose
             <select value={whose} onChange={(e) => putWhose(e.target.value as Whose)}>
@@ -321,8 +347,8 @@ export function QsoWindow() {
             </select>
           </label>
         )}
-        <PlaceFilters f={place} onChange={setPlace} what={view === 'heard' ? 'stations' : 'QSOs with a station'} />
-        {view !== 'heard' && (
+        <PlaceFilters f={place} onChange={setPlace} what={view === 'heard' || view === 'worked' ? 'stations' : 'QSOs with a station'} />
+        {view !== 'heard' && view !== 'worked' && (
           <label className="dec-check" title="QSOs finished (73 sent) too">
             <input type="checkbox" checked={done} onChange={(e) => putDone(e.target.checked)} />
             Finished too
@@ -334,11 +360,17 @@ export function QsoWindow() {
             Calls
           </label>
         )}
-        <span className="ftq-count">{view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
+        <span className="ftq-count">{view === 'worked' ? `${needed.length} new of ${bandHeard.length} heard` : view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
       </div>
       {isSkim(src) && !skimmer().settings.on && <p className="dim ftq-empty">The skimmer is off (its panel turns it on): these are what it heard before.</p>}
       {!isSkim(src) && decoders.length === 0 && <p className="dim ftq-empty">No FT8 or FT4 decoder is running: start one from a receiver’s Decode menu.</p>}
-      {view === 'table' ? <QsoTable qsos={shown} mine={whose !== 'all'} /> : <QsoMap view={view} qsos={shown} heard={heard} labels={labels} />}
+      {view === 'table' ? (
+        <QsoTable qsos={shown} mine={whose !== 'all'} />
+      ) : view === 'worked' ? (
+        <WorkedMap worked={worked} needed={needed} heard={bandHeard} band={band} modes={wModes} book={book?.name ?? ''} labels={labels} placeOf={placeOf} />
+      ) : (
+        <QsoMap view={view} qsos={shown} heard={heard} labels={labels} />
+      )}
     </div>
   );
 }

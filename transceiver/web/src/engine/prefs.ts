@@ -116,7 +116,9 @@ export const PREFS = {
    * how many minutes, whether finished QSOs show, whether the calls are labelled on the map, and whose QSOs (everyone's
    * heard, or one's own: the one in hand, those logged earlier, or both). */
   ftQsoWin: p('hl2trx.ftQsoWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 140, y: 90, w: 900, h: 640 }),
-  ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard', oneOf('table', 'map', 'heard'), 'heard'),
+  ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard' | 'worked', oneOf('table', 'map', 'heard', 'worked'), 'heard'),
+  /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */
+  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'any', oneOf('ft', 'any'), 'any'),
   ftQsoSpan: p('hl2trx.ftQsoSpan', 5, num(1, 10080), 15),
   ftQsoDone: p('hl2trx.ftQsoDone', true, bool, false),
   ftQsoLabels: p('hl2trx.ftQsoLabels', false, bool, true),

@@ -1,0 +1,240 @@
+// The FT QSO window's Worked map: what the logbook has worked on the band, as its 4-character squares lit on the map
+// (brighter for more QSOs) over the Maidenhead fields, and the stations heard now that would be new, pulsing (a
+// country not worked on the band, else a square), each with its great circle from here. A scoreboard over the map:
+// the countries, squares and continents worked, and the needed stations (a click shows one on the map).
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import * as cty from '../engine/cty';
+import * as Q from '../engine/qrz';
+import { toLatLon, type LatLon } from '../engine/maidenhead';
+import type { Heard } from '../engine/ftqsos';
+import { WAC, gridBounds, type Needed, type Worked, type WorkedModes } from '../engine/worked';
+import { useStation } from '../engine/station';
+import { useLeaflet } from './leafmap';
+
+const TILE = '#2fe0c8';
+const NEED_DXCC = '#ff4fd8';
+const NEED_GRID = '#ffb020';
+const HEARD = '#7d868f';
+/** Needed stations listed at most. */
+const LISTED = 40;
+
+const ago = (ms: number, now: number) => {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
+};
+
+export function WorkedMap({
+  worked,
+  needed,
+  heard,
+  band,
+  modes,
+  book,
+  labels,
+  placeOf,
+}: {
+  worked: Worked | null;
+  needed: Needed<Heard>[];
+  heard: Heard[];
+  band: string;
+  modes: WorkedModes;
+  book: string;
+  labels: boolean;
+  placeOf: (call: string, grid: string) => { at: LatLon; exact: boolean } | null;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const map = useLeaflet(box);
+  const layer = useRef<L.LayerGroup | null>(null);
+  const me = useStation();
+  const fitted = useRef('');
+  const [fitNow, setFitNow] = useState(0);
+  const now = Date.now();
+  // (where each needed station is drawn: the list's clicks fly there)
+  const where = useMemo(() => new Map(needed.map((n) => [n.heard.call, placeOf(n.heard.call, n.grid)] as const)), [needed, placeOf]);
+
+  useEffect(() => {
+    if (!map) return;
+    layer.current = L.layerGroup().addTo(map);
+    return () => void (layer.current = null);
+  }, [map]);
+
+  useEffect(() => {
+    const m = map;
+    const g = layer.current;
+    if (!m || !g) return;
+    g.clearLayers();
+    const pts: [number, number][] = [];
+    // the Maidenhead fields (20° by 10°), faintly
+    for (let lon = -180; lon <= 180; lon += 20)
+      g.addLayer(
+        L.polyline(
+          [
+            [-90, lon],
+            [90, lon],
+          ],
+          { color: TILE, weight: 1, opacity: 0.1, interactive: false },
+        ),
+      );
+    for (let lat = -80; lat <= 80; lat += 10)
+      g.addLayer(
+        L.polyline(
+          [
+            [lat, -180],
+            [lat, 180],
+          ],
+          { color: TILE, weight: 1, opacity: 0.1, interactive: false },
+        ),
+      );
+    // the squares worked
+    for (const [sq, x] of worked?.grids ?? []) {
+      const b = gridBounds(sq);
+      if (!b) continue;
+      const r = L.rectangle(b, { color: TILE, weight: 1, opacity: 0.85, fillColor: TILE, fillOpacity: 0.22 + 0.08 * Math.min(x.n - 1, 5), className: 'wk-tile' });
+      r.bindTooltip(`${sq} · ${x.n} QSO${x.n === 1 ? '' : 's'} · ${x.calls.slice(0, 6).join(', ')}${x.calls.length > 6 ? '…' : ''}`, { sticky: true, className: 'qrz-tip' });
+      g.addLayer(r);
+      pts.push(b[0], b[1]);
+    }
+    // the squares needed, where a needed station is heard
+    const needSquares = new Set(needed.filter((n) => n.grid && !worked?.grids.has(n.grid)).map((n) => n.grid));
+    for (const sq of needSquares) {
+      const b = gridBounds(sq);
+      if (b) g.addLayer(L.rectangle(b, { color: NEED_GRID, weight: 1.5, opacity: 0.9, dashArray: '3 3', fillColor: NEED_GRID, fillOpacity: 0.1, className: 'wk-need-tile', interactive: false }));
+    }
+    // the other stations heard (nothing new), small and dim
+    const isNeeded = new Set(needed.map((n) => n.heard.call));
+    for (const h of heard) {
+      if (isNeeded.has(h.call)) continue;
+      const p = placeOf(h.call, h.grid);
+      if (!p) continue;
+      const c = L.circleMarker([p.at.lat, p.at.lon], { radius: 3, color: HEARD, weight: 1, opacity: 0.6, fillColor: HEARD, fillOpacity: 0.45, dashArray: p.exact ? undefined : '2 2' });
+      c.bindTooltip(`${h.call} · ${h.snr} dB · worked`, { direction: 'top', className: 'qrz-tip' });
+      c.on('click', () => Q.clicked(h.call));
+      g.addLayer(c);
+    }
+    // the needed ones: a path from here, and a pulsing pin
+    const here = me.locator ? toLatLon(me.locator) : null;
+    for (const n of [...needed].reverse()) {
+      const p = where.get(n.heard.call);
+      if (!p) continue;
+      const colour = n.need === 'dxcc' ? NEED_DXCC : NEED_GRID;
+      if (here) g.addLayer(L.polyline(Q.greatCircle(here, p.at), { color: colour, weight: 1.5, opacity: 0.55, dashArray: '4 8', className: 'wk-path', interactive: false }));
+      const pin = L.marker([p.at.lat, p.at.lon], {
+        icon: L.divIcon({ className: '', html: `<span class="wk-pin wk-${n.need}${p.exact ? '' : ' wk-rough'}"><i></i></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }),
+        zIndexOffset: n.need === 'dxcc' ? 1000 : 500,
+      });
+      const what = n.need === 'dxcc' ? `new country${n.newContinent ? ' and continent' : ''}: ${n.country}` : `new square: ${n.grid}`;
+      pin.bindTooltip(labels ? n.heard.call : `${n.heard.call} · ${what} · ${n.heard.snr} dB · ${n.grid || 'no square heard'}`, { permanent: labels, direction: 'top', className: 'qrz-tip', offset: L.point(0, -8) });
+      pin.on('click', () => Q.clicked(n.heard.call));
+      g.addLayer(pin);
+      pts.push([p.at.lat, p.at.lon]);
+    }
+    if (here) {
+      const c = L.circleMarker([here.lat, here.lon], { radius: 6, color: '#0b0d0f', weight: 2, fillColor: '#e86fb0', fillOpacity: 1 });
+      c.bindTooltip(me.call || 'You', { direction: 'top', className: 'qrz-tip' });
+      g.addLayer(c);
+    }
+    // (fitted when shown, or asked; not at each update)
+    const want = `${band}|${fitNow}`;
+    if (fitted.current !== want) {
+      fitted.current = want;
+      if (pts.length) m.fitBounds(L.latLngBounds(here ? [...pts, [here.lat, here.lon]] : pts), { padding: [30, 30], maxZoom: 5 });
+      else m.setView(here ? [here.lat, here.lon] : [30, 0], 2);
+    }
+  }, [map, worked, needed, heard, where, labels, me.locator, me.call, band, fitNow, placeOf]);
+
+  const flyTo = (call: string) => {
+    Q.clicked(call);
+    const p = where.get(call);
+    if (map && p) map.flyTo([p.at.lat, p.at.lon], Math.max(map.getZoom(), 5), { duration: 0.8 });
+  };
+  const newConts = new Set(needed.filter((n) => n.newContinent).map((n) => n.continent));
+  const dxcc = needed.filter((n) => n.need === 'dxcc').length;
+
+  return (
+    <div className="ftq-mapwrap">
+      <div ref={box} className="qrz-map ftq-map wk-map" aria-label="A map of the squares worked, and the stations heard that would be new" />
+      <div className="wk-board">
+        <div className="wk-head">
+          <span className="wk-title">Worked</span>
+          <span className="wk-sub">
+            {band || 'All bands'} · {modes === 'ft' ? 'FT8 + FT4' : 'any mode'} · {book || 'no logbook'}
+          </span>
+        </div>
+        {worked ? (
+          <>
+            <div className="wk-stats">
+              <div title={[...worked.countries.keys()].sort().join(', ')}>
+                <b>{worked.countries.size}</b>
+                <span>DXCC</span>
+              </div>
+              <div title="4-character grid squares">
+                <b>{worked.grids.size}</b>
+                <span>Squares</span>
+              </div>
+              <div title="QSOs counted">
+                <b>{worked.qsos}</b>
+                <span>QSOs</span>
+              </div>
+            </div>
+            <div className="wk-conts" title="Continents worked on this band (lit); pulsing: a station heard on one not worked">
+              {WAC.map((c) => (
+                <span key={c} className={`${worked.continents.has(c) ? 'on' : ''} ${newConts.has(c) ? 'new' : ''}`} title={cty.CONTINENTS[c]}>
+                  {c}
+                </span>
+              ))}
+            </div>
+            <div className="wk-need-h">
+              Needed now
+              <span>
+                {dxcc ? <em className="wk-dxcc">{dxcc} DXCC</em> : null}
+                {needed.length - dxcc ? <em className="wk-grid">{needed.length - dxcc} square{needed.length - dxcc === 1 ? '' : 's'}</em> : null}
+              </span>
+            </div>
+            <div className="wk-need">
+              {needed.slice(0, LISTED).map((n) => (
+                <button key={n.heard.call} type="button" className={`wk-row wk-${n.need}`} title={`${n.country || 'unknown country'}${n.grid ? ` · ${n.grid}` : ''} · last heard ${ago(n.heard.lastMs, now)} ago · ${n.heard.last}`} onClick={() => flyTo(n.heard.call)}>
+                  <span className="flag">{n.iso2 ? cty.flag(n.iso2) : ''}</span>
+                  <span className="wk-call">{n.heard.call}</span>
+                  <span className="wk-sq">{n.grid}</span>
+                  <span className="wk-snr">{n.heard.snr}</span>
+                  <span className="wk-tag">{n.need === 'dxcc' ? (n.newContinent ? 'NEW CONT' : 'NEW DXCC') : 'NEW SQ'}</span>
+                </button>
+              ))}
+              {needed.length > LISTED && <p className="dim">{`and ${needed.length - LISTED} more on the map`}</p>}
+              {!needed.length && <p className="dim">Nothing new heard in this time.</p>}
+            </div>
+          </>
+        ) : (
+          <p className="dim">No logbook in use: choose one in the Log window.</p>
+        )}
+      </div>
+      <div className="ftq-key">
+        <span>
+          <i className="sq" style={{ background: TILE }} />
+          Square worked
+        </span>
+        <span>
+          <i className="sq dashed" style={{ borderColor: NEED_GRID }} />
+          Square needed
+        </span>
+        <span>
+          <i style={{ background: NEED_DXCC }} />
+          New country
+        </span>
+        <span>
+          <i style={{ background: NEED_GRID }} />
+          New square
+        </span>
+        <span>
+          <i style={{ background: HEARD }} />
+          Heard, nothing new
+        </span>
+        <button type="button" className="btn" title="Fit the map to what's shown" onClick={() => setFitNow((n) => n + 1)}>
+          Fit
+        </button>
+      </div>
+    </div>
+  );
+}
