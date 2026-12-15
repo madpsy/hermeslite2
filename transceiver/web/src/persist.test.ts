@@ -405,6 +405,7 @@ describe('every setting is remembered', () => {
     'MultiPick.tsx:search': 'runtime: a search in the dropdown',
     'DecoderWindow.tsx:follow': 'runtime: whether the list is scrolled back',
     'DecoderWindow.tsx:now': 'runtime: the clock, for the period’s progress',
+    'DecoderWindow.tsx:picked': 'runtime: the decode last clicked (marked in both panes)',
     'DecoderWindow.tsx:': 'runtime: a redraw when decoders come or go',
     'App.tsx:ovH': 'runtime: the overview’s height while its edge is dragged (kept by dock on release)',
     'App.tsx:phone': 'runtime: the screen’s size',

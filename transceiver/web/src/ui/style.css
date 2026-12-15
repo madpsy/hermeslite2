@@ -1789,6 +1789,13 @@ canvas.sstv-canvas { width: 100%; height: 100%; object-fit: contain; }
 .wspr-sched td { text-align: center; padding: 1px 4px; background: rgba(240, 200, 60, 0.08); }
 .dec-table tr.dec-dx .dec-msg { color: var(--accent); }
 .dec-table tbody tr { cursor: default; user-select: none; }
+.dec-table tbody tr:not(.dec-tx):hover td { background: var(--bg-3); }
+.dec-table tbody tr.dec-picked td { background: rgba(92, 200, 224, 0.2); color: var(--text-1); }
+.dec-table tbody tr.dec-picked td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.dec-table tbody tr.dec-fired0 td { animation: dec-fired0 0.6s ease-out; }
+.dec-table tbody tr.dec-fired1 td { animation: dec-fired1 0.6s ease-out; }
+@keyframes dec-fired0 { from { background: rgba(92, 200, 224, 0.65); } }
+@keyframes dec-fired1 { from { background: rgba(92, 200, 224, 0.65); } }
 .dec-table tr.dec-cycle td { border-top: 1px solid var(--line-2); }
 .ftx { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 4px 8px; container-type: inline-size; border-top: 1px solid var(--line-2); background: var(--bg-1); font-size: 12px; position: relative; }
 .ftx-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }

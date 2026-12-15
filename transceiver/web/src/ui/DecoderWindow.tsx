@@ -22,6 +22,7 @@ import { modsOf, senderOf } from '../engine/ftseq';
 import * as grids from '../engine/grids';
 import * as cty from '../engine/cty';
 import { FtTx } from './FtTx';
+import { pickedClass, type Picked } from './decpick';
 import { FtWaterfall, useCallsShown } from './FtWaterfall';
 import * as ftcalls from '../engine/ftcalls';
 import * as ftfilter from '../engine/ftfilter';
@@ -74,6 +75,7 @@ function FtWindow({ rx }: { rx: number }) {
   const callsWf = useCallsShown('wf');
   const callsPan = useCallsShown('pan');
   const [now, setNow] = useState(Date.now());
+  const [picked, setPicked] = useState<Picked | null>(null);
   // (the country table, fetched on first use: the rows again once it's in)
   useEffect(() => {
     const stop = cty.onReady(() => {
@@ -263,8 +265,8 @@ function FtWindow({ rx }: { rx: number }) {
         </button>
       </div>
       <div className={`dec-panes ${q ? 'split' : ''}`}>
-        <DecList label="Band Activity" rows={newestFirst(merge(rows, txl))} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} />
-        {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} />}
+        <DecList label="Band Activity" rows={newestFirst(merge(rows, txl))} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} />
+        {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} />}
       </div>
       {q && <FtTx q={q} />}
     </div>
@@ -346,7 +348,7 @@ function FtMark({ message, at }: { message: string; at: { band: string; mode: st
   ) : null;
 }
 
-function DecList({ label, rows, q, me, wide, at }: { label: string; rows: Row[]; q: ftqso.FtQso | null; me: string; wide: boolean; at: { band: string; mode: string } }) {
+function DecList({ label, rows, q, me, wide, at, picked, onPick }: { label: string; rows: Row[]; q: ftqso.FtQso | null; me: string; wide: boolean; at: { band: string; mode: string }; picked: Picked | null; onPick: (p: Picked) => void }) {
   const [follow, setFollow] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
   const height = useRef(0);
@@ -425,10 +427,14 @@ function DecList({ label, rows, q, me, wide, at }: { label: string; rows: Row[];
               return (
                 <tr
                   key={d.id}
-                  className={`${band ? 'dec-alt' : ''} ${cq ? 'dec-cq' : ''} ${mine ? 'dec-mine' : ''} ${dx ? 'dec-dx' : ''}${cycle}`}
-                  onClick={() => qrz.clicked(senderOf(d.message).call)}
+                  className={`${band ? 'dec-alt' : ''} ${cq ? 'dec-cq' : ''} ${mine ? 'dec-mine' : ''} ${dx ? 'dec-dx' : ''}${cycle}${pickedClass(picked, d.id)}`}
+                  onClick={() => {
+                    if (picked?.id !== d.id) onPick({ id: d.id, n: 0 });
+                    qrz.clicked(senderOf(d.message).call);
+                  }}
                   onDoubleClick={(e) => {
                     e.preventDefault();
+                    onPick({ id: d.id, n: picked?.id === d.id ? picked.n + 1 : 1 });
                     void q?.doubleClick(d, modsOf(e));
                   }}
                   title={`Double-click: answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)${qrz.windowOpen() ? '. Click: look up the sender' : ''}`}
