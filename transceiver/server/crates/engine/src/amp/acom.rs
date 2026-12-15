@@ -685,6 +685,29 @@ mod tests {
     }
 
     #[test]
+    fn one_reporting_no_band_is_asked_for_it() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut s = session(t0);
+        s.on_bytes(&status(MODE_OPERATE, 0, 0xFF), t0);
+        assert_eq!(s.st().band, 0);
+        assert!(s.tick(t0, tx(14.074e6)).is_empty());
+        assert_eq!(s.tick(ms(400), tx(14.074e6)), vec![set_band(6)]);
+        let now = s.st().now(ms(400), true).unwrap();
+        assert_eq!(now.refusal(14.074e6).as_deref(), Some("the ACOM 600S reports no band: asked for 20 m"));
+        // still none after the tries: a note that says so
+        s.on_bytes(&status(MODE_OPERATE, 0, 0xFF), ms(1900));
+        assert_eq!(s.tick(ms(2000), tx(14.074e6)), vec![set_band(6)]);
+        s.on_bytes(&status(MODE_OPERATE, 0, 0xFF), ms(2900));
+        assert!(s.tick(ms(3500), tx(14.074e6)).is_empty());
+        assert!(s.st().note.contains("reported no band when asked for 20 m"), "{}", s.st().note);
+        // it answers on 20 m: keying goes ahead
+        s.on_bytes(&status(MODE_OPERATE, 5, 0xFF), ms(3600));
+        assert!(s.tick(ms(3600), tx(14.074e6)).is_empty());
+        assert_eq!(s.st().now(ms(3600), true).unwrap().refusal(14.074e6), None);
+    }
+
+    #[test]
     fn band_is_left_alone_off_its_bands_or_not_ready() {
         let t0 = Instant::now();
         let mut s = session(t0);

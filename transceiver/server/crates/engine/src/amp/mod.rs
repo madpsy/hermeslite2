@@ -460,6 +460,7 @@ impl AmpNow {
         }
         let name = HAM[b].name;
         Some(match (self.band, self.moving) {
+            (0, true) => format!("the {} reports no band: asked for {name}", self.model),
             (_, true) => format!("the {} is moving to {name}", self.model),
             (0, _) => format!("the {} is in operate, its band not known yet", self.model),
             (have, _) => format!("the {} is on {}, not {name} ({mhz:.3} MHz): set its band, or put it in standby", self.model, bands_name(have)),
@@ -660,8 +661,10 @@ impl Session {
             }
         }
         let settled = self.rest.is_some_and(|(_, t)| now.duration_since(t) >= SETTLE);
-        // Never under power: the radio keyed, or the amplifier transmitting; and only in standby or operate.
-        if !settled || tx.keyed || !st.state.ready() || st.band == 0 {
+        // Never under power: the radio keyed, or the amplifier transmitting; and only in standby or operate. (One
+        // reporting no band is asked too: an ACOM 700S driven off its bands, its clock lost, reported none after, its
+        // own display still on 20 m, and keying waited on it for good.)
+        if !settled || tx.keyed || !st.state.ready() {
             return vec![];
         }
         if st.band & (1 << b) != 0 {
@@ -683,7 +686,8 @@ impl Session {
                 }
                 if n >= BAND_TRIES {
                     if st.note.is_empty() {
-                        st.note = format!("the amplifier stayed on {} when asked for {}", bands_name(st.band), HAM[b].name);
+                        let on = if st.band == 0 { "reported no band".to_string() } else { format!("stayed on {}", bands_name(st.band)) };
+                        st.note = format!("the amplifier {on} when asked for {}", HAM[b].name);
                         tracing::warn!("{} on {}: {}", st.model, st.port, st.note);
                     }
                     return vec![];
@@ -1019,6 +1023,7 @@ fn run_port(l: LinkCtx) {
         let mut s = Session::new(kind.driver(&name, opened_at));
         // The fault and warning codes last logged.
         let mut said = (String::new(), String::new());
+        let mut band_said = 0u16;
         // Put in standby here for a tune that bypasses it (to be put in operate again after), and when it was asked.
         let mut bypassed = false;
         let mut bypass_asked: Option<Instant> = None;
@@ -1190,6 +1195,11 @@ fn run_port(l: LinkCtx) {
                 if s.st().link != was && s.st().link == Link::Up {
                     let st = s.st();
                     tracing::info!("amplifier on {name}: answering at {} bit/s ({}, firmware {}, serial {})", st.baud, st.model, st.firmware, st.serial);
+                }
+                // (each band it reports, as it changes)
+                if s.st().link == Link::Up && s.st().band != band_said {
+                    band_said = s.st().band;
+                    tracing::info!("amplifier on {name}: reports {}", if band_said == 0 { "no band".to_string() } else { bands_name(band_said) });
                 }
                 // (each fault and warning as it comes and goes: the amplifier beeps for some that last a moment)
                 let now_said = (s.st().fault_code.clone(), s.st().warning_code.clone());
