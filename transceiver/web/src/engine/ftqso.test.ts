@@ -959,6 +959,62 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  it('the hunt by priority: a new continent before a stronger station from a country worked already', async () => {
+    const cty = await import('./cty');
+    const C = await import('./candidates');
+    const ent = (name: string, continent: string) => ({ name, iso2: name, prefix: '', continent, cq: 0, itu: 0, lat: 0, lon: 0 }) as never;
+    const spy = vi.spyOn(cty, 'lookup').mockImplementation((c: string) => (/^[WK]\d/.test(c) ? ent('United States', 'NA') : /^F/.test(c) ? ent('France', 'EU') : /^JA/.test(c) ? ent('Japan', 'AS') : null));
+    const w = { qsos: 2, countries: new Map([['France', { n: 1, continent: 'EU', iso2: 'FR', calls: ['F1AA'] }]]), grids: new Map([['JN18', { n: 1, calls: ['F1AA'], lastMs: 0 }], ['PM95', { n: 1, calls: ['JA9ZZ'], lastMs: 0 }]]), continents: new Set(['EU', 'NA']) };
+    const ww = vi.spyOn(C, 'workedOn').mockReturnValue(w as never);
+    const F = await import('./ftqso');
+    await cqThen(F, (t) => [dec(t, 'CQ F5XYZ JN18', 8, 900), dec(t, 'CQ JA1ABC PM95', -16, 1200)], (q) => q.act((s) => (s.s.skipHome = false)));
+    expect(final(1).text).toBe('JA1ABC W9XYZ EN37');
+    expect(F.existing(1)!.note).toMatch(/new continent/);
+    F.drop(1);
+    spy.mockRestore();
+    ww.mockRestore();
+  });
+
+  it('the hunt: a station hearing me that never answers, given up on: counted, ignored at the limit, then never hunted', async () => {
+    const H = await import('./hearing');
+    const C = await import('./candidates');
+    C.unignore('all');
+    const F = await import('./ftqso');
+    H.useHearing.setState({ spots: [{ rx: 'F5XYZ', rxGrid: 'JN18', hz: 14_074_500, band: '20m', mode: 'FT8', snr: -14, tMs: T0, gotMs: T0 }] });
+    const cq = (t: number) => [dec(t, 'CQ F5XYZ JN18', -8, 900)];
+    const q = await cqThen(F, cq, (q) => q.act((s) => ((s.s.ignoreAfter = 1), (s.s.skipHome = false))));
+    expect(final(1).text).toBe('F5XYZ W9XYZ EN37');
+    for (const [k, t] of [[1, 45_000], [2, 75_000]] as const) {
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(t + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+      await at(t + 29_450);
+      heard!(cq(T0 + t + 15_000), T0 + t + 15_000);
+      await at(t + 31_200);
+    }
+    expect(final(3).text).toBe('CQ W9XYZ EN37');
+    expect(q.note).toMatch(/it hears me: ignored now/);
+    expect(C.isIgnored('F5XYZ')).toBe(true);
+    C.unignore('all');
+    H.useHearing.setState({ spots: [] });
+    F.drop(1);
+  });
+
+  it('odd/even smart: CQs unanswered, the run tries the other cycle', async () => {
+    const F = await import('./ftqso');
+    const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'smart'), (s.s.flipAfter = 2), (s.s.hunt = false))));
+    expect(q.seq.txFirst).toBe(false);
+    started[1]!.on({ id: started[1]!.id, state: 2 });
+    await at(58_000);
+    started[1]!.on({ id: started[1]!.id, state: 3 });
+    await at(74_450);
+    heard!([], T0 + 60_000);
+    await at(76_000);
+    expect(q.seq.txFirst).toBe(true);
+    expect(q.note).toMatch(/2 CQs unanswered, trying the other half/);
+    F.drop(1);
+  });
+
   it('odd/even every 2 overs: the queued over of the old cycle goes, the new cycle starts a period after my last over', async () => {
     const F = await import('./ftqso');
     const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'every'), (s.s.flipAfter = 2), (s.s.hunt = false))));
