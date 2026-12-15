@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FtDecode } from './decoders/ft';
+import { HARD_CAP } from './ftrun';
 
 // (No DOM here: a minimal window and localStorage.)
 const mem = new Map<string, string>();
@@ -232,7 +233,8 @@ describe('a QSO on the clock', () => {
       const F = await import('./ftqso');
       const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
       q.act((s) => (s.s.afterMaxCalls = after));
-      expect(q.seq.s.maxCalls).toBe(5);
+      expect(q.seq.s.maxCalls).toBe(3);
+      q.act((s) => (s.s.maxCalls = 5));
       await at(14_500);
       const cq = dec(T0, 'CQ K1ABC FN42', -7);
       heard!([cq], T0);
@@ -620,6 +622,97 @@ describe('a QSO on the clock', () => {
     await at(46_000);
     expect(q.seq.auto).toBe(true);
     expect(final(1).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  // (K1ABC answered from its CQ; then each period of its: `them(k)` heard (k from 1); my overs keyed and ended)
+  const calling = async (F: typeof import('./ftqso'), them: (k: number) => FtDecode[], overs: number, setup?: (q: import('./ftqso').FtQso) => void) => {
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    setup?.(q);
+    await at(14_500);
+    const cq = dec(T0, 'CQ K1ABC FN42', -7, 1500);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    for (let k = 0; k < overs; k++) {
+      const slot = 15_000 + 30_000 * k;
+      await at(slot + 1_200);
+      started[k]!.on({ id: started[k]!.id, state: 2 });
+      await at(slot + 13_000);
+      started[k]!.on({ id: started[k]!.id, state: 3 });
+      await at(slot + 29_450);
+      heard!(them(k + 1), T0 + 30_000 * (k + 1));
+    }
+    await at(15_000 + 30_000 * overs + 1_000);
+    return q;
+  };
+  const stillCq = (k: number) => [dec(T0 + 30_000 * k, 'CQ K1ABC FN42', -7, 1500)];
+  const busy = (k: number) => [dec(T0 + 30_000 * k, `W${k}AA K1ABC -10`, -7, 2600)];
+
+  it(`never past ${HARD_CAP} overs to one station, even with Give up after: never`, async () => {
+    const F = await import('./ftqso');
+    const q = await calling(F, stillCq, HARD_CAP, (q) => q.act((s) => (s.s.maxCalls = 0)));
+    for (let i = 0; i < HARD_CAP; i++) expect(final(i).text).toBe('K1ABC W9XYZ EN37');
+    expect(final(HARD_CAP).text).toBe('CQ W9XYZ EN37');
+    expect(q.seq.auto).toBe(true);
+    F.drop(1);
+  });
+
+  it('the DX still calling CQ (free, not hearing me): up to the DX calls, the Tx moved after the usual 3', async () => {
+    const F = await import('./ftqso');
+    await calling(F, stillCq, 5, (q) => {
+      q.setClearTx(true);
+      q.act((s) => ((s.s.maxCalls = 3), (s.s.dxCalls = 5)));
+    });
+    expect([0, 1, 2, 3, 4].map((i) => final(i).text)).toEqual(Array(5).fill('K1ABC W9XYZ EN37'));
+    expect(final(5).text).toBe('CQ W9XYZ EN37');
+    expect(final(3).audioHz).not.toBe(final(2).audioHz);
+    expect(final(4).audioHz).toBe(final(3).audioHz);
+    F.drop(1);
+  });
+
+  it('the DX busy with others (not on my frequency): given up after the usual 3', async () => {
+    const F = await import('./ftqso');
+    await calling(F, busy, 3);
+    expect([0, 1, 2].map((i) => final(i).text)).toEqual(Array(3).fill('K1ABC W9XYZ EN37'));
+    expect(final(3).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  it('given up on, then the page loaded again: its CQ still not answered within the wait', async () => {
+    const F = await import('./ftqso');
+    await calling(F, busy, 3);
+    F.drop(1);
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    const n = started.length;
+    q.act((s) => s.backToCq());
+    const slot = 15_000 + 30_000 * 4;
+    await at(slot + 1_200);
+    started[n]!.on({ id: started[n]!.id, state: 2 });
+    await at(slot + 13_000);
+    started[n]!.on({ id: started[n]!.id, state: 3 });
+    await at(slot + 29_450);
+    heard!([dec(T0 + 30_000 * 5, 'CQ K1ABC FN42', 5, 1500)], T0 + 30_000 * 5);
+    await at(slot + 31_000);
+    expect(final(n + 1).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  it('a station in the log calling me afresh: not answered (no new contact), the next caller instead', async () => {
+    const LB = await import('./logbook');
+    const spy = vi.spyOn(LB, 'markNow').mockImplementation((c: string) => (c === 'K1ABC' ? 'b4' : null));
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
+    await at(5_000);
+    q.act((s) => s.backToCq());
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ K1ABC FN42', -3, 900), dec(T0 + 30_000, 'W9XYZ SP3BLK JO82', -12, 1300)], T0 + 30_000);
+    await at(46_000);
+    expect(final(1).text).toBe('SP3BLK W9XYZ -12');
+    spy.mockRestore();
     F.drop(1);
   });
 

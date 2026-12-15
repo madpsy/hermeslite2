@@ -17,6 +17,7 @@ import * as host from './decoders/host';
 import type { FtDecode, FtInstance } from './decoders/ft';
 import { MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
 import { bandOf } from './logfields';
+import { HARD_CAP, RunMemory } from './ftrun';
 import * as cty from './cty';
 import { path as gridPath } from './maidenhead';
 
@@ -56,7 +57,7 @@ const { mode: _m, ...WSJTX_DEFAULTS } = DEFAULT_SETTINGS;
 /** The sequencer's defaults here: WSJT-X's, but for running (as many QSOs as the band gives): a caller to my CQ
  * answered at once (CQ: First), RR73 (the QSO done in my over, not waiting a period for the DX's 73), and every QSO
  * seen through to its end logged as it ends (not only in a contest: no dialog to answer, none lost). */
-const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true };
+const SEQ_DEFAULTS: typeof WSJTX_DEFAULTS = { ...WSJTX_DEFAULTS, respondCQ: 'CQ: Max dB', sendRR73: true, contestingOnly: false, skip73: false, hunt: true, skipHome: true, maxCalls: 3, dxCalls: 5 };
 
 /** `huntAgainMin`'s choices. */
 export const HUNT_AGAIN_MIN = [2, 5, 10, 20, 30, 60];
@@ -196,8 +197,8 @@ export class FtQso {
   private latchAt = 0;
   /** The slot of the operator's CQ (the CQ button, Tx 6) once it went out: see `FtSeq.freshCq`. */
   private cqSlot: { ms: number; press: number } | null = null;
-  /** QSOs logged lately (call, mode, MHz): when, so one isn't logged twice. */
-  private loggedAt = new Map<string, number>();
+  /** Who I called first, gave up on, logged, and my overs to each: kept across loading the page again (ftrun.ts). */
+  private mem = new RunMemory('hl2trx.ftrun', () => serverNow());
   private wr: { until: number; calls: number } | null = null;
   private qsoStart: number | null = null;
   private lastDx = '';
@@ -425,12 +426,8 @@ export class FtQso {
       comment: '',
     };
     if (!q.call) return;
-    this.tried.set(baseCallsign(q.call), now);
     // (the same QSO again, its last message repeated (my RR73 or theirs not copied): logged once)
-    const key = `${baseCallsign(q.call)} ${MODE_NAME[this.mode]} ${Math.round(q.freqHz / 1e6)}`;
-    const last = this.loggedAt.get(key);
-    if (last !== undefined && now - last < 10 * 60_000) return;
-    this.loggedAt.set(key, now);
+    if (!this.mem.logged(this.band(), baseCallsign(q.call), MODE_NAME[this.mode])) return;
     if (how === 'auto') qsolog.add(q);
     else this.logAsks = [...this.logAsks, q];
   }
@@ -472,12 +469,14 @@ export class FtQso {
       }
       if (!mine && ds.length) {
         const decs = await Promise.all(ds.map((d) => this.decodeOf(d)));
+        const dxWas = this.seq.dxCall;
         for (const [i, d] of decs.entries()) {
           const out = this.seq.onDecode(d);
           if (this.seq.rxPane(d)) this.rxIds.add(ds[i]!.id);
           if (out.includes('cqFirst')) this.latchAt = serverNow();
           if (out.includes('waitReply')) this.wr = { until: serverNow() + 8 * PERIOD_MS[this.mode], calls: this.seq.autoCalls };
         }
+        this.dropBlocked(dxWas);
         this.answerAnother(decs, periodMs);
         this.remember(decs, periodMs);
         this.hunt(decs, periodMs);
@@ -488,6 +487,20 @@ export class FtQso {
       this.after();
       this.tick();
     });
+  }
+
+  /** A station taken up by the sequencer as it called me, starting a QSO (not one going on, nor its last message
+   *  again): not answered, if it's in the log on this band and mode already (no new contact), or given up on
+   *  GIVE_UPS times lately (it can't hear me). Back to CQ's rules at once: the next caller, the queue, a CQ. */
+  private dropBlocked(dxWas: string): void {
+    const s = this.seq;
+    if (!s.auto || !s.s.autoSeq || !s.dxCall || s.dxCall === dxWas || s.qsoProgress > 2) return;
+    const dx = s.dxCall;
+    const worked = this.workedHere(dx);
+    if (!worked && !this.mem.blocked(this.band(), baseCallsign(dx), s.s.huntAgainMin * 60_000)) return;
+    s.callCq();
+    s.freshCq = false;
+    this.note = worked ? `${dx} worked already on this band: not answered` : `${dx} given up on twice lately: not answered`;
   }
 
   /** The DX gone quiet before its roger (a period of theirs, nothing from them to me in it) and another station
@@ -517,8 +530,10 @@ export class FtQso {
 
   /** The last minute's decodes, by period (to see who is calling whom). */
   private recent: { periodMs: number; w: string[]; d: Decode }[] = [];
-  /** Stations `hunt` called, and when. */
-  private tried = new Map<string, number>();
+  /** The band (as the logbook names it). */
+  private band(): string {
+    return bandOf(this.env.dialHz());
+  }
 
   private remember(decs: Decode[], periodMs: number): void {
     const P = PERIOD_MS[this.mode];
@@ -552,21 +567,22 @@ export class FtQso {
     if (inMyCycle(periodMs, P, s.txFirst)) return;
     const me = [s.myCall, s.baseCall].filter(Boolean);
     const toMe = (w: string[]) => w.length >= 2 && me.includes(w[0]!) && !/^(73|RR73|RRR)$/.test(w.at(-1)!);
-    if (decs.some((d) => toMe(words(d.message)))) return;
-    const now = serverNow();
+    const band = this.band();
+    const wait = s.s.huntAgainMin * 60_000;
     const home = cty.lookup(s.myCall)?.iso2 ?? '';
     const away = (call: string) => !s.s.skipHome || !home || (cty.lookup(call)?.iso2 ?? '') !== home;
-    // first, a station that called me while I was busy and has stopped (the queue): the strongest of the last 2 minutes
+    // first, a station calling me (this period: one the sequencer passed over, as worked already) or that called me
+    // while I was busy and has stopped (the queue): the strongest of the last 2 minutes
     // (each station's latest message only: one that has since sent its 73, or turned to someone else, isn't queued)
     const latest = new Map<string, (typeof this.recent)[number]>();
-    for (const r of this.recent) if (r.periodMs < periodMs && r.periodMs >= periodMs - 4 * P && r.w[1]) latest.set(r.w[0] === 'CQ' ? (cqOf(r.w)?.call ?? '') : r.w[1], r);
-    const queued = s.s.answerOthers && [...latest.values()]
+    for (const r of this.recent) if (r.periodMs <= periodMs && r.periodMs >= periodMs - 4 * P && r.w[1]) latest.set(r.w[0] === 'CQ' ? (cqOf(r.w)?.call ?? '') : r.w[1], r);
+    const queued = s.s.answerOthers && s.s.respondCQ !== 'CQ: None' && [...latest.values()]
       .filter((r) => toMe(r.w) && r.d.isStandard && away(r.w[1]!))
-      .filter((r) => !me.includes(r.w[1]!) && baseCallsign(r.w[1]!) !== baseCallsign(s.dxCall) && (this.tried.get(baseCallsign(r.w[1]!)) ?? -Infinity) <= now - s.s.huntAgainMin * 60_000)
+      .filter((r) => !me.includes(r.w[1]!) && baseCallsign(r.w[1]!) !== s.baseCall && baseCallsign(r.w[1]!) !== baseCallsign(s.myCall) && baseCallsign(r.w[1]!) !== baseCallsign(s.dxCall) && this.mem.mayCall(band, baseCallsign(r.w[1]!), wait))
       .filter((r) => !this.workedHere(r.w[1]!))
       .sort((a, b) => b.d.snr - a.d.snr)[0];
     if (queued) {
-      this.tried.set(baseCallsign(queued.w[1]!), now);
+      this.mem.initiated(band, baseCallsign(queued.w[1]!));
       s.doubleClick(queued.d, []);
       this.prio = ++turnedTo;
       this.note = `Answering ${queued.w[1]}, who called while I was busy`;
@@ -582,14 +598,14 @@ export class FtQso {
       if (me.includes(c.call) || call === s.baseCall || !away(c.call)) continue;
       const cont = cty.lookup(c.call)?.continent ?? '';
       if (c.to && !(c.to === 'DX' ? cont !== myCont || !myCont : c.to === myCont)) continue;
-      if ((this.tried.get(call) ?? -Infinity) > now - s.s.huntAgainMin * 60_000) continue;
+      if (!this.mem.mayCall(band, call, wait)) continue;
       if (this.workedHere(c.call)) continue;
       const pile = new Set(this.recent.filter((r) => r.w[0] === c.call && r.w[1] && !me.includes(r.w[1])).map((r) => r.w[1])).size;
       const score = d.snr - 4 * pile;
       if (!best || score > best.score) best = { d, call, score };
     }
     if (!best) return;
-    this.tried.set(best.call, now);
+    this.mem.initiated(band, best.call);
     const was = s.txFreq;
     s.doubleClick(best.d, []);
     // (not on the DX's own frequency, where everyone calling it piles up (it decodes the whole passband): at mine if
@@ -732,19 +748,30 @@ export class FtQso {
       }
     }
     if (this.note.startsWith('Holding: ')) this.note = '';
-    // (the same message to a station, unanswered, as many times as allowed: stop, or back to CQ, as set)
+    // (the same message to a station, unanswered, as many times as allowed, or HARD_CAP overs to it whatever they
+    // said: stop, or back to CQ, as set)
     const next = s.tx[s.ntx] ?? '';
-    const limit = s.dxCall && this.isDx(s.dxCall, s.dxGrid) ? s.s.dxCalls : s.s.maxCalls;
-    if (limit > 0 && s.dxCall && next && !/^CQ\b/.test(next) && this.repeats(next) >= limit) {
+    const lim = this.callLimit(S);
+    const n = next && !/^CQ\b/.test(next) ? this.repeats(next) : 0;
+    const capped = !!s.dxCall && !!next && !/^CQ\b/.test(next) && this.mem.oversTo(this.band(), baseCallsign(s.dxCall)) >= HARD_CAP;
+    // (the DX still calling CQ at the last of my usual calls: it's free but hasn't heard me, perhaps for what's on my
+    // frequency at its end: the rest of my calls from the quietest spot)
+    if (s.dxCall && lim.extended && n === s.s.maxCalls && n < lim.n && !this.movedFor.has(s.dxCall)) {
+      this.movedFor.add(s.dxCall);
+      this.retune(`${s.dxCall} still calling CQ`);
+    }
+    if (s.dxCall && next && ((lim.n > 0 && n >= lim.n) || capped)) {
       const dx = s.dxCall;
-      this.tried.set(baseCallsign(dx), serverNow());
+      const why = capped ? `${HARD_CAP} overs to ${dx}` : `No answer from ${dx} after ${lim.n} calls`;
+      this.mem.gaveUpOn(this.band(), baseCallsign(dx));
       this.retune(`no answer from ${dx}`);
       if (s.s.afterMaxCalls === 'cq') {
         s.backToCq();
-        this.note = `No answer from ${dx} after ${limit} calls: calling CQ`;
+        s.freshCq = false;
+        this.note = `${why}: calling CQ`;
       } else {
         s.haltTx();
-        this.note = `No answer from ${dx} after ${limit} calls: Enable Tx is off`;
+        this.note = `${why}: Enable Tx is off`;
       }
       if (s.s.afterMaxCalls !== 'cq') {
         this.after();
@@ -775,6 +802,25 @@ export class FtQso {
       s.haltTx();
     } else this.cur = { id, slotMs: S, text, audioHz, state: 'queued', sent: '', ...(replace !== undefined && rival ? { replacing: rival } : {}) };
     this.after();
+  }
+
+  /** Stations I've moved my Tx for (once each). */
+  private movedFor = new Set<string>();
+
+  /** How many calls the station I'm working gets before my slot `S`: maxCalls; while it's still calling CQ (in the
+   * last periods: free, listening, not hearing me yet), up to dxCalls if that's more, as for a DX station
+   * (another continent, or far). */
+  private callLimit(S: number): { n: number; extended: boolean } {
+    const s = this.seq;
+    const base = s.s.maxCalls;
+    if (!s.dxCall || base === 0) return { n: base, extended: false };
+    const more = Math.max(base, s.s.dxCalls);
+    if (this.isDx(s.dxCall, s.dxGrid)) return { n: more, extended: more > base };
+    // (its latest message a CQ, in one of its last 2 periods before this slot of mine: the one just before may not
+    // be decoded yet, as the slot is asked for 1.5 s ahead)
+    const last = [...this.recent].reverse().find((r) => (r.w[0] === 'CQ' ? cqOf(r.w)?.call : r.w[1]) === s.dxCall);
+    const cq = !!last && last.w[0] === 'CQ' && last.periodMs >= S - 3 * PERIOD_MS[this.mode];
+    return cq ? { n: more, extended: more > base } : { n: base, extended: false };
   }
 
   /** How many times in a row (the last transmissions, back to back in my cycle) this message went out. */
@@ -849,6 +895,8 @@ export class FtQso {
           this.txPeriods.add(c.slotMs);
           if (this.txPeriods.size > 64) this.txPeriods.delete(Math.min(...this.txPeriods));
           this.txLines = [...this.txLines.slice(-199), { periodMs: c.slotMs, freq: c.audioHz, message: c.sent || c.text }];
+          const to = words(c.sent || c.text);
+          if (to[0] !== 'CQ' && to.length >= 2) this.mem.over(this.band(), baseCallsign(to[0]!), c.slotMs);
         }
         break;
       default: {
