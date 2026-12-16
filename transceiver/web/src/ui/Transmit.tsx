@@ -313,6 +313,8 @@ function TransmitPanelInner() {
   const [paddles, setPaddles] = useState({ dit: false, dah: false });
   const [sidetoneDb, setSidetoneDb] = useState(() => P.get('sidetoneDb'));
   const [monOn, setMonOn] = useState(() => P.get('monitorOn'));
+  // (the monitor turned on by rehearsal, not by the operator: off again with it)
+  const monByRehearse = useRef(false);
   const tapWanted = useSyncExternalStore(txTap.onChange, txTap.wanted);
   // (a recording with the operator's side: the transmitted audio, as sent)
   const heardWanted = useSyncExternalStore(txHeard.onChange, txHeard.wanted);
@@ -1026,10 +1028,15 @@ function TransmitPanelInner() {
   const setRehearseOn = (v: boolean) => {
     if (v) {
       void tx.current?.mon.start();
+      if (!monOn) monByRehearse.current = true;
       setMonOn(true);
-    } else if (rehTone) {
-      sendTest({ on: false });
-      setRehTone(false);
+    } else {
+      if (rehTone) {
+        sendTest({ on: false });
+        setRehTone(false);
+      }
+      if (monByRehearse.current) setMonOn(false);
+      monByRehearse.current = false;
     }
     setRehearse(v);
   };
@@ -1855,6 +1862,7 @@ function TransmitPanelInner() {
         title="Hear and see the processed transmit audio (what the modulator gets, before PureSignal)"
         onChange={(v) => {
           if (v) void tx.current?.mon.start();
+          monByRehearse.current = false;
           setMonOn(v);
           if (!v) setRehearse(false);
         }}
@@ -1942,7 +1950,7 @@ function TransmitPanelInner() {
       'tx.micgain': { get: () => audio?.micGainDb ?? 0, set: (v) => sendAudio({ micGainDb: v }) },
       'tx.comp': { on: () => audio?.compressorOn ?? false, setOn: (v) => sendAudio({ compressorOn: v }) },
       'tx.compthr': { get: () => audio?.compressorThresholdDbfs ?? -20, set: (v) => sendAudio({ compressorThresholdDbfs: v }) },
-      'tx.monitor': { on: () => monOn, setOn: (v) => setMonOn(v) },
+      'tx.monitor': { on: () => monOn, setOn: (v) => { monByRehearse.current = false; setMonOn(v); } },
       'tx.monlevel': { get: () => monDb, set: (v) => setMonDb(v) },
       'tx.sidetone': { get: () => sidetoneDb, set: (v) => setSidetoneDb(v) },
       'tx.ps': {
