@@ -631,6 +631,7 @@ const LIMITS: { key: LimitKey; group: string; label: string; unit: string; min: 
   { key: 'maxReflectedW', group: 'Power', label: 'Reflected', unit: 'W', min: 0.05, max: 10, step: 0.05, title: 'Reflected power that stops transmitting at once (in the gateware)' },
   { key: 'swrBackoff', group: 'SWR', label: 'Back-off', unit: ':1', min: 1.1, max: 10, step: 0.1, title: 'Above this SWR the drive is reduced' },
   { key: 'swrTrip', group: 'SWR', label: 'Trip', unit: ':1', min: 1.2, max: 10, step: 0.1, title: 'Above this SWR transmitting stops (at or above the back-off)' },
+  { key: 'swrGraceS', group: 'SWR', label: 'Grace', unit: 's', min: 0, max: 10, step: 0.5, title: 'From the start of each transmission, this long before the SWR stops it: a tuner recalling a saved setting (the back-off and the reflected-power trip still act)' },
   { key: 'timeoutS', group: 'Time-outs', label: 'Transmit', unit: 's', min: 1, max: 3600, step: 1, title: 'The longest single over' },
   { key: 'tuneTimeoutS', group: 'Time-outs', label: 'Tune', unit: 's', min: 1, max: 600, step: 1, title: 'The longest tune carrier' },
   { key: 'tempWarnC', group: 'PA temperature', label: 'Warning', unit: '°C', min: 20, max: 90, step: 1, title: 'The PA temperature that warns (at or under the trip)' },

@@ -74,6 +74,9 @@ pub struct TxConfig {
     pub max_reflected_w: f32,
     pub swr_backoff: f32,
     pub swr_trip: f32,
+    /// Seconds from the start of an over in which the SWR doesn't trip (a tuner recalling a saved setting passes
+    /// through high SWR on the way): the back-off, the power limit and the gateware's reflected-power trip still act.
+    pub swr_grace_s: f32,
     pub timeout_s: u32,
     /// The tune carrier's own (shorter) time-out.
     pub tune_timeout_s: u32,
@@ -129,6 +132,7 @@ impl TxConfig {
         fix!(max_reflected_w, ok(self.max_reflected_w, 0.05, 10.0), "0.05–10 W");
         fix!(swr_backoff, ok(self.swr_backoff, 1.1, 10.0), "1.1–10");
         fix!(swr_trip, ok(self.swr_trip, 1.2, 10.0) && self.swr_trip >= self.swr_backoff, "1.2–10, at or above the back-off");
+        fix!(swr_grace_s, ok(self.swr_grace_s, 0.0, 10.0), "0–10 s");
         fix!(timeout_s, (1..=3600).contains(&self.timeout_s), "1–3600 s");
         fix!(tune_timeout_s, (1..=600).contains(&self.tune_timeout_s), "1–600 s");
         fix!(atu_max_s, ok(self.atu_max_s, atu::MAX_S.0, atu::MAX_S.1), "3–60 s");
@@ -179,6 +183,7 @@ impl Default for TxConfig {
             max_reflected_w: 1.0,
             swr_backoff: 2.0,
             swr_trip: 3.0,
+            swr_grace_s: 2.0,
             timeout_s: 600,
             tune_timeout_s: 60,
             temp_warn_c: 45.0,
@@ -3402,18 +3407,24 @@ impl State {
         let fwd = power::watts(h.fwd) * k;
         let swr = power::swr(h.fwd, h.rev);
         let now = Instant::now();
+        let (pf, pr) = self.pep.push(now, h.fwd, h.rev);
+        // The protection's SWR: from the highest forward and the highest reflected of the last moment, each on its own.
+        // One reading's pair is two detectors read apart, which a keyed envelope (CW's, a voice's) moves between: on an
+        // element's falling edge the forward falls first and the pair read 13:1 at a 1.4:1 match. A real mismatch raises
+        // both peaks at once, so it still trips at once.
+        let (mf, mr) = self.pep.peaks();
+        let held_swr = power::swr(mf, mr);
         // An amplifier transmitting, reporting: its readings are the antenna's (the radio's bridge sees its input). The
         // tuner and the log go by the antenna's; the SWR protection by the worse of the two, so a mismatch past the
         // amplifier backs off and trips as one at the radio does (the radio's power limit stays on its own bridge).
         let amp_now = self.amp.lock().clone().filter(|a| a.fresh(now));
         let amp = amp_now.as_ref().and_then(|a| a.reading(now)).cloned();
         let amp_swr = amp.as_ref().and_then(|a| a.swr).filter(|s| s.is_finite() && *s >= 1.0);
-        let guard_swr = match (swr, amp_swr) {
+        let guard_swr = match (held_swr, amp_swr) {
             (Some(r), Some(a)) => Some(r.max(a)),
             (r, a) => r.or(a),
         };
-        let at_amp = amp_swr.is_some_and(|a| swr.is_none_or(|r| a > r));
-        let (pf, pr) = self.pep.push(now, h.fwd, h.rev);
+        let at_amp = amp_swr.is_some_and(|a| held_swr.is_none_or(|r| a > r));
         // Temperature: implausible readings dropped (a raw value over 12 bits, or outside −20..150 °C); a jump of
         // over 15 °C only counts once it persists (~10 readings); then smoothed over about a second.
         let raw_t = h.temperature_c();
@@ -3495,7 +3506,8 @@ impl State {
             match guard_swr {
                 // (not while a tuner is searching: it passes through high SWR on the way, at the tune level; the back-off
                 // and the gateware's reflected-power trip still act)
-                Some(s) if s >= cfg.swr_trip && self.atu.is_none() => {
+                // (nor in the over's first seconds, its grace: a tuner recalling a saved setting)
+                Some(s) if s >= cfg.swr_trip && self.atu.is_none() && !in_swr_grace(self.keyed_at, now, cfg.swr_grace_s) => {
                     let since = *self.swr_over_since.get_or_insert(now);
                     if now.duration_since(since) > Duration::from_millis(50) {
                         let why = if at_amp { format!("SWR {s:.1}:1 at the amplifier's output") } else { format!("SWR {s:.1}:1") };
@@ -3566,7 +3578,7 @@ impl State {
             }
         }
         if active && matches!(h.state, TxState::Keyed | TxState::Tune) && let Some(t) = self.keyed_at {
-            let (lf, lr, ls) = amp.as_ref().map_or((power::watts(h.fwd) * k, power::watts(h.rev) * k, swr), |a| (a.fwd_w, a.rev_w, a.swr));
+            let (lf, lr, ls) = amp.as_ref().map_or((power::watts(h.fwd) * k, power::watts(h.rev) * k, held_swr), |a| (a.fwd_w, a.rev_w, a.swr));
             let t_ms = t.elapsed().as_millis() as u64;
             self.log.add(t_ms, &h, lf, lr, ls, self.backoff_db, temp);
             self.log.amp(t_ms, fwd, amp_now.as_ref(), amp.is_some());
@@ -3634,6 +3646,16 @@ impl Pep {
         self.0.push_back((now, fwd, rev));
         self.0.iter().max_by_key(|x| x.1).map(|x| (x.1, x.2)).unwrap_or((fwd, rev))
     }
+
+    /// The highest forward and the highest reflected of the last `PEP_HOLD`, each on its own (raw).
+    fn peaks(&self) -> (u16, u16) {
+        self.0.iter().fold((0, 0), |(f, r), x| (f.max(x.1), r.max(x.2)))
+    }
+}
+
+/// Within an over's SWR grace: keyed less than `grace_s` ago.
+fn in_swr_grace(keyed_at: Option<Instant>, now: Instant, grace_s: f32) -> bool {
+    keyed_at.is_some_and(|t| now.duration_since(t).as_secs_f32() < grace_s)
 }
 
 /// One over as the TX log keeps it (its summary at TX off, the session's history): what went out, where, how it
@@ -3993,6 +4015,50 @@ impl OverRecord {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_keyed_envelopes_edges_dont_read_as_a_mismatch_a_real_one_does() {
+        use super::*;
+        use hl2::power::{raw_for_watts, swr};
+        // A 1.4:1 match at 3.8 W (0.11 W back), CW at 20 wpm: on each element's falling edge the forward detector is
+        // read low while the reflected one still holds its value.
+        let (f, r) = (raw_for_watts(3.8), raw_for_watts(0.11));
+        let edge = (raw_for_watts(0.15).max(power::MIN_FORWARD_FOR_SWR), r);
+        assert!(swr(edge.0, edge.1).unwrap() > 3.0, "one reading's pair: a false trip");
+        let mut p = Pep(VecDeque::new());
+        let t0 = Instant::now();
+        for i in 0..40u64 {
+            let at = t0 + Duration::from_millis(i * 10);
+            let (fw, rv) = match i % 12 {
+                0..=4 => (f, r),
+                5 => edge,
+                _ => (0, 0),
+            };
+            p.push(at, fw, rv);
+            let (mf, mr) = p.peaks();
+            if mf >= power::MIN_FORWARD_FOR_SWR {
+                assert!(swr(mf, mr).unwrap() < 1.6, "held peaks at {i}: {:?}", swr(mf, mr));
+            }
+        }
+        // A real mismatch (3.8 W out, 1.5 W back): both peaks rise, it reads as one at once.
+        p.push(t0 + Duration::from_millis(410), f, raw_for_watts(1.5));
+        let (mf, mr) = p.peaks();
+        assert!(swr(mf, mr).unwrap() > 4.0);
+    }
+
+    #[test]
+    fn the_swr_doesnt_trip_in_an_overs_grace_and_does_after() {
+        use super::*;
+        let t = Instant::now();
+        assert!(in_swr_grace(Some(t), t + Duration::from_millis(1900), 2.0));
+        assert!(!in_swr_grace(Some(t), t + Duration::from_millis(2000), 2.0));
+        assert!(!in_swr_grace(Some(t), t, 0.0), "no grace: trips at once");
+        assert!(!in_swr_grace(None, t, 2.0));
+        assert_eq!(TxConfig::default().swr_grace_s, 2.0);
+        let mut c = TxConfig { swr_grace_s: 11.0, ..TxConfig::default() };
+        c.sanitize();
+        assert_eq!(c.swr_grace_s, 2.0);
+    }
+
     #[test]
     fn an_overs_record_keeps_its_steps_and_the_spectrum_as_sent() {
         use super::*;
@@ -5260,6 +5326,40 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatch_in_the_overs_grace_backs_off_and_trips_once_its_over() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        *f.load.lock() = Some((5.0, 1.2));
+        let amp = |state: crate::amp::State, fwd_w: f32, swr: f32| {
+            let st = crate::amp::Status { link: crate::amp::Link::Up, model: "ACOM 700S".into(), state, band: 1 << 5, fwd_w, swr, ..Default::default() };
+            *f.amp.lock() = st.now(Instant::now(), true);
+        };
+        amp(crate::amp::State::Operate, 0.0, 0.0);
+        f.tx.cmd.send(TxCmd::Config(TxConfig { swr_grace_s: 1.0, ..TxConfig::default() })).unwrap();
+        let mut phase = 0.0;
+        f.tx.cmd.send(ext(14.074e6, 15)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        // A tuner recalling its setting: 3.5:1 for the over's first 0.7 s, under its grace: on the air, backed off.
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(700) {
+            amp(crate::amp::State::Transmitting, 120.0, 3.5);
+            ext_feed(&f, 1_000.0, 0.5, 0.02, &mut phase);
+        }
+        let st = f.tx.status.lock().clone();
+        assert!(st.ptt && st.backoff_db < -2.0, "in the grace: backed off, not cut: {st:?}");
+        // Still mismatched once the grace has gone: cut.
+        while f.tx.status.lock().ptt && t0.elapsed() < Duration::from_secs(3) {
+            amp(crate::amp::State::Transmitting, 120.0, 3.5);
+            ext_feed(&f, 1_000.0, 0.5, 0.02, &mut phase);
+        }
+        let st = f.tx.status.lock().clone();
+        assert!(!st.ptt && st.reason.as_deref().unwrap_or("").contains("SWR 3.5:1"), "{st:?}");
+        assert!((0.9..1.6).contains(&t0.elapsed().as_secs_f32()), "{:?}", t0.elapsed());
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+    }
+
+    #[test]
     fn a_mismatch_past_the_amplifier_backs_off_and_trips() {
         let _ports = FAKE_PORTS.lock();
         let (data, _cmd) = fake_ports();
@@ -5271,6 +5371,8 @@ mod tests {
             *f.amp.lock() = st.now(Instant::now(), true);
         };
         amp(crate::amp::State::Operate, 0.0, 0.0);
+        // (no grace: the trip at once, as with no tuner to wait for)
+        f.tx.cmd.send(TxCmd::Config(TxConfig { swr_grace_s: 0.0, ..TxConfig::default() })).unwrap();
         let mut phase = 0.0;
         // Transmitting into 2.5:1 past it: backed off, not tripped.
         f.tx.cmd.send(ext(14.074e6, 15)).unwrap();

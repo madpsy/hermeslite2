@@ -206,6 +206,9 @@ export async function eibiRefresh(): Promise<void> {
   try {
     const r = await fetch('/api/eibi/refresh', { method: 'POST' });
     if (!r.ok) throw new Error((await r.text()) || `${r.status}`);
+    // (fetching, until the server says it's done: asked every 2 s meanwhile, below)
+    const info = useStore.getState().eibiInfo;
+    useStore.setState({ eibiInfo: { ...(info ?? { total: 0, fetchedMs: 0, nextMs: 0, error: '' }), fetching: true } });
     notify('EiBi: fetching the schedule');
   } catch (e) {
     notify(`EiBi: ${String((e as Error).message ?? e)}`);
@@ -290,7 +293,8 @@ export function run(): () => void {
   void psk();
   void eibi(true);
   const ivEibi = window.setInterval(() => void eibi(true), 60_000);
-  const ivEibiMoved = window.setInterval(() => void eibi(), 5_000);
+  // (and every 2 s while the server is fetching the schedule: its state shown as soon as it's done)
+  const ivEibiMoved = window.setInterval(() => void eibi(!!useStore.getState().eibiInfo?.fetching), 2_000);
   const ivPota = window.setInterval(() => void pota(), 120_000);
   // (every 20 s: a band newly in view is asked soon; each band at most every 5 minutes)
   const ivPsk = window.setInterval(() => void psk(), 20_000);

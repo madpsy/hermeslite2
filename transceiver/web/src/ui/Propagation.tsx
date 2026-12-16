@@ -21,8 +21,8 @@ export function PropagationDialog() {
   return <Dialog />;
 }
 
-function Dialog() {
-  const set = useStore((s) => s.set);
+/** The space weather, asked now and each half hour while shown. */
+function useSolar(): [SW.Solar | null, string] {
   const [solar, setSolar] = useState<SW.Solar | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -33,13 +33,72 @@ function Dialog() {
         .catch((e: Error) => live && setErr(e.message));
     void ask();
     const iv = window.setInterval(() => void ask(), 30 * 60_000);
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && set({ propOpen: false });
-    window.addEventListener('keydown', esc);
     return () => {
       live = false;
       window.clearInterval(iv);
-      window.removeEventListener('keydown', esc);
     };
+  }, []);
+  return [solar, err];
+}
+
+/** The side panel's: the numbers that matter at a glance (K, A, flux, sunspots, X-rays), the HF bands by day and
+ * night, today's highest Kp; the window for the rest. */
+export function PropagationPanel() {
+  const set = useStore((s) => s.set);
+  const [solar, err] = useSolar();
+  const b = solar?.bands ?? null;
+  const f = solar?.forecast ?? null;
+  const short: Record<string, string> = { 'K index': 'K', 'A index': 'A', 'Solar flux': 'SFI', Sunspots: 'SSN', 'X-rays': 'X-ray' };
+  const cell = (v: string, level: SW.Level) => <span className={`prop-v lv-${level}`}>{v || '—'}</span>;
+  return (
+    <section className="rxp prop-panel" aria-label="Propagation">
+      {err && !solar && <p className="prop-note warn-text">{err}</p>}
+      <div className="prop-chips">
+        {SW.cards(solar).map((c) => (
+          <span key={c.title} className={`prop-chip lv-${c.level}`} title={`${c.title}: ${c.detail}. ${c.tip}`}>
+            <span className="prop-t">{short[c.title] ?? c.title}</span>
+            <span className="prop-cv">{c.value}</span>
+          </span>
+        ))}
+      </div>
+      <table className="prop-table prop-mini">
+        <thead>
+          <tr>
+            <th>HF</th>
+            <th>Day</th>
+            <th>Night</th>
+          </tr>
+        </thead>
+        <tbody>
+          {SW.BAND_GROUPS.map((g, i) => (
+            <tr key={g}>
+              <th>{g}</th>
+              <td>{cell(b?.day[i] ?? '', SW.bandLevel(b?.day[i] ?? ''))}</td>
+              <td>{cell(b?.night[i] ?? '', SW.bandLevel(b?.night[i] ?? ''))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="prop-foot">
+        <span title="Today's highest Kp forecast, and the noise floor expected">
+          Kp today {f ? cell(f.maxKp[0]!.toFixed(1), SW.kLevel(f.maxKp[0]!)) : '—'}
+          {b?.signalNoise ? <> · noise {cell(b.signalNoise, SW.noiseLevel(b.signalNoise))}</> : null}
+        </span>
+        <button className="btn" title="The 3-day forecast, VHF, the solar wind and more" onClick={() => set({ propOpen: true })}>
+          More…
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function Dialog() {
+  const set = useStore((s) => s.set);
+  const [solar, err] = useSolar();
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && set({ propOpen: false });
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
   }, [set]);
   const f = solar?.forecast ?? null;
   const b = solar?.bands ?? null;

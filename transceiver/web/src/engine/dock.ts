@@ -83,6 +83,7 @@ export const PANELS: PanelDef[] = [
   { id: 'tuning', title: 'Tuning', home: 'left' },
   { id: 'rxfilter', title: 'RX filters', home: 'left' },
   { id: 'skimmer', title: 'Skimmer', home: 'left' },
+  { id: 'prop', title: 'Propagation', home: 'left' },
   { id: 'rxtone', title: 'Receive EQ and AGC', home: 'left', startHidden: true },
   { id: 'key', title: 'Keying', home: 'right' },
   { id: 'drive', title: 'Drive', home: 'right' },

@@ -222,7 +222,8 @@ const DELIVERY_TEXT: Record<N.Delivery, string> = {
 
 function Categories() {
   const s = N.useNotify((x) => x.settings);
-  const seen = N.useNotify((x) => x.history.map((n) => n.category));
+  // (the history itself, mapped here: a selector making a new array each time renders for ever)
+  const seen = N.useNotify((x) => x.history).map((n) => n.category);
   const keys = [...new Set([...N.categories().map((c) => c.key), ...seen])];
   return (
     <table className="notif-cats">

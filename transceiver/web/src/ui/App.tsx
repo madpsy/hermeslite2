@@ -1,5 +1,5 @@
 import { serverClock } from './Clock';
-import { DockSide, edit as dockEdit, FloatLayer, PanelWindows, useDock, Workspace } from './Dock';
+import { DockSide, edit as dockEdit, FloatLayer, InPanel, PanelWindows, useDock, Workspace } from './Dock';
 import { InWindow } from './InWindow';
 import * as windows from '../engine/windows';
 import * as wide from '../engine/wide';
@@ -23,7 +23,7 @@ import * as SG from '../engine/sigmarks';
 import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import * as recctl from './recctl';
-import { PropagationDialog } from './Propagation';
+import { PropagationDialog, PropagationPanel } from './Propagation';
 import { NetBanner, NetsDialog } from './Nets';
 import { RotatorDialog } from './Rotator';
 import { So2rDialog } from './So2r';
@@ -1563,6 +1563,12 @@ export function App() {
       <div className="dock-top">{!phone && <DockSide side="top" />}</div>
       <Workspace docked={!phone}>
       {!phone && <DockSide side="left" />}
+      {/* (here, not with the receiver's panels: it needs no radio) */}
+      {!phone && (
+        <InPanel id="prop">
+          <PropagationPanel />
+        </InPanel>
+      )}
       <div className="centre">
       <AudioStart
         onStart={() => void ctlRef.current?.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`))}

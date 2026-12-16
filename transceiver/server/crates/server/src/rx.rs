@@ -671,6 +671,7 @@ fn radio_list(app: &App, user: &str) -> S {
                     max_reflected_w: r.tx.max_reflected_w,
                     swr_backoff: r.tx.swr_backoff,
                     swr_trip: r.tx.swr_trip,
+                    swr_grace_s: r.tx.swr_grace_s,
                     timeout_s: r.tx.timeout_s,
                     tune_timeout_s: r.tx.tune_timeout_s,
                     temp_warn_c: r.tx.temp_warn_c,
@@ -1296,6 +1297,7 @@ async fn run(
                             }
                             (t.max_power_w, t.max_reflected_w, t.swr_backoff, t.swr_trip) = (l.max_power_w, l.max_reflected_w, l.swr_backoff, l.swr_trip);
                             (t.timeout_s, t.tune_timeout_s) = (l.timeout_s, l.tune_timeout_s);
+                            t.swr_grace_s = l.swr_grace_s;
                             (t.temp_warn_c, t.temp_backoff_c, t.temp_trip_c, t.temp_resume_c) = (l.temp_warn_c, l.temp_backoff_c, l.temp_trip_c, l.temp_resume_c);
                         });
                         match r {
