@@ -1,9 +1,12 @@
-// Hardware controllers: MIDI on or off, a tuning knob added, and the bindings: touch a control, choose what it does.
+// Hardware controllers: this browser's (MIDI on or off, a tuning knob or an E-Coder added) and the server computer's
+// (taken for this page's radio), the E-Coder panel's settings, and the bindings: touch a control, choose what it does.
 
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import * as C from '../engine/controllers';
 import * as ctl from './ctlctl';
+import { EcoderSection } from './EcoderSection';
+import { TargetPicker } from './TargetPicker';
 
 export function ControllersDialog() {
   const open = useStore((s) => s.ctlOpen);
@@ -19,9 +22,8 @@ function Dialog() {
   const last = useStore((s) => s.ctlLast);
   const devices = useStore((s) => s.ctlDevices);
   const [err, setErr] = useState('');
-  const fits = last ? C.targetsFor(last.input.kind) : [];
-  const [pick, setPick] = useState(0);
-  useEffect(() => setPick(0), [last?.input.id, last?.input.kind]);
+  const server = useStore((s) => s.ctlServer);
+  const signedIn = useStore((s) => s.access) === 'full';
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && set({ ctlOpen: false });
     window.addEventListener('keydown', esc);
@@ -36,12 +38,13 @@ function Dialog() {
       <section className="picker ctls" role="dialog" aria-label="Controllers">
         <header>
           <h2>Controllers</h2>
-          <span className="dim">{devices.length ? devices.join(', ') : 'none connected'}</span>
+          <span className="dim">{devices.length ? devices.join(', ') : 'none in this browser'}</span>
           <button className="btn" aria-label="Close" onClick={() => set({ ctlOpen: false })}>
             ✕
           </button>
         </header>
         <div className="ctls-body">
+          <h3 className="ctls-h">This browser's devices</h3>
           <div className="spots-row">
             <button
               className={`btn ${c.midi ? 'on' : ''}`}
@@ -57,6 +60,42 @@ function Dialog() {
             </button>
             {err && <span className="spots-state closed">{err}</span>}
           </div>
+          <h3 className="ctls-h">The server computer's devices</h3>
+          {!server ? (
+            <p className="dim">Not told yet.</p>
+          ) : !server.available ? (
+            <p className="dim">The server doesn't look for controllers{server.error ? `: ${server.error}` : ' (started with --no-controllers)'}.</p>
+          ) : (
+            <>
+              {server.error && <p className="spots-state closed">{server.error}</p>}
+              {server.devices.length === 0 ? (
+                <p className="dim">None plugged into the server computer (E-Coder panels and MIDI controllers there are found within a few seconds).</p>
+              ) : (
+                <ul className="ctls-list" aria-label="The server computer's devices">
+                  {server.devices.map((d) => (
+                    <li key={d.id} className="ctls-row">
+                      <span className="ctls-name">
+                        <b>{d.name}</b> · {d.kind === 'ecoder' ? 'E-Coder' : 'MIDI'}
+                      </span>
+                      <span className="dim">{!d.radio ? 'serves no radio' : d.here ? (d.applying ? 'serves this radio: applied by this page' : 'serves this radio: applied by another of its pages (focused last)') : `serves ${d.radioName || d.radio}`}</span>
+                      {d.here ? (
+                        <button className="btn" disabled={!signedIn} title="It serves no radio, until a page takes it again" onClick={() => ctl.assign(d.id, false)}>
+                          Let go
+                        </button>
+                      ) : (
+                        <button className="btn" disabled={!signedIn || useStore.getState().bound === null} title={signedIn ? "It serves this page's radio (one radio at a time; the radio's page focused last applies it)" : 'Sign in to use the server computer’s controllers'} onClick={() => ctl.assign(d.id, true)}>
+                          Use with this radio
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="dim">A device there serves one radio at a time; the page of that radio focused last applies it with this window's bindings (MIDI) and settings (E-Coder). Its footswitch and paddle key in the server.</p>
+            </>
+          )}
+          <EcoderSection />
+          <h3 className="ctls-h">MIDI and tuning knob bindings</h3>
           <section className="ctls-learn" aria-live="polite">
             {!last ? (
               <p className="dim">Move or press a control to bind it (controls do nothing while this is open).</p>
@@ -67,19 +106,13 @@ function Dialog() {
                   {last.enc ? ` (${ENC_NAME[last.enc]})` : ''}
                   {boundTo ? ` · now: ${C.targetLabel(boundTo.target)}` : ''}
                 </span>
-                <select value={pick} onChange={(e) => setPick(Number(e.target.value))} aria-label="What it does">
-                  {fits.map((f, i) => (
-                    <option key={i} value={i}>
-                      {f.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  className="btn primary"
-                  onClick={() => ctl.setBindings(C.bind(c.bindings, { input: last.input.id, name: last.input.name, kind: last.input.kind, enc: last.enc, target: fits[pick]!.target }))}
-                >
-                  Bind
-                </button>
+                <TargetPicker
+                  kind={last.input.kind}
+                  label="Bind it to"
+                  value={boundTo?.target ?? null}
+                  none="Choose what it does…"
+                  onChange={(t) => t && ctl.setBindings(C.bind(c.bindings, { input: last.input.id, name: last.input.name, kind: last.input.kind, enc: last.enc, target: t }))}
+                />
               </div>
             )}
           </section>

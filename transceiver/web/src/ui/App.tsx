@@ -1089,6 +1089,12 @@ export function App() {
           case 'clusterLine':
             spotsctl.line(msg.value.source, msg.value.text);
             break;
+          case 'ctlDevices':
+            ctlctl.serverDevices(msg.value);
+            break;
+          case 'ctlInput':
+            ctlctl.serverInput(msg.value.device, msg.value.data);
+            break;
           case 'logVersion':
             LB.seen(Number(msg.value.version));
             break;
@@ -1344,6 +1350,16 @@ export function App() {
     ctlctl.setContext(actionCtx.current);
     return ctlctl.start();
   }, []);
+  // The server computer's controllers follow the page of their radio focused last: this one, when it's focused (and
+  // when it takes a radio or connects, while it has the focus).
+  const ctlBound = useStore((s) => s.bound);
+  const ctlUp = useStore((s) => s.connected);
+  useEffect(() => {
+    const focus = () => useStore.getState().connected && useStore.getState().send({ case: 'ctlFocus', value: {} } as never);
+    if (ctlUp && ctlBound !== null && document.hasFocus()) focus();
+    window.addEventListener('focus', focus);
+    return () => window.removeEventListener('focus', focus);
+  }, [ctlUp, ctlBound]);
 
   // Spots: the sources followed while the page runs; the cluster and RBN asked for again after a reconnect.
   useEffect(() => spotsctl.run(), []);

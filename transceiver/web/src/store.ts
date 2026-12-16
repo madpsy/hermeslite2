@@ -9,13 +9,14 @@ import * as panes from './engine/panes';
 import * as spots from './engine/spots';
 import * as devices from './engine/devices';
 import * as controllers from './engine/controllers';
+import * as ecoder from './engine/ecoder';
 import type { AudioOut } from './engine/audio';
 import type { DecoderSpec } from './engine/decoders/spec';
 import type { LatencyNow } from './engine/latency';
 import type { SttSpec } from './engine/transcribe/spec';
 import type { Mix } from './engine/mixer';
 import * as vol from './engine/volume';
-import type { AudioStreamState, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
@@ -146,6 +147,11 @@ export interface Store {
   ctlLast: { input: controllers.Input; enc?: controllers.Enc; at: number } | null;
   ctlDevices: string[];
   ctlOpen: boolean;
+  /** The E-Coder panel's settings (kept by engine/ecoder.ts); this browser's E-Coder, if one is open (its name). */
+  ecoder: ecoder.Settings;
+  ecoderHere: string | null;
+  /** The server computer's controllers (null until told). */
+  ctlServer: { devices: CtlDevice[]; available: boolean; error: string } | null;
   /** The station editor (call and locator) is open. */
   stationOpen: boolean;
   /** A recording running (since when, Unix ms; with the operator's transmissions), the recordings dialog open. */
@@ -239,6 +245,9 @@ export const useStore = create<Store>((set) => ({
   ctlLast: null,
   ctlDevices: [],
   ctlOpen: false,
+  ecoder: ecoder.load(),
+  ecoderHere: null,
+  ctlServer: null,
   stationOpen: false,
   recording: null,
   recOpen: false,

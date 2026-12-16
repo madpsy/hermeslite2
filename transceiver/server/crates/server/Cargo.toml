@@ -51,6 +51,10 @@ iana-time-zone = "0.1"
 rpassword = "7"
 # (--mdns: the server answers for NAME.local, on any OS, beside the computer's own responder)
 mdns-sd = { version = "0.23", default-features = false }
+# (hardware controllers plugged into the server computer: the E-Coder panel over HID, MIDI controllers; on Linux
+# hidraw found without libudev, MIDI through ALSA as the audio devices are)
+hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev", "windows-native"] }
+midir = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

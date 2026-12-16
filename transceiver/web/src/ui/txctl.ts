@@ -1,4 +1,7 @@
-// The transmitter's controls for other parts of the page (CAT): the Transmit panel registers them.
+// The transmitter's controls for other parts of the page (CAT, hardware controllers): the Transmit panel registers
+// them.
+
+import type { KeyerMode, Paddle } from '../engine/keyer';
 
 export interface TxCtl {
   /** Let go of everything that keys ('all'), or of the test tones and the rehearsal ('tests'): the window their
@@ -34,6 +37,15 @@ export interface TxCtl {
   /** The set CW speed, WPM, and setting it. */
   cwWpm(): number;
   setCwWpm(wpm: number): void;
+  /** The drive's digital level, dB (−40..0), as its control sets it. */
+  setDriveDb(db: number): void;
+  /** A controller's paddle contact (swapped already) down or up, keyed by a keyer of its own in `mode`, at the set
+   * speed and weight: the same edges, sidetone and refusals as the page's paddles. */
+  paddle(p: Paddle, down: boolean, mode: KeyerMode): void;
+  /** That keyer let go (both contacts up, anything queued dropped). */
+  paddleStop(): void;
+  /** What the transmitter is doing, for a controller's lights. */
+  lights(): { vox: boolean; cw: boolean; tuning: boolean; amp: boolean; fault: boolean };
 }
 
 let ctl: TxCtl | null = null;

@@ -30,7 +30,8 @@ import { TxSocket } from '../wire/txsocket';
 import { micDeclined, Mic, type MicCodec } from '../engine/mic';
 import * as hostaudio from '../engine/hostaudio';
 import { Sidetone } from '../engine/sidetone';
-import { Keyer, loadSettings as loadKeyer, saveSettings as saveKeyer, type KeyerSettings, type Paddle } from '../engine/keyer';
+import { Keyer, loadSettings as loadKeyer, saveSettings as saveKeyer, type KeyerMode, type KeyerSettings, type Paddle } from '../engine/keyer';
+import * as ctltargets from './ctltargets';
 import { MonitorOut, txHeard, txTap } from '../engine/monitor';
 import { PureSignalPanel } from './PureSignal';
 import { VoxPanel } from './Vox';
@@ -65,7 +66,7 @@ const strip = (m: TxSettings): Partial<TxSettings> =>
 import { fromWire, toWire } from './eqwire';
 import { AmpPanel } from './AmpPanel';
 import type { AmpAction } from '../wire/gen/control_pb';
-import { DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
+import { AmpState, DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
   [TxProfile.PROFILE_FULL, 'Full', 'Wide and natural: 50 Hz – 4 kHz with its bottom end, light processing'],
@@ -466,6 +467,12 @@ function TransmitPanelInner() {
     wpm: 20,
     setWpm: () => {},
   });
+  // (a controller's handles, the latest through a ref)
+  const ctlLive = useRef<{ setDrive: (p: { driveDb: number }) => void; paddle: (p: Paddle, down: boolean, mode: KeyerMode) => void; lights: () => ReturnType<txctl.TxCtl['lights']> }>({
+    setDrive: () => {},
+    paddle: () => {},
+    lights: () => ({ vox: false, cw: false, tuning: false, amp: false, fault: false }),
+  });
   const live = useRef({ data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy });
   live.current = { data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy };
   useEffect(() => {
@@ -521,6 +528,10 @@ function TransmitPanelInner() {
       cwOn: () => (liveCw.current.cw ? liveCw.current.txId : null),
       cwWpm: () => liveCw.current.wpm,
       setCwWpm: (w) => liveCw.current.setWpm(w),
+      setDriveDb: (db) => ctlLive.current.setDrive({ driveDb: db }),
+      paddle: (p, down, mode) => ctlLive.current.paddle(p, down, mode),
+      paddleStop: () => ctlKeyer.current?.stop(),
+      lights: () => ctlLive.current.lights(),
     });
     return () => txctl.register(null);
   }, []);
@@ -587,6 +598,8 @@ function TransmitPanelInner() {
       onHistory: (p, req) => txlog.receivedPage(p, req),
       onSweepPlan: swr.receivedPlan,
       onSweep: swr.receivedState,
+      // (the footswitch of a controller on the server computer, in a voice mode: as a control's PTT here)
+      onCtlPtt: (on) => ctltargets.button({ t: 'ptt' }, on, 'server:foot'),
       onStatus: (s, req) => {
         datatx.setEncoders(s.encoders);
         // (the restore's reply: from here on, what the server reports is what's kept)
@@ -610,7 +623,10 @@ function TransmitPanelInner() {
         datatx.attach(c ? (m) => sock.send(m as never) : null);
         txlog.attach(c ? (m) => sock.send(m as never) : null);
         swr.attach(c ? (m) => sock.send(m as never) : null);
-        if (!c) dropRef.current();
+        if (!c) {
+          dropRef.current();
+          ctltargets.pttUp('server:foot');
+        }
         lastFam.current = ''; // (a new connection starts from the server's defaults: send everything again)
         sentKey.current = 'off';
       },
@@ -1028,6 +1044,18 @@ function TransmitPanelInner() {
   if (!keyer.current) keyer.current = new Keyer((d, at) => edgeFn.current(d, at), { setTimeout: (f, ms) => ticker.after(ms, f), clearTimeout: (h) => (h as () => void)() });
   keyer.current.settings = keyerSet;
   keyer.current.wpm = settings?.cw?.wpm ?? 20;
+  // A controller's paddle (the E-Coder's): a keyer of its own, in the controller's mode, at this one's speed and
+  // weight; the same edges and sidetone.
+  const ctlKeyer = useRef<Keyer>(null as never);
+  if (!ctlKeyer.current) ctlKeyer.current = new Keyer((d, at) => edgeFn.current(d, at), { setTimeout: (f, ms) => ticker.after(ms, f), clearTimeout: (h) => (h as () => void)() });
+  ctlKeyer.current.wpm = settings?.cw?.wpm ?? 20;
+  const ctlPaddle = (p: Paddle, down: boolean, mode: KeyerMode) => {
+    const k = ctlKeyer.current;
+    if (down && (!cw || !can || !!refused)) return;
+    if (k.settings.mode !== mode) k.stop();
+    k.settings = { ...keyerSet, mode, reverse: false };
+    k.paddle(p, down);
+  };
   function paddle(p: Paddle, down: boolean) {
     if (down && (!cw || !can || !!refused)) return;
     setPaddles((s) => (s[p] === down ? s : { ...s, [p]: down }));
@@ -1043,6 +1071,7 @@ function TransmitPanelInner() {
   useEffect(() => {
     if (!cw || !can || refused) {
       keyer.current.stop();
+      ctlKeyer.current.stop();
       setPaddles({ dit: false, dah: false });
       // (the straight key too: its sidetone off, and the next press keys again)
       if (cwDownRef.current) edgeFn.current(false, performance.now());
@@ -1630,6 +1659,20 @@ function TransmitPanelInner() {
     send(p);
     const d = bandsNow();
     if (bandNow && d.perBand) putBands(DB.remember(d, bandNow, { ...driveNow, ...p }));
+  };
+  ctlLive.current = {
+    setDrive,
+    paddle: ctlPaddle,
+    lights: () => {
+      const a = status?.amp?.state;
+      return {
+        vox: vox.on,
+        cw: cw && (cwDown || !!status?.keyed),
+        tuning: tune || atuBusy,
+        amp: a === AmpState.AMP_OPERATE || a === AmpState.AMP_TRANSMITTING,
+        fault: (status?.faults.length ?? 0) > 0 || !!status?.amp?.fault,
+      };
+    },
   };
   // The TX profile (presets and saved ones), and the drive (its level and the PA): panels of their own when docked.
   const putOn = (n: TP.Named) => {

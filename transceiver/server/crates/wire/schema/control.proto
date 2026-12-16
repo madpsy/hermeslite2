@@ -80,6 +80,13 @@ message ClientMessage {
     AmpCommand amp_command = 135;
     // A line for a DX cluster or RBN this session follows (a command, or a spot posted): signed-in sessions only.
     ClusterCommand cluster_command = 136;
+    // Hardware controllers plugged into the server computer (/ws/rx): one taken for this page's radio or let go;
+    // this page focused (it applies its radio's devices); an E-Coder's LEDs; how the server keys from the footswitch
+    // and the paddle.
+    CtlAssign ctl_assign = 137;
+    CtlFocus ctl_focus = 138;
+    CtlLeds ctl_leds = 139;
+    CtlKeyer ctl_keyer = 140;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -127,6 +134,11 @@ message ServerMessage {
     SweepPlan sweep_plan = 133;
     // A line a DX cluster or RBN sent (its console), or a command sent to it ("> " before it).
     ClusterLine cluster_line = 134;
+    // The server computer's controllers (/ws/rx): the list, as it changes; a control moved, for the page applying
+    // the device. The footswitch's PTT for a voice mode (/ws/tx): the page keys as its own PTT would.
+    CtlDevices ctl_devices = 135;
+    CtlInput ctl_input = 136;
+    CtlPtt ctl_ptt = 137;
     PsState ps_state = 200;
   }
 }
@@ -1755,3 +1767,36 @@ message ClusterLine {
   string source = 1;
   string text = 2;
 }
+
+// Hardware controllers plugged into the server computer: E-Coder panels (HID) and MIDI controllers. A device serves
+// one radio at a time (the radio of the page that took it, kept), and the page of that radio's session focused last
+// applies it: its controls come to that page (CtlInput) as they would from the page's own WebHID or Web MIDI, its
+// bindings apply them. The footswitch and the paddle key in the server (the engine's CW keying, the transmitter's
+// lease and guards): never automatically again after a release.
+message CtlDevice {
+  string id = 1;                         // "ecoder:<serial or path>", "midi:<port name>"
+  string kind = 2;                       // "ecoder", "midi"
+  string name = 3;
+  string radio = 4;                      // the MAC of the radio it serves ("" none)
+  string radio_name = 5;
+  bool here = 6;                         // it serves this page's radio
+  bool applying = 7;                     // this page applies it
+}
+message CtlDevices {
+  repeated CtlDevice devices = 1;
+  bool available = 2;                    // the server looks for controllers (off: started with --no-controllers)
+  string error = 3;                      // why it can't (HID or MIDI unavailable on the server computer)
+}
+// A control moved: an E-Coder's input report (17 bytes; the footswitch's and paddle's bits cleared where the server
+// keys from them), or a MIDI message (note, control change, pitch bend).
+message CtlInput { string device = 1; bytes data = 2; }
+// Take a device for this page's radio (on), or let it go (off). Signed-in pages only.
+message CtlAssign { string device = 1; bool on = 2; }
+message CtlFocus {}
+// An E-Coder's output byte (its LEDs and backlight), from the page applying it.
+message CtlLeds { string device = 1; uint32 bits = 2; }
+// How the server keys for this page's E-Coders: the footswitch (0: the page's binding, sent on as input; 1: PTT
+// held; 2: PTT toggled), the paddle ("iambicA", "iambicB", "straight": the dot contact the key), swapped, the CW
+// speed (WPM) and weight (25..75).
+message CtlKeyer { uint32 foot = 1; string paddle = 2; bool swap = 3; float wpm = 4; uint32 weight = 5; }
+message CtlPtt { bool on = 1; }

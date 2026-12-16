@@ -84,6 +84,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
       expect(C.load()).toEqual(s);
     },
   },
+  'engine/ecoder.ts': { test: 'engine/ecoder.test.ts', calls: ['E.save(', 'E.load('] },
   'engine/cwmem.ts': {
     roundTrip: async () => {
       const M = await import('./engine/cwmem');
@@ -491,7 +492,11 @@ describe('every setting is remembered', () => {
     'BandPlan.tsx:draft': 'runtime: the editor’s unsaved edits (saved by bandplan)',
     'BandPlan.tsx:error': 'runtime: a message',
     'Controllers.tsx:err': 'runtime: a message',
-    'Controllers.tsx:pick': 'runtime: learning a control',
+    'TargetPicker.tsx:open': 'runtime: the list open',
+    'TargetPicker.tsx:q': 'runtime: what is being looked for',
+    'EcoderSection.tsx:sel': 'runtime: the part of the drawing picked',
+    'EcoderSection.tsx:err': 'runtime: a message',
+    'EcoderPanel.tsx:': 'runtime: a redraw when the last move’s figure goes',
     'CwMemories.tsx:': 'runtime: a tick a second, to show the report heard',
     'CwMemories.tsx:rec': 'runtime: the memory whose key is being set',
     'CwMemories.tsx:editing': 'runtime: the editor open',
@@ -788,6 +793,9 @@ describe('every setting is remembered', () => {
       ctlLast: 'runtime',
       ctlDevices: 'runtime',
       ctlOpen: 'runtime',
+      ecoder: 'kept by ecoder',
+      ecoderHere: 'runtime: the E-Coder open in this browser',
+      ctlServer: "runtime: the server's list",
       stationOpen: 'runtime',
       recording: 'runtime',
       recOpen: 'runtime',

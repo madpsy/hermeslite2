@@ -27,8 +27,18 @@ export type Target =
   | { t: 'volume' }
   | { t: 'filter' }
   | { t: 'band' }
+  /** A knob's other continuous targets (the catalogue's KNOBS). */
+  | { t: 'knob'; id: KnobId }
   | { t: 'ptt' }
+  /** PTT pressed on, pressed again off (never in CW: the key is held only while pressed). */
+  | { t: 'pttToggle' }
+  /** The tune carrier on or off. */
+  | { t: 'tune' }
+  /** The selected receiver's dial locked or unlocked. */
+  | { t: 'lock' }
   | { t: 'action'; id: ActionId };
+
+export type KnobId = 'step' | 'rit' | 'afgain' | 'squelch' | 'nr' | 'rfgain' | 'cwspeed' | 'drive';
 
 export interface Binding {
   input: string;
@@ -41,29 +51,98 @@ export interface Binding {
   target: Target;
 }
 
-/** What each kind of control can do. */
-export function targetsFor(kind: Kind): { target: Target; label: string }[] {
-  if (kind === 'knob')
-    return [
-      { target: { t: 'vfo' }, label: 'Tune (the selected receiver, a step a detent)' },
-      { target: { t: 'volume' }, label: 'Volume' },
-      { target: { t: 'filter' }, label: 'Filter width' },
-      { target: { t: 'band' }, label: 'Band' },
-    ];
-  if (kind === 'fader')
-    return [
-      { target: { t: 'volume' }, label: 'Volume' },
-      { target: { t: 'shuttle' }, label: 'Shuttle (tune on, faster further from the middle)' },
-    ];
-  return [{ target: { t: 'ptt' }, label: 'PTT (hold; CW: the key)' }, ...ACTIONS.filter((a) => a.id !== 'help').map((a) => ({ target: { t: 'action', id: a.id } as Target, label: a.label }))];
+// ---------------------------------------------------------------------------------------------------------------
+// The catalogue: everything a control can be bound to, for MIDI, the HID knobs and the E-Coder alike. An entry is
+// its target, its label and its category (the picker groups and searches by them). Continuous targets (a knob's
+// turn, a fader's place) are carried out by ui/ctltargets.ts knob()/fader(), momentary and toggle ones (a button)
+// by its button(); a new entry goes here and its case there (ctltargets.test.ts checks every entry has one).
+
+export interface Entry {
+  target: Target;
+  label: string;
+  category: string;
 }
+
+const KNOBS: Entry[] = [
+  { target: { t: 'vfo' }, label: 'Tune (the selected receiver, a step a detent)', category: 'Tuning' },
+  { target: { t: 'knob', id: 'step' }, label: 'Tuning step size', category: 'Tuning' },
+  { target: { t: 'band' }, label: 'Band', category: 'Tuning' },
+  { target: { t: 'knob', id: 'rit' }, label: 'RIT offset (10 Hz a detent; turns RIT on)', category: 'Tuning' },
+  { target: { t: 'volume' }, label: 'Volume', category: 'Audio' },
+  { target: { t: 'knob', id: 'afgain' }, label: "The selected receiver's level (AF gain)", category: 'Audio' },
+  { target: { t: 'filter' }, label: 'Filter width', category: 'Receiver' },
+  { target: { t: 'knob', id: 'squelch' }, label: 'Squelch threshold (1 dB a detent)', category: 'Receiver' },
+  { target: { t: 'knob', id: 'nr' }, label: 'Noise reduction strength', category: 'Receiver' },
+  { target: { t: 'knob', id: 'rfgain' }, label: 'RF gain (1 dB a detent; manual)', category: 'Receiver' },
+  { target: { t: 'knob', id: 'cwspeed' }, label: 'CW speed (1 WPM a detent)', category: 'Transmit' },
+  { target: { t: 'knob', id: 'drive' }, label: 'Drive level (0.5 dB a detent)', category: 'Transmit' },
+];
+
+const FADERS: Entry[] = [
+  { target: { t: 'volume' }, label: 'Volume', category: 'Audio' },
+  { target: { t: 'shuttle' }, label: 'Shuttle (tune on, faster further from the middle)', category: 'Tuning' },
+];
+
+const BUTTONS: Entry[] = [
+  { target: { t: 'ptt' }, label: 'PTT (hold; CW: the key)', category: 'Transmit' },
+  { target: { t: 'pttToggle' }, label: 'PTT on/off (press to talk, press again to stop; not CW)', category: 'Transmit' },
+  { target: { t: 'tune' }, label: 'Tune carrier on/off', category: 'Transmit' },
+  { target: { t: 'lock' }, label: "Lock the selected receiver's dial on/off", category: 'Tuning' },
+];
+
+/** What each kind of control can do, in catalogue order. */
+export function targetsFor(kind: Kind): Entry[] {
+  if (kind === 'knob') return KNOBS;
+  if (kind === 'fader') return FADERS;
+  return [...BUTTONS, ...ACTIONS.filter((a) => a.id !== 'help').map((a) => ({ target: { t: 'action', id: a.id } as Target, label: a.label, category: a.group }))];
+}
+
+/** A target's one-word key (for lists and comparing). */
+export const targetKey = (t: Target): string => (t.t === 'action' ? `action:${t.id}` : t.t === 'knob' ? `knob:${t.id}` : t.t);
 
 export function targetLabel(t: Target): string {
-  if (t.t === 'action') return ACTIONS.find((a) => a.id === t.id)?.label ?? t.id;
-  return { vfo: 'Tune', shuttle: 'Shuttle', volume: 'Volume', filter: 'Filter width', band: 'Band', ptt: 'PTT' }[t.t];
+  const k = targetKey(t);
+  for (const kind of ['knob', 'fader', 'button'] as Kind[]) {
+    const e = targetsFor(kind).find((x) => targetKey(x.target) === k);
+    if (e) return e.label.replace(/ \(.*\)$/, '');
+  }
+  return t.t === 'action' ? t.id : t.t;
 }
 
-export const sameTarget = (a: Target, b: Target) => a.t === b.t && (a.t !== 'action' || (b as { id: ActionId }).id === a.id);
+/** A short name for a keycap: "Band ↑", "Split". */
+export function shortLabel(t: Target | null): string {
+  if (!t) return '';
+  const short: Record<string, string> = {
+    ptt: 'PTT', pttToggle: 'PTT ⇅', tune: 'TUNE', lock: 'LOCK', 'action:band.up': 'BAND ↑', 'action:band.down': 'BAND ↓', 'action:mode.next': 'MODE ↑',
+    'action:mode.prev': 'MODE ↓', 'action:filter.wider': 'FILT ↑', 'action:filter.narrower': 'FILT ↓', 'action:anf': 'ANF', 'action:nb': 'NB',
+    'action:nr': 'NR', 'action:rit.toggle': 'RIT', 'action:rit.clear': 'RIT 0', 'action:split': 'SPLIT', 'action:vfo.swap': 'A/B',
+    'action:vfo.copy': 'A→B', 'action:vfo.new': 'VFO B', 'action:mute': 'MUTE', 'action:step.up': 'STEP ↑', 'action:step.down': 'STEP ↓',
+    'action:tune.up': 'UP', 'action:tune.down': 'DOWN', 'action:agc.next': 'AGC', 'action:sql': 'SQL', 'action:cw.zero': 'ZERO',
+    'action:notch.carrier': 'NOTCH', 'action:vfo.track': 'TRACK', 'action:stereo': 'STEREO',
+  };
+  const k = targetKey(t);
+  if (short[k]) return short[k]!;
+  if (t.t === 'action' && t.id.startsWith('rx.')) return `RX ${String.fromCharCode(64 + Number(t.id.slice(3)))}`;
+  return targetLabel(t).split(' ').slice(0, 2).join(' ').toUpperCase();
+}
+
+export const sameTarget = (a: Target, b: Target) => targetKey(a) === targetKey(b);
+
+/** Whether `t` is in the catalogue for `kind` (a saved binding still means something). */
+export function validTarget(t: unknown, kind: Kind): t is Target {
+  if (!t || typeof t !== 'object' || typeof (t as Target).t !== 'string') return false;
+  return targetsFor(kind).some((e) => sameTarget(e.target, t as Target));
+}
+
+/** Entries matching what's typed (label or category, every word), for the picker. */
+export function search(list: Entry[], q: string): Entry[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return list;
+  return list.filter((e) => {
+    const s = `${e.label} ${e.category}`.toLowerCase();
+    return words.every((w) => s.includes(w));
+  });
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // MIDI

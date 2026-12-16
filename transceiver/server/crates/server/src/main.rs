@@ -3,6 +3,7 @@
 //! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
 
 mod cat;
+mod ctldev;
 mod logbook;
 mod firmware;
 mod scp;
@@ -136,6 +137,10 @@ struct Args {
     /// radio while it's switched on (transmitting only while a browser serves it). 127.0.0.1:1024 keeps it local.
     #[arg(long, default_value = "0.0.0.0:1024")]
     hpsdr: String,
+    /// Don't look for hardware controllers plugged into this computer (E-Coder panels, MIDI controllers): by
+    /// default they're found as they're plugged in, and a page takes one for its radio in its Controllers window.
+    #[arg(long)]
+    no_controllers: bool,
 }
 
 /// A base port (the first radio's), if `spec` is an address (not "off").
@@ -153,6 +158,8 @@ pub struct App {
     pub access: access::Access,
     /// Each radio's CAT and TCI.
     pub links: Arc<links::Links>,
+    /// Hardware controllers plugged into this computer.
+    pub ctldevs: Arc<ctldev::CtlDevs>,
     /// The HPSDR server (one radio at a time).
     pub hpsdr: Arc<hpsdr::Hpsdr>,
     pub psk: spots::Psk,
@@ -324,7 +331,11 @@ async fn main() -> anyhow_free::Result {
             }
         });
     }
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
+    let ctldevs = ctldev::CtlDevs::new(Some(station.db().clone()), !args.no_controllers);
+    if !args.no_controllers {
+        ctldev::io::start(ctldevs.clone(), stopping.clone());
+    }
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed

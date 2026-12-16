@@ -1213,15 +1213,18 @@ async fn run(
 ) -> Result<(), axum::Error> {
     // A program's own audio (TCI) for this transmitter, while this user's browser serves CAT.
     let (tci_tx, mut tci_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
+    // The footswitch and paddle of this user's controllers on the server computer (ctldev).
+    let (dev_tx, mut dev_rx) = tokio::sync::mpsc::unbounded_channel::<crate::ctldev::DevKey>();
     let mut routed: Option<String> = None;
     // (blocked: at once, whatever it was doing, so a transmission ends now)
     let r = tokio::select! {
         biased;
         _ = here.blocked() => Ok(()),
-        r = run_inner(ws, app, client, bound, ps, data, sweeps, &tci_tx, &mut tci_rx, &mut routed) => r,
+        r = run_inner(ws, app, client, bound, ps, data, sweeps, &tci_tx, &mut tci_rx, &mut routed, (&dev_tx, &mut dev_rx)) => r,
     };
     if let Some(u) = routed {
         app.links.tx_audio_unroute(&u, &tci_tx);
+        app.ctldevs.unroute(&u, &dev_tx);
     }
     r
 }
@@ -1238,6 +1241,7 @@ async fn run_inner(
     tci_tx: &tokio::sync::mpsc::UnboundedSender<Vec<f32>>,
     tci_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<f32>>,
     routed: &mut Option<String>,
+    (dev_tx, dev_rx): (&tokio::sync::mpsc::UnboundedSender<crate::ctldev::DevKey>, &mut tokio::sync::mpsc::UnboundedReceiver<crate::ctldev::DevKey>),
 ) -> Result<(), axum::Error> {
     let mut stopping = app.stopping.clone();
     let mut events = app.station.subscribe();
@@ -1315,6 +1319,7 @@ async fn run_inner(
                             s.set_to_tx(to_tx(bound));
                         }
                         app.links.tx_audio_route(&u, tci_tx.clone());
+                        app.ctldevs.route(&u, dev_tx.clone());
                         *routed = Some(u.clone());
                         overs = None;
                         if let Some(b) = bound.as_ref() {
@@ -1598,6 +1603,24 @@ async fn run_inner(
                     let _ = b.engine.tx.cmd.send(TxCmd::Audio(a));
                 }
             }
+            Some(k) = dev_rx.recv() => {
+                // A controller's footswitch or paddle on the server computer: the key as the page's own (the radio's
+                // guards in the engine); a voice mode's PTT to the page, whose microphone and PTT rules it is.
+                let Some(b) = bound.as_ref() else { continue };
+                match k {
+                    crate::ctldev::DevKey::Cw { down, at_ms } => {
+                        if !down || (spec.cw && b.can_transmit) {
+                            let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down, client_ms: at_ms });
+                        }
+                    }
+                    crate::ctldev::DevKey::Ptt { on, toggle } if spec.cw => {
+                        if !toggle && (!on || b.can_transmit) {
+                            let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down: on, client_ms: app.ctldevs.now_ms() });
+                        }
+                    }
+                    crate::ctldev::DevKey::Ptt { on, .. } => ws.send(msg(0, S::CtlPtt(pb::CtlPtt { on }))).await?,
+                }
+            }
             _ = tick.tick() => {
                 // (the server computer's microphone: to this connection's radio as it is now, and what it sent heard on
                 // the meter as the page's microphone's is)
@@ -1633,7 +1656,7 @@ async fn run_inner(
                 }
                 // A program holds PTT through CAT, which this user's browser serves: its connection renews the lease.
                 if let (Some(b), Some(u)) = (bound.as_ref(), user.as_deref())
-                    && app.links.renews_for(u)
+                    && (app.links.renews_for(u) || app.ctldevs.renews_for(u))
                 {
                     let _ = b.engine.tx.cmd.send(TxCmd::Renew);
                 }

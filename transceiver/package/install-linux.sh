@@ -34,6 +34,7 @@ start=1
 uninstall=0
 unit=/etc/systemd/system/$NAME.service
 envfile=/etc/default/$NAME
+udevrule=/etc/udev/rules.d/70-$NAME-controllers.rules
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'hl2trx install: %s\n' "$*" >&2; exit 1; }
@@ -60,6 +61,10 @@ if [ "$uninstall" = 1 ]; then
     systemctl disable --now "$NAME" 2>/dev/null || true
     rm -f "$unit"
     systemctl daemon-reload
+    if [ -f "$udevrule" ]; then
+        rm -f "$udevrule"
+        command -v udevadm >/dev/null 2>&1 && udevadm control --reload 2>/dev/null || true
+    fi
     rm -f "$bin" "$bin.prev" "$bin.new"
     rmdir "$prefix" 2>/dev/null || true
     say "hl2trx uninstalled. Kept: the data in $data, the options in $envfile, and the user $user."
@@ -148,6 +153,20 @@ groups=""
 for g in dialout audio; do getent group "$g" >/dev/null && groups="$groups $g"; done
 getent group dialout >/dev/null || { getent group uucp >/dev/null && groups="$groups uucp"; }
 groups=${groups# }
+
+# Controllers plugged into this computer: the E-Coder panel (USB HID 1fc9:0003) read by the service's user through
+# /dev/hidraw*, which is root's alone otherwise: a udev rule gives its group the panel's device (written only when it
+# differs, then applied to a panel plugged in now). MIDI controllers need only the audio group (above).
+rule="# hl2trx: the Expert Electronics E-Coder panel, for the service's user (install-linux.sh writes this)
+SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1fc9\", ATTRS{idProduct}==\"0003\", MODE=\"0660\", GROUP=\"$group\""
+if [ "$(cat "$udevrule" 2>/dev/null || true)" != "$rule" ]; then
+    printf '%s\n' "$rule" > "$udevrule"
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload 2>/dev/null || true
+        udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
+    fi
+    say "Added $udevrule: an E-Coder panel plugged in here is readable by $user (group $group)."
+fi
 
 # A login user's own sound server (PipeWire, PulseAudio): a desktop's sound devices are its, and a program reaches
 # them through it, by the user's runtime folder. So for a login user (not the service's own), the service is given

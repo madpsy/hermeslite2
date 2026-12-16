@@ -1,15 +1,18 @@
 // The page's side of hardware controllers: Web MIDI and WebHID opened, each control's moves read, and carried out as
-// its binding says (the same changes the controls and keys make). The last control touched is kept for binding it.
+// its binding says (the catalogue's handlers, ui/ctltargets.ts: the same changes the controls and keys make). The
+// last control touched is kept for binding it. Controllers plugged into the server computer come here too: their
+// moves as the server forwards them (CtlInput), bound and carried out the same way. The E-Coder: ui/ecoderctl.ts.
 
 import { useStore } from '../store';
 import * as C from '../engine/controllers';
-import { run, type ActionContext } from './actions';
-import * as tune from './tunectl';
+import type { ActionContext } from './actions';
+import * as ctltargets from './ctltargets';
+import * as ecoderctl from './ecoderctl';
+import { HID_FILTER as ECODER_FILTER } from '../engine/ecoder';
 
-let ctx: ActionContext | null = null;
 /** The keyboard's action context (the band buttons' stacking), for bands from a controller. */
 export function setContext(c: ActionContext): void {
-  ctx = c;
+  ctltargets.setContext(c);
 }
 
 export function setBindings(bindings: C.Binding[]): void {
@@ -45,79 +48,52 @@ export interface Touched {
   at: number;
 }
 
-// The shuttle: tunes on while it's turned.
-let shuttle = { rate: 0, timer: 0 };
-function setShuttle(rate: number): void {
-  shuttle.rate = rate;
-  if (rate && !shuttle.timer)
-    shuttle.timer = window.setInterval(() => {
-      const sel = useStore.getState().selectedRx;
-      if (!shuttle.rate) {
-        window.clearInterval(shuttle.timer);
-        shuttle = { rate: 0, timer: 0 };
-      } else if (sel !== null) tune.tuneSteps(sel, shuttle.rate);
-    }, 100);
-}
-
 /** One control's move: noted for binding, then done as bound. */
 export function handle(e: C.Event): void {
   const st = useStore.getState();
   const b = st.ctl.bindings.find((x) => x.input === e.id);
   const k = kindOf(e.id);
   useStore.setState({ ctlLast: { input: { id: e.id, name: e.name, kind: k?.kind ?? e.kind }, enc: k?.enc, at: Date.now() } });
-  // (a PTT input's release always goes through, whatever else is going on: nothing may stay keyed)
-  if (b?.target.t === 'ptt' && e.kind === 'button' && !e.down) {
-    pttUp(e.id);
+  // (a button's release always goes through, whatever else is going on: nothing may stay keyed)
+  if (b && e.kind === 'button' && !e.down) {
+    ctltargets.button(b.target, false, e.id);
     return;
   }
   // (while binding, the dialog is open: a control does nothing but show itself)
   if (!b || st.ctlOpen || st.bound === null) return;
-  const sign = b.invert ? -1 : 1;
-  const sel = st.selectedRx;
-  if (e.kind === 'knob') {
-    const d = e.delta * sign;
-    switch (b.target.t) {
-      case 'vfo':
-        if (sel !== null) tune.tuneSteps(sel, d);
-        break;
-      case 'volume':
-        st.set({ volume: Math.max(0, Math.min(1, st.volume + d * 0.02)) });
-        break;
-      case 'filter':
-        for (let i = 0; i < Math.min(5, Math.abs(d)); i++) run(d > 0 ? 'filter.wider' : 'filter.narrower', ctx!);
-        break;
-      case 'band':
-        ctx?.band(Math.sign(d));
-        break;
-    }
-  } else if (e.kind === 'fader') {
-    const v = b.invert ? 1 - e.value : e.value;
-    if (b.target.t === 'volume') st.set({ volume: v });
-    else if (b.target.t === 'shuttle') setShuttle(C.shuttleRate(v));
-  } else {
-    if (b.target.t === 'ptt') {
-      // (the space bar's PTT: the same rules, CW's key included)
-      if (e.down && !pttDown.has(e.id)) {
-        pttDown.add(e.id);
-        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ' }));
-      }
-    } else if (b.target.t === 'action' && e.down && ctx) {
-      run(b.target.id, ctx);
-    }
+  if (e.kind === 'knob') ctltargets.knob(b.target, b.invert ? -e.delta : e.delta);
+  else if (e.kind === 'fader') ctltargets.fader(b.target, b.invert ? 1 - e.value : e.value);
+  else ctltargets.button(b.target, true, e.id);
+}
+
+/** A device went (unplugged, closed): whatever PTT it held is let go. */
+export function releaseAll(): void {
+  ctltargets.releaseAll();
+}
+
+/** A control of a device on the server computer, forwarded to this page (it applies that device). */
+export function serverInput(device: string, data: Uint8Array): void {
+  const d = useStore.getState().ctlServer?.devices.find((x) => x.id === device);
+  if (!d) return;
+  if (d.kind === 'ecoder') ecoderctl.serverReport(device, data);
+  else if (d.kind === 'midi') {
+    const e = C.fromMidi(data, d.name, kindOf);
+    if (e) handle(e);
   }
 }
 
-/** PTT inputs held down now: released by their own button-up, or all at once when a device goes. */
-const pttDown = new Set<string>();
-function pttUp(id: string): void {
-  if (!pttDown.delete(id)) return;
-  if (pttDown.size === 0) window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }));
+/** The server's list of its controllers. */
+export function serverDevices(v: { devices: { id: string; kind: string; name: string; radio: string; radioName: string; here: boolean; applying: boolean }[]; available: boolean; error: string }): void {
+  const was = useStore.getState().ctlServer;
+  // (a MIDI device this page applied, gone or applied elsewhere: what it held is let go)
+  if (was?.devices.some((d) => d.applying && d.kind === 'midi' && !v.devices.some((x) => x.id === d.id && x.applying))) releaseAll();
+  useStore.setState({ ctlServer: { devices: v.devices as never, available: v.available, error: v.error } });
+  ecoderctl.serverDevices(v.devices);
 }
-/** A device went (unplugged, closed): whatever PTT it held is let go. */
-export function releaseAll(): void {
-  if (pttDown.size === 0) return;
-  pttDown.clear();
-  window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }));
+
+/** Take a device of the server's for this page's radio, or let it go. */
+export function assign(device: string, on: boolean): void {
+  useStore.getState().send({ case: 'ctlAssign', value: { device, on } } as never);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -180,16 +156,9 @@ export async function setMidi(on: boolean): Promise<string | null> {
 // ---------------------------------------------------------------------------------------------------------------
 // HID (WebHID: Chrome and Edge; its types, as far as used here)
 
-interface HIDDevice {
-  opened: boolean;
-  vendorId: number;
-  productId: number;
-  productName: string;
-  open(): Promise<void>;
-  oninputreport: ((e: { data: DataView }) => void) | null;
-}
+type HIDDevice = ecoderctl.HidDev;
 interface HID {
-  requestDevice(o: { filters: { vendorId: number; productId?: number }[] }): Promise<HIDDevice[]>;
+  requestDevice(o: { filters: { vendorId: number; productId?: number; usagePage?: number }[] }): Promise<HIDDevice[]>;
   getDevices(): Promise<HIDDevice[]>;
   onconnect: ((e: { device: HIDDevice }) => void) | null;
   ondisconnect: ((e: { device: HIDDevice }) => void) | null;
@@ -204,6 +173,12 @@ export function hidSupported(): boolean {
 
 async function openHid(d: HIDDevice): Promise<void> {
   if (hids.includes(d)) return;
+  if (ecoderctl.isEcoder(d)) {
+    await ecoderctl.attach(d);
+    hids.push(d);
+    listDevices();
+    return;
+  }
   if (!d.opened) await d.open();
   const s: C.HidState = {};
   d.oninputreport = (r) => {
@@ -229,6 +204,18 @@ export async function addHid(): Promise<string | null> {
   }
 }
 
+/** Ask for an E-Coder panel (the browser's chooser: needs a click). */
+export async function addEcoder(): Promise<string | null> {
+  if (!hidSupported()) return 'This browser has no WebHID (Chrome and Edge do; Firefox and Safari don’t)';
+  try {
+    const ds = await hidApi().requestDevice({ filters: [ECODER_FILTER] });
+    for (const d of ds) await openHid(d);
+    return ds.length ? null : 'No E-Coder chosen';
+  } catch (e) {
+    return `HID: ${(e as Error).message}`;
+  }
+}
+
 /** Open what this page may use already (MIDI if it was on, knobs allowed before); returns the stop. */
 export function start(): () => void {
   if (useStore.getState().ctl.midi) void setMidi(true);
@@ -238,14 +225,21 @@ export function start(): () => void {
     hidApi().ondisconnect = (e) => {
       const i = hids.indexOf(e.device);
       if (i >= 0) hids.splice(i, 1);
+      ecoderctl.detach(e.device);
       releaseAll();
       listDevices();
     };
   }
+  const stopEcoder = ecoderctl.start();
+  // The page hid: what controls hold is let go (a hidden page's lease stops too).
+  const vis = () => document.visibilityState === 'hidden' && releaseAll();
+  document.addEventListener('visibilitychange', vis);
   return () => {
     if (midi) for (const i of midi.inputs.values()) i.onmidimessage = null;
+    stopEcoder();
     for (const d of hids) d.oninputreport = null;
+    document.removeEventListener('visibilitychange', vis);
     releaseAll();
-    setShuttle(0);
+    ctltargets.setShuttle(0);
   };
 }

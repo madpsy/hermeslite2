@@ -19,6 +19,19 @@ in.
 - **Key it your way:** a push-to-talk button (always in reach on a phone) or the space bar; a lock that latches it
   for a set time, with a countdown, a tap to release; VOX with threshold, hang time, a pre-trigger lead (the first
   syllable isn't clipped) and anti-VOX (the speaker's audio doesn't key it); CW from a key, the space bar or text.
+- **Hardware controllers** (Controllers… in the top bar): MIDI controllers (knobs, faders, buttons, a DJ controller's
+  jog wheel), a ShuttleXpress, ShuttlePRO or PowerMate, and the Expert Electronics E-Coder panel, bound to what they do
+  from one searchable list. Plug them into the computer with the browser (Web MIDI; WebHID for the knobs and the
+  E-Coder: Chrome or Edge, not Firefox or Safari) or into the server computer (a Raspberry Pi with no screen will
+  do): there the server finds them within a few seconds, and a signed-in page takes one for its radio (one radio at a
+  time; the radio's page focused last applies it). The E-Coder is drawn in the window, live, and a click on a key,
+  knob or LED sets it: the dial always tunes (rate, acceleration, direction), the knobs and their pushes (a push can
+  switch a knob to a second function), the 14 keys (a key can be Shift, giving every other a second action) and
+  their labels, what each LED and the dial's ring show (blinking or steady), the backlight, the footswitch (PTT
+  held, toggled, or an action) and the paddle (iambic A or B, or a straight key; swapped). Plugged into the server
+  computer, its footswitch and paddle key in the server (no network in the CW timing); plugged in beside the browser,
+  CW crosses the network. Either way nothing stays keyed when it's unplugged, the page hides or the link drops. Give
+  it the computer's own USB port or a powered hub: through an unpowered hub or dock it stops after a few seconds.
 - **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW, RTTY and SSTV, decoded in the browser (WebAssembly),
   each in its own window from the Decode menu; FT8/FT4 and WSPR sent on their schedules (WSPR with band hopping), CW and
   RTTY typed as you go or from memories.
@@ -133,6 +146,10 @@ installs ALSA's library if it's missing.
   1024 (`--https 0.0.0.0:443`) and nothing else a normal user can't. Serial ports are listed by their stable names
   (`/dev/serial/by-id/...`). The installer says if ModemManager or brltty is running: both take serial ports
   (ModemManager probes each new one with modem commands).
+- **Controllers plugged into it:** the installer adds a udev rule, `/etc/udev/rules.d/70-hl2trx-controllers.rules`,
+  giving the service's group the E-Coder panel's `/dev/hidraw*` device (USB 1fc9:0003), which is root's alone
+  otherwise; MIDI controllers need only the `audio` group. `--no-controllers` in `HL2TRX_ARGS` stops the server
+  looking for them; `--uninstall` takes the rule away.
 - **The computer's own sound devices** (only for playing receivers or taking a microphone at the server; pages'
   audio needs none of this): as `hl2trx`, ALSA's devices directly, which suits a computer without a desktop. On a
   desktop, the devices belong to the logged-in user's sound server (PipeWire, PulseAudio): install it as that user,

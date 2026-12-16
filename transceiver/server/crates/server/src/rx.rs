@@ -886,6 +886,7 @@ async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here,
     unbind(&mut bound, &mut views, &mut rxs);
     app.station.detach(client);
     app.links.gone(client);
+    app.ctldevs.gone(client);
     r
 }
 
@@ -966,6 +967,11 @@ async fn run(
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
     let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
     let mut last_cat: Option<pb::CatState> = None;
+    // The server computer's controllers: the list (now, and at each change), and the controls of those this page
+    // applies.
+    let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<pb::CtlInput>();
+    let mut ctl_list = app.ctldevs.watch();
+    ctl_list.mark_changed();
     let result = loop {
         tokio::select! {
             m = ws.recv() => {
@@ -1022,6 +1028,7 @@ async fn run(
                         for m in cat_bind(app, client, &name, bound.as_ref().map(|b| &b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
                             ws.send(msg(0, m)).await?;
                         }
+                        app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
                         ws.send(msg(0, S::SnapshotEnd(pb::SnapshotEnd {}))).await?;
                         here.runs(saved_id.as_deref().unwrap_or(""), saved.as_ref().map_or("", |s| s.name.as_str()));
                         user = Some(name);
@@ -1279,6 +1286,7 @@ async fn run(
                         for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
                             ws.send(msg(0, m)).await?;
                         }
+                        app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
                         let st = app.station.clone();
                         let n = name.clone();
                         let r = tokio::task::spawn_blocking(move || if steal { st.steal(&n, client, radio_id) } else { st.take(&n, client, radio_id) }).await;
@@ -1291,6 +1299,7 @@ async fn run(
                                 for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
                                     ws.send(msg(0, m)).await?;
                                 }
+                                app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
                                 *bound = Some(b);
                             }
                             Ok(Err(e)) => {
@@ -1319,6 +1328,13 @@ async fn run(
                         app.links.update(client, user.as_deref().unwrap_or_default(), s, &cat_tx);
                     }
                     Some(C::CatResult(r)) => app.links.result(client, r.id, r.code, r.why),
+                    Some(C::CtlAssign(a)) => match app.ctldevs.assign(client, &a.device, a.on) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::PermissionDenied, e)).await?,
+                    },
+                    Some(C::CtlFocus(_)) => app.ctldevs.focus(client),
+                    Some(C::CtlLeds(l)) => app.ctldevs.leds(client, &l.device, l.bits),
+                    Some(C::CtlKeyer(k)) => app.ctldevs.keyer(client, k),
                     Some(C::Cluster(c)) => {
                         let source = if c.source.is_empty() { "cluster".to_string() } else { c.source.clone() };
                         let closed = |text: &str| msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: text.into(), source: source.clone() }));
@@ -1588,6 +1604,17 @@ async fn run(
             Some(c) = cat_rx.recv() => {
                 ws.send(msg(0, S::CatCommand(c))).await?;
             }
+            Some(i) = ctl_rx.recv() => {
+                ws.send(msg(0, S::CtlInput(i))).await?;
+            }
+            r = ctl_list.changed(), if user.is_some() => {
+                if r.is_ok() {
+                    ctl_list.borrow_and_update();
+                    let st = app.station.clone();
+                    let v = app.ctldevs.view(client, |mac| st.radios().into_iter().find(|r| station::mac_string(&r.mac) == mac).map_or_else(|| mac.to_string(), |r| r.name));
+                    ws.send(msg(0, S::CtlDevices(v))).await?;
+                }
+            }
             Some(m) = spot_rx.recv() => {
                 ws.send(msg(0, m)).await?;
             }
@@ -1694,6 +1721,7 @@ async fn run(
                             for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
                                 ws.send(msg(0, m)).await?;
                             }
+                            app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
                             ws.send(msg(0, unbound(&why, bind_epoch))).await?;
                         }
                         // (marked receive only, or cleared: the radio's status says so at once)
@@ -1712,6 +1740,7 @@ async fn run(
                             for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
                                 ws.send(msg(0, m)).await?;
                             }
+                            app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
                             ws.send(msg(0, unbound(&reason, bind_epoch))).await?;
                         }
                     }

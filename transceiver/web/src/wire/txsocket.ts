@@ -33,6 +33,8 @@ export interface TxHandlers {
   onHostMic?(codec: number, payload: Uint8Array, frame: number): void;
   /** The device the server computer's microphone is (or why it can't be). */
   onHostMicState?(s: TxHostMicState): void;
+  /** A controller's footswitch on the server computer: PTT, as the page's own (a voice mode). */
+  onCtlPtt?(on: boolean): void;
 }
 
 /** A 0x23 frame's number: its header's tick field (bytes 8–13), a 32-bit count. */
@@ -85,6 +87,7 @@ export class TxSocket {
       else if (m.msg.case === 'sweepPlan') this.h.onSweepPlan?.(m.msg.value);
       else if (m.msg.case === 'sweepState') this.h.onSweep?.(m.msg.value);
       else if (m.msg.case === 'txHostMicState') this.h.onHostMicState?.(m.msg.value);
+      else if (m.msg.case === 'ctlPtt') this.h.onCtlPtt?.(m.msg.value.on);
       else if (m.msg.case === 'error') this.h.onError(m.msg.value.message, m.reqId);
     };
     ws.onclose = (ev) => {
