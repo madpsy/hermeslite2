@@ -1088,6 +1088,60 @@ fn voice_match_pb(v: &dsp::tx::VoiceMatchState) -> pb::VoiceMatchState {
     pb::VoiceMatchState { running: v.running, speech_s: v.speech_s, need_s: v.need_s, gains: v.gains.map_or(vec![], |g| g.to_vec()), done: v.done }
 }
 
+/// A TX monitor stream's receiving end: 20 ms blocks of 48 kHz audio.
+type MonRx = tokio::sync::mpsc::Receiver<Vec<f32>>;
+
+/// A transmitter's two monitors: the chain's output, and the I/Q as sent.
+type Monitors<'a> = (&'a engine::tx::Monitor, &'a engine::tx::Monitor);
+
+fn monitors(b: &Bound) -> Monitors<'_> {
+    (&b.engine.tx.monitor, &b.engine.tx.monitor_sent)
+}
+
+/// The TX monitor's streams as the page asked (`m`) on a transmitter's monitors: each opened (a channel of its own)
+/// when wanted and not open, closed when open and not wanted.
+fn mon_set((chain, sent): Monitors, m: &pb::TxMonitor, mon: &mut Option<MonRx>, mon_s: &mut Option<MonRx>) {
+    if m.audio && mon.is_none() {
+        let (tx, rx) = tokio::sync::mpsc::channel(25);
+        *chain.lock() = Some(tx);
+        *mon = Some(rx);
+    } else if !m.audio && mon.is_some() {
+        *chain.lock() = None;
+        *mon = None;
+    }
+    // (and the I/Q as sent, its own stream)
+    let want = m.audio && m.as_sent;
+    if want && mon_s.is_none() {
+        let (tx, rx) = tokio::sync::mpsc::channel(25);
+        *sent.lock() = Some(tx);
+        *mon_s = Some(rx);
+    } else if !want && mon_s.is_some() {
+        *sent.lock() = None;
+        *mon_s = None;
+    }
+}
+
+/// The TX monitor across a binding (a hello, or the radio taken, lost or changed on /ws/rx): off on the transmitter
+/// it was on (`old`), and on the one bound now (`new`) as the page last asked (`want`). The page asks only when
+/// something it shows changes, so without this one asked before the radio was taken (a page's start, or its return
+/// after a server restart: /ws/tx says hello before /ws/rx takes the radio), or kept on another radio or on the same
+/// one before its restart, never came: no Monitor, and no transmission on a decoder window's waterfall.
+fn mon_follow(old: Option<Monitors>, new: Option<Monitors>, want: Option<&pb::TxMonitor>, mon: &mut Option<MonRx>, mon_s: &mut Option<MonRx>) {
+    if let Some((chain, sent)) = old {
+        if mon.is_some() {
+            *chain.lock() = None;
+        }
+        if mon_s.is_some() {
+            *sent.lock() = None;
+        }
+    }
+    *mon = None;
+    *mon_s = None;
+    if let (Some(n), Some(m)) = (new, want) {
+        mon_set(n, m, mon, mon_s);
+    }
+}
+
 /// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal, a data transmission (and
 /// a voice measurement: the page that started it is gone).
 fn stop_all(engine: &Engine) {
@@ -1288,6 +1342,8 @@ async fn run_inner(
     let mut mon_s: Option<tokio::sync::mpsc::Receiver<Vec<f32>>> = None;
     let mut mon_s_enc = crate::audio::Stream::new(1, pb::Codec::Opus, 64_000);
     let mut mon_s_tick = 0u64;
+    // The monitor as the page last asked for it (applied again whenever a radio is bound: mon_follow).
+    let mut mon_want: Option<pb::TxMonitor> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(66));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_sent: Option<pb::TxStatus> = None;
@@ -1337,7 +1393,12 @@ async fn run_inner(
                             ws.send(error(req, pb::ErrorCode::InvalidArgument, "/ws/tx needs the session /ws/rx gave")).await?;
                             continue;
                         };
+                        let old = bound.take();
                         *bound = bind(app, &u, client);
+                        mon_follow(old.as_ref().map(monitors), bound.as_ref().map(monitors), mon_want.as_ref(), &mut mon, &mut mon_s);
+                        if let (Some(b), Some(m)) = (bound.as_ref(), mon_want.as_ref()) {
+                            let _ = b.engine.tx.cmd.send(TxCmd::Rehearse(m.rehearse && b.can_transmit));
+                        }
                         if let Some(s) = host.sub.as_ref() {
                             s.set_to_tx(to_tx(bound));
                         }
@@ -1414,27 +1475,12 @@ async fn run_inner(
                         }
                     }
                     Some(C::TxMonitor(m)) => {
+                        // (kept: asked before a radio is bound, or for another, it's applied when one is)
                         if let Some(b) = bound.as_ref() {
-                            if m.audio && mon.is_none() {
-                                let (tx, rx) = tokio::sync::mpsc::channel(25);
-                                *b.engine.tx.monitor.lock() = Some(tx);
-                                mon = Some(rx);
-                            } else if !m.audio && mon.is_some() {
-                                *b.engine.tx.monitor.lock() = None;
-                                mon = None;
-                            }
-                            // (and the I/Q as sent, its own stream)
-                            let want = m.audio && m.as_sent;
-                            if want && mon_s.is_none() {
-                                let (tx, rx) = tokio::sync::mpsc::channel(25);
-                                *b.engine.tx.monitor_sent.lock() = Some(tx);
-                                mon_s = Some(rx);
-                            } else if !want && mon_s.is_some() {
-                                *b.engine.tx.monitor_sent.lock() = None;
-                                mon_s = None;
-                            }
+                            mon_set(monitors(b), &m, &mut mon, &mut mon_s);
                             let _ = b.engine.tx.cmd.send(TxCmd::Rehearse(m.rehearse && b.can_transmit));
                         }
+                        mon_want = Some(m);
                     }
                     Some(C::TxStation(s)) => {
                         station = pb::TxStation { call: s.call.chars().take(16).collect(), locator: s.locator.chars().take(8).collect() };
@@ -1751,7 +1797,8 @@ async fn run_inner(
                         }
                     }
                     if changed {
-                        if let Some(old) = bound.take() {
+                        let was = bound.take();
+                        if let Some(old) = was.as_ref() {
                             if let Some(st) = sweeps.stop(app, &old.engine, true) {
                                 ws.send(msg(0, S::SweepState(st))).await?;
                             }
@@ -1765,6 +1812,7 @@ async fn run_inner(
                         }
                         *bound = new;
                         overs = None;
+                        mon_follow(was.as_ref().map(monitors), bound.as_ref().map(monitors), mon_want.as_ref(), &mut mon, &mut mon_s);
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
@@ -1772,6 +1820,9 @@ async fn run_inner(
                             overs = Some(listen_overs(&b.engine));
                             if let Some(w) = &ps_want {
                                 ps_apply(app, client, b, &spec, ps, w);
+                            }
+                            if let Some(m) = &mon_want {
+                                let _ = b.engine.tx.cmd.send(TxCmd::Rehearse(m.rehearse && b.can_transmit));
                             }
                         }
                     } else if new.is_none() {
@@ -1795,6 +1846,50 @@ fn sidetone_delay(at_ms: f64, now_ms: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_monitor_asked_for_follows_every_binding() {
+        use super::{MonRx, mon_follow, mon_set, pb};
+        type M = engine::tx::Monitor;
+        let radio = || (M::default(), M::default());
+        // (a block through a transmitter's monitor reaches the page's stream)
+        let flows = |m: &M, rx: &mut Option<MonRx>| {
+            let Some(tx) = m.lock().clone() else { return false };
+            tx.try_send(vec![0.5; 960]).is_ok() && rx.as_mut().is_some_and(|r| r.try_recv().is_ok_and(|b| b.len() == 960))
+        };
+        let (mut mon, mut mon_s): (Option<MonRx>, Option<MonRx>) = (None, None);
+        let want = pb::TxMonitor { audio: true, rehearse: false, as_sent: false };
+
+        // Asked before any radio is bound (a page's start, or after a server restart: /ws/tx's hello came before /ws/rx
+        // took the radio): nothing to open yet; bound, it's opened there.
+        let a = radio();
+        mon_follow(None, Some((&a.0, &a.1)), Some(&want), &mut mon, &mut mon_s);
+        assert!(flows(&a.0, &mut mon), "the chain's output, on the radio bound after it was asked for");
+        assert!(a.1.lock().is_none() && mon_s.is_none(), "the I/Q as sent, not asked for");
+
+        // Another radio bound (or the same one after its restart, a new transmitter): off on the old, on the new.
+        let b = radio();
+        mon_follow(Some((&a.0, &a.1)), Some((&b.0, &b.1)), Some(&want), &mut mon, &mut mon_s);
+        assert!(a.0.lock().is_none(), "left on the radio no longer bound");
+        assert!(flows(&b.0, &mut mon), "on the radio bound now");
+
+        // The radio lost: off, and nothing open; taken again: on.
+        mon_follow(Some((&b.0, &b.1)), None, Some(&want), &mut mon, &mut mon_s);
+        assert!(b.0.lock().is_none() && mon.is_none());
+        mon_follow(None, Some((&b.0, &b.1)), Some(&want), &mut mon, &mut mon_s);
+        assert!(flows(&b.0, &mut mon));
+
+        // The I/Q as sent asked for too, then neither.
+        mon_set((&b.0, &b.1), &pb::TxMonitor { as_sent: true, ..want }, &mut mon, &mut mon_s);
+        assert!(flows(&b.0, &mut mon) && flows(&b.1, &mut mon_s));
+        mon_set((&b.0, &b.1), &pb::TxMonitor { audio: false, rehearse: false, as_sent: true }, &mut mon, &mut mon_s);
+        assert!(b.0.lock().is_none() && b.1.lock().is_none() && mon.is_none() && mon_s.is_none());
+
+        // Never asked for: a binding opens nothing.
+        let c = radio();
+        mon_follow(Some((&b.0, &b.1)), Some((&c.0, &c.1)), None, &mut mon, &mut mon_s);
+        assert!(c.0.lock().is_none() && c.1.lock().is_none() && mon.is_none() && mon_s.is_none());
+    }
+
     #[test]
     fn a_controllers_edge_sounds_when_it_keys_never_before_now() {
         assert_eq!(super::sidetone_delay(1060.0, 1000.0), 60.0);
