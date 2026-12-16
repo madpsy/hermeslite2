@@ -18,6 +18,9 @@
 #
 # The server's options are in /etc/default/hl2trx (HL2TRX_ARGS), made the first time and never overwritten: edit it,
 # then `sudo systemctl restart hl2trx`. The previous program is kept as hl2trx.prev beside it, for going back.
+#
+# Other computers sign in with the remote-access password: one is made if none is set, and it's shown each time this
+# runs. The server answers for hl2trx.local on the network (HL2TRX_MDNS in the options: another name, or off).
 set -eu
 
 REPO=madpsy/hermeslite2
@@ -223,8 +226,11 @@ if [ ! -f "$envfile" ]; then
 #                        every visitor look local. The password then goes in HL2TRX_TOKEN, below.
 HL2TRX_ARGS="--https 0.0.0.0:8443"
 #
-# The remote-access password, instead of setting it in the page (this file is root's alone):
+# The remote-access password, instead of the one kept in the database (this file is root's alone):
 # HL2TRX_TOKEN=
+#
+# The name it answers for on the network, as NAME.local (https://hl2trx.local:8443); off for none:
+# HL2TRX_MDNS=hl2trx
 EOF
     changed=1
     say "Made $envfile (the server's options)."
@@ -235,12 +241,69 @@ if [ "$(stat -c %a "$envfile")" != 600 ]; then
     say "Made $envfile readable by root only."
 fi
 
+# --- the remote-access password: one made if none is set, and shown --------------------------------------------
+if [ "$uid" -lt 1000 ]; then env_home=$data; else env_home=$home; fi
+as_user() { # the program as the service's user (the files it makes beside the database stay theirs)
+    if command -v runuser >/dev/null 2>&1; then runuser -u "$user" -- env HOME="$env_home" NO_COLOR=1 RUST_LOG=warn "$@"
+    else setpriv --reuid "$uid" --regid "$(id -g "$user")" --init-groups -- env HOME="$env_home" NO_COLOR=1 RUST_LOG=warn "$@"; fi
+}
+# The one in use, as the service has it (HL2TRX_TOKEN or --token in the options, else the database's): exit 3 for none
+# (anything else that isn't 0, a mistake in the options among them, is no answer: no password is made then). With
+# "say": what it says of it instead (that it's weak).
+password() {
+    (
+        HL2TRX_ARGS=""
+        set -a
+        # shellcheck disable=SC1090
+        . "$envfile"
+        set +a
+        # shellcheck disable=SC2086
+        if [ "${1:-}" = say ]; then as_user "$bin" --db "$data/hl2trx.db" $HL2TRX_ARGS --show-password 2>&1 >/dev/null | grep "it's weak"
+        else as_user "$bin" --db "$data/hl2trx.db" $HL2TRX_ARGS --show-password 2>/dev/null; fi
+    )
+}
+pw_made=0
+pw=$(password) && pw_status=0 || pw_status=$?
+if [ "$pw_status" = 3 ]; then
+    # (set with the server stopped: it keeps its settings in memory and would write them back over it)
+    was_up=0
+    if systemctl is-active --quiet "$NAME"; then
+        was_up=1
+        say "Stopping hl2trx to set a password ..."
+        systemctl stop "$NAME"
+    fi
+    as_user "$bin" --db "$data/hl2trx.db" --set-password auto >/dev/null || die "couldn't set a password (sudo -u $user $bin --db $data/hl2trx.db --set-password auto says why)"
+    pw=$(password) || die "a password was set, but it can't be read back"
+    pw_made=1
+    changed=1
+    [ "$start" = 1 ] || [ "$was_up" = 0 ] || systemctl start "$NAME"
+elif [ "$pw_status" != 0 ]; then
+    say "Note: the password couldn't be read (sudo -u $user $bin --db $data/hl2trx.db --show-password says why): none made."
+    pw=""
+fi
+show_password() {
+    [ -n "$pw" ] || return 0
+    if [ "$pw_made" = 1 ]; then say "  password (new, for other computers): $pw"
+    else say "  password (for other computers): $pw"; fi
+    weak=$(password say || true)
+    [ -z "$weak" ] || say "    $weak"
+    if pw_in_options; then say "    (it's HL2TRX_TOKEN or --token in $envfile: change it there)"
+    else say "    (another: sudo systemctl stop $NAME && sudo -u $user $bin --db $data/hl2trx.db --set-password && sudo systemctl start $NAME)"; fi
+}
+pw_in_options() {
+    (
+        HL2TRX_ARGS="" HL2TRX_TOKEN=""
+        # shellcheck disable=SC1090
+        . "$envfile"
+        [ -n "$HL2TRX_TOKEN" ] || case " $HL2TRX_ARGS " in *" --token"*) true ;; *) false ;; esac
+    )
+}
+
 # --- the service --------------------------------------------------------------------------------------------------
 # (home folders hidden from it, unless its data is in one or it is a login user's, with their sound server)
 protect_home=true
 case $data in /home/* | /root/*) protect_home=false ;; esac
 [ "$desktop" = 0 ] || protect_home=false
-if [ "$uid" -lt 1000 ]; then env_home=$data; else env_home=$home; fi
 sound=""
 if [ "$desktop" = 1 ]; then
     sound="# (sound through $user's own sound server, whose socket is in their runtime folder)
@@ -267,6 +330,8 @@ User=$user
 Group=$group
 ${groups_line}WorkingDirectory=$data
 Environment=HOME=$env_home NO_COLOR=1
+# (the name it answers for on the network, hl2trx.local: HL2TRX_MDNS in $envfile changes it, or off)
+Environment=HL2TRX_MDNS=hl2trx
 ${sound}EnvironmentFile=-$envfile
 ExecStart=$bin --db $data/hl2trx.db --no-open \$HL2TRX_ARGS
 Restart=on-failure
@@ -296,6 +361,7 @@ systemctl is-enabled --quiet "$NAME" 2>/dev/null || { systemctl enable --quiet "
 
 if [ "$start" = 0 ]; then
     say "Not started (--no-start): sudo systemctl restart $NAME"
+    show_password
     exit 0
 fi
 if [ "$changed" = 1 ] || ! systemctl is-active --quiet "$NAME"; then
@@ -320,7 +386,12 @@ fi
 
 say ""
 say "hl2trx $newver: running as the service $NAME (user $user)."
-# (where it's serving, as its log said when it started)
-journalctl -u "$NAME" -b -o cat 2>/dev/null | grep -E 'hl2trx: serving' | tail -n 2 | sed 's/^.*INFO hl2trx: /  /' || true
+# (where it's serving, and the name it answers for on the network, as its log said when it started)
+inv=$(systemctl show -p InvocationID --value "$NAME" 2>/dev/null || true)
+if [ -n "$inv" ]; then started=$(journalctl -b -o cat _SYSTEMD_INVOCATION_ID="$inv" 2>/dev/null || true)
+else started=$(journalctl -u "$NAME" -b -o cat 2>/dev/null | tail -n 200 || true); fi
+printf '%s\n' "$started" | grep -E 'hl2trx: serving' | tail -n 2 | sed 's/^.*INFO hl2trx: /  /' || true
+printf '%s\n' "$started" | grep -E 'mdns: (answering|another|.*not announced)' | sed 's/^.*mdns: /  /' || true
+show_password
 say "  data: $data   options: $envfile   log: journalctl -u $NAME -f"
 say "  update: run this again   back to the one before: sudo cp $bin.prev $bin && sudo systemctl restart $NAME"

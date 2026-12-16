@@ -1206,6 +1206,11 @@ pub fn store_access_token(db: Arc<Db>, legacy: Option<PathBuf>, token: Option<St
     Config::open(db, legacy).set_token(token);
 }
 
+/// The remote-access password kept in `db`, if one is (read only: a running server's database may be read).
+pub fn stored_access_token(db: &Db) -> Option<String> {
+    db.setting(config::TOKEN).filter(|t| !t.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

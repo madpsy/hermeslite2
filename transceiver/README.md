@@ -93,7 +93,7 @@ gesture).
 
 Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
-page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
+page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--show-password` (print the one in use, then end), `--mdns NAME` (answer for NAME.local on the network, below; `HL2TRX_MDNS` too), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
 
 ### As a service on Linux
 
@@ -122,9 +122,14 @@ installs ALSA's library if it's missing.
   `--user NAME`, and the service reaches their sound server (lingering is turned on for them, so it's there from boot
   without a login).
 - **Ports:** `--https` and `--listen` in `/etc/default/hl2trx` (`HL2TRX_ARGS`), then `sudo systemctl restart hl2trx`.
-- **The password:** set in the page on the server's own computer, or `--set-password` (Remote access, below), or
+- **The password:** the installer makes one if none is set, and shows the one in use each time it runs (and says if
+  it's weak). Another: set in the page on the server's own computer, or `--set-password` (Remote access, below), or
   `HL2TRX_TOKEN=` in `/etc/default/hl2trx` (readable by root only). Behind a reverse proxy on the same computer, see
   Remote access too.
+- **Its name on the network:** the server answers for `hl2trx.local` itself (multicast DNS, beside Avahi if it's
+  there), so the page is at `https://hl2trx.local:8443/` from any computer on the same network, whatever this one is
+  called; the certificate has the name too. `HL2TRX_MDNS=` in `/etc/default/hl2trx`: another name, or `off`. If another
+  computer on the network has the name already, this one takes `hl2trx-2.local` (its log says so).
 
 Options (after `sh -s --` when piped): `--version v0.6.1` (a release, not the latest), `--from FILE` (a release archive,
 its folder or the program, instead of downloading), `--user NAME` and `--data DIR` (another user, or an install's data
@@ -195,7 +200,8 @@ without it:
 
 ```sh
 ./hl2trx --set-password          # asked for twice, not shown, the same rule
-./hl2trx --set-password auto     # a new one, shown once
+./hl2trx --set-password auto     # a new one, shown
+./hl2trx --show-password         # the one in use (it may run beside the server)
 sudo systemctl stop hl2trx && sudo -u hl2trx /opt/hl2trx/hl2trx --db /var/lib/hl2trx/hl2trx.db --set-password \
   && sudo systemctl start hl2trx # as the service (run as its user, so the files it makes stay the service's)
 ```

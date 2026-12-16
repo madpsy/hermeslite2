@@ -71,9 +71,22 @@ fn host() -> Option<String> {
     sysinfo::System::host_name().ok()
 }
 
+/// A name the server answers for itself (--mdns: NAME.local), in the certificate too.
+static ALSO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn also_named(name: &str) {
+    let _ = ALSO.set(name.to_ascii_lowercase());
+}
+
 fn here() -> Vec<String> {
     let nets = sysinfo::Networks::new_with_refreshed_list();
-    names(host().as_deref(), nets.iter().flat_map(|n| n.values()).flat_map(|n| n.ip_networks().iter().map(|i| i.addr)))
+    let mut v = names(host().as_deref(), nets.iter().flat_map(|n| n.values()).flat_map(|n| n.ip_networks().iter().map(|i| i.addr)));
+    if let Some(n) = ALSO.get()
+        && !v.contains(n)
+    {
+        v.insert(3, n.clone());
+    }
+    v
 }
 
 /// The names to make a new certificate for, or None while the one kept (`made`) does.

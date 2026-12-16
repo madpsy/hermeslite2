@@ -73,7 +73,7 @@ pub fn run(db: std::sync::Arc<station::db::Db>, given: &str, overridden: bool) -
     station::store_access_token(db.clone(), station::legacy_path(), Some(pw.clone()));
     let at = db.path().map(|p| p.display().to_string()).unwrap_or_default();
     if auto {
-        println!("The remote-access password is now:\n\n    {pw}\n\nKeep it somewhere safe: it isn't shown again (set another with --set-password).");
+        println!("The remote-access password is now:\n\n    {pw}\n\nKeep it somewhere safe (--show-password shows it again; --set-password sets another).");
     } else {
         println!("The remote-access password is set.");
     }

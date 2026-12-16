@@ -95,7 +95,7 @@ pub fn legacy_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("hl2trx").join("config.toml"))
 }
 
-const TOKEN: &str = "access.token";
+pub(crate) const TOKEN: &str = "access.token";
 const REMOVED: &str = "radios.removed";
 
 impl Config {

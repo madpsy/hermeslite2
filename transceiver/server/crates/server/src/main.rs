@@ -39,6 +39,7 @@ mod web;
 mod whisper;
 mod report;
 mod setpw;
+mod mdns;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, State};
@@ -97,6 +98,16 @@ struct Args {
     /// with the service stopped.
     #[arg(long, value_name = "auto", num_args = 0..=1, default_missing_value = "ask")]
     set_password: Option<String>,
+    /// Print the remote-access password in use (--token or HL2TRX_TOKEN when given, else the one kept in the
+    /// database), then end: nothing printed, and exit code 3, when there's none (2 is a mistake in the options). It may be run while the server runs
+    /// (as a service, as its user: sudo -u hl2trx ... --db /var/lib/hl2trx/hl2trx.db --show-password).
+    #[arg(long)]
+    show_password: bool,
+    /// Answer for NAME.local on the network (multicast DNS, beside the computer's own responder), so that the pages
+    /// are had at https://NAME.local:PORT/ whatever the computer is called; "off" for none. Linux's service has
+    /// hl2trx (HL2TRX_MDNS=off in its options for none).
+    #[arg(long, env = "HL2TRX_MDNS", value_name = "NAME", default_value = "off")]
+    mdns: String,
     /// Trust nobody as the operator, this computer included: everyone signs in. For a reverse proxy on this computer
     /// that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make every visitor look local.
     /// The password is then given with --token or HL2TRX_TOKEN (it's set from a page on this computer otherwise).
@@ -166,10 +177,10 @@ pub struct App {
 
 #[tokio::main]
 async fn main() -> anyhow_free::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
     let args = Args::parse();
+    let log = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()));
+    // (--show-password's output is the password alone: what's said on the way goes to stderr)
+    if args.show_password { log.with_writer(std::io::stderr).init() } else { log.init() }
     // A panic (the release build aborts) must not leave radios streaming.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -182,7 +193,27 @@ async fn main() -> anyhow_free::Result {
         eprintln!("{e}");
         std::process::exit(1);
     }
+    let mdns_name = match mdns::name(&args.mdns) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
     let db = Arc::new(station::Db::open(args.db.clone()));
+    if args.show_password {
+        let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
+        match given.map(|t| t.trim().to_string()).or_else(|| station::stored_access_token(&db)) {
+            Some(pw) => {
+                println!("{pw}");
+                if let Some(e) = access::password_problem(&pw) {
+                    eprintln!("(it's weak: it should have {e}; it works all the same)");
+                }
+                std::process::exit(0);
+            }
+            None => std::process::exit(3),
+        }
+    }
     // (one server to a database: it writes its settings back whole; and no password set beside a running one)
     let _lock = match setpw::lock(&db) {
         Ok(l) => l,
@@ -416,6 +447,9 @@ async fn main() -> anyhow_free::Result {
             }
         }
     }
+    if let Some(n) = &mdns_name {
+        tls::also_named(&format!("{n}.local"));
+    }
     let secure = match https {
         Some(addr) => {
             let certs = tls::Certs::open(&app.station.db().dir().unwrap_or_else(std::env::temp_dir).join("tls"))?;
@@ -442,6 +476,8 @@ async fn main() -> anyhow_free::Result {
         }
         None => None,
     };
+    // (kept until the server ends; it says goodbye on the network then)
+    let mdns = mdns_name.as_deref().and_then(|n| mdns::start(n, Some(args.listen), https));
     if !args.no_open {
         browser::open(args.listen);
     }
@@ -459,6 +495,9 @@ async fn main() -> anyhow_free::Result {
         let _ = s.await;
     }
     tracing::info!("stopping");
+    if let Some(m) = mdns {
+        let _ = m.shutdown();
+    }
     app.reporting.stop();
     station.stop_all();
     engine::estop::stop_all();
