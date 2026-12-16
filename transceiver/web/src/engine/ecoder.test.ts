@@ -207,12 +207,12 @@ describe('the drawing', () => {
     expect(E.lightOn({ k: 'backlight' }, E.OUT.backlight)).toBe(true);
   });
 
-  it('places keys 1–5, 6–10 in rows, 11 and 12 under them, the dial between, 13 right of it and 14 below left', () => {
+  it('places keys 1–5, 6–10 in rows, 11 and 12 under them, the dial between, 13 below left of it under 11 and 14 right of it under 12', () => {
     const at = E.KEY_AT;
     expect([1, 2, 3, 4, 5].every((n) => at[n]!.y === at[1]!.y && (n === 1 || at[n]!.x > at[n - 1]!.x))).toBe(true);
     expect([6, 7, 8, 9, 10].every((n) => at[n]!.y > at[1]!.y && at[n]!.x === at[n - 5]!.x)).toBe(true);
     expect(at[11]!.x < E.DIAL_AT.x && at[12]!.x > E.DIAL_AT.x && at[11]!.y > at[6]!.y).toBe(true);
-    expect(at[13]!.x > E.DIAL_AT.x && at[14]!.x < E.DIAL_AT.x && at[14]!.y > E.DIAL_AT.y).toBe(true);
+    expect(at[13]!.x === at[11]!.x && at[14]!.x === at[12]!.x && at[13]!.y > E.DIAL_AT.y && at[13]!.y === at[14]!.y).toBe(true);
     // Each LED right above its knob.
     (['green', 'red', 'orange'] as const).forEach((l, i) => expect(E.LED_AT[l].x === E.KNOB_AT[i]!.x && E.LED_AT[l].y < E.KNOB_AT[i]!.y).toBe(true));
     expect(new Set(Object.values(at).map((p) => `${p.x},${p.y}`)).size).toBe(14);

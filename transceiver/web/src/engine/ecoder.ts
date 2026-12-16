@@ -185,8 +185,8 @@ const KEY_DEFAULTS: (Target | null)[] = [
   act('split'),
   act('step.up'),
   act('vfo.swap'),
-  act('mute'),
   { t: 'lock' },
+  act('mute'),
 ];
 
 export function defaults(): Settings {
@@ -533,7 +533,7 @@ export type Part = { k: 'key'; n: number } | { k: 'knob'; i: number } | { k: 'di
 export const partId = (p: Part): string => (p.k === 'key' ? `key${p.n}` : p.k === 'knob' ? `knob${p.i}` : p.k === 'led' ? `led-${p.l}` : p.k);
 
 /** The drawing's size, and where each part sits (centres; keys are KEY_W square). */
-export const PANEL = { w: 400, h: 330 };
+export const PANEL = { w: 400, h: 410 };
 export const KEY_W = 46;
 const KX = (i: number) => 64 + i * 68;
 export const KEY_AT: Record<number, { x: number; y: number }> = {
@@ -541,8 +541,9 @@ export const KEY_AT: Record<number, { x: number; y: number }> = {
   ...Object.fromEntries([6, 7, 8, 9, 10].map((n) => [n, { x: KX(n - 6), y: 178 }])),
   11: { x: KX(0), y: 234 },
   12: { x: KX(4), y: 234 },
-  13: { x: KX(4) + 6, y: 292 },
-  14: { x: KX(0) + 14, y: 292 },
+  // 13 under 11, below left of the dial (LOCK on the maker's inserts); 14 under 12, right of the dial (MUTE): level.
+  13: { x: KX(0), y: 344 },
+  14: { x: KX(4), y: 344 },
 };
 export const KNOB_AT = [
   { x: 110, y: 62 },
@@ -552,7 +553,7 @@ export const KNOB_AT = [
 /** Each knob's LED, above it. */
 export const LED_AT: Record<Exclude<Led, 'dial'>, { x: number; y: number }> = { green: { x: 110, y: 26 }, red: { x: 200, y: 26 }, orange: { x: 290, y: 26 } };
 export const LED_COLOUR: Record<Led, string> = { green: '#3ddc84', red: '#ff4d4d', orange: '#ffa630', dial: '#3ddc84' };
-export const DIAL_AT = { x: 200, y: 262, r: 52 };
+export const DIAL_AT = { x: 200, y: 300, r: 72 };
 
 /** Whether a part shows pressed (a key, a knob's push, the footswitch, either paddle contact) in `word`. */
 export function pressed(p: Part, word: number): boolean {
