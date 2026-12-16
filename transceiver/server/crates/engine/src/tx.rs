@@ -860,6 +860,7 @@ struct State {
     tune_amp_sent: u16,
     /// The power meter's readings over the last moment, for its peak (PEP).
     pep: Pep,
+    swr_gate: SwrGate,
     tone_phase: [f64; 2],
     /// Test-signal samples made since the over began (the second tone's lead-in).
     tone_made: usize,
@@ -1104,6 +1105,7 @@ pub(crate) fn start(
         trim_at: None,
         tune_amp_sent: 0,
         pep: Pep::default(),
+        swr_gate: SwrGate::default(),
         monitor: monitor.clone(),
         mon: Demod::default(),
         rehearse: false,
@@ -3408,12 +3410,8 @@ impl State {
         let swr = power::swr(h.fwd, h.rev);
         let now = Instant::now();
         let (pf, pr) = self.pep.push(now, h.fwd, h.rev);
-        // The protection's SWR: from the highest forward and the highest reflected of the last moment, each on its own.
-        // One reading's pair is two detectors read apart, which a keyed envelope (CW's, a voice's) moves between: on an
-        // element's falling edge the forward falls first and the pair read 13:1 at a 1.4:1 match. A real mismatch raises
-        // both peaks at once, so it still trips at once.
-        let (mf, mr) = self.pep.peaks();
-        let held_swr = power::swr(mf, mr);
+        // The protection's SWR: only from readings at the over's level (`SwrGate`); others say nothing either way.
+        let held_swr = self.swr_gate.judge(now, h.fwd, h.rev);
         // An amplifier transmitting, reporting: its readings are the antenna's (the radio's bridge sees its input). The
         // tuner and the log go by the antenna's; the SWR protection by the worse of the two, so a mismatch past the
         // amplifier backs off and trips as one at the radio does (the radio's power limit stays on its own bridge).
@@ -3516,6 +3514,8 @@ impl State {
                         self.cut(&why);
                     }
                 }
+                // (a reading off the over's level, an edge: neither over nor under; nothing going out: under)
+                None if amp_swr.is_none() && swr.is_some() => {}
                 _ => self.swr_over_since = None,
             }
             // (nor the back-off for a generic tuner: it passes through high SWR as it searches, and needs its power to find
@@ -3647,9 +3647,30 @@ impl Pep {
         self.0.iter().max_by_key(|x| x.1).map(|x| (x.1, x.2)).unwrap_or((fwd, rev))
     }
 
-    /// The highest forward and the highest reflected of the last `PEP_HOLD`, each on its own (raw).
-    fn peaks(&self) -> (u16, u16) {
-        self.0.iter().fold((0, 0), |(f, r), x| (f.max(x.1), r.max(x.2)))
+}
+
+/// Which readings the SWR protection judges by: those at the over's own level, within 6 dB of its recent peak (a
+/// peak that halves every 2 s). The two detectors are read apart and the reflected one lags: on a keyed envelope's
+/// edges (each CW element's, a voice's syllables) a pair reads as a mismatch it isn't, a 1.4:1 match as 13:1 on
+/// the HL2 at 3.8 W. A real mismatch reads at the level too, so it trips as ever; one read only at a level far
+/// under the peak waits for the peak to come down to it (2 s per 3 dB), the gateware's reflected-power trip acting
+/// all the while.
+#[derive(Default)]
+struct SwrGate {
+    peak_w: f32,
+    at: Option<Instant>,
+}
+
+impl SwrGate {
+    fn judge(&mut self, now: Instant, fwd: u16, rev: u16) -> Option<f32> {
+        let w = power::watts(fwd);
+        let dt = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        self.at = Some(now);
+        self.peak_w = (self.peak_w * 0.5f32.powf(dt / 2.0)).max(w);
+        if w < self.peak_w * 0.25 {
+            return None;
+        }
+        power::swr(fwd, rev)
     }
 }
 
@@ -4018,31 +4039,44 @@ mod tests {
     #[test]
     fn a_keyed_envelopes_edges_dont_read_as_a_mismatch_a_real_one_does() {
         use super::*;
-        use hl2::power::{raw_for_watts, swr};
-        // A 1.4:1 match at 3.8 W (0.11 W back), CW at 20 wpm: on each element's falling edge the forward detector is
-        // read low while the reflected one still holds its value.
+        use hl2::power::raw_for_watts;
+        // A 1.4:1 match at 3.8 W (0.11 W back), CW: every 10 ms a reading; on each element's falling edge the forward
+        // detector falls at once and the reflected one lags two readings; spaces long and short, over 300 ms too.
         let (f, r) = (raw_for_watts(3.8), raw_for_watts(0.11));
-        let edge = (raw_for_watts(0.15).max(power::MIN_FORWARD_FOR_SWR), r);
-        assert!(swr(edge.0, edge.1).unwrap() > 3.0, "one reading's pair: a false trip");
-        let mut p = Pep(VecDeque::new());
+        let mut g = SwrGate::default();
         let t0 = Instant::now();
-        for i in 0..40u64 {
-            let at = t0 + Duration::from_millis(i * 10);
-            let (fw, rv) = match i % 12 {
-                0..=4 => (f, r),
-                5 => edge,
-                _ => (0, 0),
-            };
-            p.push(at, fw, rv);
-            let (mf, mr) = p.peaks();
-            if mf >= power::MIN_FORWARD_FOR_SWR {
-                assert!(swr(mf, mr).unwrap() < 1.6, "held peaks at {i}: {:?}", swr(mf, mr));
+        let mut t = 0u64;
+        let mut worst = 0f32;
+        let mut judged = 0;
+        for (on, off) in [(6, 6), (18, 6), (6, 40), (18, 70), (6, 6), (6, 120), (18, 6)] {
+            for i in 0..on + off {
+                let (fw, rv) = if i < on {
+                    (f, r)
+                } else {
+                    match i - on {
+                        0 => (raw_for_watts(0.4), r),
+                        1 => (raw_for_watts(0.12), r),
+                        2 => (raw_for_watts(0.05), raw_for_watts(0.06)),
+                        _ => (0, 0),
+                    }
+                };
+                if let Some(s) = g.judge(t0 + Duration::from_millis(t * 10), fw, rv) {
+                    worst = worst.max(s);
+                    judged += 1;
+                }
+                t += 1;
             }
         }
-        // A real mismatch (3.8 W out, 1.5 W back): both peaks rise, it reads as one at once.
-        p.push(t0 + Duration::from_millis(410), f, raw_for_watts(1.5));
-        let (mf, mr) = p.peaks();
-        assert!(swr(mf, mr).unwrap() > 4.0);
+        assert!(worst < 1.6 && judged >= 70, "worst {worst}, judged {judged}");
+        // The same pair as one reading: what tripped before.
+        assert!(power::swr(raw_for_watts(0.12), r).unwrap() > 3.0);
+        // A real mismatch (3.8 W out, 1.5 W back): judged at once.
+        let s = g.judge(t0 + Duration::from_millis(t * 10), f, raw_for_watts(1.5)).unwrap();
+        assert!(s > 4.0, "{s}");
+        // Steady at a quarter of the power after full: judged again within a few seconds.
+        let q = raw_for_watts(0.9);
+        let back = (1..600u64).find(|k| g.judge(t0 + Duration::from_millis((t + k) * 10), q, raw_for_watts(0.4)).is_some());
+        assert!(back.is_some_and(|k| k <= 450), "{back:?}");
     }
 
     #[test]

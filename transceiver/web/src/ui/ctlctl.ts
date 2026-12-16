@@ -379,6 +379,23 @@ async function openHid(d: HIDDevice): Promise<void> {
   listDevices();
 }
 
+/** Opened, tried again for a few seconds if it won't open yet (a reloaded page's device still held by the page it
+ * replaced, or a device just plugged in still settling): what fails is said in the console, not dropped silently. */
+async function openRetrying(d: HIDDevice, tries = 6): Promise<void> {
+  for (let i = 1; ; i++) {
+    try {
+      await openHid(d);
+      return;
+    } catch (e) {
+      if (i >= tries) {
+        console.warn(`controllers: ${d.productName?.trim() || 'a HID device'} wouldn’t open: ${(e as Error).message}`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 500 * i));
+    }
+  }
+}
+
 async function ask(filters: { vendorId: number; productId?: number }[], what: string): Promise<string | null> {
   if (!hidSupported()) return 'This browser has no WebHID (Chrome and Edge do; Firefox and Safari don’t)';
   try {
@@ -400,8 +417,8 @@ export const addTm2 = () => ask([TM2_FILTER], 'TM-2');
 export function start(): () => void {
   if (useStore.getState().ctl.midi) void setMidi(true);
   if (hidSupported()) {
-    void hidApi().getDevices().then((ds) => ds.forEach((d) => void openHid(d).catch(() => undefined)));
-    hidApi().onconnect = (e) => void openHid(e.device).catch(() => undefined);
+    void hidApi().getDevices().then((ds) => ds.forEach((d) => void openRetrying(d)));
+    hidApi().onconnect = (e) => void openRetrying(e.device);
     hidApi().ondisconnect = (e) => {
       const i = hids.indexOf(e.device);
       if (i >= 0) hids.splice(i, 1);
