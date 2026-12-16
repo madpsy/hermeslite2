@@ -21,10 +21,7 @@ export const SERVICES: { key: Svc; name: string; secrets: { key: string; label: 
   {
     key: 'lotw',
     name: 'LoTW',
-    secrets: [
-      { key: 'cert_password', label: 'Certificate password' },
-      { key: 'web_password', label: 'Website password' },
-    ],
+    secrets: [{ key: 'web_password', label: 'Website password' }],
   },
 ];
 
@@ -55,6 +52,46 @@ export interface BookConfig {
   delay_s: number;
   delete_remote?: boolean;
   account: number | null;
+  /** LoTW's: where the station is (LOTW_STATION). */
+  dxcc?: string;
+  cq?: string;
+  itu?: string;
+  state?: string;
+  cnty?: string;
+  iota?: string;
+}
+
+/** A logbook's LoTW settings for where its station is, as LoTW's station location has them: what a QSO's own
+ *  MY_ fields don't say (its callsign and grid are the logbook's). */
+export const LOTW_STATION: { key: 'dxcc' | 'cq' | 'itu' | 'state' | 'cnty' | 'iota'; label: string; hint: string; title: string }[] = [
+  { key: 'dxcc', label: 'DXCC entity', hint: 'its number', title: "The station's DXCC entity, by its number (223 England, 291 USA…): the certificate of that entity signs. Left empty: the callsign's only certificate." },
+  { key: 'cq', label: 'CQ zone', hint: '', title: "The station's CQ zone" },
+  { key: 'itu', label: 'ITU zone', hint: '', title: "The station's ITU zone" },
+  { key: 'state', label: 'State', hint: 'or province…', title: 'US state, Canadian province, Australian state, Russian oblast, Chinese province, Japanese prefecture (01–47) or Finnish kunta, as LoTW has them' },
+  { key: 'cnty', label: 'County', hint: 'US only', title: 'US county (Hawaii: its county; empty for Hawaii county)' },
+  { key: 'iota', label: 'IOTA', hint: '', title: "The station's IOTA reference (EU-005)" },
+];
+
+/** A LoTW callsign certificate the server keeps for an account (its key never leaves the server). */
+export interface LotwCert {
+  id: number;
+  callsign: string;
+  dxcc: string;
+  name: string;
+  valid_from_ms: number;
+  valid_to_ms: number;
+  /** The QSO dates it signs (YYYY-MM-DD). */
+  qso_first: string;
+  qso_end: string;
+  last_upload_ms: number;
+  added_ms: number;
+}
+
+/** Whether a certificate may sign now ('expiring': it may, for less than 30 days: renew it). */
+export function certState(c: LotwCert, now: number): 'valid' | 'expiring' | 'expired' | 'not yet' {
+  if (now <= c.valid_from_ms) return 'not yet';
+  if (now >= c.valid_to_ms) return 'expired';
+  return c.valid_to_ms - now < 30 * 86_400_000 ? 'expiring' : 'valid';
 }
 
 export interface ServiceView {
@@ -77,6 +114,8 @@ export interface Account {
   last_error: string;
   /** The logbooks using it. */
   books: number[];
+  /** LoTW's: its callsign certificates. */
+  certs?: LotwCert[];
 }
 
 /** An account's own settings a page may see (the rest are secrets). */
@@ -87,11 +126,7 @@ export const ACCOUNT_FIELDS: Record<Svc, { key: string; label: string; hint?: st
     { key: 'user', label: 'User' },
     { key: 'qth_nickname', label: 'QTH nickname', hint: 'only with several QTHs' },
   ],
-  lotw: [
-    { key: 'tqsl', label: 'TQSL' },
-    { key: 'location', label: 'Station location' },
-    { key: 'web_user', label: 'Website user', hint: 'for Test only' },
-  ],
+  lotw: [{ key: 'web_user', label: 'Website user', hint: 'for confirmations' }],
 };
 
 /** An account as a choice: its callsign, and its name if it has one. */
@@ -107,10 +142,6 @@ export function fits(a: Account, bookCall: string): boolean {
 export interface View {
   services: Record<Svc, ServiceView>;
   accounts: Account[];
-  /** Where the server found TQSL (null: not found). */
-  tqsl: string | null;
-  /** TQSL's station locations (null: couldn't be read). */
-  locations: string[] | null;
 }
 
 /** A service switched on that's stopped, or has given up on QSOs (every page is told, with the logbooks). */
@@ -170,7 +201,74 @@ export const retry = (book: number, service: Svc, job?: number) => call<{ retrie
 export const queue = (book: number, service: Svc) => call<{ queued: number }>(`/api/log/uploads/queue?${q({ book, service })}`, 'POST');
 export const drop = (book: number, service: Svc, job: number) => call<{ ok: boolean }>(`/api/log/uploads/drop?${q({ book, service, job })}`, 'POST');
 export const mark = (qso: number, service: string) => call<{ ok: boolean }>(`/api/log/uploads/mark?${q({ qso, service })}`, 'POST');
+/** A callsign certificate (.p12 as TQSL saves it) given to a LoTW account, with its password if it has one. */
+export async function addCert(account: number, file: File, password: string): Promise<{ cert: LotwCert; replaced: boolean; account: Account }> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return call(`/api/log/accounts/${account}/lotw-certs`, 'POST', { file_name: file.name, data: btoa(bin), password });
+}
+export const deleteCert = (account: number, cert: number) => call<{ account: Account }>(`/api/log/accounts/${account}/lotw-certs/${cert}`, 'DELETE');
 export const seen = (qso: number, service: string) => call<{ ok: boolean }>(`/api/log/uploads/seen?${q({ qso, service })}`, 'POST');
+
+/** A service's confirmation downloads, for an account (LoTW: a website login several accounts may share). */
+export interface Download {
+  service: Svc;
+  /** LoTW's website login ('' for the others). */
+  login: string;
+  accounts: number[];
+  calls: string[];
+  /** The logbooks it's matched against (LoTW: every logbook). */
+  books: number[];
+  /** Where LoTW's next starts (UTC, 'YYYY-MM-DD HH:MM:SS'; '' from the newest confirmation logged). */
+  since: string;
+  last_run_ms: number;
+  last_ok_ms: number;
+  /** How the last went ("Found: 3 QSOs, Updated: 2 QSOs, ..."). */
+  result: string;
+  error: string;
+  /** Why it's stopped (the login refused): '' it isn't. */
+  held: string;
+  running: boolean;
+  /** When the next scheduled one is due (0: none: stopped, or only when asked). */
+  next_ms: number;
+}
+
+export const downloads = () => call<{ logins: Download[] }>('/api/log/confirm');
+/** A download now for an account, from a date (YYYY-MM-DD) if given: its result comes in `downloads`. */
+export const downloadNow = (service: Svc, account: number, since?: string) =>
+  call<{ started: boolean }>(`/api/log/confirm/${service}?${q(since ? { account, since } : { account })}`, 'POST');
+
+/** What each service's download is, said once in its section. */
+export const DOWNLOAD_NOTE: Record<Svc, string> = {
+  lotw: 'QSOs confirmed on LoTW are downloaded every hour with the website login, and marked in every logbook (LoTW says which callsign each was made as).',
+  eqsl: "eQSLs received are downloaded from the account's inbox every 6 hours and marked in the logbooks that use this account.",
+  clublog: 'Club Log matches (QSOs both stations uploaded) are downloaded every day and marked in the logbooks that use this account.',
+  qrz: "QRZ.com's confirmations come with its whole logbook, so they're downloaded only when asked, and marked in the logbooks that use this account.",
+};
+
+/** What a service's download needs that an account hasn't, said for the page. */
+export const DOWNLOAD_NEEDS: Record<Svc, string> = {
+  lotw: 'give this account its LoTW website user and password to download confirmations',
+  eqsl: 'give this account its eQSL user and password to download eQSLs received',
+  clublog: "give this account its Club Log email, password and API key to download matches",
+  qrz: "give this account its logbook's API key to download QRZ.com's confirmations",
+};
+
+/** A QSO's confirmations (ADIF's received fields: Y, or V for verified), each a letter in the list. */
+export const CONFIRMS: { rcvd: string; date: string; name: string; short: string }[] = [
+  { rcvd: 'LOTW_QSL_RCVD', date: 'LOTW_QSLRDATE', name: 'LoTW', short: 'L' },
+  { rcvd: 'EQSL_QSL_RCVD', date: 'EQSL_QSLRDATE', name: 'eQSL', short: 'E' },
+  { rcvd: 'QSL_RCVD', date: 'QSLRDATE', name: 'QSL card', short: '✉' },
+  { rcvd: 'QRZCOM_QSO_DOWNLOAD_STATUS', date: 'QRZCOM_QSO_DOWNLOAD_DATE', name: 'QRZ.com', short: 'Q' },
+  { rcvd: 'APP_HL2TRX_CLUBLOG_MATCH', date: 'APP_HL2TRX_CLUBLOG_MATCHDATE', name: 'Club Log (matched)', short: 'C' },
+];
+
+/** Whether a received field says confirmed. */
+export const confirmed = (v: string | undefined) => /^[YV]$/i.test((v ?? '').trim());
+
+/** ADIF's YYYYMMDD as YYYY-MM-DD ('' stays ''). */
+export const adifDate = (d: string | undefined) => (d && /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : (d ?? ''));
 
 /** The services this session doesn't send its QSOs to: with each QSO it logs. */
 export function sessionOff(): string[] {

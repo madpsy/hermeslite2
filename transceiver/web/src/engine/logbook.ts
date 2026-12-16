@@ -21,6 +21,7 @@ import * as windows from './windows';
 import * as U from './uploads';
 import { Mode } from '../wire/gen/control_pb';
 import { notify, useStore } from '../store';
+import type { Spot } from './spots';
 
 export interface Book {
   id: number;
@@ -296,7 +297,7 @@ export function start(): void {
     cw = a;
     rtty = b;
     const d = useLog.getState().draft;
-    if (changed !== null && !d.editing && (d.f.CALL ?? '') !== changed) useLog.setState({ draft: { ...d, f: { ...d.f, CALL: changed } } });
+    if (changed !== null && !d.editing && (d.f.CALL ?? '') !== changed) useLog.setState({ draft: { ...d, f: withCall(d.f, changed, false) } });
   });
 }
 
@@ -351,6 +352,7 @@ function stxNow(st: LogState): string {
  * with its next serial. */
 function resetDraft(): LF.Draft {
   const f: LF.Fields = {};
+  filledPota = '';
   filledStx = stxNow(useLog.getState());
   if (filledStx) f.STX_STRING = filledStx;
   return { ...LF.EMPTY_DRAFT, f };
@@ -367,9 +369,34 @@ function freshenStx(): void {
   useLog.setState({ draft: { ...d, f: { ...d.f, STX_STRING: now } } });
 }
 
+/** The park last filled in from a POTA spot: replaced as the call changes, until typed over. */
+let filledPota = '';
+
+/** The park a call is activating, as POTA's spots (not gone yet) say: '' none. The newest spot's. */
+export function potaRefOf(spots: readonly Spot[], call: string, now: number): string {
+  const c = call.trim().toUpperCase();
+  if (!c) return '';
+  let best: Spot | null = null;
+  for (const s of spots) if (s.source === 'pota' && s.ref && s.call === c && s.expiresMs > now && (!best || s.timeMs > best.timeMs)) best = s;
+  return best?.ref?.toUpperCase() ?? '';
+}
+
+/** A new QSO's fields with its call changed, however it came (typed, the CW/RTTY call box, a keyer's QSO): the park
+ *  filled in from POTA's spots follows the call (the operator's own left alone). */
+function withCall(fields: LF.Fields, call: string, editing: boolean): LF.Fields {
+  const f: LF.Fields = { ...fields, CALL: call };
+  if (!editing && (f.POTA_REF ?? '') === filledPota) {
+    filledPota = potaRefOf(useStore.getState().spots, call, Date.now());
+    if (filledPota) f.POTA_REF = filledPota;
+    else delete f.POTA_REF;
+  }
+  return f;
+}
+
 export function setField(k: string, v: string): void {
   const d = useLog.getState().draft;
-  useLog.setState({ draft: { ...d, f: { ...d.f, [k]: v } }, status: null });
+  const f = k === 'CALL' ? withCall(d.f, v, d.editing !== null) : { ...d.f, [k]: v };
+  useLog.setState({ draft: { ...d, f }, status: null });
   if (k === 'CALL' && !d.editing) {
     M.setCall(v, M.CW_BOOK);
     M.setCall(v, M.RTTY_BOOK);
@@ -451,6 +478,7 @@ export function context(now = Date.now()): LF.Context {
     bookCall: b?.station_call ?? '',
     bookGrid: b?.my_grid ?? '',
     exch: settingsOf(b).exch ?? '',
+    myRefs: (settingsOf(b).my_refs as Record<string, string> | undefined) ?? {},
     serial: b ? LF.nextSerial(st.lookup.idx, b.id) : 1,
     heardRst: heardRst(),
   };
@@ -592,9 +620,23 @@ export async function qrzIntoDraft(): Promise<string> {
   return `QRZ.com: ${got.map(name).join(', ')}${d.editing ? ' (Save keeps them)' : ''}`;
 }
 
+/** A QSO's references as the entry would give it: the logbook's own (an activation's), and the park the call is
+ *  activating as POTA's spots say, where it doesn't give them. */
+export function withRefs(fields: LF.Fields, b: Book | null, spots: readonly Spot[], now: number): LF.Fields {
+  const f = { ...fields };
+  const mine = (settingsOf(b).my_refs as Record<string, string> | undefined) ?? {};
+  LF.stampMyRefs(f, mine);
+  if (f.POTA_REF) f.POTA_REF = LF.normalizePotaRefs(f.POTA_REF);
+  if (!f.POTA_REF) {
+    const park = potaRefOf(spots, f.CALL ?? '', now);
+    if (park) f.POTA_REF = park;
+  }
+  return f;
+}
+
 /** A QSO from elsewhere (the decoders' sequencing) logged into the active logbook as it is: true if it was. */
 export async function logQso(fields: LF.Fields): Promise<boolean> {
-  const q = await withQrzGot(fields);
+  const q = await withQrzGot(withRefs(fields, activeBook(), useStore.getState().spots, Date.now()));
   fields = q.fields;
   const b = activeBook();
   if (!b) {
@@ -618,7 +660,7 @@ export async function logQso(fields: LF.Fields): Promise<boolean> {
 export function fromKeyer(p: { call: string; mode: string; rstSent: string; serial: number | null }): void {
   const st = useLog.getState();
   const d = st.draft.editing ? resetDraft() : st.draft;
-  const f: LF.Fields = { ...d.f, CALL: p.call };
+  const f: LF.Fields = withCall(d.f, p.call, false);
   if (p.rstSent) f.RST_SENT = p.rstSent;
   if (p.serial !== null && !settingsOf(activeBook(st)).exch) f.STX_STRING = String(p.serial).padStart(3, '0');
   useLog.setState({ draft: { ...d, f, mode: p.mode, freqHz: 0 }, status: null });
@@ -723,6 +765,26 @@ export async function importFile(book: number, file: Blob): Promise<Imported> {
 }
 
 export const exportUrl = (book: number, format: 'adi' | 'adx'): string => `/api/log/export?book=${book}&format=${format}`;
+
+/** A contest logged in a logbook, with the days it has QSOs on (YYYYMMDD). */
+export interface Contest {
+  contest: string;
+  days: string[];
+}
+
+export const cabrilloContests = (book: number) => api<{ contests: Contest[] }>(`/api/log/cabrillo/contests?book=${book}`);
+
+/** A Cabrillo log's choices, kept in its logbook's settings (`cabrillo`): the header's fields by name. */
+export type CabrilloSettings = Record<string, string>;
+
+/** A contest's Cabrillo log to download: from a day to a day (YYYY-MM-DD, '' for all), with the header's fields. */
+export function cabrilloUrl(book: number, contest: string, from: string, to: string, head: CabrilloSettings): string {
+  const p = new URLSearchParams({ book: String(book), contest });
+  if (from) p.set('from', from);
+  if (to) p.set('to', to);
+  for (const [k, v] of Object.entries(head)) if (v.trim()) p.set(k, v.trim());
+  return `/api/log/cabrillo?${p.toString()}`;
+}
 
 /** The QSOs the FT sequencing kept in this session before there were logbooks: into the active logbook, once. */
 let migrating = false;

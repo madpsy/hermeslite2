@@ -20,6 +20,10 @@ import * as cty from '../engine/cty';
 import * as MH from '../engine/maidenhead';
 import * as windows from '../engine/windows';
 import * as M from '../engine/cwmem';
+import { CabrilloPanel } from './Cabrillo';
+import { LotwMark } from './FtCells';
+import { RefInput } from './RefInput';
+import * as RD from '../engine/refdir';
 
 /** The log window opened, or brought forward; its call field to type in. */
 export function openLog(): void {
@@ -118,6 +122,8 @@ export function LogWindow() {
   const qrzOk = Q.ready(Q.useQrz((s) => s.account));
 
   const fields = LF.ENTRY.filter((f) => contest || !f.contest);
+  // (with their references, shown in a row of their own: not among the other fields)
+  const shownAll: LF.FieldDef[] = [...fields, ...(contest ? [] : RD.THEIR_REFS.map((r) => ({ adif: r.key, label: r.label, width: 10 })))];
   const call = (d.f.CALL ?? '').trim().toUpperCase();
   const mode = d.mode || radioMode;
   const hz = d.freqHz || (d.editing ? 0 : radioHz);
@@ -364,6 +370,32 @@ export function LogWindow() {
             </label>
           ))}
         </div>
+        {!contest && (
+          <div className="log-fields log-refs">
+            {RD.THEIR_REFS.map((r) => (
+              <label key={r.key} className="log-f" title={`${r.hint} (${r.key})`}>
+                <span className="st-l">{r.label}</span>
+                <RefInput
+                  field={r.key}
+                  value={d.f[r.key] ?? ''}
+                  onChange={(v) => LB.setField(r.key, v)}
+                  onEnter={() => void log()}
+                  onCommit={(got) => {
+                    // (as the reference implementation's option: the place's name and locator into QTH and Grid)
+                    const x = got[0];
+                    if (!x || !P.get('logRefFill')) return;
+                    LB.setField('QTH', x.name);
+                    if (x.grid) LB.setField('GRIDSQUARE', x.grid);
+                  }}
+                />
+              </label>
+            ))}
+            <label className="dec-check" title="A park's, summit's or area's name and locator into QTH and Grid as its reference is entered">
+              <input type="checkbox" checked={P.get('logRefFill')} onChange={(e) => (P.put('logRefFill', e.target.checked), LB.useLog.setState({}))} />
+              Fill QTH and grid
+            </label>
+          </div>
+        )}
         <label className="log-notes">
           <span className="st-l">Notes</span>
           <textarea
@@ -432,10 +464,10 @@ export function LogWindow() {
             QRZ.com
           </button>
           <button className={`btn ${others ? 'on' : ''}`} onClick={() => setOthers(!others)} title="Every other ADIF field of this QSO">
-            Other fields{countOthers(d.f, fields)}
+            Other fields{countOthers(d.f, shownAll)}
           </button>
         </div>
-        {others && <OtherFields d={d} shown={fields} onEnter={() => void log()} />}
+        {others && <OtherFields d={d} shown={shownAll} onEnter={() => void log()} />}
         {keyerBook && (
           <div className="log-fkeys" role="group" aria-label={`${mode} memories`}>
             {M.load(keyerBook)
@@ -467,6 +499,7 @@ export function LogWindow() {
           ) : call.length >= 3 ? (
             <span className="log-new">{call}: new</span>
           ) : null}
+          {call.length >= 3 && <LotwMark call={call} />}
           {st.status && <span className={st.status.bad ? 'log-bad' : 'log-ok'}>{st.status.text}</span>}
         </div>
         {entity && (
@@ -673,6 +706,8 @@ const ADIF_NAMES = [
   'MY_SIG_INFO',
   'MY_SOTA_REF',
   'MY_POTA_REF',
+  'MY_WWFF_REF',
+  'MY_IOTA',
   'OPERATOR',
   'PFX',
   'POTA_REF',
@@ -692,6 +727,7 @@ const ADIF_NAMES = [
   'TX_PWR',
   'VE_PROV',
   'WEB',
+  'WWFF_REF',
 ];
 
 function DeleteQso({ id, call }: { id: number; call: string }) {
@@ -771,6 +807,7 @@ function QsoList({ book, contest }: { book: LB.Book; contest: boolean }) {
                 {cols.map((c) => (
                   <td key={c.key} className={c.num ? 'num' : ''}>
                     {c.value(r.fields)}
+                    {c.key === 'CALL' && <LotwMark call={r.fields.CALL ?? ''} />}
                   </td>
                 ))}
                 <td>
@@ -855,6 +892,7 @@ function Books({ onClose }: { onClose: () => void }) {
   const sessionCall = LB.useLog((s) => s.call);
   const [form, setForm] = useState<{ id: number | null; b: LB.BookIn } | null>(null);
   const [deleting, setDeleting] = useState<LB.Book | null>(null);
+  const [cabrillo, setCabrillo] = useState<LB.Book | null>(null);
   const [typed, setTyped] = useState('');
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -900,7 +938,8 @@ function Books({ onClose }: { onClose: () => void }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.stopPropagation();
-          if (deleting) setDeleting(null);
+          if (cabrillo) setCabrillo(null);
+          else if (deleting) setDeleting(null);
           else if (form) setForm(null);
           else onClose();
         }
@@ -953,6 +992,7 @@ function Books({ onClose }: { onClose: () => void }) {
                         className="btn"
                         onClick={() => (
                           setDeleting(null),
+                          setCabrillo(null),
                           setForm({
                             id: b.id,
                             b: {
@@ -976,6 +1016,14 @@ function Books({ onClose }: { onClose: () => void }) {
                       </a>
                       <button
                         className="btn"
+                        disabled={!b.count}
+                        title="Download a contest's QSOs as a Cabrillo log, for the contest's sponsor"
+                        onClick={() => (setForm(null), setDeleting(null), setCabrillo(b))}
+                      >
+                        Cabrillo…
+                      </button>
+                      <button
+                        className="btn"
                         disabled={busy}
                         title="Add the QSOs of an ADIF file (.adi or .adx) to it: every field kept; those already in it skipped"
                         onClick={() => {
@@ -989,7 +1037,7 @@ function Books({ onClose }: { onClose: () => void }) {
                         className="btn danger"
                         disabled={books.length <= 1}
                         title={books.length <= 1 ? 'The last logbook stays: make another first' : 'Delete it, with its QSOs'}
-                        onClick={() => (setForm(null), setTyped(''), setDeleting(b))}
+                        onClick={() => (setForm(null), setCabrillo(null), setTyped(''), setDeleting(b))}
                       >
                         Delete…
                       </button>
@@ -1081,6 +1129,41 @@ function Books({ onClose }: { onClose: () => void }) {
                 <input value={(s.exch as string) ?? ''} size={12} placeholder="# (serial), 14, …" onChange={(e) => setS({ exch: e.target.value.toUpperCase() })} />
               </label>
             </div>
+            <div className="log-fields" title="An activation's logbook: the references this station is at, put on each QSO logged into it">
+              {LF.MY_REF_FIELDS.map((r) => {
+                const refs = (s.my_refs as Record<string, string> | undefined) ?? {};
+                return (
+                  <label key={r.key} className="log-f" title={`${r.hint} (${r.key}, put on each QSO)`}>
+                    <span className="st-l">{r.label}</span>
+                    {RD.PROG_OF[r.key] ? (
+                      <RefInput
+                        field={r.key}
+                        value={refs[r.key] ?? ''}
+                        placeholder="(none)"
+                        onChange={(v) => {
+                          const next = { ...refs, [r.key]: v };
+                          if (!v) delete next[r.key];
+                          setS({ my_refs: next });
+                        }}
+                      />
+                    ) : (
+                      <input
+                        value={refs[r.key] ?? ''}
+                        size={10}
+                        placeholder="(none)"
+                        spellCheck={false}
+                        onChange={(e) => {
+                          const v = e.target.value.toUpperCase();
+                          const next = { ...refs, [r.key]: v };
+                          if (!v) delete next[r.key];
+                          setS({ my_refs: next });
+                        }}
+                      />
+                    )}
+                  </label>
+                );
+              })}
+            </div>
             <div className="picker-line">
               <button className="btn primary" disabled={busy || !form.b.name.trim()} onClick={save}>
                 {form.id === null ? 'Make it' : 'Save'}
@@ -1091,6 +1174,8 @@ function Books({ onClose }: { onClose: () => void }) {
             </div>
           </div>
         )}
+
+        {cabrillo && <CabrilloPanel key={cabrillo.id} book={books.find((x) => x.id === cabrillo.id) ?? cabrillo} books={books} onClose={() => setCabrillo(null)} />}
 
         {deleting && (
           <div className="picker-section log-delete">

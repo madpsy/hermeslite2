@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { TopClock } from './Clock';
 import { QrzAccount } from './Qrz';
+import { BackupRestore } from './Backup';
 import { Gateware, STANDING } from './Gateware';
 import * as FW from '../engine/firmware';
 import { StationChip } from './Station';
@@ -1453,6 +1454,7 @@ export function RadioPicker() {
             )}
             {(auth === 'local' || auth === 'listen') && <RemoteAccess listen={auth === 'listen'} />}
             <QrzAccount />
+            <BackupRestore />
           </div>
         )}
         {access === 'full' && <AppVersion />}

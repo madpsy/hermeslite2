@@ -2129,6 +2129,8 @@ canvas.sstv-canvas { width: 100%; height: 100%; object-fit: contain; }
 a.btn { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; text-decoration: none; }
 .log-book-form h3, .log-delete h3 { margin: 0 0 6px; font: 600 13px/18px var(--sans); }
 .log-delete p { margin: 0 0 6px; color: var(--text-2); }
+.log-cabrillo h3 { margin: 0 0 6px; font: 600 13px/18px var(--sans); }
+.log-cabrillo .picker-line { flex-wrap: wrap; gap: 6px 10px; margin-bottom: 6px; }
 .log-glance { margin-left: auto; color: var(--text-2); font: 400 12px/16px var(--mono); display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
 .log-glance b { color: var(--accent); font-weight: 600; }
 .log-glance-b { color: var(--text-3); }
@@ -2139,6 +2141,11 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .wk.wk-b4 { color: var(--fault-text); background: var(--warn); }
 .wk.wk-book { color: var(--warn); border: 1px solid var(--warn); }
 .wk.wk-other { color: var(--text-3); border: 1px solid var(--line-2); }
+/* A call that uploads to LoTW: green, then amber, orange, red as its last upload ages (a week, a month, a year) */
+.wk.lotw { color: #fff; background: var(--ok, #2e9e44); }
+.wk.lotw.lotw-week { background: linear-gradient(to bottom, var(--ok, #2e9e44), #c9a800); }
+.wk.lotw.lotw-month { background: linear-gradient(to bottom, var(--ok, #2e9e44), #e07b00); }
+.wk.lotw.lotw-year { background: linear-gradient(to bottom, var(--ok, #2e9e44), #d42b2b); }
 .cw-call.wk-dupe { text-decoration: line-through; text-decoration-color: var(--tx); }
 .log-calls button.scp { color: var(--text-3); }
 .log-calls button.scp b { color: var(--text-2); }
@@ -2161,6 +2168,9 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .log-up-secret { display: flex; gap: 4px; align-items: center; }
 .log-up-fields .log-f select { min-width: 12em; }
 .log-up-account { border-left: 2px solid var(--line-2); padding: 2px 0 2px 12px; margin: 4px 0 8px; }
+.log-up-certs { margin: 6px 0; }
+.log-up-certs > .st-l { display: block; margin-bottom: 2px; }
+.log-up-certs td { vertical-align: middle; }
 .log-up-counts { flex-wrap: wrap; }
 .log-up-failed td { vertical-align: middle; }
 .log-up-err { white-space: normal; max-width: 22em; color: var(--text-2); }
@@ -2171,6 +2181,9 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .log-up-mark-failed { color: var(--tx); }
 .log-up-mark-changed { color: var(--warn); cursor: pointer; }
 .log-up-mark-stopped { color: var(--tx); border-style: dashed; }
+.log-up-mark-confirmed { color: var(--bg-1, #111); background: var(--ok); border-color: var(--ok); }
+.log-up-confirm { margin: 6px 0; }
+.log-up-confirm .txrow { flex-wrap: wrap; gap: 8px; align-items: center; }
 .log-up-alert { display: flex; align-items: center; gap: 10px; padding: 6px 12px; color: var(--tx); border: 1px solid var(--tx); border-radius: 2px; margin: 6px 12px 0; font-size: 12px; }
 .log-up-alert span { flex: 1; }
 .log-btn-alert { border-color: var(--tx); }
@@ -2986,3 +2999,43 @@ svg.ecoder { flex: 0 1 400px; width: 400px; max-width: 100%; height: auto; user-
 .notif-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 0 8px 6px 32px; }
 .notif-cats { width: 100%; border-collapse: collapse; }
 .notif-cats th, .notif-cats td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line-1); vertical-align: top; }
+.backup .picker-line input[type='password'] { flex: 1 1 120px; min-width: 0; }
+.backup .picker-line input[type='file'] { flex: 1 1 160px; min-width: 0; font-size: 12px; }
+.backup-go { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-1); border-radius: 6px; }
+.backup-go p { margin: 0; }
+/* A reference field and its name (the programme's list) */
+.ref-input { display: inline-flex; flex-direction: column; min-width: 0; }
+.ref-name { font-size: 11px; color: var(--text-3); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-refs { align-items: flex-start; }
+
+/* DXpeditions: the panel's rows (two lines: who and where; bands, modes and when) and its dialog */
+.dxp-panel { display: flex; flex-direction: column; gap: 4px; }
+.dxp-head, .dxp-foot { display: flex; align-items: center; gap: 6px; }
+.dxp-head { justify-content: space-between; }
+.dxp-head label { display: flex; align-items: center; gap: 4px; }
+.dxp-foot .grow, .picker.dxp header .grow { flex: 1; }
+.dxp-note { margin: 2px 0; font-size: 12px; }
+.dxp-list { display: flex; flex-direction: column; }
+.dxp-row { display: flex; flex-direction: column; gap: 1px; width: 100%; padding: 4px 6px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line-1, var(--line-2)); color: var(--text-1); cursor: pointer; font: inherit; }
+.dxp-row:hover { background: var(--bg-2); }
+.dxp-row.is-live { box-shadow: inset 2px 0 0 #4ec98a; }
+.dxp-row.out { opacity: 0.55; }
+.dxp-line { display: flex; align-items: baseline; gap: 4px; min-width: 0; white-space: nowrap; }
+.dxp-line.dim { color: var(--text-3); font-size: 11px; }
+.dxp-call { font: 700 12px/16px var(--mono); }
+.dxp-pfx { font-style: normal; font-weight: 400; color: var(--text-3); margin-left: 3px; font-size: 10px; }
+.dxp-where, .dxp-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dxp-where { text-align: right; color: var(--text-2); }
+.dxp-when { flex: none; }
+.wk.dxp-new { color: var(--fault-text); background: #4ec98a; }
+.wk.dxp-band { color: #4ec98a; border: 1px solid #4ec98a; }
+.picker.dxp { width: min(820px, calc(100% - 32px)); }
+.picker.dxp header { display: flex; align-items: center; gap: 8px; }
+.dxp-state.is-live { color: #4ec98a; font-weight: 700; }
+.dxp-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.dxp-map { height: 420px; }
+.dxp-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: 13px; }
+.dxp-facts dt { color: var(--text-3); }
+.dxp-facts dd { margin: 0; }
+.dxp-info { margin: 0; padding: 6px 8px; background: var(--bg-2); border-left: 2px solid var(--line-2); font-size: 13px; }
+.dxp-list-all .dxp-row { padding: 6px 8px; }

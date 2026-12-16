@@ -73,6 +73,50 @@ export interface Q {
   dupe: boolean;
   /** Confirmed: a QSL card or LoTW (QSL_RCVD, LOTW_QSL_RCVD Y or V), as an imported log has it. */
   confirmed: boolean;
+  /** The references it was with (POTA_REF, SOTA_REF, WWFF_REF, IOTA, SIG and SIG_INFO). */
+  refs: Refs;
+  /** Confirmed by each, Y only (QSL_RCVD, LOTW_QSL_RCVD, EQSL_QSL_RCVD): what a reference's award counts. */
+  confBy: { paper: boolean; lotw: boolean; eqsl: boolean };
+}
+
+/** The programmes a QSO's references are in. */
+export type Programme = 'pota' | 'sota' | 'wwff' | 'iota' | 'sig';
+export type Refs = Partial<Record<Programme, string[]>>;
+
+export const PROGRAMMES: readonly { id: Programme; name: string; what: string }[] = [
+  { id: 'pota', name: 'POTA', what: 'Parks on the Air: parks' },
+  { id: 'sota', name: 'SOTA', what: 'Summits on the Air: summits' },
+  { id: 'wwff', name: 'WWFF', what: 'World Wide Flora & Fauna: areas' },
+  { id: 'iota', name: 'IOTA', what: 'Islands on the Air: island groups' },
+  { id: 'sig', name: 'Other', what: "Other programmes' references (SIG: SIG_INFO)" },
+];
+
+/** A field's references: comma-separated (a POTA two-fer), each trimmed and in capitals, each once. */
+export function splitRefs(v: string | undefined): string[] {
+  const out: string[] = [];
+  for (const p of (v ?? '').trim().toUpperCase().split(/\s*,\s*/)) if (p && !out.includes(p)) out.push(p);
+  return out;
+}
+
+/** A QSO's references, theirs (`my` false) or the station's own. */
+export function refsOf(f: LF.Fields, my: boolean): Refs {
+  const m = my ? 'MY_' : '';
+  const r: Refs = {};
+  const one = (v: string | undefined) => {
+    const t = (v ?? '').trim().toUpperCase();
+    return t ? [t] : [];
+  };
+  const put = (k: Programme, v: string[]) => v.length && (r[k] = v);
+  put('pota', splitRefs(f[`${m}POTA_REF`]));
+  put('sota', one(f[`${m}SOTA_REF`]));
+  put('wwff', one(f[`${m}WWFF_REF`]));
+  // (an island group as IOTA writes one, EU-005: the reference counts only those in IOTA's list)
+  put('iota', one(f[`${m}IOTA`]).filter((g) => /^(AF|AN|AS|EU|NA|OC|SA)-\d{3}$/.test(g)));
+  // (a SIG's: "TYPE: INFO", each type its own table; no SIG, none; an empty SIG_INFO a reference of its own)
+  const sig = (f[`${m}SIG`] ?? '').trim().toUpperCase();
+  const info = (f[`${m}SIG_INFO`] ?? '').trim().toUpperCase();
+  if (sig) put('sig', [`${sig}: ${info}`]);
+  return r;
 }
 
 const DB_MODES = /^(FT8|FT4|FST4|FST4W|JT65|JT9|JT4|Q65|MSK144|JS8|WSPR|MFSK)$/;
@@ -175,6 +219,8 @@ export function read(rows: readonly Row[], lookup: (call: string) => Entity | nu
       firstSquare: false,
       dupe: false,
       confirmed: /^[YV]$/i.test(f.QSL_RCVD ?? '') || /^[YV]$/i.test(f.LOTW_QSL_RCVD ?? ''),
+      refs: refsOf(f, false),
+      confBy: { paper: /^Y$/i.test(f.QSL_RCVD ?? ''), lotw: /^Y$/i.test(f.LOTW_QSL_RCVD ?? ''), eqsl: /^Y$/i.test(f.EQSL_QSL_RCVD ?? '') },
     });
   }
   out.sort((a, b) => a.t - b.t || a.id - b.id);
@@ -813,6 +859,44 @@ export function awards(qs: readonly Q[]): Award[] {
   if (sw) out.push({ id: 'was', name: 'WAS', what: 'US states', worked: sw, confirmed: sc, of: 50 });
   out.push({ id: 'grids', name: 'Squares', what: '4-character grid squares', worked: gw, confirmed: gc, of: 0 });
   out.push({ id: 'wpx', name: 'WPX', what: 'Call prefixes', worked: pw, confirmed: pc, of: 0 });
+  return out;
+}
+
+/** A reference worked: its QSOs, the bands, the first, whether one is confirmed. */
+export interface RefWorked {
+  ref: string;
+  qsos: number;
+  bands: string[];
+  first: number;
+  last: number;
+  confirmed: boolean;
+}
+
+/** Whether a QSO confirms a programme's reference: a QSL card or LoTW (Y, not V: a verified card or credit isn't
+ *  a confirmation received), and for SIG's eQSL too. */
+export function refConfirmed(q: Q, p: Programme): boolean {
+  return q.confBy.paper || q.confBy.lotw || (p === 'sig' && q.confBy.eqsl);
+}
+
+/** Each programme's references worked (theirs), by reference. */
+export function refsWorked(qs: readonly Q[]): Map<Programme, RefWorked[]> {
+  const by = new Map<Programme, Map<string, RefWorked>>();
+  for (const q of qs)
+    for (const p of PROGRAMMES) {
+      for (const ref of q.refs[p.id] ?? []) {
+        let m = by.get(p.id);
+        if (!m) by.set(p.id, (m = new Map()));
+        let w = m.get(ref);
+        if (!w) m.set(ref, (w = { ref, qsos: 0, bands: [], first: q.t, last: q.t, confirmed: false }));
+        w.qsos++;
+        if (q.band && !w.bands.includes(q.band)) w.bands.push(q.band);
+        w.first = Math.min(w.first, q.t);
+        w.last = Math.max(w.last, q.t);
+        w.confirmed ||= refConfirmed(q, p.id);
+      }
+    }
+  const out = new Map<Programme, RefWorked[]>();
+  for (const [p, m] of by) out.set(p, [...m.values()].sort((a, b) => a.ref.localeCompare(b.ref)));
   return out;
 }
 

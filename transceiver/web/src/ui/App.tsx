@@ -24,6 +24,7 @@ import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import * as recctl from './recctl';
 import { PropagationDialog, PropagationPanel } from './Propagation';
+import { DxpedDialog, DxpedPanel } from './Dxpeditions';
 import { NetBanner, NetsDialog } from './Nets';
 import { RotatorDialog } from './Rotator';
 import { So2rDialog } from './So2r';
@@ -64,6 +65,8 @@ import { Source } from '../wire/spectrum';
 import { StationRequired } from './Station';
 import { TopBar } from './TopBar';
 import { UpdateBar } from './UpdateBar';
+import { HttpsBar } from './HttpsBar';
+import { audioProblem } from '../engine/secure';
 import { StatusBar, skimOnly } from './StatusBar';
 import { RadioPicker } from './Radios';
 import { TransmitPanel } from './Transmit';
@@ -827,7 +830,7 @@ export function App() {
       } as never);
     };
     const anotherRx = (view: Geometry) => {
-      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`));
+      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
       const st = useStore.getState();
       const p = st.selectedRx !== null ? st.receivers[st.selectedRx]?.params : undefined;
       if (!p || !panes.shows(view, tune.dialOf(st.selectedRx!))) return createRx(T.snap(view.center, T.stepFor(st.steps, defaultMode(view.center))));
@@ -836,7 +839,7 @@ export function App() {
     };
     const click = (key: number, hz: number) => {
       // The first click also starts audio (browsers need a gesture).
-      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`));
+      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
       const st = useStore.getState();
       const rt = paneRts.get(key);
       if (!rt) return;
@@ -1538,7 +1541,7 @@ export function App() {
     panes.saveLayout(m.layout);
     set({ layout: m.layout });
     if (!c) return;
-    void c.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`));
+    void c.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
     for (const id of Object.keys(st.receivers)) c.sock.send({ case: 'receiverDelete', value: { receiverId: Number(id) } } as never);
     set({ mix: {}, selectedRx: null });
     for (const r of m.receivers) {
@@ -1559,6 +1562,7 @@ export function App() {
     <div className={`app ${phone ? '' : 'docked'}`}>
       <TopBar onView={view} onAdd={addPane} onBand={goBand} onRecall={recall} />
       <UpdateBar />
+      <HttpsBar />
       <Shortcuts ctx={actionCtx.current} />
       <div className="dock-top">{!phone && <DockSide side="top" />}</div>
       <Workspace docked={!phone}>
@@ -1569,9 +1573,14 @@ export function App() {
           <PropagationPanel />
         </InPanel>
       )}
+      {!phone && (
+        <InPanel id="dxped">
+          <DxpedPanel />
+        </InPanel>
+      )}
       <div className="centre">
       <AudioStart
-        onStart={() => void ctlRef.current?.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`))}
+        onStart={() => void ctlRef.current?.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(audioProblem(e)))}
       />
       {!phone && ov.on && (
         <>
@@ -1629,6 +1638,7 @@ export function App() {
         <KeysDialog />
         <SpotsDialog />
         <PropagationDialog />
+        <DxpedDialog />
         <NetsDialog />
         <NetBanner />
         <RotatorDialog />
@@ -1668,7 +1678,7 @@ export function App() {
             onCreate={() => {
               const c = ctlRef.current;
               if (!c) return;
-              void c.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(`Audio couldn’t start: ${e.message}`));
+              void c.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
               const st = useStore.getState();
               const g = c.panes.get(st.layout.focus)?.pan.geom ?? { center: 14.2e6, span: 0 };
               c.sock.send({

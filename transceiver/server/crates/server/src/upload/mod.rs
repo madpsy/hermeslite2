@@ -12,6 +12,8 @@
 //! (?book=&service=[&job=]), `/queue` (?book=&service=: what hasn't been sent, sent), `/drop` (?book=&service=&job=),
 //! `/mark` and `/seen` (?qso=&service=: a QSO marked sent by hand; its "changed" mark cleared).
 
+pub mod confirm;
+pub mod lotw;
 pub mod services;
 
 use crate::App;
@@ -42,9 +44,24 @@ pub struct Uploads {
     tested: Mutex<HashMap<(i64, String), Instant>>,
     /// The earliest the next Club Log request may go, per account (its email).
     clublog_next: Mutex<HashMap<String, Instant>>,
+    /// The confirmation downloads running (their logins).
+    downloads: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Uploads {
+    /// A login's download begun: false if one is running already.
+    pub fn download_begin(&self, login: &str) -> bool {
+        self.downloads.lock().unwrap_or_else(|e| e.into_inner()).insert(login.to_string())
+    }
+
+    pub fn download_end(&self, login: &str) {
+        self.downloads.lock().unwrap_or_else(|e| e.into_inner()).remove(login);
+    }
+
+    pub fn downloading(&self, login: &str) -> bool {
+        self.downloads.lock().unwrap_or_else(|e| e.into_inner()).contains(login)
+    }
+
     pub fn wake(&self) {
         self.wake.notify_one();
     }
@@ -53,10 +70,11 @@ impl Uploads {
     fn clublog_turn(&self, email: &str) -> bool {
         let mut m = self.clublog_next.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if m.get(email).is_some_and(|t| *t > now) {
+        let key = email.trim().to_ascii_lowercase();
+        if m.get(&key).is_some_and(|t| *t > now) {
             return false;
         }
-        m.insert(email.to_ascii_lowercase(), now + services::CLUBLOG_GAP);
+        m.insert(key, now + services::CLUBLOG_GAP);
         true
     }
 }
@@ -68,12 +86,21 @@ impl Uploads {
 enum Kind {
     Bool,
     Secs,
+    /// Text, short ("" not kept).
+    Text,
 }
 
 /// A logbook's settings for a service (besides the account it uses).
 fn book_spec(service: &str) -> &'static [(&'static str, Kind)] {
     use Kind::*;
-    if upload::follows_changes(service) { &[("enabled", Bool), ("delay_s", Secs), ("delete_remote", Bool)] } else { &[("enabled", Bool), ("delay_s", Secs)] }
+    if upload::follows_changes(service) {
+        &[("enabled", Bool), ("delay_s", Secs), ("delete_remote", Bool)]
+    } else if service == "lotw" {
+        // (where its station is: lotw::BOOK_FIELDS)
+        &[("enabled", Bool), ("delay_s", Secs), ("dxcc", Text), ("cq", Text), ("itu", Text), ("state", Text), ("cnty", Text), ("iota", Text)]
+    } else {
+        &[("enabled", Bool), ("delay_s", Secs)]
+    }
 }
 
 /// An account's settings that a page may see, and its secrets (kept here, never sent back).
@@ -82,7 +109,8 @@ fn account_spec(service: &str) -> (&'static [&'static str], &'static [&'static s
         "qrz" => (&[], &["api_key"]),
         "clublog" => (&["email"], &["password", "app_key"]),
         "eqsl" => (&["user", "qth_nickname"], &["password"]),
-        "lotw" => (&["tqsl", "location", "web_user"], &["cert_password", "web_password"]),
+        // (its callsign certificates kept apart: lotw_certs)
+        "lotw" => (&["web_user"], &["web_password"]),
         _ => (&[], &[]),
     }
 }
@@ -107,6 +135,21 @@ pub fn merge_book(service: &str, kept: &Map<String, Value>, given: &Map<String, 
         let v = match kind {
             Kind::Bool => Value::Bool(v.as_bool().ok_or(format!("{k}: true or false"))?),
             Kind::Secs => json!(v.as_i64().filter(|n| (0..=86_400).contains(n)).ok_or(format!("{k}: seconds, 0 to 86400"))?),
+            Kind::Text => {
+                let t = text_ok(k, v)?;
+                if t.is_empty() || t.len() > 64 {
+                    continue;
+                }
+                // (an entity and zones by their numbers, as LoTW's certificates have them: 223, not England)
+                if ["dxcc", "cq", "itu"].contains(k) && !(t.len() <= 3 && t.bytes().all(|b| b.is_ascii_digit())) {
+                    return Err(format!("{k}: its number ({})", if *k == "dxcc" { "223 for England, 291 for the USA" } else { "1 to 90" }));
+                }
+                let t = if ["dxcc", "cq", "itu"].contains(k) { t.trim_start_matches('0').to_string() } else { t };
+                if t.is_empty() {
+                    continue;
+                }
+                Value::String(t)
+            }
         };
         out.insert(k.to_string(), v);
     }
@@ -167,7 +210,6 @@ fn missing(service: &str, s: &Service) -> Option<&'static str> {
         "clublog" if !has("email") || !has("password") => Some("the Club Log account needs its email and password"),
         "clublog" if !has("app_key") => Some("the Club Log account needs an API key (Club Log gives one to each program: ask its helpdesk)"),
         "eqsl" if !has("user") || !has("password") => Some("the eQSL account needs its user and password"),
-        "lotw" if !has("location") => Some("the LoTW account needs TQSL's station location for its callsign"),
         _ => None,
     }
 }
@@ -264,18 +306,7 @@ fn pass(app: &App) -> bool {
             continue;
         }
         changed |= match service.as_str() {
-            "lotw" => {
-                let batch: Vec<&Job> = jobs.iter().filter(|j| j.kind == "send").take(500).collect();
-                let recs: Vec<_> = batch.iter().map(|j| j.fields.clone()).collect();
-                tracing::info!("uploads: {} QSO(s) of logbook {book} to LoTW (TQSL)", recs.len());
-                let o = services::lotw_send(&s, &recs);
-                for j in &batch {
-                    if apply(app, &s, j, clone_outcome(&o)) {
-                        break;
-                    }
-                }
-                !batch.is_empty()
-            }
+            "lotw" => lotw::pass(app, &s, &jobs),
             "clublog" => clublog_pass(app, &s, &jobs),
             _ => {
                 for j in jobs.iter().take(30) {
@@ -374,7 +405,8 @@ fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
         }
         Outcome::Retry(m) => {
             let tries = j.tries + 1;
-            let give_up = tries >= upload::GIVE_UP;
+            // (LoTW's kept trying however long it's down, as the reference tries at every run: an hour apart)
+            let give_up = tries >= upload::GIVE_UP && s.service != "lotw";
             tracing::warn!("uploads: {}: {}: {}{}", s.service, what(j), r(&m), if give_up { " (given up)" } else { "" });
             db.log_job_failed(j, &r(&m), give_up, station::now_ms() + upload::backoff_ms(tries));
             false
@@ -458,18 +490,25 @@ pub mod api {
     }
 
     fn accounts(app: &App) -> Vec<Value> {
-        app.log.db.log_accounts().iter().map(|a| account_view(a, app.log.db.log_account_books(a.id))).collect()
+        app.log.db.log_accounts().iter().map(|a| account_json(app, a, app.log.db.log_account_books(a.id))).collect()
+    }
+
+    /// An account as a page may see it, with a LoTW account's certificates (not their keys).
+    fn account_json(app: &App, a: &upload::Account, books: Vec<i64>) -> Value {
+        let mut v = account_view(a, books);
+        if a.service == "lotw" {
+            v["certs"] = Value::Array(app.log.db.lotw_certs(a.id).iter().map(lotw::cert_view).collect());
+        }
+        v
     }
 
     /// A logbook's uploads: each service's settings, counts and failures; every account (each with the logbooks
-    /// using it); where TQSL is and its station locations.
+    /// using it).
     pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
         guard!(app, peer, h, false);
         let Some(book) = num(&q, "book").filter(|b| app.log.db.logbook(*b).is_some()) else { return err(StatusCode::NOT_FOUND, "no such logbook") };
         let services: Map<String, Value> = upload::SERVICES.iter().map(|s| (s.to_string(), view(&app, book, s))).collect();
-        let lotw = service_or_default(&app, book, "lotw");
-        let (tqsl, locations) = tokio::task::spawn_blocking(move || (services::tqsl_path(&lotw).map(|p| p.display().to_string()), services::tqsl_locations())).await.unwrap_or((None, None));
-        Json(json!({ "services": services, "accounts": accounts(&app), "tqsl": tqsl, "locations": locations })).into_response()
+        Json(json!({ "services": services, "accounts": accounts(&app) })).into_response()
     }
 
     /// A logbook's settings for a service: on or off, the account (none given while switching on: the one of the
@@ -500,6 +539,9 @@ pub mod api {
         if on && let Some(m) = missing(&service, &next) {
             return err(StatusCode::BAD_REQUEST, m);
         }
+        if on && service == "lotw" && next.account_id().is_some_and(|a| app.log.db.lotw_certs(a).is_empty()) {
+            return err(StatusCode::BAD_REQUEST, "the LoTW account needs its callsign certificate: add the .p12 TQSL saves");
+        }
         if let Err(e) = app.log.db.log_service_save(book.id, &service, &config) {
             return err(StatusCode::BAD_REQUEST, e);
         }
@@ -529,7 +571,7 @@ pub mod api {
             Ok(id) => {
                 tracing::info!("uploads: {service} account {id} for {call} made");
                 app.log.changed();
-                Json(account_view(&app.log.db.log_account(id).unwrap_or_default(), vec![])).into_response()
+                Json(account_json(&app, &app.log.db.log_account(id).unwrap_or_default(), vec![])).into_response()
             }
             Err(e) => err(StatusCode::BAD_REQUEST, e),
         }
@@ -552,7 +594,7 @@ pub mod api {
         tracing::info!("uploads: {} account {id} ({call}) saved", kept.service);
         app.uploads.wake();
         app.log.changed();
-        Json(account_view(&app.log.db.log_account(id).unwrap_or_default(), books)).into_response()
+        Json(account_json(&app, &app.log.db.log_account(id).unwrap_or_default(), books)).into_response()
     }
 
     pub async fn account_delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
@@ -596,11 +638,12 @@ pub mod api {
         }
         let secrets = secrets_of(&s);
         let s2 = s.clone();
+        let certs = kept.as_ref().map(|a| app.log.db.lotw_certs(a.id)).unwrap_or_default();
         let r = tokio::task::spawn_blocking(move || match s2.service.as_str() {
             "qrz" => services::qrz_test(&s2, &call),
             "clublog" => services::clublog_test(&s2, &call),
             "eqsl" => services::eqsl_test(&s2),
-            "lotw" => services::lotw_test(&s2),
+            "lotw" => services::lotw_test(&s2, &certs),
             _ => Err("no such service".into()),
         })
         .await
@@ -620,6 +663,68 @@ pub mod api {
         };
         tracing::info!("uploads: {service} account {:?} tested: {}", kept.as_ref().map(|a| a.id), if ok { "ok" } else { "failed" });
         Json(json!({ "ok": ok, "message": message })).into_response()
+    }
+
+    /// A callsign certificate added to a LoTW account: the .p12 (base64, as `data`) read with its password, if it
+    /// has one, and kept here with its key (in place of one of the same callsign and DXCC entity); the account's
+    /// uploads that waited for one tried again.
+    pub async fn cert_add(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(given): Json<Map<String, Value>>) -> Response {
+        use base64::Engine as _;
+        guard!(app, peer, h, true);
+        let Some(a) = app.log.db.log_account(id).filter(|a| a.service == "lotw") else { return err(StatusCode::NOT_FOUND, "no such LoTW account") };
+        let name = given.get("file_name").and_then(Value::as_str).unwrap_or("");
+        let password = given.get("password").and_then(Value::as_str).unwrap_or("");
+        let Some(bytes) = given.get("data").and_then(Value::as_str).and_then(|d| base64::engine::general_purpose::STANDARD.decode(d.trim()).ok()) else {
+            return err(StatusCode::BAD_REQUEST, "no file");
+        };
+        if bytes.len() > 256 << 10 {
+            return err(StatusCode::BAD_REQUEST, "that's too big for a callsign certificate (.p12)");
+        }
+        if let Some(why) = lotw::not_a_certificate(name, &bytes) {
+            return err(StatusCode::BAD_REQUEST, why);
+        }
+        let password = password.to_string();
+        let read = tokio::task::spawn_blocking(move || lotw::read_p12(&bytes, &password)).await.unwrap_or_else(|_| Err("it couldn't be read".into()));
+        let c = match read {
+            Ok(c) => c,
+            Err(e) => return err(StatusCode::BAD_REQUEST, e),
+        };
+        let cert = station::lotw::LotwCert {
+            account: id,
+            callsign: c.callsign.clone(),
+            dxcc: c.dxcc.clone(),
+            name: c.name,
+            valid_from_ms: c.valid_from_ms,
+            valid_to_ms: c.valid_to_ms,
+            qso_first: c.qso_first,
+            qso_end: c.qso_end,
+            cert_pem: c.cert_pem,
+            key_der: c.key_der,
+            ..Default::default()
+        };
+        let (cid, replaced) = match app.log.db.lotw_cert_store(&cert) {
+            Ok(r) => r,
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        tracing::info!("uploads: LoTW account {id}: {} certificate for {} (DXCC {})", if replaced { "a new" } else { "a" }, c.callsign, c.dxcc);
+        for b in app.log.db.log_account_books(id) {
+            app.log.db.log_retry(b, "lotw", None);
+        }
+        app.uploads.wake();
+        app.log.changed();
+        let kept = app.log.db.lotw_certs(id).into_iter().find(|c| c.id == cid).unwrap_or_default();
+        Json(json!({ "cert": lotw::cert_view(&kept), "replaced": replaced, "account": account_json(&app, &a, app.log.db.log_account_books(id)) })).into_response()
+    }
+
+    pub async fn cert_delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path((id, cert)): Path<(i64, i64)>) -> Response {
+        guard!(app, peer, h, true);
+        if !app.log.db.lotw_cert_delete(id, cert) {
+            return err(StatusCode::NOT_FOUND, "no such certificate");
+        }
+        tracing::info!("uploads: LoTW account {id}: certificate {cert} removed");
+        app.log.changed();
+        let a = app.log.db.log_account(id).unwrap_or_default();
+        Json(json!({ "account": account_json(&app, &a, app.log.db.log_account_books(id)) })).into_response()
     }
 
     pub async fn retry(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {

@@ -389,6 +389,37 @@ export interface Context {
   serial: number;
   /** The report worked out from what the transmitting receiver heard lately (RST: "579"), or ''. */
   heardRst?: string;
+  /** The logbook's own references (a park, a summit... activated), by field: put on each new QSO. */
+  myRefs?: Record<string, string>;
+}
+
+/** The station's own references a logbook may give its QSOs (ADIF's MY_ fields): a park, summit, nature reserve,
+ * island, or another programme's (MY_SIG: its name, MY_SIG_INFO: the reference). */
+export const MY_REF_FIELDS: readonly { key: string; label: string; hint: string }[] = [
+  { key: 'MY_POTA_REF', label: 'POTA park', hint: 'The park activated (US-0001; two-fers with a comma: US-0001,US-0002)' },
+  { key: 'MY_SOTA_REF', label: 'SOTA summit', hint: 'The summit activated (G/LD-001)' },
+  { key: 'MY_WWFF_REF', label: 'WWFF', hint: 'The WWFF area activated (GFF-0001)' },
+  { key: 'MY_IOTA', label: 'IOTA', hint: 'The island group operated from (EU-005)' },
+];
+
+/** POTA references as they're kept: capitals, comma-separated without spaces, none empty ("us-0001 , us-0002" is
+ *  "US-0001,US-0002"). */
+export function normalizePotaRefs(v: string | undefined): string {
+  return (v ?? '')
+    .trim()
+    .toUpperCase()
+    .split(/\s*,\s*/)
+    .filter((p) => p !== '')
+    .join(',');
+}
+
+/** The logbook's own references (MY_REF_FIELDS) put on a QSO that doesn't give them: in capitals, the parks
+ *  normalised. */
+export function stampMyRefs(f: Fields, mine: Record<string, string> | undefined): void {
+  for (const { key } of MY_REF_FIELDS) {
+    const v = key === 'MY_POTA_REF' ? normalizePotaRefs(mine?.[key]) : (mine?.[key] ?? '').trim().toUpperCase();
+    if (v && !f[key]) f[key] = v;
+  }
 }
 
 /** The report sent an empty Snt gives: what was heard (RS in phone, RST in CW and data), else 59 or 599; none where
@@ -408,6 +439,7 @@ export function qsoFields(d: Draft, c: Context): { fields: Fields } | { error: s
   }
   f.CALL = typedCall(f.CALL ?? '');
   if (!f.CALL) return { error: 'a call first' };
+  if (f.POTA_REF) f.POTA_REF = normalizePotaRefs(f.POTA_REF);
   if (!/^[A-Z0-9/]{3,}$/.test(f.CALL) || !/\d/.test(f.CALL)) return { error: `${f.CALL} isn't a call` };
   const me = (f.STATION_CALLSIGN || c.myCall || c.bookCall).trim().toUpperCase();
   if (me && f.CALL === me) return { error: `${f.CALL} is this station's own callsign: a QSO is with another station` };
@@ -452,6 +484,7 @@ export function qsoFields(d: Draft, c: Context): { fields: Fields } | { error: s
     // (the session's callsign: a logbook of another refuses it; none: the logbook's, from the server)
     if (c.myCall && !f.STATION_CALLSIGN) f.STATION_CALLSIGN = c.myCall;
     if (!c.bookGrid && c.myGrid && !f.MY_GRIDSQUARE) f.MY_GRIDSQUARE = c.myGrid;
+    stampMyRefs(f, c.myRefs);
     // a serial contest: the serial sent as a number too (and received, if the exchange starts with one)
     if (c.exch.includes('#')) {
       const num = (s: string) => /^\d+/.exec(s.replace(/^5[1-9N]{1,2}\s+/i, ''))?.[0];

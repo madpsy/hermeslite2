@@ -8,9 +8,14 @@
 //! clients are told who took it, and the radio starts again for the thief.
 
 pub mod adif;
+pub mod backup;
+pub mod cabrillo;
 mod config;
+pub mod confirm;
 pub mod db;
 pub mod logbook;
+pub mod refdir;
+pub mod lotw;
 pub mod sweeps;
 pub mod transcripts;
 pub mod upload;

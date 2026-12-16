@@ -96,6 +96,9 @@ export const PREFS = {
   mapNight: p('hl2trx.mapNight', true, bool, false),
   qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
   logEsm: p('hl2trx.logEsm', false, bool, true),
+  /** The log entry: a park's, summit's or area's name and locator into QTH and Grid as its reference is entered. */
+  logRefFill: p('hl2trx.logRefFill', false, bool, true),
+  dxpedAll: p('hl2trx.dxpedAll', false, bool, true),
   /** The log window: the entry and its QSOs, or the logbook's analytics. */
   logView: p('hl2trx.logView', 'entry' as 'entry' | 'stats', oneOf('entry', 'stats'), 'stats'),
   /** The analytics: the page shown, the period, the time step, what the activity's columns are split by. */

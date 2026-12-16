@@ -91,3 +91,47 @@ describe('a QSO logged before QRZ.com answered', () => {
     expect(await LB.qrzLater(row({ CALL: 'K1ABC' }), async () => Promise.reject(new Error('changed by another page')))).toBe(false);
   });
 });
+
+describe("a call's park from POTA's spots", () => {
+  const spot = (call: string, ref: string, timeMs: number, expiresMs: number, source = 'pota') =>
+    ({ source, call, hz: 14_250_000, mode: 'SSB', comment: '', spotter: '', timeMs, expiresMs, argb: 0, ref }) as Parameters<typeof LB.potaRefOf>[0][number];
+  it('the newest spot of the call not gone yet; none from another source', () => {
+    const spots = [spot('K1ABC', 'US-0001', 100, 1000), spot('K1ABC', 'us-0002', 200, 1000), spot('K1ABC', 'US-0003', 300, 400), spot('K2ABC', 'US-0004', 100, 1000, 'cluster')];
+    expect(LB.potaRefOf(spots, ' k1abc', 500)).toBe('US-0002');
+    expect(LB.potaRefOf(spots, 'K2ABC', 500)).toBe('');
+    expect(LB.potaRefOf(spots, '', 500)).toBe('');
+  });
+});
+
+describe("the park filled in from POTA's spots follows the call, however it changes", () => {
+  it('typed, then a keyer\'s QSO with another call: its park, or none; one typed by the operator stays', async () => {
+    const { useStore } = await import('../store');
+    const now = Date.now();
+    const spots = [{ source: 'pota', call: 'K1ABC', hz: 14_074_000, mode: 'CW', comment: '', spotter: '', timeMs: now, expiresMs: now + 3_600_000, argb: 0, ref: 'US-0001' }];
+    useStore.setState({ spots } as never);
+    LB.wipe();
+    LB.setField('CALL', 'K1ABC');
+    expect(LB.useLog.getState().draft.f.POTA_REF).toBe('US-0001');
+    LB.fromKeyer({ call: 'W2XYZ', mode: 'CW', rstSent: '599', serial: null });
+    expect(LB.useLog.getState().draft.f).toMatchObject({ CALL: 'W2XYZ' });
+    expect(LB.useLog.getState().draft.f.POTA_REF).toBeUndefined();
+    LB.fromKeyer({ call: 'K1ABC', mode: 'CW', rstSent: '599', serial: null });
+    expect(LB.useLog.getState().draft.f.POTA_REF).toBe('US-0001');
+    LB.setField('POTA_REF', 'US-0009');
+    LB.fromKeyer({ call: 'W2XYZ', mode: 'CW', rstSent: '599', serial: null });
+    expect(LB.useLog.getState().draft.f.POTA_REF).toBe('US-0009');
+    LB.wipe();
+  });
+});
+
+describe("a QSO logged from elsewhere (the FT sequencing) with the entry's references", () => {
+  it("the logbook's own, the call's park from POTA's spots; none given over", () => {
+    const b = { ...book(1, ''), settings: { my_refs: { MY_SOTA_REF: 'g/ld-001', MY_SIG: 'Castles' } } } as LB.Book;
+    const spots = [{ source: 'pota', call: 'K1ABC', hz: 14_074_000, mode: 'FT8', comment: '', spotter: '', timeMs: 1, expiresMs: 1e15, argb: 0, ref: 'US-0001' }] as Parameters<typeof LB.withRefs>[2];
+    expect(LB.withRefs({ CALL: 'K1ABC' }, b, spots, 1000)).toEqual({ CALL: 'K1ABC', MY_SOTA_REF: 'G/LD-001', POTA_REF: 'US-0001' });
+    expect(LB.withRefs({ CALL: 'K1ABC', POTA_REF: 'US-0009', MY_SOTA_REF: 'X' }, b, spots, 1000)).toEqual({ CALL: 'K1ABC', POTA_REF: 'US-0009', MY_SOTA_REF: 'X' });
+    // (the call's parks normalised, as they're kept)
+    expect(LB.withRefs({ CALL: 'K1ABC', POTA_REF: ' us-0001 , us-0002' }, null, [], 1000).POTA_REF).toBe('US-0001,US-0002');
+    expect(LB.withRefs({ CALL: 'G4ABC' }, null, spots, 1000)).toEqual({ CALL: 'G4ABC' });
+  });
+});

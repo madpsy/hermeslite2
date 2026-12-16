@@ -146,7 +146,7 @@ impl Service {
 }
 
 /// A piece of the work, with the QSO as it is now (a send's).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Job {
     pub id: i64,
     pub book: i64,
@@ -284,15 +284,58 @@ pub(crate) fn on_add(c: &Connection, book: i64, qso: i64, skip: &[String], now: 
     Ok(())
 }
 
+/// Whether an edit changed what LoTW and eQSL know a QSO by, so it must go to them again: as the reference decides
+/// (call, band, mode and submode, frequency to the Hz, DXCC entity, satellite and its mode, propagation, the
+/// receive band and frequency, locator, VUCC squares, start time), each compared in capitals, trimmed.
+pub fn requires_qsl_reupload(old: &Fields, new: &Fields) -> bool {
+    let g = |f: &Fields, k: &str| f.get(k).map(|v| v.trim().to_ascii_uppercase()).unwrap_or_default();
+    let hz = |f: &Fields, k: &str| crate::cabrillo::freq_hz(&g(f, k)).unwrap_or(0);
+    let int = |f: &Fields, k: &str| crate::cabrillo::leading_int(&g(f, k));
+    let squares = |f: &Fields| g(f, "VUCC_GRIDS").split_whitespace().collect::<String>();
+    // (to the second, a time without seconds at :00)
+    let start = |f: &Fields| {
+        let t = g(f, "TIME_ON");
+        format!("{}{}", g(f, "QSO_DATE"), if t.len() == 4 { format!("{t}00") } else { t })
+    };
+    ["CALL", "BAND", "MODE", "SUBMODE", "SAT_NAME", "SAT_MODE", "PROP_MODE", "BAND_RX", "GRIDSQUARE"].iter().any(|k| g(old, k) != g(new, k))
+        || hz(old, "FREQ") != hz(new, "FREQ")
+        || hz(old, "FREQ_RX") != hz(new, "FREQ_RX")
+        || int(old, "DXCC") != int(new, "DXCC")
+        || squares(old) != squares(new)
+        || start(old) != start(new)
+}
+
 /// A QSO edited (`f`: its new fields, the uploader's own taken from `old` already): queued again for the services
-/// it was sent to that replace one, marked changed for those that can't; its upload fields and `sync` as they are
-/// to be kept.
-pub(crate) fn on_update(c: &Connection, book: i64, qso: i64, old: &Fields, f: &mut Fields, sync: &mut Map<String, Value>, now: i64) -> rusqlite::Result<()> {
+/// it was sent to that replace one; for LoTW and eQSL, which can't, sent again as a new QSO when what they know it
+/// by changed (its sent mark back to N, as the reference does), else marked changed; its upload fields and `sync`
+/// as they are to be kept. `by_operator`: an edit (not what a service's confirmation put on it, which never sends
+/// it again).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn on_update(c: &Connection, book: i64, qso: i64, old: &Fields, f: &mut Fields, sync: &mut Map<String, Value>, now: i64, by_operator: bool) -> rusqlite::Result<()> {
     let content = |x: &Fields| x.iter().filter(|(k, _)| !owned(k)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
     if content(old) == content(f) {
         return Ok(());
     }
+    let reupload = by_operator && requires_qsl_reupload(old, f);
+    let mut again: Vec<&str> = Vec::new();
+    for service in ["lotw", "eqsl"] {
+        let Some((st, d)) = status_fields(service) else { continue };
+        if reupload && f.get(st).is_some_and(|v| v.trim().eq_ignore_ascii_case("Y")) {
+            f.insert(st.into(), "N".into());
+            f.remove(d);
+            sync.remove(service);
+            again.push(service);
+        }
+    }
     for s in services_in(c, book)?.into_iter().filter(Service::enabled) {
+        if again.contains(&s.service.as_str()) {
+            c.execute(
+                "INSERT INTO log_uploads (book, qso, service, kind, data, due_ms, created_ms) VALUES (?1, ?2, ?3, 'send', '{}', ?4, ?5)
+                 ON CONFLICT (qso, service) WHERE kind = 'send' DO UPDATE SET due_ms = excluded.due_ms, tries = 0, failed = 0, error = '', rev = rev + 1",
+                params![book, qso, s.service, now + s.delay_ms(), now],
+            )?;
+            continue;
+        }
         let Some(entry) = sync.get_mut(&s.service).and_then(Value::as_object_mut) else { continue };
         if follows_changes(&s.service) {
             c.execute(
@@ -437,6 +480,8 @@ impl Db {
         if t.execute("DELETE FROM log_accounts WHERE id = ?1", [id]).map_err(|e| e.to_string())? == 0 {
             return Err("no such account".into());
         }
+        // (a LoTW account's certificates and their keys with it)
+        t.execute("DELETE FROM lotw_certs WHERE account = ?1", [id]).map_err(|e| e.to_string())?;
         t.commit().map_err(|e| e.to_string())?;
         Ok(n)
     }
@@ -742,7 +787,8 @@ mod tests {
     }
 
     fn job(d: &Db, service: &str) -> Job {
-        d.log_jobs_due(now_ms() + 1, 100).into_iter().find(|j| j.service == service).expect("a job")
+        // (a few seconds ahead: edits in the same millisecond each move a QSO's revision, and its send, on by one)
+        d.log_jobs_due(now_ms() + 5_000, 100).into_iter().find(|j| j.service == service).expect("a job")
     }
 
     #[test]
@@ -817,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn services_that_cant_replace_are_marked_changed_and_deletes_reach_only_those_that_can() {
+    fn an_edit_lotw_knows_a_qso_by_sends_it_again_and_deletes_reach_only_those_that_can() {
         let (d, b) = setup();
         on(&d, b, "lotw", 0);
         on(&d, b, "clublog", 0);
@@ -833,12 +879,12 @@ mod tests {
         assert_eq!(d.log_counts(b, "lotw").changed, 0);
         let mut e = r2.fields.clone();
         e.insert("CALL".into(), "G4ABD".into());
-        d.qso_update(r.id, None, &e, None).unwrap();
-        assert_eq!(d.log_counts(b, "lotw").changed, 1);
-        assert_eq!(d.log_counts(b, "lotw").pending, 0, "never sent to LoTW twice");
+        let r3 = d.qso_update(r.id, None, &e, None).unwrap();
+        // (as the reference: its sent mark back to N, and it goes again, as a new QSO there)
+        assert_eq!(r3.fields.get("LOTW_QSL_SENT").map(String::as_str), Some("N"));
+        assert!(!r3.fields.contains_key("LOTW_QSLSDATE"));
+        assert_eq!((d.log_counts(b, "lotw").changed, d.log_counts(b, "lotw").pending), (0, 1));
         assert_eq!(d.log_counts(b, "clublog").pending, 1);
-        d.log_clear_changed(r.id, "lotw");
-        assert_eq!(d.log_counts(b, "lotw").changed, 0);
         // deleted: Club Log's copy deleted too (found by what it was sent as); the send still waiting goes
         d.qso_delete(r.id).unwrap();
         let due = d.log_jobs_due(i64::MAX, 100);
@@ -846,6 +892,26 @@ mod tests {
         assert_eq!((due[0].service.as_str(), due[0].kind.as_str(), due[0].qso), ("clublog", "delete", None));
         assert_eq!(due[0].data.get("call").and_then(Value::as_str), Some("G4ABD"));
         assert_eq!(due[0].data.pointer("/sent/key").and_then(Value::as_str), Some("G4ABC|202612111200|20M|CW"));
+    }
+
+    #[test]
+    fn what_lotw_and_eqsl_know_a_qso_by() {
+        let f = |kv: &[(&str, &str)]| -> Fields { kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let base = f(&[("CALL", "G4ABC"), ("BAND", "20m"), ("MODE", "FT8"), ("FREQ", "14.074"), ("QSO_DATE", "20261216"), ("TIME_ON", "1200"), ("GRIDSQUARE", "IO86")]);
+        let with = |k: &str, v: &str| {
+            let mut x = base.clone();
+            x.insert(k.into(), v.into());
+            x
+        };
+        assert!(!requires_qsl_reupload(&base, &base));
+        assert!(!requires_qsl_reupload(&base, &with("NAME", "Bob")));
+        assert!(!requires_qsl_reupload(&base, &with("CALL", " g4abc ")), "case and spaces");
+        assert!(!requires_qsl_reupload(&base, &with("FREQ", "14.0740000")), "the same Hz");
+        assert!(!requires_qsl_reupload(&base, &with("TIME_ON", "120000")), "the same second");
+        assert!(!requires_qsl_reupload(&with("VUCC_GRIDS", "IO86,IO87"), &with("VUCC_GRIDS", "IO86, IO87")));
+        for (k, v) in [("CALL", "G4ABD"), ("BAND", "40m"), ("MODE", "FT4"), ("SUBMODE", "X"), ("FREQ", "14.075"), ("DXCC", "223"), ("SAT_NAME", "AO-7"), ("PROP_MODE", "SAT"), ("BAND_RX", "2m"), ("FREQ_RX", "1"), ("GRIDSQUARE", "IO85"), ("TIME_ON", "1201"), ("QSO_DATE", "20261217")] {
+            assert!(requires_qsl_reupload(&base, &with(k, v)), "{k}");
+        }
     }
 
     #[test]

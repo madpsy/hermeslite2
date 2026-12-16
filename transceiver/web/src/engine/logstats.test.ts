@@ -227,3 +227,67 @@ describe('export', () => {
     });
   });
 });
+
+describe('references: parks, summits, areas, islands, others', () => {
+  it('a field split as a two-fer is: commas, spaces around them, capitals, each once', () => {
+    expect(S.splitRefs(' us-0001 , US-0002,,us-0001 ')).toEqual(['US-0001', 'US-0002']);
+    expect(S.splitRefs('')).toEqual([]);
+    expect(S.splitRefs(undefined)).toEqual([]);
+    expect(S.refsOf({ POTA_REF: 'K-0001,K-0002', SOTA_REF: ' w7a/ma-001 ', SIG: 'wca', SIG_INFO: 'g-00123', MY_WWFF_REF: 'gff-0001' }, false)).toEqual({
+      pota: ['K-0001', 'K-0002'],
+      sota: ['W7A/MA-001'],
+      sig: ['WCA: G-00123'],
+    });
+    expect(S.refsOf({ MY_WWFF_REF: 'gff-0001', MY_IOTA: 'eu-005', MY_SIG: '' }, true)).toEqual({ wwff: ['GFF-0001'], iota: ['EU-005'] });
+    expect(S.refsOf({ SIG_INFO: 'g-00123' }, false)).toEqual({});
+    expect(S.refsOf({ SIG: 'wab' }, false)).toEqual({ sig: ['WAB: '] });
+  });
+
+  it('each reference worked: its QSOs, bands, first and last, confirmed', () => {
+    const qs = S.read(
+      [
+        row('2026-12-01T10:00:00Z', 'K1ABC', '20m', 'SSB', { POTA_REF: 'US-0001,US-0002' }),
+        row('2026-12-02T10:00:00Z', 'K2ABC', '40m', 'CW', { POTA_REF: 'US-0001', QSL_RCVD: 'Y' }),
+        row('2026-12-02T23:59:00Z', 'G4ABC', '40m', 'CW', { MY_POTA_REF: 'GB-0001' }),
+        row('2026-12-03T00:01:00Z', 'G4ABC', '40m', 'CW', { MY_POTA_REF: 'GB-0001' }),
+        row('2026-12-03T00:02:00Z', 'G4ABC/P', '20m', 'CW', { MY_POTA_REF: 'GB-0001' }),
+      ],
+      lookup,
+      'IO86',
+    );
+    const w = S.refsWorked(qs);
+    expect([...w.keys()]).toEqual(['pota']);
+    const day = (s: string) => Date.parse(s);
+    expect(w.get('pota')).toEqual([
+      { ref: 'US-0001', qsos: 2, bands: ['20m', '40m'], first: day('2026-12-01T10:00:00Z'), last: day('2026-12-02T10:00:00Z'), confirmed: true },
+      { ref: 'US-0002', qsos: 1, bands: ['20m'], first: day('2026-12-01T10:00:00Z'), last: day('2026-12-01T10:00:00Z'), confirmed: false },
+    ]);
+  });
+
+  it('a reference confirmed by a card or LoTW (Y, not V); SIG by eQSL too', () => {
+    const qs = S.read(
+      [
+        row('2026-12-01T10:00:00Z', 'K1ABC', '20m', 'SSB', { POTA_REF: 'US-0001', QSL_RCVD: 'V' }),
+        row('2026-12-01T11:00:00Z', 'K2ABC', '20m', 'SSB', { POTA_REF: 'US-0002', EQSL_QSL_RCVD: 'Y' }),
+        row('2026-12-01T12:00:00Z', 'K3ABC', '20m', 'SSB', { POTA_REF: 'US-0003', LOTW_QSL_RCVD: 'Y' }),
+        row('2026-12-01T13:00:00Z', 'K4ABC', '20m', 'SSB', { SIG: 'WAB', SIG_INFO: 'SK45', EQSL_QSL_RCVD: 'Y' }),
+      ],
+      lookup,
+      'IO86',
+    );
+    const w = S.refsWorked(qs);
+    expect(w.get('pota')!.map((r) => [r.ref, r.confirmed])).toEqual([
+      ['US-0001', false],
+      ['US-0002', false],
+      ['US-0003', true],
+    ]);
+    expect(w.get('sig')!.map((r) => r.confirmed)).toEqual([true]);
+  });
+});
+
+describe('IOTA references', () => {
+  it('only an island group as IOTA writes one', () => {
+    expect(S.refsOf({ IOTA: ' eu-005 ' }, false).iota).toEqual(['EU-005']);
+    for (const bad of ['EU-5', 'EU005', 'XX-001', 'England']) expect(S.refsOf({ IOTA: bad }, false).iota).toBeUndefined();
+  });
+});

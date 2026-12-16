@@ -29,7 +29,7 @@ import * as ftfilter from '../engine/ftfilter';
 import { PlaceFilters } from './PlaceFilters';
 import type * as cand from '../engine/candidates';
 import { CandidatesPopup, useCandidates } from './Candidates';
-import { FtMark, PathCells, RowHears } from './FtCells';
+import { FtMark, PathCells, RowHears, RowLotw } from './FtCells';
 import { openQsos } from './FtQsos';
 import { openRun } from './RunWindow';
 import { ReportChecks } from './ReportChecks';
@@ -438,6 +438,7 @@ function DecList({ label, rows, q, me, wide, at, picked, onPick, evFor }: { labe
                   {wide && <PathCells message={d.message} />}
                   <td className="dec-msg">
                     <FtMark message={d.message} at={at} />
+                    <RowLotw message={d.message} />
                     <RowHears message={d.message} evFor={evFor} />
                     {d.message}
                     {d.lowConfidence ? ' ?' : ''}

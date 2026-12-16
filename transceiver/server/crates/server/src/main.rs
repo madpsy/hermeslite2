@@ -2,9 +2,13 @@
 //!
 //! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
 
+mod backup;
 mod cat;
 mod ctldev;
 mod logbook;
+mod lotwusers;
+mod dxped;
+mod refs;
 mod firmware;
 mod scp;
 mod upload;
@@ -38,6 +42,7 @@ mod txlog;
 mod links;
 mod hpsdr;
 mod browser;
+mod cabrillo;
 mod fetch;
 mod tls;
 mod tunnel;
@@ -232,6 +237,11 @@ async fn main() -> anyhow_free::Result {
             std::process::exit(1);
         }
     };
+    // (started again by a restore: where the new server is started beside the old, it waits for the old to have let the
+    // database go, as it puts the restore in place)
+    if std::env::var_os(backup::RESTARTED_ENV).is_some() && !cfg!(unix) {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
     let db = Arc::new(station::Db::open(args.db.clone()));
     if args.show_password {
         let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
@@ -313,6 +323,9 @@ async fn main() -> anyhow_free::Result {
         "off" => None,
         a => Some(a.parse::<SocketAddr>().map_err(|_| format!("--https: \"{a}\" is not an address:port (or off)"))?),
     };
+    if let Some(a) = https {
+        let _ = HTTPS_PORT.set(a.port());
+    }
     if !args.listen.ip().is_loopback() || https.is_some_and(|a| !a.ip().is_loopback()) {
         if access.has_token() {
             tracing::info!("remote access: other computers sign in with the password");
@@ -357,10 +370,14 @@ async fn main() -> anyhow_free::Result {
     }
     let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), eibi: Arc::default(), rotator: rotator::Rotator::start(station.db().clone()), so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)), mqtt: mqtt::Mqtt::new(station.db().clone()), notifier: notify::Notifier::new(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
     scp::start(app.clone());
+    lotwusers::start(app.clone());
+    refs::start(app.clone());
+    dxped::start(app.clone());
     app.mqtt.start(app.station.clone(), app.links.clone());
     app.so2r.start(app.station.clone());
     notify::builtin(&app.notifier);
     upload::start(app.clone());
+    upload::confirm::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
     // them, a session removed too)
     {
@@ -396,6 +413,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
         .route("/api/spots/pskreporter", get(pskreporter))
         .route("/api/solar", get(solar::solar))
+        .route("/api/dxpeditions", get(dxped::list))
         .route("/api/eibi", get(eibi::get))
         .route("/api/eibi/refresh", post(eibi::refresh))
         .route("/api/rotator", get(rotator::get).put(rotator::put))
@@ -424,16 +442,28 @@ async fn main() -> anyhow_free::Result {
         .route("/api/log/index", get(logbook::api::index))
         .route("/api/log/scp", get(scp::api::get).put(scp::api::put).delete(scp::api::delete).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
         .route("/api/log/scp/fetch", post(scp::api::fetch))
+        .route("/api/lotw-users", post(lotwusers::api::of))
+        .route("/api/lotw-users/fetch", post(lotwusers::api::fetch))
+        .route("/api/refs", get(refs::api::state))
+        .route("/api/refs/fetch", post(refs::api::fetch))
+        .route("/api/refs/{prog}", get(refs::api::search))
+        .route("/api/refs/{prog}/{*reference}", get(refs::api::one))
         .route("/api/log/uploads", get(upload::api::get).put(upload::api::put))
         .route("/api/log/accounts", post(upload::api::account_create))
         .route("/api/log/accounts/test", post(upload::api::account_test))
         .route("/api/log/accounts/{id}", axum::routing::put(upload::api::account_update).delete(upload::api::account_delete))
+        .route("/api/log/accounts/{id}/lotw-certs", post(upload::api::cert_add))
+        .route("/api/log/accounts/{id}/lotw-certs/{cert}", axum::routing::delete(upload::api::cert_delete))
         .route("/api/log/uploads/retry", post(upload::api::retry))
         .route("/api/log/uploads/queue", post(upload::api::queue))
         .route("/api/log/uploads/drop", post(upload::api::drop))
         .route("/api/log/uploads/mark", post(upload::api::mark))
         .route("/api/log/uploads/seen", post(upload::api::seen))
+        .route("/api/log/confirm", get(upload::confirm::api::get))
+        .route("/api/log/confirm/{service}", post(upload::confirm::api::now))
         .route("/api/log/export", get(logbook::api::export))
+        .route("/api/log/cabrillo", get(cabrillo::export))
+        .route("/api/log/cabrillo/contests", get(cabrillo::contests))
         .route("/api/log/import", post(logbook::api::import).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
         .route("/api/sessions", get(sessions::list).post(sessions::create))
         .route("/api/sessions/{id}", get(sessions::get).patch(sessions::patch).delete(sessions::delete))
@@ -449,6 +479,8 @@ async fn main() -> anyhow_free::Result {
                 .delete(sessions::blob_delete)
                 .layer(axum::extract::DefaultBodyLimit::max(station::db::MAX_BLOB_BYTES)),
         )
+        .route("/api/backup", post(backup::api::backup))
+        .route("/api/restore", post(backup::api::restore).layer(axum::extract::DefaultBodyLimit::max(backup::MAX_BACKUP)))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout));
     let router = match &args.web {
@@ -530,12 +562,16 @@ async fn main() -> anyhow_free::Result {
     };
     // (kept until the server ends; it says goodbye on the network then)
     let mdns = mdns_name.as_deref().and_then(|n| mdns::start(n, Some(args.listen), https));
-    if !args.no_open {
+    if !args.no_open && std::env::var_os(backup::RESTARTED_ENV).is_none() {
         browser::open(args.listen);
     }
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
-            shutdown_signal().await;
+            // (or a restore staged: stopped the same way, then started again)
+            tokio::select! {
+                _ = shutdown_signal() => {}
+                _ = backup::restart_wait() => {}
+            }
             let _ = stop_tx.send(true);
         })
         .await?;
@@ -553,6 +589,9 @@ async fn main() -> anyhow_free::Result {
     app.reporting.stop();
     station.stop_all();
     engine::estop::stop_all();
+    if backup::restart_asked() {
+        backup::restart_process();
+    }
     Ok(())
 }
 
@@ -619,6 +658,9 @@ async fn serial_test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo
     }
 }
 
+/// The port it serves https on (none: --https off).
+static HTTPS_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
 async fn info(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -640,6 +682,9 @@ async fn info(
         "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
         "setup": { "users_exist": false, "radio_configured": true },
         "tls": secure.is_some(),
+        // The https port, when it serves one (a page over http says to come back on it: browsers give http pages no
+        // audio).
+        "httpsPort": HTTPS_PORT.get(),
         // Whether this page came through the Cloudflare tunnel.
         "tunnel": access::through_tunnel(&h),
     }))

@@ -320,7 +320,7 @@ impl Db {
         let book = book.unwrap_or(old.book);
         // (each save a later revision, two in one ms too)
         let now = now_ms().max(old.updated_ms + 1);
-        upload::on_update(&t, book, id, &old.fields, &mut f, &mut sync, now).map_err(|e| e.to_string())?;
+        upload::on_update(&t, book, id, &old.fields, &mut f, &mut sync, now, true).map_err(|e| e.to_string())?;
         t.execute(
             "UPDATE qso_log SET book = ?2, call = ?3, start_ms = ?4, end_ms = ?5, freq_hz = ?6, band = ?7, mode = ?8, fields = ?9, updated_ms = ?10, sync = ?11 WHERE id = ?1",
             params![id, book, q.call, q.start_ms, q.end_ms, q.freq_hz, q.band, q.mode, serde_json::to_string(&f).unwrap_or_default(), now, serde_json::Value::Object(sync.clone()).to_string()],

@@ -761,6 +761,7 @@ function Awards({ qs }: { qs: S.Q[] }) {
           ))}
         </div>
       </Card>
+      <References qs={qs} />
       <Card title="CQ zones" png={false} note="The 40 zones: worked ones by their QSOs, the rest empty." table={{ head: ['Zone', 'QSOs'], rows: Array.from({ length: 40 }, (_, i) => [i + 1, zones.get(i + 1) ?? 0]), num: [0, 1] }}>
         <div className="ls-zones">
           {Array.from({ length: 40 }, (_, i) => {
@@ -783,6 +784,50 @@ function Awards({ qs }: { qs: S.Q[] }) {
           }}
         />
       </Card>
+    </>
+  );
+}
+
+/** The references worked, each programme's (parks, summits, areas, islands, others'): what the QSOs' POTA_REF,
+ *  SOTA_REF... say. */
+function References({ qs }: { qs: S.Q[] }) {
+  const anyConf = useMemo(() => qs.some((q) => q.confBy.paper || q.confBy.lotw || q.confBy.eqsl), [qs]);
+  const worked = useMemo(() => S.refsWorked(qs), [qs]);
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  return (
+    <>
+      {S.PROGRAMMES.filter((p) => worked.has(p.id)).flatMap((p) => {
+        const all = worked.get(p.id) ?? [];
+        // (SIG's: a table for each, its references its SIG_INFO)
+        const groups: { key: string; title: string; what: string; rows: S.RefWorked[] }[] =
+          p.id === 'sig'
+            ? [...new Set(all.map((r) => r.ref.split(': ')[0]!))].map((t) => ({
+                key: `sig-${t}`,
+                title: t,
+                what: `${t} references (SIG_INFO)`,
+                rows: all.filter((r) => r.ref.startsWith(`${t}: `)).map((r) => ({ ...r, ref: r.ref.slice(t.length + 2) || '(none)' })),
+              }))
+            : [{ key: p.id, title: p.name, what: p.what, rows: all }];
+        return groups.map(({ key, title, what, rows }) => {
+          const conf = rows.filter((r) => r.confirmed).length;
+          return (
+            <Card
+              key={key}
+              title={`${title}: ${fmt(rows.length)} worked${anyConf ? `, ${fmt(conf)} confirmed` : ''}`}
+              note={`${what} worked, as the QSOs record them${p.id === 'pota' ? ' (a two-fer counts for each)' : ''}; confirmed by a QSL card or LoTW${p.id === 'sig' ? ', or eQSL' : ''}.`}
+              png={false}
+            >
+              <DataTable
+                t={{
+                  head: ['Reference', 'QSOs', 'Bands', 'First', 'Last', ...(anyConf ? ['Confirmed'] : [])],
+                  rows: rows.map((r) => [r.ref, r.qsos, r.bands.join(' '), day(r.first), day(r.last), ...(anyConf ? [r.confirmed ? '✓' : ''] : [])]),
+                  num: [1],
+                }}
+              />
+            </Card>
+          );
+        });
+      })}
     </>
   );
 }

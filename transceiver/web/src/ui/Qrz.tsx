@@ -288,7 +288,7 @@ export function QrzAccount() {
 
 /** The map: a dark OpenStreetMap, them, us (our locator) and the great circle between (leafmap.ts: drawn by the main
  * window into the lookup window, the window's moves passed on to it, its resizes followed). */
-function QrzMap({ there, here, call, me }: { there: LatLon; here: LatLon | null; call: string; me: string }) {
+export function QrzMap({ there, here, call, me }: { there: LatLon; here: LatLon | null; call: string; me: string }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useLeaflet(box);
   const marks = useRef<L.LayerGroup | null>(null);

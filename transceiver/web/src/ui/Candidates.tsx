@@ -13,7 +13,7 @@ import * as qrz from '../engine/qrz';
 import type { FtDecode, FtState } from '../engine/decoders/ft';
 import type * as ftqso from '../engine/ftqso';
 import { baseCallsign, modsOf, senderOf } from '../engine/ftseq';
-import { agoText, FtMark, HearsMark, PathCells } from './FtCells';
+import { agoText, FtMark, HearsMark, LotwMark, PathCells } from './FtCells';
 
 const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
 const noSub = () => () => {};
@@ -130,6 +130,7 @@ export function CandidateTable({ c, q, at, now, hearsOnly }: { c: Candidates; q:
                 <td className="dec-cand-call">
                   {x.call}
                   <FtMark message={x.d.message} at={at} />
+                  <LotwMark call={x.call} />
                   {ign && (
                     <span className="wk wk-other" title={`Ignored by the hunt since ${new Date(ign.at).toISOString().slice(11, 16)} UTC: heard me, never answered (${ign.n} attempts). Take it off in the Run window`}>
                       IGN

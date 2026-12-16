@@ -7,6 +7,7 @@ import * as grids from '../engine/grids';
 import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
 import { senderOf } from '../engine/ftseq';
+import * as LU from '../engine/lotwusers';
 
 /** The sender's distance and bearing (blank: no locator heard from it, or none set for this station). */
 export function PathCells({ message }: { message: string }) {
@@ -77,3 +78,23 @@ export function RowHears({ message, evFor }: { message: string; evFor: (call: st
   return call ? <HearsMark ev={evFor(call)} call={call} /> : null;
 }
 
+
+/** "L" when the call uploads to LoTW, its colour by how long since it last did (green within a week; then amber,
+ *  orange, red past a year). Nothing for a call that doesn't, or isn't known yet. */
+export function LotwMark({ call, sup }: { call: string; sup?: boolean }) {
+  const last = LU.useLotwUser(call);
+  if (typeof last !== 'number') return null;
+  const now = Date.now();
+  const Tag = sup ? 'sup' : 'span';
+  return (
+    <Tag className={`wk lotw lotw-${LU.staleness(last, now)}`} title={LU.title(call, last, now)}>
+      L
+    </Tag>
+  );
+}
+
+/** A row's LotwMark, for its sender. */
+export function RowLotw({ message }: { message: string }) {
+  const { call } = senderOf(message);
+  return call ? <LotwMark call={call} /> : null;
+}

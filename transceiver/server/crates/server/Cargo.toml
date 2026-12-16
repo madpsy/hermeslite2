@@ -47,6 +47,14 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 # (MQTT over TLS: the public CAs a broker's certificate is checked against; already in the build through ureq)
 webpki-roots = "1"
+# (LoTW: a callsign certificate (.p12) read, and QSOs signed with its key, by the same library the TLS uses; the
+# signed file gzipped)
+aws-lc-sys = "0.47"
+# (backups sealed with a passphrase: PBKDF2 and AES-GCM; already in the build through rustls)
+aws-lc-rs = "1.19"
+x509-parser = "0.18"
+base64 = "0.22"
+flate2 = "1"
 time = "0.3"
 iana-time-zone = "0.1"
 # (--set-password: the password asked for without showing it)

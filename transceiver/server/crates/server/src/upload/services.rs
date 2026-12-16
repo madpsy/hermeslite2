@@ -14,9 +14,9 @@
 //! - eQSL: ImportADIF.cfm (eqsl.cc/qslcard/ImportADIF.txt): a file with the account in its header; "Result: x out
 //!   of y records added", "Warning: ... Bad record: Duplicate", "Error: No match on eQSL_User/eQSL_Pswd"; the test
 //!   DisplayLastUploadDate.cfm.
-//! - LoTW: signed and sent by TQSL, the ARRL's program, run in batch mode (lotw.arrl.org/lotw-help/cmdline): its
-//!   exit status says how it went; the test also asks lotwreport.adi with the website login, if given (a refused
-//!   login answers a page without ADIF's <EOH>).
+//! - LoTW: signed here with the account's callsign certificate and sent to its upload page (lotw.rs); the test
+//!   says what certificates it has, and asks lotwreport.adi with the website login, if given (a refused login
+//!   answers a page without ADIF's <EOH>).
 
 use super::Outcome;
 use serde_json::{Map, Value, json};
@@ -64,8 +64,9 @@ fn net(who: &str, e: ureq::Error) -> String {
 fn read(who: &str, r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, String> {
     let mut r = r.map_err(|e| net(who, e))?;
     let status = r.status().as_u16();
-    let body = r.body_mut().with_config().limit(2 << 20).read_to_string().map_err(|_| format!("{who}'s answer couldn't be read"))?;
-    Ok(Answer { status, body })
+    // (as text however it's encoded: a byte that isn't UTF-8 is no reason not to read the rest)
+    let body = r.body_mut().with_config().limit(2 << 20).read_to_vec().map_err(|_| format!("{who}'s answer couldn't be read"))?;
+    Ok(Answer { status, body: String::from_utf8_lossy(&body).into_owned() })
 }
 
 fn post_form(who: &str, url: &str, form: &[(&str, &str)]) -> Result<Answer, String> {
@@ -80,8 +81,9 @@ fn get(who: &str, url: &str, query: &[(&str, &str)]) -> Result<Answer, String> {
     read(who, req.call())
 }
 
-/// A form POST with a file (multipart/form-data).
-fn post_file(who: &str, url: &str, form: &[(&str, &str)], file_field: &str, file_name: &str, file: &[u8]) -> Result<Answer, String> {
+/// A form POST with a file (multipart/form-data): of that type, given `secs` to go and be answered.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn post_file(who: &str, url: &str, form: &[(&str, &str)], file_field: &str, file_name: &str, mime: &str, file: &[u8], secs: u64) -> Result<Answer, String> {
     let mut rnd = [0u8; 12];
     let _ = getrandom::fill(&mut rnd);
     let boundary = format!("----hl2trx{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -90,11 +92,11 @@ fn post_file(who: &str, url: &str, form: &[(&str, &str)], file_field: &str, file
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
     }
     body.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{file_name}\"\r\nContent-Type: text/plain\r\n\r\n").as_bytes(),
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{file_name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),
     );
     body.extend_from_slice(file);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    read(who, agent(120).post(url).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]))
+    read(who, agent(secs).post(url).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]))
 }
 
 /// A QSO's fields as they go to a service: not the operator's own notes (NOTES: private), nor this program's or
@@ -122,7 +124,7 @@ pub fn redact(msg: &str, secrets: &[String]) -> String {
 }
 
 /// A service's answer cut to its first lines, its markup taken out: for a message.
-fn brief(body: &str) -> String {
+pub(super) fn brief(body: &str) -> String {
     let t = strip_tags(body);
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.chars().count() > 300 { format!("{}…", t.chars().take(300).collect::<String>()) } else { t }
@@ -525,7 +527,7 @@ pub fn clublog_send_file(s: &Service, call: &str, records: &[Fields]) -> Outcome
     };
     let recs: Vec<Fields> = records.iter().map(upload_fields).collect();
     let file = adif::write_adi(&recs, station::now_ms(), env!("CARGO_PKG_VERSION"));
-    match post_file("Club Log", &format!("{CLUBLOG}/putlogs.php"), &[("email", &e), ("password", &p), ("callsign", call), ("api", &k)], "file", "hl2trx.adi", file.as_bytes()) {
+    match post_file("Club Log", &format!("{CLUBLOG}/putlogs.php"), &[("email", &e), ("password", &p), ("callsign", call), ("api", &k)], "file", "hl2trx.adi", "text/plain", file.as_bytes(), 120) {
         Ok(a) => clublog_file_answer(&a),
         Err(m) => Outcome::Retry(m),
     }
@@ -620,7 +622,7 @@ pub fn eqsl_send(s: &Service, f: &Fields) -> Outcome {
         adif_header_field("EQSL_PSWD", &pass),
         adif::write_record(&rec)
     );
-    match post_file("eQSL", &format!("{EQSL}/ImportADIF.cfm"), &[], "Filename", "hl2trx.adi", file.as_bytes()) {
+    match post_file("eQSL", &format!("{EQSL}/ImportADIF.cfm"), &[], "Filename", "hl2trx.adi", "text/plain", file.as_bytes(), 120) {
         Ok(a) => eqsl_answer(&a),
         Err(m) => Outcome::Retry(m),
     }
@@ -648,206 +650,21 @@ pub fn eqsl_test(s: &Service) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// LoTW (TQSL)
-
-/// Where TQSL is: the settings' path, else where its installers put it, else on the PATH.
-pub fn tqsl_path(s: &Service) -> Option<std::path::PathBuf> {
-    let given = s.text("tqsl");
-    if !given.is_empty() {
-        let p = std::path::PathBuf::from(&given);
-        // (a macOS app bundle given: the program inside it)
-        let inner = p.join("Contents/MacOS/tqsl");
-        return if inner.is_file() { Some(inner) } else { p.is_file().then_some(p) };
-    }
-    let mut c: Vec<std::path::PathBuf> = [
-        "/Applications/TrustedQSL/tqsl.app/Contents/MacOS/tqsl",
-        "/Applications/tqsl.app/Contents/MacOS/tqsl",
-        "/usr/bin/tqsl",
-        "/usr/local/bin/tqsl",
-        "/opt/homebrew/bin/tqsl",
-        "C:\\Program Files (x86)\\TrustedQSL\\tqsl.exe",
-        "C:\\Program Files\\TrustedQSL\\tqsl.exe",
-    ]
-    .iter()
-    .map(std::path::PathBuf::from)
-    .collect();
-    if let Some(path) = std::env::var_os("PATH") {
-        for d in std::env::split_paths(&path) {
-            c.push(d.join(if cfg!(windows) { "tqsl.exe" } else { "tqsl" }));
-        }
-    }
-    c.into_iter().find(|p| p.is_file())
-}
-
-/// TQSL's station locations (their names), from its station_data file where it keeps them: None if it can't be read.
-pub fn tqsl_locations() -> Option<Vec<String>> {
-    let home = dirs::home_dir()?;
-    let mut files = vec![home.join("Library/Application Support/TrustedQSL/station_data"), home.join(".tqsl/station_data")];
-    if let Some(a) = std::env::var_os("APPDATA") {
-        files.push(std::path::PathBuf::from(a).join("TrustedQSL/station_data"));
-    }
-    let text = files.iter().find_map(|f| std::fs::read_to_string(f).ok())?;
-    Some(station_names(&text))
-}
-
-/// The names in a station_data file: `<StationData name="...">`.
-pub fn station_names(xml: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(i) = rest.find("<StationData") {
-        rest = &rest[i + 12..];
-        let Some(end) = rest.find('>') else { break };
-        let tag = &rest[..end];
-        if let Some(n) = tag.find("name=\"") {
-            let v = &tag[n + 6..];
-            if let Some(q) = v.find('"') {
-                out.push(v[..q].replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&amp;", "&"));
-            }
-        }
-    }
-    out
-}
-
-/// TQSL's status, by its exit code (or the "Final Status: ... (N)" it ends with), as an outcome for the batch.
-pub fn tqsl_outcome(code: Option<i32>, stderr: &str) -> Outcome {
-    let tail: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let said = tail.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" / ");
-    let final_code = tail.iter().rev().find_map(|l| {
-        let i = l.find("Final Status:")?;
-        let s = &l[i..];
-        let open = s.rfind('(')?;
-        s[open + 1..].trim_end_matches(')').trim().parse::<i32>().ok()
-    });
-    let code = final_code.or(code);
-    let why = |m: &str| if said.is_empty() { m.to_string() } else { format!("{m}: {said}") };
-    match code {
-        Some(0) => Outcome::Sent(Map::new()),
-        Some(9) => {
-            let mut e = Map::new();
-            e.insert("note".into(), json!(why("TQSL signed some and skipped others as duplicates or outside the certificate's dates")));
-            Outcome::Sent(e)
-        }
-        Some(8) => Outcome::Reject(why("TQSL signed none: already signed on this computer (a duplicate), or outside the certificate's or the location's dates")),
-        Some(2) => Outcome::Reject(why("LoTW rejected it")),
-        Some(3) | Some(11) => Outcome::Retry(why("couldn't reach LoTW")),
-        Some(6) | Some(7) => Outcome::Retry(why("TQSL couldn't read or write its file")),
-        Some(1) => Outcome::Hold(why("TQSL was cancelled (it wanted something answered in a window?): stopped")),
-        Some(4) | Some(5) => Outcome::Hold(why("TQSL failed (the station location, the certificate or its password?): stopped until it's put right")),
-        Some(10) => Outcome::Hold(why("TQSL didn't understand how it was run: stopped")),
-        Some(n) => Outcome::Hold(why(&format!("TQSL ended with status {n}: stopped"))),
-        None => Outcome::Hold(why("TQSL was stopped: stopped")),
-    }
-}
-
-/// TQSL run, its output read; given up (killed) after `secs`. Its exit code and what it wrote to stderr.
-fn run_tqsl(exe: &std::path::Path, args: &[&str], secs: u64) -> Result<(Option<i32>, String, String), String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("couldn't start TQSL ({}): {e}", exe.display()))?;
-    let mut out = child.stdout.take();
-    let mut err = child.stderr.take();
-    let o = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(p) = out.as_mut() {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
-    let e = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(p) = err.as_mut() {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) if start.elapsed() > Duration::from_secs(secs) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(e) => return Err(format!("TQSL: {e}")),
-        }
-    };
-    let (so, se) = (o.join().unwrap_or_default(), e.join().unwrap_or_default());
-    match status {
-        Some(st) => Ok((st.code(), so, se)),
-        None => Err(format!("TQSL didn't finish in {secs} s (waiting for a password, or for a window it can't show?)")),
-    }
-}
-
-/// QSOs signed with the station location's certificate and sent to LoTW, all in one run of TQSL.
-pub fn lotw_send(s: &Service, records: &[Fields]) -> Outcome {
-    let location = s.text("location");
-    if location.is_empty() {
-        return Outcome::Hold("no TQSL station location".into());
-    }
-    let Some(exe) = tqsl_path(s) else { return Outcome::Hold("TQSL not found: install TrustedQSL, or give its path".into()) };
-    let recs: Vec<Fields> = records.iter().map(upload_fields).collect();
-    let file = adif::write_adi(&recs, station::now_ms(), env!("CARGO_PKG_VERSION"));
-    let mut rnd = [0u8; 8];
-    let _ = getrandom::fill(&mut rnd);
-    let dir = std::env::temp_dir().join(format!("hl2trx-lotw-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return Outcome::Retry(format!("couldn't make a file for TQSL: {e}"));
-    }
-    let path = dir.join("hl2trx.adi");
-    let r = (|| {
-        std::fs::write(&path, file).map_err(|e| format!("couldn't write the file for TQSL: {e}"))?;
-        let p = path.to_string_lossy().to_string();
-        let pw = s.text("cert_password");
-        let mut args = vec!["-x", "-d", "-u", "-a", "compliant", "-l", location.as_str()];
-        if !pw.is_empty() {
-            args.extend(["-p", pw.as_str()]);
-        }
-        args.push(&p);
-        run_tqsl(&exe, &args, 300)
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    match r {
-        Ok((code, _, stderr)) => tqsl_outcome(code, &stderr),
-        Err(e) if e.contains("didn't finish") => Outcome::Hold(format!("{e}: stopped")),
-        Err(e) => Outcome::Hold(e),
-    }
-}
+// LoTW (signed and sent by lotw.rs)
 
 /// Whether a LoTW report answer is one (ADIF's end of header in it): a refused login answers a page instead.
 pub fn lotw_report_ok(body: &str) -> bool {
     body.to_ascii_uppercase().contains("<EOH>")
 }
 
-pub fn lotw_test(s: &Service) -> Result<String, String> {
+/// A LoTW account tried: its certificates (one valid now?) and its website login, if given.
+pub fn lotw_test(s: &Service, certs: &[station::lotw::LotwCert]) -> Result<String, String> {
     let mut msg = Vec::new();
-    let exe = tqsl_path(s).ok_or("TQSL not found: install TrustedQSL (the ARRL's program for LoTW), or give the path to it")?;
-    let (code, out, err) = run_tqsl(&exe, &["-v"], 30).map_err(|e| format!("TQSL at {} didn't run: {e}", exe.display()))?;
-    let ver = format!("{out} {err}").split_whitespace().collect::<Vec<_>>().join(" ");
-    if code != Some(0) && ver.is_empty() {
-        return Err(format!("TQSL at {} didn't run (status {code:?})", exe.display()));
-    }
-    msg.push(format!("{} at {}", if ver.is_empty() { "TQSL".to_string() } else { ver }, exe.display()));
-    let location = s.text("location");
-    if location.is_empty() {
-        return Err(format!("{}; but no station location chosen", msg.join("; ")));
-    }
-    match tqsl_locations() {
-        Some(names) if names.iter().any(|n| n == &location) => msg.push(format!("station location \"{location}\" is TQSL's")),
-        Some(names) => {
-            return Err(format!(
-                "TQSL has no station location \"{location}\" (it has: {})",
-                if names.is_empty() { "none".to_string() } else { names.join(", ") }
-            ));
-        }
-        None => msg.push("TQSL's station locations couldn't be read here to check the one chosen".into()),
+    let (said, any_ok) = super::lotw::certs_said(certs, station::now_ms());
+    if said.is_empty() {
+        msg.push("no callsign certificate yet (add the .p12 TQSL saves)".to_string());
+    } else {
+        msg.push(format!("certificates: {}", said.join("; ")));
     }
     let (user, pass) = (s.text("web_user"), s.text("web_password"));
     if !user.is_empty() && !pass.is_empty() {
@@ -858,6 +675,11 @@ pub fn lotw_test(s: &Service) -> Result<String, String> {
             return Err(format!("{}; but LoTW refused the website login: {}", msg.join("; "), brief(&a.body)));
         }
         msg.push("LoTW took the website login".into());
+    } else if said.is_empty() {
+        return Err("nothing to try: add the callsign certificate (.p12), or the website login".into());
+    }
+    if !said.is_empty() && !any_ok {
+        return Err(format!("{}: none can sign now", msg.join("; ")));
     }
     Ok(msg.join("; "))
 }
@@ -930,22 +752,6 @@ mod tests {
         assert_eq!(kind(&eqsl_answer(&a(200, &page("Warning: Y=2026 M=12 D=11 Bad Callsign: X<BR>Result: 0 out of 1 records added<BR>")))), "reject");
         assert_eq!(kind(&eqsl_answer(&a(503, ""))), "retry");
         assert_eq!(kind(&eqsl_answer(&a(200, "<html>who knows</html>"))), "retry");
-    }
-
-    #[test]
-    fn tqsl_statuses_and_locations() {
-        assert_eq!(kind(&tqsl_outcome(Some(0), "")), "sent");
-        assert_eq!(kind(&tqsl_outcome(Some(9), "")), "sent");
-        assert_eq!(kind(&tqsl_outcome(Some(8), "")), "reject");
-        assert_eq!(kind(&tqsl_outcome(Some(11), "")), "retry");
-        assert_eq!(kind(&tqsl_outcome(Some(4), "Station location not found")), "hold");
-        assert_eq!(kind(&tqsl_outcome(None, "")), "hold");
-        // the final status line decides over the exit code
-        assert_eq!(kind(&tqsl_outcome(Some(1), "12:00:00 PM Final Status: Success (0)")), "sent");
-        let xml = r#"<StationDataFile><StationData name="Home &amp; away"><CALL>M9PSY</CALL></StationData><StationData name="CQWW Portable"></StationData></StationDataFile>"#;
-        assert_eq!(station_names(xml), ["Home & away", "CQWW Portable"]);
-        assert!(lotw_report_ok("ARRL Logbook of the World Status Report\n<eoh>\n"));
-        assert!(!lotw_report_ok("<html>Username/password incorrect</html>"));
     }
 
     #[test]

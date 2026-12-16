@@ -91,6 +91,14 @@ describe('an entry as a QSO', () => {
   const now = Date.UTC(2026, 11, 11, 13, 50, 7);
   const c: LF.Context = { now, radioHz: 14_025_000, radioMode: 'CW', myCall: 'M9PSY', myGrid: 'IO75', bookCall: '', bookGrid: '', exch: '', serial: 1 };
 
+  it("the logbook's own references on each new QSO, unless it gives its own; not on one edited", () => {
+    const refs = { ...c, myRefs: { MY_POTA_REF: 'gb-0001 , gb-0002', MY_SIG: 'Castles', MY_SIG_INFO: 'Ab-12', MY_SOTA_REF: ' ' } };
+    const r = LF.qsoFields({ ...LF.EMPTY_DRAFT, f: { CALL: 'G4ABC', MY_SIG_INFO: 'X-1' } }, refs);
+    expect('fields' in r && [r.fields.MY_POTA_REF, r.fields.MY_SIG, r.fields.MY_SIG_INFO, r.fields.MY_SOTA_REF]).toEqual(['GB-0001,GB-0002', undefined, 'X-1', undefined]);
+    const e = LF.qsoFields({ ...LF.EMPTY_DRAFT, editing: { id: 1, book: 1 }, f: { CALL: 'G4ABC', QSO_DATE: '20261210', TIME_ON: '1000' } } as LF.Draft, refs);
+    expect('fields' in e && e.fields.MY_POTA_REF).toBeUndefined();
+  });
+
   it('the radio frequency and mode, the time now, the reports by default, the session station', () => {
     const r = LF.qsoFields({ ...LF.EMPTY_DRAFT, f: { CALL: ' g4abc ', NAME: 'Joe', COMMENT: '' } }, c);
     expect(r).toEqual({

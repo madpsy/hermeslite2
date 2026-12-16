@@ -66,10 +66,16 @@ impl Db {
     pub fn open(path: Option<PathBuf>) -> Db {
         let path = path.or_else(default_path);
         if let Some(p) = &path {
-            let fresh = !p.exists();
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
+            // (a restore staged last run: put in place before anything reads the database)
+            match crate::backup::apply_staged(p, now_ms()) {
+                Ok(Some(kept)) => tracing::warn!("state: a backup restored; what it replaced is kept in {}", kept.display()),
+                Ok(None) => {}
+                Err(e) => tracing::error!("state: the restore couldn't be put in place: {e}"),
+            }
+            let fresh = !p.exists();
             match Connection::open(p).map_err(|e| e.to_string()).and_then(|c| Self::init(&c).map(|_| c)) {
                 Ok(c) => {
                     tracing::info!("state: {}", p.display());
@@ -164,6 +170,7 @@ impl Db {
         // (columns added since: to a database made before them)
         Self::add_column(c, "qso_log", "sync", "TEXT NOT NULL DEFAULT '{}'")?;
         Self::visits_schema(c).map_err(|e| e.to_string())?;
+        Self::confirm_schema(c).map_err(|e| e.to_string())?;
         crate::upload::migrate_accounts(c).map_err(|e| e.to_string())
     }
 
