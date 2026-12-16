@@ -549,8 +549,8 @@ impl TxParams {
         }
     }
 
-    /// Rag-chew: the standard 2.9 kHz SSB channel (100 Hz – 2.9 kHz), a natural voice with a little presence and
-    /// moderate compression: the everyday sound.
+    /// Rag-chew: the standard 2.9 kHz SSB channel (100 Hz – 2.9 kHz) with Full's broadcast balance (standard speech
+    /// level across it) and moderate compression: the everyday sound.
     pub fn ragchew(mode: TxMode) -> TxParams {
         TxParams {
             low_hz: 100.0,
@@ -559,15 +559,8 @@ impl TxParams {
             prefilter_lp_hz: 3_200.0,
             prefilter_hp_order: 4,
             prefilter_lp_order: 4,
-            eq: vec![
-                EqBand::low_shelf(150.0, 1.0, 0.7),
-                EqBand::peak(300.0, -2.0, 1.0),
-                EqBand::peak(800.0, -1.0, 1.0),
-                EqBand::peak(1_500.0, 1.0, 1.0),
-                EqBand::peak(2_400.0, 3.0, 1.0),
-                EqBand::high_shelf(4_000.0, 0.0, 0.7),
-            ],
-            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 700.0, freeze_dbfs: -50.0 },
+            eq: BROADCAST_EQ.to_vec(),
+            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 700.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -18.0, ratio: 3.0, knee_db: 6.0, attack_ms: 8.0, release_ms: 200.0 },
             clip_db: Some(3.0),
             ..TxParams::full(mode)
@@ -1402,8 +1395,9 @@ mod tests {
         assert!(m.last().unwrap().gate_db == 0.0);
     }
 
-    /// Full's balance: standard speech (ANSI S3.5's long-term spectrum, dB/Hz) through its audio stages (pre-filter
-    /// and EQ) comes out level within 2 dB from 160 Hz to 2.5 kHz, and no more than 3.5 dB down at 3.15 kHz.
+    /// Full's balance, and the rag-chew's: standard speech (ANSI S3.5's long-term spectrum, dB/Hz) through the audio
+    /// stages (pre-filter and EQ) comes out level within 2 dB from 160 Hz to 2.5 kHz (the rag-chew's to 2 kHz, its
+    /// pre-filter closing by 3.2 kHz), and Full no more than 3.5 dB down at 3.15 kHz.
     #[test]
     fn full_makes_standard_speech_even() {
         const LTASS: [(f32, f32); 14] = [
@@ -1418,6 +1412,14 @@ mod tests {
             assert!((o - mean).abs() < 2.0, "at {f} Hz {:.1} dB from the mean ({out:?})", o - mean);
         }
         assert!(out[13].1 - mean > -3.5, "3.15 kHz {:.1}", out[13].1 - mean);
+        let c = TxChain::new(TxParams::ragchew(TxMode::Usb));
+        let out: Vec<(f32, f32)> = LTASS.iter().map(|&(f, l)| (f, l + c.audio_response_db(f))).collect();
+        let core = &out[..12];
+        let mean = core.iter().map(|o| o.1).sum::<f32>() / core.len() as f32;
+        for (f, o) in core {
+            assert!((o - mean).abs() < 2.0, "rag-chew at {f} Hz {:.1} dB from the mean ({out:?})", o - mean);
+        }
+        assert!(out[12].1 - mean > -3.5, "rag-chew 2.5 kHz {:.1}", out[12].1 - mean);
     }
 
     /// Each profile's character: a voice-like mix (100 Hz to 3.5 kHz at equal levels) comes out with ESSB's bottom
