@@ -9,6 +9,7 @@ mod logbook;
 mod lotwusers;
 mod dxped;
 mod refs;
+mod redirect;
 mod firmware;
 mod scp;
 mod upload;
@@ -565,6 +566,11 @@ async fn main() -> anyhow_free::Result {
     if !args.no_open && std::env::var_os(backup::RESTARTED_ENV).is_none() {
         browser::open(args.listen);
     }
+    // (over plain http, another computer's browser is sent to https, where it's reachable: see redirect.rs)
+    let router = match https.filter(|a| !a.ip().is_loopback()) {
+        Some(a) => router.layer(axum::middleware::from_fn(move |c, r, n| redirect::layer(a.port(), c, r, n))),
+        None => router,
+    };
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
             // (or a restore staged: stopped the same way, then started again)
