@@ -48,6 +48,7 @@ import { notify, useRadioName, useStore } from '../store';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import { Toast } from './Toast';
+import { Readout } from './Readout';
 import * as vfo from '../engine/vfo';
 import { applied, dragEdge } from '../engine/passband';
 import { RxSocket, saveSession } from '../wire/socket';
@@ -1525,6 +1526,11 @@ export function App() {
     const next = i >= 0 ? bands[(i + dir + bands.length) % bands.length] : dir > 0 ? (bands.find((b) => b.lo > hz) ?? bands[0]) : ([...bands].reverse().find((b) => b.hi < hz) ?? bands[bands.length - 1]);
     if (next) goBand(next);
   };
+  actionCtx.current.goBand = (name: string) => {
+    const b = useStore.getState().bandPlan.bands.find((x) => x.name === name);
+    if (b) goBand(b);
+  };
+  actionCtx.current.view = (g) => view(g);
   /** A monitoring layout: its panes, then its receivers (the ones here go) with their mix. */
   const recall = (m: Monitor) => {
     const c = ctlRef.current;
@@ -1674,6 +1680,7 @@ export function App() {
         </div>
       </div>
       <Toast />
+      <Readout />
       <StationRequired />
       {Object.entries(pops).map(([k, p]) => {
         const spec = layout.panes.find((x) => x.key === Number(k));

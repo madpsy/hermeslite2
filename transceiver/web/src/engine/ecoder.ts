@@ -8,7 +8,7 @@
 // dial's pulses since the last report (signed, 256 a turn, + clockwise); bytes 14..16 the knobs' detents (signed).
 // Its output report (1 byte): the LEDs and the backlight (OUT). It is never asked for a feature report: one wedged it.
 
-import { type Target, validTarget } from './controllers';
+import { type Bound, bound, migrate } from './catalogue';
 import type { Family } from './tuning';
 
 export const VENDOR = 0x1fc9;
@@ -137,18 +137,20 @@ export interface DialCfg {
   invert: boolean;
 }
 export interface KnobCfg {
-  a: Target;
+  a: Bound;
   /** The second function (push switches to it, when `switches`). */
-  b: Target;
+  b: Bound;
   /** The push switches the knob between a and b (else it does `push`). */
   switches: boolean;
-  push: Target | null;
+  push: Bound | null;
   invert: boolean;
 }
 export interface KeyCfg {
-  a: Target | null;
+  a: Bound | null;
   /** With Shift held. */
-  b: Target | null;
+  b: Bound | null;
+  /** Held past 600 ms: this instead (absent: nothing more). */
+  hold?: Bound | null;
   /** What's printed on the key's paper insert, shown in place of the binding ('': the binding's short name). */
   label: string;
 }
@@ -165,14 +167,15 @@ export interface Settings {
   leds: Record<Led, LedCfg>;
   backlight: Backlight;
   /** The footswitch: PTT held, toggled, an action; null: nothing. */
-  foot: Target | null;
+  foot: Bound | null;
   paddle: { mode: PaddleMode; swap: boolean };
 }
 
-const act = (id: string) => ({ t: 'action', id }) as Target;
+const act = (id: string) => bound(id, 'button')!;
+const knob = (id: string) => bound(id, 'knob')!;
 /** The keys as the panel comes, by its own inserts: BAND UP, MODE UP, FILTER UP, ANF, NB1; BAND DWN, MODE DWN,
  * FILTER DWN, RIT, SPLIT; then TX PLAY (here a larger step), VFO A/B, MUTE, LOCK. */
-const KEY_DEFAULTS: (Target | null)[] = [
+const KEY_DEFAULTS: (Bound | null)[] = [
   act('band.up'),
   act('mode.next'),
   act('filter.wider'),
@@ -185,7 +188,7 @@ const KEY_DEFAULTS: (Target | null)[] = [
   act('split'),
   act('step.up'),
   act('vfo.swap'),
-  { t: 'lock' },
+  { fn: 'rx.lock', map: { m: 'toggle' } },
   act('mute'),
 ];
 
@@ -193,15 +196,15 @@ export function defaults(): Settings {
   return {
     dial: { rate: 'auto', hz: 4, pulses: 8, accel: 'low', invert: false },
     knobs: [
-      { a: { t: 'volume' }, b: { t: 'knob', id: 'squelch' }, switches: true, push: null, invert: false },
-      { a: { t: 'filter' }, b: { t: 'knob', id: 'rit' }, switches: true, push: null, invert: false },
-      { a: { t: 'knob', id: 'step' }, b: { t: 'knob', id: 'rfgain' }, switches: true, push: null, invert: false },
+      { a: knob('audio.volume'), b: knob('rx.squelch'), switches: true, push: null, invert: false },
+      { a: knob('rx.width'), b: knob('rx.rit'), switches: true, push: null, invert: false },
+      { a: knob('tune.step'), b: knob('rx.rfgain'), switches: true, push: null, invert: false },
     ],
     keys: KEY_DEFAULTS.map((a) => ({ a, b: null, label: '' })),
     shift: 0,
     leds: { green: { what: 'connected', blink: false }, red: { what: 'tx', blink: false }, orange: { what: 'splitrit', blink: false }, dial: { what: 'connected', blink: false } },
     backlight: 'connected',
-    foot: { t: 'ptt' },
+    foot: { fn: 'tx.ptt', map: { m: 'hold' } },
     paddle: { mode: 'iambicB', swap: false },
   };
 }
@@ -228,18 +231,19 @@ export function clean(j: unknown): Settings {
   const knobs = d.knobs.map((k, i) => {
     const s = (Array.isArray(o.knobs) ? o.knobs[i] : null) ?? {};
     return {
-      a: validTarget(s.a, 'knob') ? s.a : k.a,
-      b: validTarget(s.b, 'knob') ? s.b : k.b,
+      a: migrate(s.a, 'knob') ?? k.a,
+      b: migrate(s.b, 'knob') ?? k.b,
       switches: bool(s.switches, k.switches),
-      push: s.push === null ? null : validTarget(s.push, 'button') ? s.push : k.push,
+      push: s.push === null ? null : (migrate(s.push, 'button') ?? k.push),
       invert: bool(s.invert, k.invert),
     };
   });
   const keys = d.keys.map((k, i) => {
     const s = (Array.isArray(o.keys) ? o.keys[i] : null) ?? {};
     return {
-      a: s.a === null ? null : validTarget(s.a, 'button') ? s.a : k.a,
-      b: validTarget(s.b, 'button') ? s.b : null,
+      a: s.a === null ? null : (migrate(s.a, 'button') ?? k.a),
+      b: migrate(s.b, 'button'),
+      ...(migrate(s.hold, 'button') ? { hold: migrate(s.hold, 'button') } : {}),
       label: typeof s.label === 'string' ? s.label.slice(0, 12) : '',
     };
   });
@@ -257,7 +261,7 @@ export function clean(j: unknown): Settings {
     shift: num(o.shift, 0, KEYS, d.shift),
     leds,
     backlight: oneOf(o.backlight, ['off', 'on', 'connected', 'visible'] as const, d.backlight),
-    foot: o.foot === null ? null : validTarget(o.foot, 'button') ? o.foot : d.foot,
+    foot: o.foot === null ? null : (migrate(o.foot, 'button') ?? d.foot),
     paddle: { mode: oneOf(o.paddle?.mode, ['iambicA', 'iambicB', 'straight'] as const, d.paddle.mode), swap: bool(o.paddle?.swap, d.paddle.swap) },
   };
 }
@@ -281,7 +285,7 @@ export function save(s: Settings): void {
 }
 
 /** The footswitch as the server keys it (CtlKeyer.foot): 1 PTT held, 2 toggled, 0 the page's (sent on). */
-export const footCode = (f: Target | null): number => (f?.t === 'ptt' ? 1 : f?.t === 'pttToggle' ? 2 : 0);
+export const footCode = (f: Bound | null): number => (f?.fn === 'tx.ptt' ? (f.map.m === 'toggle' ? 2 : 1) : 0);
 
 // ---------------------------------------------------------------------------------------------------------------
 // The dial

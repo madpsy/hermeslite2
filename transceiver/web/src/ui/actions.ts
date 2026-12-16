@@ -16,6 +16,10 @@ import * as zb from './zbctl';
 export interface ActionContext {
   /** To the next band up (1) or down (-1), by its button's band stacking. */
   band: (dir: number) => void;
+  /** To a band by its name, by its button (band stacking). */
+  goBand?: (name: string) => void;
+  /** The focused pane to a centre and span. */
+  view?: (g: { center: number; span: number }) => void;
 }
 
 function update(id: number, p: Partial<ReceiverParams>): void {

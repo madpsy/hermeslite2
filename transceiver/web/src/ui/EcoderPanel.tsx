@@ -5,7 +5,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import * as E from '../engine/ecoder';
-import * as C from '../engine/controllers';
+import * as Cat from '../engine/catalogue';
 import * as ecoderctl from './ecoderctl';
 
 const FRESH_MS = 1000;
@@ -66,14 +66,14 @@ export function EcoderPanel({ cfg, sel, onPick }: { cfg: E.Settings; sel: E.Part
         const fn = two ? k.b : k.a;
         const fresh = s.last && s.last.i === i && now - s.last.at < FRESH_MS ? s.last.delta : 0;
         return (
-          <g key={i} {...part({ k: 'knob', i }, `${knobNames[i]} knob: ${C.targetLabel(fn)}${two ? ' (second function)' : ''}`)}>
+          <g key={i} {...part({ k: 'knob', i }, `${knobNames[i]} knob: ${Cat.boundLabel(fn)}${two ? ' (second function)' : ''}`)}>
             <circle cx={at.x} cy={at.y} r={21} className="ec-knob" />
             <g className="ec-rot" style={{ transform: `rotate(${s.knobs[i]! * KNOB_DEG}deg)`, transformOrigin: `${at.x}px ${at.y}px` }}>
               <circle cx={at.x} cy={at.y} r={13} className="ec-cap" />
               <line x1={at.x} y1={at.y - 4} x2={at.x} y2={at.y - 12} className="ec-pointer" />
             </g>
             <text x={at.x} y={at.y + 33} className={`ec-small ${two ? 'two' : ''}`}>
-              {C.shortLabel(fn)}
+              {Cat.shortLabel(fn)}
             </text>
             {fresh !== 0 && (
               <text x={at.x + 26} y={at.y - 14} className="ec-delta">
@@ -87,19 +87,19 @@ export function EcoderPanel({ cfg, sel, onPick }: { cfg: E.Settings; sel: E.Part
         const n = Number(ns);
         const k = cfg.keys[n - 1]!;
         const shift = cfg.shift === n;
-        const name = shift ? 'SHIFT' : k.label || C.shortLabel(k.a) || '—';
+        const name = shift ? 'SHIFT' : k.label || Cat.shortLabel(k.a) || '—';
         const p: E.Part = { k: 'key', n };
         const down = E.pressed(p, s.word);
         const w = E.KEY_W;
         return (
-          <g key={n} {...part(p, `Key ${n}: ${shift ? 'Shift' : k.a ? C.targetLabel(k.a) : 'nothing'}${k.b && cfg.shift && !shift ? `; with Shift: ${C.targetLabel(k.b)}` : ''}`)}>
+          <g key={n} {...part(p, `Key ${n}: ${shift ? 'Shift' : k.a ? Cat.boundLabel(k.a) : 'nothing'}${k.b && cfg.shift && !shift ? `; with Shift: ${Cat.boundLabel(k.b)}` : ''}`)}>
             <rect x={at.x - w / 2} y={at.y - w / 2 + (down ? 2 : 0)} width={w} height={w} rx={4} className="ec-key" />
             <text x={at.x} y={at.y + (down ? 2 : 0) + (k.b && cfg.shift && !shift ? -2 : 3)} className="ec-keytext">
               {name}
             </text>
             {k.b && cfg.shift > 0 && !shift && (
               <text x={at.x} y={at.y + (down ? 2 : 0) + 12} className="ec-keytext two">
-                {C.shortLabel(k.b)}
+                {Cat.shortLabel(k.b)}
               </text>
             )}
           </g>
@@ -119,7 +119,7 @@ export function EcoderPanel({ cfg, sel, onPick }: { cfg: E.Settings; sel: E.Part
           </text>
         )}
       </g>
-      <g {...part({ k: 'foot' }, `Footswitch: ${cfg.foot ? C.targetLabel(cfg.foot) : 'nothing'}${E.pressed({ k: 'foot' }, s.word) ? ', pressed' : ''}`)}>
+      <g {...part({ k: 'foot' }, `Footswitch: ${cfg.foot ? Cat.boundLabel(cfg.foot) : 'nothing'}${E.pressed({ k: 'foot' }, s.word) ? ', pressed' : ''}`)}>
         <rect x={96} y={E.PANEL.h + 10} width={92} height={26} rx={4} className="ec-jack" />
         <circle cx={112} cy={E.PANEL.h + 23} r={6} className={`ec-ind ${s.word & E.BIT.foot ? 'on tx' : ''}`} />
         <text x={150} y={E.PANEL.h + 27} className="ec-small">

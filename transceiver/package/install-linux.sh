@@ -154,18 +154,21 @@ for g in dialout audio; do getent group "$g" >/dev/null && groups="$groups $g"; 
 getent group dialout >/dev/null || { getent group uucp >/dev/null && groups="$groups uucp"; }
 groups=${groups# }
 
-# Controllers plugged into this computer: the E-Coder panel (USB HID 1fc9:0003) read by the service's user through
-# /dev/hidraw*, which is root's alone otherwise: a udev rule gives its group the panel's device (written only when it
-# differs, then applied to a panel plugged in now). MIDI controllers need only the audio group (above).
-rule="# hl2trx: the Expert Electronics E-Coder panel, for the service's user (install-linux.sh writes this)
-SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1fc9\", ATTRS{idProduct}==\"0003\", MODE=\"0660\", GROUP=\"$group\""
+# Controllers plugged into this computer: the E-Coder panel (USB HID 1fc9:0003), the Icom RC-28 (0c26:001e) and the
+# ELAD TM-2 (1721:0614) read and written by the service's user through /dev/hidraw*, which is root's alone otherwise:
+# a udev rule gives its group their devices (written only when it differs, then applied to those plugged in now).
+# MIDI controllers need only the audio group (above).
+rule="# hl2trx: the Expert Electronics E-Coder panel, the Icom RC-28 and the ELAD TM-2, for the service's user (install-linux.sh writes this)
+SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1fc9\", ATTRS{idProduct}==\"0003\", MODE=\"0660\", GROUP=\"$group\"
+SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"0c26\", ATTRS{idProduct}==\"001e\", MODE=\"0660\", GROUP=\"$group\"
+SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1721\", ATTRS{idProduct}==\"0614\", MODE=\"0660\", GROUP=\"$group\""
 if [ "$(cat "$udevrule" 2>/dev/null || true)" != "$rule" ]; then
     printf '%s\n' "$rule" > "$udevrule"
     if command -v udevadm >/dev/null 2>&1; then
         udevadm control --reload 2>/dev/null || true
         udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
     fi
-    say "Added $udevrule: an E-Coder panel plugged in here is readable by $user (group $group)."
+    say "Added $udevrule: an E-Coder panel, RC-28 or TM-2 plugged in here is usable by $user (group $group)."
 fi
 
 # A login user's own sound server (PipeWire, PulseAudio): a desktop's sound devices are its, and a program reaches

@@ -10,6 +10,8 @@ import * as spots from './engine/spots';
 import * as devices from './engine/devices';
 import * as controllers from './engine/controllers';
 import * as ecoder from './engine/ecoder';
+import * as rc28 from './engine/rc28';
+import * as tm2display from './engine/tm2display';
 import type { AudioOut } from './engine/audio';
 import type { DecoderSpec } from './engine/decoders/spec';
 import type { LatencyNow } from './engine/latency';
@@ -81,6 +83,8 @@ export interface Store {
   /** The tuning step per kind of mode (kept). */
   steps: tuning.Steps;
   keymap: keys.Keymap;
+  /** More shortcuts: catalogue entries on keys (engine/keys.ts). */
+  keyExtra: keys.Extra[];
   keysOpen: boolean;
   /** Receivers whose dial is locked (RIT, mode and filter still change). */
   locked: Record<number, true>;
@@ -173,13 +177,16 @@ export interface Store {
   /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
   devices: devices.Devices;
   /** Hardware controllers: MIDI on, the bindings; the last control touched; those connected; the dialog open. */
-  ctl: { midi: boolean; bindings: controllers.Binding[] };
+  ctl: controllers.Saved;
   ctlLast: { input: controllers.Input; enc?: controllers.Enc; at: number } | null;
   ctlDevices: string[];
   ctlOpen: boolean;
   /** The E-Coder panel's settings (kept by engine/ecoder.ts); this browser's E-Coder, if one is open (its name). */
   ecoder: ecoder.Settings;
   ecoderHere: string | null;
+  /** The RC-28's and the TM-2's settings (engine/rc28.ts, engine/tm2display.ts). */
+  rc28: rc28.Settings;
+  tm2: tm2display.Settings;
   /** The server computer's controllers (null until told). */
   ctlServer: { devices: CtlDevice[]; available: boolean; error: string } | null;
   /** The station editor (call and locator) is open. */
@@ -245,6 +252,7 @@ export const useStore = create<Store>((set) => ({
   txRx: null,
   steps: tuning.loadSteps(),
   keymap: keys.load(),
+  keyExtra: keys.loadExtra(),
   keysOpen: false,
   locked: {},
   track: null,
@@ -290,6 +298,8 @@ export const useStore = create<Store>((set) => ({
   ctlOpen: false,
   ecoder: ecoder.load(),
   ecoderHere: null,
+  rc28: rc28.load(),
+  tm2: tm2display.load(),
   ctlServer: null,
   stationOpen: false,
   recording: null,

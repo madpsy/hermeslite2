@@ -36,6 +36,20 @@ in.
   computer, its footswitch and paddle key in the server (no network in the CW timing); plugged in beside the browser,
   CW crosses the network. Either way nothing stays keyed when it's unplugged, the page hides or the link drops. Give
   it the computer's own USB port or a powered hub: through an unpowered hub or dock it stops after a few seconds.
+  Every binding (keys, MIDI, the E-Coder, the RC-28, the TM-2) picks from one catalogue of the page's functions, by
+  category and searchable, and says how it drives it: a knob adjusts (step, fine, acceleration, inverted), a fader or
+  pot sets (range, linear or log, pick-up so nothing jumps), a button presses, toggles, holds while down, steps, sets
+  a value (or while held) or cycles a list, with an optional second action when held and on a double press; a short
+  readout says what changed. MIDI learn recognises relative encodings, 14-bit controls (CC pairs, NRPN, pitch bend),
+  pads with velocity and jog wheels with a touch sensor (fine while touched, or only then), with the choice left to
+  change; layers (a Shift that holds or toggles one), decks (a control working receiver B), LEDs that light when their
+  function is on or show a value, and meters (S-meter, power, SWR) sent back to the controller; each device's bindings
+  saved to a file and loaded on another computer. More keyboard shortcuts take any catalogue entry the same way
+  (Keyboard shortcuts, More shortcuts). The Icom RC-28 (dial, F1, F2, TX as PTT, its LEDs) and the ELAD TM-2 (main
+  knob, E1 and E2 with their pages, six keys, its display showing frequency, mode, S-meter, values as they're changed,
+  and a Display test) are drawn in the window too; both are driven as open-source programs drive them but haven't been
+  tried on real units here, and the TM-2's transmit segments (TX, DRV, W, MW, XIT) have never been seen lit. On the
+  server computer their PTT, and MIDI controls bound to PTT, key in the server.
 - **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW, RTTY and SSTV, decoded in the browser (WebAssembly),
   each in its own window from the Decode menu; FT8/FT4 and WSPR sent on their schedules (WSPR with band hopping), CW and
   RTTY typed as you go or from memories.
@@ -192,7 +206,8 @@ installs ALSA's library if it's missing.
   (`/dev/serial/by-id/...`). The installer says if ModemManager or brltty is running: both take serial ports
   (ModemManager probes each new one with modem commands).
 - **Controllers plugged into it:** the installer adds a udev rule, `/etc/udev/rules.d/70-hl2trx-controllers.rules`,
-  giving the service's group the E-Coder panel's `/dev/hidraw*` device (USB 1fc9:0003), which is root's alone
+  giving the service's group the `/dev/hidraw*` devices of the E-Coder panel (USB 1fc9:0003), the Icom RC-28
+  (0c26:001e) and the ELAD TM-2 (1721:0614), which are root's alone
   otherwise; MIDI controllers need only the `audio` group. `--no-controllers` in `HL2TRX_ARGS` stops the server
   looking for them; `--uninstall` takes the rule away.
 - **The computer's own sound devices** (only for playing receivers or taking a microphone at the server; pages'

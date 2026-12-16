@@ -11,6 +11,7 @@ import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
 import { InPanel, useDock, usePanel, useSlot } from './Dock';
 import * as txctl from './txctl';
+import * as fnreg from './fnreg';
 import * as windows from '../engine/windows';
 import * as ticker from '../engine/ticker';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -65,7 +66,7 @@ const strip = (m: TxSettings): Partial<TxSettings> =>
   Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== '$typeName' && v !== undefined)) as Partial<TxSettings>;
 import { fromWire, toWire } from './eqwire';
 import { AmpPanel } from './AmpPanel';
-import type { AmpAction } from '../wire/gen/control_pb';
+import { AmpAction } from '../wire/gen/control_pb';
 import { AmpState, DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
@@ -473,6 +474,26 @@ function TransmitPanelInner() {
     paddle: () => {},
     lights: () => ({ vox: false, cw: false, tuning: false, amp: false, fault: false }),
   });
+  // The catalogue's entries this panel owns (ui/fnreg.ts: a controller or a shortcut reaches them), the latest setters
+  // through a ref.
+  const fnLive = useRef<Record<string, fnreg.Provider>>({});
+  useEffect(() => {
+    const ids = ['xit.toggle', 'tx.splitup', 'tx.atu', 'tx.tone', 'tx.vox', 'tx.voxthr', 'tx.mic', 'tx.lock', 'tx.tunelevel', 'tx.micgain', 'tx.comp', 'tx.compthr', 'tx.monitor', 'tx.monlevel', 'tx.ps', 'tx.rehearse', 'tx.sidetone', 'amp.operate', 'amp.antenna'];
+    return fnreg.provide(
+      Object.fromEntries(
+        ids.map((id) => [
+          id,
+          {
+            get: () => fnLive.current[id]?.get?.(),
+            set: (v: number) => fnLive.current[id]?.set?.(v),
+            on: () => fnLive.current[id]?.on?.(),
+            setOn: (on: boolean) => fnLive.current[id]?.setOn?.(on),
+            run: () => fnLive.current[id]?.run?.(),
+          },
+        ]),
+      ),
+    );
+  }, []);
   const live = useRef({ data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy });
   live.current = { data, xit, setXit, can, refused, micOn, cw, tune, tones, rehearse, status, chooseProfile, heldBy };
   useEffect(() => {
@@ -1876,6 +1897,46 @@ function TransmitPanelInner() {
     setAmpErr(null);
     ampReq.current = tx.current?.sock.send({ case: 'ampCommand', value: { action, arg } } as never) ?? 0;
   };
+  {
+    const busy = (why: string | undefined) => (why ? (notify(why), true) : false);
+    const amp = st?.amp;
+    fnLive.current = {
+      'xit.toggle': { on: () => xit.on, setOn: (v) => setXit(v, xit.hz) },
+      'tx.splitup': { get: () => splitUp, set: (v) => setSplitUp(v) },
+      'tx.atu': {
+        run: () => {
+          if (atuKind === 'none') return notify('No antenna tuner chosen for this radio (TX options)');
+          if (!can || refused || keyed || tune || tones) return notify(refused || 'The tuner tunes from receive: not while transmitting');
+          tx.current?.sock.send({ case: 'atuTune', value: { on: true } } as never);
+        },
+      },
+      'tx.tone': { on: () => tones, setOn: (v) => (v ? !busy(startBlock('tones')) && setTonesOn(true) : setTonesOn(false)) },
+      'tx.vox': { on: () => vox.on, setOn: (v) => setVox({ on: v }) },
+      'tx.voxthr': { get: () => vox.thresholdDb, set: (v) => setVox({ thresholdDb: v }) },
+      'tx.mic': { on: () => micOn, setOn: (v) => void (v !== micOn && toggleMic()) },
+      'tx.lock': { on: () => lockOn, setOn: (v) => setLock(v) },
+      'tx.tunelevel': { get: () => settings?.tuneDb ?? -12, set: (v) => send({ tuneDb: v }) },
+      'tx.micgain': { get: () => audio?.micGainDb ?? 0, set: (v) => sendAudio({ micGainDb: v }) },
+      'tx.comp': { on: () => audio?.compressorOn ?? false, setOn: (v) => sendAudio({ compressorOn: v }) },
+      'tx.compthr': { get: () => audio?.compressorThresholdDbfs ?? -20, set: (v) => sendAudio({ compressorThresholdDbfs: v }) },
+      'tx.monitor': { on: () => monOn, setOn: (v) => setMonOn(v) },
+      'tx.monlevel': { get: () => monDb, set: (v) => setMonDb(v) },
+      'tx.sidetone': { get: () => sidetoneDb, set: (v) => setSidetoneDb(v) },
+      'tx.ps': {
+        on: () => psOn && psCorrect,
+        setOn: (v) => {
+          setPsOn(v);
+          if (v) setPsCorrect(true);
+        },
+      },
+      'tx.rehearse': { on: () => rehearse, setOn: (v) => (v && !micOn ? notify('Turn the mic on first to rehearse') : setRehearseOn(v)) },
+      'amp.operate': {
+        on: () => amp?.state === AmpState.AMP_OPERATE || amp?.state === AmpState.AMP_TRANSMITTING,
+        setOn: (v) => (amp ? ampAct(v ? AmpAction.AMP_OPERATE_CMD : AmpAction.AMP_STANDBY_CMD) : notify('No amplifier connected')),
+      },
+      'amp.antenna': { run: () => (amp ? ampAct(AmpAction.AMP_ANTENNA, 0) : notify('No amplifier connected')) },
+    };
+  }
   const ampSec = st?.amp && <AmpPanel a={st.amp} keyed={keyed} radioW={st.fwdW} maxDriveW={st.maxPowerW || 5} act={ampAct} err={ampErr} />;
   const psSec = (
     <>

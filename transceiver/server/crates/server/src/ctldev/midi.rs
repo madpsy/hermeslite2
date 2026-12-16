@@ -8,6 +8,22 @@ pub fn forward(m: &[u8]) -> bool {
     matches!(st & 0xf0, 0x80 | 0x90 | 0xb0 | 0xe0) && m.len() >= 3 && m[1] < 0x80 && m[2] < 0x80
 }
 
+/// A message as a control the page may bind to PTT: its name ("note:<ch>:<n>", "cc:<ch>:<n>", channels from 1, as
+/// the page names them) and whether it's down (a note on with a velocity; a CC at 64 or more, as the page reads a
+/// button's).
+pub fn control(m: &[u8]) -> Option<(String, bool)> {
+    if !forward(m) {
+        return None;
+    }
+    let ch = (m[0] & 0x0f) + 1;
+    match m[0] & 0xf0 {
+        0x90 => Some((format!("note:{ch}:{}", m[1]), m[2] > 0)),
+        0x80 => Some((format!("note:{ch}:{}", m[1]), false)),
+        0xb0 => Some((format!("cc:{ch}:{}", m[1]), m[2] >= 64)),
+        _ => None,
+    }
+}
+
 /// A port worth opening: not the system's own loopback, nor this server's.
 pub fn wanted(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -48,6 +64,17 @@ mod tests {
         assert!(!forward(&[0xb0, 21]), "short");
         assert!(!forward(&[0xb0, 0x90, 1]), "a data byte with its top bit set");
         assert!(!forward(&[]));
+    }
+
+    #[test]
+    fn names_controls_as_the_page_does() {
+        assert_eq!(control(&[0x90, 36, 100]), Some(("note:1:36".into(), true)));
+        assert_eq!(control(&[0x91, 36, 0]), Some(("note:2:36".into(), false)));
+        assert_eq!(control(&[0x8f, 36, 64]), Some(("note:16:36".into(), false)));
+        assert_eq!(control(&[0xb0, 64, 127]), Some(("cc:1:64".into(), true)));
+        assert_eq!(control(&[0xb0, 64, 63]), Some(("cc:1:64".into(), false)));
+        assert_eq!(control(&[0xe0, 0, 64]), None);
+        assert_eq!(control(&[0xf8]), None);
     }
 
     #[test]

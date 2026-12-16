@@ -821,6 +821,13 @@ span.txst-name { line-height: 20px; }
 .toast-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .toast-x { padding: 0 6px; min-width: 0; border: none; background: none; color: var(--text-3); }
 .toast-more { pointer-events: auto; align-self: center; padding: 1px 8px; border-radius: 9px; background: var(--bg-3); border: 1px solid var(--line-2); font: 500 11px/16px var(--sans); color: var(--text-2); }
+.toast[hidden] { display: none; }
+/* what a controller is adjusting, for a moment (Readout) */
+.readout {
+  position: fixed; left: 50%; top: 38%; transform: translateX(-50%); z-index: 62; pointer-events: none;
+  padding: 8px 18px; background: var(--bg-3); color: var(--text-1); border: 1px solid var(--accent); border-radius: 3px;
+  font: 600 18px/24px var(--mono); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); opacity: 0.95;
+}
 /* the server has a newer page (UpdateBar) */
 .update-bar {
   position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 61; max-width: min(640px, calc(100vw - 24px));
@@ -2862,6 +2869,12 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .tpick-pop li[role='option']:hover { background: var(--bg-3); color: var(--text-1); }
 .tpick-pop li[role='option'].on { color: var(--accent); }
 .tpick-cat { display: block; padding: 6px 10px 2px; font: 600 11px/16px var(--sans); color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.tpick-tx { color: var(--warn); }
+.bindedit { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mapedit { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font: 400 12px/18px var(--sans); color: var(--text-2); }
+.mapedit .numin { width: 72px; }
+.mapedit label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.mapedit-list { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .ecs { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line-1); }
 .ecs-help { margin: 0; font-size: 12px; }
 .ecs-main { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
@@ -2872,6 +2885,15 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .ecs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ecs-row input[type='number'] { width: 72px; }
 .ecs-row input[type='text'] { width: 120px; text-transform: uppercase; }
+svg.hidpanel { flex: 0 1 300px; width: 300px; max-width: 100%; height: auto; user-select: none; }
+.tm2-lcd { font: 600 9px/1 var(--mono); fill: #101412; }
+.tm2-main { font: 700 17px/1 var(--mono); fill: #101412; text-anchor: end; letter-spacing: 1px; }
+.tm2-bar { fill: rgba(0, 0, 0, 0.12); }
+.tm2-bar.on { fill: #101412; }
+.ec-dial.down { stroke: var(--accent); }
+.ctls-more { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 4px 0 8px 12px; font: 400 12px/18px var(--sans); color: var(--text-2); }
+.ctls-more label, .ctls-sub { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ctls-profile { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 svg.ecoder { flex: 0 1 400px; width: 400px; max-width: 100%; height: auto; user-select: none; }
 .ec-body { fill: #15181b; stroke: var(--line-2); stroke-width: 1.5; cursor: pointer; }
 .ec-body.sel { stroke: var(--accent); stroke-dasharray: 4 3; }

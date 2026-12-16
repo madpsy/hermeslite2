@@ -6,6 +6,7 @@ import * as ticker from "../engine/ticker";
 import type { Mic } from "../engine/mic";
 import { notify } from "../store";
 import { Num, Toggle } from "./controls";
+import * as fnreg from "./fnreg";
 
 export interface KeyerCtl {
   /** Stop playing (and any repeat). */
@@ -71,6 +72,14 @@ export function VoiceKeyer({
   };
   ctl.current = { stop };
   useEffect(() => () => stop(), []);
+  useEffect(
+    () =>
+      fnreg.provide({
+        ...Object.fromEntries(['vk.play.1', 'vk.play.2', 'vk.play.3', 'vk.play.4', 'vk.play.5', 'vk.play.6'].map((id, i) => [id, { run: () => fnLive.current(i + 1) }])),
+        'vk.stop': { run: () => fnLive.current(null) },
+      }),
+    [],
+  );
   // (no transmitting any more: stop)
   useEffect(() => {
     if (!can && playing) stop();
@@ -167,6 +176,19 @@ export function VoiceKeyer({
 
   const slots = Array.from({ length: K.SLOTS }, (_, i) => i + 1);
   const busy = recording !== null;
+  // A controller's or a shortcut's message buttons (ui/fnreg.ts): as these buttons, the latest through a ref.
+  const fnLive = useRef<(s: number | null) => void>(() => {});
+  fnLive.current = (s) => {
+    if (s === null) return stop();
+    const m = msgs[s];
+    if (!m) return notify(`Voice message ${s}: empty`);
+    if (busy) return notify("The voice keyer is recording");
+    if (!can) return notify("The voice keyer can’t transmit now");
+    if (playing?.slot === s) return stop();
+    stop();
+    play(s);
+  };
+
   const btn = (s: number) => {
     const m = msgs[s];
     const on = playing?.slot === s;

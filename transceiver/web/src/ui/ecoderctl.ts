@@ -7,14 +7,14 @@
 
 import { notify, useStore } from '../store';
 import * as E from '../engine/ecoder';
-import * as C from '../engine/controllers';
-import * as ftqso from '../engine/ftqso';
+import * as Cat from '../engine/catalogue';
+import { Presser } from '../engine/press';
 import { family } from '../engine/tuning';
 import { loadSettings as loadKeyer } from '../engine/keyer';
+import * as ctlstate from './ctlstate';
 import * as ctltargets from './ctltargets';
 import * as tune from './tunectl';
 import * as txctl from './txctl';
-import * as vfoctl from './vfoctl';
 
 /** What the drawing shows (it subscribes while the Controllers window is open). */
 export const live = new E.Live();
@@ -36,7 +36,9 @@ export function setSettings(s: E.Settings): void {
 const second: [boolean, boolean, boolean] = [false, false, false];
 let shiftHeld = false;
 /** What each key, push and the footswitch did when it went down (its release goes to the same). */
-const downTarget = new Map<string, C.Target>();
+const downTarget = new Map<string, Cat.Bound>();
+/** Keys with a second action when held: told apart by time. */
+const pressers = new Map<number, Presser>();
 const dial = new E.Dial();
 const id = (what: string) => `ecoder:${what}`;
 
@@ -64,7 +66,7 @@ export function handle(word: number, evs: E.Ev[], source: 'browser' | 'server', 
       }
       case 'knob': {
         const k = s.knobs[e.i]!;
-        ctltargets.knob(k.switches && second[e.i] ? k.b : k.a, k.invert ? -e.delta : e.delta);
+        ctltargets.knob(k.switches && second[e.i] ? k.b : k.a, k.invert ? -e.delta : e.delta, { key: id(`knob${e.i}`), device: 'ecoder', fine: ctltargets.fineOf('ecoder') });
         break;
       }
       case 'push': {
@@ -75,7 +77,7 @@ export function handle(word: number, evs: E.Ev[], source: 'browser' | 'server', 
         } else if (k.switches) {
           if (e.down) {
             second[e.i] = !second[e.i];
-            notify(`${['Left', 'Middle', 'Right'][e.i]} knob: ${C.targetLabel(second[e.i] ? k.b : k.a)}`);
+            notify(`${['Left', 'Middle', 'Right'][e.i]} knob: ${Cat.boundLabel(second[e.i] ? k.b : k.a)}`);
             refresh();
           }
         } else press(id(`push${e.i}`), e.down ? k.push : null, e.down);
@@ -93,6 +95,23 @@ export function handle(word: number, evs: E.Ev[], source: 'browser' | 'server', 
           break;
         }
         const k = s.keys[e.n - 1]!;
+        if (k.hold) {
+          let pr = pressers.get(e.n);
+          if (!pr) {
+            const n = e.n;
+            pressers.set(
+              n,
+              (pr = new Presser({ second: true, double: false }, (w, down) => {
+                const kk = cfg().keys[n - 1]!;
+                const what = w === 'second' ? (kk.hold ?? null) : shiftHeld && kk.b ? kk.b : kk.a;
+                press(id(`key${n}${w === 'second' ? 'h' : ''}`), down ? what : null, down);
+              })),
+            );
+          }
+          if (e.down) pr.down();
+          else pr.up();
+          break;
+        }
         press(id(`key${e.n}`), e.down ? (shiftHeld && k.b ? k.b : k.a) : null, e.down);
         break;
       }
@@ -116,11 +135,11 @@ export function handle(word: number, evs: E.Ev[], source: 'browser' | 'server', 
 }
 
 /** A key's (push's, footswitch's) down with what it does now, or its up (to what its down did). */
-function press(key: string, t: C.Target | null, down: boolean): void {
+function press(key: string, t: Cat.Bound | null, down: boolean): void {
   if (down) {
     if (!t) return;
     downTarget.set(key, t);
-    ctltargets.button(t, true, key);
+    ctltargets.button(t, true, key, { device: 'ecoder' });
   } else release(key, false);
 }
 
@@ -141,6 +160,7 @@ function paddle(contact: 'dot' | 'dash', down: boolean): void {
 
 /** Everything let go: PTT, the paddle, Shift (a device went, the page hid, its link dropped). */
 export function releaseAll(): void {
+  for (const p of pressers.values()) p.cancel();
   for (const k of [...downTarget.keys()]) release(k, false);
   txctl.get()?.paddleStop();
   shiftHeld = false;
@@ -151,31 +171,7 @@ export function releaseAll(): void {
 // The lights
 
 function lit(): E.Lit {
-  const st = useStore.getState();
-  const t = txctl.get();
-  const l = t?.lights();
-  const sel = st.selectedRx;
-  const p = sel !== null ? st.receivers[sel]?.params : undefined;
-  return {
-    connected: st.connected && st.bound !== null,
-    visible: typeof document !== 'undefined' && document.visibilityState === 'visible',
-    tx: !!st.tx?.keyed,
-    split: vfoctl.splitOn(),
-    rit: !!p?.rit?.on,
-    xit: (t?.xitHz() ?? 0) !== 0,
-    vox: !!l?.vox,
-    tuning: !!l?.tuning,
-    amp: !!l?.amp,
-    fault: !!l?.fault,
-    cat: (st.cat?.programs ?? 0) > 0 || (st.tci?.programs ?? 0) > 0,
-    mute: sel !== null && !!st.mix[sel]?.mute,
-    lock: sel !== null && !!st.locked[sel],
-    recording: !!st.recording,
-    ftrun: ftqso.all().some(([, q]) => q.seq.auto),
-    cw: !!l?.cw,
-    shift: shiftHeld,
-    second: [...second],
-  };
+  return { ...ctlstate.lit(), shift: shiftHeld, second: [...second] };
 }
 
 /** Where the output byte goes: this browser's device, and the server's this page applies. */
@@ -212,11 +208,11 @@ export function refresh(): void {
 }
 
 /** The server keys from its devices' footswitch and paddle as this page's settings say. */
-function sendKeyer(): void {
+export function sendKeyer(): void {
   const st = useStore.getState();
-  if (!st.ctlServer?.devices.some((d) => d.kind === 'ecoder' && d.applying)) return;
+  if (!st.ctlServer?.devices.some((d) => d.applying)) return;
   const s = cfg();
-  const k = { foot: E.footCode(s.foot), paddle: s.paddle.mode, swap: s.paddle.swap, wpm: txctl.get()?.cwWpm() ?? 20, weight: loadKeyer().weight };
+  const k = { foot: E.footCode(s.foot), paddle: s.paddle.mode, swap: s.paddle.swap, wpm: txctl.get()?.cwWpm() ?? 20, weight: loadKeyer().weight, ptt: ctlstate.pttInputs() };
   const key = JSON.stringify(k);
   if (key === keyerSent) return;
   keyerSent = key;
@@ -355,6 +351,7 @@ export function reset(): void {
   second.fill(false);
   shiftHeld = false;
   downTarget.clear();
+  pressers.clear();
   dial.reset();
   sinks.clear();
   if (tick) clearInterval(tick);

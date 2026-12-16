@@ -4,11 +4,11 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import * as E from '../engine/ecoder';
-import * as C from '../engine/controllers';
+import * as Cat from '../engine/catalogue';
 import * as ctl from './ctlctl';
 import * as ecoderctl from './ecoderctl';
 import { EcoderPanel } from './EcoderPanel';
-import { TargetPicker } from './TargetPicker';
+import { BindingEditor } from './TargetPicker';
 
 const KNOB = ['Left', 'Middle', 'Right'];
 
@@ -102,7 +102,7 @@ function Editor({ part, cfg, put }: { part: E.Part; cfg: E.Settings; put: (p: Pa
           <h3>{KNOB[part.i]} knob</h3>
           <div className="ecs-row">
             Turn
-            <TargetPicker kind="knob" label={`${KNOB[part.i]} knob`} value={k.a} onChange={(t) => t && set({ a: t })} />
+            <BindingEditor kind="knob" label={`${KNOB[part.i]} knob`} value={k.a} onChange={(t) => t && set({ a: t })} />
           </div>
           <label className="ecs-row">
             <input type="checkbox" checked={k.switches} onChange={(e) => set({ switches: e.target.checked })} /> Its push switches it between its first and second function
@@ -110,13 +110,13 @@ function Editor({ part, cfg, put }: { part: E.Part; cfg: E.Settings; put: (p: Pa
           {k.switches ? (
             <div className="ecs-row">
               Second function
-              <TargetPicker kind="knob" label={`${KNOB[part.i]} knob, second function`} value={k.b} onChange={(t) => t && set({ b: t })} />
+              <BindingEditor kind="knob" label={`${KNOB[part.i]} knob, second function`} value={k.b} onChange={(t) => t && set({ b: t })} />
               <span className="dim">{ecoderctl.secondOn(part.i) ? '(on now)' : ''}</span>
             </div>
           ) : (
             <div className="ecs-row">
               Push
-              <TargetPicker kind="button" label={`${KNOB[part.i]} knob's push`} value={k.push} none="Nothing" onChange={(t) => set({ push: t })} />
+              <BindingEditor kind="button" label={`${KNOB[part.i]} knob's push`} value={k.push} none="Nothing" onChange={(t) => set({ push: t })} />
             </div>
           )}
           <label className="ecs-row">
@@ -141,19 +141,23 @@ function Editor({ part, cfg, put }: { part: E.Part; cfg: E.Settings; put: (p: Pa
             <>
               <div className="ecs-row">
                 Press
-                <TargetPicker kind="button" label={`Key ${n}`} value={k.a} none="Nothing" onChange={(t) => set({ a: t })} />
+                <BindingEditor kind="button" label={`Key ${n}`} value={k.a} none="Nothing" onChange={(t) => set({ a: t })} />
+              </div>
+              <div className="ecs-row">
+                Held (600 ms)
+                <BindingEditor kind="button" label={`Key ${n} held`} value={k.hold ?? null} none="Nothing more" onChange={(t) => set({ hold: t })} />
               </div>
               {cfg.shift > 0 && (
                 <div className="ecs-row">
                   With Shift
-                  <TargetPicker kind="button" label={`Key ${n} with Shift`} value={k.b} none="As without" onChange={(t) => set({ b: t })} />
+                  <BindingEditor kind="button" label={`Key ${n} with Shift`} value={k.b} none="As without" onChange={(t) => set({ b: t })} />
                 </div>
               )}
             </>
           )}
           <label className="ecs-row">
             Its label
-            <input type="text" maxLength={12} placeholder={shift ? 'SHIFT' : C.shortLabel(k.a)} value={k.label} onChange={(e) => set({ label: e.target.value.toUpperCase() })} />
+            <input type="text" maxLength={12} placeholder={shift ? 'SHIFT' : Cat.shortLabel(k.a)} value={k.label} onChange={(e) => set({ label: e.target.value.toUpperCase() })} />
             <span className="dim">(what your paper insert says; empty: the binding's name)</span>
           </label>
         </>
@@ -182,7 +186,7 @@ function Editor({ part, cfg, put }: { part: E.Part; cfg: E.Settings; put: (p: Pa
           <h3>Footswitch</h3>
           <div className="ecs-row">
             Press
-            <TargetPicker kind="button" label="Footswitch" value={cfg.foot} none="Nothing" onChange={(t) => put({ foot: t })} />
+            <BindingEditor kind="button" label="Footswitch" value={cfg.foot} none="Nothing" onChange={(t) => put({ foot: t })} />
           </div>
           <p className="dim">PTT keys as the page's own PTT does (CW: the key), with its rules and protections; it is let go when the panel goes, the page hides or closes, or the connection drops, and never keys again by itself. On the server computer the server keys from it (CW at once; a voice mode through the page applying the panel).</p>
         </>

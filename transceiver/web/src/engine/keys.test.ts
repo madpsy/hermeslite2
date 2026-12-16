@@ -92,3 +92,29 @@ describe('keys', () => {
     expect(K.ignore({ target: null, defaultPrevented: true })).toBe(true);
   });
 });
+
+describe('more shortcuts', () => {
+  it('none kept to begin with; kept and read back; nonsense, reserved keys and duplicates dropped', () => {
+    expect(K.loadExtra()).toEqual([]);
+    const l: K.Extra[] = [
+      { key: 'F5', fn: 'tx.tune', map: { m: 'toggle' } },
+      { key: 'Ctrl+m', fn: 'rx.mode', map: { m: 'setTo', v: 'CWU' } },
+    ];
+    K.saveExtra(l);
+    expect(K.loadExtra()).toEqual(l);
+    expect(K.cleanExtra([{ key: 'Space', fn: 'mute', map: { m: 'toggle' } }, { key: 'q', fn: 'nope', map: { m: 'press' } }, { key: 'F5', fn: 'mute', map: { m: 'toggle' } }, { key: 'F5', fn: 'nr', map: { m: 'toggle' } }])).toEqual([{ key: 'F5', fn: 'mute', map: { m: 'toggle' } }]);
+    expect(K.cleanExtra('junk')).toEqual([]);
+  });
+
+  it('a key is an action’s or an entry’s, never both', () => {
+    const map = K.defaults();
+    const r = K.bindExtra(map, [], 'm', { fn: 'tx.tune', map: { m: 'hold' } });
+    expect(r.map['mode.next']).toBe('');
+    expect(r.list).toEqual([{ key: 'm', fn: 'tx.tune', map: { m: 'hold' } }]);
+    expect(K.extraFor(r.list, 'm')?.fn).toBe('tx.tune');
+    const back = K.bind(r.map, 'mode.next', 'm', r.list);
+    expect(back.map['mode.next']).toBe('m');
+    expect(back.extra).toEqual([]);
+    expect(K.bindExtra(map, [], 'Space', { fn: 'mute', map: { m: 'toggle' } }).list).toEqual([]);
+  });
+});

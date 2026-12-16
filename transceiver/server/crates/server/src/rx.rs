@@ -1432,6 +1432,7 @@ async fn run(
                         Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                     },
                     Some(C::CtlLeds(l)) => app.ctldevs.leds(client, &l.device, l.bits),
+                    Some(C::CtlOut(o)) => app.ctldevs.out(client, &o.device, &o.data),
                     Some(C::CtlKeyer(k)) => app.ctldevs.keyer(client, k),
                     Some(C::Cluster(c)) => {
                         let source = if c.source.is_empty() { "cluster".to_string() } else { c.source.clone() };

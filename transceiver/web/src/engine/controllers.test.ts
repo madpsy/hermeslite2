@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { bind, classify, fromHid, fromMidi, hidDefaults, relative, shuttleRate, targetsFor, type HidState } from './controllers';
+import { describe, expect, it, vi } from 'vitest';
+import * as C from './controllers';
+import { bind, classify, fromHid, fromMidi, hidDefaults, relative, shuttleRate, type Binding, type HidState } from './controllers';
+import * as Cat from './catalogue';
+
+const mem = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (k: string) => mem.get(k) ?? null,
+  setItem: (k: string, v: string) => void mem.set(k, String(v)),
+  removeItem: (k: string) => void mem.delete(k),
+});
 
 describe('controllers', () => {
   it('reads relative knobs in each encoding', () => {
@@ -55,12 +64,80 @@ describe('controllers', () => {
     expect(shuttleRate(0.5 - 3 / 14)).toBe(-4);
   });
 
-  it('binds one target an input, and offers what fits', () => {
-    let l = bind([], { input: 'a', name: 'A', kind: 'knob', target: { t: 'vfo' } });
-    l = bind(l, { input: 'a', name: 'A', kind: 'knob', target: { t: 'volume' } });
-    expect(l).toEqual([{ input: 'a', name: 'A', kind: 'knob', target: { t: 'volume' } }]);
-    expect(targetsFor('knob').map((t) => t.target.t)).toContain('vfo');
-    expect(targetsFor('button').some((t) => t.target.t === 'ptt')).toBe(true);
-    expect(hidDefaults(0x0b33).find((b) => b.input === 'hid:shuttle:jog')?.target).toEqual({ t: 'vfo' });
+  it('binds one entry an input in each layer, and offers what fits', () => {
+    let l = bind([], { input: 'a', name: 'A', kind: 'knob', fn: 'tune.vfo', map: { m: 'adjust' } });
+    l = bind(l, { input: 'a', name: 'A', kind: 'knob', fn: 'audio.volume', map: { m: 'adjust' } });
+    l = bind(l, { input: 'a', name: 'A', kind: 'knob', fn: 'rx.rit', map: { m: 'adjust' }, layer: 1 });
+    expect(l.map((b) => b.fn)).toEqual(['audio.volume', 'rx.rit']);
+    expect(C.bindingFor(l, 'a', 0)?.fn).toBe('audio.volume');
+    expect(C.bindingFor(l, 'a', 1)?.fn).toBe('rx.rit');
+    // (a layer with nothing of its own leaves the base binding)
+    expect(C.bindingFor(l, 'a', 2)?.fn).toBe('audio.volume');
+    expect(Cat.fnsFor('knob').map((f) => f.id)).toContain('tune.vfo');
+    expect(Cat.fnsFor('button').some((f) => f.id === 'tx.ptt')).toBe(true);
+    expect(hidDefaults(0x0b33).find((b) => b.input === 'hid:shuttle:jog')).toMatchObject({ fn: 'tune.vfo', map: { m: 'adjust' } });
+  });
+
+  it("reads the bindings kept before the catalogue as the same bindings, and nothing saved as none", () => {
+    localStorage.removeItem('hl2trx.controllers');
+    expect(C.load()).toEqual({ midi: false, bindings: [], meters: [] });
+    const old = {
+      midi: true,
+      bindings: [
+        { input: 'midi:X:cc:1:1', name: 'K', kind: 'knob', enc: 'offset', target: { t: 'vfo' } },
+        { input: 'midi:X:cc:1:2', name: 'F', kind: 'fader', target: { t: 'volume' } },
+        { input: 'midi:X:note:1:36', name: 'P', kind: 'button', target: { t: 'ptt' } },
+        { input: 'midi:X:note:1:37', name: 'T', kind: 'button', target: { t: 'pttToggle' } },
+        { input: 'midi:X:note:1:38', name: 'A', kind: 'button', target: { t: 'action', id: 'split' } },
+        { input: 'midi:X:note:1:39', name: 'N', kind: 'button', target: { t: 'action', id: 'gone.away' } },
+      ],
+    };
+    localStorage.setItem('hl2trx.controllers', JSON.stringify(old));
+    const s = C.load();
+    expect(s.midi).toBe(true);
+    expect(s.bindings.map((b) => [b.fn, b.map])).toEqual([
+      ['tune.vfo', { m: 'adjust' }],
+      ['audio.volume', { m: 'set', takeover: false }],
+      ['tx.ptt', { m: 'hold' }],
+      ['tx.ptt', { m: 'toggle' }],
+      ['split', { m: 'toggle' }],
+    ]);
+    expect(s.bindings[0]!.enc).toBe('offset');
+    // Saved again in today's form, it reads back the same.
+    C.save(s);
+    expect(C.load()).toEqual(s);
+    localStorage.removeItem('hl2trx.controllers');
+  });
+
+  it('keeps second and double presses, decks, layers, touch and LEDs; drops nonsense', () => {
+    const b = C.cleanBinding({
+      input: 'midi:X:note:1:40', name: 'B', kind: 'button', fn: 'mute', map: { m: 'toggle' },
+      second: { fn: 'rx.solo', map: { m: 'toggle' } }, double: { fn: 'nope' }, deck: 2, layer: 9,
+      led: { when: 'fn', blink: true, on: 300, off: 5 },
+    });
+    expect(b).toEqual({ input: 'midi:X:note:1:40', name: 'B', kind: 'button', fn: 'mute', map: { m: 'toggle' }, second: { fn: 'rx.solo', map: { m: 'toggle' } }, deck: 2, led: { when: 'fn', blink: true, on: 127, off: 5 } });
+    const j = C.cleanBinding({ input: 'midi:X:cc:1:5', name: 'J', kind: 'knob', fn: 'tune.vfo', map: { m: 'adjust', step: 10 }, touch: 'midi:X:note:1:50', touchMode: 'only', layer: 1 });
+    expect(j).toMatchObject({ touch: 'midi:X:note:1:50', touchMode: 'only', layer: 1, map: { m: 'adjust', step: 10 } });
+    expect(C.cleanBinding({ input: 'x', kind: 'knob', fn: 'tx.ptt', map: { m: 'hold' } })).toBeNull();
+  });
+
+  it("exports a device's profile and imports it on another computer's device of another name, round trip", () => {
+    const mk = (input: string, fn: string, kind: Cat.Kind = 'button'): Binding => ({ input, name: input, kind, ...Cat.bound(fn, kind)! });
+    const s: C.Saved = {
+      midi: true,
+      bindings: [mk('midi:DJ 1:note:1:36', 'mute', 'button'), { ...mk('midi:DJ 1:cc:1:7', 'audio.volume', 'fader'), touch: 'midi:DJ 1:note:1:9', touchMode: 'fine', led: { when: 'value', to: 'midi:DJ 1:cc:1:8' } }, mk('midi:Pads:note:1:36', 'split')],
+      meters: [{ to: 'midi:DJ 1:cc:1:20', name: 'VU', what: 'smeter', segments: 8 }],
+    };
+    const text = C.exportProfile(s, 'midi:DJ 1', 'DJ 1');
+    expect(JSON.parse(text).format).toBe(C.PROFILE_FORMAT);
+    const other: C.Saved = { midi: true, bindings: [mk('midi:DJ 2:note:1:1', 'nr'), mk('midi:Pads:note:1:37', 'mute')], meters: [] };
+    const got = C.importProfile(other, 'midi:DJ 2', text);
+    expect(got.bindings.map((b) => b.input).sort()).toEqual(['midi:DJ 2:cc:1:7', 'midi:DJ 2:note:1:36', 'midi:Pads:note:1:37']);
+    expect(got.bindings.find((b) => b.input === 'midi:DJ 2:cc:1:7')).toMatchObject({ touch: 'midi:DJ 2:note:1:9', led: { to: 'midi:DJ 2:cc:1:8' } });
+    expect(got.meters).toEqual([{ to: 'midi:DJ 2:cc:1:20', name: 'VU', what: 'smeter', segments: 8 }]);
+    // and back out again: the same profile
+    expect(JSON.parse(C.exportProfile(got, 'midi:DJ 2', 'DJ 1'))).toEqual(JSON.parse(text));
+    expect(() => C.importProfile(other, 'midi:DJ 2', '{"x":1}')).toThrow();
+    expect(C.devicesIn(s).sort()).toEqual(['midi:DJ 1', 'midi:Pads']);
   });
 });

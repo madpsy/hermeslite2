@@ -94,6 +94,9 @@ message ClientMessage {
     NotifyRead notify_read = 142;
     NotifyClear notify_clear = 143;
     NotifyAct notify_act = 144;
+    // What a device of the server's shows (an RC-28's LEDs, a TM-2's display, a MIDI controller's LEDs and meters),
+    // from the page applying it.
+    CtlOut ctl_out = 145;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -1975,8 +1978,8 @@ message ClusterLine {
 // bindings apply them. The footswitch and the paddle key in the server (the engine's CW keying, the transmitter's
 // lease and guards): never automatically again after a release.
 message CtlDevice {
-  string id = 1;                         // "ecoder:<serial or path>", "midi:<port name>"
-  string kind = 2;                       // "ecoder", "midi"
+  string id = 1;                         // "ecoder:<serial or path>", "rc28:...", "tm2:...", "midi:<port name>"
+  string kind = 2;                       // "ecoder", "rc28", "tm2", "midi"
   string name = 3;
   string radio = 4;                      // the MAC of the radio it serves ("" none)
   string radio_name = 5;
@@ -1989,7 +1992,9 @@ message CtlDevices {
   string error = 3;                      // why it can't (HID or MIDI unavailable on the server computer)
 }
 // A control moved: an E-Coder's input report (17 bytes; the footswitch's and paddle's bits cleared where the server
-// keys from them), or a MIDI message (note, control change, pitch bend).
+// keys from them), an RC-28's (32 bytes; its TX button's bit set released where the server keys from it), a TM-2's
+// (9 bytes; likewise a key the server keys from), or a MIDI message (note, control change, pitch bend; a control the
+// server keys from is not sent).
 message CtlInput { string device = 1; bytes data = 2; }
 // Take a device for this page's radio (on), or let it go (off). Signed-in pages only.
 message CtlAssign { string device = 1; bool on = 2; }
@@ -1998,10 +2003,18 @@ message CtlAssign { string device = 1; bool on = 2; }
 message CtlFocus {}
 // An E-Coder's output byte (its LEDs and backlight), from the page applying it.
 message CtlLeds { string device = 1; uint32 bits = 2; }
-// How the server keys for this page's E-Coders: the footswitch (0: the page's binding, sent on as input; 1: PTT
-// held; 2: PTT toggled), the paddle ("iambicA", "iambicB", "straight": the dot contact the key), swapped, the CW
-// speed (WPM) and weight (25..75).
-message CtlKeyer { uint32 foot = 1; string paddle = 2; bool swap = 3; float wpm = 4; uint32 weight = 5; }
+// How the server keys for this page's devices: the E-Coder's footswitch (0: the page's binding, sent on as input; 1:
+// PTT held; 2: PTT toggled), its paddle ("iambicA", "iambicB", "straight": the dot contact the key), swapped, the CW
+// speed (WPM) and weight (25..75); and the other controls bound to PTT (an RC-28's TX button, a TM-2's key, a MIDI
+// note or CC), keyed in the server likewise.
+message CtlKeyer { uint32 foot = 1; string paddle = 2; bool swap = 3; float wpm = 4; uint32 weight = 5; repeated CtlPttInput ptt = 6; }
+// A control the server keys PTT from: "rc28:ptt", "rc28:f1", "rc28:f2", "tm2:f1".."tm2:f6", "tm2:main", "tm2:e1",
+// "tm2:e2", or a MIDI device's control ("<device id>/note:<ch>:<n>", "<device id>/cc:<ch>:<n>", channels from 1);
+// toggled (else held).
+message CtlPttInput { string control = 1; bool toggle = 2; }
+// Bytes for a device: an output report (an RC-28's 32, a TM-2's 43 after its report ID 0) or MIDI messages, as they
+// go to the device.
+message CtlOut { string device = 1; bytes data = 2; }
 message CtlPtt { bool on = 1; }
 // An edge the server keyed from a controller, `delay_ms` from now (the keyer's edges come a little ahead).
 message CtlSidetone { bool down = 1; float delay_ms = 2; }

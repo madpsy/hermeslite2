@@ -79,13 +79,58 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
     roundTrip: async () => {
       const C = await import('./engine/controllers');
       const d = C.load();
-      const s = { midi: true, bindings: [{ input: 'midi:dev:cc7', name: 'Knob 7', kind: 'knob', target: { t: 'volume' } }] } as unknown as ReturnType<typeof C.load>;
+      const s = {
+        midi: true,
+        bindings: [{ input: 'midi:dev:cc7', name: 'Knob 7', kind: 'knob', fn: 'audio.volume', map: { m: 'adjust', step: 0.05 }, layer: 1, led: { when: 'value' } }],
+        meters: [{ to: 'midi:dev:cc20', name: 'VU', what: 'smeter', segments: 8 }],
+      } as unknown as ReturnType<typeof C.load>;
       allDiffer(s, d, 'controllers');
       C.save(s);
       expect(C.load()).toEqual(s);
     },
   },
   'engine/ecoder.ts': { test: 'engine/ecoder.test.ts', calls: ['E.save(', 'E.load('] },
+  'engine/rc28.ts': {
+    roundTrip: async () => {
+      const R = await import('./engine/rc28');
+      const d = R.load();
+      const s = { ...d, dial: { fn: 'rx.rit', map: { m: 'adjust' } }, invert: true, ptt: 'toggle', f1: null, f1Hold: { fn: 'mute', map: { m: 'toggle' } }, f2: { fn: 'nr', map: { m: 'toggle' } }, f2Hold: null, f1Led: 'tx', f2Led: 'vox', link: 'on', holdFlash: false } as ReturnType<typeof R.load>;
+      allDiffer(s, d, 'rc28');
+      R.save(s);
+      expect(R.load()).toEqual(s);
+    },
+  },
+  'engine/tm2display.ts': {
+    roundTrip: async () => {
+      const D = await import('./engine/tm2display');
+      const d = D.load();
+      const s: ReturnType<typeof D.load> = {
+        rx: 'cyan',
+        tx: 'magenta',
+        warn: 'red',
+        tune: 'white',
+        contrast: 40,
+        readout: 'snr',
+        swrWarn: 3,
+        dimWhenDown: false,
+        accel: 'strong',
+        clickOnHold: false,
+        e1: ['drv'],
+        e2: ['wpm', 'vox'],
+        dial: { fn: 'rx.rit', map: { m: 'adjust' } },
+        invert: true,
+        main: null,
+        mainHold: { fn: 'mute', map: { m: 'toggle' } },
+        f: [null, null, null, null, null, { fn: 'tx.ptt', map: { m: 'hold' } }],
+        fHold: [{ fn: 'nr', map: { m: 'toggle' } }, null, null, null, null, null],
+        e1Hold: null,
+        e2Hold: { fn: 'split', map: { m: 'toggle' } },
+      };
+      allDiffer(s, d, 'tm2');
+      D.save(s);
+      expect(D.load()).toEqual(s);
+    },
+  },
   'engine/cwmem.ts': {
     roundTrip: async () => {
       const M = await import('./engine/cwmem');
@@ -524,6 +569,11 @@ describe('every setting is remembered', () => {
     'BandPlan.tsx:draft': 'runtime: the editor’s unsaved edits (saved by bandplan)',
     'BandPlan.tsx:error': 'runtime: a message',
     'Controllers.tsx:err': 'runtime: a message',
+    'Controllers.tsx:layer': 'runtime: the layer bindings are being made in',
+    'Controllers.tsx:more': 'runtime: whether a binding’s other settings are shown',
+    'Controllers.tsx:msg': 'runtime: a message',
+    'HidSections.tsx:err': 'runtime: a message',
+    'Readout.tsx:': 'runtime: a redraw when the readout’s time is up',
     'TargetPicker.tsx:open': 'runtime: the list open',
     'TargetPicker.tsx:q': 'runtime: what is being looked for',
     'EcoderSection.tsx:sel': 'runtime: the part of the drawing picked',
@@ -589,6 +639,7 @@ describe('every setting is remembered', () => {
     'Gain.tsx:drag': 'runtime: the slider while dragged (the gain is kept with the station)',
     'Gain.tsx:lit': 'runtime: a flash',
     'Keys.tsx:rec': 'runtime: waiting for a key',
+    'Keys.tsx:draft': 'runtime: a new shortcut being made (kept once it has its key)',
     'Monitors.tsx:name': 'runtime: a name being typed',
     'Monitors.tsx:open': 'runtime: the menu open',
     'Monitors.tsx:armed': 'runtime: the reset waiting for its second click',
@@ -775,6 +826,7 @@ describe('every setting is remembered', () => {
       layout: 'kept by panes',
       steps: 'kept by tuning',
       keymap: 'kept by keys',
+      keyExtra: 'kept by keys (hl2trx.keys.extra)',
       spotCfg: 'kept by spots',
       devices: 'kept by devices',
       ctl: 'kept by controllers',
@@ -840,6 +892,8 @@ describe('every setting is remembered', () => {
       ctlOpen: 'runtime',
       ecoder: 'kept by ecoder',
       ecoderHere: 'runtime: the E-Coder open in this browser',
+      rc28: 'kept by rc28',
+      tm2: 'kept by tm2display',
       ctlServer: "runtime: the server's list",
       stationOpen: 'runtime',
       recording: 'runtime',

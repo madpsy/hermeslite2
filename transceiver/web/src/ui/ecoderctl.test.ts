@@ -160,7 +160,7 @@ describe('the E-Coder in the page', () => {
   it('gives each key its second action while Shift is held', async () => {
     const s = E.defaults();
     s.shift = 14;
-    s.keys[0] = { a: { t: 'action', id: 'band.up' }, b: { t: 'ptt' }, label: '' };
+    s.keys[0] = { a: { fn: 'band.up', map: { m: 'press' } }, b: { fn: 'tx.ptt', map: { m: 'hold' } }, label: '' };
     useStore.setState({ ecoder: s });
     const d = fakeDevice();
     await ecoderctl.attach(d);
@@ -238,6 +238,6 @@ describe('the E-Coder in the page', () => {
     ecoderctl.serverDevices(list);
     expect(sent).toContainEqual({ case: 'ctlLeds', value: { device: 'ecoder:a', bits: 0 } });
     expect(sent.some((m) => JSON.stringify(m).includes('ecoder:b'))).toBe(false);
-    expect(sent).toContainEqual({ case: 'ctlKeyer', value: { foot: 1, paddle: 'iambicB', swap: false, wpm: 20, weight: 50 } });
+    expect(sent).toContainEqual({ case: 'ctlKeyer', value: { foot: 1, paddle: 'iambicB', swap: false, wpm: 20, weight: 50, ptt: [] } });
   });
 });

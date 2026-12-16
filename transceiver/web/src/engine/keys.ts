@@ -2,6 +2,8 @@
 // binding ("Shift+M", "PageUp", "?"). Letters carry Shift as a modifier; for other printable keys Shift is part of
 // the character ("?" is Shift+/ on one keyboard and not another), so it isn't.
 
+import { type Bound, type Mapping, migrate } from './catalogue';
+
 export type ActionId =
   | 'tune.up'
   | 'tune.down'
@@ -146,7 +148,7 @@ export function actionFor(map: Keymap, binding: string): ActionId | null {
 }
 
 /** Binds `key` to `id`: an action that had it loses it (returned, to say so). Empty: unbinds. */
-export function bind(map: Keymap, id: ActionId, key: string): { map: Keymap; took: ActionId | null } {
+export function bind(map: Keymap, id: ActionId, key: string, extra?: Extra[]): { map: Keymap; took: ActionId | null; extra?: Extra[] } {
   const k = key ? normalise(key) : '';
   if (k && RESERVED.includes(k)) return { map, took: null };
   const out = { ...map };
@@ -158,7 +160,7 @@ export function bind(map: Keymap, id: ActionId, key: string): { map: Keymap; too
         took = a.id;
       }
   out[id] = k;
-  return { map: out, took };
+  return { map: out, took, ...(extra ? { extra: extra.filter((x) => x.key !== k) } : {}) };
 }
 
 export function load(): Keymap {
@@ -187,6 +189,55 @@ export function save(map: Keymap): void {
   const d = defaults();
   const diff = Object.fromEntries(ACTIONS.filter((a) => map[a.id] !== d[a.id]).map((a) => [a.id, map[a.id]]));
   localStorage.setItem('hl2trx.keys', JSON.stringify(diff));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// More shortcuts: any of the catalogue's entries (engine/catalogue.ts) on a key, with how a press drives it (toggle,
+// while held, step, set to, cycle, ...), as a controller's button would. Kept beside the actions' keys; a key is one
+// or the other.
+
+export interface Extra {
+  key: string;
+  fn: string;
+  map: Mapping;
+}
+
+const EXTRA_KEY = 'hl2trx.keys.extra';
+
+export function cleanExtra(v: unknown): Extra[] {
+  if (!Array.isArray(v)) return [];
+  const out: Extra[] = [];
+  for (const x of v as Record<string, unknown>[]) {
+    if (!x || typeof x.key !== 'string' || !x.key) continue;
+    const key = normalise(x.key);
+    if (RESERVED.includes(key) || out.some((o) => o.key === key)) continue;
+    const b = migrate({ fn: x.fn, map: x.map }, 'button');
+    if (b) out.push({ key, ...b });
+  }
+  return out;
+}
+
+export function loadExtra(): Extra[] {
+  try {
+    return cleanExtra(JSON.parse(localStorage.getItem(EXTRA_KEY) ?? '[]'));
+  } catch {
+    return [];
+  }
+}
+
+export function saveExtra(l: Extra[]): void {
+  localStorage.setItem(EXTRA_KEY, JSON.stringify(l));
+}
+
+export const extraFor = (l: Extra[], binding: string): Extra | undefined => l.find((x) => x.key === binding);
+
+/** `key` to an entry (an action that had it, or another entry, loses it); returns both lists. */
+export function bindExtra(map: Keymap, list: Extra[], key: string, b: Bound): { map: Keymap; list: Extra[] } {
+  const k = normalise(key);
+  if (RESERVED.includes(k)) return { map, list };
+  const m = { ...map };
+  for (const a of ACTIONS) if (m[a.id] === k) m[a.id] = '';
+  return { map: m, list: [...list.filter((x) => x.key !== k), { key: k, fn: b.fn, map: b.map }] };
 }
 
 /** Whether a key event should be left alone: typing in a field, or a control that handled it. */

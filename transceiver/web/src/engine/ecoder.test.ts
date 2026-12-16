@@ -62,15 +62,28 @@ describe('E-Coder settings', () => {
     expect(E.load()).toEqual(E.defaults());
     const s = E.defaults();
     s.dial = { rate: 'step', hz: 10, pulses: 16, accel: 'high', invert: true };
-    s.knobs[0] = { a: { t: 'knob', id: 'cwspeed' }, b: { t: 'band' }, switches: false, push: { t: 'action', id: 'nr' }, invert: true };
-    s.keys[4] = { a: null, b: { t: 'action', id: 'split' }, label: 'MY KEY' };
+    s.knobs[0] = { a: { fn: 'cw.wpm', map: { m: 'adjust', step: 2, accel: 'low' } }, b: { fn: 'band', map: { m: 'adjust' } }, switches: false, push: { fn: 'nr', map: { m: 'toggle' } }, invert: true };
+    s.keys[4] = { a: null, b: { fn: 'split', map: { m: 'toggle' } }, hold: { fn: 'rx.mode', map: { m: 'setTo', v: 'CWU', hold: true } }, label: 'MY KEY' };
     s.shift = 14;
     s.leds.red = { what: 'vox', blink: true };
     s.backlight = 'visible';
-    s.foot = { t: 'pttToggle' };
+    s.foot = { fn: 'tx.ptt', map: { m: 'toggle' } };
     s.paddle = { mode: 'straight', swap: true };
     E.save(s);
     expect(E.load()).toEqual(s);
+  });
+
+  it("reads today's saved bindings (before the catalogue) as the same bindings", () => {
+    const c = E.clean({
+      knobs: [{ a: { t: 'knob', id: 'cwspeed' }, b: { t: 'band' }, switches: false, push: { t: 'action', id: 'nr' }, invert: true }, { a: { t: 'filter' }, b: { t: 'knob', id: 'rit' } }],
+      keys: [{ a: { t: 'lock' }, b: { t: 'action', id: 'split' }, label: 'K' }, { a: { t: 'tune' } }, { a: { t: 'ptt' } }],
+      foot: { t: 'pttToggle' },
+    });
+    expect(c.knobs[0]).toEqual({ a: { fn: 'cw.wpm', map: { m: 'adjust' } }, b: { fn: 'band', map: { m: 'adjust' } }, switches: false, push: { fn: 'nr', map: { m: 'toggle' } }, invert: true });
+    expect([c.knobs[1]!.a.fn, c.knobs[1]!.b.fn]).toEqual(['rx.width', 'rx.rit']);
+    expect(c.keys[0]).toEqual({ a: { fn: 'rx.lock', map: { m: 'toggle' } }, b: { fn: 'split', map: { m: 'toggle' } }, label: 'K' });
+    expect([c.keys[1]!.a, c.keys[2]!.a]).toEqual([{ fn: 'tx.tune', map: { m: 'toggle' } }, { fn: 'tx.ptt', map: { m: 'hold' } }]);
+    expect(c.foot).toEqual({ fn: 'tx.ptt', map: { m: 'toggle' } });
   });
 
   it('cleans what is wrong in saved settings', () => {
@@ -99,7 +112,7 @@ describe('E-Coder settings', () => {
   });
 
   it('tells the server how to key from the footswitch', () => {
-    expect([E.footCode({ t: 'ptt' }), E.footCode({ t: 'pttToggle' }), E.footCode({ t: 'action', id: 'split' }), E.footCode(null)]).toEqual([1, 2, 0, 0]);
+    expect([E.footCode({ fn: 'tx.ptt', map: { m: 'hold' } }), E.footCode({ fn: 'tx.ptt', map: { m: 'toggle' } }), E.footCode({ fn: 'split', map: { m: 'toggle' } }), E.footCode(null)]).toEqual([1, 2, 0, 0]);
   });
 });
 

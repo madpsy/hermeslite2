@@ -1,0 +1,106 @@
+{
+ "source": "FlexRC-28 README, RC-28 HID Protocol (input report, LED table); a firmware reply as a unit answers",
+ "inputs": [
+  {
+   "name": "idle",
+   "hex": "01 00 00 00 00 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 0,
+   "direction": 0,
+   "buttons": 7
+  },
+  {
+   "name": "clockwise 3",
+   "hex": "01 03 00 01 00 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 3,
+   "direction": 1,
+   "buttons": 7
+  },
+  {
+   "name": "anticlockwise 9",
+   "hex": "01 09 00 02 00 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 9,
+   "direction": -1,
+   "buttons": 7
+  },
+  {
+   "name": "TX down",
+   "hex": "01 00 00 00 00 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 0,
+   "direction": 0,
+   "buttons": 6
+  },
+  {
+   "name": "F1 down",
+   "hex": "01 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 0,
+   "direction": 0,
+   "buttons": 5
+  },
+  {
+   "name": "F2 down turning",
+   "hex": "01 05 00 01 00 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 5,
+   "direction": 1,
+   "buttons": 3
+  },
+  {
+   "name": "stray high bits",
+   "hex": "01 00 00 00 00 f7 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+   "speed": 0,
+   "direction": 0,
+   "buttons": 7
+  }
+ ],
+ "firmware": {
+  "hex": "02 31 30 32 20 33 32 31 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  "text": "102 3210"
+ },
+ "leds": [
+  {
+   "name": "all off",
+   "lit": [],
+   "byte": 15
+  },
+  {
+   "name": "link",
+   "lit": [
+    "link"
+   ],
+   "byte": 7
+  },
+  {
+   "name": "link + TX",
+   "lit": [
+    "link",
+    "ptt"
+   ],
+   "byte": 6
+  },
+  {
+   "name": "link + F1",
+   "lit": [
+    "link",
+    "f1"
+   ],
+   "byte": 5
+  },
+  {
+   "name": "link + F2",
+   "lit": [
+    "link",
+    "f2"
+   ],
+   "byte": 3
+  },
+  {
+   "name": "all on",
+   "lit": [
+    "link",
+    "ptt",
+    "f1",
+    "f2"
+   ],
+   "byte": 0
+  }
+ ]
+}
