@@ -403,7 +403,10 @@ async fn main() -> anyhow_free::Result {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout));
     let router = match &args.web {
-        Some(dir) => router.fallback_service(ServeDir::new(dir)),
+        Some(dir) => {
+            web::serve_from(dir);
+            router.fallback_service(ServeDir::new(dir))
+        }
         None => {
             if !web::embedded() {
                 tracing::warn!("this build has no web client: build transceiver/web first, or pass --web");
@@ -576,6 +579,8 @@ async fn info(
     let level = app.access.level(peer, &h);
     axum::Json(serde_json::json!({
         "server": concat!("hl2trx ", env!("CARGO_PKG_VERSION")),
+        // Which build of the page it serves (a page that isn't it says the server has a newer one).
+        "web": web::build(),
         "subprotocols": [wire::SUBPROTOCOL_RX],
         // How this client gets in: "local" (open), "token" (signs in), "listen" (a private network's, no token set:
         // listen only), "closed" (the internet's, no token set: nothing).

@@ -804,6 +804,13 @@ span.txst-name { line-height: 20px; }
   font: 500 13px/18px var(--sans); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); cursor: default;
 }
 .toast[hidden] { display: none; }
+/* the server has a newer page (UpdateBar) */
+.update-bar {
+  position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 61; max-width: min(640px, calc(100vw - 24px));
+  display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 14px; background: var(--bg-3); color: var(--text-1);
+  border: 1px solid var(--accent); border-radius: 3px; font: 500 13px/18px var(--sans); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+.update-bar > span { flex: 1; }
 @media (max-width: 720px) { .toast { bottom: calc(env(safe-area-inset-bottom) + 132px); } }
 
 /* notches */

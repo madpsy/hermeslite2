@@ -26,6 +26,39 @@ pub fn asset(dir: Option<&std::path::Path>, path: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// The folder the client is served from (--web), if it is.
+static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn serve_from(dir: &std::path::Path) {
+    let _ = DIR.set(dir.to_path_buf());
+}
+
+/// Which build of the page is served: its index.html's module script ("/assets/index-BiAdzixy.js", a new name for
+/// each build that changes it). A page compares it with its own, to say the server has a newer one. None without a
+/// built page (`npm run dev` serves its own).
+pub fn build() -> Option<String> {
+    let html = asset(DIR.get().map(|d| d.as_path()), "index.html")?;
+    build_of(&String::from_utf8_lossy(&html))
+}
+
+fn build_of(html: &str) -> Option<String> {
+    let tag = html.split("<script").skip(1).find(|t| t.split('>').next().is_some_and(|a| a.contains("type=\"module\"")))?;
+    let attrs = tag.split('>').next()?;
+    let src = attrs.split("src=\"").nth(1)?.split('"').next()?;
+    (!src.is_empty()).then(|| src.to_string())
+}
+
+#[cfg(test)]
+mod build_tests {
+    #[test]
+    fn the_pages_build_is_its_module_script() {
+        let html = r#"<!doctype html><head><script>var x=1</script><script type="module" crossorigin src="/assets/index-BiAdzixy.js"></script></head>"#;
+        assert_eq!(super::build_of(html).as_deref(), Some("/assets/index-BiAdzixy.js"));
+        assert_eq!(super::build_of("<html><script src=\"/a.js\"></script></html>"), None);
+        assert_eq!(super::build_of(""), None);
+    }
+}
+
 /// On every answer: the page cross-origin isolated (by a browser that has it, on https or localhost), which is what lets
 /// it have WebAssembly threads (the speech recogniser's, web/whisper/). What comes from elsewhere (the maps' tiles) is
 /// asked for without credentials, and the windows the page opens are the same origin's, so nothing else changes.

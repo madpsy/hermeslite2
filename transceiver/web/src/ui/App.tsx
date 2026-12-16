@@ -49,6 +49,7 @@ import { GainMode, Mode, ReceiverStatus, type ViewState } from '../wire/gen/cont
 import { Source } from '../wire/spectrum';
 import { StationRequired } from './Station';
 import { TopBar } from './TopBar';
+import { UpdateBar } from './UpdateBar';
 import { StatusBar, skimOnly } from './StatusBar';
 import { RadioPicker } from './Radios';
 import { TransmitPanel } from './Transmit';
@@ -1414,6 +1415,7 @@ export function App() {
   return (
     <div className={`app ${phone ? '' : 'docked'}`}>
       <TopBar onView={view} onAdd={addPane} onBand={goBand} onRecall={recall} />
+      <UpdateBar />
       <Shortcuts ctx={actionCtx.current} />
       <div className="dock-top">{!phone && <DockSide side="top" />}</div>
       <Workspace docked={!phone}>
