@@ -136,3 +136,93 @@ export function cqNow<D extends { periodMs: number; message: string }>(decodes: 
   }
   return null;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Spots coloured by what the logbook has worked: a country (cty.dat's entity) never worked, worked but not on the
+// spot's band, worked on the band but not in its mode (CW, phone or data), or worked there in it. As other
+// programs colour them (their ADIF import's mode groups, and a spot's mode, or the band plan's when it gives none).
+
+export type ModeGroup = 'CW' | 'PHONE' | 'DATA';
+export type SpotWorked = 'dxcc' | 'band' | 'mode' | 'worked';
+export const SPOT_WORKED: SpotWorked[] = ['dxcc', 'band', 'mode', 'worked'];
+export const SPOT_WORKED_NAME: Record<SpotWorked, string> = { dxcc: 'New DXCC', band: 'New band', mode: 'New mode', worked: 'Worked' };
+
+const LOG_DATA = new Set(['FT8', 'FT4', 'RTTY', 'PSK31', 'PSK63', 'WSPR', 'JT65', 'JT9', 'JS8', 'MFSK', 'OLIVIA', 'CONTESTIA', 'SSTV', 'PACKET', 'HELL', 'ATV']);
+const SUB_DATA = new Set(['FT8', 'FT4', 'JS8', 'JT65', 'JT9', 'WSPR', 'PSK31', 'PSK63', 'RTTY']);
+
+/** A logged QSO's mode group, from its mode and submode: any other mode named is data, none is phone. */
+export function logModeGroup(mode: string, submode = ''): ModeGroup {
+  if (SUB_DATA.has(submode.toUpperCase())) return 'DATA';
+  const m = mode.toUpperCase();
+  if (m === 'CW') return 'CW';
+  if (m === 'SSB' || m === 'USB' || m === 'LSB' || m === 'AM' || m === 'FM') return 'PHONE';
+  if (LOG_DATA.has(m)) return 'DATA';
+  return m ? 'DATA' : 'PHONE';
+}
+
+/** The band plan's group at a frequency (Hz), for a spot that names no mode (IARU regions 1 and 2's segments). */
+const SEGMENTS: [number, number, ModeGroup][] = [
+  [1.8, 1.838, 'CW'], [1.838, 1.84, 'DATA'], [1.84, 2.0, 'PHONE'],
+  [3.5, 3.57, 'CW'], [3.57, 3.6, 'DATA'], [3.6, 4.0, 'PHONE'],
+  [5.0, 5.06, 'DATA'], [5.06, 5.6, 'PHONE'],
+  [7.0, 7.04, 'CW'], [7.04, 7.1, 'DATA'], [7.1, 7.3, 'PHONE'],
+  [10.1, 10.13, 'CW'], [10.13, 10.15, 'DATA'],
+  [14.0, 14.07, 'CW'], [14.07, 14.112, 'DATA'], [14.112, 14.35, 'PHONE'],
+  [18.068, 18.095, 'CW'], [18.095, 18.11, 'DATA'], [18.11, 18.168, 'PHONE'],
+  [21.0, 21.07, 'CW'], [21.07, 21.15, 'DATA'], [21.15, 21.45, 'PHONE'],
+  [24.89, 24.915, 'CW'], [24.915, 24.93, 'DATA'], [24.93, 24.99, 'PHONE'],
+  [28.0, 28.07, 'CW'], [28.07, 28.3, 'DATA'], [28.3, 29.7, 'PHONE'],
+  [50.0, 50.1, 'CW'], [50.1, 50.4, 'DATA'], [50.4, 54.0, 'PHONE'],
+  [70.0, 70.1, 'CW'], [70.1, 70.2, 'DATA'], [70.2, 70.5, 'PHONE'],
+  [144.0, 144.06, 'CW'], [144.06, 144.175, 'DATA'], [144.175, 148.0, 'PHONE'],
+  [430.0, 430.15, 'CW'], [430.15, 430.6, 'DATA'], [430.6, 440.0, 'PHONE'],
+];
+
+/** A spot's mode group: its mode's (CW; SSB, USB, LSB, AM, FM or PHONE; any other is data), or the band plan's where
+ * it names none (phone outside the plan's segments). */
+export function spotModeGroup(mode: string, hz: number): ModeGroup {
+  const m = mode.trim().toUpperCase();
+  if (!m) {
+    const mhz = hz / 1e6;
+    return SEGMENTS.find(([lo, hi]) => mhz >= lo && mhz < hi)?.[2] ?? 'PHONE';
+  }
+  if (m === 'CW') return 'CW';
+  if (m === 'SSB' || m === 'USB' || m === 'LSB' || m === 'AM' || m === 'FM' || m === 'PHONE') return 'PHONE';
+  return 'DATA';
+}
+
+/** What a logbook has worked: each country's bands, and the mode groups on each. */
+export interface WorkedTable {
+  qsos: number;
+  by: Map<string, Map<string, Set<ModeGroup>>>;
+}
+
+/** Logbook `book`'s table: `countryOf` a call's country (null: unknown, the QSO not counted), and QSOs with no band
+ * not counted. */
+export function workedTable(idx: Index, book: number, countryOf: (call: string) => string | null): WorkedTable {
+  const t: WorkedTable = { qsos: 0, by: new Map() };
+  for (let i = 0; i < idx.id.length; i++) {
+    if (idx.book[i] !== book) continue;
+    const band = idx.band[i] ?? '';
+    const country = countryOf((idx.call[i] ?? '').toUpperCase());
+    if (!country || !band) continue;
+    let bands = t.by.get(country);
+    if (!bands) t.by.set(country, (bands = new Map()));
+    let groups = bands.get(band);
+    if (!groups) bands.set(band, (groups = new Set()));
+    // (the index's mode is the submode where there is one)
+    groups.add(logModeGroup(idx.mode[i] ?? ''));
+    t.qsos += 1;
+  }
+  return t;
+}
+
+/** A spot's colour class: null where its country or band isn't known (it keeps its source's colour). */
+export function spotWorked(t: WorkedTable, country: string | null, band: string, group: ModeGroup): SpotWorked | null {
+  if (!country || !band) return null;
+  const bands = t.by.get(country);
+  if (!bands) return 'dxcc';
+  const groups = bands.get(band);
+  if (!groups) return 'band';
+  return groups.has(group) ? 'worked' : 'mode';
+}

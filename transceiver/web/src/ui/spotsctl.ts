@@ -1,5 +1,6 @@
 // Spots: their settings, the sources the page follows (POTA asked here, PSKReporter through the server, the DX
-// cluster and programs' spots from the server), and tuning to one.
+// cluster, RBN and programs' spots from the server), the clusters' consoles, a spot's colour by what the logbook has
+// worked, and tuning to one.
 
 import * as LB from '../engine/logbook';
 import * as qrz from '../engine/qrz';
@@ -13,6 +14,9 @@ import { DEFAULT_WIDTH, passbandFor } from './Receiver';
 import * as tune from './tunectl';
 import * as txctl from './txctl';
 import * as catctl from './catctl';
+import * as cty from '../engine/cty';
+import * as LF from '../engine/logfields';
+import * as W from '../engine/worked';
 
 type SpotCfg = S.SpotCfg;
 
@@ -23,6 +27,7 @@ export function setCfg(p: Partial<SpotCfg>): void {
   // A source switched off: its spots go.
   let spots = st.spots;
   for (const s of S.SOURCES) if (!sourceOn(c, s)) spots = S.remove(spots, s, '');
+  if (!c.rbn) rbnQueue = [];
   useStore.setState({ spotCfg: c, spots });
 }
 
@@ -77,11 +82,91 @@ export function tuneTo(s: S.Spot): void {
   if (m.mode !== null && t && id === catctl.vfos().tx && t.data() !== m.data) t.setData(m.data);
 }
 
-/** The cluster message for the server: the one to follow, or none. */
-export function clusterConfig(): { host: string; port: number; call: string } {
+/** The cluster message for the server: the cluster (or RBN) to follow, with its startup commands, or none. */
+export function clusterConfig(source: S.Telnet = 'cluster'): { host: string; port: number; call: string; source: S.Telnet; startup: string[] } {
   const c = useStore.getState().spotCfg;
-  const h = c.cluster ? parseHost(c.host) : null;
-  return h ? { ...h, call: loadStation().call } : { host: '', port: 0, call: '' };
+  const h = source === 'rbn' ? (c.rbn ? parseHost(c.rbnHost) : null) : c.cluster ? parseHost(c.host) : null;
+  const startup = S.startupLines(source === 'rbn' ? c.rbnStartup : c.clusterStartup);
+  return h ? { ...h, call: loadStation().call, source, startup } : { host: '', port: 0, call: '', source, startup: [] };
+}
+
+/** Both to the server (after a reconnect, a change of call or of their settings). */
+export function sendClusters(): void {
+  const st = useStore.getState();
+  for (const t of ['cluster', 'rbn'] as const) st.send({ case: 'cluster', value: clusterConfig(t) } as never);
+}
+
+/** A line for the cluster or RBN (signed-in sessions: the server refuses others'); false if it isn't one. */
+export function command(source: S.Telnet, text: string): boolean {
+  const t = S.cleanCommand(text);
+  if (!t) return false;
+  useStore.getState().send({ case: 'clusterCommand', value: { source, text: t } } as never);
+  return true;
+}
+
+/** Post a spot to the DX cluster; null, or why not. */
+export function postSpot(khz: number, call: string, remark: string): string | null {
+  const st = useStore.getState();
+  if (st.access !== 'full') return 'Sign in to post spots';
+  if (!st.spotCfg.cluster || st.clusterStatus.state !== 'connected') return 'The DX cluster isn’t connected: the spot wasn’t posted';
+  const cmd = S.dxCommand(khz, call, remark);
+  if (!cmd) return 'That frequency or call can’t be spotted';
+  command('cluster', cmd);
+  return null;
+}
+
+/** A console line from the server. */
+export function line(source: string, text: string): void {
+  const t: S.Telnet = source === 'rbn' ? 'rbn' : 'cluster';
+  const cur = useStore.getState().clusterLines;
+  useStore.setState({ clusterLines: { ...cur, [t]: S.appendLines(cur[t], [text]) } });
+}
+
+// RBN's spots wait here, taken at most the chosen rate a second (spotsctl.run).
+let rbnQueue: S.Spot[] = [];
+
+/** An RBN spot in, in its turn. */
+export function queueRbn(s: S.Spot): void {
+  if (useStore.getState().spotCfg.rbn) rbnQueue = S.enqueue(rbnQueue, [s]);
+}
+
+/** The next second's RBN spots in. */
+export function takeRbn(): void {
+  if (!rbnQueue.length) return;
+  const [now, rest] = S.dequeue(rbnQueue, useStore.getState().spotCfg.rbnRate);
+  rbnQueue = rest;
+  add(now);
+}
+
+// What the logbook (the one in use) has worked, kept until it, its QSOs or the country table change.
+let tableKey = '';
+let table: W.WorkedTable = { qsos: 0, by: new Map() };
+
+export function workedTable(): W.WorkedTable | null {
+  const s = LB.useLog.getState();
+  const b = LB.activeBook(s);
+  if (!b) return null;
+  const k = `${b.id}|${s.version}|${s.lookup.idx.id.length}|${cty.entities().length}`;
+  if (k !== tableKey) {
+    tableKey = k;
+    table = W.workedTable(s.lookup.idx, b.id, (call) => cty.lookup(call)?.name ?? null);
+  }
+  return table;
+}
+
+/** A spot's colour class by what the logbook has worked (null: off, or its country or band unknown). */
+export function workedOf(s: Pick<S.Spot, 'call' | 'hz' | 'mode'>): W.SpotWorked | null {
+  const c = useStore.getState().spotCfg;
+  if (!c.worked) return null;
+  const t = workedTable();
+  if (!t) return null;
+  return W.spotWorked(t, cty.lookup(s.call)?.name ?? null, LF.bandOf(s.hz), W.spotModeGroup(s.mode, s.hz));
+}
+
+/** A spot's colour by what the logbook has worked, or null (its source's then). */
+export function workedColour(s: Pick<S.Spot, 'call' | 'hz' | 'mode'>): string | null {
+  const w = workedOf(s);
+  return w ? useStore.getState().spotCfg.workedColours[w] : null;
 }
 
 /** The bands in view (every pane) and the selected receiver's. */
@@ -135,6 +220,8 @@ export function run(): () => void {
   const ivPota = window.setInterval(() => void pota(), 120_000);
   // (every 20 s: a band newly in view is asked soon; each band at most every 5 minutes)
   const ivPsk = window.setInterval(() => void psk(), 20_000);
+  // (RBN's spots: the chosen number a second)
+  const ivRbn = window.setInterval(takeRbn, 1000);
   const ivPrune = window.setInterval(() => {
     const st = useStore.getState();
     const p = S.prune(st.spots, Date.now());
@@ -157,15 +244,19 @@ export function run(): () => void {
     window.clearInterval(ivPota);
     window.clearInterval(ivPsk);
     window.clearInterval(ivPrune);
+    window.clearInterval(ivRbn);
+    rbnQueue = [];
     unsub();
   };
 }
 
-// A new call: the cluster logs in again with it.
+// A new call: the cluster and RBN log in again with it.
 let lastCall = '';
 onStation(() => {
   const c = loadStation().call;
   if (c === lastCall) return;
   lastCall = c;
-  if (useStore.getState().spotCfg.cluster) useStore.getState().send({ case: 'cluster', value: clusterConfig() } as never);
+  const st = useStore.getState();
+  if (st.spotCfg.cluster) st.send({ case: 'cluster', value: clusterConfig('cluster') } as never);
+  if (st.spotCfg.rbn) st.send({ case: 'cluster', value: clusterConfig('rbn') } as never);
 });

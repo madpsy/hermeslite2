@@ -48,6 +48,57 @@ export function size(bytes: number): string {
 /** The longest recording (it stops itself). */
 export const MAX_MS = 4 * 3600_000;
 
+/** Recording on its own (off unless chosen): a recording starts as the transmitter is first keyed, and any recording
+ * stops when nothing has been keyed for the idle time (2 minutes unless chosen, 10 s to an hour), counted from the
+ * end of the last over. */
+export const IDLE_S = 120;
+export const IDLE_MIN_S = 10;
+export const IDLE_MAX_S = 3600;
+export const idleS = (s: number): number => (Number.isFinite(s) ? Math.max(IDLE_MIN_S, Math.min(IDLE_MAX_S, Math.round(s))) : IDLE_S);
+
+export interface AutoIo {
+  auto: () => boolean;
+  idleS: () => number;
+  recording: () => boolean;
+  /** Start one: null, or why not. */
+  start: () => string | null;
+  stop: () => void;
+  /** Why a start was refused: said once for a run of the same refusal, not at every key-down. */
+  refused: (why: string) => void;
+  setTimer: (f: () => void, ms: number) => number;
+  clearTimer: (id: number) => void;
+}
+
+/** The keyed transmitter's edges to recordings started and stopped. */
+export function autoRecorder(io: AutoIo): { keyed: (on: boolean) => void; dispose: () => void } {
+  let timer: number | null = null;
+  let was = false;
+  let lastRefused: string | null = null;
+  const clear = () => {
+    if (timer !== null) io.clearTimer(timer);
+    timer = null;
+  };
+  return {
+    keyed(on) {
+      if (on === was) return;
+      was = on;
+      clear();
+      if (on) {
+        if (!io.auto() || io.recording()) return;
+        const why = io.start();
+        if (why && why !== lastRefused) io.refused(why);
+        lastRefused = why;
+      } else if (io.recording()) {
+        timer = io.setTimer(() => {
+          timer = null;
+          if (io.recording() && !was) io.stop();
+        }, idleS(io.idleS()) * 1000);
+      }
+    },
+    dispose: clear,
+  };
+}
+
 // Storage: the saved session's "recordings" on the server, keyed by id, the facts as each one's description (a list
 // reads no audio). Recordings this browser kept before (IndexedDB) move there the first time.
 

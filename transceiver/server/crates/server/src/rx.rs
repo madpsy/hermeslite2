@@ -7,7 +7,7 @@ use axum::response::Response;
 use crate::audio;
 use engine::{AgcSpeed, AudioSink, Engine, Mode, NrModel, NrSpec, ReceiverSpec, ViewSink, ViewSpec};
 use station::{Availability, RadioEntry, StationEvent, UnbindReason};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -937,8 +937,8 @@ async fn run(
     bound: &mut Option<Bound>,
     rxs: &mut BTreeMap<u32, Rx>,
 ) -> Result<(), axum::Error> {
-    // The DX cluster this page follows (its task ends with the session), and what it hears.
-    let mut _cluster: Option<crate::spots::Following> = None;
+    // The DX cluster and RBN this page follows (their tasks end with the session), and what they hear.
+    let mut clusters: HashMap<String, crate::spots::Following> = HashMap::new();
     let (spot_tx, mut spot_rx) = tokio::sync::mpsc::unbounded_channel::<S>();
     let mut meter_tick = tokio::time::interval(Duration::from_millis(66));
     meter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1320,22 +1320,44 @@ async fn run(
                     }
                     Some(C::CatResult(r)) => app.links.result(client, r.id, r.code, r.why),
                     Some(C::Cluster(c)) => {
-                        if c.host.trim().is_empty() {
-                            _cluster = None;
-                            ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "off".into(), text: String::new() }))).await?;
+                        let source = if c.source.is_empty() { "cluster".to_string() } else { c.source.clone() };
+                        let closed = |text: &str| msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: text.into(), source: source.clone() }));
+                        if !crate::spots::SOURCES.contains(&source.as_str()) {
+                            ws.send(error(req, pb::ErrorCode::InvalidArgument, "no such spot source")).await?;
+                        } else if c.host.trim().is_empty() {
+                            clusters.remove(&source);
+                            ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "off".into(), text: String::new(), source }))).await?;
                         } else if !full {
-                            _cluster = None;
+                            clusters.remove(&source);
                             // (the server reaches out on the page's word: signed-in operators only)
-                            ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: "sign in to follow a DX cluster".into() }))).await?;
+                            ws.send(closed(if source == "rbn" { "sign in to follow RBN" } else { "sign in to follow a DX cluster" })).await?;
                         } else {
                             match crate::spots::check(&c) {
                                 // (the one it had goes after: the same again keeps its connection)
-                                Ok(key) => _cluster = Some(app.clusters.join(key, spot_tx.clone())),
+                                Ok(key) => {
+                                    let f = app.clusters.join(key, crate::spots::startup_of(&c), spot_tx.clone());
+                                    clusters.insert(source, f);
+                                }
                                 Err(why) => {
-                                    _cluster = None;
-                                    ws.send(msg(0, S::ClusterStatus(pb::ClusterStatus { state: "closed".into(), text: why.into() }))).await?;
+                                    ws.send(closed(why)).await?;
+                                    clusters.remove(&source);
                                 }
                             }
+                        }
+                    }
+                    Some(C::ClusterCommand(c)) => {
+                        if !full {
+                            ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to send the cluster commands")).await?;
+                        } else if let Some(text) = crate::spots::check_command(&c.text) {
+                            match clusters.get(if c.source.is_empty() { "cluster" } else { c.source.as_str() }) {
+                                Some(f) => {
+                                    f.command(text);
+                                    ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                                }
+                                None => ws.send(error(req, pb::ErrorCode::NotFound, "not following that cluster")).await?,
+                            }
+                        } else {
+                            ws.send(error(req, pb::ErrorCode::InvalidArgument, "a command is one line of printable characters, at most 240")).await?;
                         }
                     }
                     ref other if bound.is_none() => {

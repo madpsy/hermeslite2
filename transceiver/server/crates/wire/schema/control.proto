@@ -78,6 +78,8 @@ message ClientMessage {
     // The radio's amplifier (/ws/tx, the radio held): operate, standby, switch off or on, and the rest its family
     // can do. Acked, or an error saying why not (never while transmitting).
     AmpCommand amp_command = 135;
+    // A line for a DX cluster or RBN this session follows (a command, or a spot posted): signed-in sessions only.
+    ClusterCommand cluster_command = 136;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -123,6 +125,8 @@ message ServerMessage {
     HostStats host_stats = 131;
     SweepState sweep_state = 132;
     SweepPlan sweep_plan = 133;
+    // A line a DX cluster or RBN sent (its console), or a command sent to it ("> " before it).
+    ClusterLine cluster_line = 134;
     PsState ps_state = 200;
   }
 }
@@ -1707,7 +1711,7 @@ message CatResult {
 
 // A station spotted: a DX cluster's, a program's (TCI) or another source's.
 message Spot {
-  // "cluster", "tci" (and in the browser, "pota", "psk").
+  // "cluster", "rbn", "tci" (and in the browser, "pota", "psk").
   string source = 1;
   string call = 2;
   uint64 hz = 3;
@@ -1728,10 +1732,26 @@ message ClusterConfig {
   uint32 port = 2;
   // The callsign to log in with.
   string call = 3;
+  // "cluster" (or ""), or "rbn": the Reverse Beacon Network's, followed beside the cluster.
+  string source = 4;
+  // Commands sent after each login, in order.
+  repeated string startup = 5;
 }
 
 message ClusterStatus {
   // "connecting", "connected", "closed" (with why), "off".
   string state = 1;
+  string text = 2;
+  // "cluster" or "rbn".
+  string source = 3;
+}
+
+message ClusterCommand {
+  string source = 1;
+  string text = 2;
+}
+
+message ClusterLine {
+  string source = 1;
   string text = 2;
 }

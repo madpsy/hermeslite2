@@ -206,7 +206,21 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
     roundTrip: async () => {
       const S = await import('./engine/spots');
       const d = S.loadCfg();
-      const s = { cluster: !d.cluster, host: 'dx.example.net:7300', pota: !d.pota, psk: !d.psk, tci: !d.tci, labels: !d.labels };
+      const s = {
+        cluster: !d.cluster,
+        host: 'dx.example.net:7300',
+        pota: !d.pota,
+        psk: !d.psk,
+        tci: !d.tci,
+        labels: !d.labels,
+        rbn: !d.rbn,
+        rbnHost: 'rbn.example.net:7000',
+        rbnRate: 25,
+        clusterStartup: 'set/name Ann',
+        rbnStartup: 'set/skimmer',
+        worked: !d.worked,
+        workedColours: { dxcc: '#010203', band: '#040506', mode: '#070809', worked: '#0a0b0c' },
+      };
       allDiffer(s, d, 'spot settings');
       S.saveCfg(s);
       expect(S.loadCfg()).toEqual(s);
@@ -367,6 +381,8 @@ describe('every setting is remembered', () => {
     'Monitors.tsx:list': 'module:monitors',
     'Receiver.tsx:list': 'module:memories',
     'Recordings.tsx:withTx': 'prefs:recTx',
+    'Recordings.tsx:auto': 'prefs:recAuto',
+    'Recordings.tsx:idle': 'prefs:recIdleS',
     'Spots.tsx:scope': 'prefs:spotScope',
     'Transmit.tsx:flash': 'runtime: a tune’s end shown on the ATU button, for a few seconds',
     'Transmit.tsx:codec': 'prefs:micCodec',
@@ -636,7 +652,15 @@ describe('every setting is remembered', () => {
     'Start.tsx:bringOld': 'runtime: whether a new session starts from them',
     'Start.tsx:renaming': 'runtime: a session being edited (its name and station are kept on the server)',
     'Start.tsx:deleting': 'runtime: removing a session waiting for its second click',
+    'Propagation.tsx:solar': 'runtime: what the server fetched',
+    'Propagation.tsx:err': 'runtime',
     'Spots.tsx:host': 'runtime: the cluster address being typed (kept by spots when applied)',
+    'Spots.tsx:rbnHost': 'runtime: the RBN address being typed (kept by spots when applied)',
+    'Spots.tsx:which': 'runtime: the console shown (the cluster first each time)',
+    'Spots.tsx:open': 'runtime: the console open',
+    'Spots.tsx:cmd': 'runtime: the command being typed',
+    'Spots.tsx:editing': 'runtime: the startup commands being edited (kept by spots when saved)',
+    'Spots.tsx:post': 'runtime: the spot being posted',
     'Spots.tsx:now': 'runtime: the clock',
     'Toast.tsx:shown': 'runtime: a notice showing',
     'Transmit.tsx:catKey': 'runtime: a program keying',
@@ -749,6 +773,8 @@ describe('every setting is remembered', () => {
       carrier: 'runtime',
       cwText: 'runtime: decoded text',
       spots: 'runtime: spots heard',
+      rbnStatus: 'runtime',
+      clusterLines: 'runtime: what the clusters sent',
       clusterStatus: 'runtime',
       tci: "runtime: the session's radio's TCI, from the server",
       hpsdr: "runtime: the HPSDR server as it concerns the session's radio, from the server",
@@ -758,6 +784,7 @@ describe('every setting is remembered', () => {
       transcribe: 'engine/kept.ts: with each receiver (hl2trx.rxs.<mac>), restored with it',
       spotErr: 'runtime',
       spotsOpen: 'runtime',
+      propOpen: 'runtime',
       ctlLast: 'runtime',
       ctlDevices: 'runtime',
       ctlOpen: 'runtime',

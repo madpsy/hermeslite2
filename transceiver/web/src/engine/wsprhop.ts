@@ -44,8 +44,8 @@ const RAD = 57.2957795;
 const idiv = (a: number, b: number) => Math.trunc(a / b);
 const fmod = (a: number, b: number) => a - b * Math.trunc(a / b);
 
-/** sun: the sun's elevation, degrees, at `ut` hours on y-m-d, from `lon` (degrees East) and `lat`. */
-export function sunEl(y: number, m: number, dd: number, ut: number, lon: number, lat: number): number {
+/** The sun at `ut` hours on y-m-d (sun.f90's): its right ascension and declination, and GMST0 (hours). */
+function sunPos(y: number, m: number, dd: number, ut: number): { RA: number; Dec: number; GMST0: number } {
   const d = 367 * y - idiv(7 * (y + idiv(m + 9, 12)), 4) + idiv(275 * m, 9) + dd - 730530 + ut / 24;
   const ecl = 23.4393 - 3.563e-7 * d;
   const w = 282.9404 + 4.70935e-5 * d;
@@ -67,12 +67,28 @@ export function sunEl(y: number, m: number, dd: number, ut: number, lon: number,
   const RA = RAD * Math.atan2(ye, xe);
   const Dec = RAD * Math.atan2(ze, Math.sqrt(xe * xe + ye * ye));
   const GMST0 = (Ls + 180) / 15;
+  return { RA, Dec, GMST0 };
+}
+
+/** sun: the sun's elevation, degrees, at `ut` hours on y-m-d, from `lon` (degrees East) and `lat`. */
+export function sunEl(y: number, m: number, dd: number, ut: number, lon: number, lat: number): number {
+  const { RA, Dec, GMST0 } = sunPos(y, m, dd, ut);
   const LST = fmod(GMST0 + ut + lon / 15 + 48, 24);
   const HA = 15 * LST - RA;
   const xx = Math.cos(HA / RAD) * Math.cos(Dec / RAD);
   const zz = Math.sin(Dec / RAD);
   const zhor = xx * Math.cos(lat / RAD) + zz * Math.sin(lat / RAD);
   return RAD * Math.asin(zhor);
+}
+
+/** Where the sun is overhead at `ms` (UTC): its declination (the latitude) and the longitude (degrees, East, -180..180). */
+export function subsolar(ms: number): { lat: number; lon: number } {
+  const t = new Date(ms);
+  const ut = t.getUTCHours() + t.getUTCMinutes() / 60 + (t.getUTCSeconds() + 0.001 * t.getUTCMilliseconds()) / 3600;
+  const { RA, Dec, GMST0 } = sunPos(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate(), ut);
+  // (the hour angle, 15 (GMST0 + ut) + lon - RA, is 0 there)
+  const lon = (((RA - 15 * (GMST0 + ut) + 180) % 360) + 360) % 360 - 180;
+  return { lat: Dec, lon };
 }
 
 /** grayline: which part of the day it is at `ms` (UTC) at the locator, `durationMin` the grayline's width: 0

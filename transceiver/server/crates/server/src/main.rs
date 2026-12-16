@@ -10,6 +10,7 @@ mod upload;
 mod qrz;
 mod hearing;
 mod hostclock;
+mod solar;
 mod spots;
 mod sweep;
 mod tci;
@@ -156,6 +157,8 @@ pub struct App {
     pub hpsdr: Arc<hpsdr::Hpsdr>,
     pub psk: spots::Psk,
     pub clusters: Arc<spots::Clusters>,
+    /// Space weather for the propagation window (fetched while pages ask).
+    pub solar: solar::Cache,
     /// QRZ.com lookups (the server's one account).
     pub qrz: Arc<qrz::Qrz>,
     pub log: Arc<logbook::Log>,
@@ -321,7 +324,7 @@ async fn main() -> anyhow_free::Result {
             }
         });
     }
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
     scp::start(app.clone());
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
@@ -358,6 +361,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/firmware/flash", post(firmware::api::flash))
         .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
         .route("/api/spots/pskreporter", get(pskreporter))
+        .route("/api/solar", get(solar::solar))
         .route("/api/whisper", get(whisper::api::get))
         .route("/api/whisper/download", post(whisper::api::download))
         .route("/api/whisper/cancel", post(whisper::api::cancel))

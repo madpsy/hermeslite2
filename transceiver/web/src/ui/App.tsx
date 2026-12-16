@@ -8,6 +8,7 @@ import { useWindows } from '../engine/windows';
 import { QrzNeed, QrzWindow } from './Qrz';
 import { LogWindow } from './Logbook';
 import * as LB from '../engine/logbook';
+import * as cty from '../engine/cty';
 import * as Q from '../engine/qrz';
 import * as report from '../engine/report';
 import { PaneDecode } from './DecodeButton';
@@ -20,6 +21,8 @@ import * as catctl from './catctl';
 import * as spotsctl from './spotsctl';
 import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
+import * as recctl from './recctl';
+import { PropagationDialog } from './Propagation';
 import { ControllersDialog } from './Controllers';
 import { RecordingsDialog } from './Recordings';
 import { SwrSweepWindow } from './SwrSweep';
@@ -206,6 +209,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     wireNotches(pan);
     // Spots: labelled while labels are on; a click tunes the selected receiver to one.
     pan.onSpot = (s) => spotsctl.tuneTo(s);
+    // (coloured by what the logbook has worked, when that's on)
+    pan.spotColour = spotsctl.workedColour;
     pan.offsetAt = xvtrctl.offsetAt;
     pan.spotAt = xvtrctl.spotAt;
     // The overview: the other panes' spans shaded, receivers as flags.
@@ -233,6 +238,9 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     const unsubSpots = useStore.subscribe((s, prev) => {
       if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg) showSpots();
     });
+    // (the worked colours follow the logbook, and the country table once it's in)
+    const offLogSpots = LB.onChange(() => pan.invalidate());
+    const offCtySpots = cty.onReady(() => pan.invalidate());
     // FT decodes: their senders labelled on the waterfall in their slots; a click answers one (its decoder's
     // double-click: the other cycle, Enable Tx on), the decoder's window brought forward to follow the QSO.
     pan.onFtCall = (c) => {
@@ -279,6 +287,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     return () => {
       ro.disconnect();
       unsubSpots();
+      offLogSpots();
+      offCtySpots();
       unwatchFt();
       for (const f of ftOffs) f();
       if (labelTimer !== null) window.clearTimeout(labelTimer);
@@ -1044,10 +1054,15 @@ export function App() {
             if (w.remove) spotsctl.drop(w.source as spotsE.Source, w.call);
             else {
               const s = spotsE.fromWire(w, Date.now());
-              if (s) spotsctl.add([s]);
+              // (RBN's in their turn: so many a second)
+              if (s?.source === 'rbn') spotsctl.queueRbn(s);
+              else if (s) spotsctl.add([s]);
             }
             break;
           }
+          case 'clusterLine':
+            spotsctl.line(msg.value.source, msg.value.text);
+            break;
           case 'logVersion':
             LB.seen(Number(msg.value.version));
             break;
@@ -1081,7 +1096,8 @@ export function App() {
             break;
           }
           case 'clusterStatus':
-            set({ clusterStatus: { state: msg.value.state, text: msg.value.text } });
+            if (msg.value.source === 'rbn') set({ rbnStatus: { state: msg.value.state, text: msg.value.text } });
+            else set({ clusterStatus: { state: msg.value.state, text: msg.value.text } });
             break;
           case 'cwDecoded': {
             const { receiverId, text, wpm } = msg.value;
@@ -1303,15 +1319,23 @@ export function App() {
     return ctlctl.start();
   }, []);
 
-  // Spots: the sources followed while the page runs; the cluster asked for again after a reconnect.
+  // Spots: the sources followed while the page runs; the cluster and RBN asked for again after a reconnect.
   useEffect(() => spotsctl.run(), []);
+  // Recording on its own when the transmitter is keyed (if chosen).
+  useEffect(() => recctl.runAuto(), []);
   const spotCfg = useStore((s) => s.spotCfg);
   useEffect(() => {
     if (!useStore.getState().connected) return;
-    useStore.getState().send({ case: 'cluster', value: spotsctl.clusterConfig() } as never);
+    useStore.getState().send({ case: 'cluster', value: spotsctl.clusterConfig('cluster') } as never);
     if (!spotCfg.cluster) set({ clusterStatus: { state: 'off', text: '' } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [welcome, spotCfg.cluster, spotCfg.host]);
+  }, [welcome, spotCfg.cluster, spotCfg.host, spotCfg.clusterStartup]);
+  useEffect(() => {
+    if (!useStore.getState().connected) return;
+    useStore.getState().send({ case: 'cluster', value: spotsctl.clusterConfig('rbn') } as never);
+    if (!spotCfg.rbn) set({ rbnStatus: { state: 'off', text: '' } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [welcome, spotCfg.rbn, spotCfg.rbnHost, spotCfg.rbnStartup]);
 
   /** The band buttons: the focused pane goes there; with `add`, a new pane opens there. */
   const view = (g: Geometry, add = false) => {
@@ -1479,6 +1503,7 @@ export function App() {
         <BandPlanEditor />
         <KeysDialog />
         <SpotsDialog />
+        <PropagationDialog />
         <ControllersDialog />
         <RecordingsDialog />
         {transcriptsOpen && <TranscriptsDialog onClose={() => useStore.setState({ transcriptsOpen: false })} />}

@@ -104,6 +104,9 @@ export interface Store {
   spots: spots.Spot[];
   spotCfg: spots.SpotCfg;
   clusterStatus: { state: string; text: string };
+  rbnStatus: { state: string; text: string };
+  /** The DX cluster's and RBN's consoles: their last lines, and the commands sent ("> "). */
+  clusterLines: Record<spots.Telnet, string[]>;
   /** The session's radio's TCI port (null until told; not available while it holds no radio): each radio has
    * its own, switched on from the TCI button. */
   tci: { available: boolean; on: boolean; listening: boolean; address: string; programs: number; error: string; clients: string[] } | null;
@@ -134,6 +137,8 @@ export interface Store {
   transcribe: Record<number, SttSpec>;
   spotErr: Partial<Record<spots.Source, string>>;
   spotsOpen: boolean;
+  /** The propagation window open. */
+  propOpen: boolean;
   /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
   devices: devices.Devices;
   /** Hardware controllers: MIDI on, the bindings; the last control touched; those connected; the dialog open. */
@@ -218,6 +223,8 @@ export const useStore = create<Store>((set) => ({
   spots: [],
   spotCfg: spots.loadCfg(),
   clusterStatus: { state: 'off', text: '' },
+  rbnStatus: { state: 'off', text: '' },
+  clusterLines: { cluster: [], rbn: [] },
   tci: null,
   hpsdr: null,
   cat: null,
@@ -226,6 +233,7 @@ export const useStore = create<Store>((set) => ({
   transcribe: {},
   spotErr: {},
   spotsOpen: false,
+  propOpen: false,
   devices: devices.load(),
   ctl: controllers.load(),
   ctlLast: null,

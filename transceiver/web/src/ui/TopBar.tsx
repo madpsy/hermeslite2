@@ -7,6 +7,7 @@ import { useTopFit } from './topfit';
 import { useStation } from '../engine/station';
 import { useRef } from 'react';
 import { SpotsButton } from './Spots';
+import { PropagationButton } from './Propagation';
 import type { Geometry } from '../engine/panadapter';
 import { BAND_HI, BAND_LO } from '../engine/panadapter';
 import { useStore } from '../store';
@@ -108,6 +109,7 @@ export function TopBar({
       <LookupButton />
       <LogButton />
       <SpotsButton />
+      <PropagationButton />
       <button className="btn" title="MIDI and HID controllers: a tuning knob, buttons, faders" aria-label="Controllers" onClick={() => set({ ctlOpen: true })}>
         ⎈
       </button>

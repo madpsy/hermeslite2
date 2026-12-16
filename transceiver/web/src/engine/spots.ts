@@ -1,11 +1,15 @@
-// Spots: stations others have spotted (a DX cluster, POTA, PSKReporter) or a program has (TCI), for the panadapter
+// Spots: stations others have spotted (a DX cluster, the Reverse Beacon Network's skimmers, POTA, PSKReporter) or a
+// program has (TCI), for the panadapter
 // and the spot list. Pure logic here: keeping them, their ages, where their labels go, what tuning to one sets.
 
 import { Mode } from '../wire/gen/control_pb';
+import { SPOT_WORKED, type SpotWorked } from './worked';
 
-export type Source = 'cluster' | 'pota' | 'psk' | 'tci';
-export const SOURCES: Source[] = ['cluster', 'pota', 'psk', 'tci'];
-export const SOURCE_NAME: Record<Source, string> = { cluster: 'DX cluster', pota: 'POTA', psk: 'PSKReporter', tci: 'Programs (TCI)' };
+export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci';
+export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci'];
+export const SOURCE_NAME: Record<Source, string> = { cluster: 'DX cluster', rbn: 'RBN', pota: 'POTA', psk: 'PSKReporter', tci: 'Programs (TCI)' };
+/** The telnet sources (the server follows them, and takes their commands). */
+export type Telnet = 'cluster' | 'rbn';
 
 export interface Spot {
   source: Source;
@@ -37,12 +41,30 @@ export interface SpotCfg {
   tci: boolean;
   /** Labels on the panadapters (the list has them either way). */
   labels: boolean;
+  /** The Reverse Beacon Network, host:port (its skimmers' spots, a cluster of its own). */
+  rbn: boolean;
+  rbnHost: string;
+  /** RBN spots taken a second, at most (more wait for the next second: a contest doesn't flood the panadapter). */
+  rbnRate: number;
+  /** Commands sent to the cluster, and to RBN, after each login (one a line: set/name, accept/spot...). */
+  clusterStartup: string;
+  rbnStartup: string;
+  /** Labels coloured by what the logbook has worked (engine/worked.ts), and the colours. */
+  worked: boolean;
+  workedColours: Record<SpotWorked, string>;
 }
 
 const CFG_KEY = 'hl2trx.spots';
 /** The cluster followed unless another is chosen. */
 export const CLUSTER = 'cluster.ubersdr.org:7000';
-const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true };
+export const RBN = 'telnet.reversebeacon.net:7000';
+export const RBN_RATE = 10;
+/** The worked colours unless others are chosen: bright red, orange, gold, dim grey. */
+export const WORKED_COLOURS: Record<SpotWorked, string> = { dxcc: '#ff3030', band: '#ff8c00', mode: '#ffd700', worked: '#606060' };
+const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS };
+
+const colour = (v: unknown, def: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : def);
+const startup = (v: unknown) => (typeof v === 'string' ? v.slice(0, 2000) : '');
 
 export function loadCfg(): SpotCfg {
   try {
@@ -50,10 +72,35 @@ export function loadCfg(): SpotCfg {
     const c = { ...CFG_DEFAULTS, ...(j ?? {}) };
     // (saved with no cluster ever named, before there was a default: the default, followed)
     if (!String(c.host).trim()) Object.assign(c, { cluster: CFG_DEFAULTS.cluster, host: CFG_DEFAULTS.host });
-    return { cluster: !!c.cluster, host: String(c.host).slice(0, 260), pota: !!c.pota, psk: !!c.psk, tci: !!c.tci, labels: !!c.labels };
+    const rate = Math.round(Number(c.rbnRate));
+    const wc = (c.workedColours ?? {}) as Partial<Record<SpotWorked, unknown>>;
+    return {
+      cluster: !!c.cluster,
+      host: String(c.host).slice(0, 260),
+      pota: !!c.pota,
+      psk: !!c.psk,
+      tci: !!c.tci,
+      labels: !!c.labels,
+      rbn: !!c.rbn,
+      rbnHost: String(c.rbnHost).trim().slice(0, 260) || RBN,
+      rbnRate: Number.isFinite(rate) ? Math.max(1, Math.min(100, rate)) : RBN_RATE,
+      clusterStartup: startup(c.clusterStartup),
+      rbnStartup: startup(c.rbnStartup),
+      worked: !!c.worked,
+      workedColours: Object.fromEntries(SPOT_WORKED.map((k) => [k, colour(wc[k], WORKED_COLOURS[k])])) as Record<SpotWorked, string>,
+    };
   } catch {
     return { ...CFG_DEFAULTS };
   }
+}
+
+/** Startup commands as sent: each line trimmed, the empty ones left out, at most 20. */
+export function startupLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 20);
 }
 
 export function saveCfg(c: SpotCfg): void {
@@ -65,7 +112,7 @@ export function saveCfg(c: SpotCfg): void {
 }
 
 /** How long a spot stays without news of it (POTA says for itself). */
-export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000 };
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000 };
 const MAX_SPOTS = 3000;
 
 export const key = (s: Pick<Spot, 'source' | 'call'>) => `${s.source}:${s.call}`;
@@ -154,7 +201,7 @@ export function fromPsk(json: unknown, now: number): Spot[] {
     });
 }
 
-/** A spot from the server (the cluster, or a program's through TCI). */
+/** A spot from the server (the cluster, RBN, or a program's through TCI). */
 export function fromWire(w: { source: string; call: string; hz: bigint | number; mode: string; comment: string; spotter: string; timeMs: bigint | number; argb: number }, now: number): Spot | null {
   const source = (SOURCES as string[]).includes(w.source) ? (w.source as Source) : null;
   if (!source) return null;
@@ -262,4 +309,43 @@ export function argbCss(argb: number): string | null {
 export function age(ms: number): string {
   const m = Math.floor(Math.max(0, ms) / 60_000);
   return m < 1 ? 'now' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// RBN's rate, the clusters' consoles, and posting a spot.
+
+/** Spots waiting their turn, the oldest first: `add` after them, at most `max` kept (the oldest go). */
+export function enqueue(q: Spot[], add: Spot[], max = 2000): Spot[] {
+  const out = q.concat(add);
+  return out.length > max ? out.slice(out.length - max) : out;
+}
+
+/** The first `n` waiting, and the rest. */
+export function dequeue(q: Spot[], n: number): [Spot[], Spot[]] {
+  const k = Math.max(0, Math.floor(n));
+  return [q.slice(0, k), q.slice(k)];
+}
+
+/** A console's lines: `add` after them, the last `max` kept. */
+export function appendLines(lines: string[], add: string[], max = 500): string[] {
+  const out = lines.concat(add);
+  return out.length > max ? out.slice(out.length - max) : out;
+}
+
+/** A command a cluster is sent: printable, one line, at most 240 characters ('' if it isn't one). */
+export function cleanCommand(text: string): string {
+  const t = text.trim();
+  return t.length <= 240 && /^[\x20-\x7e]+$/.test(t) ? t : '';
+}
+
+/** A callsign that can be spotted. */
+export const spottable = (call: string): boolean => /^[A-Z0-9/]{3,15}$/.test(call) && /\d/.test(call);
+
+/** The cluster's command posting a spot: "DX 14025.0 DL1ABC remark" ('' if the frequency or call isn't one). A
+ * remark is always sent (DX Spider drops a spot without one). */
+export function dxCommand(khz: number, call: string, remark: string): string {
+  const c = call.trim().toUpperCase();
+  if (!(khz >= 1 && khz < 500_000_000) || !spottable(c)) return '';
+  const r = remark.replace(/\s+/g, ' ').trim() || 'Spotted via hl2trx';
+  return cleanCommand(`DX ${khz.toFixed(1)} ${c} ${r}`);
 }

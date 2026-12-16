@@ -1,14 +1,17 @@
-// Spots: where they come from (each switched on here), and the list of those near what the receivers see, click to
-// tune.
+// Spots: where they come from (each switched on here), the clusters' consoles (commands, startup commands, posting a
+// spot), the labels' colours by what the logbook has worked, and the list of those near what the receivers see,
+// click to tune.
 
 import * as P from '../engine/prefs';
-import { useEffect, useMemo, useState } from 'react';
-import { useStore } from '../store';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { notify, useStore } from '../store';
 import * as S from '../engine/spots';
 import { useStation } from '../engine/station';
 import { Toggle } from './controls';
 import * as spotsctl from './spotsctl';
 import * as tune from './tunectl';
+import * as LB from '../engine/logbook';
+import * as W from '../engine/worked';
 
 const STATE_TEXT: Record<string, string> = { connecting: 'Connecting…', connected: 'Connected', closed: 'Closed', off: 'Off' };
 
@@ -16,7 +19,7 @@ export function SpotsButton() {
   const n = useStore((s) => s.spots.length);
   const set = useStore((s) => s.set);
   return (
-    <button className="btn spots-btn" title="Spots: DX cluster, POTA, PSKReporter, programs" aria-label={`Spots (${n})`} onClick={() => set({ spotsOpen: true })}>
+    <button className="btn spots-btn" title="Spots: DX cluster, RBN, POTA, PSKReporter, programs" aria-label={`Spots (${n})`} onClick={() => set({ spotsOpen: true })}>
       Spots{n > 0 && <span className="spots-n">{n > 999 ? '999+' : n}</span>}
     </button>
   );
@@ -33,6 +36,9 @@ function Dialog() {
   const cfg = useStore((s) => s.spotCfg);
   const spots = useStore((s) => s.spots);
   const cluster = useStore((s) => s.clusterStatus);
+  const rbn = useStore((s) => s.rbnStatus);
+  const full = useStore((s) => s.access) === 'full';
+  const [rbnHost, setRbnHost] = useState(cfg.rbnHost);
   const err = useStore((s) => s.spotErr);
   const sel = useStore((s) => s.selectedRx);
   const layout = useStore((s) => s.layout);
@@ -54,6 +60,7 @@ function Dialog() {
     };
   }, [set]);
   const hostOk = spotsctl.parseHost(host) !== null;
+  const rbnOk = spotsctl.parseHost(rbnHost) !== null;
 
   // The list: on the bands in view (or the selected receiver's), or everything; by frequency.
   const shown = useMemo(() => {
@@ -65,11 +72,26 @@ function Dialog() {
     return spots.filter((s) => edges.some(([, lo, hi]) => s.hz >= lo && s.hz <= hi)).sort((a, b) => a.hz - b.hz);
   }, [spots, scope, layout, sel]);
 
+  // Each spot's colour class, by what the logbook has worked (when that's on).
+  const log = LB.useLog((l) => l.version);
+  const workedBy = useMemo(() => {
+    const m = new Map<S.Spot, W.SpotWorked | null>();
+    if (cfg.worked) for (const s of shown.slice(0, 500)) m.set(s, spotsctl.workedOf(s));
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, cfg.worked, log]);
+  const worked = (s: S.Spot) => workedBy.get(s) ?? null;
+
   // (left empty: the default again)
   const applyHost = () => {
     const h = host.trim() || S.CLUSTER;
     setHost(h);
     if (h !== cfg.host) spotsctl.setCfg({ host: h });
+  };
+  const applyRbnHost = () => {
+    const h = rbnHost.trim() || S.RBN;
+    setRbnHost(h);
+    if (h !== cfg.rbnHost) spotsctl.setCfg({ rbnHost: h });
   };
 
   return (
@@ -105,13 +127,36 @@ function Dialog() {
               </span>
             </div>
             <div className="spots-row">
+              <Toggle on={cfg.rbn} label="RBN" title="Follow the Reverse Beacon Network: CW, RTTY and FT8 skimmers' spots (the server connects and logs in with your call)" onChange={(v) => spotsctl.setCfg({ rbn: v, rbnHost: rbnHost.trim() || S.RBN })} />
+              <input
+                className={`spots-host ${rbnOk || !rbnHost ? '' : 'bad'}`}
+                value={rbnHost}
+                placeholder={S.RBN}
+                aria-label="RBN host:port"
+                spellCheck={false}
+                autoCapitalize="off"
+                onChange={(e) => setRbnHost(e.target.value)}
+                onBlur={applyRbnHost}
+                onKeyDown={(e) => e.key === 'Enter' && applyRbnHost()}
+              />
+              <label className="spots-rate" title="RBN spots taken a second at most, so a contest doesn't flood the panadapter (more wait for the next second)">
+                <input type="number" min={1} max={100} value={cfg.rbnRate} aria-label="RBN spots a second" onChange={(e) => spotsctl.setCfg({ rbnRate: Math.max(1, Math.min(100, Math.round(Number(e.target.value) || S.RBN_RATE))) })} />
+                spots/s
+              </label>
+              <span className={`spots-state ${rbn.state}`} role="status">
+                {cfg.rbn ? `${STATE_TEXT[rbn.state] ?? rbn.state}${rbn.text ? `: ${rbn.text}` : ''}` : ''}
+              </span>
+            </div>
+            <div className="spots-row">
               <Toggle on={cfg.pota} label="POTA" title="Parks on the Air activators (asked every 2 minutes)" onChange={(v) => spotsctl.setCfg({ pota: v })} />
               <Toggle on={cfg.psk} label="PSKReporter" title="Stations heard by others on the bands in view, the last 10 minutes (asked every 5 minutes a band)" onChange={(v) => spotsctl.setCfg({ psk: v })} />
               <Toggle on={cfg.tci} label="Programs" title="Spots from programs through TCI (skimmers, loggers)" onChange={(v) => spotsctl.setCfg({ tci: v })} />
               <Toggle on={cfg.labels} label="Labels" title="Spot labels on the panadapters (click one to tune)" onChange={(v) => spotsctl.setCfg({ labels: v })} />
               {(['pota', 'psk'] as const).map((k) => cfg[k] && err[k] ? <span key={k} className="spots-state closed">{S.SOURCE_NAME[k]}: {err[k]}</span> : null)}
             </div>
+            <WorkedRow />
           </section>
+          <Console full={full} />
           <div className="spots-row spots-scope" role="radiogroup" aria-label="Which spots">
             <button className={`btn ${scope === 'band' ? 'on' : ''}`} role="radio" aria-checked={scope === 'band'} onClick={() => setScope('band')}>
               Bands in view ({scope === 'band' ? shown.length : '…'})
@@ -129,9 +174,11 @@ function Dialog() {
             <ul className="spots-list" aria-label="Spots, by frequency">
               {shown.slice(0, 500).map((s) => (
                 <li key={S.key(s)}>
-                  <button className="spots-item" title={`${s.comment}${s.spotter ? ` (de ${s.spotter})` : ''}`} onClick={() => spotsctl.tuneTo(s)}>
+                  <button className="spots-item" title={`${s.comment}${s.spotter ? ` (de ${s.spotter})` : ''}${worked(s) ? `\n${W.SPOT_WORKED_NAME[worked(s)!]}` : ''}`} onClick={() => spotsctl.tuneTo(s)}>
                     <span className="spots-f">{(s.hz / 1000).toFixed(1)}</span>
-                    <span className="spots-c">{s.call}</span>
+                    <span className="spots-c" style={worked(s) ? { color: cfg.workedColours[worked(s)!] } : undefined}>
+                      {s.call}
+                    </span>
                     <span className="spots-m">{s.mode}</span>
                     <span className={`spots-s src-${s.source}`}>{s.source === 'cluster' ? 'DX' : s.source === 'psk' ? 'PSK' : s.source.toUpperCase()}</span>
                     <span className="spots-a">{S.age(now - s.timeMs)}</span>
@@ -144,5 +191,163 @@ function Dialog() {
         </div>
       </section>
     </div>
+  );
+}
+
+/** The labels coloured by what the logbook in use has worked: on or off, the four colours, and what it counts. */
+function WorkedRow() {
+  const cfg = useStore((s) => s.spotCfg);
+  const log = LB.useLog((l) => l.version);
+  const book = LB.useLog((l) => LB.activeBook(l));
+  const counts = useMemo(() => {
+    const t = spotsctl.workedTable();
+    return t ? { qsos: t.qsos, countries: t.by.size } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [log, book, cfg.worked]);
+  return (
+    <div className="spots-row" aria-label="Worked colours">
+      <Toggle
+        on={cfg.worked}
+        label="Worked colours"
+        title="Colour the spots by what the logbook in use has worked: a country never worked, not on the spot's band, not in its mode (CW, phone or data; a spot naming none goes by the band plan) on the band, or worked there"
+        onChange={(v) => spotsctl.setCfg({ worked: v })}
+      />
+      {W.SPOT_WORKED.map((k) => (
+        <label key={k} className="spots-swatch" title={`${W.SPOT_WORKED_NAME[k]}: its colour`}>
+          <input type="color" value={cfg.workedColours[k]} aria-label={`${W.SPOT_WORKED_NAME[k]} colour`} onChange={(e) => spotsctl.setCfg({ workedColours: { ...cfg.workedColours, [k]: e.target.value } })} />
+          {W.SPOT_WORKED_NAME[k]}
+        </label>
+      ))}
+      <button className="btn" title="The worked colours as they were first" disabled={W.SPOT_WORKED.every((k) => cfg.workedColours[k] === S.WORKED_COLOURS[k])} onClick={() => spotsctl.setCfg({ workedColours: S.WORKED_COLOURS })}>
+        Default colours
+      </button>
+      {cfg.worked && <span className="spots-state">{book && counts ? `${book.name}: ${counts.qsos} QSOs, ${counts.countries} countries` : 'No logbook in use'}</span>}
+    </div>
+  );
+}
+
+/** The DX cluster's or RBN's console: what it sends, the commands sent, a command line, the startup commands, and
+ * (the cluster) posting a spot. Signed-in sessions only send. */
+function Console({ full }: { full: boolean }) {
+  const cfg = useStore((s) => s.spotCfg);
+  const [which, setWhich] = useState<S.Telnet>('cluster');
+  const lines = useStore((s) => s.clusterLines[which]);
+  const state = useStore((s) => (which === 'rbn' ? s.rbnStatus : s.clusterStatus));
+  const sel = useStore((s) => s.selectedRx);
+  const [open, setOpen] = useState(false);
+  const [cmd, setCmd] = useState('');
+  const [editing, setEditing] = useState<string | null>(null);
+  const [post, setPost] = useState<{ khz: string; call: string; remark: string } | null>(null);
+  const out = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const el = out.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lines, open, which]);
+  const on = which === 'rbn' ? cfg.rbn : cfg.cluster;
+  const connected = on && state.state === 'connected';
+  const send = () => {
+    if (spotsctl.command(which, cmd)) setCmd('');
+  };
+  const startupKey = which === 'rbn' ? 'rbnStartup' : 'clusterStartup';
+  const posted = () => {
+    if (!post) return;
+    const why = spotsctl.postSpot(Number(post.khz), post.call, post.remark);
+    if (why) notify(why);
+    else {
+      notify(`Spot posted to the DX cluster: ${post.call.trim().toUpperCase()}`);
+      setPost(null);
+    }
+  };
+  return (
+    <section className="spots-console" aria-label="Cluster console">
+      <div className="spots-row">
+        <button className={`btn ${open ? 'on' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)} title="What the cluster sends, and commands to it">
+          Console
+        </button>
+        {open && (
+          <>
+            <span className="spots-row" role="radiogroup" aria-label="Which console">
+              {(['cluster', 'rbn'] as const).map((t) => (
+                <button key={t} className={`btn ${which === t ? 'on' : ''}`} role="radio" aria-checked={which === t} onClick={() => (setWhich(t), setEditing(null))}>
+                  {S.SOURCE_NAME[t]}
+                </button>
+              ))}
+            </span>
+            <button className="btn" title="Commands sent after each login, one a line (set/name, set/qth, accept/spot, set/skimmer...)" disabled={!full} onClick={() => setEditing(editing === null ? cfg[startupKey] : null)}>
+              Startup commands…
+            </button>
+            {which === 'cluster' && (
+              <button
+                className={`btn ${post ? 'on' : ''}`}
+                title="Post a spot to the DX cluster (as its DX command)"
+                disabled={!full}
+                onClick={() => setPost(post ? null : { khz: sel !== null ? (tune.dialOf(sel) / 1e3).toFixed(1) : '', call: '', remark: '' })}
+              >
+                Post a spot…
+              </button>
+            )}
+            <button className="btn" disabled={!lines.length} onClick={() => useStore.setState({ clusterLines: { ...useStore.getState().clusterLines, [which]: [] } })}>
+              Clear
+            </button>
+          </>
+        )}
+      </div>
+      {open && (
+        <>
+          {editing !== null && (
+            <div className="spots-startup">
+              <textarea value={editing} rows={4} spellCheck={false} aria-label={`${S.SOURCE_NAME[which]} startup commands`} placeholder={which === 'rbn' ? 'set/skimmer\nset/nofilter' : 'set/name Your Name\nset/qth Your Town'} onChange={(e) => setEditing(e.target.value)} />
+              <div className="spots-row">
+                <button
+                  className="btn"
+                  onClick={() => {
+                    spotsctl.setCfg({ [startupKey]: editing.slice(0, 2000) });
+                    setEditing(null);
+                  }}
+                >
+                  Save (sent at the next login)
+                </button>
+                <button className="btn" onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {post && which === 'cluster' && (
+            <div className="spots-row spots-post">
+              <input value={post.khz} inputMode="decimal" aria-label="Frequency, kHz" placeholder="kHz" onChange={(e) => setPost({ ...post, khz: e.target.value })} />
+              <input className="spots-postcall" value={post.call} aria-label="Callsign spotted" placeholder="Call" spellCheck={false} onChange={(e) => setPost({ ...post, call: e.target.value.toUpperCase() })} />
+              <input className="spots-postremark" value={post.remark} aria-label="Comment" placeholder="Comment (optional)" maxLength={60} onChange={(e) => setPost({ ...post, remark: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && posted()} />
+              <button className="btn" disabled={!connected || !S.dxCommand(Number(post.khz), post.call, post.remark)} onClick={posted}>
+                Post
+              </button>
+            </div>
+          )}
+          <pre ref={out} className="spots-out" aria-label={`${S.SOURCE_NAME[which]} console`} aria-live="off">
+            {lines.length ? lines.join('\n') : on ? 'Nothing yet.' : `${S.SOURCE_NAME[which]} is off.`}
+          </pre>
+          {full ? (
+            <div className="spots-row">
+              <input
+                className="spots-cmd"
+                value={cmd}
+                placeholder={which === 'rbn' ? 'sh/dx 20, set/skimmer…' : 'sh/dx 20, sh/wwv, set/filter…'}
+                aria-label={`A command for ${S.SOURCE_NAME[which]}`}
+                spellCheck={false}
+                autoCapitalize="off"
+                maxLength={240}
+                onChange={(e) => setCmd(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && send()}
+              />
+              <button className="btn" disabled={!connected || !S.cleanCommand(cmd)} onClick={send}>
+                Send
+              </button>
+            </div>
+          ) : (
+            <p className="spots-state">Sign in to send commands or post spots.</p>
+          )}
+        </>
+      )}
+    </section>
   );
 }

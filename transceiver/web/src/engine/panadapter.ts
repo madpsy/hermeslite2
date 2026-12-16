@@ -270,6 +270,8 @@ export class Panadapter {
   private ftWidths = new Map<string, number>();
   /** Spots to label along the spectrum's top (newest first where they crowd), and a click on one. */
   spots: Spot[] = [];
+  /** A spot's own colour before its program's or its source's (what the logbook has worked), or null. */
+  spotColour: (s: Spot) => string | null = () => null;
   onSpot: (s: Spot) => void = () => {};
   private placed: Placed[] = [];
   /** The receivers' tags as last drawn on the spectrum: a click on one is that receiver. */
@@ -841,7 +843,7 @@ export class Panadapter {
     for (const p of this.placed) {
       const s = p.spot;
       const y = SPOT_TOP + p.row * SPOT_ROW;
-      const col = argbCss(s.argb) ?? (cols[s.source] ??= css(`--spot-${s.source}`) || this.colors.accent);
+      const col = this.spotColour(this.spotOrig.get(s) ?? s) ?? argbCss(s.argb) ?? (cols[s.source] ??= css(`--spot-${s.source}`) || this.colors.accent);
       // (older spots fade, to a floor)
       const fade = Math.max(0.45, 1 - (now - s.timeMs) / (30 * 60_000));
       ctx.globalAlpha = fade;

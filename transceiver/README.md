@@ -59,6 +59,20 @@ in.
   meters, the generic tuner and the TX history (the radio's own SWR protection stays). Keying stays the radio's PTT
   output. Tested on hardware: the ACOM 700S. The Elecraft and SPE drivers follow their makers' programming documents
   and are tested against simulations of them only.
+- **Spots** on the panadapters and in a list (Spots): a DX cluster, the Reverse Beacon Network (its own source, in
+  blue, taken at most 10 spots a second, or the rate you set), POTA, PSKReporter and programs (TCI). The server follows
+  the cluster and RBN for the pages; signed in, a page has their console: commands (sh/dx, set/filter...), commands
+  sent after each login, and posting a spot to the cluster. Worked colours (off unless chosen) colour the labels by
+  the logbook in use: a country never worked, not on the spot's band, not in its mode (CW, phone or data) there, or
+  worked.
+- **Maps with day and night:** every map shades the night side, softly across the greyline, again each minute
+  (Day/night on any map switches it for all).
+- **Propagation** (☀ in the top bar): the K and A indices, solar flux, sunspots and X-ray flares, NOAA's 3-day
+  forecast (Kp by period, blackout and radiation storm chances) and the HF bands' conditions by day and night, fetched
+  by the server every half hour at most.
+- **Recording:** what the speaker plays, with your transmissions if you like, kept on the server. Record when I
+  transmit (Recordings…, off unless chosen) starts one as you key and stops it when nothing has been keyed for 2
+  minutes, or the time you set (10 s to an hour).
 - **The server computer at a glance:** its processor, memory, network, load and disk in the bottom bar, amber or red near
   a limit, and graphs of each over 5 minutes, an hour or a day on hovering (Linux, macOS and Windows).
 - **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read

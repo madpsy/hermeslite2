@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mode } from '../wire/gen/control_pb';
-import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg } from './spots';
+import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES } from './spots';
 
 const sp = (call: string, hz: number, t = 1000, source: Spot['source'] = 'cluster'): Spot => ({
   source,
@@ -110,7 +110,7 @@ describe('a spot’s tooltip', () => {
 });
 
 describe('the DX cluster by default', () => {
-  const base = { pota: false, psk: false, tci: true, labels: true };
+  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS };
   const kept = new Map<string, string>();
   beforeEach(() => {
     kept.clear();
@@ -128,5 +128,59 @@ describe('the DX cluster by default', () => {
     expect(loadCfg().cluster).toBe(false);
     saveCfg({ ...base, cluster: true, host: 'dx.example.net:7300' });
     expect(loadCfg()).toMatchObject({ cluster: true, host: 'dx.example.net:7300' });
+  });
+});
+
+describe('RBN, the consoles and posting a spot', () => {
+  const kept = new Map<string, string>();
+  beforeEach(() => {
+    kept.clear();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  it('is a source of its own, off, at 10 spots a second, its server the network’s', () => {
+    expect(SOURCES).toContain('rbn');
+    expect(loadCfg()).toMatchObject({ rbn: false, rbnHost: 'telnet.reversebeacon.net:7000', rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false });
+    expect(loadCfg().workedColours).toEqual({ dxcc: '#ff3030', band: '#ff8c00', mode: '#ffd700', worked: '#606060' });
+  });
+  it('keeps its settings in their bounds', () => {
+    kept.set('hl2trx.spots', JSON.stringify({ rbnRate: 500, rbnHost: ' ', workedColours: { dxcc: 'red', band: '#ABCDEF' }, rbnStartup: 7 }));
+    const c = loadCfg();
+    expect(c.rbnRate).toBe(100);
+    expect(c.rbnHost).toBe(RBN);
+    expect(c.workedColours).toEqual({ ...WORKED_COLOURS, band: '#abcdef' });
+    expect(c.rbnStartup).toBe('');
+    kept.set('hl2trx.spots', JSON.stringify({ rbnRate: 0 }));
+    expect(loadCfg().rbnRate).toBe(1);
+    kept.set('hl2trx.spots', JSON.stringify({ rbnRate: 'x' }));
+    expect(loadCfg().rbnRate).toBe(10);
+  });
+  it('sends the startup commands line by line, the empty ones left out', () => {
+    expect(startupLines(' set/name Ann \n\n  \naccept/spot\r')).toEqual(['set/name Ann', 'accept/spot']);
+    expect(startupLines(Array.from({ length: 30 }, (_, i) => `c${i}`).join('\n'))).toHaveLength(20);
+  });
+  it('takes RBN’s spots so many at a time, in order, the oldest dropped past the limit', () => {
+    const r = (n: number) => sp(`K${n}AA`, 14_025_000, n, 'rbn');
+    let q = enqueue([], [r(1), r(2), r(3)]);
+    const [a, rest] = dequeue(q, 2);
+    expect(a.map((s) => s.call)).toEqual(['K1AA', 'K2AA']);
+    expect(rest.map((s) => s.call)).toEqual(['K3AA']);
+    q = enqueue(rest, [r(4), r(5)], 2);
+    expect(q.map((s) => s.call)).toEqual(['K4AA', 'K5AA']);
+    expect(dequeue(q, 10)[1]).toEqual([]);
+  });
+  it('keeps a console’s last lines', () => {
+    expect(appendLines(['a', 'b'], ['c', 'd'], 3)).toEqual(['b', 'c', 'd']);
+  });
+  it('sends only one printable line as a command', () => {
+    expect(cleanCommand('  sh/dx 20 ')).toBe('sh/dx 20');
+    for (const bad of ['', '  ', 'a\nbye', 'caf\u00e9', 'x'.repeat(241)]) expect(cleanCommand(bad)).toBe('');
+  });
+  it('posts a spot as the cluster’s DX command, a remark always given', () => {
+    expect(dxCommand(14025, 'dl1abc', '')).toBe('DX 14025.0 DL1ABC Spotted via hl2trx');
+    expect(dxCommand(7074.04, 'K1ABC', '  FT8   CQ ')).toBe('DX 7074.0 K1ABC FT8 CQ');
+    expect(dxCommand(0, 'K1ABC', '')).toBe('');
+    expect(dxCommand(14025, 'NOCALL', '')).toBe('');
+    expect(dxCommand(14025, 'K1ABC', 'x\u0007')).toBe('');
   });
 });

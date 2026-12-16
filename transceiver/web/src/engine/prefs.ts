@@ -85,9 +85,14 @@ export const PREFS = {
   sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
   spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
   recTx: p('hl2trx.recTx', true, bool, false),
+  /** Recording on its own: started as the transmitter is keyed, stopped after `recIdleS` with nothing keyed. */
+  recAuto: p('hl2trx.recAuto', false, bool, true),
+  recIdleS: p('hl2trx.recIdleS', 120, num(10, 3600), 300),
   // The QRZ.com lookup window's place (null: near the main window, the first time)
   // Its map (off: no internet for the map's tiles)
   qrzMap: p('hl2trx.qrzMap', true, bool, false),
+  /** The maps: the night side shaded (the day/night terminator). */
+  mapNight: p('hl2trx.mapNight', true, bool, false),
   qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
   logEsm: p('hl2trx.logEsm', false, bool, true),
   /** The log window: the entry and its QSOs, or the logbook's analytics. */

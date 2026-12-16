@@ -59,6 +59,8 @@ function Dialog() {
   const [err, setErr] = useState('');
   const [playing, setPlaying] = useState<{ id: number; url: string; rec: R.Rec } | null>(null);
   const [withTx, setWithTx] = useState(() => P.get('recTx'));
+  const [auto, setAuto] = useState(() => P.get('recAuto'));
+  const [idle, setIdle] = useState(() => P.get('recIdleS'));
   // Playing transmits (off each time the window opens: the transmitter isn't keyed by surprise).
   const [air, setAir] = useState(false);
   useEffect(() => {
@@ -121,6 +123,33 @@ function Dialog() {
             >
               With my transmissions
             </button>
+            <button
+              className={`btn ${auto ? 'on' : ''}`}
+              aria-pressed={auto}
+              title="Start recording as the transmitter is keyed (a QSO's first over), and stop any recording when nothing has been keyed for the idle time"
+              onClick={() => {
+                P.put('recAuto', !auto);
+                setAuto(!auto);
+              }}
+            >
+              Record when I transmit
+            </button>
+            <label className="recs-idle" title="A recording stops this long after the last over ends (10 s to an hour), whether started by hand or by transmitting">
+              Stop after
+              <input
+                type="number"
+                min={R.IDLE_MIN_S}
+                max={R.IDLE_MAX_S}
+                value={idle}
+                aria-label="Seconds idle before a recording stops"
+                onChange={(e) => {
+                  const v = R.idleS(Number(e.target.value));
+                  P.put('recIdleS', v);
+                  setIdle(v);
+                }}
+              />
+              s idle
+            </label>
             <button
               className={`btn recs-airbtn ${air ? 'on' : ''}`}
               aria-pressed={air}

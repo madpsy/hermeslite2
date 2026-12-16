@@ -7,6 +7,7 @@ import * as R from '../engine/recorder';
 import * as tune from './tunectl';
 import { MONITOR_LEAD_S, txHeard } from '../engine/monitor';
 import { MODES } from './Receiver';
+import * as P from '../engine/prefs';
 
 let cur: { rec: MediaRecorder; chunks: Blob[]; stop: () => void; label: string; mime: string; since: number; timer: number } | null = null;
 
@@ -118,4 +119,27 @@ export function stop(): void {
 
 export function recording(): boolean {
   return cur !== null;
+}
+
+/** Recording on its own while the page runs (Recordings…: off unless chosen): a recording as the transmitter is
+ * keyed, stopped after the idle time with nothing keyed. Returns the stop. */
+export function runAuto(): () => void {
+  const a = R.autoRecorder({
+    auto: () => P.get('recAuto'),
+    idleS: () => P.get('recIdleS'),
+    recording,
+    start: () => start(P.get('recTx')),
+    stop,
+    refused: (why) => notify(`Not recorded: ${why}`),
+    setTimer: (f, ms) => window.setTimeout(f, ms),
+    clearTimer: (id) => window.clearTimeout(id),
+  });
+  a.keyed(!!useStore.getState().tx?.keyed);
+  const unsub = useStore.subscribe((s, prev) => {
+    if (!!s.tx?.keyed !== !!prev.tx?.keyed) a.keyed(!!s.tx?.keyed);
+  });
+  return () => {
+    unsub();
+    a.dispose();
+  };
 }

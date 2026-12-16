@@ -1,5 +1,6 @@
 // A Leaflet map drawn by the main window into a box (in its own window or a popout): OpenStreetMap's tiles (no key,
-// darkened by the page's styles), resized with its box. The lookup window's map and the FT/WSPR map windows'.
+// darkened by the page's styles), resized with its box, the night side shaded over them (a Day/night button on each
+// map switches it for them all). The lookup window's map and the FT/WSPR map windows'.
 //
 // In a popout the map pans itself: Leaflet's drag follows the pointer on the main window's document (its moves and
 // release would have to be copied there from the popout's), and that left the map stuck to the pointer with the
@@ -9,6 +10,8 @@
 
 import { useEffect, useState, type RefObject } from 'react';
 import L from 'leaflet';
+import * as P from '../engine/prefs';
+import { HEIGHT, MAX_LAT, nightImage, WIDTH } from '../engine/terminator';
 
 export const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 export const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
@@ -44,6 +47,7 @@ export function useLeaflet(box: RefObject<HTMLDivElement | null>): L.Map | null 
     const m = L.map(el, { worldCopyJump: true, trackResize: false, attributionControl: true, zoomSnap: 0.5, dragging: !popout, boxZoom: !popout, ...(popout ? STILL : {}) });
     if (popout) still(m);
     L.tileLayer(TILES, { maxZoom: 18, attribution: ATTRIBUTION }).addTo(m);
+    const offNight = addNight(m);
     // (no browser drag of a tile's image, nor text selected, by a press and a move)
     const prevent = (e: Event) => e.preventDefault();
     el.addEventListener('dragstart', prevent);
@@ -56,6 +60,7 @@ export function useLeaflet(box: RefObject<HTMLDivElement | null>): L.Map | null 
     return () => {
       ro.disconnect();
       offPan();
+      offNight();
       el.removeEventListener('dragstart', prevent);
       el.removeEventListener('selectstart', prevent);
       // (a map's removal never takes the window down with it: a pan cut short could leave Leaflet half-way)
@@ -130,5 +135,93 @@ export function panByPointer(el: HTMLElement, win: Window, m: L.Map): () => void
     el.removeEventListener('lostpointercapture', end);
     el.removeEventListener('click', click, true);
     win.removeEventListener('blur', end);
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The night: one picture of it for every map (engine/terminator.ts), drawn again each minute while a map shows it.
+
+const nightMaps = new Set<(url: string) => void>();
+const nightSwitch = new Set<(on: boolean) => void>();
+let nightUrl = '';
+let nightOld = '';
+let nightTimer = 0;
+
+function drawNight(): void {
+  const c = document.createElement('canvas');
+  c.width = WIDTH;
+  c.height = HEIGHT;
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+  ctx.putImageData(new ImageData(nightImage(Date.now()) as Uint8ClampedArray<ArrayBuffer>, WIDTH, HEIGHT), 0, 0);
+  c.toBlob((b) => {
+    if (!b) return;
+    // (the one before last let go: a map may still be loading the last)
+    if (nightOld) URL.revokeObjectURL(nightOld);
+    nightOld = nightUrl;
+    nightUrl = URL.createObjectURL(b);
+    for (const f of nightMaps) f(nightUrl);
+  }, 'image/png');
+}
+
+/** `f` told the night's picture now and each minute, until the function given back is called. */
+function followNight(f: (url: string) => void): () => void {
+  nightMaps.add(f);
+  if (nightMaps.size === 1) {
+    drawNight();
+    nightTimer = window.setInterval(drawNight, 60_000);
+  } else if (nightUrl) f(nightUrl);
+  return () => {
+    nightMaps.delete(f);
+    if (nightMaps.size) return;
+    window.clearInterval(nightTimer);
+  };
+}
+
+/** The night shaded on `m` (each world copy it may show), and its Day/night button. Gives the function that takes
+ * them away. */
+export function addNight(m: L.Map): () => void {
+  const pane = m.createPane('night');
+  // (over the tiles, under the markers, paths and heat)
+  pane.style.zIndex = '250';
+  pane.style.pointerEvents = 'none';
+  let overlays: L.ImageOverlay[] = [];
+  let shown = P.get('mapNight');
+  let unfollow: (() => void) | null = null;
+  const place = (url: string) => {
+    if (overlays.length) return overlays.forEach((o) => o.setUrl(url));
+    for (let k = -2; k <= 2; k++) overlays.push(L.imageOverlay(url, [[-MAX_LAT, -180 + 360 * k], [MAX_LAT, 180 + 360 * k]], { pane: 'night', interactive: false }).addTo(m));
+  };
+  const show = (on: boolean) => {
+    shown = on;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+    if (on && !unfollow) unfollow = followNight(place);
+    if (!on) {
+      unfollow?.();
+      unfollow = null;
+      for (const o of overlays) o.remove();
+      overlays = [];
+    }
+  };
+  const box = L.DomUtil.create('div', 'leaflet-bar lmap-night');
+  const btn = L.DomUtil.create('button', '', box);
+  btn.type = 'button';
+  btn.textContent = 'Day/night';
+  btn.title = 'The night side shaded, the greyline at its edge (every map)';
+  L.DomEvent.disableClickPropagation(box);
+  btn.addEventListener('click', () => {
+    const on = !shown;
+    P.put('mapNight', on);
+    for (const f of nightSwitch) f(on);
+  });
+  const Ctl = L.Control.extend({ onAdd: () => box });
+  const ctl = new Ctl({ position: 'topright' }).addTo(m);
+  nightSwitch.add(show);
+  show(shown);
+  return () => {
+    nightSwitch.delete(show);
+    unfollow?.();
+    ctl.remove();
   };
 }
