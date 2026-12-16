@@ -629,7 +629,23 @@ pub trait Driver: Send {
     fn identified(&self) -> bool {
         !self.st().model.is_empty() && self.st().link == Link::Up
     }
+    /// It sends its status unasked (ACOM): so its status arriving doesn't show it hears us, and its link is checked by
+    /// a request it must answer (`hello`). One polled stops answering when it stops hearing.
+    fn streams(&self) -> bool {
+        false
+    }
 }
+
+/// A command (Operate, Standby) not shown taken in this long: said, and the link checked.
+pub const TAKE_WAIT: Duration = Duration::from_secs(3);
+/// A request it must answer (who it is) unanswered this long, its status still coming: not listening (stale).
+pub const PROBE_WAIT: Duration = Duration::from_secs(2);
+/// A command not taken is said for this long (the link fine).
+pub const NOTE_FOR: Duration = Duration::from_secs(60);
+/// Asked again this often while it isn't listening.
+pub const REPROBE: Duration = Duration::from_secs(5);
+/// Its status coming without its saying what it is for this long: asked.
+pub const UNIDENT_WAIT: Duration = Duration::from_secs(10);
 
 /// The transmitter as band following sees it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -657,11 +673,114 @@ pub struct Session {
     rest: Option<(usize, Instant)>,
     /// The band command last sent: the band wanted, when, how many times, and the band it was on then.
     sent: Option<(usize, Instant, u32, u16)>,
+    /// A command it should show it took (Operate, Standby), and when it was sent.
+    asked: Option<(Command, Instant)>,
+    /// Its link checked (a request it must answer, sent then); its status coming without its saying what it is, since.
+    probing: Option<Instant>,
+    unident: Option<Instant>,
+    /// Not listening (an amplifier that streams its status, seen on a 700S for minutes: our frames ignored, its status
+    /// unchanging, keyed or not): its status is old news, published as not known (not trusted for the power, SWR
+    /// or band); what's wrong, for the panel.
+    stale: bool,
+    note: String,
+    /// When a command not taken was said (the note goes after NOTE_FOR, the link fine).
+    note_at: Option<Instant>,
 }
 
 impl Session {
     pub fn new(d: Box<dyn Driver>) -> Session {
-        Session { d, rest: None, sent: None }
+        Session { d, rest: None, sent: None, asked: None, probing: None, unident: None, stale: false, note: String::new(), note_at: None }
+    }
+
+    /// Its status as published: its own, with what the link watch says (a command not taken; not listening, its state
+    /// then not known).
+    pub fn view(&self) -> Status {
+        let mut s = self.d.st().clone();
+        if !self.note.is_empty() {
+            s.note = self.note.clone();
+        }
+        if self.stale {
+            s.state = State::Unknown;
+            s.state_name = "not listening".into();
+        }
+        s
+    }
+
+    /// Whether a command shows taken.
+    fn taken(&self, c: Command) -> bool {
+        match c {
+            Command::Operate => matches!(self.d.st().state, State::Operate | State::Transmitting),
+            Command::Standby => self.d.st().state == State::Standby,
+            _ => true,
+        }
+    }
+
+    /// The link watched: a command not taken said (and, one that streams, its link checked); one that streams but
+    /// doesn't answer a request is not listening.
+    fn watch(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        if self.d.st().link != Link::Up {
+            (self.asked, self.probing, self.unident, self.stale) = (None, None, None, false);
+            self.note.clear();
+            return vec![];
+        }
+        let port = self.d.st().port.clone();
+        let mut check_now = false;
+        if let Some((c, at)) = self.asked {
+            if self.taken(c) {
+                self.asked = None;
+                if !self.stale {
+                    self.note.clear();
+                }
+            } else if now.duration_since(at) >= TAKE_WAIT {
+                self.asked = None;
+                self.note = format!("the amplifier didn't take {} ({} s after it was sent)", c.name(), TAKE_WAIT.as_secs());
+                self.note_at = Some(now);
+                tracing::warn!("amplifier on {port}: {}", self.note);
+                check_now = self.d.streams() && self.probing.is_none();
+            }
+        }
+        if !self.stale && self.asked.is_none() && self.note_at.is_some_and(|t| now.duration_since(t) >= NOTE_FOR) {
+            self.note.clear();
+            self.note_at = None;
+        }
+        if !self.d.streams() {
+            return vec![];
+        }
+        if self.d.identified() && !check_now {
+            if self.stale {
+                tracing::info!("amplifier on {port}: listening again");
+                self.note.clear();
+            }
+            (self.probing, self.unident, self.stale) = (None, None, false);
+            return vec![];
+        }
+        let since = *self.unident.get_or_insert(now);
+        match self.probing {
+            _ if check_now => self.probe(now),
+            None if now.duration_since(since) >= UNIDENT_WAIT => self.probe(now),
+            Some(p) => {
+                if now.duration_since(p) >= PROBE_WAIT && !self.stale {
+                    self.stale = true;
+                    self.note = "the amplifier isn't listening: no answer to a request while its status keeps coming (not trusted); check its serial lead".into();
+                    tracing::warn!("amplifier on {port}: {}", self.note);
+                }
+                if now.duration_since(p) >= REPROBE { self.probe(now) } else { vec![] }
+            }
+            None => vec![],
+        }
+    }
+
+    /// A request it must answer (who it is), its identity cleared until it does.
+    fn probe(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        let f = self.d.hello(now);
+        if !f.is_empty() {
+            let st = self.d.st_mut();
+            st.model.clear();
+            st.firmware.clear();
+            self.probing = Some(now);
+            self.unident.get_or_insert(now);
+        }
+        f
     }
 
     pub fn st(&self) -> &Status {
@@ -679,7 +798,11 @@ impl Session {
     /// A command's frames (`check` first).
     pub fn command(&mut self, c: Command, tx: TxView, now: Instant) -> Result<Vec<Vec<u8>>, String> {
         check(self.d.st(), c, tx.keyed)?;
-        self.d.command(c, now)
+        let f = self.d.command(c, now)?;
+        if matches!(c, Command::Operate | Command::Standby) {
+            self.asked = Some((c, now));
+        }
+        Ok(f)
     }
 
     /// Time passing: the driver's polls; its band moved to the transmit frequency's.
@@ -690,6 +813,7 @@ impl Session {
         } else {
             (self.rest, self.sent) = (None, None);
         }
+        out.extend(self.watch(now));
         out
     }
 
@@ -1277,7 +1401,7 @@ fn run_port(l: LinkCtx) {
                     tracing::info!("amplifier on {name}: {}, {}{keyed}", say("fault", &st.fault_code, &st.fault), say("warning", &st.warning_code, &st.warning));
                     said = now_said;
                 }
-                publish(s.st().clone());
+                publish(s.view());
             },
         };
         tracing::warn!("amplifier on {name}: {err}");

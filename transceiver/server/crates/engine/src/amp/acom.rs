@@ -471,6 +471,10 @@ impl Driver for Acom {
         vec![request(MSG_VERSIONS)]
     }
 
+    fn streams(&self) -> bool {
+        true
+    }
+
     fn stop(&mut self) -> Vec<Vec<u8>> {
         vec![telemetry(false)]
     }
@@ -620,6 +624,85 @@ mod tests {
         assert_eq!(out, vec![ack(MSG_VERSIONS), telemetry(true)]);
         assert_eq!((a.st.link, a.st.model.as_str(), a.st.firmware.as_str(), a.st.serial.as_str()), (Link::Up, "ACOM 600S", "2.7", "AC7001234567"));
         a
+    }
+
+    /// Seen on a 700S (2026-12-16): for minutes it ignored every frame sent (Standby, who it is), its status still
+    /// coming, frozen at Operate though keyed. A command not taken is said and the link checked; no answer to that
+    /// and the link is not listening, its state published as not known; answering again, it's trusted again.
+    #[test]
+    fn a_command_not_taken_is_said_and_a_deaf_link_is_not_trusted() {
+        use super::super::{PROBE_WAIT, REPROBE, TAKE_WAIT};
+        let t0 = Instant::now();
+        let mut s = Session::new(Box::new(up(t0)));
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        s.on_bytes(&status(MODE_OPERATE, 6, 0xFF), t0);
+        let tx = TxView::default();
+        // Taken: nothing said.
+        assert_eq!(s.command(Command::Standby, tx, ms(100)), Ok(vec![set_mode(MODE_STANDBY)]));
+        for t in (400..=4_000).step_by(200) {
+            s.on_bytes(&status(MODE_STANDBY, 6, 0xFF), ms(t));
+            assert!(s.tick(ms(t), tx).is_empty(), "{t}");
+        }
+        assert_eq!(s.view().note, "");
+        // Not taken: said after TAKE_WAIT, and who it is asked.
+        s.on_bytes(&status(MODE_STANDBY, 6, 0xFF), ms(4_800));
+        assert_eq!(s.command(Command::Operate, tx, ms(5_000)), Ok(vec![set_mode(MODE_OPERATE)]));
+        let mut t = 5_000;
+        while t + 200 < 5_000 + TAKE_WAIT.as_millis() as u64 {
+            t += 200;
+            s.on_bytes(&status(MODE_STANDBY, 6, 0xFF), ms(t));
+            assert!(s.tick(ms(t), tx).is_empty(), "{t}");
+        }
+        t += 200;
+        assert_eq!(s.tick(ms(t), tx), vec![request(MSG_VERSIONS)]);
+        assert!(s.view().note.contains("didn't take operate"), "{}", s.view().note);
+        assert_eq!(s.view().state, State::Standby);
+        // No answer, its status still coming: not listening, its state not known (not trusted).
+        let asked = t;
+        while t < asked + PROBE_WAIT.as_millis() as u64 {
+            t += 200;
+            s.on_bytes(&status(MODE_STANDBY, 6, 0xFF), ms(t));
+            s.tick(ms(t), tx);
+        }
+        let v = s.view();
+        assert!(v.note.contains("isn't listening"), "{}", v.note);
+        assert_eq!((v.state, v.state_name.as_str()), (State::Unknown, "not listening"));
+        assert!(v.now(ms(t), true).is_none());
+        // Asked again every REPROBE.
+        let mut again = vec![];
+        while t < asked + REPROBE.as_millis() as u64 + 200 {
+            t += 200;
+            s.on_bytes(&status(MODE_STANDBY, 6, 0xFF), ms(t));
+            again.extend(s.tick(ms(t), tx));
+        }
+        assert_eq!(again, vec![request(MSG_VERSIONS)]);
+        // It answers: listening, trusted again.
+        s.on_bytes(&versions(), ms(t + 50));
+        assert!(s.tick(ms(t + 100), tx).is_empty());
+        let v = s.view();
+        assert_eq!((v.state, v.note.as_str(), v.model.as_str()), (State::Standby, "", "ACOM 600S"));
+    }
+
+    /// Already streaming when the port opened (a previous program left it so) and never saying who it is: asked
+    /// after UNIDENT_WAIT; still nothing, not listening.
+    #[test]
+    fn a_link_that_never_says_what_it_is_is_checked() {
+        use super::super::{PROBE_WAIT, UNIDENT_WAIT};
+        let t0 = Instant::now();
+        let mut s = Session::new(Box::new(Acom::new("test", t0)));
+        s.start(t0);
+        let tx = TxView::default();
+        let mut t = 0u64;
+        let mut sent = vec![];
+        while t < UNIDENT_WAIT.as_millis() as u64 + PROBE_WAIT.as_millis() as u64 + 400 {
+            t += 200;
+            let now = t0 + Duration::from_millis(t);
+            s.on_bytes(&status(MODE_OPERATE, 6, 0xFF), now);
+            sent.extend(s.tick(now, tx));
+        }
+        assert_eq!(s.st().link, Link::Up);
+        assert!(sent.contains(&request(MSG_VERSIONS)));
+        assert_eq!(s.view().state, State::Unknown);
     }
 
     #[test]
