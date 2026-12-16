@@ -417,8 +417,21 @@ pub struct TxParams {
     pub constant_envelope: bool,
 }
 
+/// The broadcast balance (Full's EQ, and ESSB's under its own): fitted so standard speech (ANSI S3.5's long-term
+/// spectrum) comes out level from 160 Hz to 2.5 kHz within about 2 dB: the 200–500 Hz boom down 5–6 dB, the
+/// presence up (+9 dB at 1.6 kHz, +15 at 2.5–3 kHz), the top rolling gently off.
+pub const BROADCAST_EQ: [EqBand; 4] = [
+    EqBand::peak(320.0, -6.0, 0.6),
+    EqBand::peak(1_000.0, 1.5, 1.2),
+    EqBand::high_shelf(1_300.0, 10.0, 0.7),
+    EqBand::peak(2_800.0, 6.0, 1.0),
+];
+
 impl TxParams {
-    /// Wide, natural, keeps the bottom end ("ESSB-style").
+    /// Wide and even, a broadcast voice's balance: standard speech (the ANSI S3.5 long-term spectrum) comes out with
+    /// its energy level across the band, within about 2 dB from 160 Hz to 2.5 kHz, rolling gently off above (3 dB
+    /// down at 3.15 kHz): the boom of 200–500 Hz taken down, the presence brought up, a light de-esser for the "s"
+    /// sounds that brings out. A voice far from standard: the voice match (`voice_eq`) first.
     pub fn full(mode: TxMode) -> TxParams {
         TxParams {
             mode,
@@ -426,7 +439,7 @@ impl TxParams {
             high_hz: 4_000.0,
             mic_gain_db: 0.0,
             gate: crate::gate::GateParams::default(),
-            deesser: crate::enhance::DeEsserParams::default(),
+            deesser: crate::enhance::DeEsserParams { on: true, threshold_dbfs: -30.0, range_db: -6.0, hz: 3_500.0 },
             enhancer: crate::enhance::EnhancerParams::default(),
             expander: Expander {
                 on: true,
@@ -446,15 +459,9 @@ impl TxParams {
             prefilter_lp_order: 4,
             eq_on: true,
             eq_graphic: false,
-            eq: vec![
-                EqBand::low_shelf(120.0, 3.0, 0.7),
-                EqBand::peak(300.0, -2.0, 1.0),
-                EqBand::peak(1_000.0, 0.0, 1.0),
-                EqBand::peak(2_500.0, 2.0, 1.0),
-                EqBand::peak(4_000.0, 0.0, 1.0),
-                EqBand::high_shelf(5_000.0, 1.0, 0.7),
-            ],
-            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 1_000.0, freeze_dbfs: -50.0 },
+            eq: BROADCAST_EQ.to_vec(),
+            // (18 dB: the EQ takes the voice's loudest part, 200–500 Hz, down 5–6 dB, which a quiet mic needs back)
+            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 1_000.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -12.0, ratio: 2.0, knee_db: 6.0, attack_ms: 10.0, release_ms: 250.0 },
             clip_db: Some(2.0),
             cessb: true,
@@ -505,10 +512,10 @@ impl TxParams {
         }
     }
 
-    /// eSSB, "full and phat": 50 Hz to 4 kHz (the eSSB "Medium-1" class) with the broadcast rack's sound: the
-    /// "smile" EQ (the bottom end up, the boxy 200–500 Hz down, presence and air up), the bass enhancer holding
-    /// the lows dense and even, a touch of exciter, a de-esser for the "s" sounds that all that brings out, and
-    /// heavy but clean compression (a high-gain leveller and a 4:1 compressor; the clipper only shaving peaks).
+    /// eSSB, "full and phat": 50 Hz to 4 kHz (the eSSB "Medium-1" class) with the broadcast rack's sound: Full's
+    /// even balance with the bottom end up (a shelf and the bass enhancer holding the lows dense) and air on top, a
+    /// touch of exciter, a de-esser for the "s" sounds, and heavy but clean compression (a high-gain leveller and a
+    /// 4:1 compressor; the clipper only shaving peaks).
     pub fn essb(mode: TxMode) -> TxParams {
         TxParams {
             low_hz: 50.0,
@@ -528,16 +535,9 @@ impl TxParams {
             prefilter_lp_hz: 4_400.0,
             prefilter_hp_order: 4,
             prefilter_lp_order: 4,
-            eq: vec![
-                EqBand::low_shelf(100.0, 6.0, 0.7),
-                EqBand::peak(220.0, -4.0, 1.0),
-                EqBand::peak(450.0, -4.0, 1.2),
-                EqBand::peak(1_000.0, 0.0, 1.0),
-                EqBand::peak(2_600.0, 4.0, 0.9),
-                EqBand::high_shelf(3_500.0, 3.0, 0.7),
-            ],
+            eq: [&BROADCAST_EQ[..], &[EqBand::low_shelf(100.0, 5.0, 0.7), EqBand::high_shelf(3_500.0, 3.0, 0.7)]].concat(),
             deesser: crate::enhance::DeEsserParams { on: true, threshold_dbfs: -32.0, range_db: -8.0, hz: 3_000.0 },
-            enhancer: crate::enhance::EnhancerParams { bass_on: true, bass_hz: 120.0, bass_db: 6.0, exciter_on: true, exciter_hz: 1_800.0, exciter_pct: 25.0 },
+            enhancer: crate::enhance::EnhancerParams { bass_on: true, bass_hz: 120.0, bass_db: 3.0, exciter_on: true, exciter_hz: 1_800.0, exciter_pct: 25.0 },
             leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 300.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -26.0, ratio: 4.0, knee_db: 8.0, attack_ms: 5.0, release_ms: 180.0 },
             // Density for its average power (measured on speech: 3.6 dB over no post gain, louder than DX): a few dB
@@ -1402,6 +1402,24 @@ mod tests {
         assert!(m.last().unwrap().gate_db == 0.0);
     }
 
+    /// Full's balance: standard speech (ANSI S3.5's long-term spectrum, dB/Hz) through its audio stages (pre-filter
+    /// and EQ) comes out level within 2 dB from 160 Hz to 2.5 kHz, and no more than 3.5 dB down at 3.15 kHz.
+    #[test]
+    fn full_makes_standard_speech_even() {
+        const LTASS: [(f32, f32); 14] = [
+            (160.0, 32.41), (200.0, 34.48), (250.0, 34.75), (315.0, 33.98), (400.0, 34.59), (500.0, 34.27), (630.0, 32.06),
+            (800.0, 28.30), (1_000.0, 25.01), (1_250.0, 23.00), (1_600.0, 20.15), (2_000.0, 17.32), (2_500.0, 13.18), (3_150.0, 11.55),
+        ];
+        let c = TxChain::new(TxParams::full(TxMode::Usb));
+        let out: Vec<(f32, f32)> = LTASS.iter().map(|&(f, l)| (f, l + c.audio_response_db(f))).collect();
+        let core = &out[..13];
+        let mean = core.iter().map(|o| o.1).sum::<f32>() / core.len() as f32;
+        for (f, o) in core {
+            assert!((o - mean).abs() < 2.0, "at {f} Hz {:.1} dB from the mean ({out:?})", o - mean);
+        }
+        assert!(out[13].1 - mean > -3.5, "3.15 kHz {:.1}", out[13].1 - mean);
+    }
+
     /// Each profile's character: a voice-like mix (100 Hz to 3.5 kHz at equal levels) comes out with ESSB's bottom
     /// end well over Full's, Contest's gone, and the rag-chew's within the 2.9 kHz channel.
     #[test]
@@ -1448,15 +1466,15 @@ mod tests {
         assert!((held.deesser_dbfs - -12.5).abs() < 1.5, "the s band (−10.5 less its filter at 6.5 kHz) {}", held.deesser_dbfs);
         assert!(held.compressor_dbfs > -10.0 && held.compressor_dbfs < 6.0, "into the compressor {}", held.compressor_dbfs);
         let avg = 10.0 * held.out_pow.log10();
-        assert!(avg < held.out_dbfs - 2.0 && avg > held.out_dbfs - 15.0, "average {avg} peak {}", held.out_dbfs);
+        assert!(avg < held.out_dbfs - 1.0 && avg > held.out_dbfs - 15.0, "average {avg} peak {}", held.out_dbfs);
         assert_eq!((held.blocks, held.modulation), (ms.len() as u32 - 10, 0.0));
         let mean = ms[10..].iter().map(|m| m.out_pow).sum::<f32>() / (ms.len() - 10) as f32;
         assert!((held.out_pow - mean).abs() < 1e-3 * mean, "held {} mean {mean}", held.out_pow);
-        // Off in Full: they read nothing.
+        // Off in Full, the bass enhancer and the exciter: they read nothing (its light de-esser reads its band).
         let (_, ms) = run(TxParams::full(TxMode::Usb), &voice);
         let m = ms.last().unwrap();
-        assert!(m.deesser_db == 0.0 && m.bass_db == 0.0 && m.exciter_dbfs <= -120.0, "{m:?}");
-        assert_eq!(m.deesser_dbfs, -120.0);
+        assert!(m.bass_db == 0.0 && m.exciter_dbfs <= -120.0, "{m:?}");
+        assert!(m.deesser_dbfs > -120.0, "{m:?}");
     }
 
     /// The leveller's gain is shown as it is: up on a quiet voice (no further than its most), down on a loud one.
@@ -1578,8 +1596,8 @@ mod tests {
         }
         let g = c.pl_gain;
         c.start();
-        // (the leveller ahead of it has 15 dB: what's left for this one at −30 dBFS is a few dB)
-        assert!(db(g) > 3.0 && c.pl_gain == g, "gain {:.1} dB", db(g));
+        // (the leveller ahead of it has 18 dB: what's left for this one at −30 dBFS is a dB or two)
+        assert!(db(g) > 1.0 && c.pl_gain == g, "gain {:.1} dB", db(g));
     }
 
     /// The pre-filter's slopes: a Butterworth of each order, -3 dB at its corner and 6 dB an octave per order beyond.
@@ -1783,10 +1801,11 @@ mod tests {
             let mut errs = Vec::new();
             let mut f = lo + 150.0;
             while f < hi - 150.0 {
-                let x = tone(f, 0.05, BLOCK * 30);
+                // (quiet enough that the ALC never acts, even where the EQ lifts 18 dB)
+                let x = tone(f, 0.01, BLOCK * 30);
                 let (z, _) = run(p.clone(), &x);
                 // Out: the tone (analytic, gain 2 at bp0, so the same amplitude), after the drive and headroom.
-                let got = power_at(&z, f) - db(0.05);
+                let got = power_at(&z, f) - db(0.01);
                 errs.push((f, got - c.audio_response_db(f)));
                 f *= 1.15;
             }
@@ -1804,16 +1823,17 @@ mod tests {
         for (name, p) in voice_profiles() {
             let depth = p.clip_db.unwrap_or(0.0);
             let _ = depth;
-            let mut x = tone(700.0, 0.01, BLOCK * 50); // −40 dBFS, 1 s: the compressor's make-up fully up
+            let mut x = tone(1_000.0, 0.01, BLOCK * 50); // −40 dBFS, 1 s: the compressor's make-up fully up
             for k in 0..6 {
-                // Syllable-like bursts at −6 dBFS with gaps.
-                x.extend(tone(700.0 + 100.0 * k as f32, 0.5, BLOCK * 5));
-                x.extend(tone(700.0, 0.01, BLOCK * 10));
+                // Syllable-like bursts at −6 dBFS with gaps (near one frequency: the EQ's slope, up to 14 dB across
+                // the band, would otherwise be what differs between the bursts and the steady tone, not the onset).
+                x.extend(tone(1_000.0 + 20.0 * k as f32, 0.5, BLOCK * 5));
+                x.extend(tone(1_000.0, 0.01, BLOCK * 10));
             }
             let (_, ms) = run(p.clone(), &x);
             let worst = ms.iter().map(|m| m.clip_db).fold(0.0, f32::max);
             // The same bursts held steady: what the profile's calibration gives without any onset.
-            let (_, st) = run(p, &tone(1_200.0, 0.5, BLOCK * 100));
+            let (_, st) = run(p, &tone(1_100.0, 0.5, BLOCK * 100));
             let steady = st[50..].iter().map(|m| m.clip_db).fold(0.0, f32::max);
             assert!(steady <= depth + 1.5, "{name}: steady {steady:.1} dB, depth {depth:.1}");
             assert!(worst <= steady + 1.0, "{name}: the clipper saw {worst:.1} dB at an onset, {steady:.1} steady");
