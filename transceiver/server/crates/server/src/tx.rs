@@ -1608,14 +1608,18 @@ async fn run_inner(
                 // guards in the engine); a voice mode's PTT to the page, whose microphone and PTT rules it is.
                 let Some(b) = bound.as_ref() else { continue };
                 match k {
+                    // (each edge keyed also to this page, for its sidetone: the page's own keying plays one)
                     crate::ctldev::DevKey::Cw { down, at_ms } => {
                         if !down || (spec.cw && b.can_transmit) {
                             let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down, client_ms: at_ms });
+                            let delay_ms = sidetone_delay(at_ms, app.ctldevs.now_ms());
+                            ws.send(msg(0, S::CtlSidetone(pb::CtlSidetone { down, delay_ms }))).await?;
                         }
                     }
                     crate::ctldev::DevKey::Ptt { on, toggle } if spec.cw => {
                         if !toggle && (!on || b.can_transmit) {
                             let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down: on, client_ms: app.ctldevs.now_ms() });
+                            ws.send(msg(0, S::CtlSidetone(pb::CtlSidetone { down: on, delay_ms: 0.0 }))).await?;
                         }
                     }
                     crate::ctldev::DevKey::Ptt { on, .. } => ws.send(msg(0, S::CtlPtt(pb::CtlPtt { on }))).await?,
@@ -1752,8 +1756,21 @@ async fn run_inner(
     }
 }
 
+
+/// How far ahead of now a controller's keyed edge is, for the page's sidetone (ms, never behind).
+fn sidetone_delay(at_ms: f64, now_ms: f64) -> f32 {
+    (at_ms - now_ms).clamp(0.0, 1000.0) as f32
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_controllers_edge_sounds_when_it_keys_never_before_now() {
+        assert_eq!(super::sidetone_delay(1060.0, 1000.0), 60.0);
+        assert_eq!(super::sidetone_delay(990.0, 1000.0), 0.0);
+        assert_eq!(super::sidetone_delay(1e9, 0.0), 1000.0);
+    }
+
     #[test]
     fn idle_the_amplifiers_readings_are_no_change_its_state_is() {
         use super::{pb, same_when_idle};

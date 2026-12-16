@@ -600,6 +600,8 @@ function TransmitPanelInner() {
       onSweep: swr.receivedState,
       // (the footswitch of a controller on the server computer, in a voice mode: as a control's PTT here)
       onCtlPtt: (on) => ctltargets.button({ t: 'ptt' }, on, 'server:foot'),
+      // (the paddle of a controller on the server computer, keyed there: its sidetone here, as the page's own paddle's)
+      onCtlSidetone: (down, delayMs) => toneFn.current(down, performance.now() + delayMs),
       onStatus: (s, req) => {
         datatx.setEncoders(s.encoders);
         // (the restore's reply: from here on, what the server reports is what's kept)
@@ -1031,12 +1033,19 @@ function TransmitPanelInner() {
   // The paddle keyer: its edges carry their own times (an element's both at its start), the sidetone scheduled to
   // match. The latest edge function through a ref, so the keyer (made once) sees current settings.
   const edgeFn = useRef<(down: boolean, at: number) => void>(() => {});
-  edgeFn.current = (down: boolean, at: number) => {
+  // The sidetone alone (an edge keyed by the server, from a controller on its computer).
+  const toneFn = useRef<(down: boolean, at: number) => void>(() => {});
+  toneFn.current = (down: boolean, at: number) => {
     const t = tx.current;
     if (!t) return;
     t.tone.pitch = rx?.params?.cwPitchHz || 600;
     t.tone.volume = sidetoneDb <= -60 ? 0 : 10 ** (sidetoneDb / 20);
     t.tone.keyAt(down, at);
+  };
+  edgeFn.current = (down: boolean, at: number) => {
+    const t = tx.current;
+    if (!t) return;
+    toneFn.current(down, at);
     t.sock.send({ case: 'cwKey', value: { down, clientMs: at } } as never);
     t.sock.send({ case: 'txRenew', value: {} } as never);
   };
