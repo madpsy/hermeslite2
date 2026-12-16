@@ -463,6 +463,7 @@ describe('every setting is remembered', () => {
     'Recordings.tsx:idle': 'prefs:recIdleS',
     'Spots.tsx:scope': 'prefs:spotScope',
     'Transmit.tsx:flash': 'runtime: a tune’s end shown on the ATU button, for a few seconds',
+    'VoiceMatch.tsx:wait': 'runtime: the voice measurement this page started, until its result is set',
     'Transmit.tsx:codec': 'prefs:micCodec',
     'Transmit.tsx:keyerSet': 'module:keyer',
     'Transmit.tsx:lockOn': 'prefs:pttLock',

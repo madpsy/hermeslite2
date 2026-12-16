@@ -506,6 +506,9 @@ pub enum TxCmd {
     CwStop,
     /// Rehearse: the mic (or the test signal) through the chain without keying, for the monitor.
     Rehearse(bool),
+    /// "Match my voice": start measuring the microphone afresh (true; on the air or rehearsing, until it has its
+    /// speech) or stop (false). The result is in the status; the page sets it as the correction.
+    VoiceMatch(bool),
     /// Acknowledge a latched protection trip.
     Clear,
     /// A data transmission: a new one (queued until it's due), or a new waveform for the one with this id (queued:
@@ -690,6 +693,8 @@ pub struct TxStatus {
     /// The data transmission in hand (queued or on the air), or the last one, as it ended.
     pub data: Option<DataStatus>,
     pub rehearse: bool,
+    /// "Match my voice": measuring, how far, and the last result.
+    pub voice_match: dsp::tx::VoiceMatchState,
     /// An SWR sweep has the transmitter.
     pub sweep: bool,
 }
@@ -1036,7 +1041,7 @@ pub(crate) fn start(
 ) -> std::io::Result<(Tx, std::thread::JoinHandle<()>)> {
     let (ctx, crx) = crossbeam_channel::unbounded();
     let so2r = Arc::new(crate::so2r::Seat::default());
-    let status = Arc::new(Mutex::new(TxStatus { tx_lna_db: TX_LNA_DB, ..Default::default() }));
+    let status = Arc::new(Mutex::new(TxStatus { tx_lna_db: TX_LNA_DB, voice_match: dsp::tx::VoiceMatchState { need_s: dsp::voicematch::NEED_S, ..Default::default() }, ..Default::default() }));
     let notify = Arc::new(Notify::new());
     let monitor: Monitor = Arc::new(Mutex::new(None));
     let data_events: DataEvents = Arc::new(Mutex::new(Vec::new()));
@@ -1354,6 +1359,15 @@ impl State {
                     }
                     self.status.lock().rehearse = on;
                 }
+            }
+            TxCmd::VoiceMatch(on) => {
+                if on {
+                    self.chain.voice_match_start();
+                } else {
+                    self.chain.voice_match_cancel();
+                }
+                self.status.lock().voice_match = self.chain.voice_match();
+                self.notify.notify_waiters();
             }
             // (the key's first down on a new band starts the tune, and isn't sent: what's keyed while it runs isn't either)
             TxCmd::CwKey { down: true, .. } if self.spec.cw && self.atu_first(self.spec.freq_hz) => {
@@ -2348,6 +2362,7 @@ impl State {
                 *b = v;
             }
             out.clear();
+            self.chain.voice_match_mic(self.spec.test.is_none());
             let m = self.chain.process(&block, &mut out);
             if let Some(t) = self.keyed_at {
                 self.log.chain(t.elapsed().as_millis() as u64, &m);
@@ -2363,6 +2378,7 @@ impl State {
                     st.meters.merge(&m);
                 }
                 st.cfc_gains = self.chain.cfc_gains_db().map_or(vec![], |g| g.to_vec());
+                st.voice_match = self.chain.voice_match();
             }
             let mut mon = self.monitor.lock();
             if let Some(tx) = mon.as_ref() {
@@ -4646,6 +4662,66 @@ mod tests {
         }
         assert!(status().atu_busy && status().on_air.map(|o| o.freq_hz) == Some(14.1e6), "a tune once it's there: {:?}", status());
         f.tx.cmd.send(TxCmd::Atu(false)).unwrap();
+    }
+
+    /// "Match my voice" from the command to the status: started, it hears the microphone while rehearsing until it
+    /// has its speech (nothing sent to the radio), then the status holds the correction and a count of results;
+    /// cancelled, it stops; nothing starts it but the command.
+    #[test]
+    fn matching_the_voice_reports_in_the_status() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let status = || f.tx.status.lock().clone();
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            let t0 = Instant::now();
+            while !ok() {
+                assert!(t0.elapsed() < Duration::from_secs(10), "{what}: {:?}", status().voice_match);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let need = dsp::voicematch::NEED_S;
+        assert_eq!(status().voice_match, dsp::tx::VoiceMatchState { need_s: need, ..Default::default() });
+        let mut seed = 11u64;
+        let mut noise = move || -> Vec<f32> {
+            (0..BLOCK)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    ((seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.2
+                })
+                .collect()
+        };
+        let sent = f.dgrams.lock().len();
+        f.tx.cmd.send(TxCmd::Spec(TxSpec::default())).unwrap();
+        f.tx.cmd.send(TxCmd::Rehearse(true)).unwrap();
+        for _ in 0..100 {
+            f.tx.cmd.send(TxCmd::Audio(noise())).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!status().voice_match.running && status().voice_match.done == 0, "started by itself");
+        // Started: five seconds of audio, five of speech.
+        f.tx.cmd.send(TxCmd::VoiceMatch(true)).unwrap();
+        wait("started", &|| status().voice_match.running);
+        for _ in 0..250 {
+            f.tx.cmd.send(TxCmd::Audio(noise())).unwrap();
+        }
+        wait("five seconds", &|| status().voice_match.speech_s > 4.9);
+        // Cancelled, and started again: the count of results unchanged until one finishes.
+        f.tx.cmd.send(TxCmd::VoiceMatch(false)).unwrap();
+        wait("cancelled", &|| !status().voice_match.running);
+        assert!(status().voice_match.speech_s == 0.0 && status().voice_match.done == 0 && status().voice_match.gains.is_none());
+        f.tx.cmd.send(TxCmd::VoiceMatch(true)).unwrap();
+        for _ in 0..(need as usize * 50 + 100) {
+            f.tx.cmd.send(TxCmd::Audio(noise())).unwrap();
+        }
+        wait("finished", &|| status().voice_match.done == 1);
+        let vm = status().voice_match;
+        assert!(!vm.running && vm.gains.is_some_and(|g| g[9] == 0.0 && g[8] < g[3]), "{vm:?}");
+        f.tx.cmd.send(TxCmd::Rehearse(false)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.dgrams.lock().len(), sent, "rehearsing sent something to the radio");
+        // The result stays.
+        assert_eq!(status().voice_match, vm);
     }
 
     #[test]

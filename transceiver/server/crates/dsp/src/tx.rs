@@ -389,6 +389,9 @@ pub struct TxParams {
     pub eq_graphic: bool,
     /// The bands (parametric: up to ten, as set; graphic: the faders).
     pub eq: Vec<EqBand>,
+    /// The microphone's correction ("match my voice"): ten graphic faders at `eq::GRAPHIC_HZ` (dB), ahead of the
+    /// profile's EQ; empty: none. Voice modes only.
+    pub voice_eq: Vec<f32>,
     pub leveller: Leveller,
     pub compressor: Compressor,
     /// Envelope clip depth, dB (0: no clipping); None: the clipper off.
@@ -460,6 +463,7 @@ impl TxParams {
             eq_on: true,
             eq_graphic: false,
             eq: BROADCAST_EQ.to_vec(),
+            voice_eq: Vec::new(),
             // (18 dB: the EQ takes the voice's loudest part, 200–500 Hz, down 5–6 dB, which a quiet mic needs back)
             leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 1_000.0, freeze_dbfs: -50.0 },
             compressor: Compressor { on: true, threshold_dbfs: -12.0, ratio: 2.0, knee_db: 6.0, attack_ms: 10.0, release_ms: 250.0 },
@@ -798,6 +802,8 @@ pub struct TxChain {
     rot: Vec<(f32, f32, f32)>, // (a, x1, y1) per section
     rot_a: f32,
     pre: Vec<Biquad>,
+    /// The microphone's correction, then the profile's EQ.
+    veq: Vec<Biquad>,
     eq: Vec<Biquad>,
     dynamics: Dyn,
     /// The peak leveller: its envelope (the syllables' peaks, dBFS) and its gain (kept from one over to the next).
@@ -819,6 +825,25 @@ pub struct TxChain {
     /// Over ramps: samples into the over, and the end ramp's position (None: not ending).
     ramp_in: usize,
     ramp_out: Option<usize>,
+    /// "Match my voice": the measurement under way, the last one's result and how many have finished.
+    vm: Option<Box<crate::voicematch::Meter>>,
+    vm_result: Option<[f32; 10]>,
+    vm_done: u32,
+    /// What comes in is the microphone (not a test signal): only that is measured.
+    vm_mic: bool,
+}
+
+/// Where "match my voice" is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoiceMatchState {
+    pub running: bool,
+    /// Seconds of speech gathered, and wanted.
+    pub speech_s: f32,
+    pub need_s: f32,
+    /// The last finished measurement's correction (dB at `eq::GRAPHIC_HZ`), and how many have finished: a page
+    /// tells a new result from one it has seen by the count.
+    pub gains: Option<[f32; 10]>,
+    pub done: u32,
 }
 
 const BP0_TAPS: usize = 481;
@@ -853,6 +878,7 @@ impl TxChain {
             rot: Vec::new(),
             rot_a: 0.0,
             pre: Vec::new(),
+            veq: Vec::new(),
             eq: Vec::new(),
             dynamics: Dyn {
                 det_hp: Biquad::highpass(300.0, std::f32::consts::FRAC_1_SQRT_2),
@@ -882,6 +908,10 @@ impl TxChain {
             z: vec![Complex32::default(); BLOCK],
             ramp_in: 0,
             ramp_out: None,
+            vm: None,
+            vm_result: None,
+            vm_done: 0,
+            vm_mic: true,
             p: p.clone(),
         };
         c.configure(p);
@@ -924,13 +954,13 @@ impl TxChain {
             vec![]
         };
         // Same shape: keep the state (no click); otherwise rebuild.
-        if eq.len() != self.eq.len() {
-            self.eq = eq;
+        retune_all(&mut self.eq, eq);
+        let veq = if p.voice_eq.len() == crate::eq::GRAPHIC_HZ.len() && !p.mode.is_data() {
+            crate::eq::graphic(&p.voice_eq).iter().map(|b| b.biquad(RATE)).collect()
         } else {
-            for (c, n) in self.eq.iter_mut().zip(eq) {
-                c.retune(n);
-            }
-        }
+            vec![]
+        };
+        retune_all(&mut self.veq, veq);
         self.p = p;
     }
 
@@ -952,8 +982,36 @@ impl TxChain {
     pub fn start(&mut self) {
         let p = self.p.clone();
         let (env, gain) = (self.pl_env_db, self.pl_gain);
+        let vm = (self.vm.take(), self.vm_result, self.vm_done, self.vm_mic);
         *self = TxChain::new(p);
         (self.pl_env_db, self.pl_gain) = (env, gain);
+        (self.vm, self.vm_result, self.vm_done, self.vm_mic) = vm;
+    }
+
+    /// Start measuring the voice afresh ("match my voice"): the microphone's audio in voice modes, on the air or
+    /// rehearsing, until it has enough speech. Only when the operator asks.
+    pub fn voice_match_start(&mut self) {
+        self.vm = Some(Box::new(crate::voicematch::Meter::new()));
+        self.vm_result = None;
+    }
+
+    pub fn voice_match_cancel(&mut self) {
+        self.vm = None;
+    }
+
+    /// Whether what's coming in is the microphone: a test signal through the chain isn't anyone's voice.
+    pub fn voice_match_mic(&mut self, mic: bool) {
+        self.vm_mic = mic;
+    }
+
+    pub fn voice_match(&self) -> VoiceMatchState {
+        VoiceMatchState {
+            running: self.vm.is_some(),
+            speech_s: self.vm.as_ref().map_or(0.0, |m| m.speech_s()),
+            need_s: crate::voicematch::NEED_S,
+            gains: self.vm_result,
+            done: self.vm_done,
+        }
     }
 
     /// Begin the end of an over: the next RAMP samples fall to zero (feed silence through `delay()` first so
@@ -966,9 +1024,9 @@ impl TxChain {
         self.ramp_out.is_some_and(|r| r >= RAMP)
     }
 
-    /// The frequency response of the audio stages (pre-filter and EQ), dB, for the client's curve.
+    /// The frequency response of the audio stages (pre-filter, the voice's correction and EQ), dB, for the client's curve.
     pub fn audio_response_db(&self, f: f32) -> f32 {
-        self.pre.iter().chain(self.eq.iter()).map(|b| b.response_db(f)).sum()
+        self.pre.iter().chain(self.veq.iter()).chain(self.eq.iter()).map(|b| b.response_db(f)).sum()
     }
 
     /// One 20 ms block of mic audio (−1..1) to I/Q.
@@ -984,6 +1042,15 @@ impl TxChain {
         for (a, &x) in self.audio.iter_mut().zip(mic) {
             *a = self.dc.run(x) * mic_g;
             peak = peak.max(a.abs());
+        }
+        // 2a: "match my voice" hears the microphone as it comes, before anything shapes it.
+        if !data && self.vm_mic && let Some(vm) = self.vm.as_mut() {
+            vm.push(&self.audio);
+            if vm.done() {
+                self.vm_result = vm.gains_db();
+                self.vm_done += 1;
+                self.vm = None;
+            }
         }
         // 2b: the noise gate (not in data modes: the audio goes out as it comes).
         let gp = if data { crate::gate::GateParams { on: false, ..p.gate } } else { p.gate };
@@ -1004,6 +1071,9 @@ impl TxChain {
                     v = y;
                 }
                 for b in self.pre.iter_mut() {
+                    v = b.run(v);
+                }
+                for b in self.veq.iter_mut() {
                     v = b.run(v);
                 }
                 for b in self.eq.iter_mut() {
@@ -1788,7 +1858,9 @@ mod tests {
     /// band-passes and the phase rotator flat), for each voice profile.
     #[test]
     fn audio_response_follows_eq() {
-        for (name, mut p) in voice_profiles() {
+        let mut voice = TxParams::full(TxMode::Usb);
+        voice.voice_eq = vec![-6.0, -3.0, -4.0, -2.0, 0.0, 1.0, 4.0, 8.0, 10.0, 0.0];
+        for (name, mut p) in voice_profiles().into_iter().chain([("full, the voice corrected", voice)]) {
             p.expander.on = false;
             p.deesser.on = false;
             p.enhancer.bass_on = false;
@@ -1955,5 +2027,87 @@ mod tests {
         assert!(m.alc_db > -0.1, "ALC {:.2}", m.alc_db);
         let pk = z[z.len() / 2..].iter().map(|v| v.norm()).fold(0f32, f32::max);
         assert!(db(pk) > -2.0 && db(pk) < -1.0, "{:.2}", db(pk));
+    }
+
+    /// The microphone's correction: its ten faders ahead of the profile's EQ (in the curve shown too), kept through a
+    /// profile's settings; none in data modes, nor with anything but ten values.
+    #[test]
+    fn the_voice_correction_is_in_the_curve() {
+        let base = TxParams::full(TxMode::Usb);
+        let with = |p: &TxParams, v: Vec<f32>| TxParams { voice_eq: v, ..p.clone() };
+        let gains = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0];
+        let diff = |p: TxParams, f: f32| TxChain::new(p.clone()).audio_response_db(f) - TxChain::new(TxParams { voice_eq: vec![], ..p }).audio_response_db(f);
+        assert!((diff(with(&base, gains.clone()), 2_500.0) - 6.0).abs() < 0.2);
+        assert!(diff(with(&base, gains.clone()), 1_000.0).abs() < 0.5);
+        assert!((diff(with(&TxParams::essb(TxMode::Lsb), gains.clone()), 2_500.0) - 6.0).abs() < 0.2);
+        assert_eq!(diff(with(&TxParams::data(TxMode::DigU), gains.clone()), 2_500.0), 0.0);
+        assert_eq!(diff(with(&base, vec![6.0; 9]), 2_500.0), 0.0);
+        // None in any profile until set.
+        for (_, p) in voice_profiles() {
+            assert!(p.voice_eq.is_empty());
+        }
+        // Set and cleared on a running chain.
+        let mut c = TxChain::new(base.clone());
+        c.configure(with(&base, gains.clone()));
+        assert!((c.audio_response_db(2_500.0) - TxChain::new(base.clone()).audio_response_db(2_500.0) - 6.0).abs() < 0.2);
+        c.configure(base.clone());
+        assert_eq!(c.audio_response_db(2_500.0), TxChain::new(base).audio_response_db(2_500.0));
+    }
+
+    /// "Match my voice" in the chain: only when started, it hears the microphone (voice modes, not data) until it has
+    /// its speech, keeps on through the start of an over, and leaves its result and a count of results.
+    #[test]
+    fn matching_the_voice_in_the_chain() {
+        let mut seed = 7u64;
+        let mut noise = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    ((seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.2
+                })
+                .collect()
+        };
+        let feed = |c: &mut TxChain, x: &[f32]| {
+            let mut out = Vec::new();
+            for b in x.chunks_exact(BLOCK) {
+                out.clear();
+                c.process(b, &mut out);
+            }
+        };
+        let mut c = TxChain::new(TxParams::full(TxMode::Usb));
+        // Nothing until asked.
+        feed(&mut c, &noise(BLOCK * 100));
+        assert_eq!(c.voice_match(), VoiceMatchState { need_s: crate::voicematch::NEED_S, ..Default::default() });
+        c.voice_match_start();
+        feed(&mut c, &noise(BLOCK * 250));
+        let s = c.voice_match();
+        assert!(s.running && (s.speech_s - 5.0).abs() < 0.1 && s.gains.is_none() && s.done == 0, "{s:?}");
+        // An over's start keeps it; a data mode doesn't feed it, nor a test signal.
+        c.start();
+        c.configure(TxParams::data(TxMode::DigU));
+        feed(&mut c, &noise(BLOCK * 250));
+        assert!((c.voice_match().speech_s - s.speech_s).abs() < 0.1, "{:?}", c.voice_match());
+        c.configure(TxParams::full(TxMode::Usb));
+        c.voice_match_mic(false);
+        c.start();
+        feed(&mut c, &noise(BLOCK * 250));
+        assert!((c.voice_match().speech_s - s.speech_s).abs() < 0.1, "{:?}", c.voice_match());
+        c.voice_match_mic(true);
+        feed(&mut c, &noise(BLOCK * 900));
+        let s = c.voice_match();
+        assert!(!s.running && s.done == 1 && s.speech_s == 0.0, "{s:?}");
+        let g = s.gains.expect("a result");
+        // White noise is far brighter than speech: the top comes down; the bottom bands never go up.
+        assert!(g[0] <= 0.0 && g[1] <= 0.0 && g[9] == 0.0 && g[8] < g[3], "{g:?}");
+        // The result stays through an over's start; started again, it's dropped until the next; cancelled, it stops.
+        c.start();
+        assert_eq!(c.voice_match().gains, Some(g));
+        c.voice_match_start();
+        assert!(c.voice_match().running && c.voice_match().gains.is_none() && c.voice_match().done == 1);
+        feed(&mut c, &noise(BLOCK * 50));
+        c.voice_match_cancel();
+        feed(&mut c, &noise(BLOCK * 50));
+        let s = c.voice_match();
+        assert!(!s.running && s.speech_s == 0.0 && s.done == 1, "{s:?}");
     }
 }

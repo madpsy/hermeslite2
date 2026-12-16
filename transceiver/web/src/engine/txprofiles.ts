@@ -1,6 +1,7 @@
 // Named TX profiles: the audio chain and passband under a name, kept in this browser, exported and imported as a
 // file; one may be each mode family's own (put on when the transmitter changes to that family). The repeater's
-// CTCSS tone isn't a voice setting and stays out.
+// CTCSS tone isn't a voice setting and stays out, as does the microphone's correction ("match my voice": it belongs
+// to the microphone, not the sound chosen).
 import { fromJson, toJson, type JsonObject } from '@bufbuild/protobuf';
 import { TxAudioSchema, TxProfile, type TxAudio, type TxSettings } from '../wire/gen/control_pb';
 
@@ -34,6 +35,8 @@ export function capture(name: string, s: TxSettings | undefined): Named | null {
   if (!n || !s?.audio) return null;
   const audio = toJson(TxAudioSchema, s.audio) as JsonObject;
   delete audio.fmCtcssHz;
+  delete audio.voiceEqOn;
+  delete audio.voiceEq;
   return { name: n, lowHz: s.lowHz ?? 100, highHz: s.highHz ?? 2900, audio };
 }
 
@@ -41,6 +44,8 @@ export function capture(name: string, s: TxSettings | undefined): Named | null {
 export function recall(n: Named): Partial<TxSettings> {
   const audio: TxAudio = fromJson(TxAudioSchema, n.audio, { ignoreUnknownFields: true });
   audio.fmCtcssHz = undefined;
+  audio.voiceEqOn = undefined;
+  audio.voiceEq = [];
   return { profile: TxProfile.PROFILE_CUSTOM, lowHz: n.lowHz, highHz: n.highHz, audio };
 }
 

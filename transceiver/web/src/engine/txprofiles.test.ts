@@ -7,14 +7,15 @@ const settings = (gain: number) =>
   create(TxSettingsSchema, {
     lowHz: 200,
     highHz: 2800,
-    audio: create(TxAudioSchema, { micGainDb: gain, compressorOn: true, compressorRatio: 3, eqOn: true, eq: [{ freqHz: 300, gainDb: -3, q: 1 }] as never, fmCtcssHz: 88.5 }),
+    audio: create(TxAudioSchema, { micGainDb: gain, compressorOn: true, compressorRatio: 3, eqOn: true, eq: [{ freqHz: 300, gainDb: -3, q: 1 }] as never, fmCtcssHz: 88.5, voiceEqOn: true, voiceEq: [0, 0, 1, 2, 3, 4, 5, 6, 7, 0] }),
   });
 
 describe('tx profiles', () => {
-  it('captures and recalls the chain, without the CTCSS tone', () => {
+  it('captures and recalls the chain, without the CTCSS tone or the microphone’s correction', () => {
     const n = P.capture('  Rag   chew ', settings(6))!;
     expect(n.name).toBe('Rag chew');
     expect(n.audio.fmCtcssHz).toBeUndefined();
+    expect([n.audio.voiceEqOn, n.audio.voiceEq]).toEqual([undefined, undefined]);
     const s = P.recall(n);
     expect(s.profile).toBe(TxProfile.PROFILE_CUSTOM);
     expect([s.lowHz, s.highHz]).toEqual([200, 2800]);
@@ -22,6 +23,11 @@ describe('tx profiles', () => {
     expect(s.audio?.compressorRatio).toBe(3);
     expect(s.audio?.eq.length).toBe(1);
     expect(s.audio?.fmCtcssHz).toBeUndefined();
+    // (recalled: the correction in force left as it is)
+    expect([s.audio?.voiceEqOn, s.audio?.voiceEq]).toEqual([undefined, []]);
+    // A profile saved with one (from before it was left out): still not recalled.
+    const old = P.recall({ ...n, audio: { ...n.audio, voiceEqOn: true, voiceEq: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] } });
+    expect([old.audio?.voiceEqOn, old.audio?.voiceEq]).toEqual([undefined, []]);
     expect(P.capture('', settings(1))).toBeNull();
   });
   it('keeps one per name, and the families’ choices follow deletes', () => {

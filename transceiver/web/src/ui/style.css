@@ -397,6 +397,21 @@ label.btn { display: inline-flex; align-items: center; justify-content: center; 
 .txa-wide > fieldset { flex: 1 1 400px; }
 .txaudio .txa-wide > fieldset.txeq { flex: 3 1 460px; max-width: none; }
 .txaudio .txa-wide > fieldset.txpass { flex: 3 1 460px; max-width: none; }
+/* "Match my voice", under the EQ: a row of controls, then the correction as ten small bars about a centre line. */
+.vmatch { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line-1); }
+.vmatch-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 400 12px/18px var(--sans); color: var(--text-2); }
+.vmatch-name { font-weight: 500; color: var(--text-1); }
+.vmatch-read { font: 500 12px/16px var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.vmatch-prog { position: relative; width: 90px; height: 6px; background: var(--bg-0); border: 1px solid var(--line-1); border-radius: 2px; overflow: hidden; }
+.vmatch-prog > span { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+.vmatch-bars { display: flex; gap: 3px; max-width: 360px; }
+.vmatch-bar { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px; cursor: help; }
+.vmatch-col { position: relative; width: 100%; height: 28px; background: var(--bg-0); border-radius: 2px; }
+.vmatch-col::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--line-2); }
+.vmatch-col > span { position: absolute; left: 20%; right: 20%; }
+.vmatch-col > .up { background: var(--accent); }
+.vmatch-col > .down { background: var(--warn); }
+.vmatch-hz { font: 400 9px/10px var(--mono); color: var(--text-3); }
 .pbg { display: flex; flex-direction: column; gap: 6px; min-width: 0; width: 100%; }
 .pbg-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pbg-read { font: 500 12px/16px var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }

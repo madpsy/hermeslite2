@@ -710,9 +710,9 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
     let profile = s.profile.and_then(|p| pb::TxProfile::try_from(p).ok()).unwrap_or(pb::TxProfile::ProfileCustom);
     let p = &mut spec.params;
     // The modulation's settings (AM's carrier; FM's deviation, emphasis and tone) aren't the voice profile's:
-    // they stay across a profile change, as do the CFC's curve and the noise gate (the operator's own, the room's;
-    // data modes bypass both).
-    let keep = (p.am_carrier, p.fm_deviation_hz, p.fm_preemphasis, p.fm_ctcss_hz, std::mem::take(&mut p.cfc), p.gate);
+    // they stay across a profile change, as do the CFC's curve, the noise gate and the voice's correction (the
+    // operator's own, the room's, the microphone's; data modes bypass them).
+    let keep = (p.am_carrier, p.fm_deviation_hz, p.fm_preemphasis, p.fm_ctcss_hz, std::mem::take(&mut p.cfc), p.gate, std::mem::take(&mut p.voice_eq));
     match profile {
         pb::TxProfile::ProfileFull => *p = TxParams::full(mode),
         pb::TxProfile::ProfileDx => *p = TxParams::dx(mode),
@@ -730,7 +730,7 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
             p.mode = mode;
         }
     }
-    (p.am_carrier, p.fm_deviation_hz, p.fm_preemphasis, p.fm_ctcss_hz, p.cfc, p.gate) = keep;
+    (p.am_carrier, p.fm_deviation_hz, p.fm_preemphasis, p.fm_ctcss_hz, p.cfc, p.gate, p.voice_eq) = keep;
     if let Some(f) = s.freq_mhz {
         spec.freq_hz = (f as f64 / 1000.0).clamp(0.0, 38.4e6);
     }
@@ -799,6 +799,13 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
         }
         if !a.eq.is_empty() {
             p.eq = crate::eq::from_pb(&a.eq, p.eq_graphic);
+        }
+        match a.voice_eq_on {
+            Some(false) => p.voice_eq.clear(),
+            Some(true) if a.voice_eq.len() == dsp::eq::GRAPHIC_HZ.len() => {
+                p.voice_eq = a.voice_eq.iter().map(|&v| fin(v, 0.0).clamp(-dsp::voicematch::MAX_DB, dsp::voicematch::MAX_DB)).collect();
+            }
+            _ => {}
         }
         let l = &mut p.leveller;
         a.leveller_on.map(|v| l.on = v);
@@ -911,6 +918,8 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
             eq_on: Some(p.eq_on),
             eq_graphic: Some(p.eq_graphic),
             eq,
+            voice_eq_on: Some(!p.voice_eq.is_empty()),
+            voice_eq: p.voice_eq.clone(),
             leveller_on: Some(p.leveller.on),
             leveller_max_gain_db: Some(p.leveller.max_gain_db),
             leveller_decay_ms: Some(p.leveller.decay_ms),
@@ -1018,6 +1027,7 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         cw_pending: t.cw_pending,
         monitor,
         rehearse: t.rehearse,
+        voice_match: Some(voice_match_pb(&t.voice_match)),
         settings: Some(settings_pb(spec)),
         filter_oc: t.filter_oc as u32,
         rx_oc: t.rx_oc as u32,
@@ -1066,9 +1076,14 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
     })
 }
 
-/// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal, a data transmission.
+fn voice_match_pb(v: &dsp::tx::VoiceMatchState) -> pb::VoiceMatchState {
+    pb::VoiceMatchState { running: v.running, speech_s: v.speech_s, need_s: v.need_s, gains: v.gains.map_or(vec![], |g| g.to_vec()), done: v.done }
+}
+
+/// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal, a data transmission (and
+/// a voice measurement: the page that started it is gone).
 fn stop_all(engine: &Engine) {
-    for c in [TxCmd::SweepStop, TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
+    for c in [TxCmd::SweepStop, TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }, TxCmd::VoiceMatch(false)] {
         let _ = engine.tx.cmd.send(c);
     }
 }
@@ -1511,6 +1526,14 @@ async fn run_inner(
                             let _ = b.engine.tx.cmd.send(TxCmd::Clear);
                         }
                     }
+                    Some(C::TxVoiceMatch(m)) => {
+                        let Some(b) = bound.as_ref() else {
+                            ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
+                            continue;
+                        };
+                        let _ = b.engine.tx.cmd.send(TxCmd::VoiceMatch(m.start));
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                    }
                     Some(C::DataTx(m)) => {
                         let Some(b) = bound.as_ref() else {
                             ws.send(msg(req, S::DataTxState(pb::DataTxState { id: m.id, state: pb::data_tx_state::State::Refused as i32, reason: "take a radio first".into(), ..Default::default() }))).await?;
@@ -1920,6 +1943,48 @@ mod tests {
         // Only the fields given change.
         apply(&mut spec, &pb::TxSettings { audio: Some(pb::TxAudio { gate_on: Some(false), ..Default::default() }), ..Default::default() });
         assert_eq!(spec.params.gate, dsp::gate::GateParams { on: false, ..want });
+    }
+
+    #[test]
+    fn the_voice_correction_is_set_echoed_clamped_and_stays_across_profiles() {
+        let mut spec = TxSpec::default();
+        let set = |on: Option<bool>, v: Vec<f32>| pb::TxSettings { audio: Some(pb::TxAudio { voice_eq_on: on, voice_eq: v, ..Default::default() }), ..Default::default() };
+        // None to begin with, and echoed as none.
+        let a = settings_pb(&spec).audio.unwrap();
+        assert_eq!((a.voice_eq_on, a.voice_eq.len()), (Some(false), 0));
+        // Ten values: set, each within ±12 dB (NaN: 0).
+        let v = vec![-20.0, -3.0, 0.0, 1.0, 2.0, 3.0, 6.0, 20.0, f32::NAN, 0.0];
+        apply(&mut spec, &set(Some(true), v));
+        let want = vec![-12.0, -3.0, 0.0, 1.0, 2.0, 3.0, 6.0, 12.0, 0.0, 0.0];
+        assert_eq!(spec.params.voice_eq, want);
+        let a = settings_pb(&spec).audio.unwrap();
+        assert_eq!((a.voice_eq_on, a.voice_eq.clone()), (Some(true), want.clone()));
+        // Any other count, or nothing said: unchanged.
+        apply(&mut spec, &set(Some(true), vec![1.0; 9]));
+        apply(&mut spec, &set(None, vec![1.0; 10]));
+        apply(&mut spec, &pb::TxSettings { audio: Some(pb::TxAudio { mic_gain_db: Some(3.0), ..Default::default() }), ..Default::default() });
+        assert_eq!(spec.params.voice_eq, want);
+        // A profile change, into a data mode and back: kept (it's the microphone's).
+        for prof in [pb::TxProfile::ProfileDx, pb::TxProfile::ProfileEssb, pb::TxProfile::ProfileData, pb::TxProfile::ProfileFull] {
+            apply(&mut spec, &pb::TxSettings { profile: Some(prof as i32), ..Default::default() });
+            assert_eq!(spec.params.voice_eq, want, "{prof:?}");
+        }
+        apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxDigu as i32), ..Default::default() });
+        apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxUsb as i32), ..Default::default() });
+        assert_eq!(spec.params.voice_eq, want);
+        // Cleared.
+        apply(&mut spec, &set(Some(false), vec![]));
+        assert!(spec.params.voice_eq.is_empty());
+        assert_eq!(settings_pb(&spec).audio.unwrap().voice_eq_on, Some(false));
+    }
+
+    #[test]
+    fn the_voice_match_state_goes_to_the_page_as_it_is() {
+        let none = super::voice_match_pb(&dsp::tx::VoiceMatchState { running: true, speech_s: 7.5, need_s: 20.0, gains: None, done: 2 });
+        assert_eq!(none, pb::VoiceMatchState { running: true, speech_s: 7.5, need_s: 20.0, gains: vec![], done: 2 });
+        let g = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0];
+        let done = super::voice_match_pb(&dsp::tx::VoiceMatchState { running: false, speech_s: 0.0, need_s: 20.0, gains: Some(g), done: 3 });
+        assert_eq!((done.gains, done.done, done.running), (g.to_vec(), 3, false));
     }
 
     #[test]

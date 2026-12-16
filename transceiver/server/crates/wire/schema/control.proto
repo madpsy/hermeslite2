@@ -97,6 +97,8 @@ message ClientMessage {
     // What a device of the server's shows (an RC-28's LEDs, a TM-2's display, a MIDI controller's LEDs and meters),
     // from the page applying it.
     CtlOut ctl_out = 145;
+    // "Match my voice" (/ws/tx): start measuring the microphone, or stop. Its progress and result: TxStatus.voice_match.
+    TxVoiceMatch tx_voice_match = 146;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -1389,6 +1391,11 @@ message TxAudio {
   optional float post_gain_db = 47;
   optional uint32 prefilter_hp_order = 48; // the pre-filter's slopes: Butterworth order 1..8 (6 to 48 dB/octave); absent: unchanged
   optional uint32 prefilter_lp_order = 49;
+  // The microphone's correction ("match my voice"): ten graphic faders (dB, ±12) at the graphic EQ's centres, ahead
+  // of the profile's EQ and kept through a profile change. voice_eq_on absent: unchanged; false: none; true: these
+  // ten (any other count leaves it as it was). Echoed back as it is.
+  optional bool voice_eq_on = 50;
+  repeated float voice_eq = 51;
 }
 
 // The continuous-frequency compressor: each frequency raised by `precomp_db` plus its point's compression (linear
@@ -1458,6 +1465,18 @@ message Ptt {
 
 message TxRenew {}
 message TxClear {}
+// "Match my voice": start measuring the microphone afresh (the operator talking, on the air or rehearsing, until it
+// has enough speech), or stop. Never started but by the operator.
+message TxVoiceMatch { bool start = 1; }
+// Where it is: measuring, the seconds of speech it has and wants, and the last finished result (the correction, dB
+// at the graphic EQ's ten centres) with a count of results, which a page compares to tell a new one from one seen.
+message VoiceMatchState {
+  bool running = 1;
+  float speech_s = 2;
+  float need_s = 3;
+  repeated float gains = 4;              // empty: none yet
+  uint32 done = 5;
+}
 
 message TxStatus {
   bool can_transmit = 1;                 // a radio is bound and may transmit
@@ -1532,6 +1551,7 @@ message TxStatus {
   bool atu_failed = 62;                // the last tune failed (no match, a fault, given up)
   float atu_swr = 63;                   // the SWR the last tune ended at (0: none read; 100 or more: infinite)
   AmpStatus amp = 64;                   // a linear amplifier with a link, if one is set
+  VoiceMatchState voice_match = 65;      // "match my voice"
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.

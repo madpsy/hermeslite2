@@ -51,6 +51,7 @@ import { GainMeter } from './GainMeter';
 import { TalkBar } from './TalkBar';
 import { ValueBar } from './ValueBar';
 import { EqEditor } from './EqEditor';
+import { VoiceMatch } from './VoiceMatch';
 import type { SpecSource } from './spectra';
 import * as TK from '../engine/txkept';
 import * as DB from '../engine/driveband';
@@ -2304,6 +2305,17 @@ function TransmitPanelInner() {
               passband={[settings?.lowHz ?? 50, settings?.highHz ?? 3000]}
               sources={txSources}
               onChange={(c) => sendAudio({ eqOn: c.on, eqGraphic: c.graphic, eq: c.bands ? (toWire(c.bands) as TxAudio['eq']) : [] })}
+            />
+            {/* (the microphone's correction isn't the profile's: setting it leaves the profile as it is) */}
+            <VoiceMatch
+              vm={st?.voiceMatch}
+              eq={audio.voiceEqOn ? audio.voiceEq : []}
+              hearing={!!st && (keyed || st.rehearse)}
+              blocked={!connected ? 'Transmit is offline: the transmit connection is down' : fam === 'data' || cw ? 'Voice modes only: switch to SSB, AM or FM' : undefined}
+              onStart={() => tx.current?.sock.send({ case: 'txVoiceMatch', value: { start: true } } as never)}
+              onCancel={() => tx.current?.sock.send({ case: 'txVoiceMatch', value: { start: false } } as never)}
+              onApply={(g) => send({ audio: { eq: [], voiceEqOn: true, voiceEq: g } as never })}
+              onClear={() => send({ audio: { eq: [], voiceEqOn: false } as never })}
             />
           </fieldset>
           <fieldset data-stage="scope" className="txa-scope">
