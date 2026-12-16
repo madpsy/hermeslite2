@@ -250,20 +250,23 @@ covered.
 
 ## Programs: CAT and TCI
 
-Programs on the server's machine control the radio through a browser: the one with **CAT** on in the status bar (the
+Programs control the radio through a browser, on the server's computer or another on the network (the ports listen on
+every interface): the one with **CAT** on in the status bar (the
 latest turned on serves). Its VFOs, mode and transmitter are theirs to change, with the browser's microphone (or a
 virtual audio cable) as the transmit audio.
 
-- **CAT:** rigctld (Hamlib "NET rigctl", `localhost:4532`) for WSJT-X, fldigi and loggers, and the Kenwood TS-2000
-  dialect (`localhost:4533`). The ports listen only while a browser serves CAT: with CAT off in every browser they
+- **CAT:** rigctld (Hamlib "NET rigctl", port 4532) for WSJT-X, fldigi and loggers, and the Kenwood TS-2000
+  dialect (port 4533). The ports listen only while a browser serves CAT: with CAT off in every browser they
   close and the programs on them are disconnected. A page reloading keeps them open for 10 s.
-- **TCI** (`ws://localhost:40001`): CAT with the receiver's audio, and the program's own audio when it transmits, for
+- **TCI** (`ws://SERVER:40001`): CAT with the receiver's audio, and the program's own audio when it transmits, for
   JTDX, MSHV, SDC, CW Skimmer and loggers. Also I/Q at 48, 96, 192 or 384 kHz round the DDS, from a receiver of the
   program's own on the serving browser's radio: it shares a DDC when within one's span, or takes one; the DDC cells
   in the status bar show TCI's in violet. The **TCI** button switches the port on or off for every browser (off
   disconnects the programs); signed-in operators only.
 
-`--cat`, `--cat-kenwood` and `--tci` set the addresses, or `off`.
+`--cat`, `--cat-kenwood` and `--tci` set the addresses, or `off`: none has a sign-in, so on a network that isn't
+yours keep them to the server's computer (`--cat 127.0.0.1:4532 --cat-kenwood 127.0.0.1:4533 --tci 127.0.0.1:40001`).
+HPSDR (`--hpsdr`, port 1024) is the same.
 
 ## Build
 

@@ -2,11 +2,11 @@
 //! slices (each a receiver, at the rate it asks) and the transmitter (its I/Q, as it sends it).
 //!
 //! One radio at a time, on the server's port (`--hpsdr`, 1024 as programs expect): a session holding a radio
-//! switches it on for that radio, and while it serves one, another radio can't have it. It follows that radio's
-//! serving browser as CAT and TCI do: the slices come from its radio, and the program may transmit only while a
-//! browser serves a radio that transmits (a human with the stop button). The program's transmissions go through
-//! the engine's own rules (see `engine::TxCmd::ExtKey`): the operator stops them, nothing automatic takes the
-//! transmitter from them, and they never take it from anyone.
+//! switches it on for that radio, and while it serves one, another radio can't have it. It uses the radio while a
+//! page holds it (any page of the session: nothing to switch on in one, CAT or other): the slices come from it, and
+//! the program may transmit only while a page is open on a radio that transmits (a human with the stop button).
+//! The program's transmissions go through the engine's own rules (see `engine::TxCmd::ExtKey`): the operator stops
+//! them, nothing automatic takes the transmitter from them, and they never take it from anyone.
 
 pub mod p1;
 pub mod session;
@@ -197,7 +197,7 @@ async fn run(h: Arc<Hpsdr>, addr: SocketAddr, links: Arc<Links>, station: Arc<st
     }
 }
 
-/// The session and what it drives: the engine of the radio's serving browser, a receiver a slice.
+/// The session and what it drives: the radio's engine (while a page holds it), a receiver a slice.
 struct Serve {
     session: Session,
     engine: Option<Arc<engine::Engine>>,
@@ -240,8 +240,8 @@ impl Serve {
     }
 
     async fn tick(&mut self, link: &crate::links::Link, station: &station::Station, sock: &UdpSocket) {
-        // The radio's serving browser's engine: a new one (or none) takes the slices with it.
-        let e = link.hub.engine();
+        // The radio, while a page holds it: a new one (or none) takes the slices with it.
+        let e = link.hub.radio_engine();
         let same = match (&e, &self.engine) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,

@@ -116,16 +116,18 @@ struct Args {
     /// The CAT (rigctld) port for digital-mode programs, fldigi and loggers, served by the operator's browser (it
     /// listens while a browser serves CAT: the CAT button); "off" for none. The first radio's: each radio has its own,
     /// this plus 10 for the second, 20 for the third (kept per radio), and so for the Kenwood and TCI ports.
-    /// It has no sign-in: keep it on localhost unless the network is yours.
-    #[arg(long, default_value = "127.0.0.1:4532")]
+    /// It listens on the network (programs on other computers too); it has no sign-in: 127.0.0.1:4532 keeps it to this
+    /// computer, for a network that isn't yours.
+    #[arg(long, default_value = "0.0.0.0:4532")]
     cat: String,
     /// The same in the Kenwood TS-2000 dialect (with the ZZ extensions), for loggers; "off" for none.
-    #[arg(long, default_value = "127.0.0.1:4533")]
+    #[arg(long, default_value = "0.0.0.0:4533")]
     cat_kenwood: String,
     /// The TCI (ExpertSDR3) WebSocket port: CAT with the receiver's audio and the program's own TX audio, for
-    /// programs that speak it; "off" for none (the pages then can't switch it on). No sign-in either (web pages are
-    /// refused). Switched on and off from the pages (the TCI button).
-    #[arg(long, default_value = "127.0.0.1:40001")]
+    /// programs that speak it; "off" for none (the pages then can't switch it on). On the network too, with no sign-in
+    /// either (web pages are refused): 127.0.0.1:40001 keeps it to this computer. Switched on and off from the pages
+    /// (the TCI button).
+    #[arg(long, default_value = "0.0.0.0:40001")]
     tci: String,
     /// The HPSDR (openHPSDR Protocol 1) port, where programs that drive an HL2 find a radio here (one radio at a
     /// time, switched on from its pages: the HPSDR button); "off" for none. Programs find radios by broadcast, so it

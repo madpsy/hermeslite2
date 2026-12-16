@@ -274,6 +274,12 @@ impl CatHub {
         self.engines.lock().get(&client).filter(|e| !e.is_stopped()).cloned()
     }
 
+    /// The radio while any page holds it (the one serving CAT's first): what HPSDR programs use, which need a page
+    /// open on the radio and nothing else of the pages.
+    pub fn radio_engine(&self) -> Option<Arc<engine::Engine>> {
+        self.engine().or_else(|| self.engines.lock().values().find(|e| !e.is_stopped()).cloned())
+    }
+
     /// The browser's session ended.
     pub fn gone(&self, client: u64) {
         self.engines.lock().remove(&client);

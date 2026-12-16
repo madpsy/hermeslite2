@@ -210,8 +210,8 @@ function TciSwitch() {
     ? held
       ? 'TCI: the server was started without it (--tci off).'
       : 'TCI: take a radio first (each radio has its own TCI port).'
-    : `TCI ${t.on ? 'on' : 'off'}: ${t.address}${lit ? ` (${programs})` : ''}${fault ? `: ${t.error}` : ''}.${lit ? connectedNote(t.clients) : ''} ${cat ? radioNote(cat.slot) : ''} Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. They act through the browser serving this radio's CAT${
-        catOn ? (cat?.serving ? ' (this one)' : '') : ': turn CAT on in one'
+    : `TCI ${t.on ? 'on' : 'off'}: ${t.address}${lit ? ` (${programs})` : ''}${fault ? `: ${t.error}` : ''}.${lit ? connectedNote(t.clients) : ''} ${cat ? radioNote(cat.slot) : ''} Programs that speak TCI (JTDX, MSHV, SDC, CW Skimmer, loggers) connect to it for CAT, the receiver's audio and I/Q, and transmit with their own audio. Programs reach the radio through your page with CAT on (CAT chooses which page they use${
+        catOn ? (cat?.serving ? ': this one)' : ')') : '): turn CAT on in a page of this radio'
       }. ${t.on ? 'Turning it off disconnects them.' : 'For every browser on this radio.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
   return (
     <button
@@ -247,11 +247,11 @@ function HpsdrSwitch() {
   const program = h.program
     ? ` A program at ${h.program} has ${h.slices === 1 ? '1 slice' : `${h.slices} slices`} at ${h.rate / 1000} kHz (each a receiver with its share of a DDC: rose in the DDC strip).`
     : ' No program is connected.';
-  const tx = h.on
-    ? h.canTransmit
-      ? ' It may transmit: your PTT (or tune, or the key) stops its transmission; CAT, TCI and VOX wait for it to end.'
-      : ' It may not transmit now: that needs a browser serving this radio (CAT on) and a radio that transmits.'
-    : '';
+  const tx = !h.on
+    ? ''
+    : h.canTransmit
+      ? ' It may transmit while a page of this radio is open: your PTT, Tune or key stops it; CAT, TCI and VOX wait until it ends.'
+      : ' It can’t transmit: this radio receives only.';
   const title = !h.available
     ? 'HPSDR: the server was started without it (--hpsdr off).'
     : busy
@@ -287,13 +287,13 @@ function CatSwitch() {
   const who = !ports
     ? ''
     : cat!.serving
-      ? ` This browser serves them${cat!.programs ? ` (${cat!.programs === 1 ? '1 program' : `${cat!.programs} programs`} connected)` : ''}.`
+      ? ` This page is the one programs go through (CAT, TCI and HPSDR)${cat!.programs ? `; ${cat!.programs === 1 ? '1 program' : `${cat!.programs} programs`} on CAT now` : ''}.`
       : cat!.served
-        ? ' Another browser of this session serves them now: turning CAT on here takes them over.'
+        ? ' Another page of this session is the one programs go through now: turning CAT on here makes it this one.'
         : '';
   const title = !ports
-    ? `CAT ${on ? 'on' : 'off'}: ${cat ? 'the server was started without CAT ports (--cat off).' : 'take a radio first: each radio has its own CAT ports, served by a browser holding it.'}`
-    : `CAT ${on ? 'on' : 'off'}: ${where}. ${radioNote(ports.slot)}${who}${connectedNote(ports.clients)} Programs such as digital-mode software, fldigi and loggers connect to them to tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). The ports listen only while a browser serves them: off in every browser on this radio, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`;
+    ? `CAT ${on ? 'on' : 'off'}: ${cat ? 'the server was started without CAT ports (--cat off).' : 'take a radio first: each radio has its own CAT ports.'}`
+    : `CAT ${on ? 'on' : 'off'}: ${where}. ${radioNote(ports.slot)}${who}${connectedNote(ports.clients)} Programs such as digital-mode software, fldigi and loggers connect to them to tune this browser's VFOs, change its mode and key its transmitter (with the microphone as the audio: a virtual audio cable). CAT on also makes this page the one TCI and HPSDR programs go through. The ports listen only while a page has CAT on: off in every page on this radio, they close and the programs on them are disconnected (a page reloading keeps them open for 10 s).`;
   return (
     <button
       className={`btn catbtn ${on ? 'on' : ''} ${ports && ports.programs > 0 ? 'linked' : ''}`}

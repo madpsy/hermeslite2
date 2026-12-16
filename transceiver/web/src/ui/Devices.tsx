@@ -234,7 +234,7 @@ function Panel() {
       )}
       {err && <p className="devs-note warn-text">{err}</p>}
       <p className="devs-note">
-        A receiver played on the server computer’s device is heard there, at its level and pan here, and not here; the microphone can be one of its devices too (no browser permission needed: VOX, the meter and the monitor work as with this browser’s). For a digital-mode program: the receivers to a virtual audio cable (BlackHole, VB-CABLE), the microphone from the cable the program plays into, and CAT (rigctld, localhost:4532). Programs that speak TCI (localhost:40001) need neither: their audio goes over TCI.
+        A receiver played on the server computer’s device is heard there, at its level and pan here, and not here; the microphone can be one of its devices too (no browser permission needed: VOX, the meter and the monitor work as with this browser’s). For a digital-mode program: the receivers to a virtual audio cable (BlackHole, VB-CABLE), the microphone from the cable the program plays into, and CAT (rigctld, the server’s port 4532). Programs that speak TCI (port 40001) need neither: their audio goes over TCI.
       </p>
     </div>
   );
