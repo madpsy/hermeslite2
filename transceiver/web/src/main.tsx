@@ -57,6 +57,8 @@ function popoutPage(key: string): void {
   const host = document.getElementById('root')!;
   host.id = 'popout';
   if (key.startsWith('p-')) noPhoneStyles();
+  // (the windows opened from a click in this one are brought forward by it, in its own code: engine/windows.ts)
+  (window as Window & { hl2trxFocus?: (w: Window) => void }).hl2trxFocus = (w: Window) => w.focus();
   // (its opener: the main window; or another of its windows, opened from a click there (the main window's then
   // that one's opener); or, shown inside it (pop-ups blocked), the page it's framed in)
   type Host = Window & { hl2trxPopout?: (key: string, w: Window) => boolean };

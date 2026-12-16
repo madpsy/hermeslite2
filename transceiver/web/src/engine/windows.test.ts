@@ -132,6 +132,14 @@ describe('windows of our own', () => {
     // Its page finds the main window through the decoder's, and is drawn by it.
     expect(attach('ftrun', fromDec[0]!)).toBe(true);
     expect(W.useWindows.getState().els.ftrun).toBe(fromDec[0]!.el);
+    // Brought forward by its opener's own helper (the browser lets only the opener raise it).
+    const raised: unknown[] = [];
+    Object.assign(fromDec[0]!, { opener: dec });
+    dec.hl2trxFocus = (w: unknown) => raised.push(w);
+    main.navigator = { userActivation: { isActive: false } };
+    expect(W.open('ftrun', { size })).toBe(true);
+    expect(raised).toEqual([fromDec[0]]);
+    expect(fromDec).toHaveLength(1);
     // A click in the main window: it opens there.
     main.navigator = { userActivation: { isActive: true } };
     refuse = false;

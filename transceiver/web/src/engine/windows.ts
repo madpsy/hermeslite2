@@ -165,8 +165,37 @@ export function focus(id: string): boolean {
   const p = open_.get(id);
   if (!p || p.win.closed) return false;
   if (p.frame) p.frame.raise();
-  else p.win.focus();
+  else bringForward(p.win);
   return true;
+}
+
+type Focuser = Window & { hl2trxFocus?: (w: Window) => void };
+
+/** A window of ours to the front. The browser lets a window raise another only if it opened it (or was just clicked),
+ * judged by whose code asks: so its opener's own helper asks (the main window's, or a decoder window's for a window
+ * opened from a click there); its opener gone, the window clicked asks. */
+function bringForward(w: Window): void {
+  const helper = (x: Window | null | undefined) => {
+    try {
+      return x && !x.closed ? (x as Focuser).hl2trxFocus : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let opener: Window | null = null;
+  try {
+    opener = w.opener as Window | null;
+  } catch {
+    /* (gone) */
+  }
+  const f = helper(opener) ?? helper(clickedIn());
+  if (f) f(w);
+  else w.focus();
+}
+
+/** This window's helper for that (in its own code: the browser goes by whose code asks). */
+export function offerFocus(w: Window): void {
+  (w as Focuser).hl2trxFocus = (x: Window) => x.focus();
 }
 
 /** A window's page going takes what was held in it along (a key or a button whose release will never come): let go
@@ -298,6 +327,7 @@ export function start(): () => void {
   unloading = false;
   const w = window as unknown as { hl2trxPopout?: typeof attach };
   w.hl2trxPopout = attach;
+  offerFocus(window);
   const going = () => {
     unloading = true;
     for (const p of open_.values()) if (p.frame) p.frame.remove();
