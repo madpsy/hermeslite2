@@ -6,6 +6,7 @@ import { PeakHold, markLabel, markStep } from './peakhold';
 import { Wheel } from './tuning';
 import { palette } from './palette';
 import { Waterfall } from './waterfall';
+import * as W3 from './wf3d';
 import { forget, sizeOf } from './elsize';
 import type { Segment } from './bandplan';
 import { notchAt, type NotchItem } from './notches';
@@ -307,10 +308,14 @@ export class Panadapter {
   /** The window the canvases are in: its frames draw them (a pane in a window of its own keeps drawing while the
    * main window is hidden), at its pixel ratio. */
   private win: Window = window;
+  /** The pointer's x as a frequency's (on the 3D view, the x its frequency has on the scale; null beside it), and where
+   * it is on its canvas. */
   private cursorX: number | null = null;
+  private cursorPx: number | null = null;
   /** The canvas the pointer is on, its y there, and whether it's a finger. */
   private cursorOn: { el: HTMLElement; y: number; touch: boolean } | null = null;
-  private drag: { x: number; center: number } | null = null;
+  /** A drag: where it began, and Hz per pixel there over the scale's (on the 3D view, wider the farther back). */
+  private drag: { x: number; center: number; k: number } | null = null;
   /** Fingers (or pointers) down, by id: their x now. Two make a pinch. */
   private pointers = new Map<number, number>();
   private pinch: { geom: Geometry; ids: [number, number]; xs: [number, number] } | null = null;
@@ -444,6 +449,7 @@ export class Panadapter {
     // just above black, ~40 dB of colour above it, so weak signals show.
     this.autoSpec = ease(this.autoSpec, floor - 16, Math.max(floor + 50, peak + 13));
     this.autoWf = ease(this.autoWf, floor - 3, floor + 40);
+    this.floor += a * (floor - this.floor);
   }
   private seen = false;
   /** Whether each waterfall row came while transmitting (newest at keyHead): the overlay marks key-down spans. */
@@ -458,6 +464,12 @@ export class Panadapter {
   /** Time marks down the waterfall's right edge. */
   timeMarks = true;
   private holdUntil = 0;
+  /** The waterfall: the heat map, the 3D view or both; the 3D view's depth (s) and height (%). */
+  wfView: W3.WfView = '2d';
+  depthS = W3.DEFAULT_DEPTH_S;
+  height = W3.DEFAULT_HEIGHT;
+  /** The noise floor (dB, eased as the levels are): the 3D view's ground. */
+  private floor = -130;
 
   /** The levels in use: auto's or the user's. */
   specRange(): Range {
@@ -465,6 +477,23 @@ export class Panadapter {
   }
   wfRange(): Range {
     return this.wfLevels.auto ? this.autoWf : { lo: this.wfLevels.lo, hi: this.wfLevels.hi };
+  }
+
+  /** The x (CSS px) whose frequency a pointer is on: on the 3D view through its perspective (null beside it), elsewhere
+   * where it is. */
+  private fx(e: MouseEvent): number | null {
+    if (e.target !== this.wfCanvas || this.wfView === '2d') return e.offsetX;
+    const w = this.width;
+    const u = W3.unitAt(e.offsetX, e.offsetY, w, sizeOf(this.wfCanvas).h, this.wfView);
+    return u === null ? null : u * w;
+  }
+
+  /** Hz per pixel where a pointer is, over the scale's: on the 3D view's surface, more the farther back (a drag there
+   * keeps the frequency under the pointer). */
+  private dragScale(e: MouseEvent): number {
+    if (e.target !== this.wfCanvas || this.wfView === '2d') return 1;
+    const { surf } = W3.wfSplit(this.wfView, sizeOf(this.wfCanvas).h);
+    return e.offsetY < surf ? 1 / W3.depthScale(W3.unproject(0.5, e.offsetY / surf).depth) : 1;
   }
 
   private hzAt(xCss: number): number {
@@ -494,7 +523,8 @@ export class Panadapter {
   }
 
   private dbl = (e: MouseEvent) => {
-    const n = this.notchUnder(e.offsetX);
+    const x = this.fx(e);
+    const n = x === null ? null : this.notchUnder(x);
     if (n) {
       e.preventDefault();
       this.onNotchRemove(n.id, n.index);
@@ -502,16 +532,18 @@ export class Panadapter {
   };
 
   private context = (e: MouseEvent) => {
-    const hz = this.hzAt(e.offsetX);
+    const x = this.fx(e);
+    if (x === null) return;
+    const hz = this.hzAt(x);
     const sel = this.selectedAt(hz);
     if (!sel) return;
     e.preventDefault();
-    if (!this.notchUnder(e.offsetX)) this.onNotchAdd(sel.id, hz);
+    if (!this.notchUnder(x)) this.onNotchAdd(sel.id, hz);
   };
 
   private wheel = (e: WheelEvent) => {
     e.preventDefault();
-    const x = e.offsetX;
+    const x = this.fx(e) ?? e.offsetX;
     // Over a notch: its width (a step per wheel notch, or per 50 px of a trackpad's scroll).
     const n = this.notchUnder(x);
     if (n) {
@@ -576,29 +608,32 @@ export class Panadapter {
     }
     if (this.pointers.size > 2 || this.pinch) return;
     // Shift-press in the selected passband: a notch there (not a grab of the passband, which the press would be).
-    if (e.shiftKey && this.pointers.size === 1) {
-      const hz = this.hzAt(e.offsetX);
+    const x = this.fx(e);
+    if (e.shiftKey && this.pointers.size === 1 && x !== null) {
+      const hz = this.hzAt(x);
       const sel = this.selectedAt(hz);
       if (sel) {
         this.pointers.delete(e.pointerId);
-        if (!this.notchUnder(e.offsetX)) this.onNotchAdd(sel.id, hz);
+        if (!this.notchUnder(x)) this.onNotchAdd(sel.id, hz);
         return;
       }
     }
     const [f0, hzpp] = this.disp();
-    const g = this.overview ? null : grabAt(e.offsetX, f0, hzpp, this.rxs, this.tx, e.pointerType === 'touch' ? 14 : 6, this.txEdges);
+    const g = this.overview || x === null ? null : grabAt(x, f0, hzpp, this.rxs, this.tx, e.pointerType === 'touch' ? 14 : 6, this.txEdges);
     if (g) {
       this.grab = g;
       this.grabDown = { x: e.clientX, y: e.clientY };
       this.downAt = null;
       return;
     }
-    this.drag = { x: e.clientX, center: this.geom.center };
+    this.drag = { x: e.clientX, center: this.geom.center, k: this.dragScale(e) };
     this.downAt = { x: e.clientX, y: e.clientY };
   };
 
   private move = (e: PointerEvent) => {
-    this.cursorX = e.offsetX;
+    const x = this.fx(e);
+    this.cursorX = x;
+    this.cursorPx = e.offsetX;
     this.cursorOn = { el: e.target as HTMLElement, y: e.offsetY, touch: e.pointerType === 'touch' };
     this.dirty = true;
     if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, e.offsetX);
@@ -610,7 +645,8 @@ export class Panadapter {
       return;
     }
     if (this.grab) {
-      const hz = this.hzAt(e.offsetX);
+      if (x === null) return;
+      const hz = this.hzAt(x);
       const g = this.grab;
       // (Nothing moves until the pointer has, 4 px: a tap is a tap, for a notch's double-tap that removes it, and a
       // touch's jitter doesn't retune.)
@@ -621,7 +657,7 @@ export class Panadapter {
     }
     if (!this.drag && this.pointers.size === 0 && !this.overview) {
       const [f0, hzpp] = this.disp();
-      const g = grabAt(e.offsetX, f0, hzpp, this.rxs, this.tx, 6, this.txEdges);
+      const g = x === null ? null : grabAt(x, f0, hzpp, this.rxs, this.tx, 6, this.txEdges);
       const call = e.target === this.wfCanvas && hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
       // (a spot's label: a click tunes to it, said by the hand and the tooltip)
       const spot = this.spotUnder();
@@ -630,7 +666,7 @@ export class Panadapter {
     }
     if (this.drag) {
       const hzpp = this.geom.span / this.width;
-      this.setGeometry({ center: this.drag.center - (e.clientX - this.drag.x) * hzpp, span: this.geom.span });
+      this.setGeometry({ center: this.drag.center - (e.clientX - this.drag.x) * hzpp * this.drag.k, span: this.geom.span });
     }
   };
 
@@ -655,14 +691,16 @@ export class Panadapter {
       return;
     }
     if (this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) < 4 && this.drag) {
-      // A click: put the view back where the press found it; then on another receiver, select it, else tune.
+      // A click: put the view back where the press found it; then on another receiver, select it, else tune (beside
+      // the 3D view's surface: nothing).
       this.setGeometry({ center: this.drag.center, span: this.geom.span });
       const [f0, hzpp] = this.disp();
+      const x = this.fx(e);
       // (its tag: that receiver, the selected one's included: a click on a label isn't a frequency)
       const tag = e.target === this.traceCanvas ? tagAt(this.tags, e.offsetX, e.offsetY) : null;
-      const other = tag ?? rxHitAt(e.offsetX, f0, hzpp, this.rxs, e.pointerType === 'touch' ? 10 : 4);
+      const other = tag ?? (x === null ? null : rxHitAt(x, f0, hzpp, this.rxs, e.pointerType === 'touch' ? 10 : 4));
       if (other !== null) this.onSelect(other);
-      else this.onClick(this.hzAt(e.offsetX));
+      else if (x !== null) this.onClick(this.hzAt(x));
     }
     this.drag = null;
     this.downAt = null;
@@ -670,6 +708,7 @@ export class Panadapter {
 
   private leave = () => {
     this.cursorX = null;
+    this.cursorPx = null;
     this.cursorOn = null;
     this.dirty = true;
   };
@@ -678,7 +717,8 @@ export class Panadapter {
     const [f0, hzpp] = this.disp();
     const w = this.width;
     const { lo, hi } = this.wfRange();
-    this.wf.draw(f0, hzpp, w, [lo, hi], this.colors.nodata, this.rbw);
+    const surface = this.wfView === '2d' ? null : { view: this.wfView, depthS: this.depthS, ridge: W3.ridgeOf(this.height), ground: this.floor + W3.GROUND_DB };
+    this.wf.draw(f0, hzpp, w, [lo, hi], this.colors.nodata, this.rbw, surface);
     this.drawTrace(f0, hzpp, w);
     this.drawScale(f0, hzpp, w);
     this.drawOverlay(f0, hzpp, w);
@@ -698,7 +738,7 @@ export class Panadapter {
     const tip = this.tip;
     if (!tip) return;
     const c = this.cursorOn;
-    const hide = this.cursorX === null || !c || !!this.pinch;
+    const hide = this.cursorX === null || this.cursorPx === null || !c || !!this.pinch;
     if (tip.hidden !== hide) tip.hidden = hide;
     if (hide) return;
     const hz = this.hzAt(this.cursorX!);
@@ -707,7 +747,7 @@ export class Panadapter {
     if (tip.textContent !== text) tip.textContent = text;
     const box = tip.offsetParent as HTMLElement | null;
     if (!box) return;
-    const [x, y] = tipPlace(c!.el.offsetLeft + this.cursorX!, c!.el.offsetTop + c!.y, tip.offsetWidth, tip.offsetHeight, box.clientWidth, box.clientHeight, c!.touch);
+    const [x, y] = tipPlace(c!.el.offsetLeft + this.cursorPx!, c!.el.offsetTop + c!.y, tip.offsetWidth, tip.offsetHeight, box.clientWidth, box.clientHeight, c!.touch);
     tip.style.transform = `translate(${x}px, ${y}px)`;
   }
 
@@ -1036,12 +1076,32 @@ export class Panadapter {
     }
   }
 
-  /** Over the waterfall: the receivers' and the transmitter's passbands, so the bandwidths read there too. */
+  /** Over the waterfall: the receivers' and the transmitter's passbands, so the bandwidths read there too (on the 3D
+   * view, along its surface; on the heat map below it in 2D+3D, from the seam down). */
   private drawOverlay(f0: number, hzpp: number, w: number): void {
     const c = this.ovCanvas;
     if (!c) return;
     const ctx = (this.ov ??= c.getContext('2d')!);
-    const [, h] = this.fit(c, ctx);
+    const [, all] = this.fit(c, ctx);
+    const { surf, heat: h } = W3.wfSplit(this.wfView, all);
+    if (surf > 0) this.surfaceMarks(ctx, f0, hzpp, w, surf);
+    this.ftPlaced = [];
+    if (h <= 0) return;
+    ctx.save();
+    if (surf > 0) {
+      ctx.fillStyle = css('--line-1');
+      ctx.fillRect(0, surf, w, 1);
+      ctx.translate(0, surf);
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.clip();
+    }
+    this.drawHeatMarks(ctx, f0, hzpp, w, h);
+    ctx.restore();
+    if (surf > 0) for (const p of this.ftPlaced) p.y += surf;
+  }
+
+  private drawHeatMarks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, h: number): void {
     for (const r of this.rxs) this.passband(ctx, r, f0, hzpp, w, h, false);
     // Key-down spans (the receiver heard the transmitter then): a bar down the left edge, lines at key-on and -off.
     ctx.fillStyle = css('--tx');
@@ -1077,6 +1137,119 @@ export class Panadapter {
     }
   }
   private ov: CanvasRenderingContext2D | null = null;
+
+  /** On the 3D view (`h` high): the receivers' and the transmitter's passbands along the surface, each line at the
+   * ground and at a full ridge's crest (a signal inside the passband is drawn between them); over the surface, not
+   * behind its ridges, so a dial isn't hidden by the signal it's on. The time marks down the right edge, key-down spans
+   * down the left. */
+  private surfaceMarks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, h: number): void {
+    const ridge = W3.ridgeOf(this.height);
+    const unit = (hz: number) => ((hz - f0) / hzpp + 0.5) / w;
+    const at = (u: number, d: number): [number, number] => {
+      const p = W3.project(u, d);
+      return [p.x * w, p.y * h];
+    };
+    const line = (u: number, col: string, alpha: number, dash: number[]) => {
+      if (!(u >= 0 && u <= 1)) return;
+      ctx.beginPath();
+      for (const lift of [0, 1]) {
+        const e = W3.edgeLine(u, lift, ridge);
+        ctx.moveTo(e.x0 * w, e.y0 * h);
+        ctx.lineTo(e.x1 * w, e.y1 * h);
+      }
+      ctx.setLineDash(dash);
+      // (a dark halo under it: readable over bright ridges)
+      ctx.globalAlpha = alpha * 0.6;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#000';
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = col;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+    const ground = (u0: number, u1: number, col: string, alpha: number) => {
+      const a = Math.max(0, u0);
+      const b = Math.min(1, u1);
+      if (b <= a) return;
+      ctx.beginPath();
+      ctx.moveTo(...at(a, 0));
+      ctx.lineTo(...at(b, 0));
+      ctx.lineTo(...at(b, 1));
+      ctx.lineTo(...at(a, 1));
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.globalAlpha = alpha;
+      ctx.fill();
+    };
+    for (const r of this.rxs) {
+      const u0 = unit(r.lo);
+      const u1 = unit(r.hi);
+      if (u1 < 0 || u0 > 1) continue;
+      const col = r.selected ? this.colors.accent : css('--text-2');
+      ground(u0, u1, col, r.selected ? 0.1 : 0.05);
+      for (const u of [u0, u1]) line(u, col, r.selected ? 0.8 : 0.5, EDGE_DASH);
+      line(unit(r.freq), col, r.selected ? 0.9 : 0.5, r.zero ? [2, 4] : []);
+    }
+    const t = this.tx;
+    if (t) {
+      const col = t.keyed ? css('--tx') : t.refused ? css('--warn') : css('--text-2');
+      for (const hz of [t.lo, t.hi]) line(unit(hz), col, t.keyed ? 0.9 : 0.45, [4, 4]);
+    }
+    ctx.globalAlpha = 1;
+    // When each line came (ms since the epoch, newest first) and its depth.
+    const span = this.depthS * 1000;
+    const when = (age: number) => this.timeRows[(this.keyHead - age + KEY_ROWS) % KEY_ROWS]!;
+    const now = when(0);
+    const rows = Math.min(KEY_ROWS - 1, this.wf.filled);
+    if (!now || rows < 2) return;
+    let last = 1;
+    while (last < rows - 1 && when(last + 1) && now - when(last + 1) <= span) last++;
+    const depth = (age: number) => (now - when(age)) / span;
+    // Key-down spans: a bar along the left edge.
+    ctx.strokeStyle = css('--tx');
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = 0.9;
+    let run = -1;
+    for (let age = 0; age <= last + 1; age++) {
+      const k = age <= last && this.keyRows[(this.keyHead - age + KEY_ROWS) % KEY_ROWS] === 1;
+      if (k && run < 0) run = age;
+      if (!k && run >= 0) {
+        ctx.beginPath();
+        ctx.moveTo(...at(0, depth(run)));
+        ctx.lineTo(...at(0, depth(age - 1)));
+        ctx.stroke();
+        run = -1;
+      }
+    }
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 1;
+    if (!this.timeMarks) return;
+    const every = W3.surfaceMarkStep(this.depthS);
+    const ms = every * 1000;
+    ctx.font = `500 10px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textBaseline = 'bottom';
+    ctx.textAlign = 'right';
+    for (let age = 1; age <= last; age++) {
+      const newer = when(age - 1);
+      const t0 = when(age);
+      if (Math.floor(newer / ms) === Math.floor(t0 / ms)) continue;
+      const [x, y] = at(1, depth(age));
+      const label = markLabel(Math.floor(newer / ms) * ms, every);
+      const tw = ctx.measureText(label).width;
+      ctx.globalAlpha = 0.65;
+      ctx.fillStyle = css('--bg-0') || '#000';
+      ctx.fillRect(x - tw - 14, y - 12, tw + 8, 12);
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = css('--text-2') || '#aaa';
+      ctx.fillRect(x - 6, y, 8, 1);
+      ctx.fillText(label, x - 10, y);
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+  }
 
   /** FT calls: each slot's decodes labelled at the top of the slot's rows, at their frequencies, in up to three rows
    * (the weakest left out where they'd overlap); a CQ green, a call to this station red. */

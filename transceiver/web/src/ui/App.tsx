@@ -29,6 +29,7 @@ import { SwrSweepWindow } from './SwrSweep';
 import { TxHistoryWindow } from './TxLog';
 import * as ctlctl from './ctlctl';
 import type { PeakMode } from '../engine/peakhold';
+import * as W3 from '../engine/wf3d';
 import * as cwtext from '../engine/cwtext';
 import * as zb from './zbctl';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -324,6 +325,9 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     if (pan.peak.mode !== display.peak) pan.peak.clear();
     pan.peak.mode = display.peak;
     pan.timeMarks = display.times;
+    pan.wfView = display.show === 'spectrum' ? '2d' : display.wfView;
+    pan.depthS = display.wfDepth;
+    pan.height = display.wfHeight;
     pan.invalidate();
   }, [display, spec.key]);
   const peakClear = () => {
@@ -376,7 +380,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
         )}
         {many && !overview && <span>{paneLabel(plan, geom)}</span>}
         {!overview && !popped && <PaneDecode view={geom} />}
-        <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views and levels" onClick={() => setMenu(!menu)}>
+        <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views (spectrum, waterfall: 2D or 3D) and levels" onClick={() => setMenu(!menu)}>
           ◧
         </button>
         {!overview && !popped && windows.available() && (
@@ -470,6 +474,28 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
                   Auto
                 </button>
               </legend>
+              <div className="pane-row">
+                <span className="st-l">View</span>
+                <span className="seg" role="radiogroup" aria-label="Waterfall view">
+                  {(
+                    [
+                      ['2d', '2D', 'A heat map: the classic waterfall'],
+                      ['3d', '3D', 'A perspective surface: recent lines receding into the distance'],
+                      ['both', '2D+3D', 'Both: the 3D view above the heat map, the newest lines meeting in the middle'],
+                    ] as [W3.WfView, string, string][]
+                  ).map(([v, n, t]) => (
+                    <button key={v} role="radio" aria-checked={display.wfView === v} className={display.wfView === v ? 'on' : ''} title={t} onClick={() => setDisplay({ wfView: v })}>
+                      {n}
+                    </button>
+                  ))}
+                </span>
+              </div>
+              {display.wfView !== '2d' && (
+                <>
+                  <Num label="Depth" value={display.wfDepth} min={W3.MIN_DEPTH_S} max={W3.MAX_DEPTH_S} step={1} unit="s" title="The 3D view's history, front to back" onChange={(v) => setDisplay({ wfDepth: v })} />
+                  <Num label="Height" value={display.wfHeight} min={W3.MIN_HEIGHT} max={W3.MAX_HEIGHT} step={5} unit="%" title="The 3D view's ridges: how tall a strong signal stands" onChange={(v) => setDisplay({ wfHeight: v })} />
+                </>
+              )}
               <Num label="Floor" value={display.wf.lo} min={-180} max={-40} step={1} unit="dB" disabled={display.wf.auto} title="The level shown black" onChange={(v) => setDisplay({ wf: { ...display.wf, lo: Math.min(v, display.wf.hi - 5) } })} />
               <Num label="Ceiling" value={display.wf.hi} min={-150} max={0} step={1} unit="dB" disabled={display.wf.auto} title="The level shown white" onChange={(v) => setDisplay({ wf: { ...display.wf, hi: Math.max(v, display.wf.lo + 5) } })} />
               <div className="pane-row">

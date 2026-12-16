@@ -50,7 +50,7 @@ describe('panes', () => {
 
   it('keeps each pane display, cleaning what was saved', () => {
     let l = panes.addPane(panes.defaultLayout(), { center: 7.1e6, span: 220e3 }, '40')!;
-    l = panes.setPaneDisplay(l, 2, { show: 'waterfall', split: 2, spec: { auto: false, lo: -150, hi: -50 }, wf: { auto: false, lo: -120, hi: -118 }, peak: 'decay', times: false });
+    l = panes.setPaneDisplay(l, 2, { show: 'waterfall', split: 2, spec: { auto: false, lo: -150, hi: -50 }, wf: { auto: false, lo: -120, hi: -118 }, peak: 'decay', times: false, wfView: '3d', wfDepth: 99, wfHeight: 150 });
     const d = l.panes[1]!.display!;
     expect(d.show).toBe('waterfall');
     expect(d.split).toBe(0.85);
@@ -65,6 +65,18 @@ describe('panes', () => {
     const old = panes.cleanDisplay({ show: 'spectrum' });
     expect([old.peak, old.times]).toEqual(['off', true]);
     expect(panes.cleanDisplay({ peak: 'sometimes' }).peak).toBe('off');
+    // The 3D view: kept, its depth held to 30 s; saved before it, 2D with the defaults; anything odd, the default.
+    expect([d.wfView, d.wfDepth, d.wfHeight]).toEqual(['3d', 30, 150]);
+    expect([old.wfView, old.wfDepth, old.wfHeight]).toEqual(['2d', 10, 100]);
+    expect(panes.cleanDisplay({ wfView: 'both' }).wfView).toBe('both');
+    expect(panes.cleanDisplay({ wfView: '4d', wfDepth: Number.NaN, wfHeight: '120' }).wfView).toBe('2d');
+    expect(panes.cleanDisplay({ wfDepth: Number.NaN }).wfDepth).toBe(10);
+    expect(panes.cleanDisplay({ wfHeight: '120' }).wfHeight).toBe(100);
+    expect([panes.cleanDisplay({ wfDepth: 0.2 }).wfDepth, panes.cleanDisplay({ wfDepth: 7.4 }).wfDepth]).toEqual([1, 7]);
+    expect([panes.cleanDisplay({ wfHeight: 1 }).wfHeight, panes.cleanDisplay({ wfHeight: 900 }).wfHeight]).toEqual([25, 200]);
+    // (a pane saved with no display at all: the default, 2D)
+    expect(panes.cleanLayout({ panes: [{ key: 1, center: 7e6, span: 2e5 }], focus: 1 })!.panes[0]!.display).toBeUndefined();
+    expect(panes.DEFAULT_DISPLAY.wfView).toBe('2d');
   });
 });
 

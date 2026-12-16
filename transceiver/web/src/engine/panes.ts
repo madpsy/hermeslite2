@@ -3,6 +3,7 @@
 
 import type { Geometry, Levels } from './panadapter';
 import type { PeakMode } from './peakhold';
+import * as W3 from './wf3d';
 
 export type Show = 'both' | 'spectrum' | 'waterfall';
 
@@ -16,6 +17,11 @@ export interface Display {
   peak: PeakMode;
   /** Time marks down the waterfall. */
   times: boolean;
+  /** The waterfall as a heat map (2D), a perspective surface of recent lines (3D), or both; the 3D view's depth (s of
+   * history, front to back) and height (% of its tallest ridge). */
+  wfView: W3.WfView;
+  wfDepth: number;
+  wfHeight: number;
 }
 
 export const DEFAULT_DISPLAY: Display = {
@@ -25,6 +31,9 @@ export const DEFAULT_DISPLAY: Display = {
   wf: { auto: true, lo: -130, hi: -90 },
   peak: 'off',
   times: true,
+  wfView: '2d',
+  wfDepth: W3.DEFAULT_DEPTH_S,
+  wfHeight: W3.DEFAULT_HEIGHT,
 };
 
 export interface PaneSpec {
@@ -62,7 +71,9 @@ const levels = (v: unknown, d: Levels): Levels => {
   return { auto: x.auto !== false, lo: Math.max(-200, x.lo), hi: Math.min(20, x.hi) };
 };
 
-/** A display from what was saved: anything odd takes the default. */
+const within = (v: unknown, lo: number, hi: number, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(hi, Math.max(lo, v))) : d);
+
+/** A display from what was saved: anything odd takes the default (one saved before the 3D view: 2D). */
 export function cleanDisplay(v: unknown): Display {
   const x = v as Partial<Display> | undefined;
   if (!x) return DEFAULT_DISPLAY;
@@ -73,6 +84,9 @@ export function cleanDisplay(v: unknown): Display {
     wf: levels(x.wf, DEFAULT_DISPLAY.wf),
     peak: x.peak === 'hold' || x.peak === 'decay' ? x.peak : 'off',
     times: x.times !== false,
+    wfView: x.wfView === '3d' || x.wfView === 'both' ? x.wfView : '2d',
+    wfDepth: within(x.wfDepth, W3.MIN_DEPTH_S, W3.MAX_DEPTH_S, W3.DEFAULT_DEPTH_S),
+    wfHeight: within(x.wfHeight, W3.MIN_HEIGHT, W3.MAX_HEIGHT, W3.DEFAULT_HEIGHT),
   };
 }
 

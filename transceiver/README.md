@@ -6,7 +6,9 @@ in.
 
 - **See the band:** the whole 0–38 MHz from the radio's full-band snapshots, and any number of panes (up to ten), each
   zoomed on a band from a DDC, with its spectrum, waterfall or both, automatic or manual levels, the band plan along
-  the scale and where the radio may transmit.
+  the scale and where the radio may transmit. Each pane's ◧ menu (a receiver's own window too) chooses its views and,
+  for the waterfall, 2D (a heat map), 3D (a perspective surface of the last seconds of lines receding into the
+  distance, its depth 1–30 s and height set there; click it to tune, as on the heat map) or 2D+3D.
 - **Listen:** receivers in USB, LSB, CW, AM, synchronous AM and FM, many at once, each with its passband shown and
   dragged on the spectrum, its own EQ (parametric or graphic) and AGC, and a mixer (level, pan, mute, solo). Monitoring
   layouts recall a set of panes, their receivers and the mix.
