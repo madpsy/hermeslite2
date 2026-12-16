@@ -120,7 +120,9 @@ export function open(id: string, def: WinDef): boolean {
   const step = 80 + 28 * (open_.size % 8);
   const { x, y, w, h } = fitToScreen({ x: g?.x ?? def.near?.x ?? window.screenX + step, y: g?.y ?? def.near?.y ?? window.screenY + step, w: g?.w ?? def.size.w, h: g?.h ?? def.size.h }, screenNow());
   const url = `${location.pathname}?popout=${id}`;
-  const popup = window.open(url, `hl2trx-${id}`, `popup=yes,width=${w},height=${h},left=${x},top=${y}`);
+  // (asked from a click in another of our windows, a decoder's: the browser lets only the window clicked open one,
+  // so that one opens it; the main window draws into it all the same)
+  const popup = clickedIn().open(url, `hl2trx-${id}`, `popup=yes,width=${w},height=${h},left=${x},top=${y}`);
   // (pop-ups blocked: inside the page instead, so it opens all the same)
   const frame = popup ? undefined : (makeInPage(id, url, { w, h }) ?? undefined);
   const win = popup ?? frame?.win;
@@ -128,6 +130,21 @@ export function open(id: string, def: WinDef): boolean {
   open_.set(id, { win, frame, at: '', gone: false, timer: window.setInterval(() => watch(id), 1000), def });
   setEl(id, null);
   return true;
+}
+
+/** The window the operator has just clicked or typed in (the browser's user activation): the main one, or one of
+ * ours; the main one when none says. */
+export function clickedIn(): Window {
+  const active = (w: Window) => {
+    try {
+      return (w.navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive === true;
+    } catch {
+      return false;
+    }
+  };
+  if (active(window)) return window;
+  for (const p of open_.values()) if (!p.frame && !p.win.closed && active(p.win)) return p.win;
+  return window;
 }
 
 /** Closes a window of ours (onClosed isn't called: whoever closes it knows). */

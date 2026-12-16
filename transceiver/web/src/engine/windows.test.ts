@@ -110,6 +110,36 @@ describe('windows of our own', () => {
     expect(attach('p-vox', new FakeWin())).toBe(false);
   });
 
+  it('opens from the window clicked: a decoder window’s button opens its window there, not blocked in the main one', () => {
+    expect(W.open('d1', { size })).toBe(true);
+    const dec = opened[0]!.win as FakeWin & Record<string, unknown>;
+    expect(attach('d1', dec)).toBe(true);
+    // (the click was in the decoder's window: only it may open one)
+    const fromDec: FakeWin[] = [];
+    Object.assign(dec, {
+      navigator: { userActivation: { isActive: true } },
+      open: () => {
+        const w = new FakeWin();
+        fromDec.push(w);
+        return w;
+      },
+    });
+    main.navigator = { userActivation: { isActive: false } };
+    refuse = true; // (the main window, unclicked, is refused)
+    expect(W.clickedIn()).toBe(dec);
+    expect(W.open('ftrun', { size })).toBe(true);
+    expect(fromDec).toHaveLength(1);
+    // Its page finds the main window through the decoder's, and is drawn by it.
+    expect(attach('ftrun', fromDec[0]!)).toBe(true);
+    expect(W.useWindows.getState().els.ftrun).toBe(fromDec[0]!.el);
+    // A click in the main window: it opens there.
+    main.navigator = { userActivation: { isActive: true } };
+    refuse = false;
+    expect(W.clickedIn()).toBe(main);
+    expect(W.open('log', { size })).toBe(true);
+    expect(opened.map((o) => o.url)).toEqual(['/?popout=d1', '/?popout=log']);
+  });
+
   it('the operator: a click or key in the main window or a popout told (the FT Tx watchdog)', () => {
     let n = 0;
     const off = W.onOperator(() => n++);
