@@ -2707,6 +2707,9 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .run-prio { display: inline-flex; gap: 4px; }
 .dec-run-btn { font-weight: 700; }
 .dec-run-btn.running { color: #0b2a12; background: var(--ok); border-color: var(--ok); }
+/* (hovered, Run running or candidates ready: still green with its dark text, a shade lighter; .btn:hover's dark
+   background left it unreadable) */
+.dec-run-btn.running:hover:not(:disabled), .dec-cand-btn.ready:hover:not(:disabled) { background: color-mix(in srgb, var(--ok) 82%, white); }
 .ftx-runlink { flex: 1 1 100%; justify-content: flex-start; }
 @media (max-width: 820px) { .run-body { grid-template-columns: 1fr; } .run-left { border-right: 0; } .run-row { grid-template-columns: 100px 1fr; } .run-help { grid-column: 1 / -1; } }
 
