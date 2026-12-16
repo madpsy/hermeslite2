@@ -20,6 +20,11 @@ use num_complex::Complex32;
 pub const BINS: usize = 48;
 /// The most the correction may raise a sample's amplitude.
 pub const MAX_EXPAND_DB: f32 = 4.0;
+/// The most it may lower one: an amplifier whose gain rises with level by more than this (referred to its
+/// small-signal gain) isn't one; a fit asking for it learned from feedback that wasn't the PA's output (a
+/// mismatch's reflection in the coupler, a fault). Kept, such a correction cost FT8 3.6 dB on the HL2 (its constant
+/// envelope runs at the top of the curve, and teaches nothing to put it right); the HL2's own ask at most 1.8 dB.
+pub const MAX_CUT_DB: f32 = 3.0;
 /// The most the input may be scaled up, or down, so the corrected peak is the DAC's full scale (`full_scale`).
 pub const MAX_SCALE_UP_DB: f32 = 2.0;
 pub const MAX_SCALE_DOWN_DB: f32 = 6.0;
@@ -98,8 +103,7 @@ impl Predistorter {
 
     /// A correction kept from before: BINS finite gains within the correction's own limits (else None).
     pub fn from_table(t: Vec<Complex32>) -> Option<Predistorter> {
-        let lim = 10f32.powf(MAX_EXPAND_DB / 20.0) * 1.001;
-        (t.len() == BINS && t.iter().all(|c| c.re.is_finite() && c.im.is_finite() && c.norm() > 0.01 && c.norm() <= lim)).then_some(Predistorter { table: t })
+        plausible(&t).then_some(Predistorter { table: t })
     }
 
     pub fn is_identity(&self) -> bool {
@@ -108,15 +112,24 @@ impl Predistorter {
 
     /// Move towards a new table by `mu` (0..1).
     pub fn update(&mut self, new: &[Complex32], mu: f32) {
-        let lim = 10f32.powf(MAX_EXPAND_DB / 20.0);
+        let (lo, hi) = (10f32.powf(-MAX_CUT_DB / 20.0), 10f32.powf(MAX_EXPAND_DB / 20.0));
         for (c, n) in self.table.iter_mut().zip(new) {
             let mut v = *c + (*n - *c) * mu;
-            if v.norm() > lim {
-                v = v / v.norm() * lim;
+            if v.norm() > hi {
+                v = v / v.norm() * hi;
+            } else if v.norm() < lo {
+                v = v / v.norm().max(1e-9) * lo;
             }
             *c = v;
         }
     }
+}
+
+/// Whether a table is one a correction may be: BINS finite gains, none raising past MAX_EXPAND_DB or lowering past
+/// MAX_CUT_DB. A fit that isn't is refused (the feedback was wrong), and a kept one is ignored.
+pub fn plausible(t: &[Complex32]) -> bool {
+    let (lo, hi) = (10f32.powf(-MAX_CUT_DB / 20.0) * 0.999, 10f32.powf(MAX_EXPAND_DB / 20.0) * 1.001);
+    t.len() == BINS && t.iter().all(|c| c.re.is_finite() && c.im.is_finite() && c.norm() >= lo && c.norm() <= hi)
 }
 
 fn interp(t: &[Complex32], a: f32) -> Complex32 {
@@ -450,8 +463,25 @@ mod tests {
         let s = p.full_scale();
         assert!(s < 1.0 && (s * p.gain(s).norm() - 1.0).abs() < 1e-3, "{s}");
         // Never more than the limits.
-        let t = vec![Complex32::new(0.5, 0.0); BINS];
+        // (2.5 dB of cut, within the correction's own limit, past the scale's)
+        let t = vec![Complex32::new(0.75, 0.0); BINS];
         assert!((20.0 * Predistorter::from_table(t).unwrap().full_scale().log10() - MAX_SCALE_UP_DB).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_correction_that_cuts_past_its_limit_is_refused() {
+        // The one kept for 20 m at drive 13 on 2026-12-16: 0.97 at the bottom, 0.53 from half amplitude up.
+        let bad: Vec<Complex32> = (0..BINS).map(|i| Complex32::new(if i < BINS / 4 { 0.97 } else { 0.53 }, 0.0)).collect();
+        assert!(!plausible(&bad));
+        assert!(Predistorter::from_table(bad.clone()).is_none());
+        // The HL2's own (40 m at drive 15: 1.15 at the bottom to 0.87 at the top) is kept.
+        let good: Vec<Complex32> = (0..BINS).map(|i| Complex32::new(1.15 - 0.28 * i as f32 / (BINS - 1) as f32, 0.02)).collect();
+        assert!(Predistorter::from_table(good).is_some());
+        // Learning towards it stops at the limit, so a constant envelope keeps its power within 1 dB.
+        let mut p = Predistorter::default();
+        p.update(&bad, 1.0);
+        let s = p.full_scale();
+        assert!(20.0 * (s * p.gain(s.min(1.0)).norm()).log10() > -1.01, "{}", s * p.gain(s.min(1.0)).norm());
     }
 
     #[test]

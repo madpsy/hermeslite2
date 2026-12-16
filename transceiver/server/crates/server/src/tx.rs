@@ -471,6 +471,14 @@ impl Ps {
             self.fit = Some(fit);
             return;
         }
+        if !pd::plausible(&fit.table) {
+            self.frozen = Some(format!(
+                "the feedback asks for a correction no amplifier needs (more than {:.0} dB of cut): check the antenna's match and the feedback",
+                pd::MAX_CUT_DB
+            ));
+            self.fit = Some(fit);
+            return;
+        }
         tracing::debug!("PS fit: residual {:.1} dB, peak {:.2}, gain {:.4}", fit.residual_db, fit.peak, fit.gain);
         self.pd.update(&fit.table, PD_MU);
         self.updates += 1;
