@@ -26,6 +26,8 @@ import * as Q from './qrz';
  *  in): about 2 s of FT8's 12.6 s, 1 s of FT4's 5 s, lost from its start, and it still decodes. */
 export const LATE_MS: Record<FtMode, number> = { ft8: 2500, ft4: 1500 };
 
+/** Calls to a station unanswered after which the Tx moves to the quietest spot for the rest (Clear Tx on). */
+export const MOVE_AFTER_CALLS = 2;
 /** The choices for how many times a message goes to a station unanswered (0: no limit). */
 export const MAX_CALLS = [0, 3, 4, 5, 6, 8, 10];
 import { hhmmss } from './decoders/periods';
@@ -969,6 +971,12 @@ export class FtQso {
     const lim = this.callLimit(S);
     const n = next && !/^CQ\b/.test(next) ? this.repeats(next) : 0;
     const capped = !!s.dxCall && !!next && !/^CQ\b/.test(next) && this.mem.oversTo(this.band(), baseCallsign(s.dxCall)) >= HARD_CAP;
+    // (2 calls to a station unanswered, more to come: perhaps it can't hear me for what's on my frequency at its end:
+    // the rest from the quietest spot, once a station (Clear Tx on))
+    if (s.dxCall && n === MOVE_AFTER_CALLS && (lim.n === 0 || n < lim.n) && !capped && !this.movedFor.has(s.dxCall)) {
+      this.movedFor.add(s.dxCall);
+      this.retune(`no answer from ${s.dxCall} after ${n} calls`);
+    }
     // (the DX still calling CQ at the last of my usual calls: it's free but hasn't heard me, perhaps for what's on my
     // frequency at its end: the rest of my calls from the quietest spot)
     if (s.dxCall && lim.extended && n === s.s.maxCalls && n < lim.n && !this.movedFor.has(s.dxCall)) {

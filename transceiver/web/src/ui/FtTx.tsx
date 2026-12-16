@@ -83,7 +83,7 @@ export function FtTx({ q }: { q: FtQso }) {
           title={
             set.holdTxFreq
               ? 'Off while Hold Tx Freq is on'
-              : 'With CQ selected: at each decode of my cycle (the even or odd periods, as Tx even/1st is set), transmitting or not, the Tx frequency moves if someone is on it, to the widest clear gap (not at all if there is none). Answering moves to the station called, as always.'
+              : 'With CQ selected: at each decode of my cycle (the even or odd periods, as Tx even/1st is set), transmitting or not, the Tx frequency moves if someone is on it, to the widest clear gap (not at all if there is none). Also to the quietest spot after 2 CQs unanswered, after 2 calls to a station unanswered (once a station), and when a station is given up on.'
           }
         >
           <input type="checkbox" disabled={set.holdTxFreq} checked={q.clearTx && !set.holdTxFreq} onChange={(e) => q.setClearTx(e.target.checked)} />

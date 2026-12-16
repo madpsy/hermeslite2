@@ -723,7 +723,7 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
-  it('the DX still calling CQ (free, not hearing me): up to the DX calls, the Tx moved after the usual 3', async () => {
+  it('the DX still calling CQ (free, not hearing me): up to the DX calls, the Tx moved after 2 unanswered, once', async () => {
     const F = await import('./ftqso');
     await calling(F, stillCq, 5, (q) => {
       q.setClearTx(true);
@@ -731,8 +731,28 @@ describe('a QSO on the clock', () => {
     });
     expect([0, 1, 2, 3, 4].map((i) => final(i).text)).toEqual(Array(5).fill('K1ABC W9XYZ EN37'));
     expect(final(5).text).toBe('CQ W9XYZ EN37');
-    expect(final(3).audioHz).not.toBe(final(2).audioHz);
-    expect(final(4).audioHz).toBe(final(3).audioHz);
+    expect(final(1).audioHz).toBe(final(0).audioHz);
+    expect(final(2).audioHz).not.toBe(final(1).audioHz);
+    expect([3, 4].map((i) => final(i).audioHz)).toEqual([final(2).audioHz, final(2).audioHz]);
+    F.drop(1);
+  });
+
+  it('2 calls to a busy station unanswered: the third from the quietest spot (Clear Tx), then given up', async () => {
+    const F = await import('./ftqso');
+    // (someone on my frequency: the quietest spot is elsewhere)
+    const crowded = (k: number) => [...busy(k), dec(T0 + 30_000 * k, 'CQ DL1XX JO62', -3, final(0)?.audioHz ?? 1500)];
+    await calling(F, crowded, 3, (q) => q.setClearTx(true));
+    expect([0, 1, 2].map((i) => final(i).text)).toEqual(Array(3).fill('K1ABC W9XYZ EN37'));
+    expect(final(1).audioHz).toBe(final(0).audioHz);
+    expect(final(2).audioHz).not.toBe(final(1).audioHz);
+    expect(final(3).text).toBe('CQ W9XYZ EN37');
+    F.drop(1);
+  });
+
+  it('Clear Tx off: the Tx stays where it is however many calls go unanswered', async () => {
+    const F = await import('./ftqso');
+    await calling(F, busy, 3);
+    expect(new Set([0, 1, 2].map((i) => final(i).audioHz)).size).toBe(1);
     F.drop(1);
   });
 
