@@ -1,5 +1,5 @@
-//! Calls as the UberSDR skimmer reads them, ported: who sent an FT8 or FT4 message and the locator they gave (its
-//! ft8_message.cpp, itself UberSDR's parser.go), and the station's own call, never reported (its callsign.cpp).
+//! Calls as the skimmer reads them, ported: who sent an FT8 or FT4 message and the locator they gave (its
+//! ft8_message.cpp, itself the receiver project's parser.go), and the station's own call, never reported (its callsign.cpp).
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn senders_as_ubersdr_reads_them() {
+    fn senders_as_the_skimmer_reads_them() {
         assert_eq!(extract_sender("CQ MM3NDH IO86"), s("MM3NDH", "IO86"));
         assert_eq!(extract_sender("CQ DX DL9SFE JN48"), s("DL9SFE", "JN48"));
         assert_eq!(extract_sender("CQ VK LA2JKA JP50"), s("LA2JKA", "JP50"));
@@ -178,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_and_locators_shaped_as_ubersdr_has_them() {
+    fn calls_and_locators_shaped_as_the_skimmer_has_them() {
         for c in ["K1ABC", "TJ1GD/P", "OZ/DG1ATN", "HB9SPACE", "GB2025ROSE", "<PA1GLD>", "e7a"] {
             assert!(valid_call(c), "{c}");
         }

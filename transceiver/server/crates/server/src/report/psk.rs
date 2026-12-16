@@ -1,6 +1,6 @@
-//! PSK Reporter: spots sent to pskreporter.info as UberSDR sends its CW Skimmer's (ka9q_ubersdr's
+//! PSK Reporter: spots sent to pskreporter.info as the receiver project sends its CW skimmer's (its
 //! decoder_pskreporter.go), byte for byte: IPFIX over UDP to report.pskreporter.info:4739, a packet every 18–38 s
-//! with what was queued, each call reported at most once a band and mode in 120 s. A port of the UberSDR skimmer's
+//! with what was queued, each call reported at most once a band and mode in 120 s. A port of the skimmer's
 //! pskreporter.cpp, step for step; one reporter a station (its call, locator and antenna: the receiver record).
 
 use std::collections::VecDeque;
@@ -28,7 +28,7 @@ pub struct Report {
     pub mode: String,
 }
 
-/// The same band, as UberSDR judges it: the same MHz, or below 1 MHz the same 100 kHz.
+/// The same band, as the skimmer judges it: the same MHz, or below 1 MHz the same 100 kHz.
 pub fn same_band(a: u64, b: u64) -> bool {
     let mut divisor = 1_000_000; // 1 MHz for HF and above
     if a <= 1_000_000 || b <= 1_000_000 {
@@ -314,7 +314,7 @@ impl Shared {
                     }
                     tracing::warn!("pskreporter: {err} ({} spots lost)", in_it.len());
                 }
-                // As UberSDR: 180 ms between packets.
+                // As the receiver project: 180 ms between packets.
                 if self.wait(Duration::from_millis(180)) {
                     return;
                 }
@@ -426,7 +426,7 @@ impl Shared {
     }
 }
 
-/// Each sender record in a set of its own, as UberSDR sends them.
+/// Each sender record in a set of its own, as the skimmer sends them.
 fn put_sender(b: &mut [u8], r: &Report, with_locator: bool) -> usize {
     let mut payload = [0u8; 1024];
     let mut n = 0;
@@ -457,7 +457,7 @@ fn put_sender(b: &mut [u8], r: &Report, with_locator: bool) -> usize {
     n
 }
 
-/// UberSDR's templates, byte for byte. The one without a locator says it is 46 bytes long, though it is 52;
+/// The skimmer's templates, byte for byte. The one without a locator says it is 46 bytes long, though it is 52;
 /// pskreporter.info reads it all the same, and these are the bytes known to work there, so they are kept.
 fn put_descriptors(b: &mut [u8]) -> usize {
     const RECEIVER: [u8; 44] = [
@@ -497,7 +497,7 @@ fn put_descriptors(b: &mut [u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    //! The skimmer's tests/test_pskreporter.cpp, ported: the packets are UberSDR's, byte for byte (only the packet
+    //! The skimmer's tests/test_pskreporter.cpp, ported: the packets are the skimmer's, byte for byte (only the packet
     //! ID, random per run, not compared).
     use super::*;
     use crate::report::psk_golden::*;
@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn packets_are_ubersdrs_byte_for_byte() {
+    fn packets_are_the_skimmers_byte_for_byte() {
         let r = Reporter::new(options());
         // Two spots, and the templates.
         r.submit(&cw("DL1ABC", "", 17, 14025300, T0));
@@ -551,7 +551,7 @@ mod tests {
         r.submit(&cw("JA1ZZZ", "PM95", 14, 10116000, T0 + 10));
         drain_and_check(&r, GOLDEN_MIXED);
 
-        // More than a packet holds: split as UberSDR splits them, the templates in the first four packets only.
+        // More than a packet holds: split as the skimmer splits them, the templates in the first four packets only.
         for i in 0..120u64 {
             let call = format!("W{}AB{}", i % 10, (b'A' + (i / 10) as u8) as char);
             r.submit(&cw(&call, "", (i % 40) as i32 - 10, 28000000 + i * 500, T0));
@@ -605,7 +605,7 @@ mod tests {
         let (p, n) = r.make_packet(T0);
         assert_eq!(n.len(), 2);
         assert!(p.windows(3).any(|w| w == b"FT8"));
-        assert!(p.windows(3).any(|w| w == b"\x02CW"), "as UberSDR's: length, then the mode");
+        assert!(p.windows(3).any(|w| w == b"\x02CW"), "as the skimmer's: length, then the mode");
     }
 
     #[test]
@@ -629,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn bands_and_locators_as_ubersdr_judges_them() {
+    fn bands_and_locators_as_the_skimmer_judges_them() {
         assert!(same_band(14000000, 14350000));
         assert!(!same_band(14999999, 15000000));
         assert!(!same_band(7025000, 14025000));
@@ -649,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn a_packet_holds_at_most_what_ubersdrs_does() {
+    fn a_packet_holds_at_most_what_the_skimmers_does() {
         let r = Reporter::new(options());
         for i in 0..400u64 {
             r.submit(&cw(&format!("K{i}XX"), "", 0, 7000000 + i * 100, T0));

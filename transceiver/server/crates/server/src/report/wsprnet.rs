@@ -1,4 +1,4 @@
-//! WSPR spots to wsprnet.org in MEPT uploads, as the UberSDR skimmer sends them (its wsprnet.cpp, ported step for
+//! WSPR spots to wsprnet.org in MEPT uploads, as the skimmer sends them (its wsprnet.cpp, ported step for
 //! step): each band's spots for a cycle (one a call) a file in the spool, under a directory for the reporter,
 //! CALL_GRID ('/' in a call as '='). Each look at the spool (every 10 s): once there are spot files, their number has
 //! not changed since the last look and no cycle is still being gathered (or more than 15 wait), for each reporter's

@@ -1,8 +1,8 @@
 // The decoders: WSJT-X's jt9 (FT8 / FT4) and wsprd (WSPR), built to WebAssembly (GPL-3.0-or-later), from the
-// ubersdr_wsprd release, each checked against its SHA-256 and unpacked into public/ft/ and public/wspr/; and the
-// CW neural network's reader (WebAssembly) and its model, from UberSDR's tree at a pinned commit (its static/v2/cwnn/,
-// from ubersdr-skimmer), each file checked, into public/cwnn/; and, from the same tree (its static/v2/whisper/), the
-// speech recogniser, whisper.cpp in UberSDR's session, into public/whisper/, with our build of it on several threads
+// wsprd release (the receiver project's), each checked against its SHA-256 and unpacked into public/ft/ and public/wspr/; and the
+// CW neural network's reader (WebAssembly) and its model, from the receiver project's tree at a pinned commit (its static/v2/cwnn/,
+// from its skimmer), each file checked, into public/cwnn/; and, from the same tree (its static/v2/whisper/), the
+// speech recogniser, whisper.cpp in the receiver project's session, into public/whisper/, with our build of it on several threads
 // (web/whisper/) beside it. All git-ignored; the build carries them into dist/, and the server's binary carries dist/:
 // nothing is fetched from elsewhere when it runs. Run before a build (npm's prebuild does); does nothing for what's
 // already there at its pinned version.
@@ -111,6 +111,6 @@ for (const set of [CW, WHISPER]) {
     if (sha(readFileSync(from)) !== sum) throw new Error(`${f} isn't the one pinned here (web/${set.dir}/build.sh)`);
     copyFileSync(from, join(out, f));
   }
-  // (the licence, MIT, kept here: UberSDR's tree doesn't carry it beside the files)
+  // (the licence, MIT, kept here: the receiver project's tree doesn't carry it beside the files)
   copyFileSync(join(dirname(fileURLToPath(import.meta.url)), set.licence), join(out, 'LICENSE'));
 }

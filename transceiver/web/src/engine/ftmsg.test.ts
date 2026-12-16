@@ -1,8 +1,8 @@
-// UberSDR's tests (audio_extensions/ft8/parser_test.go), case for case; then the steps (who to, and what).
+// The receiver project's tests (audio_extensions/ft8/parser_test.go), case for case; then the steps (who to, and what).
 import { describe, expect, it } from 'vitest';
 import { extractCallsignLocator, isCq, isValidCallsign, isValidGridLocator, normalizeCallsign, stepsOf } from './ftmsg';
 
-describe("UberSDR's FT8 message parsing, ported", () => {
+describe("the receiver project's FT8 message parsing, ported", () => {
   it('TestIsValidCallsign', () => {
     const valid = ['DM4KJ', '4X5JK', '8S7DL', 'DP75BAC', 'EG1UME', '3DA0XY', 'TJ1GD/P', 'R9KC/6', 'HB9SPACE', 'GB2025ROSE', 'OL900CO', 'OZ/DG1ATN', 'ON/DL5RMH', 'F/G4ABC', 'VP2E/K1ABC'];
     for (const c of valid) expect(isValidCallsign(c), c).toBe(true);

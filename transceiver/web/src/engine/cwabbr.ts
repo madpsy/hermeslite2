@@ -1,5 +1,5 @@
 // Common CW abbreviations and what they mean, for the CW decoder's text (its tooltips). A Q code's statement and
-// question are given as "... / ...?". (From UberSDR Skimmer's list.)
+// question are given as "... / ...?". (From the skimmer's list.)
 export const CW_ABBREVIATIONS: Record<string, string> = {
   "73": "Best Regards",
   "88": "Love & Kisses",

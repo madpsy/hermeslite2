@@ -1,4 +1,4 @@
-// A transcription's transcript, ported from UberSDR's speech-to-text (its frames.js): the settled lines, and the one
+// A transcription's transcript, ported from the receiver project's speech-to-text (its frames.js): the settled lines, and the one
 // still being spoken. The last segment is provisional: the recogniser hears the utterance again as more of it arrives,
 // so its words change until it settles. So a transcript isn't a list to append to, but settled lines and one live line
 // rewritten in place.

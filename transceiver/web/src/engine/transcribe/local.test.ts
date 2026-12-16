@@ -1,4 +1,4 @@
-// The decisions and the audio: UberSDR's own tests (whisperlocal.test.js).
+// The decisions and the audio: the receiver project's own tests (whisperlocal.test.js).
 import { describe, expect, it } from 'vitest';
 import * as L from './local';
 import { downmix, floatToInt16, Pcm16Batcher, planesLevelDb, STT_RATE } from './pcm';

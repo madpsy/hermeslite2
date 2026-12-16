@@ -1,4 +1,4 @@
-// The speech recogniser on several threads: what's ours in the threaded build (build.sh). The rest is UberSDR's
+// The speech recogniser on several threads: what's ours in the threaded build (build.sh). The rest is the receiver project's
 // recogniser as it stands (its clients/electron/whisper), which asks whisper.cpp for one thread, as a page without
 // cross-origin isolation has no more; ours has it from our server (web.rs), so here the calls that matter are
 // wrapped at link time (-Wl,--wrap) instead of its sources changed.

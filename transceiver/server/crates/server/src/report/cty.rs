@@ -1,4 +1,4 @@
-//! cty.dat (AD1C's country files) as the UberSDR skimmer reads it (its cty.cpp, ported): what the reporters need of
+//! cty.dat (AD1C's country files) as the skimmer reads it (its cty.cpp, ported): what the reporters need of
 //! it, whether a call is an entity it knows. The table is the one the pages use (web/public/cty/cty.dat, built into
 //! the server with them).
 

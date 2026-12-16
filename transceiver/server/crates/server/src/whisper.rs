@@ -27,7 +27,7 @@ pub struct Pin {
 /// Every transcription also needs this one: where there's speech at all (Silero VAD).
 const VAD: &str = "vad";
 
-/// whisper.cpp's own conversions of OpenAI's multilingual models (q5_1), and Silero VAD's: the ones UberSDR pins.
+/// whisper.cpp's own conversions of OpenAI's multilingual models (q5_1), and Silero VAD's: the ones the receiver project pins.
 fn pins() -> Vec<Pin> {
     let p = |id, label, file, url: &str, size, sha256: &str| Pin { id, label, file, url: url.into(), size, sha256: sha256.into() };
     vec![

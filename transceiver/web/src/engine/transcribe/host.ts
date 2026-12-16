@@ -1,4 +1,4 @@
-// What drives the recogniser, ported from UberSDR's speech-to-text (its engines/host.js): its session started and fed
+// What drives the recogniser, ported from the receiver project's speech-to-text (its engines/host.js): its session started and fed
 // the receiver's audio, its errors sorted into those that end it, those to say, and those to keep quiet about, and a
 // session that ends unasked started again, on the bounded plan of local.ts.
 

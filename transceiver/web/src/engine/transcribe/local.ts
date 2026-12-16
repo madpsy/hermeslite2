@@ -1,4 +1,4 @@
-// Transcribing on this computer: the decisions, ported from UberSDR's speech-to-text (its local.js), apart from the
+// Transcribing on this computer: the decisions, ported from the receiver project's speech-to-text (its local.js), apart from the
 // engine so each can be tested without a browser: what a recogniser's error means and whether to retry it, when to
 // give up restarting, when to warn that a running one has gone quiet, and which spoken language to start with.
 

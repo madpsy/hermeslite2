@@ -1,4 +1,4 @@
-//! Spots to PSK Reporter (FT8, FT4 and WSPR) and WSPRnet (WSPR), as the UberSDR skimmer reports them, by the server.
+//! Spots to PSK Reporter (FT8, FT4 and WSPR) and WSPRnet (WSPR), as the skimmer reports them, by the server.
 //!
 //! The decoders run in the pages; each page hands every cycle it decoded to the server as it was decoded
 //! (`DigiSpots`: its raw decodes, none too), and the server does the rest: which session's station it is for (its

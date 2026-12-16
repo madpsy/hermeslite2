@@ -4,7 +4,7 @@
 //! follows the host's speed). Host packets `55 55 55 CNT DATA CHK`, CHK the sum of DATA mod 256; every command is a
 //! front-panel key (OPERATE toggles, BAND− and BAND+ step, ANT cycles), answered by an acknowledgement `AA AA AA 01 key
 //! key`. `0x90` asks for the status: `AA AA AA 43` then 67 ASCII characters (19 comma-separated fixed-width fields,
-//! starting and ending with a comma), a 16-bit sum (low byte first) and CR LF. AetherSDR sent CR LF after each command
+//! starting and ending with a comma), a 16-bit sum (low byte first) and CR LF. Another program's driver sent CR LF after each command
 //! too (a 1.5K-FA over a network bridge ignored some without); so does this.
 //!
 //! No firmware or serial number on the wire; temperatures in °C or °F as the amplifier is set (the unit isn't sent).
@@ -56,7 +56,7 @@ pub const KEY_POWER: u8 = 0x0B;
 pub const KEY_OPERATE: u8 = 0x0D;
 pub const STATUS: u8 = 0x90;
 
-/// A host packet with the CR LF AetherSDR found needed.
+/// A host packet with the CR LF another program's driver found needed.
 pub fn packet(data: &[u8]) -> Vec<u8> {
     let mut p = vec![0x55, 0x55, 0x55, data.len() as u8];
     p.extend_from_slice(data);
@@ -107,7 +107,7 @@ pub fn alarm(c: char) -> &'static str {
     }
 }
 
-/// The model by its status ID, its rated output and the most it should give (W; AetherSDR's, from a 1.5K-FA), and its
+/// The model by its status ID, its rated output and the most it should give (W; as another program's driver has them, from a 1.5K-FA), and its
 /// antenna outputs.
 fn model(id: &str) -> Option<(&'static str, f32, f32, u8)> {
     match id {

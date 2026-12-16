@@ -1,4 +1,4 @@
-// The PSK Reporter packets UberSDR sent for the tests' spots (ka9q_ubersdr's decoder_pskreporter.go, its packet ID
+// The PSK Reporter packets the skimmer sent for the tests' spots (the receiver project's decoder_pskreporter.go, its packet ID
 // fixed at 0x12345678), as the skimmer's tests/test_pskreporter.cpp has them.
 
 pub const GOLDEN_TWO: &[&[u8]] = &[

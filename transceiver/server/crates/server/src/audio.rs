@@ -1,6 +1,6 @@
 //! Receive audio for one session's receiver: PCM or Opus frames (`0x20`, plans/transceiver-wire.md section 5.1).
 //!
-//! Opus is encoded the way UberSDR does it (`opus_support.go`): `OPUS_APPLICATION_AUDIO` (CELT), not VoIP (SILK),
+//! Opus is encoded the way the receiver project does it (`opus_support.go`): `OPUS_APPLICATION_AUDIO` (CELT), not VoIP (SILK),
 //! complexity 5, 20 ms frames; here always at 48 kHz with the full band allowed, and a bitrate that follows the
 //! passband so the codec never narrows the audio (48 kbit/s up to 3 kHz, 64 up to 6 kHz, 96 beyond, 128 at most).
 

@@ -1,4 +1,4 @@
-// The recogniser's results as the transcript's segments, ported from UberSDR's speech-to-text (its localSegments.js).
+// The recogniser's results as the transcript's segments, ported from the receiver project's speech-to-text (its localSegments.js).
 // It reports interim results (the utterance so far, revised as more arrives) and a final one when the speaker pauses.
 // What it doesn't say is supplied here: times (from the utterance's first interim to its latest result, seconds from
 // the session's start), a sentence's end where it left none, and the final that never came of an utterance cut off.

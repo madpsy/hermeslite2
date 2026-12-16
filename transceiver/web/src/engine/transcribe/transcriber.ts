@@ -1,5 +1,5 @@
 // One receiver's transcription: the recogniser (wasm.ts) driven by its engine (host.ts) over the receiver's audio
-// (rxtap.ts: played or not, muted or not), and the transcript it builds. The logic is UberSDR's speech-to-text panel's
+// (rxtap.ts: played or not, muted or not), and the transcript it builds. The logic is the receiver project's speech-to-text panel's
 // (its WhisperExtension.jsx), here in the main window, so it goes on with its own window closed; the window
 // (ui/TranscribeWindow.tsx) reads it.
 //

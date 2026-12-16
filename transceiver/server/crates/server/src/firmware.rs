@@ -65,7 +65,7 @@ pub fn parse_version(s: &str) -> Option<(u8, u8)> {
 pub fn about(name: &str) -> String {
     match name {
         "hl2b5up_kotx.rbf" => "Receive and transmit: the gateware hl2trx needs".into(),
-        "hl2b5up_ko.rbf" => "Receive only, 15 receivers and wideband (for radiod and UberSDR): hl2trx can't use it".into(),
+        "hl2b5up_ko.rbf" => "Receive only, 15 receivers and wideband (for radiod and other receivers): hl2trx can't use it".into(),
         "hl2b5up_cicrx.rbf" => "Stock Hermes-Lite 74.2, receive only: hl2trx can't use it".into(),
         n if n.contains("hl2b") => "A gateware image".into(),
         _ => "A file without a board in its name".into(),

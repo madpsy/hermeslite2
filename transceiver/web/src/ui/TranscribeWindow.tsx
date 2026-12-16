@@ -1,6 +1,6 @@
 // A transcription's window (rendered into its pop-out by App): the receiver (its letter, dial, mode and filter), Start
 // and Stop; the language spoken, the model, what's shown; how it's going; and the transcript, a line settling after
-// another, the one being spoken rewritten as it's heard. The layout and the wording follow UberSDR's speech-to-text.
+// another, the one being spoken rewritten as it's heard. The layout and the wording follow the receiver project's speech-to-text.
 // The recogniser runs in the main window (engine/transcribe/), so it goes on with this window closed.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';

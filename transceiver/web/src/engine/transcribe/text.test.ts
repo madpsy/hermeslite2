@@ -1,4 +1,4 @@
-// The transcript, its segments and reading it aloud: UberSDR's own tests (whisper.test.js, whisperlocal.test.js).
+// The transcript, its segments and reading it aloud: the receiver project's own tests (whisper.test.js, whisperlocal.test.js).
 import { describe, expect, it } from 'vitest';
 import { allSegments, applySegments, EMPTY, formatSince, MAX_SEGMENTS, saveFilename, toText, visibleSegments, type Segment } from './frames';
 import { finishSentence, flushLocal, foldResult, LOCAL_EMPTY, type Result } from './segments';

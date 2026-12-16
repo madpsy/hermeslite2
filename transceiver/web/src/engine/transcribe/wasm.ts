@@ -1,9 +1,9 @@
-// The speech recogniser: Whisper in the browser, as WebAssembly, ported from UberSDR's speech-to-text (its
+// The speech recogniser: Whisper in the browser, as WebAssembly, ported from the receiver project's speech-to-text (its
 // engines/wasm.js): the same session its desktop client runs, in a worker (worker.ts), so never on the page's own thread.
 // Unlike there it has several threads of its own (web/whisper/): one is barely enough for Base with someone talking
 // without a pause, and not with the page behind other windows, when a system may put it on its slow cores. That needs
 // the page cross-origin isolated, which our server asks for (web.rs) and a browser grants on https or localhost; where
-// it isn't, UberSDR's one-threaded build runs. Unlike there too, the models come from our own server (models.ts), and each receiver being transcribed has a
+// it isn't, the receiver project's one-threaded build runs. Unlike there too, the models come from our own server (models.ts), and each receiver being transcribed has a
 // recogniser of its own, so two can be at once.
 
 import type { Model } from './models';

@@ -1,9 +1,9 @@
-# whisper-stt-mt: the speech recogniser on several threads (threads.cpp; built by build.sh). The options are UberSDR's
+# whisper-stt-mt: the speech recogniser on several threads (threads.cpp; built by build.sh). The options are the receiver project's
 # for its one-threaded build (its clients/electron/whisper/wasm/CMakeLists.txt), besides those for threads.
 cmake_minimum_required(VERSION 3.14)
 project(whisper_stt_mt CXX C)
 
-set(UBERSDR "" CACHE PATH "UberSDR's clients/electron/whisper")
+set(RXPROJ "" CACHE PATH "the receiver project's clients/electron/whisper")
 set(WHISPER_CPP_DIR "" CACHE PATH "whisper.cpp source tree")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,8 +17,8 @@ endforeach()
 add_compile_options(-pthread)
 add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 
-add_executable(whisper-stt-mt threads.cpp ${UBERSDR}/wasm/whisper_wasm.cpp ${UBERSDR}/whisper_session.cpp ${UBERSDR}/whisper_core.cpp)
-target_include_directories(whisper-stt-mt PRIVATE ${UBERSDR})
+add_executable(whisper-stt-mt threads.cpp ${RXPROJ}/wasm/whisper_wasm.cpp ${RXPROJ}/whisper_session.cpp ${RXPROJ}/whisper_core.cpp)
+target_include_directories(whisper-stt-mt PRIVATE ${RXPROJ})
 target_link_libraries(whisper-stt-mt PRIVATE whisper)
 # (whisper_core.cpp uses std::strtoll without its header, which newer ones no longer bring in)
 target_compile_options(whisper-stt-mt PRIVATE -msimd128 -include cstdlib)

@@ -1,4 +1,4 @@
-// The speech recogniser's worker, ported from UberSDR's speech-to-text (its wasm/worker.entry.js): its Whisper session
+// The speech recogniser's worker, ported from the receiver project's speech-to-text (its wasm/worker.entry.js): its Whisper session
 // (public/whisper/) and the queue in front of it. The page's side is wasm.ts.
 //
 // A control message purges the audio queued ahead of it (after a retune or a stop it isn't worth the work), and with
@@ -55,7 +55,7 @@
   };
 
   const RATE = 16000;
-  // (UberSDR's is 10 s, which one long utterance's last reading can take on a busy computer. An utterance is 20 s at
+  // (The receiver project's is 10 s, which one long utterance's last reading can take on a busy computer. An utterance is 20 s at
   // most and may take as long to read, and what waits isn't lost, only later: with this much allowed, it catches up.)
   const MAX_BACKLOG = RATE * 30;
   const KEEP_BACKLOG = RATE * 3;

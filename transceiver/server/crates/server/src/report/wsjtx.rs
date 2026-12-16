@@ -1,5 +1,5 @@
 //! Decodes to programs that listen for WSJT-X's UDP messages (GridTracker, JTAlert, loggers): a session's own
-//! broadcaster, to its host and port, under its own id. As UberSDR's broadcaster: a Heartbeat at once and every 15 s,
+//! broadcaster, to its host and port, under its own id. As the receiver project's broadcaster: a Heartbeat at once and every 15 s,
 //! a Status before a decode whenever the dial or the mode changed, a Decode (FT8, FT4) or WSPRDecode for each, and a
 //! Close when it stops. The fields are WSJT-X's own (Network/NetworkMessage.hpp, schema 3, as its main window fills
 //! them): a decode's time is its period's start, its DT the decoder's, its frequency offset the audio frequency above
@@ -313,7 +313,7 @@ impl Broadcaster {
         b
     }
 
-    /// The host looked up (once, as UberSDR's; again now and then while it doesn't resolve), and a socket for it.
+    /// The host looked up (once, as the receiver project's; again now and then while it doesn't resolve), and a socket for it.
     fn resolve(&mut self, now: Instant) {
         self.resolved_at = now;
         let addr = (self.cfg.host.as_str(), self.cfg.port).to_socket_addrs().ok().and_then(|mut a| a.next());

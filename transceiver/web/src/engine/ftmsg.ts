@@ -1,5 +1,5 @@
-// What an FT8/FT4 message says: who sent it and the grid they sent, ported from UberSDR's FT8 extension
-// (ka9q_ubersdr audio_extensions/ft8/parser.go: extractCallsignLocator, isValidCallsign, normalizeCallsign,
+// What an FT8/FT4 message says: who sent it and the grid they sent, ported from the receiver project's FT8 extension
+// (the receiver project's audio_extensions/ft8/parser.go: extractCallsignLocator, isValidCallsign, normalizeCallsign,
 // isValidGridLocator), step for step, with its tests; and, for following QSOs, who it's sent to and what it is
 // (a grid, a report, a roger, a sign-off), in the same position-based way.
 

@@ -1,5 +1,5 @@
 //! Spectrum lines (`0x10`, server → client): one byte per pixel, full frames or threshold deltas
-//! (plans/transceiver-wire.md section 4; the delta method follows UberSDR's version-2 spectrum coding).
+//! (plans/transceiver-wire.md section 4; the delta method follows the receiver project's version-2 spectrum coding).
 //!
 //! The encoder keeps what the client holds; a delta sends only the pixels that moved by at least the threshold,
 //! so the client's picture is never more than the threshold away from the truth. State is committed only once the

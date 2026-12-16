@@ -1,4 +1,4 @@
-// Reading a transcript aloud: the text handling, ported from UberSDR's speech-to-text (its speech.js). Settled lines
+// Reading a transcript aloud: the text handling, ported from the receiver project's speech-to-text (its speech.js). Settled lines
 // overlap (one often begins with the last words of the one before) and aren't sentences, so repeated words are taken
 // off and text waits until it reaches a sentence's end, in any of the languages it can be in.
 

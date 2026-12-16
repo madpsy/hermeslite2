@@ -1,4 +1,4 @@
-//! WSPR spots as the UberSDR skimmer reads and reports them (its wspr.cpp, ported): a decode from wsprd's
+//! WSPR spots as the skimmer reads and reports them (its wspr.cpp, ported): a decode from wsprd's
 //! ALL_WSPR.TXT line, one a call for wsprnet, one a call and mode for PSK Reporter, only calls cty.dat knows, and
 //! the line wsprnet's MEPT upload takes. The page's wsprd (the skimmer's own, built to WebAssembly) gives each
 //! decode's ALL_WSPR.TXT line, as the skimmer's in-process wsprd does; the server reads it as the skimmer does.

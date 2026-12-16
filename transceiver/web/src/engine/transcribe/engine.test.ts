@@ -1,4 +1,4 @@
-// The recogniser's page side and its engine (UberSDR's whisperwasm.test.js and whisperengines.test.js), the models
+// The recogniser's page side and its engine (the receiver project's whisperwasm.test.js and whisperengines.test.js), the models
 // from our server, and a receiver's transcriber over them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as rxtap from '../rxtap';

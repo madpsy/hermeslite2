@@ -1,7 +1,7 @@
 // The QSOs the FT decoders hear going on, and the stations heard: from their decodes (each decoder keeps its last
 // 5,000), worked out again as asked, so a window opened later has the history already. A QSO is two stations in turn
 // (keyed by the pair and the band): how far it has got (calling, report, roger, ending, done), who of the two was
-// heard, when it started and was last heard. The messages are read as UberSDR reads them (ftmsg.ts).
+// heard, when it started and was last heard. The messages are read as the receiver project reads them (ftmsg.ts).
 
 import type { FtDecode } from './decoders/ft';
 import type { WsprDecode } from './decoders/wspr';

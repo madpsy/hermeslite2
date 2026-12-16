@@ -1,4 +1,4 @@
-// A receiver's audio as the recogniser takes it, ported from UberSDR's speech-to-text (its pcm.js, and the polyphase
+// A receiver's audio as the recogniser takes it, ported from the receiver project's speech-to-text (its pcm.js, and the polyphase
 // resampler of its lib/dsp/resample.js): mixed to mono, resampled to 16 kHz (low-passed, so nothing above 8 kHz folds
 // down into the speech), and in 100 ms pieces of 16-bit samples.
 

@@ -1,4 +1,4 @@
-// Settled lines read aloud, ported from UberSDR's speech-to-text (its useSpeech.js): the browser's synthesiser, given
+// Settled lines read aloud, ported from the receiver project's speech-to-text (its useSpeech.js): the browser's synthesiser, given
 // whole sentences (speech.ts), whatever queued up while it spoke as one utterance: it leaves a gap between utterances.
 
 import { autoVoice, bufferSpeech } from './speech';
