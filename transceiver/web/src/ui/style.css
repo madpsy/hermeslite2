@@ -994,7 +994,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .mp-chip.on { border-color: var(--accent); color: var(--text-1); }
 .mp-chip.warn .mtr-v { color: var(--warn); }
 .mp-chip.alarm .mtr-v { color: var(--tx); }
-.mp-more { min-height: 0; padding: 1px 5px; }
+.mp-more { height: auto; min-height: 0; padding: 1px 5px; line-height: 16px; border-radius: 3px; } /* (the chips' height: .btn's 28 px made its row, and the chips in it, taller) */
 .mp-opts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .am { display: block; overflow: hidden; background: var(--bg-2); border: 1px solid var(--line-1); border-radius: 2px; }
 .am-s { width: 168px; height: auto; }
