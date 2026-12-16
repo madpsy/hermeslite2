@@ -273,6 +273,8 @@ export class Panadapter {
   spots: Spot[] = [];
   /** A spot's own colour before its program's or its source's (what the logbook has worked), or null. */
   spotColour: (s: Spot) => string | null = () => null;
+  /** A spot's opacity over its age's fade (smart spot filtering dims some). */
+  spotAlpha: (s: Spot) => number = () => 1;
   onSpot: (s: Spot) => void = () => {};
   private placed: Placed[] = [];
   /** The receivers' tags as last drawn on the spectrum: a click on one is that receiver. */
@@ -885,7 +887,8 @@ export class Panadapter {
       const y = SPOT_TOP + p.row * SPOT_ROW;
       const col = this.spotColour(this.spotOrig.get(s) ?? s) ?? argbCss(s.argb) ?? (cols[s.source] ??= css(`--spot-${s.source}`) || this.colors.accent);
       // (older spots fade, to a floor)
-      const fade = Math.max(0.45, 1 - (now - s.timeMs) / (30 * 60_000));
+      const fade = Math.max(0.45, 1 - (now - s.timeMs) / (30 * 60_000)) * this.spotAlpha(this.spotOrig.get(s) ?? s);
+      if (fade <= 0) continue;
       ctx.globalAlpha = fade;
       ctx.fillStyle = col;
       ctx.fillRect(Math.round(p.at) - 0.5, y + SPOT_ROW - 3, 1, 3 + (rows - 1 - p.row) * SPOT_ROW + 4);

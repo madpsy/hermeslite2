@@ -33,6 +33,7 @@ pub const CAPS: Caps = Caps {
     readings: &[Reading::Fwd, Reading::Swr, Reading::SwrAtu, Reading::Temp, Reading::SupplyV, Reading::DrainA],
     fault_clear: false,
     atu_modes: false,
+    atu_manual: false,
     antennas: 6,
     antenna_next_only: true,
     levels: true,
@@ -41,6 +42,7 @@ pub const CAPS: Caps = Caps {
     fresh: Duration::from_millis(800),
     drive_full_w: 50.0,
     drive_max_w: 60.0,
+    transport: super::Transport::Serial,
     note: "Its USB port (or the 2K-FA's RS-232 PORT; not both). Its CAT input to the radio is what SPE recommend for band changes: without one, band following here steps its band. Switch it on at its panel or REMOTE ON; the radio's PTT output keys it (RELAY: ground to transmit).",
 };
 

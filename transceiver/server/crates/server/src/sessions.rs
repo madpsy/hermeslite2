@@ -81,6 +81,8 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     if !d.skimmer {
         app.reporting.udp.cycle(id, &c, &call, &locator);
     }
+    // (and to MQTT, if it publishes decodes)
+    app.mqtt.decodes(&c, d.skimmer);
     if call.is_empty() || !(psk || wsprnet) {
         return;
     }

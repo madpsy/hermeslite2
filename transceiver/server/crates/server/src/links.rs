@@ -128,6 +128,11 @@ impl Links {
         l
     }
 
+    /// `mac`'s link if it has one (never made here).
+    pub fn existing(&self, mac: &str) -> Option<Arc<Link>> {
+        self.links.lock().get(mac).cloned()
+    }
+
     /// A browser's session took a radio (Some: its MAC and engine) or holds none: it leaves the radio it had (which
     /// it served no longer), and joins this one's. The radio's link.
     pub fn bind(&self, client: u64, radio: Option<(&str, Option<Arc<engine::Engine>>)>) -> Option<Arc<Link>> {

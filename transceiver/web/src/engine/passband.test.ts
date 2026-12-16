@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dragEdge } from './passband';
+import { applied, dragEdge } from './passband';
 import { Mode } from '../wire/gen/control_pb';
 
 describe('dragging a filter edge', () => {
@@ -27,5 +27,16 @@ describe('dragging a filter edge', () => {
 
   it('other modes: free, the edges kept apart', () => {
     expect(dragEdge(Mode.IQ, -5000, 5000, 'lo', 4990)).toEqual([4950, 5000]);
+  });
+});
+
+describe('the passband heard', () => {
+  it("the adaptive filter's in SSB while it runs, else the operator's", () => {
+    const usb = { params: { mode: Mode.USB, lowHz: 100, highHz: 2900 } };
+    expect(applied(usb)).toEqual([100, 2900]);
+    expect(applied(usb, { lowHz: 0, highHz: 3750 })).toEqual([0, 3750]);
+    expect(applied({ params: { mode: Mode.LSB, lowHz: -2900, highHz: -100 } }, { lowHz: -3600, highHz: -50 })).toEqual([-3600, -50]);
+    expect(applied({ params: { mode: Mode.AM, lowHz: -4000, highHz: 4000 } }, { lowHz: 0, highHz: 3750 })).toEqual([-4000, 4000]);
+    expect(applied({})).toEqual([0, 0]);
   });
 });

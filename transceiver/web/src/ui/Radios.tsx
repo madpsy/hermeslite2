@@ -912,7 +912,7 @@ function RemoteAccess({ listen }: { listen: boolean }) {
 type AmpMode = string;
 
 /** A linear amplifier after the radio: none; its gain only (the TX meters estimate its output, LIN); or one with a link
- *  to a serial port of the server computer (its state read back, its band following the transmit frequency where it
+ *  to the server computer (a serial port, or the network: its state read back, its band following the transmit frequency where it
  *  can), chosen by maker and family from what this server has drivers for. Keying stays the radio's PTT output. */
 function Amp({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
@@ -1111,8 +1111,14 @@ function AmpLink({ r, fam, put }: { r: RadioInfo; fam: AMP.AmpFamily; put: (l: P
       .then(setPorts)
       .catch((e: Error) => setPortsErr(e.message));
   };
-  useEffect(load, []);
+  useEffect(() => {
+    if (fam.serial) load();
+  }, [fam.serial]);
   const known = !!ports?.some((p) => p.name === port);
+  // (on the network: an address, typed; a family with both takes either)
+  const netOnly = !fam.serial;
+  const net = AMP.isNet(fam, port);
+  const where = fam.net ? `${fam.net === 'http' ? 'its address' : 'or its address'} (192.168.1.50, or a name; :${fam.netPort} unless given)` : '';
   const pick = (v: string) => {
     if (v === OTHER) {
       setTyping(true);
@@ -1130,27 +1136,50 @@ function AmpLink({ r, fam, put }: { r: RadioInfo; fam: AMP.AmpFamily; put: (l: P
   const st = bound && set && live && live.port === r.ampPort && live.caps?.kind === fam.kind ? AMP.statusText(live) : null;
   return (
     <div className="radio-amplink">
-      <div className="radio-amp">
-        <span className="dim">Port on the server computer</span>
-        <select value={typing ? OTHER : port} aria-label="Amplifier serial port" onChange={(e) => pick(e.target.value)} onFocus={load}>
-          <option value="">{ports === null && !portsErr ? 'Reading the ports…' : 'Choose a port…'}</option>
-          {ports?.map((p) => (
-            <option key={p.name} value={p.name}>
-              {p.name}
-              {p.description ? ` (${p.description})` : ''}
-            </option>
-          ))}
-          {port && !known && ports !== null && <option value={port}>{port} (not there now)</option>}
-          <option value={OTHER}>Another name…</option>
-        </select>
-        <button className="btn" type="button" onClick={load} title="Read the server computer's serial ports again">
-          Refresh
-        </button>
-        <button className="btn" type="button" disabled={!port || test?.busy} onClick={run} title={`Ask what's on the port, as ${fam.maker} ${fam.family} is asked (nothing that changes it is sent)`}>
-          {test?.busy ? 'Testing…' : 'Test'}
-        </button>
-      </div>
-      {fam.bauds.length > 1 && (
+      {netOnly && (
+        <form
+          className="radio-amp"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (port.trim()) {
+              setTest(null);
+              put({ port: port.trim() });
+            }
+          }}
+        >
+          <span className="dim">Address on the network</span>
+          <input value={port} placeholder={`192.168.1.50 or a name (:${fam.netPort} unless given)`} aria-label="Amplifier network address" onChange={(e) => setPort(e.target.value)} />
+          <button className="btn primary" type="submit" disabled={!port.trim() || port.trim() === r.ampPort}>
+            Use
+          </button>
+          <button className="btn" type="button" disabled={!port.trim() || test?.busy} onClick={run} title={`Ask what's at the address, as ${fam.maker} ${fam.family} is asked (nothing that changes it is sent)`}>
+            {test?.busy ? 'Testing…' : 'Test'}
+          </button>
+        </form>
+      )}
+      {!netOnly && (
+        <div className="radio-amp">
+          <span className="dim">{net && port ? 'Address on the network' : 'Port on the server computer'}</span>
+          <select value={typing ? OTHER : port} aria-label="Amplifier serial port" onChange={(e) => pick(e.target.value)} onFocus={load}>
+            <option value="">{ports === null && !portsErr ? 'Reading the ports…' : 'Choose a port…'}</option>
+            {ports?.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+                {p.description ? ` (${p.description})` : ''}
+              </option>
+            ))}
+            {port && !known && ports !== null && <option value={port}>{port}{net ? '' : ' (not there now)'}</option>}
+            <option value={OTHER}>{fam.net ? 'Another name, or a network address…' : 'Another name…'}</option>
+          </select>
+          <button className="btn" type="button" onClick={load} title="Read the server computer's serial ports again">
+            Refresh
+          </button>
+          <button className="btn" type="button" disabled={!port || test?.busy} onClick={run} title={`Ask what's on the port, as ${fam.maker} ${fam.family} is asked (nothing that changes it is sent)`}>
+            {test?.busy ? 'Testing…' : 'Test'}
+          </button>
+        </div>
+      )}
+      {fam.bauds.length > 1 && !net && (
         <div className="radio-amp">
           <span className="dim">Speed</span>
           <select
@@ -1183,7 +1212,7 @@ function AmpLink({ r, fam, put }: { r: RadioInfo; fam: AMP.AmpFamily; put: (l: P
             }
           }}
         >
-          <input value={port} placeholder="COM3, /dev/ttyUSB0, /dev/cu.usbserial-…" aria-label="Serial port name" autoFocus onChange={(e) => setPort(e.target.value)} />
+          <input value={port} placeholder={`COM3, /dev/ttyUSB0, /dev/cu.usbserial-…${where ? `, ${where}` : ''}`} aria-label="Serial port name" autoFocus onChange={(e) => setPort(e.target.value)} />
           <button className="btn primary" type="submit" disabled={!port.trim()}>
             Use
           </button>

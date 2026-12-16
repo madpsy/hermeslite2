@@ -12,6 +12,7 @@ import { cleanWin, type WinGeom } from './panes';
 import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
 import type { View } from './transcribe/frames';
 import type { MapLook } from './coverage';
+import * as N from './notify';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
 interface SttKept {
@@ -224,6 +225,9 @@ export const PREFS = {
     },
     { lang: 'de', model: 'tiny', view: 'live', limit: 20, timestamps: true, autoScroll: false, font: 20, speak: true, voice: 'Daniel', rate: 1.3, duck: false, tx: true },
   ),
+  /** Notifications: the master switch, quiet hours, where toasts go and for how long, sound, each category's
+   *  delivery (engine/notify.ts). */
+  notify: p<N.Settings>('hl2trx.notify', N.DEFAULT_SETTINGS, N.cleanSettings, { on: false, quiet: { on: true, from: '23:00', to: '06:30' }, position: 'top-left', phone: 'bottom', durationS: 10, sound: false, cats: { test: { delivery: 'system', sound: false } } }),
   xit: p<{ on: boolean; hz: number }>(
     'hl2trx.xit',
     { on: false, hz: 0 },

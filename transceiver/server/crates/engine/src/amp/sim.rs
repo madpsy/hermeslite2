@@ -16,6 +16,10 @@ struct Sim {
     got: Vec<String>,
     /// Bytes it was sent that were upper-case letters (a KPA500's boot loader acts on them).
     upper: Vec<u8>,
+    /// A KPA1500 asleep; the frequency a KPA1500 was told (kHz); the antenna in use.
+    asleep: bool,
+    khz: u32,
+    antenna: u8,
 }
 
 type SimRef = Arc<Mutex<Sim>>;
@@ -221,13 +225,61 @@ fn fake_port() -> (AmpEnd, String) {
     (AmpEnd { w }, name)
 }
 
-/// An Elecraft amplifier's replies to one `^CMD;` (KXPA100 as its command reference has them; KPA500 as its
-/// programmer's reference has them).
-fn elecraft_reply(kpa500: bool, c: &str, s: &mut Sim) -> Option<String> {
+/// An Elecraft amplifier's replies to one `^CMD;` (KXPA100 as its command reference has them; KPA500 and KPA1500 as
+/// their programmer's references have them).
+fn elecraft_reply(kind: Kind, c: &str, s: &mut Sim) -> Option<String> {
     let u = c.to_ascii_uppercase();
     let r = u.strip_prefix('^')?;
     let v = |x: &str| Some(format!("^{x};"));
-    if kpa500 {
+    if kind == Kind::Kpa1500 {
+        // (asleep: only its power state and identity)
+        if s.asleep && !matches!(r, "ON" | "ON1" | "RV" | "SN") {
+            return None;
+        }
+        return match r {
+            "RV" => v("RV03.02"),
+            "SN" => v("SN1500"),
+            "ON" => v(if s.asleep { "ON0" } else { "ON1" }),
+            "ON0" | "ON1" => {
+                s.asleep = r == "ON0";
+                None
+            }
+            "OS" => v(if s.operate { "OS1" } else { "OS0" }),
+            "OS0" | "OS1" => {
+                s.operate = r == "OS1";
+                None
+            }
+            "BN" => v(&format!("BN{:02}", s.band)),
+            "FR" => v(&format!("FR{:05}", s.khz)),
+            "FL" => v(if s.fault.is_empty() { "FL00" } else { "FLB0" }),
+            "FLC" => {
+                s.fault.clear();
+                None
+            }
+            "PWF" => v(&format!("PWF{:04}", s.fwd_w)),
+            "PWR" => v(&format!("PWR{:03}", s.fwd_w / 50)),
+            "PWI" => v(&format!("PWI{:03}", if s.fwd_w > 0 { 30 } else { 0 })),
+            "SW" => v(if s.fwd_w > 0 { "SW013" } else { "SW010" }),
+            "TM" => v("TM034"),
+            "TP" => v("TP0"),
+            "VI" => v(if s.fwd_w > 0 { "VI512 30" } else { "VI530 0" }),
+            "AN" => v(&format!("AN{}", s.antenna.max(1))),
+            "AM" | "AI" => v(&format!("{r}{}", if r == "AM" { "I" } else { "1" })),
+            "FS" => v("FS2"),
+            "AS" => v("AS00"),
+            _ if r.starts_with("AN") => {
+                s.antenna = r[2..].parse().ok()?;
+                None
+            }
+            _ if r.starts_with("FR") => {
+                s.khz = r[2..].parse().ok()?;
+                s.band = band_of(s.khz as f64 * 1e3)? as u32;
+                None
+            }
+            _ => None,
+        };
+    }
+    if kind == Kind::Kpa500 {
         return match r {
             "RVM" => v("RVM01.54"),
             "SN" => v("SN01234"),
@@ -297,7 +349,7 @@ fn elecraft_reply(kpa500: bool, c: &str, s: &mut Sim) -> Option<String> {
 }
 
 /// An Elecraft amplifier on the pseudo-terminal until `stop`.
-fn elecraft(kpa500: bool, mut port: AmpEnd, sim: SimRef, stop: Arc<AtomicBool>) {
+fn elecraft<P: Read + Write>(kind: Kind, mut port: P, sim: SimRef, stop: Arc<AtomicBool>) {
     let mut line = Vec::new();
     let mut buf = [0u8; 256];
     while !stop.load(Ordering::SeqCst) {
@@ -314,7 +366,7 @@ fn elecraft(kpa500: bool, mut port: AmpEnd, sim: SimRef, stop: Arc<AtomicBool>) 
             let c = String::from_utf8_lossy(&line).into_owned();
             line.clear();
             s.got.push(c.clone());
-            if let Some(r) = elecraft_reply(kpa500, &c, &mut s) {
+            if let Some(r) = elecraft_reply(kind, &c, &mut s) {
                 drop(s);
                 let _ = port.write_all(r.as_bytes());
             }
@@ -374,6 +426,71 @@ fn spe(mut port: AmpEnd, sim: SimRef, stop: Arc<AtomicBool>) {
     }
 }
 
+/// An RF-KIT's answer to one request, as its API document has it.
+fn rfkit_answer(method: &str, path: &str, body: &[u8], s: &mut Sim) -> Vec<u8> {
+    let ok = |j: serde_json::Value| net::response(200, j.to_string().as_bytes());
+    let b = HAM[s.band as usize];
+    s.got.push(format!("{method} {path}"));
+    match (method, path) {
+        ("GET", "/info") => ok(serde_json::json!({"device": "RF2K-S", "custom_device_name": "", "software_version": {"GUI": 267, "controller": 200}})),
+        ("GET", "/power") => {
+            let rev = s.fwd_w / 40;
+            ok(serde_json::json!({"temperature": {"value": 33.0, "unit": "°C"}, "voltage": {"value": 50.0, "unit": "V"}, "current": {"value": if s.fwd_w > 0 { 30.0 } else { 0.5 }, "unit": "A"},
+                "forward": {"value": s.fwd_w, "unit": "W", "max_value": 1500}, "reflected": {"value": rev, "unit": "W", "max_value": 200}, "swr": {"value": if s.fwd_w > 0 { 1.4 } else { 1.0 }, "unit": ""}}))
+        }
+        ("GET", "/data") => ok(serde_json::json!({"band": {"value": b.name.trim_end_matches(" m").parse::<u32>().unwrap_or(0), "unit": "m"}, "frequency": {"value": (b.lo / 1e3) as u32 + 74, "unit": "kHz"}, "status": s.fault})),
+        ("GET", "/operate-mode") => ok(serde_json::json!({"operate_mode": if s.operate { "OPERATE" } else { "STANDBY" }})),
+        ("PUT", "/operate-mode") => {
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            match v["operate_mode"].as_str() {
+                Some(m @ ("OPERATE" | "STANDBY")) => {
+                    s.operate = m == "OPERATE";
+                    ok(v)
+                }
+                _ => net::response(400, br#"{"status":"error","reason":"bad mode"}"#),
+            }
+        }
+        ("GET", "/antennas") => {
+            let l: Vec<serde_json::Value> = (1..=4).map(|n| serde_json::json!({"type": "INTERNAL", "number": n, "state": if n == s.antenna.max(1) { "ACTIVE" } else if n == 4 { "DISABLED" } else { "AVAILABLE" }})).collect();
+            ok(serde_json::json!({"antennas": l}))
+        }
+        ("PUT", "/antennas/active") => {
+            let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            match v["number"].as_u64() {
+                Some(n @ 1..=3) if v["type"] == "INTERNAL" => {
+                    s.antenna = n as u8;
+                    ok(v)
+                }
+                _ => net::response(409, br#"{"status":"conflict","reason":"antenna not available"}"#),
+            }
+        }
+        ("GET", "/tuner") => ok(serde_json::json!({"mode": "AUTO", "setup": "LC"})),
+        ("GET", "/operational-interface") => ok(serde_json::json!({"operational_interface": "CAT", "error": ""})),
+        ("POST", "/error/reset") => {
+            s.fault.clear();
+            ok(serde_json::json!({}))
+        }
+        _ => net::response(404, b"{}"),
+    }
+}
+
+/// An RF-KIT on the fake port: each whole request written answered with its response.
+fn rfkit(mut port: AmpEnd, sim: SimRef, stop: Arc<AtomicBool>) {
+    let mut acc: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !stop.load(Ordering::SeqCst) {
+        let Ok(n) = port.read(&mut buf) else { continue };
+        acc.extend_from_slice(&buf[..n]);
+        while let Some((head, body, total)) = net::message(&acc) {
+            acc.drain(..total);
+            let mut line = head.split("\r\n").next().unwrap_or("").split(' ');
+            let (m, p) = (line.next().unwrap_or("").to_string(), line.next().unwrap_or("").to_string());
+            let r = rfkit_answer(&m, &p, &body, &mut sim.lock());
+            let _ = port.write_all(&r);
+        }
+    }
+}
+
 struct Rig {
     amp: Amp,
     tx: Arc<Mutex<TxStatus>>,
@@ -395,13 +512,13 @@ impl Drop for Rig {
 
 fn rig(kind: Kind, baud: u32, band: u32, freq_hz: f64) -> Rig {
     let (master, name) = fake_port();
-    let sim: SimRef = Arc::new(Mutex::new(Sim { band, ..Default::default() }));
+    let sim: SimRef = Arc::new(Mutex::new(Sim { band, khz: (HAM[band as usize].lo / 1e3) as u32, asleep: kind == Kind::Kpa1500, ..Default::default() }));
     let stop = Arc::new(AtomicBool::new(false));
     let (s2, st2) = (sim.clone(), stop.clone());
     let thread = std::thread::spawn(move || match kind {
-        Kind::Kxpa100 => elecraft(false, master, s2, st2),
-        Kind::Kpa500 => elecraft(true, master, s2, st2),
+        Kind::Kxpa100 | Kind::Kpa500 | Kind::Kpa1500 => elecraft(kind, master, s2, st2),
         Kind::Spe => spe(master, s2, st2),
+        Kind::Rfkit => rfkit(master, s2, st2),
         Kind::Acom => unreachable!(),
     });
     let tx = Arc::new(Mutex::new(TxStatus { freq_hz, ..Default::default() }));
@@ -559,4 +676,149 @@ fn a_tune_that_bypasses_it_puts_it_in_standby_and_back() {
     assert_eq!(r.amp.status().unwrap().state, State::Standby);
     let got = r.sim.lock().got.clone();
     assert_eq!(got.iter().filter(|c| *c == "^os1").count(), 2, "operate asked by hand, then after the tune: {got:?}");
+}
+
+#[test]
+fn a_kpa1500_is_woken_read_followed_and_commanded_never_keyed() {
+    // asleep: it answers (its identity), and shows as switched off
+    let r = rig(Kind::Kpa1500, 0, 5, 7.074e6);
+    let st = until(&r, "found asleep", |s| s.link == Link::NoAnswer && s.state_name == "asleep");
+    assert_eq!((st.model.as_str(), st.firmware.as_str(), st.baud), ("KPA1500", "03.02", 0), "on the network: no speed");
+    r.amp.command(Command::PowerOn).unwrap();
+    let st = until(&r, "awake", |s| s.link == Link::Up && s.serial == "1500");
+    assert_eq!(st.state_name, "");
+    // band following by frequency: the radio on 40 m, the amplifier on 20 m
+    let st = until(&r, "on 40 m", |s| s.band == 1 << 3 && s.state == State::Standby && s.fan > 0);
+    assert_eq!((st.antennas, st.atu, st.fan, st.temp_c), (2, Atu::Auto, 2, 34.0));
+    assert!(r.sim.lock().got.iter().any(|c| c == "^FR07074"), "{:?}", r.sim.lock().got);
+    // operate, and transmitting told from its output
+    r.amp.command(Command::Operate).unwrap();
+    until(&r, "operate", |s| s.state == State::Operate);
+    r.sim.lock().fwd_w = 1200;
+    let st = until(&r, "transmitting", |s| s.state == State::Transmitting && s.swr > 1.0 && s.drive_w > 0.0 && s.drain_a > 0.0);
+    assert_eq!((st.fwd_w, st.rev_w, st.swr, st.drive_w, st.supply_v, st.drain_a), (1200.0, 24.0, 1.3, 30.0, 51.2, 30.0));
+    assert_eq!(r.amp.command(Command::Antenna(2)).unwrap_err(), "not while transmitting");
+    r.sim.lock().fwd_w = 0;
+    until(&r, "operate again", |s| s.state == State::Operate);
+    // a fault, its code in hex, cleared
+    r.sim.lock().fault = "B0".into();
+    let st = until(&r, "a fault", |s| !s.fault.is_empty());
+    assert_eq!((st.fault.as_str(), st.fault_code.as_str()), ("fault B0", "B0"));
+    r.amp.command(Command::ClearFaults).unwrap();
+    until(&r, "cleared", |s| s.fault.is_empty());
+    // its tuner: in line or bypassed, never "manual"; its antennas
+    assert!(r.amp.command(Command::AtuMode(Atu::Manual)).unwrap_err().contains("can't tuner manual"));
+    r.amp.command(Command::AtuMode(Atu::Bypass)).unwrap();
+    r.amp.command(Command::Antenna(2)).unwrap();
+    until(&r, "antenna 2", |s| s.antenna == 2);
+    // to sleep: switched off as far as the radio's concerned
+    r.amp.command(Command::PowerOff).unwrap();
+    until(&r, "asleep again", |s| s.link == Link::NoAnswer && s.state_name == "asleep");
+    let got = r.sim.lock().got.clone();
+    assert!(got.iter().any(|c| c == "^AI0") && got.iter().any(|c| c == "^ON0") && got.iter().any(|c| c == "^ON1"), "{got:?}");
+    assert!(!got.iter().any(|c| c.starts_with("^TX") || c.starts_with("^RX")), "never keyed over its link: {got:?}");
+}
+
+#[test]
+fn an_rfkit_is_found_read_and_commanded() {
+    let r = rig(Kind::Rfkit, 0, 5, 7.074e6);
+    let st = until(&r, "answering", |s| s.link == Link::Up && s.state == State::Standby && s.antennas > 0 && s.atu != Atu::None);
+    assert_eq!((st.model.as_str(), st.firmware.as_str(), st.band, st.carrier_khz), ("RF2K-S", "GUI 267, controller 200", 1 << 5, 14074));
+    assert_eq!((st.antennas, st.antenna, st.atu, st.temp_c, st.supply_v), (4, 1, Atu::Auto, 33.0, 50.0));
+    r.amp.command(Command::Operate).unwrap();
+    until(&r, "operate", |s| s.state == State::Operate);
+    r.sim.lock().fwd_w = 1200;
+    let st = until(&r, "transmitting", |s| s.state == State::Transmitting && s.swr > 1.0);
+    assert_eq!((st.fwd_w, st.rev_w, st.swr, st.drain_a), (1200.0, 30.0, 1.4, 30.0));
+    assert_eq!(r.amp.command(Command::Standby).unwrap_err(), "not while transmitting");
+    r.sim.lock().fwd_w = 0;
+    until(&r, "operate again", |s| s.state == State::Operate);
+    // its error, as its status text; reset
+    r.sim.lock().fault = "High SWR".into();
+    until(&r, "its error", |s| s.fault == "High SWR");
+    r.amp.command(Command::ClearFaults).unwrap();
+    until(&r, "reset", |s| s.fault.is_empty());
+    // antennas: one it refuses (409) leaves it as it was
+    r.amp.command(Command::Antenna(4)).unwrap();
+    r.amp.command(Command::Antenna(3)).unwrap();
+    until(&r, "antenna 3", |s| s.antenna == 3);
+    assert!(r.amp.command(Command::PowerOff).unwrap_err().contains("can't switch off"));
+    // its band isn't set from here: nothing but its documented requests
+    let got = r.sim.lock().got.clone();
+    assert!(got.iter().all(|c| ["GET /info", "GET /power", "GET /data", "GET /operate-mode", "PUT /operate-mode", "GET /antennas", "PUT /antennas/active", "GET /tuner", "GET /operational-interface", "POST /error/reset"].contains(&c.as_str())), "{got:?}");
+    assert_eq!(r.amp.status().unwrap().band, 1 << 5, "still on 20 m, the radio on 40 m");
+}
+
+#[test]
+fn a_kpa1500_on_its_lan_port_and_an_rfkit_over_http() {
+    // a KPA1500 on a real TCP port (one client: the link's)
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let sim: SimRef = Arc::new(Mutex::new(Sim { band: 5, khz: 14000, ..Default::default() }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, st2) = (sim.clone(), stop.clone());
+    let t = std::thread::spawn(move || {
+        let (c, _) = l.accept().unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        elecraft(Kind::Kpa1500, c, s2, st2);
+    });
+    let tx = Arc::new(Mutex::new(TxStatus { freq_hz: 14.074e6, ..Default::default() }));
+    let amp = Amp::new(tx, Default::default());
+    amp.set(Some(Config { kind: Kind::Kpa1500, port: addr.to_string(), baud: 0, follow: false, auto_power: false, guard: false }));
+    let end = Instant::now() + Duration::from_secs(5);
+    while amp.status().is_none_or(|s| s.link != Link::Up || s.state != State::Standby) {
+        assert!(Instant::now() < end, "{:?}", amp.status());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(amp.status().unwrap().model, "KPA1500");
+    amp.release();
+    stop.store(true, Ordering::SeqCst);
+    let _ = t.join();
+    // an RF-KIT on a real HTTP port: a connection per request
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let sim: SimRef = Arc::new(Mutex::new(Sim { band: 3, ..Default::default() }));
+    let s2 = sim.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { break };
+            c.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while net::message(&got).is_none() {
+                match c.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let Some((head, body, _)) = net::message(&got) else { continue };
+            let mut line = head.split("\r\n").next().unwrap_or("").split(' ');
+            let (m, p) = (line.next().unwrap_or("").to_string(), line.next().unwrap_or("").to_string());
+            // (as a small web server answers: HTTP/1.0, no length, closed after)
+            let full = rfkit_answer(&m, &p, &body, &mut s2.lock());
+            let (_, b, _) = net::message(&full).unwrap();
+            let code = String::from_utf8_lossy(&full).split(' ').nth(1).unwrap_or("200").to_string();
+            let _ = c.write_all(format!("HTTP/1.0 {code} X\r\nContent-Type: application/json\r\n\r\n").as_bytes());
+            let _ = c.write_all(&b);
+        }
+    });
+    let amp = Amp::new(Arc::new(Mutex::new(TxStatus::default())), Default::default());
+    amp.set(Some(Config { kind: Kind::Rfkit, port: format!("http://{addr}/"), baud: 0, follow: false, auto_power: false, guard: false }));
+    let end = Instant::now() + Duration::from_secs(5);
+    while amp.status().is_none_or(|s| s.link != Link::Up || s.band != 1 << 3 || s.state != State::Standby) {
+        assert!(Instant::now() < end, "{:?}", amp.status());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    amp.command(Command::Operate).unwrap();
+    while amp.status().is_none_or(|s| s.state != State::Operate) {
+        assert!(Instant::now() < end, "{:?}", amp.status());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(sim.lock().operate);
+    amp.release();
+    // a test of the address finds it, and one where nothing listens says so
+    let p = probe(Kind::Rfkit, &addr.to_string(), 0, Duration::from_secs(2)).unwrap();
+    assert_eq!((p.model.as_str(), p.baud), ("RF2K-S", 0));
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert!(probe(Kind::Rfkit, &free.to_string(), 0, Duration::from_secs(1)).unwrap_err().contains("refused"));
 }

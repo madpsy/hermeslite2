@@ -180,6 +180,16 @@ export async function apply(c: CatCommand): Promise<[number, string]> {
       }
       return [C.OK, ''];
     }
+    case 'cw': {
+      // (MQTT's CW: as the page's own CW text, its checks and all)
+      if (!t) return [C.ENAVAIL, 'no transmitter'];
+      if (op.value.stop) {
+        t.cwStop();
+        return [C.OK, ''];
+      }
+      const why = t.cwSend(op.value.text, op.value.wpm);
+      return why === null ? [C.OK, ''] : [C.ERJCTED, why];
+    }
     default:
       return [C.ENAVAIL, 'not supported'];
   }

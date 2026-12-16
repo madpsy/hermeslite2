@@ -17,6 +17,7 @@ import * as catctl from './catctl';
 import * as cty from '../engine/cty';
 import * as LF from '../engine/logfields';
 import * as W from '../engine/worked';
+import * as SG from '../engine/sigmarks';
 
 type SpotCfg = S.SpotCfg;
 
@@ -32,7 +33,7 @@ export function setCfg(p: Partial<SpotCfg>): void {
 }
 
 export function sourceOn(c: SpotCfg, s: S.Source): boolean {
-  return s === 'cluster' ? c.cluster : c[s];
+  return s === 'cluster' ? c.cluster : s === 'signal' || s === 'qrm' ? c.sig[s === 'signal' ? 'signals' : 'qrm'] : c[s];
 }
 
 /** "host:port" as a host and port (port 23 when none). */
@@ -61,6 +62,13 @@ export function tuneTo(s: S.Spot): void {
   // (looked up too, while the lookup window is open)
   qrz.clicked(s.call);
   LB.clicked(s.call);
+  tuneSelected(s.hz, s.mode);
+}
+
+/** Tune the selected receiver to `hz` on the air (through a transverter: its IF), in `mode` if it names one ("CW",
+ *  "SSB", "FT8": data on the transmitter for a data mode, when this receiver is the one that transmits). */
+export function tuneSelected(hzOnAir: number, mode: string): void {
+  const s = { hz: hzOnAir, mode };
   const st = useStore.getState();
   const id = st.selectedRx;
   if (id === null) return;
@@ -169,6 +177,47 @@ export function workedColour(s: Pick<S.Spot, 'call' | 'hz' | 'mode'>): string | 
   return w ? useStore.getState().spotCfg.workedColours[w] : null;
 }
 
+// Smart spot filtering: its delay counts from when it was turned on (or the page opened with it on).
+const smart = new SG.Smart();
+smart.on = Date.now();
+let pruned = 0;
+
+export function smartOn(): void {
+  smart.on = Date.now();
+}
+
+/** A spot's opacity under smart filtering: dimmed when it's a voice spot with no voice signal marked near it on
+ * any pane. */
+export function smartAlpha(s: S.Spot): number {
+  const st = useStore.getState();
+  const c = st.spotCfg.sig;
+  if (!c.smart) return 1;
+  const now = Date.now();
+  if (now - pruned > 60_000) {
+    pruned = now;
+    smart.prune(now);
+  }
+  const voice = Object.values(st.sigMarks).flatMap((ms) => ms.filter((m) => !m.qrm).map((m) => m.hz));
+  return smart.alpha(s, voice, c, now);
+}
+
+/** EiBi's schedule fetched again now (signed-in pages). */
+export async function eibiRefresh(): Promise<void> {
+  try {
+    const r = await fetch('/api/eibi/refresh', { method: 'POST' });
+    if (!r.ok) throw new Error((await r.text()) || `${r.status}`);
+    notify('EiBi: fetching the schedule');
+  } catch (e) {
+    notify(`EiBi: ${String((e as Error).message ?? e)}`);
+  }
+}
+
+/** The selected receiver's tuning step (Hz; 0: none selected). */
+export function stepNow(): number {
+  const id = useStore.getState().selectedRx;
+  return id === null ? 0 : tune.stepOf(id);
+}
+
 /** The bands in view (every pane) and the selected receiver's. */
 function bandsWanted(): string[] {
   const st = useStore.getState();
@@ -215,8 +264,33 @@ export function run(): () => void {
       }
     }
   };
+  // EiBi: the broadcasts on the air now in the panes, every minute (and soon after the panes move).
+  let eibiAsked = '';
+  const eibi = async (force = false) => {
+    const st = useStore.getState();
+    if (!st.spotCfg.eibi) return;
+    const ranges = S.eibiRanges(st.layout.panes, st.selectedRx !== null ? tune.dialOf(st.selectedRx) : null);
+    if (!force && ranges === eibiAsked) return;
+    eibiAsked = ranges;
+    try {
+      const r = await fetch(`/api/eibi?ranges=${encodeURIComponent(ranges)}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error((await r.text()) || `EiBi: ${r.status}`);
+      const j = (await r.json()) as { total?: number; fetchedMs?: number; nextMs?: number; fetching?: boolean; error?: string };
+      if (stopped || !useStore.getState().spotCfg.eibi) return;
+      useStore.setState({
+        spots: S.replaceSource(useStore.getState().spots, 'eibi', ranges ? S.fromEibi(j, Date.now()) : [], Date.now()),
+        eibiInfo: { total: Number(j.total) || 0, fetchedMs: Number(j.fetchedMs) || 0, nextMs: Number(j.nextMs) || 0, fetching: !!j.fetching, error: String(j.error ?? '') },
+        spotErr: { ...useStore.getState().spotErr, eibi: '' },
+      });
+    } catch (e) {
+      useStore.setState({ spotErr: { ...useStore.getState().spotErr, eibi: String((e as Error).message ?? e) } });
+    }
+  };
   void pota();
   void psk();
+  void eibi(true);
+  const ivEibi = window.setInterval(() => void eibi(true), 60_000);
+  const ivEibiMoved = window.setInterval(() => void eibi(), 5_000);
   const ivPota = window.setInterval(() => void pota(), 120_000);
   // (every 20 s: a band newly in view is asked soon; each band at most every 5 minutes)
   const ivPsk = window.setInterval(() => void psk(), 20_000);
@@ -233,6 +307,7 @@ export function run(): () => void {
     const c = st.spotCfg;
     if (c === last) return;
     if (c.pota && !last.pota) void pota();
+    if (c.eibi && !last.eibi) void eibi(true);
     if (c.psk && !last.psk) {
       asked.clear();
       void psk(true);
@@ -242,6 +317,8 @@ export function run(): () => void {
   return () => {
     stopped = true;
     window.clearInterval(ivPota);
+    window.clearInterval(ivEibi);
+    window.clearInterval(ivEibiMoved);
     window.clearInterval(ivPsk);
     window.clearInterval(ivPrune);
     window.clearInterval(ivRbn);

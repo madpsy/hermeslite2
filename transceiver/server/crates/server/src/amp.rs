@@ -56,6 +56,10 @@ pub fn caps_pb(c: &Caps) -> pb::AmpCaps {
         drive_full_w: c.drive_full_w,
         drive_max_w: c.drive_max_w,
         note: c.note.into(),
+        atu_manual: c.atu_manual,
+        net: c.transport.net().0.into(),
+        net_port: c.transport.net().1 as u32,
+        serial: c.transport.serial(),
     }
 }
 
@@ -81,6 +85,9 @@ pub fn caps_json() -> serde_json::Value {
                 "driveFullW": c.drive_full_w,
                 "driveMaxW": c.drive_max_w,
                 "note": c.note,
+                "net": c.transport.net().0,
+                "netPort": c.transport.net().1,
+                "serial": c.transport.serial(),
             })
         })
         .collect();
@@ -224,6 +231,12 @@ mod tests {
         assert_eq!(status_pb(&st, 14.074e6, true).tx_band, "", "a transverter's IF");
         assert_eq!(status_pb(&st, 70.2e6, false).tx_band, "", "4 m: not one of an ACOM's bands");
         assert_eq!(kind("kpa500"), Ok(Some(Kind::Kpa500)));
+        let c = caps_pb(Kind::Rfkit.caps());
+        assert_eq!((c.net.as_str(), c.net_port, c.serial, c.atu_manual), ("http", 8080, false, false));
+        let c = caps_pb(Kind::Kpa1500.caps());
+        assert_eq!((c.net.as_str(), c.net_port, c.serial, c.atu_modes, c.atu_manual), ("tcp", 1500, true, true, false));
+        let j = caps_json();
+        assert!(j["amps"].as_array().unwrap().iter().any(|a| a["kind"] == "rfkit" && a["net"] == "http" && a["netPort"] == 8080 && a["serial"] == false));
         assert_eq!(kind(""), Ok(None));
         assert!(kind("vk3amp").is_err());
         assert_eq!(command(&pb::AmpCommand { action: pb::AmpAction::AmpAtuMode as i32, arg: 3 }), Ok(amp::Command::AtuMode(amp::Atu::Bypass)));

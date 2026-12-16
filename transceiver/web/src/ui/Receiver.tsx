@@ -387,6 +387,97 @@ function CwDecoded({ r }: { r: ReceiverState }) {
   );
 }
 
+const ADF_LEVELS: Record<'minSnr' | 'response' | 'splatter', [string, string[]]> = {
+  minSnr: ['SNR', ['Sensitive', 'Normal', 'Strong']],
+  response: ['Speed', ['Fast', 'Normal', 'Slow']],
+  splatter: ['Splat', ['Tight', 'Normal', 'Wide']],
+};
+const ADF_TITLES: Record<string, string> = {
+  minSnr: 'How far a signal must stand over the noise before it is fitted',
+  response: 'How long a new width must hold before the passband follows it',
+  splatter: 'How much of a wide, splattering signal’s skirt is kept: Tight cuts it closest',
+};
+
+/** The adaptive filter (SSB): the passband fitted by the server to the signal's occupied width, within the limits
+ * set here. AUTO lights while a fit is in force; a hand-set passband turns it off. */
+function AdaptiveFilter({ r, update }: { r: ReceiverState; update: (p: Partial<ReceiverParams>) => void }) {
+  const a = r.params?.adaptive;
+  const st = useStore((x) => x.adaptive[r.receiverId]);
+  const [adfOpen, setAdfOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!adfOpen) return;
+    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setAdfOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setAdfOpen(false);
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [adfOpen]);
+  const cur = { on: false, minLowHz: 0, maxHighHz: 4000, minSnr: 1, response: 1, splatter: 1, hetReject: false, ...a };
+  const set = (x: Partial<typeof cur>) => update({ adaptive: { ...cur, ...x } as never });
+  const on = cur.on;
+  const fit = st ? `${Math.abs(st.highHz) > Math.abs(st.lowHz) ? `${Math.abs(st.lowHz)}–${Math.abs(st.highHz)}` : `${Math.abs(st.highHz)}–${Math.abs(st.lowHz)}`} Hz` : '';
+  return (
+    <span className="adf" ref={ref}>
+      <button
+        className={`btn ${on ? 'on' : ''} ${on && st?.active ? 'adf-live' : ''}`}
+        aria-pressed={on}
+        title={on ? (st?.active ? `Adaptive filter: fitted to the signal, ${fit}` : 'Adaptive filter: on, waiting for a signal to fit (your passband meanwhile)') : 'Adaptive filter: fit the passband to the width of the SSB signal you are hearing, within limits, smoothly'}
+        onClick={() => set({ on: !on })}
+      >
+        AUTO
+      </button>
+      <button className="btn adf-more" aria-haspopup="menu" aria-expanded={adfOpen} aria-label="Adaptive filter settings" title="Adaptive filter settings" onClick={() => setAdfOpen(!adfOpen)}>
+        ▾
+      </button>
+      {adfOpen && (
+        <span className="adf-menu" role="menu">
+          <label title="The lowest low cut a fit may use">
+            <span className="st-l">Lo cut</span>
+            <select value={cur.minLowHz} onChange={(e) => set({ minLowHz: Number(e.target.value) })}>
+              {[0, 50, 100, 200].map((v) => (
+                <option key={v} value={v}>
+                  {v} Hz
+                </option>
+              ))}
+            </select>
+          </label>
+          <label title="The highest high cut a fit may use">
+            <span className="st-l">Hi cut</span>
+            <select value={cur.maxHighHz} onChange={(e) => set({ maxHighHz: Number(e.target.value) })}>
+              {[3000, 3500, 4000, 6000].map((v) => (
+                <option key={v} value={v}>
+                  {v / 1000} kHz
+                </option>
+              ))}
+            </select>
+          </label>
+          {(Object.keys(ADF_LEVELS) as (keyof typeof ADF_LEVELS)[]).map((k) => (
+            <label key={k} title={ADF_TITLES[k]}>
+              <span className="st-l">{ADF_LEVELS[k][0]}</span>
+              <select value={cur[k]} onChange={(e) => set({ [k]: Number(e.target.value) })}>
+                {ADF_LEVELS[k][1].map((n, i) => (
+                  <option key={n} value={i}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <label title="Narrow the passband away from a strong heterodyne at its edge">
+            <input type="checkbox" checked={cur.hetReject} onChange={(e) => set({ hetReject: e.target.checked })} />
+            <span className="st-l">Het</span>
+          </label>
+          <span className="dim adf-note">{on ? (st?.active ? `Fitted: ${fit}` : 'Waiting for a signal') : 'Off'} · held while transmitting</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update: (p: Partial<ReceiverParams>) => void }) {
   const p = r.params;
   const cw = mode === Mode.CWU || mode === Mode.CWL;
@@ -463,7 +554,13 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
       </span>
     );
   }
-  if (ssb) return <span className="nr mode-x">{bin}</span>;
+  if (ssb)
+    return (
+      <span className="nr mode-x">
+        <AdaptiveFilter r={r} update={update} />
+        {bin}
+      </span>
+    );
   if (mode === Mode.SAM) {
     const side = p?.samSideband ?? SamSideband.SAM_BOTH;
     const opts: [SamSideband, string, string][] = [

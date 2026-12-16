@@ -786,7 +786,7 @@ mod tests {
                         freq_hz: hz, mode: Mode::Lsb, low_hz, high_hz, cw_pitch_hz: 600.0, agc: AgcSpeed::Medium,
                         agc_tuning: Default::default(), eq_on: false, eq_graphic: false, eq: vec![], gain_db: 0.0,
                         rate: 48_000, nr: None, raw: false, squelch: None, squelch_hang_s: 0.5, nb: None, notches: vec![],
-                        anf: false, apf: None, sam_sideband: 0, binaural: false, ctcss_hz: 0.0, cw_decode: false,
+                        anf: false, apf: None, sam_sideband: 0, binaural: false, ctcss_hz: 0.0, cw_decode: false, adaptive: None,
                     };
                     rxs.set(id, s, AudioSink::new(notify.clone()));
                     w.place(&mut views, &mut rxs, &mut Default::default(), 0);

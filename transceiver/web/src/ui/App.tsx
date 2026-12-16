@@ -19,10 +19,18 @@ import * as XV from '../engine/xvtr';
 import * as xvtrctl from './xvtrctl';
 import * as catctl from './catctl';
 import * as spotsctl from './spotsctl';
+import * as SG from '../engine/sigmarks';
 import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import * as recctl from './recctl';
 import { PropagationDialog } from './Propagation';
+import { NetBanner, NetsDialog } from './Nets';
+import { RotatorDialog } from './Rotator';
+import { So2rDialog } from './So2r';
+import { NotifyDialog } from './Notifications';
+import * as notifyctl from './notifyctl';
+import { MqttDialog, MqttDisplays } from './Mqtt';
+import * as netsctl from './netsctl';
 import { ControllersDialog } from './Controllers';
 import { RecordingsDialog } from './Recordings';
 import { SwrSweepWindow } from './SwrSweep';
@@ -41,9 +49,10 @@ import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import { Toast } from './Toast';
 import * as vfo from '../engine/vfo';
-import { dragEdge } from '../engine/passband';
+import { applied, dragEdge } from '../engine/passband';
 import { RxSocket, saveSession } from '../wire/socket';
 import * as mixer from '../engine/mixer';
+import * as so2r from '../engine/so2r';
 import type { Monitor } from '../engine/monitors';
 import { BAND_HI, BAND_LO, Panadapter, type Geometry, type Grab, type Region } from '../engine/panadapter';
 import { AudioOut } from '../engine/audio';
@@ -209,9 +218,11 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     pan.onGrab = (g, hz) => grabbed(g, hz);
     wireNotches(pan);
     // Spots: labelled while labels are on; a click tunes the selected receiver to one.
-    pan.onSpot = (s) => spotsctl.tuneTo(s);
-    // (coloured by what the logbook has worked, when that's on)
-    pan.spotColour = spotsctl.workedColour;
+    pan.onSpot = (s) => spotsctl.tuneTo(s.source === 'signal' || s.source === 'qrm' ? { ...s, hz: SG.tuneHz(s.hz, useStore.getState().spotCfg.sig, spotsctl.stepNow()) } : s);
+    // (coloured by what the logbook has worked, when that's on; signal markers in their settings' colours)
+    pan.spotColour = (s) => SG.markColour(s, useStore.getState().spotCfg.sig) ?? (s.source === 'eibi' ? null : spotsctl.workedColour(s));
+    // (smart spot filtering: voice spots with no signal marked near them dimmed)
+    pan.spotAlpha = (s) => spotsctl.smartAlpha(s);
     pan.offsetAt = xvtrctl.offsetAt;
     pan.spotAt = xvtrctl.spotAt;
     // The overview: the other panes' spans shaded, receivers as flags.
@@ -232,12 +243,15 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     }
     const showSpots = () => {
       const st = useStore.getState();
-      pan.spots = st.spotCfg.labels && !overview ? st.spots : [];
+      // (this pane's own signal markers with the spots)
+      const vid = ctlRef.current?.panes.get(spec.key)?.viewId;
+      const marks = vid != null ? SG.toSpots(st.sigMarks[vid] ?? [], st.spotCfg.sig, Date.now()) : [];
+      pan.spots = st.spotCfg.labels && !overview ? (marks.length ? [...st.spots, ...marks] : st.spots) : [];
       pan.invalidate();
     };
     showSpots();
     const unsubSpots = useStore.subscribe((s, prev) => {
-      if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg) showSpots();
+      if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg || s.sigMarks !== prev.sigMarks) showSpots();
     });
     // (the worked colours follow the logbook, and the country table once it's in)
     const offLogSpots = LB.onChange(() => pan.invalidate());
@@ -604,7 +618,9 @@ function sendGrab(): void {
     return;
   }
   // (edges are offsets from the carrier: CW, AM, SAM and FM centred on it, SSB on its side; engine/passband.ts)
-  const [lowHz, highHz] = dragEdge(m, r.params.lowHz ?? 0, r.params.highHz ?? 0, g.kind === 'rxLo' ? 'lo' : 'hi', hz - f);
+  // (from the passband as drawn: the adaptive filter's while it runs, which the drag then turns off)
+  const [pl, ph] = applied(r, st.adaptive[g.id]);
+  const [lowHz, highHz] = dragEdge(m, pl, ph, g.kind === 'rxLo' ? 'lo' : 'hi', hz - f);
   if (lowHz !== r.params.lowHz || highHz !== r.params.highHz) send({ lowHz, highHz });
 }
 
@@ -704,7 +720,9 @@ export function App() {
       // gain and pan to play it at)
       const out = hostaudio.useHost.getState().out;
       hostaudio.prune(ids);
-      for (const [id, g] of mixer.gains(st.mix, ids, st.volume, only, sttruns.ducked())) {
+      for (const [id, mixed] of mixer.gains(st.mix, ids, st.volume, only, sttruns.ducked())) {
+        // (SO2R: this window's radio muted or put in one ear by the RX focus, over the mix)
+        const g = so2r.place(mixed, st.so2r);
         const device = hostaudio.outOf(V.letter(ids, id), out);
         audio.setGain(id, g.gain, g.pan, !!device);
         hostaudio.route(id, { device, gain: g.gain, pan: g.pan }, (m) => st.send(m as never));
@@ -719,12 +737,15 @@ export function App() {
         const f = vfo.rxHz(r.params);
         // (SAM on one sideband: that side, and the carrier for its lock.)
         const side = r.params?.mode === Mode.SAM ? (r.params?.samSideband ?? 0) : 0;
-        const lo = side === 2 ? Math.max(r.params?.lowHz ?? 0, -150) : (r.params?.lowHz ?? 0);
-        const hi = side === 1 ? Math.min(r.params?.highHz ?? 0, 150) : (r.params?.highHz ?? 0);
-        const bw = (r.params?.highHz ?? 0) - (r.params?.lowHz ?? 0);
+        // (the adaptive filter's passband while it runs: what is heard)
+        const [pl, ph] = applied(r, st.adaptive[r.receiverId]);
+        const lo = side === 2 ? Math.max(pl, -150) : pl;
+        const hi = side === 1 ? Math.min(ph, 150) : ph;
+        const bw = ph - pl;
+        const auto = st.adaptive[r.receiverId]?.active ? ' AUTO' : '';
         const mode = (MODES.find(([m]) => m === r.params?.mode)?.[1] ?? '') + (side === 1 ? '-L' : side === 2 ? '-U' : '');
         const rit = vfo.ritHz(r.params);
-        const label = `${many ? `${String.fromCharCode(65 + i)} ` : ''}${mode} ${bw >= 1000 ? `${+(bw / 1000).toFixed(2)}k` : bw}${rit ? ` RIT ${vfo.fmtOffset(rit)}` : ''}`;
+        const label = `${many ? `${String.fromCharCode(65 + i)} ` : ''}${mode} ${bw >= 1000 ? `${+(bw / 1000).toFixed(2)}k` : bw}${auto}${rit ? ` RIT ${vfo.fmtOffset(rit)}` : ''}`;
         const ns = notchState(r.params?.notches);
         const zero = r.params?.mode === Mode.CWU || r.params?.mode === Mode.CWL;
         return { id: r.receiverId, freq: f, lo: f + lo, hi: f + hi, selected: r.receiverId === st.selectedRx, label, notches: ns.list, notchesOn: ns.on, zero };
@@ -761,6 +782,24 @@ export function App() {
       panes.saveLayout(layout);
       set({ layout });
     };
+    // Signal markers: each view told the settings, the phone segments and the selected receiver's sideband, again
+    // when any of them changes.
+    const marksNow = () => {
+      const st = useStore.getState();
+      return SG.marksParams(st.spotCfg.sig, st.bandPlan, st.selectedRx !== null ? st.receivers[st.selectedRx]?.params?.mode : undefined);
+    };
+    let marksSent = '';
+    const sendMarks = () => {
+      const m = marksNow();
+      const k = JSON.stringify(m);
+      if (k === marksSent) return;
+      marksSent = k;
+      for (const rt of paneRts.values()) if (rt.viewId !== null) sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { marks: m } } } as never);
+    };
+    const offMarks = useStore.subscribe((s, p) => {
+      if (s.spotCfg.sig !== p.spotCfg.sig || s.bandPlan !== p.bandPlan || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers) sendMarks();
+      if (s.spotCfg.sig.smart && !p.spotCfg.sig.smart) spotsctl.smartOn();
+    });
     const createView = (key: number) => {
       const rt = paneRts.get(key);
       // (a pane up: the selected receiver may now be checked against them all)
@@ -773,7 +812,7 @@ export function App() {
         case: 'viewCreate',
         value: {
           clientRef: BigInt(key),
-          params: { centerHz: rt.pan.geom.center, spanHz: rt.pan.geom.span, widthPx: rt.pan.width, lineRate: st.lineRate, thresholdCdb: 200, paused },
+          params: { centerHz: rt.pan.geom.center, spanHz: rt.pan.geom.span, widthPx: rt.pan.width, lineRate: st.lineRate, thresholdCdb: 200, paused, marks: marksNow() },
         },
       } as never);
     };
@@ -1065,6 +1104,21 @@ export function App() {
           case 'radioStatus':
             set({ status: msg.value });
             break;
+          case 'mqttState':
+            set({ mqtt: msg.value });
+            break;
+          case 'rotatorState':
+            set({ rotator: msg.value });
+            break;
+          case 'so2rState':
+            set({ so2r: msg.value });
+            applyMix();
+            break;
+          case 'notifyHistory':
+          case 'notifyPosted':
+          case 'notifyRead':
+            notifyctl.fromServer(msg as never);
+            break;
           case 'hostStats':
             hoststats.push(msg.value);
             break;
@@ -1131,6 +1185,19 @@ export function App() {
             if (msg.value.source === 'rbn') set({ rbnStatus: { state: msg.value.state, text: msg.value.text } });
             else set({ clusterStatus: { state: msg.value.state, text: msg.value.text } });
             break;
+          case 'signalMarkers': {
+            set({ sigMarks: { ...useStore.getState().sigMarks, [msg.value.viewId]: msg.value.marks } });
+            break;
+          }
+          case 'adaptiveState': {
+            const { receiverId, on, active, lowHz, highHz } = msg.value;
+            const adaptive = { ...useStore.getState().adaptive };
+            if (on) adaptive[receiverId] = { active, lowHz, highHz };
+            else delete adaptive[receiverId];
+            set({ adaptive });
+            for (const rt of paneRts.values()) syncMarks(rt.pan);
+            break;
+          }
           case 'cwDecoded': {
             const { receiverId, text, wpm } = msg.value;
             const cur = useStore.getState().cwText;
@@ -1271,6 +1338,7 @@ export function App() {
       unsub();
       offHostOut();
       offDuck();
+      offMarks();
       window.clearInterval(meter);
       window.clearInterval(pinger);
       sock.close();
@@ -1351,18 +1419,21 @@ export function App() {
     return ctlctl.start();
   }, []);
   // The server computer's controllers follow the page of their radio focused last: this one, when it's focused (and
-  // when it takes a radio or connects, while it has the focus).
+  // when it takes a radio or connects, while it has the focus). The same tells the server which page of the session
+  // shows its system notifications (the one focused last), radio or not.
   const ctlBound = useStore((s) => s.bound);
   const ctlUp = useStore((s) => s.connected);
   useEffect(() => {
     const focus = () => useStore.getState().connected && useStore.getState().send({ case: 'ctlFocus', value: {} } as never);
-    if (ctlUp && ctlBound !== null && document.hasFocus()) focus();
+    if (ctlUp && document.hasFocus()) focus();
     window.addEventListener('focus', focus);
     return () => window.removeEventListener('focus', focus);
   }, [ctlUp, ctlBound]);
 
   // Spots: the sources followed while the page runs; the cluster and RBN asked for again after a reconnect.
   useEffect(() => spotsctl.run(), []);
+  useEffect(() => notifyctl.start(), []);
+  useEffect(() => netsctl.run(), []);
   // Recording on its own when the transmitter is keyed (if chosen).
   useEffect(() => recctl.runAuto(), []);
   const spotCfg = useStore((s) => s.spotCfg);
@@ -1546,6 +1617,13 @@ export function App() {
         <KeysDialog />
         <SpotsDialog />
         <PropagationDialog />
+        <NetsDialog />
+        <NetBanner />
+        <RotatorDialog />
+        <So2rDialog />
+        <NotifyDialog />
+        <MqttDialog />
+        <MqttDisplays />
         <ControllersDialog />
         <RecordingsDialog />
         {transcriptsOpen && <TranscriptsDialog onClose={() => useStore.setState({ transcriptsOpen: false })} />}

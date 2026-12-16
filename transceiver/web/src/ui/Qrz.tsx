@@ -13,6 +13,7 @@ import * as windows from '../engine/windows';
 import { useLeaflet } from './leafmap';
 import { useStation } from '../engine/station';
 import * as cty from '../engine/cty';
+import * as rot from './rotctl';
 
 /** The lookup window opened (or brought forward), with `call` looked up; without an account, the note saying how
  * to set one. */
@@ -163,6 +164,7 @@ export function QrzWindow() {
             </div>
           </div>
           {f.note && <p className="dec-warn">{f.note}</p>}
+          {there && <PointRotator at={there} what={call} />}
           <dl className="qrz-rows">
             {l.rows.map((x) => (
               <div key={x.label}>
@@ -347,5 +349,17 @@ function PhotoModal({ src, call, onClose }: { src: string; call: string; onClose
         </button>
       </figure>
     </div>
+  );
+}
+
+/** Point the rotator at them (signed in, the rotator connected, a locator set for the station). */
+function PointRotator({ at, what }: { at: { lat: number; lon: number }; what: string }) {
+  const can = useStore((s) => s.access === 'full' && !!s.rotator?.connected);
+  if (!can) return null;
+  const b = rot.bearingTo(at);
+  return (
+    <button type="button" className="btn qrz-rot" disabled={b === null} title={b === null ? 'Set your locator (the station, in the top bar) to point the rotator' : `Turn the rotator to ${Math.round(b)}°`} onClick={() => void rot.pointAt(at, what)}>
+      ⇧ Point the rotator{b === null ? '' : ` ${Math.round(b)}°`}
+    </button>
   );
 }

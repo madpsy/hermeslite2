@@ -254,7 +254,7 @@ export function AmpPanel({
             ))}
           {caps.atuModes &&
             !!a.atu &&
-            ATU_MODES.map(([m, n, t]) => (
+            ATU_MODES.filter(([m]) => m !== 'manual' || caps.atuManual).map(([m, n, t]) => (
               <button key={m} className={`btn ${a.atu === m ? 'on' : ''}`} disabled={!ready || a.atu === m} title={why || t} onClick={() => act(AmpAction.AMP_ATU_MODE, n)}>
                 {m[0]!.toUpperCase() + m.slice(1)}
               </button>

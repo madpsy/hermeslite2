@@ -52,6 +52,8 @@ pub struct ReceiverSpec {
     pub ctcss_hz: f32,
     /// CW: decode the signal at the pitch to text.
     pub cw_decode: bool,
+    /// SSB: the passband fitted to the signal (None: off); `low_hz`/`high_hz` stay the operator's.
+    pub adaptive: Option<crate::AdaptiveSpec>,
 }
 
 /// The narrowest passband the channel filter makes well (its 20 ms response: about 110 Hz at best, with loss below
@@ -91,6 +93,21 @@ impl ReceiverSpec {
     /// Stereo out: I/Q, or binaural audio.
     pub fn channels(&self) -> u8 {
         if self.mode.stereo() || self.binaural_on() { 2 } else { 1 }
+    }
+
+    /// The adaptive filter's settings when it runs (SSB, not a measuring tap).
+    pub fn adaptive_on(&self) -> Option<crate::AdaptiveSpec> {
+        self.adaptive.filter(|_| !self.raw && matches!(self.mode, Mode::Usb | Mode::Lsb))
+    }
+
+    /// The most the passband may span: the adaptive filter's limits too, while it runs.
+    pub fn widest(&self) -> (f64, f64) {
+        let (lo, hi) = self.passband();
+        match (self.adaptive_on(), self.mode) {
+            (Some(a), Mode::Lsb) => (lo.min(-a.max_high_hz as f64), hi.max(-a.min_low_hz as f64)),
+            (Some(a), _) => (lo.min(a.min_low_hz as f64), hi.max(a.max_high_hz as f64)),
+            (None, _) => (lo, hi),
+        }
     }
 
     fn binaural_on(&self) -> bool {
@@ -305,6 +322,8 @@ pub struct AudioFrame {
     pub carrier_db: f32,
     /// The squelch passes this frame's audio (always, with the squelch off).
     pub open: bool,
+    /// The adaptive filter's passband applied now and whether a fit is in force (None: off).
+    pub adaptive: Option<crate::adaptive::Applied>,
 }
 
 /// Where a receiver's audio and state go.
@@ -385,12 +404,16 @@ struct Receiver {
     ctcss_rate: u32,
     /// (with the rate it was made for)
     cwdec: Option<(dsp::cwdecode::CwDecoder, u32)>,
+    /// The adaptive filter, its clock (ns, the blocks' time) and spectrum scratch.
+    adapt: Option<crate::adaptive::Adaptive>,
+    adapt_ns: i64,
+    adapt_bins: Vec<f32>,
 }
 
 impl Receiver {
     fn range(&self) -> (f64, f64) {
         let off = self.spec.mode.channel_offset(self.spec.cw_pitch_hz);
-        let (lo, hi) = self.spec.passband();
+        let (lo, hi) = self.spec.widest();
         (self.spec.freq_hz + off + lo, self.spec.freq_hz + off + hi)
     }
 
@@ -487,7 +510,7 @@ pub fn effective_rate(spec: &ReceiverSpec) -> u32 {
     if spec.mode == Mode::Iq && IQ_RATES.contains(&spec.rate) {
         return spec.rate;
     }
-    let (lo, hi) = spec.passband();
+    let (lo, hi) = spec.widest();
     let need = 2.0 * lo.abs().max(hi.abs()) * 1.1;
     [12_000u32, 24_000, 48_000].into_iter().find(|&r| r >= spec.rate && r as f64 >= need).unwrap_or(48_000)
 }
@@ -556,6 +579,9 @@ impl Receivers {
                     ctcss_rate: 0,
                     cwdec: None,
                     carrier: (f64::NAN, 0, f32::NAN),
+                    adapt: None,
+                    adapt_ns: 0,
+                    adapt_bins: Vec::new(),
                 };
                 r.configure();
                 self.map.insert(id, r);
@@ -616,7 +642,7 @@ impl Receivers {
         };
         for r in self.map.values_mut().filter(|r| r.window == Some(w) && listens(r)) {
             let off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
-            let (lo, hi) = r.spec.passband();
+            let (lo, hi) = adapt(r, center, f, mute);
             let pb = Passband { low: lo, high: hi };
             let d = decimation(r.spec.rate);
             match r.channel.as_mut() {
@@ -768,6 +794,7 @@ impl Receivers {
                     binaural: false,
                     cw_text,
                     cw_wpm,
+                    adaptive: None,
                 });
                 continue;
             }
@@ -805,6 +832,7 @@ impl Receivers {
                 binaural: r.spec.binaural_on(),
                 cw_text,
                 cw_wpm,
+                adaptive: r.adapt.as_ref().and_then(|a| a.applied()),
             };
             match r.nr.as_ref() {
                 Some(w) => {
@@ -817,6 +845,34 @@ impl Receivers {
             }
         }
     }
+}
+
+/// The bins either side of the carrier the adaptive filter measures (25 Hz each: ±9.6 kHz, its scan and the floor's
+/// window beyond it).
+const ADAPT_HALF: i64 = 384;
+
+/// The passband this block: the adaptive filter's (one frame of it on the window's spectrum; held while
+/// transmitting), else the operator's.
+fn adapt(r: &mut Receiver, center: f64, f: &Forward, mute: bool) -> (f64, f64) {
+    r.adapt_ns += (f.l as f64 / f.fs * 1e9) as i64;
+    let Some(spec) = r.spec.adaptive_on() else {
+        r.adapt = None;
+        return r.spec.passband();
+    };
+    let base = (r.spec.low_hz.round() as i32, r.spec.high_hz.round() as i32);
+    let a = r.adapt.get_or_insert_with(crate::adaptive::Adaptive::new);
+    if !mute || a.applied().is_none() {
+        let bin = f.bin_hz();
+        let k = ((r.spec.freq_hz - center) / bin).round() as i64;
+        r.adapt_bins.clear();
+        r.adapt_bins.extend((-ADAPT_HALF..ADAPT_HALF).map(|j| 10.0 * f.spectrum[(k + j).rem_euclid(f.n as i64) as usize].norm_sqr().max(1e-30).log10()));
+        let floor = if r.n0.is_finite() && r.n0 > 0.0 { 10.0 * r.n0.log10() } else { -1000.0 };
+        let usb = r.spec.mode == Mode::Usb;
+        let width = 2.0 * ADAPT_HALF as f64 * bin;
+        a.frame(r.adapt_ns, r.spec.freq_hz, usb, base, &spec, &r.adapt_bins, center + k as f64 * bin, width, floor);
+    }
+    let x = a.applied().unwrap();
+    (x.low_hz as f64, x.high_hz as f64)
 }
 
 /// The flat part of a window, for the client to draw.
@@ -858,6 +914,7 @@ mod tests {
             binaural: false,
             ctcss_hz: 0.0,
             cw_decode: false,
+            adaptive: None,
         }
     }
 
@@ -944,6 +1001,62 @@ mod tests {
         let tail: Vec<f32> = q[q.len() - 25..].iter().flat_map(|f| f.samples.iter().copied()).collect();
         let last = q.last().unwrap();
         (10.0 * (tail.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / tail.len() as f64).log10(), last.carrier_hz, last.signal_db)
+    }
+
+    /// The adaptive filter on a wide SSB signal (tones every 50 Hz from 150 Hz to 3.6 kHz over the noise): in force
+    /// within a few seconds, the passband fitted out past the operator's 2.9 kHz and within the limit; in either
+    /// sideband. Off in AM and on a measuring tap; its limits widen the rate when they need to.
+    #[test]
+    fn adaptive_filter_fits_a_wide_signal() {
+        for mode in [Mode::Usb, Mode::Lsb] {
+            let center = 14.2e6;
+            let dial = 14.21e6;
+            let fs = 768_000.0;
+            let mut s = spec(dial, mode, vec![]);
+            s.raw = false;
+            (s.low_hz, s.high_hz) = if mode == Mode::Usb { (100.0, 2900.0) } else { (-2900.0, -100.0) };
+            s.adaptive = Some(crate::AdaptiveSpec::default());
+            assert_eq!(super::effective_rate(&s), 48_000);
+            let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
+            let mut rxs = Receivers::default();
+            rxs.set(1, s.clone(), sink.clone());
+            rxs.set_window(1, Some(0));
+            let mut fwd = Forward::new(fs, 30_720, 15_360);
+            let mut seed = 7u64;
+            let mut u = move || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                ((seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+            };
+            let side = if mode == Mode::Usb { 1.0 } else { -1.0 };
+            let tones: Vec<(f64, f64)> = (3..=72).map(|k| (dial - center + side * 50.0 * k as f64, k as f64 * 2.4)).collect();
+            let x: Vec<Complex32> = (0..15_360 * 200)
+                .map(|i| {
+                    let t = i as f64 / fs;
+                    let mut z = Complex32::new(u(), u()) * 3.5e-4;
+                    for &(f, ph) in &tones {
+                        z += Complex32::from_polar(0.002, (std::f64::consts::TAU * (f * t).fract() + ph) as f32);
+                    }
+                    z
+                })
+                .collect();
+            fwd.push(&x, |f| rxs.block(0, Stream::Raw(&[]), center, f, 0));
+            let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
+            let a = q.last().unwrap().adaptive.expect("adaptive state");
+            let (lo, hi) = if mode == Mode::Usb { (a.low_hz, a.high_hz) } else { (-a.high_hz, -a.low_hz) };
+            assert!(a.active && (0..=300).contains(&lo) && (3500..=4000).contains(&hi), "{mode:?} {a:?}");
+        }
+        let mut s = spec(14.21e6, Mode::Usb, vec![]);
+        s.adaptive = Some(crate::AdaptiveSpec { max_high_hz: 6000, ..Default::default() });
+        s.rate = 12_000;
+        assert_eq!(s.adaptive_on(), None, "a measuring tap: off");
+        s.raw = false;
+        assert_eq!(super::effective_rate(&s), 24_000);
+        assert_eq!(s.widest(), (0.0, 6000.0));
+        s.mode = Mode::Am;
+        assert_eq!(s.adaptive_on(), None);
+        s.mode = Mode::Lsb;
+        (s.low_hz, s.high_hz) = (-2900.0, -100.0);
+        assert_eq!(s.widest(), (-6000.0, 0.0));
     }
 
     #[test]
@@ -1146,7 +1259,7 @@ mod tests {
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
         let tone: Vec<f32> = (0..960).map(|i| (std::f32::consts::TAU * 600.0 * i as f32 / 48_000.0).sin() * 0.5).collect();
         for k in 0..10 {
-            deliver(&sink, AudioFrame { tick: k, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: k == 0, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: true, cw_text: String::new(), cw_wpm: f32::NAN });
+            deliver(&sink, AudioFrame { tick: k, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: k == 0, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: true, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
         }
         let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
         let f = &q[9];
@@ -1156,14 +1269,14 @@ mod tests {
         let lr = l.iter().zip(&r).map(|(a, b)| a * b).sum::<f32>() / (p(&l) * p(&r)).sqrt();
         assert!((10.0 * (p(&l) / p(&r)).log10()).abs() < 0.2 && lr.abs() < 0.05, "corr {lr}");
         // Back to mono: one channel again.
-        deliver(&sink, AudioFrame { tick: 11, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN });
+        deliver(&sink, AudioFrame { tick: 11, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
         assert_eq!(sink.frames.lock().back().unwrap().channels, 1);
     }
 
     #[test]
     fn squelch_fades_to_silence_and_back() {
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
-        let frame = |open| AudioFrame { tick: 0, rate: 48_000, channels: 1, samples: vec![1.0; 960], discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN };
+        let frame = |open| AudioFrame { tick: 0, rate: 48_000, channels: 1, samples: vec![1.0; 960], discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None };
         deliver(&sink, frame(true));
         deliver(&sink, frame(false));
         deliver(&sink, frame(false));

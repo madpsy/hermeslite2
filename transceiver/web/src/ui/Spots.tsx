@@ -12,6 +12,9 @@ import * as spotsctl from './spotsctl';
 import * as tune from './tunectl';
 import * as LB from '../engine/logbook';
 import * as W from '../engine/worked';
+import * as SG from '../engine/sigmarks';
+import * as cty from '../engine/cty';
+import * as rot from './rotctl';
 
 const STATE_TEXT: Record<string, string> = { connecting: 'Connecting…', connected: 'Connected', closed: 'Closed', off: 'Off' };
 
@@ -38,6 +41,7 @@ function Dialog() {
   const cluster = useStore((s) => s.clusterStatus);
   const rbn = useStore((s) => s.rbnStatus);
   const full = useStore((s) => s.access) === 'full';
+  const canRot = useStore((s) => s.access === 'full' && !!s.rotator?.connected);
   const [rbnHost, setRbnHost] = useState(cfg.rbnHost);
   const err = useStore((s) => s.spotErr);
   const sel = useStore((s) => s.selectedRx);
@@ -154,7 +158,9 @@ function Dialog() {
               <Toggle on={cfg.labels} label="Labels" title="Spot labels on the panadapters (click one to tune)" onChange={(v) => spotsctl.setCfg({ labels: v })} />
               {(['pota', 'psk'] as const).map((k) => cfg[k] && err[k] ? <span key={k} className="spots-state closed">{S.SOURCE_NAME[k]}: {err[k]}</span> : null)}
             </div>
+            <EibiRow full={full} />
             <WorkedRow />
+            <SignalRows />
           </section>
           <Console full={full} />
           <div className="spots-row spots-scope" role="radiogroup" aria-label="Which spots">
@@ -184,6 +190,7 @@ function Dialog() {
                     <span className="spots-a">{S.age(now - s.timeMs)}</span>
                     <span className="spots-t">{s.comment}</span>
                   </button>
+                  {canRot && S.SOURCES.includes(s.source) && s.source !== 'eibi' && <PointSpot call={s.call} />}
                 </li>
               ))}
             </ul>
@@ -223,6 +230,80 @@ function WorkedRow() {
       </button>
       {cfg.worked && <span className="spots-state">{book && counts ? `${book.name}: ${counts.qsos} QSOs, ${counts.countries} countries` : 'No logbook in use'}</span>}
     </div>
+  );
+}
+
+/** EiBi's shortwave broadcast schedule: on or off, what the server holds, and a fetch now (signed in). */
+function EibiRow({ full }: { full: boolean }) {
+  const on = useStore((s) => s.spotCfg.eibi);
+  const info = useStore((s) => s.eibiInfo);
+  const err = useStore((s) => s.spotErr.eibi);
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  return (
+    <div className="spots-row" aria-label="EiBi">
+      <Toggle
+        on={on}
+        label="EiBi"
+        title="Shortwave broadcasters on the air now, from EiBi's schedule (eibispace.de; the server fetches it and keeps it a week): labelled in the panes up to 3 MHz wide and near the selected receiver, and in the list"
+        onChange={(v) => spotsctl.setCfg({ eibi: v })}
+      />
+      {on && info && (
+        <span className={`spots-state ${info.error || err ? 'closed' : ''}`} role="status">
+          {info.fetching ? 'Fetching the schedule… ' : ''}
+          {info.total ? `${info.total} broadcasts in the schedule, fetched ${day(info.fetchedMs)}, again ${day(info.nextMs)}` : info.fetching ? '' : 'No schedule yet'}
+          {info.error ? ` · ${info.error}` : ''}
+          {err ? ` · ${err}` : ''}
+        </span>
+      )}
+      {on && full && (
+        <button className="btn" title="Fetch the schedule again now" disabled={!!info?.fetching} onClick={() => void spotsctl.eibiRefresh()}>
+          Fetch now
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Signal markers (voice signals and QRM found on each pane) and smart spot filtering, and their settings. */
+function SignalRows() {
+  const c = useStore((s) => s.spotCfg.sig);
+  const put = (p: Partial<SG.SigCfg>) => spotsctl.setCfg({ sig: { ...c, ...p } });
+  const range = (k: 'lifetimeS' | 'qrmGateS' | 'smartOpacity' | 'smartDelayS' | 'smartMatchHz', label: string, lo: number, hi: number, step: number, unit: string, title: string, off = false) => (
+    <label className="spots-swatch" title={title}>
+      {label}
+      <input type="range" className="spots-range" min={lo} max={hi} step={step} value={c[k]} disabled={off} aria-label={label} onChange={(e) => put({ [k]: Number(e.target.value) })} onDoubleClick={() => put({ [k]: SG.SIG_DEFAULTS[k] })} />
+      <span className="spots-state">
+        {c[k]}
+        {unit}
+      </span>
+    </label>
+  );
+  return (
+    <>
+      <div className="spots-row" aria-label="Signal markers">
+        <Toggle on={c.signals} label="Signals" title="Mark the voice-width signals each pane shows (the S-meter reading of their peak): found by the server in the pane's spectrum, kept while they are heard and a while after" onChange={(v) => put({ signals: v })} />
+        <Toggle on={c.qrm} label="QRM" title="Mark carriers and wideband signals that hold without a break for the QRM gate, and voice that stays on one channel without a break for two minutes" onChange={(v) => put({ qrm: v })} />
+        <label className="spots-swatch" title="Signal markers' colour">
+          <input type="color" value={c.colours.signals} aria-label="Signal markers' colour" onChange={(e) => put({ colours: { ...c.colours, signals: e.target.value } })} />
+          Signals
+        </label>
+        <label className="spots-swatch" title="QRM markers' colour">
+          <input type="color" value={c.colours.qrm} aria-label="QRM markers' colour" onChange={(e) => put({ colours: { ...c.colours, qrm: e.target.value } })} />
+          QRM
+        </label>
+        <Toggle on={c.snap} label="Snap to step" title="A click on a marker tunes to the nearest tuning step" onChange={(v) => put({ snap: v })} />
+      </div>
+      <div className="spots-row" aria-label="Signal marker settings">
+        {range('lifetimeS', 'Lifetime', 15, 300, 5, ' s', 'How long a marker stays once the signal has gone (double-click: 60 s)')}
+        {range('qrmGateS', 'QRM gate', 3, 30, 1, ' s', 'How long a carrier or wideband signal must hold to be marked QRM (double-click: 6 s)')}
+      </div>
+      <div className="spots-row" aria-label="Smart spot filtering">
+        <Toggle on={c.smart} label="Smart filtering" title="Dim voice spots with no signal marked near them, so the stations on the air stand out (CW and digital spots are left as they are). Uses the signal markers (found even with them not shown)" onChange={(v) => put({ smart: v })} />
+        {range('smartOpacity', 'Dim', 0, 100, 5, '%', 'How far an unconfirmed spot is dimmed: 100 hides it (double-click: 80)', !c.smart)}
+        {range('smartDelayS', 'Delay', 0, 120, 5, ' s', 'How long after turning it on before anything is dimmed, so the markers have time to fill (double-click: 30 s)', !c.smart)}
+        {range('smartMatchHz', 'Within', 100, 5000, 100, ' Hz', 'How near a signal must be to confirm a spot (double-click: 1000 Hz)', !c.smart)}
+      </div>
+    </>
   );
 }
 
@@ -349,5 +430,17 @@ function Console({ full }: { full: boolean }) {
         </>
       )}
     </section>
+  );
+}
+
+/** Point the rotator at a spot's country (its prefix's, from the country list). */
+function PointSpot({ call }: { call: string }) {
+  const e = cty.lookup(call);
+  if (!e) return null;
+  const b = rot.bearingTo(e);
+  return (
+    <button className="btn spots-rot" title={b === null ? 'Set your locator to point the rotator' : `Turn the rotator to ${Math.round(b)}° (${e.name})`} aria-label={`Point the rotator at ${call}`} disabled={b === null} onClick={() => void rot.pointAt(e, `${call} (${e.name})`)}>
+      ⇧
+    </button>
   );
 }

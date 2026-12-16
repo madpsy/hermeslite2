@@ -13,6 +13,10 @@ in.
 - **Listen:** receivers in USB, LSB, CW, AM, synchronous AM and FM, many at once, each with its passband shown and
   dragged on the spectrum, its own EQ (parametric or graphic) and AGC, and a mixer (level, pan, mute, solo). Monitoring
   layouts recall a set of panes, their receivers and the mix.
+- **Adaptive filter** (SSB: AUTO beside BIN): the server measures the tuned signal's occupied width on the spectrum and
+  fits the passband to it, within the limits in its ▾ menu (low and high cut, SNR, speed, splatter, heterodyne at the
+  edge), changing it only when the fit holds and gliding there. AUTO on the passband's tag while a fit is in force;
+  dragging an edge turns it off; held while transmitting.
 - **Transmit:** SSB, AM, FM, CW and data, from the browser's microphone, through an EQ, leveller, compressor, clipper
   and CESSB, with power, SWR, ALC, compressor and microphone meters, the tune carrier, two-tone test, and every
   interlock (bands, power, SWR, temperature, time-out, the gateware's own watchdog).
@@ -64,23 +68,64 @@ in.
   without one. None hides the button. After a tune the button shows the SWR it ended at, green for a match, red for none.
   On a band change it can tune by itself: Instant (a second after the transmit band changes) or Pre-PTT (before the
   first transmission on the new band, whatever starts it; a decoder's FT8, FT4 or WSPR then goes out late, or not at all).
-- **Amplifiers with a link**, on a serial port of the server computer, chosen by maker in the Radios window (with a
-  test): ACOM (500S, 600S, 700S, 1200S, 2020S), Elecraft KXPA100 and KPA500, and SPE Expert 1.3K-FA, 1.5K-FA and
-  2K-FA. Each family's panel shows what it can read and do, nothing more: its state, band (green on the transmit band,
+- **Amplifiers with a link**, on a serial port of the server computer or the network, chosen by maker in the Radios
+  window (with a test): ACOM (500S, 600S, 700S, 1200S, 2020S), Elecraft KXPA100, KPA500 and KPA1500 (its USB, or its
+  LAN port: TCP 1500), SPE Expert 1.3K-FA, 1.5K-FA and 2K-FA, and RF-KIT RF2K-S (its REST API over HTTP, port 8080). Each family's panel shows what it can read and do, nothing more: its state, band (green on the transmit band,
   red off it), output, reflected power, SWR, drive and temperature as bars, operate and standby, and where the family
-  has them, switching it on and off, clearing faults, antennas, its tuner's mode (KXPA100), power level and input
-  (SPE). Its band follows the transmit frequency, unkeyed, where the family can be told one, and transmitting waits
+  has them, switching it on and off (a KPA1500: to sleep and awake), clearing faults, antennas, its tuner's mode
+  (KXPA100; KPA1500 in line or bypassed), power level and input (SPE). Its band follows the transmit frequency, unkeyed, where the family can be told one, and transmitting waits
   while it's in operate on another band (ACOM, SPE); auto power switches it on with the radio taken and off when it's
   let go (ACOM, by its remote power-on lines; KPA500). While it transmits, its readings stand in for the radio's in the
   meters, the generic tuner and the TX history (the radio's own SWR protection stays). Keying stays the radio's PTT
-  output. Tested on hardware: the ACOM 700S. The Elecraft and SPE drivers follow their makers' programming documents
-  and are tested against simulations of them only.
+  output. Tested on hardware: the ACOM 700S. The Elecraft, SPE and RF-KIT drivers follow their makers' programming
+  and API documents and are tested against simulations of them only. A KPA1500's band follows by frequency (which
+  recalls its tuner's setting too); an RF2K-S takes its band from the radio by its own interface, not from here.
 - **Spots** on the panadapters and in a list (Spots): a DX cluster, the Reverse Beacon Network (its own source, in
   blue, taken at most 10 spots a second, or the rate you set), POTA, PSKReporter and programs (TCI). The server follows
   the cluster and RBN for the pages; signed in, a page has their console: commands (sh/dx, set/filter...), commands
   sent after each login, and posting a spot to the cluster. Worked colours (off unless chosen) colour the labels by
   the logbook in use: a country never worked, not on the spot's band, not in its mode (CW, phone or data) there, or
   worked.
+- **MQTT** (⇄ in the top bar, signed-in pages): the server connects to an MQTT broker (3.1.1, TLS if asked; the
+  password is kept by the server and never sent to a page; reconnecting by itself from 5 s up to a minute apart).
+  It publishes `hl2trx/radio/state`, `hl2trx/tx/state` (both off to begin with) and `hl2trx/decode` (every FT8,
+  FT4 and WSPR decode the server is given, once), subscribes to your topics (each shown over the panadapter if
+  ticked; a log in the window), publishes up to 12 buttons, and takes `hl2trx/antenna/name/<radio>` and
+  `hl2trx/antenna/names` (antenna names) and, only if switched on, `hl2trx/cw/transmit` (CW sent through the page
+  serving the radio's CAT, with that page's checks; the answer on `hl2trx/cw/result`).
+- **Rotator** (⇧ in the top bar: the heading, turned to it): an antenna rotator through Hamlib's rotctld, set up
+  in its window (host, port, on; kept by the server). The heading is read each second and shown to every page; a
+  signed-in page points it from the window (a heading typed, or a click on the compass rose), Stop, Park, from a
+  spot (⇧ beside it in the Spots list: its country), a lookup (Point the rotator) or a right-click on any map, the
+  bearing from the station's locator. A −180–180 or overlap rotator is sent the same direction in its own range.
+- **SO2R** (SO2R in the top bar): two radios, each opened in a window (a session) of its own, joined by the server.
+  Radio 1 and radio 2 are chosen in the SO2R window. TX focus (TX1/TX2) says which may transmit: every way the other
+  has of keying (PTT, Tune, CW, voice keyer, VOX, CAT/TCI/HPSDR, FT8 run) is refused with the reason, and either is
+  refused while the other is on the air; moving the focus never keys and waits until neither transmits. RX focus:
+  RX1/RX2 (one radio in both ears, the other muted), RX1S/RX2S (radio 1 left, radio 2 right), RX1R/RX2R (reversed),
+  played by each window for its own radio, so both windows on one headset make the pair. A contest program sets
+  both over OTRSP (TCP port 60000 on every interface, `--otrsp`, listening while SO2R is on; ?NAME, ?TX, ?RX
+  answered, other queries echoed). The chip shows the focus and flashes while the other radio is on the air. AUX
+  outputs aren't driven (band data comes from each radio's open-collector pins).
+- **Notifications** (🔔 in the top bar, the unread count): from the page and the server, kept per session on the
+  server (the last 200, read or not, the same in every page of the session). Toasts stack in the corner chosen
+  (six places; across the top or bottom on a phone), clear of the bars, at most 4 at once; buttons on them act as a
+  click elsewhere in the page would. System notifications (https or this computer, permission asked from the panel)
+  come from the session's page focused most recently, with buttons where the browser has them (a tiny service
+  worker that caches nothing). Per category: auto, toast, system or off, and sound; quiet hours; a Test button.
+- **Net scheduler** (◷ in the top bar): the nets you check into: once, daily, weekly on chosen days or monthly on
+  the nth weekday, every 1–52, at a local time in its time zone (summer time followed), with a reminder at the start
+  or up to an hour before. The reminder is a banner with Tune now (the selected receiver: frequency, mode, filter;
+  it never transmits) and Dismiss. Kept in the session; Import / Export as JSON (an imported net already there:
+  skip, overwrite or import as new).
+- **EiBi broadcasts** (Spots: EiBi): shortwave broadcasters on the air now, from EiBi's schedule, labelled in the
+  panes (up to 3 MHz wide) and near the selected receiver, and in the list with what each is (schedule, days, origin,
+  language, target, site); a click tunes in AM. The server fetches the file from eibispace.de and keeps it a week
+  (then asks only whether it changed); Fetch now when signed in.
+- **Signal markers** (Spots: Signals, QRM): the server looks through each pane's spectrum for voice-width signals
+  (marked with their S-meter reading, amber) and for carriers or wideband signals that hold without a break (QRM,
+  red), keeps them while heard and a lifetime after; a click tunes to one. **Smart filtering** dims voice spots with
+  no signal marked near them (CW and digital spots left alone), after a delay for the markers to fill.
 - **Maps with day and night:** every map shades the night side, softly across the greyline, again each minute
   (Day/night on any map switches it for all).
 - **Propagation** (☀ in the top bar): the K and A indices, solar flux, sunspots and X-ray flares, NOAA's 3-day

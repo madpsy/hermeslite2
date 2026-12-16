@@ -60,6 +60,23 @@ export interface AmpFamily {
   driveFullW: number;
   driveMaxW: number;
   note: string;
+  /** Reached over the network: 'tcp' or 'http' ('' a serial port only), its default port; and by a serial port. */
+  net: string;
+  netPort: number;
+  serial: boolean;
+}
+
+/** A serial device's name, not a network address: /dev/..., COM3, \\.\COM10 (as the server tells them apart). */
+export function looksSerial(s: string): boolean {
+  const t = s.trim();
+  return t.startsWith('/') || t.startsWith('\\\\') || /^com\d+$/i.test(t);
+}
+
+/** Whether a family's port setting is a network address: always for a network-only family; for one with both, anything
+ *  that isn't a serial device's name. */
+export function isNet(f: { net: string; serial: boolean } | undefined, port: string): boolean {
+  if (!f?.net) return false;
+  return !f.serial || !looksSerial(port);
 }
 
 /** The families this server has drivers for; throws the server's words if it won't say. */
@@ -127,8 +144,9 @@ export function tempText(a: AmpStatus, t: number): string {
 export function offText(a: AmpStatus): string {
   const c = a.caps;
   const on = c?.powerOn ? ' Power on switches it on from here.' : ' Once it’s switched on it connects by itself.';
-  // (a speed that's set, not found: the other reason it might not answer)
-  const speed = c && !c.baudAuto && c.bauds.length > 1 ? ` If it is on, check it’s set to ${a.baud || c.defaultBaud} bit/s, as in Radios.` : '';
+  // (a speed that's set, not found: the other reason it might not answer; on the network, its address)
+  const net = c && isNet(c, a.port);
+  const speed = net ? ' If it is on, check its address in Radios.' : c && !c.baudAuto && c.bauds.length > 1 ? ` If it is on, check it’s set to ${a.baud || c.defaultBaud} bit/s, as in Radios.` : '';
   return `The amplifier isn’t answering: it’s probably switched off.${on}${speed}`;
 }
 

@@ -15,8 +15,10 @@ import type { DecoderSpec } from './engine/decoders/spec';
 import type { LatencyNow } from './engine/latency';
 import type { SttSpec } from './engine/transcribe/spec';
 import type { Mix } from './engine/mixer';
+import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
-import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, RxGainState, ViewState, Welcome } from './wire/gen/control_pb';
+import { chatter } from './engine/notify';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, ViewState, Welcome } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
@@ -89,6 +91,11 @@ export interface Store {
   carrier: Record<number, { hz: number; db: number }>;
   /** CW decoded on each receiver (with its decoder on): the latest text and the speed it reads. */
   cwText: Record<number, { text: string; wpm: number }>;
+  /** Each receiver's adaptive filter as the server runs it: the passband applied now (signed as the receiver's) and
+   * whether a fit is in force. Absent: off. */
+  adaptive: Record<number, { active: boolean; lowHz: number; highHz: number }>;
+  /** Each view's signal markers, as the server found them (engine/sigmarks.ts). */
+  sigMarks: Record<number, SignalMarker[]>;
   /** The meters drawn as bars or as analog needles (a click on a meter switches; kept in this browser). */
   meterStyle: 'bar' | 'analog';
   /** The meter panel's options. */
@@ -137,9 +144,32 @@ export interface Store {
   /** Each receiver's transcription, by receiver id: what runs (engine/transcribe/runs.ts), kept with the receiver. */
   transcribe: Record<number, SttSpec>;
   spotErr: Partial<Record<spots.Source, string>>;
+  /** EiBi's schedule as the server holds it: broadcasts in it, when it was fetched and will be again (ms), and any
+   * failure. Null: not asked yet. */
+  eibiInfo: { total: number; fetchedMs: number; nextMs: number; fetching: boolean; error: string } | null;
   spotsOpen: boolean;
   /** The propagation window open. */
   propOpen: boolean;
+  /** The net scheduler's window open. */
+  netsOpen: boolean;
+  /** The rotator's window open. */
+  rotatorOpen: boolean;
+  /** The MQTT window open. */
+  mqttOpen: boolean;
+  /** The server's MQTT client as it says (null: not heard yet). */
+  mqtt: MqttState | null;
+  /** The antenna rotator as the server says (null: not heard yet). */
+  rotator: RotatorState | null;
+  /** The SO2R window open. */
+  so2rOpen: boolean;
+  /** The notifications window open. */
+  notifyOpen: boolean;
+  /** SO2R as the server says, this window's part in it (null: not heard yet). */
+  so2r: So2rState | null;
+  /** The session's nets (engine/nets.ts keeps them; ui/netsctl.ts loads them). */
+  nets: nets.Net[];
+  /** The net reminder shown (its net and when it starts, ms), until Tune now or Dismiss. */
+  netReminder: { id: string; occurrence: number } | null;
   /** The audio devices (input: the microphone; output: the receivers' audio), '' the defaults. */
   devices: devices.Devices;
   /** Hardware controllers: MIDI on, the bindings; the last control touched; those connected; the dialog open. */
@@ -220,6 +250,8 @@ export const useStore = create<Store>((set) => ({
   track: null,
   carrier: {},
   cwText: {},
+  adaptive: {},
+  sigMarks: {},
   meterStyle: P.get('meterStyle'),
   smeter: P.get('smeter'),
   barMeter: P.get('barMeter'),
@@ -238,8 +270,19 @@ export const useStore = create<Store>((set) => ({
   decoders: {},
   transcribe: {},
   spotErr: {},
+  eibiInfo: null,
   spotsOpen: false,
   propOpen: false,
+  netsOpen: false,
+  rotatorOpen: false,
+  mqttOpen: false,
+  mqtt: null,
+  rotator: null,
+  so2rOpen: false,
+  notifyOpen: false,
+  so2r: null,
+  nets: [],
+  netReminder: null,
   devices: devices.load(),
   ctl: controllers.load(),
   ctlLast: null,
@@ -260,10 +303,11 @@ export const useStore = create<Store>((set) => ({
   set: (p) => set(p),
 }));
 
-/** Tell the operator something in passing (a toast). */
+/** Tell the operator something in passing: an info toast, without actions, not kept in the notifications' history. */
 export function notify(text: string): void {
   const n = (useStore.getState().notice?.n ?? 0) + 1;
   useStore.setState({ notice: { text, n } });
+  chatter(text);
 }
 
 /** Bars ↔ needles for every meter, remembered. */

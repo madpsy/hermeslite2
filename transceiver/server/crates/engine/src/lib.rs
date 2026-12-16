@@ -4,6 +4,7 @@
 //! Threads: `rx` owns the stream socket, decodes, computes spectra and emits lines (it never blocks on anything but
 //! its socket); `ctl` owns the command socket, so a slow command reply never stalls the stream.
 
+pub mod adaptive;
 pub mod amp;
 pub mod agc;
 pub mod cw;
@@ -14,6 +15,7 @@ pub mod oc;
 pub mod ioboard;
 pub mod atu;
 pub mod tx;
+pub mod so2r;
 pub mod sweep;
 pub mod estop;
 pub mod receivers;
@@ -42,6 +44,7 @@ pub use nr::NrModel;
 pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use dsp::tx::{TxMeters, TxMode, TxParams};
 pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
+pub use adaptive::AdaptiveSpec;
 pub use receivers::{AudioFrame, AudioSink, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec};
 pub use views::{ViewInfo, ViewSpec};
 pub use wire::spectrum::Line;
@@ -771,6 +774,7 @@ mod bench {
             binaural: false,
             ctcss_hz: 0.0,
             cw_decode: false,
+            adaptive: None,
         }
     }
 
@@ -951,6 +955,7 @@ mod timing {
             binaural: false,
             ctcss_hz: 0.0,
             cw_decode: false,
+            adaptive: None,
         };
         let sink = AudioSink::new(notify);
         d.rxs.set(1, spec, sink.clone());

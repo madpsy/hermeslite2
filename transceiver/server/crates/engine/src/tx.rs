@@ -707,6 +707,8 @@ pub struct Tx {
     pub sweeps: SweepEvents,
     /// The settings in force.
     pub config: Arc<Mutex<TxConfig>>,
+    /// Its seat in SO2R (radio 1, 2, or not one of the pair: `so2r`).
+    pub so2r: Arc<crate::so2r::Seat>,
 }
 
 pub type Monitor = Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<f32>>>>>;
@@ -902,6 +904,8 @@ struct State {
     sweeps: SweepEvents,
     config: Arc<Mutex<TxConfig>>,
     rx_hold: Option<(f64, Instant)>,
+    /// Its seat in SO2R: the transmitter taken on the board as it keys, given back once idle.
+    so2r: Arc<crate::so2r::Seat>,
 }
 
 /// The monitor's demodulator: the chain's I/Q (upper sideband at + frequencies) back to audio.
@@ -1025,6 +1029,7 @@ pub(crate) fn start(
     long_key: bool,
 ) -> std::io::Result<(Tx, std::thread::JoinHandle<()>)> {
     let (ctx, crx) = crossbeam_channel::unbounded();
+    let so2r = Arc::new(crate::so2r::Seat::default());
     let status = Arc::new(Mutex::new(TxStatus { tx_lna_db: TX_LNA_DB, ..Default::default() }));
     let notify = Arc::new(Notify::new());
     let monitor: Monitor = Arc::new(Mutex::new(None));
@@ -1118,9 +1123,10 @@ pub(crate) fn start(
         sweeps: sweeps.clone(),
         config: config.clone(),
         rx_hold: None,
+        so2r: so2r.clone(),
     };
     let t = std::thread::Builder::new().name("hl2-tx".into()).spawn(move || st.run(crx, hls))?;
-    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd, sweeps, config }, t))
+    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd, sweeps, config, so2r }, t))
 }
 
 impl State {
@@ -1163,6 +1169,9 @@ impl State {
             self.release_step(now);
             self.resume_step(now);
             self.atu_auto_step(now);
+            if matches!(self.phase, Phase::Idle) {
+                self.so2r.release();
+            }
             if now >= next_status {
                 next_status = now + Duration::from_millis(66);
                 self.write_rx_oc();
@@ -1175,6 +1184,7 @@ impl State {
         if !matches!(self.phase, Phase::Idle) {
             self.cut("server stopping");
         }
+        self.so2r.release();
         let _ = self.sender.command(0x34, proto::tx_control(false, false, false, false, 0).1);
     }
 
@@ -1385,6 +1395,10 @@ impl State {
     fn refusal(&self) -> Option<String> {
         if let Some(l) = &self.latched {
             return Some(format!("{l}: acknowledge to transmit again"));
+        }
+        // SO2R: the other radio has the focus, or is transmitting.
+        if let Some(r) = self.so2r.refusal() {
+            return Some(r);
         }
         if self.temp_hold {
             return Some(format!("too hot: TX resumes below {:.0} °C", self.cfg.temp_resume_c));
@@ -2031,7 +2045,8 @@ impl State {
             tracing::info!("{} ignored: the transmitter is busy ({})", if tune { "Tune" } else { "PTT" }, self.phase_name());
             return;
         }
-        if let Some(r) = self.refusal() {
+        // (SO2R: the transmitter taken on the board in the same step as the check, so the pair can't both key)
+        if let Some(r) = self.refusal().or_else(|| self.so2r.claim()) {
             let mut s = self.status.lock();
             s.reason = Some(r);
             drop(s);
@@ -5518,6 +5533,57 @@ mod tests {
             f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
             until(&f, "unkeyed", |s| !s.ptt);
         }
+    }
+
+    #[test]
+    fn so2r_one_transmitter_at_a_time_and_only_with_the_focus() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 14.074e6, drive_db: 0.0, drive4: 8, ..TxSpec::default() })).unwrap();
+        // (this radio is radio 1; radio 2's seat stands in for the other session's engine)
+        let board = crate::so2r::board();
+        let other = crate::so2r::Seat::default();
+        other.set(2);
+        f.tx.so2r.set(1);
+        board.set_on(true);
+        board.set_focus(2).unwrap();
+        until(&f, "refused", |s| s.refused.as_deref().unwrap_or("").contains("radio 2 has the TX focus"));
+        for c in [TxCmd::Ptt(true), TxCmd::Tune(true), ext(14.074e6, 8)] {
+            f.tx.cmd.send(c).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            let st = f.tx.status.lock().clone();
+            assert!(!st.ptt && !st.tune && st.reason.as_deref().unwrap_or("").contains("TX1"), "{st:?}");
+            let _ = f.tx.cmd.send(TxCmd::Ptt(false));
+            let _ = f.tx.cmd.send(TxCmd::ExtKey(None));
+        }
+        assert!(!writes_now(&f).iter().any(|w| w.0 == 0x34 && w.1 & 1 != 0), "never keyed");
+        // the focus here: it keys, holding the transmitter; the focus can't move meanwhile
+        board.set_focus(1).unwrap();
+        until(&f, "not refused", |s| s.refused.is_none());
+        f.tx.cmd.send(ext(14.074e6, 8)).unwrap();
+        until(&f, "keyed", |s| s.ptt);
+        assert_eq!(board.get().claim, 1);
+        assert_eq!(board.set_focus(2).unwrap_err(), "not while radio 1 is transmitting");
+        assert!(other.claim().unwrap().contains("radio 1 is transmitting"), "the other radio refused");
+        f.tx.cmd.send(TxCmd::ExtKey(None)).unwrap();
+        until(&f, "unkeyed", |s| !s.ptt);
+        let t0 = Instant::now();
+        while board.get().claim != 0 {
+            assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", board.get());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // the other radio transmitting (with the focus): refused here, and not keyed after it stops either
+        board.set_focus(2).unwrap();
+        assert_eq!(other.claim(), None);
+        f.tx.cmd.send(ext(14.074e6, 8)).unwrap();
+        until(&f, "refused while the other transmits", |s| s.reason.as_deref().unwrap_or("").contains("radio 2 is transmitting"));
+        other.release();
+        board.set_focus(1).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!f.tx.status.lock().ptt, "nothing keys by itself");
+        board.set_on(false);
+        f.tx.so2r.set(0);
     }
 
     #[test]

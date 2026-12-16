@@ -46,6 +46,7 @@ pub const CAPS: Caps = Caps {
     ],
     fault_clear: true,
     atu_modes: false,
+    atu_manual: false,
     antennas: 0,
     antenna_next_only: false,
     levels: false,
@@ -54,6 +55,7 @@ pub const CAPS: Caps = Caps {
     fresh: Duration::from_millis(600),
     drive_full_w: 0.0,
     drive_max_w: 0.0,
+    transport: super::Transport::Serial,
     note: "Its remote RS-232 port (not CAT), 9600 bit/s; power on through DSR and CTS (the host's DTR and RTS). The radio's PTT output keys it.",
 };
 

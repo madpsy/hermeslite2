@@ -1,24 +1,134 @@
-import { useEffect, useRef, useState } from 'react';
-import { useStore } from '../store';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import * as N from '../engine/notify';
+import { useUpdate } from '../engine/update';
+import * as ctl from './notifyctl';
 
-/** The passing message: bottom centre, read out by screen readers, gone after 4 s (or a tap). In the main window
- * always; in a window of our own (`own`: its element) when it's the one in use, so what's said of a click there is
- * seen there. */
+/** The toasts: stacked where the notifications' settings put them (clear of the top bar, the update bar and the status
+ *  bar), newest nearest the edge, at most 4 (the rest wait: "+N"); a hover or the keyboard's focus holds the
+ *  timeout; Esc closes the one focused; read out politely (an alarm at once). In the main window always; in a window
+ *  of our own (`own`: its element) while it's the one in use, so what's said of a click there is seen there. */
 export function Toast({ own }: { own?: HTMLElement }) {
-  const notice = useStore((s) => s.notice);
-  const [shown, setShown] = useState<string | null>(null);
-  // (a window opened after a message doesn't show it again)
-  const seen = useRef(own ? notice : null);
+  const toasts = N.useNotify((s) => s.toasts);
+  const settings = N.useNotify((s) => s.settings);
+  useUpdate((s) => s.next);
+  const doc = own?.ownerDocument ?? document;
+  const win = doc.defaultView ?? window;
+  const focused = useFocused(own ? win : null);
+  const [size, setSize] = useState(0);
   useEffect(() => {
-    if (!notice || notice === seen.current) return;
-    if (own && !own.ownerDocument.hasFocus()) return;
-    setShown(notice.text);
-    const t = window.setTimeout(() => setShown(null), 4000);
-    return () => clearTimeout(t);
-  }, [notice, own]);
+    const f = () => setSize((n) => n + 1);
+    win.addEventListener('resize', f);
+    return () => win.removeEventListener('resize', f);
+  }, [win]);
+  void size;
+  if (own && !focused) return null;
+  const { shown, waiting } = N.onScreen(toasts);
+  if (!shown.length) return null;
+  const rects = (sel: string) => [...doc.querySelectorAll(sel)].map((e) => e.getBoundingClientRect());
+  const clear = own ? { top: 0, bottom: 0 } : N.clearOf(rects('header.top, .update-bar, .net-banner'), rects('footer.status, .txptt, .sheet-tabs'), win.innerHeight);
+  const phone = win.matchMedia('(max-width: 720px)').matches;
+  const p = N.placement(settings, phone, clear);
+  const style: CSSProperties = { top: p.top, bottom: p.bottom, left: p.centre ? '50%' : p.left, right: p.right, transform: p.centre ? 'translateX(-50%)' : undefined };
+  // (newest nearest the edge: on top at the top, at the bottom at the bottom)
+  const list = p.grow === 'down' ? shown : [...shown].reverse();
   return (
-    <div className="toast" role="status" aria-live="polite" hidden={shown === null} onClick={() => setShown(null)}>
-      {shown}
+    <div className={`toasts ${p.full ? 'full' : ''} ${p.grow}`} style={style}>
+      {p.grow === 'up' && waiting > 0 && <div className="toast-more">+{waiting} more</div>}
+      {list.map((t) => (
+        <One key={t.note.id} t={t} />
+      ))}
+      {p.grow === 'down' && waiting > 0 && <div className="toast-more">+{waiting} more</div>}
+    </div>
+  );
+}
+
+/** Whether a window has the focus, followed. */
+function useFocused(w: Window | null): boolean {
+  return useSyncExternalStore(
+    (f) => {
+      if (!w) return () => {};
+      w.addEventListener('focus', f);
+      w.addEventListener('blur', f);
+      return () => (w.removeEventListener('focus', f), w.removeEventListener('blur', f));
+    },
+    () => !w || w.document.hasFocus(),
+  );
+}
+
+function One({ t }: { t: N.Toast }) {
+  const n = t.note;
+  const settings = N.useNotify((s) => s.settings);
+  const ms = N.timeoutOf(n, settings);
+  const [held, setHeld] = useState(0);
+  const left = useRef<number | null>(ms);
+  const [now, setNow] = useState(() => Date.now());
+  // (a repeat starts its time again)
+  useEffect(() => {
+    left.current = ms;
+  }, [t.v, ms]);
+  useEffect(() => {
+    if (left.current === null || held > 0) return;
+    const start = Date.now();
+    const id = window.setTimeout(() => ctl.dismiss(n), left.current);
+    return () => {
+      clearTimeout(id);
+      if (left.current !== null) left.current = Math.max(500, left.current - (Date.now() - start));
+    };
+  }, [held, t.v, n]);
+  // (buttons turn off as it expires)
+  useEffect(() => {
+    if (!n.expires || n.expires < now) return;
+    const id = window.setTimeout(() => setNow(Date.now()), n.expires - Date.now() + 50);
+    return () => clearTimeout(id);
+  }, [n.expires, now]);
+  const gone = N.expired(n, now);
+  const hold = (d: number) => setHeld((h) => Math.max(0, h + d));
+  return (
+    <div
+      className={`toast-one lvl-${n.level} ${n.click ? 'clickable' : ''}`}
+      role={n.level === 'alarm' ? 'alert' : 'status'}
+      aria-live={n.level === 'alarm' ? 'assertive' : 'polite'}
+      tabIndex={0}
+      onMouseEnter={() => hold(1)}
+      onMouseLeave={() => hold(-1)}
+      onFocus={() => hold(1)}
+      onBlur={() => hold(-1)}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          ctl.dismiss(n);
+        } else if (e.key === 'Enter' && e.target === e.currentTarget && n.click) void ctl.click(n);
+      }}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest('button')) return;
+        if (n.click && !gone) void ctl.click(n);
+        else if (n.chatter) ctl.dismiss(n);
+      }}
+    >
+      {n.glyph && (
+        <span className="toast-glyph" aria-hidden>
+          {n.glyph}
+        </span>
+      )}
+      <div className="toast-text">
+        <div className="toast-title">
+          {n.title}
+          {n.count > 1 && <span className="toast-count"> ×{n.count}</span>}
+        </div>
+        {n.body && <div className="toast-body">{n.body}</div>}
+        {n.actions.length > 0 && (
+          <div className="toast-actions">
+            {n.actions.map((a, i) => (
+              <button key={i} type="button" className="btn" disabled={gone} title={gone ? 'Too late: this has expired' : a.confirm ? `${a.label} (asks first)` : undefined} onClick={() => void ctl.click(n, a)}>
+                {a.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <button type="button" className="btn toast-x" aria-label="Dismiss" title="Dismiss (Esc)" onClick={() => ctl.dismiss(n)}>
+        ✕
+      </button>
     </div>
   );
 }

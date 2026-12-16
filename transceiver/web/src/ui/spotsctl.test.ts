@@ -77,3 +77,19 @@ describe('spots: worked colours, RBN’s rate, commands', () => {
     expect(useStore.getState().clusterLines).toEqual({ cluster: ['there'], rbn: ['hello'] });
   });
 });
+
+describe('smart spot filtering in the page', () => {
+  it('dims a voice spot by every pane’s voice markers, not their QRM ones', () => {
+    const st = useStore.getState();
+    const spot: S.Spot = { source: 'cluster', call: 'EA1XX', hz: 14_250_000, mode: 'USB', comment: '', spotter: '', timeMs: 0, expiresMs: 1, argb: 0 };
+    useStore.setState({ spotCfg: { ...st.spotCfg, sig: { ...st.spotCfg.sig, smart: false } }, sigMarks: {} });
+    expect(spotsctl.smartAlpha(spot)).toBe(1);
+    const mark = (hz: number, qrm: boolean) => ({ hz, peakDbm: -90, usb: true, widthHz: 2700, qrm, voiceOnQrm: false, label: 'S7' }) as never;
+    useStore.setState({ spotCfg: { ...st.spotCfg, sig: { ...st.spotCfg.sig, smart: true, smartDelayS: 0 } }, sigMarks: { 1: [mark(14_200_000, false)], 2: [mark(14_250_000, true)] } });
+    spotsctl.smartOn();
+    expect(spotsctl.smartAlpha(spot)).toBeCloseTo(0.2);
+    useStore.setState({ sigMarks: { 1: [mark(14_200_000, false)], 2: [mark(14_250_400, false)] } });
+    expect(spotsctl.smartAlpha(spot)).toBe(1);
+    useStore.setState({ spotCfg: st.spotCfg, sigMarks: {} });
+  });
+});

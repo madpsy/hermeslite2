@@ -87,6 +87,13 @@ message ClientMessage {
     CtlFocus ctl_focus = 138;
     CtlLeds ctl_leds = 139;
     CtlKeyer ctl_keyer = 140;
+    // Notifications: one the page posts (kept in the session's history, shown in all its pages), read, cleared, a
+    // 'server' action clicked. (CtlFocus also says which of a session's pages shows system notifications: the one
+    // focused most recently.)
+    Note notify_post = 141;
+    NotifyRead notify_read = 142;
+    NotifyClear notify_clear = 143;
+    NotifyAct notify_act = 144;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -139,6 +146,18 @@ message ServerMessage {
     CtlDevices ctl_devices = 135;
     CtlInput ctl_input = 136;
     CtlPtt ctl_ptt = 137;
+    // A receiver's adaptive filter: the passband it applies, when that changes (and once when it is turned off).
+    AdaptiveState adaptive_state = 138;
+    // A view's signal markers (its own page's), when they change.
+    SignalMarkers signal_markers = 139;
+    // The antenna rotator (the station's, through Hamlib's rotctld): to every page, as it changes.
+    RotatorState rotator_state = 140;
+    // MQTT station automation: the broker's connection, the topics shown, the messages (signed-in pages).
+    MqttState mqtt_state = 141;
+    So2rState so2r_state = 142;
+    NotifyHistory notify_history = 143;
+    NotifyPosted notify_posted = 144;
+    NotifyRead notify_read = 145;
     PsState ps_state = 200;
   }
 }
@@ -320,6 +339,151 @@ message ViewParams {
   optional string band = 10;
   optional bool pinned = 11;
   optional string label = 12;
+  optional SignalMarks marks = 13;    // signal markers on this view (absent: unchanged on update, off on create)
+}
+
+// Signal markers: voice-width signals and lingering carriers (QRM) found in the view's lines and kept for a while.
+message SignalMarks {
+  bool signals = 1;                   // voice-width signals
+  bool qrm = 2;                       // carriers and wideband signals that hold for the gate
+  uint32 lifetime_s = 3;              // how long a marker stays unseen: 15..300 (0: 60)
+  uint32 qrm_gate_s = 4;              // how long a carrier must hold to be QRM: 3..30 (0: 6)
+  repeated FreqRange voice = 5;       // the band plan's phone segments (voice-width signals only there; none: anywhere)
+  uint32 sideband = 6;                // the receiver's: 0 judged from each signal, 1 USB, 2 LSB
+}
+
+// A view's markers, when they change.
+// MQTT: connected to the broker or why not, the subscribed topics shown (their latest values), and the latest
+// messages each way (signed-in pages only), the publish buttons' labels.
+message MqttState {
+  bool enabled = 1;
+  bool connected = 2;
+  string status = 3;
+  repeated MqttValue displays = 4;
+  repeated MqttLine log = 5;
+  repeated string buttons = 6;
+}
+
+message MqttValue {
+  string topic = 1;
+  string value = 2;
+  int64 time_ms = 3;
+}
+
+message MqttLine {
+  int64 time_ms = 1;
+  string topic = 2;
+  string payload = 3;
+  // Sent by the server (else received).
+  bool out = 4;
+}
+
+// The antenna rotator, through rotctld: whether it's set up and connected, where it points (degrees) and where it was
+// asked to, its range, and what went wrong.
+message RotatorState {
+  bool enabled = 1;
+  bool connected = 2;
+  // host:port.
+  string address = 3;
+  bool has_position = 4;
+  double azimuth = 5;
+  double elevation = 6;
+  optional double target_az = 7;
+  double min_az = 8;
+  double max_az = 9;
+  string error = 10;
+  // Turning (its heading changed since the last reading).
+  bool moving = 11;
+}
+
+// SO2R: two radios, each in a session (a window) of its own, one transmitter. Which radio may transmit (TX focus),
+// what's heard (RX focus: "RX1", "RX2" one radio in both ears, the other muted; "RX1S", "RX2S" radio 1 left, radio 2
+// right; "RX1R", "RX2R" reversed; the digit the radio typed into), and which one is transmitting. `me` is this page's
+// radio in the pair; `mute` and `pan` how its window plays it (the server's placement, played by the page's mix).
+message So2rState {
+  bool enabled = 1;
+  uint32 me = 2;                  // this page's radio: 1, 2, or 0 (not one of the pair)
+  string radio1 = 3;              // the radios' names ("" not chosen)
+  string radio2 = 4;
+  bool radio1_held = 5;           // in use (taken in a session)
+  bool radio2_held = 6;
+  uint32 tx_focus = 7;            // 1 or 2
+  string rx = 8;
+  uint32 transmitting = 9;        // 0 neither, 1, 2
+  bool mute = 10;                 // this page's radio muted by the RX focus
+  float pan = 11;                 // -1 left .. 1 right (when not muted)
+  bool otrsp = 12;                // OTRSP listening
+  uint32 otrsp_port = 13;
+  uint32 otrsp_clients = 14;
+  string otrsp_error = 15;
+  string radio1_mac = 16;         // the chosen radios (for the settings)
+  string radio2_mac = 17;
+  bool otrsp_on = 18;             // OTRSP switched on in the settings
+}
+
+// A notification: from the page or the server. `category` a registered key ("test"); `level` info, success, warn or
+// alarm; times in ms since 1970. `coalesce`: a repeat with the same key updates this one (`count` up) rather than
+// adding another; `expires`: its actions stop being valid then (0: never). `actions_json`: its buttons and `click_json`
+// the default action, as the page's Action objects ({label, run, args?, confirm?, needsFull?, dismiss?}) in JSON.
+message Note {
+  string id = 1;
+  string category = 2;
+  string level = 3;
+  string title = 4;
+  string body = 5;
+  int64 time = 6;
+  string glyph = 7;
+  string actions_json = 8;
+  string click_json = 9;
+  bool sticky = 10;
+  uint32 timeout_ms = 11;
+  string coalesce = 12;
+  int64 expires = 13;
+  uint32 count = 14;
+  bool read = 15;
+}
+
+// The session's notifications, newest first (on connecting, and after a clear).
+message NotifyHistory {
+  repeated Note notes = 1;
+}
+
+// A notification new (or a repeat of one, coalesced: the same id, `count` up). `system`: this page is the one of
+// its session to show it as a system notification (if its delivery says so).
+message NotifyPosted {
+  Note note = 1;
+  bool system = 2;
+}
+
+// Notifications read (page → server: marked; server → pages: as marked by any of the session's pages). `all`: every
+// one.
+message NotifyRead {
+  repeated string ids = 1;
+  bool all = 2;
+}
+
+message NotifyClear {}
+
+// A 'server' action clicked: the notification and the action's place in its list (-1: its click action).
+message NotifyAct {
+  string id = 1;
+  int32 action = 2;
+}
+
+
+message SignalMarkers {
+  uint32 view_id = 1;
+  repeated SignalMarker marks = 2;
+}
+
+message SignalMarker {
+  double hz = 1;                      // voice: the kHz on its carrier's side; a carrier: its peak (to 100 Hz)
+  float peak_dbm = 2;
+  bool usb = 3;
+  float width_hz = 4;
+  bool qrm = 5;
+  bool voice_on_qrm = 6;              // voice heard on a QRM marker's channel
+  string label = 7;                   // S7, S9+10, QRM7
 }
 
 message ViewCreate { uint64 client_ref = 1; ViewParams params = 2; }
@@ -582,6 +746,10 @@ message AmpCaps {
   float drive_full_w = 21;       // the drive it wants for full output, and the most it takes (0: not known)
   float drive_max_w = 22;
   string note = 23;              // for the Radios window: its cable, speed, what keys it
+  bool atu_manual = 24;          // "manual" is one of its tuner's modes (else in line or bypassed only)
+  string net = 25;               // reached over the network: "tcp" or "http" ("" a serial port only)
+  uint32 net_port = 26;          // its default network port
+  bool serial = 27;              // reached by a serial port (with net: either)
 }
 
 // A linear amplifier's state (TxStatus, while its radio runs with a link set). Readings are 0 where not known or not
@@ -967,6 +1135,27 @@ message ReceiverParams {
   optional bool binaural = 19;          // SSB and CW: the audio in one ear, its quadrature in the other
   optional float ctcss_hz = 20;         // FM: the tone that opens the audio (one of the standard 50; 0: off)
   optional bool cw_decode = 21;           // CW: decode the signal at the pitch (CwDecoded messages)
+  optional AdaptiveFilter adaptive = 22;  // SSB: the passband fitted to the signal (absent: unchanged on update, off on create)
+}
+
+// The adaptive receive filter (USB and LSB): the passband fitted to the occupied bandwidth of the signal tuned,
+// within limits, changed smoothly; low_hz/high_hz stay the operator's (a manual change of them turns it off).
+message AdaptiveFilter {
+  bool on = 1;
+  int32 min_low_hz = 2;                 // the lowest low cut a fit may use: 0, 50, 100 or 200
+  int32 max_high_hz = 3;                // the highest high cut: 3000, 3500, 4000 or 6000
+  uint32 min_snr = 4;                   // 0 Sensitive, 1 Normal, 2 Strong
+  uint32 response = 5;                  // 0 Fast, 1 Normal, 2 Slow
+  uint32 splatter = 6;                  // splatter rejection: 0 Tight, 1 Normal, 2 Wide
+  bool het_reject = 7;                  // narrow away from a strong heterodyne at an edge
+}
+
+message AdaptiveState {
+  uint32 receiver_id = 1;
+  bool on = 2;                          // running (on, and the receiver in SSB)
+  bool active = 3;                      // a confident fit is in force
+  int32 low_hz = 4;                     // the passband applied now (signed as the receiver's)
+  int32 high_hz = 5;
 }
 
 // CW's audio peak filter: at the pitch, `width_hz` wide (10..1000), the rest `gain_db` down (0..30).
@@ -1694,7 +1883,17 @@ message CatCommand {
     bool tune = 10;
     // A program's spot (TCI) for the panadapter.
     Spot spot = 11;
+    // CW text to send (MQTT's cw/transmit), as the page's own CW text is (its checks; refused out of CW).
+    CatCw cw = 12;
   }
+}
+
+message CatCw {
+  string text = 1;
+  // 0: the set speed.
+  uint32 wpm = 2;
+  // Stop sending (what's queued is dropped).
+  bool stop = 3;
 }
 
 message CatFilter {
@@ -1792,6 +1991,8 @@ message CtlDevices {
 message CtlInput { string device = 1; bytes data = 2; }
 // Take a device for this page's radio (on), or let it go (off). Signed-in pages only.
 message CtlAssign { string device = 1; bool on = 2; }
+// This page focused: it applies its radio's devices, and shows its session's system notifications (the page of a
+// session focused most recently does).
 message CtlFocus {}
 // An E-Coder's output byte (its LEDs and backlight), from the page applying it.
 message CtlLeds { string device = 1; uint32 bits = 2; }

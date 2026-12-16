@@ -47,6 +47,35 @@ struct View {
     sink: Arc<ViewSink>,
     enc: Encoder,
     revision: u64,
+    /// Signal markers: the history and settings while on, the noise floor (smoothed) and what the page has.
+    marks: Option<(crate::sigmarks::History, crate::sigmarks::Config)>,
+    floor: f32,
+    marks_sent: Vec<crate::sigmarks::Marker>,
+}
+
+/// The view's markers after a line (or None: unchanged): detected while on, an empty list once when turned off.
+fn view_marks(v: &mut View, line: &wire::spectrum::Line, now_ms: i64) -> Option<Vec<crate::sigmarks::Marker>> {
+    let want = v.params.marks.as_ref().map(crate::sigmarks::Config::from_pb).filter(|c| c.on());
+    let Some(cfg) = want else {
+        v.marks = None;
+        return (!std::mem::take(&mut v.marks_sent).is_empty()).then(Vec::new);
+    };
+    let (h, c) = v.marks.get_or_insert_with(|| (crate::sigmarks::History::new(), cfg.clone()));
+    *c = cfg;
+    // (the transmitter's own signal in the line: not a signal on the band)
+    if line.flags & wire::spectrum::FLAG_TX_OVERLAP == 0 && !line.db.is_empty() {
+        let mut s = line.db.clone();
+        s.sort_by(|a, b| a.total_cmp(b));
+        let p10 = s[s.len() / 10];
+        v.floor = if v.floor.is_finite() { v.floor + 0.1 * (p10 - v.floor) } else { p10 };
+        h.line(now_ms, &line.db, line.first_px_hz, line.hz_per_px, v.floor, c);
+    }
+    let m = h.markers(now_ms, c);
+    if crate::sigmarks::same(&m, &v.marks_sent) {
+        return None;
+    }
+    v.marks_sent = m.clone();
+    Some(m)
 }
 
 fn spec(p: &pb::ViewParams) -> ViewSpec {
@@ -63,7 +92,7 @@ fn spec(p: &pb::ViewParams) -> ViewSpec {
 
 fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
     macro_rules! m { ($($f:ident),*) => { $( if p.$f.is_some() { into.$f = p.$f.clone(); } )* } }
-    m!(center_hz, span_hz, width_px, line_rate, threshold_cdb, averaging, source, paused, keyframe_ms, band, pinned, label);
+    m!(center_hz, span_hz, width_px, line_rate, threshold_cdb, averaging, source, paused, keyframe_ms, band, pinned, label, marks);
 }
 
 pub(crate) fn msg(req_id: u32, m: S) -> Message {
@@ -246,6 +275,15 @@ struct Rx {
     carrier_hz: f32,
     carrier_db: f32,
     rate: u32,
+    /// The adaptive filter's state last sent to the page.
+    adaptive: Option<engine::adaptive::Applied>,
+}
+
+fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::AdaptiveState {
+    match a {
+        Some(a) => pb::AdaptiveState { receiver_id: id, on: true, active: a.active, low_hz: a.low_hz, high_hz: a.high_hz },
+        None => pb::AdaptiveState { receiver_id: id, ..Default::default() },
+    }
 }
 
 fn mode_from(m: i32) -> Mode {
@@ -273,6 +311,16 @@ fn passband_limit(m: Mode) -> f64 {
 
 fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
     let mode_changed = p.mode.is_some() && p.mode != into.mode;
+    // The passband set by hand (not with a retune or a new mode, as a band's memory does): the adaptive filter off,
+    // the operator's passband taking over.
+    let retune = p.freq_mhz.is_some() && p.freq_mhz != into.freq_mhz;
+    let edited = (p.low_hz.is_some() && p.low_hz != into.low_hz) || (p.high_hz.is_some() && p.high_hz != into.high_hz);
+    if edited && !retune && !mode_changed && p.adaptive.is_none()
+        && let Some(a) = into.adaptive.as_mut()
+    {
+        a.on = false;
+    }
+    if p.adaptive.is_some() { into.adaptive = p.adaptive; }
     if p.freq_mhz.is_some() { into.freq_mhz = p.freq_mhz; }
     if p.mode.is_some() { into.mode = p.mode; }
     if p.agc.is_some() { into.agc = p.agc; }
@@ -381,6 +429,7 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
         },
         binaural: *p.binaural.get_or_insert(false),
         cw_decode: *p.cw_decode.get_or_insert(false),
+        adaptive: adaptive_spec(p),
         ctcss_hz: {
             // One of the standard tones (the nearest within 0.5 Hz), else off.
             let want = p.ctcss_hz.unwrap_or(0.0);
@@ -388,6 +437,27 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
             p.ctcss_hz = Some(t);
             t
         },
+    })
+}
+
+/// The adaptive filter's settings, each one of its choices (the nearest), written back; Some while it is on.
+fn adaptive_spec(p: &mut pb::ReceiverParams) -> Option<engine::AdaptiveSpec> {
+    let a = p.adaptive.get_or_insert(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 4000, min_snr: 1, response: 1, splatter: 1, het_reject: false });
+    let near = |v: i32, of: &[i32]| *of.iter().min_by_key(|&&c| (c - v).unsigned_abs()).unwrap();
+    a.min_low_hz = near(a.min_low_hz, &[0, 50, 100, 200]);
+    a.max_high_hz = near(a.max_high_hz, &[3000, 3500, 4000, 6000]);
+    for l in [&mut a.min_snr, &mut a.response, &mut a.splatter] {
+        if *l > 2 {
+            *l = 1;
+        }
+    }
+    a.on.then_some(engine::AdaptiveSpec {
+        min_low_hz: a.min_low_hz,
+        max_high_hz: a.max_high_hz,
+        min_snr: a.min_snr as u8,
+        response: a.response as u8,
+        splatter: a.splatter as u8,
+        het_reject: a.het_reject,
     })
 }
 
@@ -887,6 +957,7 @@ async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here,
     app.station.detach(client);
     app.links.gone(client);
     app.ctldevs.gone(client);
+    app.notifier.detach(client);
     r
 }
 
@@ -963,6 +1034,18 @@ async fn run(
     log_version.mark_changed();
     // (this computer's figures, each second: to its operators)
     let mut host_now = app.host.subscribe();
+    // (the rotator: now, once signed in or not, and at each change)
+    let mut rot = app.rotator.subscribe();
+    rot.mark_changed();
+    // (MQTT: its connection and the topics shown to every page; its log and buttons to signed-in pages)
+    let mut mq = app.mqtt.subscribe();
+    mq.mark_changed();
+    // (SO2R: now, at each change, and when this page takes or lets go of a radio: its part in the pair)
+    let mut so2r_w = app.so2r.subscribe();
+    so2r_w.mark_changed();
+    let mut so2r_mine: Option<Option<u32>> = None;
+    // (notifications for this page's session, once it has said hello)
+    let mut notes: Option<tokio::sync::mpsc::UnboundedReceiver<S>> = None;
     let mut cat_link: Option<Arc<crate::links::Link>> = None;
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
     let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
@@ -1031,6 +1114,9 @@ async fn run(
                         app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
                         ws.send(msg(0, S::SnapshotEnd(pb::SnapshotEnd {}))).await?;
                         here.runs(saved_id.as_deref().unwrap_or(""), saved.as_ref().map_or("", |s| s.name.as_str()));
+                        let (nrx, history) = app.notifier.attach(client, &crate::notify::Notifier::key(saved_id.as_deref(), &name), full);
+                        notes = Some(nrx);
+                        ws.send(msg(0, S::NotifyHistory(history))).await?;
                         user = Some(name);
                     }
                     _ if user.is_none() => {}
@@ -1332,7 +1418,19 @@ async fn run(
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::PermissionDenied, e)).await?,
                     },
-                    Some(C::CtlFocus(_)) => app.ctldevs.focus(client),
+                    Some(C::CtlFocus(_)) => {
+                        app.ctldevs.focus(client);
+                        app.notifier.focus(client);
+                    }
+                    Some(C::NotifyPost(n)) => {
+                        app.notifier.post_from(client, n);
+                    }
+                    Some(C::NotifyRead(r)) => app.notifier.read(client, &r.ids, r.all),
+                    Some(C::NotifyClear(_)) => app.notifier.clear(client),
+                    Some(C::NotifyAct(a)) => match app.notifier.act(client, &a.id, a.action) {
+                        Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                    },
                     Some(C::CtlLeds(l)) => app.ctldevs.leds(client, &l.device, l.bits),
                     Some(C::CtlKeyer(k)) => app.ctldevs.keyer(client, k),
                     Some(C::Cluster(c)) => {
@@ -1392,7 +1490,7 @@ async fn run(
                         merge(&mut params, c.params.unwrap_or_default());
                         let sink = ViewSink::new(notify.clone());
                         engine.set_view(id, spec(&params), sink.clone());
-                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1 };
+                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new() };
                         ws.send(msg(req, view_state(id, &v))).await?;
                         views.insert(id, v);
                     }
@@ -1475,7 +1573,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -1630,6 +1728,7 @@ async fn run(
                     let host_err = r.host.as_ref().and_then(|h| h.tap.error.lock().clone());
                     let mut cw = String::new();
                     let mut wpm = f32::NAN;
+                    let adaptive = frames.last().map(|f| f.adaptive);
                     for f in frames {
                         // (decoded text goes to the client even with the receiver's audio muted)
                         cw.push_str(&f.cw_text);
@@ -1648,6 +1747,10 @@ async fn run(
                         if let Some(m) = r.stream.encode(&f, &utc) {
                             ws.send(Message::Binary(m.into())).await?;
                         }
+                    }
+                    if let Some(a) = adaptive.filter(|&a| a != r.adaptive) {
+                        r.adaptive = a;
+                        ws.send(msg(0, S::AdaptiveState(adaptive_state(id, a)))).await?;
                     }
                     if !cw.is_empty() {
                         ws.send(msg(0, S::CwDecoded(pb::CwDecoded { receiver_id: id, text: cw, wpm }))).await?;
@@ -1680,6 +1783,9 @@ async fn run(
                     let line = v.sink.line.lock().take();
                     let Some(line) = line else { continue };
                     if v.params.paused == Some(true) { continue; }
+                    if let Some(m) = view_marks(v, &line, crate::spots::now_ms()) {
+                        ws.send(msg(0, S::SignalMarkers(crate::sigmarks::to_pb(id, &m)))).await?;
+                    }
                     let thr = v.params.threshold_cdb.unwrap_or(200).clamp(50, 1000);
                     let kf = v.params.keyframe_ms.unwrap_or(5000).clamp(1000, 60_000);
                     let p = v.enc.encode(id as u16, &line, thr, kf);
@@ -1778,6 +1884,27 @@ async fn run(
                 meter_seq = meter_seq.wrapping_add(1);
                 ws.send(Message::Binary(wire::meters::encode(wire::meters::TYPE_RX, meter_seq, 0, &entries).into())).await?;
             }
+            Ok(()) = mq.changed(), if user.is_some() => {
+                let mut s = mq.borrow_and_update().clone();
+                if !full {
+                    s.log.clear();
+                    s.buttons.clear();
+                }
+                ws.send(msg(0, S::MqttState(s))).await?;
+            }
+            Ok(()) = rot.changed(), if user.is_some() => {
+                let s = rot.borrow_and_update().clone();
+                ws.send(msg(0, S::RotatorState(s))).await?;
+            }
+            Ok(()) = so2r_w.changed(), if user.is_some() => {
+                let mine = bound.as_ref().map(|b| b.radio);
+                so2r_mine = Some(mine);
+                let s = so2r_w.borrow_and_update().to_pb(mine);
+                ws.send(msg(0, S::So2rState(s))).await?;
+            }
+            Some(m) = async { match notes.as_mut() { Some(r) => r.recv().await, None => std::future::pending().await } } => {
+                ws.send(msg(0, m)).await?;
+            }
             Ok(()) = host_now.changed(), if full && user.is_some() => {
                 let s = host_now.borrow_and_update().clone();
                 ws.send(msg(0, S::HostStats(s))).await?;
@@ -1785,6 +1912,13 @@ async fn run(
             _ = status_tick.tick() => {
                 if let Some(b) = bound.as_ref() {
                     send_radio_state(ws, b).await?;
+                }
+                // (a radio taken or let go since: its part in SO2R told)
+                let mine = bound.as_ref().map(|b| b.radio);
+                if user.is_some() && so2r_mine.is_some_and(|m| m != mine) {
+                    so2r_mine = Some(mine);
+                    let s = so2r_w.borrow().to_pb(mine);
+                    ws.send(msg(0, S::So2rState(s))).await?;
                 }
             }
         }
@@ -1807,6 +1941,67 @@ mod tests {
 
     fn params() -> pb::ReceiverParams {
         pb::ReceiverParams { freq_mhz: Some(14_225_000_000), ..Default::default() }
+    }
+
+    /// A view's signal markers: none while off; a steady carrier in its lines becomes a QRM marker sent once (not
+    /// again while unchanged); lines with the transmitter in them aren't looked at; turned off, an empty list once.
+    #[test]
+    fn a_view_s_signal_markers() {
+        let mut v = View { params: pb::ViewParams::default(), client_ref: 1, sink: ViewSink::new(Arc::new(Notify::new())), enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new() };
+        let mut db = vec![-120.0f32; 2000];
+        db[600] = -80.0;
+        let line = wire::spectrum::Line { source: 0, first_px_hz: 14_150_000.0, hz_per_px: 50.0, frames: 1, tick: 0, window: None, windows_stitched: 0, lna_db: 0, rx_filter: 0, flags: 0, db };
+        assert_eq!(view_marks(&mut v, &line, 1000), None);
+        v.params.marks = Some(pb::SignalMarks { signals: true, qrm: true, ..Default::default() });
+        let mut sent = Vec::new();
+        for i in 0..80 {
+            if let Some(m) = view_marks(&mut v, &line, 1000 + i * 100) {
+                sent.push(m);
+            }
+        }
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0][0].qrm && (sent[0][0].hz - 14_180_000.0).abs() <= 100.0);
+        let tx = wire::spectrum::Line { flags: wire::spectrum::FLAG_TX_OVERLAP, ..line.clone() };
+        assert_eq!(view_marks(&mut v, &tx, 9100), None);
+        v.params.marks = None;
+        assert_eq!(view_marks(&mut v, &line, 9200).map(|m| m.len()), Some(0));
+        assert_eq!(view_marks(&mut v, &line, 9300), None);
+    }
+
+    /// The adaptive filter: off on create with its defaults echoed; its choices snapped to the nearest; on, the
+    /// receiver runs it. A manual passband change turns it off; a retune or a new mode with a passband (a band's
+    /// memory) doesn't, nor does a change sent with the adaptive settings themselves.
+    #[test]
+    fn adaptive_filter_settings_and_a_manual_edit() {
+        let mut p = params();
+        assert_eq!(normalise(&mut p).unwrap().adaptive, None);
+        assert_eq!(p.adaptive, Some(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 4000, min_snr: 1, response: 1, splatter: 1, het_reject: false }));
+        p.adaptive = Some(pb::AdaptiveFilter { on: true, min_low_hz: 120, max_high_hz: 5000, min_snr: 2, response: 7, splatter: 0, het_reject: true });
+        let s = normalise(&mut p).unwrap();
+        assert_eq!(s.adaptive, Some(engine::AdaptiveSpec { min_low_hz: 100, max_high_hz: 4000, min_snr: 2, response: 1, splatter: 0, het_reject: true }));
+        assert_eq!((p.adaptive.unwrap().min_low_hz, p.adaptive.unwrap().max_high_hz, p.adaptive.unwrap().response), (100, 4000, 1));
+        let on = p.clone();
+        // A retune with a passband: still on.
+        let mut q = on.clone();
+        merge_rx(&mut q, pb::ReceiverParams { freq_mhz: Some(7_150_000_000), low_hz: Some(200), high_hz: Some(2700), ..Default::default() });
+        assert!(q.adaptive.unwrap().on);
+        // The same passband sent again (a page repeating itself): still on.
+        let mut q = on.clone();
+        merge_rx(&mut q, pb::ReceiverParams { low_hz: on.low_hz, high_hz: on.high_hz, ..Default::default() });
+        assert!(q.adaptive.unwrap().on);
+        // An edge dragged: off, the new passband the operator's.
+        let mut q = on.clone();
+        merge_rx(&mut q, pb::ReceiverParams { high_hz: Some(2400), ..Default::default() });
+        assert!(!q.adaptive.unwrap().on);
+        assert_eq!(q.high_hz, Some(2400));
+        assert_eq!(normalise(&mut q).unwrap().adaptive, None);
+        // Settings and passband in one message: as sent.
+        let mut q = on.clone();
+        merge_rx(&mut q, pb::ReceiverParams { high_hz: Some(2400), adaptive: on.adaptive, ..Default::default() });
+        assert!(q.adaptive.unwrap().on);
+        assert_eq!(adaptive_state(3, None), pb::AdaptiveState { receiver_id: 3, ..Default::default() });
+        let a = engine::adaptive::Applied { low_hz: -3700, high_hz: -50, active: true };
+        assert_eq!(adaptive_state(3, Some(a)), pb::AdaptiveState { receiver_id: 3, on: true, active: true, low_hz: -3700, high_hz: -50 });
     }
 
     /// A page whose radio was stolen is told so, and by whom (its client then doesn't take it back by itself); any
@@ -1862,6 +2057,7 @@ mod tests {
             binaural: Some(true),
             ctcss_hz: Some(88.5),
             cw_decode: Some(true),
+            adaptive: Some(pb::AdaptiveFilter { on: true, ..Default::default() }),
         };
         let mut into = params();
         merge_rx(&mut into, up.clone());

@@ -12,6 +12,7 @@ import { useEffect, useState, type RefObject } from 'react';
 import L from 'leaflet';
 import * as P from '../engine/prefs';
 import { HEIGHT, MAX_LAT, nightImage, WIDTH } from '../engine/terminator';
+import * as rot from './rotctl';
 
 export const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 export const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors';
@@ -48,6 +49,7 @@ export function useLeaflet(box: RefObject<HTMLDivElement | null>): L.Map | null 
     if (popout) still(m);
     L.tileLayer(TILES, { maxZoom: 18, attribution: ATTRIBUTION }).addTo(m);
     const offNight = addNight(m);
+    const offRot = addRotatorPoint(m);
     // (no browser drag of a tile's image, nor text selected, by a press and a move)
     const prevent = (e: Event) => e.preventDefault();
     el.addEventListener('dragstart', prevent);
@@ -61,6 +63,7 @@ export function useLeaflet(box: RefObject<HTMLDivElement | null>): L.Map | null 
       ro.disconnect();
       offPan();
       offNight();
+      offRot();
       el.removeEventListener('dragstart', prevent);
       el.removeEventListener('selectstart', prevent);
       // (a map's removal never takes the window down with it: a pan cut short could leave Leaflet half-way)
@@ -224,4 +227,29 @@ export function addNight(m: L.Map): () => void {
     unfollow?.();
     ctl.remove();
   };
+}
+
+/** A right-click (a long press on a touch screen) on `m` offers to point the rotator there, when this page may move
+ * it. Gives the function that stops it. */
+export function addRotatorPoint(m: L.Map): () => void {
+  const menu = (e: L.LeafletMouseEvent) => {
+    if (!rot.canPoint()) return;
+    const at = { lat: e.latlng.lat, lon: ((((e.latlng.lng + 180) % 360) + 360) % 360) - 180 };
+    const b = rot.bearingTo(at);
+    const div = document.createElement('div');
+    div.className = 'map-rot';
+    const btn = document.createElement('button');
+    btn.className = 'btn';
+    btn.textContent = b === null ? 'Set your locator to point the rotator' : `⇧ Point the rotator: ${Math.round(b)}°`;
+    btn.disabled = b === null;
+    const pop = L.popup({ closeButton: false, className: 'map-rot-pop' }).setLatLng(e.latlng).setContent(div);
+    btn.onclick = () => {
+      void rot.pointAt(at, "the map's point");
+      m.closePopup(pop);
+    };
+    div.appendChild(btn);
+    pop.openOn(m);
+  };
+  m.on('contextmenu', menu);
+  return () => void m.off('contextmenu', menu);
 }

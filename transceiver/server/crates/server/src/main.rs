@@ -11,6 +11,12 @@ mod upload;
 mod qrz;
 mod hearing;
 mod hostclock;
+mod sigmarks;
+mod eibi;
+mod rotator;
+mod so2r;
+mod notify;
+mod mqtt;
 mod solar;
 mod spots;
 mod sweep;
@@ -137,6 +143,11 @@ struct Args {
     /// radio while it's switched on (transmitting only while a browser serves it). 127.0.0.1:1024 keeps it local.
     #[arg(long, default_value = "0.0.0.0:1024")]
     hpsdr: String,
+    /// The OTRSP port, where a contest program sets SO2R's TX and RX focus (it never keys); "off" for none. It listens
+    /// only while SO2R is on (the SO2R panel), on the network with no sign-in as CAT's ports: 127.0.0.1:60000 keeps it
+    /// to this computer.
+    #[arg(long, default_value = "0.0.0.0:60000")]
+    otrsp: String,
     /// Don't look for hardware controllers plugged into this computer (E-Coder panels, MIDI controllers): by
     /// default they're found as they're plugged in, and a page takes one for its radio in its Controllers window.
     #[arg(long)]
@@ -166,6 +177,15 @@ pub struct App {
     pub clusters: Arc<spots::Clusters>,
     /// Space weather for the propagation window (fetched while pages ask).
     pub solar: solar::Cache,
+    pub eibi: Arc<eibi::Cache>,
+    /// The antenna rotator (rotctld).
+    pub rotator: Arc<rotator::Rotator>,
+    /// SO2R: two radios, two windows, one transmitter (and OTRSP).
+    pub so2r: Arc<so2r::So2r>,
+    /// Notifications: posted by the server's modules and the pages, kept per session, sent to its pages.
+    pub notifier: Arc<notify::Notifier>,
+    /// MQTT station automation.
+    pub mqtt: Arc<mqtt::Mqtt>,
     /// QRZ.com lookups (the server's one account).
     pub qrz: Arc<qrz::Qrz>,
     pub log: Arc<logbook::Log>,
@@ -335,8 +355,11 @@ async fn main() -> anyhow_free::Result {
     if !args.no_controllers {
         ctldev::io::start(ctldevs.clone(), stopping.clone());
     }
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), eibi: Arc::default(), rotator: rotator::Rotator::start(station.db().clone()), so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)), mqtt: mqtt::Mqtt::new(station.db().clone()), notifier: notify::Notifier::new(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
     scp::start(app.clone());
+    app.mqtt.start(app.station.clone(), app.links.clone());
+    app.so2r.start(app.station.clone());
+    notify::builtin(&app.notifier);
     upload::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
     // them, a session removed too)
@@ -373,6 +396,15 @@ async fn main() -> anyhow_free::Result {
         .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
         .route("/api/spots/pskreporter", get(pskreporter))
         .route("/api/solar", get(solar::solar))
+        .route("/api/eibi", get(eibi::get))
+        .route("/api/eibi/refresh", post(eibi::refresh))
+        .route("/api/rotator", get(rotator::get).put(rotator::put))
+        .route("/api/rotator/move", post(rotator::move_))
+        .route("/api/so2r", get(so2r::get).put(so2r::put))
+        .route("/api/so2r/focus", post(so2r::focus))
+        .route("/api/notify/chime.wav", get(notify::chime_wav))
+        .route("/api/mqtt", get(mqtt::get).put(mqtt::put))
+        .route("/api/mqtt/button", post(mqtt::button))
         .route("/api/whisper", get(whisper::api::get))
         .route("/api/whisper/download", post(whisper::api::download))
         .route("/api/whisper/cancel", post(whisper::api::cancel))

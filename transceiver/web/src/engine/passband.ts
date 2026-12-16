@@ -38,3 +38,10 @@ export function dragEdge(mode: Mode | undefined, lo: number, hi: number, which: 
   }
   return which === 'lo' ? [Math.min(s, hi - MIN_GAP), hi] : [lo, Math.max(s, lo + MIN_GAP)];
 }
+
+/** The passband heard: the adaptive filter's while it runs (SSB; the server's state), else the operator's. */
+export function applied(r: { params?: { mode?: Mode; lowHz?: number; highHz?: number } }, a?: { lowHz: number; highHz: number }): [number, number] {
+  const m = r.params?.mode;
+  if (a && (m === Mode.USB || m === Mode.LSB)) return [a.lowHz, a.highHz];
+  return [r.params?.lowHz ?? 0, r.params?.highHz ?? 0];
+}

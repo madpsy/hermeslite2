@@ -4,10 +4,12 @@
 
 import { Mode } from '../wire/gen/control_pb';
 import { SPOT_WORKED, type SpotWorked } from './worked';
+import { cleanSig, SIG_DEFAULTS, type SigCfg } from './sigmarks';
 
-export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci';
-export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci'];
-export const SOURCE_NAME: Record<Source, string> = { cluster: 'DX cluster', rbn: 'RBN', pota: 'POTA', psk: 'PSKReporter', tci: 'Programs (TCI)' };
+/** (signal and qrm: the server's signal markers, drawn as labels like spots; never in the list) */
+export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci' | 'eibi' | 'signal' | 'qrm';
+export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci', 'eibi'];
+export const SOURCE_NAME: Record<Source, string> = { cluster: 'DX cluster', rbn: 'RBN', pota: 'POTA', psk: 'PSKReporter', tci: 'Programs (TCI)', eibi: 'EiBi broadcasts', signal: 'Signal markers', qrm: 'QRM markers' };
 /** The telnet sources (the server follows them, and takes their commands). */
 export type Telnet = 'cluster' | 'rbn';
 
@@ -52,6 +54,10 @@ export interface SpotCfg {
   /** Labels coloured by what the logbook has worked (engine/worked.ts), and the colours. */
   worked: boolean;
   workedColours: Record<SpotWorked, string>;
+  /** EiBi's shortwave broadcast schedule: the broadcasts on the air now in the panes (the server keeps the file). */
+  eibi: boolean;
+  /** Signal markers and smart spot filtering (engine/sigmarks.ts). */
+  sig: SigCfg;
 }
 
 const CFG_KEY = 'hl2trx.spots';
@@ -61,7 +67,7 @@ export const RBN = 'telnet.reversebeacon.net:7000';
 export const RBN_RATE = 10;
 /** The worked colours unless others are chosen: bright red, orange, gold, dim grey. */
 export const WORKED_COLOURS: Record<SpotWorked, string> = { dxcc: '#ff3030', band: '#ff8c00', mode: '#ffd700', worked: '#606060' };
-const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS };
+const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, sig: SIG_DEFAULTS };
 
 const colour = (v: unknown, def: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : def);
 const startup = (v: unknown) => (typeof v === 'string' ? v.slice(0, 2000) : '');
@@ -88,6 +94,8 @@ export function loadCfg(): SpotCfg {
       rbnStartup: startup(c.rbnStartup),
       worked: !!c.worked,
       workedColours: Object.fromEntries(SPOT_WORKED.map((k) => [k, colour(wc[k], WORKED_COLOURS[k])])) as Record<SpotWorked, string>,
+      eibi: !!c.eibi,
+      sig: cleanSig(c.sig),
     };
   } catch {
     return { ...CFG_DEFAULTS };
@@ -112,10 +120,11 @@ export function saveCfg(c: SpotCfg): void {
 }
 
 /** How long a spot stays without news of it (POTA says for itself). */
-export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000 };
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, signal: 60_000, qrm: 60_000 };
 const MAX_SPOTS = 3000;
 
-export const key = (s: Pick<Spot, 'source' | 'call'>) => `${s.source}:${s.call}`;
+/** (a broadcaster is on several frequencies at once: each is a spot of its own) */
+export const key = (s: Pick<Spot, 'source' | 'call' | 'hz'>) => `${s.source}:${s.call}${s.source === 'eibi' ? `@${s.hz}` : ''}`;
 
 /** The list with `add` in it (a newer spot of the same call from the same source replaces it), the expired gone. */
 export function merge(list: Spot[], add: Spot[], now: number): Spot[] {
@@ -148,6 +157,33 @@ export function replaceSource(list: Spot[], source: Source, add: Spot[], now: nu
 
 export function prune(list: Spot[], now: number): Spot[] {
   return list.some((s) => s.expiresMs <= now) ? list.filter((s) => s.expiresMs > now) : list;
+}
+
+/** The server's answer for EiBi (/api/eibi): the broadcasts on the air, as spots. */
+export function fromEibi(json: unknown, now: number): Spot[] {
+  const b = (json as { broadcasts?: unknown })?.broadcasts;
+  if (!Array.isArray(b)) return [];
+  const out: Spot[] = [];
+  for (const j of b as Record<string, unknown>[]) {
+    const hz = Number(j?.hz);
+    const call = String(j?.station ?? '').trim();
+    if (!(hz > 0) || !call) continue;
+    out.push({ source: 'eibi', call, hz, mode: String(j.mode ?? 'AM').toUpperCase(), comment: String(j.comment ?? ''), spotter: 'EiBi', timeMs: now, expiresMs: now + LIFETIME_MS.eibi, argb: 0 });
+  }
+  return out;
+}
+
+/** The ranges EiBi is asked about: each pane up to 3 MHz wide (a wider one is a whole range of bands), and the
+ * selected receiver ±30 kHz (from its 10 kHz); "lo-hi,..." (Hz), at most 16. */
+export function eibiRanges(panes: { center: number; span: number }[], rx: number | null): string {
+  const r: [number, number][] = panes.filter((p) => p.span <= 3e6).map((p) => [Math.round(p.center - p.span / 2), Math.round(p.center + p.span / 2)]);
+  // (to 10 kHz, so tuning about doesn't ask again each step)
+  const c = rx !== null && rx > 0 ? Math.round(rx / 10_000) * 10_000 : 0;
+  if (c > 0) r.push([c - 30_000, c + 30_000]);
+  return r
+    .slice(0, 16)
+    .map(([a, b]) => `${a}-${b}`)
+    .join(',');
 }
 
 /** POTA's activator spots. */

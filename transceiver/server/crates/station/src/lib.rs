@@ -69,6 +69,16 @@ pub struct Holder {
     pub clients: usize,
 }
 
+/// A radio held, and by whom (`Station::held`).
+#[derive(Clone)]
+pub struct Held {
+    pub id: u32,
+    pub mac: String,
+    pub name: String,
+    pub user: String,
+    pub engine: Arc<Engine>,
+}
+
 #[derive(Clone, Debug)]
 pub struct RadioEntry {
     pub id: u32,
@@ -537,6 +547,18 @@ impl Station {
         }
         l.grace_until = None;
         Some((r.id, l.engine.clone()))
+    }
+
+    /// The radios held now: id, MAC (as text), name, holder (the session's user) and engine.
+    pub fn held(&self) -> Vec<Held> {
+        let st = self.state.lock();
+        st.records
+            .iter()
+            .filter_map(|r| {
+                let l = r.lease.as_ref()?;
+                Some(Held { id: r.id, mac: mac_string(&r.mac), name: r.name.clone().unwrap_or_else(|| mac_string(&r.mac)), user: l.user.clone(), engine: l.engine.clone() })
+            })
+            .collect()
     }
 
     /// Whether `user` still holds radio `id` with this engine (not released, not taken again since).

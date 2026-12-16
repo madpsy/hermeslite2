@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { antenna, byMaker, limits, statusText, type AmpFamily } from './amp';
+import { antenna, byMaker, isNet, limits, looksSerial, statusText, type AmpFamily } from './amp';
 import { AmpStatusSchema } from '../wire/gen/control_pb';
 import { create } from '@bufbuild/protobuf';
 import { AmpReading, AmpState, type AmpStatus, type TxStatus } from '../wire/gen/control_pb';
@@ -47,6 +47,21 @@ describe('amplifier link', () => {
     );
     // (the port's name isn't in it)
     expect(statusText(off(acom)).text).not.toContain('/dev/');
+    // on the network: its address, not a speed
+    const kpa1500 = { powerOn: true, baudAuto: false, bauds: [9600, 38400], defaultBaud: 38400, net: 'tcp', netPort: 1500, serial: true };
+    const net = create(AmpStatusSchema, { link: 'no answer', port: '192.168.1.50', caps: kpa1500 as never });
+    expect(statusText(net).text).toBe('The amplifier isn’t answering: it’s probably switched off. Power on switches it on from here. If it is on, check its address in Radios.');
+    expect(statusText(off(kpa1500)).text).not.toContain('address');
+  });
+
+  it('tells a serial port from a network address as the server does', () => {
+    for (const s of ['/dev/ttyUSB0', 'COM3', 'com12', '\\\\.\\COM10', '/dev/cu.usbserial-A1']) expect(looksSerial(s)).toBe(true);
+    for (const s of ['192.168.1.50', 'kpa1500.local:1500', 'COMPUTER', 'com']) expect(looksSerial(s)).toBe(false);
+    expect(isNet({ net: 'tcp', serial: true }, '10.0.0.2')).toBe(true);
+    expect(isNet({ net: 'tcp', serial: true }, 'COM4')).toBe(false);
+    expect(isNet({ net: 'http', serial: false }, '/dev/x')).toBe(true);
+    expect(isNet({ net: '', serial: true }, '10.0.0.2')).toBe(false);
+    expect(isNet(undefined, '10.0.0.2')).toBe(false);
   });
 
   it('groups the families by maker, in the order given', () => {

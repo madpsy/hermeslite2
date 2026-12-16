@@ -1,7 +1,7 @@
-//! Linear amplifiers with a link to the server computer (a serial port): their state read back, their band following
-//! the transmit frequency, and the commands each one takes.
+//! Linear amplifiers with a link to the server computer (a serial port, or the network): their state read back, their
+//! band following the transmit frequency, and the commands each one takes.
 //!
-//! One driver per protocol family (`acom`, `elecraft`, `spe`), each pure: bytes in, frames out, time passed in, so
+//! One driver per protocol family (`acom`, `elecraft`, `spe`, `rfkit`), each pure: bytes in, frames out, time passed in, so
 //! every path is tested against the vendor's documents and captured traffic. Each family declares what it can do
 //! (`Caps`); the page and the server decide everything from that, never from the family's name. The link to the port
 //! (`Amp`, a thread) and band following (`Session`) are shared.
@@ -12,6 +12,8 @@
 
 pub mod acom;
 pub mod elecraft;
+pub mod net;
+pub mod rfkit;
 pub mod spe;
 #[cfg(all(test, unix))]
 mod sim;
@@ -31,10 +33,12 @@ pub enum Kind {
     Acom,
     Kxpa100,
     Kpa500,
+    Kpa1500,
     Spe,
+    Rfkit,
 }
 
-pub const KINDS: &[Kind] = &[Kind::Acom, Kind::Kxpa100, Kind::Kpa500, Kind::Spe];
+pub const KINDS: &[Kind] = &[Kind::Acom, Kind::Kxpa100, Kind::Kpa500, Kind::Kpa1500, Kind::Spe, Kind::Rfkit];
 
 impl Kind {
     pub fn id(self) -> &'static str {
@@ -42,7 +46,9 @@ impl Kind {
             Kind::Acom => "acom",
             Kind::Kxpa100 => "kxpa100",
             Kind::Kpa500 => "kpa500",
+            Kind::Kpa1500 => "kpa1500",
             Kind::Spe => "spe",
+            Kind::Rfkit => "rfkit",
         }
     }
 
@@ -55,7 +61,9 @@ impl Kind {
             Kind::Acom => &acom::CAPS,
             Kind::Kxpa100 => &elecraft::KXPA100_CAPS,
             Kind::Kpa500 => &elecraft::KPA500_CAPS,
+            Kind::Kpa1500 => &elecraft::KPA1500_CAPS,
             Kind::Spe => &spe::CAPS,
+            Kind::Rfkit => &rfkit::CAPS,
         }
     }
 
@@ -65,7 +73,9 @@ impl Kind {
             Kind::Acom => Box::new(acom::Acom::new(port, now)),
             Kind::Kxpa100 => Box::new(elecraft::Elecraft::new(elecraft::Model::Kxpa100, port, now)),
             Kind::Kpa500 => Box::new(elecraft::Elecraft::new(elecraft::Model::Kpa500, port, now)),
+            Kind::Kpa1500 => Box::new(elecraft::Elecraft::new(elecraft::Model::Kpa1500, port, now)),
             Kind::Spe => Box::new(spe::Spe::new(port, now)),
+            Kind::Rfkit => Box::new(rfkit::Rfkit::new(port, now)),
         }
     }
 }
@@ -79,6 +89,43 @@ pub enum PowerOn {
     Lines,
     /// Frames the driver sends (KPA500: its boot loader's `P`).
     Command,
+}
+
+/// How the server reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// A serial port.
+    Serial,
+    /// A serial port (its USB), or a TCP connection to this port on its LAN: the same protocol either way.
+    SerialOrTcp(u16),
+    /// Its REST API over HTTP on this port (network only).
+    Http(u16),
+}
+
+impl Transport {
+    /// Reached by a serial port.
+    pub fn serial(self) -> bool {
+        !matches!(self, Transport::Http(_))
+    }
+
+    /// Reached over the network: "tcp", "http" ("" not), and its default port.
+    pub fn net(self) -> (&'static str, u16) {
+        match self {
+            Transport::Serial => ("", 0),
+            Transport::SerialOrTcp(p) => ("tcp", p),
+            Transport::Http(p) => ("http", p),
+        }
+    }
+
+    /// Whether a port setting is a network address (else a serial port's name): always for a network-only family;
+    /// for one with both, anything that isn't a serial device's name (`/dev/...`, `COM3`, `\\.\COM10`).
+    pub fn is_net(self, port: &str) -> bool {
+        match self {
+            Transport::Serial => false,
+            Transport::Http(_) => true,
+            Transport::SerialOrTcp(_) => !net::looks_serial(port),
+        }
+    }
 }
 
 /// A reading an amplifier gives.
@@ -138,8 +185,10 @@ pub struct Caps {
     pub bands: u16,
     pub readings: &'static [Reading],
     pub fault_clear: bool,
-    /// Its tuner's mode (auto, manual, bypass) can be set (when one is fitted: `Status::atu`).
+    /// Its tuner's mode (auto, manual, bypass) can be set (when one is fitted: `Status::atu`), and whether manual is one
+    /// of them (KPA1500: in line or bypassed only).
     pub atu_modes: bool,
+    pub atu_manual: bool,
     /// Antenna outputs it can be switched between (0: none; `Status::antennas` has the unit's), and whether only "the
     /// next" can be asked for.
     pub antennas: u8,
@@ -154,6 +203,8 @@ pub struct Caps {
     /// The drive it wants for full output and the most it takes (W): the HL2's 5 W against them, in Radios.
     pub drive_full_w: f32,
     pub drive_max_w: f32,
+    /// How it's reached: a serial port, the network, or either.
+    pub transport: Transport,
     /// A note for the Radios window: the cable, its speed, what keys it.
     pub note: &'static str,
 }
@@ -516,7 +567,7 @@ pub fn check(st: &Status, c: Command, keyed: bool) -> Result<(), String> {
         Command::PowerOff => caps.power_off,
         Command::ClearFaults => caps.fault_clear,
         Command::Antenna(n) => caps.antennas > 0 && st.antennas > 0 && (n == 0 || (!caps.antenna_next_only && n <= st.antennas)),
-        Command::AtuMode(m) => caps.atu_modes && !matches!(st.atu, Atu::None) && matches!(m, Atu::Auto | Atu::Manual | Atu::Bypass),
+        Command::AtuMode(m) => caps.atu_modes && !matches!(st.atu, Atu::None) && (matches!(m, Atu::Auto | Atu::Bypass) || (m == Atu::Manual && caps.atu_manual)),
         Command::Level => caps.levels,
         Command::Input => caps.inputs > 1,
         Command::Operate | Command::Standby => caps.standby,
@@ -756,10 +807,15 @@ fn stable_names() -> Vec<(String, String)> {
 
 type Port = Box<dyn serialport::SerialPort>;
 
-fn open(port: &str, baud: u32) -> Result<Port, String> {
+fn open(kind: Kind, port: &str, baud: u32) -> Result<Port, String> {
     #[cfg(all(test, unix))]
     if let Some(p) = sim::open(port, baud) {
         return Ok(p);
+    }
+    match kind.caps().transport {
+        Transport::SerialOrTcp(dp) if !net::looks_serial(port) => return net::tcp(port, dp),
+        Transport::Http(dp) => return net::http(port, dp),
+        _ => {}
     }
     let mut p = serialport::new(port, baud)
         .data_bits(serialport::DataBits::Eight)
@@ -785,9 +841,11 @@ fn power_lines(port: &mut Port, on: bool) -> serialport::Result<()> {
 }
 
 /// The speeds to try: the one set, or (0) the family's in turn where it finds its speed, else its default.
-fn bauds(kind: Kind, baud: u32) -> Vec<u32> {
+fn bauds(kind: Kind, port: &str, baud: u32) -> Vec<u32> {
     let caps = kind.caps();
-    if baud != 0 {
+    if caps.transport.is_net(port) {
+        vec![0]
+    } else if baud != 0 {
         vec![baud]
     } else if caps.baud_auto {
         // (the default first: an amplifier fresh from a firmware load is on it)
@@ -815,10 +873,10 @@ const PROBE_PER_BAUD: Duration = Duration::from_millis(700);
 /// Test a port: open it, ask what's there as the family asks (nothing that changes the amplifier), at each speed to
 /// try, and wait up to `wait` in all. The error says what went wrong in words for the page.
 pub fn probe(kind: Kind, port: &str, baud: u32, wait: Duration) -> Result<Probe, String> {
-    let speeds = bauds(kind, baud);
+    let speeds = bauds(kind, port, baud);
     let per = if speeds.len() > 1 { PROBE_PER_BAUD } else { wait };
     let t0 = Instant::now();
-    let mut p = open(port, speeds[0])?;
+    let mut p = open(kind, port, speeds[0])?;
     let mut frames = 0;
     let mut buf = [0u8; 256];
     for &b in &speeds {
@@ -857,7 +915,11 @@ pub fn probe(kind: Kind, port: &str, baud: u32, wait: Duration) -> Result<Probe,
     Err(if frames > 0 {
         format!("{port}: something answers, but not as {} {} does", caps.maker, caps.family)
     } else {
-        format!("{port}: no answer (is the amplifier on, and the cable on its PC port, at the speed it's set to?)")
+        if kind.caps().transport.is_net(port) {
+            format!("{port}: no answer (is the amplifier on, at that address?)")
+        } else {
+            format!("{port}: no answer (is the amplifier on, and the cable on its PC port, at the speed it's set to?)")
+        }
     })
 }
 
@@ -1002,7 +1064,7 @@ fn run_port(l: LinkCtx) {
         drop(r);
         *l.shared.lock() = Some(s);
     };
-    let speeds = bauds(kind, baud);
+    let speeds = bauds(kind, &name, baud);
     // The speed it last answered at (tried first after a dropped link).
     let mut speed_i = 0usize;
     // Auto power switches it on once per link (taking the radio), not again if it's switched off meanwhile; or when
@@ -1010,7 +1072,7 @@ fn run_port(l: LinkCtx) {
     let mut auto_on = l.cfg.lock().auto_power;
     while !l.stop.load(Ordering::SeqCst) {
         publish(blank(&l, String::new()));
-        let mut port = match open(&name, speeds[speed_i]) {
+        let mut port = match open(kind, &name, speeds[speed_i]) {
             Ok(p) => p,
             Err(e) => {
                 tracing::debug!("amplifier on {name}: {e}");
@@ -1255,7 +1317,8 @@ mod tests {
             assert_eq!(Kind::from_id(k.id()), Some(*k));
             let c = k.caps();
             assert_eq!(c.kind, *k);
-            assert!(c.bauds.contains(&c.default_baud), "{}", k.id());
+            assert!(c.bauds.contains(&c.default_baud) || !c.transport.serial(), "{}", k.id());
+            assert!(!c.atu_manual || c.atu_modes, "{}", k.id());
             // (auto power needs both ways; a guard needs a band it reports)
             assert!(!c.serial_ptt, "none of these is keyed over its link");
             assert!(c.bands & HF_6M != 0);
@@ -1342,10 +1405,13 @@ mod tests {
 
     #[test]
     fn speeds_to_try() {
-        assert_eq!(bauds(Kind::Acom, 0), vec![9600]);
-        assert_eq!(bauds(Kind::Kxpa100, 0), vec![38400, 4800, 9600, 19200]);
-        assert_eq!(bauds(Kind::Kxpa100, 9600), vec![9600]);
-        assert_eq!(bauds(Kind::Kpa500, 0), vec![38400], "a KPA500 is never tried at other speeds");
-        assert_eq!(bauds(Kind::Spe, 0), vec![115200]);
+        assert_eq!(bauds(Kind::Acom, "COM3", 0), vec![9600]);
+        assert_eq!(bauds(Kind::Kxpa100, "COM3", 0), vec![38400, 4800, 9600, 19200]);
+        assert_eq!(bauds(Kind::Kxpa100, "COM3", 9600), vec![9600]);
+        assert_eq!(bauds(Kind::Kpa500, "COM3", 0), vec![38400], "a KPA500 is never tried at other speeds");
+        assert_eq!(bauds(Kind::Spe, "/dev/ttyUSB0", 0), vec![115200]);
+        assert_eq!(bauds(Kind::Kpa1500, "/dev/ttyUSB0", 0), vec![38400]);
+        assert_eq!(bauds(Kind::Kpa1500, "192.168.1.50", 38400), vec![0], "on the network: no speed");
+        assert_eq!(bauds(Kind::Rfkit, "rf2k.local:8080", 0), vec![0]);
     }
 }

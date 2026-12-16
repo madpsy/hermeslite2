@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SIG_DEFAULTS } from './sigmarks';
 import { Mode } from '../wire/gen/control_pb';
 import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES } from './spots';
 
@@ -110,7 +111,7 @@ describe('a spot’s tooltip', () => {
 });
 
 describe('the DX cluster by default', () => {
-  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS };
+  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, sig: SIG_DEFAULTS };
   const kept = new Map<string, string>();
   beforeEach(() => {
     kept.clear();
@@ -182,5 +183,22 @@ describe('RBN, the consoles and posting a spot', () => {
     expect(dxCommand(0, 'K1ABC', '')).toBe('');
     expect(dxCommand(14025, 'NOCALL', '')).toBe('');
     expect(dxCommand(14025, 'K1ABC', 'x\u0007')).toBe('');
+  });
+});
+
+describe('EiBi', () => {
+  it('broadcasts as spots, one per frequency', async () => {
+    const { fromEibi, eibiRanges, merge: m } = await import('./spots');
+    const j = { broadcasts: [{ hz: 5_975_000, station: 'BBC', mode: 'AM', comment: 'Schedule: 21:00 - 22:00 UTC' }, { hz: 6_195_000, station: 'BBC', mode: 'AM', comment: '' }, { hz: 0, station: 'X' }, { hz: 7e6, station: ' ' }] };
+    const s = fromEibi(j, 1000);
+    expect(s.map((x) => [x.source, x.call, x.hz, x.mode, x.spotter])).toEqual([
+      ['eibi', 'BBC', 5_975_000, 'AM', 'EiBi'],
+      ['eibi', 'BBC', 6_195_000, 'AM', 'EiBi'],
+    ]);
+    expect(s[0]!.expiresMs).toBe(1000 + 3_600_000);
+    expect(m([], s, 2000).length).toBe(2);
+    expect(fromEibi(null, 0)).toEqual([]);
+    expect(eibiRanges([{ center: 6e6, span: 500e3 }, { center: 19.2e6, span: 38.4e6 }], 9_412_345)).toBe('5750000-6250000,9380000-9440000');
+    expect(eibiRanges([], null)).toBe('');
   });
 });

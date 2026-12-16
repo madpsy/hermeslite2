@@ -1,0 +1,2478 @@
+C	ABW	Aruba
+C	AFG	Afghanistan
+C	AFS	South Africa
+C	AGL	Angola
+C	AIA	Anguilla
+C	ALB	Albania
+C	ALG	Algeria
+C	ALS	Alaska
+C	AMS	Saint Paul & Amsterdam Is.
+C	AND	Andorra
+C	AOE	Western Sahara
+C	ARG	Argentina
+C	ARM	Armenia
+C	ARS	Saudi Arabia
+C	ASC	Ascension Island
+C	ATA	Antarctica
+C	ATG	Antigua and Barbuda
+C	ATN	Netherlands Leeward Antilles
+C	AUS	Australia
+C	AUT	Austria
+C	AZE	Azerbaijan
+C	AZR	Azores
+C	B	Brasil
+C	BAH	Bahamas
+C	BDI	Burundi
+C	BEL	Belgium
+C	BEN	Benin
+C	BER	Bermuda
+C	BES	Bonaire, St Eustatius, Saba
+C	BFA	Burkina Faso
+C	BGD	Bangla Desh
+C	BHR	Bahrain
+C	BIH	Bosnia-Herzegovina
+C	BIO	Chagos Is.
+C	BLM	Saint-Barthelemy
+C	BLR	Belarus
+C	BLZ	Belize
+C	BOL	Bolivia
+C	BOT	Botswana
+C	BRB	Barbados
+C	BRU	Brunei Darussalam
+C	BTN	Bhutan
+C	BUL	Bulgaria
+C	BVT	Bouvet
+C	CAB	Cabinda *
+C	CAF	Central African Republic
+C	CAN	Canada
+C	CBG	Cambodia
+C	CEU	Ceuta *
+C	CG7	Guantanamo Bay
+C	CHL	Chile
+C	CHN	China
+C	CHR	Christmas Island
+C	CKH	Cook Island
+C	CLA	Clandestine stations *
+C	CLM	Colombia
+C	CLN	Sri Lanka
+C	CME	Cameroon
+C	CNR	Canary Islands
+C	COD	Democratic Republic of Congo
+C	COG	Republic of Congo
+C	COM	Comores
+C	CPT	Clipperton
+C	CPV	Cape Verde Islands
+C	CRO	Crozet Archipelago
+C	CTI	Ivory Coast
+C	CTR	Costa Rica
+C	CUB	Cuba
+C	CUW	Curacao
+C	CVA	Vatican State
+C	CYM	Cayman Islands
+C	CYP	Cyprus
+C	CZE	Czech Republic
+C	D	Germany
+C	DJI	Djibouti
+C	DMA	Dominica
+C	DNK	Denmark
+C	DOM	Dominican Republic
+C	E	Spain
+C	EGY	Egypt
+C	EQA	Ecuador
+C	ERI	Eritrea
+C	EST	Estonia
+C	ETH	Ethiopia
+C	EUR	Iles Europe & Bassas da India *
+C	F	France
+C	FIN	Finland
+C	FJI	Fiji
+C	FLK	Falkland Islands
+C	FRO	Faroe Islands
+C	FSM	Federated States of Micronesia
+C	G	United Kingdom of Great Britain and Northern Ireland
+C	GAB	Gabon
+C	GEO	Georgia
+C	GHA	Ghana
+C	GIB	Gibraltar
+C	GLP	Guadeloupe
+C	GMB	Gambia
+C	GNB	Guinea-Bissau
+C	GNE	Equatorial Guinea
+C	GPG	Galapagos *
+C	GRC	Greece
+C	GRD	Grenada
+C	GRL	Greenland
+C	GTM	Guatemala
+C	GUF	French Guyana
+C	GUI	Guinea
+C	GUM	Guam / Guahan
+C	GUY	Guyana
+C	HKG	Hong Kong, part of China
+C	HMD	Heard & McDonald Islands
+C	HND	Honduras
+C	HNG	Hungary
+C	HOL	The Netherlands
+C	HRV	Croatia
+C	HTI	Haiti
+C	HWA	Hawaii
+C	HWL	Howland & Baker
+C	I	Italy
+C	ICO	Cocos
+C	IND	India
+C	INS	Indonesia
+C	IRL	Ireland
+C	IRN	Iran
+C	IRQ	Iraq
+C	ISL	Iceland
+C	ISR	Israel
+C	IW	International Waters
+C	IWA	Ogasawara
+C	J	Japan
+C	JAR	Jarvis Island
+C	JDN	Juan de Nova *
+C	JMC	Jamaica
+C	JMY	Jan Mayen *
+C	JON	Johnston Island
+C	JOR	Jordan
+C	JUF	Juan Fernandez Island *
+C	KAL	Kaliningrad *
+C	KAZ	Kazakstan / Kazakhstan
+C	KEN	Kenya
+C	KER	Kerguelen
+C	KGZ	Kyrgyzstan
+C	KIR	Kiribati
+C	KNA	St Kitts and Nevis
+C	KOR	Korea, South
+C	KOS	Kosovo
+C	KRE	Korea, North
+C	KWT	Kuwait
+C	LAO	Laos
+C	LBN	Lebanon
+C	LBR	Liberia
+C	LBY	Libya
+C	LCA	Saint Lucia
+C	LIE	Liechtenstein
+C	LSO	Lesotho
+C	LTU	Lithuania
+C	LUX	Luxembourg
+C	LVA	Latvia
+C	MAC	Macao
+C	MAF	St Martin
+C	MAU	Mauritius
+C	MCO	Monaco
+C	MDA	Moldova
+C	MDG	Madagascar
+C	MDR	Madeira
+C	MDW	Midway Islands
+C	MEL	Melilla *
+C	MEX	Mexico
+C	MHL	Marshall Islands
+C	MKD	Macedonia
+C	MLA	Malaysia
+C	MLD	Maldives
+C	MLI	Mali
+C	MLT	Malta
+C	MNE	Montenegro
+C	MNG	Mongolia
+C	MOZ	Mozambique
+C	MRA	Northern Mariana Islands
+C	MRC	Morocco
+C	MRN	Marion & Prince Edward Islands
+C	MRT	Martinique
+C	MSR	Montserrat
+C	MTN	Mauritania
+C	MWI	Malawi
+C	MYA	Myanmar
+C	MYT	Mayotte
+C	NCG	Nicaragua
+C	NCL	New Caledonia
+C	NFK	Norfolk Island
+C	NGR	Niger
+C	NIG	Nigeria
+C	NIU	Niue
+C	NMB	Namibia
+C	NOR	Norway
+C	NPL	Nepal
+C	NRU	Nauru
+C	NZL	New Zealand
+C	OCE	French Polynesia
+C	OMA	Oman
+C	PAK	Pakistan
+C	PAQ	Easter Island
+C	PHL	Philippines
+C	PHX	Phoenix Is.
+C	PLM	Palmyra Island
+C	PLW	Palau
+C	PNG	Papua New Guinea
+C	PNR	Panama
+C	POL	Poland
+C	POR	Portugal
+C	PRG	Paraguay
+C	PRU	Peru
+C	PRV	Okino-Tori-Shima
+C	PSE	Palestine
+C	PTC	Pitcairn
+C	PTR	Puerto Rico
+C	QAT	Qatar
+C	REU	La Réunion
+C	ROD	Rodrigues
+C	ROU	Romania
+C	RRW	Rwanda
+C	RUS	Russian Federation
+C	S	Sweden
+C	SAP	San Andres & Providencia *
+C	SDN	Sudan
+C	SEN	Senegal
+C	SEY	Seychelles
+C	SGA	South Georgia Islands *
+C	SHN	Saint Helena
+C	SLM	Solomon Islands
+C	SLV	El Salvador
+C	SMA	Samoa
+C	SMO	Samoa
+C	SMR	San Marino
+C	SNG	Singapore
+C	SOK	South Orkney Islands *
+C	SOM	Somalia
+C	SPM	Saint Pierre et Miquelon
+C	SRB	Serbia
+C	SRL	Sierra Leone
+C	SSD	South Sudan
+C	SSI	South Sandwich Islands *
+C	STP	Sao Tome & Principe
+C	SUI	Switzerland
+C	SUR	Suriname
+C	SVB	Svalbard *
+C	SVK	Slovakia
+C	SVN	Slovenia
+C	SWZ	Swaziland
+C	SXM	Sint Maarten
+C	SYR	Syria
+C	TCA	Turks and Caicos Islands
+C	TCD	Tchad
+C	TGO	Togo
+C	THA	Thailand
+C	TJK	Tajikistan
+C	TKL	Tokelau
+C	TKM	Turkmenistan
+C	TLS	Timor-Leste
+C	TON	Tonga
+C	TRC	Tristan da Cunha
+C	TRD	Trinidad and Tobago
+C	TUN	Tunisia
+C	TUR	Turkey
+C	TUV	Tuvalu
+C	TWN	Taiwan *
+C	TZA	Tanzania
+C	UAE	United Arab Emirates
+C	UGA	Uganda
+C	UKR	Ukraine
+C	UN	United Nations *
+C	URG	Uruguay
+C	USA	United States of America
+C	UZB	Uzbekistan
+C	VCT	Saint Vincent and the Grenadines
+C	VEN	Venezuela
+C	VIR	American Virgin Islands
+C	VRG	British Virgin Islands
+C	VTN	Vietnam
+C	VUT	Vanuatu
+C	WAK	Wake Island
+C	WAL	Wallis and Futuna
+C	XBY	Abyei area
+C	XGZ	Gaza strip
+C	XSP	Spratly Islands
+C	XUU	Unidentified
+C	XWB	West Bank
+C	YEM	Yemen
+C	ZMB	Zambia
+C	ZWE	Zimbabwe
+L	-CW	Morse Station
+L	-EC	Empty Carrier
+L	-HF	HFDL Squitter
+L	-MX	Music
+L	-TS	Time Signal Station
+L	-TY	Teletype or other digital Station
+L	A	Arabic
+L	AB	Abkhaz
+L	AC	Aceh
+L	ACH	Achang / Ngac'ang
+L	AD	Adygea / Adyghe / Circassian
+L	ADI	Adi
+L	AF	Afrikaans
+L	AFA	Afar
+L	AFG	Pashto and Dari
+L	AH	Amharic
+L	AJ	Adja / Aja-Gbe
+L	AK	Akha
+L	AKL	Aklanon
+L	AL	Albanian
+L	ALG	Algerian
+L	AM	Amoy
+L	AMD	Tibetan Amdo
+L	AR	Armenian
+L	ARO	Aromanian/Vlach
+L	ARU	Languages of Arunachal, India
+L	ASS	Assamese
+L	ASY	Assyrian/Syriac/Neo-Aramaic
+L	ATS	Atsi / Zaiwa
+L	AV	Avar
+L	AW	Awadhi
+L	AY	Aymara
+L	AZ	Azeri/Azerbaijani
+L	Ang	Angelus programme of Vatican Radio
+L	Aud	Papal Audience
+L	BAD	Badaga
+L	BAG	Bagri
+L	BAI	Bai
+L	BAJ	Bajau
+L	BAL	Balinese
+L	BAN	Banjar/Banjarese
+L	BAO	Baoulé
+L	BAR	Bari
+L	BAS	Bashkir/Bashkort
+L	BAY	Bayash/Boyash
+L	BB	Braj Bhasa/Braj Bhasha/Brij
+L	BC	Baluchi
+L	BE	Bengali/Bangla
+L	BED	Bedawiyet / Bedawi / Beja
+L	BEM	Bemba
+L	BET	Bete / Bété
+L	BGL	Bagheli
+L	BH	Bhili
+L	BHN	Bahnar
+L	BHT	Bhatri
+L	BI	Bilen/Bile
+L	BID	Bidayuh languages
+L	BIS	Bisaya
+L	BJ	Bhojpuri/Bihari
+L	BK	Balkarian
+L	BLK	Balkan Romani
+L	BLT	Balti
+L	BM	Bambara/Bamanankan/Mandenkan
+L	BNA	Borana Oromo/Afan Oromo
+L	BNG	Bangala / Mbangala
+L	BNI	Baniua/Baniwa
+L	BNJ	Banjari / Banjara / Gormati / Lambadi
+L	BNT	Bantawa
+L	BNY	Banyumasan dialect of Javanese
+L	BON	Bondo
+L	BOR	Boro / Bodo
+L	BOS	Bosnian
+L	BR	Burmese / Barma / Myanmar
+L	BRA	Brahui
+L	BRB	Bariba / Baatonum
+L	BRU	Bru
+L	BSL	Bislama
+L	BT	Black Tai / Tai Dam
+L	BTK	Batak-Toba
+L	BU	Bulgarian
+L	BUG	Bugis / Buginese
+L	BUK	Bukharian/Bukhori
+L	BUN	Bundeli / Bundelkhandi / Bundelkandi
+L	BUR	Buryat
+L	BUY	Bouyei/Buyi/Yay
+L	BY	Byelorussian / Belarusian
+L	C	Chinese
+L	C-A	Chin-Asho
+L	C-D	Chin-Daai
+L	C-F	Chin-Falam / Halam
+L	C-H	Chin-Haka
+L	C-K	Chin-Khumi
+L	C-M	Chin-Mro
+L	C-O	Chin-Thado / Thadou-Kuki
+L	C-T	Chin-Tidim
+L	C-Z	Chin-Zomin / Zomi-Chin
+L	CA	Cantonese / Yue
+L	CC	Chaochow/Chaozhou
+L	CD	Chowdary/Chaudhry/Chodri
+L	CEB	Cebuano
+L	CH	Chin
+L	CHA	Cha'palaa / Chachi
+L	CHE	Chechen
+L	CHG	Chhattisgarhi
+L	CHI	Chitrali / Khowar
+L	CHR	Chrau
+L	CHU	Chuwabu
+L	CKM	Chakma
+L	CKW	Chokwe
+L	COF	Cofan / Cofán
+L	COK	Cook Islands Maori / Rarotongan
+L	CR	Creole / Haitian
+L	CRU	Chru
+L	CT	Catalan
+L	CV	Chuvash
+L	CVC	Chavacano/Chabacano
+L	CW	Chewa/Chichewa/Nyanja/Chinyanja
+L	CZ	Czech
+L	D	German
+L	D-P	Lower German
+L	DA	Danish
+L	DAH	Dahayia
+L	DAO	Dao
+L	DAR	Dargwa/Dargin
+L	DD	Dhodiya / Dhodia
+L	DEC	Deccan/Deccani/Desi
+L	DEG	Degar / Montagnard
+L	DEN	Dendi
+L	DEO	Deori
+L	DES	Desiya / Deshiya
+L	DH	Dhivehi
+L	DI	Dinka
+L	DIM	Dimasa/Dhimasa
+L	DIT	Ditamari
+L	DO	Dogri
+L	DR	Dari / Eastern Farsi
+L	DU	Dusun
+L	DUN	Dungan
+L	DY	Dyula/Jula
+L	DZ	Dzongkha
+L	E	English
+L	EC	Eastern Cham
+L	EGY	Egyptian Arabic
+L	EO	Esperanto
+L	ES	Estonian
+L	EWE	Ewe / Éwé
+L	F	French
+L	FA	Faroese
+L	FI	Finnish
+L	FJ	Fijian
+L	FON	Fon / Fongbe
+L	FP	Filipino
+L	FS	Farsi / Iranian Persian
+L	FT	Fiote / Vili
+L	FU	Fulani/Fulfulde
+L	FUJ	FutaJalon / Pular
+L	FUR	Fur
+L	GA	Garhwali
+L	GAG	Gagauz
+L	GAR	Garo
+L	GD	Greenlandic Inuktikut
+L	GE	Georgian
+L	GI	Gilaki
+L	GJ	Gujari/Gojri
+L	GL	Galicic/Gallego
+L	GM	Gamit
+L	GNG	Gurung
+L	GO	Gorontalo
+L	GON	Gondi
+L	GR	Greek
+L	GU	Gujarati
+L	GUA	Guaraní
+L	GUN	Gungbe / Gongbe / Goun
+L	GUR	Gurage/Guragena
+L	GZ	Ge'ez / Geez
+L	HA	Haussa
+L	HAD	Hadiya
+L	HAR	Haryanvi /  Bangri / Harayanvi / Hariyanvi
+L	HAS	Hassinya/Hassaniya
+L	HB	Hebrew
+L	HD	Hindko
+L	HI	Hindi
+L	HIM	Himachali languages
+L	HK	Hakka
+L	HM	Hmong/Miao languages
+L	HMA	Hmar
+L	HMB	Hmong-Blue/Njua
+L	HMQ	Hmong/Miao, Northern Qiandong / Black Hmong
+L	HMW	Hmong-White/Daw
+L	HN	Hani
+L	HO	Ho
+L	HR	Croatian/Hrvatski
+L	HRE	Hre
+L	HU	Hungarian
+L	HUI	Hui / Huizhou
+L	HZ	Hazaragi
+L	I	Italian
+L	IB	Iban
+L	IBN	Ibanag
+L	IF	Ifè / Ife
+L	IG	Igbo / Ibo
+L	ILC	Ilocano
+L	ILG	Ilonggo / Hiligaynon
+L	IN	Indonesian / Bahasa Indonesia
+L	INU	Inuktikut
+L	IRQ	Iraqi Arabic
+L	IS	Icelandic
+L	ISA	Isan / Northeastern Thai
+L	ITA	Itawis / Tawit
+L	J	Japanese
+L	JAI	Jaintia / Pnar / Synteng
+L	JEH	Jeh
+L	JG	Jingpho
+L	JOR	Jordanian Arabic
+L	JR	Jarai / Giarai / Jra
+L	JU	Juba Arabic
+L	JV	Javanese
+L	K	Korean
+L	K-G	Karen-Geba
+L	K-K	Karen-Geko / Gekho
+L	K-M	Manumanaw Karen / Kawyaw / Kayah
+L	K-P	Karen-Pao / Black Karen / Pa'o
+L	K-S	Karen-Sgaw / S'gaw
+L	K-W	Karen-Pwo
+L	KA	Karen
+L	KAB	Kabardian
+L	KAD	Kadazan
+L	KAL	Kalderash Romani
+L	KAM	Kambaata
+L	KAN	Kannada
+L	KAO	Kaonde
+L	KAR	Karelian
+L	KAT	Katu
+L	KAU	Kau Bru / Kaubru/ Riang
+L	KAY	Kayan
+L	KB	Kabyle
+L	KBO	Kok Borok/Tripuri
+L	KC	Kachin / Jingpho
+L	KEN	Kenyah
+L	KG	Kyrgyz /Kirghiz
+L	KGU	Kalanguya / Kallahan
+L	KH	Khmer
+L	KHA	Kham / Khams, Eastern
+L	KHM	Khmu
+L	KHR	Kharia / Khariya
+L	KHS	Khasi / Kahasi
+L	KHT	Khota
+L	KIM	Kimwani
+L	KIN	Kinnauri / Kinori
+L	KIS	Kisili
+L	KK	KiKongo/Kongo
+L	KKA	Kankana-ey
+L	KKN	Kukna
+L	KKU	Korku
+L	KMB	Kimbundu/Mbundu/Luanda
+L	KMY	Kumyk
+L	KND	Khandesi
+L	KNG	Kangri
+L	KNK	KinyaRwanda-KiRundi service of the Voice of America / BBC
+L	KNU	Kanuri
+L	KNY	Konyak Naga
+L	KOH	Koho/Kohor
+L	KOK	Kokang Shan
+L	KOM	Komering
+L	KON	Konkani
+L	KOR	Korambar / Kurumba Kannada
+L	KOT	Kotokoli / Tem
+L	KOY	Koya
+L	KPK	Karakalpak
+L	KRB	Karbi / Mikir / Manchati
+L	KRI	Krio
+L	KRW	KinyaRwanda
+L	KRY	Karay-a
+L	KS	Kashmiri
+L	KT	Kituba
+L	KTW	Kotwali
+L	KU	Kurdish
+L	KUI	Kui
+L	KUL	Kulina
+L	KUM	Kumaoni/Kumauni
+L	KUN	Kunama
+L	KUP	Kupia / Kupiya
+L	KUR	Kurukh/Kurux
+L	KUT	Kutchi
+L	KUV	Kuvi
+L	KUs	Sorani
+L	KVI	Kulluvi/Kullu
+L	KWA	Kwanyama/Kuanyama
+L	KYB	Kayan dialects of Borneo
+L	KYH	Kayah
+L	KZ	Kazakh
+L	KiR	KiRundi
+L	KuA	Kurdish and Arabic
+L	KuF	Kurdish and Farsi
+L	L	Latin
+L	LA	Ladino
+L	LAD	Ladakhi / Ladak
+L	LAH	Lahu
+L	LAK	Lak
+L	LAM	Lampung
+L	LAO	Lao
+L	LB	Lun Bawang / Murut
+L	LBN	Lebanon Arabic
+L	LBO	Limboo /Limbu
+L	LEP	Lepcha
+L	LEZ	Lezgi
+L	LIM	Limba
+L	LIN	Lingala
+L	LIS	Lisu
+L	LND	Lunda
+L	LNG	Lungeli Magar
+L	LO	Lomwe / Ngulu
+L	LOK	Lokpa / Lukpa / Lupka
+L	LOZ	Lozi / Silozi
+L	LT	Lithuanian
+L	LTO	Oriental Liturgy of Vatican Radio
+L	LU	Lunda
+L	LUB	Luba
+L	LUC	Luchazi
+L	LUG	Luganda
+L	LUN	Lunyaneka/Nyaneka
+L	LUR	Luri, Northern and Southern
+L	LUV	Luvale
+L	LV	Latvian
+L	M	Mandarin
+L	MA	Maltese
+L	MAD	Madurese/Madura
+L	MAG	Maghi/Magahi/Maghai
+L	MAI	Maithili / Maithali
+L	MAK	Makonde
+L	MAL	Malayalam
+L	MAM	Maay / Mamay / Rahanweyn
+L	MAN	Mandenkan
+L	MAO	Maori
+L	MAR	Marathi
+L	MAS	Maasai/Massai/Masai
+L	MC	Macedonian
+L	MCH	Mavchi/Mouchi/Mauchi/Mawchi
+L	MEI	Meithei/Manipuri/Meitei
+L	MEN	Mende
+L	MEW	Mewari/Mewadi
+L	MGA	Magar
+L	MGO	Malango
+L	MIE	Mien / Iu Mien
+L	MIS	Mising
+L	MKB	Minangkabau
+L	MKS	Makassar/Makasar
+L	MKU	Makua / Makhuwa
+L	ML	Malay / Baku
+L	MLK	Malinke/Maninka
+L	MLT	Malto / Kumarbhag Paharia
+L	MNA	Mina / Gen
+L	MNB	Manobo / T'duray
+L	MNE	Montenegrin
+L	MNO	Mnong
+L	MO	Mongolian
+L	MON	Mon
+L	MOO	Moore/Mòoré/Mossi
+L	MOR	Moro/Moru/Muro
+L	MR	Maronite / Cypriot Arabic
+L	MRC	Moroccan/Mugrabian Arabic
+L	MRI	Mari
+L	MRU	Maru / Lhao Vo
+L	MSY	Malagasy
+L	MUN	Mundari
+L	MUO	Muong
+L	MUR	Murut
+L	MV	Malvi
+L	MW	Marwari
+L	MX	Macuxi/Macushi
+L	MY	Maya
+L	MZ	Mizo / Lushai
+L	NAG	Naga
+L	NAP	Naga Pidgin / Bodo / Nagamese
+L	NDA	Ndau
+L	NDE	Ndebele
+L	NE	Nepali/Lhotshampa
+L	NG	Nagpuri / Sadani / Sadari / Sadri
+L	NGA	Ngangela/Nyemba
+L	NIC	Nicobari
+L	NIG	Nigerian Pidgin
+L	NIS	Nishi/Nyishi
+L	NIU	Niuean
+L	NJ	Ngaju Dayak
+L	NL	Dutch
+L	NLA	Nga La / Matu Chin
+L	NO	Norwegian
+L	NOC	Nocte / Nockte
+L	NP	Nupe
+L	NTK	Natakani / Netakani / Varhadi-Nagpuri
+L	NU	Nuer
+L	NUN	Nung
+L	NW	Newar/Newari
+L	NY	Nyanja
+L	OG	Ogan
+L	OH	Otjiherero service in Namibia
+L	OO	Oromo
+L	OR	Odia / Oriya / Orissa
+L	OS	Ossetic
+L	OW	Oshiwambo service in Angola and Namibia
+L	P	Portuguese
+L	PAL	Palaung - Pale
+L	PAS	Pasemah
+L	PED	Pedi
+L	PJ	Punjabi
+L	PO	Polish
+L	POR	Po
+L	POT	Pothwari
+L	PS	Pashto / Pushtu
+L	PU	Pulaar
+L	Q	Quechua
+L	QQ	Qashqai
+L	R	Russian
+L	RAD	Rade/Ede
+L	RAJ	Rajasthani
+L	RAK	Rakhine/Arakanese
+L	RAT	Rathivi
+L	REN	Rengao
+L	RGM	Rengma Naga
+L	RO	Romanian
+L	ROG	Roglai
+L	ROH	Rohingya
+L	RON	Rongmei Naga
+L	RU	Rusyn / Ruthenian
+L	RUM	Rumai Palaung
+L	RWG	Rawang
+L	Ros	Rosary session of Vatican Radio
+L	S	Spanish/Castellano
+L	SAH	Saho
+L	SAN	Sango
+L	SAR	Sara/Sar
+L	SAS	Sasak
+L	SC	Serbocroat
+L	SCA	Scandinavian languages
+L	SD	Sindhi
+L	SED	Sedang
+L	SEF	Sefardi/Judeo Spanish/Ladino
+L	SEN	Sena
+L	SFO	Senoufo/Sénoufo-Syenara
+L	SGA	Shangaan/Tsonga
+L	SGM	Sara Gambai / Sara Ngambai
+L	SGO	Songo
+L	SGT	Sangtam
+L	SHA	Shan
+L	SHC	Sharchogpa / Sarchopa / Tshangla
+L	SHE	Sheena/Shina
+L	SHK	Shiluk/Shilluk
+L	SHO	Shona
+L	SHP	Sherpa
+L	SHT	Shan-Khamti
+L	SHU	Shuwa Arabic
+L	SI	Sinhalese/Sinhala
+L	SID	Sidamo/Sidama
+L	SIK	Sikkimese/Bhutia
+L	SIR	Siraiki/Seraiki
+L	SK	Slovak
+L	SLM	Pijin/Solomon Islands Pidgin
+L	SLT	Silte / East Gurage / xst
+L	SM	Samoan
+L	SMP	Sambalpuri / Sambealpuri
+L	SNK	Sanskrit
+L	SNT	Santhali
+L	SO	Somali
+L	SON	Songhai
+L	SOT	SeSotho
+L	SR	Serbian
+L	SRA	Soura / Sora
+L	STI	Stieng
+L	SUA	Shuar
+L	SUD	Sudanese Arabic
+L	SUM	Sumi Naga
+L	SUN	Sunda/Sundanese
+L	SUR	Surgujia
+L	SUS	Sudan Service of IBRA, in SUD, BED, FUR, and TGR
+L	SV	Slovenian
+L	SWA	Swahili/Kisuaheli
+L	SWE	Swedish
+L	SWZ	SiSwati
+L	T	Thai
+L	TAG	Tagalog
+L	TAH	Tachelhit/Sous
+L	TAL	Talysh
+L	TAM	Tamil
+L	TAU	Tausug
+L	TB	Tibetan / Lhasa Tibetan
+L	TBL	Tboli / T'boli / Tagabili
+L	TBS	Tabasaran
+L	TEL	Telugu
+L	TEM	Temme/Temne
+L	TFT	Tarifit
+L	TGB	Tagabawa / Bagobo
+L	TGK	Tangkhul/Tangkul Naga
+L	TGR	Tigre/Tigré/Tigrawit
+L	TGS	Tangsa/Naga-Tase
+L	THA	Tharu Buksa
+L	TIG	Tigrinya/Tigray
+L	TJ	Tajik
+L	TK	Turkmen
+L	TKL	Tagakaulo
+L	TL	Tai-Lu/Lu
+L	TM	Tamazight
+L	TMG	Tamang
+L	TMJ	Tamajeq
+L	TN	Tai-Nua/Chinese Shan
+L	TNG	Tonga
+L	TO	Tongan
+L	TOK	Tokelau
+L	TOR	Torajanese/Toraja
+L	TP	Tok Pisin
+L	TS	Tswana / SeTswana
+L	TSA	Tsangla
+L	TSH	Tshwa
+L	TT	Tatar
+L	TTB	Tatar-Bashkir service of Radio Liberty
+L	TU	Turkish
+L	TUL	Tulu
+L	TUM	Tumbuka
+L	TUN	Tunisian Arabic
+L	TUR	Turkana
+L	TV	Tuva / Tuvinic
+L	TW	Taiwanese/Fujian/Hokkien/Min Nan
+L	TWI	Twi/Akan
+L	TWT	Tachawit/Shawiya/Chaouia
+L	TZ	Tamazight/Berber
+L	UA	Uab Meto / Dawan / Baikenu
+L	UD	Udmurt
+L	UI	Uighur
+L	UK	Ukrainian
+L	UM	Umbundu
+L	UR	Urdu
+L	UZ	Uzbek
+L	V	Vasco / Basque / Euskera
+L	VAD	Vadari / Waddar / Od
+L	VAR	Varli / Warli
+L	VN	Vietnamese
+L	VV	Vasavi
+L	VX	Vlax Romani / Romanes / Gypsy
+L	Ves	Vespers
+L	Vn	Vernacular = local language
+L	W	Wolof
+L	WA	Wa / Parauk
+L	WAO	Waodani/Waorani
+L	WE	Wenzhou
+L	WT	White Tai / Tai Don
+L	WU	Wu
+L	XH	Xhosa
+L	YAO	Yao/Yawo
+L	YER	Yerukula
+L	YI	Yi / Nosu
+L	YK	Yakutian / Sakha
+L	YO	Yoruba
+L	YOL	Yolngu/Yuulngu
+L	YUN	Dialects/languages of Yunnan
+L	YZ	Yezidi program
+L	Z	Zulu
+L	ZA	Zarma/Zama
+L	ZD	Zande
+L	ZG	Zaghawa
+L	ZH	Zhuang
+L	ZWE	Languages of Zimbabwe
+S	AFG:k	Kabul / Pol-e-Charkhi
+S	AFG:x	Khost
+S	AFG:y	Kabul-Yakatut
+S	AFS:ct	Cape Town
+S	AFS:j	Johannesburg
+S	AGL:lu	Luanda Radio
+S	AGL:m	Luanda - Mulenvos
+S	ALB:c	Cerrik (CRI)
+S	ALB:f	Fllake (Durres, 500kW)
+S	ALB:s	Shijiak (Radio Tirana) (1x100kW = 2x50kW)
+S	ALG:ad	Adrar
+S	ALG:al	Algiers
+S	ALG:an	Annaba
+S	ALG:b	Béchar
+S	ALG:fk	F'Kirina (Aïn Beïda)
+S	ALG:o	Ouargla / Ourgla
+S	ALG:of	Ouled Fayet
+S	ALG:or	Oran 7TO
+S	ALG:r	Reggane
+S	ALG:s	In Salah (Ain Salih)
+S	ALG:t	Tindouf (Rabbouni)
+S	ALG:tm	Timimoun
+S	ALS:an	Annette
+S	ALS:ap	Anchor Point
+S	ALS:ba	Barrow
+S	ALS:cb	Cold Bay
+S	ALS:e	Elmendorf AFB
+S	ALS:g	Gakona
+S	ALS:k	Kodiak
+S	ALS:ks	King Salmon
+S	ALS:no	Nome
+S	ARG:b	Buenos Aires
+S	ARG:co	Córdoba
+S	ARG:cr	Comodoro Rivadavia (Navy)
+S	ARG:cv	Comodoro Rivadavia (Air)
+S	ARG:e	Ezeiza, Prov. Buenos Aires
+S	ARG:g	General Pacheco
+S	ARG:mp	Mar del Plata, Prov. Buenos Aires
+S	ARG:r	Resistencia, Chaco
+S	ARG:xx	Unknown site
+S	ARM:y	Yerevan
+S	ARS:j	Jeddah/Jiddah
+S	ARS:jr	Jiddah Radio
+S	ARS:jz	Jazan
+S	ARS:nj	Najran
+S	ARS:r	Riyadh
+S	ATA:e	Base Esperanza
+S	ATA:f	Bahia Fildes, King George Island
+S	ATA:ma	Maramio Base, Seymour Island
+S	AUS:a	Alice Springs NT
+S	AUS:ae	Aero sites: Cape Pallarenda
+S	AUS:al	VKS737 Alice Springs NT
+S	AUS:as	Alice Springs NT
+S	AUS:at	Alice Springs NT
+S	AUS:av	Alice Springs Velodrome NT
+S	AUS:b	Brandon QL
+S	AUS:be	Bendigo VIC
+S	AUS:bm	Broadmeadows VIC
+S	AUS:c	Charleville QL
+S	AUS:ca	Casino NSW
+S	AUS:ch	VKS737 Charter Towers QLD
+S	AUS:cl	RFDS Charleville QLD
+S	AUS:ct	VKS737 Charter Towers QLD
+S	AUS:cv	RFDS Carnarvon WA
+S	AUS:du	Dural/Sydney NSW -33S41'55"-151E03'20"
+S	AUS:ee	VKS737 Adelaide/Elizabeth East SA
+S	AUS:ex	Exmouth WA
+S	AUS:g	Gunnedah NSW
+S	AUS:h	Humpty Doo NT
+S	AUS:hc	Halls Creek NSW, 50 km NE of Tamsworth
+S	AUS:hp	Hurlstone Park, Sydney NSW
+S	AUS:il	VKS737 Alice Springs-Ilparpa NT
+S	AUS:in	Innisfail QL
+S	AUS:ka	Katherine NT
+S	AUS:kd	RFDS Kuranda QLD
+S	AUS:kr	Kuranda QLD
+S	AUS:ku	Kununurra WA
+S	AUS:kw	Kununurra WA
+S	AUS:m	Macleay Island QL
+S	AUS:ma	Manilla NSW
+S	AUS:md	Mareeba-Dimbulah QL
+S	AUS:mi	RFDS Mount Isa QLD 20S 43'31"-139E29'14"
+S	AUS:mk	RFDS Meekatharra WA
+S	AUS:n	Ningi QL
+S	AUS:nc	VKS737 Newcastle/Edgeworth NSW
+S	AUS:pc	Perth / Chittering WA
+S	AUS:pe	Penong SA
+S	AUS:pw	VKS737 Perth/Wanneroo WA
+S	AUS:ri	Russell Island QL
+S	AUS:rm	Roma QL
+S	AUS:rz	Razorback NSW
+S	AUS:s	Shepparton VIC
+S	AUS:sa	Shepparton-Ardmona VIC
+S	AUS:sb	VKS737 Stawell-Black Range VIC
+S	AUS:sf	Schofields, western Sydney
+S	AUS:sj	South Johnstone QL
+S	AUS:sm	St Mary's, Sydney
+S	AUS:st	VKS737 St Marys TAS
+S	AUS:t	Tennant Creek NT
+S	AUS:va	VKS737 Adelaide/Virginia SA
+S	AUS:vs	VKS737 at sites va/ee/st/nc/ch/ct/pw/il/al/sb
+S	AUS:w	Wiluna WA
+S	AUS:ww	Wee Waa NSW
+S	AUS:xx	Unknown Location
+S	AZE:b	Baku
+S	AZE:g	Gäncä
+S	AZE:s	Stepanakert
+S	AZR:ho	Horta
+S	AZR:lj	Lajes Field
+S	AZR:sm	Santa Maria
+S	B:a	Porto Alegre, RS
+S	B:ag	Araguaína, TO
+S	B:am	Amparo, SP
+S	B:an	Anápolis, GO
+S	B:ap	Aparecida, SP
+S	B:ar	Araraquara, SP
+S	B:b	Brasilia, Parque do Rodeador, DF
+S	B:be	Belém, PA
+S	B:bh	Belo Horizonte, Minas Gerais
+S	B:br	Braganca, PA
+S	B:bt	Belém, PA (Ondas Tropicais 5045)
+S	B:bv	Boa Vista, RR
+S	B:c	Contagem/Belo Horizonte, MG
+S	B:c2	Curitiba, PR RB2
+S	B:ca	Campo Largo (Curitiba), PR
+S	B:cb	Camboriú, SC
+S	B:cc	Cáceres, MT
+S	B:cg	Campo Grande, MS
+S	B:cl	Cabedelo, PB
+S	B:cm	Campinas, SP
+S	B:cn	Congonhas, MG
+S	B:co	Coari, AM
+S	B:cp	Cachoeira Paulista, SP
+S	B:cs	Cruzeiro do Sul, Estrada do Aeroporto, AC
+S	B:cu	Curitiba, PR
+S	B:cv	Cuiabá, MT
+S	B:e	Esteio (Porto Alegre), RS
+S	B:f	Foz do Iguacu, PR
+S	B:fl	Florianópolis, SC
+S	B:fp	Florianópolis - Comboriú, SC
+S	B:g	Guarujá, SP
+S	B:gb	Guaíba (Porto Alegre), RS
+S	B:gc	Sao Gabriel de Cachoeira, AM
+S	B:gm	Guajará-Mirim, RO
+S	B:go	Goiânia,
+S	B:gu	Guarulhos, SP
+S	B:h	Belo Horizonte, MG
+S	B:ib	Ibitinga, SP
+S	B:it	Itapevi, SP
+S	B:ld	Londrina, PR
+S	B:li	Limeira, SP
+S	B:lj	Lajeado, RS
+S	B:lo	Londrina, PR
+S	B:m	Manaus AM
+S	B:ma	Manaus - Radiodif.Amazonas, AM
+S	B:mc	Macapá, AP
+S	B:mg	Manaus - Radio Globo, AM
+S	B:mi	Marília, SP
+S	B:mm	São Mateus do Maranhão, Maranhão
+S	B:mo	Mogi das Cruces, SP
+S	B:mp	Mirandópolis, SP
+S	B:mr	Manaus - Radio Rio Mar, AM
+S	B:ob	Óbidos, PA
+S	B:os	Osasco, SP
+S	B:pa	Parintins, AM
+S	B:pc	Pocos da Caldas, MG
+S	B:pe	Petrolina, PE
+S	B:pi	Piraquara (Curitiba), PR
+S	B:pv	Porto Velho, RO
+S	B:r	Rio de Janeiro (Radio Globo), RJ
+S	B:rb	Rio Branco, AC
+S	B:rc	Rio de Janeiro (Radio Capital), RJ
+S	B:re	Recife, PE
+S	B:rj	Rio de Janeiro (Radio Relogio), RJ
+S	B:ro	Rio de Janeiro, Observatório Nacional,
+S	B:rp	Ribeirão Preto, SP
+S	B:rs	Rio de Janeiro (Super Radio), RJ
+S	B:rw	Rio de Janeiro PWZ
+S	B:sa	Santarém, PA
+S	B:sb	Sao Paulo - Radio Bandeirantes, SP
+S	B:sc	Sao Paulo - Radio Cultura, SP
+S	B:se	Senador Guiomard, AC
+S	B:sg	Sao Paulo - Radio Globo, SP
+S	B:sj	Sao Paulo - Radio 9 de Julho, SP
+S	B:sm	Santa Maria, RS
+S	B:so	Sorocaba, SP / Votorantim,
+S	B:sr	Sao Paulo - Radio Record, SP
+S	B:sy	Sao Paulo PYB45
+S	B:sz	Sao Paulo - Radio Gazeta, SP
+S	B:ta	Taubaté, SP
+S	B:te	Teresina, PI
+S	B:tf	Tefé, AM
+S	B:vi	Vitória, ES
+S	B:x	Xapuri, AC
+S	B:xm	Unknown location in Maranhão,
+S	B:xn	Unknown location in Paraná,
+S	B:xp	Unknown location in Paraíba,
+S	B:xx	Unknown location
+S	BEL:o	Oostende
+S	BEL:r	Ruiselede OSN
+S	BEL:w	Wingene
+S	BEN:c	Cotonou
+S	BEN:p	Parakou
+S	BER:h	Bermuda Harbour
+S	BGD:d	Dhaka-Dhamrai
+S	BGD:k	Dhaka-Khabirpur
+S	BGD:s	Dhaka-Savar
+S	BHR:a	Abu Hayan
+S	BHR:m	Al Muharraq
+S	BIH:b	Bijeljina
+S	BIH:z	Zavidovici
+S	BLR:b	Brest
+S	BLR:g	Hrodna/Grodno
+S	BLR:m	Mahiliou/Mogilev ("Orsha")
+S	BLR:mo	Molodechno/Vileyka (43 Comm Center Russian Navy)
+S	BLR:vi	Vitebsk
+S	BLR:xx	Unknown site(s)
+S	BOL:ay	Santa Ana del Yacuma
+S	BOL:cb	Cochabamba
+S	BOL:p	La Paz
+S	BOL:ri	Riberalta
+S	BOL:sc	Santa Cruz
+S	BOL:si	San Ignacio de Velasco
+S	BOL:sz	Santa Cruz Airport
+S	BOL:uy	Uyuni
+S	BOL:yu	Yura
+S	BUL:bg	Blagoevgrad (864)
+S	BUL:bk	Bankya
+S	BUL:do	Doulovo (1161)
+S	BUL:kj	Kardjali (963)
+S	BUL:p	Plovdiv-Padarsko
+S	BUL:pe	Petrich
+S	BUL:s	Sofia-Kostinbrod
+S	BUL:sa	Samuil (864)
+S	BUL:sl	Salmanovo (747)
+S	BUL:tv	Targovishte (1161)
+S	BUL:va	Varna
+S	BUL:vi	Vidin
+S	BUL:vk	Vakarel (261)
+S	CAF:ba	Bangui
+S	CAF:bo	Boali
+S	CAN:al	Aldergrove BC, Matsqui Tx site
+S	CAN:ap	VAE/XLK Amphitrite Point (Tofino) BC
+S	CAN:c	Calgary AB
+S	CAN:cb	Cambridge Bay, Victoria Island NU
+S	CAN:cc	Churchill MB
+S	CAN:ch	Coral Harbour NU
+S	CAN:cr	Cap des Rosiers
+S	CAN:cw	Cartwright NL
+S	CAN:di	VAJ Digby Island BC
+S	CAN:ex	Essex County (Harrow), near Detroit, ON
+S	CAN:fg	CFG8525 ON
+S	CAN:g	Gander NL
+S	CAN:h	Halifax NS
+S	CAN:hd	Hopedale NL
+S	CAN:hp	VOH-498 Hunter Point BC
+S	CAN:hr	Hay River
+S	CAN:hx	Halifax CFH NS
+S	CAN:i	Iqaluit NU
+S	CAN:in	Inuvik NWT
+S	CAN:j	St John's NL
+S	CAN:k	Killiniq/Killinek NU
+S	CAN:ki	Kingsburg NS
+S	CAN:lp	Lockeport NS
+S	CAN:lv	La Vernière, Îles-de-la-Madeleine QC
+S	CAN:na	Natashquan QC
+S	CAN:o	Ottawa ON
+S	CAN:pc	Port Caledonia NS
+S	CAN:r	Resolute, Cornwallis Island NU
+S	CAN:sa	St Anthony / Pistolet Bay NL
+S	CAN:sj	St John's NL
+S	CAN:sl	St Lawrence NL
+S	CAN:sm	Sambro NS
+S	CAN:sv	Stephenville NL
+S	CAN:t	Toronto (Mississauga/Clarkson) ON
+S	CAN:tr	Trenton (Pointe Petre, Lake Ontario)
+S	CAN:tr2	Trenton Receiver Site ON
+S	CAN:v	Vancouver BC
+S	CAN:ym	Yarmouth/Chebogue NS
+S	CBG:ka	Kandal
+S	CHL:a	Antofagasta
+S	CHL:e	Radio Esperanza
+S	CHL:fx	Bahia Felix
+S	CHL:gc	"General Carrera" (RCW), unknown location
+S	CHL:jf	Juan Fernández
+S	CHL:pa	Punta Arenas
+S	CHL:pm	Puerto Montt
+S	CHL:q	Isla de Pascua
+S	CHL:s	Santiago (Calera de Tango)
+S	CHL:t	Talagante
+S	CHL:tq	Talcahuano, Quiriquina Island
+S	CHL:v	Valparaiso
+S	CHL:w	Wollaston Island
+S	CHN:a	Baoji-Xinjie (Shaanxi; CRI 150 kW; CNR2 9820) "722"
+S	CHN:as	Baoji-Sifangshan (Shaanxi; CNR1,8) "724"
+S	CHN:b	Beijing-Matoucun "572" (100 kW CNR1)
+S	CHN:b0	Basuo, Hainan
+S	CHN:bd	Beijing-Doudian (150/500 kW CRI) "564"
+S	CHN:bm	Beijing BAF
+S	CHN:bs	Beijing 3SD
+S	CHN:c	Chengdu (Sichuan)
+S	CHN:cc	Changchun "523" (Jilin)
+S	CHN:ch	Changzhou Henglinchen "623" (Jiangsu)
+S	CHN:d	Dongfang (Hainan)
+S	CHN:d2	Dongfang 2 (Hainan)
+S	CHN:d3	Dongfang 3 Jammer (Hainan)
+S	CHN:d4	Dongfang 4 (Hainan)
+S	CHN:da	Dalian
+S	CHN:db	Dongfang-Basuo
+S	CHN:de	Dehong (Yunnan)
+S	CHN:e	Gejiu (Yunnan)
+S	CHN:eb	Beijing, Posolstvo
+S	CHN:f	Fuzhou (Fujian)
+S	CHN:fz	Fuzhou-Mawei XSL (Fujian)
+S	CHN:g	Gannan (Hezuo)
+S	CHN:gu	Gutian-Xincheng
+S	CHN:gx	Guangzhou XSQ
+S	CHN:gy	Guiyang
+S	CHN:gz	Guangzhou-Huadu (Guangdong)
+S	CHN:h	Hohhot "694" (Nei Menggu, CRI)
+S	CHN:ha	Hailar (Nei Menggu)
+S	CHN:hd	Huadian "763" (Jilin)
+S	CHN:he	Hezuo
+S	CHN:hh	Hohhot-Yijianfang (Nei Menggu, PBS NM)
+S	CHN:hk	Haikou (Hainan) XSR
+S	CHN:hu	Hutubi (Xinjiang)
+S	CHN:j	Jinhua
+S	CHN:k	Kunming-Anning CRI (Yunnan)
+S	CHN:ka	Kashi (Kashgar) (Xinjiang)
+S	CHN:kl	Kunming-Lantao PBS (Yunnan)
+S	CHN:ly	Lianyungang, Jiangsu
+S	CHN:n	Nanning (Guangxi) "954"
+S	CHN:nj	Nanjing (Jiangsu)
+S	CHN:nm	Nei Menggu network, see http://www.asiawaves.net/ for details
+S	CHN:p	Pucheng (Shaanxi)
+S	CHN:pt	Putian (Fujian)
+S	CHN:q	Ge'ermu/Golmud "916" (Qinghai)
+S	CHN:qq	Qiqihar
+S	CHN:qz	Quanzhou "641" (Fujian)
+S	CHN:s	Shijiazhuang "723" (Hebei; Nanpozhuang CRI 500 kW; Huikou CNR 100 kW)
+S	CHN:sg	Shanghai-Taopuzhen
+S	CHN:sh	Shanghai XSG Chongming Island
+S	CHN:sn	Sanya (Hainan)
+S	CHN:sq	Shangqiu (Henan)
+S	CHN:st	Shantou (Guangdong)
+S	CHN:sw	Nanping-Shaowu (Fujian)
+S	CHN:sy	Shuangyashan "128" (Heilongjiang)
+S	CHN:t	Tibet (Lhasa-Baiding "602")
+S	CHN:tj	Tianjin
+S	CHN:u	Urumqi (Xinjiang, CRI)
+S	CHN:uc	Urumqi-Changji (Xinjiang, PBS XJ)
+S	CHN:x	Xian-Xianyang "594" (Shaanxi)
+S	CHN:xc	Xichang (Sichuan)
+S	CHN:xd	Xiamen-Xiangdian (Fujian) XSM
+S	CHN:xg	Xining (Qinghai)
+S	CHN:xm	Xiamen (Fujian)
+S	CHN:xt	Xiangtan (Hunan)
+S	CHN:xw	Xuanwei (Yunnan)
+S	CHN:xx	Unknown site
+S	CHN:xy	Xingyang (Henan)
+S	CHN:xz	Xinzhaicun (Fujian)
+S	CHN:ya	Yanbian-Yanji (Jilin)
+S	CHN:yt	Yantai (Shandong)
+S	CHN:zh	Zhuhai "909" (Guangdong)
+S	CHN:zj	Zhanjiang (Guangdong)
+S	CHN:zn	Zhongshan (Guangdong)
+S	CHN:zs	Mount Putuo, Xiaohulu Island, Zhoushan
+S	CKH:rt	Rarotonga
+S	CLM:b	Barranquilla
+S	CLM:bu	Buenaventura
+S	CLM:pl	Puerto Lleras
+S	CLM:r	Rioblanco, Tolima
+S	CLM:sa	San Andrés Island (SAP)
+S	CLN:e	Ekala (SLBC,RJ)
+S	CLN:i	Iranawila (IBB)
+S	CLN:p	Puttalam
+S	CLN:t	Trincomalee (DW)
+S	CNR:ar	Arrecife (Lanzarote)
+S	CNR:fc	Fuencaliente (Las Palmas)
+S	CNR:gc	Gran Canaria airport
+S	CNR:hr	Haría (Tenerife)
+S	CNR:hy	Los Hoyos (Gran Canaria)
+S	CNR:lm	Las Mesas (Las Palmas)
+S	CNR:pr	Puerto del Rosario
+S	CNR:xx	Secret pirate site
+S	COD:bk	Bukavu
+S	COD:bu	Bunia
+S	COG:b	Brazzaville-M'Pila
+S	COG:bv	Brazzaville Volmet
+S	COG:pn	Pointe Noire
+S	CTI:a	Abidjan
+S	CTR:g	Guápiles (Canton de Pococí, Prov.de Limón) ELCOR
+S	CUB:b	Bauta (Centro Transmisor No.1)
+S	CUB:be	Bejucal (Centro Transmisor No.2)
+S	CUB:hr	Havana Radio
+S	CUB:q	Quivicán/Titan (Centro Transmisor No.3)
+S	CVA:v	Citta del Vaticano
+S	CYP:a	Akrotiri (UK territory)
+S	CYP:cr	Cyprus Radio
+S	CYP:g	Cape Greco
+S	CYP:m	Lady's Mile (UK territory)
+S	CYP:n	Nicosia
+S	CYP:y	Yeni Iskele
+S	CZE:b	Brno-Dobrochov
+S	CZE:cb	Ceske Budejovice-Husova kolonie
+S	CZE:dl	Dlouhá Louka
+S	CZE:kv	Karlovy Vary-Stará Role
+S	CZE:mb	Moravské Budejovice-Domamil
+S	CZE:os	Ostrava-Svinov
+S	CZE:p	Praha
+S	CZE:pl	Praha-Liblice
+S	CZE:pr	Pruhonice / Pruhonice
+S	CZE:pv	Panská Ves
+S	CZE:tr	Trebon / Trebon
+S	CZE:va	Vackov
+S	D:al	Albersloh
+S	D:b	Biblis
+S	D:bb	Böblingen
+S	D:be	Berlin-Britz
+S	D:bl	Berlin
+S	D:br	Braunschweig
+S	D:bu	Burg
+S	D:bv	Bonn-Venusberg
+S	D:cx	Cuxhaven-Sahlenburg
+S	D:d	Dillberg
+S	D:dd	Dresden-Wilsdruff
+S	D:dt	Datteln
+S	D:e	Erlangen-Tennenlohe
+S	D:fl	Flensburg
+S	D:g	Goehren
+S	D:ge	Gera
+S	D:gl	Glücksburg
+S	D:ha	Hannover
+S	D:hc	Hamburg-Curslack
+S	D:he	Hannover/Hemmingen
+S	D:hh	Hamburg-Moorfleet
+S	D:ht	Hartenstein (Sachsen)
+S	D:jr	Juliusruh
+S	D:k	Kall-Krekel
+S	D:la	Langenberg
+S	D:li	Lingen
+S	D:mf	Mainflingen
+S	D:n	Nauen
+S	D:nh	Neuharlingersiel DHJ59
+S	D:nu	Nuernberg
+S	D:or	Oranienburg
+S	D:pi	Pinneberg
+S	D:r	Rohrbach
+S	D:rf	Rhauderfehn
+S	D:s	Stade
+S	D:w	Wertachtal
+S	D:wa	Winsen (Aller)
+S	D:wb	Wachenbrunn
+S	D:we	Weenermoor
+S	D:wh	Waldheim
+S	D:xx	Secret pirate site
+S	DJI:d	Djibouti
+S	DJI:i	Centre de Transmissions Interarmées FUV
+S	DNK:a	Aarhus-Mårslet
+S	DNK:bl	Blaavand
+S	DNK:br	Bramming
+S	DNK:bv	Bovbjerg
+S	DNK:co	Copenhagen OXT
+S	DNK:f	Frederikshavn
+S	DNK:h	Hillerod
+S	DNK:hv	Copenhagen Hvidovre
+S	DNK:i	Copenhagen Ishøj
+S	DNK:k	Kalundborg
+S	DNK:ra	Randers
+S	DNK:ro	Ronne
+S	DNK:sg	Skagen
+S	DNK:sk	Skamlebaek
+S	DOM:sd	Santo Domingo
+S	E:af	Alfabia (Mallorca)
+S	E:ag	Aguilas
+S	E:ar	Ares
+S	E:as	La Asomada
+S	E:bo	Boal
+S	E:c	Coruna
+S	E:cg	Cabo de Gata - Sabinar
+S	E:cp	Chipiona
+S	E:fi	Finisterre
+S	E:gm	Torreta de Guardamar, Guardamar del Segura
+S	E:h	Huelva
+S	E:hv	"Huelva"
+S	E:jq	Jaizquibel
+S	E:ma	Madrid
+S	E:mu	Muxía
+S	E:mx	Marratxí
+S	E:n	Noblejas
+S	E:pm	Palma de Mallorca
+S	E:pz	Pastoriza
+S	E:rq	Roquetas
+S	E:rs	Rostrío/Cabo de Peñas
+S	E:sb	Sabiner
+S	E:ta	Tarifa
+S	E:tj	Trijueque
+S	E:to	Torrejón de Ardoz (Pegaso, Pavon, Brujo)
+S	E:vj	Vejer
+S	E:xx	Secret pirate site
+S	EGY:a	Abis
+S	EGY:al	Alexandria / Al-Iskandaria
+S	EGY:ca	Cairo
+S	EGY:ea	El Arish
+S	EGY:z	Abu Zaabal
+S	EQA:a	Ambato
+S	EQA:c	Pico Pichincha
+S	EQA:g	Guayaquil
+S	EQA:i	Ibarra
+S	EQA:o	Otavalo
+S	EQA:p	Pifo
+S	EQA:s	Saraguro
+S	EQA:t	Tena
+S	EQA:u	Sucúa
+S	EST:ta	Tallinn Radio
+S	EST:tt	Tartu
+S	EST:tv	Tallinn Volmet
+S	ETH:a	Addis Abeba
+S	ETH:ad	Adama
+S	ETH:b	Bahir Dar
+S	ETH:d	Geja Dera (HS)
+S	ETH:j	Geja Jewe (FS)
+S	ETH:jj	Jijiga
+S	ETH:m	Mekele
+S	ETH:n	Nekemte
+S	ETH:r	Robe
+S	F:a	Allouis
+S	F:au	Auros
+S	F:av	Avord
+S	F:br	FUE Brest
+S	F:cm	Col de la Madone
+S	F:co	Corsen
+S	F:g	La Garde (Toulon)
+S	F:gn	Gris-Nez
+S	F:hy	Hyères Island
+S	F:i	Issoudun
+S	F:jb	Jobourg
+S	F:ma	Mont Angel/Fontbonne
+S	F:oe	Ouessant
+S	F:p	Paris
+S	F:r	Rennes
+S	F:ro	Roumoules
+S	F:sa	FUG Saissac (11)
+S	F:sb	Strasbourg
+S	F:sg	Saint Guénolé
+S	F:to	FUO Toulon
+S	F:v	Favières FAV
+S	F:ve	Vernon
+S	F:wu	Rosnay (HWU)
+S	F:xx	Unknown site
+S	FIN:as	Asikkala
+S	FIN:ha	Hailuoto (Oulu)
+S	FIN:he	Helsinki
+S	FIN:hk	Hämeenkyrö
+S	FIN:lp	Lappeenranta
+S	FIN:mh	Mariehamn (Aland Islands)
+S	FIN:o	Ovaniemi
+S	FIN:p	Pori
+S	FIN:pk	Pori (Blacksmith Knoll)
+S	FIN:r	Raseborg/Raasepori
+S	FIN:t	Topeno, Loppi, near Riihimäki
+S	FIN:v	Virrat
+S	FIN:va	Vaasa
+S	FJI:n	Nadi-Enamanu
+S	FRO:t	Tórshavn
+S	G:ab	Aberdeen (Gregness)
+S	G:an	Anthorn
+S	G:aq	Aberdeen (Blaikie's Quay)
+S	G:ba	Bangor (No.Ireland)
+S	G:bd	Bridlington (East Yorkshire)
+S	G:cf	Collafirth Hill (Shetland)
+S	G:cm	Crimond (Aberdeenshire)
+S	G:cp	London-Crystal Palace
+S	G:cr	London-Croydon
+S	G:ct	Croughton (Northants)
+S	G:cu	Cullercoats, Newcastle
+S	G:d	Droitwich
+S	G:dv	Dover
+S	G:ev	St.Eval (Cornwall)
+S	G:fh	Fareham (Hampshire)
+S	G:fl	Falmouth Coastguard
+S	G:fm	Falmouth (Lizard)
+S	G:hh	Holyhead (Isle of Anglesey, Wales)
+S	G:hu	Humber (Flamborough)
+S	G:ic	one of: Inskip (Lancashire)
+S	G:in	Inskip (Lancashire)
+S	G:lo	London
+S	G:lw	Lerwick (Shetland)
+S	G:mh	Milford Haven, Wales
+S	G:ni	Niton Navtex, Isle of Wight
+S	G:nw	Northwood
+S	G:o	Orfordness
+S	G:p	Portland
+S	G:pp	Portpatrick Navtex (Dumfries and Galloway)
+S	G:r	Rampisham
+S	G:s	Skelton
+S	G:sc	Shetland (Lerwick)
+S	G:sm	St Mary's (Isles of Scilly)
+S	G:sp	Saint Peter Port (Guernsey)
+S	G:st	Stornoway (Butt of Lewis)
+S	G:sw	Stornoway port
+S	G:ti	Tiree (Inner Hebrides)
+S	G:w	Woofferton
+S	G:wa	Washford (Somerset)
+S	G:xy	Varying site, see rsgb.org/main/gb2rs/
+S	GEO:s	Sukhumi
+S	GNE:b	Bata
+S	GNE:m	Malabo
+S	GRC:a	Avlis
+S	GRC:i	Iraklion
+S	GRC:k	Kerkyra
+S	GRC:o	Olimpia
+S	GRC:r	Rhodos
+S	GRC:xx	Secret pirate site
+S	GRL:aa	Aasiaat
+S	GRL:ik	Ikerasassuaq (Prins Christian Sund)
+S	GRL:ko	Kook Island
+S	GRL:ma	Maniitsoq
+S	GRL:n	Nuuk
+S	GRL:pa	Paamiut
+S	GRL:qa	Qaqortoq
+S	GRL:qe	Qeqertarsuaq
+S	GRL:si	Sisimiut
+S	GRL:sq	Simiutaq
+S	GRL:t	Tasiilaq/Ammassalik
+S	GRL:up	Upernavik
+S	GRL:uu	Uummannaq
+S	GUI:c	Conakry-Sonfonia
+S	GUM:a	Station KSDA, Agat,
+S	GUM:an	Andersen Air Force Base
+S	GUM:b	Barrigada
+S	GUM:h	Agana HFDL site
+S	GUM:m	Station KTWR, Agana/Merizo
+S	GUM:n	Naval station NPN
+S	HKG:a	Cape d'Aguilar
+S	HKG:m	Marine Rescue Radio VRC
+S	HND:t	Tegucigalpa
+S	HNG:b	Budapest
+S	HNG:g	Györ
+S	HNG:lh	Lakihegy
+S	HNG:m	Marcali-Somogyszentpal
+S	HNG:p	Pecs-Kozarmisleny
+S	HNG:sz	Szolnok-Besenyszoegi ut
+S	HOL:a	Alphen aan den Rijn
+S	HOL:b	Borculo
+S	HOL:cg	Coast Guard Den Helder - Scheveningen
+S	HOL:e	Elburg
+S	HOL:he	Heerde
+S	HOL:k	Klazienaveen
+S	HOL:m	Margraten
+S	HOL:n	Nijmegen
+S	HOL:o	Ouddorp, Goeree-Overflakkee island
+S	HOL:ov	Overslag (Westdorpe)
+S	HOL:w	Winterswijk
+S	HOL:xx	Secret pirate site
+S	HOL:zw	Zwolle
+S	HWA:a	WWVH
+S	HWA:b	WWVH
+S	HWA:c	WWVH
+S	HWA:d	WWVH
+S	HWA:hi	Hickam AFB
+S	HWA:ho	Honolulu/Iroquois Point
+S	HWA:m	Moloka'i
+S	HWA:n	Naalehu
+S	HWA:nm	NMO Honolulu/Maili
+S	HWA:p	Pearl Harbour
+S	I:a	Andrate
+S	I:ac	Ancona IDR
+S	I:an	Ancona IPA
+S	I:au	Augusta IQA (Sicily)
+S	I:b	San Benedetto de Tronto IQP
+S	I:ba	Bari IPB
+S	I:cg	Cagliari IDC (Sardinia)
+S	I:cm	Cagliari IDR
+S	I:cv	Civitavecchia IPD
+S	I:eu	Radio Europa, NW Italy
+S	I:ge	Genova ICB
+S	I:kr	Crotone IPC
+S	I:li	Livorno-Montenero IPL
+S	I:lm	Lampedusa-Ponente IQN
+S	I:ls	La Spazia IDR
+S	I:me	Messina IDF (Sicily)
+S	I:mp	Monteparano (IPC)
+S	I:mz	Mazara del Vallo IQQ
+S	I:na	Napoli-Posillipo IQH
+S	I:p	Padova
+S	I:pa	Palermo-Punta Raisi IPP (Sicily)
+S	I:pi	San Pietro island IDR
+S	I:pt	Porto Torres IZN (Sardinia)
+S	I:r	Roma
+S	I:ra	Roma IMB
+S	I:re	Rome
+S	I:sa	Sant'Anna d'Alfaedo IDR
+S	I:si	Sigonella (Sicilia)
+S	I:sp	Santa Panagia/Siracusa IDR (Sicilia)
+S	I:sr	Santa Rosa (IDR Maritele), Roma
+S	I:sy	NSY
+S	I:t	Trieste (Monte Radio) IQX
+S	I:v	Viareggio, Toscana
+S	I:xx	Secret pirate site
+S	IND:a	Aligarh (4x250kW)
+S	IND:ah	Ahmedabad
+S	IND:az	Aizawl(10kW)
+S	IND:b	Bengaluru-Doddaballapur (Bangalore)
+S	IND:bh	Bhopal(50kW)
+S	IND:c	Chennai (Madras)
+S	IND:d	Delhi (Kingsway)
+S	IND:dn	Delhi-Nangli Poona
+S	IND:g	Gorakhpur
+S	IND:gt	Gangtok
+S	IND:hy	Hyderabad
+S	IND:im	Imphal
+S	IND:it	Itanagar
+S	IND:j	Jalandhar
+S	IND:ja	Jaipur
+S	IND:je	Jeypore
+S	IND:jm	Jammu
+S	IND:k	Kham Pur, Delhi 110036 (Khampur)
+S	IND:kc	Kolkata-Chandi
+S	IND:kh	Kohima
+S	IND:ko	Kolkata(Calcutta)-Chinsurah
+S	IND:ku	Kurseong
+S	IND:kv	Kolkata Volmet
+S	IND:le	Leh
+S	IND:lu	Lucknow
+S	IND:m	Mumbai (Bombay)
+S	IND:mv	Mumbai Volmet
+S	IND:n	Nagpur, Maharashtra
+S	IND:nj	Najibabad, Uttar Pradesh
+S	IND:p	Panaji (Goa)
+S	IND:pb	Port Blair-Brookshabad
+S	IND:r	Rajkot
+S	IND:ra	Ranchi
+S	IND:sg	Shillong
+S	IND:si	Siliguri
+S	IND:sm	Shimla
+S	IND:sr	Srinagar
+S	IND:su	Suratgarh (Rajasthan)
+S	IND:t	Tuticorin (Tamil Nadu)
+S	IND:tv	Thiruvananthapuram(Trivendrum)
+S	IND:v	Vijayanarayanam (Tamil Nadu)
+S	IND:vs	Vishakapatnam (Andhra Pradesh)
+S	IND:w	Guwahati (1x200kW, 1x50kW)
+S	INS:am	Ambon, Ambon Island, Maluku
+S	INS:ap	Amamapare, Papua
+S	INS:at	Atapupu, Timor
+S	INS:b2	Bau-Bau, Buton Island, Sulawesi Tenggara
+S	INS:b3	Bengkulu, Sumatra
+S	INS:b4	Bima, Sumbawa Island, West Nusa Tenggara
+S	INS:b5	Bintuni, Papua Barat
+S	INS:b6	Bitung, Sulawesi Utara
+S	INS:b7	Bontang, Kalimantan Timur
+S	INS:ba	Banggai, Banggai Island, Sulawesi Tengah
+S	INS:bb	Banabungi, Buton Island, Sulawesi Tenggara
+S	INS:bd	Badas, Sumbawa Island, West Nusa Tenggara
+S	INS:be	Bade, Papua
+S	INS:bg	Bagan Siapi-Api, Riau, Sumatra
+S	INS:bi	Biak, Papua
+S	INS:bj	Banjarmasin, Kalimantan Selatan
+S	INS:bk	Bengkalis, Bengkalis Island, Riau
+S	INS:bl	Batu Licin, Kalimantan Selatan
+S	INS:bm	Batu Ampar, Batam Island next to Singapore
+S	INS:bn	Bawean, Bawean Island, Jawa Timur
+S	INS:bo	Benoa, Denpasar, Bali
+S	INS:bp	Balikpapan, Kalimantan Timur
+S	INS:bt	Benete, Sumbawa Island, West Nusa Tenggara
+S	INS:bu	Bukittinggi, Sumatera Barat
+S	INS:bw	Belawan, Medan, Sumatera Utara
+S	INS:by	Biak, Biak Island, Papua
+S	INS:cb	Celukan Bawang, Bali
+S	INS:cc	Cilacap, Java
+S	INS:ci	Cigading, Merak, Banten, Java
+S	INS:cr	Cirebon, Jawa Barat
+S	INS:dg	Donggala, Sulawesi Tengah
+S	INS:dm	Dumai, Riau, Sumatra
+S	INS:do	Dobo, Wamar Island, Maluku
+S	INS:ds	Dabo Singkep, Singkep Island, Riau, Sumatra
+S	INS:en	Ende, Flores Island, Nusa Tenggara Timur
+S	INS:f	Fakfak, Papua Barat
+S	INS:fj	Fatujuring, Wokam Island, Maluku
+S	INS:g	Gorontalo, Sulawesi
+S	INS:gi	Gilimanuk, Bali
+S	INS:go	Gorontalo port, Sulawesi
+S	INS:gr	Gresik, Surabaya, Jawa Timur
+S	INS:gs	Gunung Sitoli, Nias Island, Sumatera Utara
+S	INS:j	Jakarta (Cimanggis)
+S	INS:ja	Jambi PKC3
+S	INS:jb	Jakarta BMG
+S	INS:jm	Jambi, Sumatera
+S	INS:jp	Jepara, Jawa Tengah
+S	INS:js	Jakarta, Sunda Kelapa port
+S	INS:jw	Juwana, Jawa Tengah
+S	INS:jx	Jakarta PKX
+S	INS:jy	Jayapura, Papua
+S	INS:k	Kebayoran Baru, South Jakarta, Java
+S	INS:ka	Kaimana, Papua
+S	INS:kb	Kalabahi, Alor Island, East Nusa Tenggara
+S	INS:kd	Kendari, Sulawesi Tenggara
+S	INS:kg	Kalianget, Sumenep, Madura Island, Jawa Timur
+S	INS:ki	Kumai, Kalimantan Tengah
+S	INS:kj	Kijang, Bintan Island
+S	INS:kl	Kolonodale, Sulawesi Tenggara
+S	INS:km	Karimunjawa Island, off Java
+S	INS:kn	Kupang, Timor
+S	INS:ko	Kolaka, Sulawesi Tenggara
+S	INS:kp	Ketapang, Kalimantan Barat
+S	INS:ks	Kota Langsa, Aceh, Sumatra
+S	INS:kt	Kuala Tungkal, Jambi, Sumatra
+S	INS:ku	Kota Baru, Laut Island, Kalimantan Selatan
+S	INS:kw	Kwandang, Gorontalo, Sulawesi
+S	INS:le	Lembar, Lombok
+S	INS:lh	Lhokseumawe, Aceh, Sumatra
+S	INS:lk	Larantuka, Flores
+S	INS:lo	Lombok
+S	INS:lu	Luwuky, Sulawesi Tengah
+S	INS:ma	Manokwari, Papua Barat
+S	INS:mb	Masalembo Island, Java Sea
+S	INS:md	Manado, Sulawesi Utara
+S	INS:me	Meneng, Banyuwangi, Java
+S	INS:mk	Manokwari, Irian Jaya Barat
+S	INS:mm	Maumere, Flores, Nusa Tenggara Timur
+S	INS:mn	Manado, Sulawesi Utara
+S	INS:mr	Merauke, Papua
+S	INS:ms	Makassar, Sulawesi Selatan
+S	INS:mu	Muntok, Bangka Island
+S	INS:n	Nabire, Papua
+S	INS:na	Natuna, Tiga Island, Riau Islands
+S	INS:nu	Nunukan, Nunukan Island, Kalimantan Utara
+S	INS:p	Palangkaraya, Kalimantan Tengah
+S	INS:pa	Palu, Sulawesi Tengah
+S	INS:pb	Padang Bai, Bali
+S	INS:pd	Padang, Sumatera Barat
+S	INS:pe	Pekalongan, Java
+S	INS:pf	Pare-Pare, Sulawesi Selatan
+S	INS:pg	Pangkal Baru, Bangkal Island
+S	INS:ph	Panipahan, Riau, Sumatra
+S	INS:pi	Parigi, Sulawesi Tengah
+S	INS:pj	Panjang, Lampung, Sumatra
+S	INS:pk	Pontianak
+S	INS:pl	Plaju, Palembang, Sumatera Selatan
+S	INS:pm	Palembang, Sumatera Selatan
+S	INS:po	Pomalaa, Sulawesi Tenggara
+S	INS:pp	Palopo, Sulawesi Selatan
+S	INS:pq	Probolinggo, Jawa Timur
+S	INS:pr	Panarukan, Jawa Timur
+S	INS:ps	Poso, Sulawesi Tengah
+S	INS:pt	Pantoloan, Sulawesi Tengah
+S	INS:pu	Pekanbaru, Riau, Sumatra
+S	INS:pv	Pulau Sambu, Riau Islands
+S	INS:ra	Raha, Muna Island, Sulawesi Tenggara
+S	INS:re	Rengat, Riau, Sumatra
+S	INS:ro	Reo, Flores
+S	INS:s2	Sinabang, Simeulue Island, Aceh
+S	INS:s3	Sipura Island, Sumatera Barat
+S	INS:s4	Surabaya, Jawa Timur
+S	INS:s8	Sorong PKY8, Papua Barat
+S	INS:s9	Sorong PKY9, Papua Barat
+S	INS:sa	Sabang, We Island, Aceh
+S	INS:sb	Seba, Sawu Island
+S	INS:se	Serui, Japen Island, Papua
+S	INS:sg	Semarang, Java
+S	INS:sh	Susoh, Aceh, Sumatra
+S	INS:si	Sarmi, Papua
+S	INS:sj	Selat Panjang, Tebingtinggi Island, Riau
+S	INS:sk	Singkil, Aceh, Sumatra
+S	INS:sm	Simalungun, Sumatera
+S	INS:sn	Sanana, Sulabes Island, Maluku
+S	INS:so	Sorong, Papua Barat
+S	INS:sp	Sipange, Tapanuli, Sumatera Utara
+S	INS:sq	Sibolga, Sumatera Utara
+S	INS:sr	Samarinda, Kalimantan Timur
+S	INS:st	Sampit, Kalimantan Tengah
+S	INS:su	Siau Island
+S	INS:sy	Selayar, Sulawesi Selatan
+S	INS:t	Ternate, Ternate Island, Maluku Utara
+S	INS:ta	Tahuna, Sulawesi Utara
+S	INS:tb	Tanjung Balai Karimun, Karimunbesar Island, Riau Islands
+S	INS:td	Teluk Dalam, Dima Island, Sumatera Utara
+S	INS:te	Tegal, Java
+S	INS:tg	Tanjung Selor, Kalimantan Utara
+S	INS:tk	Tarakan, Tarakan Island, Kalimantan Utara
+S	INS:tl	Tembilahan, Riau, Sumatra
+S	INS:tm	Tarempa, Siantan Island, Riau Islands
+S	INS:to	Tobelo, Halmahera Island, Maluku Utara
+S	INS:ts	Tanjung Santan, Kalimantan Timur
+S	INS:tt	Toli-Toli, Sulawesi Tengah,
+S	INS:tu	Tanjung Uban, Bintan Island, Riau Islands
+S	INS:tw	Tual, Dullah Island, Maluku
+S	INS:ty	Taluk Bayur, Sumatera Barat
+S	INS:ul	Ulee-Lheue, Banda Aceh, Aceh, Sumatra
+S	INS:w	Wamena, Papua
+S	INS:wa	Waingapu, Sumba Island, East Nusa Tenggara
+S	IRL:mh	Malin Head, Co. Donegal
+S	IRL:s	Shannon
+S	IRL:sk	Sheskin, Co. Donegal
+S	IRL:tr	Tralee, Co. Kerry
+S	IRL:v	Valentia, Co. Kerry
+S	IRL:xx	Secret pirate site
+S	IRL:xy	Varying site, see irts.ie
+S	IRN:a	Ahwaz
+S	IRN:b	Bandar-e Torkeman
+S	IRN:ba	Bandar Abbas
+S	IRN:bb	Bonab
+S	IRN:c	Chah Bahar
+S	IRN:g	Gorgan
+S	IRN:j	Jolfa
+S	IRN:k	Kamalabad
+S	IRN:ke	Kish Island
+S	IRN:ki	Kiashar
+S	IRN:m	Mashhad
+S	IRN:mh	Bandar-e Mahshahr
+S	IRN:q	Qasr-e Shirin
+S	IRN:s	Sirjan
+S	IRN:t	Tayebad
+S	IRN:te	Tehran
+S	IRN:z	Zahedan
+S	IRN:zb	Zabol
+S	IRQ:d	Salah al-Din (Saladin)
+S	IRQ:s	Sulaimaniya
+S	ISL:f	Fjallabyggd
+S	ISL:g	Keflavik/Grindavik
+S	ISL:gt	Grindavik Thorbjöen
+S	ISL:hf	Hornafjördur
+S	ISL:if	Isafjördur
+S	ISL:n	Neskaupstadur
+S	ISL:r	Reykjavik Aero/HFDL
+S	ISL:rf	Raufarhöfn
+S	ISL:rs	Reykjavik-Seltjarjarnes
+S	ISL:s	Saudanes
+S	ISL:sh	Stórhöfði
+S	ISL:v	Vestmannaeyjar
+S	ISR:h	Haifa
+S	ISR:ii	Unknown 1224
+S	ISR:sy	She'ar-Yeshuv
+S	ISR:y	Yavne
+S	J:ao	Aonoyama Signal Station, Utazu (Kagawa)
+S	J:as	Asahikawa AF JJU22
+S	J:ay	Ashiya AB JJZ59
+S	J:c	Chiba Nagara
+S	J:ct	Chitose AB, Hokkaido JJR20
+S	J:es	Esaki Signal Station (Osaka Bay), Awaji island (Hyogo)
+S	J:f	Chofu Campus, Tokyo
+S	J:fu	Fuchu AB JJT55
+S	J:gf	Gifu AB JJV67
+S	J:h	Mount Hagane
+S	J:hf	Hofu / Bofu AB JJX36
+S	J:hm	Hamamatsu AB JJV56
+S	J:hy	Hyakurigahara AB JJT33
+S	J:io	Imabari Ohama Vessel Station (Kurushima), Imabari (Ehime)
+S	J:ir	Iruma / Irumagawa AB JJT44
+S	J:it	Itoman, Okinawa JFE
+S	J:iw	Isewan Signal Station, Cape Irago, Tahara (Aichi)
+S	J:k	Kagoshima JMH
+S	J:kg	Kumagaya AB JJT66
+S	J:ki	Kisarazu AB JJT22
+S	J:kk	Komaki AB (Nagoya) JJV23
+S	J:km	Kume Shima / Kumejina, Okinawa JJU66
+S	J:kn	Kanmon Oseto Strait Signal Station,
+S	J:ko	Komatsu AB JJV90
+S	J:ks	Kasuga AB JJZ37
+S	J:ku	Kumamoto JJE20
+S	J:ky	Kyodo
+S	J:kz	Kannonzaki Signal Station, Yokosuka (Kanagawa)
+S	J:m	Miura
+S	J:mh	Miho AB, Yonago JJX25
+S	J:ms	Misawa AB JJS21
+S	J:mt	Matsushima AB JJS32
+S	J:mu	Muroto (Kochi, Shikoku)
+S	J:mz	Makurazaki (Kagoshima, Kyushu)
+S	J:n	Nemuro
+S	J:nh	Naha AB, Okinawa
+S	J:nk	Nagoya Kinjo Signal Station, Nagoya (Aichi)
+S	J:nr	Nara JJW24
+S	J:ny	Nyutabaru AB JJZ26
+S	J:o	Mount Otakadoya
+S	J:oe	Okinoerabu JJZ44
+S	J:ok	Okinawa
+S	J:os	Osaka JJD20
+S	J:ot	Otaru, Hokkaido JJS65
+S	J:sa	Sapporo / Chitose AB JJA20
+S	J:sg	Sodegaura (Kubota), Chiba
+S	J:sn	Sendai / Kasuminome AB JJB20
+S	J:sz	Shizuoka
+S	J:tk	Tokyo / Tachikawa AF JJC20 JJT88
+S	J:ts	Tsuiki AB JJZ48
+S	J:tv	Tokyo Volmet, Kagoshima Broadcasting Station
+S	J:xx	Unknown site
+S	J:y	Yamata
+S	J:yo	Yokota AFB
+S	J:yz	Yozadake (Okinawa)
+S	J:zz	Trading sites, licensed until 2027: Kubota
+S	JOR:ak	Al Karanah / Qast Kherane
+S	JOR:am	Amman
+S	KAZ:a	Almaty
+S	KAZ:ak	Aktyubinsk/Aktöbe
+S	KAZ:av	Almaty Volmet
+S	KAZ:n	Nursultan (Akmolinsk/Tselinograd/Astana)
+S	KEN:ny	Nairobi 5YE
+S	KGZ:b	Bishkek (Krasnaya Rechka)
+S	KGZ:bk	Bishkek Beta
+S	KOR:c	Chuncheon
+S	KOR:d	Dangjin
+S	KOR:db	Daebu-do (Ansan)
+S	KOR:g	Goyang / Koyang, Gyeonggi-do / Kyonggi-do
+S	KOR:h	Hwasung/Hwaseong
+S	KOR:j	Jeju/Aewol HLAZ
+S	KOR:k	Kimjae
+S	KOR:m	Muan HFDL
+S	KOR:n	Hwaseong?
+S	KOR:o	Suwon-Osan/Hwaseong-Jeongnam
+S	KOR:s	Seoul-Incheon HLKX
+S	KOR:sg	Seoul-Gangseo-gu
+S	KOR:t	Taedok
+S	KOR:w	Nowon Gyeonggi-do / Seoul-Taereung
+S	KOR:xx	Unknown site
+S	KOS:b	Camp Bondsteel
+S	KRE:c	Chongjin
+S	KRE:e	Hyesan
+S	KRE:h	Hamhung
+S	KRE:hw	Hwadae/Kimchaek
+S	KRE:j	Haeju
+S	KRE:k	Kanggye
+S	KRE:kn	Kangnam
+S	KRE:p	Pyongyang
+S	KRE:s	Sariwon
+S	KRE:sg	Samgo
+S	KRE:sn	Sinuiju
+S	KRE:sw	Sangwon
+S	KRE:u	Kujang
+S	KRE:w	Wonsan
+S	KRE:y	Pyongsong
+S	KWT:j	Jahra/Umm al-Rimam
+S	KWT:k	Kabd/Sulaibiyah
+S	KWT:kw	Kuwait
+S	LAO:s	Sam Neua
+S	LAO:v	Vientiane
+S	LBN:be	Beirut
+S	LBR:e	Monrovia ELWA
+S	LBR:m	Monrovia Mamba Point
+S	LBR:s	Star Radio Monrovia
+S	LTU:v	Viesintos
+S	LUX:j	Junglinster
+S	LUX:m	Marnach
+S	MAU:m	Malherbes
+S	MDA:ca	Cahul
+S	MDA:ce	Chisinau
+S	MDA:co	Codru-Costiujeni
+S	MDA:ed	Edinet
+S	MDG:a	Ambohidrano/Sabotsy
+S	MDG:m	Mahajanga (WCBC)
+S	MDR:ps	Porto Santo
+S	MEX:c	Cuauhtémoc, Mexico City
+S	MEX:cb	Choya Bay, Sonora
+S	MEX:e	Mexico City (Radio Educación)
+S	MEX:i	Iztacalco, Mexico City
+S	MEX:m	Merida
+S	MEX:mz	Mazatlan
+S	MEX:p	Chiapas
+S	MEX:pr	Progreso
+S	MEX:s	San Luis Potosi
+S	MEX:u	UNAM, Mexico City
+S	MEX:vh	Villahermosa, Tabasco
+S	MLA:ka	Kajang
+S	MLA:kk	Kota Kinabalu
+S	MLA:ku	Kuching-Stapok (closed 2011)
+S	MLA:l	Lumut
+S	MLA:s	Sibu
+S	MLI:c	CRI-Bamako
+S	MLI:k	Kati(Bamako)
+S	MLT:mr	Malta Radio
+S	MNE:oc	Ocas
+S	MNG:a	Altay
+S	MNG:c	Choybalsan
+S	MNG:m	Moron/Mörön
+S	MNG:u	Ulaanbaatar-Khonkhor
+S	MRA:m	Marpi, Saipan (KFBS)
+S	MRA:s	Saipan/Agingan Point (IBB)
+S	MRA:t	Tinian (IBB)
+S	MRC:ag	Agadir
+S	MRC:b	Briech (VoA/RL/RFE)
+S	MRC:ca	Casablanca
+S	MRC:n	Nador (RTM,Medi1)
+S	MRC:s	Safi
+S	MRT:fc	Fort-de-France CROSS
+S	MRT:u	FUF Martinique
+S	MYA:n	Naypyidaw
+S	MYA:p	Phin Oo Lwin, Mandalay
+S	MYA:t	Taunggyi(Kalaw)
+S	MYA:y	Yegu (Yangon/Rangoon)
+S	NCL:n	Nouméa - FUJ Ouen-Toro
+S	NIG:a	Abuja-Gwagwalada
+S	NIG:b	Ibadan
+S	NIG:e	Enugu
+S	NIG:i	Ikorodu
+S	NIG:j	Abuja-Lugbe (new site, opened March 2012)
+S	NIG:k	Kaduna
+S	NMB:wb	Walvis Bay
+S	NOR:a	Andenes
+S	NOR:as	Andenes-Saura
+S	NOR:at	Andenes (Telenor site)
+S	NOR:be	Bergen (LLE station, Erdal, Askoy Island)
+S	NOR:bj	Bjørnøya / Bear Island
+S	NOR:bk	Bergen-Kvarren
+S	NOR:bo	Bodø
+S	NOR:bs	Bodø-Seines
+S	NOR:bv	Berlevåg
+S	NOR:e	Erdal
+S	NOR:f	Florø
+S	NOR:fs	Farsund
+S	NOR:hf	Hammerfest
+S	NOR:hp	Hopen Island
+S	NOR:jm	Jan Mayen Island
+S	NOR:ly	Longyearbyen, Svalbard
+S	NOR:ma	Marøy
+S	NOR:mg	Molde-Gossen
+S	NOR:mr	Mågerø
+S	NOR:nm	Nordmela-Andøya
+S	NOR:no	Novik
+S	NOR:oh	Oslo-Helgelandsmoen
+S	NOR:or	Ørlandet
+S	NOR:ro	Rogaland (Vigreskogen)
+S	NOR:sa	Sandnessjøen
+S	NOR:sr	Sørreisa
+S	NOR:st	Stavanger-Ulsnes
+S	NOR:tj	Tjøme
+S	NOR:va	Vardø
+S	NZL:a	Auckland (Wiroa Island)
+S	NZL:du	Dunedin
+S	NZL:r	Rangitaiki
+S	NZL:ru	Russell
+S	NZL:t	Taupo
+S	NZL:xx	Unknown site
+S	OCE:fa	Faa'a airport
+S	OCE:ma	Mahina (FUM Tahiti)
+S	OMA:a	A'Seela
+S	OMA:s	Seeb
+S	OMA:t	Thumrait
+S	PAK:i	Islamabad
+S	PAK:kv	Karachi Volmet
+S	PAK:m	Multan
+S	PAK:p	Peshawar
+S	PAK:q	Quetta
+S	PAK:r	Rawalpindi
+S	PHL:b	Bocaue (FEBC)
+S	PHL:dv	Davao City, Mindanao
+S	PHL:i	Iba (FEBC)
+S	PHL:ko	Koronadal City, Mindanao
+S	PHL:m	Marulas/Quezon City, Valenzuela (PBS 6170,9581)
+S	PHL:p	Palauig, Zembales (RVA)
+S	PHL:po	Poro
+S	PHL:sc	Santiago City, Luzon
+S	PHL:t	Tinang (VoA)
+S	PHL:x	Tinang-2/portable 50kW (VoA)
+S	PHL:zm	Zamboanga City, Mindanao
+S	PNG:a	Alotau
+S	PNG:b	Bougainville/Buka-Kubu
+S	PNG:d	Daru
+S	PNG:g	Goroka
+S	PNG:ka	Kavieng
+S	PNG:kb	Kimbe
+S	PNG:ke	Kerema
+S	PNG:ki	Kiunga
+S	PNG:ku	Kundiawa
+S	PNG:la	Lae (Morobe)
+S	PNG:ln	Lae Nadzab airport
+S	PNG:lo	Lorengau
+S	PNG:ma	Madang
+S	PNG:me	Mendi
+S	PNG:mh	Mount Hagen
+S	PNG:pm	Port Moresby (Waigani)
+S	PNG:po	Popondetta
+S	PNG:pr	Port Moresby Maritime Radio
+S	PNG:r	Rabaul
+S	PNG:v	Vanimo
+S	PNG:va	Vanimo
+S	PNG:wa	Port Moresby (Radio Wantok)
+S	PNG:ww	Wewak
+S	PNR:al	Albrook, Panama City
+S	POL:b	Babice
+S	POL:p	Puchaly, in Falenty
+S	POL:sk	Solec Kujawski
+S	POL:u	Ustka
+S	POL:w	Witowo
+S	POR:ms	Monsanto
+S	PRG:c	Capiatá
+S	PRG:f	Filadelfia
+S	PRU:ar	Arequipa
+S	PRU:at	Atalaya
+S	PRU:bv	Bolívar
+S	PRU:cc	Chiclayo/Santa Ana (Carretera a Lambayeque)
+S	PRU:ce	Celendín
+S	PRU:ch	Chachapoyas
+S	PRU:cl	Callalli
+S	PRU:cp	Cerre de Pasco
+S	PRU:ct	Chota
+S	PRU:cu	Cuzco-Cerro Oscollo
+S	PRU:cz	Chazuta/Tarapoto, San Martin
+S	PRU:hb	Huancabamba
+S	PRU:hc	Huancayo/Viques
+S	PRU:ho	Huánuco
+S	PRU:ht	Huanta/Tirapampa
+S	PRU:hu	Huanta/Vista Alegre (Pasaje Amauta)
+S	PRU:hv	Huancavelica
+S	PRU:hz	Huaraz
+S	PRU:in	Chau Alto/Independencia, Huarez, Ancash (planned for 6090 kHz in 2015/16)
+S	PRU:iq	Iquitos/Moronacocha
+S	PRU:ja	Jaén
+S	PRU:ju	Junín/Cuncush
+S	PRU:li	Lima
+S	PRU:or	La Oroya
+S	PRU:pc	Paucartambo
+S	PRU:pm	Puerto Maldonado
+S	PRU:qb	Quillabamba/Macamango
+S	PRU:qt	Quillabamba/Tiobamba Baja
+S	PRU:rm	Rodrigues de Mendoza
+S	PRU:sc	Santa Cruz (R Satelite)
+S	PRU:si	Sicuani
+S	PRU:su	Santiago de Chuco
+S	PRU:ta	Tarma/Cerro Penitencia
+S	PRU:tc	Tacna
+S	PRU:ur	valle de Urubamba, Cusco
+S	PRU:vv	Valle de Vitor, San Luís, Arequipa
+S	PRU:yu	Yurimaguas
+S	PTR:i	Isabela
+S	PTR:s	Salinas, Camp Santiago
+S	QAT:dr	Doha Radio
+S	REU:su	FUX Sainte-Suzanne
+S	ROU:b	Bucuresti/Bucharest airport
+S	ROU:c	Constanta
+S	ROU:g	Galbeni
+S	ROU:s	Saftica 100kW
+S	ROU:t	Tiganesti 300kW
+S	RUS:a	Armavir/Tblisskaya/Krasnodar
+S	RUS:af	Astrakhan Fedorovka
+S	RUS:ag	Angarsk
+S	RUS:ak	Arkhangelsk Beta
+S	RUS:am	Amderma
+S	RUS:an	Astrakhan Narimanovo
+S	RUS:ar	Arkhangelsk
+S	RUS:as	Astrakhan Military Base
+S	RUS:at	Arkhangelsk-Talagi
+S	RUS:ay	Anadyr, Chukotka
+S	RUS:b	Blagoveshchensk (Amur)
+S	RUS:ba	Barnaul, Altay
+S	RUS:bg	Belaya Gora, Sakha(Yakutia)
+S	RUS:bo	Bolotnoye, Novosibirsk oblast
+S	RUS:c	Chita (Atamanovka) (S Siberia)
+S	RUS:cb	Cheboksary
+S	RUS:cs	Cherskiy, Yakutia
+S	RUS:cy	Chelyabinsk
+S	RUS:di	Dikson
+S	RUS:ek	Yekaterinburg
+S	RUS:el	Elista
+S	RUS:ey	Yeysk port
+S	RUS:ge	Gelendzhik
+S	RUS:gk	Goryachiy Klyuch, Omsk
+S	RUS:go	Gorbusha
+S	RUS:gr	Grozny
+S	RUS:i	Irkutsk (Angarsk) (S Siberia)
+S	RUS:ig	Igrim XMAO
+S	RUS:ik	Ivashka, Kamchatka
+S	RUS:io	Ioshkar-Ola
+S	RUS:ir	Irkutsk port
+S	RUS:iv	Irkutsk Volmet
+S	RUS:iz	Izhevsk sites
+S	RUS:k	Kaliningrad-Bolshakovo
+S	RUS:k1	Krasnodar Pashkovsky
+S	RUS:k2	Kamskoye Ustye, Tatarstan
+S	RUS:k3	Kolpashevo, Tomsk
+S	RUS:k4	Komsomolsk-na-Amure
+S	RUS:k5	Kultayevo, Perm
+S	RUS:k6	Kozmino, Cape Povorotny, Primorye
+S	RUS:ka	Komsomolsk-na-Amur (Far East)
+S	RUS:kd	Krasnodar Beta
+S	RUS:kf	Krasnoyarsk HFDL site
+S	RUS:kg	Kaliningrad Radio UIW23
+S	RUS:kh	Khabarovsk (Far East)
+S	RUS:ki	Kirinskoye, Sakhalin
+S	RUS:kl	Kaliningrad Military Base Yantarny
+S	RUS:km	Khanty-Mansiysk
+S	RUS:ko	Korsakov, Sakhalin
+S	RUS:kp	Krasnodar-Poltovskaya
+S	RUS:kr	Krasnoyarsk
+S	RUS:kt	Kotlas
+S	RUS:ku	Kurovskaya-Avsyunino (near Moscow)
+S	RUS:kv	Kirensk Volmet
+S	RUS:kx	Kamenka, Sakha
+S	RUS:ky	Kyzyl
+S	RUS:kz	Kazan
+S	RUS:l2	Labytnangi, YNAO Gazprom
+S	RUS:li	Liski, Voronezh
+S	RUS:ln	Labytnangi, YNAO
+S	RUS:m	Moscow/Moskva
+S	RUS:m2	Magadan Rosmorport
+S	RUS:m3	Makhachkala, Dagestan
+S	RUS:m4	Mezen, Arkhangelsk
+S	RUS:m5	Murmansk MRCC
+S	RUS:ma	Magadan/Arman
+S	RUS:mg	Magadan Military Base
+S	RUS:mi	Mineralnye Vody
+S	RUS:mk	Makhachkala, Dagestan
+S	RUS:mm	Murmansk Meteo
+S	RUS:mp	Maykop
+S	RUS:mr	Moscow-Razdory
+S	RUS:mt	MTUSI University, Moscow
+S	RUS:mu	Murmansk/Monchegorsk
+S	RUS:mv	Magadan Volmet
+S	RUS:mx	Makhachkala, Dagestan
+S	RUS:mz	Mozdok, North Ossetia
+S	RUS:n	Novosibirsk / Oyash, (500 kW, 1000 kW)
+S	RUS:nc	Nalchik, Kabardino-Balkaria
+S	RUS:ne	Nevelsk, Sakhalin
+S	RUS:ni	Nizhnevartovsk
+S	RUS:nk	Nizhnekamsk
+S	RUS:nm	Naryan-Mar
+S	RUS:nn	Nizhni Novgorod sites
+S	RUS:no	Novosibirsk City
+S	RUS:np	Novosibirsk city port
+S	RUS:nr	Novorossiysk
+S	RUS:ns	Novosibirsk Shipping Canal
+S	RUS:nu	Novy Urengoy
+S	RUS:nv	Novosibirsk Volmet
+S	RUS:ny	Nadym
+S	RUS:o2	Orenburg-2
+S	RUS:oe	Okhotskoye, Sakhalin
+S	RUS:og	Orenburg-Gagarin airport
+S	RUS:ok	Oktyarbskiy, Kamchatka
+S	RUS:ol	Oleniy, Yamalo-Nenets
+S	RUS:om	Omsk
+S	RUS:or	Orenburg
+S	RUS:ox	Okhotsk Bulgin
+S	RUS:p	Petropavlovsk-Kamchatskiy (Yelizovo)
+S	RUS:p2	Petropavlovsk-Kamchatskiy Port
+S	RUS:p3	Petropavlovsk-Kamchatskiy Commercial sea port
+S	RUS:p4	Pevek, Chukotka
+S	RUS:p5	Plastun, Primorye
+S	RUS:p6	Poronaisk, Sakhalin
+S	RUS:pc	Pechora
+S	RUS:pe	Perm
+S	RUS:pk	Petropavlovsk-Kamchatskij Military Base
+S	RUS:pm	Perm airport
+S	RUS:po	Preobrazhenie, Primorye
+S	RUS:pp	Petropavlovsk-Kamchatskiy Port
+S	RUS:ps	Pskov airport
+S	RUS:pt	Sankt Peterburg Military Base
+S	RUS:pu	Puteyets, Pechora, Rep.Komi
+S	RUS:pv	Sankt Peterburg Volmet / Pulkovo
+S	RUS:py	Peleduy, Sakha
+S	RUS:rd	Reydovo, Etorofu Island, Kuril
+S	RUS:re	Revda
+S	RUS:ro	Rossosh, Voronezhskaya oblast
+S	RUS:rp	Rostov-na-Donu
+S	RUS:ru	Russkoye Ustye
+S	RUS:rv	Rostov Volmet, Rostov-na-Donu
+S	RUS:ry	Rybachi, Primorye
+S	RUS:s	Samara (Zhygulevsk)
+S	RUS:s1	Saratov airport
+S	RUS:s2	Stavropol airport
+S	RUS:s3	St Petersburg port
+S	RUS:s4	St Petersburg Shepelevo
+S	RUS:s5	Sterlegova Cape, Taymyr, Krasnoyarski krai
+S	RUS:s6	Stolbovoy Island, New Siberian Islands, Sakha
+S	RUS:s7	Svobodny, Amur
+S	RUS:sa	Samara Centre
+S	RUS:sb	Sabetta, Yamalo-Nenets
+S	RUS:sc	Seshcha (Bryansk)
+S	RUS:sd	Severodvinsk
+S	RUS:se	Sevastopol
+S	RUS:sh	Salekhard
+S	RUS:sk	Smolensk
+S	RUS:sl	Seleznevo, Sakhalin
+S	RUS:sm	Severomorsk/Arkhangelsk Military Base
+S	RUS:so	Sochi
+S	RUS:sp	St.Petersburg (Popovka/Krasnyj Bor)
+S	RUS:sr	Sevastopol Radio
+S	RUS:st	Saratov
+S	RUS:su	Surgut
+S	RUS:sv	Samara airport
+S	RUS:sy	Syktyvkar Volmet
+S	RUS:sz	Syzran
+S	RUS:t	Taldom - Severnyj, Radiotsentr 3 (near Moscow)
+S	RUS:t3	Tiksi-3, Sakha
+S	RUS:tc	Taganrog Centralny
+S	RUS:tg	Taganrog
+S	RUS:ti	Tiksi, Sakha
+S	RUS:tm	Tomsk
+S	RUS:to	Tver-Migalovo
+S	RUS:tr	Temryuk, Krasnodar
+S	RUS:ts	Tarko-Sale
+S	RUS:tu	Tulagino, Sakha
+S	RUS:tv	Tavrichanka (Vladivostok, 549, 1377)
+S	RUS:ty	Tyumen Volmet
+S	RUS:u	Ulan-Ude
+S	RUS:ub	Ust-Barguzin, Buryatia
+S	RUS:uf	Ufa
+S	RUS:ug	Uglegorsk, Sakhalin
+S	RUS:uk	Ust-Kamchatsk, Kamchatka
+S	RUS:us	Ulan-Ude/Selenginsk
+S	RUS:uu	Ulan-Ude port
+S	RUS:uy	Ustyevoye, Kamchatka
+S	RUS:v	Vladivostok Razdolnoye (Ussuriysk)
+S	RUS:va	Vanino, Khabarovski kray
+S	RUS:vg	Vologda
+S	RUS:vk	Vorkuta
+S	RUS:vl	Vladivostok Military Base
+S	RUS:vm	Vzmorye, Kaliningrad
+S	RUS:vo	Volgograd
+S	RUS:vp	Vladivostok port
+S	RUS:vr	Varandey, Nenets
+S	RUS:vv	Veselo-Voznesenka
+S	RUS:vz	Vladikavkaz Beslan, North Ossetia
+S	RUS:xe	Khabarovsk-Elban
+S	RUS:xo	Kholmsk, Sakhalin
+S	RUS:xv	Khabarovsk Volmet
+S	RUS:xx	Unknown site(s)
+S	RUS:xy	Ship position given as "99123 10456" meaning 12.3N-45.6E
+S	RUS:ya	Yakutsk/Tulagino
+S	RUS:ys	Yuzhno-Sakhalinsk (Vestochka)
+S	RUS:yv	Yekaterinburg Volmet (Koltsovo)
+S	RUS:yy	Yakutsk Volmet
+S	RUS:za	Zyryanka, Sakha
+S	RUS:zg	Zhigalovo, Irkutsk region
+S	RUS:zp	Zaporozhye, Kamchatka
+S	RUS:zy	Zhatay, Yakutsk
+S	S:b	Bjuröklubb
+S	S:d	Delsbo
+S	S:gr	Varberg-Grimeton
+S	S:gs	Gislövshammar
+S	S:h	Härnösand
+S	S:j	Julita
+S	S:k	Kvarnberget-Vallentuna
+S	S:s	Sala
+S	S:st	Stavsnäs
+S	S:t	Tingstäde
+S	S:v	Vaxholm, The Castle
+S	SDN:a	Al-Aitahab
+S	SDN:r	Reiba
+S	SEN:r	Rufisque 6WW DIRISI
+S	SEN:y	Dakar Yoff
+S	SEY:mh	Mahe
+S	SNG:j	Jurong
+S	SNG:v	Singapore Volmet
+S	SOM:b	Baydhabo
+S	SOM:g	Garoowe
+S	SOM:h	Hargeisa
+S	SOM:ma	Mogadishu Airport
+S	SRB:be	Beograd/Belgrade
+S	SRB:s	Stubline
+S	SSD:n	Narus
+S	SUI:be	Bern Radio HEB, Prangins
+S	SUI:ge	Geneva
+S	SUI:lu	Luzern (approx; Ampegon?)
+S	SUR:pm	Paramaribo
+S	THA:b	Bangkok / Prathum Thani
+S	THA:bm	Bangkok Meteo
+S	THA:bv	Bangkok Volmet
+S	THA:hy	Hat Yai
+S	THA:n	Nakhon Sawan
+S	THA:u	Udon Thani
+S	TJK:da	Dushanbe airport
+S	TJK:o	Orzu
+S	TJK:y	Yangi Yul (Dushanbe)
+S	TKM:a	Asgabat
+S	TKM:as	Ashgabat airport
+S	TKM:ds	Dasoguz/Dashoguz
+S	TKM:s	Seyda/Seidi
+S	TKM:tb	Turkmenbashi
+S	TRD:np	North Post
+S	TUN:bz	Bizerte
+S	TUN:gu	La Goulette
+S	TUN:ke	Kelibia
+S	TUN:mh	Mahdia
+S	TUN:s	Sfax
+S	TUN:sf	Sfax
+S	TUN:tb	Tabarka
+S	TUN:te	Tunis
+S	TUN:tu	Tunis
+S	TUN:zz	Zarzis
+S	TUR:a	Ankara
+S	TUR:c	Cakirlar
+S	TUR:e	Emirler
+S	TUR:is	Istanbul TAH
+S	TUR:iz	Izmir
+S	TUR:m	Mersin
+S	TWN:f	Fangliao FAN
+S	TWN:h	Huwei (Yunlin province)
+S	TWN:k	Kouhu (Yunlin province)
+S	TWN:m	Minhsiung (Chiayi province)
+S	TWN:n	Tainan/Annan (Tainan city)
+S	TWN:p	Paochung/Baujong (Yunlin province) PAO/BAJ
+S	TWN:pe	Penghu (Pescadores), Jiangmei
+S	TWN:q	Tainan-Qigu/Cigu, Mount Wufen (Central Weather Bureau)
+S	TWN:s	Danshui/Tanshui/Tamsui (Taipei province)
+S	TWN:t	Taipei (Pali)
+S	TWN:w	Taipei, Mount Wufen (Central Weather Bureau)
+S	TWN:y	Kuanyin (Han Sheng)
+S	TWN:yl	Yilin
+S	TZA:d	Daressalam
+S	TZA:z	Zanzibar/Dole
+S	UAE:aj	Al-Abjan
+S	UAE:da	Das Island
+S	UAE:mu	Musaffah, Abu Dhabi
+S	UAE:sj	Sharjah
+S	UGA:k	Kampala-Bugolobi
+S	UGA:m	Mukono
+S	UKR:be	Berdiansk
+S	UKR:c	Chernivtsi
+S	UKR:k	Kyyiv/Kiev/Brovary
+S	UKR:ke	Kiev
+S	UKR:lu	Luch
+S	UKR:m	Mykolaiv (Kopani)
+S	UKR:od	Odessa
+S	UKR:pe	Petrivka
+S	UKR:rv	Rivne
+S	UKR:x	Kharkiv (Taranivka)
+S	UKR:xx	Unknown site(s)
+S	UKR:z	Zaporizhzhya
+S	URG:lp	La Paloma
+S	URG:m	Montevideo
+S	URG:pc	Punta Carretas
+S	URG:pe	Punta del Este
+S	URG:rb	Rio Branco
+S	URG:t	Tacuarembó
+S	URG:tr	Trouville
+S	USA:a	Andrews AFB, MD
+S	USA:b	Birmingham / Vandiver, AL (WEWN)
+S	USA:ba	WBMD Baltimore, MD
+S	USA:bg	Barnegat, NJ
+S	USA:bo	Boston, MA
+S	USA:bt	Bethel, PA (WMLK)
+S	USA:c	Cypress Creek, SC (WHRI)
+S	USA:ch	Chesapeake - Pungo Airfield, VA
+S	USA:ci	WLW Cincinnati, OH
+S	USA:cu	Cutler, ME
+S	USA:da	Davidsonville, MD
+S	USA:de	KOA Denver, CO
+S	USA:ds	Destin, FL
+S	USA:dv	Dover, NC (KNC)
+S	USA:dx	Dixon, CA
+S	USA:ej	Ellijay, GA (KJM)
+S	USA:fa	Fort Collins, CO
+S	USA:fb	Fort Collins, CO
+S	USA:fc	Fort Collins, CO
+S	USA:fd	Fort Collins, CO
+S	USA:fe	Fort Collins, CO
+S	USA:ff	Fort Collins, CO
+S	USA:fg	Fort Collins, CO
+S	USA:fv	Forest, VA
+S	USA:g	Greenville, NC
+S	USA:hw	KWHW Altus, OK
+S	USA:jc	Jim Creek, WA
+S	USA:jo	Joliet, IL (WO2XPY)
+S	USA:k	Key Saddlebunch, FL
+S	USA:kc	KSCS Fort Worth, TX
+S	USA:ks	KSL Salt Lake City, UT
+S	USA:lm	Lamoure, ND
+S	USA:m	Miami / Hialeah Gardens, FL (WRMI)
+S	USA:ma	Manchester / Morrison, TN (WWRB)
+S	USA:mi	Milton, FL (WJHR)
+S	USA:mo	Mobile, AL (WLO)
+S	USA:n	Nashville, TN (WWCR)
+S	USA:nm	NMG New Orleans, LA
+S	USA:no	New Orleans, LA (WRNO)
+S	USA:np	Newport, NC (WTJC)
+S	USA:o	Okeechobee, FL (WYFR)
+S	USA:ob	San Luis Obispo, CA, 3 tx sites: San Luis Obispo
+S	USA:of	Offutt AFB, NE
+S	USA:pa	Palo Alto, CA (KFS)
+S	USA:pg	Punta Gorda, FL (KPK)
+S	USA:pr	Point Reyes / Bolinas, CA
+S	USA:q	Monticello, ME (WBCQ)
+S	USA:rh	Riverhead, Long Island, NY
+S	USA:rl	Red Lion (York), PA (WINB)
+S	USA:rs	Los Angeles / Rancho Simi, CA (KVOH)
+S	USA:rv	Rio Vista, CA (KFS/KPH)
+S	USA:sc	KEBR Sacramento, CA
+S	USA:se	Seattle, WA
+S	USA:sf	San Francisco Radio; one of: dx; HWA-m; ALS-ba; THA-hy
+S	USA:sk	Seattle, WA (KLB)
+S	USA:sm	University of Southern Mississippi, 3 tx sites: Destin FL
+S	USA:uc	University of California Davis, 6 tx sites: Bodega Bay
+S	USA:ud	University of California Davis, 5 tx sites: Bodega Bay
+S	USA:v	Vado, NM (KJES)
+S	USA:vs	Vashon Island, WA
+S	USA:wa	Washington, DC
+S	USA:wb	WBAP Fort Worth, TX
+S	USA:wc	"West Coast" Beale AFB Marysville, CA
+S	USA:wg	WGM Fort Lauderdale, FL
+S	USA:ws	KOVR West Sacramento, CA
+S	USA:wx	WHX Hillsboro, WV
+S	USA:wz	Wentzville, MO
+S	USA:xx	Unknown site
+S	UZB:a	Tashkent Airport
+S	UZB:nu	Nukus, Karakalpakstan
+S	UZB:s	Samarkand
+S	UZB:ta	Tashkent I/II
+S	VEN:t	El Tigre
+S	VEN:y	YVTO Caracas
+S	VTN:b	Buon Me Thuot, Daclac
+S	VTN:bt	Ben Thuy
+S	VTN:cm	Ca Mau
+S	VTN:co	Cua Ong
+S	VTN:cr	Cam Ranh
+S	VTN:ct	Can Tho
+S	VTN:db	Dien Bien
+S	VTN:dn	Da Nang
+S	VTN:hc	Ho Chi Minh City / Vung Tau
+S	VTN:hg	Hon Gai (Ha Long)
+S	VTN:hp	Hai Phong
+S	VTN:hu	Hue
+S	VTN:kg	Kien Giang
+S	VTN:m	Hanoi-Metri
+S	VTN:mc	Mong Cai
+S	VTN:mh	My Hao
+S	VTN:nt	Nha Trang
+S	VTN:pd	Phuoc Dinh
+S	VTN:pr	Phan Rang
+S	VTN:pt	Phan Tiet
+S	VTN:py	Phu Yen
+S	VTN:qn	Quy Nhon
+S	VTN:s	Hanoi-Sontay
+S	VTN:t	Thoi Long / Thoi Hung
+S	VTN:th	Thanh Hoa
+S	VTN:vt	Vung Tau
+S	VTN:x	Xuan Mai
+S	VTN:xx	Unknown site
+S	YEM:a	Al Hiswah/Aden
+S	YEM:s	Sanaa
+S	ZMB:m	Makeni Ranch
