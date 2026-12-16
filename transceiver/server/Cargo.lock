@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "dsp"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "criterion",
  "num-complex",
@@ -797,7 +797,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "crossbeam-channel",
  "dsp",
@@ -924,7 +924,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "ft"
-version = "0.8.2"
+version = "0.9.0"
 
 [[package]]
 name = "futures-core"
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "hl2"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "libc",
  "num-complex",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "nr"
-version = "0.8.2"
+version = "0.9.0"
 
 [[package]]
 name = "ntapi"
@@ -2423,11 +2423,11 @@ dependencies = [
 
 [[package]]
 name = "rtty"
-version = "0.8.2"
+version = "0.9.0"
 
 [[package]]
 name = "rttywasm"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "rtty",
 ]
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -2866,18 +2866,18 @@ dependencies = [
 
 [[package]]
 name = "sstv"
-version = "0.8.2"
+version = "0.9.0"
 
 [[package]]
 name = "sstvwasm"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "sstv",
 ]
 
 [[package]]
 name = "station"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "dirs",
  "engine",
@@ -3786,7 +3786,7 @@ dependencies = [
 
 [[package]]
 name = "wire"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -3801,7 +3801,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wspr"
-version = "0.8.2"
+version = "0.9.0"
 
 [[package]]
 name = "x509-parser"
