@@ -177,6 +177,31 @@ impl CtlDevs {
         self.inner.lock().devs.contains_key(id)
     }
 
+    /// The devices of a kind found.
+    pub fn ids(&self, kind: Kind) -> Vec<String> {
+        self.inner.lock().devs.iter().filter(|(_, d)| d.kind == kind).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Whether a device serves a radio: only then is it opened (so a browser on this computer can have it otherwise:
+    /// macOS gives HID devices to one program, Windows MIDI inputs too).
+    pub fn wanted(&self, id: &str) -> bool {
+        let i = self.inner.lock();
+        i.devs.contains_key(id) && i.assign.contains_key(id)
+    }
+
+    /// It was opened (with its output byte's channel, an E-Coder's) or closed: closed, whatever it keyed is let go.
+    pub fn opened(&self, id: &str, out: Option<std::sync::mpsc::Sender<u8>>) {
+        let now = self.now_ms();
+        let mut g = self.inner.lock();
+        let i = &mut *g;
+        if let Some(d) = i.devs.get_mut(id) {
+            if out.is_none() {
+                release(&i.routes, &mut d.key, now);
+            }
+            d.out = out;
+        }
+    }
+
     /// The page applying a device: of its radio's pages (signed in), the one focused last.
     fn target(i: &Inner, id: &str) -> Option<u64> {
         let mac = i.assign.get(id)?;
@@ -595,6 +620,30 @@ mod tests {
             .into_iter()
             .filter_map(|k| if let DevKey::Ptt { on, .. } = k { Some(on) } else { None })
             .collect()
+    }
+
+    #[test]
+    fn a_device_is_wanted_open_only_while_it_serves_a_radio_and_closing_it_lets_go() {
+        let hub = CtlDevs::new(None, true);
+        hub.added("ecoder:2", Kind::Ecoder, "E-Coder panel", None);
+        assert!(!hub.wanted("ecoder:2"));
+        let (page_tx, _page_rx) = mpsc::unbounded_channel();
+        hub.page(1, Some("aa"), "u", true, &page_tx);
+        hub.assign(1, "ecoder:2", true).unwrap();
+        assert!(hub.wanted("ecoder:2") && !hub.wanted("ecoder:9"));
+        assert_eq!(hub.ids(Kind::Ecoder), vec!["ecoder:2".to_string()]);
+        // Opened: the footswitch keys; closed: let go.
+        hub.keyer(1, pb::CtlKeyer { foot: 1, paddle: "iambicB".into(), wpm: 20.0, weight: 50, ..Default::default() });
+        let (ktx, mut keys) = mpsc::unbounded_channel();
+        hub.route("u", ktx);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        hub.opened("ecoder:2", Some(tx));
+        hub.input("ecoder:2", &rep(IDLE, 0, 0));
+        hub.input("ecoder:2", &rep(FOOT, 0, 0));
+        hub.opened("ecoder:2", None);
+        assert_eq!(ptts(&mut keys), vec![true, false]);
+        hub.assign(1, "ecoder:2", false).unwrap();
+        assert!(!hub.wanted("ecoder:2"));
     }
 
     #[test]

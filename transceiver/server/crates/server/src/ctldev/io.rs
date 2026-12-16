@@ -1,6 +1,7 @@
 //! Finding the server computer's controllers: every few seconds the E-Coder panels (HID: Linux hidraw, macOS IOKit,
-//! Windows) and the MIDI inputs (ALSA, CoreMIDI, WinMM) there are looked for; one new is opened, one gone is closed
-//! (what it keyed let go). Each E-Coder has a reader thread of its own: its reports in, the keyer polled between them,
+//! Windows) and the MIDI inputs (ALSA, CoreMIDI, WinMM) there are looked for and listed; one is opened only while it
+//! serves a radio, and closed when it's let go or gone (what it keyed let go): macOS gives a HID device to one program
+//! and Windows a MIDI input, so a browser on this computer can have one the server doesn't use. Each E-Coder has a reader thread of its own: its reports in, the keyer polled between them,
 //! its output byte written when the page applying it sends one. On Linux the service's user needs to read
 //! /dev/hidraw* (the installer's udev rule for 1fc9:0003) and to be in the audio group for MIDI.
 
@@ -31,6 +32,7 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
     let open: Arc<Mutex<HashSet<String>>> = Arc::default();
     let alive = Arc::new(AtomicBool::new(true));
     let mut midis: HashMap<String, midir::MidiInputConnection<()>> = HashMap::new();
+    let mut present: HashSet<String> = HashSet::new();
     let mut errors: Vec<String> = vec![];
     while !*stopping.borrow() {
         errors.clear();
@@ -50,15 +52,23 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
                                 && (d.usage_page() == 0 || d.usage_page() == ecoder::USAGE_PAGE)
                         })
                         .map(|d| {
-                            let id = match d.serial_number().filter(|s| !s.trim().is_empty()) {
+                            let id = match d.serial_number().map(str::trim).filter(|s| !s.is_empty()) {
                                 Some(s) => format!("ecoder:{s}"),
                                 None => format!("ecoder:{}", d.path().to_string_lossy()),
                             };
                             (id, d.path().to_owned())
                         })
                         .collect();
+                    let now: HashSet<&String> = found.iter().map(|(id, _)| id).collect();
+                    for id in present.iter().filter(|id| !now.contains(id) && !open.lock().contains(*id)).cloned().collect::<Vec<_>>() {
+                        present.remove(&id);
+                        hub.removed(&id);
+                    }
                     for (id, path) in found {
-                        if open.lock().contains(&id) {
+                        if present.insert(id.clone()) {
+                            hub.added(&id, Kind::Ecoder, "E-Coder panel", None);
+                        }
+                        if open.lock().contains(&id) || !hub.wanted(&id) {
                             continue;
                         }
                         match api.open_path(&path) {
@@ -67,8 +77,8 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
                                 let (hub, open, alive) = (hub.clone(), open.clone(), alive.clone());
                                 let _ = std::thread::Builder::new().name("e-coder".into()).spawn(move || {
                                     read(&hub, &id, dev, &alive);
+                                    hub.opened(&id, None);
                                     open.lock().remove(&id);
-                                    hub.removed(&id);
                                 });
                             }
                             Err(e) => errors.push(format!(
@@ -103,11 +113,12 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
 /// milliseconds for the keyer's timer and the output byte.
 fn read(hub: &CtlDevs, id: &str, dev: hidapi::HidDevice, alive: &AtomicBool) {
     let (tx, rx) = std::sync::mpsc::channel::<u8>();
-    hub.added(id, Kind::Ecoder, "E-Coder panel", Some(tx));
+    hub.opened(id, Some(tx));
+    tracing::info!("E-Coder {id}: opened (it serves a radio)");
     let mut buf = [0u8; 64];
     // (as its maker's software does at open: all off; the page applying it sets them)
     let _ = dev.write(&[0, 0]);
-    while alive.load(Ordering::Relaxed) {
+    while alive.load(Ordering::Relaxed) && hub.wanted(id) {
         match dev.read_timeout(&mut buf, 2) {
             Ok(0) => {}
             Ok(n) => hub.input(id, &buf[..n]),
@@ -140,21 +151,30 @@ fn scan_midi(hub: &Arc<CtlDevs>, open: &mut HashMap<String, midir::MidiInputConn
         })
         .collect();
     let now: HashSet<&String> = ports.iter().map(|(id, _)| id).collect();
-    for id in open.keys().filter(|id| !now.contains(id)).cloned().collect::<Vec<_>>() {
+    for id in hub.ids(Kind::Midi).into_iter().filter(|id| !now.contains(id)) {
         if let Some(c) = open.remove(&id) {
             c.close();
         }
         hub.removed(&id);
     }
+    // (let go: closed)
+    for id in open.keys().filter(|id| !hub.wanted(id)).cloned().collect::<Vec<_>>() {
+        if let Some(c) = open.remove(&id) {
+            c.close();
+            hub.opened(&id, None);
+        }
+    }
     for (id, port) in ports {
-        if open.contains_key(&id) {
+        if !hub.has(&id) {
+            hub.added(&id, Kind::Midi, id.trim_start_matches("midi:"), None);
+        }
+        if open.contains_key(&id) || !hub.wanted(&id) {
             continue;
         }
         let m = midir::MidiInput::new("hl2trx").map_err(|e| e.to_string())?;
         let (h, i) = (hub.clone(), id.clone());
         match m.connect(&port, "hl2trx-in", move |_, msg, _| h.input(&i, msg), ()) {
             Ok(c) => {
-                hub.added(&id, Kind::Midi, id.trim_start_matches("midi:"), None);
                 open.insert(id, c);
             }
             Err(e) => return Err(format!("{}: {e}", id.trim_start_matches("midi:"))),
