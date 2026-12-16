@@ -22,6 +22,7 @@ import * as vfo from '../engine/vfo';
 import * as V from '../engine/vfos';
 import * as R from '../engine/repeater';
 import * as TP from '../engine/txprofiles';
+import * as BW from '../engine/txbw';
 import { notify } from '../store';
 import * as tunectl from './tunectl';
 import { OffsetControl } from './Offset';
@@ -71,9 +72,9 @@ import { AmpAction } from '../wire/gen/control_pb';
 import { AmpState, DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
-  [TxProfile.PROFILE_FULL, 'Full', 'Wide and natural: 50 Hz – 4 kHz with its bottom end, light processing'],
-  [TxProfile.PROFILE_ESSB, 'ESSB', 'Full and phat: eSSB 50 Hz – 4 kHz, the broadcast rack’s sound (smile EQ, bass enhancer, exciter, de-esser, heavy clean compression)'],
-  [TxProfile.PROFILE_RAGCHEW, 'Rag-chew', 'The everyday sound: the standard 2.9 kHz channel (100 Hz – 2.9 kHz), natural with moderate compression'],
+  [TxProfile.PROFILE_FULL, 'Full', 'Wide and even, a broadcast voice: 50 Hz – 4 kHz, the boom taken down and the presence up, light processing'],
+  [TxProfile.PROFILE_ESSB, 'ESSB', 'Full and phat: eSSB 50 Hz – 4 kHz, Full’s balance with the bottom end up and air on top, the broadcast rack (bass enhancer, exciter, de-esser, heavy clean compression)'],
+  [TxProfile.PROFILE_RAGCHEW, 'Rag-chew', 'The everyday sound: the standard 2.9 kHz channel (100 Hz – 2.9 kHz) with Full’s balance and moderate compression'],
   [TxProfile.PROFILE_DX, 'DX', 'Narrower and denser: more talk power, less bottom end (300 Hz – 2.7 kHz)'],
   [TxProfile.PROFILE_CONTEST, 'Contest', 'The most talk power: 350 Hz – 2.5 kHz, hard compression and deep clipping, for pile-ups'],
   [TxProfile.PROFILE_DATA, 'Data', 'Flat: every audio process off but the ALC'],
@@ -1711,6 +1712,13 @@ function TransmitPanelInner() {
     setProfile(TxProfile.PROFILE_CUSTOM);
     setNamed(n.name);
   };
+  // The common bandwidths: the passband (FM: and its deviation) set without leaving the profile.
+  const bws = BW.presets(mode);
+  const bwNow = BW.current(mode, settings?.lowHz ?? 0, settings?.highHz ?? 0, audio?.fmDeviationHz ?? 0);
+  const setBw = (b: BW.Bw) => {
+    const amfm = mode === TxModeKind.TX_AM || mode === TxModeKind.TX_FM;
+    send({ ...(amfm ? {} : { lowHz: b.lo }), highHz: b.hi, ...(b.dev ? { audio: { eq: [], fmDeviationHz: b.dev } as never } : {}) });
+  };
   const profilePart = (
     <>
       <div className="seg" role="group" aria-label="TX profile">
@@ -1728,6 +1736,20 @@ function TransmitPanelInner() {
           Custom
         </button>
       </div>
+      {bws.length > 0 && (
+        <div className="seg txbw" role="group" aria-label="TX bandwidth">
+          {bws.map((b) => (
+            <button
+              key={b.label}
+              className={bwNow === b ? 'on' : ''}
+              title={`${b.title}. The profile stays as it is; its button again gives its own passband.`}
+              onClick={() => setBw(b)}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+      )}
       {profiles.list.length > 0 && (
         <select
           className={named !== null ? 'on' : ''}
@@ -2288,8 +2310,7 @@ function TransmitPanelInner() {
               pre={{ hp: audio.prefilterHpHz ?? 0, hpo: audio.prefilterHpOrder ?? 4, lp: audio.prefilterLpHz ?? 0, lpo: audio.prefilterLpOrder ?? 4 }}
               sources={txSources}
               onPass={(lowHz, highHz) => {
-                setProfile(TxProfile.PROFILE_CUSTOM);
-                setNamed(null);
+                // (the passband, as the panel's bandwidths: the profile stays; its button again for its own)
                 send({ lowHz, highHz });
               }}
               onPre={(p) => sendAudio({ prefilterHpHz: p.hp, prefilterHpOrder: p.hpo, prefilterLpHz: p.lp, prefilterLpOrder: p.lpo })}
