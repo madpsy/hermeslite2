@@ -16,8 +16,9 @@ export interface Bw {
 
 const SSB: Bw[] = [
   { label: '1.8k', lo: 300, hi: 2_100, title: '300 Hz – 2.1 kHz: the narrowest still easy to read, for weak-signal DX and a crowded band' },
-  { label: '2.4k', lo: 300, hi: 2_700, title: '300 Hz – 2.7 kHz: DX, talk power in a narrow channel' },
-  { label: '2.8k', lo: 100, hi: 2_900, title: '100 Hz – 2.9 kHz: the standard SSB channel' },
+  { label: '2.1k', lo: 350, hi: 2_500, title: '350 Hz – 2.5 kHz: the most talk power, for pile-ups (as Contest comes)' },
+  { label: '2.4k', lo: 300, hi: 2_700, title: '300 Hz – 2.7 kHz: DX, talk power in a narrow channel (as DX comes)' },
+  { label: '2.8k', lo: 100, hi: 2_900, title: '100 Hz – 2.9 kHz: the standard SSB channel (as Rag-chew comes)' },
   { label: '3.0k', lo: 100, hi: 3_100, title: '100 Hz – 3.1 kHz: a little more presence' },
   { label: '3.5k', lo: 50, hi: 3_550, title: '50 Hz – 3.55 kHz: eSSB, narrow' },
   { label: '4.0k', lo: 50, hi: 4_000, title: '50 Hz – 4 kHz: eSSB (as Full and ESSB come)' },
