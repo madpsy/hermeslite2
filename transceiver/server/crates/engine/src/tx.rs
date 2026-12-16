@@ -3665,12 +3665,13 @@ impl Pep {
 
 }
 
-/// Which readings the SWR protection judges by: those at the over's own level, within 6 dB of its recent peak (a
+/// Which readings the SWR protection judges by: those at the envelope's crest, within 1 dB of the recent peak (a
 /// peak that halves every 2 s). The two detectors are read apart and the reflected one lags: on a keyed envelope's
 /// edges (each CW element's, a voice's syllables) a pair reads as a mismatch it isn't, a 1.4:1 match as 13:1 on
-/// the HL2 at 3.8 W. A real mismatch reads at the level too, so it trips as ever; one read only at a level far
-/// under the peak waits for the peak to come down to it (2 s per 3 dB), the gateware's reflected-power trip acting
-/// all the while.
+/// the HL2 at 3.8 W; and a voice's syllables are all edge: judged down to 6 dB under the peak, a 1.55:1 match read
+/// 2.4:1 and the back-off took 4 dB off every over. A real mismatch reads at the crest too, so it trips as ever;
+/// one read only at a level under the peak waits for the peak to come down to it (about 0.7 s a dB), the
+/// gateware's reflected-power trip acting all the while.
 #[derive(Default)]
 struct SwrGate {
     peak_w: f32,
@@ -3683,7 +3684,7 @@ impl SwrGate {
         let dt = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.at = Some(now);
         self.peak_w = (self.peak_w * 0.5f32.powf(dt / 2.0)).max(w);
-        if w < self.peak_w * 0.25 {
+        if w < self.peak_w * 0.8 {
             return None;
         }
         power::swr(fwd, rev)
@@ -4052,6 +4053,30 @@ impl OverRecord {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_voices_syllables_dont_read_as_a_mismatch() {
+        use super::*;
+        use hl2::power::raw_for_watts;
+        // A 1.55:1 match (4.1 W out, 0.19 W back), speech: syllables of 120–250 ms, raised-cosine envelopes of
+        // different heights, read every 10 ms; the reflected detector lags with a 60 ms time constant.
+        let gamma2 = 0.19 / 4.1;
+        let mut g = SwrGate::default();
+        let t0 = Instant::now();
+        let (mut t, mut rev_read, mut worst) = (0u64, 0f32, 0f32);
+        for (k, (len, top)) in [(12, 4.1), (25, 3.0), (18, 4.0), (15, 2.2), (22, 3.6), (12, 4.1), (20, 1.5), (16, 3.9)].iter().cycle().take(40).enumerate() {
+            for i in 0..len + 6 {
+                let env = if i < *len { (std::f32::consts::PI * i as f32 / *len as f32).sin().powi(2) * top } else { 0.0 };
+                rev_read += (env * gamma2 - rev_read) * 0.15;
+                if let Some(s) = g.judge(t0 + Duration::from_millis(t * 10), raw_for_watts(env), raw_for_watts(rev_read)) {
+                    worst = worst.max(s);
+                }
+                t += 1;
+            }
+            let _ = k;
+        }
+        assert!(worst < 1.9, "worst {worst}: under the 2:1 back-off");
+    }
+
     #[test]
     fn a_keyed_envelopes_edges_dont_read_as_a_mismatch_a_real_one_does() {
         use super::*;

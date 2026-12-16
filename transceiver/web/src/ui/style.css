@@ -217,6 +217,9 @@ body {
 .seg button + button { border-left: 1px solid var(--line-2); }
 .seg button.on { background: var(--bg-3); color: var(--text-1); box-shadow: inset 0 -2px 0 var(--accent); }
 .seg button:disabled { color: var(--text-3); cursor: default; }
+/* The TX bandwidths: wrap to the panel's width (a button's own left border marks it on the next line) */
+.seg.txbw { flex-wrap: wrap; max-width: 100%; min-width: 0; flex: 0 1 auto; }
+.seg.txbw button { border-left: 1px solid var(--line-2); margin-left: -1px; }
 .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .gain input[type='range'] { width: 120px; accent-color: var(--text-2); }
 .gain-v { min-width: 6ch; text-align: right; }
