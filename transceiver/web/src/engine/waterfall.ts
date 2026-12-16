@@ -304,7 +304,8 @@ export class Waterfall {
     }
     const part = W3.wfSplit(surface?.view ?? '2d', size.h);
     const surfPx = Math.min(h, Math.round(part.surf * dpr));
-    const heatPx = h - surfPx;
+    // (the frequency scale between them, or at the 3D view's foot: drawn over, on the overlay)
+    const heatPx = part.heat > 0 ? Math.max(0, h - Math.min(h, Math.round((part.surf + part.ruler) * dpr))) : 0;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lines);
     gl.activeTexture(gl.TEXTURE1);

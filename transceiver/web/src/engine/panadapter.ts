@@ -1083,22 +1083,35 @@ export class Panadapter {
     if (!c) return;
     const ctx = (this.ov ??= c.getContext('2d')!);
     const [, all] = this.fit(c, ctx);
-    const { surf, heat: h } = W3.wfSplit(this.wfView, all);
+    const { surf, ruler, heat: h } = W3.wfSplit(this.wfView, all);
     if (surf > 0) this.surfaceMarks(ctx, f0, hzpp, w, surf);
     this.ftPlaced = [];
-    if (h <= 0) return;
-    ctx.save();
-    if (surf > 0) {
-      ctx.fillStyle = css('--line-1');
-      ctx.fillRect(0, surf, w, 1);
+    if (ruler > 0) {
+      // The frequency scale where the surface's front edge (as wide as the scale) meets the heat map, or at its foot.
+      ctx.save();
       ctx.translate(0, surf);
+      ctx.fillStyle = css('--bg-1');
+      ctx.fillRect(0, 0, w, ruler);
+      ctx.strokeStyle = this.colors.grid;
+      ctx.beginPath();
+      ctx.moveTo(0, 0.5);
+      ctx.lineTo(w, 0.5);
+      ctx.stroke();
+      this.scaleTicks(ctx, f0, hzpp, w);
+      ctx.restore();
+    }
+    if (h <= 0) return;
+    const top = surf + ruler;
+    ctx.save();
+    if (top > 0) {
+      ctx.translate(0, top);
       ctx.beginPath();
       ctx.rect(0, 0, w, h);
       ctx.clip();
     }
     this.drawHeatMarks(ctx, f0, hzpp, w, h);
     ctx.restore();
-    if (surf > 0) for (const p of this.ftPlaced) p.y += surf;
+    if (top > 0) for (const p of this.ftPlaced) p.y += top;
   }
 
   private drawHeatMarks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, h: number): void {
@@ -1335,9 +1348,9 @@ export class Panadapter {
     ctx.textBaseline = 'alphabetic';
   }
 
-  private drawScale(f0: number, hzpp: number, w: number): void {
-    const ctx = this.scale;
-    const [, h] = this.fit(this.scaleCanvas, ctx);
+  /** The scale's ticks and frequencies across `w`, down from the top (the pane's scale, and the one on the 3D waterfall);
+   * its first and last frequency. */
+  private scaleTicks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number): { first: number; last: number } {
     const step = niceStep(hzpp * 90);
     const minor = step / (String(step).startsWith('2') ? 4 : 5);
     const first = f0 - hzpp / 2;
@@ -1356,6 +1369,15 @@ export class Panadapter {
       ctx.stroke();
       if (major) ctx.fillText(formatHz(f + this.offsetAt(f), step), x, 8);
     }
+    ctx.textBaseline = 'alphabetic';
+    return { first, last };
+  }
+
+  private drawScale(f0: number, hzpp: number, w: number): void {
+    const ctx = this.scale;
+    const [, h] = this.fit(this.scaleCanvas, ctx);
+    const { first, last } = this.scaleTicks(ctx, f0, hzpp, w);
+    ctx.strokeStyle = this.colors.grid;
     ctx.beginPath();
     ctx.moveTo(0, h - 0.5);
     ctx.lineTo(w, h - 0.5);

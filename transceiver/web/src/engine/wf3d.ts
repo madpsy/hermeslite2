@@ -116,14 +116,18 @@ export function linesWithin(ageAt: (age: number) => number, count: number, spanS
   return n;
 }
 
-/** Where each view is in a waterfall `h` high: the surface at the top (`surf` high), the heat map below it from there. */
-export function wfSplit(view: WfView, h: number): { surf: number; heat: number } {
-  if (view === '3d') return { surf: h, heat: 0 };
-  if (view === 'both') {
-    const surf = Math.round(h * BOTH_SPLIT);
-    return { surf, heat: h - surf };
-  }
-  return { surf: 0, heat: h };
+/** The frequency scale's height (CSS px) where the 3D view meets the heat map (2D+3D) or the waterfall's foot (3D): the
+ * pane's own scale's (.pan-scale), so the surface's front edge, as wide as the scale, reads against it. */
+export const RULER_PX = 22;
+
+/** Where each view is in a waterfall `h` high: the surface at the top (`surf` high), then a frequency scale (`ruler`
+ * high: in 3D at the foot, in 2D+3D between the two), the heat map below it from there. */
+export function wfSplit(view: WfView, h: number): { surf: number; ruler: number; heat: number } {
+  if (view === '2d') return { surf: 0, ruler: 0, heat: h };
+  const ruler = Math.max(0, Math.min(RULER_PX, h));
+  if (view === '3d') return { surf: h - ruler, ruler, heat: 0 };
+  const surf = Math.round((h - ruler) * BOTH_SPLIT);
+  return { surf, ruler, heat: h - ruler - surf };
 }
 
 /** The frequency (0..1 across) under a point of a waterfall w x h: on the surface through its perspective, on the heat

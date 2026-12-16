@@ -125,38 +125,47 @@ describe('the 3D waterfall: lines and depth', () => {
 
 describe('the 3D waterfall: where it is and what a click tunes', () => {
   it('splits the waterfall by view', () => {
-    expect(W3.wfSplit('2d', 400)).toEqual({ surf: 0, heat: 400 });
-    expect(W3.wfSplit('3d', 400)).toEqual({ surf: 400, heat: 0 });
-    expect(W3.wfSplit('both', 400)).toEqual({ surf: 180, heat: 220 });
+    expect(W3.wfSplit('2d', 400)).toEqual({ surf: 0, ruler: 0, heat: 400 });
+    // 3D: the scale at the foot, under the surface's front edge.
+    expect(W3.wfSplit('3d', 400)).toEqual({ surf: 378, ruler: 22, heat: 0 });
+    // 2D+3D: the scale between them.
+    expect(W3.wfSplit('both', 400)).toEqual({ surf: 170, ruler: 22, heat: 208 });
     const b = W3.wfSplit('both', 333);
-    expect(b.surf + b.heat).toBe(333);
+    expect(b.surf + b.ruler + b.heat).toBe(333);
+    // Too short for a scale: what there is.
+    expect(W3.wfSplit('3d', 10)).toEqual({ surf: 0, ruler: 10, heat: 0 });
   });
 
   it('reads the heat map straight down', () => {
     expect(W3.unitAt(300, 50, 1200, 400, '2d')).toBe(0.25);
     expect(W3.unitAt(300, 399, 1200, 400, '2d')).toBe(0.25);
     expect(W3.unitAt(300, 300, 1200, 400, 'both')).toBe(0.25); // below the seam: the heat map
+    expect(W3.unitAt(300, 180, 1200, 400, 'both')).toBe(0.25); // on the scale between them
+    expect(W3.unitAt(300, 390, 1200, 400, '3d')).toBe(0.25); // on the scale at the 3D view's foot
     expect(W3.unitAt(300, 50, 0, 400, '2d')).toBeNull();
   });
 
   it('reads the surface through its perspective: a signal tunes where it is, near or far', () => {
     const w = 1200;
     const h = 400;
-    // A signal at a quarter of the way across, drawn at its depths: a click on its foot there is its frequency.
+    // A signal at a quarter of the way across, drawn at its depths: a click on its foot there is its frequency (on the
+    // surface, above the scale at the foot).
+    const s3 = W3.wfSplit('3d', h).surf;
     for (const d of [0, 0.3, 0.6, 1]) {
       const p = W3.project(0.25, d);
-      expect(W3.unitAt(p.x * w, p.y * h, w, h, '3d')).toBeCloseTo(0.25, 9);
+      expect(W3.unitAt(p.x * w, p.y * s3, w, h, '3d')).toBeCloseTo(0.25, 9);
     }
     // The same on the surface above the heat map in 2D+3D (its own height).
     const s = W3.wfSplit('both', h).surf;
     const p = W3.project(0.8, 0.5);
     expect(W3.unitAt(p.x * w, p.y * s, w, h, 'both')).toBeCloseTo(0.8, 9);
     // At the back, the edge of the screen is beside the trapezoid: nothing.
-    expect(W3.unitAt(5, (1 - W3.DEPTH_SPAN) * h, w, h, '3d')).toBeNull();
-    expect(W3.unitAt(w - 5, (1 - W3.DEPTH_SPAN) * h, w, h, '3d')).toBeNull();
+    expect(W3.unitAt(5, (1 - W3.DEPTH_SPAN) * s3, w, h, '3d')).toBeNull();
+    expect(W3.unitAt(w - 5, (1 - W3.DEPTH_SPAN) * s3, w, h, '3d')).toBeNull();
     // Above the back line: the back.
     expect(W3.unitAt(w / 2, 2, w, h, '3d')).toBeCloseTo(0.5, 9);
-    // At the front, straight down as on the heat map.
-    expect(W3.unitAt(300, h, w, h, '3d')).toBeCloseTo(0.25, 9);
+    // At the front, and on the scale under it, straight down as on the heat map.
+    expect(W3.unitAt(300, s3, w, h, '3d')).toBeCloseTo(0.25, 9);
+    expect(W3.unitAt(300, h - 1, w, h, '3d')).toBeCloseTo(0.25, 9);
   });
 });
