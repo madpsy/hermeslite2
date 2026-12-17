@@ -267,3 +267,13 @@ export function placeSelection(panes: [number, number, boolean][], focus: number
   if (other) return { focus: other[0], take: false };
   return { focus, take: true };
 }
+
+/** A pane's view request tag: its key, and which of its requests it is (each new view of a pane a new one), so a view
+ * asked for before (before the radio was taken, an UberSDR receiver's) is told from the one the pane has now. */
+export function viewRef(key: number, gen: number): bigint {
+  return BigInt(key) | (BigInt(gen) << 32n);
+}
+
+export function fromViewRef(ref: bigint): { key: number; gen: number } {
+  return { key: Number(ref & 0xffff_ffffn), gen: Number(ref >> 32n) };
+}

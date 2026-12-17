@@ -207,3 +207,13 @@ describe('pane sources', () => {
     expect(panes.placeSelection([[1, 0, true]], 1, 12)).toEqual({ focus: 1, take: true });
   });
 });
+
+describe('view request tags', () => {
+  it('carry the pane and which request it was', () => {
+    expect(panes.fromViewRef(panes.viewRef(3, 7))).toEqual({ key: 3, gen: 7 });
+    expect(panes.fromViewRef(panes.viewRef(0, 1))).toEqual({ key: 0, gen: 1 });
+    // (a plain key, as the band graph's own view sends: request 0)
+    expect(panes.fromViewRef(BigInt(0xffff_fff0))).toEqual({ key: 0xffff_fff0, gen: 0 });
+    expect(panes.viewRef(2, 1)).not.toBe(panes.viewRef(2, 2));
+  });
+});

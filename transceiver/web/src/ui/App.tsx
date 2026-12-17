@@ -128,6 +128,8 @@ interface PaneRt {
   views: ViewState | null;
   /** The UberSDR receiver whose instance's spectrum the view draws (0: the radio's). */
   src: number;
+  /** Its view requests so far (panes.viewRef): a view of an earlier one, when it speaks, is deleted. */
+  gen: number;
 }
 
 /** What the panes need from the app: set up in the app's effect, used by each pane as it comes and goes. */
@@ -302,7 +304,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     };
     const c = ctlRef.current;
     if (c) {
-      c.panes.set(spec.key, { pan, viewId: null, timer: null, paused: false, views: null, src: 0 });
+      c.panes.set(spec.key, { pan, viewId: null, timer: null, paused: false, views: null, src: 0, gen: 0 });
       c.syncMarks(pan);
       c.createView(spec.key);
     } else early.set(spec.key, pan);
@@ -919,12 +921,13 @@ export function App() {
       const paused = matchMedia(PHONE).matches && st.layout.focus !== key;
       rt.paused = paused;
       rt.src = src;
+      rt.gen += 1;
       publishSources();
       syncMarks(rt.pan);
       sock.send({
         case: 'viewCreate',
         value: {
-          clientRef: BigInt(key),
+          clientRef: panes.viewRef(key, rt.gen),
           params: {
             centerHz: rt.pan.geom.center,
             spanHz: rt.pan.geom.span,
@@ -1074,7 +1077,13 @@ export function App() {
             set({ bound: msg.value.radioId, pickerOpen: false, error: null, taken: null });
             const r = useStore.getState().radios.find((x) => x.radioId === msg.value.radioId);
             if (r) P.put('lastRadio', macKey(r.mac));
+            // The views asked for before (none of the radio's: an UberSDR receiver's, or nothing) let go of: one kept
+            // would go on drawing, and holding its instance's spectrum, and take the pane back when it next spoke.
             for (const [key, rt] of paneRts) {
+              if (rt.viewId !== null) {
+                sock.send({ case: 'viewDelete', value: { viewId: rt.viewId } } as never);
+                wide.gone(rt.viewId);
+              }
               rt.pan.clear();
               rt.viewId = null;
               createView(key);
@@ -1230,12 +1239,17 @@ export function App() {
             break;
           }
           case 'viewState': {
-            const key = Number(msg.value.clientRef);
+            const { key, gen } = panes.fromViewRef(msg.value.clientRef);
             if (key === wide.WIDE_REF) {
               wide.onView(msg.value.viewId);
               break;
             }
             const rt = paneRts.get(key);
+            // (one the pane asked for before this one, still on its way when the radio was taken: not the pane's)
+            if (rt && gen !== rt.gen) {
+              if (msg.value.viewId !== rt.viewId) sock.send({ case: 'viewDelete', value: { viewId: msg.value.viewId } } as never);
+              break;
+            }
             if (!rt) {
               // A pane closed before its view arrived: the view goes too.
               sock.send({ case: 'viewDelete', value: { viewId: msg.value.viewId } } as never);
@@ -1435,7 +1449,7 @@ export function App() {
     set({ rxAudio: audio });
     audio.watch = useStore.getState().selectedRx;
     for (const [key, pan] of early) {
-      paneRts.set(key, { pan, viewId: null, timer: null, paused: false, views: null, src: 0 });
+      paneRts.set(key, { pan, viewId: null, timer: null, paused: false, views: null, src: 0, gen: 0 });
       pan.onClick = (hz) => click(key, hz);
       pan.onGrab = (g, hz) => grabbed(g, hz);
       wireNotches(pan);
