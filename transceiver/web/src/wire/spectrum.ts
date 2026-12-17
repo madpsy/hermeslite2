@@ -14,6 +14,8 @@ export enum Source {
   SnapshotFallback = 3,
   TxMonitor = 4,
   Loopback = 5,
+  /** An UberSDR instance's spectrum. */
+  Ubersdr = 6,
 }
 
 export interface LineHeader {

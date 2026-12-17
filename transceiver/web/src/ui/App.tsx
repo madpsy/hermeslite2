@@ -27,6 +27,8 @@ import { PropagationDialog, PropagationPanel } from './Propagation';
 import { DxpedDialog, DxpedPanel } from './Dxpeditions';
 import { NetBanner, NetsDialog } from './Nets';
 import { RotatorDialog } from './Rotator';
+import { UbersdrDialog } from './Ubersdr';
+import * as uberctl from './uberctl';
 import { So2rDialog } from './So2r';
 import { NotifyDialog } from './Notifications';
 import * as notifyctl from './notifyctl';
@@ -121,6 +123,8 @@ interface PaneRt {
   timer: number | null;
   paused: boolean;
   views: ViewState | null;
+  /** The UberSDR receiver whose instance's spectrum the view draws (0: the radio's). */
+  src: number;
 }
 
 /** What the panes need from the app: set up in the app's effect, used by each pane as it comes and goes. */
@@ -291,7 +295,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     };
     const c = ctlRef.current;
     if (c) {
-      c.panes.set(spec.key, { pan, viewId: null, timer: null, paused: false, views: null });
+      c.panes.set(spec.key, { pan, viewId: null, timer: null, paused: false, views: null, src: 0 });
       c.syncMarks(pan);
       c.createView(spec.key);
     } else early.set(spec.key, pan);
@@ -343,6 +347,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     if (pan.peak.mode !== display.peak) pan.peak.clear();
     pan.peak.mode = display.peak;
     pan.timeMarks = display.times;
+    if (pan.smooth !== display.smooth) pan.smooth = display.smooth;
     pan.wfView = display.show === 'spectrum' ? '2d' : display.wfView;
     pan.depthS = display.wfDepth;
     pan.height = display.wfHeight;
@@ -517,6 +522,14 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
                 <button className={`btn ${display.times ? 'on' : ''}`} aria-pressed={display.times} title="Local time marks down the waterfall's right edge" onClick={() => setDisplay({ times: !display.times })}>
                   Time marks
                 </button>
+                <button
+                  className={`btn ${display.smooth ? 'on' : ''}`}
+                  aria-pressed={display.smooth}
+                  title="Smooth: each line slides into the waterfall, and the spectrum eases to it, over the time to the next (off: each line at once, less drawing)"
+                  onClick={() => setDisplay({ smooth: !display.smooth })}
+                >
+                  Smooth
+                </button>
               </div>
             </fieldset>
           )}
@@ -680,11 +693,21 @@ export function App() {
       wide.onBound(false);
       skimmer().setRadio(null);
       const st = useStore.getState();
-      for (const id of Object.keys(st.receivers)) audio.remove(Number(id));
-      set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers: {}, streams: {}, selectedRx: null });
+      for (const rt of paneRts.values()) rt.src = 0;
+      // (receivers on UberSDR instances need no radio: they stay while the connection does)
+      const stays = (id: number) => st.connected && !!st.receivers[id]?.ubersdr;
+      const gone = Object.keys(st.receivers).map(Number).filter((id) => !stays(id));
+      for (const id of gone) audio.remove(id);
+      const receivers = Object.fromEntries(Object.entries(st.receivers).filter(([id]) => stays(Number(id))));
+      const streams = Object.fromEntries(Object.entries(st.streams).filter(([id]) => stays(Number(id))));
+      const left = Object.keys(receivers).map(Number);
+      const selectedRx = st.selectedRx !== null && stays(st.selectedRx) ? st.selectedRx : (left[0] ?? null);
+      set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers, streams, selectedRx });
       // (after the receivers: the station kept for the radio keeps its decoders, to come back with them)
-      for (const id of Object.keys(st.decoders)) decwin.gone(Number(id));
-      for (const id of Object.keys(st.transcribe)) sttwin.gone(Number(id));
+      for (const id of Object.keys(st.decoders).map(Number)) if (!stays(id)) decwin.gone(id);
+      for (const id of Object.keys(st.transcribe).map(Number)) if (!stays(id)) sttwin.gone(id);
+      // (the server's views went with the radio: the UberSDR receiver's, again)
+      syncSources();
     };
     // A receiver tuned from anywhere but the pane itself (the readout, keys, the wheel's steps, CAT, a memory): the
     // panes that were showing it keep it in view (the overview too), but not one that is another receiver's as well,
@@ -801,22 +824,60 @@ export function App() {
       if (s.spotCfg.sig !== p.spotCfg.sig || s.bandPlan !== p.bandPlan || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers) sendMarks();
       if (s.spotCfg.sig.smart && !p.spotCfg.sig.smart) spotsctl.smartOn();
     });
+    // What a pane draws: the focused one (and with no radio, the overview too), the selected receiver's UberSDR
+    // instance when it's on one, each a spectrum of its own there; the rest (and all, with a radio's receiver
+    // selected), the radio.
+    const srcOf = (key: number) => {
+      const st = useStore.getState();
+      const sel = st.selectedRx;
+      if (sel === null || !st.receivers[sel]?.ubersdr) return 0;
+      return key === st.layout.focus || (key === OVERVIEW && st.bound === null) ? sel : 0;
+    };
     const createView = (key: number) => {
       const rt = paneRts.get(key);
       // (a pane up: the selected receiver may now be checked against them all)
       keepShown();
-      if (!rt || rt.viewId !== null || useStore.getState().bound === null) return;
+      const src = srcOf(key);
+      if (!rt || rt.viewId !== null || (useStore.getState().bound === null && !src)) return;
       const st = useStore.getState();
       const paused = matchMedia(PHONE).matches && st.layout.focus !== key;
       rt.paused = paused;
+      rt.src = src;
       sock.send({
         case: 'viewCreate',
         value: {
           clientRef: BigInt(key),
-          params: { centerHz: rt.pan.geom.center, spanHz: rt.pan.geom.span, widthPx: rt.pan.width, lineRate: st.lineRate, thresholdCdb: 200, paused, marks: marksNow() },
+          params: {
+            centerHz: rt.pan.geom.center,
+            spanHz: rt.pan.geom.span,
+            widthPx: rt.pan.width,
+            lineRate: st.lineRate,
+            thresholdCdb: 200,
+            paused,
+            marks: marksNow(),
+            ubersdrReceiverId: src,
+          },
         },
       } as never);
     };
+    // A pane's source changed (another receiver selected, the focus moved, one removed): its view told, the pane
+    // started afresh (none yet and an UberSDR receiver to draw, made).
+    const syncSources = () => {
+      for (const [key, rt] of paneRts) {
+        const src = srcOf(key);
+        if (rt.viewId === null) {
+          if (src) createView(key);
+          continue;
+        }
+        if (src === rt.src) continue;
+        rt.src = src;
+        rt.pan.clear();
+        sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { ubersdrReceiverId: src } } } as never);
+      }
+    };
+    const offSources = useStore.subscribe((s, p) => {
+      if (s.selectedRx !== p.selectedRx || s.receivers !== p.receivers || s.layout.focus !== p.layout.focus) syncSources();
+    });
     const createRx = (hz: number) => {
       const mode = defaultMode(hz);
       const [lowHz, highHz] = passbandFor(mode, defaultWidth(mode));
@@ -843,9 +904,11 @@ export function App() {
       const list = Object.values(st.receivers).map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
       // In a receiver's own window, always its receiver (made the active one, and tuned, by the one click), wherever
       // its view is; elsewhere the active receiver if it's in the pane, else the nearest one there.
-      const own = popouts.receiverOf(key);
+      // A pane drawing an UberSDR receiver's spectrum: that receiver, as its own window's; no radio, the active one
+      // (none can be made).
+      const own = popouts.receiverOf(key) ?? (rt.src || null);
       const mine = own !== null && st.receivers[own] ? own : null;
-      const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz);
+      const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz) ?? (st.bound === null ? st.selectedRx : null);
       const r = id !== null ? st.receivers[id] : undefined;
       // To the nearest step of the receiver's mode (a new one's: the mode it will have).
       const m = r?.params?.mode ?? defaultMode(hz);
@@ -920,6 +983,8 @@ export function App() {
             // (decoded cycles the server hasn't taken: again)
             reporting.connected();
             autoTake = true;
+            // (the receivers on UberSDR instances there were, back)
+            uberctl.restore();
             break;
           case 'radioBound': {
             set({ bound: msg.value.radioId, pickerOpen: false, error: null, taken: null });
@@ -935,7 +1000,8 @@ export function App() {
             // The station this browser had on this radio, as it was (the server drops a page's receivers when it
             // goes); none kept: one receiver on 20 m, in USB.
             const s2 = useStore.getState();
-            if (Object.keys(s2.receivers).length === 0) {
+            // (receivers on UberSDR instances aren't the radio's: its own come back beside them)
+            if (Object.values(s2.receivers).every((x) => x.ubersdr)) {
               const kept = r ? station.load(localStorage, macKey(r.mac)) : null;
               if (kept) {
                 restoring.clear();
@@ -985,7 +1051,7 @@ export function App() {
               );
             }
             const receivers = { ...st.receivers, [msg.value.receiverId]: msg.value };
-            const sel = fresh && selectNew ? msg.value.receiverId : (st.selectedRx ?? msg.value.receiverId);
+            const sel = fresh && (selectNew || msg.value.clientRef === uberctl.NEW_REF) ? msg.value.receiverId : (st.selectedRx ?? msg.value.receiverId);
             if (fresh) selectNew = false;
             set({ receivers, selectedRx: sel });
             // Made for split (clientRef 3): the transmitter goes on it; muted, so what's heard doesn't change.
@@ -1210,16 +1276,28 @@ export function App() {
             for (const rt of paneRts.values()) syncMarks(rt.pan);
             break;
           case 'ack':
+            if (uberctl.reply(m.reqId, msg)) break;
             reporting.acked(m.reqId);
+            break;
+          case 'ubersdrInstances':
+            set({ ubersdrInstances: msg.value.instances });
+            break;
+          case 'ubersdrFound':
+            set({ ubersdrFound: msg.value });
+            break;
+          case 'ubersdrProbed':
+          case 'ubersdrSaved':
+            uberctl.reply(m.reqId, msg);
             break;
           case 'skimState':
             skimmer().onState(msg.value);
             break;
           case 'error':
-            // (what the skimmer asked for and can't have: said in its panel)
+            // (what the skimmer asked for and can't have: said in its panel; an UberSDR request's: where it was asked)
             if (skimmer().onError(m.reqId, msg.value.message)) break;
+            if (uberctl.reply(m.reqId, msg)) break;
             set({ error: msg.value.message });
-            if (useStore.getState().bound !== null) notify(msg.value.message);
+            if (useStore.getState().bound !== null || Object.values(useStore.getState().receivers).some((x) => x.ubersdr)) notify(msg.value.message);
             break;
           case 'hostAudioState': {
             const h = msg.value;
@@ -1245,7 +1323,13 @@ export function App() {
         // The RBW from the source: the snapshot FFT, or a DDC's (both Blackman-Harris, ~2 bins); a zoomed-in view's
         // finer one (its level depends on the zoom) as the view's state says.
         const rbw =
-          h.source === Source.DdcNarrow ? rt.views?.rbwHz || (768e3 / 16384) * 2 : h.source === Source.Ddc ? (768e3 / 16384) * 2 : 4687.5 * 2;
+          h.source === Source.Ubersdr
+            ? rt.views?.rbwHz || 1000
+            : h.source === Source.DdcNarrow
+              ? rt.views?.rbwHz || (768e3 / 16384) * 2
+              : h.source === Source.Ddc
+                ? (768e3 / 16384) * 2
+                : 4687.5 * 2;
         rt.pan.pushLine(db.slice(), d.firstPxHz, d.hzPerPx, rbw);
       },
     });
@@ -1262,7 +1346,7 @@ export function App() {
     set({ rxAudio: audio });
     audio.watch = useStore.getState().selectedRx;
     for (const [key, pan] of early) {
-      paneRts.set(key, { pan, viewId: null, timer: null, paused: false, views: null });
+      paneRts.set(key, { pan, viewId: null, timer: null, paused: false, views: null, src: 0 });
       pan.onClick = (hz) => click(key, hz);
       pan.onGrab = (g, hz) => grabbed(g, hz);
       wireNotches(pan);
@@ -1270,6 +1354,8 @@ export function App() {
     }
     early.clear();
     set({ send: (m) => sock.send(m) });
+    const offUberActive = uberctl.watchActivity();
+    const offUberKept = uberctl.watchKept();
     wide.attach((m) => sock.send(m));
     skimmer().attach((m) => sock.send(m));
     onSkimNotice(notify);
@@ -1336,10 +1422,13 @@ export function App() {
     mq.addEventListener('change', pauseHidden);
     return () => {
       mq.removeEventListener('change', pauseHidden);
+      offUberActive();
+      offUberKept();
       unsub();
       offHostOut();
       offDuck();
       offMarks();
+      offSources();
       window.clearInterval(meter);
       window.clearInterval(pinger);
       sock.close();
@@ -1639,6 +1728,7 @@ export function App() {
         <NetsDialog />
         <NetBanner />
         <RotatorDialog />
+        <UbersdrDialog />
         <So2rDialog />
         <NotifyDialog />
         <MqttDialog />

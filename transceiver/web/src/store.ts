@@ -20,7 +20,7 @@ import type { Mix } from './engine/mixer';
 import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
-import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, ViewState, Welcome } from './wire/gen/control_pb';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
@@ -55,7 +55,8 @@ export interface Store {
   codec: 'opus' | 'pcm48' | 'pcm24' | 'pcm12';
   buffered: number;
   /** Send a control message on /ws/rx. */
-  send: (m: ClientMessage['msg']) => void;
+  /** Send to the server: the request's id (answers carry it). */
+  send: (m: ClientMessage['msg']) => number;
   /** Receive audio (its spectrum analyser follows the selected receiver). */
   rxAudio: AudioOut | null;
   /** What this client may do (from the server), and how it got in. */
@@ -160,6 +161,11 @@ export interface Store {
   netsOpen: boolean;
   /** The rotator's window open. */
   rotatorOpen: boolean;
+  /** The UberSDR window open (receivers on UberSDR instances: saved, on the network, the public list). */
+  ubersdrOpen: boolean;
+  /** The saved UberSDR instances (everyone's on this server), and those found when the window looked. */
+  ubersdrInstances: UbersdrInstance[];
+  ubersdrFound: UbersdrFound | null;
   /** The MQTT window open. */
   mqttOpen: boolean;
   /** The server's MQTT client as it says (null: not heard yet). */
@@ -236,7 +242,7 @@ export const useStore = create<Store>((set) => ({
   // (only a codec there is: a stale or spoilt one would ask for no rate at all)
   codec: P.get('codec'),
   buffered: 0,
-  send: () => {},
+  send: () => -1,
   rxAudio: null,
   access: 'full',
   auth: 'local',
@@ -286,6 +292,9 @@ export const useStore = create<Store>((set) => ({
   propOpen: false,
   netsOpen: false,
   rotatorOpen: false,
+  ubersdrOpen: false,
+  ubersdrInstances: [],
+  ubersdrFound: null,
   mqttOpen: false,
   mqtt: null,
   rotator: null,

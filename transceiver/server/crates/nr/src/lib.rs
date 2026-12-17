@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 pub use model::{MaskMode, Model};
 pub use net::Net;
+pub use resample::Resampler;
 pub use wrap::{Nr, NrModel};
 
 static VOICE: OnceLock<Model> = OnceLock::new();

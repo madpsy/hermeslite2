@@ -253,6 +253,27 @@ The server keeps them, with the sessions, in one SQLite database, `hl2trx.db` in
 isn't edited by hand. A `config.toml` from before is imported into a new database once, and renamed
 `config.toml.imported`.
 
+## UberSDR receivers
+
+A receiver can be an UberSDR instance instead of the radio: no radio is needed to listen, and with one you transmit on
+it as usual while hearing yourself elsewhere. Add one from the UberSDR window (the radio picker's UberSDR… button, or
+the receiver strip's): instances on this network, the public list (as a table or on a map; sorted by distance from
+your locator, free places or the list's SNR, its FT8 average over the HF bands; filtered to free ones, ones open
+without a password, GPS locked), or an address. A row's key takes a password for that instance before listening: tried there first (one it
+refuses isn't kept) and saved with it. Saved instances are the server's, shared by every session; a password is kept
+by the server, sent only to its instance and never to a page.
+
+The server makes the connection, so the receiver works as any other: noise reduction, EQ, the squelch, the decoders,
+recording and the mixer. Its audio comes lossless by default, or as Opus over a slow link; in I/Q, its depth is set
+by how far under the band's noise the rounding stays (15 dB by default, or lossless). The pane in focus draws the
+selected UberSDR receiver's spectrum and waterfall from the instance (with no radio, the overview too), as many of
+them as the instance allows a listener.
+
+The receiver's badge, beside its frequency, shows the connection and the instance's limits: the time left in the
+session or the day, and a prompt before the instance lets an idle listener go. A dropped link is retried by itself; a
+session that ended has a Resume button, which connects again with the same tuning, decoders and mix. Receivers on
+instances come back with the session.
+
 ## Transcription
 
 Speech is recognised in the browser, by whisper.cpp in WebAssembly; no audio leaves your machines. The server fetches

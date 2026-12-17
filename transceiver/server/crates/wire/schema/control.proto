@@ -99,6 +99,18 @@ message ClientMessage {
     CtlOut ctl_out = 145;
     // "Match my voice" (/ws/tx): start measuring the microphone, or stop. Its progress and result: TxStatus.voice_match.
     TxVoiceMatch tx_voice_match = 146;
+    // UberSDR instances (/ws/rx): the saved list (a signed-in page's to change), one checked by its address (and a
+    // password tried), and those found on the server's network and in UberSDR's public list.
+    UbersdrSave ubersdr_save = 150;
+    UbersdrDelete ubersdr_delete = 151;
+    UbersdrProbe ubersdr_probe = 152;
+    UbersdrBrowse ubersdr_browse = 153;
+    // The operator is here (the page saw them move, type, click: at most every 30 s while it has UberSDR
+    // receivers). Instances drop a listener idle past their limit; keepalives go only while this comes.
+    UbersdrActive ubersdr_active = 154;
+    // An UberSDR receiver that ended (a limit, a refusal, the network) or is waiting to try again: connect now, a new
+    // session for the same receiver (its tuning, decoders and mix kept).
+    UbersdrResume ubersdr_resume = 155;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -165,6 +177,11 @@ message ServerMessage {
     NotifyRead notify_read = 145;
     // A controller's paddle (or the footswitch as the key) keyed by the server, for this page's sidetone (/ws/tx).
     CtlSidetone ctl_sidetone = 146;
+    // UberSDR: the saved instances (on hello and at every change), a probe's answer, what a browse found.
+    UbersdrInstances ubersdr_instances = 150;
+    UbersdrProbed ubersdr_probed = 151;
+    UbersdrFound ubersdr_found = 152;
+    UbersdrSaved ubersdr_saved = 153;
     PsState ps_state = 200;
   }
 }
@@ -325,6 +342,7 @@ enum SpectrumSource {
   SNAPSHOT_FALLBACK = 3;
   TX_MONITOR = 4;
   LOOPBACK = 5;
+  UBERSDR = 6;        // an UberSDR instance's spectrum (ViewParams.ubersdr_receiver_id)
 }
 
 enum DbUnit {
@@ -347,6 +365,8 @@ message ViewParams {
   optional bool pinned = 11;
   optional string label = 12;
   optional SignalMarks marks = 13;    // signal markers on this view (absent: unchanged on update, off on create)
+  // Draw this UberSDR receiver's instance's spectrum instead of the radio's (no radio needed); 0: the radio's.
+  optional uint32 ubersdr_receiver_id = 14;
 }
 
 // Signal markers: voice-width signals and lingering carriers (QRM) found in the view's lines and kept for a while.
@@ -1144,6 +1164,14 @@ message ReceiverParams {
   optional float ctcss_hz = 20;         // FM: the tone that opens the audio (one of the standard 50; 0: off)
   optional bool cw_decode = 21;           // CW: decode the signal at the pitch (CwDecoded messages)
   optional AdaptiveFilter adaptive = 22;  // SSB: the passband fitted to the signal (absent: unchanged on update, off on create)
+  // An UberSDR receiver: heard while transmitting (your own signal from afar), back after the instance's delay
+  // once TX ends; off: muted while transmitting like the radio's receivers.
+  optional bool keep_during_tx = 23;
+  // An UberSDR receiver's link from its instance: Opus (about 24 kbit/s, lossy) instead of lossless audio
+  // (demodulated modes; I/Q always comes lossless or reduced), and I/Q's depth: how far under the band's noise the
+  // quantising stays (dB, 10–60; 0 lossless; default 15).
+  optional bool ubersdr_opus = 24;
+  optional uint32 ubersdr_iq_margin_db = 25;
 }
 
 // The adaptive receive filter (USB and LSB): the passband fitted to the occupied bandwidth of the signal tuned,
@@ -1258,7 +1286,10 @@ message AudioSubscribe {
   bool muted = 6;
 }
 
-message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; }
+// `ubersdr` set: the receiver is an UberSDR instance's, not the radio's (no radio need be taken). Its params as any
+// receiver's; the instance demodulates (I/Q only in the IQ mode); the noise blanker, notches, ANF, binaural and the
+// adaptive filter don't apply.
+message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; UbersdrSource ubersdr = 4; }
 message ReceiverUpdate { uint32 receiver_id = 1; ReceiverParams params = 2; uint64 if_revision = 3; }
 message ReceiverDelete { uint32 receiver_id = 1; }
 message ReceiverRemoved { uint32 receiver_id = 1; }
@@ -1280,6 +1311,7 @@ message ReceiverState {
   ReceiverStatus status = 6;
   string owner = 7;
   uint64 client_ref = 8;
+  UbersdrRxState ubersdr = 9;  // an UberSDR receiver's connection (absent: the radio's)
 }
 
 message AudioStreamState {
@@ -2058,3 +2090,139 @@ message CtlOut { string device = 1; bytes data = 2; }
 message CtlPtt { bool on = 1; }
 // An edge the server keyed from a controller, `delay_ms` from now (the keyer's edges come a little ahead).
 message CtlSidetone { bool down = 1; float delay_ms = 2; }
+
+// ---------------------------------------------------------------------------------------------------------------
+// UberSDR instances as receivers
+
+// Which instance a receiver listens on: a saved one, or any by its address (found on the network or in the public
+// list, not saved).
+message UbersdrSource {
+  uint32 instance_id = 1;                // a saved instance (UbersdrInstance.id); 0: by url
+  string url = 2;                        // its base URL (unsaved)
+  string label = 3;                      // its name (unsaved), for the receiver's badge
+}
+
+// What an instance says of itself (its /api/description).
+message UbersdrDescription {
+  string name = 1;
+  string callsign = 2;
+  string location = 3;
+  string antenna = 4;
+  optional double lat = 5;
+  optional double lon = 6;
+  string maidenhead = 7;
+  bool gps = 8;                          // GPS-disciplined (time and frequency)
+  double min_hz = 9;                     // the tuning range
+  double max_hz = 10;
+  uint32 max_clients = 11;
+  uint32 available_clients = 12;
+  bool password_only = 13;               // no one without its password
+  uint32 max_session_time_s = 14;        // 0: unlimited
+  double default_frequency_hz = 15;
+  string default_mode = 16;
+  string version = 17;
+  repeated string public_iq_modes = 18;
+}
+
+// A saved instance (shared by everyone on this server). Its password never leaves the server: only whether one is set.
+message UbersdrInstance {
+  uint32 id = 1;                         // 0 in UbersdrSave: a new one
+  string label = 2;                      // what it's called here (default: its name)
+  string url = 3;                        // base URL
+  string origin = 4;                     // "manual", "local" (found by mDNS), "public" (UberSDR's list)
+  string origin_key = 5;                 // its mDNS name or public id (found again after its address changes)
+  bool password_set = 6;
+  UbersdrDescription description = 7;    // as last fetched
+  int64 described_ms = 8;
+}
+
+message UbersdrInstances { repeated UbersdrInstance instances = 1; }
+
+// Save (add or change) an instance: its address checked (and its description fetched) first. `password`: set it
+// (tried against the instance; refused if wrong); `clear_password`: remove it. A signed-in page's.
+message UbersdrSave { UbersdrInstance instance = 1; optional string password = 2; bool clear_password = 3; }
+message UbersdrSaved { uint32 id = 1; string note = 2; }   // the reply (errors as Error); note: e.g. "password accepted"
+message UbersdrDelete { uint32 id = 1; }
+
+// Check an address someone typed or pasted: the base URL it answers at and its description, or why not. With a
+// password, whether the instance accepts it.
+message UbersdrProbe { string address = 1; optional string password = 2; }
+message UbersdrProbed {
+  string address = 1;                    // as asked
+  string url = 2;                        // the base URL that answered ("" on failure)
+  UbersdrDescription description = 3;
+  string error = 4;                      // why not, in plain words
+  string password = 5;                   // "accepted", "rejected", or "" (none tried)
+}
+
+// Find instances: on the server's own network (mDNS, a few seconds) and in UberSDR's public list (cached 10 min).
+message UbersdrBrowse { bool local = 1; bool public = 2; bool refresh = 3; }
+message UbersdrActive {}
+message UbersdrResume { uint32 receiver_id = 1; }
+message UbersdrFound {
+  repeated UbersdrLocal local = 1;
+  repeated UbersdrPublic public = 2;
+  int64 public_fetched_ms = 3;           // when the public list was fetched (0: never)
+  string public_error = 4;               // the last fetch failed (the list shown is the older one)
+  bool local_done = 5;                   // the network search has finished
+}
+message UbersdrLocal { string mdns = 1; string url = 2; UbersdrDescription description = 3; }
+message UbersdrPublic {
+  string id = 1;
+  string name = 2;
+  string callsign = 3;
+  string location = 4;
+  string country = 5;
+  string country_code = 6;
+  optional double lat = 7;
+  optional double lon = 8;
+  string maidenhead = 9;
+  string url = 10;
+  uint32 max_clients = 11;
+  uint32 available_clients = 12;
+  uint32 max_session_time_s = 13;        // 0: unlimited
+  repeated string public_iq_modes = 14;
+  optional float snr_db = 15;            // the list's SNR: the mean FT8 SNR over the HF bands, while measured in the last 30 min
+  bool gps = 16;
+  bool gpsdo = 17;
+  optional double min_hz = 18;
+  optional double max_hz = 19;
+  bool daylight = 20;
+  bool password_only = 21;
+  string version = 22;
+  bool dsp = 23;
+  bool cw_skimmer = 24;
+  bool digital = 25;
+  bool antenna = 26;                     // an antenna connected (the instance says)
+  optional double distance_km = 27;      // from this server's location as UberSDR's list sees it (the page uses the
+  optional double bearing_deg = 28;      // session's locator instead when it has one)
+  uint32 last_report_s = 29;
+  repeated UbersdrBand bands = 30;       // band conditions, as the list reports them (while fresh; not 2200 or 630 m)
+}
+message UbersdrBand { string band = 1; string quality = 2; }
+
+// An UberSDR receiver's connection now.
+message UbersdrRxState {
+  enum Phase {
+    CONNECTING = 0;
+    LIVE = 1;
+    RETRYING = 2;                        // the network failed: trying again (`message` says why, `retry_ms` when)
+    ENDED = 3;                           // stopped: refused, its time up, closed by the instance (`message`)
+  }
+  uint32 instance_id = 1;
+  string label = 2;
+  string url = 3;
+  Phase phase = 4;
+  string message = 5;
+  UbersdrDescription description = 6;
+  int64 ends_ms = 7;                     // when its session time runs out (0: unlimited)
+  bool bypassed = 8;                     // its password accepted: no limits
+  uint32 latency_ms = 9;                 // the audio's age on arrival
+  int64 retry_ms = 10;
+  bool iq = 11;                          // receiving I/Q
+  // The instance's limits (0: none): it drops a listener idle this long (no word from them), at `idle_ends_ms`
+  // unless they show they're there (UbersdrActive); today's allowance runs out at `daily_ends_ms`.
+  uint32 session_timeout_s = 12;
+  int64 idle_ends_ms = 13;
+  int64 daily_ends_ms = 14;
+}

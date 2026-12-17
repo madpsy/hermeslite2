@@ -8,6 +8,16 @@ import { sizeOf } from './elsize';
 import * as W3 from './wf3d';
 
 const ROWS = 1024;
+
+/** The time between rows, ms, from the last estimate and the latest gap (and the one before): eased towards it, or
+ * taken at once when two gaps in a row agree on another rate; a pause (over 1 s) isn't a rate. */
+export function rowInterval(est: number, gap: number, lastGap: number): number {
+  if (gap <= 0 || gap > 1000) return est;
+  if (est <= 0) return gap;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 0.25 * Math.max(a, b);
+  if (!near(gap, est) && lastGap > 0 && near(gap, lastGap)) return gap;
+  return est + 0.2 * (gap - est);
+}
 /** A number as a GLSL float. */
 const glf = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 
@@ -34,20 +44,39 @@ uniform float rowsShown;
 uniform vec2 range;        // dB at the bottom and top of the palette
 uniform vec3 nodata;
 uniform float rbw;         // the current RBW: older rows are shifted to its noise level
-void main() {
-  float yFromTop = (1.0 - v.y) * rowsShown;
-  int age = int(floor(yFromTop));
-  if (age >= rows) { o = vec4(nodata, 1.0); return; }
+uniform float lag;         // rows the picture is still above where it settles: the newest row sliding in (0..1)
+uniform float pxRows;      // rows a device pixel is high
+const float NONE = -1e30;
+// A row's dB at display x, in the current RBW (NONE: no data there).
+float rowDb(int age, float x) {
+  if (age < 0 || age >= rows) return NONE;
   int row = (head - age + ${ROWS}) % ${ROWS};
   vec4 g = texelFetch(geom, ivec2(0, row), 0);
-  if (g.w <= 0.0) { o = vec4(nodata, 1.0); return; }
-  float x = v.x * dispWidth - 0.5;
+  if (g.w <= 0.0) return NONE;
   float d = (dispF0.x - g.x) + (dispF0.y - g.y) + x * dispHzpp;
   float u = d / g.z;
   float rw = texelFetch(geom, ivec2(1, row), 0).x;
-  if (u < -0.5 || u > rw - 0.5) { o = vec4(nodata, 1.0); return; }
+  if (u < -0.5 || u > rw - 0.5) return NONE;
   u = clamp(u, 0.0, rw - 1.0);
-  float db = texture(lines, vec2((u + 0.5) / width, (float(row) + 0.5) / ${ROWS}.0)).r + 10.0 * log(rbw / g.w) / log(10.0);
+  return texture(lines, vec2((u + 0.5) / width, (float(row) + 0.5) / ${ROWS}.0)).r + 10.0 * log(rbw / g.w) / log(10.0);
+}
+void main() {
+  // (the pixel's span in rows, the picture slid down by 1 - lag rows as the newest comes in: each row it covers in
+  // proportion, so the slide moves by less than a pixel at a time and rows are sharp at rest)
+  float yc = (1.0 - v.y) * rowsShown + lag;
+  float y0 = yc - 0.5 * pxRows;
+  float y1 = yc + 0.5 * pxRows;
+  int a = int(floor(y0));
+  float x = v.x * dispWidth - 0.5;
+  float db = rowDb(a, x);
+  float split = float(a + 1);
+  if (y1 > split + 1e-4) {
+    float b = rowDb(a + 1, x);
+    float w = clamp((y1 - split) / pxRows, 0.0, 1.0);
+    if (db <= NONE) db = b;
+    else if (b > NONE) db = mix(db, b, w);
+  }
+  if (db <= NONE) { o = vec4(nodata, 1.0); return; }
   float t = clamp((db - range.x) / (range.y - range.x), 0.0, 1.0);
   o = vec4(texture(pal, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb, 1.0);
 }`;
@@ -176,6 +205,29 @@ export class Waterfall {
   private none: WebGLVertexArrayObject;
   /** The palette's bottom colour (0..1): what the 3D view's far lines fade toward. */
   private bg: [number, number, number] = [0, 0, 0];
+  /** Rows slide in over the time to the next (smooth scrolling), or come at once. */
+  smooth = true;
+  /** The time between rows, ms, as it's turning out (0: not known yet); when the newest came, and the gap before. */
+  private rowDt = 0;
+  private pushedAt = 0;
+  private lastGap = 0;
+
+  /** Rows the picture is still above where it settles, now: 1 as a row comes, 0 once the next is due. */
+  lag(now: number): number {
+    if (!this.smooth || this.rowDt <= 0 || this.rows < 2) return 0;
+    return 1 - Math.min(1, Math.max(0, (now - this.pushedAt) / this.rowDt));
+  }
+
+  /** The time between rows, ms, as it's turning out (100 till known). */
+  interval(): number {
+    return this.rowDt || 100;
+  }
+
+  /** Whether a row is still sliding in (to be drawn every frame till it's in). */
+  moving(now: number): boolean {
+    return this.lag(now) > 0;
+  }
+
   /** When each row came (s since `t0`). */
   private at = new Float64Array(ROWS);
   private t0 = performance.now();
@@ -207,7 +259,7 @@ export class Waterfall {
     this.gl = gl;
     const p = program(gl, VS, FS);
     this.prog = p;
-    for (const n of ['lines', 'geom', 'pal', 'head', 'rows', 'width', 'dispF0', 'dispHzpp', 'dispWidth', 'rowsShown', 'range', 'nodata', 'rbw'])
+    for (const n of ['lines', 'geom', 'pal', 'head', 'rows', 'width', 'dispF0', 'dispHzpp', 'dispWidth', 'rowsShown', 'range', 'nodata', 'rbw', 'lag', 'pxRows'])
       this.u[n] = gl.getUniformLocation(p, n);
     this.none = gl.createVertexArray()!;
     this.quad = gl.createVertexArray()!;
@@ -243,6 +295,7 @@ export class Waterfall {
 
   clear(): void {
     this.rows = 0;
+    this.pushedAt = 0;
   }
 
   /** Rows of history it holds (it starts again on a clear). */
@@ -262,7 +315,13 @@ export class Waterfall {
     gl.bindTexture(gl.TEXTURE_2D, this.lines);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.head, n, 1, gl.RED, gl.HALF_FLOAT, this.half);
     const [hi, lo] = split(firstPxHz);
-    const at = (performance.now() - this.t0) / 1000;
+    const nowMs = performance.now();
+    if (this.pushedAt) {
+      this.rowDt = rowInterval(this.rowDt, nowMs - this.pushedAt, this.lastGap);
+      this.lastGap = nowMs - this.pushedAt;
+    }
+    this.pushedAt = nowMs;
+    const at = (nowMs - this.t0) / 1000;
     this.at[this.head] = at;
     const [ahi, alo] = split(at);
     gl.bindTexture(gl.TEXTURE_2D, this.geom);
@@ -328,6 +387,8 @@ export class Waterfall {
       gl.uniform1f(this.u.dispWidth!, cssWidth);
       // One row per CSS pixel.
       gl.uniform1f(this.u.rowsShown!, part.heat);
+      gl.uniform1f(this.u.lag!, this.lag(performance.now()));
+      gl.uniform1f(this.u.pxRows!, part.heat / heatPx);
       gl.uniform2f(this.u.range!, range[0], range[1]);
       gl.uniform3f(this.u.nodata!, nodata[0], nodata[1], nodata[2]);
       gl.uniform1f(this.u.rbw!, rbw);

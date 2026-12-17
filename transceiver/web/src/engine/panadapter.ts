@@ -358,9 +358,16 @@ export class Panadapter {
     // (the canvases' sizes kept, not read each frame: drawn again when one changes)
     for (const c of this.sized()) sizeOf(c, this.resized);
     const loop = () => {
+      const now = performance.now();
+      // (between lines, smooth: the trace easing to the newest and the waterfall's row sliding in, drawn alone)
+      const easing = this.ease(now);
       if (this.dirty) {
         this.dirty = false;
         this.draw();
+      } else if (easing || this.wf.moving(now)) {
+        const [f0, hzpp] = this.disp();
+        this.drawWf(f0, hzpp, this.width);
+        if (easing) this.drawTrace(f0, hzpp, this.width);
       }
       this.raf = this.win.requestAnimationFrame(loop);
     };
@@ -715,12 +722,61 @@ export class Panadapter {
     this.dirty = true;
   };
 
-  private draw(): void {
-    const [f0, hzpp] = this.disp();
-    const w = this.width;
+  private drawWf(f0: number, hzpp: number, w: number): void {
     const { lo, hi } = this.wfRange();
     const surface = this.wfView === '2d' ? null : { view: this.wfView, depthS: this.depthS, ridge: W3.ridgeOf(this.height), ground: this.floor + W3.GROUND_DB };
     this.wf.draw(f0, hzpp, w, [lo, hi], this.colors.nodata, this.rbw, surface);
+  }
+
+  /** Smooth: lines slide into the waterfall and the trace eases to each over the time to the next. */
+  get smooth(): boolean {
+    return this.wf.smooth;
+  }
+  set smooth(on: boolean) {
+    this.wf.smooth = on;
+    this.shown = null;
+    this.dirty = true;
+  }
+  /** The trace as drawn (eased towards the newest line, at its geometry), and when it was last eased. */
+  private shown: Float32Array | null = null;
+  private shownF0 = 0;
+  private shownHzpp = 0;
+  private easedAt = 0;
+
+  /** The trace eased towards the newest line for the time since the last frame (a time constant of half the time
+   * between lines); another geometry, or smoothing off, takes the line at once. Whether it's still moving. */
+  private ease(now: number): boolean {
+    const target = this.last;
+    const dt = now - this.easedAt;
+    this.easedAt = now;
+    if (!target) {
+      this.shown = null;
+      return false;
+    }
+    const s = this.shown;
+    if (!this.wf.smooth || !s || s.length !== target.length || this.shownF0 !== this.lastF0 || this.shownHzpp !== this.lastHzpp) {
+      // (a copy: the newest line itself is never eased)
+      this.shown = Float32Array.from(target);
+      this.shownF0 = this.lastF0;
+      this.shownHzpp = this.lastHzpp;
+      return false;
+    }
+    const a = 1 - Math.exp(-dt / Math.max(20, this.wf.interval() / 2));
+    let moving = false;
+    for (let i = 0; i < s.length; i++) {
+      const d = target[i]! - s[i]!;
+      if (Math.abs(d) > 0.05) {
+        s[i]! += a * d;
+        moving = true;
+      } else s[i] = target[i]!;
+    }
+    return moving;
+  }
+
+  private draw(): void {
+    const [f0, hzpp] = this.disp();
+    const w = this.width;
+    this.drawWf(f0, hzpp, w);
     this.drawTrace(f0, hzpp, w);
     this.drawScale(f0, hzpp, w);
     this.drawOverlay(f0, hzpp, w);
@@ -806,7 +862,7 @@ export class Panadapter {
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    const line = this.last;
+    const line = this.shown ?? this.last;
     if (line) {
       ctx.beginPath();
       this.tracePath(ctx, line, this.lastF0, this.lastHzpp, f0, hzpp, w, y);

@@ -18,6 +18,7 @@ import * as vol from '../engine/volume';
 import { RxAudioPanel } from './RxAudio';
 import { RxFilterPanel } from './RxFilter';
 import { SkimmerPanel } from './Skimmer';
+import { UbersdrAdd, UbersdrBadge } from './Ubersdr';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import * as vfo from '../engine/vfo';
@@ -324,7 +325,8 @@ function TxBar({ st, show, amp, onStep }: { st: TxStatus; show: SM.TxShow; amp: 
 /** The S-meter as a bar, reading S-units and dBm, dBFS at the ADC, or the SNR (a click steps through them); the
  * SNR beside it (the S-units, while it reads the SNR). Calibrated from the AD9866's reference (Radios: trim it to
  * a signal generator). While transmitting, the transmit readings instead (`TxBar`). */
-export function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | undefined; hz: number }) {
+/** `remote`: an UberSDR instance's receiver, whose level is its own dBFS (read as dBm, as its meter does: S9 −73). */
+export function SMeter({ db, snr, hz, remote = false }: { db: number | undefined; snr: number | undefined; hz: number; remote?: boolean }) {
   const what = useStore((x) => x.barMeter);
   const set = useStore((x) => x.set);
   const lna = useStore((x) => x.rxGain?.gainDb ?? NaN);
@@ -336,7 +338,7 @@ export function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | 
   const v = db ?? NaN;
   const u = cal.sUnits(v, hz);
   const s = snr ?? NaN;
-  const fs = cal.dbfs(v, lna, trim);
+  const fs = remote ? v : cal.dbfs(v, lna, trim);
   const has = what === 's' ? Number.isFinite(v) : what === 'dbfs' ? Number.isFinite(fs) : Number.isFinite(s);
   const pct = (what === 's' ? cal.meterFraction(v, hz) : what === 'dbfs' ? cal.dbfsFraction(fs) : cal.snrFraction(s)) * 100;
   // (where the bar turns red: past S9; within 10 dB of the ADC's full scale; none for the SNR)
@@ -533,12 +535,14 @@ function AdaptiveFilter({ r, update }: { r: ReceiverState; update: (p: Partial<R
 
 function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update: (p: Partial<ReceiverParams>) => void }) {
   const p = r.params;
+  // (an UberSDR instance's receiver: its audio comes demodulated, so no binaural copy, no fitted passband)
+  const remote = !!r.ubersdr;
   const cw = mode === Mode.CWU || mode === Mode.CWL;
   const ssb = mode === Mode.USB || mode === Mode.LSB;
   const apf = p?.apf;
   const setApf = (x: { on?: boolean; widthHz?: number; gainDb?: number }) =>
     update({ apf: { on: x.on ?? apf?.on ?? false, widthHz: x.widthHz ?? apf?.widthHz ?? 100, gainDb: x.gainDb ?? apf?.gainDb ?? 12 } as never });
-  const bin = (
+  const bin = remote ? null : (
     <button
       className={`btn ${p?.binaural ? 'on' : ''}`}
       aria-pressed={!!p?.binaural}
@@ -608,7 +612,7 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
     );
   }
   if (ssb)
-    return (
+    return remote ? null : (
       <span className="nr mode-x">
         <AdaptiveFilter r={r} update={update} />
         {bin}
@@ -991,7 +995,9 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const adaptives = useStore((s) => s.adaptive);
   const ids = Object.keys(receivers).map(Number);
   const r = sel !== null ? receivers[sel] : undefined;
-  if (bound === null) return null;
+  // (no radio: shown for receivers on UberSDR instances, which need none)
+  if (bound === null && !ids.some((id) => receivers[id]?.ubersdr)) return null;
+  const remote = !!r?.ubersdr;
   const update = (p: Partial<ReceiverParams>) => r && send({ case: 'receiverUpdate', value: { receiverId: r.receiverId, params: create(ReceiverParamsSchema, p) } } as never);
   const mode = (r?.params?.mode ?? Mode.USB) as Mode;
   const lo = r?.params?.lowHz ?? 0;
@@ -1009,8 +1015,9 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   // audio), else one strip in this order as always.
   const dialPart = r ? (
     <>
-      {(!docked || !meterOn || vfoBar) && <SMeter db={signal[r.receiverId]} snr={snr?.db} hz={vfo.rxHz(r.params)} />}
+      {(!docked || !meterOn || vfoBar) && <SMeter db={signal[r.receiverId]} snr={snr?.db} hz={vfo.rxHz(r.params)} remote={remote} />}
       <FrequencyDisplay id={r.receiverId} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
+      {r.ubersdr && <UbersdrBadge r={r} update={update} />}
       <OffsetControl
         label="RIT"
         on={!!r.params?.rit?.on}
@@ -1073,8 +1080,8 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
           );
         })}
       </span>
-      <Blanker r={r} update={update} />
-      <Notches r={r} />
+      {!remote && <Blanker r={r} update={update} />}
+      {!remote && <Notches r={r} />}
       <Squelch r={r} snr={snr} update={update} />
       <span className="nr">
         <button
@@ -1152,7 +1159,8 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       </button>
     </>
   ) : null;
-  const add = ids.length > 0 && ids.length < 16 && (
+  // (another of the radio's: with a radio)
+  const add = bound !== null && ids.length > 0 && ids.length < 16 && (
     <button className="btn" onClick={onCreate}>
       Add receiver
     </button>
@@ -1213,6 +1221,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
               <div className="rxp-foot">
                 {remove}
                 {add}
+                <UbersdrAdd />
               </div>
             </section>
           )}
@@ -1237,6 +1246,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       {remove}
       <span className="grow" />
       {add}
+      <UbersdrAdd />
       <Mixer />
       {tone}
       {cwDec}

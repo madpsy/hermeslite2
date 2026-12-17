@@ -13,6 +13,7 @@ import { cleanOpts, METER_DEFAULTS, TX_SHOWS, type MeterOpts, type TxShow } from
 import type { View } from './transcribe/frames';
 import type { MapLook } from './coverage';
 import * as N from './notify';
+import { cleanKept, cleanSort, type Kept as UberKept, type Sort as UberSort } from './ubersdr';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
 interface SttKept {
@@ -85,6 +86,13 @@ export const PREFS = {
   catOn: p('hl2trx.cat', false, bool, true),
   xvtr: p('hl2trx.xvtr', '', str, '2m'),
   lastRadio: p('hl2trx.lastRadio', '', str, '00:1c:c0:a2:3f:15'),
+  // UberSDR: the instance list's order and tab, and the receivers on instances (back after a reload)
+  ubersdrSort: p<UberSort>('hl2trx.ubersdrSort', { key: 'dist', desc: false }, cleanSort, { key: 'snr', desc: true }),
+  ubersdrPublicView: p('hl2trx.ubersdrPublicView', 'table' as 'table' | 'map', oneOf('table', 'map'), 'map'),
+  ubersdrTab: p('hl2trx.ubersdrTab', 'saved' as 'saved' | 'local' | 'public' | 'add', oneOf('saved', 'local', 'public', 'add'), 'public'),
+  ubersdrRxs: p<UberKept[]>('hl2trx.ubersdrRxs', [], cleanKept, [
+    { instanceId: 2, url: '', label: 'Test', hz: 7074000, mode: 1, lowHz: 100, highHz: 2800, keep: false, opus: true, margin: 15 },
+  ]),
   sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
   spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
   recTx: p('hl2trx.recTx', true, bool, false),

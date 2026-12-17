@@ -9,7 +9,7 @@ import { DevicesButton } from './Devices';
 import { RecButton } from './Recordings';
 import { HostFigures } from './HostStats';
 
-const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback'];
+const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback', 'UberSDR'];
 
 /** A value padded to `n` characters (the bar's values are monospaced, kept from collapsing: a value going from 99 to
  * 100 doesn't move what's beside it). */

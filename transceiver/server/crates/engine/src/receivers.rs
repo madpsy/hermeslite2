@@ -140,18 +140,18 @@ pub struct NrSpec {
 
 /// NR for one receiver on its own thread (the network costs a good part of a core): frames in, cleaned frames
 /// on to the sink, in order. Dropping it lets the thread finish what it holds first.
-struct NrWorker {
+pub(crate) struct NrWorker {
     tx: Option<crossbeam_channel::Sender<AudioFrame>>,
-    strength: Arc<AtomicU32>,
-    model: nr::NrModel,
-    rate: u32,
+    pub(crate) strength: Arc<AtomicU32>,
+    pub(crate) model: nr::NrModel,
+    pub(crate) rate: u32,
     sink: Arc<AudioSink>,
     thread: Option<std::thread::JoinHandle<()>>,
     gone: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl NrWorker {
-    fn start(model: nr::NrModel, rate: u32, strength: f32, sink: Arc<AudioSink>) -> NrWorker {
+    pub(crate) fn start(model: nr::NrModel, rate: u32, strength: f32, sink: Arc<AudioSink>) -> NrWorker {
         let (tx, rx) = crossbeam_channel::bounded::<AudioFrame>(QUEUE);
         let st = Arc::new(AtomicU32::new(strength.to_bits()));
         let (st2, sink2) = (st.clone(), sink.clone());
@@ -186,7 +186,7 @@ impl NrWorker {
         NrWorker { tx: Some(tx), strength: st, model, rate, sink, thread, gone }
     }
 
-    fn push(&self, f: AudioFrame) -> bool {
+    pub(crate) fn push(&self, f: AudioFrame) -> bool {
         self.tx.as_ref().is_some_and(|t| t.try_send(f).is_ok())
     }
 }
@@ -231,7 +231,7 @@ impl Drop for NrWorker {
     }
 }
 
-fn nr_model(spec: &ReceiverSpec) -> Option<(nr::NrModel, f32)> {
+pub(crate) fn nr_model(spec: &ReceiverSpec) -> Option<(nr::NrModel, f32)> {
     let n = spec.nr?;
     if spec.mode.stereo() {
         return None;
@@ -244,7 +244,7 @@ fn nr_model(spec: &ReceiverSpec) -> Option<(nr::NrModel, f32)> {
 }
 
 /// Queue a frame for the session (the oldest dropped when it falls a second behind).
-fn deliver(sink: &AudioSink, mut frame: AudioFrame) {
+pub(crate) fn deliver(sink: &AudioSink, mut frame: AudioFrame) {
     // Binaural: mono to the in-phase and quadrature pair (the state kept across frames; afresh after a gap).
     {
         let mut q = sink.quadrature.lock();
@@ -304,6 +304,9 @@ pub struct AudioFrame {
     pub cw_text: String,
     pub cw_wpm: f32,
     pub tick: u64,
+    /// When it was received at the antenna (ns since 1970), for audio that doesn't come from this radio's ADC (an
+    /// UberSDR receiver's, stamped by the instance); None: from `tick`.
+    pub utc_ns: Option<u64>,
     pub rate: u32,
     pub channels: u8,
     /// Interleaved when stereo; −1..1.
@@ -781,6 +784,7 @@ impl Receivers {
             if r.spec.raw {
                 deliver(&r.sink, AudioFrame {
                     tick,
+                    utc_ns: None,
                     rate: r.spec.rate,
                     channels: if r.spec.mode.stereo() { 2 } else { 1 },
                     samples: r.audio.clone(),
@@ -819,6 +823,7 @@ impl Receivers {
             }
             let frame = AudioFrame {
                 tick,
+                utc_ns: None,
                 rate: r.spec.rate,
                 channels: if r.spec.mode.stereo() { 2 } else { 1 },
                 samples: r.audio.clone(),
@@ -1259,7 +1264,7 @@ mod tests {
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
         let tone: Vec<f32> = (0..960).map(|i| (std::f32::consts::TAU * 600.0 * i as f32 / 48_000.0).sin() * 0.5).collect();
         for k in 0..10 {
-            deliver(&sink, AudioFrame { tick: k, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: k == 0, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: true, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
+            deliver(&sink, AudioFrame { tick: k, utc_ns: None, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: k == 0, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: true, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
         }
         let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
         let f = &q[9];
@@ -1269,14 +1274,14 @@ mod tests {
         let lr = l.iter().zip(&r).map(|(a, b)| a * b).sum::<f32>() / (p(&l) * p(&r)).sqrt();
         assert!((10.0 * (p(&l) / p(&r)).log10()).abs() < 0.2 && lr.abs() < 0.05, "corr {lr}");
         // Back to mono: one channel again.
-        deliver(&sink, AudioFrame { tick: 11, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
+        deliver(&sink, AudioFrame { tick: 11, utc_ns: None, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
         assert_eq!(sink.frames.lock().back().unwrap().channels, 1);
     }
 
     #[test]
     fn squelch_fades_to_silence_and_back() {
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
-        let frame = |open| AudioFrame { tick: 0, rate: 48_000, channels: 1, samples: vec![1.0; 960], discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None };
+        let frame = |open| AudioFrame { tick: 0, utc_ns: None, rate: 48_000, channels: 1, samples: vec![1.0; 960], discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None };
         deliver(&sink, frame(true));
         deliver(&sink, frame(false));
         deliver(&sink, frame(false));

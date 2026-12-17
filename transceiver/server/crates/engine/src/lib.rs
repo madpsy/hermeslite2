@@ -20,6 +20,7 @@ pub mod so2r;
 pub mod sweep;
 pub mod estop;
 pub mod receivers;
+pub mod remote;
 pub mod skim;
 mod narrow;
 mod views;
@@ -164,6 +165,8 @@ pub struct Engine {
     /// Views' and receivers' ids in use on this engine (binary frames carry ids as 16 bits: new ones skip these).
     ids: Mutex<std::collections::HashSet<u32>>,
     ticks: Arc<Mutex<clock::Ticks>>,
+    /// The receivers muted (keyed, and the operator doesn't hear them while transmitting): UberSDR receivers too.
+    rx_muted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A register write for the command thread.
@@ -278,8 +281,16 @@ impl Engine {
         let sn = status_notify.clone();
         let rx = std::thread::Builder::new()
             .name("hl2-rx".into())
-            .spawn(move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs))?;
-        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, amp, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e })
+            .spawn({
+                let mute = mute.clone();
+                move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs)
+            })?;
+        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, amp, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e, rx_muted: mute })
+    }
+
+    /// The receivers muted now: transmitting (and for a moment after), unless the operator hears them through it.
+    pub fn rx_muted(&self) -> bool {
+        self.rx_muted.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// A tick's time, ns since the Unix epoch (the host's clock): what receive audio is stamped with. None while the

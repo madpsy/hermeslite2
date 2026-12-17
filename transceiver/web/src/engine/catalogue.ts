@@ -192,6 +192,7 @@ export const FUNCTIONS: Fn[] = [
   { id: 'view.wf', label: 'Waterfall 2D, 3D or both', cat: 'Display', choices: [{ v: '2d', label: '2D' }, { v: '3d', label: '3D' }, { v: '2d3d', label: '2D+3D' }] },
   { id: 'view.peak', label: 'Peak hold', cat: 'Display', choices: [{ v: 'off', label: 'Off' }, { v: 'hold', label: 'Hold' }, { v: 'decay', label: 'Decay' }] },
   { id: 'view.times', label: 'Time marks on the waterfall', cat: 'Display', toggle: true },
+  { id: 'view.smooth', label: 'Smooth waterfall and spectrum', cat: 'Display', toggle: true },
   { id: 'meter.style', label: 'Meters as needles (or bars)', cat: 'Display', toggle: true },
   { id: 'view.wheel', label: 'The mouse wheel tunes (or zooms)', cat: 'Display', toggle: true },
   // Digital

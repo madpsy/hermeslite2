@@ -17,6 +17,8 @@ export interface Display {
   peak: PeakMode;
   /** Time marks down the waterfall. */
   times: boolean;
+  /** Smooth: each line slides into the waterfall, and the trace eases to it, over the time to the next. */
+  smooth: boolean;
   /** The waterfall as a heat map (2D), a perspective surface of recent lines (3D), or both; the 3D view's depth (s of
    * history, front to back) and height (% of its tallest ridge). */
   wfView: W3.WfView;
@@ -31,6 +33,7 @@ export const DEFAULT_DISPLAY: Display = {
   wf: { auto: true, lo: -130, hi: -90 },
   peak: 'off',
   times: true,
+  smooth: true,
   wfView: '2d',
   wfDepth: W3.DEFAULT_DEPTH_S,
   wfHeight: W3.DEFAULT_HEIGHT,
@@ -84,6 +87,7 @@ export function cleanDisplay(v: unknown): Display {
     wf: levels(x.wf, DEFAULT_DISPLAY.wf),
     peak: x.peak === 'hold' || x.peak === 'decay' ? x.peak : 'off',
     times: x.times !== false,
+    smooth: x.smooth !== false,
     wfView: x.wfView === '3d' || x.wfView === 'both' ? x.wfView : '2d',
     wfDepth: within(x.wfDepth, W3.MIN_DEPTH_S, W3.MAX_DEPTH_S, W3.DEFAULT_DEPTH_S),
     wfHeight: within(x.wfHeight, W3.MIN_HEIGHT, W3.MAX_HEIGHT, W3.DEFAULT_HEIGHT),

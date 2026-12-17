@@ -51,6 +51,39 @@ struct View {
     marks: Option<(crate::sigmarks::History, crate::sigmarks::Config)>,
     floor: f32,
     marks_sent: Vec<crate::sigmarks::Marker>,
+    /// The UberSDR receiver whose instance's spectrum it draws (0: the radio's).
+    remote: u32,
+}
+
+/// A view on what it draws: the UberSDR receiver it names (a spectrum of that receiver's instance), else the radio
+/// (none taken: nothing).
+fn route_view(id: u32, views: &mut BTreeMap<u32, View>, bound: Option<&Bound>, rxs: &BTreeMap<u32, Rx>) {
+    let Some(v) = views.get(&id) else { return };
+    let want = v.params.ubersdr_receiver_id.unwrap_or(0);
+    let want = if rxs.get(&want).is_some_and(|r| r.remote.is_some()) { want } else { 0 };
+    let was = v.remote;
+    if was != 0
+        && was != want
+        && let Some(r) = rxs.get(&was).and_then(|r| r.remote.as_ref())
+    {
+        r.set_view(id, None);
+    }
+    if want != 0 {
+        let v = views.get_mut(&id).unwrap();
+        if was == 0
+            && let Some(b) = bound
+        {
+            b.engine.delete_view(id);
+        }
+        rxs[&want].remote.as_ref().unwrap().set_view(id, Some((spec(&v.params), v.sink.clone())));
+        v.remote = want;
+    } else {
+        let v = views.get_mut(&id).unwrap();
+        v.remote = 0;
+        if let Some(b) = bound {
+            b.engine.set_view(id, spec(&v.params), v.sink.clone());
+        }
+    }
 }
 
 /// The view's markers after a line (or None: unchanged): detected while on, an empty list once when turned off.
@@ -92,7 +125,7 @@ fn spec(p: &pb::ViewParams) -> ViewSpec {
 
 fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
     macro_rules! m { ($($f:ident),*) => { $( if p.$f.is_some() { into.$f = p.$f.clone(); } )* } }
-    m!(center_hz, span_hz, width_px, line_rate, threshold_cdb, averaging, source, paused, keyframe_ms, band, pinned, label, marks);
+    m!(center_hz, span_hz, width_px, line_rate, threshold_cdb, averaging, source, paused, keyframe_ms, band, pinned, label, marks, ubersdr_receiver_id);
 }
 
 pub(crate) fn msg(req_id: u32, m: S) -> Message {
@@ -277,6 +310,8 @@ struct Rx {
     rate: u32,
     /// The adaptive filter's state last sent to the page.
     adaptive: Option<engine::adaptive::Applied>,
+    /// An UberSDR instance's receiver (not the radio's): its session (dropped with it).
+    remote: Option<engine::remote::UbersdrRx>,
 }
 
 fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::AdaptiveState {
@@ -337,6 +372,9 @@ fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
     if p.binaural.is_some() { into.binaural = p.binaural; }
     if p.cw_decode.is_some() { into.cw_decode = p.cw_decode; }
     if p.ctcss_hz.is_some() { into.ctcss_hz = p.ctcss_hz; }
+    if p.keep_during_tx.is_some() { into.keep_during_tx = p.keep_during_tx; }
+    if p.ubersdr_opus.is_some() { into.ubersdr_opus = p.ubersdr_opus; }
+    if let Some(m) = p.ubersdr_iq_margin_db { into.ubersdr_iq_margin_db = Some(if m == 0 { 0 } else { m.clamp(10, 60) }); }
     if mode_changed && p.low_hz.is_none() && p.high_hz.is_none() {
         // A new mode without a passband: that mode's default.
         into.low_hz = None;
@@ -566,7 +604,40 @@ fn receiver_state(id: u32, r: &Rx, cause: u32) -> S {
         status: if info.starved { pb::ReceiverStatus::RxNoFreeDdc } else { pb::ReceiverStatus::RxOk } as i32,
         owner: String::new(),
         client_ref: r.client_ref,
+        ubersdr: r.remote.as_ref().map(crate::remotes::rx_state),
     })
+}
+
+/// The rate an UberSDR receiver's audio comes at: the subscribed one, when it's a whole multiple of the instance's
+/// (12 kHz; AM and FM 24 kHz), else the instance's; I/Q as it comes (12 kHz, or 48 where it's allowed: the frames say).
+fn remote_rate(spec: &ReceiverSpec) -> u32 {
+    let theirs = match spec.mode {
+        Mode::Am | Mode::Sam | Mode::Fm => 24_000,
+        _ => 12_000,
+    };
+    if spec.mode != Mode::Iq && spec.rate % theirs == 0 { spec.rate } else { theirs }
+}
+
+fn remote_settings(p: &pb::ReceiverParams) -> engine::remote::RemoteSettings {
+    let d = engine::remote::RemoteSettings::default();
+    engine::remote::RemoteSettings {
+        keep_during_tx: p.keep_during_tx.unwrap_or(d.keep_during_tx),
+        opus: p.ubersdr_opus.unwrap_or(d.opus),
+        iq_margin_db: p.ubersdr_iq_margin_db.unwrap_or(d.iq_margin_db),
+    }
+}
+
+/// The instance an UberSDR receiver asks for: a saved one, or one by its address.
+fn remote_target(app: &App, src: &pb::UbersdrSource) -> Result<engine::remote::UbersdrTarget, String> {
+    if src.instance_id != 0 {
+        return app.remotes.target(src.instance_id).ok_or_else(|| "that UberSDR instance isn't saved any more".to_string());
+    }
+    let url = src.url.trim().trim_end_matches('/').to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > 300 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("an UberSDR receiver needs its address (http:// or https://)".into());
+    }
+    let label: String = src.label.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+    Ok(engine::remote::UbersdrTarget { instance_id: 0, label: if label.is_empty() { url.clone() } else { label }, url, password: None })
 }
 
 fn stream_state(id: u32, r: &Rx, channels: u32) -> S {
@@ -893,15 +964,23 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
         for id in views.keys() {
             b.engine.delete_view(*id);
         }
-        for id in rxs.keys() {
-            b.engine.delete_receiver(*id);
+        for (id, r) in rxs.iter() {
+            if r.remote.is_none() {
+                b.engine.delete_receiver(*id);
+            }
         }
         if let Some(s) = b.skim {
             b.engine.stop_skim(s.sink);
         }
     }
+    for (id, v) in views.iter() {
+        if let Some(r) = rxs.get(&v.remote).and_then(|r| r.remote.as_ref()) {
+            r.set_view(*id, None);
+        }
+    }
     views.clear();
-    rxs.clear();
+    // (UberSDR receivers need no radio: they stay)
+    rxs.retain(|_, r| r.remote.is_some());
 }
 
 /// A page's radio gone: why, and (a steal) who took it.
@@ -1056,6 +1135,14 @@ async fn run(
     let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<pb::CtlInput>();
     let mut ctl_list = app.ctldevs.watch();
     ctl_list.mark_changed();
+    // UberSDR: what this page's receivers on instances share (transmitting, the operator there), the saved list and
+    // what's found (sent while this page looks), and the answers to checks that take a while (req, reply).
+    let ubctl = Arc::new(engine::remote::UbersdrCtl::default());
+    ubctl.touch();
+    let mut ub_saved = app.remotes.subscribe_saved();
+    let mut ub_found = app.remotes.subscribe_found();
+    let mut ub_browsing = false;
+    let (ub_tx, mut ub_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<S, String>)>();
     let result = loop {
         tokio::select! {
             m = ws.recv() => {
@@ -1118,6 +1205,8 @@ async fn run(
                         let (nrx, history) = app.notifier.attach(client, &crate::notify::Notifier::key(saved_id.as_deref(), &name), full);
                         notes = Some(nrx);
                         ws.send(msg(0, S::NotifyHistory(history))).await?;
+                        ub_saved.mark_unchanged();
+                        ws.send(msg(0, S::UbersdrInstances(app.remotes.instances()))).await?;
                         user = Some(name);
                     }
                     _ if user.is_none() => {}
@@ -1371,6 +1460,8 @@ async fn run(
                             unbind(bound, views, rxs);
                             ws.send(msg(0, unbound(&UnbindReason::Switched, bind_epoch))).await?;
                         }
+                        // (none: the views drawing UberSDR receivers go too, as the page makes its views again)
+                        unbind(bound, views, rxs);
                         for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
                             ws.send(msg(0, m)).await?;
                         }
@@ -1477,45 +1568,189 @@ async fn run(
                             ws.send(error(req, pb::ErrorCode::InvalidArgument, "a command is one line of printable characters, at most 240")).await?;
                         }
                     }
-                    ref other if bound.is_none() => {
-                        tracing::debug!("before a radio was taken: {:?}", other.as_ref().map(|m| format!("{m:?}").chars().take(60).collect::<String>()));
-                        ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
+                    Some(C::UbersdrActive(_)) => ubctl.touch(),
+                    Some(C::UbersdrResume(r)) => match rxs.get(&r.receiver_id).and_then(|x| x.remote.as_ref()) {
+                        Some(rm) => {
+                            ubctl.touch();
+                            rm.resume();
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        }
+                        None => ws.send(error(req, pb::ErrorCode::NotFound, "no such UberSDR receiver")).await?,
+                    },
+                    Some(C::UbersdrSave(_) | C::UbersdrDelete(_) | C::UbersdrProbe(_) | C::UbersdrBrowse(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use UberSDR receivers")).await?;
+                    }
+                    Some(C::UbersdrSave(sv)) => {
+                        let (app2, tx) = (app.clone(), ub_tx.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let r = app2.remotes.save(sv.instance.unwrap_or_default(), sv.password, sv.clear_password).map(|(id, note)| S::UbersdrSaved(pb::UbersdrSaved { id, note }));
+                            let _ = tx.send((req, r));
+                        });
+                    }
+                    Some(C::UbersdrDelete(d)) => {
+                        if app.remotes.delete(d.id) {
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        } else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "that instance isn't saved")).await?;
+                        }
+                    }
+                    Some(C::UbersdrProbe(p)) => {
+                        let tx = ub_tx.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let r = crate::remotes::Ubersdr::probe(p.address.trim(), p.password.as_deref());
+                            let _ = tx.send((req, Ok(S::UbersdrProbed(r))));
+                        });
+                    }
+                    Some(C::UbersdrBrowse(b)) => {
+                        ub_browsing = true;
+                        app.remotes.browse(b.local, b.public, b.refresh);
+                        ub_found.mark_unchanged();
+                        ws.send(msg(req, S::UbersdrFound(app.remotes.found()))).await?;
+                    }
+                    Some(C::ReceiverCreate(c)) if c.ubersdr.is_some() => {
+                        if !full {
+                            ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use UberSDR receivers")).await?;
+                            continue;
+                        }
+                        if rxs.len() >= 16 {
+                            ws.send(error(req, pb::ErrorCode::LimitExceeded, "16 receivers at most")).await?;
+                            continue;
+                        }
+                        let target = match remote_target(app, c.ubersdr.as_ref().unwrap()) {
+                            Ok(t) => t,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::NotFound, e)).await?; continue; }
+                        };
+                        let mut params = pb::ReceiverParams::default();
+                        merge_rx(&mut params, c.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        let sub = c.audio.unwrap_or_default();
+                        subscribe_spec(&mut spec, &sub);
+                        let id = loop {
+                            let id = match bound.as_ref() {
+                                Some(b) => b.engine.new_id(&NEXT_RX),
+                                None => NEXT_RX.fetch_add(1, Ordering::Relaxed) % 0xffff + 1,
+                            };
+                            if !rxs.contains_key(&id) { break id; }
+                        };
+                        let codec = codec_for(&sub, &spec);
+                        let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
+                        stream.set(codec, sub.opus_bps, audio_width(&spec));
+                        let rate = remote_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        let sink = AudioSink::new(notify.clone());
+                        tracing::info!("receiver {id}: UberSDR at {}", target.url);
+                        let remote = engine::remote::UbersdrRx::start(target, spec, remote_settings(&params), sink.clone(), ubctl.clone());
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote) };
+                        ws.send(msg(req, receiver_state(id, &r, req))).await?;
+                        ws.send(msg(req, stream_state(id, &r, channels))).await?;
+                        rxs.insert(id, r);
+                    }
+                    Some(C::ReceiverUpdate(u)) if rxs.get(&u.receiver_id).is_some_and(|r| r.remote.is_some()) => {
+                        let r = rxs.get_mut(&u.receiver_id).unwrap();
+                        ubctl.touch();
+                        let mut params = r.params.clone();
+                        merge_rx(&mut params, u.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        subscribe_spec(&mut spec, &r.sub);
+                        let was = r.stream.codec;
+                        let codec = codec_for(&r.sub, &spec);
+                        r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
+                        let rate = remote_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        r.remote.as_ref().unwrap().set(spec, remote_settings(&params));
+                        r.params = params;
+                        r.revision += 1;
+                        ws.send(msg(req, receiver_state(u.receiver_id, r, req))).await?;
+                        if rate != r.rate || codec != was {
+                            r.rate = rate;
+                            ws.send(msg(0, stream_state(u.receiver_id, r, channels))).await?;
+                        }
+                    }
+                    Some(C::AudioSubscribe(a)) if rxs.get(&a.receiver_id).is_some_and(|r| r.remote.is_some()) => {
+                        let r = rxs.get_mut(&a.receiver_id).unwrap();
+                        let mut params = r.params.clone();
+                        let Ok(mut spec) = normalise(&mut params) else { continue };
+                        subscribe_spec(&mut spec, &a);
+                        let codec = codec_for(&a, &spec);
+                        r.stream.set(codec, a.opus_bps, audio_width(&spec));
+                        r.rate = remote_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        r.sub = a.clone();
+                        r.remote.as_ref().unwrap().set(spec, remote_settings(&params));
+                        ws.send(msg(req, stream_state(a.receiver_id, r, channels))).await?;
+                    }
+                    Some(C::ReceiverDelete(d)) if rxs.get(&d.receiver_id).is_some_and(|r| r.remote.is_some()) => {
+                        rxs.remove(&d.receiver_id);
+                        let drew: Vec<u32> = views.iter().filter(|(_, v)| v.remote == d.receiver_id).map(|(k, _)| *k).collect();
+                        for k in drew {
+                            route_view(k, views, bound.as_ref(), &rxs);
+                        }
+                        ws.send(msg(req, S::ReceiverRemoved(pb::ReceiverRemoved { receiver_id: d.receiver_id }))).await?;
                     }
                     Some(C::ViewCreate(c)) => {
-                        let engine = &bound.as_ref().unwrap().engine;
                         // (ten panes, the overview, the RX filters panel's, and some room)
                         if views.len() >= 16 {
                             ws.send(error(req, pb::ErrorCode::LimitExceeded, "too many views")).await?;
                             continue;
                         }
-                        let id = bound.as_ref().unwrap().engine.new_id(&NEXT_VIEW);
                         let mut params = pb::ViewParams::default();
                         merge(&mut params, c.params.unwrap_or_default());
+                        if bound.is_none() && !params.ubersdr_receiver_id.is_some_and(|r| rxs.get(&r).is_some_and(|r| r.remote.is_some())) {
+                            ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
+                            continue;
+                        }
+                        let id = loop {
+                            let id = match bound.as_ref() {
+                                Some(b) => b.engine.new_id(&NEXT_VIEW),
+                                None => NEXT_VIEW.fetch_add(1, Ordering::Relaxed) % 0xffff + 1,
+                            };
+                            if !views.contains_key(&id) { break id; }
+                        };
                         let sink = ViewSink::new(notify.clone());
-                        engine.set_view(id, spec(&params), sink.clone());
-                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new() };
+                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new(), remote: 0 };
                         ws.send(msg(req, view_state(id, &v))).await?;
                         views.insert(id, v);
+                        route_view(id, views, bound.as_ref(), &rxs);
                     }
                     Some(C::ViewUpdate(u)) => {
-                        let engine = &bound.as_ref().unwrap().engine;
                         let Some(v) = views.get_mut(&u.view_id) else {
                             ws.send(error(req, pb::ErrorCode::NotFound, "no such view")).await?;
                             continue;
                         };
                         let old_thr = v.params.threshold_cdb;
+                        let old_src = v.params.ubersdr_receiver_id;
                         merge(&mut v.params, u.params.unwrap_or_default());
                         if v.params.threshold_cdb != old_thr { v.enc.force_full(); }
+                        if v.params.ubersdr_receiver_id != old_src {
+                            // (another source: its first line whole)
+                            v.enc.force_full();
+                            v.marks_sent.clear();
+                        }
                         v.revision += 1;
-                        engine.set_view(u.view_id, spec(&v.params), v.sink.clone());
+                        route_view(u.view_id, views, bound.as_ref(), &rxs);
                         ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                     }
                     Some(C::ViewDelete(d)) => {
-                        let engine = &bound.as_ref().unwrap().engine;
-                        if views.remove(&d.view_id).is_some() {
-                            engine.delete_view(d.view_id);
+                        if let Some(v) = views.remove(&d.view_id) {
+                            match rxs.get(&v.remote).and_then(|r| r.remote.as_ref()) {
+                                Some(r) => r.set_view(d.view_id, None),
+                                None => if let Some(b) = bound.as_ref() { b.engine.delete_view(d.view_id) },
+                            }
                             ws.send(msg(req, S::ViewRemoved(pb::ViewRemoved { view_id: d.view_id }))).await?;
                         }
+                    }
+                    Some(C::KeyframeRequest(k)) if bound.is_none() => {
+                        if let Some(v) = views.get_mut(&k.view_id) { v.enc.force_full(); }
+                    }
+                    ref other if bound.is_none() => {
+                        tracing::debug!("before a radio was taken: {:?}", other.as_ref().map(|m| format!("{m:?}").chars().take(60).collect::<String>()));
+                        ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
                     }
                     Some(C::SkimSet(s)) => {
                         let b = bound.as_mut().unwrap();
@@ -1568,7 +1803,10 @@ async fn run(
                         };
                         let sub = c.audio.unwrap_or_default();
                         subscribe_spec(&mut spec, &sub);
-                        let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
+                        let id = loop {
+                            let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
+                            if !rxs.contains_key(&id) { break id; }
+                        };
                         let codec = codec_for(&sub, &spec);
                         let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
                         stream.set(codec, sub.opus_bps, audio_width(&spec));
@@ -1576,7 +1814,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -1719,6 +1957,20 @@ async fn run(
             Some(m) = spot_rx.recv() => {
                 ws.send(msg(0, m)).await?;
             }
+            Some((req, r)) = ub_rx.recv() => {
+                match r {
+                    Ok(m) => ws.send(msg(req, m)).await?,
+                    Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                }
+            }
+            Ok(()) = ub_saved.changed(), if user.is_some() => {
+                ub_saved.borrow_and_update();
+                ws.send(msg(0, S::UbersdrInstances(app.remotes.instances()))).await?;
+            }
+            Ok(()) = ub_found.changed(), if ub_browsing => {
+                ub_found.borrow_and_update();
+                ws.send(msg(0, S::UbersdrFound(app.remotes.found()))).await?;
+            }
             _ = notify.notified() => {
                 let began = std::time::Instant::now();
                 let eng = bound.as_ref().map(|b| b.engine.clone());
@@ -1726,6 +1978,11 @@ async fn run(
                 for (&id, r) in rxs.iter_mut() {
                     if r.sink.info_changed.swap(false, Ordering::AcqRel) {
                         ws.send(msg(0, receiver_state(id, r, 0))).await?;
+                        // (a saved instance's description as its receiver last read it)
+                        if let Some(rm) = r.remote.as_ref().filter(|rm| rm.target.instance_id != 0) {
+                            let d = rm.status.lock().description.clone();
+                            if let Some(d) = d { app.remotes.described(rm.target.instance_id, &d); }
+                        }
                     }
                     let frames: Vec<engine::AudioFrame> = r.sink.frames.lock().drain(..).collect();
                     let host_err = r.host.as_ref().and_then(|h| h.tap.error.lock().clone());
@@ -1865,6 +2122,8 @@ async fn run(
                 break Ok(());
             }
             _ = meter_tick.tick(), if !rxs.is_empty() => {
+                // (UberSDR receivers mute as the radio's do while it transmits)
+                ubctl.keyed.store(bound.as_ref().is_some_and(|b| b.engine.rx_muted()), Ordering::Relaxed);
                 let mut entries: Vec<wire::meters::Entry> = rxs.iter().map(|(&id, r)| {
                     let v = wire::meters::centi(r.signal_db);
                     wire::meters::Entry { subject: id as u16, kind: wire::meters::SIGNAL, flags: if r.signal_db.is_nan() { wire::meters::FLAG_STALE } else { 0 }, value: v, peak: v }
@@ -1950,7 +2209,7 @@ mod tests {
     /// again while unchanged); lines with the transmitter in them aren't looked at; turned off, an empty list once.
     #[test]
     fn a_view_s_signal_markers() {
-        let mut v = View { params: pb::ViewParams::default(), client_ref: 1, sink: ViewSink::new(Arc::new(Notify::new())), enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new() };
+        let mut v = View { params: pb::ViewParams::default(), client_ref: 1, sink: ViewSink::new(Arc::new(Notify::new())), enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new(), remote: 0 };
         let mut db = vec![-120.0f32; 2000];
         db[600] = -80.0;
         let line = wire::spectrum::Line { source: 0, first_px_hz: 14_150_000.0, hz_per_px: 50.0, frames: 1, tick: 0, window: None, windows_stitched: 0, lna_db: 0, rx_filter: 0, flags: 0, db };
@@ -2061,6 +2320,9 @@ mod tests {
             ctcss_hz: Some(88.5),
             cw_decode: Some(true),
             adaptive: Some(pb::AdaptiveFilter { on: true, ..Default::default() }),
+            keep_during_tx: None,
+            ubersdr_opus: None,
+            ubersdr_iq_margin_db: None,
         };
         let mut into = params();
         merge_rx(&mut into, up.clone());

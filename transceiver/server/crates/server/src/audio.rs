@@ -97,6 +97,14 @@ impl Stream {
 
     /// The wire message for a frame; `utc` gives a tick's time (ns since the Unix epoch), for the header's stamp.
     pub fn encode(&mut self, f: &AudioFrame, utc: &dyn Fn(u64) -> Option<i64>) -> Option<Vec<u8>> {
+        // (a frame stamped at its source, an UberSDR instance's: a tick before it is that much earlier)
+        let stamped = |t: u64| -> Option<i64> {
+            match f.utc_ns {
+                Some(u) => Some(u as i64 - (f.tick.saturating_sub(t) as i64 * 1_000_000_000 / 76_800_000)),
+                None => utc(t),
+            }
+        };
+        let utc = &stamped;
         let mut flags = 0;
         if f.discontinuity || self.next_tick.is_some_and(|t| t != f.tick) {
             flags |= af::FLAG_DISCONTINUITY;

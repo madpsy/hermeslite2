@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 num-complex.workspace = true
 engine = { path = "../engine" }
+ubersdr = { path = "../ubersdr" }
 wire = { path = "../wire" }
 dsp = { path = "../dsp" }
 hl2 = { path = "../hl2" }

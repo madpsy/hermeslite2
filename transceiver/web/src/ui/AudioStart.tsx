@@ -12,7 +12,8 @@ export function audioWaits(on: boolean, bound: boolean, ids: number[], hostOut: 
 
 export function AudioStart({ onStart }: { onStart: () => void }) {
   const on = useStore((s) => s.audioOn);
-  const bound = useStore((s) => s.bound !== null);
+  // (a radio's, or an UberSDR instance's with no radio)
+  const bound = useStore((s) => s.bound !== null || Object.values(s.receivers).some((r) => r.ubersdr));
   const receivers = useStore((s) => s.receivers);
   const out = H.useHost((s) => s.out);
   if (!audioWaits(on, bound, Object.keys(receivers).map(Number), out)) return null;

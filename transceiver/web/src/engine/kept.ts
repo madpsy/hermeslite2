@@ -33,7 +33,7 @@ export interface Saved {
 
 /** What a snapshot is taken of (the store's fields). */
 export interface Now {
-  receivers: Record<number, { params?: ReceiverParams }>;
+  receivers: Record<number, { params?: ReceiverParams; ubersdr?: unknown }>;
   mix: Record<number, Strip>;
   locked: Record<number, true>;
   selectedRx: number | null;
@@ -66,7 +66,8 @@ export function snapshot(now: Now, at: number): Saved {
   const { receivers, mix, locked, selectedRx: selected, txRx: tx, track, rxGain, decoders = {}, transcribe = {} } = now;
   const ids = Object.keys(receivers)
     .map(Number)
-    .filter((id) => receivers[id]?.params)
+    // (a receiver on an UberSDR instance isn't the radio's: kept on its own, engine/ubersdr.ts)
+    .filter((id) => receivers[id]?.params && !receivers[id]?.ubersdr)
     .sort((a, b) => a - b)
     .slice(0, MAX);
   return {

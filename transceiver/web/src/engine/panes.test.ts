@@ -50,7 +50,7 @@ describe('panes', () => {
 
   it('keeps each pane display, cleaning what was saved', () => {
     let l = panes.addPane(panes.defaultLayout(), { center: 7.1e6, span: 220e3 }, '40')!;
-    l = panes.setPaneDisplay(l, 2, { show: 'waterfall', split: 2, spec: { auto: false, lo: -150, hi: -50 }, wf: { auto: false, lo: -120, hi: -118 }, peak: 'decay', times: false, wfView: '3d', wfDepth: 99, wfHeight: 150 });
+    l = panes.setPaneDisplay(l, 2, { show: 'waterfall', split: 2, spec: { auto: false, lo: -150, hi: -50 }, wf: { auto: false, lo: -120, hi: -118 }, peak: 'decay', times: false, smooth: false, wfView: '3d', wfDepth: 99, wfHeight: 150 });
     const d = l.panes[1]!.display!;
     expect(d.show).toBe('waterfall');
     expect(d.split).toBe(0.85);
@@ -61,6 +61,7 @@ describe('panes', () => {
     expect(panes.cleanDisplay({ show: 'nonsense' }).show).toBe('both');
     expect(d.peak).toBe('decay');
     expect(d.times).toBe(false);
+    expect(d.smooth).toBe(false);
     // Saved before peak hold and time marks: off and on.
     const old = panes.cleanDisplay({ show: 'spectrum' });
     expect([old.peak, old.times]).toEqual(['off', true]);

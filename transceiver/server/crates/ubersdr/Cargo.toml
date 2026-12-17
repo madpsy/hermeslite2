@@ -1,0 +1,18 @@
+[package]
+name = "ubersdr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Client for UberSDR web receivers: address probing, admission, the audio and spectrum websockets and the public instance list"
+
+[dependencies]
+flate2 = "1"
+getrandom = "0.3"
+opus = "0.4"
+ruzstd = "0.9"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+ureq = "3"
+webpki-roots = "1"

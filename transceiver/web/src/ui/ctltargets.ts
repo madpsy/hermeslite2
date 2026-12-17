@@ -481,6 +481,7 @@ export const HANDLERS: Record<string, H> = {
   'view.wf': { choice: () => panes.cleanDisplay(focused()?.display ?? {}).wfView, choose: (v) => setDisplay({ wfView: v as panes.Display['wfView'] }) },
   'view.peak': { choice: () => panes.cleanDisplay(focused()?.display ?? {}).peak, choose: (v) => setDisplay({ peak: v as panes.Display['peak'] }) },
   'view.times': { on: () => panes.cleanDisplay(focused()?.display ?? {}).times, setOn: (on) => setDisplay({ times: on }) },
+  'view.smooth': { on: () => panes.cleanDisplay(focused()?.display ?? {}).smooth, setOn: (on) => setDisplay({ smooth: on }) },
   'meter.style': { on: () => st().meterStyle === 'analog', setOn: (on) => st().set({ meterStyle: on ? 'analog' : 'bar' }) },
   'view.wheel': { on: () => st().wheel === 'tune', setOn: (on) => st().set({ wheel: on ? 'tune' : 'zoom' }) },
   // Digital

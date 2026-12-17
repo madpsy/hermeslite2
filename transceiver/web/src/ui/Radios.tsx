@@ -1400,18 +1400,25 @@ export function RadioPicker() {
   const set = useStore((s) => s.set);
   const auth = useStore((s) => s.auth);
   const access = useStore((s) => s.access);
-  if (!connected || (bound !== null && !open)) return null;
+  // (listening through an UberSDR receiver with no radio: the list only when asked for)
+  const remote = useStore((s) => Object.values(s.receivers).some((r) => r.ubersdr));
+  const closable = bound !== null || remote;
+  const ubOpen = useStore((s) => s.ubersdrOpen);
+  if (!connected || (closable && !open) || ubOpen) return null;
   const listed = radios.filter((r) => !r.removed);
   const removed = radios.filter((r) => r.removed);
   return (
-    <div className="picker-wrap" onClick={(e) => e.target === e.currentTarget && bound !== null && set({ pickerOpen: false })}>
+    <div className="picker-wrap" onClick={(e) => e.target === e.currentTarget && closable && set({ pickerOpen: false })}>
       <section className="picker" aria-label="Radios">
         <header>
           <h2>{bound === null ? 'Choose a radio' : 'Radios'}</h2>
           <button className="btn" disabled={scanning} onClick={() => send({ case: 'radioScan', value: {} } as never)}>
             {scanning ? 'Scanning…' : 'Scan'}
           </button>
-          {bound !== null && (
+          <button className="btn" title="Listen through an UberSDR receiver anywhere (no radio needed; transmit on a radio as usual)" onClick={() => set({ ubersdrOpen: true, pickerOpen: false })}>
+            UberSDR…
+          </button>
+          {closable && (
             <button className="btn" onClick={() => set({ pickerOpen: false })} aria-label="Close">
               Close
             </button>
