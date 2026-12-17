@@ -3,7 +3,7 @@
 //! One structure, stages bypassed in place (never removed), so the delay and the filters don't change with the
 //! settings (`plans/transceiver-tx-audio.md` §3):
 //!
-//!  0 DC block · 2 mic gain · 2b noise gate (with its look-ahead delay: `gate.rs`) · 3 downward expander · 4 phase rotator · 5 pre-filter (HP, LP) · 6 parametric EQ ·
+//!  0 DC block · 2 mic gain · 2a Input NR (`input_nr.rs`) · 2b noise gate, after Input NR so the noise it took out doesn't open it (with its look-ahead delay: `gate.rs`) · 3 downward expander · 4 phase rotator · 5 pre-filter (HP, LP) · 6 parametric EQ ·
 //!  6b de-esser, bass enhancer and exciter (`enhance.rs`) · 7 leveller (the AF AGC) · 8 compressor · 9 bp0 (analytic band-pass: the SSB signal) · 10 envelope clipper ·
 //!  11 bp1 · 12 CESSB · 13 bp2 (final, linear phase: defines the emission) · 13a peak leveller (SSB voice: the
 //!  syllables' peaks brought to the ALC's ceiling, whatever the mic's level and the settings before it, so every

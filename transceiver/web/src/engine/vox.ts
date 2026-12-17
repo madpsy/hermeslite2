@@ -7,7 +7,8 @@
 
 export interface VoxSettings {
   on: boolean;
-  /** Keys above this, dBFS (the mic's level, before the server's gain). */
+  /** Keys above this, dBFS (the mic's level, before the server's gain; through Input NR and the noise gate while
+   * either is on). */
   thresholdDb: number;
   /** Stays keyed this long after the level last crossed the threshold, ms. */
   hangMs: number;
@@ -93,6 +94,24 @@ export class Vox {
     if (!this.keyed) return 0;
     return Math.max(0, Math.min(1, 1 - (t - this.lastAbove) / s.hangMs));
   }
+}
+
+/** Whether VOX goes by the server's reading of the mic (through Input NR and the noise gate, which are in its chain):
+ * either on, the mic on, a voice mode, and VOX listening (armed) or its panel open (its meter shows what VOX hears,
+ * for setting the threshold). Otherwise the mic's own level is the same thing, and no frame goes until sending. */
+export function voxThroughServer(o: { micOn: boolean; cw: boolean; gateOn: boolean; nrOn: boolean; armed: boolean; panel: boolean }): boolean {
+  return o.micOn && !o.cw && (o.gateOn || o.nrOn) && (o.armed || o.panel);
+}
+
+/** Whether the server reads the mic for the noise gate's meter (the gate is in its chain): the mic on, a voice mode,
+ * the Transmit audio window open (where the threshold is set). */
+export function gateThroughServer(o: { micOn: boolean; voice: boolean; window: boolean }): boolean {
+  return o.micOn && o.voice && o.window;
+}
+
+/** What VOX hears the mic through, as said beside its settings ('': as it comes). */
+export function voxThrough(gateOn: boolean, nrOn: boolean): string {
+  return gateOn && nrOn ? 'Input NR and the noise gate' : gateOn ? 'the noise gate' : nrOn ? 'Input NR' : '';
 }
 
 /** A frame's VOX level: the loudest 5 ms RMS in it, dBFS (steady against single-sample clicks, quick for speech). */

@@ -126,6 +126,10 @@ pub mod audio {
     pub const CODEC_OPUS: u8 = 1;
     pub const FLAG_DISCONTINUITY: u8 = 1;
     pub const FLAG_CONFIG_CHANGED: u8 = 2;
+    /// Mic audio (`0x21`): VOX wants this frame measured (answered by `TxVox`, the tick the frame's number).
+    pub const FLAG_MIC_VOX: u8 = 4;
+    /// Mic audio (`0x21`): for VOX only, not for the transmitter (VOX listening between overs).
+    pub const FLAG_MIC_VOX_ONLY: u8 = 8;
 
     pub fn rate_code(rate: u32) -> u8 {
         match rate {

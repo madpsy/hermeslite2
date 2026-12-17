@@ -129,7 +129,7 @@ function VoxMeter({ vox, level, s, set }: { vox: Vox; level: () => number; s: Vo
   );
 }
 
-export function VoxPanel({ s, set, vox, level, note, gated }: { s: VoxSettings; set: (p: Partial<VoxSettings>) => void; vox: Vox; level: () => number; note: string; gated: boolean }) {
+export function VoxPanel({ s, set, vox, level, note, through }: { s: VoxSettings; set: (p: Partial<VoxSettings>) => void; vox: Vox; level: () => number; note: string; through: string }) {
   return (
     <div className="txrow voxrow" aria-label="VOX settings">
       <span className="pslabel">VOX</span>
@@ -159,7 +159,11 @@ export function VoxPanel({ s, set, vox, level, note, gated }: { s: VoxSettings; 
           onChange={(v) => set({ antiVoxDb: v })}
         />
       )}
-      {gated && s.on && <span className="st-l" title="VOX keys only while the noise gate is open: a level over VOX's threshold that the gate keeps closed doesn't key">Noise gate on: keys only while it's open</span>}
+      {through && (
+        <span className="st-l" title={`VOX hears the mic through ${through}, as it would go out: the room's noise ${through} takes out doesn't key it (and a level the closed gate holds down doesn't). The meter and the threshold are that level.`}>
+          Hears it through {through}
+        </span>
+      )}
       {note && <span className="txreason">{note}</span>}
     </div>
   );

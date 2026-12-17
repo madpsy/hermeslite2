@@ -1,4 +1,4 @@
-//! The noise gate (the transmit chain's stage 2b, after the mic gain): the audio let through while the voice is
+//! The noise gate (the transmit chain's stage 2b, after the mic gain and Input NR): the audio let through while the voice is
 //! there and turned down by the range between words, so the room's noise doesn't go out on the air.
 //!
 //! The detector is a 5 ms RMS on the voice band (300 Hz to 3 kHz: rumble and hiss don't open it), read as a sine's
@@ -6,7 +6,8 @@
 //! hold; the gain moves in straight lines of dB (the range to 0 in 1 ms opening, to the range in the release time
 //! closing). The look-ahead delays the audio, not the detector: the gate is open when the first syllable arrives.
 //!
-//! The page runs the same detector (web `engine/gate.ts`) on the mic, so VOX keys only while this would be open.
+//! It comes after Input NR (stage 2a): noise Input NR took out doesn't open it. VOX hears the microphone through both
+//! (`vox.rs`, the same stages beside the chain), so it keys only on what the gate lets through.
 
 use crate::tx::{Biquad, RATE};
 

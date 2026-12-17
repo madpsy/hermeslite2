@@ -21,6 +21,7 @@ pub mod snapshot;
 pub mod squelch;
 pub mod tx;
 pub mod voicematch;
+pub mod vox;
 pub mod window;
 
 pub use num_complex::Complex32;

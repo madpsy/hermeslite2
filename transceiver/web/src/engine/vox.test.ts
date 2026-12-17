@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanVox, fmtLock, lockTime, Vox, VOX_DEFAULTS, voxLevel } from './vox';
+import { cleanVox, fmtLock, gateThroughServer, lockTime, Vox, VOX_DEFAULTS, voxLevel, voxThrough, voxThroughServer } from './vox';
 
 const on = { ...VOX_DEFAULTS, on: true, thresholdDb: -30, hangMs: 500, antiVox: false };
 
@@ -79,5 +79,30 @@ describe('PTT lock', () => {
     expect(fmtLock(45)).toBe('45 s');
     expect(fmtLock(125)).toBe('2:05');
     expect(fmtLock(59.2)).toBe('1:00');
+  });
+});
+
+describe('what VOX hears the mic through', () => {
+  const base = { micOn: true, cw: false, gateOn: false, nrOn: false, armed: true, panel: false };
+  it('the server’s reading while Input NR or the gate is on, VOX listening or its panel open; the mic’s own level otherwise', () => {
+    expect(voxThroughServer(base)).toBe(false); // (both off: as it comes, nothing to the server till sending)
+    expect(voxThroughServer({ ...base, nrOn: true })).toBe(true);
+    expect(voxThroughServer({ ...base, gateOn: true })).toBe(true);
+    expect(voxThroughServer({ ...base, nrOn: true, armed: false })).toBe(false);
+    expect(voxThroughServer({ ...base, nrOn: true, armed: false, panel: true })).toBe(true);
+    expect(voxThroughServer({ ...base, nrOn: true, micOn: false })).toBe(false);
+    expect(voxThroughServer({ ...base, nrOn: true, cw: true })).toBe(false);
+  });
+  it('the gate’s meter read by the server while its window shows it, in a voice mode', () => {
+    expect(gateThroughServer({ micOn: true, voice: true, window: true })).toBe(true);
+    expect(gateThroughServer({ micOn: true, voice: true, window: false })).toBe(false);
+    expect(gateThroughServer({ micOn: true, voice: false, window: true })).toBe(false);
+    expect(gateThroughServer({ micOn: false, voice: true, window: true })).toBe(false);
+  });
+  it('says so', () => {
+    expect(voxThrough(false, false)).toBe('');
+    expect(voxThrough(true, false)).toBe('the noise gate');
+    expect(voxThrough(false, true)).toBe('Input NR');
+    expect(voxThrough(true, true)).toBe('Input NR and the noise gate');
   });
 });

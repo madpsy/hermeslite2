@@ -181,6 +181,8 @@ message ServerMessage {
     NotifyRead notify_read = 145;
     // A controller's paddle (or the footswitch as the key) keyed by the server, for this page's sidetone (/ws/tx).
     CtlSidetone ctl_sidetone = 146;
+    // VOX's reading of a microphone frame, through Input NR and the noise gate (/ws/tx).
+    TxVox tx_vox = 147;
     // UberSDR: the saved instances (on hello and at every change), a probe's answer, what a browse found.
     UbersdrInstances ubersdr_instances = 150;
     UbersdrProbed ubersdr_probed = 151;
@@ -250,6 +252,18 @@ message TxHostMic {
   bool sending = 2;
   uint32 from_frame = 3;
   Codec codec = 4;     // the frames to the page
+  bool vox = 5;        // each frame measured for VOX as well (TxVox, its number the frame's)
+}
+
+// VOX's reading of one microphone frame (the page's own, flagged 4, or the server computer's while TxHostMic.vox):
+// the audio after the transmit chain's front as it is set (mic gain, Input NR, the noise gate), so what those take
+// out doesn't key. Sent only when asked for (the page asks while Input NR or the gate is on; otherwise it reads the
+// frame's own level, which is the same thing).
+message TxVox {
+  uint32 frame = 1;      // the frame the audio measured began in (Input NR's and the gate's delays taken off)
+  float level_dbfs = 2;  // the loudest 5 ms, dBFS, before the mic gain (VOX's threshold's units)
+  bool gate_open = 3;    // the gate open for any of it (true while it's off)
+  float gate_dbfs = 4;   // the gate's detector, its loudest level (dBFS, after the mic gain)
 }
 
 message TxHostMicState {
@@ -1336,7 +1350,8 @@ message AudioStreamState {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Transmit (/ws/tx). Mic audio goes as binary frames of type 0x21 with the audio header (16 bytes; receiver 0),
-// 48 kHz mono, PCM s16le or Opus. The PTT lease: while PTT or tune is on, the client sends TxRenew every 100 ms;
+// 48 kHz mono, PCM s16le or Opus. Its flags (byte 7): 4, VOX wants this frame measured (answered by TxVox, the
+// header's tick the frame's number); 8, for VOX only, not for the transmitter (VOX listening between overs). The PTT lease: while PTT or tune is on, the client sends TxRenew every 100 ms;
 // the server cuts TX when none has come for 600 ms.
 
 enum TxModeKind {

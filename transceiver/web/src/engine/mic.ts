@@ -6,13 +6,38 @@
 // lead); where a captured frame would be sent, the server is told instead to give the transmitter the device's
 // frames from that one on (VOX's lead's first), which it does straight from the device, and to stop as soon as
 // sending stops.
+//
+// VOX hears the microphone as the transmitter would send it: through Input NR and the noise gate, which are in the
+// server's chain (so the noise they take out doesn't key it). With either on (`serverVox`) each frame goes to the
+// server for VOX as well, flagged for VOX only while nothing is being sent, and VOX goes by the server's reading of
+// it (`voxReading`, the frame's number with it, so the lead counts from the frame the voice began in); the server
+// computer's own microphone is read there without going anywhere. With both off the frame's own level here is the
+// same thing, and nothing goes to the server until sending starts.
 
 import { AudioSpectrum } from './fft';
-import { GateDetector, type GateDetect } from './gate';
 import { voxLevel } from './vox';
 
-/** Frames of history kept for VOX's lead (300 ms). */
-const HISTORY = 15;
+/** Frames of history kept for VOX's lead (1 s: its longest, 300 ms, and the time the server's reading of a frame
+ * takes to come back, with Input NR's and the gate's delays). */
+const HISTORY = 50;
+
+/** A mic frame's flags (its header's byte 7): VOX wants it measured; for VOX only, not for the transmitter. */
+export const FLAG_VOX = 4;
+export const FLAG_VOX_ONLY = 8;
+
+/** The server's VOX reading of one frame (TxVox). */
+export interface VoxReading {
+  /** The frame the audio measured began in. */
+  frame: number;
+  /** The loudest 5 ms after Input NR and the gate, dBFS, before the mic gain. */
+  levelDbfs: number;
+  gateOpen: boolean;
+  /** The gate's detector, dBFS (after the mic gain). */
+  gateDbfs: number;
+}
+
+/** A server reading older than this is none (the connection's gone, or the server stopped answering), ms. */
+const READING_MS = 250;
 
 const WORKLET = `
 class MicTap extends AudioWorkletProcessor {
@@ -91,17 +116,47 @@ export class Mic {
   host = '';
   /** What the server is told about its microphone: the device ('' none), whether its frames go to the transmitter,
    * from which one, and the codec of those it sends here. */
-  onHost: (m: { device: string; sending: boolean; fromFrame: number; codec: MicCodec }) => void = () => {};
+  onHost: (m: { device: string; sending: boolean; fromFrame: number; codec: MicCodec; vox: boolean }) => void = () => {};
   private hostOn = false;
   private hostSending = false;
   private hostFrom = 0;
   private hostDec: AudioDecoder | null = null;
-  /** VOX: each frame's level (the loudest 5 ms, dBFS) and whether the noise gate was open for any of it, before
-   * `sending` is looked at, so VOX can set it. */
-  onVox: (db: number, gateOpen: boolean) => void = () => {};
-  /** The server's noise gate as VOX sees it: the same detector on every frame (the gate itself is on the server). */
-  readonly gate = new GateDetector();
-  gateSettings: GateDetect = { on: false, thresholdDb: -45, holdMs: 200, micGainDb: 0 };
+  /** VOX: each frame's level (the loudest 5 ms, dBFS), whether the noise gate was open for any of it, and the
+   * frame's number. Without `serverVox`, the frame's own, before `sending` is looked at so VOX can set it; with it,
+   * the server's reading as it comes back. */
+  onVox: (db: number, gateOpen: boolean, frame: number) => void = () => {};
+  /** VOX goes by the server's reading of each frame (Input NR or the noise gate on). */
+  get serverVox(): boolean {
+    return this.isServerVox;
+  }
+  set serverVox(v: boolean) {
+    if (v === this.isServerVox) return;
+    const was = this.measured;
+    this.isServerVox = v;
+    if (this.hostOn && was !== this.measured) this.tellHost();
+  }
+  private isServerVox = false;
+  /** The server reads each frame for the noise gate's meter alone (its settings being set: `gateReading`), VOX going
+   * by the frame's own level unless `serverVox`. */
+  get serverGate(): boolean {
+    return this.isServerGate;
+  }
+  set serverGate(v: boolean) {
+    if (v === this.isServerGate) return;
+    const was = this.measured;
+    this.isServerGate = v;
+    if (this.hostOn && was !== this.measured) this.tellHost();
+  }
+  private isServerGate = false;
+  /** Each frame read by the server (for VOX, or the gate's meter). */
+  private get measured(): boolean {
+    return this.isServerVox || this.isServerGate;
+  }
+  /** When the server's last reading came (performance.now()). */
+  private voxAt = -Infinity;
+  /** The gate as the server's last reading had it. */
+  private gateDb = -120;
+  private gateWas = true;
   /** The last frame's VOX level. */
   voxDb = -120;
   /** When sending starts after `trigger()`: this much of the audio from before the trigger goes first, ms. */
@@ -109,8 +164,13 @@ export class Mic {
   private history: Float32Array[] = [];
   private frameNo = 0;
   private triggerAt: number | null = null;
+  /** The frame trigger() was called on (the one it names may be earlier). */
+  private triggeredOn = 0;
   private wasSending = false;
-  onFrame: (codec: number, payload: Uint8Array) => void = () => {};
+  /** A frame to the server: its codec and payload, flags (FLAG_VOX...) and number. */
+  onFrame: (codec: number, payload: Uint8Array, flags: number, frame: number) => void = () => {};
+  /** What each frame being encoded is (by its time): its flags and number. */
+  private encoding: { ts: number; flags: number; frame: number }[] = [];
   codec: MicCodec = 'opus';
   /** Every captured frame, raw (the voice keyer's recorder). */
   onCapture: ((x: Float32Array) => void) | null = null;
@@ -205,13 +265,16 @@ export class Mic {
   private setupEncoder(): void {
     this.enc?.close();
     this.enc = null;
+    this.encoding = [];
     if (this.codec !== 'opus' || typeof AudioEncoder === 'undefined') return;
     try {
       const enc = new AudioEncoder({
         output: (chunk) => {
           const b = new Uint8Array(chunk.byteLength);
           chunk.copyTo(b);
-          if (this.sending) this.onFrame(1, b);
+          const m = encoded(this.encoding, chunk.timestamp);
+          // (one for VOX only goes whatever `sending` says: the server measures it and sends nothing)
+          if (this.sending || m.flags & FLAG_VOX_ONLY) this.onFrame(1, b, m.flags, m.frame);
         },
         error: () => {
           this.enc = null;
@@ -248,7 +311,7 @@ export class Mic {
 
   /** The server told again what its microphone is to do (sent again after a reconnection: `resendHost`). */
   private tellHost(): void {
-    this.onHost({ device: this.hostOn ? this.host : '', sending: this.hostOn && this.hostSending, fromFrame: this.hostFrom, codec: this.hostCodec() });
+    this.onHost({ device: this.hostOn ? this.host : '', sending: this.hostOn && this.hostSending, fromFrame: this.hostFrom, codec: this.hostCodec(), vox: this.hostOn && this.measured });
   }
 
   /** A new connection to the server: it's told again (it knows nothing of the last). */
@@ -295,9 +358,28 @@ export class Mic {
     this.hostDec.decode(new EncodedAudioChunk({ type: 'key', timestamp: n * 20_000, data: payload }));
   }
 
-  /** VOX has just keyed on this frame: when sending starts, the lead before it goes out first. */
-  trigger(): void {
-    this.triggerAt = this.frameNo;
+  /** VOX has just keyed, on frame `frame` (the server's reading's; the last frame here if none): when sending
+   * starts, the lead before it goes out first. */
+  trigger(frame?: number): void {
+    this.triggerAt = frame ?? this.frameNo;
+    this.triggeredOn = this.frameNo;
+  }
+
+  /** The server's VOX reading of a frame (TxVox): to VOX, as a frame's own level is without `serverVox`. */
+  voxReading(r: VoxReading): void {
+    if (!this.measured || !this.running) return;
+    this.voxAt = performance.now();
+    this.gateDb = r.gateDbfs;
+    this.gateWas = r.gateOpen;
+    if (!this.isServerVox) return;
+    this.voxDb = r.levelDbfs;
+    // (its number as a 32-bit count, taken as the nearest to the frames here: the count wraps)
+    this.onVox(r.levelDbfs, r.gateOpen, this.frameNo - ((this.frameNo - r.frame) | 0));
+  }
+
+  /** The noise gate as the server's last VOX reading had it (dBFS, open), if one came lately. */
+  get gateReading(): { level: number; open: boolean } | null {
+    return this.measured && performance.now() - this.voxAt < READING_MS ? { level: this.gateDb, open: this.gateWas } : null;
   }
 
   /** A frame captured, or the server computer's (`n`: its number). */
@@ -310,13 +392,17 @@ export class Mic {
     this.onCapture?.(x);
     this.history.push(x);
     if (this.history.length > HISTORY) this.history.shift();
-    this.voxDb = voxLevel(x);
-    this.onVox(this.voxDb, this.gate.update(x, this.gateSettings));
+    if (!this.isServerVox) {
+      this.voxDb = voxLevel(x);
+      this.onVox(this.voxDb, true, this.frameNo);
+    } else if (performance.now() - this.voxAt > READING_MS) this.voxDb = -120;
     const start = this.sending && !this.wasSending;
     this.wasSending = this.sending;
     if (!this.sending) {
       // (A trigger that didn't lead to sending within 100 ms is stale: VOX let go, or wasn't allowed to key.)
-      if (this.triggerAt !== null && this.frameNo - this.triggerAt > 5) this.triggerAt = null;
+      if (this.triggerAt !== null && this.frameNo - this.triggeredOn > 5) this.triggerAt = null;
+      // (VOX listening through the server: the frame to it for VOX only; the server computer's it has already)
+      if (this.measured && !this.hostOn) this.send(x, FLAG_VOX | FLAG_VOX_ONLY);
       return;
     }
     // From `leadMs` before the trigger up to this frame (VOX's decision may have taken a frame or two to act on).
@@ -331,13 +417,16 @@ export class Mic {
       }
       return;
     }
-    if (back > 0) for (const h of this.history.slice(this.history.length - 1 - back, -1)) this.send(h);
-    this.send(x);
+    // (the lead's frames VOX has measured already: for the transmitter only)
+    if (back > 0) for (const h of this.history.slice(this.history.length - 1 - back, -1)) this.send(h, 0);
+    this.send(x, this.measured ? FLAG_VOX : 0);
   }
 
-  private send(x: Float32Array): void {
+  private send(x: Float32Array, flags: number): void {
     if (this.enc && this.enc.state === 'configured') {
       const d = new AudioData({ format: 'f32', sampleRate: 48_000, numberOfFrames: x.length, numberOfChannels: 1, timestamp: this.ts, data: new Float32Array(x) });
+      this.encoding.push({ ts: this.ts, flags, frame: this.frameNo >>> 0 });
+      if (this.encoding.length > HISTORY) this.encoding.shift();
       this.ts += 20_000;
       this.enc.encode(d);
       d.close();
@@ -346,7 +435,7 @@ export class Mic {
     const b = new Uint8Array(x.length * 2);
     const dv = new DataView(b.buffer);
     x.forEach((v, i) => dv.setInt16(2 * i, Math.max(-32767, Math.min(32767, Math.round(v * 32767))), true));
-    this.onFrame(0, b);
+    this.onFrame(0, b, flags, this.frameNo >>> 0);
   }
 
   /** A frame from elsewhere (the voice keyer), sent now whatever `sending` says. */
@@ -358,7 +447,7 @@ export class Mic {
             output: (chunk) => {
               const b = new Uint8Array(chunk.byteLength);
               chunk.copyTo(b);
-              this.onFrame(1, b);
+              this.onFrame(1, b, 0, 0);
             },
             error: () => {
               this.injEnc = null;
@@ -387,7 +476,7 @@ export class Mic {
     const b = new Uint8Array(x.length * 2);
     const dv = new DataView(b.buffer);
     x.forEach((v, i) => dv.setInt16(2 * i, Math.max(-32767, Math.min(32767, Math.round(v * 32767))), true));
-    this.onFrame(0, b);
+    this.onFrame(0, b, 0, 0);
   }
 
   stop(): void {
@@ -411,8 +500,17 @@ export class Mic {
     this.level = -120;
     this.voxDb = -120;
     this.history = [];
-    this.gate.reset();
+    this.encoding = [];
+    this.voxAt = -Infinity;
     this.triggerAt = null;
     this.wasSending = false;
   }
+}
+
+/** What an encoded frame (its time) was sent as: the entry with its time, those before it dropped (their output never
+ * came); none with it, the oldest (an encoder's times not its input's). Nothing known: for the transmitter, no number. */
+export function encoded(q: { ts: number; flags: number; frame: number }[], ts: number): { flags: number; frame: number } {
+  const i = q.findIndex((e) => e.ts === ts);
+  const e = i >= 0 ? q.splice(0, i + 1).at(-1) : q.shift();
+  return e ? { flags: e.flags, frame: e.frame } : { flags: 0, frame: 0 };
 }

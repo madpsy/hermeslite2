@@ -13,7 +13,7 @@ function hostMic() {
   const m = new Mic();
   m.codec = 'pcm';
   m.host = 'coreaudio:mic';
-  const told: { device: string; sending: boolean; fromFrame: number; codec: string }[] = [];
+  const told: { device: string; sending: boolean; fromFrame: number; codec: string; vox: boolean }[] = [];
   m.onHost = (x) => void told.push(x);
   const browser: unknown[] = [];
   m.onFrame = (...a) => void browser.push(a);
@@ -26,7 +26,7 @@ describe('the server computer’s microphone', () => {
     await m.start();
     expect(m.running).toBe(true);
     expect(m.onHostDevice).toBe(true);
-    expect(told.at(-1)).toEqual({ device: 'coreaudio:mic', sending: false, fromFrame: 0, codec: 'pcm' });
+    expect(told.at(-1)).toEqual({ device: 'coreaudio:mic', sending: false, fromFrame: 0, codec: 'pcm', vox: false });
     const vox: number[] = [];
     m.onVox = (db) => void vox.push(db);
     m.hostFrame(0, pcm(0.5), 7);
@@ -68,13 +68,13 @@ describe('the server computer’s microphone', () => {
     m.hostFrame(0, pcm(0.1), 20);
     expect(told.at(-1)).toMatchObject({ sending: true, fromFrame: 14 }); // 19 − 100 ms
     m.sending = false;
-    // a lead longer than the history kept (300 ms): from its oldest
-    m.leadMs = 1000;
-    for (let n = 21; n < 40; n++) m.hostFrame(0, pcm(0.1), n);
+    // a lead longer than the history kept (1 s): from its oldest
+    m.leadMs = 2000;
+    for (let n = 21; n < 80; n++) m.hostFrame(0, pcm(0.1), n);
     m.trigger();
     m.sending = true;
-    m.hostFrame(0, pcm(0.1), 40);
-    expect(told.at(-1)).toMatchObject({ sending: true, fromFrame: 26 });
+    m.hostFrame(0, pcm(0.1), 80);
+    expect(told.at(-1)).toMatchObject({ sending: true, fromFrame: 31 });
   });
 
   it('a new connection: told again, sending starting afresh; the codec as this browser can decode', async () => {

@@ -43,7 +43,7 @@ import { ChainStrip, TxScope } from './TxChain';
 import { TxSpectrum } from './TxSpectrum';
 import { maxHzFor } from '../engine/txspec';
 import { GATE_DEFAULTS, GATE_LIMITS, HYSTERESIS_DB } from '../engine/gate';
-import { cleanVox, voxKept, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettings } from '../engine/vox';
+import { cleanVox, voxKept, fmtLock, LOCK_PRESETS, lockTime, Vox, gateThroughServer, voxThrough, voxThroughServer, type VoxSettings } from '../engine/vox';
 import { countdownClass, fmtMS } from '../engine/countdown';
 import { Num, Toggle } from './controls';
 import { TxMeters } from './TxMeters';
@@ -604,6 +604,7 @@ function TransmitPanelInner() {
     const sock = new TxSocket({
       onMonitor: (c, p, s) => mon.push(c, p, s),
       onHostMic: (c, p, n) => tx.current?.mic.hostFrame(c, p, n),
+      onVox: (v) => tx.current?.mic.voxReading(v),
       onHostMicState: (s) => {
         if (s.error) {
           const m = tx.current?.mic;
@@ -667,8 +668,8 @@ function TransmitPanelInner() {
       },
     });
     const mic = new Mic();
-    mic.onFrame = (c, p) => sock.sendMic(c, p);
-    mic.onHost = (m) => sock.send({ case: 'txHostMic', value: { device: m.device, sending: m.sending, fromFrame: m.fromFrame, codec: m.codec === 'opus' ? 1 : 0 } } as never);
+    mic.onFrame = (c, p, fl, n) => sock.sendMic(c, p, fl, n);
+    mic.onHost = (m) => sock.send({ case: 'txHostMic', value: { device: m.device, sending: m.sending, fromFrame: m.fromFrame, codec: m.codec === 'opus' ? 1 : 0, vox: m.vox } } as never);
     mic.onEnded = (sending) => {
       // (a chosen microphone gone, unplugged: the default instead, carrying on as it was)
       if (useStore.getState().devices.input && !mic.host) {
@@ -689,8 +690,9 @@ function TransmitPanelInner() {
       dropRef.current();
       setError('The microphone stopped (unplugged, or taken by another program): turn it on again');
     };
-    // VOX, on every mic frame (before the mic decides whether to send it).
-    mic.onVox = (db, gateOpen) => {
+    // VOX, on every mic frame (before the mic decides whether to send it; through Input NR and the gate, as the server
+    // reads it, while either is on).
+    mic.onVox = (db, gateOpen, frame) => {
       const v = voxRef.current;
       const cfg = voxCfg.current;
       const spk = useStore.getState().rxAudio?.outputDb() ?? -120;
@@ -698,7 +700,7 @@ function TransmitPanelInner() {
       const k = v.update(db, spk, performance.now(), ok ? cfg : { ...cfg, on: false }, gateOpen);
       if (k !== voxKeyedRef.current) {
         voxKeyedRef.current = k;
-        if (k) mic.trigger();
+        if (k) mic.trigger(frame);
         setVoxKeyed(k);
       }
     };
@@ -707,7 +709,8 @@ function TransmitPanelInner() {
     const lvl = window.setInterval(() => {
       setMicLevel(mic.level);
       setGateLocal((g) => {
-        const n = mic.running && mic.gateSettings.on ? { level: Math.round(mic.gate.level * 2) / 2, open: mic.gate.anyOpen } : null;
+        const r = mic.running ? mic.gateReading : null;
+        const n = r ? { level: Math.round(r.level * 2) / 2, open: r.open } : null;
         return n && g && n.level === g.level && n.open === g.open ? g : n;
       });
     }, 100);
@@ -1009,16 +1012,21 @@ function TransmitPanelInner() {
     if (tx.current) tx.current.mic.leadMs = vox.leadMs;
   }, [vox]);
   const setVox = (p: Partial<VoxSettings>) => setVoxS((v) => cleanVox({ ...v, ...p }));
-  // The noise gate is in the server's chain (every audio source goes through it; not in data modes). VOX runs the
-  // same detector on the mic, with the gate's settings and the mic gain, and keys only while it would be open.
+  // Input NR and the noise gate are in the server's chain, the gate after Input NR (every audio source goes through
+  // them; not in data modes). With either on, VOX hears the mic through them as the server reads it (the frames go to
+  // it while VOX listens, or its panel is open for setting the threshold), so the noise they take out doesn't key.
   const ga = status?.settings?.audio;
   const gateOn = !!ga?.gateOn && fam !== 'data' && fam !== 'cw';
+  const nrOn = (ga?.inputNrOn ?? true) && fam !== 'data' && fam !== 'cw';
   const gateThr = ga?.gateThresholdDbfs ?? GATE_DEFAULTS.thresholdDb;
-  const gateHold = ga?.gateHoldMs ?? GATE_DEFAULTS.holdMs;
-  const micGain = ga?.micGainDb ?? 0;
+  const serverVox = voxThroughServer({ micOn, cw, gateOn, nrOn, armed: voxOk, panel: voxOpen });
+  // (and for the gate's meter, read by the server too, while the Transmit audio window shows it)
+  const serverGate = gateThroughServer({ micOn, voice: fam !== 'data' && fam !== 'cw', window: open });
   useEffect(() => {
-    if (tx.current) tx.current.mic.gateSettings = { on: gateOn, thresholdDb: gateThr, holdMs: gateHold, micGainDb: micGain };
-  }, [gateOn, gateThr, gateHold, micGain]);
+    if (!tx.current) return;
+    tx.current.mic.serverVox = serverVox;
+    tx.current.mic.serverGate = serverGate;
+  }, [serverVox, serverGate]);
   const voxNote = !vox.on
     ? ''
     : !micOn
@@ -1912,7 +1920,7 @@ function TransmitPanelInner() {
   const voxSec = (
     <>
       {voxOpen && !cw && (
-        <VoxPanel s={vox} set={setVox} vox={voxRef.current} level={() => (tx.current?.mic.running ? tx.current.mic.voxDb : -120)} note={voxNote} gated={gateOn} />
+        <VoxPanel s={vox} set={setVox} vox={voxRef.current} level={() => (tx.current?.mic.running ? tx.current.mic.voxDb : -120)} note={voxNote} through={voxThrough(gateOn, nrOn)} />
       )}
     </>
   );
@@ -2444,21 +2452,21 @@ function TransmitPanelInner() {
               <Toggle
                 on={audio.gateOn ?? false}
                 label="Noise gate"
-                title="Every transmit audio source (mic, voice keyer, CAT/TCI audio) turned down between words, so the room's noise doesn't go out; VOX keys only while it's open. Not in data modes"
+                title="Every transmit audio source (mic, voice keyer, CAT/TCI audio) turned down between words, so the room's noise doesn't go out; after Input NR, so the noise that takes out doesn't open it; VOX hears the mic through both. Not in data modes"
                 onChange={(v) => sendAudio({ gateOn: v })}
               />
             </legend>
             <ThresholdMeter
               lo={GATE_LIMITS.thresholdDb[0]}
               hi={0}
-              level={() => (tx.current?.mic.running ? tx.current.mic.gate.level : -120)}
+              level={() => tx.current?.mic.gateReading?.level ?? -120}
               threshold={audio.gateThresholdDbfs ?? GATE_DEFAULTS.thresholdDb}
               dashed={() => (audio.gateThresholdDbfs ?? GATE_DEFAULTS.thresholdDb) - HYSTERESIS_DB}
-              active={() => !!tx.current?.mic.running && gateOn && tx.current.mic.gate.anyOpen}
+              active={() => gateOn && !!tx.current?.mic.gateReading?.open}
               strip={() => 0}
               set={(db) => sendAudio({ gateThresholdDbfs: db })}
               label="Noise gate threshold"
-              title="The mic's voice band after the mic gain (red: the gate open) against the threshold (white: it opens there; dashed: it closes again under that). Click or drag to set it: just above the room's noise, under your quietest speech"
+              title="The mic's voice band after the mic gain and Input NR, as the server reads it (red: the gate open) against the threshold (white: it opens there; dashed: it closes again under that). Click or drag to set it: just above the room's noise, under your quietest speech"
             />
             <GainMeter
               db={stageDb(audio.gateOn, st?.gateDb)}

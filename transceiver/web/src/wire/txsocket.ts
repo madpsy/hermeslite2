@@ -2,7 +2,7 @@
 
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { CLOSED_BLOCKED } from './blocked';
-import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type SweepPlan, type SweepState, type TxHistoryPage, type TxHostMicState, type TxOver, type TxStatus } from './gen/control_pb';
+import { ClientMessageSchema, ServerMessageSchema, type ClientMessage, type DataTxChecked, type DataTxState, type PsState, type SweepPlan, type SweepState, type TxHistoryPage, type TxHostMicState, type TxOver, type TxStatus, type TxVox } from './gen/control_pb';
 
 export const SUBPROTOCOL_TX = 'hl2trx.tx.v1';
 type ClientMsg = ClientMessage['msg'];
@@ -31,6 +31,9 @@ export interface TxHandlers {
   onSweep?(s: SweepState): void;
   /** The server computer's microphone (0x23): codec, payload, the frame's number (its header's tick). */
   onHostMic?(codec: number, payload: Uint8Array, frame: number): void;
+  /** VOX's reading of a microphone frame, through Input NR and the noise gate (asked for by the frame's flags, or
+   * TxHostMic.vox). */
+  onVox?(v: TxVox): void;
   /** The device the server computer's microphone is (or why it can't be). */
   onHostMicState?(s: TxHostMicState): void;
   /** A controller's footswitch on the server computer: PTT, as the page's own (a voice mode). */
@@ -88,6 +91,7 @@ export class TxSocket {
       else if (m.msg.case === 'txHistoryPage') this.h.onHistory?.(m.msg.value, m.reqId);
       else if (m.msg.case === 'sweepPlan') this.h.onSweepPlan?.(m.msg.value);
       else if (m.msg.case === 'sweepState') this.h.onSweep?.(m.msg.value);
+      else if (m.msg.case === 'txVox') this.h.onVox?.(m.msg.value);
       else if (m.msg.case === 'txHostMicState') this.h.onHostMicState?.(m.msg.value);
       else if (m.msg.case === 'ctlPtt') this.h.onCtlPtt?.(m.msg.value.on);
       else if (m.msg.case === 'ctlSidetone') this.h.onCtlSidetone?.(m.msg.value.down, m.msg.value.delayMs);
@@ -141,8 +145,9 @@ export class TxSocket {
     return reqId;
   }
 
-  /** One mic frame: 16-byte header (as the receive audio's), then Opus or PCM s16le, 48 kHz mono. */
-  sendMic(codec: number, payload: Uint8Array): void {
+  /** One mic frame: 16-byte header (as the receive audio's), then Opus or PCM s16le, 48 kHz mono; its flags (byte
+   * 7: FLAG_VOX, FLAG_VOX_ONLY) and number (the tick: the server's VOX reading names it). */
+  sendMic(codec: number, payload: Uint8Array, flags = 0, frame = 0): void {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     // Behind (a slow link): drop rather than queue, the server fills the gap and counts it.
     if (this.ws.bufferedAmount > 64_000) return;
@@ -152,6 +157,8 @@ export class TxSocket {
     f[1] = 16;
     dv.setUint16(4, this.seq++ & 0xffff, true);
     f[6] = codec;
+    f[7] = flags;
+    dv.setUint32(8, frame >>> 0, true);
     f[14] = 3;
     f[15] = 1 | (codec === CODEC_OPUS ? 1 << 4 : 0);
     f.set(payload, 16);

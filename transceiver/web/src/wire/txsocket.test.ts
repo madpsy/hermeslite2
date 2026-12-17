@@ -64,3 +64,28 @@ test('a server restart: the new session from /ws/rx is the one said hello with, 
   FakeWs.all[2]!.open();
   expect(helloSessions(FakeWs.all[2]!)).toEqual([2]);
 });
+
+test('a mic frame carries its VOX flags and number; the server’s VOX reading comes to its handler', async () => {
+  const { create, toBinary } = await import('@bufbuild/protobuf');
+  const { ServerMessageSchema } = await import('./gen/control_pb');
+  const got: { frame: number; levelDbfs: number; gateOpen: boolean }[] = [];
+  const s = new TxSocket({ onStatus() {}, onError() {}, onState() {}, onVox: (v) => void got.push(v) });
+  s.connect(new Uint8Array([1]));
+  const w = FakeWs.all[0]!;
+  w.open();
+  s.sendMic(1, new Uint8Array([9, 9]), 12, 0x01020304);
+  const f = w.sent.at(-1)!;
+  expect([f[0], f[1], f[6], f[7]]).toEqual([0x21, 16, 1, 12]);
+  expect(new DataView(f.buffer).getUint32(8, true)).toBe(0x01020304);
+  expect([...f.subarray(16)]).toEqual([9, 9]);
+  // (as before for a frame that says nothing of VOX: zeros)
+  s.sendMic(0, new Uint8Array([1]));
+  expect([...w.sent.at(-1)!.subarray(7, 14)]).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  const body = toBinary(ServerMessageSchema, create(ServerMessageSchema, { msg: { case: 'txVox', value: { frame: 41, levelDbfs: -30, gateOpen: true, gateDbfs: -28 } } }));
+  const m = new Uint8Array(2 + body.length);
+  m[0] = 0x01;
+  m[1] = 2;
+  m.set(body, 2);
+  w.onmessage!({ data: m.buffer });
+  expect(got).toMatchObject([{ frame: 41, levelDbfs: -30, gateOpen: true }]);
+});

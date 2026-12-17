@@ -11,6 +11,7 @@ use engine::{Engine, TxCmd, TxMode, TxParams, TxSpec};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use wire::meters::audio as af;
 use wire::pb::{self, client_message::Msg as C, server_message::Msg as S};
 
 #[derive(serde::Deserialize)]
@@ -1237,6 +1238,8 @@ struct HostMic {
     /// Opus for the page's copy (low delay: 2.5 ms ahead), made when first needed.
     opus: Option<opus::Encoder>,
     buf: Vec<u8>,
+    /// Each frame measured for VOX too (`TxHostMic.vox`).
+    vox: bool,
 }
 
 impl HostMic {
@@ -1257,7 +1260,6 @@ impl HostMic {
 
     /// A frame for the page (0x23): the header's tick its number, Opus or PCM as the page asked.
     fn page_frame(&mut self, f: &crate::hostaudio::MicFrame) -> Option<Vec<u8>> {
-        use wire::meters::audio as af;
         let mut out = Vec::with_capacity(af::HLEN + 2 * f.samples.len());
         if self.codec == pb::Codec::Opus as i32 {
             if self.opus.is_none() {
@@ -1278,6 +1280,18 @@ impl HostMic {
         out[0] = af::TYPE_HOST_MIC;
         Some(out)
     }
+}
+
+/// A mic frame's (0x21) flags and number (the header's tick).
+fn mic_flags(h: &[u8]) -> (u8, u32) {
+    (h[7], u32::from_le_bytes([h[8], h[9], h[10], h[11]]))
+}
+
+/// VOX's reading of microphone frame `frame`, through the chain's front as `p` sets it: its number moved back by the
+/// delays the audio measured has come through (it began that many frames earlier), so VOX's lead counts from there.
+fn vox_reading(m: &mut dsp::vox::VoxMeter, x: &[f32], p: &TxParams, frame: u32) -> pb::TxVox {
+    let r = m.process(x, p);
+    pb::TxVox { frame: frame.wrapping_sub(r.lag_frames), level_dbfs: r.level_dbfs, gate_open: r.gate_open, gate_dbfs: r.gate_dbfs }
 }
 
 /// Where the server computer's microphone frames go: this connection's radio's transmitter, as the page's own
@@ -1364,6 +1378,10 @@ async fn run_inner(
     let mut ps_want: Option<pb::PsControl> = None;
     // The server computer's microphone (TxHostMic): its frames to the page, and to the transmitter as the page says.
     let mut host = HostMic::default();
+    // VOX's ear: the microphone through the chain's front (mic gain, Input NR, the noise gate), for the frames the page
+    // asks it of (its own, or the server computer's).
+    let mut vox = dsp::vox::VoxMeter::new();
+    let mut vox_opus: Option<opus::Decoder> = None;
     loop {
         tokio::select! {
             m = ws.recv() => {
@@ -1375,10 +1393,18 @@ async fn run_inner(
                 };
                 if b.first() == Some(&0x21) {
                     // Mic audio.
-                    let (Some(bd), Some(h)) = (bound.as_ref(), b.get(..16)) else { continue };
+                    let Some(h) = b.get(..16) else { continue };
                     let hlen = h[1] as usize;
                     let Some(payload) = b.get(hlen..) else { continue };
+                    let (flags, frame) = mic_flags(h);
+                    if bound.is_none() && flags & af::FLAG_MIC_VOX == 0 {
+                        continue;
+                    }
                     let samples: Vec<f32> = if h[6] == wire::meters::audio::CODEC_OPUS {
+                        // (frames for VOX only have a decoder of their own: the voice keyer's or a recording's frames,
+                        // from another encoder, may be going to the transmitter meanwhile, and one decoder can't follow
+                        // two streams)
+                        let opus = if flags & af::FLAG_MIC_VOX_ONLY != 0 { &mut vox_opus } else { &mut opus };
                         let d = match opus.as_mut() {
                             Some(d) => d,
                             None => opus.insert(opus::Decoder::new(48_000, opus::Channels::Mono).map_err(axum::Error::new)?),
@@ -1390,6 +1416,12 @@ async fn run_inner(
                     } else {
                         payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32_768.0).collect()
                     };
+                    // (VOX's reading: the frame through the chain's front as it's set, so what Input NR and the gate
+                    // take out doesn't key; a frame for VOX only goes no further)
+                    if flags & af::FLAG_MIC_VOX != 0 {
+                        ws.send(msg(0, S::TxVox(vox_reading(&mut vox, &samples, &spec.params, frame)))).await?;
+                    }
+                    let Some(bd) = bound.as_ref().filter(|_| flags & af::FLAG_MIC_VOX_ONLY == 0) else { continue };
                     if tci_last.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
                         continue;
                     }
@@ -1450,6 +1482,7 @@ async fn run_inner(
                             }
                         }
                         host.set_codec(m.codec);
+                        host.vox = m.vox;
                         if let Some(s) = host.sub.as_ref() {
                             if m.sending { s.start(m.from_frame) } else { s.stop() }
                         }
@@ -1680,6 +1713,9 @@ async fn run_inner(
                 if let Some(m) = host.page_frame(&f) {
                     ws.send(Message::Binary(m.into())).await?;
                 }
+                if host.vox {
+                    ws.send(msg(0, S::TxVox(vox_reading(&mut vox, &f.samples, &spec.params, f.seq)))).await?;
+                }
             }
             Some(a) = tci_rx.recv() => {
                 if let Some(b) = bound.as_ref().filter(|b| b.can_transmit) {
@@ -1858,6 +1894,45 @@ fn sidetone_delay(at_ms: f64, now_ms: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// A mic frame's VOX flags and number, as the page writes them: the header's byte 7 and its tick.
+    #[test]
+    fn a_mic_frame_says_whether_vox_wants_it_and_its_number() {
+        use super::{af, mic_flags};
+        let mut h = [0u8; 16];
+        h[0] = 0x21;
+        h[1] = 16;
+        h[7] = af::FLAG_MIC_VOX | af::FLAG_MIC_VOX_ONLY;
+        h[8..12].copy_from_slice(&0x0102_0304u32.to_le_bytes());
+        assert_eq!(mic_flags(&h), (12, 0x0102_0304));
+        // (a page that knows nothing of VOX's flags: zeros, every frame for the transmitter as before)
+        assert_eq!(mic_flags(&[0x21, 16, 0, 0, 7, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 17]), (0, 0));
+    }
+
+    /// VOX's reading: through Input NR and the gate as the settings have them, its frame moved back by their delays.
+    #[test]
+    fn vox_reads_through_input_nr_and_the_gate() {
+        use super::{TxMode, TxParams, vox_reading};
+        let mut p = TxParams::full(TxMode::Usb);
+        let x: Vec<f32> = (0..960).map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
+        // Both off: the frame's own level, the frame itself.
+        p.input_nr.on = false;
+        let mut m = dsp::vox::VoxMeter::new();
+        let r = (0..5).map(|n| vox_reading(&mut m, &x, &p, 100 + n)).last().unwrap();
+        assert!(r.frame == 104 && r.gate_open && (r.level_dbfs - -20.0).abs() < 0.3, "{r:?}");
+        // Input NR and the gate on: 30 ms late, so from two frames back (and at frame 0 the count wraps, as the
+        // frames' numbers do).
+        p.input_nr.on = true;
+        p.gate = dsp::gate::GateParams { on: true, ..Default::default() };
+        let mut m = dsp::vox::VoxMeter::new();
+        assert_eq!(vox_reading(&mut m, &x, &p, 0).frame, u32::MAX - 1);
+        assert_eq!(vox_reading(&mut m, &x, &p, 50).frame, 48);
+        // Hum under the gate's threshold: shut, the level held down by its range.
+        let quiet: Vec<f32> = x.iter().map(|v| v * 10f32.powf(-35.0 / 20.0)).collect();
+        p.input_nr.on = false;
+        let r = (0..50).map(|n| vox_reading(&mut m, &quiet, &p, n)).last().unwrap();
+        assert!(!r.gate_open && r.level_dbfs < -80.0 && (r.gate_dbfs - -55.0).abs() < 1.0, "{r:?}");
+    }
+
     #[test]
     fn the_monitor_asked_for_follows_every_binding() {
         use super::{MonRx, mon_follow, mon_set, pb};
