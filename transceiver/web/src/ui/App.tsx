@@ -403,7 +403,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
             Full
           </button>
         )}
-        {many && !overview && <span>{paneLabel(plan, geom)}</span>}
+        {/* (its band, one pane or several; off any band, its frequency only where several need telling apart) */}
+        {!overview && (many || (geom.span < 30e6 && bandplan.at(plan, geom.center).band)) && <span>{paneLabel(plan, geom)}</span>}
         {!overview && !popped && <PaneDecode view={geom} paneKey={spec.key} />}
         <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views (spectrum, waterfall: 2D or 3D) and levels" onClick={() => setMenu(!menu)}>
           ◧
