@@ -33,6 +33,7 @@ import * as xvtrctl from './xvtrctl';
 import { InPanel, useDock, usePanel } from './Dock';
 import * as XV from '../engine/xvtr';
 import { CTCSS_TONES } from '../engine/repeater';
+import { UbLogo } from './UbLogo';
 import { AudioSubscribeSchema, Codec, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, SamSideband, type ReceiverParams, type ReceiverState, ReceiverStatus, type TxStatus } from '../wire/gen/control_pb';
 
 export const MODES: [Mode, string][] = [
@@ -738,6 +739,7 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
                 onClick={() => set({ selectedRx: id })}
               >
                 {L(id)}
+                <UbLogo rx={id} />
                 {id === tx && o.length > 1 && <i className="vfo-tx">TX</i>}
                 {side !== 'C' && <i className="vfo-side">{side}</i>}
                 {mix[id]?.mute && <i className="vfo-mute">M</i>}

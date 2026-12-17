@@ -140,12 +140,14 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
 /** A main-window pane's decode buttons, beside its band: each receiver in view that's decoding (lit: its window), and
  * the pane's own receiver (the active one if it's here, else the one nearest the middle) if it isn't. Lettered when
  * the pane shows more than one receiver. */
-export function PaneDecode({ view }: { view: { center: number; span: number } }) {
+export function PaneDecode({ view, paneKey }: { view: { center: number; span: number }; paneKey: number }) {
   const receivers = useStore((s) => s.receivers);
   const decoders = useStore((s) => s.decoders);
   const sel = useStore((s) => s.selectedRx);
+  // (the pane's own receivers: those on the spectrum it draws, the radio's or an UberSDR receiver's)
+  const src = useStore((s) => s.paneSources[paneKey] ?? 0);
   const ids = Object.keys(receivers).map(Number).sort((a, b) => a - b);
-  const list = ids.map((id) => ({ id, freq: Number(receivers[id]!.params?.freqMhz ?? 0n) / 1000 }));
+  const list = ids.filter((id) => panes.rxSource(id, !!receivers[id]!.ubersdr) === src).map((id) => ({ id, freq: Number(receivers[id]!.params?.freqMhz ?? 0n) / 1000 }));
   const inView = list.filter((x) => Math.abs(x.freq - view.center) <= view.span / 2).map((x) => x.id);
   if (!inView.length) return null;
   const own = panes.paneReceiver(list, sel, view);

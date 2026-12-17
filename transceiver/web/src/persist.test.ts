@@ -932,6 +932,7 @@ describe('every setting is remembered', () => {
       ubersdrOpen: 'runtime',
       ubersdrInstances: "runtime: the server says (the saved instances are the server's)",
       ubersdrFound: 'runtime: what the server found when the window looked',
+      paneSources: 'runtime: what each pane draws, from its receivers',
       so2rOpen: 'runtime',
       notifyOpen: 'runtime',
       so2r: "runtime: the server says (its settings are the server's)",

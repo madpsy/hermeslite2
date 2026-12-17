@@ -166,6 +166,8 @@ export interface Store {
   /** The saved UberSDR instances (everyone's on this server), and those found when the window looked. */
   ubersdrInstances: UbersdrInstance[];
   ubersdrFound: UbersdrFound | null;
+  /** The UberSDR receiver each pane draws (by pane key; absent or 0: the radio's spectrum). */
+  paneSources: Record<number, number>;
   /** The MQTT window open. */
   mqttOpen: boolean;
   /** The server's MQTT client as it says (null: not heard yet). */
@@ -295,6 +297,7 @@ export const useStore = create<Store>((set) => ({
   ubersdrOpen: false,
   ubersdrInstances: [],
   ubersdrFound: null,
+  paneSources: {},
   mqttOpen: false,
   mqtt: null,
   rotator: null,

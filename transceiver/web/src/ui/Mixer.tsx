@@ -2,6 +2,7 @@ import { useStore } from '../store';
 import * as mixer from '../engine/mixer';
 import * as V from '../engine/vfos';
 import { MODES } from './Receiver';
+import { UbLogo } from './UbLogo';
 
 /** The receivers' mix: a strip each (its letter, frequency and mode; level, pan, mute, solo). */
 export function Mixer() {
@@ -60,7 +61,7 @@ export function Mixer() {
               onClick={() => set({ selectedRx: r.receiverId })}
               title={r.receiverId === sel ? `${letter}: the active receiver (the dial, mode and DSP controls are its)` : `Make ${letter} the active receiver`}
             >
-              <b>{letter}</b> {f.toFixed(3)} {mode}
+              <b>{letter}</b> <UbLogo rx={r.receiverId} /> {f.toFixed(3)} {mode}
             </button>
             <input
               type="range"

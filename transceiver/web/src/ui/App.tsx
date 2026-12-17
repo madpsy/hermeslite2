@@ -27,7 +27,7 @@ import { PropagationDialog, PropagationPanel } from './Propagation';
 import { DxpedDialog, DxpedPanel } from './Dxpeditions';
 import { NetBanner, NetsDialog } from './Nets';
 import { RotatorDialog } from './Rotator';
-import { UbersdrDialog } from './Ubersdr';
+import { PaneSource, UbersdrDialog } from './Ubersdr';
 import * as uberctl from './uberctl';
 import { So2rDialog } from './So2r';
 import { NotifyDialog } from './Notifications';
@@ -130,6 +130,8 @@ interface PaneRt {
 /** What the panes need from the app: set up in the app's effect, used by each pane as it comes and goes. */
 interface Ctl {
   sock: RxSocket;
+  /** Each pane's source again (after its view moved: the receiver it shows may be another). */
+  syncSources: () => void;
   audio: AudioOut;
   panes: Map<number, PaneRt>;
   /** Make the server view for a pane (once bound). */
@@ -201,6 +203,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
               case: 'viewUpdate',
               value: { viewId: rt.viewId, params: { centerHz: pan.geom.center, spanHz: pan.geom.span, widthPx: pan.width } },
             } as never);
+            // (another receiver in view: maybe another source)
+            c.syncSources();
           }, 40);
         }
         if (overview) {
@@ -392,6 +396,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       <div ref={tipRef} className="pan-tip" aria-hidden hidden />
       <div className="pane-tag">
         {overview && <FilterTag />}
+        <PaneSource paneKey={spec.key} />
         {overview && <span>Overview{geom.span < 30e6 ? ` · ${paneLabel(plan, geom)}` : ''}</span>}
         {overview && geom.span < 30e6 && (
           <button title="Back to HF, 0–30 MHz (zoom out for the rest, to 38.4)" onClick={() => ctlRef.current?.panes.get(OVERVIEW)?.pan.setGeometry(D.OVERVIEW_VIEW)}>
@@ -399,7 +404,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
           </button>
         )}
         {many && !overview && <span>{paneLabel(plan, geom)}</span>}
-        {!overview && !popped && <PaneDecode view={geom} />}
+        {!overview && !popped && <PaneDecode view={geom} paneKey={spec.key} />}
         <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views (spectrum, waterfall: 2D or 3D) and levels" onClick={() => setMenu(!menu)}>
           ◧
         </button>
@@ -411,7 +416,10 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
               e.stopPropagation();
               const st = useStore.getState();
               const g = ctlRef.current?.panes.get(spec.key)?.pan.geom ?? spec;
-              const list = Object.values(st.receivers).map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
+              const src = st.paneSources[spec.key] ?? 0;
+              const list = Object.values(st.receivers)
+                .filter((r) => panes.rxSource(r.receiverId, !!r.ubersdr) === src)
+                .map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
               const rx = panes.paneReceiver(list, st.selectedRx, g);
               if (rx === null) return notify('No receiver in this pane to pop out: tune one in it first');
               if (!popouts.popOut(spec.key, rx)) notify('The browser didn’t open the window: pop-ups are blocked for this page');
@@ -717,8 +725,11 @@ export function App() {
       const focus = st.layout.focus;
       const fp = paneRts.get(focus);
       const focusHas = !!fp && panes.shows(fp.pan.geom, from);
-      const others = Object.keys(st.receivers).map(Number).filter((x) => x !== id).map(tune.dialOf);
+      const src = srcOfRx(id);
+      const others = Object.keys(st.receivers).map(Number).filter((x) => x !== id && srcOfRx(x) === src).map(tune.dialOf);
       for (const [key, rt] of paneRts) {
+        // (only panes drawing its spectrum)
+        if (srcOf(key) !== src) continue;
         const p = { focused: key === focus, own: popouts.receiverOf(key) === id, others: others.some((hz) => panes.shows(rt.pan.geom, hz)) };
         if (key !== OVERVIEW && !panes.goesAlong(p, band, focusHas)) continue;
         const g = panes.followTune(rt.pan.geom, from, to);
@@ -757,7 +768,10 @@ export function App() {
     const syncMarks = (pan: Panadapter) => {
       const st = useStore.getState();
       const many = Object.keys(st.receivers).length > 1;
-      pan.rxs = Object.values(st.receivers).map((r, i) => {
+      // (the pane's own: its source's receivers, lettered among them all)
+      const key = [...paneRts].find(([, rt]) => rt.pan === pan)?.[0];
+      pan.rxs = Object.values(st.receivers).flatMap((r, i) => {
+        if (key !== undefined && !ownsRx(key, r.receiverId)) return [];
         const f = vfo.rxHz(r.params);
         // (SAM on one sideband: that side, and the carrier for its lock.)
         const side = r.params?.mode === Mode.SAM ? (r.params?.samSideband ?? 0) : 0;
@@ -772,7 +786,7 @@ export function App() {
         const label = `${many ? `${String.fromCharCode(65 + i)} ` : ''}${mode} ${bw >= 1000 ? `${+(bw / 1000).toFixed(2)}k` : bw}${auto}${rit ? ` RIT ${vfo.fmtOffset(rit)}` : ''}`;
         const ns = notchState(r.params?.notches);
         const zero = r.params?.mode === Mode.CWU || r.params?.mode === Mode.CWL;
-        return { id: r.receiverId, freq: f, lo: f + lo, hi: f + hi, selected: r.receiverId === st.selectedRx, label, notches: ns.list, notchesOn: ns.on, zero };
+        return [{ id: r.receiverId, freq: f, lo: f + lo, hi: f + hi, selected: r.receiverId === st.selectedRx, label, notches: ns.list, notchesOn: ns.on, zero }];
       });
       pan.tx = st.tx;
       pan.txEdges = st.txEdge !== null;
@@ -789,13 +803,16 @@ export function App() {
     // isn't one), the focused pane goes to it, its span kept. Only then: a pane dragged away from it stays.
     const shown = { sel: null as number | null, hz: NaN };
     const keepShown = () => {
-      const st = useStore.getState();
-      const sel = st.selectedRx;
-      const hz = sel !== null && st.receivers[sel] ? tune.dialOf(sel) : NaN;
+      const was = useStore.getState();
+      const sel = was.selectedRx;
+      const hz = sel !== null && was.receivers[sel] ? tune.dialOf(sel) : NaN;
       if (sel === shown.sel && hz === shown.hz) return;
-      const views = [...paneRts].filter(([k]) => k !== OVERVIEW).map(([k, rt]) => [k, rt.pan.geom] as [number, Geometry]);
       // (the layout's panes not all up yet: later, when they are)
-      if (views.length < st.layout.panes.length) return;
+      if (paneRts.size - (paneRts.has(OVERVIEW) ? 1 : 0) < was.layout.panes.length) return;
+      // (in a pane drawing its source: placed there first, which may move the focus)
+      placeSelected();
+      const st = useStore.getState();
+      const views = [...paneRts].filter(([k]) => k !== OVERVIEW && (sel === null || !st.receivers[sel] || ownsRx(k, sel))).map(([k, rt]) => [k, rt.pan.geom] as [number, Geometry]);
       shown.sel = sel;
       shown.hz = hz;
       if (sel === null) return;
@@ -824,14 +841,55 @@ export function App() {
       if (s.spotCfg.sig !== p.spotCfg.sig || s.bandPlan !== p.bandPlan || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers) sendMarks();
       if (s.spotCfg.sig.smart && !p.spotCfg.sig.smart) spotsctl.smartOn();
     });
-    // What a pane draws: the focused one (and with no radio, the overview too), the selected receiver's UberSDR
-    // instance when it's on one, each a spectrum of its own there; the rest (and all, with a radio's receiver
-    // selected), the radio.
+    // What each pane draws (panes.rxSource): the radio's spectrum, or one UberSDR receiver's. Kept until a selection
+    // moves it (panes.placeSelection); its receiver gone, the radio's again (no radio: the selected UberSDR
+    // receiver's, or any's). A pane in a window of its own: its receiver's. The overview: the radio's, or with none,
+    // an UberSDR receiver's.
+    const isRemote = (id: number | null | undefined) => id != null && !!useStore.getState().receivers[id]?.ubersdr;
+    const srcOfRx = (id: number) => panes.rxSource(id, isRemote(id));
     const srcOf = (key: number) => {
       const st = useStore.getState();
+      const anyRemote = () => (isRemote(st.selectedRx) ? st.selectedRx! : (Object.values(st.receivers).find((r) => r.ubersdr)?.receiverId ?? 0));
+      if (key === OVERVIEW) return st.bound === null ? anyRemote() : 0;
+      const pop = popouts.receiverOf(key);
+      if (pop !== null && st.receivers[pop]) return srcOfRx(pop);
+      // (the source a selection gave it: the layout's, kept)
+      const c = st.layout.panes.find((p) => p.key === key)?.src ?? 0;
+      return isRemote(c) ? c : st.bound === null ? anyRemote() : 0;
+    };
+    /** The selection last placed in a pane. */
+    let placed: number | null = null;
+    // A receiver selected: in the focused pane if it draws the receiver's source, else in one that does and shows
+    // it (focused), else the focused pane draws its source from now on. Once each time the selection changes.
+    const placeSelected = () => {
+      const st = useStore.getState();
       const sel = st.selectedRx;
-      if (sel === null || !st.receivers[sel]?.ubersdr) return 0;
-      return key === st.layout.focus || (key === OVERVIEW && st.bound === null) ? sel : 0;
+      if (sel === placed) return;
+      if (sel === null || !st.receivers[sel]) {
+        placed = sel;
+        return;
+      }
+      // (the focused pane not up yet: when it is)
+      if (!paneRts.has(st.layout.focus)) return;
+      placed = sel;
+      const src = srcOfRx(sel);
+      const hz = tune.dialOf(sel);
+      const list = [...paneRts].filter(([k]) => k !== OVERVIEW && popouts.receiverOf(k) === null).map(([k, rt]) => [k, srcOf(k), panes.shows(rt.pan.geom, hz)] as [number, number, boolean]);
+      const p = panes.placeSelection(list, st.layout.focus, src);
+      // (kept from now on, also where the pane only followed the selection: no radio, nothing of its own)
+      const layout = { ...panes.setPaneSource(st.layout, p.focus, src), focus: p.focus };
+      if (JSON.stringify(layout) === JSON.stringify(st.layout)) return;
+      panes.saveLayout(layout);
+      set({ layout });
+    };
+    /** A receiver drawn in this pane (its source's). */
+    const ownsRx = (key: number, id: number) => srcOfRx(id) === srcOf(key);
+    /** What each pane draws, for its tag, Decode buttons and Pop out. */
+    const publishSources = () => {
+      const now: Record<number, number> = {};
+      for (const [key, rt] of paneRts) if (rt.src) now[key] = rt.src;
+      const was = useStore.getState().paneSources;
+      if (JSON.stringify(now) !== JSON.stringify(was)) set({ paneSources: now });
     };
     const createView = (key: number) => {
       const rt = paneRts.get(key);
@@ -843,6 +901,8 @@ export function App() {
       const paused = matchMedia(PHONE).matches && st.layout.focus !== key;
       rt.paused = paused;
       rt.src = src;
+      publishSources();
+      syncMarks(rt.pan);
       sock.send({
         case: 'viewCreate',
         value: {
@@ -863,6 +923,7 @@ export function App() {
     // A pane's source changed (another receiver selected, the focus moved, one removed): its view told, the pane
     // started afresh (none yet and an UberSDR receiver to draw, made).
     const syncSources = () => {
+      placeSelected();
       for (const [key, rt] of paneRts) {
         const src = srcOf(key);
         if (rt.viewId === null) {
@@ -872,8 +933,10 @@ export function App() {
         if (src === rt.src) continue;
         rt.src = src;
         rt.pan.clear();
+        syncMarks(rt.pan);
         sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { ubersdrReceiverId: src } } } as never);
       }
+      publishSources();
     };
     const offSources = useStore.subscribe((s, p) => {
       if (s.selectedRx !== p.selectedRx || s.receivers !== p.receivers || s.layout.focus !== p.layout.focus) syncSources();
@@ -901,12 +964,14 @@ export function App() {
       const st = useStore.getState();
       const rt = paneRts.get(key);
       if (!rt) return;
-      const list = Object.values(st.receivers).map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
+      const list = Object.values(st.receivers)
+        .filter((r) => ownsRx(key, r.receiverId))
+        .map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
       // In a receiver's own window, always its receiver (made the active one, and tuned, by the one click), wherever
       // its view is; elsewhere the active receiver if it's in the pane, else the nearest one there.
       // A pane drawing an UberSDR receiver's spectrum: that receiver, as its own window's; no radio, the active one
       // (none can be made).
-      const own = popouts.receiverOf(key) ?? (rt.src || null);
+      const own = popouts.receiverOf(key) ?? (srcOf(key) || null);
       const mine = own !== null && st.receivers[own] ? own : null;
       const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz) ?? (st.bound === null ? st.selectedRx : null);
       const r = id !== null ? st.receivers[id] : undefined;
@@ -1115,7 +1180,12 @@ export function App() {
             decwin.gone(msg.value.receiverId);
             sttwin.gone(msg.value.receiverId);
             const ids = Object.keys(receivers).map(Number);
+            // (a pane drawing it: its source forgotten, so a receiver given its id later doesn't take the pane)
+            let layout = st.layout;
+            for (const p of st.layout.panes) if (p.src === msg.value.receiverId) layout = panes.setPaneSource(layout, p.key, 0);
+            if (layout !== st.layout) panes.saveLayout(layout);
             set({
+              layout,
               receivers,
               selectedRx: st.selectedRx === msg.value.receiverId ? (ids[0] ?? null) : st.selectedRx,
               txRx: st.txRx === msg.value.receiverId ? null : st.txRx,
@@ -1342,7 +1412,7 @@ export function App() {
           } as never)
         : null,
     );
-    ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks, anotherRx };
+    ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks, anotherRx, syncSources };
     set({ rxAudio: audio });
     audio.watch = useStore.getState().selectedRx;
     for (const [key, pan] of early) {

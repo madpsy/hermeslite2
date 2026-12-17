@@ -51,6 +51,9 @@ export interface PaneSpec {
   out?: boolean;
   /** Where its own window was last (screen pixels): where it opens next time. */
   win?: WinGeom;
+  /** The UberSDR receiver whose spectrum it draws (its id), as a selection gave it (placeSelection); absent: the
+   * radio's. Kept, so a reload draws the same in each pane. */
+  src?: number;
 }
 
 export interface WinGeom {
@@ -117,9 +120,10 @@ export function cleanLayout(v: unknown): Layout | null {
   const panes = l.panes
     .filter((p) => p && Number.isInteger(p.key) && p.key > 0 && Number.isFinite(p.center) && Number.isFinite(p.span) && p.span > 0)
     .map((p) => {
-      const { out, win, ...rest } = p;
+      const { out, win, src, ...rest } = p;
       const w = cleanWin(win);
-      return { ...rest, ...(p.display ? { display: cleanDisplay(p.display) } : {}), ...(out === true ? { out: true } : {}), ...(w ? { win: w } : {}) };
+      const s = Number.isInteger(src) && src! > 0 ? src : undefined;
+      return { ...rest, ...(p.display ? { display: cleanDisplay(p.display) } : {}), ...(out === true ? { out: true } : {}), ...(w ? { win: w } : {}), ...(s ? { src: s } : {}) };
     });
   if (!panes.length) return null;
   return { panes, focus: panes.some((p) => p.key === l.focus) ? l.focus : panes[0]!.key };
@@ -168,6 +172,11 @@ export function setOut(l: Layout, key: number, out: boolean, win?: WinGeom): Lay
  * pane shows none. */
 export function paneReceiver(rxs: RxAt[], selected: number | null, view: Geometry): number | null {
   return receiverForClick(rxs, selected, view, view.center);
+}
+
+/** A pane's source set (0: the radio's). */
+export function setPaneSource(l: Layout, key: number, src: number): Layout {
+  return { ...l, panes: l.panes.map((p) => (p.key !== key ? p : src > 0 ? { ...p, src } : (({ src: _, ...rest }) => rest)(p))) };
 }
 
 export function setPaneGeometry(l: Layout, key: number, g: Geometry, band?: string | null): Layout {
@@ -235,4 +244,26 @@ export function receiverForClick(rxs: RxAt[], selected: number | null, view: Geo
   if (selected !== null && inside.some((r) => r.id === selected)) return selected;
   if (!inside.length) return null;
   return inside.reduce((a, b) => (Math.abs(b.freq - hz) < Math.abs(a.freq - hz) ? b : a)).id;
+}
+
+/**
+ * Whose spectrum a receiver is drawn on: 0 for the radio's, its own id when it's on an UberSDR instance (each of
+ * those has a spectrum of its own). A pane draws one source, and only that source's receivers are its own: their
+ * markers, its Decode buttons, its clicks.
+ */
+export function rxSource(id: number, remote: boolean): number {
+  return remote ? id : 0;
+}
+
+/**
+ * Where a newly selected receiver (of source `src`) is drawn: the focused pane if it draws that source already;
+ * else another pane drawing it, which takes the focus (one with the receiver in view first; else it's brought to
+ * the receiver); else the focused pane takes the source. Panes: [key, source, shows the receiver]. A pane keeps its
+ * source until a selection moves it like this.
+ */
+export function placeSelection(panes: [number, number, boolean][], focus: number, src: number): { focus: number; take: boolean } {
+  if (panes.some(([k, s]) => k === focus && s === src)) return { focus, take: false };
+  const other = panes.find(([k, s, shows]) => k !== focus && s === src && shows) ?? panes.find(([k, s]) => k !== focus && s === src);
+  if (other) return { focus: other[0], take: false };
+  return { focus, take: true };
 }

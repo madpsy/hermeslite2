@@ -13,6 +13,7 @@ import L from 'leaflet';
 import { useLeaflet } from './leafmap';
 import { useStation } from '../engine/station';
 import { Mode, UbersdrRxState_Phase as Phase, type ReceiverParams, type ReceiverState, type UbersdrDescription, type UbersdrInstance, type UbersdrProbed } from '../wire/gen/control_pb';
+import { UbMark } from './UbLogo';
 import * as uberctl from './uberctl';
 
 const km = (p: { km: number; deg: number } | null) => (p ? `${p.km < 10 ? p.km.toFixed(1) : Math.round(p.km).toLocaleString()} km` : '—');
@@ -790,6 +791,22 @@ export function UbersdrBadge({ r, update }: { r: ReceiverState; update: (p: Part
           {d && <span className="dim">{[range({ minHz: d.minHz, maxHz: d.maxHz }), d.gps ? 'GPS' : '', st.bypassed ? 'password: no limits' : d.maxSessionTimeS ? `sessions ${U.sessionLimit(d.maxSessionTimeS)}` : ''].filter(Boolean).join(' · ')}</span>}
         </span>
       )}
+    </span>
+  );
+}
+
+
+/** A pane's tag for what it draws: an UberSDR instance's spectrum (its logo and callsign), or nothing (the radio's). */
+export function PaneSource({ paneKey }: { paneKey: number }) {
+  const src = useStore((s) => s.paneSources[paneKey] ?? 0);
+  const st = useStore((s) => (src ? s.receivers[src]?.ubersdr : undefined));
+  if (!src || !st) return null;
+  const d = st.description;
+  const where = [d?.location, d?.antenna].filter(Boolean).join(' · ');
+  return (
+    <span className="pane-ub" title={`This pane draws the spectrum of UberSDR ${st.label}${d?.callsign ? ` (${d.callsign})` : ''}${where ? `\n${where}` : ''}`}>
+      <UbMark />
+      {d?.callsign || st.label}
     </span>
   );
 }

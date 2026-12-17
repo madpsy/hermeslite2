@@ -1399,7 +1399,9 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .panel-body .txpanel { gap: 8px; }
 .panel-body .txsep { display: none; }
 .panel-body .grow { display: none; }
-.rxp-foot { flex-basis: 100%; display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line-1); }
+.rxp-foot { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line-1); }
+/* (a narrow panel: whole buttons onto another row, never a label on two lines spilling out of its fixed height) */
+.rxp-foot > .btn { white-space: nowrap; flex: none; }
 /* The receiver panel: the dial first and large, the meter across. */
 .rxp .vfopair, .rxp > .vfos { flex-basis: 100%; }
 .rxp .freq, .rxp .freq-edit { font-size: 30px; line-height: 36px; }
@@ -3132,3 +3134,10 @@ svg.ecoder { flex: 0 1 400px; width: 400px; max-width: 100%; height: auto; user-
 .ub-bad .ub-state { color: var(--warn); }
 .ub-opts { position: absolute; top: calc(100% + 4px); left: -1px; z-index: 30; white-space: nowrap; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px; min-width: 280px; background: var(--bg-1); border: 1px solid var(--line-2); box-shadow: 0 6px 18px rgb(0 0 0 / 0.45); }
 .ub-opts label { display: inline-flex; align-items: center; gap: 4px; }
+
+/* A pane's tag when it draws an UberSDR instance's spectrum */
+.pane-tag .pane-ub { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text-1); }
+.pane-tag .pane-ub img { display: block; border-radius: 3px; }
+/* The UberSDR logo beside a receiver's letter (the VFO's buttons, the mix) */
+img.ub-logo { display: inline-block; vertical-align: -2px; border-radius: 2px; margin: 0 1px; }
+.vfo img.ub-logo { margin-left: 3px; }

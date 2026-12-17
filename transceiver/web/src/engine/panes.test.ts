@@ -174,3 +174,36 @@ describe('the selected receiver in a pane', () => {
     expect(panes.bringIntoView([[1, a]], 1, 0)).toBeNull();
   });
 });
+
+describe('pane sources', () => {
+  it('a pane’s source kept in the layout, cleaned on load', () => {
+    const l = panes.setPaneSource(panes.defaultLayout(), panes.defaultLayout().panes[0]!.key, 12);
+    expect(panes.cleanLayout(JSON.parse(JSON.stringify(l)))!.panes[0]!.src).toBe(12);
+    expect('src' in panes.setPaneSource(l, l.panes[0]!.key, 0).panes[0]!).toBe(false);
+    expect('src' in panes.cleanLayout({ ...l, panes: [{ ...l.panes[0]!, src: -3 }] })!.panes[0]!).toBe(false);
+  });
+  it('a receiver on an UberSDR instance is its own source, the radio’s all 0', () => {
+    expect(panes.rxSource(7, true)).toBe(7);
+    expect(panes.rxSource(7, false)).toBe(0);
+  });
+  it('a selection stays in the focused pane when it draws that source', () => {
+    expect(panes.placeSelection([[1, 0, true], [2, 9, true]], 1, 0)).toEqual({ focus: 1, take: false });
+    expect(panes.placeSelection([[1, 0, true], [2, 9, true]], 2, 9)).toEqual({ focus: 2, take: false });
+  });
+  it('moves the focus to a pane drawing the source with the receiver in view', () => {
+    // (the UberSDR receiver selected from the strip while the radio's pane has the focus)
+    expect(panes.placeSelection([[1, 0, true], [2, 9, true]], 1, 9)).toEqual({ focus: 2, take: false });
+    // (and back to the radio's receiver)
+    expect(panes.placeSelection([[1, 0, true], [2, 9, true]], 2, 0)).toEqual({ focus: 1, take: false });
+  });
+  it('else to a pane drawing the source with the receiver off its view (brought to it after)', () => {
+    // (the UberSDR receiver's pane on 20 m, the receiver copied to 40 m: that pane, not the 40 m pane's B)
+    expect(panes.placeSelection([[1, 9, true], [2, 7, false]], 1, 7)).toEqual({ focus: 2, take: false });
+    // (one showing it first)
+    expect(panes.placeSelection([[1, 9, true], [2, 0, false], [3, 0, true]], 1, 0)).toEqual({ focus: 3, take: false });
+  });
+  it('else the focused pane takes the source', () => {
+    // (a new UberSDR receiver: no pane draws it yet)
+    expect(panes.placeSelection([[1, 0, true]], 1, 12)).toEqual({ focus: 1, take: true });
+  });
+});
