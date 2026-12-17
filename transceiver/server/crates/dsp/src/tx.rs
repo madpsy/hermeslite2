@@ -372,6 +372,8 @@ pub struct TxParams {
     pub low_hz: f32,
     pub high_hz: f32,
     pub mic_gain_db: f32,
+    /// Input NR: room noise out of the microphone's audio (voice modes; on in every voice profile).
+    pub input_nr: crate::input_nr::InputNrParams,
     pub gate: crate::gate::GateParams,
     pub expander: Expander,
     pub deesser: crate::enhance::DeEsserParams,
@@ -441,6 +443,7 @@ impl TxParams {
             low_hz: 50.0,
             high_hz: 4_000.0,
             mic_gain_db: 0.0,
+            input_nr: crate::input_nr::InputNrParams::default(),
             gate: crate::gate::GateParams::default(),
             deesser: crate::enhance::DeEsserParams { on: true, threshold_dbfs: -30.0, range_db: -6.0, hz: 3_500.0 },
             enhancer: crate::enhance::EnhancerParams::default(),
@@ -616,6 +619,7 @@ impl TxParams {
         p.low_hz = 100.0;
         p.high_hz = 3_000.0;
         p.expander.on = false;
+        p.input_nr.on = false;
         p.gate.on = false;
         p.deesser.on = false;
         p.enhancer.bass_on = false;
@@ -654,6 +658,9 @@ pub struct TxMeters {
     pub gate_dbfs: f32,
     pub gate_db: f32,
     pub gate_open: bool,
+    /// Input NR: its deepest reduction (dB, ≤ 0: the energy it took out) and its highest probability of voice (0..1).
+    pub nr_db: f32,
+    pub nr_voice: f32,
     /// Peak after the EQ, dBFS.
     pub eq_dbfs: f32,
     /// The de-esser's deepest cut (dB, ≤ 0); the bass enhancer's lift of the bass band (dB, ≥ 0); the exciter's
@@ -698,6 +705,8 @@ impl TxMeters {
         hi(&mut self.gate_dbfs, o.gate_dbfs);
         lo(&mut self.gate_db, o.gate_db);
         self.gate_open |= o.gate_open;
+        lo(&mut self.nr_db, o.nr_db);
+        hi(&mut self.nr_voice, o.nr_voice);
         hi(&mut self.eq_dbfs, o.eq_dbfs);
         lo(&mut self.deesser_db, o.deesser_db);
         hi(&mut self.bass_db, o.bass_db);
@@ -796,6 +805,7 @@ pub struct TxChain {
     p: TxParams,
     // audio stages
     dc: Biquad,
+    inr: crate::input_nr::InputNr,
     gate: crate::gate::Gate,
     deesser: crate::enhance::DeEsser,
     enhancer: crate::enhance::Enhancer,
@@ -829,7 +839,8 @@ pub struct TxChain {
     vm: Option<Box<crate::voicematch::Meter>>,
     vm_result: Option<[f32; 10]>,
     vm_done: u32,
-    /// What comes in is the microphone (not a test signal): only that is measured.
+    /// What comes in is the microphone (not a test signal): only that is measured, and only that has its noise
+    /// taken out (a test tone is steady: noise, to Input NR).
     vm_mic: bool,
 }
 
@@ -872,6 +883,7 @@ impl TxChain {
             pl_env_db: 20.0 * ALC_CEILING.log10(),
             pl_gain: 1.0,
             dc: Biquad::highpass(20.0, std::f32::consts::FRAC_1_SQRT_2),
+            inr: crate::input_nr::InputNr::starting(p.input_nr.on && !p.mode.is_data()),
             gate: crate::gate::Gate::new(&p.gate),
             deesser: crate::enhance::DeEsser::new(),
             enhancer: crate::enhance::Enhancer::new(),
@@ -964,6 +976,12 @@ impl TxChain {
         self.p = p;
     }
 
+    /// Input NR wanted: on, a voice mode, the microphone. (The delay reported follows this, not the stage's state
+    /// before its next block: a data transmission's timing is set from it before the first.)
+    fn inr_active(&self) -> bool {
+        self.p.input_nr.on && !self.p.mode.is_data() && self.vm_mic
+    }
+
     fn cfc_on(&self) -> bool {
         self.p.cfc.on && !self.p.mode.is_data()
     }
@@ -975,15 +993,18 @@ impl TxChain {
 
     /// Total delay, samples (filters, leveller and ALC look-ahead).
     pub fn delay(&self) -> usize {
-        self.gate.delay() + self.bp0.delay() + self.bp1.delay() + self.bp2.delay() + LEV_LOOK + ALC_LOOK + 2 + if self.cfc_on() { self.cfc.delay() } else { 0 }
+        crate::input_nr::InputNr::delay_for(self.inr_active()) + self.gate.delay() + self.bp0.delay() + self.bp1.delay() + self.bp2.delay() + LEV_LOOK + ALC_LOOK + 2 + if self.cfc_on() { self.cfc.delay() } else { 0 }
     }
 
-    /// Start of an over: clear every state and ramp in (the peak leveller's gain kept: the voice is the same).
+    /// Start of an over: clear every state and ramp in (the peak leveller's gain kept: the voice is the same; and
+    /// Input NR's, which knows the room: the last over's flush was silence, which leaves it alone).
     pub fn start(&mut self) {
         let p = self.p.clone();
         let (env, gain) = (self.pl_env_db, self.pl_gain);
         let vm = (self.vm.take(), self.vm_result, self.vm_done, self.vm_mic);
+        let inr = std::mem::take(&mut self.inr);
         *self = TxChain::new(p);
+        self.inr = inr;
         (self.pl_env_db, self.pl_gain) = (env, gain);
         (self.vm, self.vm_result, self.vm_done, self.vm_mic) = vm;
     }
@@ -1043,7 +1064,7 @@ impl TxChain {
             *a = self.dc.run(x) * mic_g;
             peak = peak.max(a.abs());
         }
-        // 2a: "match my voice" hears the microphone as it comes, before anything shapes it.
+        // 2: "match my voice" hears the microphone as it comes, before anything shapes it.
         if !data && self.vm_mic && let Some(vm) = self.vm.as_mut() {
             vm.push(&self.audio);
             if vm.done() {
@@ -1052,6 +1073,10 @@ impl TxChain {
                 self.vm = None;
             }
         }
+        // 2a: Input NR (voice modes, the microphone only).
+        let active = self.inr_active();
+        let n = self.inr.process(&mut self.audio, &p.input_nr, active);
+        (m.nr_db, m.nr_voice) = (n.reduction_db, n.voice);
         // 2b: the noise gate (not in data modes: the audio goes out as it comes).
         let gp = if data { crate::gate::GateParams { on: false, ..p.gate } } else { p.gate };
         let g = self.gate.process(&mut self.audio, &gp);
@@ -1428,14 +1453,95 @@ mod tests {
         (0..n).map(|i| amp * (2.0 * PI * f * i as f32 / RATE).sin()).collect()
     }
 
+    /// A chain for measuring with tones: Input NR off (a steady tone is noise to it; the engine's test signals go
+    /// round it the same way). Its own tests turn it on.
+    fn tchain(p: TxParams) -> TxChain {
+        TxChain::new(TxParams { input_nr: crate::input_nr::InputNrParams { on: false, ..p.input_nr }, ..p })
+    }
+
     fn run(p: TxParams, x: &[f32]) -> (Vec<Complex32>, Vec<TxMeters>) {
-        let mut c = TxChain::new(p);
+        let mut c = tchain(p);
         let mut out = Vec::new();
         let mut ms = Vec::new();
         for b in x.chunks_exact(BLOCK) {
             ms.push(c.process(b, &mut out));
         }
         (out, ms)
+    }
+
+    /// A noisy room under a voice-like signal (a pulse train through a formant, gliding in pitch, 0.6 s on and
+    /// 0.4 s off) at 16-bit scale's levels / 32768.
+    fn noisy_voice(n: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut seed = 99u32;
+        let (mut y1, mut y2) = (0f32, 0f32);
+        let mut phase = 0usize;
+        let mut voice = vec![0f32; n];
+        let mut noise = vec![0f32; n];
+        for i in 0..n {
+            let t = i as f32 / RATE;
+            let period = (240.0 + 40.0 * (t * 2.0).sin()) as usize;
+            phase = (phase + 1) % period;
+            let on = (t % 1.0) < 0.6;
+            let e = if on && phase == 0 { 0.4 } else { 0.0 };
+            let y = e + 1.6 * y1 - 0.8 * y2;
+            (y2, y1) = (y1, y);
+            voice[i] = 0.25 * y;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            noise[i] = ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.02;
+        }
+        (voice, noise)
+    }
+
+    #[test]
+    fn input_nr_in_the_chain() {
+        // On in every voice profile, off in data.
+        for (name, p) in voice_profiles() {
+            assert!(p.input_nr.on && p.input_nr.strength_pct == 100.0, "{name}");
+        }
+        assert!(!TxParams::data(TxMode::DigU).input_nr.on);
+        // The noise between words comes down, the meter says so, and it hears the voice.
+        let (v, nz) = noisy_voice(4 * 48_000);
+        let x: Vec<f32> = v.iter().zip(&nz).map(|(a, b)| a + b).collect();
+        let p = TxParams::full(TxMode::Usb);
+        let mut c = TxChain::new(p.clone());
+        let mut out = Vec::new();
+        let ms: Vec<TxMeters> = x.chunks_exact(BLOCK).map(|b| c.process(b, &mut out)).collect();
+        let deepest = ms[50..].iter().map(|m| m.nr_db).fold(0.0, f32::min);
+        let voice = ms[50..].iter().map(|m| m.nr_voice).fold(0.0, f32::max);
+        assert!(deepest < -15.0 && voice > 0.5, "deepest {deepest} dB, voice {voice}");
+        // A noise-only stretch (0.7–0.95 s of each second, after the delays) against the chain without it.
+        let gap = |z: &[Complex32]| {
+            let d = c.delay();
+            let e: f32 = (1..3).flat_map(|s| (s * 48_000 + 33_600 + d)..(s * 48_000 + 45_600 + d)).map(|i| z[i].norm_sqr()).sum();
+            10.0 * e.max(1e-20).log10()
+        };
+        let (z_off, _) = run(p.clone(), &x);
+        assert!(gap(&z_off) - gap(&out) > 10.0, "the gaps only {} dB down", gap(&z_off) - gap(&out));
+        // Its delay counts while it's on (so an over's tail is flushed through it), and not while it's off.
+        assert_eq!(TxChain::new(p.clone()).delay(), tchain(p.clone()).delay() + inputnr::LATENCY);
+        // Data modes, and anything not the microphone (a test signal), go round it.
+        let (_, m) = run(TxParams { input_nr: p.input_nr, ..TxParams::data(TxMode::DigU) }, &x);
+        assert!(m.iter().all(|m| m.nr_db == 0.0));
+        let mut c = TxChain::new(p.clone());
+        c.voice_match_mic(false);
+        let ms: Vec<TxMeters> = x.chunks_exact(BLOCK).map(|b| c.process(b, &mut Vec::new())).collect();
+        assert!(ms.iter().all(|m| m.nr_db == 0.0) && c.delay() == tchain(p.clone()).delay());
+    }
+
+    /// Turned off and on in the middle of an over: crossfaded, no step.
+    #[test]
+    fn input_nr_switches_without_a_click() {
+        let x = tone(400.0, 0.3, 48_000);
+        let mut n = crate::input_nr::InputNr::new();
+        let (on, off) = (crate::input_nr::InputNrParams::default(), crate::input_nr::InputNrParams { on: false, ..Default::default() });
+        let mut y = x.clone();
+        for (k, b) in y.chunks_exact_mut(BLOCK).enumerate() {
+            let p = if (10..30).contains(&k) { on } else { off };
+            n.process(b, &p, p.on);
+        }
+        let step = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        // (a 400 Hz sine at 0.3 moves at most 0.016 a sample)
+        assert!(step < 0.05, "a step of {step}");
     }
 
     #[test]
@@ -1457,7 +1563,7 @@ mod tests {
         let (_, m) = run(on.clone(), &tone(1_000.0, 0.3, 9_600));
         assert!(m.last().unwrap().gate_open && m.last().unwrap().gate_db == 0.0);
         // The look-ahead counts in the chain's delay (so an over's tail is flushed through it).
-        assert_eq!(TxChain::new(on.clone()).delay(), TxChain::new(TxParams::full(TxMode::Usb)).delay() + 480);
+        assert_eq!(tchain(on.clone()).delay(), tchain(TxParams::full(TxMode::Usb)).delay() + 480);
         // Data modes go round it.
         let mut d = TxParams::data(TxMode::DigU);
         d.gate = on.gate;
@@ -1474,7 +1580,7 @@ mod tests {
             (160.0, 32.41), (200.0, 34.48), (250.0, 34.75), (315.0, 33.98), (400.0, 34.59), (500.0, 34.27), (630.0, 32.06),
             (800.0, 28.30), (1_000.0, 25.01), (1_250.0, 23.00), (1_600.0, 20.15), (2_000.0, 17.32), (2_500.0, 13.18), (3_150.0, 11.55),
         ];
-        let c = TxChain::new(TxParams::full(TxMode::Usb));
+        let c = tchain(TxParams::full(TxMode::Usb));
         let out: Vec<(f32, f32)> = LTASS.iter().map(|&(f, l)| (f, l + c.audio_response_db(f))).collect();
         let core = &out[..13];
         let mean = core.iter().map(|o| o.1).sum::<f32>() / core.len() as f32;
@@ -1482,7 +1588,7 @@ mod tests {
             assert!((o - mean).abs() < 2.0, "at {f} Hz {:.1} dB from the mean ({out:?})", o - mean);
         }
         assert!(out[13].1 - mean > -3.5, "3.15 kHz {:.1}", out[13].1 - mean);
-        let c = TxChain::new(TxParams::ragchew(TxMode::Usb));
+        let c = tchain(TxParams::ragchew(TxMode::Usb));
         let out: Vec<(f32, f32)> = LTASS.iter().map(|&(f, l)| (f, l + c.audio_response_db(f))).collect();
         let core = &out[..12];
         let mean = core.iter().map(|o| o.1).sum::<f32>() / core.len() as f32;
@@ -1661,7 +1767,7 @@ mod tests {
             }
         }
         // The next over starts where the last left off (a quiet mic: the gain already up).
-        let mut c = TxChain::new(TxParams::full(TxMode::Usb));
+        let mut c = tchain(TxParams::full(TxMode::Usb));
         let mut out = Vec::new();
         for b in speechlike(6.0, -30.0).chunks_exact(BLOCK) {
             c.process(b, &mut out);
@@ -1803,9 +1909,9 @@ mod tests {
         p.clip_db = None;
         p.cessb = false;
         p.eq_on = false;
-        let off = TxChain::new(p.clone());
+        let off = tchain(p.clone());
         p.cfc = crate::cfc::CfcSpec { on: true, precomp_db: 6.0, ..Default::default() };
-        let on = TxChain::new(p.clone());
+        let on = tchain(p.clone());
         assert_eq!(on.delay() - off.delay(), crate::cfc::N - 1);
         let x = tone(1_000.0, 0.01, BLOCK * 40);
         let (z0, _) = run(TxParams { cfc: Default::default(), ..p.clone() }, &x);
@@ -1870,7 +1976,7 @@ mod tests {
             p.clip_db = None;
             p.cessb = false;
             p.peak_leveller = false;
-            let c = TxChain::new(p.clone());
+            let c = tchain(p.clone());
             let (lo, hi) = p.clamped();
             let mut errs = Vec::new();
             let mut f = lo + 150.0;
@@ -1959,7 +2065,7 @@ mod tests {
         let mut p = TxParams::data(TxMode::Usb);
         p.compressor = TxParams::dx(TxMode::Usb).compressor;
         let x = tone(1_000.0, undb(-6.0), BLOCK * 50);
-        let mut c = TxChain::new(p);
+        let mut c = tchain(p);
         let mut out = Vec::new();
         for b in x.chunks_exact(BLOCK) {
             c.audio.copy_from_slice(b);
@@ -1977,7 +2083,7 @@ mod tests {
         let mut p = TxParams::data(TxMode::Usb);
         p.leveller = TxParams::dx(TxMode::Usb).leveller;
         let x = tone(800.0, undb(-15.0), BLOCK * 100);
-        let mut c = TxChain::new(p);
+        let mut c = tchain(p);
         let mut out = Vec::new();
         for b in x.chunks_exact(BLOCK) {
             c.audio.copy_from_slice(b);
@@ -2036,7 +2142,7 @@ mod tests {
         let base = TxParams::full(TxMode::Usb);
         let with = |p: &TxParams, v: Vec<f32>| TxParams { voice_eq: v, ..p.clone() };
         let gains = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0];
-        let diff = |p: TxParams, f: f32| TxChain::new(p.clone()).audio_response_db(f) - TxChain::new(TxParams { voice_eq: vec![], ..p }).audio_response_db(f);
+        let diff = |p: TxParams, f: f32| tchain(p.clone()).audio_response_db(f) - tchain(TxParams { voice_eq: vec![], ..p }).audio_response_db(f);
         assert!((diff(with(&base, gains.clone()), 2_500.0) - 6.0).abs() < 0.2);
         assert!(diff(with(&base, gains.clone()), 1_000.0).abs() < 0.5);
         assert!((diff(with(&TxParams::essb(TxMode::Lsb), gains.clone()), 2_500.0) - 6.0).abs() < 0.2);
@@ -2047,11 +2153,11 @@ mod tests {
             assert!(p.voice_eq.is_empty());
         }
         // Set and cleared on a running chain.
-        let mut c = TxChain::new(base.clone());
+        let mut c = tchain(base.clone());
         c.configure(with(&base, gains.clone()));
-        assert!((c.audio_response_db(2_500.0) - TxChain::new(base.clone()).audio_response_db(2_500.0) - 6.0).abs() < 0.2);
+        assert!((c.audio_response_db(2_500.0) - tchain(base.clone()).audio_response_db(2_500.0) - 6.0).abs() < 0.2);
         c.configure(base.clone());
-        assert_eq!(c.audio_response_db(2_500.0), TxChain::new(base).audio_response_db(2_500.0));
+        assert_eq!(c.audio_response_db(2_500.0), tchain(base).audio_response_db(2_500.0));
     }
 
     /// "Match my voice" in the chain: only when started, it hears the microphone (voice modes, not data) until it has
@@ -2074,7 +2180,7 @@ mod tests {
                 c.process(b, &mut out);
             }
         };
-        let mut c = TxChain::new(TxParams::full(TxMode::Usb));
+        let mut c = tchain(TxParams::full(TxMode::Usb));
         // Nothing until asked.
         feed(&mut c, &noise(BLOCK * 100));
         assert_eq!(c.voice_match(), VoiceMatchState { need_s: crate::voicematch::NEED_S, ..Default::default() });

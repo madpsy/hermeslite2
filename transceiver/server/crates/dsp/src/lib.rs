@@ -9,6 +9,7 @@ pub mod bin;
 pub mod cfc;
 pub mod fastconv;
 pub mod gate;
+pub mod input_nr;
 pub mod db;
 pub mod demod;
 pub mod enhance;

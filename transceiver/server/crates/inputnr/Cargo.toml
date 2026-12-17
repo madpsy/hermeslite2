@@ -1,0 +1,8 @@
+[package]
+name = "inputnr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Input noise reduction: a recurrent network on band energies that suppresses room noise in speech (the microphone, before transmit)"
+
+[dependencies]

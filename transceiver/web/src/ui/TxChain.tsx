@@ -27,6 +27,16 @@ export interface StageDef {
 export const STAGES: StageDef[] = [
   { id: 'mic', label: 'Mic', kind: 'level', scale: -40, value: (s) => s.micDbfs, on: () => null, title: 'The mic after the mic gain, peak dBFS: near −10 is right' },
   {
+    id: 'nr',
+    label: 'NR',
+    kind: 'cut',
+    scale: 30,
+    value: (s) => s.inputNrDb,
+    on: (a) => a.inputNrOn ?? true,
+    toggle: (_, v) => ({ inputNrOn: v }),
+    title: 'Input NR: the room’s noise taken out of the mic (fans, computers, keyboards). The bar: what it removes, deep between words and small while you talk',
+  },
+  {
     id: 'gate',
     label: 'Gate',
     kind: 'cut',

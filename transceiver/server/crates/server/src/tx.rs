@@ -755,6 +755,9 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
         if let Some(v) = a.mic_gain_db {
             p.mic_gain_db = v.clamp(-20.0, 40.0);
         }
+        a.input_nr_on.map(|v| p.input_nr.on = v);
+        a.input_nr_strength_pct.map(|v| p.input_nr.strength_pct = v);
+        p.input_nr = p.input_nr.clamped();
         let g = &mut p.gate;
         a.gate_on.map(|v| g.on = v);
         a.gate_threshold_dbfs.map(|v| g.threshold_dbfs = v);
@@ -896,6 +899,8 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
         profile: None,
         audio: Some(pb::TxAudio {
             mic_gain_db: Some(p.mic_gain_db),
+            input_nr_on: Some(p.input_nr.on),
+            input_nr_strength_pct: Some(p.input_nr.strength_pct),
             gate_on: Some(p.gate.on),
             gate_threshold_dbfs: Some(p.gate.threshold_dbfs),
             gate_range_db: Some(p.gate.range_db),
@@ -1057,6 +1062,8 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         gate_dbfs: t.meters.gate_dbfs,
         gate_db: t.meters.gate_db,
         gate_open: t.meters.gate_open,
+        input_nr_db: t.meters.nr_db,
+        input_nr_voice: t.meters.nr_voice,
         eq_dbfs: t.meters.eq_dbfs,
         deesser_db: t.meters.deesser_db,
         bass_db: t.meters.bass_db,

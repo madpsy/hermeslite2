@@ -1396,6 +1396,11 @@ message TxAudio {
   // ten (any other count leaves it as it was). Echoed back as it is.
   optional bool voice_eq_on = 50;
   repeated float voice_eq = 51;
+  // Input NR, after the mic gain and ahead of the gate: a recurrent network that takes room noise (fans, computers,
+  // keyboards, traffic) out of the voice, strength 0..100 % (less mixes the input back in). 20 ms of delay while
+  // on. Voice modes and the microphone only (not a test signal); on in every voice profile, off in Data.
+  optional bool input_nr_on = 52;
+  optional float input_nr_strength_pct = 53;
 }
 
 // The continuous-frequency compressor: each frequency raised by `precomp_db` plus its point's compression (linear
@@ -1562,6 +1567,10 @@ message TxStatus {
   float audio_spectrum_lo_hz = 68;
   float audio_spectrum_hi_hz = 69;
   bytes audio_in_spectrum = 70;
+  // Input NR this block: the deepest reduction (dB, ≤ 0: the energy it took out; deep between words, small while
+  // talking) and the highest probability of voice it heard (0..1)
+  float input_nr_db = 71;
+  float input_nr_voice = 72;
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.

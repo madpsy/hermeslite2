@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+inputnr = { path = "../inputnr" }
 num-complex.workspace = true
 realfft.workspace = true
 rustfft.workspace = true

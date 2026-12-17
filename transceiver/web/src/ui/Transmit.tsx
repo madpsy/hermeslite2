@@ -2401,6 +2401,38 @@ function TransmitPanelInner() {
             />
             <Num label="ALC release" value={audio.alcReleaseMs ?? 100} min={10} max={500} step={5} unit="ms" title="How fast the ALC lets go after a peak: quicker is denser (with post gain), slower is smoother" onChange={(v) => sendAudio({ alcReleaseMs: v })} />
           </fieldset>
+          <fieldset data-stage="nr">
+            <legend>
+              <Toggle
+                on={audio.inputNrOn ?? true}
+                label="Input NR"
+                title="Takes the room’s noise (fans, computers, keyboards, traffic) out of the mic, between words and under them, before the compressor can raise it. Adds 20 ms of delay while on. Voice modes only (not the test tone)"
+                onChange={(v) => sendAudio({ inputNrOn: v })}
+              />
+            </legend>
+            <GainMeter
+              db={stageDb(audio.inputNrOn ?? true, st?.inputNrDb)}
+              lo={-40}
+              hi={0}
+              step={10}
+              idle={stageIdle(audio.inputNrOn ?? true)}
+              label="Input NR reduction"
+              title="What it takes out (the energy removed) over the last 8 seconds: deep in the pauses (the room’s noise going), near 0 while you talk. Always near 0: there’s little noise to remove"
+            />
+            <Num
+              label="Strength"
+              value={audio.inputNrStrengthPct ?? 100}
+              min={0}
+              max={100}
+              step={5}
+              unit="%"
+              title="How much of the noise goes: 100 % all it finds; less mixes the mic back in (a quieter room behind the voice instead of none)"
+              onChange={(v) => sendAudio({ inputNrStrengthPct: v })}
+            />
+            <span className="txa-hint">
+              {stageDb(audio.inputNrOn ?? true, st?.inputNrDb) === null ? '' : (st?.inputNrVoice ?? 0) > 0.5 ? `Hearing voice (${Math.round((st?.inputNrVoice ?? 0) * 100)} %)` : 'Hearing noise only'}
+            </span>
+          </fieldset>
           <fieldset data-stage="gate" className="gatefs">
             <legend>
               <Toggle
