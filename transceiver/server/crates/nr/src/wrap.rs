@@ -67,7 +67,15 @@ fn gcd(a: u32, b: u32) -> u32 {
 }
 
 impl Nr {
+    /// With the network on two threads where there are 4 cores or more (a Raspberry Pi 4 can't run the voice model in
+    /// real time on one).
     pub fn new(kind: NrModel, rate: u32) -> Nr {
+        let paired = std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+        Nr::with_threads(kind, rate, paired)
+    }
+
+    /// `paired`: the network on two threads (the output is the same either way).
+    pub fn with_threads(kind: NrModel, rate: u32, paired: bool) -> Nr {
         let model = match kind {
             NrModel::Voice => crate::voice(),
             NrModel::Cw => crate::cw(),
@@ -90,7 +98,7 @@ impl Nr {
         Nr {
             model,
             kind,
-            net: Net::new(model),
+            net: if paired { Net::paired(model) } else { Net::new(model) },
             rate,
             down,
             up,

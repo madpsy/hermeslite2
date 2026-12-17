@@ -6,6 +6,7 @@
 
 mod model;
 mod net;
+mod pair;
 mod resample;
 mod wrap;
 
