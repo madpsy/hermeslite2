@@ -385,3 +385,12 @@ export function load(s: Store, vw?: number, vh?: number): DockLayout {
 export function save(s: Store, l: DockLayout): void {
   s.setItem(KEY, JSON.stringify(l));
 }
+
+/** How far a side's scroll moves to bring a panel into view (px; 0 if it's in view): its top just below `stuck` px
+ * (the pinned panel stuck at the top), or its bottom at the bottom if it's below, as long as its top stays in view. */
+export function revealBy(view: { top: number; bottom: number }, panel: { top: number; bottom: number }, stuck: number): number {
+  const up = panel.top - (view.top + stuck);
+  if (up < 0) return up;
+  const down = panel.bottom - view.bottom;
+  return down > 0 ? Math.min(down, up) : 0;
+}

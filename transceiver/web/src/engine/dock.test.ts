@@ -19,6 +19,7 @@ import {
   save,
   setWindow,
   show,
+  revealBy,
   sideFolded,
   sideOpen,
   sidePinned,
@@ -331,5 +332,21 @@ describe('panels in windows of their own', () => {
     const bad = normalize({ ...l, windows: { nope: { out: true }, key: { out: 'yes', at: { x: 'a' } }, cw: null, txaudio: { out: true, at } } });
     expect(bad.windows).toEqual({ key: { out: false }, txaudio: { out: true, at } });
     expect(normalize({ ...l, windows: undefined }).windows).toEqual({});
+  });
+});
+
+describe('a panel named on a folded side’s rail', () => {
+  const view = { top: 100, bottom: 700 };
+  it('already in view, below the pinned panel: left where it is', () => {
+    expect(revealBy(view, { top: 300, bottom: 400 }, 120)).toBe(0);
+  });
+  it('under the pinned panel stuck at the top: scrolled to just below it', () => {
+    expect(revealBy(view, { top: 150, bottom: 250 }, 120)).toBe(-70);
+    expect(revealBy(view, { top: -400, bottom: -300 }, 120)).toBe(-620);
+    expect(revealBy(view, { top: 150, bottom: 250 }, 0)).toBe(0);
+  });
+  it('below the view: its bottom brought to the bottom; taller than the view: its top just below the pinned panel', () => {
+    expect(revealBy(view, { top: 900, bottom: 1000 }, 120)).toBe(300);
+    expect(revealBy(view, { top: 900, bottom: 1800 }, 120)).toBe(680);
   });
 });

@@ -465,6 +465,55 @@ export function DockSide({ side }: { side: D.Side }) {
   useEffect(() => {
     if (!rail) setPeek(false);
   }, [rail]);
+  // (the browser's own events, not React's: the panels' contents are portals from elsewhere in the tree, so React
+  // would have the pointer leave the side, and a key or a blur in them not reach it, as soon as it's on them)
+  const aside = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = aside.current;
+    if (!rail || !el) return;
+    const enter = () => {
+      inside.current = true;
+      window.clearTimeout(linger.current);
+      setPeek(true);
+    };
+    const leave = () => {
+      inside.current = false;
+      settle();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      inside.current = false;
+      setPeek(false);
+    };
+    el.addEventListener('pointerenter', enter);
+    el.addEventListener('pointerleave', leave);
+    el.addEventListener('focusout', settle);
+    el.addEventListener('keydown', key);
+    return () => {
+      el.removeEventListener('pointerenter', enter);
+      el.removeEventListener('pointerleave', leave);
+      el.removeEventListener('focusout', settle);
+      el.removeEventListener('keydown', key);
+    };
+  }, [rail]);
+  // A panel named on the rail: brought into view (below the pinned panel stuck at the top, when there is one), once the
+  // panels are showing, and lit for a moment.
+  const reveal = (id: string) => {
+    setPeek(true);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const el = scroll.current;
+        const p = el?.querySelector<HTMLElement>(`:scope > .panel[data-panel="${id}"]`);
+        if (!el || !p) return;
+        const first = el.querySelector<HTMLElement>(':scope > .panel[data-first]');
+        const stuck = s.pinned && first && first !== p && !first.hasAttribute('data-tall') ? first.offsetHeight : 0;
+        el.scrollTop += D.revealBy(el.getBoundingClientRect(), p.getBoundingClientRect(), stuck);
+        p.classList.remove('dock-lit');
+        void p.offsetWidth;
+        p.classList.add('dock-lit');
+      }),
+    );
+  };
   // (the rail names the panels with something in them: an empty one hides itself, as it does on the side)
   const [filled, setFilled] = useState<string[]>([]);
   useEffect(() => {
@@ -494,29 +543,11 @@ export function DockSide({ side }: { side: D.Side }) {
   const lineBefore = dragTo !== null ? (all[dragTo] ?? null) : undefined;
   return (
     <aside
+      ref={aside}
       className={`dock-side ${rail ? 'folded' : ''} ${rail && peek ? 'peek' : ''}`}
       data-side={side}
       style={top || rail ? undefined : { width: w ?? s.w }}
       aria-label={top ? 'Top strip' : `${side === 'left' ? 'Left' : 'Right'} side panel`}
-      onPointerEnter={
-        rail
-          ? () => {
-              inside.current = true;
-              window.clearTimeout(linger.current);
-              setPeek(true);
-            }
-          : undefined
-      }
-      onPointerLeave={
-        rail
-          ? () => {
-              inside.current = false;
-              settle();
-            }
-          : undefined
-      }
-      onBlur={rail ? settle : undefined}
-      onKeyDown={rail ? (e) => e.key === 'Escape' && peek && (inside.current = false, setPeek(false)) : undefined}
     >
       {rail && (
         <Rail
@@ -526,7 +557,7 @@ export function DockSide({ side }: { side: D.Side }) {
             setPeek(false);
             edit((l) => D.sideFolded(l, side, false));
           }}
-          onName={(id) => scroll.current?.querySelector(`[data-panel="${id}"]`)?.scrollIntoView({ block: 'nearest' })}
+          onName={reveal}
         />
       )}
       <div className="dock-scroll" ref={scroll} data-pinned={!top && s.pinned ? '' : undefined} style={rail ? { width: s.w } : undefined}>
