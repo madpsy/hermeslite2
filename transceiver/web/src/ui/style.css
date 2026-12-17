@@ -3141,3 +3141,6 @@ svg.ecoder { flex: 0 1 400px; width: 400px; max-width: 100%; height: auto; user-
 /* The UberSDR logo beside a receiver's letter (the VFO's buttons, the mix) */
 img.ub-logo { display: inline-block; vertical-align: -2px; border-radius: 2px; margin: 0 1px; }
 .vfo img.ub-logo { margin-left: 3px; }
+
+/* Controls that can't act on this receiver (an UberSDR instance's: they're ahead of its demodulator), greyed */
+.rxaudio fieldset:disabled > :not(legend), .rxaudio fieldset:disabled > legend { opacity: 0.5; }

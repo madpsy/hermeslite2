@@ -335,6 +335,8 @@ export class Panadapter {
     this.win = traceCanvas.ownerDocument.defaultView ?? window;
     this.wf = new Waterfall(wfCanvas);
     this.wf.setPalette(palette('inferno'));
+    // (its GL context back after a loss: the picture drawn again)
+    this.wf.onRestored = () => this.invalidate();
     this.trace = traceCanvas.getContext('2d')!;
     this.scale = scaleCanvas.getContext('2d')!;
     this.colors = {

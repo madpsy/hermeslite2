@@ -20,7 +20,11 @@ const MAX_GAIN_DB = 100;
 
 /** A receiver's audio: its EQ, and the AGC's settings over the speed's preset (or the manual gain). */
 /** The notches, listed: each switchable, its width, removable; add one on the carrier or at the passband's centre. */
-function NotchList({ id, p }: { id: number; p: ReceiverParams | undefined }) {
+/** Why a control does nothing on a receiver on an UberSDR instance: it acts ahead of the demodulator, which is the
+ * instance's there. */
+const REMOTE_ONLY_RADIO = 'Not on an UberSDR receiver: this acts ahead of the demodulator, and the instance demodulates';
+
+function NotchList({ id, p, remote }: { id: number; p: ReceiverParams | undefined; remote: boolean }) {
   const s = N.fromWire(p?.notches);
   // (Offsets as heard: from the dial plus RIT.)
   const dial = vfo.rxHz(p);
@@ -29,16 +33,20 @@ function NotchList({ id, p }: { id: number; p: ReceiverParams | undefined }) {
   const lo = p?.lowHz ?? 0;
   const hi = p?.highHz ?? 0;
   return (
-    <fieldset className="notchlist">
+    <fieldset className="notchlist" disabled={remote} title={remote ? REMOTE_ONLY_RADIO : undefined}>
       <legend>
-        <button className={`btn ${s.on ? 'on' : ''}`} aria-pressed={s.on} onClick={() => put({ on: !s.on })} title="The manual notches, all together">
+        <button className={`btn ${s.on ? 'on' : ''}`} aria-pressed={s.on} disabled={remote} onClick={() => put({ on: !s.on })} title={remote ? REMOTE_ONLY_RADIO : 'The manual notches, all together'}>
           Notches
         </button>{' '}
-        <button className={`btn ${s.anf ? 'on' : ''}`} aria-pressed={s.anf} onClick={() => put({ anf: !s.anf })} title="Automatic notch: steady heterodynes, found by itself (voice and AM)">
+        <button className={`btn ${s.anf ? 'on' : ''}`} aria-pressed={s.anf} disabled={remote} onClick={() => put({ anf: !s.anf })} title={remote ? REMOTE_ONLY_RADIO : 'Automatic notch: steady heterodynes, found by itself (voice and AM)'}>
           ANF
         </button>
       </legend>
-      {s.list.length === 0 && <p className="dim">None. Right-click or shift-click in the passband on the spectrum, or add one here.</p>}
+      {remote ? (
+        <p className="dim">Not on an UberSDR receiver: the instance demodulates, and notches act ahead of that.</p>
+      ) : (
+        s.list.length === 0 && <p className="dim">None. Right-click or shift-click in the passband on the spectrum, or add one here.</p>
+      )}
       {s.list.map((n, i) => (
         <div className="notchrow" key={i}>
           <label className="chk" title="This notch on or off">
@@ -68,6 +76,8 @@ function NotchList({ id, p }: { id: number; p: ReceiverParams | undefined }) {
 
 export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | undefined; update: (x: Partial<ReceiverParams>) => void; rate: number; id: number }) {
   const rxAudio = useStore((x) => x.rxAudio);
+  // (on an UberSDR instance: its demodulator and AGC are the instance's, so what acts ahead of them here can't)
+  const remote = useStore((x) => !!x.receivers[id]?.ubersdr);
   const eqp = p?.eq;
   const bands = fromWire(eqp?.bands);
   const setEq = (c: { on?: boolean; graphic?: boolean; bands?: ReturnType<typeof fromWire> }) =>
@@ -118,7 +128,16 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
       {speed === RxAgc.OFF ? (
         <fieldset>
           <legend>Manual gain</legend>
-          <Num label="Gain" value={agc?.gainDb ?? 40} min={-20} max={100} step={1} unit="dB" onChange={(v) => setAgc({ gainDb: v })} title="The fixed audio gain while the AGC is off" />
+          <Num
+            label="Gain"
+            value={agc?.gainDb ?? 40}
+            min={-20}
+            max={100}
+            step={1}
+            unit="dB"
+            onChange={(v) => setAgc({ gainDb: v })}
+            title={remote ? 'The fixed audio gain, over the UberSDR instance’s AGC at its slowest (it can’t be switched off there: its 16-bit audio needs it)' : 'The fixed audio gain while the AGC is off'}
+          />
         </fieldset>
       ) : (
         <fieldset>
@@ -130,7 +149,17 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
           </legend>
           <Num label="Hang" value={agc?.hangMs ?? hang0} min={0} max={5000} step={50} unit="ms" title="How long the gain holds after a peak before it rises" onChange={(v) => setAgc({ hangMs: v })} />
           <Num label="Recovery" value={agc?.recoveryDbS ?? rec0} min={1} max={100} step={1} unit="dB/s" title="How fast the gain rises after the hang" onChange={(v) => setAgc({ recoveryDbS: v })} />
-          <Num label="Target" value={agc?.targetDb ?? TARGET_DB} min={-40} max={-1} step={1} unit="dBFS" title="The level peaks are held at" onChange={(v) => setAgc({ targetDb: v })} />
+          <Num
+            label="Target"
+            value={agc?.targetDb ?? TARGET_DB}
+            min={-40}
+            max={-1}
+            step={1}
+            unit="dBFS"
+            disabled={remote}
+            title={remote ? 'Not on an UberSDR receiver: the instance runs the AGC, and takes only its hang and recovery' : 'The level peaks are held at'}
+            onChange={(v) => setAgc({ targetDb: v })}
+          />
           <Num
             label="Threshold"
             value={agc?.maxGainDb ?? MAX_GAIN_DB}
@@ -138,13 +167,14 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
             max={120}
             step={1}
             unit="dB"
-            title="The most gain the AGC applies: lower it to keep the noise between signals quiet"
+            disabled={remote}
+            title={remote ? 'Not on an UberSDR receiver: the instance runs the AGC, and takes only its hang and recovery' : 'The most gain the AGC applies: lower it to keep the noise between signals quiet'}
             onChange={(v) => setAgc({ maxGainDb: v })}
           />
         </fieldset>
       )}
-      <NotchList id={id} p={p} />
-      <fieldset>
+      <NotchList id={id} p={p} remote={remote} />
+      <fieldset disabled={remote} title={remote ? REMOTE_ONLY_RADIO : undefined}>
         <legend>Noise blanker</legend>
         <span className="seg" role="radiogroup" aria-label="Noise blanker">
           {(

@@ -197,12 +197,12 @@ function split(f: number): [number, number] {
 
 export class Waterfall {
   private gl: WebGL2RenderingContext;
-  private prog: WebGLProgram;
+  private prog!: WebGLProgram;
   /** The 3D view's program, made the first time it's drawn, and its uniforms. */
   private surf: WebGLProgram | null = null;
   private su: Record<string, WebGLUniformLocation | null> = {};
-  private quad: WebGLVertexArrayObject;
-  private none: WebGLVertexArrayObject;
+  private quad!: WebGLVertexArrayObject;
+  private none!: WebGLVertexArrayObject;
   /** The palette's bottom colour (0..1): what the 3D view's far lines fade toward. */
   private bg: [number, number, number] = [0, 0, 0];
   /** Rows slide in over the time to the next (smooth scrolling), or come at once. */
@@ -231,9 +231,17 @@ export class Waterfall {
   /** When each row came (s since `t0`). */
   private at = new Float64Array(ROWS);
   private t0 = performance.now();
-  private lines: WebGLTexture;
-  private geom: WebGLTexture;
-  private pal: WebGLTexture;
+  private lines!: WebGLTexture;
+  private geom!: WebGLTexture;
+  private pal!: WebGLTexture;
+  /** Each row's geometry as the geometry texture holds it (8 floats a row), and the palette: with `hist`, what a
+   * lost GL context is given back once it's restored. */
+  private geomHist = new Float32Array(ROWS * 8);
+  private palRgba: Uint8Array | null = null;
+  /** The GL context lost (a GPU reset, sleep, or too many contexts on the browser): nothing drawn till it's back. */
+  private lost = false;
+  /** Told when a lost context is back and the history drawn into it again (to draw the picture again). */
+  onRestored: (() => void) | null = null;
   private u: Record<string, WebGLUniformLocation | null> = {};
   /** The texture's width: the widest line yet. */
   private width = 0;
@@ -257,6 +265,27 @@ export class Waterfall {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
+    // A lost context (a GPU reset, sleep, or the browser's limit on contexts reached): asked back (the default lets
+    // it go for good, leaving the waterfall black while the spectrum, not GL, carries on), and once it is, made
+    // again with the history kept here meanwhile.
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.lost = true;
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.lost = false;
+      this.setup();
+      this.onRestored?.();
+    });
+    this.setup();
+  }
+
+  /** The programs, buffers and textures, in a new context or one restored (the history, palette and rows given back). */
+  private setup(): void {
+    const gl = this.gl;
+    this.surf = null;
+    this.su = {};
+    this.u = {};
     const p = program(gl, VS, FS);
     this.prog = p;
     for (const n of ['lines', 'geom', 'pal', 'head', 'rows', 'width', 'dispF0', 'dispHzpp', 'dispWidth', 'rowsShown', 'range', 'nodata', 'rbw', 'lag', 'pxRows'])
@@ -281,13 +310,21 @@ export class Waterfall {
       return t;
     };
     this.lines = tex(gl.LINEAR);
+    if (this.width > 0) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, this.width, ROWS, 0, gl.RED, gl.HALF_FLOAT, this.hist);
     this.geom = tex(gl.NEAREST);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 2, ROWS, 0, gl.RGBA, gl.FLOAT, new Float32Array(2 * ROWS * 4));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 2, ROWS, 0, gl.RGBA, gl.FLOAT, this.geomHist);
     this.pal = tex(gl.LINEAR);
+    if (this.palRgba) this.setPalette(this.palRgba);
+  }
+
+  /** The context lost and not back yet (for tests and the page: nothing it draws shows meanwhile). */
+  get contextLost(): boolean {
+    return this.lost;
   }
 
   setPalette(rgba: Uint8Array): void {
     const gl = this.gl;
+    this.palRgba = rgba;
     gl.bindTexture(gl.TEXTURE_2D, this.pal);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
     this.bg = [rgba[0]! / 255, rgba[1]! / 255, rgba[2]! / 255];
@@ -324,8 +361,10 @@ export class Waterfall {
     const at = (nowMs - this.t0) / 1000;
     this.at[this.head] = at;
     const [ahi, alo] = split(at);
+    const row = this.geomHist.subarray(this.head * 8, this.head * 8 + 8);
+    row.set([hi, lo, hzPerPx, rbw, n, ahi, alo, 0]);
     gl.bindTexture(gl.TEXTURE_2D, this.geom);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.head, 2, 1, gl.RGBA, gl.FLOAT, new Float32Array([hi, lo, hzPerPx, rbw, n, ahi, alo, 0]));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.head, 2, 1, gl.RGBA, gl.FLOAT, row);
     this.rows = Math.min(this.rows + 1, ROWS);
   }
 
