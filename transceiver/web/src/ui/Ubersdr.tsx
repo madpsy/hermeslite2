@@ -740,7 +740,9 @@ export function UbersdrBadge({ r, update }: { r: ReceiverState; update: (p: Part
       <button className="ub-name" title={`UberSDR: ${st.label}${where ? ` (${where})` : ''}\n${st.url}${d?.antenna ? `\nAntenna: ${d.antenna}` : ''}\nClick for its settings`} onClick={() => setOpts(!opts)}>
         <span className="ub-kind">UberSDR</span> {d?.callsign || st.label}
       </button>
-      <span className="ub-state">{U.phaseText(st, now)}</span>
+      <span className="ub-state" title={U.phaseText(st, now)}>
+        {U.phaseText(st, now)}
+      </span>
       {st.phase === Phase.ENDED && (
         <button className="btn primary" title="Connect again: a new session, the same receiver (its tuning, decoders and mix kept)" onClick={() => uberctl.resume(r.receiverId)}>
           Resume

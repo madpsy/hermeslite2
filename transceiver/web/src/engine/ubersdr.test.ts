@@ -75,7 +75,7 @@ describe('a receiver’s state', () => {
     expect(U.phaseText(st({ endsMs: BigInt(60_000 + 125_000), latencyMs: 40 }), 60_000)).toBe('live · 40 ms · 2 min 5 s left');
     expect(U.phaseText(st({ dailyEndsMs: BigInt(3_600_000 + 4_000_000) }), 3_600_000)).toBe('live · 1 h 06 min left today');
     expect(U.phaseText(st({ bypassed: true, iq: true }), 0)).toBe('I/Q · no limits');
-    expect(U.phaseText(st({ phase: Phase.RETRYING, message: 'connection reset', retryMs: 7000n }), 2000)).toBe('lost: connection reset; trying again in 5 s');
+    expect(U.phaseText(st({ phase: Phase.RETRYING, message: 'connection reset', retryMs: 7000n }), 2000)).toBe('trying again in 5 s: connection reset');
     expect(U.phaseText(st({ phase: Phase.ENDED, message: 'its session time ran out (60 min a session)' }), 0)).toBe('its session time ran out (60 min a session)');
   });
 

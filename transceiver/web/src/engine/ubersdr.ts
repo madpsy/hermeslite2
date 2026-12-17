@@ -264,7 +264,8 @@ export function phaseText(st: UbersdrRxState, now: number): string {
       return 'connecting…';
     case Phase.RETRYING: {
       const s = Math.max(0, Math.ceil((Number(st.retryMs) - now) / 1000));
-      return `lost: ${st.message}; trying again${s > 0 ? ` in ${s} s` : '…'}`;
+      // (the countdown first: a narrow badge cuts the end off)
+      return `trying again${s > 0 ? ` in ${s} s` : '…'}: ${st.message}`;
     }
     case Phase.ENDED:
       return st.message || 'ended';
