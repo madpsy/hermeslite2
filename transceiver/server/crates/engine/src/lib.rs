@@ -6,6 +6,7 @@
 
 pub mod adaptive;
 pub mod amp;
+pub mod audiospec;
 pub mod agc;
 pub mod cw;
 pub mod ps;

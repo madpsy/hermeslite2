@@ -39,6 +39,8 @@ import { PureSignalPanel } from './PureSignal';
 import { VoxPanel } from './Vox';
 import { ThresholdMeter } from './Vox';
 import { ChainStrip, TxScope } from './TxChain';
+import { TxSpectrum } from './TxSpectrum';
+import { maxHzFor } from '../engine/txspec';
 import { GATE_DEFAULTS, GATE_LIMITS, HYSTERESIS_DB } from '../engine/gate';
 import { cleanVox, voxKept, fmtLock, LOCK_PRESETS, lockTime, Vox, type VoxSettings } from '../engine/vox';
 import { countdownClass, fmtMS } from '../engine/countdown';
@@ -2330,7 +2332,7 @@ function TransmitPanelInner() {
               on={audio.eqOn ?? false}
               graphic={audio.eqGraphic ?? false}
               bands={fromWire(audio.eq)}
-              maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
+              maxHz={maxHzFor(settings?.highHz ?? 3000)}
               passband={[settings?.lowHz ?? 50, settings?.highHz ?? 3000]}
               sources={txSources}
               onChange={(c) => sendAudio({ eqOn: c.on, eqGraphic: c.graphic, eq: c.bands ? (toWire(c.bands) as TxAudio['eq']) : [] })}
@@ -2355,7 +2357,7 @@ function TransmitPanelInner() {
               readSent={(out) => (tx.current && performance.now() - tx.current.mon.lastSent < 400 ? (tx.current.mon.sentSpectrum.db(out), true) : false)}
               lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50}
               hi={settings?.highHz ?? 3000}
-              maxHz={Math.min(12000, Math.max(4000, Math.ceil(((settings?.highHz ?? 3000) * 1.3) / 500) * 500))}
+              maxHz={maxHzFor(settings?.highHz ?? 3000)}
             />
             <span className="txa-hint">{st && (keyed || st.rehearse) ? 'The mic going in, what the modulator gets (the line: its peaks), and the I/Q as sent to the radio (after Level, the back-off and PureSignal)' : 'Transmit or rehearse to see the output'}</span>
           </fieldset>
@@ -2737,6 +2739,9 @@ function TransmitPanelInner() {
             <div className="txrow">{optsPart}</div>
             {monSec}
           </section>
+        </InPanel>
+        <InPanel id="txspec">
+          <TxSpectrum st={status} lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50} hi={settings?.highHz ?? 3000} maxHz={maxHzFor(settings?.highHz ?? 3000)} />
         </InPanel>
         <InPanel id="txstatus">
           <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX status">

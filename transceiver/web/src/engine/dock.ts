@@ -90,6 +90,7 @@ export const PANELS: PanelDef[] = [
   { id: 'drive', title: 'Drive', home: 'right' },
   { id: 'profile', title: 'TX profile', home: 'right' },
   { id: 'txmeters', title: 'TX meters', home: 'right' },
+  { id: 'txspec', title: 'TX audio spectrum', home: 'right' },
   { id: 'txstatus', title: 'TX status', home: 'right' },
   // (the id from when an ACOM was the only amplifier with a link: kept, so saved layouts keep its place)
   { id: 'acom', title: 'Amplifier', home: 'right' },

@@ -635,6 +635,11 @@ pub struct TxStatus {
     /// The I/Q as sent, its spectrum now (dB from a full-scale tone, `SPEC_POINTS` points across ±`SPEC_HZ`; the
     /// last over's while idle; empty: none yet).
     pub sent_spectrum: Vec<f32>,
+    /// The transmitted audio's spectrum now (`audiospec`: dBFS points in log frequency): the chain's output while it
+    /// runs (transmitting or rehearsing), and the I/Q as sent while on the air, both as the monitor hears them;
+    /// empty while there's none.
+    pub audio_spectrum: Vec<f32>,
+    pub audio_sent_spectrum: Vec<f32>,
     /// What the CFC does at each of its meter's frequencies, dB; empty while it's off.
     pub cfc_gains: Vec<f32>,
     pub ptt: bool,
@@ -848,6 +853,9 @@ struct State {
     /// The over's record as it's made (its summary at TX off, the TX log), and its as-sent spectrum.
     log: OverLog,
     spectrum: SentSpectrum,
+    /// The chain's output and the I/Q as sent, demodulated: their audio spectra for the status.
+    aspec: crate::audiospec::AudioSpectrum,
+    aspec_sent: crate::audiospec::AudioSpectrum,
     /// This datagram's I/Q as sent (for the spectrum and the as-sent monitor), and what the monitor has yet to have
     /// of it (less than a block).
     sent_now: Vec<Complex32>,
@@ -1100,6 +1108,8 @@ pub(crate) fn start(
         long_key,
         log: OverLog::default(),
         spectrum: SentSpectrum::new(),
+        aspec: crate::audiospec::AudioSpectrum::new(),
+        aspec_sent: crate::audiospec::AudioSpectrum::new(),
         sent_now: Vec::with_capacity(360),
         mon_sent: Vec::with_capacity(2 * BLOCK),
         monitor_sent: monitor_sent.clone(),
@@ -2112,6 +2122,7 @@ impl State {
             ..Default::default()
         });
         self.spectrum.reset();
+        self.aspec_sent.reset();
         self.mon_sent.clear();
         self.last_renew = now;
         self.backoff_db = 0.0;
@@ -2380,12 +2391,15 @@ impl State {
                 st.cfc_gains = self.chain.cfc_gains_db().map_or(vec![], |g| g.to_vec());
                 st.voice_match = self.chain.voice_match();
             }
+            // (demodulated as the monitor hears it, always: its spectrum goes in the status; the audio to a monitor
+            // listening)
+            let a = self.mon.run(self.chain.params(), &out);
+            self.aspec.feed(&a, Instant::now());
             let mut mon = self.monitor.lock();
-            if let Some(tx) = mon.as_ref() {
-                let a = self.mon.run(self.chain.params(), &out);
-                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a) {
-                    *mon = None;
-                }
+            if let Some(tx) = mon.as_ref()
+                && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
+            {
+                *mon = None;
             }
             drop(mon);
             self.iq.extend(out.iter().map(|z| z.conj()));
@@ -2599,20 +2613,18 @@ impl State {
             // (the last the server has of it: its spectrum, and the monitor if it listens here, a chain block's worth
             // at a time: the monitor's codec (Opus) takes 20 ms frames, not a datagram's 7.5 ms)
             self.spectrum.feed(&self.sent_now);
+            // (demodulated always, for its audio spectrum in the status; to the as-sent monitor if it listens)
             let mut mon = self.monitor_sent.lock();
-            if mon.is_some() {
-                self.mon_sent.extend_from_slice(&self.sent_now);
-                while self.mon_sent.len() >= BLOCK {
-                    let block: Vec<Complex32> = self.mon_sent.drain(..BLOCK).collect();
-                    if let Some(tx) = mon.as_ref() {
-                        let a = self.mon_s.run(self.chain.params(), &block);
-                        if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a) {
-                            *mon = None;
-                        }
-                    }
+            self.mon_sent.extend_from_slice(&self.sent_now);
+            while self.mon_sent.len() >= BLOCK {
+                let block: Vec<Complex32> = self.mon_sent.drain(..BLOCK).collect();
+                let a = self.mon_s.run(self.chain.params(), &block);
+                self.aspec_sent.feed(&a, Instant::now());
+                if let Some(tx) = mon.as_ref()
+                    && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
+                {
+                    *mon = None;
                 }
-            } else {
-                self.mon_sent.clear();
             }
             drop(mon);
             self.sent_now.clear();
@@ -3620,9 +3632,20 @@ impl State {
         let io = *self.io.lock();
         let xv = xvtr(&self.cfg, &self.spec).map(|x| x.name.clone()).unwrap_or_default();
         let live = self.spectrum.take_live();
+        let audio = (self.aspec.take(), self.aspec.fresh(now));
+        let audio_sent = (self.aspec_sent.take(), self.aspec_sent.fresh(now));
         let mut s = self.status.lock();
         if let Some(v) = live {
             s.sent_spectrum = v;
+        }
+        // (the audio spectra: the latest while audio comes, none once it stops)
+        let st = &mut *s;
+        for (into, (v, fresh)) in [(&mut st.audio_spectrum, audio), (&mut st.audio_sent_spectrum, audio_sent)] {
+            match v {
+                Some(v) => *into = v,
+                None if !fresh => into.clear(),
+                None => {}
+            }
         }
         s.refused = refused;
         s.freq_hz = self.spec.freq_hz;
@@ -5034,6 +5057,11 @@ mod tests {
         f.tx.cmd.send(TxCmd::Spec(TxSpec { test: Some(test), ..TxSpec::default() })).unwrap();
         f.tx.cmd.send(TxCmd::Rehearse(true)).unwrap();
         std::thread::sleep(Duration::from_millis(400));
+        // (its audio spectrum in the status: the tone's point the strongest)
+        let v = status().audio_spectrum;
+        assert_eq!(v.len(), crate::audiospec::POINTS);
+        let top = (0..v.len()).max_by(|&i, &j| v[i].total_cmp(&v[j])).unwrap();
+        assert!(crate::audiospec::edge(top) <= 1_000.0 && crate::audiospec::edge(top + 1) > 1_000.0, "{top}: {v:?}");
         f.tx.cmd.send(TxCmd::Rehearse(false)).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         let mut a = Vec::new();
@@ -5056,6 +5084,9 @@ mod tests {
         };
         assert!(at(1_000.0) > 0.05 && at(1_000.0) > 100.0 * at(1_500.0), "{} {}", at(1_000.0), at(1_500.0));
         *f.tx.monitor.lock() = None;
+        // (and none once the audio stops)
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(status().audio_spectrum.is_empty());
 
         // The PTT output: off is 0x34 [6], written at once (idle) and with the next key.
         while f.writes.try_recv().is_ok() {}

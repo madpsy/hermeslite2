@@ -136,7 +136,7 @@ const css = (v: string) => getComputedStyle(document.documentElement).getPropert
 
 /** The analyser: the mic in against the chain's output, log frequency, the passband shaded, the output's peaks held. */
 /** The I/Q as sent's trace (the monitor scope's too): a validated pair with the output's green. */
-const SENT_COLOR = '#338ced';
+export const SENT_COLOR = '#338ced';
 
 export function TxScope({
   readIn,
