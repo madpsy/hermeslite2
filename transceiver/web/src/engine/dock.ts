@@ -17,8 +17,9 @@ export interface Rect {
 }
 
 export interface DockLayout {
-  /** pinned: the side's first panel stays at its top as the rest scrolls (the default). */
-  sides: Record<Side, { w: number; open: boolean; panels: string[]; pinned: boolean }>;
+  /** pinned: the side's first panel stays at its top as the rest scrolls (the default). folded: a side panel (left,
+   *  right) down to a rail at the edge, its panels shown over the view while the pointer is on it. */
+  sides: Record<Side, { w: number; open: boolean; panels: string[]; pinned: boolean; folded: boolean }>;
   /** Floating panels, front last. */
   floats: { id: string; r: Rect }[];
   hidden: string[];
@@ -116,7 +117,11 @@ export function title(id: string): string {
 /** The layout a new browser starts with (the floats placed in a `vw`×`vh` window). */
 export function defaults(vw = 1600, vh = 1000): DockLayout {
   const l: DockLayout = {
-    sides: { top: { w: SIDE_MIN, open: true, panels: [], pinned: true }, left: { w: 340, open: true, panels: [], pinned: true }, right: { w: 360, open: true, panels: [], pinned: true } },
+    sides: {
+      top: { w: SIDE_MIN, open: true, panels: [], pinned: true, folded: false },
+      left: { w: 340, open: true, panels: [], pinned: true, folded: false },
+      right: { w: 360, open: true, panels: [], pinned: true, folded: false },
+    },
     floats: [],
     hidden: [],
     collapsed: [],
@@ -154,7 +159,7 @@ function without(l: DockLayout, id: string): DockLayout {
   };
 }
 
-/** Docked on `side` at `index` (clamped; its own old place doesn't count), shown and that side open. */
+/** Docked on `side` at `index` (clamped; its own old place doesn't count), shown and that side open (unfolded). */
 export function dock(l: DockLayout, id: string, side: Side, index: number): DockLayout {
   const was = whereIs(l, id);
   // (moving down within the same side: the gap it leaves moves the index up one)
@@ -162,7 +167,7 @@ export function dock(l: DockLayout, id: string, side: Side, index: number): Dock
   const m = without(l, id);
   const panels = [...m.sides[side].panels];
   panels.splice(Math.max(0, Math.min(panels.length, at)), 0, id);
-  return { ...show(m, id, true), sides: { ...m.sides, [side]: { ...m.sides[side], panels, open: true } } };
+  return { ...show(m, id, true), sides: { ...m.sides, [side]: { ...m.sides[side], panels, open: true, folded: false } } };
 }
 
 /** Floated at `r` (in front), shown. */
@@ -204,9 +209,10 @@ export function show(l: DockLayout, id: string, on: boolean): DockLayout {
       floats: out.floats.map((f) => (f.id === id && (f.r.w < home.w / 2 || f.r.h < home.h / 2) ? { ...f, r: { ...f.r, w: home.w, h: home.h } } : f)),
     };
   }
-  // (shown in a closed side panel: the side opens)
+  // (shown in a closed or folded side panel: the side opens)
   const w = whereIs(out, id);
-  if (on && w && 'side' in w && !inWindow(out, id) && !out.sides[w.side].open) out = { ...out, sides: { ...out.sides, [w.side]: { ...out.sides[w.side], open: true } } };
+  if (on && w && 'side' in w && !inWindow(out, id) && (!out.sides[w.side].open || out.sides[w.side].folded))
+    out = { ...out, sides: { ...out.sides, [w.side]: { ...out.sides[w.side], open: true, folded: false } } };
   return out;
 }
 
@@ -246,6 +252,12 @@ export function sidePinned(l: DockLayout, side: Side, pinned: boolean): DockLayo
 
 export function bottomShown(l: DockLayout, bottom: boolean): DockLayout {
   return { ...l, bottom };
+}
+
+/** A side panel (left, right) folded to a rail at its edge, or expanded again (open, if it was closed). */
+export function sideFolded(l: DockLayout, side: Side, folded: boolean): DockLayout {
+  if (side === 'top') return l;
+  return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], folded, open: l.sides[side].open || !folded } } };
 }
 
 export function sideOpen(l: DockLayout, side: Side, open: boolean): DockLayout {
@@ -301,6 +313,7 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
       open: typeof o?.open === 'boolean' ? o.open : true,
       panels: Array.isArray(o?.panels) ? o.panels.filter(take) : [],
       pinned: typeof o?.pinned === 'boolean' ? o.pinned : true,
+      folded: s !== 'top' && o?.folded === true,
     };
   };
   const sides = { top: side('top'), left: side('left'), right: side('right') };
@@ -333,7 +346,14 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
       l = dock(l, p.id, w.side, before === undefined ? 0 : at >= 0 ? at + 1 : l.sides[w.side].panels.length);
     } else l = float(l, p.id, w.float, vw, vh);
     l = show(l, p.id, !p.startHidden);
-    l = { ...l, sides: { top: { ...l.sides.top, open: sides.top.open }, left: { ...l.sides.left, open: sides.left.open }, right: { ...l.sides.right, open: sides.right.open } } };
+    l = {
+      ...l,
+      sides: {
+        top: { ...l.sides.top, open: sides.top.open, folded: sides.top.folded },
+        left: { ...l.sides.left, open: sides.left.open, folded: sides.left.folded },
+        right: { ...l.sides.right, open: sides.right.open, folded: sides.right.folded },
+      },
+    };
   }
   return l;
 }

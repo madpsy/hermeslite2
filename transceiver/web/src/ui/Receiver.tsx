@@ -2,10 +2,14 @@ import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
 import { TranscribeButton } from './TranscribeButton';
 import { codecFor } from '../engine/decoders/spec';
-import { MeterPanel } from './MeterPanel';
+import { MeterPanel, TX_TITLES } from './MeterPanel';
+import * as SM from '../engine/smeter';
+import { inLine } from '../engine/amp';
 import * as zb from './zbctl';
 import * as ZB from '../engine/zerobeat';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { placePopup } from './popup';
+import { applied } from '../engine/passband';
 import { Mixer } from './Mixer';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
@@ -28,7 +32,7 @@ import * as xvtrctl from './xvtrctl';
 import { InPanel, useDock, usePanel } from './Dock';
 import * as XV from '../engine/xvtr';
 import { CTCSS_TONES } from '../engine/repeater';
-import { AudioSubscribeSchema, Codec, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, SamSideband, type ReceiverParams, type ReceiverState, ReceiverStatus } from '../wire/gen/control_pb';
+import { AudioSubscribeSchema, Codec, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, SamSideband, type ReceiverParams, type ReceiverState, ReceiverStatus, type TxStatus } from '../wire/gen/control_pb';
 
 export const MODES: [Mode, string][] = [
   [Mode.LSB, 'LSB'],
@@ -277,14 +281,58 @@ const BAR_TITLES = {
   snr: 'The signal over the noise in the passband (SNR), 0 to 60 dB',
 };
 
+/** The VFO's bar while transmitting: power (with a linear amplifier in line, its output and over it the radio's drive,
+ * the same height in a colour of its own, on the needle meter's log scale: the drive is always the shorter), SWR, ALC, compression or the mic, as the needle meter reads them, its zones
+ * coloured; beside it what the needle meter shows beside its reading. A click steps to the next (its own choice, not
+ * the meter panel's). */
+function TxBar({ st, show, amp, onStep }: { st: TxStatus; show: SM.TxShow; amp: SM.AmpIn | null; onStep: () => void }) {
+  const t = SM.txScale(show, st, true, amp);
+  const b = SM.barOf(t);
+  const second = SM.txSecond(show, st, true, amp);
+  const next = SM.TX_NAMES[SM.nextTx(show)];
+  return (
+    <div
+      className={`smeter opens smeter-tx ${SM.levelOf(t)}`}
+      tabIndex={0}
+      onClick={onStep}
+      onKeyDown={(e) => e.key === 'Enter' && !e.repeat && (e.preventDefault(), onStep())}
+      role="meter"
+      aria-label={SM.TX_NAMES[show]}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(t.frac * 100)}
+      aria-valuetext={t.text}
+      title={`${TX_TITLES[show]}. Click: ${next}`}
+    >
+      <span className="smeter-s">{SM.TX_NAMES[show]}</span>
+      <span className="smeter-bar">
+        {b.pieces.map((p) => (
+          <span key={p.from} className={p.level ? `smeter-${p.level}` : 'smeter-lo'} style={{ left: `${p.from * 100}%`, width: `${(p.to - p.from) * 100}%` }} />
+        ))}
+        {t.frac2 !== undefined && <span className="smeter-drive" style={{ width: `${Math.max(0, Math.min(1, t.frac2)) * 100}%` }} />}
+        {b.marks.map((m) => (
+          <i key={m} style={{ left: `${m * 100}%` }} />
+        ))}
+      </span>
+      <span className="st-v smeter-dbm">{t.text}</span>
+      <span className="st-l">{second.label}</span>
+      <span className={`st-v snrv ${t.frac2 !== undefined ? 'smeter-in' : ''}`}>{second.value}</span>
+    </div>
+  );
+}
+
 /** The S-meter as a bar, reading S-units and dBm, dBFS at the ADC, or the SNR (a click steps through them); the
  * SNR beside it (the S-units, while it reads the SNR). Calibrated from the AD9866's reference (Radios: trim it to
- * a signal generator). */
+ * a signal generator). While transmitting, the transmit readings instead (`TxBar`). */
 export function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | undefined; hz: number }) {
   const what = useStore((x) => x.barMeter);
   const set = useStore((x) => x.set);
   const lna = useStore((x) => x.rxGain?.gainDb ?? NaN);
-  const trim = useStore((x) => x.radios.find((r) => r.radioId === x.bound)?.levelTrimDb ?? 0);
+  const radio = useStore((x) => x.radios.find((r) => r.radioId === x.bound));
+  const trim = radio?.levelTrimDb ?? 0;
+  const txShow = useStore((x) => x.barTxMeter);
+  const txSt = SM.useTxNow((x) => x.st);
+  if (txSt?.keyed) return <TxBar st={txSt} show={txShow} amp={inLine(txSt, radio)} onStep={() => set({ barTxMeter: SM.nextTx(txShow) })} />;
   const v = db ?? NaN;
   const u = cal.sUnits(v, hz);
   const s = snr ?? NaN;
@@ -300,7 +348,7 @@ export function SMeter({ db, snr, hz }: { db: number | undefined; snr: number | 
       className={`smeter opens smeter-${what}`}
       tabIndex={0}
       onClick={step}
-      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), step())}
+      onKeyDown={(e) => e.key === 'Enter' && !e.repeat && (e.preventDefault(), step())}
       role="meter"
       aria-label={what === 's' ? 'Signal' : what === 'dbfs' ? 'Level at the ADC' : 'SNR'}
       aria-valuemin={0}
@@ -405,6 +453,11 @@ function AdaptiveFilter({ r, update }: { r: ReceiverState; update: (p: Partial<R
   const st = useStore((x) => x.adaptive[r.receiverId]);
   const [adfOpen, setAdfOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
+  const menuRef = useRef<HTMLSpanElement>(null);
+  // (inside the window, near an edge or in a side panel too)
+  useLayoutEffect(() => {
+    if (adfOpen && ref.current && menuRef.current) placePopup(ref.current, menuRef.current);
+  }, [adfOpen]);
   useEffect(() => {
     if (!adfOpen) return;
     const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setAdfOpen(false);
@@ -416,7 +469,7 @@ function AdaptiveFilter({ r, update }: { r: ReceiverState; update: (p: Partial<R
       document.removeEventListener('keydown', esc);
     };
   }, [adfOpen]);
-  const cur = { on: false, minLowHz: 0, maxHighHz: 4000, minSnr: 1, response: 1, splatter: 1, hetReject: false, ...a };
+  const cur = { on: false, minLowHz: 0, maxHighHz: 3000, minSnr: 1, response: 1, splatter: 1, hetReject: false, ...a };
   const set = (x: Partial<typeof cur>) => update({ adaptive: { ...cur, ...x } as never });
   const on = cur.on;
   const fit = st ? `${Math.abs(st.highHz) > Math.abs(st.lowHz) ? `${Math.abs(st.lowHz)}–${Math.abs(st.highHz)}` : `${Math.abs(st.highHz)}–${Math.abs(st.lowHz)}`} Hz` : '';
@@ -434,7 +487,7 @@ function AdaptiveFilter({ r, update }: { r: ReceiverState; update: (p: Partial<R
         ▾
       </button>
       {adfOpen && (
-        <span className="adf-menu" role="menu">
+        <span className="adf-menu" role="menu" ref={menuRef}>
           <label title="The lowest low cut a fit may use">
             <span className="st-l">Lo cut</span>
             <select value={cur.minLowHz} onChange={(e) => set({ minLowHz: Number(e.target.value) })}>
@@ -935,6 +988,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const nrStood = nrLoad === -1;
   const snrs = useStore((s) => s.snr);
   const snr = sel !== null ? snrs[sel] : undefined;
+  const adaptives = useStore((s) => s.adaptive);
   const ids = Object.keys(receivers).map(Number);
   const r = sel !== null ? receivers[sel] : undefined;
   if (bound === null) return null;
@@ -943,6 +997,12 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const lo = r?.params?.lowHz ?? 0;
   const hi = r?.params?.highHz ?? 0;
   const width = hi - lo;
+  // (the passband heard: the adaptive filter's while it runs, which the filter shows; a width chosen sets the
+  // operator's own, which turns it off)
+  const ad = r ? adaptives[r.receiverId] : undefined;
+  const [alo, ahi] = r ? applied(r, ad) : [lo, hi];
+  const awidth = ahi - alo;
+  const fitted = !!ad?.active && (mode === Mode.USB || mode === Mode.LSB);
   const st = r ? streams[r.receiverId] : undefined;
   // The receiver's dial and filter; its DSP and audio; the receive audio panel (EQ, AGC settings, gain).
   // The receiver's parts, each a panel of its own when docked (the dial; the mode and filter; tuning; the DSP; the
@@ -971,16 +1031,16 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
           </button>
         ))}
       </span>
-      <label className="st">
+      <label className={`st ${fitted ? 'adf-fitted' : ''}`} title={fitted ? 'The adaptive filter’s passband, fitted to the signal now (choosing a width sets your own and turns AUTO off)' : undefined}>
         <span className="st-l">Filter</span>
         <select
-          value={widths(mode).includes(width) ? width : ''}
+          value={widths(mode).includes(awidth) ? awidth : ''}
           onChange={(e) => {
             const [l, h] = passbandFor(mode, Number(e.target.value));
             update({ lowHz: l, highHz: h });
           }}
         >
-          {!widths(mode).includes(width) && <option value="">{(width / 1000).toFixed(2)} k</option>}
+          {!widths(mode).includes(awidth) && <option value="">{(awidth / 1000).toFixed(2)} k</option>}
           {widths(mode).map((w) => (
             <option key={w} value={w}>
               {w >= 1000 ? `${w / 1000} k` : w}
@@ -988,7 +1048,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
           ))}
         </select>
         <span className="st-v dim">
-          {lo}…{hi} Hz
+          {alo}…{ahi} Hz
         </span>
       </label>
       <StepPicker mode={mode} />

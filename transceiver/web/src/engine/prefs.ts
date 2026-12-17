@@ -9,7 +9,7 @@ import { CLOCKS, type ClockShown } from './clock';
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
 import { cleanWin, type WinGeom } from './panes';
-import { cleanOpts, METER_DEFAULTS, type MeterOpts } from './smeter';
+import { cleanOpts, METER_DEFAULTS, TX_SHOWS, type MeterOpts, type TxShow } from './smeter';
 import type { View } from './transcribe/frames';
 import type { MapLook } from './coverage';
 import * as N from './notify';
@@ -72,6 +72,8 @@ export const PREFS = {
   // What the VFO's bar meter reads (a click on it steps on): S-units, dBFS at the ADC, or SNR
   rxFilterView: p('hl2trx.rxFilterView', 'wide' as 'wide' | 'band', oneOf('wide', 'band'), 'band'),
   barMeter: p('hl2trx.barMeter', 's' as 's' | 'dbfs' | 'snr', oneOf('s', 'dbfs', 'snr'), 'snr'),
+  // ...and while transmitting (its own, not the meter panel's): power, SWR, ALC, compression or the mic
+  barTxMeter: p<TxShow>('hl2trx.barTxMeter', 'pwr', oneOf(...TX_SHOWS), 'alc'),
   // The top bar's clock: UTC, the server's time, the browser's, or two of them (a click on it steps on)
   clock: p<ClockShown>('hl2trx.clock', 'utc', oneOf(...CLOCKS), 'server+browser'),
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),

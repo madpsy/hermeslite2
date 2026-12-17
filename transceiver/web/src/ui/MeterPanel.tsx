@@ -20,8 +20,8 @@ import type { TxStatus } from '../wire/gen/control_pb';
 const pts = (p: A.Pt[]) => p.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' ');
 const arc = (r: number, f0: number, f1: number, n = 40) => Array.from({ length: n + 1 }, (_, i) => A.along(S.pivot, S.angle(f0 + ((f1 - f0) * i) / n), r));
 
-const TX_NAMES: Record<S.TxShow, string> = { pwr: 'PWR', swr: 'SWR', alc: 'ALC', comp: 'COMP', mic: 'MIC' };
-const TX_TITLES: Record<S.TxShow, string> = {
+const TX_NAMES = S.TX_NAMES;
+export const TX_TITLES: Record<S.TxShow, string> = {
   pwr: 'Output power (PEP), on a square-root scale as a needle meter reads it; the radio’s limit is where the scale turns amber. With a linear amplifier in line: its output on the long needle and the radio’s drive on the short one, over a log scale in watts (the gap between them is its gain); amber from its rated output, red past the most it should give',
   swr: 'SWR while power goes out: amber where power backs off, red where transmit stops',
   alc: 'ALC: the gain reduction holding the peaks at full drive. A few dB is normal',

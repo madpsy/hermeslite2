@@ -640,6 +640,8 @@ pub struct TxStatus {
     /// empty while there's none.
     pub audio_spectrum: Vec<f32>,
     pub audio_sent_spectrum: Vec<f32>,
+    /// ...and the audio going into the chain (after the mic gain, its first step): before the processing.
+    pub audio_in_spectrum: Vec<f32>,
     /// What the CFC does at each of its meter's frequencies, dB; empty while it's off.
     pub cfc_gains: Vec<f32>,
     pub ptt: bool,
@@ -853,9 +855,14 @@ struct State {
     /// The over's record as it's made (its summary at TX off, the TX log), and its as-sent spectrum.
     log: OverLog,
     spectrum: SentSpectrum,
-    /// The chain's output and the I/Q as sent, demodulated: their audio spectra for the status.
+    /// The chain's input (after the mic gain), its output and the I/Q as sent, demodulated: their audio spectra for
+    /// the status, all in dBFS of the chain's own level.
+    aspec_in: crate::audiospec::AudioSpectrum,
     aspec: crate::audiospec::AudioSpectrum,
     aspec_sent: crate::audiospec::AudioSpectrum,
+    /// The I/Q as sent isn't the chain's output scaled by nothing: Level turned down, the SWR back-off, or
+    /// PureSignal's correction on it (its spectrum goes in the status only then: else it's the same as the output's).
+    sent_differs: bool,
     /// This datagram's I/Q as sent (for the spectrum and the as-sent monitor), and what the monitor has yet to have
     /// of it (less than a block).
     sent_now: Vec<Complex32>,
@@ -1108,8 +1115,11 @@ pub(crate) fn start(
         long_key,
         log: OverLog::default(),
         spectrum: SentSpectrum::new(),
-        aspec: crate::audiospec::AudioSpectrum::new(),
-        aspec_sent: crate::audiospec::AudioSpectrum::new(),
+        aspec_in: crate::audiospec::AudioSpectrum::new(),
+        // (the monitor's demodulated audio is 6 dB under the chain's level: read back up to it)
+        aspec: crate::audiospec::AudioSpectrum::scaled(2.0),
+        aspec_sent: crate::audiospec::AudioSpectrum::scaled(2.0),
+        sent_differs: false,
         sent_now: Vec::with_capacity(360),
         mon_sent: Vec::with_capacity(2 * BLOCK),
         monitor_sent: monitor_sent.clone(),
@@ -2374,6 +2384,10 @@ impl State {
             }
             out.clear();
             self.chain.voice_match_mic(self.spec.test.is_none());
+            // (before the processing: after the mic gain, the chain's first step, for its spectrum)
+            let g = 10f32.powf(self.chain.params().mic_gain_db.clamp(-20.0, 40.0) / 20.0);
+            let pre: Vec<f32> = block.iter().map(|v| v * g).collect();
+            self.aspec_in.feed(&pre, Instant::now());
             let m = self.chain.process(&block, &mut out);
             if let Some(t) = self.keyed_at {
                 self.log.chain(t.elapsed().as_millis() as u64, &m);
@@ -2579,6 +2593,8 @@ impl State {
             let k = p.full_scale();
             (p, k)
         });
+        // (more than half a dB down, or corrected: the as-sent spectrum isn't the output's)
+        self.sent_differs = drive < 0.944 || pd.is_some();
         if o.sent == 0 {
             self.pd.sent.lock().clear();
         }
@@ -3633,14 +3649,15 @@ impl State {
         let xv = xvtr(&self.cfg, &self.spec).map(|x| x.name.clone()).unwrap_or_default();
         let live = self.spectrum.take_live();
         let audio = (self.aspec.take(), self.aspec.fresh(now));
-        let audio_sent = (self.aspec_sent.take(), self.aspec_sent.fresh(now));
+        let audio_sent = (self.aspec_sent.take().filter(|_| self.sent_differs), self.aspec_sent.fresh(now) && self.sent_differs);
+        let audio_in = (self.aspec_in.take(), self.aspec_in.fresh(now));
         let mut s = self.status.lock();
         if let Some(v) = live {
             s.sent_spectrum = v;
         }
         // (the audio spectra: the latest while audio comes, none once it stops)
         let st = &mut *s;
-        for (into, (v, fresh)) in [(&mut st.audio_spectrum, audio), (&mut st.audio_sent_spectrum, audio_sent)] {
+        for (into, (v, fresh)) in [(&mut st.audio_spectrum, audio), (&mut st.audio_sent_spectrum, audio_sent), (&mut st.audio_in_spectrum, audio_in)] {
             match v {
                 Some(v) => *into = v,
                 None if !fresh => into.clear(),
@@ -5062,6 +5079,12 @@ mod tests {
         assert_eq!(v.len(), crate::audiospec::POINTS);
         let top = (0..v.len()).max_by(|&i, &j| v[i].total_cmp(&v[j])).unwrap();
         assert!(crate::audiospec::edge(top) <= 1_000.0 && crate::audiospec::edge(top + 1) > 1_000.0, "{top}: {v:?}");
+        // (and what goes in: the tone, before the processing; nothing as sent, nothing is)
+        let vi = status().audio_in_spectrum;
+        assert_eq!(vi.len(), crate::audiospec::POINTS);
+        let top = (0..vi.len()).max_by(|&i, &j| vi[i].total_cmp(&vi[j])).unwrap();
+        assert!(crate::audiospec::edge(top) <= 1_000.0 && crate::audiospec::edge(top + 1) > 1_000.0, "{top}: {vi:?}");
+        assert!(status().audio_sent_spectrum.is_empty());
         f.tx.cmd.send(TxCmd::Rehearse(false)).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         let mut a = Vec::new();
@@ -5086,7 +5109,7 @@ mod tests {
         *f.tx.monitor.lock() = None;
         // (and none once the audio stops)
         std::thread::sleep(Duration::from_millis(400));
-        assert!(status().audio_spectrum.is_empty());
+        assert!(status().audio_spectrum.is_empty() && status().audio_in_spectrum.is_empty());
 
         // The PTT output: off is 0x34 [6], written at once (idle) and with the next key.
         while f.writes.try_recv().is_ok() {}

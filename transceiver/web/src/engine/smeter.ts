@@ -241,6 +241,44 @@ export function levelOf(s: TxScale): '' | 'warn' | 'alarm' {
   return z.some((x) => x.level === 'alarm') ? 'alarm' : z.length ? 'warn' : '';
 }
 
+/** The transmit readings' short names (the meter's chips, the VFO's bar). */
+export const TX_NAMES: Record<TxShow, string> = { pwr: 'PWR', swr: 'SWR', alc: 'ALC', comp: 'COMP', mic: 'MIC' };
+
+/** The next reading a click on the VFO's bar steps to while transmitting. */
+export const nextTx = (s: TxShow): TxShow => TX_SHOWS[(TX_SHOWS.indexOf(s) + 1) % TX_SHOWS.length]!;
+
+/** A transmit reading as a bar (0..1): its filled part in pieces, each its zone's colour ('' the bar's own), and the
+ *  zones' starts (marked on the bar). */
+export function barOf(s: TxScale): { pieces: { from: number; to: number; level: '' | 'warn' | 'alarm' }[]; marks: number[] } {
+  const zones = [...s.zones].sort((a, b) => a.from - b.from);
+  const edges: { at: number; level: '' | 'warn' | 'alarm' }[] = [{ at: 0, level: '' }];
+  for (const z of zones) {
+    const last = edges[edges.length - 1]!;
+    if (z.from > last.at + 1e-9) edges.push({ at: z.from, level: z.level });
+    else last.level = z.level;
+    // (a gap after a zone: the bar's own colour again)
+    const next = zones.find((y) => y.from >= z.to - 1e-9 && y !== z);
+    if (!next && z.to < 1 - 1e-9) edges.push({ at: z.to, level: '' });
+  }
+  const f = clamp01(s.frac);
+  const pieces = edges
+    .map((e, i) => ({ from: e.at, to: Math.min(f, edges[i + 1]?.at ?? 1), level: e.level }))
+    .filter((p) => p.to > p.from + 1e-9);
+  return { pieces, marks: zones.map((z) => z.from).filter((a) => a > 0) };
+}
+
+/** What the VFO's bar shows beside a transmit reading (as the needle meter does): an amplifier's drive in, the SWR
+ *  beside the power, the power beside the rest. */
+export function txSecond(show: TxShow, st: TxStatus | null | undefined, keyed: boolean, amp?: AmpIn | null): { label: string; value: string } {
+  const t = txScale(show, st, keyed, amp);
+  if (t.frac2 !== undefined) {
+    const p = txScale('pwr', st, keyed, null);
+    return { label: 'IN', value: `${p.short} W` };
+  }
+  if (show === 'pwr') return { label: 'SWR', value: txScale('swr', st, keyed).short };
+  return { label: 'PO', value: txScale('pwr', st, keyed, amp).text };
+}
+
 /** The face: W×H, the pivot D below its bottom centre (out of sight, as behind a meter's window), the S-scale at
  *  radius R and the transmit scale at R2, over ±SPAN°. */
 export const MF = { W: 300, H: 142, D: 120, R: 236, R2: 206, SPAN: 33 } as const;

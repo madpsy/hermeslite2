@@ -1552,14 +1552,16 @@ message TxStatus {
   float atu_swr = 63;                   // the SWR the last tune ended at (0: none read; 100 or more: infinite)
   AmpStatus amp = 64;                   // a linear amplifier with a link, if one is set
   VoiceMatchState voice_match = 65;      // "match my voice"
-  // The transmitted audio's spectrum now, for a graph (no audio stream needed): the chain's output, and the I/Q as
-  // sent (while on the air), both as the monitor hears them; one byte a point, (dBFS + 120) × 2, evenly in log
-  // frequency from audio_spectrum_lo_hz to audio_spectrum_hi_hz; empty while there's none (not transmitting or
-  // rehearsing)
+  // The transmitted audio's spectrum now, for a graph (no audio stream needed): the chain's output, the I/Q as sent
+  // (demodulated, while on the air, and only while it isn't the output's: Level turned down, the SWR back-off or
+  // PureSignal's correction), and what goes into the chain (after the mic gain: before the processing); dBFS of the
+  // chain's own level, one byte a point, (dBFS + 120) × 2, evenly in log frequency from audio_spectrum_lo_hz to
+  // audio_spectrum_hi_hz; empty while there's none (not transmitting or rehearsing)
   bytes audio_spectrum = 66;
   bytes audio_sent_spectrum = 67;
   float audio_spectrum_lo_hz = 68;
   float audio_spectrum_hi_hz = 69;
+  bytes audio_in_spectrum = 70;
 }
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.

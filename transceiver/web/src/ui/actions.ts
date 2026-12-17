@@ -12,6 +12,8 @@ import * as tune from './tunectl';
 import * as vfoctl from './vfoctl';
 import * as notch from './notchctl';
 import * as zb from './zbctl';
+import * as D from '../engine/dock';
+import { edit, useDock } from './Dock';
 
 export interface ActionContext {
   /** To the next band up (1) or down (-1), by its button's band stacking. */
@@ -31,6 +33,13 @@ export function run(id: ActionId, ctx: ActionContext): boolean {
   const st = useStore.getState();
   if (id === 'help') {
     st.set({ keysOpen: !st.keysOpen });
+    return true;
+  }
+  if (id === 'side.left' || id === 'side.right') {
+    const side = id === 'side.left' ? 'left' : 'right';
+    if (!useDock.getState().docked) return false;
+    // (expanded: folds; folded, or closed in the Panels menu: expands)
+    edit((l) => D.sideFolded(l, side, l.sides[side].open && !l.sides[side].folded));
     return true;
   }
   const ids = Object.keys(st.receivers).map(Number);

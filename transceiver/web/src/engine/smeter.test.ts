@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { angle, cleanOpts, estimatedAmp, levelOf, logAt, METER_DEFAULTS, MF, pivot, twinPower, txScale, wattLabel } from './smeter';
+import { angle, barOf, cleanOpts, estimatedAmp, levelOf, logAt, METER_DEFAULTS, MF, nextTx, pivot, twinPower, txScale, txSecond, wattLabel } from './smeter';
 import { along } from './analog';
 import type { TxStatus } from '../wire/gen/control_pb';
 
@@ -89,5 +89,38 @@ describe('the meter panel', () => {
     expect(estimatedAmp(st({ fwdW: 2, maxPowerW: 5 }), 20, 400).maxW).toBeCloseTo(460);
     expect(wattLabel(2000)).toBe('2k');
     expect(wattLabel(0.2)).toBe('.2');
+  });
+});
+
+describe("the VFO's bar on transmit", () => {
+  it('steps through the readings, round again', () => {
+    expect(['pwr', 'swr', 'alc', 'comp', 'mic'].map((k) => nextTx(k as never))).toEqual(['swr', 'alc', 'comp', 'mic', 'pwr']);
+  });
+  it('colours the bar by its zones, only as far as the reading', () => {
+    // SWR 2.5 with the back-off at 2 and the trip at 3: the bar's own colour to 2, amber after
+    const t = txScale('swr', st({ fwdW: 4, swr: 2.5 }), true);
+    const b = barOf(t);
+    expect(b.pieces.map((p) => p.level)).toEqual(['', 'warn']);
+    expect(b.pieces[0]!.to).toBeCloseTo(t.zones[0]!.from);
+    expect(b.pieces.at(-1)!.to).toBeCloseTo(t.frac);
+    expect(b.marks.length).toBe(2);
+    // past the trip: red as well
+    expect(barOf(txScale('swr', st({ fwdW: 4, swr: 5 }), true)).pieces.map((p) => p.level)).toEqual(['', 'warn', 'alarm']);
+    // low: one piece, the bar's own
+    expect(barOf(txScale('alc', st({ alcDb: -2 }), true)).pieces).toEqual([{ from: 0, to: 0.2, level: '' }]);
+    // nothing: no pieces
+    expect(barOf(txScale('pwr', st({}), false)).pieces).toEqual([]);
+  });
+  it('a zone that ends before the top gives the bar its own colour back', () => {
+    const b = barOf({ show: 'alc', name: '', frac: 1, text: '', short: '', ticks: [], zones: [{ from: 0.5, to: 0.7, level: 'warn' }] });
+    expect(b.pieces.map((p) => [p.from, p.to, p.level])).toEqual([[0, 0.5, ''], [0.5, 0.7, 'warn'], [0.7, 1, '']]);
+  });
+  it('shows beside it what the needle meter does', () => {
+    const s = st({ fwdW: 4, swr: 1.4, alcDb: -3 });
+    expect(txSecond('pwr', s, true)).toEqual({ label: 'SWR', value: '1.40' });
+    expect(txSecond('alc', s, true)).toEqual({ label: 'PO', value: '4.00 W' });
+    const amp = { w: 400, ratedW: 500, maxW: 600, est: false, model: 'X' };
+    expect(txSecond('pwr', s, true, amp)).toEqual({ label: 'IN', value: '4.00 W' });
+    expect(txSecond('swr', s, true, amp)).toEqual({ label: 'PO', value: '400 W' });
   });
 });

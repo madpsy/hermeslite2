@@ -36,6 +36,11 @@ impl Default for AudioSpectrum {
 
 impl AudioSpectrum {
     pub fn new() -> AudioSpectrum {
+        Self::scaled(1.0)
+    }
+
+    /// Its input read `k` times larger (the monitor's audio, 6 dB under the chain's own level: 2).
+    pub fn scaled(k: f32) -> AudioSpectrum {
         let tau = std::f64::consts::TAU;
         let win: Vec<f32> = (0..N)
             .map(|i| {
@@ -46,7 +51,7 @@ impl AudioSpectrum {
         let sum: f32 = win.iter().sum();
         AudioSpectrum {
             fft: rustfft::FftPlanner::new().plan_fft_forward(N),
-            norm: 1.0 / (sum / 2.0).powi(2),
+            norm: k * k / (sum / 2.0).powi(2),
             win,
             buf: Vec::with_capacity(N),
             work: vec![Complex32::default(); N],
@@ -184,6 +189,14 @@ mod tests {
         assert!(!s.fresh(t0 + Duration::from_millis(400)));
         s.reset();
         assert!(!s.fresh(t0));
+    }
+
+    #[test]
+    fn scaled_reads_its_input_k_times_larger() {
+        let mut s = AudioSpectrum::scaled(2.0);
+        s.feed(&tone(1_000.0, 0.5, 3 * N), Instant::now());
+        let v = s.take().unwrap();
+        assert!(v[at(1_000.0)].abs() < 1.0, "{}", v[at(1_000.0)]);
     }
 
     #[test]

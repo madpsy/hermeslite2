@@ -8,6 +8,7 @@ import * as decwin from './decwin';
 import * as D from '../engine/decoders/spec';
 import * as panes from '../engine/panes';
 import * as V from '../engine/vfos';
+import { placePopup } from './popup';
 
 export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
   const spec = useStore((s) => s.decoders[rx]);
@@ -20,15 +21,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
     const m = menuRef.current;
     const b = ref.current;
     if (!menu || !m || !b) return;
-    const win = b.ownerDocument.defaultView ?? window;
-    const br = b.getBoundingClientRect();
-    m.style.maxWidth = `${win.innerWidth - 16}px`;
-    const mr = m.getBoundingClientRect();
-    const left = Math.max(8, Math.min(br.right - mr.width, win.innerWidth - mr.width - 8));
-    const below = br.bottom + 4 + mr.height <= win.innerHeight - 8;
-    m.style.left = `${left}px`;
-    m.style.top = `${below ? br.bottom + 4 : Math.max(8, br.top - 4 - mr.height)}px`;
-    m.style.visibility = 'visible';
+    placePopup(b, m, 'right');
   }, [menu]);
   // (closed by a click elsewhere, in whichever window it's in)
   useEffect(() => {

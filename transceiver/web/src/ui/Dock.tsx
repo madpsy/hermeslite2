@@ -12,6 +12,8 @@ import * as windows from '../engine/windows';
 import { InWindow } from './InWindow';
 import * as txctl from './txctl';
 import { SkimMark } from './Skimmer';
+import { useTxNow } from '../engine/smeter';
+import { typingIn } from '../engine/keys';
 
 interface DockStore {
   /** The dock is in use (a screen wider than a phone's). */
@@ -366,9 +368,48 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
   );
 }
 
-/** One side panel: its panels top to bottom, and its edge to drag for width. */
+/** A folded side panel's rail: what expands it again (a click), its panels' names (the pointer on one scrolls the
+ * panels shown over the view to it), and TX while transmitting (its meters may be folded away). */
+function Rail({ side, ids, onExpand, onName }: { side: 'left' | 'right'; ids: string[]; onExpand: () => void; onName: (id: string) => void }) {
+  const keyed = useTxNow((x) => !!x.st?.keyed);
+  const key = side === 'left' ? '{' : '}';
+  return (
+    <div
+      className="dock-rail"
+      role="button"
+      tabIndex={0}
+      aria-label={`Expand the ${side} side panel`}
+      title={`The ${side} side panel, folded: the pointer on it shows its panels over the view; a click (or ${key}) expands it`}
+      onClick={onExpand}
+      onKeyDown={(e) => e.key === 'Enter' && !e.repeat && (e.preventDefault(), onExpand())}
+    >
+      <span className="dock-rail-chev" aria-hidden>
+        {side === 'left' ? '»' : '«'}
+      </span>
+      {keyed && <span className="dock-rail-tx">TX</span>}
+      <span className="dock-rail-names">
+        {ids.map((id) => (
+          <span key={id} onPointerEnter={() => onName(id)}>
+            {D.title(id)}
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/** How long the pointer may be off a folded side's panels before they go (ms). */
+const PEEK_LINGER_MS = 350;
+
+/** One side panel: its panels top to bottom, and its edge to drag for width. Folded (left, right): a rail at the
+ * edge, its panels shown over the view while the pointer is on the rail or them (still working: they're the same
+ * panels), gone a moment after it leaves (not while a list or a field in them has the keyboard); a click on the rail
+ * expands it. */
 export function DockSide({ side }: { side: D.Side }) {
   const s = useDock((x) => x.layout.sides[side]);
+  const [peek, setPeek] = useState(false);
+  const inside = useRef(false);
+  const linger = useRef(0);
   const hidden = useDock((x) => x.layout.hidden);
   const wins = useDock((x) => x.layout.windows);
   const dragTo = useDrag((x) => (x.drag?.moved && x.drag.to !== 'float' && x.drag.to.side === side ? x.drag.to.index : null));
@@ -409,21 +450,103 @@ export function DockSide({ side }: { side: D.Side }) {
       cancelAnimationFrame(raf);
     };
   }, [top, s.open]);
+  // (a folded side's panels: gone once the pointer has left them, unless a list or a field there has the keyboard; then
+  // when it loses it)
+  const settle = () => {
+    window.clearTimeout(linger.current);
+    linger.current = window.setTimeout(() => {
+      const a = document.activeElement;
+      const held = !!a && !!scroll.current?.contains(a) && (a.tagName === 'SELECT' || typingIn(a));
+      if (!inside.current && !held) setPeek(false);
+    }, PEEK_LINGER_MS);
+  };
+  useEffect(() => () => window.clearTimeout(linger.current), []);
+  const rail = side !== 'top' && s.folded;
+  useEffect(() => {
+    if (!rail) setPeek(false);
+  }, [rail]);
+  // (the rail names the panels with something in them: an empty one hides itself, as it does on the side)
+  const [filled, setFilled] = useState<string[]>([]);
+  useEffect(() => {
+    const el = scroll.current;
+    if (!rail || !el) return;
+    const read = () => {
+      const ids = [...el.querySelectorAll<HTMLElement>(':scope > .panel')].filter((p) => p.querySelector(':scope > .panel-body')?.hasChildNodes()).map((p) => p.dataset.panel ?? '');
+      setFilled((was) => (was.length === ids.length && was.every((x, i) => x === ids[i]) ? was : ids));
+    };
+    const mo = new MutationObserver(() => {
+      watch();
+      read();
+    });
+    const watch = () => {
+      mo.disconnect();
+      mo.observe(el, { childList: true });
+      el.querySelectorAll(':scope > .panel > .panel-body').forEach((b) => mo.observe(b, { childList: true }));
+    };
+    watch();
+    read();
+    return () => mo.disconnect();
+  }, [rail]);
   if (!s.open) return null;
   const shown = s.panels.filter((p) => !hidden.includes(p) && !wins[p]?.out);
   // The drop line goes before the panel at that index (among all the side's panels, less the one dragged).
   const all = s.panels.filter((p) => p !== dragId);
   const lineBefore = dragTo !== null ? (all[dragTo] ?? null) : undefined;
   return (
-    <aside className="dock-side" data-side={side} style={top ? undefined : { width: w ?? s.w }} aria-label={top ? 'Top strip' : `${side === 'left' ? 'Left' : 'Right'} side panel`}>
-      <div className="dock-scroll" ref={scroll} data-pinned={!top && s.pinned ? '' : undefined}>
+    <aside
+      className={`dock-side ${rail ? 'folded' : ''} ${rail && peek ? 'peek' : ''}`}
+      data-side={side}
+      style={top || rail ? undefined : { width: w ?? s.w }}
+      aria-label={top ? 'Top strip' : `${side === 'left' ? 'Left' : 'Right'} side panel`}
+      onPointerEnter={
+        rail
+          ? () => {
+              inside.current = true;
+              window.clearTimeout(linger.current);
+              setPeek(true);
+            }
+          : undefined
+      }
+      onPointerLeave={
+        rail
+          ? () => {
+              inside.current = false;
+              settle();
+            }
+          : undefined
+      }
+      onBlur={rail ? settle : undefined}
+      onKeyDown={rail ? (e) => e.key === 'Escape' && peek && (inside.current = false, setPeek(false)) : undefined}
+    >
+      {rail && (
+        <Rail
+          side={side}
+          ids={shown.filter((id) => filled.includes(id))}
+          onExpand={() => {
+            setPeek(false);
+            edit((l) => D.sideFolded(l, side, false));
+          }}
+          onName={(id) => scroll.current?.querySelector(`[data-panel="${id}"]`)?.scrollIntoView({ block: 'nearest' })}
+        />
+      )}
+      <div className="dock-scroll" ref={scroll} data-pinned={!top && s.pinned ? '' : undefined} style={rail ? { width: s.w } : undefined}>
         {shown.map((id) => (
           <PanelSlot key={id} id={id} line={lineBefore === id} />
         ))}
         {lineBefore === null && <div className="dock-line" />}
         {shown.length === 0 && <div className="dock-empty">Drag panels here</div>}
       </div>
-      {!top && (
+      {!top && !rail && (
+        <button
+          className="dock-fold"
+          aria-label={`Fold the ${side} side panel`}
+          title={`Fold this side panel to a rail at the edge (${side === 'left' ? '{' : '}'}): the pointer on the rail shows it over the view, a click expands it`}
+          onClick={() => edit((l) => D.sideFolded(l, side, true))}
+        >
+          {side === 'left' ? '«' : '»'}
+        </button>
+      )}
+      {!top && !rail && (
       <div
         className="dock-edge"
         role="separator"

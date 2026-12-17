@@ -19,6 +19,7 @@ import {
   save,
   setWindow,
   show,
+  sideFolded,
   sideOpen,
   sidePinned,
   sideWidth,
@@ -125,6 +126,28 @@ describe('dock layout', () => {
     l = collapse(l, 'tuning', true);
     expect(l.collapsed).toContain('tuning');
     expect(collapse(l, 'tuning', false).collapsed).not.toContain('tuning');
+  });
+
+  it('folds a side panel to a rail and back, kept as the layout is', () => {
+    expect(defaults().sides.left.folded).toBe(false);
+    let l = sideFolded(defaults(), 'left', true);
+    expect(l.sides.left.folded).toBe(true);
+    expect(normalize(JSON.parse(JSON.stringify(l))).sides.left.folded).toBe(true);
+    // (the top strip doesn't fold; nonsense reads as unfolded)
+    expect(sideFolded(l, 'top', true).sides.top.folded).toBe(false);
+    expect(normalize({ ...l, sides: { ...l.sides, top: { ...l.sides.top, folded: true }, right: { ...l.sides.right, folded: 'yes' } } }).sides.top.folded).toBe(false);
+    expect(normalize({ ...l, sides: { ...l.sides, right: { ...l.sides.right, folded: 'yes' } } }).sides.right.folded).toBe(false);
+    // a panel docked or shown there unfolds it
+    const p = l.sides.left.panels[0]!;
+    expect(dock(l, 'vox', 'left', 0).sides.left.folded).toBe(false);
+    expect(show(show(l, p, false), p, true).sides.left.folded).toBe(false);
+    // expanding a closed side opens it; folding leaves it as it was
+    expect(sideFolded(sideOpen(l, 'left', false), 'left', false).sides.left.open).toBe(true);
+    expect(sideFolded(sideOpen(defaults(), 'left', false), 'left', true).sides.left.open).toBe(false);
+    // a saved layout without a new panel's id: still folded after the new panel is put at home
+    const old = JSON.parse(JSON.stringify(l));
+    old.sides.left.panels = old.sides.left.panels.slice(1);
+    expect(normalize(old).sides.left.folded).toBe(true);
   });
 
   it('works out where a drop lands among the panels of a side', () => {

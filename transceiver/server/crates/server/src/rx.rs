@@ -442,7 +442,7 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
 
 /// The adaptive filter's settings, each one of its choices (the nearest), written back; Some while it is on.
 fn adaptive_spec(p: &mut pb::ReceiverParams) -> Option<engine::AdaptiveSpec> {
-    let a = p.adaptive.get_or_insert(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 4000, min_snr: 1, response: 1, splatter: 1, het_reject: false });
+    let a = p.adaptive.get_or_insert(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 3000, min_snr: 1, response: 1, splatter: 1, het_reject: false });
     let near = |v: i32, of: &[i32]| *of.iter().min_by_key(|&&c| (c - v).unsigned_abs()).unwrap();
     a.min_low_hz = near(a.min_low_hz, &[0, 50, 100, 200]);
     a.max_high_hz = near(a.max_high_hz, &[3000, 3500, 4000, 6000]);
@@ -1978,7 +1978,7 @@ mod tests {
     fn adaptive_filter_settings_and_a_manual_edit() {
         let mut p = params();
         assert_eq!(normalise(&mut p).unwrap().adaptive, None);
-        assert_eq!(p.adaptive, Some(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 4000, min_snr: 1, response: 1, splatter: 1, het_reject: false }));
+        assert_eq!(p.adaptive, Some(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 3000, min_snr: 1, response: 1, splatter: 1, het_reject: false }));
         p.adaptive = Some(pb::AdaptiveFilter { on: true, min_low_hz: 120, max_high_hz: 5000, min_snr: 2, response: 7, splatter: 0, het_reject: true });
         let s = normalise(&mut p).unwrap();
         assert_eq!(s.adaptive, Some(engine::AdaptiveSpec { min_low_hz: 100, max_high_hz: 4000, min_snr: 2, response: 1, splatter: 0, het_reject: true }));

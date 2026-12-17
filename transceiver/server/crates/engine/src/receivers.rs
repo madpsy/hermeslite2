@@ -1015,7 +1015,7 @@ mod tests {
             let mut s = spec(dial, mode, vec![]);
             s.raw = false;
             (s.low_hz, s.high_hz) = if mode == Mode::Usb { (100.0, 2900.0) } else { (-2900.0, -100.0) };
-            s.adaptive = Some(crate::AdaptiveSpec::default());
+            s.adaptive = Some(crate::AdaptiveSpec { max_high_hz: 4000, ..Default::default() });
             assert_eq!(super::effective_rate(&s), 48_000);
             let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
             let mut rxs = Receivers::default();

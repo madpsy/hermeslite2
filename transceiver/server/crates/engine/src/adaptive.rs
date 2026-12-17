@@ -26,7 +26,7 @@ pub struct AdaptiveSpec {
 
 impl Default for AdaptiveSpec {
     fn default() -> Self {
-        AdaptiveSpec { min_low_hz: 0, max_high_hz: 4000, min_snr: 1, response: 1, splatter: 1, het_reject: false }
+        AdaptiveSpec { min_low_hz: 0, max_high_hz: 3000, min_snr: 1, response: 1, splatter: 1, het_reject: false }
     }
 }
 
@@ -1050,7 +1050,8 @@ mod tests {
     fn fits_engages_glides_and_returns() {
         both(|usb| {
             let base = if usb { (100, 2900) } else { (-2900, -100) };
-            let spec = AdaptiveSpec::default();
+            // (to 4 kHz: the default stops at 3)
+            let spec = AdaptiveSpec { max_high_hz: 4000, ..Default::default() };
             let mut a = Adaptive::new();
             let mut t = 1;
             // An ESSB-wide signal (to 3.6 kHz): confidence first (7 frames), the engage dwell, then a glide out.
@@ -1119,7 +1120,7 @@ mod tests {
     fn weak_signal_never_narrows() {
         let mut a = Adaptive::new();
         let mut t = 1;
-        let spec = AdaptiveSpec::default();
+        let spec = AdaptiveSpec { max_high_hz: 4000, ..Default::default() };
         let wide = spectrum(true, -110.0, 0.0, &hump(150.0, 3600.0, -75.0));
         let x = run(&mut a, &mut t, 100, true, (100, 2900), &spec, &wide);
         assert!(x.high_hz >= 3500);

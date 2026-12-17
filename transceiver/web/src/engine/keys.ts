@@ -42,6 +42,8 @@ export type ActionId =
   | 'anf'
   | 'notch.carrier'
   | 'sql'
+  | 'side.left'
+  | 'side.right'
   | 'help';
 
 export interface Action {
@@ -86,6 +88,8 @@ export const ACTIONS: Action[] = [
   { id: 'anf', label: 'Automatic notch on/off', group: 'Noise and notches', key: 'a' },
   { id: 'notch.carrier', label: 'Notch the strongest carrier', group: 'Noise and notches', key: 'Shift+N' },
   { id: 'sql', label: 'Squelch on/off', group: 'Noise and notches', key: 'q' },
+  { id: 'side.left', label: 'Fold or expand the left side panel', group: 'General', key: '{' },
+  { id: 'side.right', label: 'Fold or expand the right side panel', group: 'General', key: '}' },
   { id: 'help', label: 'Show the shortcuts', group: 'General', key: '?' },
 ];
 

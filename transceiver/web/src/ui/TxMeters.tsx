@@ -145,7 +145,7 @@ export function TxMeters({ st, keyed, gate }: { st: TxStatus | undefined; keyed:
           aria-valuetext={`${fmtW(fwd)} W, SWR ${swr !== undefined ? swrText(swr) : 'none'}`}
           tabIndex={0}
           onClick={toggleMeterStyle}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleMeterStyle())}
+          onKeyDown={(e) => e.key === 'Enter' && !e.repeat && (e.preventDefault(), toggleMeterStyle())}
           title={`Cross-needle: forward power (PEP) on the left needle, reflected on the right; where they cross reads the SWR. ${fmtW(fwd)} W forward, ${fmtW(rev)} W reflected. Click: bar meters`}
         >
           <CrossNeedle fwd={fwd} rev={rev} full={ps.full} ticks={ps.ticks} keyed={keyed} />

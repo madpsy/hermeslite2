@@ -2741,7 +2741,7 @@ function TransmitPanelInner() {
           </section>
         </InPanel>
         <InPanel id="txspec">
-          <TxSpectrum st={status} lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50} hi={settings?.highHz ?? 3000} maxHz={maxHzFor(settings?.highHz ?? 3000)} />
+          <TxSpectrum st={status} lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50} hi={settings?.highHz ?? 3000} />
         </InPanel>
         <InPanel id="txstatus">
           <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX status">

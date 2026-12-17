@@ -1082,6 +1082,7 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         sent_spectrum_hz: engine::tx::SPEC_HZ,
         audio_spectrum: engine::audiospec::bytes(&t.audio_spectrum),
         audio_sent_spectrum: engine::audiospec::bytes(&t.audio_sent_spectrum),
+        audio_in_spectrum: engine::audiospec::bytes(&t.audio_in_spectrum),
         audio_spectrum_lo_hz: engine::audiospec::LO_HZ,
         audio_spectrum_hi_hz: engine::audiospec::HI_HZ,
         data: t.data.as_ref().map(crate::data::status_pb),

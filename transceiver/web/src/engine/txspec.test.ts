@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decode, maxHzFor } from './txspec';
+import { axisFor, decode, hzLabel, maxHzFor } from './txspec';
 
 describe('txspec', () => {
   it('decodes bytes to dBFS at log-spaced middles', () => {
@@ -18,5 +18,19 @@ describe('txspec', () => {
     expect(maxHzFor(3000)).toBe(4000);
     expect(maxHzFor(4000)).toBe(5500);
     expect(maxHzFor(20000)).toBe(12000);
+  });
+  it("spans the passband: a little either side of its edges", () => {
+    const [a, b] = axisFor(50, 4000);
+    expect(a).toBeCloseTo(50 / 1.12);
+    expect(b).toBeCloseTo(4480);
+    // (the same margin each side, on the log axis)
+    expect(50 / a).toBeCloseTo(b / 4000);
+    expect(axisFor(0, 5000)[0]).toBe(30);
+    expect(axisFor(0, 5000)[1]).toBeCloseTo(5600);
+    expect(axisFor(0, 20000)[1]).toBe(12000);
+    expect(axisFor(1000, 1100)[1]).toBeCloseTo((1000 / 1.12) * 4);
+  });
+  it('labels frequencies short', () => {
+    expect([50, 300, 2700, 4000, 2950, 10000].map(hzLabel)).toEqual(['50', '300', '2.7k', '4k', '3k', '10k']);
   });
 });

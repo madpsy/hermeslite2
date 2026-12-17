@@ -216,6 +216,8 @@ export const FUNCTIONS: Fn[] = [
   { id: 'mem.prev', label: 'Next memory down', cat: 'Memories & band stacks', press: true, rx: true },
   // Windows & panels
   { id: 'help', label: 'The keyboard shortcuts', cat: 'Windows & panels', press: true },
+  { id: 'side.left', label: 'The left side panel folded', cat: 'Windows & panels', toggle: true, words: 'collapse expand rail' },
+  { id: 'side.right', label: 'The right side panel folded', cat: 'Windows & panels', toggle: true, words: 'collapse expand rail' },
   { id: 'win.controllers', label: 'The Controllers window', cat: 'Windows & panels', toggle: true },
   { id: 'win.spots', label: 'The spots window', cat: 'Windows & panels', toggle: true },
   { id: 'win.prop', label: 'The propagation window', cat: 'Windows & panels', toggle: true },
