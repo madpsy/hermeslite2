@@ -34,6 +34,8 @@ export interface DockLayout {
 }
 
 export interface Overview {
+  /** 2: kept since it started at 0–30 MHz (a view of 0–38.4 kept before then is taken as the old start). */
+  v?: 2;
   on: boolean;
   h: number;
   center: number;
@@ -43,6 +45,8 @@ export interface Overview {
 
 export const OVERVIEW_H = { min: 60, max: 600, start: 130 };
 const FULL = { center: 19.2e6, span: 38.4e6 };
+/** The overview's view to start with: HF, 0–30 MHz (the radio goes to 38.4). */
+export const OVERVIEW_VIEW = { center: 15e6, span: 30e6 };
 
 export function overviewSet(l: DockLayout, o: Partial<Overview>): DockLayout {
   const v = { ...l.overview, ...o };
@@ -54,8 +58,11 @@ function cleanOverview(v: unknown): Overview {
   const h = Number(x.h);
   const center = Number(x.center);
   const span = Number(x.span);
-  const view = Number.isFinite(center) && Number.isFinite(span) && span > 0 && span <= FULL.span ? { center, span } : FULL;
+  let view = Number.isFinite(center) && Number.isFinite(span) && span > 0 && span <= FULL.span ? { center, span } : OVERVIEW_VIEW;
+  // (kept before it started at 0–30 MHz: its old start, the whole of 0–38.4, is the new one; once)
+  if (x.v !== 2 && view.center === FULL.center && view.span === FULL.span) view = OVERVIEW_VIEW;
   return {
+    v: 2,
     on: typeof x.on === 'boolean' ? x.on : true,
     h: Number.isFinite(h) ? Math.round(Math.max(OVERVIEW_H.min, Math.min(OVERVIEW_H.max, h))) : OVERVIEW_H.start,
     ...view,

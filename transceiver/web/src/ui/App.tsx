@@ -56,7 +56,7 @@ import { RxSocket, saveSession } from '../wire/socket';
 import * as mixer from '../engine/mixer';
 import * as so2r from '../engine/so2r';
 import type { Monitor } from '../engine/monitors';
-import { BAND_HI, BAND_LO, Panadapter, type Geometry, type Grab, type Region } from '../engine/panadapter';
+import { Panadapter, type Geometry, type Grab, type Region } from '../engine/panadapter';
 import { AudioOut } from '../engine/audio';
 import { MODES, ReceiverStrip, codecSub, defaultMode, defaultWidth, passbandFor } from './Receiver';
 import { Num } from './controls';
@@ -389,10 +389,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
         {overview && <FilterTag />}
         {overview && <span>Overview{geom.span < 30e6 ? ` · ${paneLabel(plan, geom)}` : ''}</span>}
         {overview && geom.span < 30e6 && (
-          <button
-            title="Back to the full band"
-            onClick={() => ctlRef.current?.panes.get(OVERVIEW)?.pan.setGeometry({ center: (BAND_LO + BAND_HI) / 2, span: BAND_HI - BAND_LO })}
-          >
+          <button title="Back to HF, 0–30 MHz (zoom out for the rest, to 38.4)" onClick={() => ctlRef.current?.panes.get(OVERVIEW)?.pan.setGeometry(D.OVERVIEW_VIEW)}>
             Full
           </button>
         )}

@@ -223,12 +223,12 @@ describe('dock layout', () => {
 
   it('keeps the overview: on at first, its height in range, its view and display', () => {
     const d = defaults();
-    expect(d.overview).toEqual({ on: true, h: OVERVIEW_H.start, center: 19.2e6, span: 38.4e6 });
+    expect(d.overview).toEqual({ v: 2, on: true, h: OVERVIEW_H.start, center: 15e6, span: 30e6 });
     let l = overviewSet(d, { h: 5, center: 14.1e6, span: 400e3, display: { show: 'both' } });
     expect(l.overview.h).toBe(OVERVIEW_H.min);
     expect(l.overview.span).toBe(400e3);
     l = overviewSet(l, { h: 99999, on: false });
-    expect(l.overview).toEqual({ on: false, h: OVERVIEW_H.max, center: 14.1e6, span: 400e3, display: { show: 'both' } });
+    expect(l.overview).toEqual({ v: 2, on: false, h: OVERVIEW_H.max, center: 14.1e6, span: 400e3, display: { show: 'both' } });
     // a bad view from storage: the full band
     expect(normalize({ overview: { center: NaN, span: 1e9, h: 'x' } }).overview).toEqual(d.overview);
   });
@@ -348,5 +348,14 @@ describe('a panel named on a folded side’s rail', () => {
   it('below the view: its bottom brought to the bottom; taller than the view: its top just below the pinned panel', () => {
     expect(revealBy(view, { top: 900, bottom: 1000 }, 120)).toBe(300);
     expect(revealBy(view, { top: 900, bottom: 1800 }, 120)).toBe(680);
+  });
+});
+
+describe('the overview’s view to start with', () => {
+  it('is 0–30 MHz; one of 0–38.4 kept before then is taken as the old start, once; one chosen since is kept', () => {
+    expect(normalize({}).overview).toMatchObject({ center: 15e6, span: 30e6 });
+    expect(normalize({ overview: { center: 19.2e6, span: 38.4e6 } }).overview).toMatchObject({ v: 2, center: 15e6, span: 30e6 });
+    expect(normalize({ overview: { v: 2, center: 19.2e6, span: 38.4e6 } }).overview).toMatchObject({ center: 19.2e6, span: 38.4e6 });
+    expect(normalize({ overview: { center: 7.1e6, span: 2e6 } }).overview).toMatchObject({ center: 7.1e6, span: 2e6 });
   });
 });
