@@ -111,6 +111,10 @@ message ClientMessage {
     // An UberSDR receiver that ended (a limit, a refusal, the network) or is waiting to try again: connect now, a new
     // session for the same receiver (its tuning, decoders and mix kept).
     UbersdrResume ubersdr_resume = 155;
+    // The receivers whose audio this page uses (/ws/rx): played (here or on the server computer's own device, at a
+    // level above nothing), decoded or transcribed. Sent whenever that changes, and when its receivers do; a
+    // receiver's NR runs only while its audio is used (a receiver is, until the page has said otherwise).
+    RxHeard rx_heard = 156;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -1288,6 +1292,9 @@ message AudioSubscribe {
   uint32 opus_bps = 4;         // 0: by passband (48k up to 3 kHz, 64k up to 6 kHz, 96k beyond); at most 128000
   bool muted = 6;
 }
+
+// Every receiver of the page's not listed is unused by it (no answer: it's sent as often as the mix moves).
+message RxHeard { repeated uint32 receiver_ids = 1; }
 
 // `ubersdr` set: the receiver is an UberSDR instance's, not the radio's (no radio need be taken). Its params as any
 // receiver's; the instance demodulates (I/Q only in the IQ mode); the noise blanker, notches, ANF, binaural and the

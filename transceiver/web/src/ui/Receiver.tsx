@@ -2,6 +2,7 @@ import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
 import { TranscribeButton } from './TranscribeButton';
 import { codecFor } from '../engine/decoders/spec';
+import * as rxheard from '../engine/rxheard';
 import { MeterPanel, TX_TITLES } from './MeterPanel';
 import * as SM from '../engine/smeter';
 import { inLine } from '../engine/amp';
@@ -1089,13 +1090,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
         <button
           className={`btn ${r.params?.nr?.enabled ? 'on' : ''} ${nrStood ? 'warn' : ''}`}
           aria-pressed={!!r.params?.nr?.enabled}
-          title={
-            nrStood
-              ? 'Noise reduction stood aside: this computer couldn’t keep up (turn it off and on to try again)'
-              : nrLoad !== undefined
-                ? `Noise reduction: ${Math.round(nrLoad * 100)}% of a core`
-                : 'Noise reduction'
-          }
+          title={rxheard.nrTitle(!!r.params?.nr?.enabled, nrLoad)}
           onClick={() => update({ nr: { enabled: !r.params?.nr?.enabled, strength: r.params?.nr?.strength ?? 1, model: r.params?.nr?.model ?? 0 } as never })}
         >
           {nrStood ? 'NR ⚠' : 'NR'}

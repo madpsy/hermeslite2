@@ -39,7 +39,7 @@ export interface Store {
   receivers: Record<number, ReceiverState>;
   streams: Record<number, AudioStreamState>;
   signal: Record<number, number>;
-  /** Each receiver's NR load (0..1), or -1 once it couldn't keep up and stood aside. */
+  /** Each receiver's NR load (0..1; 0 resting, nothing using its audio), or -1 once it couldn't keep up and stood aside. */
   nrLoad: Record<number, number>;
   /** Each receiver's passband SNR (dB; NaN unknown) and whether its squelch is open. */
   snr: Record<number, { db: number; open: boolean }>;

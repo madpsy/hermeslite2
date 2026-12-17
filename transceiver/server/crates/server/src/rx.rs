@@ -312,6 +312,20 @@ struct Rx {
     adaptive: Option<engine::adaptive::Applied>,
     /// An UberSDR instance's receiver (not the radio's): its session (dropped with it).
     remote: Option<engine::remote::UbersdrRx>,
+    /// The page uses its audio (RxHeard; until it says otherwise, it does).
+    heard: bool,
+}
+
+/// Tells each receiver's sink whether anyone uses its audio, for its NR: the page (it plays, decodes or transcribes
+/// it: `page`, when the page has just said which it uses), or a program taking it through TCI (muted in the page or
+/// not).
+fn mark_heard(rxs: &mut BTreeMap<u32, Rx>, page: Option<&[u32]>, program: impl Fn(u32) -> bool) {
+    for (&id, r) in rxs.iter_mut() {
+        if let Some(ids) = page {
+            r.heard = ids.contains(&id);
+        }
+        r.sink.set_heard(r.heard || program(id));
+    }
 }
 
 fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::AdaptiveState {
@@ -1569,6 +1583,9 @@ async fn run(
                         }
                     }
                     Some(C::UbersdrActive(_)) => ubctl.touch(),
+                    Some(C::RxHeard(h)) => {
+                        mark_heard(rxs, Some(&h.receiver_ids), |id| cat_link.as_ref().is_some_and(|l| l.hub.wants_audio(client, id)));
+                    }
                     Some(C::UbersdrResume(r)) => match rxs.get(&r.receiver_id).and_then(|x| x.remote.as_ref()) {
                         Some(rm) => {
                             ubctl.touch();
@@ -1643,7 +1660,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         tracing::info!("receiver {id}: UberSDR at {}", target.url);
                         let remote = engine::remote::UbersdrRx::start(target, spec, remote_settings(&params), sink.clone(), ubctl.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote) };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), heard: true };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -1814,7 +1831,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, heard: true };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -1975,6 +1992,8 @@ async fn run(
                 let began = std::time::Instant::now();
                 let eng = bound.as_ref().map(|b| b.engine.clone());
                 let utc = |tick: u64| eng.as_ref().and_then(|e| e.utc_ns_of(tick));
+                // (a program's audio starts and stops by itself: looked at as the frames come)
+                mark_heard(rxs, None, |id| cat_link.as_ref().is_some_and(|l| l.hub.wants_audio(client, id)));
                 for (&id, r) in rxs.iter_mut() {
                     if r.sink.info_changed.swap(false, Ordering::AcqRel) {
                         ws.send(msg(0, receiver_state(id, r, 0))).await?;
@@ -2203,6 +2222,34 @@ mod tests {
 
     fn params() -> pb::ReceiverParams {
         pb::ReceiverParams { freq_mhz: Some(14_225_000_000), ..Default::default() }
+    }
+
+    /// A receiver's NR runs while anyone uses its audio: until the page says, every one; then those it names, and
+    /// the one a program takes through TCI whether the page names it or not (looked at again without the page
+    /// saying anything, as a program starts and stops its audio). A receiver made after the page last said is used
+    /// until it says again.
+    #[test]
+    fn receivers_are_heard_while_the_page_or_a_program_uses_them() {
+        let rx = || Rx { host: None, params: params(), sub: Default::default(), client_ref: 0, sink: AudioSink::new(Arc::new(tokio::sync::Notify::new())), stream: audio::Stream::new(1, pb::Codec::PcmS16le, 0), revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate: 48_000, adaptive: None, remote: None, heard: true };
+        let mut rxs: BTreeMap<u32, Rx> = [(1, rx()), (2, rx()), (3, rx())].into_iter().collect();
+        let heard = |rxs: &BTreeMap<u32, Rx>| rxs.iter().filter(|(_, r)| r.sink.heard()).map(|(&id, _)| id).collect::<Vec<_>>();
+        mark_heard(&mut rxs, None, |_| false);
+        assert_eq!(heard(&rxs), [1, 2, 3]);
+        mark_heard(&mut rxs, Some(&[2]), |_| false);
+        assert_eq!(heard(&rxs), [2]);
+        // A program takes 3's audio: heard, without the page saying anything; and not once it stops.
+        mark_heard(&mut rxs, None, |id| id == 3);
+        assert_eq!(heard(&rxs), [2, 3]);
+        mark_heard(&mut rxs, None, |_| false);
+        assert_eq!(heard(&rxs), [2]);
+        // Selecting another: it's heard, the other not.
+        mark_heard(&mut rxs, Some(&[1]), |_| false);
+        assert_eq!(heard(&rxs), [1]);
+        rxs.insert(4, rx());
+        mark_heard(&mut rxs, None, |_| false);
+        assert_eq!(heard(&rxs), [1, 4]);
+        mark_heard(&mut rxs, Some(&[]), |_| false);
+        assert!(heard(&rxs).is_empty());
     }
 
     /// A view's signal markers: none while off; a steady carrier in its lines becomes a QRM marker sent once (not

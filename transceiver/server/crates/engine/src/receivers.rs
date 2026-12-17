@@ -139,7 +139,8 @@ pub struct NrSpec {
 }
 
 /// NR for one receiver on its own thread (the network costs a good part of a core): frames in, cleaned frames
-/// on to the sink, in order. Dropping it lets the thread finish what it holds first.
+/// on to the sink, in order. Dropping it lets the thread finish what it holds first. While nobody uses the receiver's
+/// audio (its sink not heard) the network rests: the frames pass as they are (see `NrStage`).
 pub(crate) struct NrWorker {
     tx: Option<crossbeam_channel::Sender<AudioFrame>>,
     pub(crate) strength: Arc<AtomicU32>,
@@ -147,7 +148,9 @@ pub(crate) struct NrWorker {
     pub(crate) rate: u32,
     sink: Arc<AudioSink>,
     thread: Option<std::thread::JoinHandle<()>>,
-    gone: Arc<std::sync::atomic::AtomicBool>,
+    /// False once the worker is dropped: held while the thread delivers a frame, so none of its frames is delivered
+    /// after that (the receiver's own, delivered straight from then on, would come before it).
+    alive: Arc<Mutex<bool>>,
 }
 
 impl NrWorker {
@@ -155,39 +158,131 @@ impl NrWorker {
         let (tx, rx) = crossbeam_channel::bounded::<AudioFrame>(QUEUE);
         let st = Arc::new(AtomicU32::new(strength.to_bits()));
         let (st2, sink2) = (st.clone(), sink.clone());
-        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gone2 = gone.clone();
+        let alive = Arc::new(Mutex::new(true));
+        let alive2 = alive.clone();
         let thread = std::thread::Builder::new()
             .name("nr".into())
             .spawn(move || {
                 dsp::flush_denormals();
-                let mut nr = nr::Nr::new(model, rate);
-                let mut load = Load::default();
+                let mut stage = NrStage::new(model, rate);
                 for mut f in rx.iter() {
                     // (the receiver went or was rebuilt: what's queued is nobody's now)
-                    if gone2.load(Ordering::Acquire) {
+                    if !*alive2.lock() {
                         break;
                     }
-                    let dur = f.samples.len() as f32 / (f.channels.max(1) as f32 * f.rate.max(1) as f32);
-                    if !load.bypass {
-                        nr.strength = f32::from_bits(st2.load(Ordering::Relaxed));
-                        let t0 = std::time::Instant::now();
-                        nr.process(&mut f.samples);
-                        if load.update(t0.elapsed().as_secs_f32(), dur, rx.len()) {
-                            tracing::warn!("NR can't keep up on this computer (load {:.0} %): standing aside", load.value * 100.0);
-                            f.discontinuity = true;
-                        }
+                    stage.frame(&mut f, f32::from_bits(st2.load(Ordering::Relaxed)), sink2.heard(), rx.len());
+                    let alive = alive2.lock();
+                    if !*alive {
+                        break;
                     }
-                    f.nr_load = if load.bypass { -1.0 } else { load.value };
                     deliver(&sink2, f);
+                    drop(alive);
                 }
             })
             .ok();
-        NrWorker { tx: Some(tx), strength: st, model, rate, sink, thread, gone }
+        NrWorker { tx: Some(tx), strength: st, model, rate, sink, thread, alive }
     }
 
     pub(crate) fn push(&self, f: AudioFrame) -> bool {
         self.tx.as_ref().is_some_and(|t| t.try_send(f).is_ok())
+    }
+}
+
+/// How long a receiver nobody uses keeps its NR running (s): switching away and straight back (the selected
+/// receiver, a mute) doesn't start the network again.
+const NR_HOLD_S: f32 = 2.0;
+/// The crossfade between NR's audio and the audio as it is, when the network starts or rests (s).
+const NR_FADE_S: f32 = 0.02;
+
+/// What the NR stage is doing.
+enum NrState {
+    /// Nobody uses the audio: no network (its state and helper thread let go), the frames as they are.
+    Resting,
+    /// The network running: `since`, samples out since it started.
+    Running { nr: Box<nr::Nr>, since: usize },
+    /// It couldn't keep up and stood aside (the frames as they are) until the audio is next unused, or NR is
+    /// turned on again.
+    Stood,
+}
+
+/// NR on one receiver's frames, as its thread runs it: while the audio is used (and for `NR_HOLD_S` after), the
+/// network; else nothing. The network starts afresh each time (no audio from before), and the switch is seamless:
+/// starting, the audio as it is until the network's output arrives (its latency), then a crossfade into it; resting,
+/// a crossfade from it back to the audio as it is. Either way the frames' samples stay as many as came (the audio
+/// moves by NR's latency, as turning NR on or off moves it), so nothing after it need start again.
+pub(crate) struct NrStage {
+    model: nr::NrModel,
+    rate: u32,
+    state: NrState,
+    load: Load,
+    /// Unused for this long (s).
+    idle_s: f32,
+    dry: Vec<f32>,
+}
+
+impl NrStage {
+    pub(crate) fn new(model: nr::NrModel, rate: u32) -> NrStage {
+        // (unused from the start: it doesn't start till it's used)
+        NrStage { model, rate, state: NrState::Resting, load: Load::default(), idle_s: NR_HOLD_S, dry: Vec::new() }
+    }
+
+    /// Whether the network is running.
+    #[cfg(test)]
+    fn running(&self) -> bool {
+        matches!(self.state, NrState::Running { .. })
+    }
+
+    /// One frame, in place: `heard`, whether anyone uses the audio; `queued`, frames waiting behind it.
+    pub(crate) fn frame(&mut self, f: &mut AudioFrame, strength: f32, heard: bool, queued: usize) {
+        let ch = f.channels.max(1) as usize;
+        let dur = f.samples.len() as f32 / (ch as f32 * f.rate.max(1) as f32);
+        self.idle_s = if heard { 0.0 } else { self.idle_s + dur };
+        let want = self.idle_s <= NR_HOLD_S;
+        match (&self.state, want) {
+            (NrState::Resting, true) => {
+                self.state = NrState::Running { nr: Box::new(nr::Nr::new(self.model, self.rate)), since: 0 };
+                self.load = Load::default();
+            }
+            (NrState::Stood, false) => self.state = NrState::Resting,
+            _ => {}
+        }
+        let fade = ((self.rate as f32 * NR_FADE_S) as usize).max(1);
+        if let NrState::Running { nr, since } = &mut self.state {
+            self.dry.clear();
+            self.dry.extend_from_slice(&f.samples);
+            nr.strength = strength;
+            let t0 = std::time::Instant::now();
+            nr.process(&mut f.samples);
+            let used = t0.elapsed().as_secs_f32();
+            // Starting: the audio as it is while the network's output is still its silence, then into it.
+            let lat = nr.latency();
+            if *since < lat + fade {
+                for (i, (o, &d)) in f.samples.iter_mut().zip(&self.dry).enumerate() {
+                    let n = *since + i / ch;
+                    let g = if n < lat { 0.0 } else { ((n - lat) as f32 / fade as f32).min(1.0) };
+                    *o = d + (*o - d) * g;
+                }
+            }
+            *since += f.samples.len() / ch;
+            if !want {
+                // Resting: from the network's audio back to the audio as it is.
+                for (i, (o, &d)) in f.samples.iter_mut().zip(&self.dry).enumerate() {
+                    let g = (1.0 - (i / ch) as f32 / fade as f32).max(0.0);
+                    *o = d + (*o - d) * g;
+                }
+                self.state = NrState::Resting;
+            } else if self.load.update(used, dur, queued) {
+                tracing::warn!("NR can't keep up on this computer (load {:.0} %): standing aside", self.load.value * 100.0);
+                f.samples.copy_from_slice(&self.dry);
+                f.discontinuity = true;
+                self.state = NrState::Stood;
+            }
+        }
+        f.nr_load = match self.state {
+            NrState::Running { .. } => self.load.value,
+            NrState::Stood => -1.0,
+            NrState::Resting => 0.0,
+        };
     }
 }
 
@@ -225,7 +320,8 @@ impl Drop for NrWorker {
     /// Never waits for the thread (this runs on the receive thread): it is told to stop and ends on its own, after
     /// the frame it is on.
     fn drop(&mut self) {
-        self.gone.store(true, Ordering::Release);
+        // (waits only for a frame being delivered, never for the network)
+        *self.alive.lock() = false;
         self.tx = None;
         self.thread.take();
     }
@@ -314,8 +410,9 @@ pub struct AudioFrame {
     pub discontinuity: bool,
     /// Signal in the passband, dB referred to the LNA input (dBFS − LNA gain), before the AGC.
     pub signal_db: f32,
-    /// The NR's load (its time over the audio's, smoothed); NAN without NR, −1 once it couldn't keep up and stood
-    /// aside (the audio then passes untouched until NR is turned on again).
+    /// The NR's load (its time over the audio's, smoothed); NAN without NR, 0 while it rests (nobody uses the
+    /// audio), −1 once it couldn't keep up and stood aside (the audio then passes untouched until NR is turned on
+    /// again, or the audio has gone unused for a while).
     pub nr_load: f32,
     /// The passband's SNR, dB (NAN until the noise is known).
     pub snr_db: f32,
@@ -341,6 +438,9 @@ pub struct AudioSink {
     /// Each frame as it's delivered, also given to this (the server computer's own audio device: played there as
     /// it comes, whatever the session's connection is doing).
     pub tap: Mutex<Option<FrameTap>>,
+    /// Someone uses the audio: a page plays it (or decodes or transcribes it), a program takes it. NR runs only
+    /// while it does (true until the session says otherwise).
+    heard: AtomicBool,
 }
 
 /// What a sink's frames are also given to, as they're delivered (on the engine's thread: quick, never blocking).
@@ -366,7 +466,17 @@ impl AudioSink {
             gate: Mutex::new(1.0),
             quadrature: Mutex::new(None),
             tap: Mutex::new(None),
+            heard: AtomicBool::new(true),
         })
+    }
+
+    /// Whether anyone uses the audio (see `heard`).
+    pub fn heard(&self) -> bool {
+        self.heard.load(Ordering::Relaxed)
+    }
+
+    pub fn set_heard(&self, on: bool) {
+        self.heard.store(on, Ordering::Relaxed);
     }
 }
 
@@ -887,7 +997,7 @@ pub fn flat_range(center: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{deliver, AudioFrame, AudioSink, Load, ReceiverSpec, Receivers, Stream};
+    use super::{deliver, AudioFrame, AudioSink, Load, NrStage, NrState, NrWorker, ReceiverSpec, Receivers, Stream, NR_HOLD_S};
     use dsp::demod::{AgcSpeed, Mode};
     use dsp::fastconv::Forward;
     use num_complex::Complex32;
@@ -1299,6 +1409,120 @@ mod tests {
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
         deliver(&sink, AudioFrame { discontinuity: true, ..frame(false) });
         assert!(sink.frames.lock()[0].samples.iter().all(|&v| v == 0.0));
+    }
+
+    fn mono(samples: Vec<f32>, rate: u32) -> AudioFrame {
+        AudioFrame { tick: 0, utc_ns: None, rate, channels: 1, samples, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None }
+    }
+
+    /// A 500 Hz sine at 12 kHz, `n` samples from sample `at`.
+    fn sine(at: usize, n: usize) -> Vec<f32> {
+        (at..at + n).map(|i| 0.5 * (std::f32::consts::TAU * 500.0 * i as f32 / 12_000.0).sin()).collect()
+    }
+
+    /// NR runs only while the audio is used (and for a hold after: back straight away it carries on), and starts
+    /// and rests without a click: at strength 0 NR is a pure delay, so what comes out can be checked sample for
+    /// sample. Starting, the audio as it is until the network's output arrives, then a crossfade into it (the audio
+    /// then NR's latency late); resting, a crossfade back. The frames keep their length, and say nothing has broken.
+    #[test]
+    fn nr_runs_only_while_heard_and_switches_without_a_click() {
+        let lat = nr::Nr::new(nr::NrModel::Voice, 12_000).latency();
+        let fade = (12_000.0 * super::NR_FADE_S) as usize;
+        let mut st = NrStage::new(nr::NrModel::Voice, 12_000);
+        let (mut at, mut out, mut input) = (0usize, Vec::new(), Vec::new());
+        let mut run = |st: &mut NrStage, heard: bool, frames: usize, out: &mut Vec<f32>, input: &mut Vec<f32>| -> Vec<f32> {
+            let mut loads = Vec::new();
+            for _ in 0..frames {
+                let x = sine(at, 240);
+                let mut f = mono(x.clone(), 12_000);
+                st.frame(&mut f, 0.0, heard, 0);
+                assert_eq!(f.samples.len(), 240);
+                assert!(!f.discontinuity);
+                loads.push(f.nr_load);
+                out.extend(f.samples);
+                input.extend(x);
+                at += 240;
+            }
+            loads
+        };
+        // Not heard from the start: never starts.
+        let loads = run(&mut st, false, 50, &mut out, &mut input);
+        assert!(!st.running() && loads.iter().all(|&l| l == 0.0));
+        assert_eq!(out, input);
+        // Heard: it starts, the audio as it was through its latency, then into the delayed audio.
+        let s0 = out.len();
+        run(&mut st, true, 50, &mut out, &mut input);
+        assert!(st.running());
+        assert_eq!(out[s0..s0 + lat], input[s0..s0 + lat], "the audio as it is while the network fills");
+        for n in s0 + lat + fade..out.len() {
+            assert!((out[n] - input[n - lat]).abs() < 1e-5, "{n}: NR's audio, its latency late");
+        }
+        // Unheard for less than the hold: it carries on.
+        run(&mut st, false, (NR_HOLD_S * 50.0) as usize - 5, &mut out, &mut input);
+        run(&mut st, true, 10, &mut out, &mut input);
+        assert!(st.running());
+        // Unheard past the hold: it rests, back to the audio as it is.
+        let loads = run(&mut st, false, (NR_HOLD_S * 50.0) as usize + 10, &mut out, &mut input);
+        assert!(!st.running() && *loads.last().unwrap() == 0.0);
+        let tail = out.len() - 240 * 5;
+        assert_eq!(out[tail..], input[tail..]);
+        // And starts again when heard (afresh: the audio as it is first).
+        let s1 = out.len();
+        run(&mut st, true, 20, &mut out, &mut input);
+        assert!(st.running());
+        assert_eq!(out[s1..s1 + lat], input[s1..s1 + lat]);
+        // Never a step: the sine's own slope (0.13 a sample) and the crossfade's share, far under a click's.
+        let step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(step < 0.16, "a step of {step}");
+    }
+
+    /// Stood aside (it couldn't keep up): the audio as it is while heard; once unheard it rests, and when it's
+    /// heard again it tries afresh (fewer receivers' NR may be running by then).
+    #[test]
+    fn nr_that_stood_aside_tries_again_after_resting() {
+        let mut st = NrStage::new(nr::NrModel::Cw, 12_000);
+        st.state = NrState::Stood;
+        let mut f = mono(sine(0, 240), 12_000);
+        st.frame(&mut f, 1.0, true, 0);
+        assert_eq!((f.samples, f.nr_load), (sine(0, 240), -1.0));
+        for _ in 0..(NR_HOLD_S * 50.0) as usize + 2 {
+            st.frame(&mut mono(sine(0, 240), 12_000), 1.0, false, 0);
+        }
+        assert!(matches!(st.state, NrState::Resting));
+        let mut f = mono(sine(0, 240), 12_000);
+        st.frame(&mut f, 1.0, true, 0);
+        assert!(st.running() && f.nr_load >= 0.0);
+    }
+
+    /// The worker: frames of a receiver nobody hears pass as they are, in order; heard, they go through the network.
+    #[test]
+    fn nr_worker_rests_while_its_sink_is_not_heard() {
+        let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
+        sink.set_heard(false);
+        let w = NrWorker::start(nr::NrModel::Voice, 12_000, 1.0, sink.clone());
+        let take = |n: usize| {
+            let t = std::time::Instant::now();
+            while sink.frames.lock().len() < n {
+                assert!(t.elapsed().as_secs() < 20, "frames didn't come");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            sink.frames.lock().drain(..).collect::<Vec<_>>()
+        };
+        for i in 0..20 {
+            assert!(w.push(mono(sine(i * 240, 240), 12_000)));
+        }
+        let q = take(20);
+        for (i, f) in q.iter().enumerate() {
+            assert_eq!(f.samples, sine(i * 240, 240), "frame {i} as it was");
+            assert_eq!(f.nr_load, 0.0);
+        }
+        sink.set_heard(true);
+        for i in 20..40 {
+            assert!(w.push(mono(sine(i * 240, 240), 12_000)));
+        }
+        let q = take(20);
+        assert!(q.iter().all(|f| f.nr_load >= 0.0));
+        assert_ne!(q.last().unwrap().samples, sine(39 * 240, 240), "through the network");
     }
 
     #[test]

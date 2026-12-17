@@ -8,7 +8,8 @@ pub const SIGNAL: u8 = 0x01;
 /// The passband's SNR, dB (FLAG_GATED: the squelch is closed).
 pub const SNR: u8 = 0x02;
 pub const RX_AGC_GAIN: u8 = 0x03;
-/// The receiver's NR load, 0.01 % (FLAG_OVER_LIMIT: it couldn't keep up and stood aside).
+/// The receiver's NR load, 0.01 % (FLAG_OVER_LIMIT: it couldn't keep up and stood aside; 0: resting, nobody uses
+/// the receiver's audio).
 pub const NR_LOAD: u8 = 0x04;
 /// The strongest steady carrier in the receiver's passband: its offset from the dial, Hz (peak: how far it stands
 /// over the noise, 0.01 dB); FLAG_STALE: none.

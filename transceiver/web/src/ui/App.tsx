@@ -107,6 +107,8 @@ import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
 import * as steal from '../engine/steal';
 import * as hostaudio from '../engine/hostaudio';
+import * as rxheard from '../engine/rxheard';
+import * as rxtap from '../engine/rxtap';
 import * as reporting from '../engine/reporting';
 
 const TABS: ['rx' | 'tx' | 'status', string][] = [
@@ -757,14 +759,28 @@ export function App() {
       // gain and pan to play it at)
       const out = hostaudio.useHost.getState().out;
       hostaudio.prune(ids);
+      heardGains.clear();
       for (const [id, mixed] of mixer.gains(st.mix, ids, st.volume, only, sttruns.ducked())) {
         // (SO2R: this window's radio muted or put in one ear by the RX focus, over the mix)
         const g = so2r.place(mixed, st.so2r);
         const device = hostaudio.outOf(V.letter(ids, id), out);
         audio.setGain(id, g.gain, g.pan, !!device);
         hostaudio.route(id, { device, gain: g.gain, pan: g.pan }, (m) => st.send(m as never));
+        // (played here only once the browser lets audio start)
+        heardGains.set(id, { gain: device || st.audioOn ? g.gain : 0 });
       }
+      syncHeard();
     };
+    // The receivers whose audio is used (heard as mixed, or decoded or transcribed here), for the server: their NR
+    // runs, the others' rests.
+    const heardGains = new Map<number, { gain: number }>();
+    const syncHeard = () => {
+      const st = useStore.getState();
+      if (!st.connected) return;
+      const ids = Object.keys(st.receivers).map(Number);
+      rxheard.sync(ids, rxheard.used(ids, heardGains), (m) => st.send(m as never));
+    };
+    const offTapChange = rxtap.onChange(syncHeard);
     const offHostOut = hostaudio.useHost.subscribe((s, p) => s.out !== p.out && applyMix());
     const offDuck = sttruns.onDuck(applyMix);
     const syncMarks = (pan: Panadapter) => {
@@ -1046,6 +1062,7 @@ export function App() {
             set({ welcome: msg.value, error: null, bound: null });
             // (a new connection: its receivers are new, their routes sent again)
             hostaudio.resetRoutes();
+            rxheard.reset();
             saveSession(msg.value.session);
             // (decoded cycles the server hasn't taken: again)
             reporting.connected();
@@ -1471,6 +1488,7 @@ export function App() {
         st.volume !== prev.volume ||
         st.mix !== prev.mix ||
         st.hear !== prev.hear ||
+        st.audioOn !== prev.audioOn ||
         st.selectedRx !== prev.selectedRx ||
         st.track !== prev.track ||
         Object.keys(st.receivers).length !== Object.keys(prev.receivers).length
@@ -1498,6 +1516,7 @@ export function App() {
       offUberKept();
       unsub();
       offHostOut();
+      offTapChange();
       offDuck();
       offMarks();
       offSources();
