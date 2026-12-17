@@ -20,6 +20,7 @@ import { useStore } from '../store';
 import * as decwin from './decwin';
 import { CandidateTable, useCandidates, useFtState } from './Candidates';
 import { PlaceFilters } from './PlaceFilters';
+import * as watchctl from './watchctl';
 
 export const RUN_WIN = 'ftrun';
 const useRunWin = create<{ rx: number | null }>(() => ({ rx: null }));
@@ -335,6 +336,7 @@ function RunSettings({ q }: { q: FtQso }) {
             })
           }
         />
+        <WantedPlaces onPick={(countries) => q.act((x) => (x.s.huntCountries = cand.joinPlaces(countries)))} />
         {flag(set.skipHome, (v) => q.act((x) => (x.s.skipHome = v)), 'Skip my own country')}
       </Row>
       <Row name="Give up after" help="Calls to a station the hunt chose, unanswered, before moving on.">
@@ -463,4 +465,15 @@ function Flag({ call }: { call: string }) {
       {f}
     </span>
   ) : null;
+}
+
+/** The hunt's countries from the wanted list (Notifications → Watching): its entries switched on, their entities. */
+function WantedPlaces({ onPick }: { onPick: (countries: string[]) => void }) {
+  const c = useSyncExternalStore(watchctl.onCfg, watchctl.cfg);
+  const names = [...new Set(c.wanted.filter((w) => w.on).flatMap((w) => w.entities))];
+  return (
+    <button className="btn" disabled={!names.length} title={names.length ? `Hunt only ${names.join(', ')}` : 'Nothing on your wanted list (Notifications → Watching)'} onClick={() => onPick(names)}>
+      From my wanted list{names.length ? ` (${names.length})` : ''}
+    </button>
+  );
 }

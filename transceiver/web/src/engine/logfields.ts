@@ -239,6 +239,8 @@ export interface Index {
   mode: string[];
   /** Their locator as logged, or ''. */
   grid: string[];
+  /** 1: confirmed (a QSL or LoTW received), 0 not; missing from an older server: none confirmed. */
+  conf?: number[];
 }
 
 export const EMPTY_INDEX: Index = { version: 0, id: [], book: [], call: [], at: [], band: [], mode: [], grid: [] };

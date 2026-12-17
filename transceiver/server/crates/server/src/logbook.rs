@@ -202,6 +202,7 @@ pub mod api {
             "band": rows.iter().map(|r| r.band.as_str()).collect::<Vec<_>>(),
             "mode": rows.iter().map(|r| r.mode.as_str()).collect::<Vec<_>>(),
             "grid": rows.iter().map(|r| r.grid.as_str()).collect::<Vec<_>>(),
+            "conf": rows.iter().map(|r| u8::from(r.confirmed)).collect::<Vec<_>>(),
         }))
         .into_response()
     }

@@ -46,6 +46,9 @@ export interface Note {
   read: boolean;
   /** Passing chatter (the old notify(text)): a toast only, not in the history. */
   chatter?: boolean;
+  /** A repeat (`coalesce`) that only freshens the one shown: no sound, no system notification, a toast only where
+   *  it's still on screen. The first of a series (count 1) is shown as any other. */
+  quiet?: boolean;
 }
 
 /** What a page posts: the rest filled in. */
@@ -159,9 +162,11 @@ export type Permission = 'granted' | 'denied' | 'default' | 'unsupported';
  *  chose for system notifications (focused most recently); `permission` the browser's. Every page in view shows a
  *  toast, unless it's the one showing a system notification; a hidden page shows a system notification only if it's
  *  the chosen one; the sound comes from the chosen page alone (one per session). */
-export function deliver(a: { settings: Settings; note: Pick<Note, 'category' | 'level' | 'chatter'>; visible: boolean; chosen: boolean; permission: Permission; now: Date }): { toast: boolean; system: boolean; sound: boolean } {
+export function deliver(a: { settings: Settings; note: Pick<Note, 'category' | 'level' | 'chatter' | 'quiet' | 'count'>; visible: boolean; chosen: boolean; permission: Permission; now: Date; shown?: boolean }): { toast: boolean; system: boolean; sound: boolean } {
   const none = { toast: false, system: false, sound: false };
   if (a.note.chatter) return { ...none, toast: a.visible };
+  // (a quiet repeat: the toast still on screen freshened, nothing else)
+  if (a.note.quiet && a.note.count > 1) return { ...none, toast: a.visible && !!a.shown && a.settings.on };
   if (!a.settings.on) return none;
   const c = choiceOf(a.settings, a.note.category);
   if (c.delivery === 'off') return none;
@@ -195,7 +200,7 @@ export function putNote(h: readonly Note[], n: Note): Note[] {
  *  server does, for notes shown without it. */
 export function coalesce(h: readonly Note[], n: Note): Note {
   const old = n.coalesce ? h.find((x) => x.category === n.category && x.coalesce === n.coalesce) : undefined;
-  return old ? { ...n, id: old.id, count: Math.max(1, old.count) + 1, read: false } : { ...n, count: 1, read: false };
+  return old ? { ...n, id: old.id, count: Math.max(1, old.count) + 1, read: !!n.quiet && old.read } : { ...n, count: 1, read: false };
 }
 
 export function markRead(h: readonly Note[], ids: readonly string[], all: boolean): Note[] {
@@ -340,7 +345,7 @@ export async function runAction(a: Action, n: Note, env: { full: boolean; now: n
 }
 
 /** A notification as the server sends it (its actions in JSON) or back; malformed actions dropped. */
-export function fromWire(w: { id: string; category: string; level: string; title: string; body: string; time: bigint | number; glyph: string; actionsJson: string; clickJson: string; sticky: boolean; timeoutMs: number; coalesce: string; expires: bigint | number; count: number; read: boolean }): Note {
+export function fromWire(w: { id: string; category: string; level: string; title: string; body: string; time: bigint | number; glyph: string; actionsJson: string; clickJson: string; sticky: boolean; timeoutMs: number; coalesce: string; expires: bigint | number; count: number; read: boolean; quiet?: boolean }): Note {
   const parse = (s: string): unknown => {
     try {
       return s ? JSON.parse(s) : undefined;
@@ -367,10 +372,11 @@ export function fromWire(w: { id: string; category: string; level: string; title
     ...(Number(w.expires) ? { expires: Number(w.expires) } : {}),
     count: w.count || 1,
     read: w.read,
+    ...(w.quiet ? { quiet: true } : {}),
   };
 }
 
-export function toWire(n: NoteIn): { category: string; level: string; title: string; body: string; glyph: string; actionsJson: string; clickJson: string; sticky: boolean; timeoutMs: number; coalesce: string; expires: bigint } {
+export function toWire(n: NoteIn): { category: string; level: string; title: string; body: string; glyph: string; actionsJson: string; clickJson: string; sticky: boolean; timeoutMs: number; coalesce: string; expires: bigint; quiet: boolean } {
   return {
     category: n.category,
     level: n.level,
@@ -383,5 +389,6 @@ export function toWire(n: NoteIn): { category: string; level: string; title: str
     timeoutMs: n.timeoutMs ?? 0,
     coalesce: n.coalesce ?? '',
     expires: BigInt(Math.round(n.expires ?? 0)),
+    quiet: !!n.quiet,
   };
 }

@@ -68,7 +68,7 @@ export function present(n: N.Note, chosen: boolean, now = new Date()): N.Note {
   const s = N.useNotify.getState();
   const until = snoozed.get(n.category);
   if (until && now.getTime() < until) return n;
-  const d = N.deliver({ settings: s.settings, note: n, visible: visible(), chosen, permission: system().permission(), now });
+  const d = N.deliver({ settings: s.settings, note: n, visible: visible(), chosen, permission: system().permission(), now, shown: s.toasts.some((t) => t.note.id === n.id) });
   if (d.toast) N.useNotify.setState({ toasts: N.putToast(N.useNotify.getState().toasts, n) });
   if (d.system) void system().show(n);
   if (d.sound) chime(n.level);

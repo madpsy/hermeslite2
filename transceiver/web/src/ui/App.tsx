@@ -32,6 +32,7 @@ import * as uberctl from './uberctl';
 import { So2rDialog } from './So2r';
 import { NotifyDialog } from './Notifications';
 import * as notifyctl from './notifyctl';
+import * as watchctl from './watchctl';
 import { MqttDialog, MqttDisplays } from './Mqtt';
 import * as netsctl from './netsctl';
 import { ControllersDialog } from './Controllers';
@@ -1594,6 +1595,7 @@ export function App() {
   // Spots: the sources followed while the page runs; the cluster and RBN asked for again after a reconnect.
   useEffect(() => spotsctl.run(), []);
   useEffect(() => notifyctl.start(), []);
+  useEffect(() => watchctl.start(), []);
   useEffect(() => netsctl.run(), []);
   // Recording on its own when the transmitter is keyed (if chosen).
   useEffect(() => recctl.runAuto(), []);

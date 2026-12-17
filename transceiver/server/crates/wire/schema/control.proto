@@ -468,6 +468,9 @@ message Note {
   int64 expires = 13;
   uint32 count = 14;
   bool read = 15;
+  // A repeat that only freshens the one shown (its count, text and expiry): no sound, no system notification, and a
+  // toast only where it's still on screen. The first of a series is shown as any other.
+  bool quiet = 16;
 }
 
 // The session's notifications, newest first (on connecting, and after a clear).

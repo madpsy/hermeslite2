@@ -15,6 +15,7 @@ import * as W from '../engine/worked';
 import * as SG from '../engine/sigmarks';
 import * as cty from '../engine/cty';
 import * as rot from './rotctl';
+import { WantStar } from './Watching';
 
 const STATE_TEXT: Record<string, string> = { connecting: 'Connecting…', connected: 'Connected', closed: 'Closed', off: 'Off' };
 
@@ -190,6 +191,7 @@ function Dialog() {
                     <span className="spots-a">{S.age(now - s.timeMs)}</span>
                     <span className="spots-t">{s.comment}</span>
                   </button>
+                  {S.SOURCES.includes(s.source) && s.source !== 'eibi' && <WantStar call={s.call} />}
                   {canRot && S.SOURCES.includes(s.source) && s.source !== 'eibi' && <PointSpot call={s.call} />}
                 </li>
               ))}

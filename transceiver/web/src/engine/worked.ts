@@ -191,30 +191,42 @@ export function spotModeGroup(mode: string, hz: number): ModeGroup {
   return 'DATA';
 }
 
-/** What a logbook has worked: each country's bands, and the mode groups on each. */
+/** What a logbook has worked: each country's bands, and the mode groups on each; and the same of its confirmed QSOs. */
 export interface WorkedTable {
   qsos: number;
   by: Map<string, Map<string, Set<ModeGroup>>>;
+  confirmed?: Map<string, Map<string, Set<ModeGroup>>>;
 }
 
 /** Logbook `book`'s table: `countryOf` a call's country (null: unknown, the QSO not counted), and QSOs with no band
  * not counted. */
 export function workedTable(idx: Index, book: number, countryOf: (call: string) => string | null): WorkedTable {
-  const t: WorkedTable = { qsos: 0, by: new Map() };
+  const t: WorkedTable = { qsos: 0, by: new Map(), confirmed: new Map() };
+  const put = (m: Map<string, Map<string, Set<ModeGroup>>>, country: string, band: string, g: ModeGroup) => {
+    let bands = m.get(country);
+    if (!bands) m.set(country, (bands = new Map()));
+    let groups = bands.get(band);
+    if (!groups) bands.set(band, (groups = new Set()));
+    groups.add(g);
+  };
   for (let i = 0; i < idx.id.length; i++) {
     if (idx.book[i] !== book) continue;
     const band = idx.band[i] ?? '';
     const country = countryOf((idx.call[i] ?? '').toUpperCase());
     if (!country || !band) continue;
-    let bands = t.by.get(country);
-    if (!bands) t.by.set(country, (bands = new Map()));
-    let groups = bands.get(band);
-    if (!groups) bands.set(band, (groups = new Set()));
     // (the index's mode is the submode where there is one)
-    groups.add(logModeGroup(idx.mode[i] ?? ''));
+    const g = logModeGroup(idx.mode[i] ?? '');
+    put(t.by, country, band, g);
+    if (idx.conf?.[i]) put(t.confirmed!, country, band, g);
     t.qsos += 1;
   }
   return t;
+}
+
+/** As spotWorked, of the confirmed QSOs alone: 'dxcc' the country has none confirmed, 'band' none on the band,
+ * 'mode' none in the mode group there, 'worked' (confirmed) there. */
+export function spotConfirmed(t: WorkedTable, country: string | null, band: string, group: ModeGroup): SpotWorked | null {
+  return spotWorked({ qsos: t.qsos, by: t.confirmed ?? new Map() }, country, band, group);
 }
 
 /** A spot's colour class: null where its country or band isn't known (it keeps its source's colour). */

@@ -535,8 +535,9 @@ function addToIndex(q: QsoRow) {
   const idx = st.lookup.idx;
   const i = idx.id.indexOf(q.id);
   const at = LF.fromAdif(q.fields.QSO_DATE ?? '', q.fields.TIME_ON ?? '');
-  const n: LF.Index = { ...idx, id: [...idx.id], book: [...idx.book], call: [...idx.call], at: [...idx.at], band: [...idx.band], mode: [...idx.mode], grid: [...idx.grid] };
-  const row = [q.id, q.book, q.fields.CALL ?? '', at, q.fields.BAND ?? '', LF.modeOf(q.fields), q.fields.GRIDSQUARE ?? ''] as const;
+  const n: LF.Index = { ...idx, id: [...idx.id], book: [...idx.book], call: [...idx.call], at: [...idx.at], band: [...idx.band], mode: [...idx.mode], grid: [...idx.grid], conf: [...(idx.conf ?? idx.id.map(() => 0))] };
+  const confirmed = /^[YV]$/i.test(q.fields.QSL_RCVD ?? '') || /^[YV]$/i.test(q.fields.LOTW_QSL_RCVD ?? '') ? 1 : 0;
+  const row = [q.id, q.book, q.fields.CALL ?? '', at, q.fields.BAND ?? '', LF.modeOf(q.fields), q.fields.GRIDSQUARE ?? '', confirmed] as const;
   const put = (j: number) => {
     n.id[j] = row[0];
     n.book[j] = row[1];
@@ -545,6 +546,7 @@ function addToIndex(q: QsoRow) {
     n.band[j] = row[4];
     n.mode[j] = row[5];
     n.grid[j] = row[6];
+    n.conf![j] = row[7];
   };
   put(i >= 0 ? i : n.id.length);
   useLog.setState({ lookup: LF.lookupOf(n) });

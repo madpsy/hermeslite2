@@ -82,6 +82,10 @@ function One({ t }: { t: N.Toast }) {
     return () => clearTimeout(id);
   }, [n.expires, now]);
   const gone = N.expired(n, now);
+  // (expired, nothing on it can run: off the screen, unless it's being read; still in the history, unread)
+  useEffect(() => {
+    if (gone && held === 0) N.dismissToast(n.id);
+  }, [gone, held, n.id]);
   const hold = (d: number) => setHeld((h) => Math.max(0, h + d));
   return (
     <div

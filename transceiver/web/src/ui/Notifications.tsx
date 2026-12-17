@@ -1,12 +1,14 @@
 // Notifications: the bell in the top bar (the unread count) and the window: History (newest first, unread marked, its
 // buttons usable until they expire; mark all read, clear), Settings (on, the browser's permission and a button to ask
-// for it, Test, quiet hours, where toasts go, how long, sound), Categories (each one's delivery and sound).
+// for it, Test, quiet hours, where toasts go, how long, sound), Watching (ui/Watching.tsx: the wanted list, the
+// watchlist), Categories (each one's delivery and sound).
 
 import { useEffect, useState } from 'react';
 import * as N from '../engine/notify';
 import { useStore } from '../store';
 import * as ctl from './notifyctl';
 import { Confirm } from './Confirm';
+import { Watching } from './Watching';
 
 export function NotifyButton() {
   const set = useStore((x) => x.set);
@@ -35,7 +37,8 @@ export function NotifyDialog() {
   );
 }
 
-type Tab = 'history' | 'settings' | 'categories';
+type Tab = 'history' | 'settings' | 'watching' | 'categories';
+const TAB_NAME: Record<Tab, string> = { history: 'History', settings: 'Settings', watching: 'Watching', categories: 'Categories' };
 
 function Dialog() {
   const set = useStore((s) => s.set);
@@ -51,9 +54,9 @@ function Dialog() {
         <header>
           <h2>Notifications</h2>
           <nav className="notif-tabs" role="tablist">
-            {(['history', 'settings', 'categories'] as const).map((t) => (
+            {(['history', 'settings', 'watching', 'categories'] as const).map((t) => (
               <button key={t} role="tab" aria-selected={tab === t} className={`btn ${tab === t ? 'primary' : ''}`} onClick={() => setTab(t)}>
-                {t === 'history' ? 'History' : t === 'settings' ? 'Settings' : 'Categories'}
+                {TAB_NAME[t]}
               </button>
             ))}
           </nav>
@@ -61,7 +64,7 @@ function Dialog() {
             ✕
           </button>
         </header>
-        <div className="notif-body">{tab === 'history' ? <History /> : tab === 'settings' ? <SettingsTab /> : <Categories />}</div>
+        <div className="notif-body">{tab === 'history' ? <History /> : tab === 'settings' ? <SettingsTab /> : tab === 'watching' ? <Watching /> : <Categories />}</div>
       </section>
     </div>
   );

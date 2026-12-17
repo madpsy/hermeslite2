@@ -327,8 +327,11 @@ export class Skimmer {
   }
 
   private ftCycle(band: string, mode: FtMode, dialHz: number, periodMs: number, raw: Extract<Extract<FromCore, { type: 'cycle' }>['found'], { ft: unknown }>['ft']): number[] {
+    const found: FtDecode[] = [];
     for (const d of raw) {
-      this.ft.push({ id: newId(), periodMs, mode, dialHz, ...d });
+      const x0: FtDecode = { id: newId(), periodMs, mode, dialHz, ...d };
+      this.ft.push(x0);
+      found.push(x0);
       const x = senderOf(d.message);
       if (x.grid) grids.learn(x.call, x.grid);
       // (a decode the decoder doubts is no one heard)
@@ -336,6 +339,7 @@ export class Skimmer {
         this.heard.add({ call: x.call, band, mode, grid: x.grid || grids.gridOf(x.call), hz: dialHz + d.freq, snr: Math.round(d.snr), at: periodMs });
     }
     this.trim(this.ft);
+    toldCycle({ band, mode: MODE[mode].name as 'FT8' | 'FT4', dialHz, periodMs, ft: found, wspr: [] });
     this.env.report({
       mode: MODE[mode].name as 'FT8' | 'FT4',
       receiverId: 0,
@@ -351,14 +355,18 @@ export class Skimmer {
   }
 
   private wsprCycle(band: string, dialHz: number, periodMs: number, raw: Extract<Extract<FromCore, { type: 'cycle' }>['found'], { wspr: unknown }>['wspr']): number[] {
+    const found: WsprDecode[] = [];
     for (const d of raw) {
-      this.wspr.push({ id: newWsprId(), periodMs, snr: Math.round(d.snr), dt: d.dt, freqMhz: d.freq, drift: d.drift, dialHz, message: d.message, call: d.callsign, grid: d.grid, dbm: d.power, line: d.allWsprLine });
+      const x0: WsprDecode = { id: newWsprId(), periodMs, snr: Math.round(d.snr), dt: d.dt, freqMhz: d.freq, drift: d.drift, dialHz, message: d.message, call: d.callsign, grid: d.grid, dbm: d.power, line: d.allWsprLine };
+      this.wspr.push(x0);
+      found.push(x0);
       const call = d.callsign.replace(/[<>]/g, '');
       if (!call || call.includes('.')) continue;
       if (d.grid) grids.learn(call, d.grid);
       this.heard.add({ call, band, mode: 'wspr', grid: d.grid || grids.gridOf(call), hz: d.freq * 1e6, snr: Math.round(d.snr), at: periodMs });
     }
     this.trim(this.wspr);
+    toldCycle({ band, mode: 'WSPR', dialHz, periodMs, ft: [], wspr: found });
     this.env.report({ mode: 'WSPR', receiverId: 0, dialHz, periodMs, ft: [], wspr: raw.map((d) => d.allWsprLine), psk: this.settings.psk, wsprnet: this.settings.wsprnet, skimmer: true });
     return raw.map((d) => Math.round(d.snr));
   }
@@ -430,6 +438,31 @@ const makeWorker: MakePort = (on, fail) => {
 
 let one: Skimmer | null = null;
 let notice: (text: string) => void = () => {};
+
+/** A skimmer's decode cycle: its band, mode ('FT8', 'FT4', 'WSPR'), dial, period and what it found. */
+export interface SkimCycle {
+  band: string;
+  mode: 'FT8' | 'FT4' | 'WSPR';
+  dialHz: number;
+  periodMs: number;
+  ft: readonly FtDecode[];
+  wspr: readonly WsprDecode[];
+}
+const cycleSubs = new Set<(c: SkimCycle) => void>();
+/** Told each decode cycle of any skimmer of the page's (none made by asking). */
+export function onSkimCycle(f: (c: SkimCycle) => void): () => void {
+  cycleSubs.add(f);
+  return () => void cycleSubs.delete(f);
+}
+function toldCycle(c: SkimCycle): void {
+  for (const f of [...cycleSubs]) {
+    try {
+      f(c);
+    } catch (e) {
+      console.error('a skimmer cycle listener failed', e);
+    }
+  }
+}
 
 /** The page's. */
 export function skimmer(): Skimmer {

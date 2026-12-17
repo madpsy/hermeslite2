@@ -53,6 +53,8 @@ pub struct IndexRow {
     pub mode: String,
     /// Their locator as logged (GRIDSQUARE, as written), or ''.
     pub grid: String,
+    /// Confirmed: a paper QSL or LoTW received (QSL_RCVD or LOTW_QSL_RCVD Y or V).
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
@@ -423,14 +425,18 @@ impl Db {
     pub fn qso_index(&self) -> Vec<IndexRow> {
         let c = self.c.lock();
         let r = (|| {
-            let mut s = c.prepare("SELECT id, book, call, start_ms, band, mode, COALESCE(json_extract(fields, '$.GRIDSQUARE'), '') FROM qso_log ORDER BY start_ms, id")?;
+            let mut s = c.prepare(
+                "SELECT id, book, call, start_ms, band, mode, COALESCE(json_extract(fields, '$.GRIDSQUARE'), ''), \
+                 UPPER(COALESCE(json_extract(fields, '$.QSL_RCVD'), '')) IN ('Y', 'V') OR UPPER(COALESCE(json_extract(fields, '$.LOTW_QSL_RCVD'), '')) IN ('Y', 'V') \
+                 FROM qso_log ORDER BY start_ms, id",
+            )?;
             s.query_map([], |r| {
                 // (a number where a locator was written comes back as one: kept as its text)
                 let grid = match r.get_ref(6)? {
                     rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
                     _ => String::new(),
                 };
-                Ok(IndexRow { id: r.get(0)?, book: r.get(1)?, call: r.get(2)?, start_ms: r.get(3)?, band: r.get(4)?, mode: r.get(5)?, grid })
+                Ok(IndexRow { id: r.get(0)?, book: r.get(1)?, call: r.get(2)?, start_ms: r.get(3)?, band: r.get(4)?, mode: r.get(5)?, grid, confirmed: r.get(7)? })
             })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })();
@@ -621,7 +627,13 @@ mod tests {
         let d = db("search");
         let b = d.logbook_create(&book("Main", "", "")).unwrap();
         for (i, call) in ["G4ABC", "DL1ABC", "K1XYZ", "G4XYZ"].iter().enumerate() {
-            d.qso_add(b, &f(&[("CALL", call), ("QSO_DATE", "20261201"), ("TIME_ON", &format!("12{i:02}")), ("MODE", "SSB"), ("NAME", if i == 2 { "Bob_100%" } else { "" }), ("GRIDSQUARE", if i == 1 { "JO31" } else { "" })])).unwrap();
+            let (qsl, lotw) = match i {
+                1 => ("Y", ""),
+                2 => ("", "v"),
+                3 => ("N", "R"),
+                _ => ("", ""),
+            };
+            d.qso_add(b, &f(&[("CALL", call), ("QSO_DATE", "20261201"), ("TIME_ON", &format!("12{i:02}")), ("MODE", "SSB"), ("NAME", if i == 2 { "Bob_100%" } else { "" }), ("GRIDSQUARE", if i == 1 { "JO31" } else { "" }), ("QSL_RCVD", qsl), ("LOTW_QSL_RCVD", lotw)])).unwrap();
         }
         let calls = |v: Vec<QsoRow>| v.into_iter().map(|r| r.fields["CALL"].clone()).collect::<Vec<_>>();
         assert_eq!(calls(d.qsos(b, "", 10, None)), ["G4XYZ", "K1XYZ", "DL1ABC", "G4ABC"]);
@@ -636,6 +648,7 @@ mod tests {
         assert_eq!(idx.len(), 4);
         assert_eq!((idx[0].call.as_str(), idx[0].mode.as_str(), idx[0].band.as_str()), ("G4ABC", "SSB", ""));
         assert_eq!(idx.iter().map(|r| r.grid.as_str()).collect::<Vec<_>>(), ["", "JO31", "", ""], "their locator as logged");
+        assert_eq!(idx.iter().map(|r| r.confirmed).collect::<Vec<_>>(), [false, true, true, false], "a QSL or LoTW received (Y or V, either case)");
     }
 
     #[test]

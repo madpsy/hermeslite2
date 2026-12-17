@@ -59,6 +59,13 @@ export function cwInstance(rx: number): CwInstance | undefined {
 }
 
 /** The receiver's RTTY decoder, if it has one. */
+/** The CW and RTTY decoders, by receiver. */
+export function textInstances(): [number, CwInstance | RttyInstance][] {
+  const out: [number, CwInstance | RttyInstance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof CwInstance || l.inst instanceof RttyInstance) out.push([rx, l.inst]);
+  return out;
+}
+
 export function rttyInstance(rx: number): RttyInstance | undefined {
   const i = live.get(rx)?.inst;
   return i instanceof RttyInstance ? i : undefined;

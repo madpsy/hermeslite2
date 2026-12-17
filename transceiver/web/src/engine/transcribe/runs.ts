@@ -11,6 +11,8 @@ const ducks = new Set<number>();
 const duckers = new Set<() => void>();
 
 export const of = (rx: number): Transcriber | undefined => live.get(rx);
+/** Every one, by receiver. */
+export const all = (): [number, Transcriber][] => [...live];
 
 export function onChange(fn: () => void): () => void {
   watchers.add(fn);

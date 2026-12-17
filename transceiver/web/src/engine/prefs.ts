@@ -13,6 +13,7 @@ import { cleanOpts, METER_DEFAULTS, TX_SHOWS, type MeterOpts, type TxShow } from
 import type { View } from './transcribe/frames';
 import type { MapLook } from './coverage';
 import * as N from './notify';
+import { cleanWatchCfg, DEFAULT_WATCH, newWanted, type WatchCfg } from './watch';
 import { cleanKept, cleanSort, type Kept as UberKept, type Sort as UberSort } from './ubersdr';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
@@ -241,6 +242,8 @@ export const PREFS = {
   /** Notifications: the master switch, quiet hours, where toasts go and for how long, sound, each category's
    *  delivery (engine/notify.ts). */
   notify: p<N.Settings>('hl2trx.notify', N.DEFAULT_SETTINGS, N.cleanSettings, { on: false, quiet: { on: true, from: '23:00', to: '06:30' }, position: 'top-left', phone: 'bottom', durationS: 10, sound: false, cats: { test: { delivery: 'system', sound: false } } }),
+  /** What notifications watch for: the wanted list, the watchlist, whether spots count (engine/watch.ts). */
+  watch: p<WatchCfg>('hl2trx.watch', DEFAULT_WATCH, cleanWatchCfg, { wanted: [{ ...newWanted('w1'), entities: ['Fiji', 'Bouvet'], bands: ['20m'], heardMe: 'strict', note: 'n' }], wantedSpots: true, words: ['G4ABC', 'VK9*', 'JO01'], wordSpots: false }),
   xit: p<{ on: boolean; hz: number }>(
     'hl2trx.xit',
     { on: false, hz: 0 },

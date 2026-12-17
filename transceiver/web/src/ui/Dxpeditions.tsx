@@ -16,6 +16,7 @@ import { useStation } from '../engine/station';
 import { useStore } from '../store';
 import { LotwMark } from './FtCells';
 import { openLookup, QrzMap } from './Qrz';
+import { WantStar } from './Watching';
 import { useLeaflet } from './leafmap';
 
 /** Rows before "Show more", and how many each adds: a side panel is narrow, and a row is two lines. */
@@ -298,6 +299,7 @@ function Dialog({ open }: { open: Open }) {
           )}
           {e && <span className={live ? 'dxp-state is-live' : 'dxp-state dim'}>{live ? 'On the air' : D.runLabel(e, ctx.now)}</span>}
           <span className="grow" />
+          {e && p?.known && <WantStar entity={p.country} />}
           {e && (
             <button className="btn" disabled={e.prefixOnly} title={e.prefixOnly ? 'No call to look up yet' : `Look ${e.call} up on QRZ.com`} onClick={() => openLookup(e.call)}>
               Look up

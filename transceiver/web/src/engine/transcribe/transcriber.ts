@@ -7,7 +7,7 @@
 // receiver's, so the two sides' words are never taken for each other's.
 
 import * as rxtap from '../rxtap';
-import { allSegments, applySegments, EMPTY, settleLive, type Segment, type Transcript } from './frames';
+import { allSegments, applySegments, EMPTY, settleLive, type Line, type Segment, type Transcript } from './frames';
 import { Engine, type OnAudio } from './host';
 import { closestLanguage, describeError, VOICE_MODES, WATCHDOG_EMPTY, WATCHDOG_SAMPLE_MS, watchdogStep, type Trouble } from './local';
 import { models } from './models';
@@ -307,8 +307,16 @@ export class Transcriber {
     this.launchTx();
   }
 
+  private readonly settledSubs = new Set<(lines: readonly Line[]) => void>();
+  /** Told each line as it settles (what was heard; not the operator's own). */
+  onSettled(fn: (lines: readonly Line[]) => void): () => void {
+    this.settledSubs.add(fn);
+    return () => void this.settledSubs.delete(fn);
+  }
+
   private deliver(segments: Segment[], t0: number): void {
     const { state, settled } = applySegments(this.st.transcript, segments, t0);
+    if (settled.length) for (const f of [...this.settledSubs]) f(settled);
     // (only what has settled is read out: the live line is rewritten as it's heard)
     if (settings.get().speak) for (const s of settled) this.speaker.speak(s.text);
     this.set({ transcript: state, lastAt: Date.now() });

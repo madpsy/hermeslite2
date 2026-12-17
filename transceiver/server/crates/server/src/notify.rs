@@ -133,6 +133,12 @@ impl Note {
         self.0.expires = ms;
         self
     }
+    /// A repeat of it (`coalesce`) only freshens the one shown: no sound, no system notification, no toast that isn't
+    /// on screen; read stays read.
+    pub fn quiet(mut self) -> Self {
+        self.0.quiet = true;
+        self
+    }
 }
 
 pub enum To {
@@ -222,13 +228,15 @@ pub fn upsert(h: &mut VecDeque<pb::Note>, mut n: pb::Note, new_id: impl FnOnce()
         Some(old) => {
             n.id = old.id;
             n.count = old.count.max(1) + 1;
+            // (a quiet repeat: read stays read)
+            n.read = n.quiet && old.read;
         }
         None => {
             n.id = new_id();
             n.count = 1;
+            n.read = false;
         }
     }
-    n.read = false;
     h.push_front(n.clone());
     h.truncate(HISTORY);
     n
@@ -465,6 +473,24 @@ mod tests {
         assert_eq!(a.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
         assert_eq!(clean(pb::Note { actions_json: "[1]".into(), ..Default::default() }).actions_json, "");
         assert_eq!(clean(pb::Note::default()).category, "other");
+    }
+
+    #[test]
+    fn a_quiet_repeat_keeps_read_and_is_marked() {
+        let mut h = VecDeque::new();
+        let mut k = 0;
+        let mut id = || {
+            k += 1;
+            format!("n{k}")
+        };
+        let n = |q: bool| pb::Note { category: "wanted.cq".into(), title: "3D2AG".into(), coalesce: "3D2AG:20m:FT8".into(), quiet: q, ..Default::default() };
+        let first = upsert(&mut h, n(true), &mut id);
+        assert_eq!((first.count, first.read, first.quiet), (1, false, true), "the first is new, unread");
+        h[0].read = true;
+        let again = upsert(&mut h, n(true), &mut id);
+        assert_eq!((again.id, again.count, again.read), (first.id.clone(), 2, true), "freshened, still read");
+        let loud = upsert(&mut h, n(false), &mut id);
+        assert_eq!((loud.count, loud.read), (3, false), "a repeat that isn't quiet is unread again");
     }
 
     #[test]

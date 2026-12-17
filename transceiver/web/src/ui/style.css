@@ -3149,3 +3149,23 @@ img.ub-logo { display: inline-block; vertical-align: -2px; border-radius: 2px; m
 
 /* Controls that can't act on this receiver (an UberSDR instance's: they're ahead of its demodulator), greyed */
 .rxaudio fieldset:disabled > :not(legend), .rxaudio fieldset:disabled > legend { opacity: 0.5; }
+
+/* Notifications → Watching */
+.watch { display: flex; flex-direction: column; gap: 18px; }
+.watch h3 { margin: 0; font-size: 14px; }
+.watch section { display: flex; flex-direction: column; gap: 8px; }
+.watch-entry { border: 1px solid var(--line, #333); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.watch-entry.off { opacity: 0.55; }
+.watch-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 8px; border-radius: 12px; background: var(--chip, #2a3340); font-size: 13px; }
+.watch-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 4px; font-size: 14px; line-height: 1; }
+.watch-any { font-weight: 600; }
+.watch-pick { min-width: 180px; }
+.watch-chips .btn.small { padding: 1px 7px; font-size: 12px; }
+.watch-chips .btn.on { background: var(--accent, #2f6fdb); color: #fff; border-color: transparent; }
+.watch-snr { width: 56px; }
+.watch-note { flex: 1; min-width: 200px; }
+.watch-words { width: 100%; box-sizing: border-box; font-family: inherit; }
+.watch-why { margin: 0; color: var(--warn, #e0a030); font-size: 12px; }
+.watch-also { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.want-star { border: 0; background: none; cursor: pointer; padding: 0 4px; color: var(--dim, #889); font-size: 14px; }
+.want-star.on { color: #f5c542; }

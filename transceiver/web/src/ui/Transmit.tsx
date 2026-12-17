@@ -6,6 +6,7 @@ import * as atu from '../engine/atu';
 import * as oc from '../engine/oc';
 import * as swr from '../engine/swr';
 import * as txlog from '../engine/txlog';
+import * as watchctl from './watchctl';
 import { TxSummary } from './TxLog';
 import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
@@ -621,7 +622,11 @@ function TransmitPanelInner() {
       onPs: (p) => setPs(p),
       onData: (d) => datatx.received(d),
       onChecked: (c) => datatx.receivedCheck(c),
-      onOver: (o, req) => txlog.receivedOver(o, req),
+      onOver: (o, req) => {
+        txlog.receivedOver(o, req);
+        // (an over as it ends; not one asked for from the log)
+        if (!req) watchctl.txOver(o);
+      },
       onHistory: (p, req) => txlog.receivedPage(p, req),
       onSweepPlan: swr.receivedPlan,
       onSweep: swr.receivedState,
@@ -635,6 +640,7 @@ function TransmitPanelInner() {
         if (restoreReq.current && req >= restoreReq.current) restoreReq.current = 0;
         setStatus(s);
         setTxNow(s);
+        watchctl.txStatus(s);
         // (a hello before /ws/rx had the session again, after a server restart, is answered by the hello after it)
         setError((e) => (e?.includes('needs the session') ? null : e));
         const o = useStore.getState().ocNow;
