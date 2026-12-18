@@ -8,6 +8,7 @@ import { WsprInstance } from './wspr';
 import { CwInstance } from './cw';
 import { RttyInstance } from './rtty';
 import { SstvInstance, type SstvEnv } from './sstv';
+import { JttyInstance, type JttyEnv } from './jtty';
 import { MODE_NAME, type DecoderSpec } from './spec';
 import * as reporting from '../reporting';
 
@@ -19,7 +20,7 @@ export function onNotice(f: (text: string) => void): void {
 
 interface Live {
   spec: DecoderSpec;
-  inst: FtInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance;
+  inst: FtInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance;
   off: () => void;
 }
 
@@ -69,6 +70,18 @@ export function textInstances(): [number, CwInstance | RttyInstance][] {
 export function rttyInstance(rx: number): RttyInstance | undefined {
   const i = live.get(rx)?.inst;
   return i instanceof RttyInstance ? i : undefined;
+}
+
+/** The receiver's JTTY decoder, if it has one. */
+export function jttyInstance(rx: number): JttyInstance | undefined {
+  const i = live.get(rx)?.inst;
+  return i instanceof JttyInstance ? i : undefined;
+}
+
+/** What a JTTY decoder sends as (its source, level, the Tx box's context): the page's, given by App. */
+let jttyEnv: ((rx: number) => JttyEnv) | null = null;
+export function setJttyEnv(f: (rx: number) => JttyEnv): void {
+  jttyEnv = f;
 }
 
 /** The receiver's SSTV decoder, if it has one. */
@@ -122,6 +135,7 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
         else if (l.inst instanceof CwInstance && spec.kind === 'cw') l.inst.setSpec(spec);
         else if (l.inst instanceof RttyInstance && spec.kind === 'rtty') l.inst.setSpec(spec);
         else if (l.inst instanceof SstvInstance && spec.kind === 'sstv') l.inst.setSpec(spec);
+        else if (l.inst instanceof JttyInstance && spec.kind === 'jtty') l.inst.setSpec(spec);
         l.spec = spec;
       }
       continue;
@@ -135,7 +149,9 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
             ? new RttyInstance(rx, spec, () => dial(rx), rttyEnv(rx))
             : spec.kind === 'sstv'
               ? new SstvInstance(rx, spec, () => dial(rx), sstvEnv(rx))
-              : new FtInstance(rx, spec, () => dial(rx));
+              : spec.kind === 'jtty'
+                ? new JttyInstance(rx, spec, () => dial(rx), jttyEnv!(rx), () => choice(rx).psk)
+                : new FtInstance(rx, spec, () => dial(rx));
     if (inst instanceof FtInstance || inst instanceof WsprInstance) {
       // (said once each time it starts falling behind: its window may be closed or covered)
       let was = 'ok';

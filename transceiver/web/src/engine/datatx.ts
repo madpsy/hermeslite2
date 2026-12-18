@@ -28,6 +28,8 @@ export interface DataTxAsk {
   options?: Record<string, string>;
   /** SSTV: the picture file. */
   image?: Uint8Array;
+  /** JTTY: the text ends its message (the end-of-message flag on its last frame). */
+  final?: boolean;
 }
 
 type Send = (m: unknown) => number;
@@ -109,6 +111,7 @@ export function start(a: DataTxAsk, on: (s: DataTxState) => void): number | null
       replace: a.replace ?? 0,
       options: a.options ?? {},
       image: a.image ?? new Uint8Array(),
+      final: a.final ?? false,
     },
   });
   return id;
@@ -119,9 +122,10 @@ export function update(id: number, change: { text?: string; audioHz?: number }):
   send?.({ case: 'dataTxUpdate', value: { id, text: change.text ?? '', audioHz: change.audioHz ?? 0 } });
 }
 
-/** A streamed one (RTTY): more text to send, and/or the end (what's queued goes, then it's over). */
-export function append(id: number, text: string, end = false): void {
-  send?.({ case: 'dataTxUpdate', value: { id, append: text, end, text: '', audioHz: 0 } });
+/** A streamed one (RTTY, JTTY): more text to send, and/or the end (what's queued goes, then it's over). JTTY: `final`
+ * ends its message; `audioHz` (not 0) is the Tx frequency for what's appended from now on. */
+export function append(id: number, text: string, end = false, final = false, audioHz = 0): void {
+  send?.({ case: 'dataTxUpdate', value: { id, append: text, end, text: '', audioHz, final } });
 }
 
 /** Stop one (0: every one of this page's): dropped if queued; `now` stops it on the air too. */
@@ -129,12 +133,12 @@ export function cancel(id: number, now: boolean): void {
   send?.({ case: 'dataTxCancel', value: { id, now } });
 }
 
-/** What `text` would go out as (no transmission, nothing learnt). */
-export function check(encoder: string, text: string): Promise<DataTxChecked> {
+/** What `text` would go out as (no transmission, nothing learnt); `options` the encoder's (JTTY's profile). */
+export function check(encoder: string, text: string, options: Record<string, string> = {}): Promise<DataTxChecked> {
   if (!send) return Promise.resolve({ id: 0, ok: false, sent: '', kind: '', error: 'not connected' } as DataTxChecked);
   const id = nextId++;
   return new Promise((resolve) => {
     checks.set(id, resolve);
-    send!({ case: 'dataTxCheck', value: { id, encoder, text } });
+    send!({ case: 'dataTxCheck', value: { id, encoder, text, options } });
   });
 }

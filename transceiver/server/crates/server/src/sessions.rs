@@ -78,7 +78,8 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     };
     // (every decode to the session's WSJT-X UDP listener, if it has one: no station needed)
     // (but not the skimmer's, on bands the radio isn't on)
-    if !d.skimmer {
+    // (nor JTTY's: WSJT-X sends JTTY's messages to no UDP listener)
+    if !d.skimmer && c.mode != "JTTY" {
         app.reporting.udp.cycle(id, &c, &call, &locator);
     }
     // (and to MQTT, if it publishes decodes)

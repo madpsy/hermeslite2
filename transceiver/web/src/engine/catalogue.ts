@@ -83,7 +83,7 @@ const AGCS: Choice[] = [
 export const TUNING_STEPS = [1, 10, 50, 100, 500, 1000, 2500, 5000, 9000, 10000, 12500, 25000];
 /** The bands a 'band' entry offers before the page's plan is known (the page's own plan replaces them). */
 export const LAYERS = 4;
-export const DECODERS: Choice[] = ['FT8', 'FT4', 'WSPR', 'CW', 'RTTY', 'SSTV'].map((m) => ({ v: m.toLowerCase(), label: m }));
+export const DECODERS: Choice[] = ['FT8', 'FT4', 'WSPR', 'CW', 'RTTY', 'JTTY', 'SSTV'].map((m) => ({ v: m.toLowerCase(), label: m }));
 export const CW_MEMORIES = 8;
 export const VOICE_SLOTS = 6;
 

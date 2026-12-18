@@ -1,5 +1,5 @@
 // A receiver's Decode button (its strip in the main window, and its own window's bar): with no decoder, a menu
-// (FT8, FT4 or WSPR where it is, or on a band's usual dial: USB, set for it; CW or RTTY where it is); with one, its name, lit:
+// (FT8, FT4, WSPR or JTTY where it is, or on a band's usual dial: USB, set for it; CW or RTTY where it is); with one, its name, lit:
 // its window, and beside it ▾, the same menu: another decoder in its place, or Stop.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -65,7 +65,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
           </button>
         </span>
       ) : (
-        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, WSPR, CW, RTTY, SSTV`} onClick={() => setMenu(!menu)}>
+        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, WSPR, CW, RTTY, JTTY, SSTV`} onClick={() => setMenu(!menu)}>
           Decode{letter ? ` ${letter}` : ''}
         </button>
       )}
@@ -105,6 +105,16 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
             <button className={on('rtty')} role="menuitem" title="Read and send RTTY where this receiver is (45.45 baud, 170 Hz shift; USB, the mark the higher tone)" onClick={() => go('rtty')}>
               RTTY here
             </button>
+          </div>
+          <div className="dec-menu-row">
+            <button className={on('jtty')} role="menuitem" title="Read and send JTTY (WSJT-X's keyboard mode) where this receiver is" onClick={() => go('jtty')}>
+              JTTY here
+            </button>
+            {D.JTTY_DIALS.map((hz) => (
+              <button key={hz} className="btn dec-band" role="menuitem" title={`JTTY on ${(hz / 1e6).toFixed(3)} MHz, USB`} onClick={() => go('jtty', hz)}>
+                {hz >= 50e6 ? (hz >= 144e6 ? '2' : '6') : D.bandOf(hz).replace(' m', '')}
+              </button>
+            ))}
           </div>
           <div className="dec-menu-row">
             <button className={on('sstv')} role="menuitem" title="Receive and send SSTV pictures where this receiver is (on its sideband: lower below 10 MHz, as SSTV goes)" onClick={() => go('sstv')}>

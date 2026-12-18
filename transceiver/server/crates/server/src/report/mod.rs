@@ -270,6 +270,12 @@ impl Reporting {
                 }
             }
             "WSPR" => self.wspr(st, &key, c),
+            "JTTY" => {
+                if st.psk {
+                    let reports = jtty_reports(st, c);
+                    self.to_psk(st, &key, reports);
+                }
+            }
             _ => {}
         }
     }
@@ -432,6 +438,58 @@ fn ft_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
         .collect()
 }
 
+/// Radio::is_standard_callsign: `^\s*([A-Z]{0,2}|[A-Z][0-9]|[0-9][A-Z])([0-9][A-Z]{0,3})(/R|/P)?\s*$`, case aside.
+pub(crate) fn is_standard_call(w: &str) -> bool {
+    let w = w.trim_matches(|c: char| c.is_ascii_whitespace()).to_ascii_uppercase();
+    let body = w.strip_suffix("/R").or_else(|| w.strip_suffix("/P")).unwrap_or(&w).as_bytes();
+    let (letter, digit) = (|c: u8| c.is_ascii_uppercase(), |c: u8| c.is_ascii_digit());
+    let part2 = |p: &[u8]| !p.is_empty() && p.len() <= 4 && digit(p[0]) && p[1..].iter().all(|&c| letter(c));
+    (0..=2.min(body.len())).any(|n| {
+        let (p1, p2) = body.split_at(n);
+        let first = p1.iter().all(|&c| letter(c)) || (n == 2 && ((letter(p1[0]) && digit(p1[1])) || (digit(p1[0]) && letter(p1[1]))));
+        first && part2(p2)
+    })
+}
+
+/// Radio::decoded_grid_pattern: `\A(?![Rr]{2}73)[A-Ra-r]{2}[0-9]{2}([A-Xa-x]{2}){0,1}\z`.
+pub(crate) fn is_decoded_grid(w: &str) -> bool {
+    let b = w.as_bytes();
+    let (field, sub) = (|c: u8| (b'A'..=b'R').contains(&c.to_ascii_uppercase()), |c: u8| (b'A'..=b'X').contains(&c.to_ascii_uppercase()));
+    (b.len() == 4 || b.len() == 6)
+        && !w.to_ascii_uppercase().starts_with("RR73")
+        && field(b[0])
+        && field(b[1])
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+        && b[4..].iter().all(|&c| sub(c))
+}
+
+/// JTTY's spots as WSJT-X makes them (JttyReceiveResultController::apply): each message ended complete (a cycle is one
+/// message, its start the cycle's), its words split on spaces (its filler already gone), reported when the first is
+/// CQ, DE or a standard call and the second the sender's standard call (not the station's own), with a grid if the
+/// third is one; at the dial plus its audio frequency (to the Hz).
+fn jtty_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
+    let dial = c.dial_hz.round() as i64;
+    let at = c.period_ms.div_euclid(1000);
+    let mut out: Vec<psk::Report> = Vec::new();
+    for FtHeard { snr, freq, message, .. } in &c.ft {
+        let f: Vec<&str> = message.split(' ').filter(|w| !w.is_empty()).collect();
+        if f.len() < 2 {
+            continue;
+        }
+        let structured = (f[0].eq_ignore_ascii_case("CQ") || f[0].eq_ignore_ascii_case("DE") || is_standard_call(f[0])) && is_standard_call(f[1]);
+        if !structured || st.own.has(&f[1].to_ascii_uppercase()) {
+            continue;
+        }
+        let locator = if f.len() >= 3 && is_decoded_grid(f[2]) { f[2].to_string() } else { String::new() };
+        let freq = dial + (*freq as f64).round() as i64;
+        if freq > 0 && !out.iter().any(|r| r.call == f[1]) {
+            out.push(psk::Report { call: f[1].to_string(), locator, snr: *snr, freq_hz: freq as u64, at, mode: c.mode.clone() });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +525,38 @@ mod tests {
 
     fn sent(r: &Reporting) -> Vec<psk::Report> {
         r.psk_sink.lock().unwrap().iter().map(|(_, r)| r.clone()).collect()
+    }
+
+    #[test]
+    fn jtty_spots_as_wsjtx_makes_them() {
+        // test_jtty_receive_results' reportSyntax rows (the station N0ME)
+        let st = Station { call: "N0ME".into(), locator: "IO86ha".into(), antenna: String::new(), psk: true, wsprnet: false, own: OwnCalls::new(&["N0ME"]) };
+        let rows = [
+            ("cq  k1abc fn42ab", Some("fn42ab")),
+            ("De K1ABC", Some("")),
+            ("W9XYZ K1ABC FN42", Some("FN42")),
+            ("CQ K1ABC/P FN42", Some("FN42")),
+            ("CQ K1ABC ZZ99", Some("")),
+            ("CQ K1ABC RR73", Some("")),
+            ("HELLO K1ABC FN42", None),
+            ("CQ EA8/K1ABC FN42", None),
+            ("CQ n0me FN42", None),
+            ("CQ", None),
+        ];
+        for (text, want) in rows {
+            let c = Cycle { mode: "JTTY".into(), dial_hz: 14_078_000.0, period_ms: 1_000_000, ft: vec![FtHeard { snr: -3, dt: 0.0, freq: 1501.4, message: text.into(), low_confidence: false }], wspr: vec![] };
+            let r = jtty_reports(&st, &c);
+            assert_eq!(r.first().map(|r| r.locator.as_str()), want, "{text}");
+            if let Some(r) = r.first() {
+                assert_eq!((r.freq_hz, r.snr, r.at, r.mode.as_str()), (14_079_501, -3, 1000, "JTTY"));
+            }
+        }
+        for (w, ok) in [("K1ABC", true), ("k1abc/r", true), ("2E0ABC", true), ("M9PSY", true), ("EA8/K1ABC", false), ("K1ABCDE", false), ("CQ", false), ("123", false), (" W1AW ", true)] {
+            assert_eq!(is_standard_call(w), ok, "{w}");
+        }
+        for (w, ok) in [("FN42", true), ("fn42ab", true), ("RR73", false), ("RR73AB", false), ("ZZ99", false), ("FN42AY", false), ("FN4", false)] {
+            assert_eq!(is_decoded_grid(w), ok, "{w}");
+        }
     }
 
     #[test]

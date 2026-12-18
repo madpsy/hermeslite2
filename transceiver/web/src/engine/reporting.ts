@@ -66,7 +66,8 @@ export function useSettings(): Settings {
 
 /** A decoder's cycle, as the server takes it (DigiSpots). */
 export interface Cycle {
-  mode: 'FT8' | 'FT4' | 'WSPR';
+  /** JTTY: a cycle is one message ended complete, its start the cycle's (WSJT-X spots no other). */
+  mode: 'FT8' | 'FT4' | 'WSPR' | 'JTTY';
   receiverId: number;
   /** The dial it was decoded on, Hz. */
   dialHz: number;

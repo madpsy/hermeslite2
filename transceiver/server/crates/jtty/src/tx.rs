@@ -294,12 +294,13 @@ impl Tx {
         n
     }
 
-    /// Frames on the air, and taken.
+    /// Text's frames on the air, and taken: the filler's not counted (WSJT-X's "Frames: sent/total" counts the text
+    /// committed, never the filler).
     pub fn frames(&self) -> (u32, u32) {
         let (air, spf) = (self.air(), self.spf());
         let mut sent = self.aired_frames;
         let mut total = self.aired_frames;
-        for r in &self.requests {
+        for r in self.requests.iter().filter(|r| !is_filler(&r.text)) {
             sent += r.progress(air, spf).0 as u32;
             total += r.segs.iter().map(|s| s.frames as u32).sum::<u32>();
         }
@@ -330,7 +331,9 @@ impl Tx {
             }
             self.aired_text.push_str(&r.text);
             self.aired_units += r.units;
-            self.aired_frames += frames as u32;
+            if !is_filler(&r.text) {
+                self.aired_frames += frames as u32;
+            }
             self.requests.pop_front();
             self.play.0 -= 1;
         }
@@ -512,6 +515,20 @@ mod tests {
         drain(&mut tx);
         assert!(tx.is_finished());
         assert_eq!(tx.text(), "HELLO <<<<<HELLO ABCDE ");
+    }
+
+    #[test]
+    fn the_filler_s_frames_are_not_counted() {
+        let mut tx = Tx::new(1500.0, RATE, Profile::Unknown);
+        assert_eq!(tx.push(FILLER, false), Ok(1));
+        let n = tx.push("CQ CQ ", false).unwrap() as u32;
+        assert!(n > 0);
+        assert_eq!(tx.frames(), (0, n));
+        // (drained: what was held went when it ran dry, and the filler still isn't counted)
+        drain(&mut tx);
+        let (sent, total) = tx.frames();
+        assert!(sent == total && total >= n && total <= n + 1, "{sent} {total} {n}");
+        assert_eq!(tx.sent(), tx.accepted());
     }
 
     #[test]

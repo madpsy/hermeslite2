@@ -15,6 +15,7 @@ import type { MapLook } from './coverage';
 import * as N from './notify';
 import { cleanWatchCfg, DEFAULT_WATCH, newWanted, type WatchCfg } from './watch';
 import { cleanKept, cleanSort, type Kept as UberKept, type Sort as UberSort } from './ubersdr';
+import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
 interface SttKept {
@@ -198,6 +199,23 @@ export const PREFS = {
   sstvLevel: p('hl2trx.sstvLevel', 0, num(-30, 0), -6),
   /** RTTY: keep transmitting (diddles) when what was typed has gone, until End. */
   rttyHold: p('hl2trx.rttyHold', false, bool, true),
+  // JTTY's window (WSJT-X's settings, with its defaults): the level; the macro sets and the one in use; Enter Sends
+  // Message; the Chat set's MyCall: prefix; the exchange profile (WSJT-X's special operating activity) and its
+  // exchanges; the serial number; the text's size (Ctrl +/−/0)
+  jttyLevel: p('hl2trx.jttyLevel', 0, num(-30, 0), -6),
+  jttyMacroSets: p<MacroSet[]>('hl2trx.jttyMacroSets', defaultMacroSets(), (v) => (Array.isArray(v) ? cleanMacroSets(v) : undefined), [
+    // (each built-in edited, and one of the operator's)
+    ...defaultMacroSets().map((s) => ({ ...s, enter: s.enter === 'off' ? ('sp' as const) : ('off' as const), macros: s.macros.map((m, i) => (i ? m : { label: `${m.label}!`, text: `${m.text} !` })) })),
+    { name: 'Mine', builtIn: '', enter: 'sp', macros: Array.from({ length: 16 }, (_, i) => ({ label: i ? '' : 'Hi', text: i ? '' : '%[HI %H%]' })) },
+  ]),
+  jttyMacroSet: p('hl2trx.jttyMacroSet', 'Run', str, 'Chat'),
+  jttyEnterSends: p('hl2trx.jttyEnterSends', true, bool, false),
+  jttyMyCallPrefix: p('hl2trx.jttyMyCallPrefix', true, bool, false),
+  jttyProfile: p<JttyProfile>('hl2trx.jttyProfile', 'none', oneOf<JttyProfile>('none', 'fd', 'rtty'), 'rtty'),
+  jttyFdExch: p('hl2trx.jttyFdExch', '', str, '1A EMA'),
+  jttyRttyExch: p('hl2trx.jttyRttyExch', '', str, 'MA'),
+  jttySerial: p('hl2trx.jttySerial', 1, num(1, 9999), 42),
+  jttyZoom: p('hl2trx.jttyZoom', 0, num(-6, 20), 2),
   // (structures: the sample sets every field away from its default, so each one is tested)
   // (VOX's settings are kept, never that it's on: it's turned on by hand each time)
   vox: p<VoxKept>('hl2trx.vox', voxKept(VOX_DEFAULTS), (v) => (v && typeof v === 'object' ? voxKept(cleanVox(v)) : undefined), {

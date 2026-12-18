@@ -62,7 +62,21 @@ export interface SstvOpts {
   tpl: string;
 }
 export type SstvSpec = Common & { kind: 'sstv'; opts: SstvOpts };
-export type DecoderSpec = FtSpec | WsprSpec | CwSpec | RttySpec | SstvSpec;
+/** JTTY (WSJT-X's keyboard mode): what its window sets for this receiver, with WSJT-X's defaults. */
+export interface JttyOpts {
+  /** Where it listens most keenly, and the QSO frequency pane's centre: tone 0, Hz in the audio. */
+  rxHz: number;
+  /** Where it sends: tone 0, Hz in the audio. */
+  txHz: number;
+  /** The Rx frequency's tolerance, Hz (WSJT-X's steps). */
+  ftol: number;
+  /** A click on a call on the waterfall sets the Tx frequency too. */
+  txOnCall: boolean;
+  /** Received text shown in lower case. */
+  lowerCase: boolean;
+}
+export type JttySpec = Common & { kind: 'jtty'; opts: JttyOpts };
+export type DecoderSpec = FtSpec | WsprSpec | CwSpec | RttySpec | SstvSpec | JttySpec;
 
 export interface KindInfo {
   name: string;
@@ -78,6 +92,7 @@ export const KINDS: Record<DecoderSpec['kind'], KindInfo> = {
   cw: { name: 'CW', rate: 12000, tx: { slots: false, live: true } },
   rtty: { name: 'RTTY', rate: 12000, tx: { slots: false, live: true } },
   sstv: { name: 'SSTV', rate: 12000, tx: { slots: false, live: false } },
+  jtty: { name: 'JTTY', rate: 12000, tx: { slots: false, live: true } },
 };
 
 /** The modes (ids) SSTV may be sent or forced in: the analog ones the sstv crate has. */
@@ -97,6 +112,15 @@ export const SSTV_DIALS: { hz: number; lsb: boolean }[] = [
 
 export const RTTY_BAUDS = [45.45, 50, 75];
 export const RTTY_SHIFTS = [170, 200, 425, 450, 850];
+export const JTTY_DEFAULT: JttyOpts = { rxHz: 1500, txHz: 1500, ftol: 20, txOnCall: false, lowerCase: false };
+/** The Rx and Tx frequencies' range here (tone 0): the encoder's 200–2900 Hz (WSJT-X's goes to 5000, past an HL2 passband). */
+export const JTTY_HZ: [number, number] = [200, 2900];
+/** WSJT-X's tolerance steps (JTTY_FTol). */
+export const JTTY_FTOLS = [2, 5, 10, 20, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
+/** WSJT-X's JTTY dials, Hz (USB): models/FrequencyList.cpp's Modes::JTTY, every region (none on 60 m); the HL2's
+ * range (to 6 m; 2 m through a transverter). */
+export const JTTY_DIALS = [1.839e6, 3.572e6, 7.078e6, 10.14e6, 14.09e6, 18.104e6, 21.09e6, 24.92e6, 28.09e6, 50.16e6, 144.16e6];
+
 export const RTTY_DEFAULT: RttyOpts = { baud: 45.45, shift: 170, markHz: 1585, polarity: 'auto', usos: true, afc: true };
 
 /** WSPR's period: two minutes, from each even UTC minute. */
@@ -173,6 +197,24 @@ export function cleanRtty(v: unknown): RttyOpts {
   };
 }
 
+export function jttySpec(): JttySpec {
+  return { kind: 'jtty', opts: { ...JTTY_DEFAULT }, lossless: true };
+}
+
+/** JTTY options as kept, made sane. */
+export function cleanJtty(v: unknown): JttyOpts {
+  const o = (v ?? {}) as Partial<JttyOpts>;
+  const d = JTTY_DEFAULT;
+  const hz = (x: unknown, dflt: number) => (Number.isFinite(Number(x)) && x !== null && x !== '' ? Math.min(JTTY_HZ[1], Math.max(JTTY_HZ[0], Math.round(Number(x)))) : dflt);
+  return {
+    rxHz: hz(o.rxHz, d.rxHz),
+    txHz: hz(o.txHz, d.txHz),
+    ftol: JTTY_FTOLS.includes(Number(o.ftol)) ? Number(o.ftol) : d.ftol,
+    txOnCall: typeof o.txOnCall === 'boolean' ? o.txOnCall : d.txOnCall,
+    lowerCase: typeof o.lowerCase === 'boolean' ? o.lowerCase : d.lowerCase,
+  };
+}
+
 export function sstvSpec(): SstvSpec {
   return { kind: 'sstv', opts: { ...SSTV_DEFAULT }, lossless: true };
 }
@@ -184,8 +226,8 @@ export function cleanSstv(v: unknown): SstvOpts {
   return { force: mode(o.force) ?? '', nr: typeof o.nr === 'boolean' ? o.nr : SSTV_DEFAULT.nr, txMode: mode(o.txMode) ?? SSTV_DEFAULT.txMode, tpl: typeof o.tpl === 'string' ? o.tpl.slice(0, 64) : '' };
 }
 
-/** A decoder's mode as the menus name it: 'ft8', 'ft4', 'wspr', 'cw', 'rtty' or 'sstv'. */
-export type AnyMode = FtMode | 'wspr' | 'cw' | 'rtty' | 'sstv';
+/** A decoder's mode as the menus name it: 'ft8', 'ft4', 'wspr', 'cw', 'rtty', 'sstv' or 'jtty'. */
+export type AnyMode = FtMode | 'wspr' | 'cw' | 'rtty' | 'sstv' | 'jtty';
 
 export function modeOf(s: DecoderSpec): AnyMode {
   return s.kind === 'ft' ? s.opts.mode : s.kind;
@@ -193,17 +235,17 @@ export function modeOf(s: DecoderSpec): AnyMode {
 
 /** The spec for a mode (a new decoder's). */
 export function specFor(m: AnyMode): DecoderSpec {
-  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : m === 'sstv' ? sstvSpec() : ftSpec(m);
+  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : m === 'sstv' ? sstvSpec() : m === 'jtty' ? jttySpec() : ftSpec(m);
 }
 
-/** What a decoder's name is on a button: FT8, FT4, WSPR, CW, RTTY, SSTV. */
+/** What a decoder's name is on a button: FT8, FT4, WSPR, CW, RTTY, SSTV, JTTY. */
 export function label(s: DecoderSpec): string {
-  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'rtty' ? 'RTTY' : s.kind === 'sstv' ? 'SSTV' : 'CW';
+  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'rtty' ? 'RTTY' : s.kind === 'sstv' ? 'SSTV' : s.kind === 'jtty' ? 'JTTY' : 'CW';
 }
 
 export function clean(v: unknown): DecoderSpec | null {
   const s = v as Partial<Common & { kind: string; opts: unknown }> | null;
-  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'cw' && s.kind !== 'rtty' && s.kind !== 'sstv')) return null;
+  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'cw' && s.kind !== 'rtty' && s.kind !== 'sstv' && s.kind !== 'jtty')) return null;
   const o = (s.opts ?? {}) as Partial<FtOpts>;
   const depth = Number.isInteger(o.depth) ? Math.max(1, Math.min(3, o.depth as number)) : 3;
   const win = cleanWin(s.win);
@@ -211,13 +253,14 @@ export function clean(v: unknown): DecoderSpec | null {
     lossless: s.lossless !== false,
     ...(win ? { win } : {}),
     ...(s.shown === true ? { shown: true } : {}),
-    ...(s.noPsk === true && (s.kind === 'ft' || s.kind === 'wspr') ? { noPsk: true as const } : {}),
+    ...(s.noPsk === true && (s.kind === 'ft' || s.kind === 'wspr' || s.kind === 'jtty') ? { noPsk: true as const } : {}),
     ...(s.noWsprnet === true && s.kind === 'wspr' ? { noWsprnet: true as const } : {}),
   };
   if (s.kind === 'wspr') return { kind: 'wspr', opts: { depth }, ...rest };
   if (s.kind === 'cw') return { kind: 'cw', opts: {}, ...rest };
   if (s.kind === 'rtty') return { kind: 'rtty', opts: cleanRtty(s.opts), ...rest };
   if (s.kind === 'sstv') return { kind: 'sstv', opts: cleanSstv(s.opts), ...rest };
+  if (s.kind === 'jtty') return { kind: 'jtty', opts: cleanJtty(s.opts), ...rest };
   const mode: FtMode = o.mode === 'ft4' ? 'ft4' : 'ft8';
   return { kind: 'ft', opts: { mode, depth }, ...rest };
 }

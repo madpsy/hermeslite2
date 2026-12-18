@@ -18,6 +18,7 @@ import * as host from '../engine/decoders/host';
 import * as P from '../engine/prefs';
 import * as LB from '../engine/logbook';
 import { loadStation } from '../engine/station';
+import type { MacroSet } from '../engine/jtty';
 
 // What an RTTY decoder sends as: "RTTY on B", at the level its window sets.
 host.setRttyEnv((rx) => ({
@@ -35,6 +36,30 @@ host.setSstvEnv((rx) => ({
   dbm: () => useStore.getState().signal[rx] ?? NaN,
   lsb: () => useStore.getState().receivers[rx]?.params?.mode === Mode.LSB,
 }));
+
+// What a JTTY decoder sends as: "JTTY on B", at the level its window sets; its Tx box's context (WSJT-X's settings,
+// kept in this browser: the macro set in use, the profile and its exchange, the serial).
+host.setJttyEnv((rx) => ({
+  source: () => `JTTY on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`,
+  levelDb: () => P.get('jttyLevel'),
+  box: {
+    myCall: () => LB.myStation(loadStation()).call,
+    myGrid: () => LB.myStation(loadStation()).locator,
+    profile: () => P.get('jttyProfile'),
+    exchange: () => (P.get('jttyProfile') === 'fd' ? P.get('jttyFdExch') : P.get('jttyRttyExch')),
+    serial: () => P.get('jttySerial'),
+    setSerial: (n) => P.put('jttySerial', n),
+    set: () => jttySet(),
+    prefixOn: () => P.get('jttyMyCallPrefix'),
+    say: (t) => notify(t),
+  },
+}));
+
+/** The JTTY macro set in use (the first, Run, if the one named has gone). */
+export function jttySet(): MacroSet {
+  const sets = P.get('jttyMacroSets');
+  return sets.find((s) => s.name === P.get('jttyMacroSet')) ?? sets[0]!;
+}
 
 /** Its window's id (engine/windows.ts). */
 export const winId = (rx: number) => `d${rx}`;
