@@ -840,8 +840,8 @@ struct State {
     phase: Phase,
     mic: VecDeque<f32>,
     iq: VecDeque<Complex32>,
-    /// RADE: the encoder (made when first wanted) and its modem audio waiting for the chain.
-    rade: Option<crate::radetx::RadeTx>,
+    /// RADE: the encoder, on its own thread (made when first wanted), and its modem audio waiting for the chain.
+    rade: Option<crate::radetx::Worker>,
     modem: VecDeque<f32>,
     /// A program's transmission has the transmitter: the session's spec to go back to, and the program's drive.
     ext: Option<ExtRun>,
@@ -1224,6 +1224,7 @@ impl State {
             self.sweep_step(now);
             self.rehearse_test(now);
             self.cw_schedule();
+            self.rade_take();
             self.rade_fill(now);
             self.pace(now);
             self.watch(now);
@@ -1388,7 +1389,7 @@ impl State {
                             (Some(r), Some(t0)) if self.spec.rade && !self.spec.cw && o.cw.is_none() => {
                                 o.skip = 0;
                                 let due = (Instant::now().saturating_duration_since(t0).as_secs_f64() - o.trim).max(0.0) * 48_000.0;
-                                let held = o.sent as usize + self.iq.len() + self.modem.len() + self.mic.len() + r.pending();
+                                let held = o.sent as usize + self.iq.len() + self.modem.len() + self.mic.len() + r.in_flight;
                                 let room = (due as usize + 360 + RADE_AHEAD).saturating_sub(held);
                                 let mut a = a;
                                 if a.len() > room {
@@ -2227,10 +2228,10 @@ impl State {
             // (RADE: the encoder ready, the speech of an over cut short dropped, the callsign its end sends)
             if let Some(Ok(call)) = &rade_call {
                 if self.rade.is_none() {
-                    self.rade = crate::radetx::RadeTx::new();
+                    self.rade = crate::radetx::Worker::new();
                 }
                 if let Some(r) = self.rade.as_mut() {
-                    let _ = r.start(call);
+                    r.start(call);
                 }
                 self.log.rec.text = call.clone();
             }
@@ -2385,24 +2386,10 @@ impl State {
                 let pad = (BLOCK - self.mic.len() % BLOCK) % BLOCK;
                 self.mic.extend(std::iter::repeat_n(0.0, pad));
                 self.run_chain();
-                let mut last = Vec::new();
-                if let Some(r) = self.rade.as_mut() {
-                    r.finish(&mut last);
-                }
-                self.modem.extend(last.iter().map(|v| v * RADE_AMP));
-                self.modem.extend(std::iter::repeat_n(0.0, RADE_TAIL));
-                // (then the chain's tail and its 5 ms fade, as a voice over's)
-                let end_at = self.iq.len() + self.modem.len() + self.chain.delay();
-                let pad = (BLOCK - self.modem.len() % BLOCK) % BLOCK;
-                self.modem.extend(std::iter::repeat_n(0.0, pad));
-                let tail = self.chain.delay().div_ceil(BLOCK) + 1;
-                self.modem.extend(std::iter::repeat_n(0.0, tail * BLOCK));
-                self.run_chain();
-                if self.iq.len() >= end_at + dsp::tx::RAMP {
-                    self.iq.truncate(end_at + dsp::tx::RAMP);
-                    for (i, z) in self.iq.range_mut(end_at..).enumerate() {
-                        *z *= fade(i, dsp::tx::RAMP);
-                    }
+                // (the rest when the encoder has it: `rade_end`; the burst doesn't end before)
+                match self.rade.as_mut() {
+                    Some(r) => r.finish(),
+                    None => self.rade_end(Vec::new()),
                 }
                 self.status.lock().ptt = false;
             }
@@ -2479,10 +2466,8 @@ impl State {
         if self.spec.rade && !self.spec.cw {
             // RADE: the microphone into the encoder, 20 ms at a time; its modem audio (a frame each 120 ms) through
             // the chain.
-            let mut front = None;
-            let mut made = Vec::new();
             if self.rade.is_none() {
-                self.rade = crate::radetx::RadeTx::new();
+                self.rade = crate::radetx::Worker::new();
                 if self.rade.is_none() {
                     tracing::error!("RADE's encoder couldn't start (no memory)");
                     self.mic.clear();
@@ -2498,16 +2483,9 @@ impl State {
                 let pre: Vec<f32> = block.iter().map(|v| v * g).collect();
                 self.aspec_in.feed(&pre, Instant::now());
                 let Some(r) = self.rade.as_mut() else { break };
-                made.clear();
-                front = Some(r.push(&block, &self.spec.params, self.spec.test.is_none(), &mut made));
-                self.modem.extend(made.iter().map(|v| v * RADE_AMP));
+                r.push(&block, &self.spec.params, self.spec.test.is_none());
             }
-            while self.modem.len() >= BLOCK {
-                for (b, v) in block.iter_mut().zip(self.modem.drain(..BLOCK)) {
-                    *b = v;
-                }
-                self.chain_block(&block, front.as_ref());
-            }
+            self.rade_take();
             return;
         }
         while self.mic.len() >= BLOCK {
@@ -2565,6 +2543,58 @@ impl State {
         }
         drop(mon);
         self.iq.extend(out.iter().map(|z| z.conj()));
+    }
+
+    /// RADE: what the encoder has made, through the chain (never waiting for it); the end of the over when it's back.
+    fn rade_take(&mut self) {
+        let Some(r) = self.rade.as_mut() else { return };
+        let mut end = None;
+        while let Some(d) = r.take() {
+            match d {
+                crate::radetx::Done::Audio(a, _) => self.modem.extend(a.iter().map(|v| v * RADE_AMP)),
+                crate::radetx::Done::Finished(a) => end = Some(a),
+            }
+        }
+        let front = r.front;
+        let mut block = [0f32; BLOCK];
+        while self.modem.len() >= BLOCK {
+            for (b, v) in block.iter_mut().zip(self.modem.drain(..BLOCK)) {
+                *b = v;
+            }
+            self.chain_block(&block, front.as_ref());
+        }
+        if let Some(a) = end {
+            self.rade_end(a);
+        }
+        // (rehearsing: for the monitor only; nothing over: nothing to send)
+        if self.rehearsing() || matches!(self.phase, Phase::Idle) {
+            self.iq.clear();
+        }
+    }
+
+    /// RADE's over ends: the last frame and the end-of-over frame (`last`), 20 ms of silence, the chain's tail and
+    /// its 5 ms fade, as a voice over's.
+    fn rade_end(&mut self, last: Vec<f32>) {
+        self.modem.extend(last.iter().map(|v| v * RADE_AMP));
+        self.modem.extend(std::iter::repeat_n(0.0, RADE_TAIL));
+        let end_at = self.iq.len() + self.modem.len() + self.chain.delay();
+        let pad = (BLOCK - self.modem.len() % BLOCK) % BLOCK;
+        self.modem.extend(std::iter::repeat_n(0.0, pad));
+        let tail = self.chain.delay().div_ceil(BLOCK) + 1;
+        self.modem.extend(std::iter::repeat_n(0.0, tail * BLOCK));
+        let mut block = [0f32; BLOCK];
+        while self.modem.len() >= BLOCK {
+            for (b, v) in block.iter_mut().zip(self.modem.drain(..BLOCK)) {
+                *b = v;
+            }
+            self.chain_block(&block, None);
+        }
+        if self.iq.len() >= end_at + dsp::tx::RAMP {
+            self.iq.truncate(end_at + dsp::tx::RAMP);
+            for (i, z) in self.iq.range_mut(end_at..).enumerate() {
+                *z *= fade(i, dsp::tx::RAMP);
+            }
+        }
     }
 
     /// Rehearsing and not transmitting: the chain runs for the monitor only.
@@ -2648,7 +2678,8 @@ impl State {
         let mut filled = 0u64;
         // (at most a modem frame and a half at a turn: an encoder that couldn't start makes nothing)
         for _ in 0..9 {
-            if sent + ((self.iq.len() + self.modem.len()) as u64) >= due || self.rade.is_none() && filled > 0 {
+            let flight = self.rade.as_ref().map_or(0, |r| r.in_flight);
+            if sent + ((self.iq.len() + self.modem.len() + flight) as u64) >= due || self.rade.is_none() && filled > 0 {
                 break;
             }
             if self.mic.len() < BLOCK {
@@ -2681,6 +2712,8 @@ impl State {
         let scale = 32_767.0 * self.drive_lin();
         let gate_open = self.gate.open();
         let data = self.data_keyed();
+        // (RADE's end on its way from the encoder: the burst goes on until it's sent)
+        let finishing = self.rade.as_ref().is_some_and(|r| r.finishing);
         let Phase::Over(o) = &mut self.phase else { return };
         let Some(t0) = o.t0 else { return };
         // Nothing before the burst's start, nor before the radio has TX allowed (it would drop the burst).
@@ -2788,7 +2821,7 @@ impl State {
                 let z = match self.iq.pop_front() {
                     Some(z) => z,
                     None => {
-                        if o.ending {
+                        if o.ending && !finishing {
                             break;
                         }
                         starved += 1;
@@ -2825,7 +2858,7 @@ impl State {
             }
             drop(mon);
             self.sent_now.clear();
-            let last = o.ending && self.iq.is_empty();
+            let last = o.ending && !finishing && self.iq.is_empty();
             let flags = proto::hlt1::KEY | if last { proto::hlt1::LAST } else { 0 };
             proto::hlt1::iq(&mut self.dgram, self.seq, o.index, 0, flags, self.burst, &self.pairs);
             let _ = self.sender.data(&self.dgram);
@@ -2930,6 +2963,9 @@ impl State {
         self.mic.clear();
         self.iq.clear();
         self.modem.clear();
+        if let Some(r) = self.rade.as_mut() {
+            r.drop_over();
+        }
         tracing::warn!("TX cut: {why}");
         self.log.rec.cut = true;
         self.ended(why);
@@ -5142,8 +5178,9 @@ mod tests {
         assert_eq!(w.iter().rev().find(|x| x.0 == 0x35).map(|x| x.1 & 0x7f), Some(code(21.1e6)), "15 m's back after");
     }
 
-    /// RADE through the transmitter: refused with no callsign it can send; keyed, the modem starts about 200 ms
-    /// after the first microphone audio and never pauses, a microphone that stops (300 ms) filled with silence and
+    /// RADE through the transmitter (its encoder as slow as a Raspberry Pi 4's, slower: 15 ms a frame, on its own
+    /// thread): refused with no callsign it can send; keyed, the modem starts about 200 ms after the first microphone
+    /// audio and never pauses, a microphone that stops (300 ms) filled with silence and
     /// counted; released, the speech in hand, the end-of-over frame and the chain's tail are sent (none of it cut),
     /// then the last flag; the over logged as RADE with the callsign; its peaks near full scale.
     #[test]
@@ -5154,6 +5191,7 @@ mod tests {
         let status = || f.tx.status.lock().clone();
         let (otx, mut overs) = tokio::sync::mpsc::unbounded_channel();
         f.tx.overs.lock().push(otx);
+        crate::radetx::SLOW_US.store(15_000, Ordering::Relaxed);
         let spec = |call: &str| TxSpec { rade: true, call: call.into(), params: TxParams::data(dsp::tx::TxMode::DigU), ..TxSpec::default() };
         for bad in ["", "M9PSY/PORTABLE"] {
             f.tx.cmd.send(TxCmd::Spec(spec(bad))).unwrap();
@@ -5184,7 +5222,8 @@ mod tests {
         let first = first.unwrap();
         assert!(first >= Duration::from_millis(180) && first < Duration::from_millis(320), "first sent {first:?} after the first audio");
         let starved = status().starved - starved0;
-        assert!(starved >= 12 * 960 && starved <= 18 * 960, "{starved} samples filled ({:.0} ms)", starved as f64 / 48.0);
+        // (the gap, less what the lead had in hand when it began, is filled: 100 to 300 ms, a block over)
+        assert!(starved >= 5 * 960 && starved <= 16 * 960, "{starved} samples filled ({:.0} ms)", starved as f64 / 48.0);
         let at_release = f.dgrams.lock().len();
         f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
         f.renew_for(Duration::from_millis(900));
@@ -5210,6 +5249,7 @@ mod tests {
         assert!(!status().ptt);
         let rec = overs.try_recv().unwrap();
         assert_eq!((rec.mode.as_str(), rec.text.as_str()), ("RADE", "M9PSY"), "{rec:?}");
+        crate::radetx::SLOW_US.store(0, Ordering::Relaxed);
     }
 
     fn cw_spec() -> TxSpec {

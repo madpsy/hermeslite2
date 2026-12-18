@@ -252,6 +252,128 @@ impl RadeTx {
     }
 }
 
+/// The encoder on a thread of its own: a modem frame takes the encoder about 12 ms on a Raspberry Pi 4, too long to
+/// hold the transmitter's loop up for (the radio's FIFO ran dry, and the far end lost sync, when it did). The loop
+/// hands it each microphone block and takes the modem audio when it's ready, never waiting: the lead (`tx.rs`)
+/// leaves each frame about 80 ms to be made in. Each over has its own number, so what an earlier one still had in
+/// hand is dropped.
+pub struct Worker {
+    jobs: crossbeam_channel::Sender<Job>,
+    done: crossbeam_channel::Receiver<(u32, Done)>,
+    over: u32,
+    /// Microphone handed over (48 kHz samples) that hasn't come back as modem audio yet: in the queue, in the
+    /// encoder's hands.
+    pub in_flight: usize,
+    /// The front's last reading.
+    pub front: Option<FrontMeters>,
+    /// The end of the over asked for and not yet back.
+    pub finishing: bool,
+}
+
+/// Tests: how long each modem frame takes the encoder at least (µs), a slow computer's.
+#[cfg(test)]
+pub static SLOW_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+enum Job {
+    Start(u32, String),
+    Push(u32, Box<[f32; BLOCK]>, Box<TxParams>, bool),
+    Finish(u32),
+}
+
+/// What comes back.
+pub enum Done {
+    /// Modem audio (48 kHz, at `PEAK`; perhaps none) for one microphone block.
+    Audio(Vec<f32>, FrontMeters),
+    /// The end of the over: the last frame and the end-of-over frame.
+    Finished(Vec<f32>),
+}
+
+impl Worker {
+    /// None if there's no memory for the encoder.
+    pub fn new() -> Option<Worker> {
+        let mut r = RadeTx::new()?;
+        let (jobs, jrx) = crossbeam_channel::unbounded::<Job>();
+        let (dtx, done) = crossbeam_channel::unbounded();
+        std::thread::Builder::new()
+            .name("rade-tx".into())
+            .spawn(move || {
+                let mut over = 0;
+                for j in jrx {
+                    match j {
+                        Job::Start(n, call) => {
+                            over = n;
+                            if let Err(e) = r.start(&call) {
+                                tracing::warn!("RADE: callsign {call:?}: {e}");
+                            }
+                        }
+                        Job::Push(n, mic, p, nr) if n == over => {
+                            let mut out = Vec::new();
+                            let f = r.push(&mic[..], &p, nr, &mut out);
+                            #[cfg(test)]
+                            if !out.is_empty() {
+                                std::thread::sleep(std::time::Duration::from_micros(SLOW_US.load(std::sync::atomic::Ordering::Relaxed)));
+                            }
+                            let _ = dtx.send((n, Done::Audio(out, f)));
+                        }
+                        Job::Finish(n) if n == over => {
+                            let mut out = Vec::new();
+                            r.finish(&mut out);
+                            let _ = dtx.send((n, Done::Finished(out)));
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .ok()?;
+        Some(Worker { jobs, done, over: 0, in_flight: 0, front: None, finishing: false })
+    }
+
+    /// A new over, its callsign.
+    pub fn start(&mut self, call: &str) {
+        self.over = self.over.wrapping_add(1);
+        (self.in_flight, self.front, self.finishing) = (0, None, false);
+        let _ = self.jobs.send(Job::Start(self.over, call.to_string()));
+    }
+
+    /// The over stopped short: nothing more of it comes back.
+    pub fn drop_over(&mut self) {
+        self.over = self.over.wrapping_add(1);
+        (self.in_flight, self.finishing) = (0, false);
+    }
+
+    pub fn push(&mut self, mic: &[f32; BLOCK], p: &TxParams, nr: bool) {
+        self.in_flight += BLOCK;
+        let _ = self.jobs.send(Job::Push(self.over, Box::new(*mic), Box::new(p.clone()), nr));
+    }
+
+    pub fn finish(&mut self) {
+        self.finishing = true;
+        let _ = self.jobs.send(Job::Finish(self.over));
+    }
+
+    /// What's come back for this over, without waiting.
+    pub fn take(&mut self) -> Option<Done> {
+        loop {
+            let (n, d) = self.done.try_recv().ok()?;
+            if n != self.over {
+                continue;
+            }
+            match &d {
+                Done::Audio(a, f) => {
+                    // (a frame back is six blocks' worth: the speech still in the encoder stays counted)
+                    self.in_flight = self.in_flight.saturating_sub(a.len());
+                    self.front = Some(*f);
+                }
+                Done::Finished(_) => {
+                    self.finishing = false;
+                    self.in_flight = 0;
+                }
+            }
+            return Some(d);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
