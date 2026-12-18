@@ -26,7 +26,7 @@ import * as recctl from './recctl';
 import { PropagationDialog, PropagationPanel } from './Propagation';
 import { DxpedDialog, DxpedPanel } from './Dxpeditions';
 import { NetBanner, NetsDialog } from './Nets';
-import { RotatorDialog } from './Rotator';
+import { RotatorHost } from './Rotator';
 import { PaneSource, UbersdrDialog } from './Ubersdr';
 import * as uberctl from './uberctl';
 import { So2rDialog } from './So2r';
@@ -1920,7 +1920,7 @@ export function App() {
         <DxpedDialog />
         <NetsDialog />
         <NetBanner />
-        <RotatorDialog />
+        <RotatorHost />
         <UbersdrDialog />
         <So2rDialog />
         <NotifyDialog />

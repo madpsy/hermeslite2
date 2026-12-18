@@ -10,6 +10,36 @@ export interface Config {
   enabled: boolean;
   host: string;
   port: number;
+  /** The antenna's beamwidth, degrees (10–180). */
+  beam_deg: number;
+  /** Where Park turns it; null: the rotator's own park position. */
+  park_deg: number | null;
+}
+
+/** What the Test button found. */
+export type Probe = { ok: true; model: string; min: number; max: number; azimuth: number | null; elevation: number | null } | { ok: false; error: string };
+
+/** Try a rotctld at an address (saved or not). */
+export async function probe(host: string, port: number): Promise<Probe> {
+  try {
+    const r = await fetch('/api/rotator/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ host, port }) });
+    const j = (await r.json().catch(() => null)) as (Probe & { error?: string }) | null;
+    if (!r.ok) return { ok: false, error: j?.error ?? `HTTP ${r.status}` };
+    return j ?? { ok: false, error: 'no answer' };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
+/** The connection as words: "Connected to host:port", "Retrying in 12 s (attempt 5): why", "Off". */
+export function linkState(s: { enabled: boolean; connected: boolean; address: string; error: string; nextTryMs: number; tries: number } | null | undefined, now = Date.now()): { text: string; kind: 'ok' | 'warn' | 'off' } {
+  if (!s || !s.enabled) return { text: 'Off', kind: 'off' };
+  if (s.connected) return { text: `Connected to ${s.address}`, kind: 'ok' };
+  if (s.nextTryMs > 0) {
+    const secs = Math.max(0, Math.ceil((s.nextTryMs - now) / 1000));
+    return { text: `${secs > 0 ? `Retrying in ${secs} s` : 'Retrying now'} (attempt ${s.tries + 1})${s.error ? `: ${s.error}` : ''}`, kind: 'warn' };
+  }
+  return { text: `Connecting to ${s.address}…`, kind: 'warn' };
 }
 
 /** Whether this page may move it now: signed in, and the server connected to it. */

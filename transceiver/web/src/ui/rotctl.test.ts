@@ -54,3 +54,28 @@ describe('rotator', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('the rotator connection, as words', () => {
+  const st = { enabled: true, connected: false, address: '127.0.0.1:4533', error: '', nextTryMs: 0, tries: 0 };
+  it('off, connected, connecting, and retrying with the next attempt counted down', () => {
+    expect(rot.linkState(null)).toEqual({ text: 'Off', kind: 'off' });
+    expect(rot.linkState({ ...st, enabled: false })).toEqual({ text: 'Off', kind: 'off' });
+    expect(rot.linkState({ ...st, connected: true })).toEqual({ text: 'Connected to 127.0.0.1:4533', kind: 'ok' });
+    expect(rot.linkState(st)).toEqual({ text: 'Connecting to 127.0.0.1:4533…', kind: 'warn' });
+    const r = rot.linkState({ ...st, error: 'refused', nextTryMs: 20_000, tries: 4 }, 8_200);
+    expect(r).toEqual({ text: 'Retrying in 12 s (attempt 5): refused', kind: 'warn' });
+    expect(rot.linkState({ ...st, nextTryMs: 1000, tries: 6 }, 2000).text).toBe('Retrying now (attempt 7)');
+  });
+
+  it('the Test button: what rotctld said, or why not', async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ ok: true, model: 'Dummy', min: 0, max: 360, azimuth: 12.5, elevation: 0 })));
+    vi.stubGlobal('fetch', f);
+    expect(await rot.probe('rot.local', 4533)).toMatchObject({ ok: true, model: 'Dummy', azimuth: 12.5 });
+    expect(JSON.parse((f.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toEqual({ host: 'rot.local', port: 4533 });
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: 'host: must not be empty' }), { status: 400 }));
+    expect(await rot.probe('', 4533)).toEqual({ ok: false, error: 'host: must not be empty' });
+    vi.stubGlobal('fetch', async () => Promise.reject(new Error('offline')));
+    expect(await rot.probe('x', 1)).toEqual({ ok: false, error: 'offline' });
+    vi.unstubAllGlobals();
+  });
+});

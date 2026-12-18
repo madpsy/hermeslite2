@@ -447,6 +447,13 @@ message RotatorState {
   string error = 10;
   // Turning (its heading changed since the last reading).
   bool moving = 11;
+  // The antenna's beamwidth, degrees (the station's setting: the beam drawn on the map, what's in it).
+  double beam_deg = 12;
+  // Where Park turns it (the station's setting); unset: the rotator's own park position.
+  optional double park_deg = 13;
+  // Not connected: when the next attempt is (Unix ms; 0 none: off, or connected), and how many have failed in a row.
+  double next_try_ms = 14;
+  uint32 tries = 15;
 }
 
 // SO2R: two radios, each in a session (a window) of its own, one transmitter. Which radio may transmit (TX focus),

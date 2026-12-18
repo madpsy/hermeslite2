@@ -424,6 +424,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/eibi/refresh", post(eibi::refresh))
         .route("/api/rotator", get(rotator::get).put(rotator::put))
         .route("/api/rotator/move", post(rotator::move_))
+        .route("/api/rotator/test", post(rotator::test))
         .route("/api/so2r", get(so2r::get).put(so2r::put))
         .route("/api/so2r/focus", post(so2r::focus))
         .route("/api/notify/chime.wav", get(notify::chime_wav))

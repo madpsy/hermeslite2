@@ -112,6 +112,7 @@ export const PANELS: PanelDef[] = [
   { id: 'ps', title: 'PureSignal', home: { w: 640, h: 460 }, startHidden: true },
   // (opened when a receiver is switched into RADE)
   { id: 'rade', title: 'RADE', home: { w: 620, h: 460 }, startHidden: true },
+  { id: 'rotator', title: 'Rotator', home: { w: 1000, h: 660 }, startHidden: true },
 ];
 
 export const SIDE_MIN = 240;
