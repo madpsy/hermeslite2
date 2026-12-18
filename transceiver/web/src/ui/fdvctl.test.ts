@@ -118,3 +118,15 @@ describe('FreeDV Reporter in the page', () => {
     expect(fdv()).toEqual([]);
   });
 });
+
+describe('transmittingRade', () => {
+  it('is keyed in RADE only', async () => {
+    const { transmittingRade } = await import('./fdvctl');
+    const st = (keyed: boolean, rade: boolean) => ({ keyed, ptt: false, settings: { rade } }) as never;
+    expect(transmittingRade(st(true, true))).toBe(true);
+    expect(transmittingRade(st(true, false))).toBe(false);
+    expect(transmittingRade(st(false, true))).toBe(false);
+    expect(transmittingRade({ keyed: false, ptt: true, settings: { rade: true } } as never)).toBe(true);
+    expect(transmittingRade(null)).toBe(false);
+  });
+});

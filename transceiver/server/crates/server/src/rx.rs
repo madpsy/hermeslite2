@@ -381,14 +381,14 @@ fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::Adaptive
 }
 
 /// The station FreeDV Reporter knows this session as: reporting when its reporting setting allows FreeDV Reporter
-/// and it has a callsign the service takes and a locator; only looking otherwise. Receive-only until RADE transmits.
+/// and it has a callsign the service takes and a locator; only looking otherwise. Not receive only: RADE transmits.
 fn freedv_ident(app: &App, saved: Option<&str>) -> crate::report::freedv::Ident {
     use crate::report::freedv;
     let (call, locator) = saved.map(|id| crate::sessions::station_of(app, id)).unwrap_or_default();
     let on = saved.is_some_and(|id| freedv::on(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref()));
     let call = call.trim().to_ascii_uppercase();
     let ok = on && freedv::valid_call(&call) && crate::report::psk::valid_locator(&locator);
-    freedv::Ident { station: ok.then_some((call, locator)), version: concat!("HL2Trx ", env!("CARGO_PKG_VERSION")).into(), rx_only: true }
+    freedv::Ident { station: ok.then_some((call, locator)), version: concat!("HL2Trx ", env!("CARGO_PKG_VERSION")).into(), rx_only: false }
 }
 
 /// FreeDV Reporter's list for the pages.

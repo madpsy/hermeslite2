@@ -9,7 +9,8 @@
 import { create } from 'zustand';
 import { create as make } from '@bufbuild/protobuf';
 import { useStore } from '../store';
-import { FreedvHeardSchema, FreedvStateSchema, Mode, type FreedvStation, type FreedvStations } from '../wire/gen/control_pb';
+import { FreedvHeardSchema, FreedvStateSchema, Mode, type FreedvStation, type FreedvStations, type TxStatus } from '../wire/gen/control_pb';
+import { useTxNow } from '../engine/smeter';
 import * as P from '../engine/prefs';
 import * as S from '../engine/spots';
 import * as D from '../engine/dock';
@@ -91,6 +92,12 @@ export function syncSpots(): void {
 
 let last = '';
 
+/** This station transmitting RADE now (keyed, the transmitter in RADE): FreeDV Reporter shows it so, as FreeDV's
+ *  program reports its own overs. */
+export function transmittingRade(tx: TxStatus | null | undefined): boolean {
+  return !!tx && (tx.keyed || tx.ptt) && !!tx.settings?.rade;
+}
+
 /** The page's part now, sent if it changed (and again after a reconnect). */
 export function sync(): void {
   const st = useStore.getState();
@@ -103,7 +110,7 @@ export function sync(): void {
   const panel = D.visible(l, 'rade') || D.inWindow(l, 'rade');
   const f = useFdv.getState();
   const freqHz = rx === null ? 0 : Math.round(xvtrctl.shown(tune.dialOf(rx)));
-  const state = { watch: wanted(panel, rx !== null, st.spotCfg.freedv), shown: rx !== null && f.showUs, freqHz: BigInt(Math.max(0, freqHz)), transmitting: false, message: f.message };
+  const state = { watch: wanted(panel, rx !== null, st.spotCfg.freedv), shown: rx !== null && f.showUs, freqHz: BigInt(Math.max(0, freqHz)), transmitting: transmittingRade(useTxNow.getState().st), message: f.message };
   const key = JSON.stringify({ ...state, freqHz: freqHz });
   if (key === last) return;
   // (done with it: the list forgotten too)
@@ -128,6 +135,8 @@ export function start(): void {
   });
   useFdv.subscribe((s, p) => s.list !== p.list && syncSpots());
   useDock.subscribe((s, p) => s.layout !== p.layout && sync());
+  // (keyed and released: the status comes many times a second, `sync` sends only a change)
+  useTxNow.subscribe((s, p) => transmittingRade(s.st) !== transmittingRade(p.st) && sync());
   R.onCall((_rx, call, snr) => {
     if (last) useStore.getState().send({ case: 'freedvHeard', value: make(FreedvHeardSchema, { callsign: call, snr }) });
   });

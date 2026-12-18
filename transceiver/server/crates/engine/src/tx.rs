@@ -43,6 +43,8 @@ const RADE_LEAD: Duration = Duration::from_millis(160);
 const RADE_AHEAD: usize = ((JITTER.as_millis() + RADE_LEAD.as_millis() + 40) * 48) as usize + BLOCK - 360;
 /// RADE's modem audio into the chain: peak 1 at −6 dB, the data encoders' level (`DataReq::audio`).
 const RADE_AMP: f32 = 0.5;
+/// RADE: how much I/Q the chain keeps ready ahead of what's sent (the modem audio waits as audio until then).
+const RADE_READY: usize = 3 * BLOCK;
 /// After RADE's end-of-over frame, this much silence before the burst ends (FreeDV's receivers see the frame whole).
 const RADE_TAIL: usize = BLOCK;
 /// A tune that bypasses the amplifier waits this long for it to leave operate (and what follows a Pre-PTT tune, for
@@ -2556,12 +2558,18 @@ impl State {
             }
         }
         let front = r.front;
+        // (through the chain a block at a time as the radio takes it, 60 ms ready ahead: a frame's six blocks in one
+        // turn held the loop up ~12 ms on a Raspberry Pi 4; while rehearsing, as it comes)
+        let over = matches!(self.phase, Phase::Over(_)) && !self.rehearsing();
         let mut block = [0f32; BLOCK];
-        while self.modem.len() >= BLOCK {
+        while self.modem.len() >= BLOCK && (!over || self.iq.len() < RADE_READY) {
             for (b, v) in block.iter_mut().zip(self.modem.drain(..BLOCK)) {
                 *b = v;
             }
             self.chain_block(&block, front.as_ref());
+            if over {
+                break;
+            }
         }
         if let Some(a) = end {
             self.rade_end(a);
@@ -2650,12 +2658,20 @@ impl State {
         if o.ending || o.cw.is_some() {
             return;
         }
+        // (RADE: the test signal is speech to its encoder, so it has the microphone's lead, and what's with the
+        // encoder counts: its modem audio comes back later, on its own thread)
+        let rade = self.spec.rade && !self.spec.cw;
         if o.t0.is_none() {
-            o.t0 = Some(now + JITTER);
+            o.t0 = Some(now + JITTER + if rade { RADE_LEAD } else { Duration::ZERO });
         }
-        while self.iq.len() + self.mic.len() < 4_800 {
+        let ahead = if rade { 4_800 + (RADE_LEAD.as_millis() as usize) * 48 } else { 4_800 };
+        let held = |s: &Self| s.iq.len() + s.mic.len() + s.modem.len() + s.rade.as_ref().map_or(0, |r| r.in_flight);
+        while held(self) < ahead {
             self.tone_block();
             self.run_chain();
+            if rade && self.rade.is_none() {
+                break;
+            }
         }
     }
 
@@ -5249,6 +5265,42 @@ mod tests {
         assert!(!status().ptt);
         let rec = overs.try_recv().unwrap();
         assert_eq!((rec.mode.as_str(), rec.text.as_str()), ("RADE", "M9PSY"), "{rec:?}");
+        crate::radetx::SLOW_US.store(0, Ordering::Relaxed);
+    }
+
+    /// RADE's test signal (the two-tone, speech to the encoder) with the encoder as slow as a Raspberry Pi 4's: it
+    /// keys with the microphone's lead, the first datagram not before the first frame is in hand, then never a
+    /// pause, never more than a datagram's worth late; released, the end of the over. Again at once (as a second
+    /// press), the same.
+    #[test]
+    fn a_rade_test_signal_over() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        crate::radetx::SLOW_US.store(15_000, Ordering::Relaxed);
+        let test = TestSignal { f1: 1_000.0, f2: Some(1_190.0), level_db: -18.0, processed: false };
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { rade: true, call: "M9PSY".into(), test: Some(test), params: TxParams::data(dsp::tx::TxMode::DigL), ..TxSpec::default() })).unwrap();
+        for round in 0..2 {
+            let before = f.dgrams.lock().len();
+            let t0 = Instant::now();
+            f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+            f.renew_for(Duration::from_millis(1_500));
+            f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+            f.renew_for(Duration::from_millis(800));
+            let g = f.dgrams.lock();
+            let over: Vec<&Dgram> = g[before..].iter().collect();
+            assert!(!over.is_empty(), "round {round}: nothing sent: {:?}", f.tx.status.lock().reason);
+            let first = over[0].at.duration_since(t0);
+            assert!(first >= Duration::from_millis(150), "round {round}: first datagram {first:?} after the key");
+            assert!(over.windows(2).all(|w| w[1].index == w[0].index + 360), "round {round}: contiguous");
+            let lates = over.windows(2).filter(|w| w[1].at.duration_since(w[0].at) > Duration::from_millis(40)).count();
+            assert_eq!(lates, 0, "round {round}: a pause");
+            let last = over.last().unwrap();
+            assert!(last.flags & proto::hlt1::LAST != 0 && last.flags & proto::hlt1::ABORT == 0, "round {round}: ended as asked");
+            drop(g);
+            assert_eq!(f.tx.status.lock().reason.as_deref(), Some("PTT released"), "round {round}");
+            assert_eq!(f.tx.status.lock().starved, 0, "round {round}: starved");
+        }
         crate::radetx::SLOW_US.store(0, Ordering::Relaxed);
     }
 
