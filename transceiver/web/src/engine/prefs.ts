@@ -220,6 +220,8 @@ export const PREFS = {
   radeBwe: p('hl2trx.rade.bwe', true, bool, false),
   /** This station on FreeDV Reporter's list as on air while a receiver is in RADE (FreeDV's "hide" unticked). */
   radeShowUs: p('hl2trx.rade.showUs', true, bool, false),
+  /** A receiver's squelch (SQL) when it goes into RADE: silence until the decoder finds a signal (as last left in RADE). */
+  radeSql: p('hl2trx.rade.sql', true, bool, false),
   /** The RADE panel's on-air list: only stations in RADE, only those the radio reaches. */
   radeOnly: p('hl2trx.rade.onlyRade', true, bool, false),
   radeReach: p('hl2trx.rade.reachable', true, bool, false),

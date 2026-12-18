@@ -89,6 +89,7 @@ import * as raderuns from '../engine/rade/runs';
 import { SpeechUpload } from '../engine/rade/upload';
 import * as fdvctl from './fdvctl';
 import * as radeside from '../engine/rade/sideband';
+import * as radesql from '../engine/rade/sql';
 import * as sttwin from './sttwin';
 import { TranscribeWindow } from './TranscribeWindow';
 import { TranscriptsDialog } from './Transcripts';
@@ -621,6 +622,11 @@ useStore.subscribe((s, p) => {
     .filter(([, r]) => r.params?.mode === Mode.RADE)
     .map(([id]) => Number(id));
   raderuns.sync(rade, (rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
+  // (SQL switched on a receiver in RADE, here or by another page: next time it goes into RADE, the same)
+  for (const id of rade) {
+    const c = radesql.chosen(s.receivers[id]?.params, p.receivers[id]?.params);
+    if (c !== undefined) P.put('radeSql', c);
+  }
   if (rade.some((id) => p.receivers[id] && p.receivers[id].params?.mode !== Mode.RADE) && !windows.focus('p-rade')) dockEdit((l) => D.show(l, 'rade', true));
   // (one on the wrong sideband for its dial, as one restored or made elsewhere may be: its passband sent, which the
   // socket puts on its side; once for each passband)
@@ -1508,7 +1514,11 @@ export function App() {
       },
     });
     // (a receiver in RADE on FreeDV's sideband for its dial, whatever built the change)
-    sock.rewrite = (m) => radeside.sided(m, (rx) => useStore.getState().receivers[rx]?.params, (hz) => xvtrctl.shown(hz));
+    // (and its squelch on going into RADE, back as it was on leaving)
+    sock.rewrite = (m) => {
+      const cur = (rx: number) => useStore.getState().receivers[rx]?.params;
+      return radeside.sided(radesql.withSql(m, cur, P.get('radeSql')), cur, (hz) => xvtrctl.shown(hz));
+    };
     // (decoded cycles to the server, for PSK Reporter and WSPRnet)
     reporting.attach((c) =>
       sock.open
