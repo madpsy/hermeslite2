@@ -767,8 +767,9 @@ function TransmitPanelInner() {
           setNamed(null);
         }
       }
-      // (RADE's first time: Input NR on, as FreeDV cleans the speech before its encoder)
-      if (fam === 'rade' && !own) s.audio = { ...(s.audio ?? {}), inputNrOn: true } as TxAudio;
+      // (RADE's first time: Input NR on, as FreeDV cleans the speech before its encoder, and the leveller, as the
+      // encoder sends the voice's loudness: the far end hears the level that goes in)
+      if (fam === 'rade' && !own) s.audio = { ...(s.audio ?? {}), inputNrOn: true, levellerOn: true } as TxAudio;
       lastFam.current = fam;
     }
     // Drive and level per band: another band (or a new connection), its own if it has them.
@@ -2610,12 +2611,12 @@ function TransmitPanelInner() {
               <Toggle on={audio.levellerOn ?? false} label="Leveller" onChange={(v) => sendAudio({ levellerOn: v })} />
             </legend>
             <GainMeter
-              db={stageDb(audio.levellerOn, st?.levellerDb)}
+              db={(chainRuns || (fam === 'rade' && chainAny)) && audio.levellerOn ? (st?.levellerDb ?? 0) : null}
               lo={-10}
               hi={20}
               step={10}
               limit={audio.levellerMaxGainDb ?? 10}
-              idle={stageIdle(audio.levellerOn)}
+              idle={stageIdle(audio.levellerOn, true)}
               label="Leveller gain"
               title="The leveller’s gain over the last 8 seconds: up (green) on a quiet voice, down (amber) on a loud one. At the Max gain (dashed) all the time: raise the mic gain. Decay is how quickly it comes up after something loud"
             />

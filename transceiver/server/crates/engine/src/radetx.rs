@@ -25,6 +25,8 @@ pub const HI_HZ: f32 = 2_400.0;
 /// data encoder's audio does (peak 1 at 0 dB is full drive: `DataReq::audio`). `rade_tx`'s clipper holds the
 /// modem's envelope at 1 at 8 kHz (RMS 0.92: 0.7 dB PAPR), but between those samples the clipped signal peaks up to
 /// ~1.2 once filtered back to 48 kHz (measured: `the_envelope_peaks_at_one`), which this takes off.
+/// How far under the voice chain's target RADE's leveller brings the speech, dB.
+pub const LEV_HEADROOM_DB: f32 = 3.0;
 pub const PEAK: f32 = 0.84;
 
 /// The 48 → 16 kHz filter: taps, and its cutoff (the encoder's speech is 16 kHz).
@@ -51,8 +53,10 @@ pub struct FrontMeters {
     /// The microphone's peak after the mic gain, dBFS.
     pub mic_dbfs: f32,
     pub nr: InputNrMeter,
-    /// The speech's peak after the EQ (what the encoder hears), dBFS.
+    /// The speech's peak after the EQ, dBFS.
     pub eq_dbfs: f32,
+    /// The leveller's gain, dB (its most in the block; 0 off).
+    pub lev_db: f32,
 }
 
 pub struct RadeTx {
@@ -62,6 +66,7 @@ pub struct RadeTx {
     /// The EQ and the voice match's correction, and the settings they were made from.
     eq: Vec<Biquad>,
     eq_from: Option<(bool, bool, Vec<EqBand>, Vec<f32>)>,
+    lev: dsp::tx::LevelStage,
     audio: Vec<f32>,
     /// The 48 → 16 kHz filter, the samples it still needs, and where the next output falls (0..3).
     down: Vec<f32>,
@@ -123,6 +128,7 @@ impl RadeTx {
             inr: InputNr::new(),
             eq: Vec::new(),
             eq_from: None,
+            lev: dsp::tx::LevelStage::new(),
             audio: vec![0.0; BLOCK],
             down: lowpass(DOWN_TAPS, DOWN_CUT_HZ, 48_000.0),
             down_hist: vec![0.0; DOWN_TAPS - 1],
@@ -141,6 +147,7 @@ impl RadeTx {
         self.tx.discard();
         self.down_hist.fill(0.0);
         self.down_phase = 0;
+        self.lev = dsp::tx::LevelStage::new();
         self.up_hist = [Complex32::default(); UP_PER_PHASE];
         Ok(())
     }
@@ -174,6 +181,15 @@ impl RadeTx {
             }
         }
         let eq_peak = self.audio.iter().fold(0f32, |m, v| m.max(v.abs()));
+        // The leveller: the encoder codes the speech's loudness, so the far end hears the level that goes in; the
+        // voice chain's leveller brings it up as it does SSB's, its target LEV_HEADROOM_DB lower (the decoder's
+        // speech peaks higher than what went in: at the voice chain's target it clipped now and then).
+        let lk = dsp::tx::LevelCoefs::of(&dsp::tx::Leveller { target_dbfs: p.leveller.target_dbfs - LEV_HEADROOM_DB, ..p.leveller });
+        let mut lev_db = 0f32;
+        for a in self.audio.iter_mut() {
+            *a = self.lev.run(*a, &lk);
+            lev_db = lev_db.max(if p.leveller.on { 20.0 * self.lev.gain.log10() } else { 0.0 });
+        }
         // 48 → 16 kHz.
         self.speech.clear();
         self.down_hist.extend_from_slice(&self.audio);
@@ -190,7 +206,7 @@ impl RadeTx {
         self.iq.clear();
         self.tx.push(&self.speech, &mut self.iq);
         self.modem(out);
-        FrontMeters { mic_dbfs: 20.0 * peak.max(1e-6).log10(), nr: m, eq_dbfs: 20.0 * eq_peak.max(1e-6).log10() }
+        FrontMeters { mic_dbfs: 20.0 * peak.max(1e-6).log10(), nr: m, eq_dbfs: 20.0 * eq_peak.max(1e-6).log10(), lev_db }
     }
 
     /// The EQ as the settings have it (the voice match's correction first, as in the voice chain): retuned in place
@@ -531,6 +547,19 @@ mod tests {
         p.eq_on = false;
         let flat = level(&mut r, &p);
         assert!((20.0 * (boosted / flat).log10() - 12.0).abs() < 1.0, "{boosted} {flat}");
+        // (the leveller: quiet speech brought up to its target less the headroom, the gain metered; off, as it came)
+        assert!(!p.leveller.on);
+        p.leveller = dsp::tx::Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 500.0, freeze_dbfs: -50.0 };
+        let mut out = Vec::new();
+        let mut f = r.push(&tone, &p, false, &mut out);
+        for _ in 0..40 {
+            f = r.push(&tone, &p, false, &mut out);
+        }
+        let peak = 20.0 * r.audio.iter().fold(0f32, |m, v| m.max(v.abs())).log10();
+        assert!((peak + 9.0).abs() < 0.5 && (f.lev_db - 11.0).abs() < 0.5, "{peak} {}", f.lev_db);
+        p.leveller.on = false;
+        let f = r.push(&tone, &p, false, &mut out);
+        assert_eq!(f.lev_db, 0.0);
     }
 
     /// What goes on the air, for the page's decoder to read back (`HL2_RADE_OUT=file`: 8 kHz f32, the chain's I/Q
@@ -540,9 +569,25 @@ mod tests {
         let Ok(path) = std::env::var("HL2_RADE_OUT") else { return };
         let mut r = RadeTx::new().unwrap();
         r.start("M9PSY").unwrap();
-        let p = TxParams::data(dsp::tx::TxMode::DigU);
+        let mut p = TxParams::data(dsp::tx::TxMode::DigU);
+        // (`HL2_RADE_IN=file`: the microphone from a file, 48 kHz f32, in place of the made-up voice;
+        // `HL2_RADE_GAIN_DB`: the mic gain; `HL2_RADE_LEV`: the leveller on, as the voice chain has it)
+        let mic = match std::env::var("HL2_RADE_IN") {
+            Ok(f) => {
+                let b = std::fs::read(f).unwrap();
+                let mut v: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                v.resize(v.len().div_ceil(BLOCK) * BLOCK, 0.0);
+                v
+            }
+            Err(_) => voice(BLOCK * 500),
+        };
+        p.mic_gain_db = std::env::var("HL2_RADE_GAIN_DB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        if std::env::var("HL2_RADE_LEV").is_ok() {
+            p.leveller = TxParams::full(dsp::tx::TxMode::DigU).leveller;
+            p.leveller.on = true;
+        }
         let mut audio = vec![0f32; 48_000 / 2];
-        for b in voice(BLOCK * 500).chunks(BLOCK) {
+        for b in mic.chunks(BLOCK) {
             r.push(b, &p, false, &mut audio);
         }
         r.finish(&mut audio);

@@ -733,6 +733,64 @@ impl TxMeters {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+/// The leveller's constants, from its settings.
+pub struct LevelCoefs {
+    on: bool,
+    att: f32,
+    dec: f32,
+    target: f32,
+    max: f32,
+    freeze: f32,
+}
+
+impl LevelCoefs {
+    pub fn of(lv: &Leveller) -> LevelCoefs {
+        LevelCoefs {
+            on: lv.on,
+            att: coef(0.001),
+            dec: coef(lv.decay_ms.max(10.0) / 1000.0),
+            target: undb(lv.target_dbfs),
+            max: undb(lv.max_gain_db.clamp(0.0, 20.0)),
+            freeze: undb(lv.freeze_dbfs),
+        }
+    }
+}
+
+/// The leveller (48 kHz): a look-ahead envelope, gain = target / envelope, held below the freeze level; off, only
+/// the look-ahead's delay. The voice chain's, and RADE's before its encoder.
+pub struct LevelStage {
+    delay: VecDeque<f32>,
+    env: f32,
+    /// The gain now (1 to the most allowed).
+    pub gain: f32,
+}
+
+impl Default for LevelStage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LevelStage {
+    pub fn new() -> LevelStage {
+        LevelStage { delay: VecDeque::from(vec![0.0; LEV_LOOK]), env: 0.0, gain: 1.0 }
+    }
+
+    pub fn run(&mut self, x: f32, k: &LevelCoefs) -> f32 {
+        self.delay.push_back(x);
+        let y = self.delay.pop_front().unwrap_or(0.0);
+        if !k.on {
+            return y;
+        }
+        let a = x.abs();
+        self.env += if a > self.env { k.att } else { k.dec } * (a - self.env);
+        if self.env > k.freeze {
+            self.gain = (k.target / self.env.max(1e-6)).min(k.max);
+        }
+        y * self.gain
+    }
+}
+
 // The chain
 
 struct Dyn {
@@ -743,10 +801,7 @@ struct Dyn {
     exp_open: bool,
     exp_hold: f32,
     exp_gain_db: f32,
-    // leveller
-    lev_delay: VecDeque<f32>,
-    lev_env: f32,
-    lev_gain: f32,
+    lev: LevelStage,
     // compressor: a sliding maximum of the (levelled) input over the look-ahead (monotonic deque of (index, |x|))
     comp_env_db: f32,
     comp_max: VecDeque<(u64, f32)>,
@@ -899,9 +954,7 @@ impl TxChain {
                 exp_open: false,
                 exp_hold: 0.0,
                 exp_gain_db: 0.0,
-                lev_delay: VecDeque::from(vec![0.0; LEV_LOOK]),
-                lev_env: 0.0,
-                lev_gain: 1.0,
+                lev: LevelStage::new(),
                 comp_env_db: -120.0,
                 comp_max: VecDeque::new(),
                 comp_n: 0,
@@ -1300,11 +1353,7 @@ impl TxChain {
         let (ex, lv, cp) = (p.expander, p.leveller, p.compressor);
         let (ea, er) = (coef(ex.attack_ms / 1000.0), coef(ex.release_ms / 1000.0));
         let hold = ex.hold_ms / 1000.0;
-        let lev_att = coef(0.001);
-        let lev_dec = coef(lv.decay_ms.max(10.0) / 1000.0);
-        let lev_target = undb(lv.target_dbfs);
-        let lev_max = undb(lv.max_gain_db.clamp(0.0, 20.0));
-        let lev_freeze = undb(lv.freeze_dbfs);
+        let lk = LevelCoefs::of(&lv);
         // The attack completes within the look-ahead (a time constant of a fifth of it at most): a peak meets the gain already down,
         // so no onset overshoots into the clipper.
         let look_ms = LEV_LOOK as f32 / RATE * 1000.0;
@@ -1351,23 +1400,14 @@ impl TxChain {
             }
             // Leveller: look-ahead envelope, gain = target / envelope, held below the freeze level.
             let ahead = x; // (the sample entering the look-ahead: the compressor's detector sees it now)
+            x = d.lev.run(x, &lk);
             if lv.on {
-                let a = x.abs();
-                d.lev_env += if a > d.lev_env { lev_att } else { lev_dec } * (a - d.lev_env);
-                if d.lev_env > lev_freeze {
-                    d.lev_gain = (lev_target / d.lev_env.max(1e-6)).min(lev_max);
-                }
-                d.lev_delay.push_back(x);
-                x = d.lev_delay.pop_front().unwrap_or(0.0) * d.lev_gain;
-                lev_g = lev_g.max(db(d.lev_gain));
-            } else {
-                d.lev_delay.push_back(x);
-                x = d.lev_delay.pop_front().unwrap_or(0.0);
+                lev_g = lev_g.max(db(d.lev.gain));
             }
             // Compressor: the look-ahead peak (sliding maximum, levelled) in dB, the soft-knee curve, auto make-up;
             // the gain applies to the delayed sample.
             if cp.on {
-                let a_now = (ahead * if lv.on { d.lev_gain } else { 1.0 }).abs();
+                let a_now = (ahead * if lv.on { d.lev.gain } else { 1.0 }).abs();
                 let n = d.comp_n;
                 d.comp_n += 1;
                 while d.comp_max.back().is_some_and(|&(_, v)| v <= a_now) {

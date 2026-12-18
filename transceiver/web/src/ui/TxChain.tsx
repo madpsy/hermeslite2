@@ -80,7 +80,7 @@ export function barOf(d: StageDef, v: number): { pos: number; text: string } {
 }
 
 /** The stages that work in RADE: its encoder's front, and the chain's last two. */
-export const RADE_LIVE = ['mic', 'nr', 'eq', 'alc', 'out'];
+export const RADE_LIVE = ['mic', 'nr', 'eq', 'leveller', 'alc', 'out'];
 
 export function ChainStrip({
   st,
@@ -108,7 +108,7 @@ export function ChainStrip({
       <div className="txchain-head">
         <span className="st-l">Signal chain</span>
         <span className="txchain-note">
-          {running ? (rade ? 'RADE: the mic, Input NR and EQ go to its encoder, the voice stages are bypassed' : data ? 'Data mode: the voice stages are bypassed' : 'Live') : 'Transmit or rehearse to see each stage work'}
+          {running ? (rade ? 'RADE: the mic, Input NR, EQ and leveller go to its encoder, the other voice stages are bypassed' : data ? 'Data mode: the voice stages are bypassed' : 'Live') : 'Transmit or rehearse to see each stage work'}
         </span>
         <button
           className={`btn ${rehearse.on ? 'on' : ''}`}

@@ -2515,7 +2515,7 @@ impl State {
         let mut m = self.chain.process(block, &mut out);
         // (RADE: the microphone's meters are its front's, before the encoder)
         if let Some(f) = front {
-            (m.mic_dbfs, m.nr_db, m.nr_voice, m.eq_dbfs) = (f.mic_dbfs, f.nr.reduction_db, f.nr.voice, f.eq_dbfs);
+            (m.mic_dbfs, m.nr_db, m.nr_voice, m.eq_dbfs, m.leveller_db) = (f.mic_dbfs, f.nr.reduction_db, f.nr.voice, f.eq_dbfs, f.lev_db);
         }
         if let Some(t) = self.keyed_at {
             self.log.chain(t.elapsed().as_millis() as u64, &m);
