@@ -21,7 +21,13 @@ use crate::access::{self, Level};
 
 const SETTING: &str = "rotator";
 pub const DEFAULT_PORT: u16 = 4533;
-const POLL: Duration = Duration::from_secs(1);
+/// The heading is read about once a second: each wait drawn afresh from this range, so that another client of the
+/// same rotctld polling each second never stays in step with us (rotctld serves each client on its own thread with no
+/// lock on the rotator's serial line, and two questions at once garble both answers: RPRT -8).
+const POLL_MS: (u64, u64) = (850, 1150);
+/// A question refused or answered with nothing usable is asked once more after a wait drawn from this range (out of
+/// step with the other client by then); only a second failure is shown.
+const AGAIN_MS: (u64, u64) = (100, 400);
 const ANSWER: Duration = Duration::from_secs(3);
 /// The wait after a failed attempt: doubling from the first to the most, never giving up (back to the first once
 /// it connects).
@@ -123,6 +129,30 @@ pub fn target(bearing: f64, min: f64, max: f64, now: Option<f64>) -> f64 {
     let from = now.unwrap_or(b);
     c.sort_by(|x, y| (x - from).abs().total_cmp(&(y - from).abs()));
     c[0]
+}
+
+/// A random wait in [lo, hi] ms (the middle if there are no random numbers).
+fn jitter((lo, hi): (u64, u64)) -> Duration {
+    let mut b = [0u8; 4];
+    let x = match getrandom::fill(&mut b) {
+        Ok(()) => u32::from_le_bytes(b) as u64 % (hi - lo + 1),
+        Err(_) => (hi - lo) / 2,
+    };
+    Duration::from_millis(lo + x)
+}
+
+/// `ask`, and if the answer isn't `good`, once more after a random wait (AGAIN_MS). Every command it's used for is
+/// harmless to repeat (read the heading, turn to a heading, stop, park).
+async fn ask_twice<S>(r: &mut BufReader<S>, line: &str, good: impl Fn(&[String], bool) -> bool) -> Result<(Vec<String>, bool), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (l, ok) = ask(r, line).await?;
+    if good(&l, ok) {
+        return Ok((l, ok));
+    }
+    tokio::time::sleep(jitter(AGAIN_MS)).await;
+    ask(r, line).await
 }
 
 /// The rotator's answer to a command: its lines up to "RPRT n", and whether n was 0.
@@ -274,14 +304,14 @@ impl Rotator {
             _ => (0.0, 360.0),
         };
         let mut st = pb::RotatorState { enabled: true, connected: true, address: format!("{}:{}", c.host, c.port), min_az: min, max_az: max, beam_deg: c.beam_deg, park_deg: c.park_deg, ..Default::default() };
-        let mut tick = tokio::time::interval(POLL);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut next = tokio::time::Instant::now();
         loop {
             tokio::select! {
-                _ = tick.tick() => {
+                _ = tokio::time::sleep_until(next) => {
                     // (the beamwidth and park heading as they are now: they change without a reconnection)
                     (st.beam_deg, st.park_deg) = { let c = self.config(); (c.beam_deg, c.park_deg) };
-                    let (l, ok) = ask(&mut r, "+p").await?;
+                    let (l, ok) = ask_twice(&mut r, "+p", |l, ok| ok && parse_pos(l).is_some()).await?;
+                    next = tokio::time::Instant::now() + jitter(POLL_MS);
                     match parse_pos(&l).filter(|_| ok) {
                         Some((az, el)) => {
                             st.moving = st.has_position && (az - st.azimuth).abs() > 0.5;
@@ -316,7 +346,7 @@ impl Rotator {
                                 None => ("+K".to_string(), None),
                             },
                         };
-                        let (_, ok) = ask(&mut r, &line).await?;
+                        let (_, ok) = ask_twice(&mut r, &line, |_, ok| ok).await?;
                         st.target_az = t;
                         st.error = if ok { String::new() } else { format!("the rotator refused {}", &line[1..]) };
                         self.state.send_replace(st.clone());
@@ -411,7 +441,7 @@ pub async fn probe(host: &str, port: u16) -> serde_json::Value {
         Err(e) => return serde_json::json!({ "ok": false, "error": format!("connected to {host}:{port}, but {e}: is it rotctld?") }),
     };
     let ((min, max), model) = if ok { (parse_caps(&caps), parse_model(&caps)) } else { ((0.0, 360.0), String::new()) };
-    let pos = match ask(&mut r, "+p").await {
+    let pos = match ask_twice(&mut r, "+p", |l, ok| ok && parse_pos(l).is_some()).await {
         Ok((l, true)) => parse_pos(&l),
         _ => None,
     };
@@ -471,10 +501,15 @@ mod tests {
     }
 
     /// A rotctld stand-in: answers dump_caps, p, P, S and K as the real one does (extended answers), records what it
-    /// was sent; RPRT -1 for anything else.
+    /// was sent; RPRT -1 for anything else. `flaky`: p, P, S and K each refused (RPRT -8, as rotctld says when another
+    /// client's question garbled the answer) the first time they're asked after an answer.
     async fn fake<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(sock: S, log: Arc<Mutex<Vec<String>>>) {
+        fake_with(sock, log, false).await
+    }
+    async fn fake_with<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(sock: S, log: Arc<Mutex<Vec<String>>>, flaky: bool) {
         let mut r = BufReader::new(sock);
         let mut az = 10.0f64;
+        let mut garble = true;
         loop {
             let mut line = String::new();
             if r.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -482,7 +517,13 @@ mod tests {
             }
             let line = line.trim().to_string();
             log.lock().push(line.clone());
-            let out = if line == "+\\dump_caps" {
+            let out = if flaky && line != "+\\dump_caps" && {
+                let g = garble;
+                garble = !g;
+                g
+            } {
+                "RPRT -8\n".to_string()
+            } else if line == "+\\dump_caps" {
                 "dump_caps:\nModel name:\tDummy\nMin Azimuth:\t-180.00\nMax Azimuth:\t180.00\nRPRT 0\n".to_string()
             } else if line == "+p" {
                 format!("get_pos:\nAzimuth: {az:.6}\nElevation: 0.000000\nRPRT 0\n")
@@ -555,6 +596,55 @@ mod tests {
         assert_eq!(sent[0], "+\\dump_caps");
         assert!(sent.contains(&"+P -90.0 0.0".to_string()) && sent.contains(&"+S".to_string()) && sent.contains(&"+K".to_string()));
         assert!(sent.contains(&"+P -160.0 0.0".to_string()), "{sent:?}");
+    }
+
+    /// Another client's questions garbling the first answer to each of ours (RPRT -8): each asked once more, a random
+    /// 100–400 ms later, and nothing shown; the heading read about each second, never in step.
+    #[tokio::test]
+    async fn a_garbled_answer_is_asked_again() {
+        let db = Arc::new(station::Db::memory());
+        let (state, mut seen) = watch::channel(pb::RotatorState::default());
+        let (cmd, mut rx) = mpsc::unbounded_channel();
+        let rot = Arc::new(Rotator { db, cfg: Mutex::new(Config { enabled: true, ..Default::default() }), state, cmd: cmd.clone() });
+        let (a, b) = tokio::io::duplex(4096);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn(fake_with(b, log.clone(), true));
+        let c = rot.config();
+        let r2 = rot.clone();
+        let s = tokio::spawn(async move { r2.session(&c, BufReader::new(a), &mut rx).await });
+        let t0 = std::time::Instant::now();
+        seen.changed().await.unwrap();
+        let st = seen.borrow_and_update().clone();
+        assert!(st.has_position && st.error.is_empty(), "{st:?}");
+        let first = t0.elapsed();
+        assert!(first >= Duration::from_millis(100) && first < Duration::from_millis(600), "{first:?}");
+        cmd.send(Some(Cmd::Point(270.0))).unwrap();
+        loop {
+            seen.changed().await.unwrap();
+            let st = seen.borrow_and_update().clone();
+            assert!(st.error.is_empty(), "{st:?}");
+            if st.target_az.is_some() {
+                break;
+            }
+        }
+        // two more readings: never an error, each pair of asks 850-1150 ms after the last
+        let polls = || log.lock().iter().filter(|l| *l == "+p").count();
+        let n = polls();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while polls() < n + 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(seen.borrow().error.is_empty() && seen.borrow().azimuth == -90.0, "{:?}", *seen.borrow());
+        cmd.send(None).unwrap();
+        assert_eq!(s.await.unwrap(), Ok(()));
+        let sent = log.lock().clone();
+        assert_eq!(sent.iter().filter(|l| *l == "+P -90.0 0.0").count(), 2, "{sent:?}");
+        let w: Vec<u64> = (0..200).map(|_| jitter(AGAIN_MS).as_millis() as u64).collect();
+        assert!(w.iter().all(|&x| (100..=400).contains(&x)) && w.iter().any(|&x| x < 200) && w.iter().any(|&x| x > 300));
+        assert!((0..200).map(|_| jitter(POLL_MS).as_millis() as u64).all(|x| (850..=1150).contains(&x)));
     }
 
     #[test]
