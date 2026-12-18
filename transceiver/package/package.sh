@@ -40,6 +40,8 @@ macos() {
     docs "$d"
     (cd "$out" && rm -f "$(basename "$d").zip" && zip -qr "$(basename "$d").zip" "$(basename "$d")")
     lipo -info "$d/hl2trx"
+    # (the build left behind: tens of GB in time, and it rebuilds in minutes)
+    rm -rf "$top/server/target/aarch64-apple-darwin" "$top/server/target/x86_64-apple-darwin"
 }
 
 docker_builds() { # $@: linux, windows; runs where Docker is (this machine or $host)
@@ -79,7 +81,7 @@ docker_builds() { # $@: linux, windows; runs where Docker is (this machine or $h
     sh "$here/package.sh" --in-docker $targets
 }
 
-in_docker() { # on the Linux host: build the image, then each target in it (caches in package/.cache)
+in_docker() { # on the Linux host: build the image, then each target in it (crates downloaded kept in package/.cache)
     docker build -q -t hl2trx-package "$here" >/dev/null
     # (earlier versions' packages go: they are in the releases, and they'd only pile up here)
     find "$out" -maxdepth 1 -name 'hl2trx-*' ! -name "hl2trx-$version-*" -exec rm -rf {} +
@@ -106,6 +108,8 @@ in_docker() { # on the Linux host: build the image, then each target in it (cach
         fi
         file "$d/$exe" 2>/dev/null || true
     done
+    # (the build left behind, not the crates downloaded: tens of GB in time, and it rebuilds in minutes)
+    rm -rf "$here/.cache/target"
 }
 
 if [ "${1:-}" = --in-docker ]; then
