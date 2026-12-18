@@ -29,6 +29,7 @@ import * as LF from '../engine/logfields';
 import * as cty from '../engine/cty';
 import { placePasses } from '../engine/ftfilter';
 import * as reporting from '../engine/reporting';
+import { modeItems, modePasses } from '../engine/rade/modes';
 import type { FreedvStation } from '../wire/gen/control_pb';
 
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -170,6 +171,7 @@ function OnAir() {
   const [reach, setReach] = useState(P.get('radeReach'));
   const [place, setPlace] = useState(P.get('radePlace'));
   const [bands, setBands] = useState(P.get('radeBands'));
+  const [modes, setModes] = useState(P.get('radeModes'));
   const [search, setSearch] = useState('');
   const q = search.trim().toUpperCase();
   const ctyIn = useCtyIn();
@@ -181,6 +183,7 @@ function OnAir() {
     .filter((s) => !reach || covered(Number(s.freqHz)))
     .filter((s) => placePasses(place, ctyIn ? cty.lookup(s.callsign) : null))
     .filter((s) => bands.length === 0 || bands.includes(LF.bandOf(Number(s.freqHz))))
+    .filter((s) => modePasses(modes, s.mode))
     .filter((s) => !q || matches(s, q))
     .sort((a, b) => Number(b.transmitting) - Number(a.transmitting) || Number(a.freqHz) - Number(b.freqHz) || a.callsign.localeCompare(b.callsign));
   const state = !list
@@ -213,6 +216,19 @@ function OnAir() {
             P.put('radeBands', b);
           }}
           empty="No station has a frequency yet"
+        />
+        <MultiPick
+          label="Mode"
+          title="Only the stations whose last transmission was in these modes (RADEV1, RADEV2), as their program reports them to FreeDV Reporter; none chosen: any (a station that hasn’t transmitted yet has no mode, so choosing one leaves it out)"
+          items={modeItems(
+            all.map((s) => s.mode),
+            modes,
+          )}
+          chosen={modes}
+          onChange={(m) => {
+            setModes(m);
+            P.put('radeModes', m);
+          }}
         />
         <PlaceFilters
           f={place}

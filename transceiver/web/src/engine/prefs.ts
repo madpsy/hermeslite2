@@ -227,6 +227,8 @@ export const PREFS = {
   radeReach: p('hl2trx.rade.reachable', true, bool, false),
   /** ...only those on these bands ("40m"; none chosen: any). */
   radeBands: p<string[]>('hl2trx.rade.bands', [], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 40) : undefined), ['40m', '20m']),
+  /** ...only those whose last transmission was in these modes ("RADEV1", "RADEV2"; none chosen: any). */
+  radeModes: p<string[]>('hl2trx.rade.modes', [], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 10) : undefined), ['RADEV2']),
   /** ...and only those in these continents and countries (none chosen: anywhere). */
   radePlace: p<{ countries: string[]; continents: string[] }>(
     'hl2trx.rade.place',
