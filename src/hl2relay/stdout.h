@@ -16,6 +16,8 @@
 #include <string>
 #include <thread>
 
+#include "unpack.h"
+
 // Where each wideband block goes, from the ADC tick of its first sample (48 bits, wrapping): next in line, after a
 // gap (samples lost: the radio's buffer was full or a datagram was lost or dropped), from the past (duplicated or
 // reordered), or not believable (a damaged header) until the next block follows on from it (the radio restarted).
@@ -36,17 +38,13 @@ class BlockTimeline {
     uint64_t next_ = 0, cand_next_ = 0;
 };
 
-// one block's B-bit samples (MSB first within little-endian 32-bit words) as int16, the ADC's full scale at 16 bits;
-// returns the samples written (32 nw / B)
-int unpack_s16(int16_t *out, const uint8_t *words, int nw, int bits);
-
 // samples per wideband block, and the block's words, by bits per sample (8, 10, 11, 12)
 inline int wb_block_samples(int bits) { return bits == 12 ? 896 : 1024; }
 inline int wb_block_words(int bits) { return wb_block_samples(bits) * bits / 32; }
 
 class StdoutSink {
   public:
-    StdoutSink(int fd, double rate_hz, size_t ring_bytes = size_t(1) << 27);
+    StdoutSink(int fd, double rate_hz, size_t ring_bytes = size_t(1) << 27);   // (ring_bytes: even)
     ~StdoutSink();
     bool start(std::string &err);
     void stop();                            // waits up to 1 s for the writer (a stalled reader can hold it)
@@ -80,5 +78,5 @@ class StdoutSink {
     std::thread thr_;
     std::atomic<bool> stop_{false}, closed_{false}, done_{false};
     std::atomic<uint64_t> written_{0}, lost_{0}, overrun_{0}, gaps_{0}, restarts_{0};
-    bool logged_gap_ = false, logged_overrun_ = false;
+    bool logged_gap_ = false, logged_overrun_ = false, logged_restart_ = false;
 };

@@ -132,6 +132,17 @@ Relay::~Relay() {
 bool Relay::start(std::string &err) {
     if (!radio_.open(cfg_.radio, err)) return false;
     radio_.set_ppm(cfg_.ppm);
+    {
+        // the stream comes in bursts the receive thread has to keep up with: a small buffer drops datagrams whenever
+        // it is late (Linux caps the request at net.core.rmem_max unless the relay has CAP_NET_ADMIN)
+        int got = 0;
+        socklen_t gl = sizeof got;
+        getsockopt(radio_.data_fd(), SOL_SOCKET, SO_RCVBUF, &got, &gl);
+        if (got < (8 << 20))
+            util::log("the radio's data socket has only a %d kB receive buffer (%.1f ms of wideband at 12 bits): "
+                      "datagrams will be lost; raise net.core.rmem_max (e.g. sysctl -w net.core.rmem_max=67108864) "
+                      "or run with CAP_NET_ADMIN", got >> 10, got / (ADC_HZ * 12 / 8 * 1.07) * 1e3);
+    }
     if (!radio_.discover(disc_)) { err = "the radio at " + radio_.ip() + " does not answer discovery"; return false; }
     util::log("radio %s: MAC %s, gateware %d.%d, board %d, %d receivers, %s, %.1f C", radio_.ip().c_str(),
               mac_str(disc_.mac).c_str(), disc_.gw_major, disc_.gw_minor, disc_.board, disc_.receivers,
@@ -344,7 +355,11 @@ void Relay::rx_loop() {
     const int fd = radio_.data_fd();
     int on = 1;
     setsockopt(fd, SOL_SOCKET, TS_OPT, &on, sizeof on);
-    constexpr int B = 32;
+#ifdef __linux__
+    timeval to = {0, 100000};               // (recvmmsg waits for the first datagram, at most 100 ms: no poll)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
+#endif
+    constexpr int B = 64;
     static uint8_t buf[B][2048];
     static uint8_t ctl[B][128];
     iovec iov[B];
@@ -355,35 +370,66 @@ void Relay::rx_loop() {
     msghdr mm[B];
 #endif
     const in_addr_t radio = radio_.addr().sin_addr.s_addr;
-    while (!rx_stop_) {
-        pollfd p = {fd, POLLIN, 0};
-        if (poll(&p, 1, 100) <= 0) continue;
-        for (int i = 0; i < B; i++) {
-            iov[i] = {buf[i], sizeof buf[i]};
+    for (int i = 0; i < B; i++) {
+        iov[i] = {buf[i], sizeof buf[i]};
+#ifdef __linux__
+        msghdr &h = mm[i].msg_hdr;
+#else
+        msghdr &h = mm[i];
+#endif
+        h = msghdr();
+        h.msg_name = &src[i];
+        h.msg_namelen = sizeof src[i];
+        h.msg_iov = &iov[i];
+        h.msg_iovlen = 1;
+        h.msg_control = ctl[i];
+        h.msg_controllen = sizeof ctl[i];
+    }
+    auto rearm = [&](int n) {               // (the kernel changes the lengths of those it filled)
+        for (int i = 0; i < n; i++) {
 #ifdef __linux__
             msghdr &h = mm[i].msg_hdr;
 #else
             msghdr &h = mm[i];
 #endif
-            h = msghdr();
-            h.msg_name = &src[i];
             h.msg_namelen = sizeof src[i];
-            h.msg_iov = &iov[i];
-            h.msg_iovlen = 1;
-            h.msg_control = ctl[i];
             h.msg_controllen = sizeof ctl[i];
+            h.msg_flags = 0;
         }
-#ifdef __linux__
-        int n = recvmmsg(fd, mm, B, MSG_DONTWAIT, nullptr);
-        for (int i = 0; i < n; i++)
-            if (src[i].sin_addr.s_addr == radio) rx_datagram(buf[i], mm[i].msg_len, msg_time(mm[i].msg_hdr));
-#else
-        for (int i = 0; i < B; i++) {
-            ssize_t k = recvmsg(fd, &mm[i], MSG_DONTWAIT);
-            if (k <= 0) break;
-            if (src[i].sin_addr.s_addr == radio) rx_datagram(buf[i], size_t(k), msg_time(mm[i]));
+    };
+#ifndef __linux__
+    bool more = false;                      // the last batch was full: read on without waiting
+#endif
+    while (!rx_stop_) {
+#ifndef __linux__
+        if (!more) {
+            pollfd p = {fd, POLLIN, 0};
+            if (poll(&p, 1, 100) <= 0) continue;
         }
 #endif
+        int got = 0;                        // (the radio's datagrams: counted once per batch, with one clock read)
+#ifdef __linux__
+        int n = recvmmsg(fd, mm, B, MSG_WAITFORONE, nullptr);
+        for (int i = 0; i < n; i++)
+            if (src[i].sin_addr.s_addr == radio) got += rx_datagram(buf[i], mm[i].msg_len, msg_time(mm[i].msg_hdr));
+#else
+        int n = 0;
+        for (; n < B; n++) {
+            ssize_t k = recvmsg(fd, &mm[n], MSG_DONTWAIT);
+            if (k <= 0) break;
+            if (src[n].sin_addr.s_addr == radio) got += rx_datagram(buf[n], size_t(k), msg_time(mm[n]));
+        }
+        more = n == B;
+#endif
+        rearm(std::min(std::max(n, 0) + 1, B));    // (and the one a failed read may have touched)
+        if (rx_tm_have_) {                  // the batch's least-delayed wideband block (see rx_datagram)
+            tm_.observe(rx_tm_tick_, rx_tm_t_);
+            rx_tm_have_ = false;
+        }
+        if (got) {
+            rx_dg_.fetch_add(uint64_t(got), std::memory_order_relaxed);
+            last_rx_ns_.store(mono_ns(), std::memory_order_relaxed);
+        }
     }
 }
 
@@ -423,10 +469,8 @@ const char *Relay::kow2_check(const uint8_t *p, size_t n, bool consecutive) cons
     return nullptr;
 }
 
-void Relay::rx_datagram(uint8_t *p, size_t n, double t) {
-    if (n < RADIO_HDR || le32(p) != KOD1) return;
-    last_rx_ns_ = mono_ns();
-    rx_dg_++;
+bool Relay::rx_datagram(uint8_t *p, size_t n, double t) {
+    if (n < RADIO_HDR || le32(p) != KOD1) return false;
     const uint32_t seq = le32(p + 4);
     const bool consecutive = rx_have_seq_ && seq == rx_seq_ + 1;
     if (rx_have_seq_ && seq != rx_seq_ + 1 && seq - rx_seq_ - 1 < 1000000) rx_lost_ += seq - rx_seq_ - 1;
@@ -442,14 +486,14 @@ void Relay::rx_datagram(uint8_t *p, size_t n, double t) {
         rx_gknown_.fill(false);
         down_.skip();
         // (the radio's own: a mode switch empties its stream FIFO under the datagram it is sending)
-        if (mono_ns() - rx_switch_ns_ < 300000000) return;
+        if (mono_ns() - rx_switch_ns_ < 300000000) return true;
         rx_corrupt_++;
         if (util::mono() - rx_corrupt_logged_ > 60) {
             rx_corrupt_logged_ = util::mono();
             util::log("radio: a corrupted datagram dropped (%llu so far): bytes changed between the radio and here, "
                       "e.g. by a faulty network adapter", (unsigned long long) rx_corrupt_.load());
         }
-        return;
+        return true;
     }
     if (m == KOW2) {
         const uint32_t win = le32(p + 20), st = le32(p + 24);
@@ -507,10 +551,19 @@ void Relay::rx_datagram(uint8_t *p, size_t n, double t) {
             rx_last_wbst_ = st;
         }
         if (p[27] & 1) rx_wb_drops_++;
-        tm_.observe(tick + bs, t);
+        // the time map keeps the least-delayed (tick, arrival) of each second: the batch's least-delayed is enough,
+        // one call (and one lock) a batch rather than one per datagram
+        const double key = t - double(tick + bs) / ADC_HZ;
+        if (!rx_tm_have_ || key < rx_tm_key_) {
+            rx_tm_have_ = true;
+            rx_tm_key_ = key;
+            rx_tm_tick_ = tick + bs;
+            rx_tm_t_ = t;
+        }
         if (fwd_wb_) down_.forward(p, n);
         if (sink_) sink_->block(p + RADIO_HDR, int(le32(p + 32)), p[26], tick);
     }
+    return true;
 }
 
 // An HLW1 datagram as the radio sends it: the KOD1 payload length, a block of 8, 10, 11 or 12-bit real samples

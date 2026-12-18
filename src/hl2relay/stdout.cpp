@@ -48,36 +48,6 @@ BlockTimeline::Step BlockTimeline::place(uint64_t t48, uint64_t bs) {
     return s;
 }
 
-// ---------------------------------------------------------------------------------------------------- unpacking
-template <int B>
-static int unpack_b(int16_t *out, const uint8_t *p, int nw) {
-    uint64_t acc = 0;                       // valid bits at the top
-    int nb = 0, k = 0;
-    for (int i = 0; i < nw; i++) {
-        uint32_t w;
-        std::memcpy(&w, p + 4 * i, 4);
-        acc |= uint64_t(w) << (32 - nb);
-        nb += 32;
-        while (nb >= B) {
-            const int32_t s = int32_t(int64_t(acc) >> (64 - B));
-            acc <<= B;
-            nb -= B;
-            out[k++] = int16_t(s * (1 << (16 - B)));
-        }
-    }
-    return k;
-}
-
-int unpack_s16(int16_t *out, const uint8_t *words, int nw, int bits) {
-    switch (bits) {
-    case 12: return unpack_b<12>(out, words, nw);
-    case 11: return unpack_b<11>(out, words, nw);
-    case 10: return unpack_b<10>(out, words, nw);
-    case 8: return unpack_b<8>(out, words, nw);
-    default: return 0;
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------- the sink
 StdoutSink::StdoutSink(int fd, double rate_hz, size_t ring_bytes)
     : fd_(fd), rate_(rate_hz), cap_(ring_bytes), ring_(new uint8_t[ring_bytes]), tl_(rate_hz),
@@ -145,10 +115,14 @@ void StdoutSink::block(const uint8_t *words, int nw, int bits, uint64_t tick48) 
         break;
     default: break;
     }
-    if (unpack_s16(tmp_.get(), words, nw, bits) != bs) return;     // (the caller checks the frame: not reached)
+    if (nw != wb_block_words(bits)) return;     // (the caller checks the frame: not reached)
     if (owed_ > uint64_t(rate_)) {
         // the reader is more than a second behind (or the radio lost that much): don't make it up with zeros
-        util::log("stdout: %.1f s of samples could not be sent: the stream's timing starts afresh", owed_ / rate_);
+        if (!logged_restart_) {
+            logged_restart_ = true;
+            util::log("stdout: %.1f s of samples could not be sent: the stream's timing starts afresh (counted in the "
+                      "status line from now on)", owed_ / rate_);
+        }
         owed_ = 0;
         restarts_++;
     }
@@ -165,7 +139,16 @@ void StdoutSink::block(const uint8_t *words, int nw, int bits, uint64_t tick48) 
     }
     if (owed_) put_zeros(size_t(owed_) * 2);
     owed_ = 0;
-    put(tmp_.get(), size_t(bs) * 2);
+    // the samples: unpacked into the ring where it doesn't wrap under them (the ring holds whole int16s), else copied
+    const uint64_t h = head_.load(std::memory_order_relaxed);
+    const size_t at = size_t(h % cap_), n = size_t(bs) * 2;
+    if (cap_ - at >= n) {
+        unpack_s16(reinterpret_cast<int16_t *>(ring_.get() + at), words, nw, bits);
+        head_.store(h + n, std::memory_order_release);
+    } else {
+        unpack_s16(tmp_.get(), words, nw, bits);
+        put(tmp_.get(), n);
+    }
 }
 
 size_t StdoutSink::drain(uint8_t *out, size_t max) {

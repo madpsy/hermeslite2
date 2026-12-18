@@ -87,7 +87,7 @@ class Relay {
     };
     // receive thread
     void rx_loop();
-    void rx_datagram(uint8_t *p, size_t n, double t_utc);
+    bool rx_datagram(uint8_t *p, size_t n, double t_utc);    // false: not one of the radio's
     const char *kow2_check(const uint8_t *p, size_t n, bool consecutive) const;
     // radio
     bool radio_setup();
@@ -156,6 +156,9 @@ class Relay {
     uint32_t rx_next_idx_ = 0;
     bool rx_have_idx_ = false;
     bool rx_have_win_ = false;
+    bool rx_tm_have_ = false;                       // the batch's least-delayed wideband block, for the time map
+    uint64_t rx_tm_tick_ = 0;
+    double rx_tm_t_ = 0, rx_tm_key_ = 0;
 
     // the host
     struct Pending { int fd; std::string buf; double t0; };

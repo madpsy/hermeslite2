@@ -1,8 +1,9 @@
 # hl2relay
 
 Serves a Hermes-Lite 2 running the kiwi-offload gateware (`gateware/`) to kiwi-offload hosts such as krec, the
-HPSDR bridge or anything built on `ko-proto`. To a host it looks like a KiwiSDR's `kbridge`. It also does what
-the radio can't do by itself:
+HPSDR bridge or anything built on `ko-proto`. To a host it looks like a KiwiSDR's `kbridge`. Or, with `--stdout`,
+it serves no host and writes the radio's whole 0–38.4 MHz band to standard output as raw 16-bit samples, for any
+program that reads samples from a pipe. It also does what the radio can't do by itself:
 
 - an **automatic gain control** for the AD9866's LNA, driven by the radio's ADC peak and clip counts;
 - a **time map** from the radio's 76.8 MHz ADC tick to UTC, sent to hosts as `KOT1` frames, so their recordings
@@ -14,6 +15,8 @@ the radio can't do by itself:
 ```
 host (krec, ...) --TCP 9073: KOQ1 requests--> hl2relay --port 1025 commands--> HL2
 host <--UDP 9073: KOD1 {KOW2 | KOS1 | KOT1 | HLW1}-- hl2relay <--UDP: KOW2 / HLW1-- HL2
+
+--stdout:   program <--stdin: s16 samples, 76.8 MS/s real-- hl2relay <--UDP: HLW1-- HL2
 ```
 
 ## Build and run
@@ -105,13 +108,21 @@ left out and the stream's timing starts afresh. The status line counts all of th
 gaps, samples the reader had no room for, and restarts. When the reader closes the pipe, the relay stops the radio
 and exits. Standard output must not be a terminal.
 
+The samples are unpacked with NEON on arm64 and with SSE4.1 on x86 when the CPU has it (one byte shuffle, a shift
+and a mask for eight samples), straight into the buffer. On a Raspberry Pi 5 the relay takes about 27 % of a core
+at 12 bits, nearly all of it the kernel receiving the datagrams and writing the pipe; unpacking 76.8 MS/s takes
+about 2 %.
+
 The AGC, the time map and the clock reference work as they do for hosts: every block carries the ADC's peak and
 clip count. The samples are not scaled for the LNA, so each gain change is a step in their level. `--lna` gives a
 fixed gain, and `--agc-align 15` keeps the raises between FT8 slots. The samples are not corrected for DC either.
 
 12 bits takes about 975 Mbit/s on the wire: the gigabit link from the radio must carry nothing else. `--wb-bits 11`
-leaves about 13 % headroom. Below 12 bits, `--wb-gain` multiplies the samples by 2^G before the low bits are cut,
-for weak signals on a quiet band. The output is 16-bit at any width.
+leaves about 13 % headroom. The radio's data socket needs a large receive buffer to ride out the moments the
+receive thread is late: Linux caps the relay's 64 MB request at `net.core.rmem_max` (often 208 kB, about 3.5 ms
+of the stream), and the relay warns when it gets less than 8 MB. Raise it (`sysctl -w net.core.rmem_max=67108864`,
+or a file in `/etc/sysctl.d`) or give the relay `CAP_NET_ADMIN`. Below 12 bits, `--wb-gain` multiplies the samples
+by 2^G before the low bits are cut, for weak signals on a quiet band. The output is 16-bit at any width.
 
 ## AGC
 
@@ -234,7 +245,12 @@ On an HL2 with gigabit Ethernet to a Mac:
 - The extension ops, and epochs that stay right across a wideband period.
 - `--stdout` against a simulated radio, at 12 and 8 bits: every sample at its place; lost, damaged and duplicated
   blocks handled; the relay stops when the reader closes the pipe. `build/hl2relay_tests` (`ctest`) tests the
-  unpacking, the block placement and the buffer.
+  unpacking (SIMD against scalar, every width and length), the block placement and the buffer, on arm64 (NEON) and
+  x86 (SSE4.1).
+- `--stdout` from the HL2 to a Mac at 11 bits, through a USB-C dock: 46 of 9 million datagrams lost in 2 minutes
+  (one gap of 0.6 ms, filled with zeros), none corrupted; the AGC and the time map running; a clean stop when the
+  reader closed the pipe. To a Raspberry Pi 5 at 12 bits:
+  datagrams lost with the default 208 kB socket buffer (see [Standard output](#standard-output)).
 - Builds without warnings on macOS (clang) and Linux (GCC 15).
 
 ## Files
@@ -248,7 +264,8 @@ On an HL2 with gigabit Ethernet to a Mac:
 | `timemap.*` | the tick → UTC fit |
 | `refclock.*` | the Versa clock chip: reference input, CL2 output, supervision |
 | `stdout.*` | `--stdout`: the wideband stream as 16-bit samples, the block placement, the buffer and its writer |
-| `tests.cpp` | unit tests for `stdout.*` |
+| `unpack.*` | wideband samples to int16: NEON, SSE4.1 and scalar |
+| `tests.cpp` | unit tests for `stdout.*` and `unpack.*` (`HL2_BENCH=1` also times the unpacking) |
 | `wire.h` | the kiwi-offload frames and requests |
 | `util.*` | log, clocks, formatting |
 

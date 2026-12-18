@@ -3,7 +3,9 @@
 // Copyright (c) 2026 madpsy. GPL v3 or later.
 #include "stdout.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -61,6 +63,58 @@ static void test_unpack() {
     int16_t o[4];
     uint8_t w[4] = {};
     CHECK(unpack_s16(o, w, 1, 9) == 0);     // (not a width the radio sends)
+}
+
+// the SIMD path against the scalar one: random words (every bit pattern, the extremes too), every length from one word
+// to a block and past it, so that each group start in a word and every tail length is covered
+static void test_unpack_simd() {
+    uint32_t x = 12345;
+    std::vector<uint8_t> w(4 * 400);
+    for (auto &b : w) { x = x * 1664525u + 1013904223u; b = uint8_t(x >> 24); }
+    for (int i = 0; i < 8; i++) w[size_t(i)] = i < 4 ? 0xff : 0x00;
+    for (int B : {8, 10, 11, 12}) {
+        bool same = true;
+        for (int nw = 1; nw <= 400; nw++) {
+            const int n = 32 * nw / B;
+            std::vector<int16_t> a(size_t(n) + 16, 0x1234), b(size_t(n) + 16, 0x1234);
+            same &= unpack_s16(a.data(), w.data(), nw, B) == n;
+            same &= unpack_s16_scalar(b.data(), w.data(), nw, B) == n;
+            same &= a == b;                             // (including nothing written past n)
+        }
+        for (int off = 1; off < 4; off++) {             // (words not 4-byte aligned in memory)
+            const int nw = wb_block_words(B), n = wb_block_samples(B);
+            std::vector<int16_t> a(static_cast<size_t>(n)), b(static_cast<size_t>(n));
+            unpack_s16(a.data(), w.data() + off, nw, B);
+            unpack_s16_scalar(b.data(), w.data() + off, nw, B);
+            same &= a == b;
+        }
+        CHECK(same);
+    }
+    int16_t o[8];
+    CHECK(unpack_s16(o, w.data(), 0, 12) == 0);
+    CHECK(unpack_s16_scalar(o, w.data(), 4, 9) == 0);
+}
+
+// (not a check) how fast a block unpacks, both ways
+static void bench_unpack() {
+    std::vector<uint8_t> w(4 * 400, 0x5a);
+    std::vector<int16_t> o(1024);
+    for (int B : {12, 11, 10, 8}) {
+        const int nw = wb_block_words(B), n = wb_block_samples(B), reps = 200000;
+        double t[2];
+        for (int simd = 0; simd < 2; simd++) {
+            auto t0 = std::chrono::steady_clock::now();
+            for (int r = 0; r < reps; r++) {
+                w[size_t(r % 64)] = uint8_t(r);
+                if (simd) unpack_s16(o.data(), w.data(), nw, B);
+                else unpack_s16_scalar(o.data(), w.data(), nw, B);
+                asm volatile("" : : "r"(o.data()) : "memory");
+            }
+            t[simd] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / reps / n * 1e9;
+        }
+        printf("unpack %d bits: %s %.3f ns/sample, scalar %.3f ns/sample (%.1f x); 76.8 MS/s takes %.0f %% of a core\n",
+               B, unpack_simd(), t[1], t[0], t[0] / t[1], t[1] * 76.8e6 / 1e9 * 100);
+    }
 }
 
 static void test_timeline() {
@@ -189,8 +243,10 @@ static void test_sink() {
 
 int main() {
     test_unpack();
+    test_unpack_simd();
     test_timeline();
     test_sink();
+    if (getenv("HL2_BENCH")) bench_unpack();
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
     printf("hl2relay tests: all passed\n");
     return 0;
