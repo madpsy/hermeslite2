@@ -37,15 +37,16 @@ function frame(id: number, rate: number, utcMs: number, n: number, gap = false):
 
 describe('modes and bands', () => {
   it('each band has only the modes it has', () => {
-    expect(BANDS.filter((b) => !modesOn(b).includes('ft4'))).toEqual(['160', '60']);
+    expect(BANDS.filter((b) => !modesOn(b).includes('ft4'))).toEqual(['160']);
     expect(BANDS.every((b) => modesOn(b).includes('ft8') && modesOn(b).includes('wspr'))).toBe(true);
-    expect(BANDS.reduce((n, b) => n + modesOn(b).length, 0)).toBe(28);
+    expect(BANDS.reduce((n, b) => n + modesOn(b).length, 0)).toBe(29);
     expect(dialOf('20', 'ft8')).toBe(14.074e6);
-    expect(dialOf('60', 'ft4')).toBeNull();
+    expect(dialOf('60', 'ft4')).toBe(5.357e6);
+    expect(dialOf('160', 'ft4')).toBeNull();
   });
   it('channel numbers are one each, and read back', () => {
     const ids = BANDS.flatMap((b) => modesOn(b).map((m) => ({ b, m, id: chanId(b, m) })));
-    expect(new Set(ids.map((x) => x.id)).size).toBe(28);
+    expect(new Set(ids.map((x) => x.id)).size).toBe(29);
     for (const x of ids) expect(ofChan(x.id)).toEqual({ band: x.b, mode: x.m });
     expect(ofChan(0)).toBeNull();
     expect(ofChan(1000)).toBeNull();
@@ -78,9 +79,9 @@ describe('settings', () => {
     expect(S.load()).toMatchObject({ on: false, psk: true, wsprnet: true, depth: { ft8: 2, ft4: 3, wspr: 3 } });
   });
   it('made sane', () => {
-    const s = S.clean({ on: 'yes', bands: [{ band: '20', modes: ['ft4', 'js8', 'ft8'] }, { band: '20', modes: [] }, { band: '60', modes: ['ft4'] }, { band: '6' }, null], depth: { ft8: 9 }, threads: 99 });
+    const s = S.clean({ on: 'yes', bands: [{ band: '20', modes: ['ft4', 'js8', 'ft8'] }, { band: '20', modes: [] }, { band: '160', modes: ['ft4'] }, { band: '6' }, null], depth: { ft8: 9 }, threads: 99 });
     expect(s.on).toBe(false);
-    expect(s.bands.slice(0, 2)).toEqual([{ band: '20', modes: ['ft8', 'ft4'] }, { band: '60', modes: [] }]);
+    expect(s.bands.slice(0, 2)).toEqual([{ band: '20', modes: ['ft8', 'ft4'] }, { band: '160', modes: [] }]);
     expect(new Set(s.bands.map((b) => b.band)).size).toBe(10);
     expect(s.depth.ft8).toBe(3);
     expect(s.threads).toBe(S.MAX_THREADS);
@@ -90,7 +91,7 @@ describe('settings', () => {
     let s = S.tick(S.defaults(), '12', 'wspr', true);
     s = S.tick(s, '12', 'ft8', true);
     expect(s.bands.find((b) => b.band === '12')!.modes).toEqual(['ft8', 'wspr']);
-    expect(S.tick(s, '60', 'ft4', true).bands.find((b) => b.band === '60')!.modes).toEqual([]);
+    expect(S.tick(s, '160', 'ft4', true).bands.find((b) => b.band === '160')!.modes).toEqual([]);
     s = S.move(s, '10', '160');
     expect(s.bands.map((b) => b.band).slice(0, 2)).toEqual(['10', '160']);
     s = S.move(s, '10', '80');

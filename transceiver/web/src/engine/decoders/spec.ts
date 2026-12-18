@@ -148,10 +148,11 @@ export const DECODE_AT: Record<FtMode, number> = { ft8: 50 * 3456, ft4: 21 * 345
  * in the next period had started. FT4 as above. */
 export const OPERATE_AT: Record<FtMode, number> = { ft8: 47 * 3456, ft4: 21 * 3456 };
 
-/** The usual dial frequencies, Hz (USB): 160 m to 10 m, the HL2's range. */
+/** The usual dial frequencies, Hz (USB): 160 m to 10 m, the HL2's range; WSJT-X 3.3.0-beta13's defaults
+ * (models/FrequencyList.cpp, all regions; 60 m provisional in both). */
 export const DIALS: Record<FtMode, number[]> = {
   ft8: [1.84e6, 3.573e6, 5.357e6, 7.074e6, 10.136e6, 14.074e6, 18.1e6, 21.074e6, 24.915e6, 28.074e6],
-  ft4: [3.575e6, 7.0475e6, 10.14e6, 14.08e6, 18.104e6, 21.14e6, 24.919e6, 28.18e6],
+  ft4: [3.575e6, 5.357e6, 7.0475e6, 10.14e6, 14.08e6, 18.104e6, 21.14e6, 24.919e6, 28.18e6],
 };
 
 /** A dial's band, as a short name: "20 m". */
