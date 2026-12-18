@@ -33,6 +33,18 @@ pub const LEASE: Duration = Duration::from_millis(600);
 const HLS_SILENCE: Duration = Duration::from_millis(500);
 /// Mic audio is buffered this long before the first datagram (network jitter).
 const JITTER: Duration = Duration::from_millis(40);
+/// RADE: how much later than a voice over's its sending starts, so its first modem frame (120 ms of speech) is in
+/// hand: each frame is then ready about 70 ms before it's due, what the microphone's frames may be late by before
+/// `rade_fill` puts silence in their place (`radetx.rs`).
+const RADE_LEAD: Duration = Duration::from_millis(160);
+/// RADE: how far ahead of what's due the microphone may be (in hand, in the encoder, queued), 48 kHz samples: as
+/// far as the lead puts it, a block, and 40 ms of the network's jitter; past that it came late, in a burst, and as
+/// much as is over is dropped, so the delay doesn't grow (a gap's silence put the modem back on time).
+const RADE_AHEAD: usize = ((JITTER.as_millis() + RADE_LEAD.as_millis() + 40) * 48) as usize + BLOCK - 360;
+/// RADE's modem audio into the chain: peak 1 at −6 dB, the data encoders' level (`DataReq::audio`).
+const RADE_AMP: f32 = 0.5;
+/// After RADE's end-of-over frame, this much silence before the burst ends (FreeDV's receivers see the frame whole).
+const RADE_TAIL: usize = BLOCK;
 /// A tune that bypasses the amplifier waits this long for it to leave operate (and what follows a Pre-PTT tune, for
 /// it to be in operate again).
 const BYPASS_WAIT: Duration = Duration::from_secs(3);
@@ -315,6 +327,12 @@ pub struct TxSpec {
     pub rx_mute: bool,
     /// The radio's PTT output (an external amplifier's key) follows TX; off: held off (0x34 [6]).
     pub ptt_out: bool,
+    /// RADE (FreeDV's digital voice): the microphone through its encoder (`radetx.rs`), the modem signal through the
+    /// chain with the data settings (`params.mode` DigU or DigL, the sideband; its mic gain and Input NR are the
+    /// encoder's front's).
+    pub rade: bool,
+    /// The station's callsign: RADE sends it at the end of each over (none, or one it can't send: refused).
+    pub call: String,
 }
 
 /// CW keying settings.
@@ -338,6 +356,10 @@ impl TxSpec {
     /// The chain's settings: a test signal that isn't to be processed gets the data chain (flat, the passband and
     /// ALC kept).
     pub fn chain_params(&self) -> TxParams {
+        // (RADE: the modem signal's chain, whatever goes into the encoder: a test signal is speech to it)
+        if self.rade && !self.cw {
+            return crate::radetx::chain_params(self.params.mode);
+        }
         match &self.test {
             Some(t) if !t.processed => {
                 let mut p = TxParams::data(self.params.mode);
@@ -372,6 +394,8 @@ impl Default for TxSpec {
             cw_cfg: CwSpec::default(),
             rx_mute: true,
             ptt_out: true,
+            rade: false,
+            call: String::new(),
         }
     }
 }
@@ -816,6 +840,9 @@ struct State {
     phase: Phase,
     mic: VecDeque<f32>,
     iq: VecDeque<Complex32>,
+    /// RADE: the encoder (made when first wanted) and its modem audio waiting for the chain.
+    rade: Option<crate::radetx::RadeTx>,
+    modem: VecDeque<f32>,
     /// A program's transmission has the transmitter: the session's spec to go back to, and the program's drive.
     ext: Option<ExtRun>,
     burst: u16,
@@ -1087,6 +1114,8 @@ pub(crate) fn start(
         phase: Phase::Idle,
         mic: VecDeque::new(),
         iq: VecDeque::new(),
+        rade: None,
+        modem: VecDeque::new(),
         ext: None,
         // (A different start each run: the radio still holds the last run's burst number as current.)
         burst: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u16).unwrap_or(0),
@@ -1195,6 +1224,7 @@ impl State {
             self.sweep_step(now);
             self.rehearse_test(now);
             self.cw_schedule();
+            self.rade_fill(now);
             self.pace(now);
             self.watch(now);
             self.atu_step(now);
@@ -1348,9 +1378,28 @@ impl State {
                 } else if let Phase::Over(o) = &mut self.phase {
                     if !o.ending {
                         if o.t0.is_none() {
-                            o.t0 = Some(Instant::now() + JITTER);
+                            // (RADE: its first modem frame takes 120 ms of speech)
+                            let lead = if self.spec.rade && !self.spec.cw { RADE_LEAD } else { Duration::ZERO };
+                            o.t0 = Some(Instant::now() + JITTER + lead);
                         }
                         let n = a.len();
+                        // (RADE: what came late, in a burst, past what the lead holds: dropped, `RADE_AHEAD`)
+                        let a = match (&self.rade, o.t0) {
+                            (Some(r), Some(t0)) if self.spec.rade && !self.spec.cw && o.cw.is_none() => {
+                                o.skip = 0;
+                                let due = (Instant::now().saturating_duration_since(t0).as_secs_f64() - o.trim).max(0.0) * 48_000.0;
+                                let held = o.sent as usize + self.iq.len() + self.modem.len() + self.mic.len() + r.pending();
+                                let room = (due as usize + 360 + RADE_AHEAD).saturating_sub(held);
+                                let mut a = a;
+                                if a.len() > room {
+                                    let over = a.len() - room;
+                                    a.drain(..over);
+                                    tracing::debug!("RADE: {over} microphone samples came late, dropped");
+                                }
+                                a
+                            }
+                            _ => a,
+                        };
                         self.mic.extend(a);
                         // Clock drift between the mic and the radio: never more than 200 ms behind.
                         let excess = self.mic.len().saturating_sub(9_600);
@@ -1358,7 +1407,7 @@ impl State {
                         // The radio's FIFO ran dry (see `pace`): what was said meanwhile, arriving now, is dropped, so
                         // the delay doesn't grow; never below the reserve, so it can't run the queue short.
                         if o.skip > 0 {
-                            let spare = (self.iq.len() + self.mic.len()).saturating_sub(VOICE_RESERVE);
+                            let spare = (self.iq.len() + self.modem.len() + self.mic.len()).saturating_sub(VOICE_RESERVE);
                             let k = o.skip.min(spare as u64).min(n.min(self.mic.len()) as u64) as usize;
                             let at = self.mic.len() - n.min(self.mic.len());
                             self.mic.drain(at..at + k);
@@ -2087,7 +2136,13 @@ impl State {
             return;
         }
         // (SO2R: the transmitter taken on the board in the same step as the check, so the pair can't both key)
-        if let Some(r) = self.refusal().or_else(|| self.so2r.claim()) {
+        // (RADE sends the station's callsign at the end of each over: none, or one it can't send, and it doesn't key)
+        let rade_call = (!tune && self.spec.rade && !self.spec.cw).then(|| rade::callsign(&self.spec.call));
+        let rade_refused = match &rade_call {
+            Some(Err(e)) => Some(format!("RADE sends the station's callsign at the end of each over: {e} (Station: the callsign)")),
+            _ => None,
+        };
+        if let Some(r) = rade_refused.or_else(|| self.refusal()).or_else(|| self.so2r.claim()) {
             let mut s = self.status.lock();
             s.reason = Some(r);
             drop(s);
@@ -2119,6 +2174,7 @@ impl State {
                 TxMode::Am => "AM",
                 TxMode::Fm => "FM",
             };
+            let m = if self.spec.rade { "RADE" } else { m };
             if self.spec.test.is_some() { format!("{m} test signal") } else { m.to_string() }
         };
         self.log = OverLog::new(OverRecord {
@@ -2167,6 +2223,17 @@ impl State {
             self.tone_made = 0;
             self.mic.clear();
             self.iq.clear();
+            self.modem.clear();
+            // (RADE: the encoder ready, the speech of an over cut short dropped, the callsign its end sends)
+            if let Some(Ok(call)) = &rade_call {
+                if self.rade.is_none() {
+                    self.rade = crate::radetx::RadeTx::new();
+                }
+                if let Some(r) = self.rade.as_mut() {
+                    let _ = r.start(call);
+                }
+                self.log.rec.text = call.clone();
+            }
             self.burst = self.burst.wrapping_add(1);
             if Some(self.burst) == self.radio_burst {
                 self.burst = self.burst.wrapping_add(1);
@@ -2307,6 +2374,38 @@ impl State {
                     self.iq.push_back(z * fade(i, dsp::tx::RAMP));
                 }
             }
+            // (RADE's: the speech in hand completed into a last modem frame, then the end-of-over frame with the
+            // callsign and a little silence, all sent before the burst ends: 150–330 ms after the release, the lease
+            // not needed for it; a cut or the time-out stops at once, with none)
+            Phase::Over(o) if !o.ending && o.cw.is_none() && self.spec.rade && !self.spec.cw => {
+                o.ending = true;
+                if o.t0.is_none() {
+                    o.t0 = Some(Instant::now());
+                }
+                let pad = (BLOCK - self.mic.len() % BLOCK) % BLOCK;
+                self.mic.extend(std::iter::repeat_n(0.0, pad));
+                self.run_chain();
+                let mut last = Vec::new();
+                if let Some(r) = self.rade.as_mut() {
+                    r.finish(&mut last);
+                }
+                self.modem.extend(last.iter().map(|v| v * RADE_AMP));
+                self.modem.extend(std::iter::repeat_n(0.0, RADE_TAIL));
+                // (then the chain's tail and its 5 ms fade, as a voice over's)
+                let end_at = self.iq.len() + self.modem.len() + self.chain.delay();
+                let pad = (BLOCK - self.modem.len() % BLOCK) % BLOCK;
+                self.modem.extend(std::iter::repeat_n(0.0, pad));
+                let tail = self.chain.delay().div_ceil(BLOCK) + 1;
+                self.modem.extend(std::iter::repeat_n(0.0, tail * BLOCK));
+                self.run_chain();
+                if self.iq.len() >= end_at + dsp::tx::RAMP {
+                    self.iq.truncate(end_at + dsp::tx::RAMP);
+                    for (i, z) in self.iq.range_mut(end_at..).enumerate() {
+                        *z *= fade(i, dsp::tx::RAMP);
+                    }
+                }
+                self.status.lock().ptt = false;
+            }
             Phase::Over(o) if !o.ending && o.cw.is_none() => {
                 o.ending = true;
                 if o.t0.is_none() {
@@ -2376,48 +2475,96 @@ impl State {
 
     /// Mic blocks to I/Q (the gateware's sideband convention: conjugate).
     fn run_chain(&mut self) {
-        let mut out = Vec::with_capacity(BLOCK);
         let mut block = [0f32; BLOCK];
+        if self.spec.rade && !self.spec.cw {
+            // RADE: the microphone into the encoder, 20 ms at a time; its modem audio (a frame each 120 ms) through
+            // the chain.
+            let mut front = None;
+            let mut made = Vec::new();
+            if self.rade.is_none() {
+                self.rade = crate::radetx::RadeTx::new();
+                if self.rade.is_none() {
+                    tracing::error!("RADE's encoder couldn't start (no memory)");
+                    self.mic.clear();
+                    return;
+                }
+            }
+            while self.mic.len() >= BLOCK {
+                for (b, v) in block.iter_mut().zip(self.mic.drain(..BLOCK)) {
+                    *b = v;
+                }
+                // (the microphone's spectrum: after the mic gain, as in voice)
+                let g = 10f32.powf(self.spec.params.mic_gain_db.clamp(-20.0, 40.0) / 20.0);
+                let pre: Vec<f32> = block.iter().map(|v| v * g).collect();
+                self.aspec_in.feed(&pre, Instant::now());
+                let Some(r) = self.rade.as_mut() else { break };
+                made.clear();
+                front = Some(r.push(&block, &self.spec.params, self.spec.test.is_none(), &mut made));
+                self.modem.extend(made.iter().map(|v| v * RADE_AMP));
+            }
+            while self.modem.len() >= BLOCK {
+                for (b, v) in block.iter_mut().zip(self.modem.drain(..BLOCK)) {
+                    *b = v;
+                }
+                self.chain_block(&block, front.as_ref());
+            }
+            return;
+        }
         while self.mic.len() >= BLOCK {
             for (b, v) in block.iter_mut().zip(self.mic.drain(..BLOCK)) {
                 *b = v;
             }
-            out.clear();
+            self.chain_block(&block, None);
+        }
+    }
+
+    /// One block through the chain, its I/Q queued (`front`: RADE's microphone meters, the block its modem audio).
+    fn chain_block(&mut self, block: &[f32; BLOCK], front: Option<&crate::radetx::FrontMeters>) {
+        let mut out = Vec::with_capacity(BLOCK);
+        out.clear();
+        if front.is_none() {
             self.chain.voice_match_mic(self.spec.test.is_none());
             // (before the processing: after the mic gain, the chain's first step, for its spectrum)
             let g = 10f32.powf(self.chain.params().mic_gain_db.clamp(-20.0, 40.0) / 20.0);
             let pre: Vec<f32> = block.iter().map(|v| v * g).collect();
             self.aspec_in.feed(&pre, Instant::now());
-            let m = self.chain.process(&block, &mut out);
-            if let Some(t) = self.keyed_at {
-                self.log.chain(t.elapsed().as_millis() as u64, &m);
-            }
-            // Held between status messages (each block's highest level and deepest reduction), so a 20 ms peak
-            // between two of them isn't lost.
-            {
-                let mut st = self.status.lock();
-                if st.meters_read {
-                    st.meters = m;
-                    st.meters_read = false;
-                } else {
-                    st.meters.merge(&m);
-                }
-                st.cfc_gains = self.chain.cfc_gains_db().map_or(vec![], |g| g.to_vec());
-                st.voice_match = self.chain.voice_match();
-            }
-            // (demodulated as the monitor hears it, always: its spectrum goes in the status; the audio to a monitor
-            // listening)
-            let a = self.mon.run(self.chain.params(), &out);
-            self.aspec.feed(&a, Instant::now());
-            let mut mon = self.monitor.lock();
-            if let Some(tx) = mon.as_ref()
-                && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
-            {
-                *mon = None;
-            }
-            drop(mon);
-            self.iq.extend(out.iter().map(|z| z.conj()));
+        } else {
+            // (RADE: the modem signal isn't anyone's voice)
+            self.chain.voice_match_mic(false);
         }
+        let mut m = self.chain.process(block, &mut out);
+        // (RADE: the microphone's meters are its front's, before the encoder)
+        if let Some(f) = front {
+            (m.mic_dbfs, m.nr_db, m.nr_voice, m.eq_dbfs) = (f.mic_dbfs, f.nr.reduction_db, f.nr.voice, f.eq_dbfs);
+        }
+        if let Some(t) = self.keyed_at {
+            self.log.chain(t.elapsed().as_millis() as u64, &m);
+        }
+        // Held between status messages (each block's highest level and deepest reduction), so a 20 ms peak
+        // between two of them isn't lost.
+        {
+            let mut st = self.status.lock();
+            if st.meters_read {
+                st.meters = m;
+                st.meters_read = false;
+            } else {
+                st.meters.merge(&m);
+            }
+            st.cfc_gains = self.chain.cfc_gains_db().map_or(vec![], |g| g.to_vec());
+            st.voice_match = self.chain.voice_match();
+        }
+        // (demodulated as the monitor hears it, always: its spectrum goes in the status; the audio to a monitor
+        // listening)
+        let a = self.mon.run(self.chain.params(), &out);
+        self.aspec.feed(&a, Instant::now());
+        let mut mon = self.monitor.lock();
+        if let Some(tx) = mon.as_ref()
+            && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
+        {
+            *mon = None;
+        }
+        drop(mon);
+        self.iq.extend(out.iter().map(|z| z.conj()));
     }
 
     /// Rehearsing and not transmitting: the chain runs for the monitor only.
@@ -2479,6 +2626,40 @@ impl State {
         while self.iq.len() + self.mic.len() < 4_800 {
             self.tone_block();
             self.run_chain();
+        }
+    }
+
+    /// RADE: the modem never pauses (a gap costs the far end its sync), so what's due to be sent is made in time:
+    /// a microphone block that hasn't come by then goes into the encoder as silence (only that speech is lost), and
+    /// as much of the microphone's audio is dropped when it comes, so the delay doesn't grow (`TxCmd::Audio`).
+    fn rade_fill(&mut self, now: Instant) {
+        if !self.spec.rade || self.spec.cw || self.spec.test.is_some() || self.data_keyed() {
+            return;
+        }
+        let Phase::Over(o) = &self.phase else { return };
+        let Some(t0) = o.t0 else { return };
+        if o.ending || o.cw.is_some() || now + Duration::from_millis(30) < t0 {
+            return;
+        }
+        // (what `pace` sends by the next turns, a datagram and a block ahead)
+        let elapsed = now.saturating_duration_since(t0).as_secs_f64() - o.trim;
+        let due = (elapsed.max(0.0) * 48_000.0) as u64 + 360 + BLOCK as u64;
+        let sent = o.sent;
+        let mut filled = 0u64;
+        // (at most a modem frame and a half at a turn: an encoder that couldn't start makes nothing)
+        for _ in 0..9 {
+            if sent + ((self.iq.len() + self.modem.len()) as u64) >= due || self.rade.is_none() && filled > 0 {
+                break;
+            }
+            if self.mic.len() < BLOCK {
+                let k = BLOCK - self.mic.len();
+                self.mic.extend(std::iter::repeat_n(0.0, k));
+                filled += k as u64;
+            }
+            self.run_chain();
+        }
+        if filled > 0 {
+            self.status.lock().starved += filled;
         }
     }
 
@@ -2748,6 +2929,7 @@ impl State {
         self.phase = Phase::Idle;
         self.mic.clear();
         self.iq.clear();
+        self.modem.clear();
         tracing::warn!("TX cut: {why}");
         self.log.rec.cut = true;
         self.ended(why);
@@ -3303,7 +3485,7 @@ impl State {
         params.high_hz = d.req.high_hz;
         // (as near full scale as its envelope allows: see `Envelope`)
         params.constant_envelope = d.req.envelope == Envelope::Constant;
-        let spec = TxSpec { freq_hz: d.req.freq_hz, params, cw: false, test: None, ..saved.clone() };
+        let spec = TxSpec { freq_hz: d.req.freq_hz, params, cw: false, test: None, rade: false, ..saved.clone() };
         d.saved = Some(saved);
         self.spec = spec;
         self.chain.configure(self.spec.chain_params());
@@ -4958,6 +5140,76 @@ mod tests {
         let w: Vec<Write> = f.writes.try_iter().collect();
         assert_eq!(filter_at_key(&w), Some(code(3.6e6)), "the tune at the decoder's frequency: 80 m's low-pass");
         assert_eq!(w.iter().rev().find(|x| x.0 == 0x35).map(|x| x.1 & 0x7f), Some(code(21.1e6)), "15 m's back after");
+    }
+
+    /// RADE through the transmitter: refused with no callsign it can send; keyed, the modem starts about 200 ms
+    /// after the first microphone audio and never pauses, a microphone that stops (300 ms) filled with silence and
+    /// counted; released, the speech in hand, the end-of-over frame and the chain's tail are sent (none of it cut),
+    /// then the last flag; the over logged as RADE with the callsign; its peaks near full scale.
+    #[test]
+    fn a_rade_over_with_a_fake_radio() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let status = || f.tx.status.lock().clone();
+        let (otx, mut overs) = tokio::sync::mpsc::unbounded_channel();
+        f.tx.overs.lock().push(otx);
+        let spec = |call: &str| TxSpec { rade: true, call: call.into(), params: TxParams::data(dsp::tx::TxMode::DigU), ..TxSpec::default() };
+        for bad in ["", "M9PSY/PORTABLE"] {
+            f.tx.cmd.send(TxCmd::Spec(spec(bad))).unwrap();
+            f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!status().ptt && status().reason.as_deref().is_some_and(|r| r.contains("callsign")), "{bad:?}: {:?}", status().reason);
+        }
+        assert!(f.dgrams.lock().is_empty(), "nothing sent");
+
+        f.tx.cmd.send(TxCmd::Spec(spec("m9psy"))).unwrap();
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        let starved0 = status().starved;
+        let t0 = Instant::now();
+        let voice = |i: usize| -> Vec<f32> { (0..960).map(|k| 0.2 * ((i * 960 + k) as f32 * 0.04).sin() * ((i * 960 + k) as f32 * 0.0011).sin()).collect() };
+        let mut first = None;
+        for i in 0..100 {
+            // (silent from 0.8 s to 1.1 s: the page's audio held up)
+            if !(40..55).contains(&i) {
+                f.tx.cmd.send(TxCmd::Audio(voice(i))).unwrap();
+            }
+            f.tx.cmd.send(TxCmd::Renew).unwrap();
+            let next = t0 + Duration::from_millis(20 * (i as u64 + 1));
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            if first.is_none() && !f.dgrams.lock().is_empty() {
+                first = Some(t0.elapsed());
+            }
+        }
+        let first = first.unwrap();
+        assert!(first >= Duration::from_millis(180) && first < Duration::from_millis(320), "first sent {first:?} after the first audio");
+        let starved = status().starved - starved0;
+        assert!(starved >= 12 * 960 && starved <= 18 * 960, "{starved} samples filled ({:.0} ms)", starved as f64 / 48.0);
+        let at_release = f.dgrams.lock().len();
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        f.renew_for(Duration::from_millis(900));
+        let g = f.dgrams.lock();
+        let b = g.last().unwrap().burst;
+        let over: Vec<&Dgram> = g.iter().filter(|d| d.burst == b).collect();
+        assert!(over.windows(2).all(|w| w[1].index == w[0].index + 360), "contiguous");
+        let last = over.last().unwrap();
+        assert!(last.flags & proto::hlt1::LAST != 0 && last.flags & proto::hlt1::ABORT == 0);
+        // (sent at the radio's pace: never a datagram more than ~40 ms late, so its FIFO never ran dry)
+        let lates = over.windows(2).filter(|w| w[1].at.duration_since(w[0].at) > Duration::from_millis(40)).count();
+        assert_eq!(lates, 0, "the modem paused");
+        // after the release: at least the end-of-over frame (1152 at 8 kHz), its silence and the chain's tail; at
+        // most a modem frame's speech in hand besides
+        let after: usize = g[at_release..].iter().map(|d| d.keys.len()).sum();
+        let tail = TxChain::new(crate::radetx::chain_params(dsp::tx::TxMode::DigU)).delay();
+        let least = 1_152 * 6 + RADE_TAIL + tail + dsp::tx::RAMP;
+        assert!(after >= least, "{after} samples after release, under {least}");
+        assert!(after <= least + 2 * 5_760 + 3 * 960, "{after} samples after release");
+        let peak = over.iter().map(|d| d.peak).fold(0f32, f32::max) / 32_767.0;
+        assert!(peak > 0.85, "peak {peak}");
+        drop(g);
+        assert!(!status().ptt);
+        let rec = overs.try_recv().unwrap();
+        assert_eq!((rec.mode.as_str(), rec.text.as_str()), ("RADE", "M9PSY"), "{rec:?}");
     }
 
     fn cw_spec() -> TxSpec {

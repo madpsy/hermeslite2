@@ -24,6 +24,7 @@
   --spot-tci: #5cc8e0;
   --spot-rbn: #4488ff;
   --spot-eibi: #ff9a5c;
+  --spot-freedv: #4dd6b8;
   /* What TCI programs use: their DDCs, the TCI button lit. */
   --tci: #b07ce8;
   /* What HPSDR programs use: their slices' DDCs, the HPSDR button lit. */
@@ -821,7 +822,11 @@ span.txst-name { line-height: 20px; }
 .rade-call { font-family: var(--mono); font-weight: 600; }
 .rade-lookup { all: unset; cursor: pointer; font: inherit; color: inherit; }
 .rade-lookup:hover, .rade-lookup:focus-visible { text-decoration: underline; }
-.rade-zero { min-width: 7ch; font-variant-numeric: tabular-nums; }
+.rade-zero { min-width: 8ch; font-variant-numeric: tabular-nums; }
+/* (kept in place, unseen, out of sync: nothing around it moves when it shows) */
+.rade-hide { visibility: hidden; }
+.rade-st { display: inline-block; min-width: 7ch; font-variant-numeric: tabular-nums; }
+.rade-lastcall { display: inline-block; min-width: 11ch; white-space: nowrap; }
 .rade-panel { display: flex; flex-direction: column; gap: 8px; padding: 8px; overflow: auto; height: 100%; box-sizing: border-box; }
 .rade-panel > * { flex-shrink: 0; }
 .rade-panel table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
@@ -1140,6 +1145,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .src-tci { color: var(--spot-tci); }
 .src-rbn { color: var(--spot-rbn); }
 .src-eibi { color: var(--spot-eibi); }
+.src-freedv { color: var(--spot-freedv); }
 .spots-t { color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 @media (pointer: coarse) { .spots-item { min-height: 44px; } .spots-host, .spots-call input { height: 40px; } }
 @media (max-width: 640px) {

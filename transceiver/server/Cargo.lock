@@ -806,6 +806,7 @@ dependencies = [
  "nr",
  "num-complex",
  "parking_lot",
+ "rade",
  "rustfft",
  "serde",
  "serde_json",

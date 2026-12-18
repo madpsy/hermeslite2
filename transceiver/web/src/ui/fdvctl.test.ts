@@ -68,4 +68,53 @@ describe('FreeDV Reporter in the page', () => {
     h.calls.forEach((f) => f(0, 'DL6YJB', 2));
     expect(sent).toHaveLength(m);
   });
+
+  it('watches while its spots are on too', () => {
+    expect([F.wanted(false, false, false), F.wanted(true, false, false), F.wanted(false, true, false), F.wanted(false, false, true)]).toEqual([false, true, true, true]);
+    const sent: Sent[] = [];
+    useStore.setState({ connected: true, receivers: {}, selectedRx: null, send: (m: ClientMessage['msg']) => (sent.push(m as Sent), 1) } as never);
+    F.sync();
+    useStore.setState({ spotCfg: { ...useStore.getState().spotCfg, freedv: true } } as never);
+    expect(sent.at(-1)).toMatchObject({ case: 'freedvState', value: { watch: true, shown: false } });
+    useStore.setState({ spotCfg: { ...useStore.getState().spotCfg, freedv: false } } as never);
+    expect(sent.at(-1)).toMatchObject({ case: 'freedvState', value: { watch: false } });
+  });
+
+  it("the spots follow the list: every station with the source on, else those transmitting while in RADE, live", () => {
+    const rx = (mode: Mode) => ({ params: { mode } }) as never;
+    const st = (call: string, khz: number, transmitting: boolean) =>
+      ({ callsign: call, grid: 'IO91', freqHz: BigInt(khz * 1000), mode: 'RADEV1', transmitting, lastTx: '', lastUpdate: '', message: '', rxCallsign: '', rxSnr: NaN, version: '' }) as never;
+    const list = (...stations: never[]) => F.take({ connected: true, reporting: false, error: '', stations } as never);
+    const fdv = () =>
+      useStore
+        .getState()
+        .spots.filter((s) => s.source === 'freedv')
+        .map((s) => `${s.call}@${s.hz / 1000}${s.argb ? ' tx' : ''}`)
+        .sort();
+    useStore.setState({ connected: true, spots: [], receivers: { 0: rx(Mode.USB) }, spotCfg: { ...useStore.getState().spotCfg, freedv: false } } as never);
+    list(st('G4ABC', 7177, false), st('VK5DGR', 14236, true));
+    // (neither on nor in RADE: none)
+    expect(fdv()).toEqual([]);
+    // in RADE: those transmitting
+    useStore.setState({ receivers: { 0: rx(Mode.RADE) } } as never);
+    expect(fdv()).toEqual(['VK5DGR@14236 tx']);
+    // one starts, one stops, at once
+    list(st('G4ABC', 7177, true), st('VK5DGR', 14236, false));
+    expect(fdv()).toEqual(['G4ABC@7177 tx']);
+    // moved
+    list(st('G4ABC', 7178.5, true), st('VK5DGR', 14236, false));
+    expect(fdv()).toEqual(['G4ABC@7178.5 tx']);
+    // gone
+    list(st('VK5DGR', 14236, false));
+    expect(fdv()).toEqual([]);
+    // the source on: every station, transmitting or not; cleared, filled again
+    list(st('G4ABC', 7177, true), st('VK5DGR', 14236, false), st('NOFREQ', 0, true));
+    useStore.setState({ spotCfg: { ...useStore.getState().spotCfg, freedv: true } } as never);
+    expect(fdv()).toEqual(['G4ABC@7177 tx', 'VK5DGR@14236']);
+    useStore.setState({ spots: [] } as never);
+    expect(fdv()).toEqual(['G4ABC@7177 tx', 'VK5DGR@14236']);
+    // off again and RADE left: none
+    useStore.setState({ spotCfg: { ...useStore.getState().spotCfg, freedv: false }, receivers: { 0: rx(Mode.USB) } } as never);
+    expect(fdv()).toEqual([]);
+  });
 });

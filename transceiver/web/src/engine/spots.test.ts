@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIG_DEFAULTS } from './sigmarks';
 import { Mode } from '../wire/gen/control_pb';
-import { age, argbCss, bandsIn, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES } from './spots';
+import { age, argbCss, bandsIn, fromFreedv, FREEDV_TX_ARGB, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES } from './spots';
 
 const sp = (call: string, hz: number, t = 1000, source: Spot['source'] = 'cluster'): Spot => ({
   source,
@@ -103,6 +103,29 @@ describe('spots', () => {
   });
 });
 
+describe('FreeDV Reporter as spots', () => {
+  const st = (o: Partial<Parameters<typeof fromFreedv>[0][number]>) => ({ callsign: 'g4abc', grid: 'IO91', freqHz: 7_177_000n, mode: 'RADEV1', transmitting: false, lastTx: '', lastUpdate: '', message: '', rxCallsign: '', rxSnr: NaN, version: '', ...o });
+  it('every station with a frequency and a callsign, or those transmitting', () => {
+    const now = Date.parse('2026-12-18T12:00:00Z');
+    const list = [
+      st({ transmitting: true, lastTx: '2026-12-18T11:59:50Z', message: ' QRV ', rxCallsign: 'vk5dgr', rxSnr: 4.4 }),
+      st({ callsign: 'VK5DGR', freqHz: 14_236_000n, lastUpdate: '2026-12-18T11:00:00Z' }),
+      st({ callsign: 'F5NPK', freqHz: 0n }),
+      st({ callsign: 'not a call!' }),
+    ];
+    const all = fromFreedv(list, true, now);
+    expect(all.map((s) => [s.call, s.hz, s.mode, s.argb])).toEqual([
+      ['G4ABC', 7_177_000, 'RADEV1', FREEDV_TX_ARGB],
+      ['VK5DGR', 14_236_000, 'RADEV1', 0],
+    ]);
+    expect(all[0]).toMatchObject({ source: 'freedv', comment: 'IO91 · transmitting · heard VK5DGR +4 dB · QRV', timeMs: now - 10_000 });
+    expect(all[1]!.timeMs).toBe(now - 3600_000);
+    expect(fromFreedv(list, false, now).map((s) => s.call)).toEqual(['G4ABC']);
+    // (tuned to: RADE)
+    expect(tuneFor(all[0]!)).toEqual({ mode: Mode.RADE, data: false });
+  });
+});
+
 describe('a spot’s tooltip', () => {
   const base: Spot = { source: 'cluster', call: 'DL1ABC', hz: 14_025_000, mode: 'CW', comment: '599 tnx', spotter: 'SP5XYZ', timeMs: 0, expiresMs: 1, argb: 0 };
   it('says who, where, the mode, who spotted it, and what a click does', () => {
@@ -113,7 +136,7 @@ describe('a spot’s tooltip', () => {
 });
 
 describe('the DX cluster by default', () => {
-  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, sig: SIG_DEFAULTS };
+  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, sig: SIG_DEFAULTS };
   const kept = new Map<string, string>();
   beforeEach(() => {
     kept.clear();

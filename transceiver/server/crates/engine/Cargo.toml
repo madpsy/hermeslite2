@@ -11,6 +11,8 @@ authors.workspace = true
 hl2 = { path = "../hl2" }
 dsp = { path = "../dsp" }
 nr = { path = "../nr" }
+# (RADE's transmitter: radetx.rs)
+rade = { path = "../rade" }
 wire = { path = "../wire" }
 num-complex.workspace = true
 rustfft.workspace = true

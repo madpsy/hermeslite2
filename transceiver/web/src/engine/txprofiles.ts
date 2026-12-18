@@ -13,13 +13,13 @@ export interface Named {
 }
 export interface Profiles {
   list: Named[];
-  /** Mode family ('ssb', 'am', 'fm', 'data') → profile name. */
+  /** Mode family ('ssb', 'am', 'fm', 'data', 'rade') → profile name. */
   byFamily: Record<string, string>;
 }
 
 const KEY = 'hl2trx.txProfiles';
 const FORMAT = 'hl2trx-tx-profiles';
-export const FAMILIES = ['ssb', 'am', 'fm', 'data'];
+export const FAMILIES = ['ssb', 'am', 'fm', 'data', 'rade'];
 
 export function empty(): Profiles {
   return { list: [], byFamily: {} };

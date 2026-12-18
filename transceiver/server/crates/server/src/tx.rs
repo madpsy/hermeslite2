@@ -699,6 +699,9 @@ fn apply(spec: &mut TxSpec, s: &pb::TxSettings) {
     if let Some(m) = s.mode {
         spec.cw = m == pb::TxModeKind::TxCw as i32;
     }
+    if let Some(v) = s.rade {
+        spec.rade = v;
+    }
     if let Some(c) = &s.cw {
         spec.cw_cfg.wpm = c.wpm.clamp(5.0, 60.0);
         spec.cw_cfg.hang_ms = c.hang_ms.clamp(0, 3_000);
@@ -890,10 +893,12 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
 fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
     let p = &spec.params;
     let eq = crate::eq::to_pb(&p.eq);
-    let (lo, hi) = p.clamped();
+    // (RADE: the modem's passband, whatever the settings')
+    let (lo, hi) = if spec.rade && !spec.cw { (engine::radetx::LO_HZ, engine::radetx::HI_HZ) } else { p.clamped() };
     pb::TxSettings {
         freq_mhz: Some((spec.freq_hz * 1000.0).round() as i64),
         transverter: Some(spec.xvtr.clone().unwrap_or_default()),
+        rade: Some(spec.rade),
         mode: Some(if spec.cw { pb::TxModeKind::TxCw } else { mode_pb(p.mode) } as i32),
         low_hz: Some(lo as i32),
         high_hz: Some(hi as i32),
@@ -1450,6 +1455,10 @@ async fn run_inner(
                         app.ctldevs.route(&u, dev_tx.clone());
                         *routed = Some(u.clone());
                         overs = None;
+                        // (RADE's callsign: the station as this page said; one that hasn't, a saved session's)
+                        if station.call.is_empty() {
+                            spec.call = crate::sessions::station_of(app, &crate::txlog::key(app, &u)).0;
+                        }
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
                             data.listen(&b.engine);
@@ -1529,6 +1538,13 @@ async fn run_inner(
                     }
                     Some(C::TxStation(s)) => {
                         station = pb::TxStation { call: s.call.chars().take(16).collect(), locator: s.locator.chars().take(8).collect() };
+                        // (RADE sends it at the end of each over)
+                        if spec.call != station.call && !station.call.is_empty() {
+                            spec.call = station.call.clone();
+                            if let Some(b) = bound.as_ref() {
+                                let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                            }
+                        }
                     }
                     Some(C::TxHistory(q)) => {
                         let Some(u) = user.as_deref() else { continue };
@@ -1894,6 +1910,30 @@ fn sidetone_delay(at_ms: f64, now_ms: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// RADE from the settings: on with DIGU or DIGL (the sideband), its mic gain and Input NR kept, its passband the
+    /// modem's in what the page is told; off again with the next mode that says so, and CW leaves it as it was.
+    #[test]
+    fn rade_settings() {
+        use super::{TxMode, TxSpec, apply, pb, settings_pb};
+        let mut spec = TxSpec::default();
+        let on = pb::TxSettings {
+            mode: Some(pb::TxModeKind::TxDigl as i32),
+            rade: Some(true),
+            profile: Some(pb::TxProfile::ProfileData as i32),
+            audio: Some(pb::TxAudio { input_nr_on: Some(true), mic_gain_db: Some(3.0), ..Default::default() }),
+            ..Default::default()
+        };
+        apply(&mut spec, &on);
+        assert!(spec.rade && spec.params.mode == TxMode::DigL && spec.params.input_nr.on && spec.params.mic_gain_db == 3.0);
+        let s = settings_pb(&spec);
+        assert_eq!((s.rade, s.low_hz, s.high_hz, s.mode), (Some(true), Some(600), Some(2_400), Some(pb::TxModeKind::TxDigl as i32)));
+        assert!(spec.chain_params().constant_envelope == false && spec.chain_params().low_hz == 600.0);
+        apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxCw as i32), ..Default::default() });
+        assert!(spec.rade && spec.cw);
+        apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxUsb as i32), rade: Some(false), ..Default::default() });
+        assert!(!spec.rade && !spec.cw && spec.params.mode == TxMode::Usb);
+    }
+
     /// A mic frame's VOX flags and number, as the page writes them: the header's byte 7 and its tick.
     #[test]
     fn a_mic_frame_says_whether_vox_wants_it_and_its_number() {

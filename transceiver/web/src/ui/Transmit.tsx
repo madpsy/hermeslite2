@@ -24,6 +24,8 @@ import * as V from '../engine/vfos';
 import * as R from '../engine/repeater';
 import * as TP from '../engine/txprofiles';
 import * as BW from '../engine/txbw';
+import { family, flat, radeCallProblem, txMode } from '../engine/txmode';
+import { useStation } from '../engine/station';
 import { notify } from '../store';
 import * as tunectl from './tunectl';
 import { OffsetControl } from './Offset';
@@ -102,30 +104,6 @@ const RADIO_STATE: Record<string, string> = {
   KeyJack: 'Key jack',
 };
 
-
-/** The transmit mode for a receiver's mode (none: this mode can't transmit yet). */
-function txMode(m: Mode | undefined, data: boolean): TxModeKind | null {
-  switch (m) {
-    case Mode.USB:
-      return data ? TxModeKind.TX_DIGU : TxModeKind.TX_USB;
-    case Mode.LSB:
-      return data ? TxModeKind.TX_DIGL : TxModeKind.TX_LSB;
-    case Mode.AM:
-    case Mode.SAM:
-      return TxModeKind.TX_AM;
-    case Mode.FM:
-      return TxModeKind.TX_FM;
-    case Mode.CWU:
-    case Mode.CWL:
-      return TxModeKind.TX_CW;
-    default:
-      return null;
-  }
-}
-
-function family(m: TxModeKind | null): string {
-  return m === TxModeKind.TX_CW ? 'cw' : m === TxModeKind.TX_AM ? 'am' : m === TxModeKind.TX_FM ? 'fm' : m === TxModeKind.TX_DIGU || m === TxModeKind.TX_DIGL ? 'data' : 'ssb';
-}
 
 /** A horizontal meter: value in dB over [lo, hi]; `gr` draws from the right (gain reduction). */
 function Meter({ label, value, lo, hi, gr, unit = 'dB', warnAt, title }: { label: string; value: number; lo: number; hi: number; gr?: boolean; unit?: string; warnAt?: number; title?: string }) {
@@ -386,7 +364,9 @@ function TransmitPanelInner() {
   const split = txRx !== null && txId === txRx;
   const rx = txId !== null ? receivers[txId] : undefined;
   const freqMhz = rx?.params?.freqMhz;
-  const mode = txMode(rx?.params?.mode, data);
+  const rade = rx?.params?.mode === Mode.RADE;
+  const station = useStation();
+  const mode = txMode(rx?.params?.mode, data, rx?.params?.highHz);
   const cw = mode === TxModeKind.TX_CW;
   const keying = mox || hold || tune || tones || voxKeyed || vkKeyed || airKeyed || !!catKey;
   // A CW over runs from the first key-down or text until its break-in delay ends (the server's PTT): renewals
@@ -419,8 +399,8 @@ function TransmitPanelInner() {
   const refusedAll = !rx
     ? 'Choose a receiver to transmit on (click the spectrum to make one)'
     : mode === null
-      ? 'This mode can’t transmit (USB, LSB, CW, AM and FM can)'
-      : status?.refused || '';
+      ? 'This mode can’t transmit (USB, LSB, CW, AM, FM and RADE can)'
+      : (rade && radeCallProblem(station.call)) || status?.refused || '';
   // (a protection trip held: Acknowledge lets it go. An SWR trip (not a sweep's) holds only what keys by itself (a
   // decoder's Enable Tx, a program): the operator's own PTT, Tune, tones, key and ATU are never blocked by it, each
   // cut as before if the SWR is over the trip, and the server takes any of them as the acknowledgement)
@@ -462,7 +442,7 @@ function TransmitPanelInner() {
     setNamed(null);
     if (p === TxProfile.PROFILE_DATA) setData(true);
     else if (data) setData(false);
-    const m = txMode(rx?.params?.mode, p === TxProfile.PROFILE_DATA);
+    const m = txMode(rx?.params?.mode, p === TxProfile.PROFILE_DATA, rx?.params?.highHz);
     send({ profile: p, ...(m !== null ? { mode: m } : {}) });
   }
 
@@ -747,14 +727,14 @@ function TransmitPanelInner() {
   }, [radioKey]);
 
   // The carrier and mode follow the transmitter's receiver (plus XIT, and in FM the repeater shift unless split).
-  const fam = family(mode);
+  const fam = family(mode, rade);
   const fm = mode === TxModeKind.TX_FM;
   const dialHz = freqMhz === undefined ? 0 : Number(freqMhz) / 1000;
   const rptHz = fm && !split ? R.txOffsetHz(shift, dialHz) : 0;
   const txFreq = freqMhz === undefined ? undefined : freqMhz + BigInt(xit.on ? xit.hz * 1000 : 0) + BigInt(rptHz * 1000);
   useEffect(() => {
     if (!tx.current || txFreq === undefined || mode === null || !connected) return;
-    const s: Partial<TxSettings> = { freqMhz: txFreq, mode, transverter: xvtr };
+    const s: Partial<TxSettings> = { freqMhz: txFreq, mode, rade, transverter: xvtr };
     const fresh = lastFam.current === '';
     // A new connection (or another radio): this radio's settings as they were kept.
     const kept = radioKey ? TK.load(localStorage, radioKey) : null;
@@ -780,13 +760,15 @@ function TransmitPanelInner() {
         setProfile(TxProfile.PROFILE_CUSTOM);
         setNamed(own.name);
       } else {
-        s.profile = fam === 'data' ? TxProfile.PROFILE_DATA : profile === TxProfile.PROFILE_DATA ? TxProfile.PROFILE_FULL : profile;
+        s.profile = flat(fam) ? TxProfile.PROFILE_DATA : profile === TxProfile.PROFILE_DATA ? TxProfile.PROFILE_FULL : profile;
         if (named !== null) {
-          s.profile = fam === 'data' ? TxProfile.PROFILE_DATA : TxProfile.PROFILE_FULL;
+          s.profile = flat(fam) ? TxProfile.PROFILE_DATA : TxProfile.PROFILE_FULL;
           setProfile(s.profile);
           setNamed(null);
         }
       }
+      // (RADE's first time: Input NR on, as FreeDV cleans the speech before its encoder)
+      if (fam === 'rade' && !own) s.audio = { ...(s.audio ?? {}), inputNrOn: true } as TxAudio;
       lastFam.current = fam;
     }
     // Drive and level per band: another band (or a new connection), its own if it has them.
@@ -1016,12 +998,12 @@ function TransmitPanelInner() {
   // them; not in data modes). With either on, VOX hears the mic through them as the server reads it (the frames go to
   // it while VOX listens, or its panel is open for setting the threshold), so the noise they take out doesn't key.
   const ga = status?.settings?.audio;
-  const gateOn = !!ga?.gateOn && fam !== 'data' && fam !== 'cw';
+  const gateOn = !!ga?.gateOn && !flat(fam) && fam !== 'cw';
   const nrOn = (ga?.inputNrOn ?? true) && fam !== 'data' && fam !== 'cw';
   const gateThr = ga?.gateThresholdDbfs ?? GATE_DEFAULTS.thresholdDb;
   const serverVox = voxThroughServer({ micOn, cw, gateOn, nrOn, armed: voxOk, panel: voxOpen });
   // (and for the gate's meter, read by the server too, while the Transmit audio window shows it)
-  const serverGate = gateThroughServer({ micOn, voice: fam !== 'data' && fam !== 'cw', window: open });
+  const serverGate = gateThroughServer({ micOn, voice: !flat(fam) && fam !== 'cw', window: open });
   useEffect(() => {
     if (!tx.current) return;
     tx.current.mic.serverVox = serverVox;
@@ -2187,12 +2169,12 @@ function TransmitPanelInner() {
     </>
   );
   // (a voice stage's cut for its card's meter: null unless the chain is running with it in)
-  const chainRuns = !!st && (keyed || st.rehearse) && fam !== 'data';
+  const chainRuns = !!st && (keyed || st.rehearse) && !flat(fam);
   const stageDb = (on: boolean | undefined, db: number | undefined) => (chainRuns && on ? (db ?? 0) : null);
   const chainAny = !!st && (keyed || st.rehearse);
   /** A stage's level for its threshold's meter. */
   const stageLevel = (on: boolean | undefined, db: number | undefined) => () => (chainRuns && on ? (db ?? -120) : -120);
-  const stageIdle = (on: boolean | undefined) => (!on ? 'Off' : fam === 'data' ? 'Bypassed in data modes' : 'Transmit or rehearse to see it work');
+  const stageIdle = (on: boolean | undefined, front = false) => (!on ? 'Off' : fam === 'rade' && !front ? 'Bypassed in RADE (its encoder takes the mic)' : fam === 'data' ? 'Bypassed in data modes' : 'Transmit or rehearse to see it work');
   // (the bass meter's top: the most it lifts, on the quietest lows, where its compressor makes up 12 dB)
   const bassTop = Math.max(6, Math.ceil((20 * Math.log10(1 + 4 * (10 ** ((audio?.bassDb ?? 6) / 20) - 1))) / 3) * 3);
   // (AM's depth with the audio at full: the audio's share against the carrier's)
@@ -2312,7 +2294,8 @@ function TransmitPanelInner() {
             st={st ?? undefined}
             audio={audio}
             running={!!st && (keyed || st.rehearse)}
-            data={fam === 'data'}
+            data={flat(fam)}
+            rade={fam === 'rade'}
             send={sendAudio}
             pick={(id, from) => {
               const el = from.ownerDocument.querySelector<HTMLElement>(`.txaudio [data-stage="${id === 'out' || id === 'alc' ? 'scope' : id}"]`);
@@ -2346,8 +2329,8 @@ function TransmitPanelInner() {
               on={audio.eqOn ?? false}
               graphic={audio.eqGraphic ?? false}
               bands={fromWire(audio.eq)}
-              maxHz={maxHzFor(settings?.highHz ?? 3000)}
-              passband={[settings?.lowHz ?? 50, settings?.highHz ?? 3000]}
+              maxHz={fam === 'rade' ? 8000 : maxHzFor(settings?.highHz ?? 3000)}
+              passband={fam === 'rade' ? [50, 8000] : [settings?.lowHz ?? 50, settings?.highHz ?? 3000]}
               sources={txSources}
               onChange={(c) => sendAudio({ eqOn: c.on, eqGraphic: c.graphic, eq: c.bands ? (toWire(c.bands) as TxAudio['eq']) : [] })}
             />
@@ -2356,7 +2339,7 @@ function TransmitPanelInner() {
               vm={st?.voiceMatch}
               eq={audio.voiceEqOn ? audio.voiceEq : []}
               hearing={!!st && (keyed || st.rehearse)}
-              blocked={!connected ? 'Transmit is offline: the transmit connection is down' : fam === 'data' || cw ? 'Voice modes only: switch to SSB, AM or FM' : undefined}
+              blocked={!connected ? 'Transmit is offline: the transmit connection is down' : fam === 'data' || cw ? 'Voice modes only: switch to SSB, AM or FM' : fam === 'rade' ? 'Measure it in SSB (in RADE its encoder takes the mic): the correction applies in RADE too' : undefined}
               onStart={() => tx.current?.sock.send({ case: 'txVoiceMatch', value: { start: true } } as never)}
               onCancel={() => tx.current?.sock.send({ case: 'txVoiceMatch', value: { start: false } } as never)}
               onApply={(g) => send({ audio: { eq: [], voiceEqOn: true, voiceEq: g } as never })}
@@ -2425,11 +2408,11 @@ function TransmitPanelInner() {
               />
             </legend>
             <GainMeter
-              db={stageDb(audio.inputNrOn ?? true, st?.inputNrDb)}
+              db={(chainRuns || (fam === 'rade' && chainAny)) && (audio.inputNrOn ?? true) ? (st?.inputNrDb ?? 0) : null}
               lo={-40}
               hi={0}
               step={10}
-              idle={stageIdle(audio.inputNrOn ?? true)}
+              idle={stageIdle(audio.inputNrOn ?? true, true)}
               label="Input NR reduction"
               title="What it takes out (the energy removed) over the last 8 seconds: deep in the pauses (the room’s noise going), near 0 while you talk. Always near 0: there’s little noise to remove"
             />

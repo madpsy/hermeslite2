@@ -16,6 +16,7 @@ pub mod oc;
 pub mod ioboard;
 pub mod atu;
 pub mod tx;
+pub mod radetx;
 pub mod so2r;
 pub mod sweep;
 pub mod estop;

@@ -43,6 +43,13 @@ function zero(rx: number, offset: number): void {
   tune.tuneTo(rx, Math.round(tune.dialOf(rx) + (lsb ? -offset : offset)));
 }
 
+/** A receiver's squelch on or off, as its SQL button sets it (in RADE: silence until the decoder finds a signal). */
+function squelch(rx: number, on: boolean): void {
+  const st = useStore.getState();
+  const sq = st.receivers[rx]?.params?.squelch;
+  st.send({ case: 'receiverUpdate', value: { receiverId: rx, params: { squelch: { on, snrDb: sq?.snrDb ?? 10, hangMs: sq?.hangMs ?? 500 } } } } as never);
+}
+
 function syncTitle(s: R.RadeStatus | undefined, pool: R.RadeStore['pool']): string {
   if (pool.state === 'error') return `RADE’s receiver didn’t start: ${pool.error ?? 'unknown error'}`;
   if (pool.state !== 'ready') return 'RADE’s receiver is loading';
@@ -88,20 +95,23 @@ export function RadeReadout({ rx }: { rx: number }) {
   return (
     <span className={`rade-x mode-x ${sync ? 'sync' : ''}`}>
       <span className={`rade-led ${pool.state === 'error' ? 'bad' : ''}`} title={syncTitle(s, pool)} aria-label={sync ? 'In sync' : 'Not in sync'} role="img" />
-      <span className="st-l" title={syncTitle(s, pool)}>
+      {/* (every part keeps its place in and out of sync, so the strip never changes width or wraps) */}
+      <span className="st-l rade-st" title={syncTitle(s, pool)}>
         {pool.state === 'error' ? 'failed' : pool.state !== 'ready' ? 'loading' : sync ? db(s!.snr) : 'no sync'}
       </span>
-      {sync && (
-        <button className="btn rade-zero" title={`${hz(s!.offset)} off: move the dial by that, centring the signal`} onClick={() => zero(rx, s!.offset)} disabled={Math.abs(s!.offset) < 1}>
-          {hz(s!.offset)}
-        </button>
-      )}
-      {s?.call && (
-        <span className="rade-call" title={`The last callsign read from an end of over, at ${hhmm(s.callAt)} UTC`}>
-          <CallFlag call={s.call} />
-          {s.call}
-        </span>
-      )}
+      <button
+        className={`btn rade-zero ${sync ? '' : 'rade-hide'}`}
+        aria-hidden={!sync}
+        tabIndex={sync ? 0 : -1}
+        title={sync ? `${hz(s!.offset)} off: move the dial by that, centring the signal` : undefined}
+        onClick={() => sync && zero(rx, s!.offset)}
+        disabled={!sync || Math.abs(s!.offset) < 1}
+      >
+        {sync ? hz(s!.offset) : '+0 Hz'}
+      </button>
+      <span className="rade-call rade-lastcall" title={s?.call ? `The last callsign read from an end of over, at ${hhmm(s.callAt)} UTC` : undefined}>
+        {s?.call && <Call call={s.call} />}
+      </span>
       <button className={`btn ${open ? 'on' : ''}`} aria-pressed={open} title="The RADE panel: the receivers in RADE, the callsigns heard, the speech’s options" onClick={() => setOpen(!open)}>
         RADE…
       </button>
@@ -350,14 +360,22 @@ export function RadePanel() {
                   </td>
                   <td title="SNR in 3 kHz">{s.sync ? db(s.snr) : ''}</td>
                   <td>
-                    {s.sync && (
-                      <button className="btn rade-zero" title="Move the dial by the offset, centring the signal" onClick={() => zero(rx, s.offset)} disabled={Math.abs(s.offset) < 1}>
-                        {hz(s.offset)}
-                      </button>
-                    )}
+                    {/* (there out of sync too, hidden: the row keeps its height) */}
+                    <button
+                      className={`btn rade-zero ${s.sync ? '' : 'rade-hide'}`}
+                      aria-hidden={!s.sync}
+                      tabIndex={s.sync ? 0 : -1}
+                      title={s.sync ? 'Move the dial by the offset, centring the signal' : undefined}
+                      onClick={() => s.sync && zero(rx, s.offset)}
+                      disabled={!s.sync || Math.abs(s.offset) < 1}
+                    >
+                      {s.sync ? hz(s.offset) : '+0 Hz'}
+                    </button>
                   </td>
-                  <td title="Out of sync: the band is heard unless the receiver’s SQL is on (then silence until a signal is found)">
-                    {p?.squelch?.on ? 'SQL: silent out of sync' : 'band heard out of sync'}
+                  <td>
+                    <label title="The receiver’s squelch (its SQL): on, silence until the decoder finds a signal; off, the band is heard while it looks">
+                      <input type="checkbox" checked={!!p?.squelch?.on} onChange={(e) => squelch(rx, e.target.checked)} /> SQL
+                    </label>
                   </td>
                 </tr>
               );

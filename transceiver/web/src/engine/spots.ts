@@ -1,5 +1,5 @@
-// Spots: stations others have spotted (a DX cluster, the Reverse Beacon Network's skimmers, POTA, PSKReporter) or a
-// program has (TCI), for the panadapter
+// Spots: stations others have spotted (a DX cluster, the Reverse Beacon Network's skimmers, POTA, PSKReporter), a
+// program has (TCI), or FreeDV Reporter lists, for the panadapter
 // and the spot list. Pure logic here: keeping them, their ages, where their labels go, what tuning to one sets.
 
 import { Mode } from '../wire/gen/control_pb';
@@ -7,9 +7,19 @@ import { SPOT_WORKED, type SpotWorked } from './worked';
 import { cleanSig, SIG_DEFAULTS, type SigCfg } from './sigmarks';
 
 /** (signal and qrm: the server's signal markers, drawn as labels like spots; never in the list) */
-export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci' | 'eibi' | 'signal' | 'qrm';
-export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci', 'eibi'];
-export const SOURCE_NAME: Record<Source, string> = { cluster: 'DX cluster', rbn: 'RBN', pota: 'POTA', psk: 'PSKReporter', tci: 'Programs (TCI)', eibi: 'EiBi broadcasts', signal: 'Signal markers', qrm: 'QRM markers' };
+export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci' | 'eibi' | 'freedv' | 'signal' | 'qrm';
+export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci', 'eibi', 'freedv'];
+export const SOURCE_NAME: Record<Source, string> = {
+  cluster: 'DX cluster',
+  rbn: 'RBN',
+  pota: 'POTA',
+  psk: 'PSKReporter',
+  tci: 'Programs (TCI)',
+  eibi: 'EiBi broadcasts',
+  freedv: 'FreeDV Reporter',
+  signal: 'Signal markers',
+  qrm: 'QRM markers',
+};
 /** The telnet sources (the server follows them, and takes their commands). */
 export type Telnet = 'cluster' | 'rbn';
 
@@ -56,6 +66,9 @@ export interface SpotCfg {
   workedColours: Record<SpotWorked, string>;
   /** EiBi's shortwave broadcast schedule: the broadcasts on the air now in the panes (the server keeps the file). */
   eibi: boolean;
+  /** FreeDV Reporter's stations on the air (the session's connection to it kept open meanwhile; off, those
+   * transmitting are still marked while a receiver is in RADE: `fromFreedv`). */
+  freedv: boolean;
   /** Signal markers and smart spot filtering (engine/sigmarks.ts). */
   sig: SigCfg;
 }
@@ -67,7 +80,7 @@ export const RBN = 'telnet.reversebeacon.net:7000';
 export const RBN_RATE = 10;
 /** The worked colours unless others are chosen: bright red, orange, gold, dim grey. */
 export const WORKED_COLOURS: Record<SpotWorked, string> = { dxcc: '#ff3030', band: '#ff8c00', mode: '#ffd700', worked: '#606060' };
-const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, sig: SIG_DEFAULTS };
+const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, sig: SIG_DEFAULTS };
 
 const colour = (v: unknown, def: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : def);
 const startup = (v: unknown) => (typeof v === 'string' ? v.slice(0, 2000) : '');
@@ -95,6 +108,7 @@ export function loadCfg(): SpotCfg {
       worked: !!c.worked,
       workedColours: Object.fromEntries(SPOT_WORKED.map((k) => [k, colour(wc[k], WORKED_COLOURS[k])])) as Record<SpotWorked, string>,
       eibi: !!c.eibi,
+      freedv: !!c.freedv,
       sig: cleanSig(c.sig),
     };
   } catch {
@@ -120,7 +134,7 @@ export function saveCfg(c: SpotCfg): void {
 }
 
 /** How long a spot stays without news of it (POTA says for itself). */
-export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, signal: 60_000, qrm: 60_000 };
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, signal: 60_000, qrm: 60_000 };
 const MAX_SPOTS = 3000;
 
 /** (a broadcaster is on several frequencies at once: each is a spot of its own) */
@@ -237,6 +251,41 @@ export function fromPsk(json: unknown, now: number): Spot[] {
     });
 }
 
+/** A FreeDV Reporter station transmitting now: its label's colour (ARGB). */
+export const FREEDV_TX_ARGB = 0xfff2555a;
+
+/** FreeDV Reporter's stations (its list, as the server keeps it: the whole of what it knows, so each change replaces
+ * the source's spots, and they last as long as they're listed) as spots: every one with a frequency (`all`, the
+ * source switched on), or only those transmitting now (off, while a receiver is in RADE). Its mode as the station's
+ * program says it ("RADEV1"); the comment its locator, that it's transmitting, what it last heard, its message. */
+export function fromFreedv(
+  stations: readonly { callsign: string; grid: string; freqHz: bigint | number; mode: string; transmitting: boolean; lastTx: string; lastUpdate: string; message: string; rxCallsign: string; rxSnr: number; version: string }[],
+  all: boolean,
+  now: number,
+): Spot[] {
+  const out: Spot[] = [];
+  for (const st of stations) {
+    const hz = Number(st.freqHz);
+    const call = st.callsign.trim().toUpperCase();
+    if (!(hz > 0) || !/^[A-Z0-9/]{3,15}$/.test(call) || (!all && !st.transmitting)) continue;
+    const t = Date.parse(st.transmitting ? st.lastTx || st.lastUpdate : st.lastUpdate || st.lastTx);
+    const heard = st.rxCallsign ? `heard ${st.rxCallsign.toUpperCase()}${Number.isFinite(st.rxSnr) ? ` ${st.rxSnr > 0 ? '+' : ''}${Math.round(st.rxSnr)} dB` : ''}` : '';
+    out.push({
+      source: 'freedv',
+      call,
+      hz,
+      mode: st.mode.trim().toUpperCase(),
+      comment: [st.grid, st.transmitting ? 'transmitting' : '', heard, st.message.trim()].filter(Boolean).join(' · '),
+      spotter: '',
+      timeMs: Number.isFinite(t) ? Math.min(t, now) : now,
+      expiresMs: now + LIFETIME_MS.freedv,
+      // (transmitting: in the transmit colour, as the RADE panel's table shows them)
+      argb: st.transmitting ? FREEDV_TX_ARGB : 0,
+    });
+  }
+  return out;
+}
+
 /** A spot from the server (the cluster, RBN, or a program's through TCI). */
 export function fromWire(w: { source: string; call: string; hz: bigint | number; mode: string; comment: string; spotter: string; timeMs: bigint | number; argb: number }, now: number): Spot | null {
   const source = (SOURCES as string[]).includes(w.source) ? (w.source as Source) : null;
@@ -278,7 +327,7 @@ export function tuneFor(s: Pick<Spot, 'hz' | 'mode'>): { mode: Mode | null; data
   if (m === 'AM') return { mode: Mode.AM, data: false };
   if (m === 'FM') return { mode: Mode.FM, data: false };
   // FreeDV's digital voice (its programs report FREEDV; only RADE is received here)
-  if (m === 'FREEDV' || m === 'RADE' || m === 'FDV') return { mode: Mode.RADE, data: false };
+  if (m === 'FREEDV' || m.startsWith('RADE') || m === 'FDV') return { mode: Mode.RADE, data: false };
   if (['FT8', 'FT4', 'JS8', 'RTTY', 'PSK', 'PSK31', 'OLIVIA', 'SSTV', 'DATA', 'DIGI', 'JT65', 'JT9', 'WSPR', 'MFSK', 'VARAC'].includes(m)) return { mode: Mode.USB, data: true };
   return { mode: null, data: false };
 }

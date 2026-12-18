@@ -241,7 +241,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     // Spots: labelled while labels are on; a click tunes the selected receiver to one.
     pan.onSpot = (s) => spotsctl.tuneTo(s.source === 'signal' || s.source === 'qrm' ? { ...s, hz: SG.tuneHz(s.hz, useStore.getState().spotCfg.sig, spotsctl.stepNow()) } : s);
     // (coloured by what the logbook has worked, when that's on; signal markers in their settings' colours)
-    pan.spotColour = (s) => SG.markColour(s, useStore.getState().spotCfg.sig) ?? (s.source === 'eibi' ? null : spotsctl.workedColour(s));
+    // (a FreeDV Reporter station transmitting keeps its own colour)
+    pan.spotColour = (s) => SG.markColour(s, useStore.getState().spotCfg.sig) ?? (s.source === 'eibi' || (s.source === 'freedv' && s.argb) ? null : spotsctl.workedColour(s));
     // (smart spot filtering: voice spots with no signal marked near them dimmed)
     pan.spotAlpha = (s) => spotsctl.smartAlpha(s);
     pan.offsetAt = xvtrctl.offsetAt;

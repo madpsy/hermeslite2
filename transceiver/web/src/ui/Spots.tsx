@@ -16,6 +16,7 @@ import * as SG from '../engine/sigmarks';
 import * as cty from '../engine/cty';
 import * as rot from './rotctl';
 import { WantStar } from './Watching';
+import { useFdv } from './fdvctl';
 
 const STATE_TEXT: Record<string, string> = { connecting: 'Connecting…', connected: 'Connected', closed: 'Closed', off: 'Off' };
 
@@ -45,6 +46,7 @@ function Dialog() {
   const canRot = useStore((s) => s.access === 'full' && !!s.rotator?.connected);
   const [rbnHost, setRbnHost] = useState(cfg.rbnHost);
   const err = useStore((s) => s.spotErr);
+  const fdv = useFdv((f) => f.list);
   const sel = useStore((s) => s.selectedRx);
   const layout = useStore((s) => s.layout);
   const call = useStation().call;
@@ -155,9 +157,16 @@ function Dialog() {
             <div className="spots-row">
               <Toggle on={cfg.pota} label="POTA" title="Parks on the Air activators (asked every 2 minutes)" onChange={(v) => spotsctl.setCfg({ pota: v })} />
               <Toggle on={cfg.psk} label="PSKReporter" title="Stations heard by others on the bands in view, the last 10 minutes (asked every 5 minutes a band)" onChange={(v) => spotsctl.setCfg({ psk: v })} />
+              <Toggle
+                on={cfg.freedv}
+                label="FreeDV Reporter"
+                title="FreeDV's stations on the air, from FreeDV Reporter (qso.freedv.org; the session's connection to it kept open meanwhile, the one the RADE panel shows): labelled at their frequency, those transmitting in red. Off, those transmitting are still labelled while a receiver is in RADE"
+                onChange={(v) => spotsctl.setCfg({ freedv: v })}
+              />
               <Toggle on={cfg.tci} label="Programs" title="Spots from programs through TCI (skimmers, loggers)" onChange={(v) => spotsctl.setCfg({ tci: v })} />
               <Toggle on={cfg.labels} label="Labels" title="Spot labels on the panadapters (click one to tune)" onChange={(v) => spotsctl.setCfg({ labels: v })} />
               {(['pota', 'psk'] as const).map((k) => cfg[k] && err[k] ? <span key={k} className="spots-state closed">{S.SOURCE_NAME[k]}: {err[k]}</span> : null)}
+              {cfg.freedv && fdv && !fdv.connected && <span className="spots-state closed">FreeDV Reporter: {fdv.error || 'connecting…'}</span>}
             </div>
             <EibiRow full={full} />
             <WorkedRow />

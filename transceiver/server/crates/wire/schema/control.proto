@@ -1505,6 +1505,8 @@ message TxSettings {
   optional bool rx_mute = 14;            // receivers muted while keyed (never in loopback); default on
   optional bool ptt_out = 15;            // the PTT output (an amplifier's key) follows TX; default on
   optional string transverter = 16;      // the transverter in use (its name; "": none): its pins, drive and PA
+  optional bool rade = 17;               // RADE (FreeDV's digital voice): the mic through its encoder; mode DIGU or
+                                         // DIGL (the sideband), the audio settings' mic gain and Input NR its own
 }
 
 message CwSettings {

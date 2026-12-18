@@ -79,11 +79,15 @@ export function barOf(d: StageDef, v: number): { pos: number; text: string } {
   return { pos: Math.max(0, Math.min(1, m / d.scale)), text: m < 0.05 ? '0' : `${d.kind === 'cut' ? '−' : '+'}${m.toFixed(m < 10 ? 1 : 0)}` };
 }
 
+/** The stages that work in RADE: its encoder's front, and the chain's last two. */
+export const RADE_LIVE = ['mic', 'nr', 'eq', 'alc', 'out'];
+
 export function ChainStrip({
   st,
   audio,
   running,
   data,
+  rade = false,
   send,
   pick,
   rehearse,
@@ -92,6 +96,8 @@ export function ChainStrip({
   audio: TxAudio;
   running: boolean;
   data: boolean;
+  /** RADE: the mic, Input NR and the EQ are its encoder's front (live), the voice stages bypassed. */
+  rade?: boolean;
   send: (a: Partial<TxAudio>) => void;
   /** A stage's bar clicked (`from`: the bar, in whichever window it is). */
   pick: (id: string, from: Element) => void;
@@ -102,7 +108,7 @@ export function ChainStrip({
       <div className="txchain-head">
         <span className="st-l">Signal chain</span>
         <span className="txchain-note">
-          {running ? (data ? 'Data mode: the voice stages are bypassed' : 'Live') : 'Transmit or rehearse to see each stage work'}
+          {running ? (rade ? 'RADE: the mic, Input NR and EQ go to its encoder, the voice stages are bypassed' : data ? 'Data mode: the voice stages are bypassed' : 'Live') : 'Transmit or rehearse to see each stage work'}
         </span>
         <button
           className={`btn ${rehearse.on ? 'on' : ''}`}
@@ -117,7 +123,7 @@ export function ChainStrip({
       <div className="txchain-stages">
         {STAGES.map((d, i) => {
           const on = d.on(audio);
-          const live = running && on !== false && !(data && i > 0 && i < STAGES.length - 2);
+          const live = running && on !== false && (rade ? RADE_LIVE.includes(d.id) : !(data && i > 0 && i < STAGES.length - 2));
           const b = st && live ? barOf(d, d.value(st)) : { pos: 0, text: on === false ? 'off' : '—' };
           const word = st && live ? d.word?.(st) : null;
           return (

@@ -269,6 +269,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
         worked: !d.worked,
         workedColours: { dxcc: '#010203', band: '#040506', mode: '#070809', worked: '#0a0b0c' },
         eibi: !d.eibi,
+        freedv: !d.freedv,
         sig: { signals: true, qrm: true, lifetimeS: 120, qrmGateS: 10, colours: { signals: '#112233', qrm: '#445566' }, snap: true, smart: true, smartOpacity: 50, smartDelayS: 5, smartMatchHz: 2000 },
       };
       allDiffer(s, d, 'spot settings');
