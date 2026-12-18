@@ -15,6 +15,9 @@
 // Extensions (requests a kbridge refuses): op 64 sets the LNA (AGC off), op 65 turns the AGC on or off, op 66 switches
 // the radio to wideband mode (the raw ADC stream as 'HLW1' frames: only for hosts that ask for it; never with slices).
 //
+// --stdout. No hosts: the radio stays in wideband mode from the start and its samples go to standard output as 16-bit
+// values (stdout.h); the AGC, the time map and the clock reference run as they do for hosts.
+//
 // Copyright (c) 2026 madpsy. GPL v3 or later.
 #include "relay.h"
 #include "util.h"
@@ -149,6 +152,20 @@ bool Relay::start(std::string &err) {
     std::replace(mac.begin(), mac.end(), ':', '-');
     clock_.set_state_file(dir + "/versa-" + mac + ".txt");
 
+    if (cfg_.to_stdout) {
+        sink_.reset(new StdoutSink(STDOUT_FILENO, ADC_HZ));
+        if (!sink_->start(err)) return false;
+        rx_ = std::thread(&Relay::rx_loop, this);
+        if (!radio_setup()) { err = "the radio did not take its settings"; return false; }
+        std::string cerr;
+        if (!clock_.init(cerr)) util::log("clock: %s: the clock settings are left alone", cerr.c_str());
+        else if (cfg_.ref_in != RefIn::Crystal || cfg_.ref_out != RefOut::Off) clock_.want(cfg_.ref_in, cfg_.ref_out, util::mono());
+        util::log("wideband to standard output: 76.8 MS/s real, signed 16-bit little-endian (%.1f MB/s); %d bits from "
+                  "the radio%s (~%.0f Mbit/s of samples)", ADC_HZ * 2 / 1e6, wb_bits, wb_gain ? util::fmt(", gain x%d", 1 << wb_gain).c_str() : "",
+                  ADC_HZ * wb_bits / 1e6);
+        return true;
+    }
+
     // the host's sockets
     sockaddr_in a = {};
     a.sin_family = AF_INET;
@@ -181,6 +198,16 @@ bool Relay::start(std::string &err) {
 bool Relay::radio_setup() {
     radio_.run(false);
     usleep(20000);
+    if (cfg_.to_stdout) {                   // (no DDCs: no census, no pilot)
+        wb_ = true;
+        wb_bits = cfg_.wb_bits;
+        wb_gain = cfg_.wb_gain;
+        rx_switch_ns_ = mono_ns();
+        bool ok = radio_.wideband(true, wb_bits, wb_gain) && radio_.lna(agc_.gain());
+        radio_.run(true);
+        running_ = true;
+        return ok;
+    }
     bool ok = radio_.wideband(false, 11, 0);
     for (auto &d : ddc_) d = Ddc();
     wb_ = false;
@@ -279,7 +306,7 @@ void Relay::recover() {
     util::log("radio: no data for 3 s (radio %s): starting it again", r.type == 3 ? "running" : "idle");
     radio_.run(false);
     usleep(20000);
-    radio_.wideband(false, 11, 0);
+    radio_.wideband(cfg_.to_stdout, wb_bits, wb_gain);
     radio_.lna(agc_.gain());
     epoch_.fill(-1);
     radio_.run(true);
@@ -406,7 +433,7 @@ void Relay::rx_datagram(uint8_t *p, size_t n, double t) {
     rx_seq_ = seq;
     rx_have_seq_ = true;
     const uint32_t m = le32(p + 12);
-    const char *bad = m == KOW2 ? kow2_check(p, n, consecutive) : nullptr;
+    const char *bad = m == KOW2 ? kow2_check(p, n, consecutive) : m == HLW1 && !hlw1_ok(p, n) ? "wideband frame" : nullptr;
     if (bad) {
         // corrupted on the way (the radio sends no UDP checksum): the host gets a lost datagram instead, which it
         // recovers from at the next SYNC; nothing in it reaches the time map, the AGC or the group counts
@@ -482,7 +509,18 @@ void Relay::rx_datagram(uint8_t *p, size_t n, double t) {
         if (p[27] & 1) rx_wb_drops_++;
         tm_.observe(tick + bs, t);
         if (fwd_wb_) down_.forward(p, n);
+        if (sink_) sink_->block(p + RADIO_HDR, int(le32(p + 32)), p[26], tick);
     }
+}
+
+// An HLW1 datagram as the radio sends it: the KOD1 payload length, a block of 8, 10, 11 or 12-bit real samples
+// (flags bit 1) and its length. (The samples themselves carry no check.)
+bool Relay::hlw1_ok(const uint8_t *p, size_t n) const {
+    const int bits = p[26];
+    if (bits != 8 && bits != 10 && bits != 11 && bits != 12) return false;
+    const uint32_t nw = le32(p + 32);
+    return (p[27] & 2) && nw == uint32_t(wb_block_words(bits)) && n == RADIO_HDR + size_t(nw) * 4 &&
+           le16(p + 10) == n - KOD1_LEN;
 }
 
 // ---------------------------------------------------------------------------------------------------- the host
@@ -824,10 +862,11 @@ std::string Relay::info_json() {
 // ---------------------------------------------------------------------------------------------------- control loop
 void Relay::run(const std::atomic<bool> &stop) {
     double t_blk = 0, t_sec = 0, t_slow = util::mono(), t_log = util::mono();
-    uint64_t dg_log = 0;
+    uint64_t dg_log = 0, out_log = 0;
     bool warned_status = false;
     const double t_start = util::mono();
     while (!stop) {
+        if (sink_ && sink_->closed()) break;
         std::vector<pollfd> pf = {{listen_fd_, POLLIN, 0}, {udp_fd_, POLLIN, 0}};
         if (host_ == ATTACHED) pf.push_back({ctl_fd_, POLLIN, 0});
         const size_t np0 = pf.size();
@@ -876,8 +915,18 @@ void Relay::run(const std::atomic<bool> &stop) {
         if (now - t_log >= 60) {
             const uint64_t dg = rx_dg_;
             const TimeFix f = tm_.fix();
+            std::string out = host_ == ATTACHED ? util::fmt("host %s, %d slices", host_addr_.c_str(), host_slices())
+                                                : "host none";
+            if (sink_) {
+                const uint64_t b = sink_->bytes_written();
+                out = util::fmt("stdout %.1f MB/s, %.3f s lost on the way (%llu gaps), %.3f s the reader had no room "
+                                "for, %llu restarts", double(b - out_log) / (now - t_log) / 1e6,
+                                sink_->samples_lost() / ADC_HZ, (unsigned long long) sink_->gaps(),
+                                sink_->samples_overrun() / ADC_HZ, (unsigned long long) sink_->restarts());
+                out_log = b;
+            }
             util::log("status: radio %.0f datagrams/s (%llu lost, %llu corrupt, %llu groups dropped), %.1f C; ADC peak %.1f dBFS, %.1f clips/s; LNA %s; "
-                      "time map %s; clock %s; host %s",
+                      "time map %s; clock %s; %s",
                       double(dg - dg_log) / (now - t_log), (unsigned long long) rx_lost_.load(),
                       (unsigned long long) rx_corrupt_.load(), (unsigned long long) rx_groups_missing_.load(),
                       radio_.last_reply().temperature_c,
@@ -885,9 +934,7 @@ void Relay::run(const std::atomic<bool> &stop) {
                       agc_.state(now).c_str(),
                       f.valid ? util::fmt("%.1f us rms, %.3f ppm", f.rms_us,
                                           f.rate_measured ? (f.adc_hz / ADC_HZ - 1) * 1e6 : 0.0).c_str() : "none",
-                      clock_.state().c_str(),
-                      host_ == ATTACHED ? util::fmt("%s, %d slices", host_addr_.c_str(), host_slices()).c_str()
-                                        : "none");
+                      clock_.state().c_str(), out.c_str());
             dg_log = dg;
             t_log = now;
         }
@@ -897,9 +944,11 @@ void Relay::run(const std::atomic<bool> &stop) {
 void Relay::shutdown() {
     if (host_ != NONE) detach("the relay is stopping");
     radio_.run(false);
+    if (cfg_.to_stdout && running_) radio_.wideband(false, 11, 0);
     running_ = false;
     if (cfg_.ref_restore && (clock_.external() || cfg_.ref_out != RefOut::Off)) clock_.restore_crystal("exit");
     rx_stop_ = true;
     if (rx_.joinable()) rx_.join();
+    if (sink_) sink_->stop();
     util::log("radio stopped");
 }

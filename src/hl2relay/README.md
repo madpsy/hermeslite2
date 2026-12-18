@@ -24,6 +24,11 @@ host <--UDP 9073: KOD1 {KOW2 | KOS1 | KOT1 | HLW1}-- hl2relay <--UDP: KOW2 / HLW
 Then point the host at the relay as if it were a Kiwi: `krec plan --kiwi 127.0.0.1 ...`, `krec record --kiwi
 127.0.0.1 ...`. The relay runs on Linux (`recvmmsg`) and macOS. It serves one host at a time.
 
+Or, with no host at all, the whole 0–38.4 MHz band on standard output, for any program that reads samples from a
+pipe (see [Standard output](#standard-output)):
+
+    build/hl2relay -r 192.168.9.67 --stdout | some-sdr-program
+
 Options (`hl2relay --help` lists them all):
 
 | | |
@@ -40,6 +45,8 @@ Options (`hl2relay --help` lists them all):
 | `--ppm X` | the ADC clock's error, applied to the DDC frequencies |
 | `--latency-us US` | the network's fixed delay, taken off the time map (default 25) |
 | `--no-pilot` | no pilot DDC while the host has no slices |
+| `--stdout` | no hosts: the raw ADC stream on standard output as 16-bit samples |
+| `--wb-bits N`, `--wb-gain G` | its bits from the radio (12, 11, 10, 8; default 12) and digital gain ×2^G (0..7, 0 at 12 bits) |
 | `-v` | debug log |
 | `hl2relay -r ADDR clock` | prints the clock chip's registers (read only) |
 
@@ -71,6 +78,40 @@ has the same in its `hl2` object.
 
 The radio's `KOW2` frames are forwarded unchanged except for the datagram number and bytes 20..27. In those
 bytes the gateware puts its ADC status; they are rewritten to kiwi-offload's nch/decim/flags/out_gain (15, 0, 0, 0).
+
+## Standard output
+
+With `--stdout` the relay serves no hosts. It puts the radio in wideband mode from the start and writes the ADC's
+own samples to standard output:
+
+| | |
+|---|---|
+| samples | real, not I/Q: one value per sample, covering 0 to 38.4 MHz |
+| rate | 76.8 MS/s (the ADC clock; its measured rate is in the status line's time map) |
+| format | signed 16-bit little-endian, no header: 153.6 MB/s |
+| scale | the ADC's full scale is ±32768 whatever `--wb-bits` is: a sample's 8 to 12 bits are the top bits |
+
+A program that takes raw samples from a pipe or stdin reads it as real (not complex) `s16` at 76.8 MHz, the way an
+RX-888 is read when it direct-samples HF.
+
+The radio sends 896-sample blocks (1024 below 12 bits), each with the ADC tick of its first sample. The relay
+places every block by its tick: a block lost on the way, dropped by the radio (its buffer full) or dropped by the
+stream checks is written as zeros, so every later sample stays at its right time. Duplicated and late blocks are
+dropped. A jump in the tick count (the radio restarted) is believed once the next block follows on from it.
+
+The relay never waits for the reader. Its buffer holds about 0.87 s. When it is full, the samples that don't fit
+are written as zeros once there is room again. If the reader falls more than a second behind, the missing time is
+left out and the stream's timing starts afresh. The status line counts all of these: samples lost on the way, the
+gaps, samples the reader had no room for, and restarts. When the reader closes the pipe, the relay stops the radio
+and exits. Standard output must not be a terminal.
+
+The AGC, the time map and the clock reference work as they do for hosts: every block carries the ADC's peak and
+clip count. The samples are not scaled for the LNA, so each gain change is a step in their level. `--lna` gives a
+fixed gain, and `--agc-align 15` keeps the raises between FT8 slots. The samples are not corrected for DC either.
+
+12 bits takes about 975 Mbit/s on the wire: the gigabit link from the radio must carry nothing else. `--wb-bits 11`
+leaves about 13 % headroom. Below 12 bits, `--wb-gain` multiplies the samples by 2^G before the low bits are cut,
+for weak signals on a quiet band. The output is 16-bit at any width.
 
 ## AGC
 
@@ -177,6 +218,9 @@ data (about one datagram a minute at 100 Mbit/s). The relay checks every `KOW2` 
 - each data group's exponent within its DDC's mantissa width, and its padding bits zero;
 - the zero words of markers and SYNCs, and each SYNC's epoch.
 
+A wideband (`HLW1`) datagram is checked for its length, its bits per sample and its block size. Its samples carry
+nothing that could be checked.
+
 A datagram that fails is dropped: the host sees a lost datagram and recovers at the next SYNC. Nothing from it
 reaches the time map, the AGC or the epoch tracking. The first one each minute is logged. The relay also counts
 the groups the radio itself dropped (FIFO full), from the SYNCs.
@@ -188,6 +232,9 @@ On an HL2 with gigabit Ethernet to a Mac:
 - 40 m FT8 from a krec recording: 222 decodes, DT ≈ 0.1 s.
 - Wideband through the relay, at 8 bits (10 s) and at 12 bits (5 s, ~989 Mbit/s on the wire): every block.
 - The extension ops, and epochs that stay right across a wideband period.
+- `--stdout` against a simulated radio, at 12 and 8 bits: every sample at its place; lost, damaged and duplicated
+  blocks handled; the relay stops when the reader closes the pipe. `build/hl2relay_tests` (`ctest`) tests the
+  unpacking, the block placement and the buffer.
 - Builds without warnings on macOS (clang) and Linux (GCC 15).
 
 ## Files
@@ -200,6 +247,8 @@ On an HL2 with gigabit Ethernet to a Mac:
 | `agc.*` | the ADC meter and the AGC |
 | `timemap.*` | the tick → UTC fit |
 | `refclock.*` | the Versa clock chip: reference input, CL2 output, supervision |
+| `stdout.*` | `--stdout`: the wideband stream as 16-bit samples, the block placement, the buffer and its writer |
+| `tests.cpp` | unit tests for `stdout.*` |
 | `wire.h` | the kiwi-offload frames and requests |
 | `util.*` | log, clocks, formatting |
 

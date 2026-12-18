@@ -105,12 +105,15 @@ doesn't do itself:
 - a tick-to-UTC time map, so recordings are timestamped (FT8 decodes with DT ≈ 0.1 s);
 - the external clock reference: 10 MHz, or another HL2's 76.8 MHz, on CL1;
 - the CL2 clock output: 76.8 MHz for another HL2's CL1, 10 MHz for other equipment;
-- checking of every datagram, because the HL2 sends UDP without a checksum.
+- checking of every datagram, because the HL2 sends UDP without a checksum;
+- with `--stdout`, the whole 0–38.4 MHz band as raw 16-bit samples on standard output, for any program that reads a
+  pipe.
 
 Quick start:
 
     build/hl2tool flash firmware/hl2b5up_ko.rbf    # then `hl2tool info` shows 74.201, 15 receivers
     build/hl2relay -r 192.168.9.67                       # serves hosts on port 9073
+    build/hl2relay -r 192.168.9.67 --stdout | ...        # or 0-38.4 MHz as 16-bit samples on stdout
     krec record --kiwi 127.0.0.1 --bands "40 m,20 m" --secs 60 --dir rec
 
 `gateware/tools/kotest.py` tests the radio directly, without the relay. To go back to the stock gateware, flash

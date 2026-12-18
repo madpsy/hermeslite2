@@ -16,6 +16,12 @@ target_compile_options(hl2tool PRIVATE -Wall -Wextra -Wpedantic)
 find_package(Threads REQUIRED)
 add_executable(hl2relay
   src/hl2relay/main.cpp src/hl2relay/relay.cpp src/hl2relay/radio.cpp src/hl2relay/agc.cpp
-  src/hl2relay/timemap.cpp src/hl2relay/refclock.cpp src/hl2relay/util.cpp)
+  src/hl2relay/timemap.cpp src/hl2relay/refclock.cpp src/hl2relay/stdout.cpp src/hl2relay/util.cpp)
 target_compile_options(hl2relay PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(hl2relay PRIVATE Threads::Threads)
+
+add_executable(hl2relay_tests src/hl2relay/tests.cpp src/hl2relay/stdout.cpp src/hl2relay/util.cpp)
+target_compile_options(hl2relay_tests PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(hl2relay_tests PRIVATE Threads::Threads)
+enable_testing()
+add_test(NAME hl2relay_tests COMMAND hl2relay_tests)

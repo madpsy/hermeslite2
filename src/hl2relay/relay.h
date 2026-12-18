@@ -15,6 +15,7 @@
 #include "agc.h"
 #include "radio.h"
 #include "refclock.h"
+#include "stdout.h"
 #include "timemap.h"
 #include "wire.h"
 
@@ -40,6 +41,9 @@ struct RelayConfig {
     RefOut ref_out = RefOut::Off;
     bool ref_restore = true;            // back to the crystal at exit
     std::string state_dir;
+    bool to_stdout = false;             // --stdout: the wideband stream as 16-bit samples on fd 1, no hosts served
+    int wb_bits = 12;                   // its bits on the wire (8, 10, 11, 12) and digital gain (0..7: x2^g)
+    int wb_gain = 0;
 };
 
 // the receive thread's link to the host: renumbers and sends; the control thread's frames go in the same sequence
@@ -107,6 +111,7 @@ class Relay {
     void check_epochs();
     int host_slices() const;
     void apply_gain(int db);
+    bool hlw1_ok(const uint8_t *p, size_t n) const;
 
     RelayConfig cfg_;
     Radio radio_;
@@ -116,6 +121,7 @@ class Relay {
     RefClock clock_;
     Downlink down_;
     Reply disc_;
+    std::unique_ptr<StdoutSink> sink_;  // --stdout (made before the receive thread starts)
 
     int listen_fd_ = -1, udp_fd_ = -1;
     std::thread rx_;
