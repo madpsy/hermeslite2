@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import * as J from './jtty';
-import { JttyLive, prepare, type OverState } from './jttylive';
+import { JttyLive, onAirText, prepare, type OverState } from './jttylive';
 
 interface Call {
   op: 'start' | 'append' | 'cancel' | 'frequency';
@@ -55,7 +55,9 @@ function rig(setName = 'Run', opts: { prefix?: boolean; profile?: J.Profile; exc
   const appended = () => calls.filter((c) => c.op === 'start' || c.op === 'append').map((c) => c.text).join('');
   const server = (p: Partial<OverState> = {}) => {
     const all = appended();
-    live.over({ finished: false, onAir: true, error: '', sentChars: sent, pending: all.length - sent, queued, framesSent: 0, frames: 0, rejected: '', sent: all, ...p });
+    // (done, as the server says it: everything taken has gone)
+    const s = p.finished && !p.error ? all.length : sent;
+    live.over({ finished: false, onAir: true, error: '', sentChars: s, pending: all.length - s, queued, framesSent: 0, frames: 0, rejected: '', sent: all, ...p });
   };
   return {
     live,
@@ -145,9 +147,13 @@ describe('F9: live typing', () => {
     expect(r.texts().length).toBe(2);
     r.wait(1);
     expect(r.texts()[2]).toEqual(['WOR', false, false]);
-    // F9 off: the rest as the message's end, then the end
+    // F9 off: the rest as the message's end, then the end, once the server has counted "WOR" (one text request in
+    // flight at a time, so a refusal is known to be that one's)
     r.live.appendText('LD');
     r.live.setPtt(false);
+    expect(r.texts().length).toBe(3);
+    expect(r.live.get().armed).toBe(false);
+    r.server();
     expect(r.texts().slice(3)).toEqual([
       ['LD', true, false],
       ['', false, true],
@@ -278,5 +284,18 @@ describe('the rest', () => {
     r.live.setPtt(true);
     r.live.frequency(1600);
     expect(r.calls.at(-1)).toEqual({ op: 'frequency', hz: 1600 });
+  });
+});
+
+describe('the text on the air', () => {
+  it('leaves out a filler block only part way on the air, never text', () => {
+    expect(onAirText('CQ <<<<<', 5)).toBe('CQ ');
+    expect(onAirText('CQ <<<<<', 8)).toBe('CQ <<<<<');
+    expect(onAirText('TES<<<<<5TNX', 5)).toBe('TES');
+    expect(onAirText('TES<<<<<<5TNX', 4)).toBe('TES');
+    expect(onAirText('A<B', 2)).toBe('A<');
+    expect(onAirText('A<<B', 3)).toBe('A<<');
+    expect(onAirText('HELLO', 3)).toBe('HEL');
+    expect(onAirText('', 0)).toBe('');
   });
 });

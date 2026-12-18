@@ -454,8 +454,14 @@ export function planCommit(text: string, force = false, holdback = 3): { text: s
   if (force) return { text, length: text.length };
   const words = completeWordCount(text) - holdback;
   if (words <= 0) return { text: '', length: 0 };
+  // To the end of the words-th word's spaces. (WSJT-X walks spaces, assuming single-spaced text with none in front:
+  // " WORLD ", typed after a pause sent "HELLO", would give " " alone, nothing sent until the next pause.)
   let length = 0;
-  for (let seen = 0; seen < words; seen++) length = text.indexOf(' ', length) + 1;
+  for (let seen = 0; seen < words; seen++) {
+    while (length < text.length && text[length] === ' ') length++;
+    while (length < text.length && text[length] !== ' ') length++;
+    while (length < text.length && text[length] === ' ') length++;
+  }
   return { text: text.slice(0, length), length };
 }
 

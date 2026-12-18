@@ -575,4 +575,80 @@ mod tests {
         assert_eq!(&v[..spf()], &crate::wave(&tones("AAAAA"), 1500.0, RATE)[..]);
         assert_eq!(&v[spf()..], &crate::wave(&tones("BBBBB"), 1650.0, RATE)[..]);
     }
+
+    /// Random live typing as the page sends it (whole words, half words after a pause, the filler when the queue runs
+    /// low, a final at the end or not), pulled in random sizes: nothing taken is lost, added or reordered; text is
+    /// never held while the transmitter is silent; what's said to be on the air never runs backwards nor past what was
+    /// taken; it ends within what was queued once ended; done, everything taken has gone.
+    #[test]
+    fn random_live_typing_loses_nothing_and_never_holds_text_through_silence() {
+        const WORDS: [&str; 16] =
+            ["CQ", "DE", "M9PSY", "K1ABC", "TNX", "FER", "CALL", "UR", "599", "NAME", "NATHAN", "QTH", "HELLO", "WORLD", "73", "123"];
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        for case in 0..400 {
+            let mut tx = Tx::new(1500.0, RATE, Profile::Unknown);
+            let lag = if case % 2 == 0 { 0 } else { rnd(9601) };
+            tx.set_lag(lag);
+            let mut pushed = String::new();
+            let mut said = 0u32;
+            let steps = 5 + rnd(40);
+            for _ in 0..steps {
+                let text = match rnd(10) {
+                    0..=4 => format!("{} ", WORDS[rnd(16) as usize]),
+                    5 => {
+                        let w = WORDS[rnd(16) as usize];
+                        w[..1 + rnd(w.len() as u64) as usize].to_string()
+                    }
+                    6 => format!("{} {} ", WORDS[rnd(16) as usize], WORDS[rnd(16) as usize]),
+                    7 if tx.queued_samples() < spf() as u64 => FILLER.to_string(),
+                    _ => String::new(),
+                };
+                if !text.is_empty() {
+                    if let Err(e) = tx.push(&text, false) {
+                        assert!(e.is_empty(), "case {case}: {e}");
+                    }
+                    pushed.push_str(&text);
+                }
+                let n = 480 + rnd(20_000) as usize;
+                let v = pull(&mut tx, n);
+                assert_eq!(v.len(), n, "case {case}: ended while typing");
+                if tx.dry > 0 {
+                    assert!(tx.carry.trim().is_empty(), "case {case}: {:?} held through silence", tx.carry);
+                }
+                let s = tx.sent();
+                assert!(s >= said && s <= tx.accepted(), "case {case}: sent {s} after {said}, of {}", tx.accepted());
+                said = s;
+                let (fs, ft) = tx.frames();
+                assert!(fs <= ft, "case {case}: frames {fs}/{ft}");
+            }
+            if rnd(2) == 0 {
+                let w = format!("{} {}", WORDS[rnd(16) as usize], WORDS[rnd(16) as usize]);
+                tx.push(&w, true).unwrap();
+                pushed.push_str(&w);
+            }
+            tx.end();
+            let queued = tx.queued_samples() as usize;
+            let mut pulled = 0;
+            loop {
+                let k = pull(&mut tx, 4800).len();
+                pulled += k;
+                if k < 4800 {
+                    break;
+                }
+                assert!(pulled <= queued + 4800, "case {case}: still going {pulled} samples after the end ({queued} queued)");
+            }
+            assert!(tx.is_finished(), "case {case}");
+            if lag == 0 {
+                assert_eq!(norm(&tx.text()), norm(&pushed), "case {case}");
+                assert_eq!(tx.sent(), tx.accepted(), "case {case}");
+            }
+        }
+    }
 }

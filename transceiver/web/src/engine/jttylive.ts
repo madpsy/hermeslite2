@@ -92,11 +92,28 @@ export interface LiveState {
   step: J.EnterStep;
 }
 
+/** What's on the air of `sent`: its first `n` characters, but a filler block only part way on the air left out (its
+ * "<<" isn't text: shown, or recalled into the box, it would be sent as such). */
+export function onAirText(sent: string, n: number): string {
+  const t = sent.slice(0, n);
+  // (the run of "<" it ends with, and where that run ends in all that was sent: five or more is filler)
+  let a = t.length;
+  while (a > 0 && t[a - 1] === '<') a--;
+  let b = n;
+  while (b < sent.length && sent[b] === '<') b++;
+  return b > n && b - a >= 5 ? t.slice(0, a) : t;
+}
+
+/** A request the server hasn't counted after this long is taken as lost (it answers within a tick, 100 ms). */
+const IN_FLIGHT_MS = 2000;
+
 interface Pending {
   start: number;
   end: number;
   /** Its characters' place in what's appended, all told. */
   at: number;
+  /** The filler's run before it (given back if it's refused). */
+  fillerBefore: number;
 }
 
 export class JttyLive {
@@ -123,6 +140,16 @@ export class JttyLive {
   /** Characters appended, all told (as the server counts them), and the text appended. */
   private appended = 0;
   private fillerFrames = 0;
+  private lastRequestAt = 0;
+  /** Asked for while the over was ending (nothing more can join it): key again, or send the box, once it has. */
+  private resume: 'ptt' | 'send' | null = null;
+  /** A request was refused and its text is open again: it waits for the operator's edit, not sent again as it is
+   * (the filler keeps the over going meanwhile). */
+  private stalled = false;
+  /** Waiting for the request in flight to be counted (one text request at a time, so a refusal is known to be
+   * that one's): the pause flush, or PTT off's end. */
+  private flushDue = false;
+  private closeDue = false;
   private overPrefixed = false;
   private idle: unknown = null;
   private last: OverState | null = null;
@@ -131,6 +158,8 @@ export class JttyLive {
   private estimates = 0;
   private qsoStart = 0;
   readonly history = new J.TxHistory();
+  /** The last over's text as the box had it (what it took out of the box when the over ended). */
+  overText = '';
 
   constructor(
     private readonly t: Transport,
@@ -206,6 +235,7 @@ export class JttyLive {
 
   /** autoAdvanceJttyLiveEntry: on each change while PTT is on, commit if the queue is low; the pause timer again. */
   private typed(): void {
+    this.stalled = false;
     this.estimateFrames();
     if (!this.st.armed) return;
     if (!J.trimmed(this.uncommitted())) {
@@ -213,11 +243,21 @@ export class JttyLive {
       return;
     }
     this.maybeCommit();
+    // (a key: the pause starts again; idleFlushJttyLiveEntry when no key comes to finish the word)
     this.stopIdle();
+    this.ensureIdle();
+  }
+
+  /** The pause flush armed (not restarted) whenever PTT is on with text not yet committed: text typed before F9,
+   * or a half word left after a commit, goes after the pause even with no key to start the timer. (WSJT-X arms it
+   * only on a keystroke, so a half word typed before F9 waited for a key, the filler going on meanwhile.) */
+  private ensureIdle(): void {
+    if (!this.st.armed || this.stalled || this.idle !== null || !J.trimmed(this.uncommitted())) return;
     this.idle = this.env.setTimer(() => {
       this.idle = null;
-      // (idleFlushJttyLiveEntry: no key is coming to finish the word)
-      if (this.st.armed) this.commit(true, 0, false);
+      if (!this.st.armed) return;
+      if (this.inFlight()) this.flushDue = true;
+      else this.commit(true, 0, false);
     }, J.IDLE_FLUSH_MS);
   }
 
@@ -236,18 +276,25 @@ export class JttyLive {
   private inFlight(): boolean {
     if (this.st.phase === 'starting') return true;
     const l = this.last;
-    return !!l && l.sentChars + l.pending < this.appended;
+    if (!l || l.sentChars + l.pending >= this.appended) return false;
+    // (never for long: a request the server lost or didn't count holds nothing up past this)
+    if (this.env.now() - this.lastRequestAt > IN_FLIGHT_MS) {
+      this.appended = l.sentChars + l.pending;
+      return false;
+    }
+    return true;
   }
 
   /** maybeCommitJttyLiveEntry: the next slice, once less than a frame is queued. */
   private maybeCommit(): void {
-    if (!this.st.armed || !J.trimmed(this.uncommitted()) || this.inFlight()) return;
+    if (!this.st.armed || this.stalled || !J.trimmed(this.uncommitted()) || this.inFlight()) return;
     if (!J.shouldCommit(this.queued())) return;
     this.commit(false, 0, false);
   }
 
   /** commitJttyLiveEntryPlan: the slice expanded (and prefixed, prepared) in the box and sent. */
   private commit(force: boolean, holdback: number, final: boolean): boolean {
+    if (this.inFlight()) return false;
     const un = this.uncommitted();
     const plan = J.planCommit(un, force, holdback);
     if (!J.trimmed(plan.text)) return false;
@@ -258,9 +305,9 @@ export class JttyLive {
     x = prepare(x);
     const c = this.st.committed;
     const box = this.st.box.slice(0, c) + x + this.st.box.slice(c + plan.length);
-    this.fillerFrames = 0;
     if (!this.request(x, final)) return false;
-    this.pending.push({ start: c, end: c + x.length, at: this.appended - x.length });
+    this.pending.push({ start: c, end: c + x.length, at: this.appended - x.length, fillerBefore: this.fillerFrames });
+    this.fillerFrames = 0;
     this.put({ box, committed: c + x.length });
     this.estimateFrames();
     return true;
@@ -268,6 +315,8 @@ export class JttyLive {
 
   /** A request: starting the over, or on it. False when the over couldn't start. */
   private request(text: string, final: boolean): boolean {
+    // (the over is ending: nothing joins it; the text stays in the box for the next)
+    if (this.st.phase === 'ending') return false;
     if (this.st.phase === 'idle') {
       const why = this.t.start(text, final);
       if (why) {
@@ -280,13 +329,13 @@ export class JttyLive {
       this.put({ phase: 'starting', error: '', echo: '', echoAt: this.env.now() });
     } else this.t.append(text, final, false);
     this.appended += text.length;
+    this.lastRequestAt = this.env.now();
     return true;
   }
 
   /** sendJttyFillerPadding. */
   private filler(): void {
-    this.fillerFrames++;
-    this.request(J.FILLER, false);
+    if (this.request(J.FILLER, false)) this.fillerFrames++;
   }
 
   /** maybeTopUpJttyFiller: the next filler before the queue runs dry; 32 frames of it and PTT drops. */
@@ -294,7 +343,7 @@ export class JttyLive {
     if (!this.st.armed || this.st.phase !== 'on' || this.inFlight()) return;
     if (this.queued() > J.FILLER_LEAD_SAMPLES) return;
     // (text waiting, or a commit that will go: not filler)
-    if (J.planCommit(this.uncommitted(), false, 0).text) return;
+    if (!this.stalled && J.trimmed(J.planCommit(this.uncommitted(), false, 0).text)) return;
     if (this.fillerFrames >= J.MAX_FILLER_FRAMES) {
       this.env.say('PTT dropped: JTTY was sending diddle with nothing to transmit. Press F9 to go back on the air.');
       this.setPtt(false);
@@ -316,26 +365,57 @@ export class JttyLive {
    * then receive (at once if only filler is left). `finalOver`: this keying also ends the over (a macro's %]). */
   setPtt(on: boolean, finalOver = false): void {
     if (on === this.st.armed) return;
+    if (this.st.phase === 'ending') {
+      // (the over before is still going out: keyed again as soon as it has; off again: what's typed goes as an
+      // over then, as PTT off sends the rest)
+      this.resume = on ? (finalOver ? 'send' : 'ptt') : J.trimmed(this.uncommitted()) ? 'send' : null;
+      this.put({ armed: on && !finalOver });
+      if (!on) this.stopIdle();
+      return;
+    }
+    if (on && this.closeDue) {
+      // (PTT off and on again before the off had gone: still keyed, as if it hadn't been pressed)
+      this.closeDue = false;
+      this.put({ armed: true });
+      this.ensureIdle();
+      return;
+    }
     if (on) {
       this.overPrefixed = false;
       this.fillerFrames = 0;
       this.put({ armed: true, diddling: false });
       if (!this.commit(false, 0, finalOver) && this.st.armed) this.filler();
+      this.ensureIdle();
     } else {
       this.put({ armed: false });
       this.stopIdle();
-      const committed = this.commit(true, 0, true);
-      if (this.st.phase === 'idle') return;
-      if (!committed && this.onlyFiller()) return this.abort(false);
-      this.t.append('', false, true);
-      this.put({ phase: 'ending' });
+      this.flushDue = false;
+      // (only a commit waits for the request in flight; with nothing left to commit, the end goes now)
+      if (this.inFlight() && J.trimmed(this.uncommitted())) this.closeDue = true;
+      else this.close();
     }
+  }
+
+  /** PTT off's end: the rest goes as the message's end, then receive (at once if only filler is left). */
+  private close(): void {
+    const committed = !this.inFlight() && this.commit(true, 0, true);
+    if (this.st.phase === 'idle') return;
+    if (!committed && this.onlyFiller()) return this.abort(false);
+    this.t.append('', false, true);
+    this.put({ phase: 'ending' });
   }
 
   /** Send message (and Enter, outside a QSO sequence): with PTT off, the box as an over of its own; on, PTT off. */
   send(): void {
     if (this.st.armed) return this.setPtt(false);
+    // (PTT off is going: it sends the rest)
+    if (this.closeDue) return;
     this.stopIdle();
+    if (this.st.phase === 'ending') {
+      // (sent as an over of its own once this one has gone)
+      if (J.trimmed(this.uncommitted())) this.resume = 'send';
+      return;
+    }
     if (this.commit(true, 0, true)) {
       this.t.append('', false, true);
       if (this.st.phase === 'starting' || this.st.phase === 'on') this.put({ phase: 'ending' });
@@ -345,7 +425,14 @@ export class JttyLive {
   /** Esc (clearJttyLiveEntry): the over stopped now, the box cleared. `clear` false: only stopped. */
   abort(clear = true): void {
     this.stopIdle();
-    if (this.st.phase !== 'idle') this.t.cancel();
+    this.resume = null;
+    this.stalled = false;
+    this.flushDue = this.closeDue = false;
+    // (stopping: nothing more joins it; F9 or Send meanwhile go once it has stopped, as in an over's tail)
+    if (this.st.phase !== 'idle') {
+      this.t.cancel();
+      this.put({ phase: 'ending' });
+    }
     this.put({ armed: false, diddling: false });
     if (!clear) return;
     this.pending = [];
@@ -362,6 +449,22 @@ export class JttyLive {
     if (s.rejected) {
       this.env.say(s.rejected);
       this.put({ error: s.rejected });
+      // A request refused is the one in flight (one at a time, the server saying so once, in its reply); with none in
+      // flight (a Tx frequency refused) nothing of the box's is concerned.
+      const flying = this.appended > s.sentChars + s.pending;
+      // (not taken: what the server counts is all that's in hand, so the next commit isn't held up waiting for it)
+      if (flying) this.appended = s.sentChars + s.pending;
+      // The last span, not taken, open for editing again (as WSJT-X does): it isn't lost, nor counted as sent.
+      const p = this.pending[this.pending.length - 1];
+      if (flying && p && p.end === this.st.committed && p.at >= this.appended) {
+        this.pending.pop();
+        // (nor did it break the filler's run on the air)
+        this.fillerFrames = p.fillerBefore;
+        this.put({ committed: p.start });
+        this.estimateFrames();
+        this.stalled = true;
+        this.stopIdle();
+      }
     }
     // The sent mark: each pending span's characters by their place in what's appended.
     let sentTo = this.st.committed;
@@ -372,7 +475,7 @@ export class JttyLive {
         break;
       }
     }
-    const echo = J.stripFiller(s.sent.slice(0, s.sentChars));
+    const echo = J.stripFiller(onAirText(s.sent, s.sentChars));
     // (what's playing is the filler: the text appended is all on the air, PTT still on)
     const diddling = this.st.armed && s.onAir && s.sentChars >= this.textEnd();
     if (s.finished) {
@@ -381,9 +484,21 @@ export class JttyLive {
     }
     this.put({ sentTo, echo, diddling, phase: this.st.phase === 'ending' ? 'ending' : s.onAir ? 'on' : this.st.phase });
     this.label();
+    if (!this.inFlight()) {
+      if (this.closeDue) {
+        this.closeDue = false;
+        this.close();
+        return;
+      }
+      if (this.flushDue) {
+        this.flushDue = false;
+        if (this.st.armed) this.commit(true, 0, false);
+      }
+    }
     if (this.st.armed) {
       this.maybeCommit();
       this.topUp();
+      this.ensureIdle();
     }
   }
 
@@ -397,13 +512,31 @@ export class JttyLive {
   private finished(s: OverState, echo: string): void {
     this.stopIdle();
     if (echo) this.history.add(echo);
-    const cut = this.st.committed;
+    // Out of the box: what went on the air (all of it, done; none, a start refused; a failure part way, as far as it
+    // got). What didn't go stays, to be sent again.
+    let cut = this.st.committed;
+    for (const p of this.pending) {
+      const done = Math.max(0, Math.min(p.end - p.start, s.sentChars - p.at));
+      if (done < p.end - p.start) {
+        cut = p.start + done;
+        break;
+      }
+    }
+    this.overText = this.st.box.slice(0, cut);
     this.pending = [];
     const err = s.error;
     if (err) this.env.say(err);
     this.put({ phase: 'idle', armed: false, diddling: false, box: this.st.box.slice(cut), committed: 0, sentTo: 0, echo, error: err });
     this.last = null;
     this.estimateFrames();
+    // What was asked for while it was ending (not after a failure: the operator decides again)
+    const r = this.resume;
+    this.resume = null;
+    this.stalled = false;
+    this.flushDue = this.closeDue = false;
+    if (err) return;
+    if (r === 'ptt') this.setPtt(true);
+    else if (r === 'send') this.send();
   }
 
   // ---- the frames label ----

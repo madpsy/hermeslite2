@@ -228,6 +228,42 @@ impl DataSession {
         out
     }
 
+    /// JTTY's `DataTxUpdate`: a new Tx frequency for what follows, a request (refused: said, the over going on), or
+    /// the end. A refusal is said once, in this reply: the page has one request in flight, so a refusal it hears is
+    /// that one's (said again with a later state, after the page's next request, it would be taken for that one's).
+    fn update_jtty(&mut self, u: &pb::DataTxUpdate) -> Option<pb::DataTxState> {
+        let h = self.held.as_mut()?;
+        let Some(Streamed::Jtty(st)) = &h.stream else { return None };
+        let mut t = st.lock();
+        h.rejected.clear();
+        if u.audio_hz != 0.0 && u.audio_hz != t.0.f0() {
+            if (crate::encoders::JTTY_LO_HZ..=crate::encoders::JTTY_HI_HZ).contains(&u.audio_hz) {
+                t.0.set_f0(u.audio_hz);
+                h.audio_hz = u.audio_hz;
+            } else {
+                h.rejected = format!("{:.0} Hz is outside {:.0}–{:.0} Hz", u.audio_hz, crate::encoders::JTTY_LO_HZ, crate::encoders::JTTY_HI_HZ);
+            }
+        }
+        if h.rejected.is_empty() {
+            let text = if u.append.is_empty() { &u.text } else { &u.append };
+            if !text.is_empty() {
+                match t.0.push(text, u.r#final) {
+                    Ok(_) => h.sent.push_str(text),
+                    Err(e) => h.rejected = e,
+                }
+            }
+            if u.end {
+                t.0.end();
+            }
+        }
+        drop(t);
+        let out = self.held_pb(None);
+        if let Some(h) = self.held.as_mut() {
+            h.rejected.clear();
+        }
+        out
+    }
+
     fn render(&mut self, encoder: &str, text: &str, audio_hz: f32) -> Result<crate::encoders::Rendered, String> {
         self.enc.render(encoder, text, audio_hz)
     }
@@ -551,31 +587,8 @@ impl DataSession {
         let Some(h) = self.held.as_mut().filter(|h| h.client_id == u.id) else {
             return Some(refused(u.id, "no such data transmission"));
         };
-        if let Some(Streamed::Jtty(st)) = &h.stream {
-            // JTTY: a new Tx frequency for what follows, a request (refused: said, the over going on), or the end.
-            let mut t = st.lock();
-            if u.audio_hz != 0.0 && u.audio_hz != t.0.f0() {
-                if !(crate::encoders::JTTY_LO_HZ..=crate::encoders::JTTY_HI_HZ).contains(&u.audio_hz) {
-                    drop(t);
-                    h.rejected = format!("{:.0} Hz is outside {:.0}–{:.0} Hz", u.audio_hz, crate::encoders::JTTY_LO_HZ, crate::encoders::JTTY_HI_HZ);
-                    return self.held_pb(None);
-                }
-                t.0.set_f0(u.audio_hz);
-                h.audio_hz = u.audio_hz;
-            }
-            let text = if u.append.is_empty() { &u.text } else { &u.append };
-            h.rejected.clear();
-            if !text.is_empty() {
-                match t.0.push(text, u.r#final) {
-                    Ok(_) => h.sent.push_str(text),
-                    Err(e) => h.rejected = e,
-                }
-            }
-            if u.end {
-                t.0.end();
-            }
-            drop(t);
-            return self.held_pb(None);
+        if matches!(h.stream, Some(Streamed::Jtty(_))) {
+            return self.update_jtty(&u);
         }
         if let Some(Streamed::Rtty(st)) = &h.stream {
             // Streamed: more text (as it will go: what Baudot can't send is dropped), or the end.
@@ -704,5 +717,52 @@ mod tests {
         assert!(p.sent < p.accepted, "the lag holds the last frame back: {p:?}");
         let p = p.all_sent();
         assert_eq!((p.sent, p.accepted, p.queued, p.frames_sent, p.frames), (6, 6, 0, 1, 1));
+    }
+
+    /// A refused request is said once, in the reply to it; the next tick's state and the next request's reply don't
+    /// say it again (the page, one request in flight, would take it for that one's and reopen text that went).
+    #[test]
+    fn a_refusal_is_said_once() {
+        let tx = jtty::tx::Tx::new(1500.0, 48_000, jtty::Profile::Unknown);
+        let st = Arc::new(Mutex::new(JttyStream(tx)));
+        let mut d = DataSession { held: Some(Held {
+            client_id: 7,
+            engine_id: 1,
+            encoder: "jtty".into(),
+            dial_mhz: 7_090_000,
+            audio_hz: 1500.0,
+            receiver_id: 0,
+            at: Instant::now(),
+            level_db: 0.0,
+            label: "JTTY".into(),
+            sent: String::new(),
+            late_ms: 0,
+            slot_ns: 0,
+            state: DataState::OnAir,
+            stream: Some(Streamed::Jtty(st.clone())),
+            told: Progress::default(),
+            rejected: String::new(),
+        }), ..Default::default() };
+        let up = |text: &str| pb::DataTxUpdate { id: 7, append: text.into(), ..Default::default() };
+        let r = d.update_jtty(&up("HELLO ")).unwrap();
+        assert_eq!((r.rejected.as_str(), r.pending + r.sent_chars), ("", 6));
+        let big = "X".repeat(jtty::tx::MAX_REQUEST_TEXT + 1);
+        let r = d.update_jtty(&up(&big)).unwrap();
+        assert!(!r.rejected.is_empty());
+        assert_eq!(r.pending + r.sent_chars, 6, "not taken");
+        // the transmitter moves on: the tick's state doesn't say it again
+        let mut buf = vec![0.0; 48_000];
+        st.lock().0.fill(&mut buf);
+        let t = d.tick().unwrap();
+        assert_eq!(t.rejected, "");
+        // nor does the next request's reply
+        let r = d.update_jtty(&up("WORLD ")).unwrap();
+        assert_eq!(r.rejected, "");
+        // a Tx frequency out of range: refused, said once, nothing else of that update done
+        let r = d.update_jtty(&pb::DataTxUpdate { id: 7, append: "MORE ".into(), audio_hz: 50.0, ..Default::default() }).unwrap();
+        assert!(r.rejected.contains("outside"));
+        assert_eq!(r.pending + r.sent_chars, 12);
+        st.lock().0.fill(&mut buf);
+        assert_eq!(d.tick().unwrap().rejected, "");
     }
 }

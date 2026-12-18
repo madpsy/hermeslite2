@@ -300,3 +300,15 @@ describe('the rest', () => {
     expect(J.DIALS.map((d) => d / 1e6)).toEqual([1.839, 3.572, 7.078, 10.14, 14.09, 18.104, 21.09, 24.92, 28.09, 50.16, 144.16]);
   });
 });
+
+describe('planCommit with spaces out of place', () => {
+  it('a leading or doubled space goes with its word (WSJT-X would send the bare space, holding the rest)', () => {
+    expect(J.planCommit(' WORLD ', false, 0)).toEqual({ text: ' WORLD ', length: 7 });
+    expect(J.planCommit(' WORLD NEX', false, 0)).toEqual({ text: ' WORLD ', length: 7 });
+    expect(J.planCommit('HELLO  WORLD ', false, 0)).toEqual({ text: 'HELLO  WORLD ', length: 13 });
+    expect(J.planCommit('HELLO  WORLD ', false, 1)).toEqual({ text: 'HELLO  ', length: 7 });
+    expect(J.planCommit('  ', false, 0)).toEqual({ text: '', length: 0 });
+    // (single-spaced, as WSJT-X)
+    expect(J.planCommit('A B C ', false, 1)).toEqual({ text: 'A B ', length: 4 });
+  });
+});
