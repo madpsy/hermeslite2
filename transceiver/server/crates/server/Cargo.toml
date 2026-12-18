@@ -21,6 +21,7 @@ hl2 = { path = "../hl2" }
 station = { path = "../station" }
 ft = { path = "../ft" }
 wspr = { path = "../wspr" }
+jtty = { path = "../jtty" }
 rtty = { path = "../rtty" }
 sstv = { path = "../sstv" }
 # (SSTV: the picture a page sends, in the formats a browser offers)

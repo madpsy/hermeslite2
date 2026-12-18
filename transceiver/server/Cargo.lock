@@ -1421,6 +1421,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jtty"
+version = "0.11.0"
+dependencies = [
+ "ft",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2735,6 +2742,7 @@ dependencies = [
  "hl2",
  "iana-time-zone",
  "image",
+ "jtty",
  "libc",
  "mdns-sd",
  "midir",

@@ -1,0 +1,11 @@
+[package]
+name = "jtty"
+description = "JTTY's encoder, bit for bit WSJT-X's: text to source atoms, 34-bit frames, CRC-12 and tail-biting convolutional code, 4-GFSK tones and audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ft = { path = "../ft" }

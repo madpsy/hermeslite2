@@ -1443,6 +1443,20 @@ impl HashFacts {
     }
 }
 
+/// packjt77's pack28 for one call or token, with nothing remembered: the c28 a standard call packs to (other calls
+/// give their 22-bit hash). For JTTY's call atoms, which take only standard calls that round-trip through
+/// [`unpack28`].
+pub fn pack28(call: &str) -> i32 {
+    pack28_core(call.as_bytes(), &mut HashFacts::default())
+}
+
+/// packjt77's unpack28 with no calls known: whether `n28` is a call or token, and its text, trimmed (a hash comes
+/// back as `<...>`).
+pub fn unpack28(n28: i32) -> (bool, String) {
+    let (ok, c13) = Packer::new().unpack28(n28);
+    (ok, String::from_utf8_lossy(trim(&c13)).into_owned())
+}
+
 /// pack28_core: a special token, a 22-bit hash or a standard call as c28.
 fn pack28_core(c13: &[u8], facts: &mut HashFacts) -> i32 {
     const A1: &[u8] = b" 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";

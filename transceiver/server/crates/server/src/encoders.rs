@@ -1,8 +1,8 @@
 //! The server's encoders: text in, the transmitter's waveform out (`plans/transceiver-decoders.md` section 4). The
 //! browser sends a message and a time; the signal is made here, on the radio's clock, never from the browser's audio.
 //!
-//! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (RTTY) are fed text as it's
-//! typed and make the waveform as it goes (`data.rs`).
+//! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (RTTY, JTTY) are fed text as
+//! it's typed and make the waveform as it goes (`data.rs`).
 //!
 //! Each declares its signal's envelope (`Envelope`): a constant one goes out at the radio's full power, a moving
 //! one (PSK, multi-tone, OFDM) 1.5 dB under it, its peaks kept clear of the ALC. A new encoder must say which, and
@@ -20,7 +20,77 @@ pub fn infos() -> Vec<pb::EncoderInfo> {
     v.push(wspr_info());
     v.push(rtty_info());
     v.push(sstv_info());
+    v.push(jtty_info());
     v
+}
+
+/// JTTY (WSJT-X 3.3.0-beta13's keyboard mode): streamed, `audio_hz` its lowest tone (WSJT-X's Tx frequency), its
+/// four 31.25 Hz apart. Each `append` is a request as WSJT-X's window makes one (a slice of live typing, a whole
+/// message, the filler), `final` ending its message. Option: profile ("" / "none", "fd" Field Day, "rtty" RTTY
+/// Roundup: WSJT-X's special activity, how exchanges are packed).
+pub fn jtty_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "jtty".into(),
+        name: "JTTY".into(),
+        shape: pb::encoder_info::Shape::Streamed as i32,
+        audio_lo_hz: JTTY_LO_HZ,
+        audio_hi_hz: JTTY_HI_HZ,
+        bandwidth_hz: 4.0 * jtty::BAUD as f32,
+        max_chars: jtty::tx::MAX_REQUEST_TEXT as u32,
+        options: vec!["profile".into()],
+        ..Default::default()
+    }
+}
+
+/// Where JTTY's lowest tone may be: WSJT-X's 200 Hz up, and up to where its highest is still in the transmitter's
+/// passband (WSJT-X goes to 5000 Hz, past an SSB transmitter's).
+pub const JTTY_LO_HZ: f32 = 200.0;
+pub const JTTY_HI_HZ: f32 = 2_900.0;
+
+/// The exchange profile an option names.
+pub fn jtty_profile(name: &str) -> Result<jtty::Profile, String> {
+    match name {
+        "" | "none" => Ok(jtty::Profile::Unknown),
+        "fd" => Ok(jtty::Profile::FieldDay),
+        "rtty" => Ok(jtty::Profile::RttyRoundup),
+        p => Err(format!("no JTTY profile {p:?} (none, fd or rtty)")),
+    }
+}
+
+/// A JTTY transmission's profile and passband (`audio_hz` its lowest tone), or why not. The passband is the whole of
+/// JTTY's range, not the signal's: WSJT-X moves the Tx frequency during an over (Shift+F11/F12, 150 Hz a time), and a
+/// stream keeps the passband it started with.
+pub fn jtty_plan<'a>(options: impl IntoIterator<Item = (&'a str, &'a str)>, audio_hz: f32) -> Result<(jtty::Profile, f32, f32), String> {
+    let mut profile = jtty::Profile::Unknown;
+    for (k, v) in options {
+        match k {
+            "profile" => profile = jtty_profile(v)?,
+            k => return Err(format!("JTTY takes no option {k:?}")),
+        }
+    }
+    if !(JTTY_LO_HZ..=JTTY_HI_HZ).contains(&audio_hz) {
+        return Err(format!("{audio_hz:.0} Hz is outside {JTTY_LO_HZ:.0}–{JTTY_HI_HZ:.0} Hz"));
+    }
+    Ok((profile, (JTTY_LO_HZ - EDGE_HZ).max(50.0), JTTY_HI_HZ + 4.0 * jtty::BAUD as f32 + EDGE_HZ))
+}
+
+/// What JTTY text would go out as under `profile`: each message's text as its frames carry it (a line each), and how
+/// many frames (countJttyTransmitFrames' dry run).
+pub fn jtty_check(text: &str, profile: jtty::Profile, is_final: bool) -> pb::DataTxChecked {
+    match jtty::encode(text, profile, is_final) {
+        jtty::Encoded::Empty => pb::DataTxChecked { error: "nothing to send".into(), ..Default::default() },
+        jtty::Encoded::Failed => pb::DataTxChecked { error: jtty::tx::ENCODING_FAILED.into(), ..Default::default() },
+        jtty::Encoded::Encoded { segments, substituted } => {
+            let frames: usize = segments.iter().map(|s| s.frames.len()).sum();
+            let mut sent = String::new();
+            for s in &segments {
+                sent.push_str(&s.text);
+                sent.push(if s.last { '\n' } else { ' ' });
+            }
+            let kind = format!("{frames} frame{}{}", if frames == 1 { "" } else { "s" }, if substituted { ", characters replaced" } else { "" });
+            pb::DataTxChecked { ok: true, sent: sent.trim_end().to_string(), kind, ..Default::default() }
+        }
+    }
 }
 
 /// SSTV (analog modes, `sstv`): one whole picture at once, then the station's callsign in FSK (MMSSTV's FSK ID).
@@ -324,12 +394,26 @@ mod tests {
     #[test]
     fn ft8_and_ft4_are_offered_with_wsjtx_timing() {
         let i = infos();
-        assert_eq!(i.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ft8", "ft4", "wspr", "rtty", "sstv"]);
+        assert_eq!(i.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ft8", "ft4", "wspr", "rtty", "sstv", "jtty"]);
+        assert_eq!(i[5].shape, pb::encoder_info::Shape::Streamed as i32);
         assert_eq!(i[4].shape, pb::encoder_info::Shape::Whole as i32);
         assert_eq!(i[3].shape, pb::encoder_info::Shape::Streamed as i32);
         assert_eq!((i[2].period_ms, i[2].start_ms, i[2].length_ms), (120_000, 1_000, 110_592));
         assert_eq!((i[0].period_ms, i[0].start_ms, i[0].length_ms, i[0].late_ms), (15_000, 500, 12_640, 11_250));
         assert_eq!((i[1].period_ms, i[1].start_ms, i[1].length_ms, i[1].late_ms), (7_500, 300, 5_040, 5_625));
+    }
+
+    #[test]
+    fn jtty_plans_and_checks() {
+        let (p, lo, hi) = jtty_plan([("profile", "rtty")], 1_500.0).unwrap();
+        assert_eq!((p, lo, hi), (jtty::Profile::RttyRoundup, 50.0, 3_275.0));
+        assert!(jtty_plan([], 150.0).is_err() && jtty_plan([], 2_950.0).is_err());
+        assert!(jtty_plan([("profile", "x")], 1_500.0).is_err() && jtty_plan([("baud", "50")], 1_500.0).is_err());
+        let c = jtty_check("cq k1abc cq\nhello", jtty::Profile::Unknown, true);
+        assert_eq!((c.ok, c.sent.as_str(), c.kind.as_str()), (true, "CQ K1ABC CQ\nHELLO", "2 frames"));
+        let c = jtty_check("599 5 é", jtty::Profile::RttyRoundup, true);
+        assert_eq!((c.sent.as_str(), c.kind.as_str()), ("599 005 #", "2 frames, characters replaced"));
+        assert!(!jtty_check("  ", jtty::Profile::Unknown, true).ok);
     }
 
     #[test]

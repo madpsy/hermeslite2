@@ -21,7 +21,7 @@ mod tones;
 mod wave;
 
 pub use ldpc::{add_crc14, codeword, crc14, crc14_ok, encode174_91};
-pub use pack::{PackError, Packed, Packer};
+pub use pack::{PackError, Packed, Packer, pack28, unpack28};
 pub use tones::{
     FT4_DATA_SYMBOLS, FT4_RVEC, FT4_SYMBOLS, FT4_SYNC, FT8_COSTAS, FT8_DATA_SYMBOLS, FT8_SYMBOLS, ft4_tones, ft8_tones,
 };

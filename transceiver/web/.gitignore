@@ -3,6 +3,7 @@ dist/
 *.tsbuildinfo
 public/ft/
 public/wspr/
+public/jtty/
 public/cwnn/
 public/whisper/
 public/rtty/

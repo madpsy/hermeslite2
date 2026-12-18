@@ -4,9 +4,11 @@
 //!
 //! The server's rules, whatever the client does: one transmission per session at a time; a slotted one is a single
 //! message (the client asks again for the next); a start later than the encoder allows is refused; the socket going
-//! stops it. A streamed one (RTTY) starts at once and takes text as it's typed (`DataTxUpdate.append`) until its `end`;
-//! idle too long, it ends itself (the encoder's limit); what has gone out is reported as it goes (`pending`,
-//! `sent_chars`), so the page can show the text as it's sent.
+//! stops it. A streamed one (RTTY, JTTY) starts at once and takes text as it's typed (`DataTxUpdate.append`) until its
+//! `end`; idle too long, it ends itself (the encoder's limit); what has gone out is reported as it goes (`pending`,
+//! `sent_chars`), so the page can show the text as it's sent. JTTY's appends are WSJT-X's requests (each encoded at
+//! once, `final` ending its message, one refused said in `rejected` without stopping the over), and what's queued
+//! (`queued_samples`) and the frames gone are reported too, for its window's live typing and filler.
 
 use crate::encoders::{Encoders, RATE};
 use engine::Engine;
@@ -55,6 +57,60 @@ impl DataStream for RttyStream {
     }
 }
 
+/// A JTTY transmission's transmitter, as the transmitter pulls its waveform.
+pub struct JttyStream(pub jtty::tx::Tx);
+
+impl DataStream for JttyStream {
+    fn fill(&mut self, out: &mut [f32]) -> usize {
+        self.0.fill(out)
+    }
+    fn set_lag(&mut self, samples: u64) {
+        self.0.set_lag(samples);
+    }
+    fn text(&self) -> String {
+        self.0.text()
+    }
+}
+
+/// A streamed transmission's encoder.
+#[derive(Clone)]
+enum Streamed {
+    Rtty(Arc<Mutex<RttyStream>>),
+    Jtty(Arc<Mutex<JttyStream>>),
+}
+
+/// Where a streamed transmission is: characters taken and gone, samples queued, frames gone and taken.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct Progress {
+    accepted: u32,
+    sent: u32,
+    queued: u32,
+    frames_sent: u32,
+    frames: u32,
+}
+
+impl Streamed {
+    fn progress(&self) -> Progress {
+        match self {
+            Streamed::Rtty(st) => {
+                let t = st.lock();
+                Progress { accepted: t.0.accepted(), sent: t.0.sent(), ..Default::default() }
+            }
+            Streamed::Jtty(st) => {
+                let t = st.lock();
+                let (frames_sent, frames) = t.0.frames();
+                Progress {
+                    accepted: t.0.accepted(),
+                    sent: t.0.sent(),
+                    queued: t.0.queued_samples().min(u32::MAX as u64) as u32,
+                    frames_sent,
+                    frames,
+                }
+            }
+        }
+    }
+}
+
 /// The transmission this session has in hand.
 struct Held {
     client_id: u32,
@@ -72,10 +128,11 @@ struct Held {
     slot_ns: i64,
     /// The last state the transmitter reported.
     state: DataState,
-    /// Streamed: its encoder, and the text it has taken (`sent`), how many of those characters have gone out as last
-    /// told.
-    stream: Option<Arc<Mutex<RttyStream>>>,
-    told: (u32, u32),
+    /// Streamed: its encoder, and the text it has taken (`sent`), and where it was as last told.
+    stream: Option<Streamed>,
+    told: Progress,
+    /// JTTY: why its last append wasn't sent (told once).
+    rejected: String,
 }
 
 pub struct DataSession {
@@ -130,16 +187,14 @@ impl DataSession {
 
     fn held_pb(&self, s: Option<&DataStatus>) -> Option<pb::DataTxState> {
         let h = self.held.as_ref()?;
-        let (pending, sent_chars) = match &h.stream {
-            Some(st) => {
-                let t = st.lock();
-                (t.0.accepted() - t.0.sent(), t.0.sent())
-            }
-            None => (0, 0),
-        };
+        let p = h.stream.as_ref().map(Streamed::progress).unwrap_or_default();
         Some(pb::DataTxState {
-            pending,
-            sent_chars,
+            pending: p.accepted - p.sent,
+            sent_chars: p.sent,
+            queued_samples: p.queued,
+            frames_sent: p.frames_sent,
+            frames: p.frames,
+            rejected: h.rejected.clone(),
             id: h.client_id,
             state: state_pb(s.map_or(h.state, |s| s.state)) as i32,
             reason: s.map(|s| s.reason.clone()).unwrap_or_default(),
@@ -150,7 +205,6 @@ impl DataSession {
             dial_mhz: h.dial_mhz,
             audio_hz: h.audio_hz,
             receiver_id: h.receiver_id,
-            ..Default::default()
         })
     }
 
@@ -172,16 +226,16 @@ impl DataSession {
     /// A streamed transmission's progress, when it has moved (the session's tick asks).
     pub fn tick(&mut self) -> Option<pb::DataTxState> {
         let h = self.held.as_mut()?;
-        let st = h.stream.as_ref()?;
-        let now = {
-            let t = st.lock();
-            (t.0.accepted(), t.0.sent())
-        };
+        let now = h.stream.as_ref()?.progress();
         if now == h.told {
             return None;
         }
         h.told = now;
-        self.held_pb(None)
+        let out = self.held_pb(None);
+        if let Some(h) = self.held.as_mut() {
+            h.rejected.clear();
+        }
+        out
     }
 
     /// `DataTx` for RTTY: its encoder made, fed the first of the text, on the air as soon as the transmitter keys.
@@ -234,8 +288,81 @@ impl DataSession {
             late_ms: 0,
             slot_ns: 0,
             state: DataState::Queued,
-            stream: Some(stream),
-            told: (0, 0),
+            stream: Some(Streamed::Rtty(stream)),
+            told: Progress::default(),
+            rejected: String::new(),
+        });
+        self.held_pb(None)
+    }
+
+    /// `DataTx` for JTTY: its transmitter made, the first request (`text`, `final`) queued, on the air as soon as the
+    /// transmitter keys.
+    fn start_jtty(&mut self, engine: &Engine, m: pb::DataTx) -> Option<pb::DataTxState> {
+        let id = m.id;
+        let (profile, low_hz, high_hz) = match crate::encoders::jtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
+            Ok(p) => p,
+            Err(e) => return Some(refused(id, e)),
+        };
+        if let Some(h) = &self.held
+            && h.client_id != id
+        {
+            return Some(refused(id, "this session already has a data transmission (cancel it first)"));
+        }
+        let mut tx = jtty::tx::Tx::new(m.audio_hz, RATE, profile);
+        let mut rejected = String::new();
+        if !m.text.is_empty()
+            && let Err(e) = tx.push(&m.text, m.r#final)
+        {
+            if !e.is_empty() {
+                return Some(refused(id, e));
+            }
+            rejected = e;
+        }
+        let sent = if tx.accepted() > 0 { m.text.clone() } else { String::new() };
+        let stream = Arc::new(Mutex::new(JttyStream(tx)));
+        let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
+        let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let label = if m.source.is_empty() { "JTTY".to_string() } else { m.source.chars().take(40).collect() };
+        tracing::info!("{label}: {:.0} Hz at {:.3} kHz{}", m.audio_hz, m.dial_mhz as f64 / 1e6, match profile {
+            jtty::Profile::Unknown => "",
+            jtty::Profile::FieldDay => ", Field Day",
+            jtty::Profile::RttyRoundup => ", RTTY Roundup",
+        });
+        let level_db = m.level_db.clamp(-40.0, 0.0);
+        let dyn_stream: Arc<Mutex<dyn DataStream>> = stream.clone();
+        let _ = engine.tx.cmd.send(TxCmd::Data(DataReq {
+            id: engine_id,
+            audio: Arc::new(Vec::new()),
+            at,
+            freq_hz: m.dial_mhz as f64 / 1e3,
+            low_hz,
+            high_hz,
+            level_db,
+            label: label.clone(),
+            mode: "JTTY".into(),
+            text: String::new(),
+            stream: Some(Stream(dyn_stream)),
+            // (4-GFSK, continuous phase within each segment, each segment ramped at its ends: a constant envelope but
+            // for those ramps, as FT8's)
+            envelope: Envelope::Constant,
+        }));
+        self.held = Some(Held {
+            client_id: id,
+            engine_id,
+            encoder: m.encoder,
+            dial_mhz: m.dial_mhz,
+            audio_hz: m.audio_hz,
+            receiver_id: m.receiver_id,
+            at,
+            level_db,
+            label,
+            sent,
+            late_ms: 0,
+            slot_ns: 0,
+            state: DataState::Queued,
+            stream: Some(Streamed::Jtty(stream)),
+            told: Progress::default(),
+            rejected,
         });
         self.held_pb(None)
     }
@@ -304,7 +431,8 @@ impl DataSession {
             slot_ns: 0,
             state: DataState::Queued,
             stream: None,
-            told: (0, 0),
+            told: Progress::default(),
+            rejected: String::new(),
         });
         self.held_pb(None)
     }
@@ -329,6 +457,9 @@ impl DataSession {
         }
         if m.encoder == "sstv" {
             return self.start_whole(engine, m);
+        }
+        if m.encoder == "jtty" {
+            return self.start_jtty(engine, m);
         }
         if !m.image.is_empty() {
             return Some(refused(id, format!("{} takes no picture", m.encoder)));
@@ -399,7 +530,8 @@ impl DataSession {
             slot_ns,
             state: DataState::Queued,
             stream: None,
-            told: (0, 0),
+            told: Progress::default(),
+            rejected: String::new(),
         });
         None
     }
@@ -410,7 +542,33 @@ impl DataSession {
         let Some(h) = self.held.as_mut().filter(|h| h.client_id == u.id) else {
             return Some(refused(u.id, "no such data transmission"));
         };
-        if let Some(st) = &h.stream {
+        if let Some(Streamed::Jtty(st)) = &h.stream {
+            // JTTY: a new Tx frequency for what follows, a request (refused: said, the over going on), or the end.
+            let mut t = st.lock();
+            if u.audio_hz != 0.0 && u.audio_hz != t.0.f0() {
+                if !(crate::encoders::JTTY_LO_HZ..=crate::encoders::JTTY_HI_HZ).contains(&u.audio_hz) {
+                    drop(t);
+                    h.rejected = format!("{:.0} Hz is outside {:.0}–{:.0} Hz", u.audio_hz, crate::encoders::JTTY_LO_HZ, crate::encoders::JTTY_HI_HZ);
+                    return self.held_pb(None);
+                }
+                t.0.set_f0(u.audio_hz);
+                h.audio_hz = u.audio_hz;
+            }
+            let text = if u.append.is_empty() { &u.text } else { &u.append };
+            h.rejected.clear();
+            if !text.is_empty() {
+                match t.0.push(text, u.r#final) {
+                    Ok(_) => h.sent.push_str(text),
+                    Err(e) => h.rejected = e,
+                }
+            }
+            if u.end {
+                t.0.end();
+            }
+            drop(t);
+            return self.held_pb(None);
+        }
+        if let Some(Streamed::Rtty(st)) = &h.stream {
             // Streamed: more text (as it will go: what Baudot can't send is dropped), or the end.
             let mut t = st.lock();
             if u.audio_hz != 0.0 && u.audio_hz != h.audio_hz {
@@ -479,6 +637,11 @@ impl DataSession {
     pub fn check(&self, c: &pb::DataTxCheck) -> pb::DataTxChecked {
         let mut r = if c.encoder == "sstv" {
             sstv_check(c)
+        } else if c.encoder == "jtty" {
+            match crate::encoders::jtty_profile(c.options.get("profile").map(String::as_str).unwrap_or("")) {
+                Ok(p) => crate::encoders::jtty_check(&c.text, p, true),
+                Err(e) => pb::DataTxChecked { error: e, ..Default::default() },
+            }
         } else if c.options.is_empty() || c.encoder == "rtty" {
             self.enc.check(&c.encoder, &c.text)
         } else {

@@ -1,5 +1,6 @@
-// The decoders: WSJT-X's jt9 (FT8 / FT4) and wsprd (WSPR), built to WebAssembly (GPL-3.0-or-later), from the
-// wsprd release (the receiver project's), each checked against its SHA-256 and unpacked into public/ft/ and public/wspr/; and the
+// The decoders: WSJT-X's jt9 (FT8 / FT4), wsprd (WSPR) and JTTY receiver (rjtty's receive context), built to
+// WebAssembly (GPL-3.0-or-later), from the wsprd release (the receiver project's), each checked against its SHA-256
+// and unpacked into public/ft/, public/wspr/ and public/jtty/; and the
 // CW neural network's reader (WebAssembly) and its model, from the receiver project's tree at a pinned commit (its static/v2/cwnn/,
 // from its skimmer), each file checked, into public/cwnn/; and, from the same tree (its static/v2/whisper/), the
 // speech recogniser, whisper.cpp in the receiver project's session, into public/whisper/, with our build of it on several threads
@@ -13,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = 'v2026.11.27';
+const VERSION = 'v2026.12.18';
 const PACKAGES = [
   {
     name: 'FT decoder',
@@ -28,6 +29,13 @@ const PACKAGES = [
     sha256: 'cafadd13fe7e62b80aa1a94d77eaf866bcb952a81d69c34697529216023f792d',
     dir: 'wspr',
     files: ['wspr.mjs', 'wspr.wasm', 'LICENSE'],
+  },
+  {
+    name: 'JTTY decoder',
+    tgz: 'jtty-wasm.tgz',
+    sha256: 'f5a787208117fd1d276270fbe9d146b9babcc8c11623ead96cee3f8273374123',
+    dir: 'jtty',
+    files: ['jtty.mjs', 'jtty.wasm', 'LICENSE'],
   },
 ];
 

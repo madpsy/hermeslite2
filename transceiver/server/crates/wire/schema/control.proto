@@ -1699,6 +1699,7 @@ message DataTx {
   string source = 12;                    // "FT8 on B": for TxStatus and the log
   repeated DataPart parts = 13;          // reserved: several messages at once; empty: text and audio_hz
   bytes image = 14;                      // SSTV: the picture (a JPEG, PNG, GIF, WebP or BMP file), cropped to the mode's shape
+  bool final = 15;                       // JTTY: text ends its message (the end-of-message flag on its last frame)
 }
 message DataPart { string text = 1; float audio_hz = 2; }
 
@@ -1709,7 +1710,8 @@ message DataTxUpdate {
   string text = 2;
   string append = 3;
   bool end = 4;
-  float audio_hz = 5;                    // a new frequency, on the same terms as a new message (0: unchanged)
+  float audio_hz = 5;                    // a new frequency, on the same terms as a new message (0: unchanged; JTTY: for what's appended from now on)
+  bool final = 6;                        // JTTY: append ends its message
 }
 
 // Stop: a queued one is dropped; `now` stops one on the air (faded). id 0: every one of this session.
@@ -1748,6 +1750,10 @@ message DataTxState {
   int64 dial_mhz = 10;
   float audio_hz = 11;
   uint32 receiver_id = 12;
+  uint32 queued_samples = 13;            // JTTY: audio queued and not yet made (48 kHz): what its window's commits go by
+  string rejected = 14;                  // JTTY: why the last append wasn't sent (it goes on); empty: it was, or was only spaces
+  uint32 frames_sent = 15;               // JTTY: frames on the air
+  uint32 frames = 16;                    // JTTY: frames taken
 }
 
 // The HL2 I/O board: version, firmware, its input pins, its tuner's state and fault code (0: none).
