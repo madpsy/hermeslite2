@@ -497,7 +497,7 @@ span.txst-name { line-height: 20px; }
 .cwtext {
   flex: 1 1 18rem;
   min-width: 12rem;
-  font-family: var(--mono, ui-monospace, monospace);
+  font-family: var(--mono);
   text-transform: uppercase;
 }
 
@@ -807,11 +807,48 @@ span.txst-name { line-height: 20px; }
 .sql .btn { display: inline-flex; align-items: center; gap: 6px; }
 .sql-led { width: 7px; height: 7px; border-radius: 50%; background: var(--bg-3); box-shadow: inset 0 0 0 1px var(--line-2); }
 .sql.closed .sql-led { background: var(--text-3); }
-.sql.open .sql-led { background: var(--ok, #3ccf7a); box-shadow: 0 0 6px var(--ok, #3ccf7a); }
+.sql.open .sql-led { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
 .sql-slider { position: relative; display: inline-flex; align-items: center; }
 .sql-slider input { width: 96px; }
 .sql-now { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; opacity: 0.8; }
 .sql-th { min-width: 5ch; }
+
+/* RADE: the strip's readout and the RADE panel (its lamp lit while the decoder is locked to a signal) */
+.rade-x { display: inline-flex; align-items: center; gap: 6px; }
+.rade-led { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bg-3); box-shadow: inset 0 0 0 1px var(--line-2); vertical-align: middle; }
+.rade-x.sync .rade-led, .rade-rx tr.sync .rade-led { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.rade-led.bad { background: var(--tx); }
+.rade-call { font-family: var(--mono); font-weight: 600; }
+.rade-lookup { all: unset; cursor: pointer; font: inherit; color: inherit; }
+.rade-lookup:hover, .rade-lookup:focus-visible { text-decoration: underline; }
+.rade-zero { min-width: 7ch; font-variant-numeric: tabular-nums; }
+.rade-panel { display: flex; flex-direction: column; gap: 8px; padding: 8px; overflow: auto; height: 100%; box-sizing: border-box; }
+.rade-panel > * { flex-shrink: 0; }
+.rade-panel table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.rade-panel th, .rade-panel td { padding: 3px 6px; text-align: left; white-space: nowrap; }
+.rade-heard thead th { color: var(--text-3); font-weight: 500; border-bottom: 1px solid var(--line-2); }
+.rade-heard tbody tr:nth-child(even) { background: var(--bg-2); }
+.rade-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rade-head h3 { white-space: nowrap; }
+.rade-head label { white-space: nowrap; }
+.rade-head h3 { margin: 0; font-size: 1em; }
+.rade-none { color: var(--text-3); margin: 0; }
+.rade-err { color: var(--tx); margin: 0; }
+.rade-dials { display: flex; flex-wrap: wrap; gap: 4px; }
+.rade-dials .btn { font-variant-numeric: tabular-nums; }
+.rade-fdv { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rade-fdv.bad { color: var(--tx); }
+.rade-us { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rade-half { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.rade-us label { white-space: nowrap; }
+.rade-msg { flex: 1; min-width: 8ch; }
+.rade-onair-wrap { max-height: 40vh; overflow: auto; flex-shrink: 0; }
+.rade-onair .btn { font-variant-numeric: tabular-nums; padding: 0 6px; }
+.rade-onair thead th { position: sticky; top: 0; background: var(--bg-1); z-index: 1; }
+.rade-onair tr.tx td { color: var(--tx); }
+.rade-onair tbody tr.mine { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.rade-onair tbody tr.mine td { color: var(--accent); font-weight: 600; }
+.rade-msgcell { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
 
 /* the receivers' audio waiting for its first click: over the spectrum's top right corner, clear of the controls */
 .audio-start {

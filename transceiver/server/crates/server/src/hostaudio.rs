@@ -237,6 +237,8 @@ impl<const N: usize> Lerp<N> {
 struct Src {
     /// Stereo frames at the device's rate.
     buf: VecDeque<[f32; 2]>,
+    /// Buffered before it plays (device frames): [`PRIME_S`], or more for a source that comes in bursts.
+    prime: usize,
     playing: bool,
     lerp: Lerp<2>,
     /// The left and right gains last applied (a change is ramped across the next frame: no clicks).
@@ -268,7 +270,17 @@ impl Mixer {
     }
 
     pub fn add(&mut self, key: u64) {
-        self.srcs.insert(key, Src { buf: VecDeque::new(), playing: false, lerp: Lerp::default(), g: None });
+        let prime = self.frames(PRIME_S);
+        self.srcs.insert(key, Src { buf: VecDeque::new(), prime, playing: false, lerp: Lerp::default(), g: None });
+    }
+
+    /// A source's buffer before it plays (s): [`PRIME_S`] for a receiver's audio, more for audio that comes in
+    /// bursts (RADE's speech from the page: 120 ms at a time). It's cut back to this at 4× it (and [`MAX_S`]).
+    pub fn set_prime(&mut self, key: u64, secs: f64) {
+        let prime = self.frames(secs.max(PRIME_S));
+        if let Some(s) = self.srcs.get_mut(&key) {
+            s.prime = prime;
+        }
     }
 
     pub fn remove(&mut self, key: u64) {
@@ -283,8 +295,9 @@ impl Mixer {
 
     /// A source's audio: `samples` interleaved (`channels` 1 or 2) at `rate`, played at `gain` and `pan`.
     pub fn push(&mut self, key: u64, samples: &[f32], rate: u32, channels: u8, gain: f32, pan: f32) {
-        let (prime, max, out_rate) = (self.frames(PRIME_S), self.frames(MAX_S), self.rate);
+        let (max, out_rate) = (self.frames(MAX_S), self.rate);
         let Some(s) = self.srcs.get_mut(&key) else { return };
+        let (prime, max) = (s.prime, max.max(s.prime * 4));
         let ch = channels.max(1) as usize;
         let n = samples.len() / ch;
         if n == 0 || rate == 0 {
@@ -316,10 +329,9 @@ impl Mixer {
         out.fill(0.0);
         let ch = self.channels;
         let frames = out.len() / ch;
-        let prime = self.frames(PRIME_S);
         for s in self.srcs.values_mut() {
             if !s.playing {
-                if s.buf.len() < prime {
+                if s.buf.len() < s.prime {
                     continue;
                 }
                 s.playing = true;
@@ -528,6 +540,11 @@ impl OutSource {
         }
         self.out.mixer.lock().push(self.key, samples, rate, channels, gain, pan);
         Ok(())
+    }
+
+    /// Its buffer before it plays (s): `Mixer::set_prime`.
+    pub fn set_prime(&self, secs: f64) {
+        self.out.mixer.lock().set_prime(self.key, secs);
     }
 }
 
@@ -881,6 +898,28 @@ mod tests {
         m.add(1);
         m.push(1, &vec![0.3; 4_800], 48_000, 1, 1.0, 0.0);
         assert!((m.buffered(1) as i64 - 4_410).abs() <= 1, "{}", m.buffered(1));
+    }
+
+    /// A source that comes in bursts (RADE's speech, 120 ms at a time) waits for its own deeper mark, and is cut back
+    /// only at four times it.
+    #[test]
+    fn a_bursty_source_primes_deeper() {
+        let mut m = Mixer::new(48_000, 2);
+        m.add(1);
+        m.set_prime(1, 0.2);
+        m.push(1, &vec![0.5; 5_760], 48_000, 1, 1.0, 0.0); // one burst: 120 ms
+        let mut out = vec![0f32; 2 * 480];
+        m.fill(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0));
+        m.push(1, &vec![0.5; 5_760], 48_000, 1, 1.0, 0.0); // two: past 200 ms
+        m.fill(&mut out);
+        assert!(out[3] > 0.4);
+        // 0.73 s in hand (over MAX_S, under four times the mark): kept
+        m.push(1, &vec![0.5; 24_000], 48_000, 1, 1.0, 0.0);
+        assert!(m.buffered(1) > 48_000 * 7 / 10);
+        // never under a receiver's mark
+        m.set_prime(1, 0.0);
+        assert_eq!(m.srcs[&1].prime, (PRIME_S * 48_000.0) as usize);
     }
 
     #[test]

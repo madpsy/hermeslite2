@@ -63,6 +63,7 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
   const rep = reporting.useSettings();
   const [psk, setPsk] = useState(rep.psk);
   const [wsprnet, setWsprnet] = useState(rep.wsprnet);
+  const [freedv, setFreedv] = useState(rep.freedv);
   const locOk = cleanLocator(loc) !== '';
   const problem = call ? callProblem(call) : null;
   // (WSJT-X UDP: the server's setting, read as the editor opens)
@@ -103,7 +104,7 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
       setSaving(false);
     }
     saveStation({ call, locator: cleanLocator(loc) });
-    if (psk !== rep.psk || wsprnet !== rep.wsprnet) reporting.saveSettings({ psk, wsprnet });
+    if (psk !== rep.psk || wsprnet !== rep.wsprnet || freedv !== rep.freedv) reporting.saveSettings({ psk, wsprnet, freedv });
     onDone();
   };
   return (
@@ -126,7 +127,7 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
       </label>
       {problem && <div className="st-l warn-text">{problem}: FT8 and FT4 may not be able to send it in full</div>}
       {!locOk && loc !== '' && <div className="st-l warn-text">A locator is 4, 6 or 8 characters: IO91, IO91wm</div>}
-      <ReportingFields psk={psk} wsprnet={wsprnet} onPsk={setPsk} onWsprnet={setWsprnet} />
+      <ReportingFields psk={psk} wsprnet={wsprnet} freedv={freedv} onPsk={setPsk} onWsprnet={setWsprnet} onFreedv={setFreedv} />
       {udpWas && (
         <UdpFields
           v={udp}

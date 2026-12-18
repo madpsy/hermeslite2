@@ -77,6 +77,8 @@ describe('spots', () => {
     expect(tuneFor({ hz: 14_250_000, mode: 'SSB' })).toEqual({ mode: Mode.USB, data: false });
     expect(tuneFor({ hz: 7_074_000, mode: 'FT8' })).toEqual({ mode: Mode.USB, data: true });
     expect(tuneFor({ hz: 7_074_000, mode: '' })).toEqual({ mode: null, data: false });
+    expect(tuneFor({ hz: 14_236_000, mode: 'FreeDV' })).toEqual({ mode: Mode.RADE, data: false });
+    expect(tuneFor({ hz: 7_177_000, mode: 'RADE' })).toEqual({ mode: Mode.RADE, data: false });
   });
 
   it('lays labels out in rows, newest first, and finds them again', () => {

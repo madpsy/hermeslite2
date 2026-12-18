@@ -99,6 +99,8 @@ describe('what’s kept', () => {
     expect(k[0]!.margin).toBe(60);
     expect(k[1]!.mode).toBe(Mode.USB);
     expect(k[1]!.label).toHaveLength(60);
+    // a receiver kept in RADE comes back in RADE
+    expect(U.cleanKept([{ instanceId: 3, hz: 14236000, mode: Mode.RADE }])![0]!.mode).toBe(Mode.RADE);
   });
 
   it('maps the I/Q quality slider, lossless past its end', () => {

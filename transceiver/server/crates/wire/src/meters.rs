@@ -120,6 +120,10 @@ pub mod audio {
     /// The same layout on /ws/tx: the server computer's microphone (`TxHostMic`), 20 ms frames, the tick field the
     /// frame's number.
     pub const TYPE_HOST_MIC: u8 = 0x23;
+    /// The same layout on /ws/rx, page to server: audio the page made for a receiver (RADE's decoded speech), for
+    /// the server computer's device it plays on (`HostAudioRoute.page_audio`). 48 kHz mono, 20 ms frames; the tick
+    /// field unused.
+    pub const TYPE_PAGE_AUDIO: u8 = 0x25;
     pub const HLEN: usize = 16;
     pub const HLEN_UTC: usize = 24;
     pub const CODEC_PCM: u8 = 0;
@@ -130,6 +134,15 @@ pub mod audio {
     pub const FLAG_MIC_VOX: u8 = 4;
     /// Mic audio (`0x21`): for VOX only, not for the transmitter (VOX listening between overs).
     pub const FLAG_MIC_VOX_ONLY: u8 = 8;
+
+    /// A page-audio frame (`0x25`): (receiver, codec, payload); None if it isn't one or is short.
+    pub fn parse_page_audio(frame: &[u8]) -> Option<(u16, u8, &[u8])> {
+        let (t, h, payload) = crate::split(frame)?;
+        if t != TYPE_PAGE_AUDIO || h.len() < HLEN {
+            return None;
+        }
+        Some((u16::from_le_bytes([h[2], h[3]]), h[6], payload))
+    }
 
     pub fn rate_code(rate: u32) -> u8 {
         match rate {
@@ -160,5 +173,25 @@ pub mod audio {
         header(out, receiver, seq, codec, flags, tick, rate, channels);
         out[1] = HLEN_UTC as u8;
         out.extend_from_slice(&utc_ns.to_le_bytes());
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn page_audio_parses() {
+            // (as the page builds it: the audio header, its type 0x25)
+            let mut f = Vec::new();
+            header(&mut f, 0x1234, 7, CODEC_OPUS, 0, 0, 48_000, 1);
+            f[0] = TYPE_PAGE_AUDIO;
+            f.extend_from_slice(&[9, 8, 7]);
+            assert_eq!(parse_page_audio(&f), Some((0x1234, CODEC_OPUS, &[9u8, 8, 7][..])));
+            // another type, or a short header: not one
+            let mut g = f.clone();
+            g[0] = TYPE;
+            assert_eq!(parse_page_audio(&g), None);
+            assert_eq!(parse_page_audio(&[TYPE_PAGE_AUDIO, 4, 1, 0]), None);
+        }
     }
 }

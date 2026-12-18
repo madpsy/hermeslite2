@@ -11,6 +11,10 @@ describe('a receiver’s route to the server computer’s device', () => {
     expect(H.routeChange(r('alsa:x'), r('alsa:x', 1, -1))).toEqual(r('alsa:x', 1, -1));
     expect(H.routeChange(r('alsa:x'), r(''))).toEqual(r(''));
     expect(H.routeChange(r(''), r('', 0.3))).toBeNull();
+    // the page's audio in place of the receiver's (RADE in sync), or not: always sent
+    expect(H.routeChange(r('alsa:x'), { ...r('alsa:x'), pageAudio: true })).toEqual({ ...r('alsa:x'), pageAudio: true });
+    expect(H.routeChange({ ...r('alsa:x'), pageAudio: true }, r('alsa:x'))).toEqual(r('alsa:x'));
+    expect(H.routeChange({ ...r('alsa:x'), pageAudio: false }, r('alsa:x'))).toBeNull();
   });
 
   it('kept per connection and receiver: again after a new connection, forgotten with the receiver', () => {
@@ -25,7 +29,12 @@ describe('a receiver’s route to the server computer’s device', () => {
     H.prune([]);
     H.route(1, { device: 'alsa:x', gain: 1, pan: 0 }, send);
     expect(out).toHaveLength(3);
-    expect(out[2]).toEqual({ case: 'hostAudioRoute', value: { receiverId: 1, device: 'alsa:x', gain: 1, pan: 0 } });
+    expect(out[2]).toEqual({ case: 'hostAudioRoute', value: { receiverId: 1, device: 'alsa:x', gain: 1, pan: 0, pageAudio: false } });
+    expect(H.pageAudio(1)).toBe(false);
+    H.route(1, { device: 'alsa:x', gain: 1, pan: 0, pageAudio: true }, send);
+    expect(H.pageAudio(1)).toBe(true);
+    H.route(1, { device: '', gain: 1, pan: 0, pageAudio: true }, send);
+    expect(H.pageAudio(1)).toBe(false);
   });
 
   it('chosen by receiver letter, kept', () => {

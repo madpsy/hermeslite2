@@ -43,6 +43,7 @@ function allDiffer(sample: object, defaults: object, what: string) {
 // (`test`: its own test file, which must call these to save and load)
 const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: () => Promise<void> }> = {
   'engine/prefs.ts': { test: 'engine/prefs.test.ts', calls: ['P.put(', 'P.get('] },
+  'engine/rade/heard.ts': { test: 'engine/rade/heard.test.ts', calls: ['H.saveHeard(', 'H.loadHeard('] },
   'engine/kept.ts': { test: 'engine/kept.test.ts', calls: ['S.save(', 'S.load('] },
   'engine/txkept.ts': { test: 'engine/txkept.test.ts', calls: ['K.save(', 'K.load('] },
   'engine/bandplan.ts': { test: 'engine/bandplan.test.ts', calls: ['bp.save(', 'bp.load('] },
@@ -300,7 +301,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
     roundTrip: async () => {
       const R = await import('./engine/reporting');
       const d = R.loadSettings();
-      const s = { psk: false, wsprnet: false };
+      const s = { psk: false, wsprnet: false, freedv: false };
       allDiffer(s, d, 'reporting');
       R.saveSettings(s);
       expect(R.loadSettings()).toEqual(s);
@@ -783,6 +784,7 @@ describe('every setting is remembered', () => {
     'Station.tsx:loc': 'runtime: the locator being edited (kept on Save: module:station)',
     'Station.tsx:psk': 'runtime: PSK Reporter on or off, being edited (kept on Save: module:reporting)',
     'Station.tsx:wsprnet': 'runtime: WSPRnet on or off, being edited (kept on Save: module:reporting)',
+    'Station.tsx:freedv': 'runtime: FreeDV Reporter on or off, being edited (kept on Save: module:reporting)',
     'Station.tsx:st': 'runtime: how reporting is going (asked of the server)',
     'Station.tsx:udpWas': "runtime: the session's WSJT-X UDP setting as the server keeps it (the server's, asked of it)",
     'Station.tsx:udp': 'runtime: the WSJT-X UDP setting being edited (kept on Save, by the server)',
@@ -831,6 +833,12 @@ describe('every setting is remembered', () => {
     'Transmit.tsx:voxKeyed': 'runtime: VOX keyed',
     'Transmit.tsx:gateLocal': "runtime: the page's gate detector, for the meter",
     'VoiceKeyer.tsx:playing': 'runtime: playback',
+    'Rade.tsx:radeOnly': 'prefs:radeOnly',
+    'CallFlag.tsx:': 'runtime: redraws once the country table is in',
+    'Rade.tsx:reach': 'prefs:radeReach',
+    'Rade.tsx:place': 'prefs:radePlace',
+    'Rade.tsx:bands': 'prefs:radeBands',
+    'Rade.tsx:search': 'runtime: a search typed, for now',
     'VoiceKeyer.tsx:recording': 'runtime: a recording being made',
   };
 

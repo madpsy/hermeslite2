@@ -7,7 +7,7 @@ import { useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as C from '../engine/cat';
 import { s9 } from '../engine/calib';
-import { CatStateSchema, ReceiverParamsSchema, type CatCommand, type CatState } from '../wire/gen/control_pb';
+import { CatStateSchema, Mode, ReceiverParamsSchema, type CatCommand, type CatState } from '../wire/gen/control_pb';
 import { DEFAULT_WIDTH, passbandFor } from './Receiver';
 import * as tune from './tunectl';
 import * as vfoctl from './vfoctl';
@@ -48,11 +48,11 @@ export function state(on: boolean): CatState {
   return create(CatStateSchema, {
     on,
     rxHz: BigInt(Math.round(rxHz)),
-    rxMode: C.toHamlib(p(rx)?.mode, data && rx === tx),
+    rxMode: C.toHamlib(p(rx)?.mode, data && rx === tx, (p(rx)?.highHz ?? 1) <= 0),
     rxPassband: width(rx),
     split,
     txHz: BigInt(Math.round(txHz)),
-    txMode: C.toHamlib(p(tx)?.mode, data),
+    txMode: C.toHamlib(p(tx)?.mode, data, (p(tx)?.highHz ?? 1) <= 0),
     txPassband: width(tx),
     ptt: !!st.tx?.keyed,
     ritHz: rit?.on ? Math.round(rit.hz) : 0,
@@ -119,6 +119,8 @@ export async function apply(c: CatCommand): Promise<[number, string]> {
       const id = op.value.tx ? await txVfo() : vfos().rx;
       if (id === null) return [C.ENAVAIL, 'no receiver'];
       const p = useStore.getState().receivers[id]?.params;
+      // RADE reads as USB or LSB with data (toHamlib): a program setting that back, with no width, leaves it RADE.
+      if (p?.mode === Mode.RADE && (m.mode === Mode.USB || m.mode === Mode.LSB) && m.data && !(op.value.passband > 0)) return [C.OK, ''];
       // The width asked for; none: the present one, or for a new mode its usual one (3 kHz for data).
       const cur = width(id);
       const w = op.value.passband > 0 ? op.value.passband : p?.mode === m.mode ? cur : m.data ? 3000 : (DEFAULT_WIDTH[m.mode] ?? 2700);

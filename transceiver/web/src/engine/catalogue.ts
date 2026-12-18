@@ -73,7 +73,7 @@ export interface Fn {
   words?: string;
 }
 
-const MODES: Choice[] = ['LSB', 'USB', 'CWL', 'CWU', 'AM', 'SAM', 'FM', 'IQ'].map((m) => ({ v: m, label: m }));
+const MODES: Choice[] = ['LSB', 'USB', 'CWL', 'CWU', 'AM', 'SAM', 'FM', 'RADE', 'IQ'].map((m) => ({ v: m, label: m }));
 const AGCS: Choice[] = [
   { v: 'off', label: 'Off' },
   { v: 'fast', label: 'Fast' },

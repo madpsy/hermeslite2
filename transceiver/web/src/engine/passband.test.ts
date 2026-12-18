@@ -3,6 +3,15 @@ import { applied, dragEdge } from './passband';
 import { Mode } from '../wire/gen/control_pb';
 
 describe('dragging a filter edge', () => {
+  it('RADE: on its sideband, up to 4 kHz from the carrier', () => {
+    expect(dragEdge(Mode.RADE, 100, 3000, 'hi', 5000)).toEqual([100, 4000]);
+    expect(dragEdge(Mode.RADE, 100, 3000, 'lo', 600)).toEqual([600, 3000]);
+    // (on the lower sideband, below 10 MHz)
+    expect(dragEdge(Mode.RADE, -3000, -100, 'lo', -5000)).toEqual([-4000, -100]);
+    expect(dragEdge(Mode.RADE, -3000, -100, 'hi', -600)).toEqual([-3000, -600]);
+    expect(dragEdge(Mode.RADE, -3000, -100, 'hi', 400)).toEqual([-3000, 0]);
+  });
+
   it('CW, AM, SAM and FM: centred, either edge sets the width', () => {
     expect(dragEdge(Mode.CWU, -250, 250, 'hi', 400)).toEqual([-400, 400]);
     expect(dragEdge(Mode.CWL, -250, 250, 'lo', -150)).toEqual([-150, 150]);

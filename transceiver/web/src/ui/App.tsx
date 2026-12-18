@@ -85,6 +85,10 @@ import * as decwin from './decwin';
 import * as decoders from '../engine/decoders/host';
 import { onNotice as onDecoderNotice } from '../engine/decoders/host';
 import * as sttruns from '../engine/transcribe/runs';
+import * as raderuns from '../engine/rade/runs';
+import { SpeechUpload } from '../engine/rade/upload';
+import * as fdvctl from './fdvctl';
+import * as radeside from '../engine/rade/sideband';
 import * as sttwin from './sttwin';
 import { TranscribeWindow } from './TranscribeWindow';
 import { TranscriptsDialog } from './Transcripts';
@@ -608,6 +612,30 @@ useStore.subscribe((s, p) => {
   if (s.receivers !== p.receivers) sttruns.tuned((rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
 });
 
+// RADE: each receiver in RADE decodes here (its speech played in place of its own audio: applyMix); one switched into
+// it opens the RADE panel (not one that comes back in RADE: a restore, a reconnect).
+useStore.subscribe((s, p) => {
+  if (s.receivers === p.receivers) return;
+  const rade = Object.entries(s.receivers)
+    .filter(([, r]) => r.params?.mode === Mode.RADE)
+    .map(([id]) => Number(id));
+  raderuns.sync(rade, (rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
+  if (rade.some((id) => p.receivers[id] && p.receivers[id].params?.mode !== Mode.RADE) && !windows.focus('p-rade')) dockEdit((l) => D.show(l, 'rade', true));
+  // (one on the wrong sideband for its dial, as one restored or made elsewhere may be: its passband sent, which the
+  // socket puts on its side; once for each passband)
+  for (const id of rade) {
+    const q = s.receivers[id]!.params!;
+    const lsb = radeside.radeLsb(xvtrctl.shown(Number(q.freqMhz ?? 0n) / 1000));
+    const key = `${id}:${q.lowHz}:${q.highHz}:${lsb}`;
+    if ((q.highHz ?? 0) <= 0 === lsb || resided.has(key)) continue;
+    resided.add(key);
+    s.send({ case: 'receiverUpdate', value: { receiverId: id, params: { lowHz: q.lowHz, highHz: q.highHz } } } as never);
+  }
+});
+const resided = new Set<string>();
+
+fdvctl.start();
+
 let recallRef = 1000n;
 let bandStacks: bandstack.Stacks = bandstack.load();
 
@@ -766,13 +794,41 @@ export function App() {
         // (SO2R: this window's radio muted or put in one ear by the RX focus, over the mix)
         const g = so2r.place(mixed, st.so2r);
         const device = hostaudio.outOf(V.letter(ids, id), out);
-        audio.setGain(id, g.gain, g.pan, !!device);
-        hostaudio.route(id, { device, gain: g.gain, pan: g.pan }, (m) => st.send(m as never));
+        // (RADE: the speech decoded here at the receiver's gain, its own audio (the modem's) silent meanwhile; out of
+        // sync the band is heard, unless its squelch is on. On the server computer's device, the speech is sent up
+        // and played there in place of the receiver's own.)
+        const rade = raderuns.running(id);
+        const sync = rade && raderuns.inSync(id);
+        const own = rade && (sync || st.receivers[id]?.params?.squelch?.on) ? 0 : g.gain;
+        audio.setGain(id, own, g.pan, !!device);
+        if (rade) {
+          audio.setGain(raderuns.speechId(id), g.gain, g.pan, !!device);
+          speech.add(id);
+        }
+        hostaudio.route(id, { device, gain: sync ? g.gain : own, pan: g.pan, pageAudio: sync }, (m) => st.send(m as never));
         // (played here only once the browser lets audio start)
         heardGains.set(id, { gain: device || st.audioOn ? g.gain : 0 });
       }
+      // (receivers out of RADE, or gone: their speech's stream and upload too)
+      for (const id of [...speech]) {
+        if (raderuns.running(id)) continue;
+        speech.delete(id);
+        audio.remove(raderuns.speechId(id));
+        uploads.get(id)?.close();
+        uploads.delete(id);
+      }
       syncHeard();
     };
+    const speech = new Set<number>();
+    const uploads = new Map<number, SpeechUpload>();
+    const offRadeSync = raderuns.onSync(applyMix);
+    // (a RADE receiver's squelch: what's heard out of sync)
+    const radeSq = (s: ReturnType<typeof useStore.getState>) =>
+      Object.entries(s.receivers)
+        .filter(([, r]) => r.params?.mode === Mode.RADE)
+        .map(([id, r]) => `${id}:${r.params?.squelch?.on ? 1 : 0}`)
+        .join();
+    const offRadeSq = useStore.subscribe((s, p) => s.receivers !== p.receivers && radeSq(s) !== radeSq(p) && applyMix());
     // The receivers whose audio is used (heard as mixed, or decoded or transcribed here), for the server: their NR
     // runs, the others' rests.
     const heardGains = new Map<number, { gain: number }>();
@@ -1014,6 +1070,16 @@ export function App() {
         if (fp && Math.abs(f - fp.geom.center) > fp.geom.span * 0.45) fp.setGeometry({ center: f, span: fp.geom.span });
       }
     };
+    // RADE's speech as it's decoded: played here (its own stream), and sent up while the server computer's device
+    // plays it (copied first: playing it hands its buffer over).
+    raderuns.setPlayer((rx, x, disc) => {
+      if (hostaudio.pageAudio(rx)) {
+        let u = uploads.get(rx);
+        if (!u) uploads.set(rx, (u = new SpeechUpload(rx, (f) => sock.sendFrame(f))));
+        u.push(x);
+      }
+      audio.pushLocal(raderuns.speechId(rx), x, 1, disc, raderuns.SPEECH_TARGET_MS);
+    });
     const sock = new RxSocket({
       onAudio(h, payload) {
         audio.push(h.receiver, h.codec, h.rate, h.channels, (h.flags & 1) !== 0, payload, h.utcMs);
@@ -1402,6 +1468,10 @@ export function App() {
             set({ error: msg.value.message });
             if (useStore.getState().bound !== null || Object.values(useStore.getState().receivers).some((x) => x.ubersdr)) notify(msg.value.message);
             break;
+          case 'freedvStations': {
+            fdvctl.take(msg.value);
+            break;
+          }
           case 'hostAudioState': {
             const h = msg.value;
             const ids = Object.keys(useStore.getState().receivers).map(Number);
@@ -1436,6 +1506,8 @@ export function App() {
         rt.pan.pushLine(db.slice(), d.firstPxHz, d.hzPerPx, rbw);
       },
     });
+    // (a receiver in RADE on FreeDV's sideband for its dial, whatever built the change)
+    sock.rewrite = (m) => radeside.sided(m, (rx) => useStore.getState().receivers[rx]?.params, (hz) => xvtrctl.shown(hz));
     // (decoded cycles to the server, for PSK Reporter and WSPRnet)
     reporting.attach((c) =>
       sock.open
@@ -1532,6 +1604,10 @@ export function App() {
       offHostOut();
       offTapChange();
       offDuck();
+      offRadeSync();
+      offRadeSq();
+      raderuns.setPlayer(() => {});
+      for (const u of uploads.values()) u.close();
       offMarks();
       offSources();
       window.clearInterval(meter);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Decimate4, mono } from './decimate';
+import { Decimate4, decimate6, mono } from './decimate';
 
 const tone = (hz: number, n: number, rate = 48000, from = 0) => Float32Array.from({ length: n }, (_, i) => Math.sin((2 * Math.PI * hz * (i + from)) / rate));
 const rms = (x: Float32Array) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
@@ -19,6 +19,29 @@ describe('48 kHz to 12 kHz', () => {
     for (let i = 0, k = 0; i < 9600; k++) {
       const n = Math.min(9600 - i, [7, 960, 13, 1001, 3][k % 5]!);
       parts.push(...d3.process(tone(1000, n, 48000, i)));
+      i += n;
+    }
+    expect(parts.length).toBe(one.length);
+    for (let i = 0; i < one.length; i++) expect(parts[i]).toBeCloseTo(one[i]!, 5);
+  });
+
+  it('to 8 kHz for RADE: its band kept (the signal 750-2250 Hz), what would fold onto it gone, blocks joined', () => {
+    for (const hz of [300, 750, 1500, 2250, 2600]) {
+      const pass = decimate6().process(tone(hz, 48000)).subarray(100);
+      expect(Math.abs(20 * Math.log10(rms(pass) / Math.SQRT1_2))).toBeLessThan(0.05);
+    }
+    // (6.5 kHz lands on 1.5 kHz; 5.75 on 2.25)
+    for (const hz of [5750, 6500, 9000, 12_000]) {
+      const stop = decimate6().process(tone(hz, 48000)).subarray(100);
+      expect(20 * Math.log10(rms(stop) / Math.SQRT1_2)).toBeLessThan(-70);
+    }
+    const one = decimate6().process(tone(1000, 9600));
+    expect(one.length).toBe(1600);
+    const d = decimate6();
+    const parts: number[] = [];
+    for (let i = 0, k = 0; i < 9600; k++) {
+      const n = Math.min(9600 - i, [7, 960, 13, 1001, 5][k % 5]!);
+      parts.push(...d.process(tone(1000, n, 48000, i)));
       i += n;
     }
     expect(parts.length).toBe(one.length);

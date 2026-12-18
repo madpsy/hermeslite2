@@ -11,6 +11,7 @@
 
 pub mod calls;
 pub mod cty;
+pub mod freedv;
 pub mod psk;
 #[cfg(test)]
 mod psk_golden;

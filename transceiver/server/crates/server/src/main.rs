@@ -189,6 +189,8 @@ pub struct App {
     pub rotator: Arc<rotator::Rotator>,
     /// UberSDR instances: the saved list, and those found on the network and in the public list.
     pub remotes: Arc<remotes::Ubersdr>,
+    /// FreeDV Reporter: each session's connection (its pages' RADE panels; the station while one is in RADE).
+    pub freedv: Arc<report::freedv::Hub>,
     /// SO2R: two radios, two windows, one transmitter (and OTRSP).
     pub so2r: Arc<so2r::So2r>,
     /// Notifications: posted by the server's modules and the pages, kept per session, sent to its pages.
@@ -372,7 +374,7 @@ async fn main() -> anyhow_free::Result {
     if !args.no_controllers {
         ctldev::io::start(ctldevs.clone(), stopping.clone());
     }
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), eibi: Arc::default(), rotator: rotator::Rotator::start(station.db().clone()), remotes: remotes::Ubersdr::new(station.db().clone()), so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)), mqtt: mqtt::Mqtt::new(station.db().clone()), notifier: notify::Notifier::new(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default() });
+    let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), eibi: Arc::default(), rotator: rotator::Rotator::start(station.db().clone()), remotes: remotes::Ubersdr::new(station.db().clone()), so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)), mqtt: mqtt::Mqtt::new(station.db().clone()), notifier: notify::Notifier::new(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default(), freedv: Arc::default() });
     scp::start(app.clone());
     lotwusers::start(app.clone());
     refs::start(app.clone());

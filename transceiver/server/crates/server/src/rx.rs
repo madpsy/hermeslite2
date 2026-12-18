@@ -255,22 +255,30 @@ fn ddc_windows(engine: &Engine) -> S {
 struct HostRoute {
     tap: Arc<HostTap>,
     sink: Arc<AudioSink>,
+    /// The page's audio's decoder (`page_audio`: its Opus frames), made with the first.
+    opus: Option<opus::Decoder>,
 }
+
+/// The buffer before the page's audio plays (s): it comes in bursts (RADE's speech, 120 ms at a time, then the
+/// trip here).
+const PAGE_AUDIO_PRIME_S: f64 = 0.2;
 
 struct HostTap {
     src: crate::hostaudio::OutSource,
     /// The gain and pan, as the page last sent them.
     mix: parking_lot::Mutex<(f32, f32)>,
+    /// The page sends this receiver's audio (`HostAudioRoute.page_audio`): the receiver's own isn't played.
+    page: std::sync::atomic::AtomicBool,
     /// Why the device stopped (nothing more is pushed then; the session tells the page and drops the route).
     error: parking_lot::Mutex<Option<String>>,
 }
 
 impl HostRoute {
     fn new(src: crate::hostaudio::OutSource, gain: f32, pan: f32, sink: &Arc<AudioSink>) -> HostRoute {
-        let tap = Arc::new(HostTap { src, mix: parking_lot::Mutex::new((gain, pan)), error: parking_lot::Mutex::new(None) });
+        let tap = Arc::new(HostTap { src, mix: parking_lot::Mutex::new((gain, pan)), page: false.into(), error: parking_lot::Mutex::new(None) });
         let t = tap.clone();
         *sink.tap.lock() = Some(Box::new(move |f: &engine::AudioFrame| {
-            if t.error.lock().is_some() {
+            if t.error.lock().is_some() || t.page.load(Ordering::Relaxed) {
                 return;
             }
             let (gain, pan) = *t.mix.lock();
@@ -278,11 +286,48 @@ impl HostRoute {
                 *t.error.lock() = Some(e);
             }
         }));
-        HostRoute { tap, sink: sink.clone() }
+        HostRoute { tap, sink: sink.clone(), opus: None }
     }
 
     fn device(&self) -> &str {
         self.tap.src.device()
+    }
+
+    /// The page's audio in place of the receiver's own, or not.
+    fn set_page(&self, on: bool) {
+        if self.tap.page.swap(on, Ordering::Relaxed) != on {
+            self.tap.src.set_prime(if on { PAGE_AUDIO_PRIME_S } else { crate::hostaudio::PRIME_S });
+        }
+    }
+
+    /// A frame of the page's audio (48 kHz mono: Opus, or PCM s16le), played while `page_audio` is set.
+    fn page_audio(&mut self, codec: u8, payload: &[u8]) {
+        if !self.tap.page.load(Ordering::Relaxed) || self.tap.error.lock().is_some() {
+            return;
+        }
+        let pcm: Vec<f32> = if codec == wire::meters::audio::CODEC_OPUS {
+            let dec = match self.opus.as_mut() {
+                Some(d) => d,
+                None => match opus::Decoder::new(48_000, opus::Channels::Mono) {
+                    Ok(d) => self.opus.insert(d),
+                    Err(_) => return,
+                },
+            };
+            let mut out = vec![0f32; 5_760];
+            match dec.decode_float(payload, &mut out, false) {
+                Ok(n) => {
+                    out.truncate(n);
+                    out
+                }
+                Err(_) => return,
+            }
+        } else {
+            payload.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect()
+        };
+        let (gain, pan) = *self.tap.mix.lock();
+        if let Err(e) = self.tap.src.push(&pcm, 48_000, 1, gain, pan) {
+            *self.tap.error.lock() = Some(e);
+        }
     }
 }
 
@@ -335,8 +380,52 @@ fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::Adaptive
     }
 }
 
+/// The station FreeDV Reporter knows this session as: reporting when its reporting setting allows FreeDV Reporter
+/// and it has a callsign the service takes and a locator; only looking otherwise. Receive-only until RADE transmits.
+fn freedv_ident(app: &App, saved: Option<&str>) -> crate::report::freedv::Ident {
+    use crate::report::freedv;
+    let (call, locator) = saved.map(|id| crate::sessions::station_of(app, id)).unwrap_or_default();
+    let on = saved.is_some_and(|id| freedv::on(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref()));
+    let call = call.trim().to_ascii_uppercase();
+    let ok = on && freedv::valid_call(&call) && crate::report::psk::valid_locator(&locator);
+    freedv::Ident { station: ok.then_some((call, locator)), version: concat!("HL2Trx ", env!("CARGO_PKG_VERSION")).into(), rx_only: true }
+}
+
+/// FreeDV Reporter's list for the pages.
+fn freedv_stations(s: &crate::report::freedv::Snapshot) -> pb::FreedvStations {
+    pb::FreedvStations {
+        connected: s.connected,
+        reporting: s.reporting,
+        error: s.error.clone(),
+        stations: s
+            .stations
+            .iter()
+            .map(|x| pb::FreedvStation {
+                sid: x.sid.clone(),
+                callsign: x.callsign.clone(),
+                grid: x.grid.clone(),
+                version: x.version.clone(),
+                rx_only: x.rx_only,
+                connect_time: x.connect_time.clone(),
+                last_update: x.last_update.clone(),
+                freq_hz: x.freq_hz,
+                mode: x.mode.clone(),
+                transmitting: x.transmitting,
+                last_tx: x.last_tx.clone(),
+                message: x.message.clone(),
+                rx_callsign: x.rx_callsign.clone(),
+                rx_snr: x.rx_snr.map_or(f32::NAN, |v| v as f32),
+                rx_mode: x.rx_mode.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// The engine's mode for a receiver's: RADE is USB to the engine (the page decodes it; `normalise` holds off what
+/// would change the signal, and makes it LSB when its passband is below the carrier, as FreeDV's below 10 MHz).
 fn mode_from(m: i32) -> Mode {
     match pb::Mode::try_from(m).unwrap_or(pb::Mode::Usb) {
+        pb::Mode::Rade => Mode::Usb,
         pb::Mode::Lsb => Mode::Lsb,
         pb::Mode::Cwu => Mode::Cwu,
         pb::Mode::Cwl => Mode::Cwl,
@@ -347,6 +436,14 @@ fn mode_from(m: i32) -> Mode {
         _ => Mode::Usb,
     }
 }
+
+/// A RADE receiver: its audio is the modem's signal, for the page's decoder.
+fn rade(p: &pb::ReceiverParams) -> bool {
+    p.mode == Some(pb::Mode::Rade as i32)
+}
+
+/// The widest passband edge RADE allows (Hz): the signal is 750-2250 Hz; under 5.4 kHz the audio stays at 12 kHz.
+const RADE_PASSBAND_LIMIT: f64 = 4_000.0;
 
 /// The widest passband edge allowed per mode (Hz): wide SSB up to 6 kHz, AM wider than broadcast stations use.
 fn passband_limit(m: Mode) -> f64 {
@@ -411,7 +508,7 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
     let mode = mode_from(p.mode.unwrap_or(pb::Mode::Usb as i32));
     p.mode = Some(p.mode.unwrap_or(pb::Mode::Usb as i32));
     let (dl, dh) = mode.default_passband();
-    let lim = passband_limit(mode);
+    let lim = if rade(p) { RADE_PASSBAND_LIMIT } else { passband_limit(mode) };
     let mut lo = p.low_hz.map(|v| v as f64).unwrap_or(dl).clamp(-lim, lim);
     let mut hi = p.high_hz.map(|v| v as f64).unwrap_or(dh).clamp(-lim, lim);
     if hi < lo {
@@ -422,6 +519,8 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
     }
     p.low_hz = Some(lo as i32);
     p.high_hz = Some(hi as i32);
+    // (RADE on the lower sideband: its passband below the carrier, which the page puts there below 10 MHz but 60 m)
+    let mode = if rade(p) && hi <= 0.0 { Mode::Lsb } else { mode };
     let pitch = p.cw_pitch_hz.unwrap_or(600).clamp(200, 1200);
     p.cw_pitch_hz = Some(pitch);
     let (eq_on, eq_graphic, eq) = eq_spec(p);
@@ -444,7 +543,7 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
         pb::RxAgc::Slow => AgcSpeed::Slow,
         _ => AgcSpeed::Medium,
     };
-    Ok(ReceiverSpec {
+    let mut spec = ReceiverSpec {
         raw: false,
         freq_hz: f,
         mode,
@@ -489,7 +588,19 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
             p.ctcss_hz = Some(t);
             t
         },
-    })
+    };
+    if rade(p) {
+        // The modem's signal as it came, for the decoder: none of the processing that would change it, whatever the
+        // receiver's settings say (they're kept, for when it leaves RADE). The AGC stays: it keeps the level steady,
+        // as a radio's does for FreeDV. Manual notches stay: the operator's.
+        spec.eq_on = false;
+        spec.nr = None;
+        spec.anf = false;
+        spec.adaptive = None;
+        spec.binaural = false;
+        spec.squelch = None;
+    }
+    Ok(spec)
 }
 
 /// The adaptive filter's settings, each one of its choices (the nearest), written back; Some while it is on.
@@ -588,16 +699,21 @@ fn audio_width(spec: &ReceiverSpec) -> f64 {
 }
 
 /// The codec a receiver's frames go in: the one asked for, but I/Q never as Opus (the samples themselves, not a
-/// lossy codec's idea of them; at 48 kHz when Opus was asked).
-fn codec_for(sub: &pb::AudioSubscribe, spec: &ReceiverSpec) -> pb::Codec {
+/// lossy codec's idea of them; at 48 kHz when Opus was asked), and RADE always PCM (the modem's signal, for the
+/// page's decoder, as the decoders' lossless audio is).
+fn codec_for(sub: &pb::AudioSubscribe, spec: &ReceiverSpec, p: &pb::ReceiverParams) -> pb::Codec {
     match pb::Codec::try_from(sub.codec).unwrap_or(pb::Codec::PcmS16le) {
+        _ if rade(p) => pb::Codec::PcmS16le,
         pb::Codec::Opus if spec.mode == Mode::Iq => pb::Codec::PcmS16le,
         c => c,
     }
 }
 
-fn subscribe_spec(spec: &mut ReceiverSpec, sub: &pb::AudioSubscribe) {
-    spec.rate = if sub.codec == pb::Codec::Opus as i32 {
+/// The rate a receiver's audio goes at: the one asked for (Opus: 48 kHz); RADE 12 kHz, its decoder's (it takes 8).
+fn subscribe_spec(spec: &mut ReceiverSpec, sub: &pb::AudioSubscribe, p: &pb::ReceiverParams) {
+    spec.rate = if rade(p) {
+        12_000
+    } else if sub.codec == pb::Codec::Opus as i32 {
         48_000
     } else {
         match sub.sample_rate {
@@ -636,7 +752,8 @@ fn remote_settings(p: &pb::ReceiverParams) -> engine::remote::RemoteSettings {
     let d = engine::remote::RemoteSettings::default();
     engine::remote::RemoteSettings {
         keep_during_tx: p.keep_during_tx.unwrap_or(d.keep_during_tx),
-        opus: p.ubersdr_opus.unwrap_or(d.opus),
+        // (RADE: the modem's signal lossless, for the page's decoder)
+        opus: !rade(p) && p.ubersdr_opus.unwrap_or(d.opus),
         iq_margin_db: p.ubersdr_iq_margin_db.unwrap_or(d.iq_margin_db),
     }
 }
@@ -1142,6 +1259,9 @@ async fn run(
     let mut notes: Option<tokio::sync::mpsc::UnboundedReceiver<S>> = None;
     let mut cat_link: Option<Arc<crate::links::Link>> = None;
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
+    // (FreeDV Reporter: this page's place on its session's connection, and the list, while it wants them)
+    let mut freedv: Option<crate::report::freedv::Page> = None;
+    let mut freedv_w: Option<tokio::sync::watch::Receiver<Arc<crate::report::freedv::Snapshot>>> = None;
     let mut info_w: Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>> = None;
     let mut last_cat: Option<pb::CatState> = None;
     // The server computer's controllers: the list (now, and at each change), and the controls of those this page
@@ -1166,6 +1286,13 @@ async fn run(
                     if let Message::Close(_) = m { break Ok(()); }
                     continue;
                 };
+                // (a receiver's audio made by the page, for the server computer's device it plays on)
+                if let Some((id, codec, payload)) = wire::meters::audio::parse_page_audio(&b) {
+                    if let Some(h) = rxs.get_mut(&(id as u32)).and_then(|r| r.host.as_mut()) {
+                        h.page_audio(codec, payload);
+                    }
+                    continue;
+                }
                 let Some(cm) = wire::parse_client(&b) else { continue };
                 let req = cm.req_id;
                 match cm.msg {
@@ -1289,6 +1416,7 @@ async fn run(
                             // (the mix changed: no answer, it's sent as often as the level moves)
                             Some(x) if x.device() == h.device => {
                                 *x.tap.mix.lock() = (gain, pan);
+                                x.set_page(h.page_audio);
                             }
                             _ if h.device.is_empty() => {
                                 r.host = None;
@@ -1300,12 +1428,39 @@ async fn run(
                                 match app.host_audio.play(&h.device).await {
                                     Ok(src) => {
                                         let o = src.opened().clone();
-                                        r.host = Some(HostRoute::new(src, gain, pan, &r.sink));
+                                        let route = HostRoute::new(src, gain, pan, &r.sink);
+                                        route.set_page(h.page_audio);
+                                        r.host = Some(route);
                                         ws.send(msg(req, state(&h.device, o.name, o.instead, String::new()))).await?;
                                     }
                                     Err(e) => ws.send(msg(req, state(&h.device, String::new(), false, e))).await?,
                                 }
                             }
+                        }
+                    }
+                    Some(C::FreedvState(_)) if user.is_none() => {}
+                    Some(C::FreedvState(f)) if !f.watch => {
+                        freedv = None;
+                        freedv_w = None;
+                    }
+                    Some(C::FreedvState(f)) => {
+                        let ident = freedv_ident(app, saved_id.as_deref());
+                        if freedv.is_none() {
+                            let key = crate::notify::Notifier::key(saved_id.as_deref(), user.as_deref().unwrap_or(""));
+                            let (page, mut w) = app.freedv.join(&key, ident.clone(), full);
+                            w.mark_changed();
+                            freedv = Some(page);
+                            freedv_w = Some(w);
+                        }
+                        // (only a signed-in page says the station is on air)
+                        let message: String = f.message.chars().filter(|c| !c.is_control()).take(100).collect();
+                        let report = crate::report::freedv::Report { shown: full && f.shown && f.freq_hz > 0, freq_hz: f.freq_hz, transmitting: f.transmitting, message };
+                        freedv.as_ref().unwrap().set(ident, report);
+                    }
+                    Some(C::FreedvHeard(h)) => {
+                        let call = h.callsign.trim().to_ascii_uppercase();
+                        if full && h.snr.is_finite() && (call.is_empty() || crate::report::freedv::valid_call(&call)) && let Some(p) = freedv.as_ref() {
+                            p.heard(&call, h.snr);
                         }
                     }
                     Some(C::TciSet(_)) if !full => {
@@ -1644,7 +1799,7 @@ async fn run(
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
                         let sub = c.audio.unwrap_or_default();
-                        subscribe_spec(&mut spec, &sub);
+                        subscribe_spec(&mut spec, &sub, &params);
                         let id = loop {
                             let id = match bound.as_ref() {
                                 Some(b) => b.engine.new_id(&NEXT_RX),
@@ -1652,7 +1807,7 @@ async fn run(
                             };
                             if !rxs.contains_key(&id) { break id; }
                         };
-                        let codec = codec_for(&sub, &spec);
+                        let codec = codec_for(&sub, &spec, &params);
                         let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
                         stream.set(codec, sub.opus_bps, audio_width(&spec));
                         let rate = remote_rate(&spec);
@@ -1674,9 +1829,9 @@ async fn run(
                             Ok(s) => s,
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
-                        subscribe_spec(&mut spec, &r.sub);
+                        subscribe_spec(&mut spec, &r.sub, &params);
                         let was = r.stream.codec;
-                        let codec = codec_for(&r.sub, &spec);
+                        let codec = codec_for(&r.sub, &spec, &params);
                         r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
                         let rate = remote_rate(&spec);
                         let channels = spec.channels() as u32;
@@ -1693,8 +1848,8 @@ async fn run(
                         let r = rxs.get_mut(&a.receiver_id).unwrap();
                         let mut params = r.params.clone();
                         let Ok(mut spec) = normalise(&mut params) else { continue };
-                        subscribe_spec(&mut spec, &a);
-                        let codec = codec_for(&a, &spec);
+                        subscribe_spec(&mut spec, &a, &params);
+                        let codec = codec_for(&a, &spec, &params);
                         r.stream.set(codec, a.opus_bps, audio_width(&spec));
                         r.rate = remote_rate(&spec);
                         let channels = spec.channels() as u32;
@@ -1819,12 +1974,12 @@ async fn run(
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
                         let sub = c.audio.unwrap_or_default();
-                        subscribe_spec(&mut spec, &sub);
+                        subscribe_spec(&mut spec, &sub, &params);
                         let id = loop {
                             let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
                             if !rxs.contains_key(&id) { break id; }
                         };
-                        let codec = codec_for(&sub, &spec);
+                        let codec = codec_for(&sub, &spec, &params);
                         let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
                         stream.set(codec, sub.opus_bps, audio_width(&spec));
                         let rate = engine::receivers::effective_rate(&spec);
@@ -1848,10 +2003,10 @@ async fn run(
                             Ok(s) => s,
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
-                        subscribe_spec(&mut spec, &r.sub);
+                        subscribe_spec(&mut spec, &r.sub, &params);
                         // (a mode to or from I/Q can change the codec)
                         let was = r.stream.codec;
-                        let codec = codec_for(&r.sub, &spec);
+                        let codec = codec_for(&r.sub, &spec, &params);
                         r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
                         let rate = engine::receivers::effective_rate(&spec);
                         let channels = spec.channels() as u32;
@@ -1872,8 +2027,8 @@ async fn run(
                         };
                         let mut params = r.params.clone();
                         let Ok(mut spec) = normalise(&mut params) else { continue };
-                        subscribe_spec(&mut spec, &a);
-                        let codec = codec_for(&a, &spec);
+                        subscribe_spec(&mut spec, &a, &params);
+                        let codec = codec_for(&a, &spec, &params);
                         r.stream.set(codec, a.opus_bps, audio_width(&spec));
                         r.rate = engine::receivers::effective_rate(&spec);
                         let channels = spec.channels() as u32;
@@ -1938,6 +2093,14 @@ async fn run(
                 let served = hpsdr_radio.borrow().as_ref().map(|s| s.mac.clone());
                 if served.is_some() && served.as_deref() == cat_link.as_ref().map(|l| l.mac.as_str()) {
                     ws.send(msg(0, S::HpsdrStatus(app.hpsdr.status(cat_link.as_ref().map(|l| l.mac.as_str()))))).await?;
+                }
+            }
+            r = async { freedv_w.as_mut().unwrap().changed().await }, if freedv_w.is_some() => {
+                if r.is_ok() {
+                    let snap = freedv_w.as_mut().unwrap().borrow_and_update().clone();
+                    ws.send(msg(0, S::FreedvStations(freedv_stations(&snap)))).await?;
+                } else {
+                    freedv_w = None;
                 }
             }
             r = async { tci_w.as_mut().unwrap().changed().await }, if tci_w.is_some() => {
@@ -2321,18 +2484,61 @@ mod tests {
         let spec_of = |mode: pb::Mode, sub: &pb::AudioSubscribe| {
             let mut p = pb::ReceiverParams { mode: Some(mode as i32), ..params() };
             let mut spec = normalise(&mut p).unwrap();
-            subscribe_spec(&mut spec, sub);
-            spec
+            subscribe_spec(&mut spec, sub, &p);
+            (spec, p)
         };
         // Opus asked: I/Q as PCM at 48 kHz, its full ±24 kHz; the rest as asked
         let opus = sub(pb::Codec::Opus, 0);
-        let iq = spec_of(pb::Mode::Iq, &opus);
-        assert_eq!((codec_for(&opus, &iq), engine::receivers::effective_rate(&iq), iq.channels()), (pb::Codec::PcmS16le, 48_000, 2));
-        assert_eq!(codec_for(&opus, &spec_of(pb::Mode::Usb, &opus)), pb::Codec::Opus);
+        let (iq, p) = spec_of(pb::Mode::Iq, &opus);
+        assert_eq!((codec_for(&opus, &iq, &p), engine::receivers::effective_rate(&iq), iq.channels()), (pb::Codec::PcmS16le, 48_000, 2));
+        let (usb, p) = spec_of(pb::Mode::Usb, &opus);
+        assert_eq!(codec_for(&opus, &usb, &p), pb::Codec::Opus);
         // PCM asked: as asked (I/Q's rate raised to its passband)
         let pcm = sub(pb::Codec::PcmS16le, 12_000);
-        let iq = spec_of(pb::Mode::Iq, &pcm);
-        assert_eq!((codec_for(&pcm, &iq), engine::receivers::effective_rate(&iq)), (pb::Codec::PcmS16le, 48_000));
+        let (iq, p) = spec_of(pb::Mode::Iq, &pcm);
+        assert_eq!((codec_for(&pcm, &iq, &p), engine::receivers::effective_rate(&iq)), (pb::Codec::PcmS16le, 48_000));
+    }
+
+    /// RADE: the engine demodulates USB, with nothing that would change the modem's signal whatever the settings say
+    /// (they're kept), and the audio is PCM at 12 kHz whatever was asked, even with the widest passband.
+    #[test]
+    fn rade_is_usb_untouched_and_lossless() {
+        let mut p = pb::ReceiverParams {
+            mode: Some(pb::Mode::Rade as i32),
+            low_hz: Some(-6_000),
+            high_hz: Some(6_000),
+            eq: Some(pb::RxEq { on: true, ..Default::default() }),
+            nr: Some(pb::Nr { enabled: true, strength: 1.0, ..Default::default() }),
+            notches: Some(pb::Notches { anf: true, ..Default::default() }),
+            squelch: Some(pb::Squelch { on: true, snr_db: 10.0, hang_ms: 500 }),
+            binaural: Some(true),
+            adaptive: Some(pb::AdaptiveFilter { on: true, ..Default::default() }),
+            ..params()
+        };
+        let mut spec = normalise(&mut p).unwrap();
+        assert_eq!(spec.mode, Mode::Usb);
+        assert!(!spec.eq_on && spec.nr.is_none() && !spec.anf && spec.adaptive.is_none() && !spec.binaural && spec.squelch.is_none());
+        assert_eq!(spec.agc, AgcSpeed::Medium);
+        // the settings are the operator's still, and the mode RADE
+        assert!(p.eq.as_ref().unwrap().on && p.nr.as_ref().unwrap().enabled && p.binaural == Some(true));
+        assert_eq!(p.mode, Some(pb::Mode::Rade as i32));
+        assert_eq!((p.low_hz, p.high_hz), (Some(-4_000), Some(4_000)));
+        for asked in [pb::AudioSubscribe { codec: pb::Codec::Opus as i32, opus_bps: 32_000, ..Default::default() }, pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() }] {
+            subscribe_spec(&mut spec, &asked, &p);
+            assert_eq!((codec_for(&asked, &spec, &p), engine::receivers::effective_rate(&spec)), (pb::Codec::PcmS16le, 12_000));
+        }
+        // the same settings in USB run as set
+        let mut u = pb::ReceiverParams { mode: Some(pb::Mode::Usb as i32), ..p.clone() };
+        let us = normalise(&mut u).unwrap();
+        assert!(us.eq_on && us.nr.is_some() && us.anf && us.binaural && us.squelch.is_some());
+        // below the carrier (as the page puts it below 10 MHz but 60 m, as FreeDV): LSB, untouched still
+        let mut l = pb::ReceiverParams { low_hz: Some(-3_000), high_hz: Some(-100), ..p.clone() };
+        let ls = normalise(&mut l).unwrap();
+        assert_eq!((ls.mode, ls.low_hz, ls.high_hz), (Mode::Lsb, -3_000.0, -100.0));
+        assert!(!ls.eq_on && ls.nr.is_none() && !ls.anf && ls.squelch.is_none());
+        assert_eq!(l.mode, Some(pb::Mode::Rade as i32));
+        let mut u2 = pb::ReceiverParams { low_hz: Some(100), high_hz: Some(3_000), ..p.clone() };
+        assert_eq!(normalise(&mut u2).unwrap().mode, Mode::Usb);
     }
 
     #[test]

@@ -202,7 +202,9 @@ fn station_json(call: &str, locator: &str) -> String {
 
 fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
     let (call, locator) = station_of(app, &s.id);
-    let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(&s.id, crate::report::SETTINGS_KEY).as_deref());
+    let kept = app.station.db().session_value(&s.id, crate::report::SETTINGS_KEY);
+    let (psk, wsprnet) = crate::report::settings(kept.as_deref());
+    let freedv = crate::report::freedv::on(kept.as_deref());
     let radio = app.station.radios().into_iter().find(|r| r.holder.as_ref().is_some_and(|h| h.user == s.name));
     serde_json::json!({
         "id": s.id,
@@ -214,7 +216,7 @@ fn info_json(app: &App, s: &station::db::SessionInfo) -> serde_json::Value {
         "radio": radio.as_ref().map(|r| r.name.clone()),
         "clients": radio.as_ref().and_then(|r| r.holder.as_ref()).map(|h| h.clients).unwrap_or(0),
         "station": { "call": call, "locator": locator },
-        "reporting": { "psk": psk, "wsprnet": wsprnet },
+        "reporting": { "psk": psk, "wsprnet": wsprnet, "freedv": freedv },
         "wsjtx_udp": udp_config(app, &s.id).json(),
     })
 }
@@ -489,9 +491,12 @@ pub struct StationSet {
     psk: Option<bool>,
     #[serde(default)]
     wsprnet: Option<bool>,
+    /// FreeDV Reporter: this station on its list while it receives RADE.
+    #[serde(default)]
+    freedv: Option<bool>,
 }
 
-/// `PUT /api/sessions/{id}/station` `{call, locator, psk?, wsprnet?}`: the session's station changed (from the session list; the page
+/// `PUT /api/sessions/{id}/station` `{call, locator, psk?, wsprnet?, freedv?}`: the session's station changed (from the session list; the page
 /// changes it through its state).
 pub async fn set_station(
     State(app): State<Arc<App>>,
@@ -508,9 +513,11 @@ pub async fn set_station(
         return bad(StatusCode::BAD_REQUEST, e);
     }
     let mut set = BTreeMap::from([(STATION_KEY.to_string(), station_json(&call, &format_locator(st.locator.trim())))]);
-    if st.psk.is_some() || st.wsprnet.is_some() {
-        let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(&id, crate::report::SETTINGS_KEY).as_deref());
-        let v = serde_json::json!({ "psk": st.psk.unwrap_or(psk), "wsprnet": st.wsprnet.unwrap_or(wsprnet) });
+    if st.psk.is_some() || st.wsprnet.is_some() || st.freedv.is_some() {
+        let kept = app.station.db().session_value(&id, crate::report::SETTINGS_KEY);
+        let (psk, wsprnet) = crate::report::settings(kept.as_deref());
+        let freedv = crate::report::freedv::on(kept.as_deref());
+        let v = serde_json::json!({ "psk": st.psk.unwrap_or(psk), "wsprnet": st.wsprnet.unwrap_or(wsprnet), "freedv": st.freedv.unwrap_or(freedv) });
         set.insert(crate::report::SETTINGS_KEY.to_string(), v.to_string());
     }
     match app.station.db().patch_session(&id, &set, &[]) {

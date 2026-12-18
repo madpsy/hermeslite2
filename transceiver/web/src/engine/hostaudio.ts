@@ -75,6 +75,8 @@ export interface Route {
   device: string;
   gain: number;
   pan: number;
+  /** The page sends this receiver's audio (RADE's speech, decoded here): the server plays that instead. */
+  pageAudio?: boolean;
 }
 
 /** What to send for a receiver's route: null if it's what was last sent (the mix moves often; the device rarely). A
@@ -83,6 +85,7 @@ export function routeChange(last: Route | undefined, now: Route): Route | null {
   if (!last) return now.device ? now : null;
   if (last.device !== now.device) return now;
   if (!now.device) return null;
+  if (!!last.pageAudio !== !!now.pageAudio) return now;
   return Math.abs(last.gain - now.gain) >= 0.005 || Math.abs(last.pan - now.pan) >= 0.005 ? now : null;
 }
 
@@ -94,11 +97,17 @@ export function resetRoutes(): void {
 }
 
 /** Receiver `id`'s route as the mix has it now, sent if it changed. */
-export function route(id: number, now: Route, send: (m: { case: 'hostAudioRoute'; value: { receiverId: number; device: string; gain: number; pan: number } }) => void): void {
+export function route(id: number, now: Route, send: (m: { case: 'hostAudioRoute'; value: { receiverId: number; device: string; gain: number; pan: number; pageAudio: boolean } }) => void): void {
   const c = routeChange(sent.get(id), now);
   if (!c) return;
   sent.set(id, c);
-  send({ case: 'hostAudioRoute', value: { receiverId: id, device: c.device, gain: c.gain, pan: c.pan } });
+  send({ case: 'hostAudioRoute', value: { receiverId: id, device: c.device, gain: c.gain, pan: c.pan, pageAudio: !!c.pageAudio } });
+}
+
+/** Whether the server is told it gets this receiver's audio from the page now (frames sent then, not otherwise). */
+export function pageAudio(id: number): boolean {
+  const r = sent.get(id);
+  return !!r?.device && !!r.pageAudio;
 }
 
 /** Receivers gone: their routes forgotten (the server dropped them with the receivers). */

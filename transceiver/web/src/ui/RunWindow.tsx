@@ -1,6 +1,7 @@
 // The Run window: the FT run (ftqso.ts's run mode, the hunt, odd and even) in its own window. Start and stop it,
 // see what it's doing and why, its numbers since it started, who to call now (the candidates), and its settings.
 
+import { CallFlag } from './CallFlag';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import * as cand from '../engine/candidates';
@@ -104,7 +105,7 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
       <>
         {s.progress === 'CALLING' ? 'Calling' : (PROGRESS[s.progress] ?? 'Working')}
         <span className="run-dx">
-          <Flag call={s.dxCall} />
+          <CallFlag call={s.dxCall} />
           {s.dxCall}
           {e && <span className="run-dx-cty"> ({e.name})</span>}
         </span>
@@ -216,7 +217,7 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
                 <li key={`${x.ms}-${i}`}>
                   <time>{hms(x.ms)}</time>
                   <span className="run-flag">
-                    <Flag call={x.call} />
+                    <CallFlag call={x.call} />
                   </span>
                   <b title={cty.lookup(x.call)?.name}>{x.call}</b>
                   <span className="run-band">{x.band}</span>
@@ -454,17 +455,6 @@ function IgnoreList({ forMin }: { forMin: number }) {
       {!calls.length && <div className="dec-cand-none">Nobody ignored</div>}
     </div>
   );
-}
-
-/** A call's country flag (none while the country table loads, or for a call it doesn't place), its name on hovering. */
-function Flag({ call }: { call: string }) {
-  const e = cty.lookup(call);
-  const f = e ? cty.flag(e.iso2) : '';
-  return f ? (
-    <span className="flag" title={e?.name}>
-      {f}
-    </span>
-  ) : null;
 }
 
 /** The hunt's countries from the wanted list (Notifications → Watching): its entries switched on, their entities. */

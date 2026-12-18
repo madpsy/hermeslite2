@@ -2,8 +2,9 @@
 
 import { Mode } from '../wire/gen/control_pb';
 
-/** A receiver's mode (and the transmitter's data setting, for SSB) as Hamlib names it. */
-export function toHamlib(m: Mode | undefined, data: boolean): string {
+/** A receiver's mode (and the transmitter's data setting, for SSB) as Hamlib names it (`lsb`: RADE on the lower
+ *  sideband, its passband below the carrier). */
+export function toHamlib(m: Mode | undefined, data: boolean, lsb = false): string {
   switch (m) {
     case Mode.USB:
       return data ? 'PKTUSB' : 'USB';
@@ -19,6 +20,9 @@ export function toHamlib(m: Mode | undefined, data: boolean): string {
       return 'AMS';
     case Mode.FM:
       return 'FM';
+    case Mode.RADE:
+      // (programs know nothing of RADE: digital on its sideband, as FreeDV's radios are set)
+      return lsb ? 'PKTLSB' : 'PKTUSB';
     default:
       return 'USB';
   }

@@ -115,6 +115,9 @@ message ClientMessage {
     // level above nothing), decoded or transcribed. Sent whenever that changes, and when its receivers do; a
     // receiver's NR runs only while its audio is used (a receiver is, until the page has said otherwise).
     RxHeard rx_heard = 156;
+    // FreeDV Reporter: this page's part (the list wanted; what it would report), and a station its decoder heard
+    FreedvState freedv_state = 157;
+    FreedvHeard freedv_heard = 158;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -188,6 +191,8 @@ message ServerMessage {
     UbersdrProbed ubersdr_probed = 151;
     UbersdrFound ubersdr_found = 152;
     UbersdrSaved ubersdr_saved = 153;
+    // FreeDV Reporter's stations, while the page wants them (at most once a second)
+    FreedvStations freedv_stations = 154;
     PsState ps_state = 200;
   }
 }
@@ -232,6 +237,9 @@ message HostAudioRoute {
   string device = 2;   // the device's id (GET /api/audio/host); "": not played there
   float gain = 3;      // as the page's mix plays it: the level × the master volume, 0 muted or not heard
   float pan = 4;       // -1 left .. 1 right (a balance, as the page's)
+  // The page sends this receiver's audio (0x25 frames: RADE's speech, decoded there): played in place of the
+  // receiver's own while set.
+  bool page_audio = 5;
 }
 
 // The device a receiver plays on: its name, and whether it's the system's default in place of one that isn't
@@ -1136,6 +1144,10 @@ enum Mode {
   SAM = 6;
   FM = 7;
   IQ = 8;
+  // FreeDV's RADE V1 digital voice: demodulated as USB, with nothing that would change the modem's signal (EQ, NR,
+  // the automatic notch, the adaptive filter, binaural, squelch) and its audio always lossless (PCM, 12 kHz); the page
+  // decodes it.
+  RADE = 9;
 }
 
 enum RxAgc {
@@ -2250,4 +2262,46 @@ message UbersdrRxState {
   uint32 session_timeout_s = 12;
   int64 idle_ends_ms = 13;
   int64 daily_ends_ms = 14;
+}
+
+// FreeDV Reporter (qso.freedv.org), through the server: one connection per session, as FreeDV's program connects
+// (reporting as the session's station when it has a callsign and a locator, its reporting setting's `freedv` is on
+// and a signed-in page is among its pages; else only looking).
+message FreedvState {
+  bool watch = 1;          // the page wants FreeDV Reporter (its RADE panel open, or a receiver in RADE); false: it's done
+  bool shown = 2;          // this station on the list as on air: a receiver in RADE, not hidden by the operator
+  uint64 freq_hz = 3;      // that receiver's dial (RF, a transverter's included)
+  bool transmitting = 4;
+  string message = 5;      // what the list shows beside the station (FreeDV's message)
+}
+
+// A station the page's RADE decoder heard: the callsign from an end of over, or "" while in sync with none read.
+message FreedvHeard {
+  string callsign = 1;
+  float snr = 2;           // dB, in 3 kHz
+}
+
+message FreedvStation {
+  string sid = 1;
+  string callsign = 2;
+  string grid = 3;
+  string version = 4;
+  bool rx_only = 5;
+  string connect_time = 6;
+  string last_update = 7;  // as the service gives it (ISO 8601)
+  uint64 freq_hz = 8;      // 0: not said
+  string mode = 9;         // its transmit mode (RADEV1, ...)
+  bool transmitting = 10;
+  string last_tx = 11;
+  string message = 12;
+  string rx_callsign = 13; // the last station it heard
+  float rx_snr = 14;       // NaN: not said
+  string rx_mode = 15;
+}
+
+message FreedvStations {
+  bool connected = 1;
+  bool reporting = 2;      // as this station (else only looking)
+  string error = 3;
+  repeated FreedvStation stations = 4;
 }

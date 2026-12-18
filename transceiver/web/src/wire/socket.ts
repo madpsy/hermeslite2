@@ -106,7 +106,11 @@ export class RxSocket {
     this.ws?.close();
   }
 
+  /** Every message on its way out (RADE's sideband: engine/rade/sideband.ts). */
+  rewrite: ((m: ClientMsg) => ClientMsg) | null = null;
+
   send(msg: ClientMsg): number {
+    if (this.rewrite) msg = this.rewrite(msg);
     const reqId = this.reqId++;
     const body = toBinary(ClientMessageSchema, create(ClientMessageSchema, { reqId, msg }));
     const f = new Uint8Array(2 + body.length);
@@ -115,6 +119,12 @@ export class RxSocket {
     f.set(body, 2);
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(f);
     return reqId;
+  }
+
+  /** A frame of another type, page to server (0x25: a receiver's audio made here), as built; dropped while the
+   * socket is behind. */
+  sendFrame(f: Uint8Array<ArrayBuffer>): void {
+    if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 64_000) this.ws.send(f);
   }
 
   private receive(buf: ArrayBuffer): void {

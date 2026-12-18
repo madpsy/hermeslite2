@@ -11,9 +11,11 @@ export interface Settings {
   psk: boolean;
   /** WSPR spots to WSPRnet. */
   wsprnet: boolean;
+  /** This station on FreeDV Reporter's list while it receives RADE (off: the list only looked at). */
+  freedv: boolean;
 }
 
-/** The session's data key (the server reads it too): {psk, wsprnet}, each on unless false. */
+/** The session's data key (the server reads it too): {psk, wsprnet, freedv}, each on unless false. */
 export const SETTINGS_KEY = 'hl2trx.reporting';
 
 export function parseSettings(json: string | null | undefined): Settings {
@@ -24,7 +26,7 @@ export function parseSettings(json: string | null | undefined): Settings {
   } catch {
     /* (unreadable: both on) */
   }
-  return { psk: v.psk !== false, wsprnet: v.wsprnet !== false };
+  return { psk: v.psk !== false, wsprnet: v.wsprnet !== false, freedv: v.freedv !== false };
 }
 
 const listeners = new Set<() => void>();
@@ -44,7 +46,7 @@ export function loadSettings(): Settings {
 
 export function saveSettings(s: Settings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ psk: s.psk, wsprnet: s.wsprnet }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ psk: s.psk, wsprnet: s.wsprnet, freedv: s.freedv }));
   } catch {
     /* (storage blocked: kept for the page) */
   }

@@ -25,7 +25,10 @@ docs() { # the files that go in every archive (Linux's: its installer too)
 
 macos() {
     echo "== macOS universal"
+    # One oldest macOS for every part of the binary: Rust would say 11.0 (Apple silicon) and 10.12 (Intel) by itself,
+    # while the C it carries (SQLite, Opus, RADE: cc and CMake) would be built for the SDK's own version.
     (cd "$top/server" &&
+        export MACOSX_DEPLOYMENT_TARGET=11.0 &&
         export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols &&
         cargo build --release -p server --bin hl2trx --target aarch64-apple-darwin &&
         cargo build --release -p server --bin hl2trx --target x86_64-apple-darwin)

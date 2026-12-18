@@ -35,6 +35,8 @@ import { InPanel, useDock, usePanel } from './Dock';
 import * as XV from '../engine/xvtr';
 import { CTCSS_TONES } from '../engine/repeater';
 import { UbLogo } from './UbLogo';
+import { RadePanel, RadeReadout } from './Rade';
+import { useRade } from '../engine/rade/runs';
 import { AudioSubscribeSchema, Codec, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, SamSideband, type ReceiverParams, type ReceiverState, ReceiverStatus, type TxStatus } from '../wire/gen/control_pb';
 
 export const MODES: [Mode, string][] = [
@@ -45,6 +47,7 @@ export const MODES: [Mode, string][] = [
   [Mode.AM, 'AM'],
   [Mode.SAM, 'SAM'],
   [Mode.FM, 'FM'],
+  [Mode.RADE, 'RADE'],
   [Mode.IQ, 'IQ'],
 ];
 
@@ -71,6 +74,9 @@ export function widths(mode: Mode): number[] {
       return [8000, 12000, 16000, 25000, 32000];
     case Mode.IQ:
       return [10000, 20000, 40000];
+    case Mode.RADE:
+      // (the signal is 750-2250 Hz: the band around it heard and seen too; the server allows 4 kHz)
+      return [1600, 2400, 2900, 3400, 3900];
     default:
       return [];
   }
@@ -82,6 +88,9 @@ export function passbandFor(mode: Mode, w: number): [number, number] {
   switch (mode) {
     case Mode.USB:
       return [low, Math.min(6000, low + w)];
+    case Mode.RADE:
+      // centred on the signal's middle (1500 Hz) when narrow, else from 100 Hz up
+      return w < 2900 ? [1500 - w / 2, 1500 + w / 2] : [100, Math.min(4000, 100 + w)];
     case Mode.LSB:
       return [-Math.min(6000, low + w), -low];
     default:
@@ -99,6 +108,7 @@ export const DEFAULT_WIDTH: Partial<Record<Mode, number>> = {
   [Mode.SAM]: 10000,
   [Mode.FM]: 12000,
   [Mode.IQ]: 40000,
+  [Mode.RADE]: 2900,
 };
 
 /** A change of mode: the filter kept if the new mode has its width, else the mode's usual one. */
@@ -637,6 +647,7 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
       </span>
     );
   }
+  if (mode === Mode.RADE) return <RadeReadout rx={r.receiverId} />;
   if (mode === Mode.IQ) {
     return (
       <span className="st-l mode-x" title="The channel's I/Q as stereo (I left, Q right), always uncompressed: 48 kHz unless PCM 24 k or 12 k is chosen and the filter fits">
@@ -855,6 +866,24 @@ function Notches({ r }: { r: ReceiverState }) {
 function Squelch({ r, snr, update }: { r: ReceiverState; snr: { db: number; open: boolean } | undefined; update: (p: Partial<ReceiverParams>) => void }) {
   const sq = r.params?.squelch;
   const on = !!sq?.on;
+  const radeSync = useRade((x) => !!x.status[r.receiverId]?.sync);
+  if (r.params?.mode === Mode.RADE) {
+    // (RADE's squelch: the decoder's sync is the gate; off, the band is heard while it looks for a signal)
+    const set = (v: boolean) => update({ squelch: { on: v, snrDb: sq?.snrDb ?? 10, hangMs: sq?.hangMs ?? 500 } as never });
+    return (
+      <span className={`sql ${on ? (radeSync ? 'open' : 'closed') : ''}`}>
+        <button
+          className={`btn ${on ? 'on' : ''}`}
+          aria-pressed={on}
+          title={on ? `RADE squelch: silence until the decoder finds a signal (${radeSync ? 'in sync now' : 'no sync now'})` : 'RADE squelch off: the band is heard while the decoder looks for a signal; on: silence until it finds one'}
+          onClick={() => set(!on)}
+        >
+          <span className="sql-led" aria-hidden />
+          SQL
+        </button>
+      </span>
+    );
+  }
   const th = sq?.snrDb ?? 10;
   const set = (x: { on?: boolean; snrDb?: number }) => update({ squelch: { on: x.on ?? on, snrDb: x.snrDb ?? th, hangMs: sq?.hangMs ?? 500 } as never });
   const lo = -10;
@@ -1223,6 +1252,9 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
             </section>
           )}
         </InPanel>
+        <InPanel id="rade">
+          <RadePanel />
+        </InPanel>
         <InPanel id="rxtone">
           {tone && (
             <section className="rxstrip rxp" aria-label="Receive EQ and AGC">
@@ -1247,6 +1279,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       <Mixer />
       {tone}
       {cwDec}
+      {mode === Mode.RADE && <RadePanel />}
     </section>
   );
 }

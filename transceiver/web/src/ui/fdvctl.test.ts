@@ -1,0 +1,71 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('leaflet', () => ({ default: { Layer: class {} } }));
+vi.hoisted(() => {
+  const mem = new Map<string, string>();
+  const g = globalThis as Record<string, unknown>;
+  g.localStorage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, String(v)), removeItem: (k: string) => void mem.delete(k), key: () => null, length: 0 };
+  g.window = Object.assign(globalThis, { innerWidth: 1200, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} });
+});
+const h = vi.hoisted(() => ({ dials: {} as Record<number, number>, calls: [] as ((rx: number, call: string, snr: number) => void)[] }));
+vi.mock('./tunectl', () => ({ dialOf: (rx: number) => h.dials[rx] ?? 0 }));
+vi.mock('../engine/rade/runs', () => ({
+  onCall: (f: (rx: number, call: string, snr: number) => void) => (h.calls.push(f), () => {}),
+  useRade: { getState: () => ({ status: {} }) },
+}));
+
+import * as F from './fdvctl';
+import { useStore } from '../store';
+import { Mode, type ClientMessage } from '../wire/gen/control_pb';
+
+type Sent = Extract<ClientMessage['msg'], { case: 'freedvState' | 'freedvHeard' }>;
+
+describe('FreeDV Reporter in the page', () => {
+  it('watches while a receiver is in RADE, reports its dial, shown or hidden, and only what changed', () => {
+    const sent: Sent[] = [];
+    const rx = (mode: Mode) => ({ params: { mode } }) as never;
+    useStore.setState({ connected: false, receivers: {}, selectedRx: null, send: (m: ClientMessage['msg']) => (sent.push(m as Sent), 1) } as never);
+    F.start();
+    const states = () => sent.filter((m) => m.case === 'freedvState').map((m) => m.value as { watch: boolean; shown: boolean; freqHz: bigint; message: string });
+    // (not connected: nothing; connected with no receiver in RADE and the panel hidden: nothing)
+    useStore.setState({ receivers: { 0: rx(Mode.USB) } } as never);
+    useStore.setState({ connected: true } as never);
+    expect(sent).toEqual([]);
+    // a receiver into RADE
+    h.dials[0] = 7_177_000;
+    useStore.setState({ receivers: { 0: rx(Mode.RADE) } } as never);
+    expect(states()).toMatchObject([{ watch: true, shown: true, freqHz: 7_177_000n, transmitting: false, message: '' }]);
+    F.sync();
+    expect(states()).toHaveLength(1);
+    // the selected receiver's, when it's in RADE; the first in RADE else
+    h.dials[1] = 14_236_000;
+    useStore.setState({ receivers: { 0: rx(Mode.RADE), 1: rx(Mode.RADE) }, selectedRx: 1 } as never);
+    expect(states().at(-1)!.freqHz).toBe(14_236_000n);
+    useStore.setState({ receivers: { 0: rx(Mode.RADE), 1: rx(Mode.USB) } } as never);
+    expect(states().at(-1)!.freqHz).toBe(7_177_000n);
+    // hidden, a message, shown again
+    F.setShowUs(false);
+    expect(states().at(-1)).toMatchObject({ watch: true, shown: false });
+    F.setMessage('Listening');
+    expect(states().at(-1)).toMatchObject({ shown: false, message: 'Listening' });
+    F.setShowUs(true);
+    expect(states().at(-1)).toMatchObject({ shown: true, message: 'Listening' });
+    // a callsign read, and an empty one (in sync): to the server while watching
+    h.calls.forEach((f) => f(0, 'F5NPK', 4));
+    expect(sent.at(-1)).toMatchObject({ case: 'freedvHeard', value: { callsign: 'F5NPK', snr: 4 } });
+    // reconnected: said again
+    const n = states().length;
+    useStore.setState({ connected: false } as never);
+    useStore.setState({ connected: true } as never);
+    expect(states()).toHaveLength(n + 1);
+    // RADE left, the panel hidden: done, once, the list forgotten
+    F.take({ connected: true, reporting: false, error: '', stations: [] } as never);
+    useStore.setState({ receivers: { 0: rx(Mode.USB), 1: rx(Mode.USB) } } as never);
+    expect(states().at(-1)).toMatchObject({ watch: false });
+    expect(F.useFdv.getState().list).toBeNull();
+    const m = sent.length;
+    F.sync();
+    h.calls.forEach((f) => f(0, 'DL6YJB', 2));
+    expect(sent).toHaveLength(m);
+  });
+});

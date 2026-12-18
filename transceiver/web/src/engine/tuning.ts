@@ -25,11 +25,12 @@ export function family(mode: number | undefined): Family {
 }
 
 /** The modes a step is kept for, each its own (by the mode's name: "USB", "CWU", …). */
-export const STEP_MODES = [Mode.USB, Mode.LSB, Mode.CWU, Mode.CWL, Mode.AM, Mode.SAM, Mode.FM, Mode.IQ] as const;
+export const STEP_MODES = [Mode.USB, Mode.LSB, Mode.CWU, Mode.CWL, Mode.AM, Mode.SAM, Mode.FM, Mode.RADE, Mode.IQ] as const;
 export type Steps = Record<string, number>;
 
-/** What each mode starts with: SSB 500 Hz, CW 100 Hz, AM 5 kHz (the broadcast grid), FM 10 kHz (10 m's channels). */
-export const DEFAULT_STEPS: Steps = { USB: 500, LSB: 500, CWU: 100, CWL: 100, AM: 5000, SAM: 5000, FM: 10000, IQ: 1000 };
+/** What each mode starts with: SSB 500 Hz, CW 100 Hz, AM 5 kHz (the broadcast grid), FM 10 kHz (10 m's channels),
+ * RADE 100 Hz (its receiver finds a signal within 100 Hz of where it should be). */
+export const DEFAULT_STEPS: Steps = { USB: 500, LSB: 500, CWU: 100, CWL: 100, AM: 5000, SAM: 5000, FM: 10000, RADE: 100, IQ: 1000 };
 
 const name = (mode: number | undefined) => Mode[mode ?? Mode.USB] ?? 'USB';
 

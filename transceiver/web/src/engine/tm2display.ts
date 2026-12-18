@@ -49,6 +49,8 @@ export const MODE_FIELDS: Record<string, string[]> = {
   CWU: ['cw', 'cw_plus'],
   DIGL: ['dig', 'dig_minus'],
   DIGU: ['dig', 'dig_plus'],
+  // (FreeDV's digital voice, on USB)
+  RADE: ['dig', 'dig_plus'],
 };
 const ALL_MODE_FIELDS = ['lsb', 'usb', 'am', 'sam', 'dsb', 'fm', 'w_fm', 'cw', 'cw_minus', 'cw_plus', 'drm', 'dig', 'dig_plus', 'dig_minus', 'stereo'];
 

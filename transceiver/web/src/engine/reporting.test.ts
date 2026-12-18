@@ -27,11 +27,12 @@ function wire() {
 
 describe('the session’s settings', () => {
   it('are both on unless turned off', () => {
-    expect(parseSettings(null)).toEqual({ psk: true, wsprnet: true });
-    expect(parseSettings('{"psk":false}')).toEqual({ psk: false, wsprnet: true });
-    expect(parseSettings('{"psk":true,"wsprnet":false}')).toEqual({ psk: true, wsprnet: false });
-    expect(parseSettings('nonsense')).toEqual({ psk: true, wsprnet: true });
-    expect(parseSettings('[]')).toEqual({ psk: true, wsprnet: true });
+    expect(parseSettings(null)).toEqual({ psk: true, wsprnet: true, freedv: true });
+    expect(parseSettings('{"psk":false}')).toEqual({ psk: false, wsprnet: true, freedv: true });
+    expect(parseSettings('{"psk":true,"wsprnet":false}')).toEqual({ psk: true, wsprnet: false, freedv: true });
+    expect(parseSettings('{"freedv":false}')).toEqual({ psk: true, wsprnet: true, freedv: false });
+    expect(parseSettings('nonsense')).toEqual({ psk: true, wsprnet: true, freedv: true });
+    expect(parseSettings('[]')).toEqual({ psk: true, wsprnet: true, freedv: true });
   });
 });
 

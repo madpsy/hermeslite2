@@ -216,6 +216,30 @@ export const PREFS = {
     },
     { repeat: true, gapS: 25 },
   ),
+  /** RADE's speech with FreeDV's bandwidth extension (48 kHz; off: the decoder's own 16 kHz). */
+  radeBwe: p('hl2trx.rade.bwe', true, bool, false),
+  /** This station on FreeDV Reporter's list as on air while a receiver is in RADE (FreeDV's "hide" unticked). */
+  radeShowUs: p('hl2trx.rade.showUs', true, bool, false),
+  /** The RADE panel's on-air list: only stations in RADE, only those the radio reaches. */
+  radeOnly: p('hl2trx.rade.onlyRade', true, bool, false),
+  radeReach: p('hl2trx.rade.reachable', true, bool, false),
+  /** ...only those on these bands ("40m"; none chosen: any). */
+  radeBands: p<string[]>('hl2trx.rade.bands', [], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 40) : undefined), ['40m', '20m']),
+  /** ...and only those in these continents and countries (none chosen: anywhere). */
+  radePlace: p<{ countries: string[]; continents: string[] }>(
+    'hl2trx.rade.place',
+    { countries: [], continents: [] },
+    (v) => {
+      const o = v as { countries?: unknown; continents?: unknown } | null;
+      const strs = (x: unknown) => (Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string').slice(0, 400) : null);
+      const countries = strs(o?.countries);
+      const continents = strs(o?.continents);
+      return o && typeof o === 'object' && countries && continents ? { countries, continents } : undefined;
+    },
+    { countries: ['Japan'], continents: ['AS'] },
+  ),
+  /** What FreeDV Reporter's list shows beside this station. */
+  radeMessage: p('hl2trx.rade.message', '', (v) => (typeof v === 'string' ? v.slice(0, 100) : undefined), 'Listening on an HL2'),
   stt: p<SttKept>(
     'hl2trx.stt',
     { lang: '', model: 'base', view: 'all', limit: 100, timestamps: false, autoScroll: true, font: 14, speak: false, voice: '', rate: 1, duck: true, tx: false },

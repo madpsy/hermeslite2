@@ -110,6 +110,8 @@ export const PANELS: PanelDef[] = [
   { id: 'vk', title: 'Voice keyer', home: 'right', startHidden: true },
   { id: 'txaudio', title: 'Transmit audio', home: { w: 980, h: 720 }, startHidden: true },
   { id: 'ps', title: 'PureSignal', home: { w: 640, h: 460 }, startHidden: true },
+  // (opened when a receiver is switched into RADE)
+  { id: 'rade', title: 'RADE', home: { w: 620, h: 460 }, startHidden: true },
 ];
 
 export const SIDE_MIN = 240;

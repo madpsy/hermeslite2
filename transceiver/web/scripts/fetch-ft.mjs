@@ -3,7 +3,7 @@
 // CW neural network's reader (WebAssembly) and its model, from the receiver project's tree at a pinned commit (its static/v2/cwnn/,
 // from its skimmer), each file checked, into public/cwnn/; and, from the same tree (its static/v2/whisper/), the
 // speech recogniser, whisper.cpp in the receiver project's session, into public/whisper/, with our build of it on several threads
-// (web/whisper/) beside it. All git-ignored; the build carries them into dist/, and the server's binary carries dist/:
+// (web/whisper/) beside it; and the RADE receiver, ours (web/rade/), into public/rade/. All git-ignored; the build carries them into dist/, and the server's binary carries dist/:
 // nothing is fetched from elsewhere when it runs. Run before a build (npm's prebuild does); does nothing for what's
 // already there at its pinned version.
 import { createHash } from 'node:crypto';
@@ -113,4 +113,22 @@ for (const set of [CW, WHISPER]) {
   }
   // (the licence, MIT, kept here: the receiver project's tree doesn't carry it beside the files)
   copyFileSync(join(dirname(fileURLToPath(import.meta.url)), set.licence), join(out, 'LICENSE'));
+}
+
+// The RADE V1 receiver: ours, kept in web/rade/ (its build.sh made them, from the pins the server's transmitter has),
+// with its licences.
+{
+  const sha = (b) => createHash('sha256').update(b).digest('hex');
+  const from = join(dirname(fileURLToPath(import.meta.url)), '..', 'rade');
+  const out = join(pub, 'rade');
+  const files = {
+    'rade.mjs': '1c3c067022d332c8f877aa1d729768f6b571f9553b75676b75344c2753b4b6c1',
+    'rade.wasm': '962290d44c4521d548c7336b7d122aa603a52230b0edb3481342f77e5a33ec06',
+  };
+  mkdirSync(out, { recursive: true });
+  for (const [f, sum] of Object.entries(files)) {
+    if (sha(readFileSync(join(from, f))) !== sum) throw new Error(`${f} isn't the one pinned here (web/rade/build.sh)`);
+    copyFileSync(join(from, f), join(out, f));
+  }
+  copyFileSync(join(from, 'LICENSE'), join(out, 'LICENSE'));
 }

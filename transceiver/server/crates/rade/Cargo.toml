@@ -1,0 +1,18 @@
+[package]
+name = "rade"
+description = "RADE V1 (FreeDV's Radio Autoencoder digital voice), the transmitter: the pinned rade_c's speech analysis, encoder and modulator and FreeDV's end-of-over callsign coding, compiled from vendor/ (C, and C++ with no runtime) and driven from Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+links = "hl2rade"
+
+[dependencies]
+
+[dev-dependencies]
+# The server's own Opus, for tests/link.rs.
+opus = "0.4"
+
+[build-dependencies]
+cc = "1"

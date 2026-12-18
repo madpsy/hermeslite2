@@ -1,0 +1,95 @@
+/* The RADE V1 transmitter for hl2trx (hl2rade.h). What rade_c's rade_open() does for a V1 transmitter, with the
+ * encoder's weights from a blob instead of compiled-in arrays (the arrays are 25 MB of source: vendor/update.sh). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "config.h"
+#include "hl2rade.h"
+#include "nnet.h"
+#include "rade_speech.h"
+#include "rade_tx.h"
+#include "rade_text.h"
+
+/* rade_tx_init() names the compiled-in weights when it's given no model: it is always given one here, so the list is
+ * empty. */
+const WeightArray radeenc_arrays[] = {{NULL, 0, 0, NULL}};
+
+/* Opus's assertions (ENABLE_HARDENING), as Opus's own celt.c has it. */
+void celt_fatal(const char *str, const char *file, int line)
+{
+    fprintf(stderr, "Fatal (internal) error in %s, line %d: %s\n", file, line, str);
+    abort();
+}
+
+struct hl2rade_tx {
+    rade_tx_state tx;
+    rade_speech_enc *speech;
+    rade_text_t text;
+};
+
+hl2rade_tx *hl2rade_tx_open(const void *weights, int len)
+{
+    /* rade_open()'s V1 transmitter: bottleneck 3, auxiliary data, no band-pass filter. */
+    const int bottleneck = 3, auxdata = 1, bpf_en = 0;
+    WeightArray *list = NULL;
+    RADEEnc model;
+    hl2rade_tx *t;
+
+    if (weights == NULL || len <= 0 || parse_weights(&list, weights, len) <= 0)
+        return NULL;
+    /* rade_tx_init()'s input size: the features and the auxiliary bit, RADE_FRAMES_PER_STEP frames at a time. */
+    if (init_radeenc(&model, list, (RADE_NUM_FEATURES + (auxdata ? 1 : 0)) * RADE_FRAMES_PER_STEP) != 0) {
+        free(list);
+        return NULL;
+    }
+    /* (The model points into the blob, not the list.) */
+    free(list);
+
+    t = (hl2rade_tx *)calloc(1, sizeof(*t));
+    if (t == NULL)
+        return NULL;
+    if (rade_tx_init(&t->tx, &model, bottleneck, auxdata, bpf_en) != 0 || (t->speech = rade_speech_enc_open()) == NULL
+        || (t->text = rade_text_create()) == NULL) {
+        hl2rade_tx_close(t);
+        return NULL;
+    }
+    return t;
+}
+
+void hl2rade_tx_close(hl2rade_tx *t)
+{
+    if (t == NULL)
+        return;
+    rade_speech_enc_close(t->speech);
+    if (t->text != NULL)
+        rade_text_destroy(t->text);
+    free(t);
+}
+
+int hl2rade_n_features(const hl2rade_tx *t) { return rade_tx_n_features_in(&t->tx); }
+int hl2rade_n_tx_out(const hl2rade_tx *t) { return rade_tx_n_samples_out(&t->tx); }
+int hl2rade_n_eoo_out(const hl2rade_tx *t) { return rade_tx_n_eoo_out(&t->tx); }
+int hl2rade_n_eoo_bits(const hl2rade_tx *t) { return rade_tx_n_eoo_bits(&t->tx); }
+
+void hl2rade_speech_frame(hl2rade_tx *t, const int16_t pcm[HL2RADE_FRAME], float features[HL2RADE_NB_FEATURES])
+{
+    rade_speech_enc_frame(t->speech, pcm, features);
+}
+
+/* RADE_COMP is two floats, real then imaginary: the interleaved buffer is an array of them. */
+typedef char hl2rade_comp_is_two_floats[sizeof(RADE_COMP) == 2 * sizeof(float) ? 1 : -1];
+
+int hl2rade_tx_frame(hl2rade_tx *t, const float *features, float *iq)
+{
+    return rade_tx_process(&t->tx, (RADE_COMP *)iq, features);
+}
+
+int hl2rade_tx_eoo(hl2rade_tx *t, float *iq) { return rade_tx_state_eoo(&t->tx, (RADE_COMP *)iq); }
+
+void hl2rade_set_eoo_bits(hl2rade_tx *t, const float *bits) { rade_tx_state_set_eoo_bits(&t->tx, bits); }
+
+void hl2rade_callsign_bits(hl2rade_tx *t, const char *call, int len, float *bits)
+{
+    rade_text_generate_tx_string(t->text, call, len, bits, rade_tx_n_eoo_bits(&t->tx));
+}

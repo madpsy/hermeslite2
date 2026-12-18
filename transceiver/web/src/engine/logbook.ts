@@ -329,6 +329,9 @@ function demodMode(m: Mode | undefined): string {
       return 'AM';
     case Mode.FM:
       return 'FM';
+    case Mode.RADE:
+      // (ADIF's DIGITALVOICE, submode FREEDV: logfields)
+      return 'FREEDV';
     default:
       return '';
   }

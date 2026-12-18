@@ -32,7 +32,7 @@ interface Listed {
   /** Its station ("" where not set yet: the page asks for them when it opens). */
   station: { call: string; locator: string };
   /** Its spots to PSK Reporter and WSPRnet (both on unless turned off). */
-  reporting?: { psk: boolean; wsprnet: boolean };
+  reporting?: { psk: boolean; wsprnet: boolean; freedv?: boolean };
   /** Who's on it now (not told to a page that may only listen). */
   connected?: Connected[];
   /** Its WSJT-X UDP broadcasting (off unless turned on). */
@@ -196,6 +196,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
     locator: string;
     psk: boolean;
     wsprnet: boolean;
+    freedv: boolean;
     udp: UdpConfig;
     udpWas: UdpConfig;
     udpError?: string;
@@ -281,7 +282,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
       }
       await api(`/api/sessions/${encodeURIComponent(renaming.id)}/station`, {
         method: 'PUT',
-        body: JSON.stringify({ call: renaming.call, locator: cleanLocator(renaming.locator), psk: renaming.psk, wsprnet: renaming.wsprnet }),
+        body: JSON.stringify({ call: renaming.call, locator: cleanLocator(renaming.locator), psk: renaming.psk, wsprnet: renaming.wsprnet, freedv: renaming.freedv }),
       });
       if (!sameUdp(renaming.udp, renaming.udpWas)) {
         try {
@@ -357,8 +358,10 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
                     <ReportingFields
                       psk={renaming.psk}
                       wsprnet={renaming.wsprnet}
+                      freedv={renaming.freedv}
                       onPsk={(v) => setRenaming({ ...renaming, psk: v })}
                       onWsprnet={(v) => setRenaming({ ...renaming, wsprnet: v })}
+                      onFreedv={(v) => setRenaming({ ...renaming, freedv: v })}
                     />
                     <UdpFields v={renaming.udp} onChange={(v) => setRenaming({ ...renaming, udp: v, udpError: undefined })} />
                     {renaming.udpError && <div className="st-l warn-text sessions-udp-error">{renaming.udpError}</div>}
@@ -410,6 +413,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
                             locator: s.station.locator,
                             psk: s.reporting?.psk !== false,
                             wsprnet: s.reporting?.wsprnet !== false,
+                            freedv: s.reporting?.freedv !== false,
                             udp: cleanUdp(s.wsjtx_udp),
                             udpWas: cleanUdp(s.wsjtx_udp),
                           })

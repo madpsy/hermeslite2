@@ -768,7 +768,11 @@ export function UbersdrBadge({ r, update }: { r: ReceiverState; update: (p: Part
           <label title="Hear it while you transmit: your own signal as it’s heard there (it comes back a moment late). Off: muted while transmitting, and until the receiver’s delay has passed.">
             <input type="checkbox" checked={!!p?.keepDuringTx} onChange={(e) => update({ keepDuringTx: e.target.checked })} /> Hear while transmitting
           </label>
-          {p?.mode !== Mode.IQ ? (
+          {p?.mode === Mode.RADE ? (
+            <span className="dim" title="RADE’s signal always comes lossless: its decoder needs the samples themselves">
+              Link: lossless (RADE)
+            </span>
+          ) : p?.mode !== Mode.IQ ? (
             <label title="How the receiver sends its audio here: lossless, or Opus (about 24 kb/s: for a slow link to this server; decoders do better on lossless)">
               Link
               <select value={p?.ubersdrOpus ? 'opus' : 'pcm'} onChange={(e) => update({ ubersdrOpus: e.target.value === 'opus' })}>

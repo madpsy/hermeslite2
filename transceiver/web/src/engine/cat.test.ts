@@ -21,6 +21,10 @@ describe('CAT modes', () => {
     expect(toHamlib(Mode.CWL, false)).toBe('CWR');
     // (data only means something on SSB)
     expect(toHamlib(Mode.FM, true)).toBe('FM');
+    // RADE: digital on USB, data or not (and it's PKTUSB that keeps it: catctl)
+    expect(toHamlib(Mode.RADE, false)).toBe('PKTUSB');
+    expect(toHamlib(Mode.RADE, true)).toBe('PKTUSB');
+    expect(toHamlib(Mode.RADE, false, true)).toBe('PKTLSB');
     expect(fromHamlib('pktlsb')).toEqual({ mode: Mode.LSB, data: true });
     expect(fromHamlib('RTTY')).toBeNull();
   });

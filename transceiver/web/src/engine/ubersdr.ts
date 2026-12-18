@@ -311,7 +311,7 @@ export function cleanKept(v: unknown): Kept[] | undefined {
       url,
       label: typeof x.label === 'string' ? x.label.slice(0, 60) : '',
       hz,
-      mode: mode >= Mode.USB && mode <= Mode.IQ ? mode : Mode.USB,
+      mode: (mode >= Mode.USB && mode <= Mode.IQ) || mode === Mode.RADE ? mode : Mode.USB,
       lowHz: n(x.lowHz, 100),
       highHz: n(x.highHz, 2800),
       keep: x.keep === true,

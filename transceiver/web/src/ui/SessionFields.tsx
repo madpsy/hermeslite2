@@ -6,7 +6,21 @@
 import type { UdpConfig } from '../engine/wsjtxudp';
 
 /** Whether the session's decoders' spots are reported (by the server, as this station: never its own calls). */
-export function ReportingFields({ psk, wsprnet, onPsk, onWsprnet }: { psk: boolean; wsprnet: boolean; onPsk: (v: boolean) => void; onWsprnet: (v: boolean) => void }) {
+export function ReportingFields({
+  psk,
+  wsprnet,
+  freedv,
+  onPsk,
+  onWsprnet,
+  onFreedv,
+}: {
+  psk: boolean;
+  wsprnet: boolean;
+  freedv: boolean;
+  onPsk: (v: boolean) => void;
+  onWsprnet: (v: boolean) => void;
+  onFreedv: (v: boolean) => void;
+}) {
   return (
     <div className="station-report" role="group" aria-label="Spot reporting">
       <span className="st-l">Report</span>
@@ -15,6 +29,9 @@ export function ReportingFields({ psk, wsprnet, onPsk, onWsprnet }: { psk: boole
       </label>
       <label title="WSPR stations heard, to WSPRnet (as this station)">
         <input type="checkbox" checked={wsprnet} onChange={(e) => onWsprnet(e.target.checked)} /> WSPRnet
+      </label>
+      <label title="FreeDV Reporter (qso.freedv.org): this station on its list while a receiver is in RADE (frequency, the stations heard), as FreeDV’s own program reports. Off: the list is still shown, this station not on it">
+        <input type="checkbox" checked={freedv} onChange={(e) => onFreedv(e.target.checked)} /> FreeDV Reporter
       </label>
     </div>
   );
