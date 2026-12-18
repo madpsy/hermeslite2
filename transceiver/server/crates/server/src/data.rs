@@ -89,6 +89,14 @@ struct Progress {
     frames: u32,
 }
 
+impl Progress {
+    /// The over is done: all it took has been on the air. (`sent` and `frames_sent` count only what's past the
+    /// transmitter's lag, the audio still on its way to the radio, so at the end they'd leave out the last frame.)
+    fn all_sent(self) -> Progress {
+        Progress { sent: self.accepted, queued: 0, frames_sent: self.frames, ..self }
+    }
+}
+
 impl Streamed {
     fn progress(&self) -> Progress {
         match self {
@@ -188,6 +196,7 @@ impl DataSession {
     fn held_pb(&self, s: Option<&DataStatus>) -> Option<pb::DataTxState> {
         let h = self.held.as_ref()?;
         let p = h.stream.as_ref().map(Streamed::progress).unwrap_or_default();
+        let p = if s.is_some_and(|s| s.state == DataState::Done) { p.all_sent() } else { p };
         Some(pb::DataTxState {
             pending: p.accepted - p.sent,
             sent_chars: p.sent,
@@ -675,3 +684,25 @@ fn sstv_check(c: &pb::DataTxCheck) -> pb::DataTxChecked {
 
 /// The encoders' rate is the transmitter's.
 const _: () = assert!(RATE == 48_000);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At an over's end its last frame is still within the transmitter's lag: Done counts it sent all the same.
+    #[test]
+    fn a_finished_over_has_sent_all_it_took() {
+        let mut t = JttyStream(jtty::tx::Tx::new(1500.0, 48_000, jtty::Profile::Unknown));
+        t.set_lag(9_600);
+        assert_eq!(t.0.push("M9PSY ", true), Ok(1));
+        // (ended, as Send or PTT off ends it: the audio stops after the last frame)
+        t.0.end();
+        let mut buf = vec![0.0; 4_800];
+        while t.0.fill(&mut buf) == buf.len() {}
+        let st = Streamed::Jtty(Arc::new(Mutex::new(t)));
+        let p = st.progress();
+        assert!(p.sent < p.accepted, "the lag holds the last frame back: {p:?}");
+        let p = p.all_sent();
+        assert_eq!((p.sent, p.accepted, p.queued, p.frames_sent, p.frames), (6, 6, 0, 1, 1));
+    }
+}
