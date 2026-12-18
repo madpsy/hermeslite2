@@ -92,6 +92,11 @@ export function tuneToDial(rx: number, hz: number): void {
   tune.jump(rx, hz, { mode: Mode.USB, lowHz: D.SEARCH[0], highHz: D.SEARCH[1] });
 }
 
+/** The receiver to a JTTY dial: USB, the passband 100-3000 Hz (the Rx and Tx frequencies' range and some). */
+export function tuneToJtty(rx: number, hz: number): void {
+  tune.jump(rx, hz, { mode: Mode.USB, lowHz: D.JTTY_HZ[0] - 100, highHz: 3000 });
+}
+
 /** The receiver to an SSTV frequency: its usual sideband (lower below 10 MHz), the passband 100–3000 Hz. */
 export function tuneToSstv(rx: number, hz: number): void {
   const lsb = D.SSTV_DIALS.find((d) => d.hz === hz)?.lsb ?? hz < 10e6;

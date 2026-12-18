@@ -34,6 +34,7 @@ import { loadStation } from '../engine/station';
 const NONE: JttyState = { status: 'loading', msgs: [], logAsks: [] };
 const noSub = () => () => {};
 const noGet = () => NONE;
+const noLive = (): LiveState | null => null;
 const hhmmss = (ms: number) => new Date(ms).toISOString().slice(11, 19).replace(/:/g, '');
 const khz = (hz: number) => (hz / 1e3).toFixed(2);
 
@@ -68,6 +69,7 @@ export function JttyWindow({ rx }: { rx: number }) {
   const r = receivers[rx];
   const inst = useInstance(rx);
   const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noGet);
+  const live = useSyncExternalStore(inst?.live.subscribe ?? noSub, inst?.live.get ?? noLive);
   const rootRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(() => P.get('jttyZoom'));
 
@@ -76,6 +78,8 @@ export function JttyWindow({ rx }: { rx: number }) {
   const dial = r ? vfo.rxHz(r.params) : 0;
   const p = r?.params;
   const usb = p?.mode === Mode.USB;
+  // (the dial it's on, if one of JTTY's)
+  const onDial = D.JTTY_DIALS.find((hz) => Math.abs(hz - dial) < 1);
 
   const radio = useRadioName();
   useEffect(() => {
@@ -117,6 +121,23 @@ export function JttyWindow({ rx }: { rx: number }) {
           {L}
         </span>
         <RxTuning rx={rx} />
+        <select
+          aria-label="Dial"
+          title={live && live.phase !== 'idle' ? 'Not while transmitting' : "Tune to a band's JTTY dial (WSJT-X's, USB, set for the decoder)"}
+          value={onDial ?? ''}
+          disabled={!!live && live.phase !== 'idle'}
+          onChange={(e) => {
+            const hz = Number(e.target.value);
+            if (hz) decwin.tuneToJtty(rx, hz);
+          }}
+        >
+          {onDial === undefined && <option value="">Band…</option>}
+          {D.JTTY_DIALS.map((hz) => (
+            <option key={hz} value={hz}>
+              {D.bandOf(hz)} {(hz / 1e6).toFixed(4).replace(/0+$/, '')}
+            </option>
+          ))}
+        </select>
         <label className="dec-check" title="The receiver's audio uncompressed (PCM, 12 kHz, ~190 kb/s) while it decodes: Opus loses weak signals">
           <input type="checkbox" checked={spec.lossless} onChange={(e) => decwin.update(rx, (s) => ({ ...s, lossless: e.target.checked }))} />
           Lossless
