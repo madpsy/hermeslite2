@@ -104,6 +104,14 @@ describe('FreeDV Reporter in the page', () => {
     // moved
     list(st('G4ABC', 7178.5, true), st('VK5DGR', 14236, false));
     expect(fdv()).toEqual(['G4ABC@7178.5 tx']);
+    // RADE left with the source off: its markers taken away (and the list let go, nothing wanting it); back in
+    // RADE, the server's list again and they're there
+    useStore.setState({ receivers: { 0: rx(Mode.USB) } } as never);
+    expect(fdv()).toEqual([]);
+    expect(F.useFdv.getState().list).toBeNull();
+    useStore.setState({ receivers: { 0: rx(Mode.RADE) } } as never);
+    list(st('G4ABC', 7178.5, true), st('VK5DGR', 14236, false));
+    expect(fdv()).toEqual(['G4ABC@7178.5 tx']);
     // gone
     list(st('VK5DGR', 14236, false));
     expect(fdv()).toEqual([]);
