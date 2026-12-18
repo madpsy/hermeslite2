@@ -46,6 +46,8 @@ const RADE_AMP: f32 = 0.5;
 /// RADE: how much I/Q the chain keeps ready ahead of what's sent (the modem audio waits as audio until then).
 const RADE_READY: usize = 3 * BLOCK;
 /// After RADE's end-of-over frame, this much silence before the burst ends (FreeDV's receivers see the frame whole).
+/// The most of RADE's speech kept for the monitor, samples (it comes a block for each block in).
+const RADE_SPEECH_MAX: usize = 12 * BLOCK;
 const RADE_TAIL: usize = BLOCK;
 /// A tune that bypasses the amplifier waits this long for it to leave operate (and what follows a Pre-PTT tune, for
 /// it to be in operate again).
@@ -845,6 +847,8 @@ struct State {
     /// RADE: the encoder, on its own thread (made when first wanted), and its modem audio waiting for the chain.
     rade: Option<crate::radetx::Worker>,
     modem: VecDeque<f32>,
+    /// RADE: the speech the encoder took (the front's), for the monitor in place of the modem's sound.
+    rade_speech: VecDeque<f32>,
     /// A program's transmission has the transmitter: the session's spec to go back to, and the program's drive.
     ext: Option<ExtRun>,
     burst: u16,
@@ -1118,6 +1122,7 @@ pub(crate) fn start(
         iq: VecDeque::new(),
         rade: None,
         modem: VecDeque::new(),
+        rade_speech: VecDeque::new(),
         ext: None,
         // (A different start each run: the radio still holds the last run's burst number as current.)
         burst: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u16).unwrap_or(0),
@@ -2227,6 +2232,7 @@ impl State {
             self.mic.clear();
             self.iq.clear();
             self.modem.clear();
+            self.rade_speech.clear();
             // (RADE: the encoder ready, the speech of an over cut short dropped, the callsign its end sends)
             if let Some(Ok(call)) = &rade_call {
                 if self.rade.is_none() {
@@ -2535,8 +2541,16 @@ impl State {
         }
         // (demodulated as the monitor hears it, always: its spectrum goes in the status; the audio to a monitor
         // listening)
-        let a = self.mon.run(self.chain.params(), &out);
+        let mut a = self.mon.run(self.chain.params(), &out);
         self.aspec.feed(&a, Instant::now());
+        // (RADE: the monitor hears the speech that went to the encoder, not the modem; the end of the over, silence)
+        if self.spec.rade && !self.spec.cw {
+            let n = self.rade_speech.len().min(a.len());
+            a.fill(0.0);
+            for (d, s) in a.iter_mut().zip(self.rade_speech.drain(..n)) {
+                *d = s;
+            }
+        }
         let mut mon = self.monitor.lock();
         if let Some(tx) = mon.as_ref()
             && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
@@ -2553,7 +2567,13 @@ impl State {
         let mut end = None;
         while let Some(d) = r.take() {
             match d {
-                crate::radetx::Done::Audio(a, _) => self.modem.extend(a.iter().map(|v| v * RADE_AMP)),
+                crate::radetx::Done::Audio(a, _, s) => {
+                    self.modem.extend(a.iter().map(|v| v * RADE_AMP));
+                    // (a few blocks at most: the monitor takes one a chain block)
+                    self.rade_speech.extend(s.iter());
+                    let over = self.rade_speech.len().saturating_sub(RADE_SPEECH_MAX);
+                    self.rade_speech.drain(..over);
+                }
                 crate::radetx::Done::Finished(a) => end = Some(a),
             }
         }
@@ -2979,6 +2999,7 @@ impl State {
         self.mic.clear();
         self.iq.clear();
         self.modem.clear();
+        self.rade_speech.clear();
         if let Some(r) = self.rade.as_mut() {
             r.drop_over();
         }
@@ -5280,6 +5301,9 @@ mod tests {
         crate::radetx::SLOW_US.store(15_000, Ordering::Relaxed);
         let test = TestSignal { f1: 1_000.0, f2: Some(1_190.0), level_db: -18.0, processed: false };
         f.tx.cmd.send(TxCmd::Spec(TxSpec { rade: true, call: "M9PSY".into(), test: Some(test), params: TxParams::data(dsp::tx::TxMode::DigL), ..TxSpec::default() })).unwrap();
+        // (the monitor listening: it hears the speech the encoder took, the tones, not the modem)
+        let (mtx, mut mrx) = tokio::sync::mpsc::channel(1_000);
+        *f.tx.monitor.lock() = Some(mtx);
         for round in 0..2 {
             let before = f.dgrams.lock().len();
             let t0 = Instant::now();
@@ -5300,7 +5324,28 @@ mod tests {
             drop(g);
             assert_eq!(f.tx.status.lock().reason.as_deref(), Some("PTT released"), "round {round}");
             assert_eq!(f.tx.status.lock().starved, 0, "round {round}: starved");
+            let mut a = Vec::new();
+            while let Ok(b) = mrx.try_recv() {
+                a.extend(b);
+            }
+            assert!(a.len() >= 48_000, "round {round}: {} samples of monitor audio", a.len());
+            let mid = &a[a.len() / 4..a.len() / 2];
+            let at = |f: f32| {
+                let (mut re, mut im) = (0f32, 0f32);
+                for (i, v) in mid.iter().enumerate() {
+                    let p = 2.0 * std::f32::consts::PI * f * i as f32 / 48_000.0;
+                    re += v * p.cos();
+                    im += v * p.sin();
+                }
+                re * re + im * im
+            };
+            // (the tone against where the modem is too, 1.6 and 2.2 kHz)
+            let tone = at(1_000.0);
+            for f in [1_600.0, 2_200.0] {
+                assert!(tone > 1_000.0 * at(f), "round {round}: the monitor at 1 kHz {tone} against {f} Hz {}", at(f));
+            }
         }
+        *f.tx.monitor.lock() = None;
         crate::radetx::SLOW_US.store(0, Ordering::Relaxed);
     }
 

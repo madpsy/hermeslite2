@@ -152,6 +152,13 @@ impl RadeTx {
         Ok(())
     }
 
+    /// The last block as the front made it (after the EQ and the leveller), 48 kHz: what the encoder took.
+    pub fn speech(&self) -> [f32; BLOCK] {
+        let mut b = [0f32; BLOCK];
+        b.copy_from_slice(&self.audio[..BLOCK]);
+        b
+    }
+
     /// The microphone in hand that hasn't made a modem frame yet, 48 kHz samples (the filter's own delay aside).
     pub fn pending(&self) -> usize {
         self.tx.pending() * 3
@@ -298,8 +305,9 @@ enum Job {
 
 /// What comes back.
 pub enum Done {
-    /// Modem audio (48 kHz, at `PEAK`; perhaps none) for one microphone block.
-    Audio(Vec<f32>, FrontMeters),
+    /// Modem audio (48 kHz, at `PEAK`; perhaps none) for one microphone block, and that block as the front made it
+    /// (the speech the encoder took: for the monitor).
+    Audio(Vec<f32>, FrontMeters, Box<[f32; BLOCK]>),
     /// The end of the over: the last frame and the end-of-over frame.
     Finished(Vec<f32>),
 }
@@ -329,7 +337,7 @@ impl Worker {
                             if !out.is_empty() {
                                 std::thread::sleep(std::time::Duration::from_micros(SLOW_US.load(std::sync::atomic::Ordering::Relaxed)));
                             }
-                            let _ = dtx.send((n, Done::Audio(out, f)));
+                            let _ = dtx.send((n, Done::Audio(out, f, Box::new(r.speech()))));
                         }
                         Job::Finish(n) if n == over => {
                             let mut out = Vec::new();
@@ -375,7 +383,7 @@ impl Worker {
                 continue;
             }
             match &d {
-                Done::Audio(a, f) => {
+                Done::Audio(a, f, _) => {
                     // (a frame back is six blocks' worth: the speech still in the encoder stays counted)
                     self.in_flight = self.in_flight.saturating_sub(a.len());
                     self.front = Some(*f);
