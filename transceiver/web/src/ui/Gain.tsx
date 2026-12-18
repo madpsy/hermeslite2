@@ -76,12 +76,11 @@ export function GainControl() {
         }}
       />
       <span className="st-v gain-v">{g ? `${value > 0 ? '+' : ''}${value.toFixed(0)} dB` : '---'}</span>
-      {agc && g && (
-        <span className="st-l" title={g.reason || undefined}>
-          {STATE[g.agcState] ?? ''}
-          {g.agcState === AgcState.CEILING && Number.isFinite(g.ceilingDb) ? ` ≤ ${g.ceilingDb.toFixed(0)}` : ''}
-        </span>
-      )}
+      {/* (its room kept, whatever it says and in Manual too: what follows in the bar stays put) */}
+      <span className="st-l agc-st" title={(agc && g?.reason) || undefined}>
+        {agc && g ? STATE[g.agcState] ?? '' : ''}
+        {agc && g && g.agcState === AgcState.CEILING && Number.isFinite(g.ceilingDb) ? ` ≤ ${g.ceilingDb.toFixed(0)}` : ''}
+      </span>
     </div>
   );
 }

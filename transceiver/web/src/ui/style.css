@@ -224,6 +224,8 @@ body {
 .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .gain input[type='range'] { width: 120px; accent-color: var(--text-2); }
 .gain-v { min-width: 6ch; text-align: right; }
+/* The AGC's state ("ceiling ≤ -12" the widest): a fixed width, so the bar doesn't shift as it changes. */
+.agc-st { display: inline-block; width: 13ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 
 .radio-chip {
   display: flex; align-items: center; gap: 8px; min-width: 0; height: 28px; padding: 0 8px;
