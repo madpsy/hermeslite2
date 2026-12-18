@@ -1,5 +1,5 @@
-rade.mjs and rade.wasm: the RADE V1 receiver, built from hl2rade_rx.c (GPL-3.0-or-later, as hl2trx) and these,
-each under its own licence:
+rade.mjs and rade.wasm: the RADE V1 receiver, built from hl2rade_rx.c; rade2.mjs and rade2.wasm: the RADE V2
+receiver, built from hl2rade_rx_v2.c (both GPL-3.0-or-later, as hl2trx); and these, each under its own licence:
 
 == rade_c (https://github.com/freedv/rade_c v2.0.0) ==
 
@@ -75,7 +75,7 @@ https://datatracker.ietf.org/ipr/1914/
 Broadcom Corporation:
 https://datatracker.ietf.org/ipr/1526/
 
-== freedv-backend (https://github.com/freedv/freedv-backend 31f8227f6c2f34bcd88e850ae29e1f52b4024409): the callsign coding ==
+== freedv-backend (https://github.com/freedv/freedv-backend): the callsign coding, V1's from 31f8227f6c2f34bcd88e850ae29e1f52b4024409, V2's from radev2-dev 95af3aa11f12cf84f1c44817588e28ecd783dd12 ==
 
 BSD 2-Clause License
 

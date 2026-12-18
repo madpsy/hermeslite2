@@ -12,10 +12,12 @@ import * as tune from './tunectl';
 import * as xvtrctl from './xvtrctl';
 import * as X from '../engine/xvtr';
 import { dialsFor } from '../engine/rade/dials';
+import * as side from '../engine/rade/sideband';
+import type { Side } from '../engine/rade/sideband';
 import { Mode } from '../wire/gen/control_pb';
 import { modeParams } from './Receiver';
 import * as P from '../engine/prefs';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import * as MH from '../engine/maidenhead';
 import { useStation } from '../engine/station';
 import * as F from './fdvctl';
@@ -51,22 +53,116 @@ function squelch(rx: number, on: boolean): void {
   st.send({ case: 'receiverUpdate', value: { receiverId: rx, params: { squelch: { on, snrDb: sq?.snrDb ?? 10, hangMs: sq?.hangMs ?? 500 } } } } as never);
 }
 
-function syncTitle(s: R.RadeStatus | undefined, pool: R.RadeStore['pool']): string {
+/** How far off the dial each version finds a signal (V2: further off, up to about ±94 Hz, it says which way). */
+const REACH = { 1: '±100 Hz', 2: '±31 Hz' } as const;
+/** V2's step to a signal it says is off: a carrier (62.5 Hz), which lands within its reach. */
+const V2_STEP = 62.5;
+
+function syncTitle(s: R.RadeStatus | undefined, pool: R.RadeStore['pool'], station: 1 | 2, both: boolean): string {
   if (pool.state === 'error') return `RADE’s receiver didn’t start: ${pool.error ?? 'unknown error'}`;
-  if (pool.state !== 'ready') return 'RADE’s receiver is loading';
-  if (!s?.sync) return 'Looking for a RADE signal (it finds one within ±100 Hz of the dial)';
-  return `Locked to a RADE signal: ${db(s.snr)} SNR in 3 kHz, ${hz(s.offset)} off`;
+  if (pool.state !== 'ready') return both ? 'RADE’s receivers are loading' : `RADEV${station}’s receiver is loading`;
+  const far = s?.mistune ? `: a RADEV2 signal is there, ${s.mistune > 0 ? 'above' : 'below'} its reach` : '';
+  if (!s?.sync) return both ? `Looking for a RADEV1 or RADEV2 signal (V1 within ${REACH[1]} of the dial, V2 within ${REACH[2]})${far}` : `Looking for a RADEV${station} signal (it finds one within ${REACH[station]} of the dial)${far}`;
+  const version = s.version;
+  const clock = Number.isFinite(s.ppm) ? `; its clock ${s.ppm > 0 ? '+' : ''}${s.ppm.toFixed(0)} ppm from ours${Math.abs(s.ppm) > 125 ? ' (out of spec)' : ''}` : '';
+  return `Locked to a RADEV${version} signal: ${db(s.snr)} SNR in 3 kHz, ${hz(s.offset)} off${clock}`;
 }
 
-/** A calling frequency: the selected receiver there, in RADE. */
-function goTo(rfHz: number): void {
+/** The offset, a click centring it; out of sync in V2 with a signal too far off to lock, the way to it (a click
+ *  moves the dial a carrier that way); else there, hidden (it keeps its place). */
+function ZeroButton({ rx, s }: { rx: number; s: R.RadeStatus | undefined }) {
+  const sync = !!s?.sync;
+  const mis = !sync && !!s?.mistune;
+  const shown = sync || mis;
+  const step = mis ? s!.mistune * V2_STEP : 0;
+  return (
+    <button
+      className={`btn rade-zero ${shown ? '' : 'rade-hide'} ${mis ? 'warn' : ''}`}
+      aria-hidden={!shown}
+      tabIndex={shown ? 0 : -1}
+      title={
+        sync
+          ? `${hz(s!.offset)} off: move the dial by that, centring the signal`
+          : mis
+            ? `A RADEV2 signal ${s!.mistune > 0 ? 'above' : 'below'} where it can lock (it follows ±31 Hz): move the dial ${s!.mistune > 0 ? 'up' : 'down'} 62.5 Hz`
+            : undefined
+      }
+      onClick={() => (sync ? zero(rx, s!.offset) : mis && zero(rx, step))}
+      disabled={sync ? Math.abs(s!.offset) < 1 : !mis}
+    >
+      {sync ? hz(s!.offset) : mis ? `${s!.mistune > 0 ? '▲ +' : '▼ −'}62 Hz` : '+0 Hz'}
+    </button>
+  );
+}
+
+/** How long the V1/V2 choice pulses when going to a station changes it (the animation's four 0.6 s beats). */
+const PULSE_MS = 2400;
+
+/** Which RADE the station uses: its receivers in RADE decode it, the transmitter sends it. */
+function VersionPick() {
+  const v = R.useRade((x) => x.version);
+  const pulse = R.useRade((x) => x.versionPulse);
+  // (a change made for the operator: the chosen one pulses for a moment, once for each)
+  const [pulsing, setPulsing] = useState(0);
+  useEffect(() => {
+    if (!pulse) return;
+    setPulsing(pulse);
+    const t = setTimeout(() => setPulsing(0), PULSE_MS);
+    return () => clearTimeout(t);
+  }, [pulse]);
+  const items: [1 | 2, string][] = [
+    [1, 'RADEV1: FreeDV 2’s, what most stations use now. LSB below 10 MHz but 60 m; an 8-character callsign at the end of each over'],
+    [2, 'RADEV2: FreeDV 3’s, more robust and in less bandwidth. USB everywhere; a callsign of up to 32 characters sent through the over'],
+  ];
+  return (
+    <div className="seg" role="radiogroup" aria-label="RADE version">
+      {items.map(([n, t]) => (
+        // (remade for each pulse, so it starts again)
+        <button key={v === n && pulsing ? `${n}-${pulsing}` : n} className={`${v === n ? 'on' : ''} ${v === n && pulsing ? 'rade-pulse' : ''}`} role="radio" aria-checked={v === n} title={`${t}. V1 and V2 don’t hear each other: the transmitter goes by this, and the receivers in RADE too unless they decode both`} onClick={() => R.setVersion(n)}>
+          V{n}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** RADE's sideband: Auto (the version's rule, or the side a station gone to says it's on) or the operator's, USB or
+ *  LSB, every receiver in RADE on it. In Auto it says which side the receiver reported to FreeDV Reporter is on. */
+function SidePick() {
+  const side = R.useRade((x) => x.side);
+  useStore((x) => x.receivers);
+  const rx = F.radeReceiver();
+  const hi = rx === null ? undefined : useStore.getState().receivers[rx]?.params?.highHz;
+  const now = hi === undefined ? '' : hi <= 0 ? 'LSB' : 'USB';
+  const items: [Side, string, string][] = [
+    ['auto', now && side === 'auto' ? `Auto · ${now}` : 'Auto', `The sideband chosen for you: V1 LSB below 10 MHz but 60 m and USB above, V2 USB everywhere; a station gone to from the list on the side it says it’s on${now ? ` (now ${now})` : ''}`],
+    ['usb', 'USB', 'Always USB, whatever the frequency, the version or a station says (Auto to choose again)'],
+    ['lsb', 'LSB', 'Always LSB, whatever the frequency, the version or a station says (Auto to choose again)'],
+  ];
+  return (
+    <div className="seg" role="radiogroup" aria-label="RADE sideband">
+      {items.map(([s, label, t]) => (
+        <button key={s} className={side === s ? 'on' : ''} role="radio" aria-checked={side === s} title={t} onClick={() => R.setSide(s)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A calling frequency or a station: the selected receiver there, in RADE (on the station's `sideband` when it says
+ *  one, as FreeDV 3 goes to a station). */
+function goTo(rfHz: number, sideband = ''): void {
   const st = useStore.getState();
   const rx = st.selectedRx;
   if (rx === null || !st.receivers[rx]) return notify('No receiver to tune: add one first');
   if (!tune.free(rx)) return;
+  side.follow(rx, rfHz, sideband);
   const hz = xvtrctl.toIf(rfHz);
   const p = st.receivers[rx]!.params;
-  const extra = p?.mode === Mode.RADE ? {} : { ...modeParams(Mode.RADE, 0) };
+  // (in RADE already, its passband sent with the frequency, which the socket puts on the side for there: a change
+  // just before, such as the version's, may still be on its way and leave the server's on the other)
+  const extra = p?.mode === Mode.RADE ? { lowHz: p.lowHz, highHz: p.highHz } : { ...modeParams(Mode.RADE, 0) };
   tune.tuneTo(rx, hz, extra);
 }
 
@@ -74,12 +170,13 @@ function goTo(rfHz: number): void {
 function Dials() {
   useStore((x) => x.xvtr);
   useStore((x) => x.radios);
+  const version = R.useRade((x) => x.version);
   const xs = xvtrctl.list();
-  const dials = dialsFor((hz) => X.toIf(xs, '', hz).xvtr !== '');
+  const dials = dialsFor((hz) => X.toIf(xs, '', hz).xvtr !== '', version);
   return (
     <div className="rade-dials" role="group" aria-label="RADE calling frequencies">
       {dials.map((hz) => (
-        <button key={hz} className="btn" title={`Tune the selected receiver to ${(hz / 1e3).toFixed(1)} kHz in RADE (FreeDV’s calling frequency)`} onClick={() => goTo(hz)}>
+        <button key={hz} className="btn" title={`Tune the selected receiver to ${(hz / 1e3).toFixed(1)} kHz in RADE (FreeDV’s RADEV${version} calling frequency)`} onClick={() => goTo(hz)}>
           {hz >= 1e9 ? (hz / 1e6).toFixed(3) : (hz / 1e3).toFixed(1)}
         </button>
       ))}
@@ -91,26 +188,19 @@ function Dials() {
 export function RadeReadout({ rx }: { rx: number }) {
   const s = R.useRade((x) => x.status[rx]);
   const pool = R.useRade((x) => x.pool);
+  const version = R.useRade((x) => x.version);
+  const both = R.useRade((x) => x.both);
   const [open, setOpen] = usePanel('rade');
   const sync = !!s?.sync;
   return (
     <span className={`rade-x mode-x ${sync ? 'sync' : ''}`}>
-      <span className={`rade-led ${pool.state === 'error' ? 'bad' : ''}`} title={syncTitle(s, pool)} aria-label={sync ? 'In sync' : 'Not in sync'} role="img" />
+      <span className={`rade-led ${pool.state === 'error' ? 'bad' : ''}`} title={syncTitle(s, pool, version, both)} aria-label={sync ? 'In sync' : 'Not in sync'} role="img" />
       {/* (every part keeps its place in and out of sync, so the strip never changes width or wraps) */}
-      <span className="st-l rade-st" title={syncTitle(s, pool)}>
+      <span className="st-l rade-st" title={syncTitle(s, pool, version, both)}>
         {pool.state === 'error' ? 'failed' : pool.state !== 'ready' ? 'loading' : sync ? db(s!.snr) : 'no sync'}
       </span>
-      <button
-        className={`btn rade-zero ${sync ? '' : 'rade-hide'}`}
-        aria-hidden={!sync}
-        tabIndex={sync ? 0 : -1}
-        title={sync ? `${hz(s!.offset)} off: move the dial by that, centring the signal` : undefined}
-        onClick={() => sync && zero(rx, s!.offset)}
-        disabled={!sync || Math.abs(s!.offset) < 1}
-      >
-        {sync ? hz(s!.offset) : '+0 Hz'}
-      </button>
-      <span className="rade-call rade-lastcall" title={s?.call ? `The last callsign read from an end of over, at ${hhmm(s.callAt)} UTC` : undefined}>
+      <ZeroButton rx={rx} s={s} />
+      <span className="rade-call rade-lastcall" title={s?.call ? `The last callsign read, at ${hhmm(s.callAt)} UTC` : undefined}>
         {s?.call && <Call call={s.call} />}
       </span>
       <button className={`btn ${open ? 'on' : ''}`} aria-pressed={open} title="The RADE panel: the receivers in RADE, the callsigns heard, the speech’s options" onClick={() => setOpen(!open)}>
@@ -310,8 +400,13 @@ function OnAir() {
                         <button
                           className="btn"
                           disabled={!covered(hz)}
-                          title={covered(hz) ? `Tune the selected receiver to ${(hz / 1e3).toFixed(1)} kHz in RADE` : 'Outside what the radio reaches'}
-                          onClick={() => goTo(hz)}
+                          title={`${covered(hz) ? `Tune the selected receiver to ${(hz / 1e3).toFixed(1)} kHz in RADE` : 'Outside what the radio reaches'}${s.sideband ? ` (on ${s.sideband}, as it says)` : ''}${R.versionOf(s.mode) ? `, in ${s.mode.toUpperCase()}` : ''}`}
+                          onClick={() => {
+                            // (in its RADE: the station's version, the V1/V2 buttons pulsing if that changed it)
+                            const v = R.versionOf(s.mode);
+                            if (v) R.setVersion(v, true);
+                            goTo(hz, s.sideband);
+                          }}
                         >
                           {hz >= 1e9 ? (hz / 1e6).toFixed(3) : (hz / 1e3).toFixed(1)}
                         </button>
@@ -346,6 +441,8 @@ export function RadePanel() {
   const status = R.useRade((x) => x.status);
   const heard = R.useRade((x) => x.heard);
   const pool = R.useRade((x) => x.pool);
+  const version = R.useRade((x) => x.version);
+  const both = R.useRade((x) => x.both);
   const bwe = R.useRade((x) => x.bwe);
   const receivers = useStore((x) => x.receivers);
   const ids = Object.keys(receivers).map(Number);
@@ -358,9 +455,18 @@ export function RadePanel() {
   };
   return (
     <section className="rade-panel" aria-label="RADE">
+      <div className="rade-head">
+        <h3>Version</h3>
+        <VersionPick />
+        <label title="Each receiver in RADE decodes V1 and V2 at once: the one it locks to is heard, and the transmitter answers in it (V1/V2 pulsing when that changes it). Twice the decoding work: off, only the version chosen is decoded. Both are decoded on the receiver’s one sideband">
+          <input type="checkbox" checked={both} onChange={(e) => R.setBoth(e.target.checked)} /> Decode V1 + V2
+        </label>
+        <h3>Sideband</h3>
+        <SidePick />
+      </div>
       {pool.state === 'error' && <p className="rade-err">RADE’s receiver didn’t start: {pool.error ?? 'unknown error'}</p>}
       {rade.length === 0 ? (
-        <p className="rade-none">No receiver is in RADE: choose RADE among a receiver’s modes (FreeDV’s RADE V1 digital voice, on USB).</p>
+        <p className="rade-none">No receiver is in RADE: choose RADE among a receiver’s modes (FreeDV’s RADEV{version} digital voice).</p>
       ) : (
         <table className="rade-rx">
           <tbody>
@@ -372,21 +478,12 @@ export function RadePanel() {
                   <th scope="row">{V.letter(ids, rx)}</th>
                   <td>{(tune.dialOf(rx) / 1e3).toFixed(1)} kHz</td>
                   <td>
-                    <span className="rade-led" title={syncTitle(s, pool)} role="img" aria-label={s.sync ? 'In sync' : 'Not in sync'} /> {s.sync ? 'in sync' : 'no sync'}
+                    <span className="rade-led" title={syncTitle(s, pool, version, both)} role="img" aria-label={s.sync ? 'In sync' : 'Not in sync'} /> {s.sync ? (both ? `in sync · V${s.version}` : 'in sync') : 'no sync'}
                   </td>
                   <td title="SNR in 3 kHz">{s.sync ? db(s.snr) : ''}</td>
                   <td>
                     {/* (there out of sync too, hidden: the row keeps its height) */}
-                    <button
-                      className={`btn rade-zero ${s.sync ? '' : 'rade-hide'}`}
-                      aria-hidden={!s.sync}
-                      tabIndex={s.sync ? 0 : -1}
-                      title={s.sync ? 'Move the dial by the offset, centring the signal' : undefined}
-                      onClick={() => s.sync && zero(rx, s.offset)}
-                      disabled={!s.sync || Math.abs(s.offset) < 1}
-                    >
-                      {s.sync ? hz(s.offset) : '+0 Hz'}
-                    </button>
+                    <ZeroButton rx={rx} s={s} />
                   </td>
                   <td>
                     <label title="The receiver’s squelch (its SQL): on, silence until the decoder finds a signal; off, the band is heard while it looks">
@@ -415,7 +512,7 @@ export function RadePanel() {
         </button>
       </div>
       {heard.length === 0 ? (
-        <p className="rade-none">Callsigns are read from the end of each over (FreeDV sends the operator’s call there).</p>
+        <p className="rade-none">{version === 2 ? 'Callsigns are read through each over (FreeDV 3 sends the operator’s call over and over in it).' : 'Callsigns are read from the end of each over (FreeDV sends the operator’s call there).'}</p>
       ) : (
         <table className="rade-heard">
           <thead>
@@ -423,7 +520,8 @@ export function RadePanel() {
               <th>Call</th>
               <th>UTC</th>
               <th>Frequency</th>
-              <th title="SNR in 3 kHz, at the end of the over">SNR</th>
+              <th title="SNR in 3 kHz, when the callsign was read">SNR</th>
+              <th title="Which RADE it was heard in">Mode</th>
               <th title="Overs heard">Overs</th>
               <th />
             </tr>
@@ -437,6 +535,7 @@ export function RadePanel() {
                 <td>{hhmm(h.at)}</td>
                 <td>{h.hz ? `${(h.hz / 1e3).toFixed(1)} kHz` : ''}</td>
                 <td>{db(h.snr)}</td>
+                <td>{h.mode === 'RADEV2' ? 'V2' : 'V1'}</td>
                 <td>{h.overs}</td>
                 <td>
                   <button className="btn" title={`Log ${h.call}: into the logbook’s entry (the frequency and mode the receiver’s)`} onClick={() => log(h.call)}>

@@ -825,6 +825,12 @@ span.txst-name { line-height: 20px; }
 .rade-lookup { all: unset; cursor: pointer; font: inherit; color: inherit; }
 .rade-lookup:hover, .rade-lookup:focus-visible { text-decoration: underline; }
 .rade-zero { min-width: 8ch; font-variant-numeric: tabular-nums; }
+/* The V1/V2 choice changed by going to a station in the other: it pulses a few times */
+@keyframes rade-pulse { 0%, 100% { background: var(--bg-3); } 50% { background: var(--accent); color: var(--bg-1); } }
+.seg button.rade-pulse { animation: rade-pulse 0.6s ease-in-out 4; }
+@media (prefers-reduced-motion: reduce) { .seg button.rade-pulse { animation: none; outline: 2px solid var(--accent); } }
+/* (V2's way to a signal too far off to lock) */
+.rade-zero.warn { color: var(--warn); }
 /* (kept in place, unseen, out of sync: nothing around it moves when it shows) */
 .rade-hide { visibility: hidden; }
 .rade-st { display: inline-block; min-width: 7ch; font-variant-numeric: tabular-nums; }

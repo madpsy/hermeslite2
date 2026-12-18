@@ -5,7 +5,8 @@
 //! - It connects as `report` (callsign, grid square, software, receive-only, OS) when the session has a callsign
 //!   and a locator, reporting is on for FreeDV Reporter (the session's `hl2trx.reporting`, `freedv`, on unless
 //!   false) and a signed-in page is among its pages; else as `view`, which only sees the list.
-//! - Once the service says `connection_successful`, a station shown sends its frequency (`freq_change`), its mode
+//! - Once the service says `connection_successful`, a station shown sends its frequency and sideband (`freq_change`,
+//!   the sideband as FreeDV 3 adds it: USB or LSB, the side its receiver in RADE is on), its mode
 //!   and whether it's transmitting (`tx_report`) and its message (`message_update`); a station hidden says
 //!   `hide_self`. Showing again (`show_self`) sends the three again. Each is sent again only when it changes.
 //! - A station shown is one with a receiver in RADE that the operator hasn't hidden ("show us as on air"), as
@@ -24,6 +25,22 @@ use std::time::{Duration, Instant};
 pub const URL: &str = "wss://qso.freedv.org/socket.io/?EIO=4&transport=websocket";
 /// RADE V1, as FreeDV names it.
 pub const MODE: &str = "RADEV1";
+/// RADE V2's.
+pub const MODE_V2: &str = "RADEV2";
+
+/// A page's mode as the service is told it: RADEV2, or else RADEV1 (FreeDV's names; nothing else is sent).
+pub fn mode(page: &str) -> &'static str {
+    if page.trim().eq_ignore_ascii_case(MODE_V2) { MODE_V2 } else { MODE }
+}
+
+/// A page's sideband as the service is told it: "USB", "LSB", or "" not known (FreeDV 3's `freq_change`).
+pub fn sideband(page: &str) -> &'static str {
+    match page.trim().to_ascii_uppercase().as_str() {
+        "USB" => "USB",
+        "LSB" => "LSB",
+        _ => "",
+    }
+}
 pub const PROTOCOL_VERSION: u32 = 2;
 /// The pages get the list at most this often.
 const PUBLISH_EVERY: Duration = Duration::from_secs(1);
@@ -142,6 +159,8 @@ pub struct Station {
     pub connect_time: String,
     pub last_update: String,
     pub freq_hz: u64,
+    /// The sideband it says it's on (FreeDV 3: USB, LSB; "" not said).
+    pub sideband: String,
     pub mode: String,
     pub transmitting: bool,
     pub last_tx: String,
@@ -190,7 +209,13 @@ pub fn apply(list: &mut BTreeMap<String, Station>, name: &str, a: &Value) -> boo
                 st.last_update = u;
             }
             match name {
-                "freq_change" => st.freq_hz = a.get("freq").and_then(|f| f.as_u64().or_else(|| f.as_f64().map(|x| x.max(0.0) as u64))).unwrap_or(0),
+                "freq_change" => {
+                    st.freq_hz = a.get("freq").and_then(|f| f.as_u64().or_else(|| f.as_f64().map(|x| x.max(0.0) as u64))).unwrap_or(0);
+                    // (from FreeDV 3: only where it's there, as FreeDV takes it; anything but the two, not known)
+                    if let Some(sb) = a.get("sideband") {
+                        st.sideband = sideband(sb.as_str().unwrap_or_default()).to_string();
+                    }
+                }
                 "tx_report" => {
                     st.mode = s(a, "mode").unwrap_or_default();
                     st.transmitting = a.get("transmitting").and_then(Value::as_bool).unwrap_or(false);
@@ -220,6 +245,10 @@ pub struct Report {
     pub freq_hz: u64,
     pub transmitting: bool,
     pub message: String,
+    /// The station's RADE (`mode`: RADEV1 or RADEV2; "" is RADEV1).
+    pub mode: &'static str,
+    /// The side it's on (`sideband`: USB, LSB, "" not known).
+    pub sideband: &'static str,
 }
 
 /// One connection's state: frames in, frames out. A new one for each connection.
@@ -299,11 +328,11 @@ impl Proto {
         }
         self.hidden_told = false;
         let t = self.told.clone();
-        if t.as_ref().is_none_or(|t| t.freq_hz != w.freq_hz) {
-            out.push(emit("freq_change", Some(json!({ "freq": w.freq_hz }))));
+        if t.as_ref().is_none_or(|t| t.freq_hz != w.freq_hz || t.sideband != w.sideband) {
+            out.push(emit("freq_change", Some(json!({ "freq": w.freq_hz, "sideband": w.sideband }))));
         }
-        if t.as_ref().is_none_or(|t| t.transmitting != w.transmitting) {
-            out.push(emit("tx_report", Some(json!({ "mode": MODE, "transmitting": w.transmitting }))));
+        if t.as_ref().is_none_or(|t| t.transmitting != w.transmitting || mode(t.mode) != mode(w.mode)) {
+            out.push(emit("tx_report", Some(json!({ "mode": mode(w.mode), "transmitting": w.transmitting }))));
         }
         if t.as_ref().is_none_or(|t| t.message != w.message) {
             out.push(emit("message_update", Some(json!({ "message": w.message }))));
@@ -312,9 +341,9 @@ impl Proto {
         out
     }
 
-    /// A station heard (callsign "" while in sync with none read).
-    pub fn heard(&self, callsign: &str, snr: f32) -> Option<String> {
-        (self.full && self.reporting()).then(|| emit("rx_report", Some(json!({ "callsign": callsign, "mode": MODE, "snr": snr.round() as i32 }))))
+    /// A station heard (callsign "" while in sync with none read) by the page's decoder of `mode`.
+    pub fn heard(&self, callsign: &str, snr: f32, mode: &str) -> Option<String> {
+        (self.full && self.reporting()).then(|| emit("rx_report", Some(json!({ "callsign": callsign, "mode": self::mode(mode), "snr": snr.round() as i32 }))))
     }
 }
 
@@ -334,7 +363,7 @@ pub struct Snapshot {
 enum Cmd {
     Ident(Ident),
     Report(Report),
-    Heard(String, f32),
+    Heard(String, f32, &'static str),
     Stop,
 }
 
@@ -398,8 +427,8 @@ fn run(url: String, mut ident: Ident, mut want: Report, cmds: std::sync::mpsc::R
                             let _ = ws.send(Message::text(f));
                         }
                     }
-                    Ok(Cmd::Heard(c, snr)) => {
-                        if let Some(f) = p.heard(&c, snr) {
+                    Ok(Cmd::Heard(c, snr, m)) => {
+                        if let Some(f) = p.heard(&c, snr, m) {
                             let _ = ws.send(Message::text(f));
                         }
                     }
@@ -597,12 +626,12 @@ impl Page {
         self.hub.ident(&self.session, ident);
     }
 
-    /// A station this page's decoder heard (once per session, however many pages heard it).
-    pub fn heard(&self, callsign: &str, snr: f32) {
+    /// A station this page's decoder of `mode` heard (once per session, however many pages heard it).
+    pub fn heard(&self, callsign: &str, snr: f32, mode: &str) {
         let mut conns = self.hub.conns.lock();
         let Some(c) = conns.get_mut(&self.session) else { return };
         if c.heard.pass(callsign, Instant::now()) {
-            let _ = c.cmds.send(Cmd::Heard(callsign.to_string(), snr));
+            let _ = c.cmds.send(Cmd::Heard(callsign.to_string(), snr, self::mode(mode)));
         }
     }
 }
@@ -708,6 +737,7 @@ mod tests {
                 connect_time: "t0".into(),
                 last_update: "t4".into(),
                 freq_hz: 7_177_000,
+                sideband: String::new(),
                 mode: "RADEV1".into(),
                 transmitting: true,
                 last_tx: "t2".into(),
@@ -717,6 +747,13 @@ mod tests {
                 rx_mode: "RADEV1".into(),
             }
         );
+        // FreeDV 3's sideband with the frequency; one without it (an older FreeDV's) leaves it as it was
+        apply(&mut l, "freq_change", &json!({"sid": "a", "freq": 7174000, "sideband": "USB"}));
+        assert_eq!((l["a"].freq_hz, l["a"].sideband.as_str()), (7_174_000, "USB"));
+        apply(&mut l, "freq_change", &json!({"sid": "a", "freq": 7175000}));
+        assert_eq!(l["a"].sideband, "USB");
+        apply(&mut l, "freq_change", &json!({"sid": "a", "freq": 7175000, "sideband": ""}));
+        assert_eq!(l["a"].sideband, "");
         // (last_tx null: never transmitted)
         apply(&mut l, "tx_report", &json!({"sid": "a", "last_tx": null, "mode": "RADEV1", "transmitting": false}));
         assert_eq!((l["a"].last_tx.as_str(), l["a"].transmitting), ("", false));
@@ -731,31 +768,42 @@ mod tests {
     /// reports once connected, then only what changes; hidden: hide_self once; shown again: show_self and all three.
     #[test]
     fn reports_as_freedv_does() {
-        let mut p = Proto::new(ident(true), Report { shown: true, freq_hz: 7_177_000, transmitting: false, message: String::new() });
+        let mut p = Proto::new(ident(true), Report { shown: true, freq_hz: 7_177_000, transmitting: false, message: String::new(), mode: "", sideband: "LSB" });
         assert_eq!(p.on_text(r#"0{"pingInterval":5000,"pingTimeout":5000}"#).unwrap(), vec![connect_frame(&ident(true))]);
         assert_eq!(p.ping_deadline, Duration::from_secs(10));
         assert_eq!(p.on_text("2").unwrap(), vec!["3".to_string()]);
         assert!(p.on_text("40").unwrap().is_empty());
         // (before connection_successful: nothing reported)
-        assert!(p.set(Report { shown: true, freq_hz: 7_177_000, ..Default::default() }).is_empty());
-        assert!(p.heard("F5NPK", 4.4).is_none());
+        assert!(p.set(Report { shown: true, freq_hz: 7_177_000, sideband: "LSB", ..Default::default() }).is_empty());
+        assert!(p.heard("F5NPK", 4.4, "").is_none());
         assert_eq!(
             p.on_text(r#"42["connection_successful"]"#).unwrap(),
-            vec![r#"42["freq_change",{"freq":7177000}]"#, r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#, r#"42["message_update",{"message":""}]"#]
+            vec![r#"42["freq_change",{"freq":7177000,"sideband":"LSB"}]"#, r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#, r#"42["message_update",{"message":""}]"#]
         );
-        assert_eq!(p.heard("F5NPK", 4.4).unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#);
-        assert_eq!(p.heard("", -1.6).unwrap(), r#"42["rx_report",{"callsign":"","mode":"RADEV1","snr":-2}]"#);
+        assert_eq!(p.heard("F5NPK", 4.4, "").unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#);
+        assert_eq!(p.heard("", -1.6, "").unwrap(), r#"42["rx_report",{"callsign":"","mode":"RADEV1","snr":-2}]"#);
         // only what changed
-        assert!(p.set(Report { shown: true, freq_hz: 7_177_000, ..Default::default() }).is_empty());
-        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, ..Default::default() }), vec![r#"42["freq_change",{"freq":7177020}]"#]);
-        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, transmitting: true, ..Default::default() }), vec![r#"42["tx_report",{"mode":"RADEV1","transmitting":true}]"#]);
+        assert!(p.set(Report { shown: true, freq_hz: 7_177_000, sideband: "LSB", ..Default::default() }).is_empty());
+        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "LSB", ..Default::default() }), vec![r#"42["freq_change",{"freq":7177020,"sideband":"LSB"}]"#]);
+        // (the sideband alone changed: freq_change, the frequency with it)
+        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "USB", ..Default::default() }), vec![r#"42["freq_change",{"freq":7177020,"sideband":"USB"}]"#]);
+        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "USB", transmitting: true, ..Default::default() }), vec![r#"42["tx_report",{"mode":"RADEV1","transmitting":true}]"#]);
         // hidden; hidden again (nothing); shown again
         assert_eq!(p.set(Report { shown: false, ..Default::default() }), vec![r#"42["hide_self"]"#]);
         assert!(p.set(Report { shown: false, freq_hz: 1, ..Default::default() }).is_empty());
         assert_eq!(
-            p.set(Report { shown: true, freq_hz: 14_236_000, message: "hl2trx".into(), ..Default::default() }),
-            vec![r#"42["show_self"]"#, r#"42["freq_change",{"freq":14236000}]"#, r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#, r#"42["message_update",{"message":"hl2trx"}]"#]
+            p.set(Report { shown: true, freq_hz: 14_236_000, message: "hl2trx".into(), sideband: "USB", ..Default::default() }),
+            vec![r#"42["show_self"]"#, r#"42["freq_change",{"freq":14236000,"sideband":"USB"}]"#, r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#, r#"42["message_update",{"message":"hl2trx"}]"#]
         );
+        // V2: a change of mode alone is a tx_report; what a V2 decoder heard is RADEV2's; nothing but the two names
+        let v2 = |transmitting| Report { shown: true, freq_hz: 14_236_000, message: "hl2trx".into(), transmitting, mode: "RADEV2", sideband: "USB" };
+        assert_eq!(p.set(v2(false)), vec![r#"42["tx_report",{"mode":"RADEV2","transmitting":false}]"#]);
+        assert!(p.set(v2(false)).is_empty());
+        assert_eq!(p.set(v2(true)), vec![r#"42["tx_report",{"mode":"RADEV2","transmitting":true}]"#]);
+        assert_eq!(p.heard("F5NPK", 4.4, "radev2").unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV2","snr":4}]"#);
+        assert_eq!(p.heard("F5NPK", 4.4, "RADEV9").unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#);
+        assert_eq!((mode(" RADEV2 "), mode(""), mode("FREEDV")), (MODE_V2, MODE, MODE));
+        assert_eq!((sideband("usb"), sideband(" LSB"), sideband(""), sideband("DIGU")), ("USB", "LSB", "", ""));
         // the list, and the end
         p.on_text(r#"42["new_connection",{"sid":"a","callsign":"DL6YJB"}]"#).unwrap();
         assert!(p.dirty && p.stations.contains_key("a"));
@@ -771,7 +819,7 @@ mod tests {
         let mut v = Proto::new(ident(false), Report { shown: true, freq_hz: 1, ..Default::default() });
         assert!(v.on_text(r#"42["connection_successful"]"#).unwrap().is_empty());
         assert!(v.set(Report { shown: true, freq_hz: 2, ..Default::default() }).is_empty());
-        assert!(v.heard("F5NPK", 1.0).is_none());
+        assert!(v.heard("F5NPK", 1.0, "").is_none());
         v.on_text(r#"42["new_connection",{"sid":"a","callsign":"DL6YJB"}]"#).unwrap();
         assert_eq!(v.stations.len(), 1);
     }

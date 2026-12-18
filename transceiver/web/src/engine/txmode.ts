@@ -33,13 +33,14 @@ export function family(m: TxModeKind | null, rade = false): string {
 /** A flat chain: data and RADE (the voice stages bypassed; RADE's mic gain and Input NR are its encoder's). */
 export const flat = (fam: string) => fam === 'data' || fam === 'rade';
 
-/** Why RADE can't send this callsign at the end of an over (null: it can), the server's rule (`rade::callsign`):
- *  1 to 8 of letters, digits and `/`. */
-export function radeCallProblem(call: string): string | null {
+/** Why RADE can't send this callsign (null: it can), the server's rule (`rade::callsign`): 1 to 8 of letters, digits
+ *  and `/` in V1 (its end-of-over frame), up to 32 in V2 (streamed through the over). */
+export function radeCallProblem(call: string, version: 1 | 2 = 1): string | null {
   const c = call.trim().toUpperCase();
-  if (!c) return 'RADE sends your callsign at the end of each over: set it in Station';
+  if (!c) return 'RADE sends your callsign with each over: set it in Station';
   const bad = [...c].find((ch) => !/[A-Z0-9/]/.test(ch));
   if (bad) return `RADE can’t send ‘${bad}’ in a callsign (${c}): letters, digits and / only`;
-  if (c.length > 8) return `RADE sends at most 8 characters of callsign (${c} is ${c.length})`;
+  const max = version === 2 ? 32 : 8;
+  if (c.length > max) return `RADE${version === 2 ? 'V2' : 'V1'} sends at most ${max} characters of callsign (${c} is ${c.length})`;
   return null;
 }

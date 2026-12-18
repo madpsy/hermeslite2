@@ -14,6 +14,8 @@ import { type TxSettings, TxSettingsSchema } from '../wire/gen/control_pb';
 export const NOT_KEPT: Record<string, string> = {
   freqMhz: 'follows the transmitter’s receiver',
   mode: 'follows the transmitter’s receiver',
+  rade: 'follows the transmitter’s receiver (its mode)',
+  radeVersion: 'follows the station’s RADE version (hl2trx.rade.version)',
   transverter: 'follows the transverter in use (kept on its own)',
   profile: 'not reported by the server: kept by the page with the kind of mode',
 };

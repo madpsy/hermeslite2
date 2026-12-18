@@ -702,6 +702,9 @@ fn apply(spec: &mut TxSpec, s: &pb::TxSettings) {
     if let Some(v) = s.rade {
         spec.rade = v;
     }
+    if let Some(v) = s.rade_version {
+        spec.rade_version = if v == pb::RadeVersion::RadeV2 as i32 { engine::RadeVersion::V2 } else { engine::RadeVersion::V1 };
+    }
     if let Some(c) = &s.cw {
         spec.cw_cfg.wpm = c.wpm.clamp(5.0, 60.0);
         spec.cw_cfg.hang_ms = c.hang_ms.clamp(0, 3_000);
@@ -899,6 +902,10 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
         freq_mhz: Some((spec.freq_hz * 1000.0).round() as i64),
         transverter: Some(spec.xvtr.clone().unwrap_or_default()),
         rade: Some(spec.rade),
+        rade_version: Some(match spec.rade_version {
+            engine::RadeVersion::V1 => pb::RadeVersion::RadeV1,
+            engine::RadeVersion::V2 => pb::RadeVersion::RadeV2,
+        } as i32),
         mode: Some(if spec.cw { pb::TxModeKind::TxCw } else { mode_pb(p.mode) } as i32),
         low_hz: Some(lo as i32),
         high_hz: Some(hi as i32),
@@ -1932,6 +1939,26 @@ mod tests {
         assert!(spec.rade && spec.cw);
         apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxUsb as i32), rade: Some(false), ..Default::default() });
         assert!(!spec.rade && !spec.cw && spec.params.mode == TxMode::Usb);
+    }
+
+    /// RADE's version: V1 to begin with, V2 when the settings say, kept by settings that don't, back to V1 when they
+    /// say; the page told which.
+    #[test]
+    fn rade_version_settings() {
+        use super::{TxSpec, apply, pb, settings_pb};
+        use engine::RadeVersion;
+        let mut spec = TxSpec::default();
+        assert_eq!(spec.rade_version, RadeVersion::V1);
+        assert_eq!(settings_pb(&spec).rade_version, Some(pb::RadeVersion::RadeV1 as i32));
+        apply(&mut spec, &pb::TxSettings { rade: Some(true), rade_version: Some(pb::RadeVersion::RadeV2 as i32), ..Default::default() });
+        assert_eq!((spec.rade, spec.rade_version), (true, RadeVersion::V2));
+        assert_eq!(settings_pb(&spec).rade_version, Some(pb::RadeVersion::RadeV2 as i32));
+        apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxDigu as i32), ..Default::default() });
+        assert_eq!(spec.rade_version, RadeVersion::V2);
+        apply(&mut spec, &pb::TxSettings { rade_version: Some(pb::RadeVersion::RadeV1 as i32), ..Default::default() });
+        assert_eq!(spec.rade_version, RadeVersion::V1);
+        apply(&mut spec, &pb::TxSettings { rade_version: Some(pb::RadeVersion::Unspecified as i32), ..Default::default() });
+        assert_eq!(spec.rade_version, RadeVersion::V1);
     }
 
     /// A mic frame's VOX flags and number, as the page writes them: the header's byte 7 and its tick.

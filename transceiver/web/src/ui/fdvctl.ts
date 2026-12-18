@@ -110,7 +110,17 @@ export function sync(): void {
   const panel = D.visible(l, 'rade') || D.inWindow(l, 'rade');
   const f = useFdv.getState();
   const freqHz = rx === null ? 0 : Math.round(xvtrctl.shown(tune.dialOf(rx)));
-  const state = { watch: wanted(panel, rx !== null, st.spotCfg.freedv), shown: rx !== null && f.showUs, freqHz: BigInt(Math.max(0, freqHz)), transmitting: transmittingRade(useTxNow.getState().st), message: f.message };
+  // (the side its passband is on, as the sideband rule put it: below the carrier, LSB)
+  const sideband = rx === null ? '' : (st.receivers[rx]?.params?.highHz ?? 1) <= 0 ? 'LSB' : 'USB';
+  const state = {
+    watch: wanted(panel, rx !== null, st.spotCfg.freedv),
+    shown: rx !== null && f.showUs,
+    freqHz: BigInt(Math.max(0, freqHz)),
+    transmitting: transmittingRade(useTxNow.getState().st),
+    message: f.message,
+    mode: R.modeName(R.useRade.getState().version),
+    sideband,
+  };
   const key = JSON.stringify({ ...state, freqHz: freqHz });
   if (key === last) return;
   // (done with it: the list forgotten too)
@@ -137,14 +147,18 @@ export function start(): void {
   useDock.subscribe((s, p) => s.layout !== p.layout && sync());
   // (keyed and released: the status comes many times a second, `sync` sends only a change)
   useTxNow.subscribe((s, p) => transmittingRade(s.st) !== transmittingRade(p.st) && sync());
-  R.onCall((_rx, call, snr) => {
-    if (last) useStore.getState().send({ case: 'freedvHeard', value: make(FreedvHeardSchema, { callsign: call, snr }) });
+  // (the version changed: the station's mode reported)
+  R.useRade.subscribe((s, p) => s.version !== p.version && sync());
+  R.onCall((_rx, call, snr, mode) => {
+    if (last) useStore.getState().send({ case: 'freedvHeard', value: make(FreedvHeardSchema, { callsign: call, snr, mode }) });
   });
   // (in sync with no callsign read: an empty report about once a second, as FreeDV sends)
   setInterval(() => {
     if (!last) return;
     const rx = radeReceiver();
     const s = rx === null ? undefined : R.useRade.getState().status[rx];
-    if (s?.sync && Number.isFinite(s.snr)) useStore.getState().send({ case: 'freedvHeard', value: make(FreedvHeardSchema, { callsign: '', snr: s.snr }) });
+    // (the version locked to: while decoding both, not always the station's)
+    const mode = R.modeName(s?.version ?? R.useRade.getState().version);
+    if (s?.sync && Number.isFinite(s.snr)) useStore.getState().send({ case: 'freedvHeard', value: make(FreedvHeardSchema, { callsign: '', snr: s.snr, mode }) });
   }, 1000);
 }

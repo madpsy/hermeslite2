@@ -115,7 +115,7 @@ for (const set of [CW, WHISPER]) {
   copyFileSync(join(dirname(fileURLToPath(import.meta.url)), set.licence), join(out, 'LICENSE'));
 }
 
-// The RADE V1 receiver: ours, kept in web/rade/ (its build.sh made them, from the pins the server's transmitter has),
+// The RADE receivers, V1's and V2's: ours, kept in web/rade/ (its build.sh made them, from the pins the server's transmitter has),
 // with its licences.
 {
   const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -124,6 +124,8 @@ for (const set of [CW, WHISPER]) {
   const files = {
     'rade.mjs': '1c3c067022d332c8f877aa1d729768f6b571f9553b75676b75344c2753b4b6c1',
     'rade.wasm': '962290d44c4521d548c7336b7d122aa603a52230b0edb3481342f77e5a33ec06',
+    'rade2.mjs': '29b145fff23eddd2a2f98d9b0e92f09158d0577d8dca71b3547feb74d5f78076',
+    'rade2.wasm': '22a5207720db5c25f4e0470488780d3e7113fb5c74439f3158ef4fac8261a35c',
   };
   mkdirSync(out, { recursive: true });
   for (const [f, sum] of Object.entries(files)) {

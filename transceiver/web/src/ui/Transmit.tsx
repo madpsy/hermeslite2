@@ -25,6 +25,7 @@ import * as R from '../engine/repeater';
 import * as TP from '../engine/txprofiles';
 import * as BW from '../engine/txbw';
 import { family, flat, radeCallProblem, txMode } from '../engine/txmode';
+import { useRade } from '../engine/rade/runs';
 import { useStation } from '../engine/station';
 import { notify } from '../store';
 import * as tunectl from './tunectl';
@@ -74,7 +75,7 @@ const strip = (m: TxSettings): Partial<TxSettings> =>
 import { fromWire, toWire } from './eqwire';
 import { AmpPanel } from './AmpPanel';
 import { AmpAction } from '../wire/gen/control_pb';
-import { AmpState, DataTxState_State, Mode, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
+import { AmpState, DataTxState_State, Mode, RadeVersion, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
   [TxProfile.PROFILE_FULL, 'Full', 'Wide and even, a broadcast voice: 50 Hz – 4 kHz, the boom taken down and the presence up, light processing'],
@@ -365,6 +366,7 @@ function TransmitPanelInner() {
   const rx = txId !== null ? receivers[txId] : undefined;
   const freqMhz = rx?.params?.freqMhz;
   const rade = rx?.params?.mode === Mode.RADE;
+  const radeVersion = useRade((x) => x.version);
   const station = useStation();
   const mode = txMode(rx?.params?.mode, data, rx?.params?.highHz);
   const cw = mode === TxModeKind.TX_CW;
@@ -400,7 +402,7 @@ function TransmitPanelInner() {
     ? 'Choose a receiver to transmit on (click the spectrum to make one)'
     : mode === null
       ? 'This mode can’t transmit (USB, LSB, CW, AM, FM and RADE can)'
-      : (rade && radeCallProblem(station.call)) || status?.refused || '';
+      : (rade && radeCallProblem(station.call, radeVersion)) || status?.refused || '';
   // (a protection trip held: Acknowledge lets it go. An SWR trip (not a sweep's) holds only what keys by itself (a
   // decoder's Enable Tx, a program): the operator's own PTT, Tune, tones, key and ATU are never blocked by it, each
   // cut as before if the SWR is over the trip, and the server takes any of them as the acknowledgement)
@@ -734,7 +736,13 @@ function TransmitPanelInner() {
   const txFreq = freqMhz === undefined ? undefined : freqMhz + BigInt(xit.on ? xit.hz * 1000 : 0) + BigInt(rptHz * 1000);
   useEffect(() => {
     if (!tx.current || txFreq === undefined || mode === null || !connected) return;
-    const s: Partial<TxSettings> = { freqMhz: txFreq, mode, rade, transverter: xvtr };
+    const s: Partial<TxSettings> = {
+      freqMhz: txFreq,
+      mode,
+      rade,
+      radeVersion: radeVersion === 2 ? RadeVersion.RADE_V2 : RadeVersion.RADE_V1,
+      transverter: xvtr,
+    };
     const fresh = lastFam.current === '';
     // A new connection (or another radio): this radio's settings as they were kept.
     const kept = radioKey ? TK.load(localStorage, radioKey) : null;
@@ -785,7 +793,7 @@ function TransmitPanelInner() {
     const req = tx.current.sock.send({ case: 'txSettings', value: s } as never);
     if (restoring) restoreReq.current = req;
     keptFor.current = radioKey;
-  }, [txFreq, mode, fam, connected, profile, status?.canTransmit, xvtr, radioKey]);
+  }, [txFreq, mode, fam, connected, profile, status?.canTransmit, xvtr, radioKey, radeVersion]);
 
   // What the server reports, kept for this radio (and this kind of mode, with its profile): a moment after it
   // changes, and only once a restore has been applied (its reply), so the defaults never overwrite what was kept.

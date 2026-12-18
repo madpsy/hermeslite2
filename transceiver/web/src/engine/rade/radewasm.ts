@@ -1,7 +1,7 @@
-// The RADE V1 receiver (web/rade: the pinned rade_c's receiver and speech decoder, FreeDV's callsign decoding, built
-// to WebAssembly; public/rade/ in the page): 8 kHz samples of the receiver's audio in, speech out, decoded as
-// FreeDV's programs decode it: at 48 kHz, its top octave made by Opus's bandwidth extension as FreeDV does, or with
-// that off, the decoder's own 16 kHz.
+// The RADE receivers (web/rade: the pinned rade_c's receivers and speech decoder, FreeDV's callsign decoding, built
+// to WebAssembly; public/rade/ in the page): V1's module rade.mjs, V2's rade2.mjs, the same functions. 8 kHz samples
+// of the receiver's audio in, speech out, decoded as FreeDV's programs decode it: at 48 kHz, its top octave made by
+// Opus's bandwidth extension as FreeDV does, or with that off, the decoder's own 16 kHz.
 
 /** What rade.mjs's factory resolves to: hl2rade_rx.c's functions and the module's memory. */
 export interface RadeModule {
@@ -23,6 +23,17 @@ export interface RadeModule {
   _hl2rade_rx_reset(rx: number): void;
   _hl2rade_rx_set_bwe(rx: number, on: number): void;
   _hl2rade_rx_out_rate(rx: number): number;
+  /** V2's module's alone. */
+  _hl2rade_rx_mistune?(rx: number): number;
+  _hl2rade_rx_clock_ppm?(rx: number): number;
+}
+
+/** Which RADE: V1's module or V2's (they don't receive each other). */
+export type RadeVersion = 1 | 2;
+
+/** A version's module file (its .wasm beside it). */
+export function moduleFile(v: RadeVersion): string {
+  return v === 2 ? 'rade2.mjs' : 'rade.mjs';
 }
 
 /** rade.mjs's default export. */
@@ -84,11 +95,20 @@ export class RadeRx {
   get freqOffset(): number {
     return this.m._hl2rade_rx_freq_offset(this.rx);
   }
+  /** V2: which way the signal is off by a carrier or more, which it can't follow (+1 too high: tune up, −1 too low:
+   * tune down; 0 neither, not known, or V1). */
+  get mistune(): number {
+    return this.m._hl2rade_rx_mistune?.(this.rx) ?? 0;
+  }
+  /** V2: the transmitter's sample clock against ours, ppm (NaN in V1). */
+  get clockPpm(): number {
+    return this.m._hl2rade_rx_clock_ppm?.(this.rx) ?? NaN;
+  }
   /** End-of-over frames seen so far. */
   get eoos(): number {
     return this.m._hl2rade_rx_eoos(this.rx);
   }
-  /** Callsigns read from them so far (their check passed). */
+  /** Callsigns read so far (their check passed): V1's from end-of-over frames, V2's from the stream. */
   get calls(): number {
     return this.m._hl2rade_rx_calls(this.rx);
   }

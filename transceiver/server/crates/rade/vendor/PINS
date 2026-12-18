@@ -1,3 +1,4 @@
 rade_c          https://github.com/freedv/rade_c v2.0.0 9d7a950dd6139d3a054a57a98aa19fae52471f6c
 opus            https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz sha256 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 freedv-backend  https://github.com/freedv/freedv-backend 31f8227f6c2f34bcd88e850ae29e1f52b4024409
+freedv-backend  https://github.com/freedv/freedv-backend radev2-dev 95af3aa11f12cf84f1c44817588e28ecd783dd12 (V2's callsign coding: freedv_v2/)

@@ -28,5 +28,10 @@ describe('txmode', () => {
     expect(radeCallProblem('')).toMatch(/Station/);
     expect(radeCallProblem('M9PSY-1')).toMatch(/‘-’/);
     expect(radeCallProblem('M9PSY/PORT')).toMatch(/at most 8/);
+    // V2 carries compound calls whole, to 32 characters
+    expect(radeCallProblem('M9PSY/PORT', 2)).toBeNull();
+    expect(radeCallProblem('VE3/KG6AOV/MM', 2)).toBeNull();
+    expect(radeCallProblem('A'.repeat(33), 2)).toMatch(/RADEV2 sends at most 32/);
+    expect(radeCallProblem('G4 ABC', 2)).toMatch(/‘ ’/);
   });
 });

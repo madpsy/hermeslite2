@@ -10,7 +10,7 @@ fn with_the_servers_opus() {
     let mut packet = [0u8; 400];
     assert!(enc.encode_float(&pcm, &mut packet).unwrap() > 0);
 
-    let mut tx = rade::Tx::new().unwrap();
+    let mut tx = rade::Tx::new(rade::Version::V1).unwrap();
     let mut out = Vec::new();
     tx.push(&vec![1000i16; tx.speech_per_frame()], &mut out);
     assert_eq!(out.len(), tx.frame_len());

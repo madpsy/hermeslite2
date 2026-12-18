@@ -628,20 +628,41 @@ useStore.subscribe((s, p) => {
     if (c !== undefined) P.put('radeSql', c);
   }
   if (rade.some((id) => p.receivers[id] && p.receivers[id].params?.mode !== Mode.RADE) && !windows.focus('p-rade')) dockEdit((l) => D.show(l, 'rade', true));
-  // (one on the wrong sideband for its dial, as one restored or made elsewhere may be: its passband sent, which the
-  // socket puts on its side; once for each passband)
+  reside(rade);
+});
+const resided = new Set<string>();
+/** A receiver in RADE on the wrong sideband for its dial (as one restored or made elsewhere may be, or the version
+ *  changed): its passband sent, which the socket puts on its side; once for each passband. */
+function reside(rade: number[]): void {
+  const s = useStore.getState();
+  const v = raderuns.useRade.getState().version;
   for (const id of rade) {
-    const q = s.receivers[id]!.params!;
-    const lsb = radeside.radeLsb(xvtrctl.shown(Number(q.freqMhz ?? 0n) / 1000));
+    const q = s.receivers[id]?.params;
+    if (!q) continue;
+    const lsb = radeside.lsbFor(id, xvtrctl.shown(Number(q.freqMhz ?? 0n) / 1000), v, raderuns.useRade.getState().side);
     const key = `${id}:${q.lowHz}:${q.highHz}:${lsb}`;
     if ((q.highHz ?? 0) <= 0 === lsb || resided.has(key)) continue;
     resided.add(key);
     s.send({ case: 'receiverUpdate', value: { receiverId: id, params: { lowHz: q.lowHz, highHz: q.highHz } } } as never);
   }
+}
+raderuns.useRade.subscribe((n, o) => {
+  if (n.version === o.version && n.side === o.side) return;
+  const st = useStore.getState();
+  reside(Object.keys(st.receivers).map(Number).filter((id) => st.receivers[id]?.params?.mode === Mode.RADE));
 });
-const resided = new Set<string>();
 
 fdvctl.start();
+
+// (decoding both versions, a signal locked to in one: the transmitter answers in it, the V1/V2 choice pulsing. Only
+// the receiver the station reports; its side kept while it stays there, whatever the new version's rule says)
+raderuns.onHeardIn((rx, v) => {
+  if (fdvctl.radeReceiver() !== rx || v === raderuns.useRade.getState().version) return;
+  const q = useStore.getState().receivers[rx]?.params;
+  if (!q) return;
+  radeside.follow(rx, xvtrctl.shown(Number(q.freqMhz ?? 0n) / 1000), (q.highHz ?? 1) <= 0 ? 'LSB' : 'USB');
+  raderuns.setVersion(v, true);
+});
 
 let recallRef = 1000n;
 let bandStacks: bandstack.Stacks = bandstack.load();
@@ -1517,7 +1538,8 @@ export function App() {
     // (and its squelch on going into RADE, back as it was on leaving)
     sock.rewrite = (m) => {
       const cur = (rx: number) => useStore.getState().receivers[rx]?.params;
-      return radeside.sided(radesql.withSql(m, cur, P.get('radeSql')), cur, (hz) => xvtrctl.shown(hz));
+      const r = raderuns.useRade.getState();
+      return radeside.sided(radesql.withSql(m, cur, P.get('radeSql')), cur, (hz) => xvtrctl.shown(hz), r.version, r.side);
     };
     // (decoded cycles to the server, for PSK Reporter and WSPRnet)
     reporting.attach((c) =>

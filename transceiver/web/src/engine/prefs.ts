@@ -216,6 +216,12 @@ export const PREFS = {
     },
     { repeat: true, gapS: 25 },
   ),
+  /** Which RADE the station sends and its receivers in RADE decode: V1 or V2 (they don't receive each other). */
+  radeVersion: p('hl2trx.rade.version', 1 as 1 | 2, (v) => (v === 1 || v === 2 ? v : undefined), 2),
+  /** RADE's sideband: auto (the version's rule, or the side a station gone to says it's on), or always USB or LSB. */
+  radeSide: p('hl2trx.rade.side', 'auto' as 'auto' | 'usb' | 'lsb', oneOf('auto', 'usb', 'lsb'), 'lsb'),
+  /** Each receiver in RADE decoding V1 and V2 at once (twice the work: off to begin with on a phone or tablet). */
+  radeBoth: p('hl2trx.rade.both', !(typeof navigator !== 'undefined' && /Mobi|Android|iPad|iPhone/i.test(navigator.userAgent)), bool, false),
   /** RADE's speech with FreeDV's bandwidth extension (48 kHz; off: the decoder's own 16 kHz). */
   radeBwe: p('hl2trx.rade.bwe', true, bool, false),
   /** This station on FreeDV Reporter's list as on air while a receiver is in RADE (FreeDV's "hide" unticked). */

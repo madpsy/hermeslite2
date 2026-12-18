@@ -1,33 +1,47 @@
-//! RADE on the air: FreeDV's RADE V1 digital voice made from the microphone, in the transmitter's voice path
+//! RADE on the air: FreeDV's RADE digital voice, V1 or V2, made from the microphone, in the transmitter's voice path
 //! (keyed by PTT, VOX, the foot switch, CAT, with the lease and time-out, any microphone).
 //!
 //! The microphone (48 kHz) goes through RADE's front: the DC block, the mic gain, Input NR and the EQ (with the
 //! voice match's correction) as the settings have them, FreeDV's own front (its noise suppression and mic EQ): the
 //! encoder codes the voice's spectral shape, so the EQ is heard at the far end, where the voice chain's dynamics
-//! would only be undone (it doesn't code the level, and the modem's own is set after it); then to 16 kHz, into the encoder (the `rade` crate: the
-//! pinned C), which makes a modem frame of 120 ms (960 complex samples at 8 kHz, 30 carriers between about 750 and
-//! 2250 Hz) from each 120 ms of speech. The modem signal comes back to 48 kHz, an analytic signal whose real part is
-//! the audio the chain sends: flat, the data settings (`tx.rs`), as any data signal; its envelope varies a little
-//! (OFDM), so it goes out as voice does, peaks at −1.5 dBFS (`Envelope::Varying`).
+//! would only be undone (it doesn't code the level, and the modem's own is set after it); then to 16 kHz, into the
+//! encoder (the `rade` crate: the pinned C), which makes a modem frame from each frame's worth of speech: V1 120 ms
+//! (960 complex samples at 8 kHz, 30 carriers between about 750 and 2250 Hz), V2 40 ms (320, 14 carriers between
+//! about 1060 and 1880 Hz). The modem signal comes back to 48 kHz, an analytic signal whose real part is the audio
+//! the chain sends: flat, the data settings (`tx.rs`), as any data signal; its envelope varies (OFDM: V1 a little,
+//! clipped; V2 more, 3.3 dB PAPR), so it goes out as voice does, peaks at −1.5 dBFS (`Envelope::Varying`).
 //!
 //! The modem must never pause (a gap costs the far end its sync), so the transmitter pulls it at the radio's pace
 //! and fills a microphone frame that hasn't come in time with silence (`tx.rs`). At the end of an over the speech
-//! in hand is completed with silence and the end-of-over frame follows, carrying the station's callsign.
+//! in hand is completed with silence and the end-of-over frame follows: V1's carries the station's callsign, V2
+//! sends it all through the over, a bit in every frame.
 
 use dsp::input_nr::{InputNr, InputNrMeter};
 use dsp::tx::{BLOCK, Biquad, EqBand, TxParams};
 use num_complex::Complex32;
 
-/// The chain's passband for the modem signal, Hz above the carrier (the carriers span about 750–2250 Hz).
+/// The chain's passband for the modem signal, Hz above the carrier (V1's carriers span about 750–2250 Hz, V2's
+/// about 1060–1880 Hz inside its own 300–2700 Hz filter).
 pub const LO_HZ: f32 = 600.0;
 pub const HI_HZ: f32 = 2_400.0;
-/// The modem audio into the chain: the real part of the 48 kHz signal, scaled so its envelope peaks at 1, as a
-/// data encoder's audio does (peak 1 at 0 dB is full drive: `DataReq::audio`). `rade_tx`'s clipper holds the
-/// modem's envelope at 1 at 8 kHz (RMS 0.92: 0.7 dB PAPR), but between those samples the clipped signal peaks up to
-/// ~1.2 once filtered back to 48 kHz (measured: `the_envelope_peaks_at_one`), which this takes off.
 /// How far under the voice chain's target RADE's leveller brings the speech, dB.
 pub const LEV_HEADROOM_DB: f32 = 3.0;
+/// The modem audio into the chain: the real part of the 48 kHz signal, scaled so its envelope peaks at 1, as a
+/// data encoder's audio does (peak 1 at 0 dB is full drive: `DataReq::audio`). V1: `rade_tx`'s clipper holds the
+/// modem's envelope at 1 at 8 kHz (RMS 0.92: 0.7 dB PAPR), but between those samples the clipped signal peaks up to
+/// ~1.2 once filtered back to 48 kHz, which this takes off.
 pub const PEAK: f32 = 0.84;
+/// V2's: nothing clips it (RMS 0.69, peaks about 1.0 at 8 kHz, 3.3 dB PAPR), and between samples it peaks a little
+/// higher at 48 kHz (1.06, measured: `v2_peaks_at_one`).
+pub const PEAK_V2: f32 = 0.935;
+
+/// The scale for `version`'s modem audio (`PEAK`, `PEAK_V2`).
+pub fn peak(version: rade::Version) -> f32 {
+    match version {
+        rade::Version::V1 => PEAK,
+        rade::Version::V2 => PEAK_V2,
+    }
+}
 
 /// The 48 → 16 kHz filter: taps, and its cutoff (the encoder's speech is 16 kHz).
 const DOWN_TAPS: usize = 145;
@@ -61,6 +75,7 @@ pub struct FrontMeters {
 
 pub struct RadeTx {
     tx: rade::Tx,
+    peak: f32,
     dc: Biquad,
     inr: InputNr,
     /// The EQ and the voice match's correction, and the settings they were made from.
@@ -109,8 +124,8 @@ fn lowpass(n: usize, cut_hz: f32, rate: f32) -> Vec<f32> {
 }
 
 impl RadeTx {
-    /// None only if there's no memory for the encoder.
-    pub fn new() -> Option<RadeTx> {
+    /// A transmitter of `version`; None only if there's no memory for the encoder.
+    pub fn new(version: rade::Version) -> Option<RadeTx> {
         let up_taps = lowpass(6 * UP_PER_PHASE, UP_CUT_HZ, 48_000.0);
         // (phase k: taps k, k+6, ...; each phase's gain 1, so the zeros stuffed between samples cost nothing)
         let up = (0..6)
@@ -123,7 +138,8 @@ impl RadeTx {
             })
             .collect();
         Some(RadeTx {
-            tx: rade::Tx::new()?,
+            tx: rade::Tx::new(version)?,
+            peak: peak(version),
             dc: Biquad::highpass(20.0, std::f32::consts::FRAC_1_SQRT_2),
             inr: InputNr::new(),
             eq: Vec::new(),
@@ -140,8 +156,14 @@ impl RadeTx {
         })
     }
 
+    /// Which RADE it sends.
+    pub fn version(&self) -> rade::Version {
+        self.tx.version()
+    }
+
     /// The start of an over: the speech of one cut short dropped, the filters cleared (the encoder's own state, and
-    /// Input NR's knowledge of the room, carry on, as FreeDV's do), and the callsign its end will send.
+    /// Input NR's knowledge of the room, carry on, as FreeDV's do), and the callsign it sends (V1 at its end, V2
+    /// through it from its first frame).
     pub fn start(&mut self, call: &str) -> Result<(), rade::CallsignError> {
         self.tx.set_callsign(call)?;
         self.tx.discard();
@@ -170,7 +192,7 @@ impl RadeTx {
     }
 
     /// 20 ms of microphone (48 kHz, −1..1) in; each modem frame it completes appended to `out` as 48 kHz audio
-    /// (5760 samples, peaks at `PEAK`). `p`: the profile's mic gain and Input NR; `nr`: Input NR may run (the
+    /// (V1 5760 samples, V2 1920; peaks at `PEAK`). `p`: the profile's mic gain and Input NR; `nr`: Input NR may run (the
     /// microphone, not a test tone).
     pub fn push(&mut self, mic: &[f32], p: &TxParams, nr: bool, out: &mut Vec<f32>) -> FrontMeters {
         assert_eq!(mic.len(), BLOCK);
@@ -246,7 +268,7 @@ impl RadeTx {
     }
 
     /// The end of an over: the speech in hand completed with silence into a last modem frame, then the end-of-over
-    /// frame with the callsign, appended to `out` as 48 kHz audio.
+    /// frame (V1's with the callsign), appended to `out` as 48 kHz audio.
     pub fn finish(&mut self, out: &mut Vec<f32>) {
         self.iq.clear();
         self.tx.finish(&mut self.iq);
@@ -256,7 +278,8 @@ impl RadeTx {
     /// The modem frames in `iq` to 48 kHz audio (the real part of the analytic signal).
     fn modem(&mut self, out: &mut Vec<f32>) {
         out.reserve(self.iq.len() * 6);
-        self.up_sample(|z| out.push(z.re * PEAK));
+        let k = self.peak;
+        self.up_sample(|z| out.push(z.re * k));
     }
 
     /// The modem frames in `iq` at 48 kHz, complex.
@@ -275,12 +298,14 @@ impl RadeTx {
     }
 }
 
-/// The encoder on a thread of its own: a modem frame takes the encoder about 12 ms on a Raspberry Pi 4, too long to
-/// hold the transmitter's loop up for (the radio's FIFO ran dry, and the far end lost sync, when it did). The loop
-/// hands it each microphone block and takes the modem audio when it's ready, never waiting: the lead (`tx.rs`)
+/// The encoder on a thread of its own: a V1 modem frame takes the encoder about 12 ms on a Raspberry Pi 4, too long
+/// to hold the transmitter's loop up for (the radio's FIFO ran dry, and the far end lost sync, when it did). The
+/// loop hands it each microphone block and takes the modem audio when it's ready, never waiting: the lead (`tx.rs`)
 /// leaves each frame about 80 ms to be made in. Each over has its own number, so what an earlier one still had in
 /// hand is dropped.
 pub struct Worker {
+    /// Which RADE its encoder sends.
+    pub version: rade::Version,
     jobs: crossbeam_channel::Sender<Job>,
     done: crossbeam_channel::Receiver<(u32, Done)>,
     over: u32,
@@ -313,9 +338,9 @@ pub enum Done {
 }
 
 impl Worker {
-    /// None if there's no memory for the encoder.
-    pub fn new() -> Option<Worker> {
-        let mut r = RadeTx::new()?;
+    /// An encoder of `version`; None if there's no memory for it.
+    pub fn new(version: rade::Version) -> Option<Worker> {
+        let mut r = RadeTx::new(version)?;
         let (jobs, jrx) = crossbeam_channel::unbounded::<Job>();
         let (dtx, done) = crossbeam_channel::unbounded();
         std::thread::Builder::new()
@@ -349,7 +374,7 @@ impl Worker {
                 }
             })
             .ok()?;
-        Some(Worker { jobs, done, over: 0, in_flight: 0, front: None, finishing: false })
+        Some(Worker { version, jobs, done, over: 0, in_flight: 0, front: None, finishing: false })
     }
 
     /// A new over, its callsign.
@@ -384,7 +409,8 @@ impl Worker {
             }
             match &d {
                 Done::Audio(a, f, _) => {
-                    // (a frame back is six blocks' worth: the speech still in the encoder stays counted)
+                    // (a frame back is six blocks' worth in V1, two in V2: the speech still in the encoder stays
+                    // counted)
                     self.in_flight = self.in_flight.saturating_sub(a.len());
                     self.front = Some(*f);
                 }
@@ -450,7 +476,7 @@ mod tests {
     /// or a hair over (the filter), its energy between 600 and 2400 Hz.
     #[test]
     fn microphone_in_modem_out() {
-        let mut r = RadeTx::new().unwrap();
+        let mut r = RadeTx::new(rade::Version::V1).unwrap();
         r.start("M9PSY").unwrap();
         let p = TxParams::data(dsp::tx::TxMode::DigU);
         let mic = voice(BLOCK * 60);
@@ -482,7 +508,7 @@ mod tests {
     /// highest, as it does voice's: the average about −4.4 dBFS, a full signal (FreeDV's own sends about half scale).
     #[test]
     fn through_the_chain() {
-        let mut r = RadeTx::new().unwrap();
+        let mut r = RadeTx::new(rade::Version::V1).unwrap();
         r.start("M9PSY").unwrap();
         let p = TxParams::data(dsp::tx::TxMode::DigU);
         let mut audio = Vec::new();
@@ -523,10 +549,112 @@ mod tests {
         assert!(oob < -40.0, "outside {oob:.1} dB");
     }
 
+    /// The modem's complex envelope at 48 kHz, before the scale: its peak over ten seconds of speech.
+    fn envelope_peak(version: rade::Version) -> f32 {
+        let mut r = RadeTx::new(version).unwrap();
+        r.start("M9PSY").unwrap();
+        let p = TxParams::data(dsp::tx::TxMode::DigU);
+        let mut all = Vec::new();
+        let mut out = Vec::new();
+        for b in voice(BLOCK * 500).chunks(BLOCK) {
+            r.push(b, &p, false, &mut out);
+            all.extend_from_slice(&r.iq);
+        }
+        r.finish(&mut out);
+        all.extend_from_slice(&r.iq);
+        // (the same filter, from the start, over every frame made)
+        let mut u = RadeTx::new(version).unwrap();
+        u.iq = all;
+        let mut peak = 0f32;
+        u.up_sample(|z| peak = peak.max(z.norm()));
+        peak
+    }
+
+    /// Scaled, V2's modem audio peaks at 1 (within 3 %, never over). (V1's clipped envelope, between its 8 kHz
+    /// samples, overshoots by more here and there: its scale takes off the usual ~1.2, the ALC the rest.)
+    #[test]
+    fn v2_peaks_at_one() {
+        let v1 = envelope_peak(rade::Version::V1);
+        let e = envelope_peak(rade::Version::V2);
+        eprintln!("envelope peak: V1 {v1:.3} unscaled, {:.3} scaled; V2 {e:.3}, {:.3}", v1 * PEAK, e * PEAK_V2);
+        assert!(e * PEAK_V2 <= 1.0 && e * PEAK_V2 > 0.97, "{e}");
+    }
+
+    /// V2: 40 ms of microphone makes one modem frame, 1920 samples at 48 kHz: every second block; the end of the
+    /// over the speech in hand completed, then V2's end-of-over frame (960 at 8 kHz). Callsigns up to 32 characters.
+    #[test]
+    fn v2_microphone_in_modem_out() {
+        let mut r = RadeTx::new(rade::Version::V2).unwrap();
+        assert_eq!(r.version(), rade::Version::V2);
+        assert!(r.start(&"A".repeat(33)).is_err());
+        r.start("m9psy/portable").unwrap();
+        assert_eq!(r.call(), Some("M9PSY/PORTABLE"));
+        let p = TxParams::data(dsp::tx::TxMode::DigU);
+        let mic = voice(BLOCK * 60);
+        let mut out = Vec::new();
+        let mut made = vec![];
+        for b in mic.chunks(BLOCK) {
+            let before = out.len();
+            r.push(b, &p, false, &mut out);
+            made.push(out.len() - before);
+        }
+        assert_eq!(made.iter().filter(|&&n| n > 0).count(), 30);
+        assert!(made.iter().all(|&n| n == 0 || n == 1_920), "{made:?}");
+        r.push(&mic[..BLOCK], &p, false, &mut out);
+        let before = out.len();
+        r.finish(&mut out);
+        assert_eq!(out.len() - before, 1_920 + 960 * 6);
+    }
+
+    /// V2 through the chain as V1 above: no clipper before it, so its peaks are the modem's own (3.5 dB PAPR out of
+    /// the chain), at the chain's −1.5 dBFS for a varying envelope, and the ALC doesn't touch them; the average
+    /// about −5.1 dBFS, 0.7 dB under V1's (whose peaks the ALC takes about a dB off); outside the passband 40 dB down.
+    #[test]
+    fn v2_through_the_chain() {
+        let mut r = RadeTx::new(rade::Version::V2).unwrap();
+        r.start("M9PSY").unwrap();
+        let p = TxParams::data(dsp::tx::TxMode::DigU);
+        let mut audio = Vec::new();
+        for b in voice(BLOCK * 500).chunks(BLOCK) {
+            r.push(b, &p, false, &mut audio);
+        }
+        let mut cp = chain_params(dsp::tx::TxMode::DigU);
+        cp.mic_gain_db = 0.0;
+        let mut chain = dsp::tx::TxChain::new(cp);
+        chain.start();
+        let (mut z, mut alc) = (Vec::new(), 0f32);
+        for b in audio.chunks_exact(BLOCK) {
+            let x: Vec<f32> = b.iter().map(|v| v * 0.5).collect();
+            let m = chain.process(&x, &mut z);
+            alc = alc.min(m.alc_db);
+        }
+        let z = &z[48_000..];
+        let peak = z.iter().map(|v| v.norm()).fold(0f32, f32::max);
+        let rms = (z.iter().map(|v| v.norm_sqr() as f64).sum::<f64>() / z.len() as f64).sqrt() as f32;
+        let db = |v: f32| 20.0 * v.log10();
+        let (mut inside, mut outside) = (0f64, 0f64);
+        for f in (-3_000..6_000).step_by(50) {
+            let (mut re, mut im) = (0f64, 0f64);
+            for (i, v) in z[..24_000].iter().enumerate() {
+                let w = -2.0 * std::f64::consts::PI * f as f64 / 48_000.0 * i as f64;
+                re += v.re as f64 * w.cos() - v.im as f64 * w.sin();
+                im += v.re as f64 * w.sin() + v.im as f64 * w.cos();
+            }
+            let e = re * re + im * im;
+            if (500..=2_500).contains(&f) { inside += e } else { outside += e }
+        }
+        let oob = 10.0 * (outside / inside).log10();
+        eprintln!("V2 chain out: peak {:.2} dBFS, rms {:.2} dBFS, PAPR {:.2} dB, ALC {:.2} dB, outside {:.1} dB", db(peak), db(rms), db(peak / rms), alc, oob);
+        assert!(db(peak) > -1.8 && db(peak) <= -0.1, "peak {:.2} dBFS", db(peak));
+        assert!(alc > -1.0, "ALC {alc:.2} dB");
+        assert!(db(rms) > -6.0, "rms {:.2} dBFS", db(rms));
+        assert!(oob < -40.0, "outside {oob:.1} dB");
+    }
+
     /// The callsign is checked as the over starts, and the mic gain and Input NR are the profile's.
     #[test]
     fn the_callsign_and_the_front() {
-        let mut r = RadeTx::new().unwrap();
+        let mut r = RadeTx::new(rade::Version::V1).unwrap();
         assert!(r.start("").is_err() && r.start("M9PSY/PORTABLE").is_err() && r.start("M9 PSY").is_err());
         r.start("m9psy").unwrap();
         assert_eq!(r.call(), Some("M9PSY"));
@@ -575,7 +703,7 @@ mod tests {
     #[test]
     fn on_the_air_for_the_decoder() {
         let Ok(path) = std::env::var("HL2_RADE_OUT") else { return };
-        let mut r = RadeTx::new().unwrap();
+        let mut r = RadeTx::new(rade::Version::V1).unwrap();
         r.start("M9PSY").unwrap();
         let mut p = TxParams::data(dsp::tx::TxMode::DigU);
         // (`HL2_RADE_IN=file`: the microphone from a file, 48 kHz f32, in place of the made-up voice;
@@ -643,7 +771,7 @@ mod tests {
         if std::env::var("HL2_BENCH").is_err() {
             return;
         }
-        let mut r = RadeTx::new().unwrap();
+        let mut r = RadeTx::new(rade::Version::V1).unwrap();
         r.start("M9PSY").unwrap();
         let p = TxParams::data(dsp::tx::TxMode::DigU);
         let mic = voice(BLOCK * 500);

@@ -409,6 +409,7 @@ fn freedv_stations(s: &crate::report::freedv::Snapshot) -> pb::FreedvStations {
                 connect_time: x.connect_time.clone(),
                 last_update: x.last_update.clone(),
                 freq_hz: x.freq_hz,
+                sideband: x.sideband.clone(),
                 mode: x.mode.clone(),
                 transmitting: x.transmitting,
                 last_tx: x.last_tx.clone(),
@@ -1454,13 +1455,20 @@ async fn run(
                         }
                         // (only a signed-in page says the station is on air)
                         let message: String = f.message.chars().filter(|c| !c.is_control()).take(100).collect();
-                        let report = crate::report::freedv::Report { shown: full && f.shown && f.freq_hz > 0, freq_hz: f.freq_hz, transmitting: f.transmitting, message };
+                        let report = crate::report::freedv::Report {
+                            shown: full && f.shown && f.freq_hz > 0,
+                            freq_hz: f.freq_hz,
+                            transmitting: f.transmitting,
+                            message,
+                            mode: crate::report::freedv::mode(&f.mode),
+                            sideband: crate::report::freedv::sideband(&f.sideband),
+                        };
                         freedv.as_ref().unwrap().set(ident, report);
                     }
                     Some(C::FreedvHeard(h)) => {
                         let call = h.callsign.trim().to_ascii_uppercase();
                         if full && h.snr.is_finite() && (call.is_empty() || crate::report::freedv::valid_call(&call)) && let Some(p) = freedv.as_ref() {
-                            p.heard(&call, h.snr);
+                            p.heard(&call, h.snr, &h.mode);
                         }
                     }
                     Some(C::TciSet(_)) if !full => {

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# The RADE V1 receiver for the page: rade.mjs and rade.wasm, beside this script, from hl2rade_rx.c and the pinned
-# rade_c (the commit in server/crates/rade/vendor/PINS, the transmitter's), with the Opus and freedv-backend files the
-# transmitter vendors (server/crates/rade/vendor/). They're kept in the repository: a build of the page needs no
-# Emscripten. Run again only to change them, then put their SHA-256 sums (printed) in scripts/fetch-ft.mjs.
+# The RADE receivers for the page, beside this script: V1's rade.mjs and rade.wasm from hl2rade_rx.c, V2's rade2.mjs
+# and rade2.wasm from hl2rade_rx_v2.c (the same functions), each from the pinned rade_c (the commit in
+# server/crates/rade/vendor/PINS, the transmitter's), with the Opus and freedv-backend files the transmitter vendors
+# (server/crates/rade/vendor/: V1's callsign coding in freedv/, V2's in freedv_v2/). They're kept in the repository: a
+# build of the page needs no Emscripten. Run again only to change them, then put their SHA-256 sums (printed) in
+# scripts/fetch-ft.mjs.
 #
 #   web/rade/build.sh            needs git and Emscripten (made with 7.0.2)
 #   web/rade/build.sh vectors    and the test vectors in testdata/ (needs cmake, curl and a C++ compiler too): the
-#                                pinned library built by its own CMake build, decoding as FreeDV does (reference.cpp)
+#                                pinned library built by its own CMake build, decoding as FreeDV does (reference.cpp,
+#                                reference_v2.cpp)
 #     RADE_C_TREE                a checkout of rade_c to use, at that commit, rather than fetch it
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -40,6 +43,7 @@ cp "$TMP"/rade_c/src/*.c "$TMP"/rade_c/src/*.h "$R"/
 rm -f "$R"/kiss_fft* "$R"/_kiss_fft_guts.h
 O="$VENDOR/opus"
 F="$VENDOR/freedv/src/pipeline"
+F2="$VENDOR/freedv_v2/src/pipeline"
 
 # The same Opus files as the transmitter (the speech front end holds both halves), the receiver's rade_c files and
 # the callsign coding, all of it.
@@ -47,6 +51,9 @@ OPUS_C="dnn/lpcnet_enc.c dnn/lpcnet_tables.c dnn/nnet.c dnn/nnet_default.c dnn/f
   dnn/pitchdnn_data.c dnn/fargan.c dnn/fargan_data.c dnn/burg.c dnn/parse_lpcnet_weights.c celt/celt_lpc.c
   celt/pitch.c celt/kiss_fft.c celt/mathops.c celt/entcode.c"
 RADE_C="rade_rx.c rade_dec.c rade_dec_data.c rade_acq.c rade_ofdm.c rade_dsp.c rade_bpf.c"
+# V2's receiver: its decoder (its weights compiled in, 39 MB of source), its sync network, its OFDM; the DSP and the
+# band-pass filter V1's (rade_dsp.o, rade_bpf.o, built above).
+RADE_C_V2="rade_rx_v2.c rade_dec_v2.c rade_dec_v2_data.c rade_sync.c rade_sync_data.c rade_v2_ofdm.c"
 # (paths in the module, as Opus's assertions name their files, relative: none of this machine's in it, and the
 # same module from every build)
 TOP="$(cd "$HERE/../.." && pwd)"
@@ -55,14 +62,18 @@ FLAGS="$MAPS -O3 -msimd128 -w -DHAVE_CONFIG_H -DIS_BUILDING_RADE_API=1 -I$HERE -
 mkdir -p "$TMP/o"
 objs=""
 for f in $OPUS_C; do emcc $FLAGS -c "$O/$f" -o "$TMP/o/$(basename "$f" .c).o"; objs="$objs $TMP/o/$(basename "$f" .c).o"; done
+# (what both modules link: Opus's parts, the bandwidth extension and the speech decoder, below)
+common="$objs"
 for f in $RADE_C; do emcc $FLAGS -c "$R/$f" -o "$TMP/o/$(basename "$f" .c).o"; objs="$objs $TMP/o/$(basename "$f" .c).o"; done
 # The bandwidth extension, as FreeDV's Opus has it (configured with OSCE): BBWENet alone, LACE and NoLACE (the SILK
 # decoder's enhancers) left out. rade_speech.c and the glue are built with it.
 OSCE="-DENABLE_OSCE -DENABLE_OSCE_BWE -DDISABLE_LACE -DDISABLE_NOLACE -I$OT/silk -I$OT/silk/float"
 for f in dnn/osce.c dnn/osce_features.c dnn/nndsp.c dnn/bbwenet_data.c; do
   emcc $FLAGS $OSCE -c "$OT/$f" -o "$TMP/o/$(basename "$f" .c).o"; objs="$objs $TMP/o/$(basename "$f" .c).o"
+  common="$common $TMP/o/$(basename "$f" .c).o"
 done
 emcc $FLAGS $OSCE -c "$R/rade_speech.c" -o "$TMP/o/rade_speech.o"; objs="$objs $TMP/o/rade_speech.o"
+common="$common $TMP/o/rade_speech.o"
 emcc $FLAGS $OSCE -I"$F" -c hl2rade_rx.c -o "$TMP/o/hl2rade_rx.o"
 for f in rade_text ldpc_encode ldpc_decode; do
   em++ $FLAGS -std=c++17 -fno-exceptions -fno-rtti -I"$F" -I"$CRATE/c/compat" -c "$F/$f.cpp" -o "$TMP/o/$f.o"
@@ -76,10 +87,23 @@ em++ -O3 -msimd128 $objs "$TMP/o/hl2rade_rx.o" -o "$TMP/rade.mjs" \
   -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createRade -sENVIRONMENT=web,worker,node \
   -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB -sFILESYSTEM=0 \
   -sEXPORTED_FUNCTIONS="$EXPORTS,_hl2rade_rx_set_bwe,_hl2rade_rx_out_rate" -sEXPORTED_RUNTIME_METHODS=HEAPF32,UTF8ToString
-cp "$TMP/rade.mjs" "$TMP/rade.wasm" .
-chmod 644 rade.mjs rade.wasm
-ls -l rade.mjs rade.wasm
-shasum -a 256 rade.mjs rade.wasm
+
+# V2's module: the same functions (hl2rade_rx_v2.c), and its mistune and clock offset.
+mkdir -p "$TMP/o2"
+objs2="$common $TMP/o/rade_dsp.o $TMP/o/rade_bpf.o"
+for f in $RADE_C_V2; do emcc $FLAGS -c "$R/$f" -o "$TMP/o2/$(basename "$f" .c).o"; objs2="$objs2 $TMP/o2/$(basename "$f" .c).o"; done
+emcc $FLAGS $OSCE -I"$F2" -c hl2rade_rx_v2.c -o "$TMP/o2/hl2rade_rx_v2.o"
+em++ $FLAGS -std=c++17 -fno-exceptions -fno-rtti -I"$F2" -I"$CRATE/c/compat" -c "$F2/rade_text.cpp" -o "$TMP/o2/rade_text.o"
+em++ -O3 -msimd128 $objs2 "$TMP/o2/rade_text.o" "$TMP/o2/hl2rade_rx_v2.o" -o "$TMP/rade2.mjs" \
+  -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createRade -sENVIRONMENT=web,worker,node \
+  -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB -sFILESYSTEM=0 \
+  -sEXPORTED_FUNCTIONS="$EXPORTS,_hl2rade_rx_set_bwe,_hl2rade_rx_out_rate,_hl2rade_rx_mistune,_hl2rade_rx_clock_ppm" \
+  -sEXPORTED_RUNTIME_METHODS=HEAPF32,UTF8ToString
+
+cp "$TMP/rade.mjs" "$TMP/rade.wasm" "$TMP/rade2.mjs" "$TMP/rade2.wasm" .
+chmod 644 rade.mjs rade.wasm rade2.mjs rade2.wasm
+ls -l rade.mjs rade.wasm rade2.mjs rade2.wasm
+shasum -a 256 rade.mjs rade.wasm rade2.mjs rade2.wasm
 
 [ "${1:-}" = vectors ] || exit 0
 
@@ -94,4 +118,8 @@ c++ -O2 -std=c++17 -w -I"$TMP/rade_c/src" -I"$F" -I"$CRATE/c/compat" reference.c
   "$F/ldpc_decode.cpp" $LIBS -lm -o "$TMP/reference"
 mkdir -p testdata
 "$TMP/reference" "$CRATE/tests/data/modem.f32" testdata
+# V2's: the same library, FreeDV's V2 callsign coding, an over it makes itself from the server's golden speech.
+c++ -O2 -std=c++17 -w -I"$TMP/rade_c/src" -I"$F2" -I"$CRATE/c/compat" reference_v2.cpp "$F2/rade_text.cpp" $LIBS -lm \
+  -o "$TMP/reference_v2"
+"$TMP/reference_v2" "$CRATE/tests/data/speech.s16" testdata
 ls -l testdata

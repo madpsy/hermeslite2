@@ -45,6 +45,8 @@ pub use dsp::eq::{EqBand, EqKind};
 pub use bands::FilterBoard;
 pub use nr::NrModel;
 pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
+/// Which RADE a transmitter sends (the `rade` crate's).
+pub use rade::Version as RadeVersion;
 pub use dsp::tx::{TxMeters, TxMode, TxParams};
 pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
 pub use adaptive::AdaptiveSpec;

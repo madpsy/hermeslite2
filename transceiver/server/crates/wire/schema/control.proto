@@ -1514,6 +1514,15 @@ message TxSettings {
   optional string transverter = 16;      // the transverter in use (its name; "": none): its pins, drive and PA
   optional bool rade = 17;               // RADE (FreeDV's digital voice): the mic through its encoder; mode DIGU or
                                          // DIGL (the sideband), the audio settings' mic gain and Input NR its own
+  optional RadeVersion rade_version = 18; // which RADE it sends (they don't receive each other); unset at first: V1
+}
+
+// FreeDV's RADE versions. V1: 30 carriers, 120 ms frames, the callsign in the end-of-over frame; V2: 14 carriers,
+// 40 ms frames, the callsign streamed through the over.
+enum RadeVersion {
+  RADE_VERSION_UNSPECIFIED = 0;          // V1
+  RADE_V1 = 1;
+  RADE_V2 = 2;
 }
 
 message CwSettings {
@@ -2282,12 +2291,15 @@ message FreedvState {
   uint64 freq_hz = 3;      // that receiver's dial (RF, a transverter's included)
   bool transmitting = 4;
   string message = 5;      // what the list shows beside the station (FreeDV's message)
+  string mode = 6;         // the station's RADE: RADEV1 or RADEV2 (anything else, "" included: RADEV1)
+  string sideband = 7;     // the side that receiver is on: USB or LSB ("": not known), as FreeDV 3 reports it
 }
 
 // A station the page's RADE decoder heard: the callsign from an end of over, or "" while in sync with none read.
 message FreedvHeard {
   string callsign = 1;
   float snr = 2;           // dB, in 3 kHz
+  string mode = 3;         // the decoder that heard it: RADEV1 or RADEV2 (anything else, "" included: RADEV1)
 }
 
 message FreedvStation {
@@ -2306,6 +2318,7 @@ message FreedvStation {
   string rx_callsign = 13; // the last station it heard
   float rx_snr = 14;       // NaN: not said
   string rx_mode = 15;
+  string sideband = 16;    // the side it says it's on (FreeDV 3: USB, LSB; "": not said)
 }
 
 message FreedvStations {

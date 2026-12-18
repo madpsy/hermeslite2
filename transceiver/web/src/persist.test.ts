@@ -857,6 +857,7 @@ describe('every setting is remembered', () => {
     'Rade.tsx:place': 'prefs:radePlace',
     'Rade.tsx:bands': 'prefs:radeBands',
     'Rade.tsx:modes': 'prefs:radeModes',
+    'Rade.tsx:pulsing': 'runtime: the V1/V2 choice pulsing for a moment after going to a station changed it',
     'Rade.tsx:search': 'runtime: a search typed, for now',
     'VoiceKeyer.tsx:recording': 'runtime: a recording being made',
   };
