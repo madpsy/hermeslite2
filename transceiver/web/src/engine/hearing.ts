@@ -307,9 +307,9 @@ function close(): void {
 // ---------------------------------------------------------------------------------------------------------------
 // What the map shows.
 
-export type Modes = 'ft' | 'jtty' | 'any';
+export type Modes = 'ft' | 'jtty' | 'rtty' | 'any';
 const FT = new Set(['FT8', 'FT4']);
-export const modeIn = (mode: string, modes: Modes) => modes === 'any' || (modes === 'jtty' ? mode === 'JTTY' : FT.has(mode));
+export const modeIn = (mode: string, modes: Modes) => modes === 'any' || (modes === 'jtty' ? mode === 'JTTY' : modes === 'rtty' ? mode === 'RTTY' : FT.has(mode));
 
 /** A receiver hearing me, over the spots chosen. */
 export interface Hearer {

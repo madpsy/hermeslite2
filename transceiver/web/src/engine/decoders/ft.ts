@@ -27,6 +27,8 @@ export interface FtDecode {
   ap: number;
   /** A JTTY message in FT's shape (engine/jttyqsos.ts): `message` its structure, `shown` its own text. */
   jtty?: true;
+  /** An RTTY over in FT's shape (engine/rttyqsos.ts), the same way. */
+  rtty?: true;
   shown?: string;
 }
 

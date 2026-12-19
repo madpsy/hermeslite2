@@ -10,7 +10,7 @@ import type { JttyMsg } from './decoders/jtty';
 import { GRID, isStandardCall, simplified } from './jtty';
 
 /** The words of a message that are finished: all, once it's complete; else all but a last one still coming. */
-function finishedWords(text: string, complete: boolean): string[] {
+export function finishedWords(text: string, complete: boolean): string[] {
   const t = simplified(text);
   const f = t.split(' ').filter(Boolean);
   return complete || /\s$/.test(text) ? f : f.slice(0, -1);

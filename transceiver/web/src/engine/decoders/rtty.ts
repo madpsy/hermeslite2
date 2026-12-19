@@ -21,6 +21,9 @@ export interface RttyLine {
   sure: string;
   /** Read: the reading it came from (a retune starts another). */
   gen?: number;
+  /** Read: the signal to noise (dB) and the higher tone (Hz in the audio) as its text last came. */
+  snr?: number;
+  hz?: number;
   /** Sent by us: how many characters have gone out (the rest queued); stopped: cut short. */
   tx?: { sent: number; stopped?: boolean; done?: boolean };
 }
@@ -158,7 +161,7 @@ export class RttyInstance {
       text = text.slice(cut);
       sure = sure.slice(cut);
     }
-    lines[i] = { ...l, text, sure };
+    lines[i] = { ...l, text, sure, snr: this.st.rx.snrDb, hz: this.st.rx.hiHz };
     this.put({ lines });
   }
 

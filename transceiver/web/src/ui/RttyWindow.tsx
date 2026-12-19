@@ -29,6 +29,7 @@ import { FtWfLines, PLAIN, floorBandOf } from '../engine/ftwf';
 import { palette } from '../engine/palette';
 import { useWaterfall } from './wfcanvas';
 import { passband } from './cwpass';
+import { openQsos } from './FtQsos';
 import { Toggle } from './controls';
 
 const NONE: RttyState = { status: 'loading', lines: [], rx: { state: 0, hiHz: 0, snrDb: 0, reverse: false, quality: 0, afcHz: 0 }, tx: 'idle' };
@@ -116,6 +117,9 @@ export function RttyWindow({ rx }: { rx: number }) {
           {L}
         </span>
         <RxTuning rx={rx} />
+        <button className="btn" title="The QSOs heard going on (a table or a map), the stations heard and who hears me (on a map): their own window, as FT8's" onClick={() => openQsos(rx)}>
+          QSOs &amp; map
+        </button>
         <label className="dec-check" title="The receiver's audio uncompressed (PCM, 12 kHz, ~190 kb/s) while it decodes: Opus loses weak signals">
           <input type="checkbox" checked={spec.lossless} onChange={(e) => decwin.update(rx, (s) => ({ ...s, lossless: e.target.checked }))} />
           Lossless

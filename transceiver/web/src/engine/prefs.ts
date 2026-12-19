@@ -162,7 +162,7 @@ export const PREFS = {
   /** The Heard map's board shown. */
   heardBoard: p('hl2trx.heardBoard', true, bool, false),
   /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */
-  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'jtty' | 'any', oneOf('ft', 'jtty', 'any'), 'any'),
+  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'jtty' | 'rtty' | 'any', oneOf('ft', 'jtty', 'rtty', 'any'), 'any'),
   /** The Worked map: only the stations calling CQ. */
   ftWorkedCq: p('hl2trx.ftWorkedCq', false, bool, true),
   /** The Worked and Hearing maps: their markers animated (rings pulsing, needed squares blinking, paths marching), or still. */
