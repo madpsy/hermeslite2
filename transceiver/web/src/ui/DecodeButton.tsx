@@ -112,7 +112,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
             </button>
             {D.JTTY_DIALS.map((hz) => (
               <button key={hz} className="btn dec-band" role="menuitem" title={`JTTY on ${(hz / 1e6).toFixed(3)} MHz, USB`} onClick={() => go('jtty', hz)}>
-                {hz >= 50e6 ? (hz >= 144e6 ? '2' : '6') : D.bandOf(hz).replace(' m', '')}
+                {D.jttyDialName(hz)}
               </button>
             ))}
           </div>

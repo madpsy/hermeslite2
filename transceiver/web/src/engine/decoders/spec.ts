@@ -118,8 +118,16 @@ export const JTTY_HZ: [number, number] = [200, 2900];
 /** WSJT-X's tolerance steps (JTTY_FTol). */
 export const JTTY_FTOLS = [2, 5, 10, 20, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
 /** WSJT-X's JTTY dials, Hz (USB): models/FrequencyList.cpp's Modes::JTTY, every region (none on 60 m); the HL2's
- * range (to 6 m; 2 m through a transverter). */
-export const JTTY_DIALS = [1.839e6, 3.572e6, 7.078e6, 10.14e6, 14.09e6, 18.104e6, 21.09e6, 24.92e6, 28.09e6, 50.16e6, 144.16e6];
+ * range (to 6 m; 2 m through a transverter). And 7.090 on 40 m, beside WSJT-X's 7.078: where JTTY is skimmed and
+ * called on 40 m now, as on 20, 15 and 10 m (.090). */
+export const JTTY_DIALS = [1.839e6, 3.572e6, 7.078e6, 7.09e6, 10.14e6, 14.09e6, 18.104e6, 21.09e6, 24.92e6, 28.09e6, 50.16e6, 144.16e6];
+
+/** A JTTY dial's name in the Decode menu: its band ("40", "6", "2"), or its MHz ("7.090") for a band's second. */
+export function jttyDialName(hz: number): string {
+  const band = (h: number) => (h >= 50e6 ? (h >= 144e6 ? '2' : '6') : bandOf(h).replace(' m', ''));
+  const first = JTTY_DIALS.find((h) => band(h) === band(hz));
+  return first === undefined || first === hz ? band(hz) : (hz / 1e6).toFixed(3);
+}
 
 export const RTTY_DEFAULT: RttyOpts = { baud: 45.45, shift: 170, markHz: 1585, polarity: 'auto', usos: true, afc: true };
 

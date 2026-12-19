@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clean, codecFor, ftSpec, label, onDial, RTTY_DEFAULT, SSTV_DEFAULT, specFor } from './spec';
+import * as D from './spec';
 
 describe('decoder specs', () => {
   it('are cleaned as they are loaded', () => {
@@ -40,5 +41,13 @@ describe('decoder specs', () => {
   it('know the usual dials', () => {
     expect(onDial('ft8', 14.0742e6)).toBe(14.074e6);
     expect(onDial('ft4', 14.074e6)).toBeNull();
+  });
+});
+
+describe('JTTY dials', () => {
+  it("are WSJT-X's and 7.090 on 40 m beside its 7.078, in order; the menu names the second by its MHz", () => {
+    expect(D.JTTY_DIALS.filter((hz) => D.bandOf(hz) === '40 m')).toEqual([7.078e6, 7.09e6]);
+    expect([...D.JTTY_DIALS].sort((a, b) => a - b)).toEqual(D.JTTY_DIALS);
+    expect(D.JTTY_DIALS.map(D.jttyDialName)).toEqual(['160', '80', '40', '7.090', '30', '20', '17', '15', '12', '10', '6', '2']);
   });
 });
