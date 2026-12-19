@@ -91,6 +91,8 @@ import * as fdvctl from './fdvctl';
 import * as radeside from '../engine/rade/sideband';
 import * as radesql from '../engine/rade/sql';
 import * as sttwin from './sttwin';
+import * as divctl from './divctl';
+import { DivHost } from './Diversity';
 import { TranscribeWindow } from './TranscribeWindow';
 import { TranscriptsDialog } from './Transcripts';
 import type { SttSpec } from '../engine/transcribe/spec';
@@ -776,6 +778,8 @@ export function App() {
       // (after the receivers: the station kept for the radio keeps its decoders, to come back with them)
       for (const id of Object.keys(st.decoders).map(Number)) if (!stays(id)) decwin.gone(id);
       for (const id of Object.keys(st.transcribe).map(Number)) if (!stays(id)) sttwin.gone(id);
+      // (diversity is the radio's: every receiver's state and window goes with it)
+      divctl.reset();
       // (the server's views went with the radio: the UberSDR receiver's, again)
       syncSources();
     };
@@ -1301,6 +1305,7 @@ export function App() {
             audio.remove(msg.value.receiverId);
             decwin.gone(msg.value.receiverId);
             sttwin.gone(msg.value.receiverId);
+            divctl.gone(msg.value.receiverId);
             const ids = Object.keys(receivers).map(Number);
             // (a pane drawing it: its source forgotten, so a receiver given its id later doesn't take the pane)
             let layout = st.layout;
@@ -1356,7 +1361,7 @@ export function App() {
           }
           case 'radioList': {
             const radios = msg.value.radios;
-            set({ radios, scanning: msg.value.scanning });
+            set({ radios, scanning: msg.value.scanning, divPairs: msg.value.divPairs });
             // Once per connection: take back the radio this browser used last, if it is free.
             if (autoTake && useStore.getState().bound === null) {
               autoTake = false;
@@ -1462,6 +1467,9 @@ export function App() {
             for (const rt of paneRts.values()) syncMarks(rt.pan);
             break;
           }
+          case 'diversityState':
+            divctl.onState(msg.value);
+            break;
           case 'cwDecoded': {
             const { receiverId, text, wpm } = msg.value;
             const cur = useStore.getState().cwText;
@@ -1493,6 +1501,7 @@ export function App() {
             // (what the skimmer asked for and can't have: said in its panel; an UberSDR request's: where it was asked)
             if (skimmer().onError(m.reqId, msg.value.message)) break;
             if (uberctl.reply(m.reqId, msg)) break;
+            if (divctl.onError(m.reqId, msg.value.message)) break;
             set({ error: msg.value.message });
             if (useStore.getState().bound !== null || Object.values(useStore.getState().receivers).some((x) => x.ubersdr)) notify(msg.value.message);
             break;
@@ -2039,6 +2048,7 @@ export function App() {
       <InWindow id={SKIM_WIN} title="Skimmer map · hl2trx">
         <SkimMapWindow />
       </InWindow>
+      <DivHost />
       <QrzNeed />
     </div>
   );

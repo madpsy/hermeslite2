@@ -305,7 +305,7 @@ describe('every window goes through here, and what may be in one goes by its own
   });
 
   it('what the panels draw uses their window’s frames, pixels and sizes (ui/winof.ts), not the main one’s', () => {
-    const PANELS = ['EqEditor', 'PureSignal', 'TxCharts', 'TxChain', 'TxPassband', 'Vox', 'Transmit', 'Cfc', 'VoiceKeyer', 'Receiver', 'Mixer', 'CwMemories', 'Gain', 'MeterPanel', 'AnalogMeters', 'RxAudio', 'RxFilter', 'TxMeters', 'TxLog', 'Offset', 'FilterGraph', 'controls'];
+    const PANELS = ['EqEditor', 'PureSignal', 'TxCharts', 'TxChain', 'TxPassband', 'Vox', 'Transmit', 'Cfc', 'VoiceKeyer', 'Receiver', 'Mixer', 'CwMemories', 'Gain', 'MeterPanel', 'AnalogMeters', 'RxAudio', 'RxFilter', 'TxMeters', 'TxLog', 'Offset', 'FilterGraph', 'controls', 'DivView'];
     for (const p of PANELS) {
       const s = Object.entries(FILES).find(([f]) => f.endsWith(`/ui/${p}.tsx`))?.[1];
       expect(s, `ui/${p}.tsx: gone? take it out of this list`).toBeDefined();

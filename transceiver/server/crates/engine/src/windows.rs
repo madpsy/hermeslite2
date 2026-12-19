@@ -572,7 +572,8 @@ impl Windows {
         let narrow = views.narrow_on(i as u8);
         let skims = skim.on(i as u8);
         if has_rx || narrow || skims {
-            let center = self.w[i].center;
+            // (where the DDC really turns: its word's frequency, so channels from two radios' windows agree)
+            let center = hl2::proto::tuned_hz(self.w[i].center, self.ppm);
             // (the same 20 ms blocks at any rate)
             let (n, l) = (RX_N / self.w[i].r2 as usize, RX_L / self.w[i].r2 as usize);
             let w = &mut self.w[i];
@@ -844,6 +845,7 @@ mod tests {
                         ctcss_hz: 0.0,
                         cw_decode: false,
                         adaptive: None,
+                        diversity: None,
                     };
                     rxs.set(id, s, AudioSink::new(notify.clone()));
                     w.place(&mut views, &mut rxs, &mut Default::default(), 0);

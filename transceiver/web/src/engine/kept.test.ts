@@ -1,8 +1,9 @@
 import { at, filled, leaves } from '../test/fill';
 import { create } from '@bufbuild/protobuf';
 import { describe, expect, it } from 'vitest';
-import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
+import { DivAuto, DivRef, DivSource, Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as S from './kept';
+import * as D from './diversity';
 
 const mem = () => {
   const m = new Map<string, string>();
@@ -63,6 +64,34 @@ describe('every receiver setting is remembered', () => {
       checked++;
     }
     expect(checked).toBeGreaterThan(30);
+  });
+});
+
+describe('a receiver’s diversity settings are remembered', () => {
+  it('kept with the receiver and restored with it, each setting as it was (explicit zeros too)', () => {
+    const s = mem();
+    const diversity = D.divParams(undefined, {
+      on: true,
+      source: DivSource.DIV_SELECT,
+      auto: DivAuto.DIV_OFF,
+      manual: true,
+      manualGainDb: -4.5,
+      manualPhaseDeg: 135,
+      averagingS: 0.75, // (float32 on the wire: exact values here)
+      reference: DivRef.B,
+      targetOn: true,
+      targetLowHz: 300,
+      targetHighHz: 900,
+      selectMarginDb: 5,
+      selectHoldS: 1.5,
+      selectDwellS: 0,
+    });
+    S.save(s, 'r', S.snapshot({ ...none, receivers: { 1: rx(7_074_000, Mode.USB, { diversity }) }, selectedRx: 1 }, 1));
+    const back = S.paramsOf(S.load(s, 'r')!.receivers[0]!)!;
+    expect(D.settingsOf(back.diversity)).toEqual(diversity);
+    // (a receiver without them: off, the defaults)
+    S.save(s, 'q', S.snapshot({ ...none, receivers: { 1: rx(7_074_000, Mode.USB) }, selectedRx: 1 }, 1));
+    expect(D.settingsOf(S.paramsOf(S.load(s, 'q')!.receivers[0]!)!.diversity)).toEqual(D.DEFAULTS);
   });
 });
 

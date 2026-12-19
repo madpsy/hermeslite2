@@ -21,7 +21,7 @@ pub mod transcripts;
 pub mod upload;
 pub mod visits;
 
-pub use config::{Config, RadioConfig, legacy_path};
+pub use config::{Config, DivPairing, RadioConfig, div_wiring_ok, legacy_path};
 pub use db::{Db, now_ms};
 
 use engine::Engine;
@@ -100,6 +100,8 @@ pub struct RadioEntry {
     pub marked_receive_only: bool,
     pub availability: Availability,
     pub holder: Option<Holder>,
+    /// Held as the diversity partner of this radio (by the same holder).
+    pub partner_of: Option<u32>,
     pub last_seen: Option<SystemTime>,
     pub saved: bool,
     /// The configured clock reference: CL1's input and CL2's output.
@@ -248,12 +250,34 @@ struct Lease<E = Engine> {
     clients: BTreeSet<u64>,
     grace_until: Option<Instant>,
     engine: Arc<E>,
+    /// Held as the diversity partner of the user's radio with this id: receive only, no clients of its own (pages
+    /// attach to the radio it partners), and released with that radio.
+    partner_of: Option<u32>,
 }
 
 impl<E> Lease<E> {
     /// `user`'s hold on a radio just started, with its first client.
     fn new(user: &str, client: u64, engine: Arc<E>) -> Lease<E> {
-        Lease { user: user.to_string(), since: SystemTime::now(), clients: [client].into(), grace_until: None, engine }
+        Lease {
+            user: user.to_string(),
+            since: SystemTime::now(),
+            clients: [client].into(),
+            grace_until: None,
+            engine,
+            partner_of: None,
+        }
+    }
+
+    /// `user`'s hold on a radio as the diversity partner of radio `of`.
+    fn partner(user: &str, of: u32, engine: Arc<E>) -> Lease<E> {
+        Lease {
+            user: user.to_string(),
+            since: SystemTime::now(),
+            clients: BTreeSet::new(),
+            grace_until: None,
+            engine,
+            partner_of: Some(of),
+        }
     }
 }
 
@@ -347,6 +371,7 @@ impl<E> Record<E> {
                 since: l.since,
                 clients: l.clients.len(),
             }),
+            partner_of: self.lease.as_ref().and_then(|l| l.partner_of),
             last_seen: self.last_seen,
             saved: self.saved,
             clock_in: Default::default(),
@@ -369,6 +394,64 @@ impl<E> Record<E> {
             removed: self.removed,
         }
     }
+}
+
+/// The radio `user` holds as their own (not as a diversity partner): where their pages attach.
+fn own_of<E>(records: &[Record<E>], user: &str) -> Option<usize> {
+    records.iter().position(|r| r.lease.as_ref().is_some_and(|l| l.user == user && l.partner_of.is_none()))
+}
+
+/// The radios `user` holds as radio `of`'s diversity partner.
+fn partners_of<E>(records: &[Record<E>], of: u32, user: &str) -> Vec<u32> {
+    records
+        .iter()
+        .filter(|r| r.lease.as_ref().is_some_and(|l| l.user == user && l.partner_of == Some(of)))
+        .map(|r| r.id)
+        .collect()
+}
+
+/// Partners whose radio their user no longer holds as their own (released, stolen, switched): to be let go.
+fn orphans<E>(records: &[Record<E>]) -> Vec<u32> {
+    records
+        .iter()
+        .filter(|r| {
+            r.lease.as_ref().is_some_and(|l| {
+                l.partner_of.is_some_and(|of| {
+                    !records.iter().any(|o| {
+                        o.id == of && o.lease.as_ref().is_some_and(|ol| ol.user == l.user && ol.partner_of.is_none())
+                    })
+                })
+            })
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+/// What a diversity partner of radio `a` follows for its receive filters: `a`'s transmitter's status (its receive
+/// code) and its filter board. None while `a` isn't running.
+fn follow_of(st: &State, a: u32) -> Option<(Arc<parking_lot::Mutex<engine::TxStatus>>, engine::FilterBoard)> {
+    let r = st.records.iter().find(|r| r.id == a)?;
+    let l = r.lease.as_ref()?;
+    Some((l.engine.tx.status.clone(), st.config.tx_config(&r.mac).filter_board))
+}
+
+/// The running engines a change to radio `id`'s calibration reaches, with the frequency calibration (ppm) and S-meter
+/// trim each should run with (`cal`: a radio's own, as kept). A diversity partner tunes by the frequency calibration
+/// of the radio it partners (on one clock the two must turn alike) and keeps its own trim: so a change to the radio
+/// reaches its partner too, and a change to a partner's own leaves its tuning as it was.
+fn cal_targets<E>(records: &[Record<E>], id: u32, cal: impl Fn(u32) -> Option<(f64, f32)>) -> Vec<(Arc<E>, f64, f32)> {
+    let mut out = Vec::new();
+    for r in records {
+        let Some(l) = r.lease.as_ref() else { continue };
+        let tuned_by = l.partner_of.unwrap_or(r.id);
+        if r.id != id && tuned_by != id {
+            continue;
+        }
+        if let (Some((ppm, _)), Some((_, trim))) = (cal(tuned_by), cal(r.id)) {
+            out.push((l.engine.clone(), ppm, trim));
+        }
+    }
+    out
 }
 
 /// A radio about to have its gateware updated.
@@ -569,7 +652,8 @@ impl Station {
     /// The radio this user holds, attaching a client to it.
     pub fn attach(&self, user: &str, client: u64) -> Option<(u32, Arc<Engine>)> {
         let mut st = self.state.lock();
-        let r = st.records.iter_mut().find(|r| r.lease.as_ref().is_some_and(|l| l.user == user))?;
+        let i = own_of(&st.records, user)?;
+        let r = &mut st.records[i];
         let l = r.lease.as_mut().unwrap();
         if l.clients.insert(client) {
             tracing::info!("radio {}: client {client} on ({} now)", r.id, l.clients.len());
@@ -646,6 +730,16 @@ impl Station {
     }
 
     fn claim(&self, user: &str, client: u64, id: u32, steal: bool) -> Result<Arc<Engine>, TakeError> {
+        // (this user's diversity partner, taken as the radio itself: the partnership ends first)
+        let partner = self
+            .state
+            .lock()
+            .records
+            .iter()
+            .any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user && l.partner_of.is_some()));
+        if partner {
+            self.release_inner(id, UnbindReason::Switched);
+        }
         let (ip, receive_only, seized) = {
             let mut st = self.state.lock();
             let r = st.records.iter_mut().find(|r| r.id == id).ok_or(TakeError::NotFound)?;
@@ -691,7 +785,7 @@ impl Station {
             .lock()
             .records
             .iter()
-            .filter(|r| r.id != id && r.lease.as_ref().is_some_and(|l| l.user == user))
+            .filter(|r| r.id != id && r.lease.as_ref().is_some_and(|l| l.user == user && l.partner_of.is_none()))
             .map(|r| r.id)
             .collect();
         for o in others {
@@ -1089,15 +1183,23 @@ impl Station {
         if !level_trim_db.is_finite() || level_trim_db.abs() > 30.0 {
             return Err("S-meter trim: within ±30 dB".into());
         }
-        let engine = {
+        // (each running engine with what it should tune by: a diversity partner by its radio's frequency calibration,
+        // its own S-meter trim; see `cal_targets`)
+        let targets = {
             let mut st = self.state.lock();
             let i = st.records.iter().position(|r| r.id == id).ok_or("no such radio")?;
             let mac = st.records[i].mac;
             st.config.set_calibration(&mac, freq_ppb, level_trim_db);
-            st.records[i].lease.as_ref().map(|l| l.engine.clone())
+            let cal = |id: u32| {
+                st.records.iter().find(|r| r.id == id).map(|r| {
+                    let o = st.config.engine_opts(&r.mac, &self.engine_opts);
+                    (o.ppm, o.level_trim_db)
+                })
+            };
+            cal_targets(&st.records, id, cal)
         };
-        if let Some(e) = engine {
-            e.set_calibration(freq_ppb * 1e-3, level_trim_db);
+        for (e, ppm, trim) in targets {
+            e.set_calibration(ppm, trim);
         }
         tracing::info!("radio {id}: calibration set: {freq_ppb:+.0} ppb, S-meter {level_trim_db:+.1} dB");
         let _ = self.events.send(StationEvent::Changed);
@@ -1128,6 +1230,15 @@ impl Station {
         };
         if let Some(e) = engine {
             let _ = e.tx.cmd.send(engine::TxCmd::Config(tx.clone()));
+        }
+        // (its diversity partners follow its receive filters: a new board told)
+        {
+            let st = self.state.lock();
+            if let Some(lead) = follow_of(&st, id) {
+                for r in st.records.iter().filter(|r| r.lease.as_ref().is_some_and(|l| l.partner_of == Some(id))) {
+                    let _ = r.lease.as_ref().unwrap().engine.tx.cmd.send(engine::TxCmd::FollowRx(Some(lead.clone())));
+                }
+            }
         }
         tracing::info!(
             "radio {id}: OC pins set: board {:?}, receive filters {:?}, {} band settings",
@@ -1175,6 +1286,130 @@ impl Station {
         Ok(())
     }
 
+    /// Take radio `b` as the diversity partner of radio `a`, which `user` holds: receive only whatever its settings say
+    /// (pages attach to `a`, never to it, so nothing transmits on it), tuned with `a`'s frequency calibration (on one
+    /// clock the two must turn alike: `b`'s clock is `a`'s), and released with `a`. Already partnered: its engine.
+    pub fn take_partner(&self, user: &str, a: u32, b: u32) -> Result<Arc<Engine>, TakeError> {
+        let (ip, opts) = {
+            let mut st = self.state.lock();
+            if a == b {
+                return Err(TakeError::Unsuitable("a radio can't be its own diversity partner".into()));
+            }
+            let a_mac = st
+                .records
+                .iter()
+                .find(|r| r.id == a && r.lease.as_ref().is_some_and(|l| l.user == user && l.partner_of.is_none()))
+                .map(|r| r.mac)
+                .ok_or_else(|| TakeError::Unsuitable("take the first radio before its diversity partner".into()))?;
+            let r = st.records.iter_mut().find(|r| r.id == b).ok_or(TakeError::NotFound)?;
+            if let Some(l) = r.lease.as_ref() {
+                if l.user == user && l.partner_of == Some(a) {
+                    return Ok(l.engine.clone());
+                }
+                return Err(TakeError::InUseBy(l.user.clone()));
+            }
+            if r.removed {
+                return Err(TakeError::Unsuitable("removed: add it back (Radios) to use it".into()));
+            }
+            match r.availability() {
+                Availability::Available => {}
+                Availability::BusyElsewhere => return Err(TakeError::BusyElsewhere),
+                Availability::Offline => return Err(TakeError::Offline),
+                Availability::Unsuitable(w) => return Err(TakeError::Unsuitable(w)),
+                Availability::Starting => return Err(TakeError::Busy),
+                Availability::InUse => unreachable!(),
+            }
+            let ip = r.address.ok_or(TakeError::Offline)?;
+            r.starting = true;
+            let b_mac = r.mac;
+            let mut opts = st.config.engine_opts(&b_mac, &self.engine_opts);
+            opts.ppm = st.config.engine_opts(&a_mac, &self.engine_opts).ppm;
+            (ip, opts)
+        };
+        let _ = self.events.send(StationEvent::Changed);
+        let started = Engine::start(ip, opts);
+        let mut st = self.state.lock();
+        let Some(idx) = st.records.iter().position(|r| r.id == b) else {
+            return Err(TakeError::NotFound);
+        };
+        st.records[idx].starting = false;
+        // (the first radio may have gone while this one started)
+        let a_held = st
+            .records
+            .iter()
+            .any(|r| r.id == a && r.lease.as_ref().is_some_and(|l| l.user == user && l.partner_of.is_none()));
+        let result = match started {
+            Ok(e) if e.radio.mac != st.records[idx].mac => {
+                e.shutdown();
+                st.records[idx].answering = false;
+                Err(TakeError::Start(format!("{ip} is now {}, not this radio", e.radio.mac_string())))
+            }
+            Ok(e) if !a_held => {
+                e.shutdown();
+                Err(TakeError::Unsuitable("the first radio was let go meanwhile".into()))
+            }
+            Ok(e) => {
+                let e = Arc::new(e);
+                // (its filter board and OC pins, as any radio taken: the receive filters follow its tap, so a
+                // medium-wave slice takes the high-pass out in Auto)
+                let txc = st.config.tx_config(&st.records[idx].mac);
+                let _ = e.tx.cmd.send(engine::TxCmd::Config(txc));
+                // (and the radio's receive filters, not its own: the two hear through the same)
+                if let Some(lead) = follow_of(&st, a) {
+                    let _ = e.tx.cmd.send(engine::TxCmd::FollowRx(Some(lead)));
+                }
+                let r = &mut st.records[idx];
+                r.reply = Some(e.radio.clone());
+                r.answering = true;
+                r.last_seen = Some(SystemTime::now());
+                r.lease = Some(Lease::partner(user, a, e.clone()));
+                tracing::info!("radio {b} ({}) taken by {user} as radio {a}'s diversity partner", mac_string(&r.mac));
+                Ok(e)
+            }
+            Err(e) => {
+                if e.to_string().contains("streaming to another program") {
+                    if let Some(rp) = st.records[idx].reply.as_mut() {
+                        rp.running = true;
+                    }
+                    Err(TakeError::BusyElsewhere)
+                } else {
+                    st.records[idx].answering = false;
+                    Err(TakeError::Start(e.to_string()))
+                }
+            }
+        };
+        drop(st);
+        let _ = self.events.send(StationEvent::Changed);
+        result
+    }
+
+    /// The diversity pairs the operator confirmed, by radio id (radios the station doesn't know left out), and the
+    /// wiring (`config::div_wiring_ok`).
+    pub fn div_pairs(&self) -> Vec<(u32, u32, String)> {
+        let st = self.state.lock();
+        let id = |m: &str| parse_mac(m).and_then(|m| st.records.iter().find(|r| r.mac == m)).map(|r| r.id);
+        st.config.div_pairs().into_iter().filter_map(|(a, b, w)| Some((id(&a)?, id(&b)?, w))).collect()
+    }
+
+    /// Pair two radios for diversity with this wiring, or unpair them (None).
+    pub fn set_div_pair(&self, a: u32, b: u32, wiring: Option<&str>) -> Result<(), String> {
+        let mut st = self.state.lock();
+        let mac = |id: u32| st.records.iter().find(|r| r.id == id).map(|r| r.mac).ok_or("no such radio");
+        let (ma, mb) = (mac(a)?, mac(b)?);
+        st.config.set_div_pair(&ma, &mb, wiring)?;
+        drop(st);
+        let _ = self.events.send(StationEvent::Changed);
+        Ok(())
+    }
+
+    /// `user`'s diversity partner of radio `a` let go (if there is one).
+    pub fn release_partner(&self, user: &str, a: u32) {
+        let ids = partners_of(&self.state.lock().records, a, user);
+        for id in ids {
+            self.release_inner(id, UnbindReason::Released);
+        }
+    }
+
     pub fn release(&self, user: &str, id: u32) -> bool {
         let ok =
             self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user));
@@ -1212,21 +1447,28 @@ impl Station {
             tracing::info!("radio {id} released ({reason:?})");
             let _ = self.events.send(StationEvent::Unbound { radio: id, user: l.user.clone(), reason });
             let _ = self.events.send(StationEvent::Changed);
+            // (its diversity partner goes with it)
+            let partners = partners_of(&self.state.lock().records, id, &l.user);
+            for p in partners {
+                self.release_inner(p, UnbindReason::Released);
+            }
         }
     }
 
     /// Once a second: grace periods, engines that died.
     pub fn tick(&self) {
         let now = Instant::now();
-        let expired: Vec<(u32, UnbindReason)> = self
-            .state
-            .lock()
+        let st = self.state.lock();
+        let orphaned = orphans(&st.records);
+        let expired: Vec<(u32, UnbindReason)> = st
             .records
             .iter()
             .filter_map(|r| {
                 let l = r.lease.as_ref()?;
                 if l.engine.is_stopped() {
                     Some((r.id, UnbindReason::RadioLost))
+                } else if orphaned.contains(&r.id) {
+                    Some((r.id, UnbindReason::Released))
                 } else if l.grace_until.is_some_and(|g| now >= g) {
                     Some((r.id, UnbindReason::Released))
                 } else {
@@ -1234,6 +1476,7 @@ impl Station {
                 }
             })
             .collect();
+        drop(st);
         for (id, why) in expired {
             self.release_inner(id, why);
         }
@@ -1725,6 +1968,73 @@ mod tests {
         assert_eq!(e.availability, Availability::InUse);
         assert_eq!(e.holder.map(|h| (h.user, h.clients)), Some(("bob".to_string(), 1)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Diversity partners: pages attach to the user's own radio, never to its partner; a partner is found by the
+    /// radio it partners and its user; one whose radio its user no longer holds (released, stolen, switched) is let go;
+    /// the list shows whose partner it is.
+    #[test]
+    fn a_diversity_partner_is_never_attached_and_goes_with_its_radio() {
+        let rec = |id: u32, lease: Option<Lease<FakeEngine>>| Record { id, ..record(lease) };
+        let e = || Arc::new(FakeEngine::new(false));
+        let mut rs = vec![
+            rec(1, Some(Lease::partner("alice", 2, e()))),
+            rec(2, Some(Lease::new("alice", 1, e()))),
+            rec(3, Some(Lease::new("bob", 2, e()))),
+            rec(4, None),
+        ];
+        assert_eq!(own_of(&rs, "alice"), Some(1), "radio 2, not its partner (listed first)");
+        assert_eq!(own_of(&rs, "bob"), Some(2));
+        assert_eq!(own_of(&rs, "carol"), None);
+        assert_eq!(partners_of(&rs, 2, "alice"), [1]);
+        assert!(partners_of(&rs, 2, "bob").is_empty() && partners_of(&rs, 3, "alice").is_empty());
+        assert!(orphans(&rs).is_empty());
+        assert_eq!(rs[0].entry().partner_of, Some(2));
+        assert_eq!(rs[0].entry().availability, Availability::InUse);
+        assert_eq!(rs[0].entry().holder.map(|h| (h.user, h.clients)), Some(("alice".into(), 0)));
+        assert_eq!(rs[1].entry().partner_of, None);
+        // Alice's radio released, or taken by Bob: the partner is an orphan.
+        rs[1].lease = None;
+        assert_eq!(orphans(&rs), [1]);
+        rs[1].lease = Some(Lease::new("bob", 9, e()));
+        assert_eq!(orphans(&rs), [1]);
+        // Alice holding radio 2 as someone's partner herself doesn't count as holding it.
+        rs[1].lease = Some(Lease::partner("alice", 4, e()));
+        assert_eq!(orphans(&rs), [0, 1].map(|i| rs[i].id));
+    }
+
+    /// Calibration with a diversity partner: a change to the radio retunes its partner by it (the partner's own trim
+    /// kept); a change to the partner's own keeps its tuning by the radio's; others are untouched.
+    #[test]
+    fn a_partner_tunes_by_its_radios_calibration() {
+        let rec = |id: u32, lease: Option<Lease<FakeEngine>>| Record { id, ..record(lease) };
+        let (ea, eb, ec) =
+            (Arc::new(FakeEngine::new(false)), Arc::new(FakeEngine::new(false)), Arc::new(FakeEngine::new(false)));
+        let rs = vec![
+            rec(1, Some(Lease::new("alice", 1, ea.clone()))),
+            rec(2, Some(Lease::partner("alice", 1, eb.clone()))),
+            rec(3, Some(Lease::new("bob", 2, ec.clone()))),
+            rec(4, None),
+        ];
+        let cal = |id: u32| Some(([0.0, -1.5, 2.25, 0.5, 9.0][id as usize], [0.0, 1.0, -2.0, 3.0, 4.0][id as usize]));
+        let got = |v: Vec<(Arc<FakeEngine>, f64, f32)>| {
+            v.into_iter()
+                .map(|(e, p, t)| {
+                    let who = if Arc::ptr_eq(&e, &ea) {
+                        "a"
+                    } else if Arc::ptr_eq(&e, &eb) {
+                        "b"
+                    } else {
+                        "c"
+                    };
+                    (who, p, t)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(got(cal_targets(&rs, 1, cal)), [("a", -1.5, 1.0), ("b", -1.5, -2.0)], "A's change reaches B");
+        assert_eq!(got(cal_targets(&rs, 2, cal)), [("b", -1.5, -2.0)], "B's own: still tuned by A's");
+        assert_eq!(got(cal_targets(&rs, 3, cal)), [("c", 0.5, 3.0)]);
+        assert!(cal_targets(&rs, 4, cal).is_empty(), "not running");
     }
 
     /// A client attached to nothing goes unannounced: a page with no radio detaches at every change it hears of, so

@@ -20,12 +20,14 @@ import type { Mix } from './engine/mixer';
 import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
-import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome } from './wire/gen/control_pb';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
   welcome: Welcome | null;
   radios: RadioInfo[];
+  /** The radios paired for diversity, and how each pair is clocked together (the server's list). */
+  divPairs: DivPair[];
   scanning: boolean;
   bound: number | null;
   pickerOpen: boolean;
@@ -223,6 +225,7 @@ export const useStore = create<Store>((set) => ({
   connected: false,
   welcome: null,
   radios: [],
+  divPairs: [],
   scanning: false,
   bound: null,
   pickerOpen: false,

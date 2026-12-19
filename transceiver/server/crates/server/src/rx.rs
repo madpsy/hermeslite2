@@ -10,7 +10,7 @@ use station::{Availability, RadioEntry, StationEvent, UnbindReason};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use wire::pb::{self, client_message::Msg as C, server_message::Msg as S};
 use wire::spectrum::Encoder;
@@ -381,6 +381,8 @@ struct Rx {
     remote: Option<engine::remote::UbersdrRx>,
     /// The page uses its audio (RxHeard; until it says otherwise, it does).
     heard: bool,
+    /// Diversity with a second radio, while it's on.
+    div: Option<crate::diversity::DivRx>,
 }
 
 /// Tells each receiver's sink whether anyone uses its audio, for its NR: the page (it plays, decodes or transcribes
@@ -499,6 +501,9 @@ fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
     {
         a.on = false;
     }
+    if p.diversity.is_some() {
+        into.diversity = p.diversity;
+    }
     if p.adaptive.is_some() {
         into.adaptive = p.adaptive;
     }
@@ -584,6 +589,9 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
     let f = if rit.on { (dial + rit.hz as f64).clamp(0.0, 38.4e6) } else { dial };
     let mode = mode_from(p.mode.unwrap_or(pb::Mode::Usb as i32));
     p.mode = Some(p.mode.unwrap_or(pb::Mode::Usb as i32));
+    if let Some(d) = p.diversity.as_mut() {
+        crate::diversity::normalise(d);
+    }
     let (dl, dh) = mode.default_passband();
     let lim = if rade(p) { RADE_PASSBAND_LIMIT } else { passband_limit(mode) };
     let mut lo = p.low_hz.map(|v| v as f64).unwrap_or(dl).clamp(-lim, lim);
@@ -659,6 +667,8 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
         binaural: *p.binaural.get_or_insert(false),
         cw_decode: *p.cw_decode.get_or_insert(false),
         adaptive: adaptive_spec(p),
+        // (the session adds it: see div_update)
+        diversity: None,
         ctcss_hz: {
             // One of the standard tones (the nearest within 0.5 Hz), else off.
             let want = p.ctcss_hz.unwrap_or(0.0);
@@ -942,6 +952,7 @@ fn radio_list(app: &App, user: &str) -> S {
                 amp_auto_power: r.amp_link.as_ref().is_some_and(|c| c.auto_power),
                 amp_guard: r.amp_link.as_ref().is_none_or(|c| c.guard),
                 antenna: r.antenna.clone(),
+                diversity_with: r.partner_of.unwrap_or(0),
                 filter_board: board_key(r.filter_board).into(),
                 oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
                 oc_rx_hpf: r.oc.rx_hpf,
@@ -1003,7 +1014,13 @@ fn radio_list(app: &App, user: &str) -> S {
             }
         })
         .collect();
-    S::RadioList(pb::RadioList { radios, scanning: app.station.scanning() })
+    let div_pairs = app
+        .station
+        .div_pairs()
+        .into_iter()
+        .map(|(radio_a, radio_b, wiring)| pb::DivPair { radio_a, radio_b, wiring })
+        .collect();
+    S::RadioList(pb::RadioList { radios, scanning: app.station.scanning(), div_pairs })
 }
 
 fn board_key(b: engine::FilterBoard) -> &'static str {
@@ -1217,15 +1234,177 @@ impl Bound {
     }
 }
 
+/// A receiver's diversity as its params say: off (its tap dropped), or on: the partner chosen and taken (started in
+/// the background: `div_tick` picks it up), the slice and settings in A's spec, B's tap on the slice.
+fn div_update(
+    app: &App,
+    user: &str,
+    b: &Bound,
+    div: &mut Option<crate::diversity::DivRx>,
+    params: &pb::ReceiverParams,
+    spec: &mut ReceiverSpec,
+) {
+    use crate::diversity::{DivRx, Partner};
+    let Some(d) = params.diversity.as_ref().filter(|d| d.on) else {
+        if let Some(mut dv) = div.take() {
+            dv.drop_tap();
+        }
+        return;
+    };
+    let dv = div.get_or_insert_with(DivRx::new);
+    let pairs = app.station.div_pairs();
+    let pid = crate::diversity::partner_for(&pairs, b.radio, d.partner_radio_id);
+    if pid != dv.partner_id {
+        dv.drop_tap();
+        dv.b = None;
+        dv.starting = None;
+        dv.partner_id = pid;
+        dv.partner = Partner::None;
+        dv.tried = None;
+    }
+    dv.partner_name =
+        pid.and_then(|p| app.station.radios().into_iter().find(|r| r.id == p)).map(|r| r.name).unwrap_or_default();
+    if pid.is_none() {
+        dv.problem = "no second radio is paired with this one: pair one (Diversity: wiring)".into();
+    } else if dv.b.is_none() && dv.starting.is_none() && dv.partner != Partner::Unavailable {
+        div_start(app, user, b.radio, dv);
+    }
+    crate::diversity::apply(spec, d, dv);
+    div_set_tap(dv);
+}
+
+/// Take B as A's partner, in the background (starting a radio takes a moment).
+fn div_start(app: &App, user: &str, a: u32, dv: &mut crate::diversity::DivRx) {
+    let Some(pid) = dv.partner_id else { return };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (st, u) = (app.station.clone(), user.to_string());
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(st.take_partner(&u, a, pid).map_err(|e| e.to_string()));
+    });
+    dv.starting = Some(rx);
+    dv.partner = crate::diversity::Partner::Starting;
+    dv.problem.clear();
+    dv.tried = Some(Instant::now());
+}
+
+/// B's tap on the slice now (made once B runs).
+fn div_set_tap(dv: &mut crate::diversity::DivRx) {
+    let (Some(b), Some(spec)) = (dv.b.clone(), dv.tap_spec()) else { return };
+    match dv.tap.as_ref() {
+        Some((id, sink)) => b.set_receiver(*id, spec, sink.clone()),
+        None => {
+            let id = b.new_id(&NEXT_RX);
+            let sink = AudioSink::new(Arc::new(Notify::new()));
+            *sink.iq_tap.lock() = Some(dv.link.clone());
+            b.set_receiver(id, spec, sink.clone());
+            dv.tap = Some((id, sink));
+        }
+    }
+}
+
+/// Partners of radio `a` none of the session's receivers uses any more: let go.
+fn release_unused_partners<'a>(app: &App, user: &str, a: u32, mut rxs: impl Iterator<Item = &'a Rx>) {
+    if !rxs.any(|r| r.div.is_some()) {
+        app.station.release_partner(user, a);
+    }
+}
+
+/// Five times a second, each diversity receiver: its partner started (or not), its clock checked, the coarse K, the
+/// state to the page.
+fn div_tick(app: &App, user: &str, b: &Bound, rxs: &mut BTreeMap<u32, Rx>) -> Vec<S> {
+    use crate::diversity::{ClockOf, Partner};
+    use tokio::sync::oneshot::error::TryRecvError;
+    let now = Instant::now();
+    let radios = app.station.radios();
+    let mut out = Vec::new();
+    for (&id, r) in rxs.iter_mut() {
+        let Some(dv) = r.div.as_mut() else { continue };
+        if let Some(rx) = dv.starting.as_mut() {
+            match rx.try_recv() {
+                Ok(Ok(e)) => {
+                    dv.starting = None;
+                    dv.b = Some(e);
+                    dv.partner = Partner::Running;
+                    dv.problem.clear();
+                    div_set_tap(dv);
+                }
+                Ok(Err(why)) => {
+                    dv.starting = None;
+                    dv.partner = Partner::Unavailable;
+                    dv.problem = why;
+                }
+                Err(TryRecvError::Closed) => {
+                    dv.starting = None;
+                    dv.partner = Partner::Unavailable;
+                    dv.problem = "the partner radio didn't start".into();
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if dv.b.as_ref().is_some_and(|e| e.is_stopped()) {
+            dv.b = None;
+            dv.tap = None;
+            dv.partner = Partner::Unavailable;
+            dv.problem = "the partner radio stopped".into();
+        }
+        // (tried again every 10 s while it can't be had)
+        if dv.partner == Partner::Unavailable
+            && dv.tried.is_none_or(|t| now.duration_since(t) > Duration::from_secs(10))
+        {
+            div_start(app, user, b.radio, dv);
+        }
+        dv.coarse(&b.engine, now);
+        let ra = radios.iter().find(|x| x.id == b.radio);
+        let rb = dv.partner_id.and_then(|p| radios.iter().find(|x| x.id == p));
+        let clock = match (ra, rb, dv.b.as_ref()) {
+            (Some(ra), Some(rb), Some(eb)) => {
+                let (sa, sb) = (b.engine.status().clock, eb.status().clock);
+                let wiring = app
+                    .station
+                    .div_pairs()
+                    .into_iter()
+                    .find(|(x, y, _)| (*x == ra.id && *y == rb.id) || (*x == rb.id && *y == ra.id))
+                    .map(|p| p.2)
+                    .unwrap_or_default();
+                let fed = crate::diversity::fed_by(&wiring, ra.mac, rb.mac);
+                let (fa, fb) = fed.unwrap_or_default();
+                crate::diversity::clock_problem(
+                    &ClockOf { name: &ra.name, ref_in: ra.clock_in, status: &sa, fed: fa },
+                    &ClockOf { name: &rb.name, ref_in: rb.clock_in, status: &sb, fed: fb },
+                    fed.is_some(),
+                )
+            }
+            _ => Some(String::new()),
+        };
+        dv.link.clock_ok.store(clock.is_none(), Ordering::Relaxed);
+        dv.clock_problem = clock.unwrap_or_default();
+        if let (Some(ra), Some(rb), Some(eb)) = (ra, rb, dv.b.as_ref()) {
+            let (ca, cb) = (b.engine.tx.status.lock().rx_oc, eb.tx.status.lock().rx_oc);
+            dv.rx_oc = (ca as u32, cb as u32);
+            dv.filter_problem =
+                crate::diversity::filter_problem((&ra.name, ra.filter_board, ca), (&rb.name, rb.filter_board, cb))
+                    .unwrap_or_default();
+        }
+        let st = dv.link.take_state();
+        if st.is_some() || dv.partner != Partner::Running {
+            out.push(S::DiversityState(crate::diversity::state_pb(id, dv, st)));
+        }
+    }
+    out
+}
+
 /// Drop this session's views and receivers from the engine it was bound to.
 fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut BTreeMap<u32, Rx>) {
     if let Some(b) = bound.take() {
         for id in views.keys() {
             b.engine.delete_view(*id);
         }
-        for (id, r) in rxs.iter() {
+        for (id, r) in rxs.iter_mut() {
             if r.remote.is_none() {
                 b.engine.delete_receiver(*id);
+            }
+            if let Some(dv) = r.div.as_mut() {
+                dv.drop_tap();
             }
         }
         if let Some(s) = b.skim {
@@ -1372,6 +1551,8 @@ async fn run(
     let mut saved_id: Option<String> = None;
     let mut bind_epoch = 0u32;
     let mut status_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut div_ticker = tokio::time::interval(Duration::from_millis(200));
+    div_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut stopping = app.stopping.clone();
     let mut blocked = std::pin::pin!(here.shut());
     let mut events = app.station.subscribe();
@@ -1495,7 +1676,7 @@ async fn run(
                         let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
                         ws.send(msg(req, S::Pong(pb::Pong { client_ms: p.client_ms, server_utc_ns: ns, tick: 0 }))).await?;
                     }
-                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioAmpLinkSet(_) | C::RadioNameSet(_) | C::RadioAntennaSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_)) if !full => {
+                    Some(C::RadioClockSet(_) | C::RadioCalibrationSet(_) | C::RadioOcSet(_) | C::RadioPowerCalSet(_) | C::RadioReceiveOnlySet(_) | C::RadioAmpSet(_) | C::RadioAmpLinkSet(_) | C::RadioNameSet(_) | C::RadioAntennaSet(_) | C::RadioAdd(_) | C::RadioRemove(_) | C::RadioLimitsSet(_) | C::DivPairSet(_)) if !full => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to change a radio's settings")).await?;
                     }
                     Some(C::RadioOcSet(c)) => match oc_from_wire(&c) {
@@ -1811,6 +1992,27 @@ async fn run(
                             Err(e) => ws.send(error(req, pb::ErrorCode::Internal, e.to_string())).await?,
                         }
                     }
+                    Some(C::DiversityAction(a)) => {
+                        let act = match pb::DivActionKind::try_from(a.action).unwrap_or(pb::DivActionKind::DivNullNow) {
+                            pb::DivActionKind::DivNullNow => engine::DivAction::Null,
+                            pb::DivActionKind::DivPeakNow => engine::DivAction::Peak,
+                            pb::DivActionKind::DivReset => engine::DivAction::Reset,
+                        };
+                        match rxs.get(&a.receiver_id).and_then(|r| r.div.as_ref()) {
+                            Some(dv) => {
+                                dv.link.act(act);
+                                ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                            }
+                            None => ws.send(error(req, pb::ErrorCode::NotFound, "no diversity receiver with that id")).await?,
+                        }
+                    }
+                    Some(C::DivPairSet(p)) => {
+                        let wiring = (!p.wiring.is_empty()).then_some(p.wiring.as_str());
+                        match app.station.set_div_pair(p.radio_a, p.radio_b, wiring) {
+                            Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        }
+                    }
                     Some(C::RadioRelease(r)) => {
                         let name = user.clone().unwrap();
                         if app.station.release(&name, r.radio_id) {
@@ -1964,7 +2166,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         tracing::info!("receiver {id}: UberSDR at {}", target.url);
                         let remote = engine::remote::UbersdrRx::start(target, spec, remote_settings(&params), sink.clone(), ubctl.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), heard: true };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), heard: true, div: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2124,6 +2326,8 @@ async fn run(
                         };
                         let sub = c.audio.unwrap_or_default();
                         subscribe_spec(&mut spec, &sub, &params);
+                        let mut div = None;
+                        div_update(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap(), &mut div, &params, &mut spec);
                         let id = loop {
                             let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
                             if !rxs.contains_key(&id) { break id; }
@@ -2135,7 +2339,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, heard: true };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, heard: true, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2153,6 +2357,8 @@ async fn run(
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
                         subscribe_spec(&mut spec, &r.sub, &params);
+                        div_update(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap(), &mut r.div, &params, &mut spec);
+                        let div_off = r.div.is_none();
                         // (a mode to or from I/Q can change the codec)
                         let was = r.stream.codec;
                         let codec = codec_for(&r.sub, &spec, &params);
@@ -2167,6 +2373,9 @@ async fn run(
                             r.rate = rate;
                             ws.send(msg(0, stream_state(u.receiver_id, r, channels))).await?;
                         }
+                        if div_off {
+                            release_unused_partners(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap().radio, rxs.values());
+                        }
                     }
                     Some(C::AudioSubscribe(a)) => {
                         let engine = bound.as_ref().unwrap().engine.clone();
@@ -2177,6 +2386,9 @@ async fn run(
                         let mut params = r.params.clone();
                         let Ok(mut spec) = normalise(&mut params) else { continue };
                         subscribe_spec(&mut spec, &a, &params);
+                        if let (Some(dv), Some(d)) = (r.div.as_mut(), params.diversity.as_ref()) {
+                            crate::diversity::apply(&mut spec, d, dv);
+                        }
                         let codec = codec_for(&a, &spec, &params);
                         r.stream.set(codec, a.opus_bps, audio_width(&spec));
                         r.rate = engine::receivers::effective_rate(&spec);
@@ -2187,8 +2399,12 @@ async fn run(
                     }
                     Some(C::ReceiverDelete(d)) => {
                         let engine = bound.as_ref().unwrap().engine.clone();
-                        if rxs.remove(&d.receiver_id).is_some() {
+                        if let Some(mut r) = rxs.remove(&d.receiver_id) {
                             engine.delete_receiver(d.receiver_id);
+                            if let Some(dv) = r.div.as_mut() {
+                                dv.drop_tap();
+                                release_unused_partners(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap().radio, rxs.values());
+                            }
                             ws.send(msg(req, S::ReceiverRemoved(pb::ReceiverRemoved { receiver_id: d.receiver_id }))).await?;
                         }
                     }
@@ -2502,6 +2718,13 @@ async fn run(
                 let s = host_now.borrow_and_update().clone();
                 ws.send(msg(0, S::HostStats(s))).await?;
             }
+            _ = div_ticker.tick(), if rxs.values().any(|r| r.div.is_some()) => {
+                if let (Some(b), Some(u)) = (bound.as_ref(), user.as_deref()) {
+                    for m in div_tick(app, u, b, rxs) {
+                        ws.send(msg(0, m)).await?;
+                    }
+                }
+            }
             _ = status_tick.tick() => {
                 if let Some(b) = bound.as_ref() {
                     send_radio_state(ws, b).await?;
@@ -2563,6 +2786,7 @@ mod tests {
             adaptive: None,
             remote: None,
             heard: true,
+            div: None,
         };
         let mut rxs: BTreeMap<u32, Rx> = [(1, rx()), (2, rx()), (3, rx())].into_iter().collect();
         let heard =
@@ -2835,6 +3059,12 @@ mod tests {
             keep_during_tx: None,
             ubersdr_opus: None,
             ubersdr_iq_margin_db: None,
+            diversity: Some(pb::Diversity {
+                on: true,
+                partner_radio_id: 4,
+                source: pb::DivSource::DivSelect as i32,
+                ..Default::default()
+            }),
         };
         let mut into = params();
         merge_rx(&mut into, up.clone());

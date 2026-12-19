@@ -10,6 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::Notify;
 
+pub mod div;
+pub use div::{BBlock, DivAction, DivLink, DivSpec};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiverSpec {
     pub freq_hz: f64,
@@ -54,6 +57,8 @@ pub struct ReceiverSpec {
     pub cw_decode: bool,
     /// SSB: the passband fitted to the signal (None: off); `low_hz`/`high_hz` stay the operator's.
     pub adaptive: Option<crate::AdaptiveSpec>,
+    /// Diversity with a second radio (None: off): see `div`.
+    pub diversity: Option<DivSpec>,
 }
 
 /// The narrowest passband the channel filter makes well (its 20 ms response: about 110 Hz at best, with loss below
@@ -448,6 +453,9 @@ pub struct AudioSink {
     /// Someone uses the audio: a page plays it (or decodes or transcribes it), a program takes it. NR runs only
     /// while it does (true until the session says otherwise).
     heard: AtomicBool,
+    /// A diversity partner's tap: the receiver's channel, referred to the antenna, goes to this link (nothing after
+    /// the channel runs, and no frames come).
+    pub iq_tap: Mutex<Option<Arc<DivLink>>>,
 }
 
 /// What a sink's frames are also given to, as they're delivered (on the engine's thread: quick, never blocking).
@@ -474,6 +482,7 @@ impl AudioSink {
             quadrature: Mutex::new(None),
             tap: Mutex::new(None),
             heard: AtomicBool::new(true),
+            iq_tap: Mutex::new(None),
         })
     }
 
@@ -487,7 +496,7 @@ impl AudioSink {
     }
 }
 
-struct Receiver {
+pub(crate) struct Receiver {
     spec: ReceiverSpec,
     sink: Arc<AudioSink>,
     window: Option<u8>,
@@ -528,13 +537,66 @@ struct Receiver {
     adapt: Option<crate::adaptive::Adaptive>,
     adapt_ns: i64,
     adapt_bins: Vec<f32>,
+    /// Its channel's generation: one more each time it's made (a diversity tap's blocks carry it).
+    tap_gen: u64,
+    /// Diversity's state (with a `DivSpec`).
+    div: Option<Box<div::DivRx>>,
+}
+
+/// What a receiver spans (absolute Hz): its widest passband.
+pub fn spec_range(spec: &ReceiverSpec) -> (f64, f64) {
+    let off = spec.mode.channel_offset(spec.cw_pitch_hz);
+    let (lo, hi) = spec.widest();
+    (spec.freq_hz + off + lo, spec.freq_hz + off + hi)
 }
 
 impl Receiver {
+    fn new(spec: ReceiverSpec, sink: Arc<AudioSink>) -> Receiver {
+        let mut r = Receiver {
+            demod: Demod::new(spec.mode, spec.rate as f64),
+            agc: AudioAgc::new(spec.rate as f64),
+            eq: ParamEq::new(spec.rate as f64, if spec.mode.stereo() { 2 } else { 1 }),
+            spec,
+            sink,
+            window: None,
+            starved: false,
+            channel: None,
+            iq: Vec::new(),
+            audio: Vec::new(),
+            discontinuity: true,
+            nr: None,
+            level: 1.0,
+            lna_comp: f32::NAN,
+            n0: f32::NAN,
+            gate: Default::default(),
+            tuned: f64::NAN,
+            bins: Vec::new(),
+            notches: dsp::notch::Bank::new(48_000.0),
+            nspecs: Vec::new(),
+            anf: None,
+            apf: None,
+            narrow: None,
+            ctcss: None,
+            ctcss_rate: 0,
+            cwdec: None,
+            carrier: (f64::NAN, 0, f32::NAN),
+            adapt: None,
+            adapt_ns: 0,
+            adapt_bins: Vec::new(),
+            tap_gen: 0,
+            div: None,
+        };
+        r.configure();
+        r
+    }
+
+    /// What it needs of a window: its span, and a diversity receiver's whole slice.
     fn range(&self) -> (f64, f64) {
-        let off = self.spec.mode.channel_offset(self.spec.cw_pitch_hz);
-        let (lo, hi) = self.spec.widest();
-        (self.spec.freq_hz + off + lo, self.spec.freq_hz + off + hi)
+        let (lo, hi) = spec_range(&self.spec);
+        match &self.spec.diversity {
+            Some(d) => (lo.min(d.slice_hz - div::SLICE_RATE / 2.0), hi.max(d.slice_hz + div::SLICE_RATE / 2.0)),
+            None => (lo, hi),
+        }
     }
 
     fn set_window(&mut self, w: Option<u8>, starved: bool) {
@@ -542,6 +604,9 @@ impl Receiver {
             self.window = w;
             self.starved = starved;
             self.channel = None;
+            if let Some(d) = self.div.as_mut() {
+                d.slice = None;
+            }
             self.discontinuity = true;
             *self.sink.info.lock() = ReceiverInfo { window: w, starved };
             self.sink.info_changed.store(true, Ordering::Release);
@@ -666,45 +731,18 @@ impl Receivers {
                 if r.spec.rate != spec.rate || r.spec.mode.stereo() != spec.mode.stereo() {
                     r.eq = ParamEq::new(spec.rate as f64, if spec.mode.stereo() { 2 } else { 1 });
                 }
+                // (diversity on or off: the channel comes from another stream)
+                if r.spec.diversity.is_some() != spec.diversity.is_some() {
+                    r.channel = None;
+                    r.div = None;
+                    r.discontinuity = true;
+                }
                 r.spec = spec;
                 r.sink = sink;
                 r.configure();
             }
             None => {
-                let mut r = Receiver {
-                    demod: Demod::new(spec.mode, spec.rate as f64),
-                    agc: AudioAgc::new(spec.rate as f64),
-                    eq: ParamEq::new(spec.rate as f64, if spec.mode.stereo() { 2 } else { 1 }),
-                    spec,
-                    sink,
-                    window: None,
-                    starved: false,
-                    channel: None,
-                    iq: Vec::new(),
-                    audio: Vec::new(),
-                    discontinuity: true,
-                    nr: None,
-                    level: 1.0,
-                    lna_comp: f32::NAN,
-                    n0: f32::NAN,
-                    gate: Default::default(),
-                    tuned: f64::NAN,
-                    bins: Vec::new(),
-                    notches: dsp::notch::Bank::new(48_000.0),
-                    nspecs: Vec::new(),
-                    anf: None,
-                    apf: None,
-                    narrow: None,
-                    ctcss: None,
-                    ctcss_rate: 0,
-                    cwdec: None,
-                    carrier: (f64::NAN, 0, f32::NAN),
-                    adapt: None,
-                    adapt_ns: 0,
-                    adapt_bins: Vec::new(),
-                };
-                r.configure();
-                self.map.insert(id, r);
+                self.map.insert(id, Receiver::new(spec, sink));
             }
         }
     }
@@ -734,6 +772,9 @@ impl Receivers {
         for r in self.map.values_mut().filter(|r| r.window == Some(w)) {
             r.channel = None;
             r.discontinuity = true;
+            if let Some(d) = r.div.as_mut() {
+                d.slice = None;
+            }
         }
     }
 
@@ -753,8 +794,7 @@ impl Receivers {
     /// One block of one of the window's streams, for the receivers listening to it: each makes 20 ms of audio.
     /// `tick`: the ADC tick of the block's first output sample.
     pub(crate) fn block(&mut self, w: u8, stream: Stream, center: f64, f: &Forward, tick: u64) {
-        let lna = self.lna_db;
-        let mute = self.mute;
+        let ctx = Ctx { lna: self.lna_db, mute: self.mute, level_db: self.level_db };
         let listens = |r: &Receiver| match stream {
             // (A blanker's receivers too, until its blocks are whole.)
             Stream::Raw(pending) => {
@@ -763,229 +803,275 @@ impl Receivers {
             Stream::Blanked(s) => r.spec.nb == Some(s),
         };
         for r in self.map.values_mut().filter(|r| r.window == Some(w) && listens(r)) {
-            let off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
-            let (lo, hi) = adapt(r, center, f, mute);
-            let pb = Passband { low: lo, high: hi };
-            let d = decimation(r.spec.rate);
-            match r.channel.as_mut() {
-                Some(c) => {
-                    c.set_offset(off);
-                    c.set_passband(pb);
-                }
-                None => r.channel = Some(Channel::new(f, d, off, pb)),
-            }
-            let ch = r.channel.as_mut().unwrap();
-            ch.process(f, &mut r.iq);
-            // Referred to the antenna (not for a raw receiver: PureSignal's feedback sets its own level).
-            {
-                let target = 10f32.powf((LNA_REF_DB - lna) / 20.0);
-                if r.spec.raw {
-                    r.lna_comp = f32::NAN;
-                } else if r.lna_comp.is_nan() || (r.lna_comp - target).abs() < 1e-6 {
-                    r.lna_comp = target;
-                    if target != 1.0 {
-                        for z in r.iq.iter_mut() {
-                            *z *= target;
-                        }
-                    }
-                } else {
-                    let (from, n) = (r.lna_comp, r.iq.len().max(1) as f32);
-                    for (i, z) in r.iq.iter_mut().enumerate() {
-                        *z *= from + (target - from) * (i as f32 + 1.0) / n;
-                    }
-                    r.lna_comp = target;
-                }
-            }
-            // Manual notches: at their absolute frequencies, as baseband offsets; those within a width of the passband.
-            let base = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz);
-            r.nspecs.clear();
-            for &(hz, width) in &r.spec.notches {
-                let b = hz - base;
-                if b > lo - width && b < hi + width {
-                    r.nspecs.push(dsp::notch::Spec { hz: b, width });
-                }
-            }
-            r.notches.set(&r.nspecs, ch.rate());
-            if !r.notches.is_empty() {
-                r.notches.process(&mut r.iq);
-            }
-            // Signal: the mean power in the passband, referred to the LNA input.
-            // (as the radio has it: the window's noise below is too)
-            let undo = if r.spec.raw { 1.0 } else { 10f32.powf((lna - LNA_REF_DB) / 10.0) };
-            let p: f32 = r.iq.iter().map(|z| z.norm_sqr()).sum::<f32>() / r.iq.len().max(1) as f32 * undo;
-            let signal_db = 10.0 * p.max(1e-20).log10() - lna + self.level_db;
-            // Noise: from the window's bins over the channel's span (its output rate, at least 64 bins); then the
-            // passband's share of it, for the SNR.
-            if (off - r.tuned).abs() > (hi - lo).max(500.0) {
-                r.n0 = f32::NAN;
-                r.gate.reset();
-                if let Some(a) = r.anf.as_mut() {
-                    a.flush();
-                }
-            }
-            r.tuned = off;
-            let bin = f.bin_hz();
-            let span = (f.n / d).max(64).min(f.n);
-            let c = (off / bin).round() as i64;
-            r.bins.clear();
-            r.bins.extend(
-                (0..span as i64)
-                    .map(|j| f.spectrum[(c - span as i64 / 2 + j).rem_euclid(f.n as i64) as usize].norm_sqr()),
-            );
-            let est = dsp::squelch::noise_bin_energy(&mut r.bins);
-            if est.is_finite() {
-                // (About 0.5 s of smoothing; the first block starts it.)
-                r.n0 = if r.n0.is_finite() { r.n0 + 0.04 * (est - r.n0) } else { est };
-            }
-            // A bin's energy is n·σ² of the input's noise; the passband holds (hi − lo)/fs of σ².
-            let noise = r.n0 / f.n as f32 * ((hi - lo) / f.fs) as f32;
-            let snr_db = dsp::squelch::snr_db(p, noise);
-            // The strongest carrier in the passband, 15 dB over the noise per bin, steady (within 30 Hz) for 100 ms:
-            // not a speech peak. Notches already placed are passed over, so the next one is found.
-            let mut skip: Vec<(f64, f64)> =
-                r.spec.notches.iter().map(|&(hz, w)| ((hz - center - w) / bin, (hz - center + w) / bin)).collect();
-            // In AM, SAM and FM the carrier at the dial is the station's own: never the one to notch.
-            if matches!(r.spec.mode, Mode::Am | Mode::Sam | Mode::Fm) {
-                let k = (r.spec.freq_hz - center) / bin;
-                skip.push((k - 3.0, k + 3.0));
-            }
-            let found = dsp::notch::carrier(
-                &f.spectrum,
-                ((off + lo) / bin).ceil() as i64,
-                ((off + hi) / bin).floor() as i64,
-                r.n0,
-                15.0,
-                &skip,
-            )
-            .map(|(k, db)| (center + k * bin, db));
-            r.carrier = match found {
-                Some((hz, db)) if (hz - r.carrier.0).abs() < 30.0 => (hz, r.carrier.1 + 1, db),
-                Some((hz, db)) => (hz, 1, db),
-                None => (f64::NAN, 0, f32::NAN),
-            };
-            let (carrier_hz, carrier_db) = if r.carrier.1 >= 5 {
-                ((r.carrier.0 - r.spec.freq_hz) as f32, r.carrier.2)
-            } else {
-                (f32::NAN, f32::NAN)
-            };
-            let dt = r.iq.len() as f32 / r.spec.rate.max(1) as f32;
-            let open = r.gate.update(snr_db, r.spec.squelch, r.spec.squelch_hang_s, dt);
-            r.demod.process(&r.iq, &mut r.audio);
-            // (a sample that isn't a number would stay in every filter after this)
-            for v in r.audio.iter_mut() {
-                if !v.is_finite() {
-                    *v = 0.0;
-                }
-            }
-            match r.spec.narrow_cw() {
-                Some((f0, w)) => {
-                    let rate = r.spec.rate;
-                    if r.narrow.as_ref().is_none_or(|(_, fs)| *fs != rate) {
-                        r.narrow = Some((dsp::apf::Apf::new(rate as f32), rate));
-                    }
-                    let (a, _) = r.narrow.as_mut().unwrap();
-                    a.bandpass(f0, w);
-                    a.process(&mut r.audio);
-                }
-                None => r.narrow = None,
-            }
-            // The CW decoder: on the demodulated audio, before the AGC (its own thresholds follow the level).
-            let (cw_text, cw_wpm) = if r.spec.cw_decode && matches!(r.spec.mode, Mode::Cwu | Mode::Cwl) && !r.spec.raw {
-                let rate = r.spec.rate;
-                if r.cwdec.as_ref().is_none_or(|(_, fs)| *fs != rate) {
-                    r.cwdec = Some((dsp::cwdecode::CwDecoder::new(rate as f32, r.spec.cw_pitch_hz as f32), rate));
-                }
-                let (d, _) = r.cwdec.as_mut().unwrap();
-                d.set_pitch(r.spec.cw_pitch_hz as f32);
-                d.process(&r.audio);
-                (d.take(), d.wpm())
-            } else {
-                r.cwdec = None;
-                (String::new(), f32::NAN)
-            };
-            if let Some(a) = r.anf.as_mut() {
-                a.process(&mut r.audio);
-            }
-            // FM's tone squelch: the gate opens only with the tone (and the tone is filtered out of the audio).
-            let open = match r.ctcss.as_mut() {
-                Some(c) if !r.spec.raw => {
-                    c.process(&mut r.audio);
-                    open && c.present
-                }
-                _ => open,
-            };
-            if r.spec.raw {
-                deliver(
-                    &r.sink,
-                    AudioFrame {
-                        tick,
-                        utc_ns: None,
-                        rate: r.spec.rate,
-                        channels: if r.spec.mode.stereo() { 2 } else { 1 },
-                        samples: r.audio.clone(),
-                        discontinuity: std::mem::take(&mut r.discontinuity),
-                        signal_db,
-                        nr_load: f32::NAN,
-                        snr_db,
-                        carrier_hz,
-                        carrier_db,
-                        open: true,
-                        binaural: false,
-                        cw_text,
-                        cw_wpm,
-                        adaptive: None,
-                    },
-                );
+            if r.spec.diversity.is_some() {
+                div::block(r, f, center, tick, &ctx);
                 continue;
             }
-            r.eq.process(&mut r.audio);
-            if !mute {
-                // (stereo: the AGC takes the pair together, the louder channel setting the gain)
-                r.agc.process(&mut r.audio);
-            }
-            if let (Some(a), Some((width, cut))) = (r.apf.as_mut(), r.spec.apf) {
-                a.configure(r.spec.cw_pitch_hz as f32, width, cut);
-                a.process(&mut r.audio);
-            }
-            // Mute: a fade over one frame (no click), then silence; back the same way.
-            let target = if mute { 0.0 } else { 1.0 };
-            if r.level != target || target == 0.0 {
-                let n = r.audio.len().max(1) as f32;
-                let from = r.level;
-                for (i, s) in r.audio.iter_mut().enumerate() {
-                    *s *= from + (target - from) * (i as f32 + 1.0) / n;
-                }
-                r.level = target;
-            }
-            let frame = AudioFrame {
-                tick,
-                utc_ns: None,
-                rate: r.spec.rate,
-                channels: if r.spec.mode.stereo() { 2 } else { 1 },
-                samples: r.audio.clone(),
-                discontinuity: std::mem::take(&mut r.discontinuity),
-                signal_db,
-                nr_load: f32::NAN,
-                snr_db,
-                carrier_hz,
-                carrier_db,
-                open,
-                binaural: r.spec.binaural_on(),
-                cw_text,
-                cw_wpm,
-                adaptive: r.adapt.as_ref().and_then(|a| a.applied()),
-            };
-            match r.nr.as_ref() {
-                Some(w) => {
-                    if !w.push(frame) {
-                        // The NR thread fell a second behind: the next frame through says so.
-                        r.discontinuity = true;
-                    }
-                }
-                None => deliver(&r.sink, frame),
+            let off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
+            let d = decimation(r.spec.rate);
+            if let Some(frame) = process(r, f, center, off, tick, d, &ctx, false) {
+                send(r, frame);
             }
         }
     }
+}
+
+/// What every receiver's block shares: the LNA's gain, transmitting (the audio muted), and the level's reference.
+pub(crate) struct Ctx {
+    pub lna: f32,
+    pub mute: bool,
+    pub level_db: f32,
+}
+
+/// A frame made: to the NR thread, or out (a measuring tap's always straight out).
+pub(crate) fn send(r: &mut Receiver, frame: AudioFrame) {
+    if r.spec.raw {
+        return deliver(&r.sink, frame);
+    }
+    match r.nr.as_ref() {
+        Some(w) => {
+            if !w.push(frame) {
+                // The NR thread fell a second behind: the next frame through says so.
+                r.discontinuity = true;
+            }
+        }
+        None => deliver(&r.sink, frame),
+    }
+}
+
+/// I/Q referred to the antenna: scaled by `target`, ramped across the block from the last block's gain when it
+/// changed (`state`: that gain; NAN: none yet).
+pub(crate) fn compensate(state: &mut f32, iq: &mut [num_complex::Complex32], target: f32) {
+    if state.is_nan() || (*state - target).abs() < 1e-6 {
+        *state = target;
+        if target != 1.0 {
+            for z in iq.iter_mut() {
+                *z *= target;
+            }
+        }
+    } else {
+        let (from, n) = (*state, iq.len().max(1) as f32);
+        for (i, z) in iq.iter_mut().enumerate() {
+            *z *= from + (target - from) * (i as f32 + 1.0) / n;
+        }
+        *state = target;
+    }
+}
+
+/// One receiver's block from a stream (`f`, centred at `center`): its channel `off` from the centre at `f.fs`/`d`,
+/// then the whole chain to a frame (None: a diversity partner's tap, whose slice went to its link). `stage2`:
+/// diversity's second stage, whose stream is already referred to the antenna.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn process(
+    r: &mut Receiver,
+    f: &Forward,
+    center: f64,
+    off: f64,
+    tick: u64,
+    d: usize,
+    ctx: &Ctx,
+    stage2: bool,
+) -> Option<AudioFrame> {
+    let (lna, mute) = (ctx.lna, ctx.mute);
+    let (lo, hi) = adapt(r, center, f, mute);
+    let pb = Passband { low: lo, high: hi };
+    match r.channel.as_mut() {
+        Some(c) if c.d == d => {
+            c.set_offset(off);
+            c.set_passband(pb);
+        }
+        _ => {
+            r.channel = Some(Channel::new(f, d, off, pb));
+            r.tap_gen += 1;
+        }
+    }
+    let ch = r.channel.as_mut().unwrap();
+    ch.process(f, &mut r.iq);
+    // Referred to the antenna (not for a raw receiver: PureSignal's feedback sets its own level; not diversity's
+    // second stage, whose input already is).
+    if r.spec.raw {
+        r.lna_comp = f32::NAN;
+    } else if !stage2 {
+        compensate(&mut r.lna_comp, &mut r.iq, 10f32.powf((LNA_REF_DB - lna) / 20.0));
+    }
+    // A diversity partner's tap: the slice, as it is, to the receiver it partners.
+    if let Some(link) = r.sink.iq_tap.lock().as_ref() {
+        link.push_b(BBlock { tick, slice_hz: r.spec.freq_hz, generation: r.tap_gen, iq: r.iq.clone() });
+        return None;
+    }
+    // Manual notches: at their absolute frequencies, as baseband offsets; those within a width of the passband.
+    let base = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz);
+    r.nspecs.clear();
+    for &(hz, width) in &r.spec.notches {
+        let b = hz - base;
+        if b > lo - width && b < hi + width {
+            r.nspecs.push(dsp::notch::Spec { hz: b, width });
+        }
+    }
+    r.notches.set(&r.nspecs, ch.rate());
+    if !r.notches.is_empty() {
+        r.notches.process(&mut r.iq);
+    }
+    // Signal: the mean power in the passband, referred to the LNA input.
+    // (as the radio has it: the window's noise below is too)
+    // (diversity's second stage: its spectrum is referred to the antenna as its I/Q is, so nothing to undo)
+    let undo = if r.spec.raw || stage2 { 1.0 } else { 10f32.powf((lna - LNA_REF_DB) / 10.0) };
+    let p: f32 = r.iq.iter().map(|z| z.norm_sqr()).sum::<f32>() / r.iq.len().max(1) as f32 * undo;
+    let at_lna = if stage2 { LNA_REF_DB } else { lna };
+    let signal_db = 10.0 * p.max(1e-20).log10() - at_lna + ctx.level_db;
+    // Noise: from the window's bins over the channel's span (its output rate, at least 64 bins); then the
+    // passband's share of it, for the SNR.
+    if (off - r.tuned).abs() > (hi - lo).max(500.0) {
+        r.n0 = f32::NAN;
+        r.gate.reset();
+        if let Some(a) = r.anf.as_mut() {
+            a.flush();
+        }
+    }
+    r.tuned = off;
+    let bin = f.bin_hz();
+    let span = (f.n / d).max(64).min(f.n);
+    let c = (off / bin).round() as i64;
+    r.bins.clear();
+    r.bins.extend(
+        (0..span as i64).map(|j| f.spectrum[(c - span as i64 / 2 + j).rem_euclid(f.n as i64) as usize].norm_sqr()),
+    );
+    let est = dsp::squelch::noise_bin_energy(&mut r.bins);
+    if est.is_finite() {
+        // (About 0.5 s of smoothing; the first block starts it.)
+        r.n0 = if r.n0.is_finite() { r.n0 + 0.04 * (est - r.n0) } else { est };
+    }
+    // A bin's energy is n·σ² of the input's noise; the passband holds (hi − lo)/fs of σ².
+    let noise = r.n0 / f.n as f32 * ((hi - lo) / f.fs) as f32;
+    let snr_db = dsp::squelch::snr_db(p, noise);
+    // The strongest carrier in the passband, 15 dB over the noise per bin, steady (within 30 Hz) for 100 ms:
+    // not a speech peak. Notches already placed are passed over, so the next one is found.
+    let mut skip: Vec<(f64, f64)> =
+        r.spec.notches.iter().map(|&(hz, w)| ((hz - center - w) / bin, (hz - center + w) / bin)).collect();
+    // In AM, SAM and FM the carrier at the dial is the station's own: never the one to notch.
+    if matches!(r.spec.mode, Mode::Am | Mode::Sam | Mode::Fm) {
+        let k = (r.spec.freq_hz - center) / bin;
+        skip.push((k - 3.0, k + 3.0));
+    }
+    let found = dsp::notch::carrier(
+        &f.spectrum,
+        ((off + lo) / bin).ceil() as i64,
+        ((off + hi) / bin).floor() as i64,
+        r.n0,
+        15.0,
+        &skip,
+    )
+    .map(|(k, db)| (center + k * bin, db));
+    r.carrier = match found {
+        Some((hz, db)) if (hz - r.carrier.0).abs() < 30.0 => (hz, r.carrier.1 + 1, db),
+        Some((hz, db)) => (hz, 1, db),
+        None => (f64::NAN, 0, f32::NAN),
+    };
+    let (carrier_hz, carrier_db) =
+        if r.carrier.1 >= 5 { ((r.carrier.0 - r.spec.freq_hz) as f32, r.carrier.2) } else { (f32::NAN, f32::NAN) };
+    let dt = r.iq.len() as f32 / r.spec.rate.max(1) as f32;
+    let open = r.gate.update(snr_db, r.spec.squelch, r.spec.squelch_hang_s, dt);
+    r.demod.process(&r.iq, &mut r.audio);
+    // (a sample that isn't a number would stay in every filter after this)
+    for v in r.audio.iter_mut() {
+        if !v.is_finite() {
+            *v = 0.0;
+        }
+    }
+    match r.spec.narrow_cw() {
+        Some((f0, w)) => {
+            let rate = r.spec.rate;
+            if r.narrow.as_ref().is_none_or(|(_, fs)| *fs != rate) {
+                r.narrow = Some((dsp::apf::Apf::new(rate as f32), rate));
+            }
+            let (a, _) = r.narrow.as_mut().unwrap();
+            a.bandpass(f0, w);
+            a.process(&mut r.audio);
+        }
+        None => r.narrow = None,
+    }
+    // The CW decoder: on the demodulated audio, before the AGC (its own thresholds follow the level).
+    let (cw_text, cw_wpm) = if r.spec.cw_decode && matches!(r.spec.mode, Mode::Cwu | Mode::Cwl) && !r.spec.raw {
+        let rate = r.spec.rate;
+        if r.cwdec.as_ref().is_none_or(|(_, fs)| *fs != rate) {
+            r.cwdec = Some((dsp::cwdecode::CwDecoder::new(rate as f32, r.spec.cw_pitch_hz as f32), rate));
+        }
+        let (d, _) = r.cwdec.as_mut().unwrap();
+        d.set_pitch(r.spec.cw_pitch_hz as f32);
+        d.process(&r.audio);
+        (d.take(), d.wpm())
+    } else {
+        r.cwdec = None;
+        (String::new(), f32::NAN)
+    };
+    if let Some(a) = r.anf.as_mut() {
+        a.process(&mut r.audio);
+    }
+    // FM's tone squelch: the gate opens only with the tone (and the tone is filtered out of the audio).
+    let open = match r.ctcss.as_mut() {
+        Some(c) if !r.spec.raw => {
+            c.process(&mut r.audio);
+            open && c.present
+        }
+        _ => open,
+    };
+    if r.spec.raw {
+        return Some(AudioFrame {
+            tick,
+            utc_ns: None,
+            rate: r.spec.rate,
+            channels: if r.spec.mode.stereo() { 2 } else { 1 },
+            samples: r.audio.clone(),
+            discontinuity: std::mem::take(&mut r.discontinuity),
+            signal_db,
+            nr_load: f32::NAN,
+            snr_db,
+            carrier_hz,
+            carrier_db,
+            open: true,
+            binaural: false,
+            cw_text,
+            cw_wpm,
+            adaptive: None,
+        });
+    }
+    r.eq.process(&mut r.audio);
+    if !mute {
+        // (stereo: the AGC takes the pair together, the louder channel setting the gain)
+        r.agc.process(&mut r.audio);
+    }
+    if let (Some(a), Some((width, cut))) = (r.apf.as_mut(), r.spec.apf) {
+        a.configure(r.spec.cw_pitch_hz as f32, width, cut);
+        a.process(&mut r.audio);
+    }
+    // Mute: a fade over one frame (no click), then silence; back the same way.
+    let target = if mute { 0.0 } else { 1.0 };
+    if r.level != target || target == 0.0 {
+        let n = r.audio.len().max(1) as f32;
+        let from = r.level;
+        for (i, s) in r.audio.iter_mut().enumerate() {
+            *s *= from + (target - from) * (i as f32 + 1.0) / n;
+        }
+        r.level = target;
+    }
+    Some(AudioFrame {
+        tick,
+        utc_ns: None,
+        rate: r.spec.rate,
+        channels: if r.spec.mode.stereo() { 2 } else { 1 },
+        samples: r.audio.clone(),
+        discontinuity: std::mem::take(&mut r.discontinuity),
+        signal_db,
+        nr_load: f32::NAN,
+        snr_db,
+        carrier_hz,
+        carrier_db,
+        open,
+        binaural: r.spec.binaural_on(),
+        cw_text,
+        cw_wpm,
+        adaptive: r.adapt.as_ref().and_then(|a| a.applied()),
+    })
 }
 
 /// The bins either side of the carrier the adaptive filter measures (25 Hz each: ±9.6 kHz, its scan and the floor's
@@ -1061,6 +1147,7 @@ mod tests {
             ctcss_hz: 0.0,
             cw_decode: false,
             adaptive: None,
+            diversity: None,
         }
     }
 

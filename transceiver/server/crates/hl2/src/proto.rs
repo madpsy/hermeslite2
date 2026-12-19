@@ -115,6 +115,16 @@ pub fn phase_inc(hz: f64, ppm: f64) -> u32 {
     (w as i64 & 0xffff_ffff) as u32
 }
 
+/// The frequency a DDC really turns at for `hz` (its phase increment's, a 32-bit word): within 0.009 Hz of `hz`.
+/// Two radios on one clock tuned to the same frequency through different window centres differ by this much
+/// unless their channels are placed from the exact centres.
+pub fn tuned_hz(hz: f64, ppm: f64) -> f64 {
+    let w = phase_inc(hz, ppm) as f64;
+    // (a negative frequency's word wraps: its true value is below zero)
+    let w = if hz < 0.0 && w > 0.0 { w - 4_294_967_296.0 } else { w };
+    w / 4_294_967_296.0 * (ADC_HZ * (1.0 + ppm * 1e-6))
+}
+
 /// DDC output configuration as the gateware takes it (`0x30`, `0x31`) and reports it in markers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DdcCfg {
@@ -236,6 +246,26 @@ mod tests {
     fn nco() {
         assert_eq!(phase_inc(0.0, 0.0), 0);
         assert_eq!(phase_inc(19.2e6, 0.0), 1 << 30);
+    }
+
+    /// The frequency a DDC turns at: its word's, within half a step (76.8 MHz / 2³², 0.0179 Hz) of the one asked for,
+    /// exact where the word is; with the clock's correction; negative frequencies too. Two window centres tuned to
+    /// carry 909 kHz differ in their errors (what diversity's channels must allow for).
+    #[test]
+    fn tuned_frequency_is_the_words() {
+        let step = ADC_HZ / 4_294_967_296.0;
+        assert_eq!(tuned_hz(19.2e6, 0.0), 19.2e6);
+        for hz in [909e3, 810e3 + 0.004, 7.074e6, 14.0745e6, -1234.5678, 0.0] {
+            for ppm in [0.0, -1.73, 12.5] {
+                let t = tuned_hz(hz, ppm);
+                let step = step * (1.0 + ppm * 1e-6);
+                assert!((t - hz).abs() <= step / 2.0 + 1e-9, "{hz} {ppm}: {t}");
+                let k = t / step;
+                assert!((k - k.round()).abs() < 1e-6, "a whole number of steps");
+            }
+        }
+        let (a, b) = (tuned_hz(909e3 - 100e3, 0.0) - (909e3 - 100e3), tuned_hz(909e3 + 37e3, 0.0) - (909e3 + 37e3));
+        assert!((a - b).abs() > 1e-4, "different centres, different errors: {a} {b}");
     }
 
     #[test]

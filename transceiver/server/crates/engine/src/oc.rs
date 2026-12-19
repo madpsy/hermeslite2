@@ -101,6 +101,17 @@ pub fn board_pins(board: FilterBoard) -> u8 {
     }
 }
 
+/// A diversity partner's receive code: its filter board's pins as the radio it partners has them (`lead`, on a board
+/// of the same kind: the two radios' filters must match), the rest its own. On another kind of board it keeps its
+/// own (they can't match).
+pub fn follow_code(own: u8, board: FilterBoard, lead: u8, lead_board: FilterBoard) -> u8 {
+    if board != lead_board {
+        return own;
+    }
+    let mask = board_pins(board);
+    ((lead & mask) | (own & !mask)) & 0x7f
+}
+
 /// What a receive code lets through, Hz: below `lo` and above `hi` cut (0 and infinity: nothing cut).
 pub fn rx_passband(board: FilterBoard, code: u8) -> (f64, f64) {
     if board != FilterBoard::N2adr {
@@ -254,6 +265,16 @@ mod tests {
         // As chosen: the high-pass alone (wideband), or a low-pass with it or without.
         let man = |hpf, lpf| OcConfig { rx_filter: RxFilter::Manual, rx_hpf: hpf, rx_lpf: lpf, ..Default::default() };
         assert_eq!(rx_code(b, &man(true, 0), 14.074e6, &[1.84e6, 28.074e6], None), 0x40);
+        // A diversity partner's receive filters: the radio's on the same board (here the radio has a 14 MHz receiver
+        // beside the 909 kHz one: its 20 m low-pass, no high-pass; the partner alone would pick 160 m's); its own on
+        // another board, or none.
+        let lead = rx_code(b, &auto, 909e3, &[909e3, 14.074e6], None);
+        let own = rx_code(b, &auto, 909e3, &[909e3], None);
+        assert_ne!(lead, own);
+        assert_eq!(lead & N2ADR_HPF, 0, "the high-pass out: a receiver under 3 MHz");
+        assert_eq!(follow_code(own, b, lead, b), lead);
+        assert_eq!(follow_code(own, FilterBoard::None, lead, b), own);
+        assert_eq!(follow_code(0x05, FilterBoard::None, 0x40, FilterBoard::None), 0x05, "no board: its own pins");
         assert_eq!(rx_code(b, &man(true, 0x08), 14.074e6, &[], None), 0x48);
         assert_eq!(rx_code(b, &man(false, 0x01), 1.84e6, &[], None), 0x01);
         assert_eq!(rx_code(b, &man(false, 0), 1.84e6, &[], None), 0);

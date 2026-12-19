@@ -187,6 +187,10 @@ export const PREFS = {
   /** The server computer's graphs: how far back, seconds. */
   hostSpan: p('hl2trx.hostSpan', 300, num(60, 86400), 3600),
   skimMapWin: p('hl2trx.skimMapWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 180, y: 120, w: 900, h: 640 }),
+  /** The Diversity panel's sections open while it's narrow (charts, slice, profile, advanced, log). */
+  divOpen: p('hl2trx.divOpen', ['charts'] as string[], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined), ['slice', 'log']),
+  /** The Diversity window's slice: all 48 kHz of it, or the passband and a little either side. */
+  divSliceWide: p('hl2trx.divSliceWide', false, bool, true),
   skimMapView: p('hl2trx.skimMapView', 'map' as 'map' | 'table', oneOf('map', 'table'), 'table'),
   skimMapSpan: p('hl2trx.skimMapSpan', 60, num(5, 1440), 240),
   skimMapNot: p('hl2trx.skimMapNot', [] as string[], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined), ['20', 'wspr']),

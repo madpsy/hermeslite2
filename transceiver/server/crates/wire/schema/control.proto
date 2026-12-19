@@ -118,6 +118,10 @@ message ClientMessage {
     // FreeDV Reporter: this page's part (the list wanted; what it would report), and a station its decoder heard
     FreedvState freedv_state = 157;
     FreedvHeard freedv_heard = 158;
+    // Diversity (/ws/rx): Null, Peak or Reset now on a diversity receiver; two radios paired (or unpaired) with the
+    // wiring the operator confirmed.
+    DiversityAction diversity_action = 159;
+    DivPairSet div_pair_set = 160;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -193,6 +197,8 @@ message ServerMessage {
     UbersdrSaved ubersdr_saved = 153;
     // FreeDV Reporter's stations, while the page wants them (at most once a second)
     FreedvStations freedv_stations = 154;
+    // A diversity receiver's state (about five a second while it runs).
+    DiversityState diversity_state = 155;
     PsState ps_state = 200;
   }
 }
@@ -714,6 +720,7 @@ message RadioInfo {
   bool amp_guard = 40;          // transmitting waits while it's in operate on another band than the radio's
   // Its antenna as described (free text, "" none): PSK Reporter shows it with the spots heard on it.
   string antenna = 36;
+  uint32 diversity_with = 44;   // held as the diversity partner of this radio (0: not)
 }
 
 // A radio's antenna, as RadioInfo gives it (kept; "" clears it). Up to 100 characters.
@@ -1020,7 +1027,13 @@ message BandOc { string band = 1; int32 rx = 2; int32 tx = 3; uint32 ant_rx = 4;
 
 message FreqRange { double low_hz = 1; double high_hz = 2; }
 
-message RadioList { repeated RadioInfo radios = 1; bool scanning = 2; }
+message RadioList { repeated RadioInfo radios = 1; bool scanning = 2; repeated DivPair div_pairs = 3; }
+
+// Two radios paired for diversity and how the operator confirmed they're clocked together: "hl2:<MAC>" (that radio's
+// CL2 into the other's CL1), "gpsdo" (one reference into both CL1s), "gpsdo:<MAC>" (a reference into that radio, its
+// CL2 into the other's CL1), "none" (not linked). DivPairSet with an empty wiring unpairs them.
+message DivPair { uint32 radio_a = 1; uint32 radio_b = 2; string wiring = 3; }
+message DivPairSet { uint32 radio_a = 1; uint32 radio_b = 2; string wiring = 3; }
 
 enum SetupState {
   SETUP_STATE_UNSPECIFIED = 0;
@@ -1212,6 +1225,139 @@ message ReceiverParams {
   // quantising stays (dB, 10–60; 0 lossless; default 15).
   optional bool ubersdr_opus = 24;
   optional uint32 ubersdr_iq_margin_db = 25;
+  // Diversity: a second radio on the same clock combined with this one (absent: unchanged on update, off on create).
+  optional Diversity diversity = 26;
+}
+
+// Diversity reception: this receiver's radio (A) and a second HL2 on the same clock (B), lined up and combined per
+// frequency bin over a 48 kHz slice around the receiver. Combining waits until the two are found to be on one clock.
+message Diversity {
+  bool on = 1;
+  uint32 partner_radio_id = 2;          // B (0: the radio paired with A, if one is)
+  DivSource source = 3;
+  DivAuto auto = 4;                     // the weight kept adjusted (Peak by default)
+  bool hold = 5;                        // the weights frozen as they are
+  bool manual = 6;                      // the weight set by hand (below) in use, while auto is off
+  float manual_gain_db = 7;             // B against A (−60..+40 dB), whichever is the reference
+  float manual_phase_deg = 8;
+  float averaging_s = 9;                // how fast it follows: 0.1..2 (0: 0.2)
+  DivRef reference = 10;                // kept when not combining, and what Null keeps
+  bool target_on = 11;                  // Null/Peak over a band of its own, not the passband
+  int32 target_low_hz = 12;             // relative to the receiver's frequency
+  int32 target_high_hz = 13;
+  // Select (highest SNR): switch only when the other's SNR leads by the margin (dB, 0.5..10; 0: 3), steadily for the
+  // hold (s, 0.1..5; 0: 0.5), and no sooner than the dwell after the last switch (s, 0..10; absent: 2) unless the one
+  // heard drops out.
+  float select_margin_db = 14;
+  float select_hold_s = 15;
+  optional float select_dwell_s = 16;
+}
+
+enum DivSource {
+  DIV_COMBINED = 0;                     // A and B combined (Peak, Null or by hand)
+  DIV_A = 1;
+  DIV_B = 2;
+  DIV_SELECT = 3;                       // highest SNR: the better of A and B, switched as they fade (never flapping)
+  DIV_STEREO = 4;                       // A in the left ear, B in the right
+}
+
+enum DivAuto {
+  DIV_PEAK = 0;                         // maximal-ratio: never worse than the better receiver
+  DIV_NULL = 1;                         // what both antennas hear cancelled
+  DIV_OFF = 2;                          // set once, or by hand
+}
+
+enum DivRef {
+  DIV_REF_A = 0;
+  DIV_REF_B = 1;
+}
+
+enum DivActionKind {
+  DIV_NULL_NOW = 0;
+  DIV_PEAK_NOW = 1;
+  DIV_RESET = 2;                        // B at A's level, as it stands
+}
+
+message DiversityAction { uint32 receiver_id = 1; DivActionKind action = 2; }
+
+enum DivPartnerState {
+  DIV_PARTNER_NONE = 0;                 // no partner chosen (none paired)
+  DIV_PARTNER_STARTING = 1;
+  DIV_PARTNER_RUNNING = 2;
+  DIV_PARTNER_UNAVAILABLE = 3;          // partner_problem says why
+}
+
+enum DivLock {
+  DIV_LOCK_CHECKING = 0;
+  DIV_LOCK_LOCKED = 1;
+  DIV_LOCK_NOT_LOCKED = 2;
+}
+
+enum DivAlign {
+  DIV_ALIGN_WAITING = 0;
+  DIV_ALIGN_ACQUIRING = 1;
+  DIV_ALIGN_ALIGNED = 2;
+}
+
+message DivPolar { float gain_db = 1; float phase_deg = 2; }
+
+message DiversityState {
+  uint32 receiver_id = 1;
+  uint32 partner_radio_id = 2;
+  string partner_name = 3;
+  DivPartnerState partner = 4;
+  string partner_problem = 5;
+  DivLock lock = 6;
+  float turn_hz = 7;                    // how fast the phase between A and B turns (0 on one clock)
+  float scatter_deg = 8;
+  string clock_problem = 9;             // a radio's clock supervisor says it isn't locked to its reference
+  DivAlign align = 10;
+  double k_ticks = 11;                  // B's ticks less A's
+  float residual_us = 12;
+  float sd_us = 13;
+  bool combining = 14;                  // A and B combined now (else the reference alone)
+  bool selected_b = 15;                 // Select: B heard now
+  uint32 switches = 47;                 // Select: switches since it started
+  float since_switch_s = 48;            // Select: since the last switch (s)
+  // The receive filters: B uses A's (the same filter board's pins); empty when they match, else why not (boards of
+  // different kinds, or B still catching up).
+  string filter_problem = 49;
+  uint32 rx_oc_a = 50;                  // each radio's receive filter pins as written
+  uint32 rx_oc_b = 51;
+  bool stale = 16;                      // a weight set once is from before a retune: Null or Peak again
+  float level_a_dbm = 17;               // passband levels
+  float level_b_dbm = 18;
+  float level_out_dbm = 19;
+  float coherence = 20;                 // 0..1
+  float snr_a_db = 21;
+  float snr_b_db = 22;
+  float snr_out_db = 23;
+  DivPolar weight = 24;                 // in use: B against A (the non-reference against the reference)
+  DivPolar null_point = 25;             // absent: not known yet
+  DivPolar peak_point = 26;
+  repeated DivPolar trail = 27;         // Null's point over the last ten seconds
+  // The passband's figures: what any weight w lets through is aa + |w|² bb + 2 Re(conj(w) ab); floor its noise.
+  double pad_aa = 28;
+  double pad_bb = 29;
+  double pad_ab_re = 30;
+  double pad_ab_im = 31;
+  double pad_floor = 32;
+  repeated float profile_hz = 33;       // across the passband: Hz from the receiver's frequency,
+  repeated float profile_db = 34;       // what's heard against A (dB),
+  repeated float profile_coh = 35;      // and how alike A and B are there (0..1)
+  // The slice's spectrum (A, B, what's heard): one byte a bin, dB = spec_db_min + v / 2; spanning
+  // spec_lo_hz..spec_hi_hz from the receiver's frequency.
+  float spec_lo_hz = 36;
+  float spec_hi_hz = 37;
+  float spec_db_min = 38;
+  bytes spec_a = 39;
+  bytes spec_b = 40;
+  bytes spec_out = 41;
+  int32 target_low_hz = 42;             // the band Null/Peak work over now, from the receiver's frequency
+  int32 target_high_hz = 43;
+  uint64 b_late = 44;                   // blocks heard as A alone: B's samples late
+  uint64 b_gaps = 45;
+  repeated string log = 46;             // what happened since the last state
 }
 
 // The adaptive receive filter (USB and LSB): the passband fitted to the occupied bandwidth of the signal tuned,

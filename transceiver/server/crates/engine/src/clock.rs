@@ -121,6 +121,32 @@ impl Ticks {
         Some(if dt >= 0.0 { last_t + Duration::from_secs_f64(dt) } else { last_t - Duration::from_secs_f64(-dt) })
     }
 
+    /// The radio's tick at a moment by the host's clock (fractional): `instant_of` turned round, on the same tightest
+    /// bound. None as `instant_of` is.
+    pub fn tick_at(&self, at: Instant) -> Option<f64> {
+        let f = self.hz;
+        let &(last_t, last_k) = self.v.back()?;
+        if last_t.elapsed() > Duration::from_secs(2) {
+            return None;
+        }
+        let at_last = self
+            .v
+            .iter()
+            .filter(|&&(t, _)| last_t.duration_since(t) <= Duration::from_secs(5))
+            .map(|&(t, k)| -last_t.duration_since(t).as_secs_f64() + (last_k as f64 - k as f64) / f)
+            .fold(f64::INFINITY, f64::min);
+        let since = if at >= last_t {
+            at.duration_since(last_t).as_secs_f64()
+        } else {
+            -last_t.duration_since(at).as_secs_f64()
+        };
+        let dt = since - at_last;
+        if !dt.is_finite() || dt.abs() > 60.0 {
+            return None;
+        }
+        Some(last_k as f64 + dt * f)
+    }
+
     /// The sources lately, and the radio's clock as measured.
     pub fn info(&self) -> TickInfo {
         const NAMES: [&str; 3] = ["window", "status", "snapshot"];
@@ -452,6 +478,20 @@ mod tests {
         let mut old = Ticks::default();
         old.v.push_back((now - Duration::from_secs(3), base));
         assert!(old.instant_of(base).is_none());
+        assert!(old.tick_at(now).is_none());
+        // tick_at turns instant_of round, to a tick or two (an Instant's nanoseconds).
+        for k in [k, base + 39 * 7_680_000, base] {
+            let back = t.tick_at(t.instant_of(k).unwrap()).unwrap();
+            assert!((back - k as f64).abs() < 2.0, "{k}: {back}");
+        }
+        // Two radios' ticks at one moment: the difference stays as their counters' while they're on one clock.
+        let mut b = Ticks::default();
+        for &(at, k) in &t.v {
+            b.v.push_back((at + Duration::from_micros(300), k + 123_456_789));
+        }
+        let at = now - Duration::from_millis(700);
+        let kd = b.tick_at(at).unwrap() - t.tick_at(at).unwrap();
+        assert!((kd - (123_456_789.0 - 0.0003 * ADC_HZ)).abs() < 2.0, "{kd}");
     }
 
     fn ticks(ppm: f64, glitch_at: Option<f64>) -> Ticks {

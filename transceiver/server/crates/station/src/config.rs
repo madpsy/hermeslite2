@@ -57,6 +57,28 @@ pub struct RadioConfig {
     /// Its antenna, as the operator describes it (free text; sent with spots to PSK Reporter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antenna: Option<String>,
+    /// The radio it's paired with for diversity, and how the two are clocked together, as the operator confirmed it
+    /// (kept on both radios of the pair).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diversity: Option<DivPairing>,
+}
+
+/// A diversity pairing as kept on one of its radios: the other's MAC and the wiring (see `Config::set_div_pair`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DivPairing {
+    pub partner: String,
+    pub wiring: String,
+}
+
+/// How a diversity pair is clocked together, as confirmed by the operator: "hl2:<MAC>" (that radio's CL2 into the
+/// other's CL1), "gpsdo" (one reference into both radios' CL1), "gpsdo:<MAC>" (a reference into that radio, its CL2
+/// into the other's CL1) or "none" (not linked: combining can't work).
+pub fn div_wiring_ok(w: &str) -> bool {
+    match w.split_once(':') {
+        Some(("hl2" | "gpsdo", mac)) => crate::parse_mac(mac).is_some(),
+        None => matches!(w, "gpsdo" | "none"),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -435,6 +457,63 @@ impl Config {
         self.save();
     }
 
+    /// The diversity pairs confirmed: (one radio's MAC, the other's, the wiring), each pair once.
+    pub fn div_pairs(&self) -> Vec<(String, String, String)> {
+        let mut out: Vec<(String, String, String)> = Vec::new();
+        let norm = |m: &str| crate::parse_mac(m).map(|m| crate::mac_string(&m)).unwrap_or_else(|| m.to_string());
+        for r in &self.radios {
+            let Some(d) = &r.diversity else { continue };
+            let (me, other) = (norm(&r.mac), norm(&d.partner));
+            let (a, b) = if me <= other { (me, other) } else { (other, me) };
+            if !out.iter().any(|(x, y, _)| *x == a && *y == b) {
+                out.push((a, b, d.wiring.clone()));
+            }
+        }
+        out
+    }
+
+    /// Pair two radios for diversity with this wiring (see `div_wiring_ok`), or unpair them (None). Either radio's
+    /// earlier partner is unpaired.
+    pub fn set_div_pair(&mut self, a: &[u8; 6], b: &[u8; 6], wiring: Option<&str>) -> Result<(), String> {
+        if a == b {
+            return Err("a radio can't be paired with itself".into());
+        }
+        if let Some(w) = wiring
+            && !div_wiring_ok(w)
+        {
+            return Err(format!("{w:?}: hl2:<MAC>, gpsdo, gpsdo:<MAC> or none"));
+        }
+        let (ma, mb) = (crate::mac_string(a), crate::mac_string(b));
+        // (the pair's old partners first, then the pair)
+        let mut gone: Vec<String> = Vec::new();
+        for m in [&ma, &mb] {
+            if let Some(i) = self.find(&crate::parse_mac(m).unwrap())
+                && let Some(d) = self.radios[i].diversity.take()
+            {
+                gone.push(d.partner);
+            }
+        }
+        for g in gone {
+            if let Some(i) = crate::parse_mac(&g).and_then(|m| self.find(&m)) {
+                self.radios[i].diversity = None;
+            }
+        }
+        if let Some(w) = wiring {
+            for (me, other) in [(a, &mb), (b, &ma)] {
+                let i = match self.find(me) {
+                    Some(i) => i,
+                    None => {
+                        self.radios.push(RadioConfig { mac: crate::mac_string(me), ..Default::default() });
+                        self.radios.len() - 1
+                    }
+                };
+                self.radios[i].diversity = Some(DivPairing { partner: other.clone(), wiring: w.to_string() });
+            }
+        }
+        self.save();
+        Ok(())
+    }
+
     fn save(&self) {
         let Some(db) = &self.db else { return };
         let rows: Vec<(String, String)> = self
@@ -489,6 +568,37 @@ mod tests {
         assert!((o.ppm - -1.2345).abs() < 1e-12);
         assert_eq!(o.level_trim_db, 2.5);
         assert_eq!(o.clock_state.unwrap().parent().unwrap(), dir, "the clock's cache beside the database");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A diversity pairing: kept on both radios, read back once, an earlier partner unpaired, the wiring checked.
+    #[test]
+    fn a_diversity_pair_is_kept_on_both_radios() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-divpair-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b, c) =
+            ([0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15], [0, 0x1c, 0xc0, 1, 2, 3]);
+        let w = format!("hl2:{}", crate::mac_string(&a));
+        open(&path).set_div_pair(&b, &a, Some(&w)).unwrap();
+        let mut cfg = open(&path);
+        assert_eq!(cfg.div_pairs(), [(crate::mac_string(&a), crate::mac_string(&b), w.clone())]);
+        // Pairing A with C unpairs B.
+        cfg.set_div_pair(&a, &c, Some("gpsdo")).unwrap();
+        let cfg2 = open(&path);
+        // (each pair listed lower MAC first)
+        assert_eq!(cfg2.div_pairs(), [(crate::mac_string(&c), crate::mac_string(&a), "gpsdo".to_string())]);
+        assert!(cfg2.radios.iter().find(|r| r.mac == crate::mac_string(&b)).unwrap().diversity.is_none());
+        // Unpaired.
+        cfg.set_div_pair(&c, &a, None).unwrap();
+        assert!(open(&path).div_pairs().is_empty());
+        // The wiring's spellings.
+        assert!(cfg.set_div_pair(&a, &a, Some("gpsdo")).is_err());
+        assert!(cfg.set_div_pair(&a, &b, Some("hl2")).is_err());
+        assert!(cfg.set_div_pair(&a, &b, Some("hl2:nonsense")).is_err());
+        for ok in ["none", "gpsdo", &format!("gpsdo:{}", crate::mac_string(&b))] {
+            assert!(div_wiring_ok(ok), "{ok}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

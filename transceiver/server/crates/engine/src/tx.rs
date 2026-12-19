@@ -539,6 +539,8 @@ const DATA_FADE: i64 = 480;
 
 pub enum TxCmd {
     Config(TxConfig),
+    /// Diversity: use this radio's receive filters (its transmitter's status and its filter board), or one's own.
+    FollowRx(Option<(Arc<Mutex<TxStatus>>, bands::FilterBoard)>),
     Spec(TxSpec),
     /// The operator's PTT (the button, the space bar, the voice keyer, a recording played on the air): it wins
     /// over a data or a program's transmission (stopping it).
@@ -964,6 +966,9 @@ struct State {
     lpbk_set: bool,
     rx_freqs: RxFreqs,
     rx_oc: Option<u8>,
+    /// A diversity partner: the radio it partners (its transmitter's status, where its receive code is, and its
+    /// filter board), whose receive filters it uses.
+    rx_follow: Option<(Arc<Mutex<TxStatus>>, bands::FilterBoard)>,
     io: ioboard::Shared,
     /// An amplifier's readings while it transmits: the power and SWR at the antenna (`amp::AmpNow`).
     amp: crate::amp::Shared,
@@ -1218,6 +1223,7 @@ pub(crate) fn start(
         lpbk_set: false,
         rx_freqs,
         rx_oc: None,
+        rx_follow: None,
         io,
         amp,
         tx_lna: TX_LNA_DB,
@@ -1388,6 +1394,10 @@ impl State {
             TxCmd::SweepStop => {}
             TxCmd::SweepListen(hz) => {
                 self.rx_hold = hz.map(|f| (f, Instant::now() + Duration::from_secs(5)));
+                self.write_rx_oc();
+            }
+            TxCmd::FollowRx(f) => {
+                self.rx_follow = f;
                 self.write_rx_oc();
             }
             TxCmd::Ptt(true) => {
@@ -1770,6 +1780,11 @@ impl State {
                     oc::rx_code(self.cfg.filter_board, &self.cfg.oc, s.freq_hz, &f, xvtr(&self.cfg, s).map(|x| x.rx_oc))
                 }
             }
+        };
+        // (a diversity partner: the radio's filters, so the two hear through the same)
+        let code = match self.rx_follow.as_ref() {
+            Some((lead, board)) => oc::follow_code(code, self.cfg.filter_board, lead.lock().rx_oc, *board),
+            None => code,
         };
         // (what the receive filters let through: the board can change with the code the same)
         let pass = oc::rx_passband(self.cfg.filter_board, code);

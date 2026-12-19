@@ -11,6 +11,7 @@ mod cabrillo;
 mod cat;
 mod ctldev;
 mod data;
+mod diversity;
 mod dxped;
 mod eibi;
 mod encoders;

@@ -878,6 +878,17 @@ describe('every setting is remembered', () => {
     'Rade.tsx:pulsing': 'runtime: the V1/V2 choice pulsing for a moment after going to a station changed it',
     'Rade.tsx:search': 'runtime: a search typed, for now',
     'VoiceKeyer.tsx:recording': 'runtime: a recording being made',
+    'DivWiring.tsx:partner': 'runtime: the partner radio chosen in the wiring dialog, until confirmed (the pair is the server’s)',
+    'DivWiring.tsx:choice': 'runtime: the wiring chosen, until confirmed (the pair is the server’s)',
+    'DivWiring.tsx:setClocks': 'runtime: whether the clock settings are set as the radios are paired, for this dialog',
+    'DivView.tsx:w': 'runtime: the panel’s width, measured (narrow or wide follows it)',
+    'DivView.tsx:text': 'runtime: a number being typed (sent when settled; the receiver’s settings are the server’s)',
+    'DivView.tsx:open': 'prefs:divOpen',
+    'DivView.tsx:edit': 'runtime: B’s gain and phase while they’re being set (the receiver’s settings are the server’s)',
+    'DivView.tsx:pressed': 'runtime: Null, Peak or Reset pressed while A + B waits to start (said until it does)',
+    'DivView.tsx:drag': 'runtime: the weight while the point is dragged',
+    'DivView.tsx:wideView': 'prefs:divSliceWide',
+    'DivView.tsx:sel': 'runtime: the band being dragged across the slice',
   };
 
   it('every piece of component state is kept, or says why it isn’t', () => {
@@ -932,6 +943,7 @@ describe('every setting is remembered', () => {
       connected: 'runtime',
       welcome: 'runtime',
       radios: 'runtime: the server’s list',
+      divPairs: "runtime: the server’s list (the pairs are the server’s)",
       scanning: 'runtime',
       bound: 'runtime: the radio held (the last one is a pref, lastRadio)',
       pickerOpen: 'runtime',

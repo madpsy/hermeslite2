@@ -1,5 +1,6 @@
 import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
+import { DiversityToggle } from './Diversity';
 import { TranscribeButton } from './TranscribeButton';
 import { codecFor } from '../engine/decoders/spec';
 import * as rxheard from '../engine/rxheard';
@@ -1136,6 +1137,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
           onChange={(e) => update({ nr: { enabled: true, strength: Number(e.target.value), model: r.params?.nr?.model ?? 0 } as never })}
         />
       </span>
+      {!remote && <DiversityToggle r={r} />}
       <DecodeButton rx={r.receiverId} />
       <TranscribeButton rx={r.receiverId} />
     </>

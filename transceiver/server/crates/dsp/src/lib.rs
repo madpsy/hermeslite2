@@ -8,6 +8,7 @@ pub mod ctcss;
 pub mod cwdecode;
 pub mod db;
 pub mod demod;
+pub mod diversity;
 pub mod enhance;
 pub mod eq;
 pub mod fastconv;

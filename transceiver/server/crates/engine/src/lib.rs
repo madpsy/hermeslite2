@@ -48,7 +48,11 @@ pub use dsp::tx::{TxMeters, TxMode, TxParams};
 pub use nr::NrModel;
 /// Which RADE a transmitter sends (the `rade` crate's).
 pub use rade::Version as RadeVersion;
-pub use receivers::{AudioFrame, AudioSink, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec};
+pub use receivers::div::{SLICE_PB, slice_for};
+pub use receivers::{
+    AudioFrame, AudioSink, BBlock, DivAction, DivLink, DivSpec, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec,
+    spec_range,
+};
 pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
 pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use views::{ViewInfo, ViewSpec};
@@ -334,6 +338,11 @@ impl Engine {
         } else {
             sys + at.duration_since(now).as_nanos() as i64
         })
+    }
+
+    /// The radio's tick at a moment by this computer's clock (fractional; None while the stream isn't placed).
+    pub fn tick_at(&self, at: Instant) -> Option<f64> {
+        self.ticks.lock().tick_at(at)
     }
 
     /// What places the radio's ticks in time lately, and the radio's clock as measured against this one.
@@ -825,6 +834,7 @@ mod bench {
             ctcss_hz: 0.0,
             cw_decode: false,
             adaptive: None,
+            diversity: None,
         }
     }
 
@@ -1027,6 +1037,7 @@ mod timing {
             ctcss_hz: 0.0,
             cw_decode: false,
             adaptive: None,
+            diversity: None,
         };
         let sink = AudioSink::new(notify);
         d.rxs.set(1, spec, sink.clone());
