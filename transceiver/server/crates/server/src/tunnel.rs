@@ -848,6 +848,8 @@ pub mod api {
             }
             app.station.set_access_token(Some(pw));
             tracing::info!("remote access: password set");
+            // (a private network's pages, listening without one, sign in now)
+            app.visitors.sign_out();
         } else if p.on && app.access.weak() {
             // (one from before the rule, or given on the command line: fine on a private network, not the internet)
             return no(

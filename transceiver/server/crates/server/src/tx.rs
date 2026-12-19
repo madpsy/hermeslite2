@@ -86,12 +86,15 @@ pub async fn upgrade(
     headers: axum::http::HeaderMap,
 ) -> Response {
     use axum::response::IntoResponse;
+    // (before the sign-in is looked at: a password changed after it closes the connection)
+    let generation = app.visitors.generation();
     if app.access.level(peer, &headers) < crate::access::Level::Full {
         return (axum::http::StatusCode::FORBIDDEN, "sign in to transmit").into_response();
     }
     let who = crate::visitors::Visitor::of(peer, &headers);
+    let local = crate::access::is_local(peer, &headers);
     ws.protocols([wire::SUBPROTOCOL_TX]).on_upgrade(move |s| async move {
-        let here = app.visitors.open(who, true);
+        let here = app.visitors.open(who, true, local, generation);
         if let Err(e) = session(s, app, &here).await {
             tracing::debug!("tx session ended: {e}");
         }
@@ -695,8 +698,8 @@ async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here)
     }
 
     app.station.detach(client);
-    if here.is_blocked() {
-        let _ = tokio::time::timeout(Duration::from_secs(1), ws.send(crate::visitors::closed())).await;
+    if here.is_shut() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), ws.send(here.closed())).await;
     }
     r
 }
@@ -1433,10 +1436,10 @@ async fn run(
     // The footswitch and paddle of this user's controllers on the server computer (ctldev).
     let (dev_tx, mut dev_rx) = tokio::sync::mpsc::unbounded_channel::<crate::ctldev::DevKey>();
     let mut routed: Option<String> = None;
-    // (blocked: at once, whatever it was doing, so a transmission ends now)
+    // (blocked or signed out: at once, whatever it was doing, so a transmission ends now)
     let r = tokio::select! {
         biased;
-        _ = here.blocked() => Ok(()),
+        _ = here.shut() => Ok(()),
         r = run_inner(ws, app, client, bound, ps, data, sweeps, &tci_tx, &mut tci_rx, &mut routed, (&dev_tx, &mut dev_rx)) => r,
     };
     if let Some(u) = routed {

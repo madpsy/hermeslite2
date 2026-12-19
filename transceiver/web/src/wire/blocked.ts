@@ -1,5 +1,6 @@
-// This page's address has been blocked on the server (its operator's doing). The server closes its sockets with a code
-// of its own, and answers everything else with a page that says so: loading again shows it.
+// This page's address has been blocked on the server (its operator's doing), or the password changed. The server closes
+// its sockets with a code of its own: loading again shows the page that says it's blocked (as everything else is
+// answered then), or the sign-in.
 
 export const CLOSED_BLOCKED = 4403;
 

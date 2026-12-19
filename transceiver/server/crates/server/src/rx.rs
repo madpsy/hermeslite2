@@ -25,6 +25,8 @@ pub async fn upgrade(
     headers: axum::http::HeaderMap,
 ) -> Response {
     use axum::response::IntoResponse;
+    // (before the sign-in is looked at: a password changed after it closes the connection)
+    let generation = app.visitors.generation();
     if app.access.level(peer, &headers) < crate::access::Level::Listen {
         return (axum::http::StatusCode::FORBIDDEN, "sign in to use this server").into_response();
     }
@@ -34,7 +36,7 @@ pub async fn upgrade(
     // (a page in the log: where from, and its browser)
     let tag = format!("{} {}", who.ip, browser(&who.agent));
     ws.protocols([wire::SUBPROTOCOL_RX]).on_upgrade(move |s| async move {
-        let here = app.visitors.open(who, full);
+        let here = app.visitors.open(who, full, local, generation);
         if let Err(e) = session(s, app, &here, full, local, tag).await {
             tracing::debug!("rx session ended: {e}");
         }
@@ -1286,8 +1288,9 @@ async fn session(
     // However the session ends (an error included), its views go and the station hears the client has gone.
     let r = tokio::select! {
         r = run(&mut ws, &app, here, client, full, local, &mut views, &mut bound, &mut rxs) => r,
-        // (blocked, and still here: held up by a page that takes nothing. A radio it was taking meanwhile is let go)
-        _ = here.blocked_for(Duration::from_secs(3)) => {
+        // (blocked or signed out, and still here: held up by a page that takes nothing. A radio it was taking
+        // meanwhile is let go)
+        _ = here.shut_for(Duration::from_secs(3)) => {
             let app = app.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -1370,7 +1373,7 @@ async fn run(
     let mut bind_epoch = 0u32;
     let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     let mut stopping = app.stopping.clone();
-    let mut blocked = std::pin::pin!(here.blocked());
+    let mut blocked = std::pin::pin!(here.shut());
     let mut events = app.station.subscribe();
     // CAT commands for this browser, while it serves CAT; its radio's CAT and TCI (each radio has its own), their
     // states as they change; its CAT state as it last said (passed to a radio taken after).
@@ -1626,6 +1629,8 @@ async fn run(
                             match app.access.set_token(token.clone()) {
                                 Ok(()) => {
                                     app.station.set_access_token(token.clone());
+                                    // (and every page elsewhere, signed in with the old one, signs in again)
+                                    app.visitors.sign_out();
                                     tracing::info!("remote access: {}", if token.is_some() { "password set" } else { "no password (remote clients listen only)" });
                                     // (nobody comes in from the internet without one)
                                     if token.is_none() && app.tunnel.is_on() {
@@ -2440,7 +2445,7 @@ async fn run(
                 }
             }
             _ = &mut blocked => {
-                let _ = ws.send(crate::visitors::closed()).await;
+                let _ = ws.send(here.closed()).await;
                 break Ok(());
             }
             _ = stopping.changed() => {
