@@ -219,7 +219,12 @@ async fn main() {
                     pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() };
                 rx.send(frame(
                     3,
-                    C::ReceiverCreate(pb::ReceiverCreate { client_ref: 1, params: Some(params), audio: Some(audio) }),
+                    C::ReceiverCreate(pb::ReceiverCreate {
+                        client_ref: 1,
+                        params: Some(params),
+                        audio: Some(audio),
+                        ubersdr: None,
+                    }),
                 ))
                 .await
                 .unwrap();
@@ -267,7 +272,12 @@ async fn main() {
         let audio = pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() };
         w.send(frame(
             3,
-            C::ReceiverCreate(pb::ReceiverCreate { client_ref: 1, params: Some(params), audio: Some(audio) }),
+            C::ReceiverCreate(pb::ReceiverCreate {
+                client_ref: 1,
+                params: Some(params),
+                audio: Some(audio),
+                ubersdr: None,
+            }),
         ))
         .await
         .unwrap();
