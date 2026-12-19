@@ -146,7 +146,11 @@ impl Rx {
                 return None;
             }
             // (the edge into the 1900 Hz start bit just after a 2100 Hz lead of 70 ms or more)
-            if self.lead > 0.0 && ((n - self.lead_end) as f64) < self.fs * 0.012 && fa < self.lead - 100.0 && fa > self.lead - 300.0 {
+            if self.lead > 0.0
+                && ((n - self.lead_end) as f64) < self.fs * 0.012
+                && fa < self.lead - 100.0
+                && fa > self.lead - 300.0
+            {
                 self.offset = self.lead - 2100.0;
                 let edge = n - nwin / 2;
                 self.t0 = edge + (BIT_S * self.fs + 0.5) as i64;

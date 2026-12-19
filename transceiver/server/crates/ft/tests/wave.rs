@@ -29,14 +29,7 @@ fn sampled_reference() {
         for iv in f[4].split(' ') {
             let (i, v) = iv.split_once(':').unwrap();
             let (i, v): (usize, f32) = (i.parse().unwrap(), v.parse().unwrap());
-            assert!(
-                (w[i] - v).abs() < TOL,
-                "{} {} {:?} [{i}]: {} (reference {v})",
-                f[0],
-                rate,
-                f[2],
-                w[i]
-            );
+            assert!((w[i] - v).abs() < TOL, "{} {} {:?} [{i}]: {} (reference {v})", f[0], rate, f[2], w[i]);
             n += 1;
         }
     }
@@ -51,10 +44,7 @@ fn reference_files() {
         for (mode, name) in [(Mode::Ft8, "ft8"), (Mode::Ft4, "ft4")] {
             for (rate, suffix) in [(12000, ""), (48000, "_48k")] {
                 let bytes = std::fs::read(format!("{dir}/wave_{k}_{name}{suffix}.f32")).unwrap();
-                let r: Vec<f32> = bytes
-                    .chunks(4)
-                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                    .collect();
+                let r: Vec<f32> = bytes.chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
                 let w = wave(mode, msg, rate);
                 assert_eq!(w.len(), r.len());
                 let (mut max, mut at, mut exact) = (0f32, 0, 0);
@@ -82,11 +72,7 @@ fn rate_48k_follows_12k() {
         for msg in ["CQ K1ABC FN42", "<W9XYZ> PJ4/K1ABC RR73", "TNX BOB 73 GL"] {
             let (a, b) = (wave(mode, msg, 12000), wave(mode, msg, 48000));
             assert_eq!(b.len(), 4 * a.len());
-            let max = a
-                .iter()
-                .enumerate()
-                .map(|(k, &v)| (b[4 * k] - v).abs())
-                .fold(0f32, f32::max);
+            let max = a.iter().enumerate().map(|(k, &v)| (b[4 * k] - v).abs()).fold(0f32, f32::max);
             assert!(max < 0.03, "{mode:?} {msg}: {max}");
         }
     }
@@ -94,9 +80,7 @@ fn rate_48k_follows_12k() {
 
 /// The mean square of each `win` samples from `from` to `to`: 0.5 for a sine of amplitude 1.
 fn powers(w: &[f32], from: usize, to: usize, win: usize) -> impl Iterator<Item = f32> + '_ {
-    w[from..to]
-        .chunks_exact(win)
-        .map(move |c| c.iter().map(|v| v * v).sum::<f32>() / win as f32)
+    w[from..to].chunks_exact(win).map(move |c| c.iter().map(|v| v * v).sum::<f32>() / win as f32)
 }
 
 #[test]
@@ -109,17 +93,11 @@ fn envelope_flat_but_for_ramps() {
             let w = wave(mode, "CQ K1ABC FN42", rate);
             assert!(w.iter().all(|v| v.abs() <= 1.0));
             let (a, b) = ((first + 1) * nsps, w.len() - (first + 1) * nsps);
-            assert!(
-                powers(&w, a, b, nsps).all(|p| (p - 0.5).abs() < 0.005),
-                "{mode:?} {rate}"
-            );
+            assert!(powers(&w, a, b, nsps).all(|p| (p - 0.5).abs() < 0.005), "{mode:?} {rate}");
             // Ramped: silent at the ends, and a raised cosine's 3/8 of full power over the ramp.
             let ramp = if mode == Mode::Ft8 { 240 * r } else { nsps };
             assert!(w[..4 * r].iter().all(|v| v.abs() < 1e-3) && w[w.len() - 4 * r..].iter().all(|v| v.abs() < 1e-3));
-            assert!(
-                powers(&w, 0, ramp, ramp).all(|p| (p - 0.1875).abs() < 0.01),
-                "{mode:?} {rate}"
-            );
+            assert!(powers(&w, 0, ramp, ramp).all(|p| (p - 0.1875).abs() < 0.01), "{mode:?} {rate}");
         }
     }
 }
@@ -133,9 +111,7 @@ fn fit(w: &[f32], f: f64, rate: u32, a: usize, b: usize) -> f32 {
         c += v as f64 * wn(n).cos();
     }
     let th = c.atan2(s);
-    (a..b)
-        .map(|n| (w[n] as f64 - (wn(n) + th).sin()).abs() as f32)
-        .fold(0f32, f32::max)
+    (a..b).map(|n| (w[n] as f64 - (wn(n) + th).sin()).abs() as f32).fold(0f32, f32::max)
 }
 
 #[test]
@@ -179,9 +155,7 @@ fn tone_frequencies() {
                 }
                 a * a + b * b
             };
-            let best = (0..mode.tones())
-                .max_by(|&a, &b| power(a).total_cmp(&power(b)))
-                .unwrap();
+            let best = (0..mode.tones()).max_by(|&a, &b| power(a).total_cmp(&power(b))).unwrap();
             assert_eq!(best, t as usize, "{mode:?} symbol {j}");
         }
     }
@@ -195,12 +169,6 @@ fn rates() {
     assert_eq!(Mode::Ft4.samples_per_symbol(44100), None);
     assert_eq!(Mode::Ft8.samples_per_symbol(44100), Some(7056));
     let p = Packer::new().pack("CQ K1ABC FN42").unwrap();
-    assert_eq!(
-        Mode::Ft8.wave(&p.bits, 1500.0, 48000).len() as f32 / 48000.0,
-        Mode::Ft8.duration()
-    );
-    assert_eq!(
-        Mode::Ft4.wave(&p.bits, 1500.0, 48000).len() as f32 / 48000.0,
-        Mode::Ft4.duration()
-    );
+    assert_eq!(Mode::Ft8.wave(&p.bits, 1500.0, 48000).len() as f32 / 48000.0, Mode::Ft8.duration());
+    assert_eq!(Mode::Ft4.wave(&p.bits, 1500.0, 48000).len() as f32 / 48000.0, Mode::Ft4.duration());
 }

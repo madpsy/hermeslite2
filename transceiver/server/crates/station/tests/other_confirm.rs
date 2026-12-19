@@ -34,11 +34,7 @@ fn clublog_answers() {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|m| ClublogMatch {
-                        call: s(&m["call"]),
-                        time: s(&m["time"]),
-                        band: s(&m["band"]),
-                    })
+                    .map(|m| ClublogMatch { call: s(&m["call"]), time: s(&m["time"]), band: s(&m["band"]) })
                     .collect();
                 assert_eq!(got, Ok(w), "{:?}", c[0]);
             }
@@ -49,11 +45,7 @@ fn clublog_answers() {
     }
     let mut picked = 0;
     for c in g["pick"].as_array().unwrap() {
-        let m = ClublogMatch {
-            call: s(&c[0]["call"]),
-            time: s(&c[0]["time"]),
-            band: s(&c[0]["band"]),
-        };
+        let m = ClublogMatch { call: s(&c[0]["call"]), time: s(&c[0]["time"]), band: s(&c[0]["band"]) };
         let cands: Vec<(i64, i64, String)> = c[1]
             .as_array()
             .unwrap()

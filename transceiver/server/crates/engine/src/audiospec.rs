@@ -135,9 +135,7 @@ pub fn points(p: &[f32]) -> Vec<f32> {
 
 /// dB points as the wire's bytes: (dB + 120) × 2.
 pub fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter()
-        .map(|d| ((d + 120.0) * 2.0).round().clamp(0.0, 255.0) as u8)
-        .collect()
+    v.iter().map(|d| ((d + 120.0) * 2.0).round().clamp(0.0, 255.0) as u8).collect()
 }
 
 #[cfg(test)]
@@ -145,9 +143,7 @@ mod tests {
     use super::*;
 
     fn tone(hz: f32, amp: f32, n: usize) -> Vec<f32> {
-        (0..n)
-            .map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / RATE).sin())
-            .collect()
+        (0..n).map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / RATE).sin()).collect()
     }
 
     fn at(hz: f32) -> usize {

@@ -27,7 +27,9 @@ async fn main() {
     let mut req = url.into_client_request().unwrap();
     req.headers_mut().insert("Sec-WebSocket-Protocol", wire::SUBPROTOCOL_RX.parse().unwrap());
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("connect");
-    ws.send(frame(1, C::Hello(pb::Hello { client: "rxclient".into(), session: vec![0x5a; 16], ..Default::default() }))).await.unwrap();
+    ws.send(frame(1, C::Hello(pb::Hello { client: "rxclient".into(), session: vec![0x5a; 16], ..Default::default() })))
+        .await
+        .unwrap();
     let mut dec = Decoder::default();
     let (mut lines, mut fulls, mut bytes, mut errs) = (0, 0, 0usize, 0);
     let (mut audio_msgs, mut audio_bytes, mut disc, mut meters, mut last_signal) = (0u32, 0usize, 0u32, 0u32, 0i16);
@@ -77,7 +79,12 @@ async fn main() {
                         println!("bound to radio {}", b.radio_id);
                         // LNA=<dB>: the radio's RF gain fixed (manual) for the run.
                         if let Some(g) = std::env::var("LNA").ok().and_then(|v| v.parse::<f32>().ok()) {
-                            ws.send(frame(5, C::RxGainSet(pb::RxGainSet { mode: pb::GainMode::Manual as i32, gain_db: Some(g) }))).await.unwrap();
+                            ws.send(frame(
+                                5,
+                                C::RxGainSet(pb::RxGainSet { mode: pb::GainMode::Manual as i32, gain_db: Some(g) }),
+                            ))
+                            .await
+                            .unwrap();
                         }
                         let params = pb::ViewParams {
                             center_hz: Some(center),
@@ -94,14 +101,22 @@ async fn main() {
                             let mut it = rx.split(',');
                             let mhz: f64 = it.next().unwrap().parse().unwrap();
                             let mode = match it.next().unwrap_or("usb") {
-                                "lsb" => pb::Mode::Lsb, "am" => pb::Mode::Am, "sam" => pb::Mode::Sam, "fm" => pb::Mode::Fm,
-                                "cwu" => pb::Mode::Cwu, "iq" => pb::Mode::Iq, _ => pb::Mode::Usb,
+                                "lsb" => pb::Mode::Lsb,
+                                "am" => pb::Mode::Am,
+                                "sam" => pb::Mode::Sam,
+                                "fm" => pb::Mode::Fm,
+                                "cwu" => pb::Mode::Cwu,
+                                "iq" => pb::Mode::Iq,
+                                _ => pb::Mode::Usb,
                             };
                             let (codec, rate) = match it.next().unwrap_or("opus") {
-                                "pcm12" => (pb::Codec::PcmS16le, 12_000), "pcm24" => (pb::Codec::PcmS16le, 24_000),
-                                "pcm48" => (pb::Codec::PcmS16le, 48_000), _ => (pb::Codec::Opus, 48_000),
+                                "pcm12" => (pb::Codec::PcmS16le, 12_000),
+                                "pcm24" => (pb::Codec::PcmS16le, 24_000),
+                                "pcm48" => (pb::Codec::PcmS16le, 48_000),
+                                _ => (pb::Codec::Opus, 48_000),
                             };
-                            let nr = (it.next() == Some("nr")).then_some(pb::Nr { enabled: true, strength: 1.0, model: 0 });
+                            let nr =
+                                (it.next() == Some("nr")).then_some(pb::Nr { enabled: true, strength: 1.0, model: 0 });
                             // CTCSS=<Hz>: FM's tone squelch.
                             let ctcss_hz = std::env::var("CTCSS").ok().and_then(|v| v.parse().ok());
                             // PB=<lo>,<hi> (Hz): the passband; GAIN=<dB>: AGC off at that gain.
@@ -109,15 +124,33 @@ async fn main() {
                                 let (a, b) = v.split_once(',')?;
                                 Some((a.parse().ok()?, b.parse().ok()?))
                             });
-                            let agc = std::env::var("GAIN").ok().and_then(|v| v.parse::<f32>().ok())
-                                .map(|g| pb::Agc { speed: pb::RxAgc::Off as i32, gain_db: Some(g), ..Default::default() });
+                            let agc = std::env::var("GAIN").ok().and_then(|v| v.parse::<f32>().ok()).map(|g| pb::Agc {
+                                speed: pb::RxAgc::Off as i32,
+                                gain_db: Some(g),
+                                ..Default::default()
+                            });
                             let params = pb::ReceiverParams {
-                                freq_mhz: Some((mhz * 1e9) as i64), mode: Some(mode as i32), nr, ctcss_hz,
-                                low_hz: pb.map(|p| p.0), high_hz: pb.map(|p| p.1), agc,
+                                freq_mhz: Some((mhz * 1e9) as i64),
+                                mode: Some(mode as i32),
+                                nr,
+                                ctcss_hz,
+                                low_hz: pb.map(|p| p.0),
+                                high_hz: pb.map(|p| p.1),
+                                agc,
                                 ..Default::default()
                             };
-                            let audio = pb::AudioSubscribe { codec: codec as i32, sample_rate: rate, ..Default::default() };
-                            ws.send(frame(4, C::ReceiverCreate(pb::ReceiverCreate { client_ref: 9, params: Some(params), audio: Some(audio) }))).await.unwrap();
+                            let audio =
+                                pb::AudioSubscribe { codec: codec as i32, sample_rate: rate, ..Default::default() };
+                            ws.send(frame(
+                                4,
+                                C::ReceiverCreate(pb::ReceiverCreate {
+                                    client_ref: 9,
+                                    params: Some(params),
+                                    audio: Some(audio),
+                                }),
+                            ))
+                            .await
+                            .unwrap();
                         }
                     }
                     Some(S::ViewState(v)) => println!(
@@ -125,9 +158,17 @@ async fn main() {
                         v.view_id, v.source, v.windows, v.first_px_hz, v.hz_per_px, v.rbw_hz
                     ),
                     Some(S::RadioStatus(r)) if std::env::var("STATUS").is_ok() => {
-                        println!("status: LNA {:.0} dB, ADC peak {:.1} dBFS, clips {}", r.lna_db, r.adc_peak_dbfs, r.adc_clips)
+                        println!(
+                            "status: LNA {:.0} dB, ADC peak {:.1} dBFS, clips {}",
+                            r.lna_db, r.adc_peak_dbfs, r.adc_clips
+                        )
                     }
-                    Some(S::RadioStatus(_)) | Some(S::DdcWindows(_)) | Some(S::RxGain(_)) | Some(S::ServerStatus(_)) | Some(S::SnapshotEnd(_)) | Some(S::Ack(_)) => {}
+                    Some(S::RadioStatus(_))
+                    | Some(S::DdcWindows(_))
+                    | Some(S::RxGain(_))
+                    | Some(S::ServerStatus(_))
+                    | Some(S::SnapshotEnd(_))
+                    | Some(S::Ack(_)) => {}
                     other => println!("{other:?}"),
                 }
             }
@@ -142,14 +183,20 @@ async fn main() {
             0x20 => {
                 // PCM: the level each second (dBFS RMS), to see a squelch open and close.
                 if b.len() > 16 && b[15] & 0x10 == 0 {
-                    kept_rate = match b[14] { 1 => 12_000, 2 => 24_000, _ => 48_000 };
+                    kept_rate = match b[14] {
+                        1 => 12_000,
+                        2 => 24_000,
+                        _ => 48_000,
+                    };
                     for c in b[16..].chunks_exact(2) {
                         kept.push(i16::from_le_bytes([c[0], c[1]]));
                         let v = i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0;
                         pcm.0 += v * v;
                         pcm.1 += 1;
                     }
-                    if pcm_t.elapsed().as_secs_f64() >= std::env::var("PCM_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0) {
+                    if pcm_t.elapsed().as_secs_f64()
+                        >= std::env::var("PCM_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0)
+                    {
                         println!("audio {:.1} dBFS", 10.0 * (pcm.0 / pcm.1.max(1) as f64).max(1e-12).log10());
                         pcm = (0.0, 0);
                         pcm_t = std::time::Instant::now();

@@ -74,9 +74,7 @@ mod tests {
         let v: Vectors = serde_json::from_str(include_str!("../../../../../web/src/engine/tm2.vectors.json")).unwrap();
         assert!(v.inputs.len() >= 5);
         // (the vectors list the keys as f1..f6, main, e1, e2)
-        let order = [
-            "tm2:f1", "tm2:f2", "tm2:f3", "tm2:f4", "tm2:f5", "tm2:f6", "tm2:main", "tm2:e1", "tm2:e2",
-        ];
+        let order = ["tm2:f1", "tm2:f2", "tm2:f3", "tm2:f4", "tm2:f5", "tm2:f6", "tm2:main", "tm2:e1", "tm2:e2"];
         for t in v.inputs {
             let p = pressed(&bytes(&t.hex)).unwrap();
             let got: Vec<u8> = order.iter().map(|c| (p & bit(c).unwrap() != 0) as u8).collect();

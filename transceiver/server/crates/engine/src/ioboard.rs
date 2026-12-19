@@ -99,7 +99,11 @@ impl Poller {
             tracing::debug!("I/O board: none (0x{v:02x})");
             return None;
         }
-        let fw = ctl.write(read(ADDR, reg::FW_MAJOR).0, read(ADDR, reg::FW_MAJOR).1).ok().map(|r| bytes(r.response)).unwrap_or_default();
+        let fw = ctl
+            .write(read(ADDR, reg::FW_MAJOR).0, read(ADDR, reg::FW_MAJOR).1)
+            .ok()
+            .map(|r| bytes(r.response))
+            .unwrap_or_default();
         let (a, d) = write(reg::CONTROL, 1);
         let _ = ctl.write(a, d);
         let st = IoStatus { version: (v & 0x0f) as u8, fw: (fw[0], fw[1]), ..Default::default() };

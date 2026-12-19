@@ -213,7 +213,14 @@ impl So2r {
     pub fn set_config(&self, c: Config) {
         self.db.set_setting(SETTING, Some(&serde_json::to_string(&c).unwrap_or_default()));
         self.board.set_on(c.on());
-        tracing::info!("SO2R: {}", if c.on() { format!("on, radio 1 {}, radio 2 {}, OTRSP {}", c.radio1, c.radio2, if c.otrsp { "on" } else { "off" }) } else { "off".into() });
+        tracing::info!(
+            "SO2R: {}",
+            if c.on() {
+                format!("on, radio 1 {}, radio 2 {}, OTRSP {}", c.radio1, c.radio2, if c.otrsp { "on" } else { "off" })
+            } else {
+                "off".into()
+            }
+        );
         *self.cfg.lock() = c;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.changed.notify_waiters();
@@ -234,7 +241,11 @@ impl So2r {
                 return Radio::default();
             }
             let e = all.iter().find(|r| station::mac_string(&r.mac) == mac);
-            Radio { name: e.map_or_else(|| mac.to_string(), |r| r.name.clone()), id: e.map(|r| r.id), held: held.iter().any(|h| h.mac == mac) }
+            Radio {
+                name: e.map_or_else(|| mac.to_string(), |r| r.name.clone()),
+                id: e.map(|r| r.id),
+                held: held.iter().any(|h| h.mac == mac),
+            }
         };
         *self.radios.lock() = [radio(&cfg.radio1), radio(&cfg.radio2)];
         self.board.set_on(cfg.on());
@@ -401,7 +412,9 @@ impl otrsp::Focus for So2r {
 
 fn may(app: &App, peer: SocketAddr, h: &HeaderMap) -> Result<(), Response> {
     if app.access.level(peer, h) < Level::Full || !access::same_origin(h) {
-        return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to change SO2R" }))).into_response());
+        return Err(
+            (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to change SO2R" }))).into_response()
+        );
     }
     Ok(())
 }
@@ -412,7 +425,12 @@ pub async fn get(State(app): State<Arc<App>>) -> Response {
 }
 
 /// PUT /api/so2r: new settings (signed in).
-pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(c): Json<Config>) -> Response {
+pub async fn put(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(c): Json<Config>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h) {
         return r;
     }
@@ -435,7 +453,12 @@ pub struct FocusReq {
 }
 
 /// POST /api/so2r/focus {tx: 1|2} or {rx: "RX1S"}: as OTRSP's TX1 or RX1S (signed in). TX never keys.
-pub async fn focus(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(f): Json<FocusReq>) -> Response {
+pub async fn focus(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(f): Json<FocusReq>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h) {
         return r;
     }

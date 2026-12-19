@@ -35,21 +35,13 @@ impl Tones<'_> {
         let s: String = t.iter().map(|&d| (b'0' + d) as char).collect();
         match self {
             Tones::Digits(d) => *d == s,
-            Tones::Hash(h) => {
-                *h == if t.is_empty() {
-                    String::new()
-                } else {
-                    format!("{:016x}", fnv(s.as_bytes()))
-                }
-            }
+            Tones::Hash(h) => *h == if t.is_empty() { String::new() } else { format!("{:016x}", fnv(s.as_bytes())) },
         }
     }
 }
 
 fn fnv(s: &[u8]) -> u64 {
-    s.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
-    })
+    s.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 fn parse(line: &str) -> Expect<'_> {
@@ -143,12 +135,7 @@ fn check(text: &str, seq: bool) -> (usize, Vec<String>) {
 fn assert_all(name: &str, text: &str, seq: bool) {
     let (n, bad) = check(text, seq);
     assert!(n > 0, "{name}: no lines");
-    assert!(
-        bad.is_empty(),
-        "{name}: {} of {n} differ:\n{}",
-        bad.len(),
-        bad[..bad.len().min(40)].join("\n")
-    );
+    assert!(bad.is_empty(), "{name}: {} of {n} differ:\n{}", bad.len(), bad[..bad.len().min(40)].join("\n"));
 }
 
 #[test]

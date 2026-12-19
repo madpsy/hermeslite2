@@ -215,10 +215,7 @@ impl SpectrumDecoder {
                 if body.len() < 3 || body[2] == 0 {
                     return Err(Error::Protocol("spectrum full frame without a scale".into()));
                 }
-                self.scale = Some(Scale::V2 {
-                    ref_cdb: i16::from_le_bytes([body[0], body[1]]),
-                    step_cdb: body[2],
-                });
+                self.scale = Some(Scale::V2 { ref_cdb: i16::from_le_bytes([body[0], body[1]]), step_cdb: body[2] });
                 self.codes.clear();
                 self.codes.extend_from_slice(&body[3..]);
             }
@@ -253,12 +250,7 @@ impl SpectrumDecoder {
             self.gaps += 1;
         }
         self.last_seq = Some(seq);
-        Ok(Some(SpectrumBins {
-            utc_ns: u64_at(f, 8),
-            center_hz: u64_at(f, 16),
-            seq: Some(seq),
-            db: self.bins(),
-        }))
+        Ok(Some(SpectrumBins { utc_ns: u64_at(f, 8), center_hz: u64_at(f, 16), seq: Some(seq), db: self.bins() }))
     }
 
     /// The held codes in dB, rotated from raw FFT order ([DC..+Nyquist, −Nyquist..DC]) to low-to-high frequency:
@@ -269,11 +261,7 @@ impl SpectrumDecoder {
             _ => c as f32 - 256.0,
         };
         let half = self.codes.len() / 2;
-        self.codes[half..]
-            .iter()
-            .chain(&self.codes[..half])
-            .map(|&c| db(c))
-            .collect()
+        self.codes[half..].iter().chain(&self.codes[..half]).map(|&c| db(c)).collect()
     }
 }
 
@@ -284,11 +272,7 @@ fn u64_at(f: &[u8], at: usize) -> u64 {
 /// Version 1's timestamp: nanoseconds from the servers that send version 2, though the format's description says
 /// milliseconds; a value too small to be nanoseconds since 2001 is taken as milliseconds.
 fn v1_time_ns(t: u64) -> u64 {
-    if t < 1_000_000_000_000_000 {
-        t.saturating_mul(1_000_000)
-    } else {
-        t
-    }
+    if t < 1_000_000_000_000_000 { t.saturating_mul(1_000_000) } else { t }
 }
 
 /// The spectrum websocket.
@@ -441,12 +425,10 @@ impl SpectrumStream {
     }
 
     fn send(&mut self, text: String) -> Result<(), Error> {
-        self.ws
-            .send(Message::text(text))
-            .map_err(|e| match read_error::<()>(e) {
-                Ok(_) => Error::Http("the receiver is not taking commands (timed out)".into()),
-                Err(e) => e,
-            })
+        self.ws.send(Message::text(text)).map_err(|e| match read_error::<()>(e) {
+            Ok(_) => Error::Http("the receiver is not taking commands (timed out)".into()),
+            Err(e) => e,
+        })
     }
 }
 
@@ -518,10 +500,7 @@ pub fn snap_bin_bw(requested: f64) -> f64 {
         (3500.0, 2000.0),
         (7500.0, 5000.0),
     ];
-    LADDER
-        .iter()
-        .find(|(below, _)| requested < *below)
-        .map_or(requested, |&(_, safe)| safe)
+    LADDER.iter().find(|(below, _)| requested < *below).map_or(requested, |&(_, safe)| safe)
 }
 
 /// What a zoom to `requested` Hz a bin gives, as (bin width, bin count), from the session's `current_count` and
@@ -551,11 +530,7 @@ pub fn clamp_center(center_hz: u64, bin_bw_hz: f64, bin_count: u32, min_hz: u64,
     }
     let half = (span / 2.0).round() as u64;
     let lo = min_hz.max(half);
-    let hi = if max_hz > half && max_hz - half > lo {
-        max_hz - half
-    } else {
-        lo
-    };
+    let hi = if max_hz > half && max_hz - half > lo { max_hz - half } else { lo };
     center_hz.clamp(lo, hi)
 }
 
@@ -591,11 +566,7 @@ pub(crate) fn control_message(text: &str) -> Result<Control, Error> {
                 center_hz: v["centerFreq"].as_f64().map_or(0, |f| f.max(0.0).round() as u64),
                 bin_count,
                 bin_bw_hz,
-                total_bw_hz: if total > 0.0 {
-                    total
-                } else {
-                    bin_count as f64 * bin_bw_hz
-                },
+                total_bw_hz: if total > 0.0 { total } else { bin_count as f64 * bin_bw_hz },
                 default_bin_count: count("defaultBinCount"),
                 default_bin_bw_hz: num("defaultBinBandwidth"),
                 session_id: v["sessionId"].as_str().unwrap_or("").to_string(),
@@ -643,12 +614,7 @@ mod tests {
             let centre = u64_at(o + 9);
             let seq = u16::from_le_bytes([b[o + 17], b[o + 18]]);
             let n = u32::from_le_bytes(b[o + 19..o + 23].try_into().unwrap()) as usize;
-            let db = b[o + 23..o + 23 + 4 * n]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&c| f32::from_le_bytes(c))
-                .collect();
+            let db = b[o + 23..o + 23 + 4 * n].as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
             out.push(Some((ts, centre, seq, db)));
             o += 23 + 4 * n;
         }
@@ -713,10 +679,8 @@ mod tests {
         let mut d = SpectrumDecoder::new();
         let body = [0xF0, 0xD8, 2, 0, 1, 2, 3, 4, 5, 6, 7]; // ref -100.00 dB, step 0.02 dB
         let b = d.decode(&v2(V2_FULL, 1, &body)).unwrap().unwrap();
-        let want: Vec<f32> = [4, 5, 6, 7, 0, 1, 2, 3]
-            .iter()
-            .map(|&c| ((-10000.0 + c as f64 * 2.0) / 100.0) as f32)
-            .collect();
+        let want: Vec<f32> =
+            [4, 5, 6, 7, 0, 1, 2, 3].iter().map(|&c| ((-10000.0 + c as f64 * 2.0) / 100.0) as f32).collect();
         assert_eq!(b.db, want);
         assert_eq!(b.center_hz, 14_074_000);
         assert_eq!(b.utc_ns, 1_765_000_000_123_456_789);
@@ -745,27 +709,17 @@ mod tests {
         assert!(matches!(d.decode(&f), Err(Error::Protocol(_))));
         assert!(matches!(d.decode(&v2(0x07, 1, &[])), Err(Error::Protocol(_))));
         // a full frame with no step, or no scale
-        assert!(matches!(
-            d.decode(&v2(V2_FULL, 1, &[0, 0, 0, 1])),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(d.decode(&v2(V2_FULL, 1, &[0, 0, 0, 1])), Err(Error::Protocol(_))));
         assert!(matches!(d.decode(&v2(V2_FULL, 1, &[0, 0])), Err(Error::Protocol(_))));
         // version 2 shorter than its header
         assert!(matches!(d.decode(&v2(V2_FULL, 1, &[])[..23]), Err(Error::Protocol(_))));
 
-        d.decode(&v2(V2_FULL, 1, &[0, 0, 100, 1, 2, 3, 4, 5, 6, 7, 8, 9]))
-            .unwrap();
+        d.decode(&v2(V2_FULL, 1, &[0, 0, 100, 1, 2, 3, 4, 5, 6, 7, 8, 9])).unwrap();
         let before = d.bins();
         // mask needs two bytes for nine bins; values disagree with the mask: nothing applied
         assert!(matches!(d.decode(&v2(V2_DELTA, 2, &[1])), Err(Error::Protocol(_))));
-        assert!(matches!(
-            d.decode(&v2(V2_DELTA, 2, &[3, 0, 9])),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            d.decode(&v2(V2_DELTA, 2, &[1, 0, 9, 9])),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(d.decode(&v2(V2_DELTA, 2, &[3, 0, 9])), Err(Error::Protocol(_))));
+        assert!(matches!(d.decode(&v2(V2_DELTA, 2, &[1, 0, 9, 9])), Err(Error::Protocol(_))));
         assert_eq!(d.bins(), before);
         // a stray bit past the ninth bin is counted, not applied
         let b = d.decode(&v2(V2_DELTA, 3, &[0, 0b10, 77])).unwrap().unwrap();
@@ -794,26 +748,17 @@ mod tests {
     #[test]
     fn version_1_details() {
         let mut d = SpectrumDecoder::new();
-        let b = d
-            .decode(&v1(V1_FULL, 1_765_000_000_000, &[156, 200, 0, 255]))
-            .unwrap()
-            .unwrap();
+        let b = d.decode(&v1(V1_FULL, 1_765_000_000_000, &[156, 200, 0, 255])).unwrap().unwrap();
         assert_eq!(b.db, vec![-256.0, -1.0, -100.0, -56.0]);
         // milliseconds, from a server that sent what the format says
         assert_eq!(b.utc_ns, 1_765_000_000_000_000_000);
         assert_eq!(b.seq, None);
         // an index past the end is skipped
-        let b = d
-            .decode(&v1(V1_DELTA, 1_765_000_000_100_000_000, &[2, 0, 1, 0, 10, 9, 0, 20]))
-            .unwrap()
-            .unwrap();
+        let b = d.decode(&v1(V1_DELTA, 1_765_000_000_100_000_000, &[2, 0, 1, 0, 10, 9, 0, 20])).unwrap().unwrap();
         assert_eq!(b.db, vec![-256.0, -1.0, -100.0, -246.0]);
         assert_eq!(b.utc_ns, 1_765_000_000_100_000_000);
         assert!(matches!(d.decode(&v1(V1_DELTA, 0, &[2])), Err(Error::Protocol(_))));
-        assert!(matches!(
-            d.decode(&v1(V1_DELTA, 0, &[2, 0, 1, 0, 10])),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(d.decode(&v1(V1_DELTA, 0, &[2, 0, 1, 0, 10])), Err(Error::Protocol(_))));
         // float32 frames are never asked for
         assert!(matches!(d.decode(&v1(0x01, 0, &[0, 0, 0, 0])), Err(Error::Protocol(_))));
     }
@@ -821,9 +766,7 @@ mod tests {
     #[test]
     fn control_messages() {
         let config = gunzip(&std::fs::read("tests/data/spec_config.gz").unwrap()).unwrap();
-        let Control::Config(c) = control_message(&config).unwrap() else {
-            panic!()
-        };
+        let Control::Config(c) = control_message(&config).unwrap() else { panic!() };
         assert_eq!(
             c,
             SpectrumConfig {
@@ -850,18 +793,9 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(
-            (c.center_hz, c.bin_count, c.total_bw_hz, c.default_bin_count),
-            (7_100_000, 512, 10240.0, 0)
-        );
-        assert!(matches!(
-            control_message(r#"{"type":"error","error":"x"}"#),
-            Err(Error::Refused { status: 0, .. })
-        ));
-        assert!(matches!(
-            control_message(r#"{"type":"news"}"#),
-            Ok(Control::Event(SpectrumEvent::Other(_)))
-        ));
+        assert_eq!((c.center_hz, c.bin_count, c.total_bw_hz, c.default_bin_count), (7_100_000, 512, 10240.0, 0));
+        assert!(matches!(control_message(r#"{"type":"error","error":"x"}"#), Err(Error::Refused { status: 0, .. })));
+        assert!(matches!(control_message(r#"{"type":"news"}"#), Ok(Control::Event(SpectrumEvent::Other(_)))));
         assert!(matches!(control_message("nope"), Err(Error::Protocol(_))));
         assert!(matches!(gunzip(b"not gzip"), Err(Error::Protocol(_))));
     }
@@ -897,10 +831,7 @@ mod tests {
             r#"{"binBandwidth":10.0,"frequency":14074000,"type":"zoom"}"#
         );
         assert_eq!(zoom_message("zoom", 0, 0.25), r#"{"binBandwidth":0.25,"type":"zoom"}"#);
-        assert_eq!(
-            zoom_message("pan", 7_000_000, 0.0),
-            r#"{"frequency":7000000,"type":"pan"}"#
-        );
+        assert_eq!(zoom_message("pan", 7_000_000, 0.0), r#"{"frequency":7000000,"type":"pan"}"#);
         assert_eq!(rate_message(0), r#"{"divisor":1,"type":"set_rate"}"#);
         assert_eq!(rate_message(3), r#"{"divisor":3,"type":"set_rate"}"#);
         assert_eq!(rate_message(20), r#"{"divisor":8,"type":"set_rate"}"#);

@@ -96,10 +96,12 @@ pub enum FilterBoard {
 pub fn tx_filter(board: FilterBoard, hz: f64) -> Option<u8> {
     match board {
         FilterBoard::None => Some(0),
-        FilterBoard::N2adr => [(2.0e6, 0x01), (4.0e6, 0x02), (7.3e6, 0x04), (14.35e6, 0x08), (21.45e6, 0x10), (29.7e6, 0x20)]
-            .iter()
-            .find(|&&(top, _)| hz <= top)
-            .map(|&(_, c)| c),
+        FilterBoard::N2adr => {
+            [(2.0e6, 0x01), (4.0e6, 0x02), (7.3e6, 0x04), (14.35e6, 0x08), (21.45e6, 0x10), (29.7e6, 0x20)]
+                .iter()
+                .find(|&&(top, _)| hz <= top)
+                .map(|&(_, c)| c)
+        }
     }
 }
 

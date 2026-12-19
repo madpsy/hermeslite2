@@ -193,11 +193,13 @@ impl Settle {
     /// Settled (steady for `STEADY` by the last reading, at or under `limit`), given up (`max` since the start), or not
     /// yet (None).
     pub fn outcome(&self, now: Instant, max: Duration, limit: f32) -> Option<Outcome> {
-        let steady = matches!((self.run, self.last), (Some((since, ..)), Some((t, _))) if t.duration_since(since) >= STEADY);
+        let steady =
+            matches!((self.run, self.last), (Some((since, ..)), Some((t, _))) if t.duration_since(since) >= STEADY);
         if let Some((t, s)) = self.last.filter(|&(_, s)| steady && s <= limit) {
             return Some(Outcome::Settled { swr: s, after: t.duration_since(self.start) });
         }
-        (now.duration_since(self.start) >= max).then(|| Outcome::Unsettled { last: self.run.and(self.last).map(|l| l.1), steady })
+        (now.duration_since(self.start) >= max)
+            .then(|| Outcome::Unsettled { last: self.run.and(self.last).map(|l| l.1), steady })
     }
 }
 
@@ -243,7 +245,14 @@ mod tests {
     #[test]
     fn a_tuner_that_finds_a_match_stops_two_seconds_after_it_settles() {
         // Searching for 1.5 s (the SWR jumping between 1.5 and 6 as relays switch), then 1.25 with the meter's jitter.
-        let (at, o) = run(10.0, 6.0, |x| Some(if x < 1.5 { if (x * 20.0) as u32 % 2 == 0 { 6.0 } else { 1.5 } } else { 1.25 + 0.03 * (x * 37.0).sin() })).unwrap();
+        let (at, o) = run(10.0, 6.0, |x| {
+            Some(if x < 1.5 {
+                if (x * 20.0) as u32 % 2 == 0 { 6.0 } else { 1.5 }
+            } else {
+                1.25 + 0.03 * (x * 37.0).sin()
+            })
+        })
+        .unwrap();
         let Outcome::Settled { swr, after } = o else { panic!("{o:?}") };
         assert!((3.5..3.6).contains(&at), "{at}");
         assert!((swr - 1.25).abs() < 0.04 && (after.as_secs_f32() - at).abs() < 0.01, "{swr} {after:?}");
@@ -266,7 +275,10 @@ mod tests {
     #[test]
     fn never_steady_for_two_seconds_gives_up_at_the_longest_time() {
         // Settles for 1.5 s at a time, between searches.
-        let (at, o) = run(10.0, 6.0, |x| Some(if x % 2.0 < 0.5 { 2.0 + 3.0 * (x * 30.0).sin().abs() } else { 1.2 + (x / 2.0).floor() * 0.4 })).unwrap();
+        let (at, o) = run(10.0, 6.0, |x| {
+            Some(if x % 2.0 < 0.5 { 2.0 + 3.0 * (x * 30.0).sin().abs() } else { 1.2 + (x / 2.0).floor() * 0.4 })
+        })
+        .unwrap();
         assert!((5.99..6.02).contains(&at), "{at}");
         assert!(matches!(o, Outcome::Unsettled { last: Some(_), steady: false }), "{o:?}");
     }

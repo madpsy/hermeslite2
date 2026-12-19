@@ -97,7 +97,16 @@ fn book_spec(service: &str) -> &'static [(&'static str, Kind)] {
         &[("enabled", Bool), ("delay_s", Secs), ("delete_remote", Bool)]
     } else if service == "lotw" {
         // (where its station is: lotw::BOOK_FIELDS)
-        &[("enabled", Bool), ("delay_s", Secs), ("dxcc", Text), ("cq", Text), ("itu", Text), ("state", Text), ("cnty", Text), ("iota", Text)]
+        &[
+            ("enabled", Bool),
+            ("delay_s", Secs),
+            ("dxcc", Text),
+            ("cq", Text),
+            ("itu", Text),
+            ("state", Text),
+            ("cnty", Text),
+            ("iota", Text),
+        ]
     } else {
         &[("enabled", Bool), ("delay_s", Secs)]
     }
@@ -125,7 +134,11 @@ fn text_ok(k: &str, v: &Value) -> Result<String, String> {
 
 /// A logbook's settings as a page sent them, onto those kept: only its own (anything else ignored), each checked.
 /// (The account is checked by the caller.)
-pub fn merge_book(service: &str, kept: &Map<String, Value>, given: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+pub fn merge_book(
+    service: &str,
+    kept: &Map<String, Value>,
+    given: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     if !upload::SERVICES.contains(&service) {
         return Err("no such service".into());
     }
@@ -134,7 +147,9 @@ pub fn merge_book(service: &str, kept: &Map<String, Value>, given: &Map<String, 
         let Some(v) = given.get(*k).or_else(|| kept.get(*k)).filter(|v| !v.is_null()) else { continue };
         let v = match kind {
             Kind::Bool => Value::Bool(v.as_bool().ok_or(format!("{k}: true or false"))?),
-            Kind::Secs => json!(v.as_i64().filter(|n| (0..=86_400).contains(n)).ok_or(format!("{k}: seconds, 0 to 86400"))?),
+            Kind::Secs => {
+                json!(v.as_i64().filter(|n| (0..=86_400).contains(n)).ok_or(format!("{k}: seconds, 0 to 86400"))?)
+            }
             Kind::Text => {
                 let t = text_ok(k, v)?;
                 if t.is_empty() || t.len() > 64 {
@@ -142,7 +157,10 @@ pub fn merge_book(service: &str, kept: &Map<String, Value>, given: &Map<String, 
                 }
                 // (an entity and zones by their numbers, as LoTW's certificates have them: 223, not England)
                 if ["dxcc", "cq", "itu"].contains(k) && !(t.len() <= 3 && t.bytes().all(|b| b.is_ascii_digit())) {
-                    return Err(format!("{k}: its number ({})", if *k == "dxcc" { "223 for England, 291 for the USA" } else { "1 to 90" }));
+                    return Err(format!(
+                        "{k}: its number ({})",
+                        if *k == "dxcc" { "223 for England, 291 for the USA" } else { "1 to 90" }
+                    ));
                 }
                 let t = if ["dxcc", "cq", "itu"].contains(k) { t.trim_start_matches('0').to_string() } else { t };
                 if t.is_empty() {
@@ -165,7 +183,11 @@ pub fn merge_book(service: &str, kept: &Map<String, Value>, given: &Map<String, 
 
 /// An account's settings as a page sent them, onto those kept: only the service's own, each checked; a secret
 /// empty or left out kept, one named in "clear" removed.
-pub fn merge_account(service: &str, kept: &Map<String, Value>, given: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+pub fn merge_account(
+    service: &str,
+    kept: &Map<String, Value>,
+    given: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     if !upload::SERVICES.contains(&service) {
         return Err("no such service".into());
     }
@@ -176,7 +198,11 @@ pub fn merge_account(service: &str, kept: &Map<String, Value>, given: &Map<Strin
             out.insert(k.to_string(), Value::String(text_ok(k, v)?));
         }
     }
-    let clear: Vec<&str> = given.get("clear").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let clear: Vec<&str> = given
+        .get("clear")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     for k in secrets {
         let typed = given.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         if let Some(t) = typed {
@@ -193,7 +219,10 @@ pub fn merge_account(service: &str, kept: &Map<String, Value>, given: &Map<Strin
 /// A callsign as an account takes it: letters, digits and '/', 3 to 16.
 fn callsign_ok(c: &str) -> Result<String, String> {
     let c = c.trim().to_ascii_uppercase();
-    if !(3..=16).contains(&c.len()) || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '/') || !c.chars().any(|ch| ch.is_ascii_digit()) {
+    if !(3..=16).contains(&c.len())
+        || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '/')
+        || !c.chars().any(|ch| ch.is_ascii_digit())
+    {
         return Err("the account's callsign, as it's on the air (G4ABC, M9PSY/P)".into());
     }
     Ok(c)
@@ -208,7 +237,9 @@ fn missing(service: &str, s: &Service) -> Option<&'static str> {
     match service {
         "qrz" if !has("api_key") => Some("the QRZ.com account needs its logbook's API key"),
         "clublog" if !has("email") || !has("password") => Some("the Club Log account needs its email and password"),
-        "clublog" if !has("app_key") => Some("the Club Log account needs an API key (Club Log gives one to each program: ask its helpdesk)"),
+        "clublog" if !has("app_key") => {
+            Some("the Club Log account needs an API key (Club Log gives one to each program: ask its helpdesk)")
+        }
         "eqsl" if !has("user") || !has("password") => Some("the eQSL account needs its user and password"),
         _ => None,
     }
@@ -345,7 +376,8 @@ fn clublog_pass(app: &App, s: &Service, jobs: &[Job]) -> bool {
     let fresh: Vec<&Job> = jobs.iter().filter(|j| j.kind == "send" && j.sent.is_null()).collect();
     if fresh.len() > 10 {
         let call = call_of(fresh[0]);
-        let batch: Vec<&Job> = fresh.into_iter().filter(|j| !call.is_empty() && call_of(j) == call).take(1000).collect();
+        let batch: Vec<&Job> =
+            fresh.into_iter().filter(|j| !call.is_empty() && call_of(j) == call).take(1000).collect();
         if batch.len() > 10 {
             tracing::info!("uploads: {} QSOs of logbook {} to Club Log as a file", batch.len(), s.book);
             let recs: Vec<_> = batch.iter().map(|j| j.fields.clone()).collect();
@@ -353,7 +385,9 @@ fn clublog_pass(app: &App, s: &Service, jobs: &[Job]) -> bool {
             for j in &batch {
                 let o = match clone_outcome(&o) {
                     Outcome::Sent(mut e) => {
-                        for (k, n) in [("CALL", "call"), ("QSO_DATE", "qso_date"), ("TIME_ON", "time_on"), ("BAND", "band")] {
+                        for (k, n) in
+                            [("CALL", "call"), ("QSO_DATE", "qso_date"), ("TIME_ON", "time_on"), ("BAND", "band")]
+                        {
                             e.insert(n.into(), json!(j.fields.get(k).cloned().unwrap_or_default()));
                         }
                         e.insert("station_call".into(), json!(call));
@@ -384,7 +418,8 @@ fn clone_outcome(o: &Outcome) -> Outcome {
 }
 
 fn what(j: &Job) -> String {
-    let call = j.fields.get("CALL").map(String::as_str).or_else(|| j.data.get("call").and_then(Value::as_str)).unwrap_or("?");
+    let call =
+        j.fields.get("CALL").map(String::as_str).or_else(|| j.data.get("call").and_then(Value::as_str)).unwrap_or("?");
     format!("{} {call} (logbook {})", if j.kind == "delete" { "deleting" } else { "sending" }, j.book)
 }
 
@@ -407,7 +442,13 @@ fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
             let tries = j.tries + 1;
             // (LoTW's kept trying however long it's down, as the reference tries at every run: an hour apart)
             let give_up = tries >= upload::GIVE_UP && s.service != "lotw";
-            tracing::warn!("uploads: {}: {}: {}{}", s.service, what(j), r(&m), if give_up { " (given up)" } else { "" });
+            tracing::warn!(
+                "uploads: {}: {}: {}{}",
+                s.service,
+                what(j),
+                r(&m),
+                if give_up { " (given up)" } else { "" }
+            );
             db.log_job_failed(j, &r(&m), give_up, station::now_ms() + upload::backoff_ms(tries));
             false
         }
@@ -417,7 +458,13 @@ fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
             false
         }
         Outcome::Hold(m) => {
-            tracing::warn!("uploads: {} account {} ({}) stopped: {}", s.service, s.account_id().unwrap_or(0), s.callsign(), r(&m));
+            tracing::warn!(
+                "uploads: {} account {} ({}) stopped: {}",
+                s.service,
+                s.account_id().unwrap_or(0),
+                s.callsign(),
+                r(&m)
+            );
             if let Some(a) = s.account_id() {
                 db.log_account_status(a, Some(&r(&m)), None, Some(&r(&m)));
             }
@@ -463,7 +510,9 @@ pub mod api {
 
     /// The logbook and service asked for (both real).
     fn which(app: &App, q: &HashMap<String, String>) -> Result<(station::logbook::Logbook, String), Response> {
-        let book = num(q, "book").and_then(|b| app.log.db.logbook(b)).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such logbook"))?;
+        let book = num(q, "book")
+            .and_then(|b| app.log.db.logbook(b))
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such logbook"))?;
         let service = q.get("service").map(String::as_str).unwrap_or("");
         if !upload::SERVICES.contains(&service) {
             return Err(err(StatusCode::BAD_REQUEST, "no such service"));
@@ -504,32 +553,64 @@ pub mod api {
 
     /// A logbook's uploads: each service's settings, counts and failures; every account (each with the logbooks
     /// using it).
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, false);
-        let Some(book) = num(&q, "book").filter(|b| app.log.db.logbook(*b).is_some()) else { return err(StatusCode::NOT_FOUND, "no such logbook") };
-        let services: Map<String, Value> = upload::SERVICES.iter().map(|s| (s.to_string(), view(&app, book, s))).collect();
+        let Some(book) = num(&q, "book").filter(|b| app.log.db.logbook(*b).is_some()) else {
+            return err(StatusCode::NOT_FOUND, "no such logbook");
+        };
+        let services: Map<String, Value> =
+            upload::SERVICES.iter().map(|s| (s.to_string(), view(&app, book, s))).collect();
         Json(json!({ "services": services, "accounts": accounts(&app) })).into_response()
     }
 
     /// A logbook's settings for a service: on or off, the account (none given while switching on: the one of the
     /// logbook's callsign, if there's one), how long QSOs wait.
-    pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q, Json(given): Json<Map<String, Value>>) -> Response {
+    pub async fn put(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+        Json(given): Json<Map<String, Value>>,
+    ) -> Response {
         guard!(app, peer, h, true);
         let (book, service) = tri!(which(&app, &q));
         let kept = service_or_default(&app, book.id, &service);
         let mut config = tri!(merge_book(&service, &kept.config, &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
         let on = config.get("enabled").and_then(Value::as_bool).unwrap_or(false);
         if on && !config.contains_key("account") {
-            let mine: Vec<_> = app.log.db.log_accounts().into_iter().filter(|a| a.service == service && !book.station_call.is_empty() && a.callsign.eq_ignore_ascii_case(&book.station_call)).collect();
+            let mine: Vec<_> = app
+                .log
+                .db
+                .log_accounts()
+                .into_iter()
+                .filter(|a| {
+                    a.service == service
+                        && !book.station_call.is_empty()
+                        && a.callsign.eq_ignore_ascii_case(&book.station_call)
+                })
+                .collect();
             if mine.len() == 1 {
                 config.insert("account".into(), json!(mine[0].id));
             }
         }
         let account = match config.get("account").and_then(Value::as_i64) {
             Some(id) => {
-                let Some(a) = app.log.db.log_account(id).filter(|a| a.service == service) else { return err(StatusCode::BAD_REQUEST, "no such account") };
+                let Some(a) = app.log.db.log_account(id).filter(|a| a.service == service) else {
+                    return err(StatusCode::BAD_REQUEST, "no such account");
+                };
                 if !fits(&a.callsign, &book.station_call) {
-                    return err(StatusCode::BAD_REQUEST, format!("that account is {}'s, and {} is {}'s logbook", a.callsign, book.name, book.station_call));
+                    return err(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "that account is {}'s, and {} is {}'s logbook",
+                            a.callsign, book.name, book.station_call
+                        ),
+                    );
                 }
                 Some(a)
             }
@@ -540,21 +621,40 @@ pub mod api {
             return err(StatusCode::BAD_REQUEST, m);
         }
         if on && service == "lotw" && next.account_id().is_some_and(|a| app.log.db.lotw_certs(a).is_empty()) {
-            return err(StatusCode::BAD_REQUEST, "the LoTW account needs its callsign certificate: add the .p12 TQSL saves");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "the LoTW account needs its callsign certificate: add the .p12 TQSL saves",
+            );
         }
         if let Err(e) = app.log.db.log_service_save(book.id, &service, &config) {
             return err(StatusCode::BAD_REQUEST, e);
         }
-        tracing::info!("uploads: {service} for logbook {} {} (account {:?})", book.id, if on { "on" } else { "off" }, next.account_id());
+        tracing::info!(
+            "uploads: {service} for logbook {} {} (account {:?})",
+            book.id,
+            if on { "on" } else { "off" },
+            next.account_id()
+        );
         app.uploads.wake();
         app.log.changed();
         Json(view(&app, book.id, &service)).into_response()
     }
 
     /// An account from what a page sent: its service, callsign, label, settings (secrets left empty: kept).
-    fn account_from(kept: Option<&upload::Account>, given: &Map<String, Value>) -> Result<(String, String, String, Map<String, Value>), String> {
-        let service = kept.map(|a| a.service.clone()).or_else(|| given.get("service").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
-        let call = given.get("callsign").and_then(Value::as_str).map(str::to_string).or_else(|| kept.map(|a| a.callsign.clone())).unwrap_or_default();
+    fn account_from(
+        kept: Option<&upload::Account>,
+        given: &Map<String, Value>,
+    ) -> Result<(String, String, String, Map<String, Value>), String> {
+        let service = kept
+            .map(|a| a.service.clone())
+            .or_else(|| given.get("service").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        let call = given
+            .get("callsign")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| kept.map(|a| a.callsign.clone()))
+            .unwrap_or_default();
         let label = match given.get("label") {
             Some(v) => text_ok("label", v)?,
             None => kept.map(|a| a.label.clone()).unwrap_or_default(),
@@ -564,9 +664,15 @@ pub mod api {
         Ok((service, callsign_ok(&call)?, label, config))
     }
 
-    pub async fn account_create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(given): Json<Map<String, Value>>) -> Response {
+    pub async fn account_create(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(given): Json<Map<String, Value>>,
+    ) -> Response {
         guard!(app, peer, h, true);
-        let (service, call, label, config) = tri!(account_from(None, &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
+        let (service, call, label, config) =
+            tri!(account_from(None, &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
         match app.log.db.log_account_create(&service, &call, &label, &config) {
             Ok(id) => {
                 tracing::info!("uploads: {service} account {id} for {call} made");
@@ -577,15 +683,25 @@ pub mod api {
         }
     }
 
-    pub async fn account_update(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(given): Json<Map<String, Value>>) -> Response {
+    pub async fn account_update(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+        Json(given): Json<Map<String, Value>>,
+    ) -> Response {
         guard!(app, peer, h, true);
         let Some(kept) = app.log.db.log_account(id) else { return err(StatusCode::NOT_FOUND, "no such account") };
-        let (_, call, label, config) = tri!(account_from(Some(&kept), &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
+        let (_, call, label, config) =
+            tri!(account_from(Some(&kept), &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
         // (its callsign changed: still the callsign of every logbook using it)
         let books = app.log.db.log_account_books(id);
         for b in books.iter().filter_map(|b| app.log.db.logbook(*b)) {
             if !fits(&call, &b.station_call) {
-                return err(StatusCode::BAD_REQUEST, format!("{} ({}'s logbook) uses this account: it can't be {call}'s", b.name, b.station_call));
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    format!("{} ({}'s logbook) uses this account: it can't be {call}'s", b.name, b.station_call),
+                );
             }
         }
         if let Err(e) = app.log.db.log_account_update(id, &call, &label, &config) {
@@ -597,7 +713,12 @@ pub mod api {
         Json(account_json(&app, &app.log.db.log_account(id).unwrap_or_default(), books)).into_response()
     }
 
-    pub async fn account_delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    pub async fn account_delete(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+    ) -> Response {
         guard!(app, peer, h, true);
         match app.log.db.log_account_delete(id) {
             Ok(n) => {
@@ -611,7 +732,13 @@ pub mod api {
 
     /// An account's settings as typed tried (not saved): what the service says. `?id=` an account kept (its
     /// secrets used where none are typed); else a new one (the body names its service).
-    pub async fn account_test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q, Json(given): Json<Map<String, Value>>) -> Response {
+    pub async fn account_test(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+        Json(given): Json<Map<String, Value>>,
+    ) -> Response {
         guard!(app, peer, h, true);
         let kept = match num(&q, "id") {
             Some(id) => match app.log.db.log_account(id) {
@@ -620,18 +747,29 @@ pub mod api {
             },
             None => None,
         };
-        let (service, call, label, config) = tri!(account_from(kept.as_ref(), &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
+        let (service, call, label, config) =
+            tri!(account_from(kept.as_ref(), &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
         {
             let gap = Duration::from_secs(if service == "clublog" { 15 } else { 5 });
             let mut t = app.uploads.tested.lock().unwrap_or_else(|e| e.into_inner());
             let k = (kept.as_ref().map(|a| a.id).unwrap_or(0), service.clone());
             if t.get(&k).is_some_and(|at| at.elapsed() < gap) {
-                return err(StatusCode::TOO_MANY_REQUESTS, format!("tested a moment ago: again in {} s", gap.as_secs()));
+                return err(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!("tested a moment ago: again in {} s", gap.as_secs()),
+                );
             }
             t.insert(k, Instant::now());
         }
         let unchanged = kept.as_ref().is_some_and(|a| a.config == config && a.callsign == call);
-        let account = upload::Account { id: kept.as_ref().map(|a| a.id).unwrap_or(0), service: service.clone(), callsign: call.clone(), label, config, ..Default::default() };
+        let account = upload::Account {
+            id: kept.as_ref().map(|a| a.id).unwrap_or(0),
+            service: service.clone(),
+            callsign: call.clone(),
+            label,
+            config,
+            ..Default::default()
+        };
         let s = Service { book: 0, service: service.clone(), config: Map::new(), account: Some(account) };
         if service == "clublog" && !app.uploads.clublog_turn(&s.text("email")) {
             return err(StatusCode::TOO_MANY_REQUESTS, "Club Log was asked a moment ago: again in a few seconds");
@@ -661,20 +799,36 @@ pub mod api {
             Ok(m) => (true, services::redact(&m, &secrets)),
             Err(m) => (false, services::redact(&m, &secrets)),
         };
-        tracing::info!("uploads: {service} account {:?} tested: {}", kept.as_ref().map(|a| a.id), if ok { "ok" } else { "failed" });
+        tracing::info!(
+            "uploads: {service} account {:?} tested: {}",
+            kept.as_ref().map(|a| a.id),
+            if ok { "ok" } else { "failed" }
+        );
         Json(json!({ "ok": ok, "message": message })).into_response()
     }
 
     /// A callsign certificate added to a LoTW account: the .p12 (base64, as `data`) read with its password, if it
     /// has one, and kept here with its key (in place of one of the same callsign and DXCC entity); the account's
     /// uploads that waited for one tried again.
-    pub async fn cert_add(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(given): Json<Map<String, Value>>) -> Response {
+    pub async fn cert_add(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+        Json(given): Json<Map<String, Value>>,
+    ) -> Response {
         use base64::Engine as _;
         guard!(app, peer, h, true);
-        let Some(a) = app.log.db.log_account(id).filter(|a| a.service == "lotw") else { return err(StatusCode::NOT_FOUND, "no such LoTW account") };
+        let Some(a) = app.log.db.log_account(id).filter(|a| a.service == "lotw") else {
+            return err(StatusCode::NOT_FOUND, "no such LoTW account");
+        };
         let name = given.get("file_name").and_then(Value::as_str).unwrap_or("");
         let password = given.get("password").and_then(Value::as_str).unwrap_or("");
-        let Some(bytes) = given.get("data").and_then(Value::as_str).and_then(|d| base64::engine::general_purpose::STANDARD.decode(d.trim()).ok()) else {
+        let Some(bytes) = given
+            .get("data")
+            .and_then(Value::as_str)
+            .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d.trim()).ok())
+        else {
             return err(StatusCode::BAD_REQUEST, "no file");
         };
         if bytes.len() > 256 << 10 {
@@ -684,7 +838,9 @@ pub mod api {
             return err(StatusCode::BAD_REQUEST, why);
         }
         let password = password.to_string();
-        let read = tokio::task::spawn_blocking(move || lotw::read_p12(&bytes, &password)).await.unwrap_or_else(|_| Err("it couldn't be read".into()));
+        let read = tokio::task::spawn_blocking(move || lotw::read_p12(&bytes, &password))
+            .await
+            .unwrap_or_else(|_| Err("it couldn't be read".into()));
         let c = match read {
             Ok(c) => c,
             Err(e) => return err(StatusCode::BAD_REQUEST, e),
@@ -706,7 +862,12 @@ pub mod api {
             Ok(r) => r,
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
-        tracing::info!("uploads: LoTW account {id}: {} certificate for {} (DXCC {})", if replaced { "a new" } else { "a" }, c.callsign, c.dxcc);
+        tracing::info!(
+            "uploads: LoTW account {id}: {} certificate for {} (DXCC {})",
+            if replaced { "a new" } else { "a" },
+            c.callsign,
+            c.dxcc
+        );
         for b in app.log.db.log_account_books(id) {
             app.log.db.log_retry(b, "lotw", None);
         }
@@ -716,7 +877,12 @@ pub mod api {
         Json(json!({ "cert": lotw::cert_view(&kept), "replaced": replaced, "account": account_json(&app, &a, app.log.db.log_account_books(id)) })).into_response()
     }
 
-    pub async fn cert_delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path((id, cert)): Path<(i64, i64)>) -> Response {
+    pub async fn cert_delete(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path((id, cert)): Path<(i64, i64)>,
+    ) -> Response {
         guard!(app, peer, h, true);
         if !app.log.db.lotw_cert_delete(id, cert) {
             return err(StatusCode::NOT_FOUND, "no such certificate");
@@ -727,7 +893,12 @@ pub mod api {
         Json(json!({ "account": account_json(&app, &a, app.log.db.log_account_books(id)) })).into_response()
     }
 
-    pub async fn retry(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn retry(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, true);
         let (book, service) = tri!(which(&app, &q));
         let n = app.log.db.log_retry(book.id, &service, num(&q, "job"));
@@ -736,7 +907,12 @@ pub mod api {
         Json(json!({ "retried": n })).into_response()
     }
 
-    pub async fn queue(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn queue(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, true);
         let (book, service) = tri!(which(&app, &q));
         if !service_or_default(&app, book.id, &service).enabled() {
@@ -753,7 +929,12 @@ pub mod api {
         }
     }
 
-    pub async fn drop(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn drop(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, true);
         let (book, service) = tri!(which(&app, &q));
         let Some(job) = num(&q, "job") else { return err(StatusCode::BAD_REQUEST, "which?") };
@@ -773,7 +954,12 @@ pub mod api {
         Ok((qso, service))
     }
 
-    pub async fn mark(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn mark(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, true);
         let (qso, service) = tri!(qso_service(&q));
         match app.log.db.log_mark_sent(qso, &service) {
@@ -785,7 +971,12 @@ pub mod api {
         }
     }
 
-    pub async fn seen(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn seen(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, true);
         let (qso, service) = tri!(qso_service(&q));
         app.log.db.log_clear_changed(qso, &service);
@@ -806,29 +997,54 @@ mod tests {
     fn secrets_are_kept_when_left_empty_and_never_shown() {
         let kept = m(json!({ "email": "a@b.c", "password": "hunter22", "app_key": "KEY123" }));
         // saved with the password box empty: kept; the key typed anew: replaced; anything else ignored
-        let next = merge_account("clublog", &kept, &m(json!({ "password": "", "app_key": " NEWKEY ", "evil": "x", "enabled": true }))).unwrap();
+        let next = merge_account(
+            "clublog",
+            &kept,
+            &m(json!({ "password": "", "app_key": " NEWKEY ", "evil": "x", "enabled": true })),
+        )
+        .unwrap();
         assert_eq!(next.get("password"), Some(&json!("hunter22")));
         assert_eq!(next.get("app_key"), Some(&json!("NEWKEY")));
         assert!(!next.contains_key("evil") && !next.contains_key("enabled"));
         let cleared = merge_account("clublog", &next, &m(json!({ "clear": ["password"] }))).unwrap();
         assert!(!cleared.contains_key("password"));
         // what a page sees: no secret anywhere in it
-        let a = upload::Account { id: 1, service: "clublog".into(), callsign: "MM3NDH".into(), config: next, ..Default::default() };
+        let a = upload::Account {
+            id: 1,
+            service: "clublog".into(),
+            callsign: "MM3NDH".into(),
+            config: next,
+            ..Default::default()
+        };
         let shown = account_view(&a, vec![1]).to_string();
         assert!(!shown.contains("hunter22") && !shown.contains("NEWKEY"), "{shown}");
-        assert!(shown.contains("\"password\":true") && shown.contains("\"app_key\":true") && shown.contains("a@b.c"), "{shown}");
+        assert!(
+            shown.contains("\"password\":true") && shown.contains("\"app_key\":true") && shown.contains("a@b.c"),
+            "{shown}"
+        );
         // a logbook's settings: its own only, checked
         let b = merge_book("qrz", &Map::new(), &m(json!({ "enabled": true, "account": 3, "api_key": "x" }))).unwrap();
         assert_eq!(b, m(json!({ "enabled": true, "account": 3 })));
         assert!(merge_book("qrz", &Map::new(), &m(json!({ "delay_s": -5 }))).is_err());
         assert!(merge_book("qrz", &Map::new(), &m(json!({ "enabled": "yes" }))).is_err());
-        assert!(merge_book("eqsl", &Map::new(), &m(json!({ "delete_remote": true }))).unwrap().is_empty(), "eQSL can't delete");
+        assert!(
+            merge_book("eqsl", &Map::new(), &m(json!({ "delete_remote": true }))).unwrap().is_empty(),
+            "eQSL can't delete"
+        );
         // switched on without an account, or one without what it needs: refused
         let bare = Service { book: 1, service: "qrz".into(), config: m(json!({ "enabled": true })), account: None };
         assert!(missing("qrz", &bare).is_some());
-        let keyless = Service { account: Some(upload::Account { service: "qrz".into(), ..Default::default() }), ..bare.clone() };
+        let keyless =
+            Service { account: Some(upload::Account { service: "qrz".into(), ..Default::default() }), ..bare.clone() };
         assert!(missing("qrz", &keyless).is_some());
-        let keyed = Service { account: Some(upload::Account { service: "qrz".into(), config: m(json!({ "api_key": "K" })), ..Default::default() }), ..bare };
+        let keyed = Service {
+            account: Some(upload::Account {
+                service: "qrz".into(),
+                config: m(json!({ "api_key": "K" })),
+                ..Default::default()
+            }),
+            ..bare
+        };
         assert!(missing("qrz", &keyed).is_none());
         assert_eq!(callsign_ok(" mm3ndh/p ").unwrap(), "MM3NDH/P");
         assert!(callsign_ok("hello").is_err());

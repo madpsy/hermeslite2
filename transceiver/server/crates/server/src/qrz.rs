@@ -81,8 +81,17 @@ impl Qrz {
     }
 
     pub fn with(db: Arc<station::Db>, fetch: Fetch, fetch_image: FetchImage) -> Qrz {
-        let account = db.setting(SETTING).and_then(|j| serde_json::from_str::<Account>(&j).ok()).filter(|a| !a.user.is_empty());
-        Qrz { db, account: Mutex::new(account), session: Mutex::new(None), signing_in: Mutex::new(()), fetching: Mutex::new(HashMap::new()), fetch, fetch_image }
+        let account =
+            db.setting(SETTING).and_then(|j| serde_json::from_str::<Account>(&j).ok()).filter(|a| !a.user.is_empty());
+        Qrz {
+            db,
+            account: Mutex::new(account),
+            session: Mutex::new(None),
+            signing_in: Mutex::new(()),
+            fetching: Mutex::new(HashMap::new()),
+            fetch,
+            fetch_image,
+        }
     }
 
     /// The account's user name, and whether a password is kept (the password itself never leaves).
@@ -97,8 +106,15 @@ impl Qrz {
         let next = if user.is_empty() {
             None
         } else {
-            let keep = a.as_ref().filter(|o| o.user.eq_ignore_ascii_case(user)).map(|o| o.password.clone()).unwrap_or_default();
-            Some(Account { user: user.to_string(), password: if password.is_empty() { keep } else { password.to_string() } })
+            let keep = a
+                .as_ref()
+                .filter(|o| o.user.eq_ignore_ascii_case(user))
+                .map(|o| o.password.clone())
+                .unwrap_or_default();
+            Some(Account {
+                user: user.to_string(),
+                password: if password.is_empty() { keep } else { password.to_string() },
+            })
         };
         self.db.set_setting(SETTING, next.as_ref().and_then(|a| serde_json::to_string(a).ok()).as_deref());
         let changed = a.as_ref() != next.as_ref();
@@ -128,13 +144,17 @@ impl Qrz {
     }
 
     fn login(&self, a: &Account) -> Result<(String, Login), String> {
-        let body = (self.fetch)(&[("username", &a.user), ("password", &a.password), ("agent", AGENT)]).map_err(|e| redact(&e, &[&a.password]))?;
+        let body = (self.fetch)(&[("username", &a.user), ("password", &a.password), ("agent", AGENT)])
+            .map_err(|e| redact(&e, &[&a.password]))?;
         let s = section(&body, "Session").unwrap_or_default();
         if let Some(e) = s.get("Error") {
             return Err(redact(e, &[&a.password]));
         }
         let key = s.get("Key").cloned().filter(|k| !k.is_empty()).ok_or("QRZ gave no session")?;
-        let login = Login { sub_exp: s.get("SubExp").cloned().unwrap_or_default(), count: s.get("Count").cloned().unwrap_or_default() };
+        let login = Login {
+            sub_exp: s.get("SubExp").cloned().unwrap_or_default(),
+            count: s.get("Count").cloned().unwrap_or_default(),
+        };
         Ok((key, login))
     }
 
@@ -158,7 +178,11 @@ impl Qrz {
             return Err("no QRZ.com password: set one in Radios".into());
         }
         let (key, l) = self.login(&a)?;
-        tracing::info!("QRZ.com: signed in as {} (subscription {})", a.user, if l.sub_exp.is_empty() { "?" } else { &l.sub_exp });
+        tracing::info!(
+            "QRZ.com: signed in as {} (subscription {})",
+            a.user,
+            if l.sub_exp.is_empty() { "?" } else { &l.sub_exp }
+        );
         *self.session.lock() = Some((key.clone(), Instant::now()));
         Ok(key)
     }
@@ -289,11 +313,25 @@ fn http_image() -> FetchImage {
             ureq::Error::StatusCode(c) => format!("HTTP {c}"),
             _ => "couldn't fetch it".into(),
         })?;
-        let t = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let t = r
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if !matches!(t.as_str(), "image/jpeg" | "image/png" | "image/gif" | "image/webp") {
             return Err(format!("not a picture ({t})"));
         }
-        let d = r.body_mut().with_config().limit(IMAGE_MAX).read_to_vec().map_err(|_| "too big, or cut short".to_string())?;
+        let d = r
+            .body_mut()
+            .with_config()
+            .limit(IMAGE_MAX)
+            .read_to_vec()
+            .map_err(|_| "too big, or cut short".to_string())?;
         Ok((d, t))
     })
 }
@@ -319,7 +357,11 @@ fn http() -> Fetch {
             ureq::Error::Io(io) => format!("couldn't reach QRZ.com ({})", io.kind()),
             _ => "couldn't reach QRZ.com".into(),
         })?;
-        r.body_mut().with_config().limit(256 << 10).read_to_string().map_err(|_| "QRZ.com's answer couldn't be read".into())
+        r.body_mut()
+            .with_config()
+            .limit(256 << 10)
+            .read_to_string()
+            .map_err(|_| "QRZ.com's answer couldn't be read".into())
     })
 }
 
@@ -432,7 +474,11 @@ pub mod api {
 
     fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
         if app.access.level(peer, h) < Level::Full {
-            return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to use QRZ.com lookups" }))).into_response());
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "sign in to use QRZ.com lookups" })),
+            )
+                .into_response());
         }
         if change && !access::same_origin(h) {
             return Err(StatusCode::FORBIDDEN.into_response());
@@ -452,7 +498,11 @@ pub mod api {
         password: String,
     }
 
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
@@ -460,7 +510,12 @@ pub mod api {
         Json(serde_json::json!({ "user": user, "password_set": password_set })).into_response()
     }
 
-    pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(a): Json<AccountIn>) -> Response {
+    pub async fn put(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(a): Json<AccountIn>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
@@ -472,19 +527,31 @@ pub mod api {
         Json(serde_json::json!({ "user": user, "password_set": password_set })).into_response()
     }
 
-    pub async fn test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(a): Json<AccountIn>) -> Response {
+    pub async fn test(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(a): Json<AccountIn>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
         let q = app.qrz.clone();
         match tokio::task::spawn_blocking(move || q.test(&a.user, &a.password)).await {
-            Ok(Ok(l)) => Json(serde_json::json!({ "ok": true, "sub_exp": l.sub_exp, "count": l.count })).into_response(),
+            Ok(Ok(l)) => {
+                Json(serde_json::json!({ "ok": true, "sub_exp": l.sub_exp, "count": l.count })).into_response()
+            }
             Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e })).into_response(),
             Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "the test failed"),
         }
     }
 
-    pub async fn lookup(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    pub async fn lookup(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
@@ -499,12 +566,18 @@ pub mod api {
         }
     }
 
-    pub async fn image(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    pub async fn image(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
         match app.qrz.image(q.get("call").map(String::as_str).unwrap_or("")) {
-            Some((d, t)) => ([(header::CONTENT_TYPE, t), (header::CACHE_CONTROL, "private, max-age=86400".into())], d).into_response(),
+            Some((d, t)) => ([(header::CONTENT_TYPE, t), (header::CACHE_CONTROL, "private, max-age=86400".into())], d)
+                .into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
         }
     }
@@ -521,7 +594,11 @@ mod tests {
 </QRZDatabase>"#;
 
     fn record(call: &str, extra: &str) -> String {
-        let img = if call == "G4ABC" { "<image>https://cdn-xml.qrz.com/x/g4abc.jpg</image>" } else { "<image>https://evil.example/k1free.jpg</image>" };
+        let img = if call == "G4ABC" {
+            "<image>https://cdn-xml.qrz.com/x/g4abc.jpg</image>"
+        } else {
+            "<image>https://evil.example/k1free.jpg</image>"
+        };
         format!(
             r#"<?xml version="1.0" ?><QRZDatabase version="1.34" xmlns="http://xmldata.qrz.com">
 <Callsign><call>{call}</call><fname>Joe &amp; Ann</fname><name>Bloggs</name><addr2>Glasgow</addr2><country>Scotland</country><grid>IO75tv</grid><lat>55.86</lat><lon>-4.25</lon><cqzone>14</cqzone><email>x@example.com</email>{img}</Callsign>
@@ -556,8 +633,12 @@ mod tests {
             }
             match get("callsign").as_deref() {
                 Some("G4ABC") => Ok(record("G4ABC", "")),
-                Some("K1FREE") => Ok(record("K1FREE", "<Error>A subscription is required to access the complete record.</Error>")),
-                Some(c) => Ok(format!("<QRZDatabase><Session><Key>KEY1</Key><Error>Not found: {c}</Error></Session></QRZDatabase>")),
+                Some("K1FREE") => {
+                    Ok(record("K1FREE", "<Error>A subscription is required to access the complete record.</Error>"))
+                }
+                Some(c) => Ok(format!(
+                    "<QRZDatabase><Session><Key>KEY1</Key><Error>Not found: {c}</Error></Session></QRZDatabase>"
+                )),
                 None => Err("no call".into()),
             }
         });
@@ -594,7 +675,10 @@ mod tests {
         assert_eq!(r.note, "");
         assert_eq!(q.lookup("G4ABC", false).unwrap().unwrap().record["name"], "Bloggs");
         // one login, one lookup, one picture: the second came from the cache (the database)
-        assert_eq!((f.logins.load(Ordering::SeqCst), f.calls.load(Ordering::SeqCst), pics.load(Ordering::SeqCst)), (1, 2, 1));
+        assert_eq!(
+            (f.logins.load(Ordering::SeqCst), f.calls.load(Ordering::SeqCst), pics.load(Ordering::SeqCst)),
+            (1, 2, 1)
+        );
         assert_eq!(q.image("G4ABC/P"), Some((b"JPEGDATA".to_vec(), "image/jpeg".into())));
         assert_eq!(q.lookup("G4ABC", false).unwrap().unwrap().image, "image/jpeg");
         // a refresh asks QRZ again
@@ -664,7 +748,9 @@ mod tests {
 
     #[test]
     fn secrets_never_reach_an_error() {
-        let fetch: Fetch = Arc::new(|p: &[(&str, &str)]| Err(format!("failed: {}?{}", API, p.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"))));
+        let fetch: Fetch = Arc::new(|p: &[(&str, &str)]| {
+            Err(format!("failed: {}?{}", API, p.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")))
+        });
         let q = make(acct("hunter22"), fetch).0;
         let e = q.lookup("G4ABC", false).unwrap_err();
         assert!(!e.contains("hunter22"), "{e}");
@@ -730,7 +816,15 @@ mod tests {
 
     #[test]
     fn calls_as_qrz_files_them() {
-        for (a, b) in [("mm3ndh/p", "MM3NDH"), ("G/MM3NDH", "MM3NDH"), ("W1AW/QRP", "W1AW"), ("W1AW/KH6", "W1AW"), ("VP2E/W1AW", "W1AW"), ("K1ABC/4", "K1ABC"), (" g4abc ", "G4ABC")] {
+        for (a, b) in [
+            ("mm3ndh/p", "MM3NDH"),
+            ("G/MM3NDH", "MM3NDH"),
+            ("W1AW/QRP", "W1AW"),
+            ("W1AW/KH6", "W1AW"),
+            ("VP2E/W1AW", "W1AW"),
+            ("K1ABC/4", "K1ABC"),
+            (" g4abc ", "G4ABC"),
+        ] {
             assert_eq!(normalise(a), b, "{a}");
         }
     }

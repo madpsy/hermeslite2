@@ -132,10 +132,7 @@ pub fn callsign(version: Version, call: &str) -> Result<String, CallsignError> {
     if c.is_empty() {
         return Err(CallsignError::Empty);
     }
-    if let Some(bad) = c
-        .chars()
-        .find(|ch| !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || *ch == '/'))
-    {
+    if let Some(bad) = c.chars().find(|ch| !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || *ch == '/')) {
         return Err(CallsignError::Character(bad));
     }
     if c.len() > version.callsign_max() {
@@ -240,12 +237,7 @@ impl Tx {
         let c = callsign(self.version, call)?;
         let mut bits = vec![0f32; self.n_bits];
         unsafe {
-            ffi::hl2rade_callsign_bits(
-                self.raw,
-                c.as_ptr() as *const c_char,
-                c.len() as c_int,
-                bits.as_mut_ptr(),
-            )
+            ffi::hl2rade_callsign_bits(self.raw, c.as_ptr() as *const c_char, c.len() as c_int, bits.as_mut_ptr())
         };
         Ok(bits)
     }
@@ -320,11 +312,7 @@ impl Tx {
     fn analyse(&mut self, out: &mut Vec<Iq>) {
         let at = self.nfeatures;
         unsafe {
-            ffi::hl2rade_speech_frame(
-                self.raw,
-                self.pcm.as_ptr(),
-                self.features[at..at + NB_FEATURES].as_mut_ptr(),
-            )
+            ffi::hl2rade_speech_frame(self.raw, self.pcm.as_ptr(), self.features[at..at + NB_FEATURES].as_mut_ptr())
         };
         self.nfeatures += NB_FEATURES;
         if self.nfeatures == self.features.len() {

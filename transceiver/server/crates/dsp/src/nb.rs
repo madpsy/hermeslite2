@@ -293,7 +293,17 @@ struct Nob {
 
 impl Nob {
     #[allow(clippy::too_many_arguments)]
-    fn new(fs: f64, mode: Fill, advslewtime: f64, advtime: f64, hangslewtime: f64, hangtime: f64, max_imp_seq_time: f64, backtau: f64, threshold: f64) -> Nob {
+    fn new(
+        fs: f64,
+        mode: Fill,
+        advslewtime: f64,
+        advtime: f64,
+        hangslewtime: f64,
+        hangtime: f64,
+        max_imp_seq_time: f64,
+        backtau: f64,
+        threshold: f64,
+    ) -> Nob {
         let adv_slew_count = (advslewtime * fs) as usize;
         let adv_count = (advtime * fs) as usize;
         let hang_count = (hangtime * fs) as usize;
@@ -331,7 +341,18 @@ impl Nob {
             dline: vec![C::new(0.0, 0.0); dline_size],
             imp: vec![false; dline_size],
             filterlen,
-            fcoefs: [0.308720593, 0.216104415, 0.151273090, 0.105891163, 0.074123814, 0.051886670, 0.036320669, 0.025424468, 0.017797128, 0.012457989],
+            fcoefs: [
+                0.308720593,
+                0.216104415,
+                0.151273090,
+                0.105891163,
+                0.074123814,
+                0.051886670,
+                0.036320669,
+                0.025424468,
+                0.017797128,
+                0.012457989,
+            ],
             bfbuff: vec![C::new(0.0, 0.0); filterlen],
             ffbuff: vec![C::new(0.0, 0.0); filterlen],
             bfb_in_idx: filterlen - 1,
@@ -570,7 +591,10 @@ impl Nob {
                             self.state = 8;
                         } else if self.hang_slew_count > 0 {
                             self.state = 9;
-                            let t = (self.scan_idx + size + self.hang_slew_count + self.hang_count - self.adv_count - self.adv_slew_count) % size;
+                            let t = (self.scan_idx + size + self.hang_slew_count + self.hang_count
+                                - self.adv_count
+                                - self.adv_slew_count)
+                                % size;
                             self.next = self.dline[t];
                         } else {
                             self.state = 0;
@@ -585,7 +609,9 @@ impl Nob {
                         if self.hang_slew_count > 0 {
                             self.state = 9;
                             self.time = 0;
-                            let t = (self.scan_idx + size + self.hang_slew_count - self.adv_count - self.adv_slew_count) % size;
+                            let t =
+                                (self.scan_idx + size + self.hang_slew_count - self.adv_count - self.adv_slew_count)
+                                    % size;
                             self.next = self.dline[t];
                         } else {
                             self.state = 0;
@@ -691,7 +717,12 @@ mod tests {
         let mut x = noise(400_000, 1.0, 5);
         let clean = x.clone();
         let at = impulses(&mut x, (100_000..400_000).step_by(7_680));
-        for (kind, fill) in [(Kind::Nb, Fill::Zero), (Kind::Nb2, Fill::Zero), (Kind::Nb2, Fill::Interpolate), (Kind::Nb2, Fill::MeanHold)] {
+        for (kind, fill) in [
+            (Kind::Nb, Fill::Zero),
+            (Kind::Nb2, Fill::Zero),
+            (Kind::Nb2, Fill::Interpolate),
+            (Kind::Nb2, Fill::MeanHold),
+        ] {
             let (y, d, _) = run(kind, fill, &x, false);
             let s = 100_000;
             let e_in = energy(&x[s - d..x.len() - d]);
@@ -705,7 +736,11 @@ mod tests {
             // And each impulse's own samples are gone.
             for &i in at.iter().filter(|&&i| i + d + 4 < y.len()) {
                 for k in 0..4 {
-                    assert!(y[i + d + k].norm() < 10.0, "{kind:?}/{fill:?}: impulse at {i} left {}", y[i + d + k].norm());
+                    assert!(
+                        y[i + d + k].norm() < 10.0,
+                        "{kind:?}/{fill:?}: impulse at {i} left {}",
+                        y[i + d + k].norm()
+                    );
                 }
             }
         }
@@ -744,7 +779,10 @@ mod tests {
         }
         for kind in [Kind::Nb, Kind::Nb2] {
             let (y, d, _) = run(kind, Fill::Interpolate, &x, false);
-            assert!(y[150_000 + d + 1_000..150_000 + d + 30_000].iter().all(|z| z.norm() < 1e-6), "{kind:?}: burst passed");
+            assert!(
+                y[150_000 + d + 1_000..150_000 + d + 30_000].iter().all(|z| z.norm() < 1e-6),
+                "{kind:?}: burst passed"
+            );
             let after = 150_000 + 30_720 + d + 20_000;
             assert!(y[after..].iter().zip(&clean[after - d..]).all(|(a, b)| a == b), "{kind:?}: didn't recover");
         }

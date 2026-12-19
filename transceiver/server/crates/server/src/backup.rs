@@ -125,11 +125,7 @@ pub fn seal(c: &Contents, passphrase: &str, iterations: u32) -> Result<Vec<u8>, 
     head.extend_from_slice(&iterations.to_be_bytes());
     head.extend_from_slice(&nonce);
     key(passphrase, &salt, iterations)?
-        .seal_in_place_append_tag(
-            aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(&head[..]),
-            &mut body,
-        )
+        .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(&head[..]), &mut body)
         .map_err(|_| "couldn't be sealed".to_string())?;
     head.extend_from_slice(&body);
     Ok(head)
@@ -145,22 +141,15 @@ pub fn open(file: &[u8], passphrase: &str) -> Result<Contents, String> {
     }
     let (head, sealed) = file.split_at(HEADER);
     let salt = &head[MAGIC.len()..MAGIC.len() + SALT];
-    let iterations = u32::from_be_bytes(
-        head[MAGIC.len() + SALT..MAGIC.len() + SALT + 4]
-            .try_into()
-            .unwrap_or_default(),
-    );
+    let iterations =
+        u32::from_be_bytes(head[MAGIC.len() + SALT..MAGIC.len() + SALT + 4].try_into().unwrap_or_default());
     if !(1_000..=10_000_000).contains(&iterations) {
         return Err("the backup is damaged".into());
     }
     let nonce: [u8; NONCE] = head[HEADER - NONCE..].try_into().map_err(|_| "the backup is damaged")?;
     let mut body = sealed.to_vec();
     let plain = key(passphrase, salt, iterations)?
-        .open_in_place(
-            aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(head),
-            &mut body,
-        )
+        .open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(head), &mut body)
         .map_err(|_| "wrong passphrase, or the backup is damaged".to_string())?;
     let mut out = Vec::new();
     flate2::read::GzDecoder::new(&plain[..])
@@ -186,11 +175,8 @@ pub fn files(dir: &Path, db_name: &str) -> Vec<(String, Vec<u8>)> {
             if ft.is_dir() {
                 todo.push(p);
             } else if ft.is_file() && e.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
-                let name = rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().to_string())
-                    .collect::<Vec<_>>()
-                    .join("/");
+                let name =
+                    rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
                 if let Ok(data) = std::fs::read(&p) {
                     out.push((name, data));
                 }
@@ -300,37 +286,20 @@ pub mod api {
         let db = app.station.db().clone();
         let r = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
             let snap = db.snapshot()?;
-            let name = db
-                .path()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+            let name =
+                db.path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let files = db.dir().map(|d| files(&d, &name)).unwrap_or_default();
             let now = station::now_ms();
             let host = hostname();
-            let meta = Meta {
-                created_ms: now,
-                version: env!("CARGO_PKG_VERSION").into(),
-                host: host.clone(),
-            };
+            let meta = Meta { created_ms: now, version: env!("CARGO_PKG_VERSION").into(), host: host.clone() };
             let n = files.len();
             let file = seal(&Contents { meta, db: snap, files }, &a.passphrase, ITERATIONS)?;
             let (d, t) = station::adif::date_time(now);
             tracing::info!("backup: made ({} bytes, the database and {n} files)", file.len());
-            let host = host
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .collect::<String>();
+            let host = host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>();
             Ok((
                 file,
-                format!(
-                    "hl2trx-{}{d}-{t}.hl2bak",
-                    if host.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{host}-")
-                    }
-                ),
+                format!("hl2trx-{}{d}-{t}.hl2bak", if host.is_empty() { String::new() } else { format!("{host}-") }),
             ))
         })
         .await
@@ -345,10 +314,7 @@ pub mod api {
                 file,
             )
                 .into_response(),
-            Err(e) => err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("the backup couldn't be made: {e}"),
-            ),
+            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("the backup couldn't be made: {e}")),
         }
     }
 
@@ -413,10 +379,7 @@ pub mod api {
             .or_else(|| std::env::var("COMPUTERNAME").ok())
             .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
             .or_else(|| {
-                std::process::Command::new("hostname")
-                    .output()
-                    .ok()
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                std::process::Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok())
             })
             .map(|h| h.trim().split('.').next().unwrap_or("").to_string())
             .unwrap_or_default()
@@ -429,11 +392,7 @@ mod tests {
 
     fn contents() -> Contents {
         Contents {
-            meta: Meta {
-                created_ms: 1_800_000_000_000,
-                version: "0.8.2".into(),
-                host: "pi5b".into(),
-            },
+            meta: Meta { created_ms: 1_800_000_000_000, version: "0.8.2".into(), host: "pi5b".into() },
             db: b"SQLite format 3\0...".to_vec(),
             files: vec![("tls/ca.pem".into(), b"PEM".to_vec()), ("clock-1.txt".into(), vec![])],
         }
@@ -444,10 +403,7 @@ mod tests {
         let c = contents();
         let f = seal(&c, "correct horse", 1_000).unwrap();
         assert!(f.starts_with(MAGIC));
-        assert!(
-            !f.windows(3).any(|w| w == b"PEM"),
-            "nothing readable without the passphrase"
-        );
+        assert!(!f.windows(3).any(|w| w == b"PEM"), "nothing readable without the passphrase");
         assert_eq!(open(&f, "correct horse").unwrap(), c);
         assert!(open(&f, "correct horsE").unwrap_err().contains("wrong passphrase"));
         // any byte changed: refused
@@ -466,10 +422,7 @@ mod tests {
     fn contents_packed_and_unpacked() {
         let c = contents();
         assert_eq!(unpack(&pack(&c)).unwrap(), c);
-        let mut bad = pack(&Contents {
-            files: vec![("../x".into(), vec![1])],
-            ..c.clone()
-        });
+        let mut bad = pack(&Contents { files: vec![("../x".into(), vec![1])], ..c.clone() });
         assert!(unpack(&bad).unwrap_err().contains("refused"));
         bad.truncate(bad.len() - 1);
         assert!(unpack(&bad).is_err());

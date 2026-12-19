@@ -36,10 +36,12 @@ pub fn parse_dx(line: &str, now_ms: i64, source: &str) -> Option<pb::Spot> {
     }
     let tail: Vec<&str> = words.collect();
     // (the time, HHMMZ, ends the line; a locator may follow it)
-    let (comment, _) = match tail.iter().rposition(|w| w.len() == 5 && w.ends_with('Z') && w[..4].bytes().all(|b| b.is_ascii_digit())) {
-        Some(i) => (tail[..i].join(" "), Some(tail[i])),
-        None => (tail.join(" "), None),
-    };
+    let (comment, _) =
+        match tail.iter().rposition(|w| w.len() == 5 && w.ends_with('Z') && w[..4].bytes().all(|b| b.is_ascii_digit()))
+        {
+            Some(i) => (tail[..i].join(" "), Some(tail[i])),
+            None => (tail.join(" "), None),
+        };
     Some(pb::Spot {
         source: source.into(),
         call,
@@ -55,23 +57,37 @@ pub fn parse_dx(line: &str, now_ms: i64, source: &str) -> Option<pb::Spot> {
 
 /// A mode a spot's comment names.
 fn mode_in(comment: &str) -> Option<&'static str> {
-    const MODES: [&str; 14] = ["CW", "SSB", "USB", "LSB", "AM", "FM", "FT8", "FT4", "RTTY", "PSK31", "PSK", "JS8", "SSTV", "OLIVIA"];
-    comment.split(|c: char| !c.is_ascii_alphanumeric()).find_map(|w| MODES.iter().find(|m| w.eq_ignore_ascii_case(m)).copied())
+    const MODES: [&str; 14] =
+        ["CW", "SSB", "USB", "LSB", "AM", "FM", "FT8", "FT4", "RTTY", "PSK31", "PSK", "JS8", "SSTV", "OLIVIA"];
+    comment
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find_map(|w| MODES.iter().find(|m| w.eq_ignore_ascii_case(m)).copied())
 }
 
 fn valid_call(c: &str) -> bool {
-    (3..=15).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') && c.bytes().any(|b| b.is_ascii_digit())
+    (3..=15).contains(&c.len())
+        && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/')
+        && c.bytes().any(|b| b.is_ascii_digit())
 }
 
 /// A cluster asking for the call to log in with: "login:", "Please enter your call:", "callsign:".
 pub fn is_login_prompt(line: &str) -> bool {
     let l = line.trim().to_ascii_lowercase();
-    l.ends_with("login:") || l.ends_with("call:") || l.ends_with("callsign:") || l.contains("enter your call") || l.contains("your call")
+    l.ends_with("login:")
+        || l.ends_with("call:")
+        || l.ends_with("callsign:")
+        || l.contains("enter your call")
+        || l.contains("your call")
 }
 
 /// A line as shown and sent on: control characters (but tabs) left out, trimmed.
 fn clean_line(raw: &[u8]) -> String {
-    String::from_utf8_lossy(raw).chars().filter(|&c| c == '\t' || !(c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c))).collect::<String>().trim().to_string()
+    String::from_utf8_lossy(raw)
+        .chars()
+        .filter(|&c| c == '\t' || !(c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c)))
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// A command for a cluster, checked: printable ASCII, one line, at most 240 characters.
@@ -87,7 +103,10 @@ pub fn check(c: &pb::ClusterConfig) -> Result<Key, &'static str> {
         return Err("no such spot source");
     }
     let host = c.host.trim();
-    if host.is_empty() || host.len() > 253 || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':') {
+    if host.is_empty()
+        || host.len() > 253
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
+    {
         return Err("the cluster's host name isn't one");
     }
     let port = u16::try_from(c.port).ok().filter(|&p| p > 0).ok_or("the cluster's port isn't one")?;
@@ -162,7 +181,14 @@ impl Clusters {
         let shared = live.entry(key.clone()).or_insert_with(|| {
             let (commands, rx) = mpsc::unbounded_channel();
             let feed = Feed { hub: self.clone(), key: key.clone(), run: id };
-            Shared { run: id, state: status(&key.source, "connecting", format!("{}:{}", key.host, key.port)), pages: HashMap::new(), startup: Vec::new(), commands, task: tokio::spawn(cluster(feed, rx)) }
+            Shared {
+                run: id,
+                state: status(&key.source, "connecting", format!("{}:{}", key.host, key.port)),
+                pages: HashMap::new(),
+                startup: Vec::new(),
+                commands,
+                task: tokio::spawn(cluster(feed, rx)),
+            }
         });
         let _ = out.send(shared.state.clone());
         shared.pages.insert(id, out);
@@ -222,7 +248,14 @@ impl Feed {
     }
 
     fn startup(&self) -> Vec<String> {
-        self.hub.live.lock().unwrap().get(&self.key).filter(|x| x.run == self.run).map(|x| x.startup.clone()).unwrap_or_default()
+        self.hub
+            .live
+            .lock()
+            .unwrap()
+            .get(&self.key)
+            .filter(|x| x.run == self.run)
+            .map(|x| x.startup.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -253,7 +286,14 @@ async fn cluster(out: Feed, mut commands: mpsc::UnboundedReceiver<String>) {
     }
 }
 
-async fn follow(host: &str, port: u16, call: &str, out: &Feed, commands: &mut mpsc::UnboundedReceiver<String>, reached: &mut bool) -> Result<(), String> {
+async fn follow(
+    host: &str,
+    port: u16,
+    call: &str,
+    out: &Feed,
+    commands: &mut mpsc::UnboundedReceiver<String>,
+    reached: &mut bool,
+) -> Result<(), String> {
     let mut s = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect((host, port)))
         .await
         .map_err(|_| "no answer".to_string())?
@@ -375,7 +415,9 @@ pub async fn pskreporter(State(app): State<Arc<App>>, Query(q): Query<HashMap<St
     {
         return json(body.as_str().to_owned());
     }
-    let url = format!("https://retrieve.pskreporter.info/query?flowStartSeconds=-600&rronly=1&noactive=1&nolocator=1&frange={lo}-{hi}");
+    let url = format!(
+        "https://retrieve.pskreporter.info/query?flowStartSeconds=-600&rronly=1&noactive=1&nolocator=1&frange={lo}-{hi}"
+    );
     let got = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
@@ -421,7 +463,11 @@ pub fn reports(xml: &str) -> Vec<serde_json::Value> {
     for el in xml.split("<receptionReport ").skip(1) {
         let el = el.split("/>").next().unwrap_or("");
         let el = format!(" {el}");
-        let (Some(call), Some(hz)) = (attr(&el, "senderCallsign"), attr(&el, "frequency").and_then(|f| f.parse::<u64>().ok())) else { continue };
+        let (Some(call), Some(hz)) =
+            (attr(&el, "senderCallsign"), attr(&el, "frequency").and_then(|f| f.parse::<u64>().ok()))
+        else {
+            continue;
+        };
         let call = call.to_ascii_uppercase();
         if !valid_call(&call) || hz == 0 {
             continue;
@@ -462,10 +508,16 @@ mod tests {
 
     #[test]
     fn cluster_lines() {
-        let s = parse_dx("DX de SP5XYZ:     14025.0  dl1abc       CW 599 tnx QSO                1234Z", 7, "cluster").unwrap();
-        assert_eq!((s.call.as_str(), s.hz, s.mode.as_str(), s.spotter.as_str()), ("DL1ABC", 14_025_000, "CW", "SP5XYZ"));
+        let s = parse_dx("DX de SP5XYZ:     14025.0  dl1abc       CW 599 tnx QSO                1234Z", 7, "cluster")
+            .unwrap();
+        assert_eq!(
+            (s.call.as_str(), s.hz, s.mode.as_str(), s.spotter.as_str()),
+            ("DL1ABC", 14_025_000, "CW", "SP5XYZ")
+        );
         assert_eq!(s.comment, "CW 599 tnx QSO");
-        let s = parse_dx("DX de W3LPL-#:    7074.0  JA1XYZ       FT8 -12 dB                     0102Z JO91", 7, "cluster").unwrap();
+        let s =
+            parse_dx("DX de W3LPL-#:    7074.0  JA1XYZ       FT8 -12 dB                     0102Z JO91", 7, "cluster")
+                .unwrap();
         assert_eq!((s.spotter.as_str(), s.mode.as_str(), s.hz), ("W3LPL", "FT8", 7_074_000));
         assert_eq!(parse_dx("DX de K1TTT:  3799.5  VE3XYZ  up 5", 0, "cluster").unwrap().mode, "");
         for junk in ["", "WWV de W0MU <18>:   SFI=140, A=5", "DX de X: abc CALL1", "DX de X:  14025.0  ???", "hello"] {
@@ -478,7 +530,12 @@ mod tests {
     async fn one_connection_for_all_the_pages() {
         let wait = |d| Duration::from_secs(d);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let key = Key { source: "cluster".into(), host: "127.0.0.1".into(), port: l.local_addr().unwrap().port(), call: "N0CALL".into() };
+        let key = Key {
+            source: "cluster".into(),
+            host: "127.0.0.1".into(),
+            port: l.local_addr().unwrap().port(),
+            call: "N0CALL".into(),
+        };
         let hub = Arc::new(Clusters::default());
         let (tx1, mut rx1) = mpsc::unbounded_channel();
         let (tx2, mut rx2) = mpsc::unbounded_channel();
@@ -538,7 +595,12 @@ mod tests {
     async fn rbn_with_commands() {
         let wait = |d| Duration::from_secs(d);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let key = Key { source: "rbn".into(), host: "127.0.0.1".into(), port: l.local_addr().unwrap().port(), call: "N0CALL".into() };
+        let key = Key {
+            source: "rbn".into(),
+            host: "127.0.0.1".into(),
+            port: l.local_addr().unwrap().port(),
+            call: "N0CALL".into(),
+        };
         let hub = Arc::new(Clusters::default());
         let (tx, mut rx) = mpsc::unbounded_channel();
         let page = hub.join(key, vec!["set/skimmer".into(), "set/nofilter".into()], tx);
@@ -569,7 +631,10 @@ mod tests {
                 m => panic!("{m:?}"),
             }
         };
-        assert_eq!((spot.source.as_str(), spot.call.as_str(), spot.mode.as_str(), spot.spotter.as_str()), ("rbn", "DL1ABC", "CW", "EA5WU"));
+        assert_eq!(
+            (spot.source.as_str(), spot.call.as_str(), spot.mode.as_str(), spot.spotter.as_str()),
+            ("rbn", "DL1ABC", "CW", "EA5WU")
+        );
         assert_eq!(spot.comment, "CW 12 dB 22 WPM CQ");
         assert!(lines.contains(&"Welcome to RBN".to_string()), "{lines:?}");
         assert!(lines.iter().any(|l| l == "(not sent, not logged in yet: sh/dx)"), "{lines:?}");
@@ -581,9 +646,20 @@ mod tests {
 
     #[test]
     fn cluster_settings_are_checked() {
-        let c = |h: &str, p: u32, call: &str| check(&pb::ClusterConfig { host: h.into(), port: p, call: call.into(), ..Default::default() });
-        assert_eq!(c("dxc.example.org", 7300, "n0call").unwrap(), Key { source: "cluster".into(), host: "dxc.example.org".into(), port: 7300, call: "N0CALL".into() });
-        let rbn = pb::ClusterConfig { host: "telnet.reversebeacon.net".into(), port: 7000, call: "N0CALL".into(), source: "rbn".into(), startup: vec!["set/skimmer".into(), "".into(), "bad\u{7}".into(), "  sh/dx 5 ".into()] };
+        let c = |h: &str, p: u32, call: &str| {
+            check(&pb::ClusterConfig { host: h.into(), port: p, call: call.into(), ..Default::default() })
+        };
+        assert_eq!(
+            c("dxc.example.org", 7300, "n0call").unwrap(),
+            Key { source: "cluster".into(), host: "dxc.example.org".into(), port: 7300, call: "N0CALL".into() }
+        );
+        let rbn = pb::ClusterConfig {
+            host: "telnet.reversebeacon.net".into(),
+            port: 7000,
+            call: "N0CALL".into(),
+            source: "rbn".into(),
+            startup: vec!["set/skimmer".into(), "".into(), "bad\u{7}".into(), "  sh/dx 5 ".into()],
+        };
         assert_eq!(check(&rbn).unwrap().source, "rbn");
         assert_eq!(startup_of(&rbn), ["set/skimmer", "sh/dx 5"]);
         assert!(check(&pb::ClusterConfig { source: "pota".into(), ..rbn }).is_err());

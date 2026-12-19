@@ -14,8 +14,8 @@ mod config;
 pub mod confirm;
 pub mod db;
 pub mod logbook;
-pub mod refdir;
 pub mod lotw;
+pub mod refdir;
 pub mod sweeps;
 pub mod transcripts;
 pub mod upload;
@@ -164,7 +164,14 @@ pub trait Quiet {
 impl Quiet for Engine {
     fn unkey(&self) {
         use engine::TxCmd;
-        for c in [TxCmd::SweepStop, TxCmd::Ptt(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }] {
+        for c in [
+            TxCmd::SweepStop,
+            TxCmd::Ptt(false),
+            TxCmd::Tune(false),
+            TxCmd::CwStop,
+            TxCmd::Atu(false),
+            TxCmd::DataCancel { id: 0, now: true },
+        ] {
             let _ = self.tx.cmd.send(c);
         }
     }
@@ -201,7 +208,10 @@ fn quieten<E: Quiet>(e: &E) -> bool {
     let quiet = wait_until(STEAL_UNKEY, || !e.on_air());
     e.shutdown();
     if !wait_until(STEAL_STOP, || e.stopped()) {
-        tracing::warn!("a stolen radio's stream hadn't ended after {} s: starting it again anyway", STEAL_STOP.as_secs());
+        tracing::warn!(
+            "a stolen radio's stream hadn't ended after {} s: starting it again anyway",
+            STEAL_STOP.as_secs()
+        );
     }
     std::thread::sleep(STEAL_SETTLE);
     quiet
@@ -332,7 +342,11 @@ impl<E> Record<E> {
             receive_only: self.receive_only || !r.is_some_and(|r| r.can_transmit()),
             marked_receive_only: self.receive_only,
             availability: self.availability(),
-            holder: self.lease.as_ref().map(|l| Holder { user: l.user.clone(), since: l.since, clients: l.clients.len() }),
+            holder: self.lease.as_ref().map(|l| Holder {
+                user: l.user.clone(),
+                since: l.since,
+                clients: l.clients.len(),
+            }),
             last_seen: self.last_seen,
             saved: self.saved,
             clock_in: Default::default(),
@@ -386,7 +400,12 @@ pub struct Station {
 
 impl Station {
     /// `db`: where the station's settings are kept (`legacy`: an old config file, imported into a new one).
-    pub fn new(db: Arc<Db>, legacy: Option<PathBuf>, configured: Vec<Ipv4Addr>, engine_opts: engine::Options) -> Arc<Station> {
+    pub fn new(
+        db: Arc<Db>,
+        legacy: Option<PathBuf>,
+        configured: Vec<Ipv4Addr>,
+        engine_opts: engine::Options,
+    ) -> Arc<Station> {
         let config = Config::open(db.clone(), legacy);
         let mut st = State { records: Vec::new(), next_id: 1, config, scanning: false, ended: Default::default() };
         for rc in st.config.radios.clone() {
@@ -447,11 +466,16 @@ impl Station {
                 e.amp_link = st.config.amp_link(&r.mac);
                 e.antenna = st.config.antenna(&r.mac);
                 let tx = st.config.tx_config(&r.mac);
-                e.tx_bands = engine::bands::bands(tx.region).iter().chain(engine::bands::national(&tx.country)).copied().collect();
+                e.tx_bands = engine::bands::bands(tx.region)
+                    .iter()
+                    .chain(engine::bands::national(&tx.country))
+                    .copied()
+                    .collect();
                 e.tx_bands.sort_by(|a, b| a.0.total_cmp(&b.0));
                 e.tx = tx.clone();
                 (e.region, e.country) = (tx.region, tx.country);
-                (e.filter_board, e.oc, e.transverters, e.power_cal) = (tx.filter_board, tx.oc, tx.transverters, tx.power_cal);
+                (e.filter_board, e.oc, e.transverters, e.power_cal) =
+                    (tx.filter_board, tx.oc, tx.transverters, tx.power_cal);
                 e
             })
             .collect()
@@ -561,14 +585,24 @@ impl Station {
             .iter()
             .filter_map(|r| {
                 let l = r.lease.as_ref()?;
-                Some(Held { id: r.id, mac: mac_string(&r.mac), name: r.name.clone().unwrap_or_else(|| mac_string(&r.mac)), user: l.user.clone(), engine: l.engine.clone() })
+                Some(Held {
+                    id: r.id,
+                    mac: mac_string(&r.mac),
+                    name: r.name.clone().unwrap_or_else(|| mac_string(&r.mac)),
+                    user: l.user.clone(),
+                    engine: l.engine.clone(),
+                })
             })
             .collect()
     }
 
     /// Whether `user` still holds radio `id` with this engine (not released, not taken again since).
     pub fn holds(&self, user: &str, id: u32, engine: &Arc<Engine>) -> bool {
-        self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user && Arc::ptr_eq(&l.engine, engine)))
+        self.state
+            .lock()
+            .records
+            .iter()
+            .any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user && Arc::ptr_eq(&l.engine, engine)))
     }
 
     /// A client went away: the last one of a lease starts its grace period. Announced only if it was attached to
@@ -778,7 +812,10 @@ impl Station {
             st.config.set_receive_only(&mac, on);
             st.records[i].receive_only = on;
         }
-        tracing::info!("radio {id}: {}", if on { "marked receive only" } else { "may transmit (receive only cleared)" });
+        tracing::info!(
+            "radio {id}: {}",
+            if on { "marked receive only" } else { "may transmit (receive only cleared)" }
+        );
         let _ = self.events.send(StationEvent::Changed);
         Ok(())
     }
@@ -870,7 +907,13 @@ impl Station {
 
     /// A radio's transmit limits, IARU region (1–3) and country ("" or "GB"): checked (out of range is refused),
     /// kept, and applied at once if it's running.
-    pub fn set_limits(&self, id: u32, region: u8, country: &str, limits: impl FnOnce(&mut engine::TxConfig)) -> Result<(), String> {
+    pub fn set_limits(
+        &self,
+        id: u32,
+        region: u8,
+        country: &str,
+        limits: impl FnOnce(&mut engine::TxConfig),
+    ) -> Result<(), String> {
         if !(1..=3).contains(&region) {
             return Err("IARU region: 1, 2 or 3".into());
         }
@@ -896,7 +939,13 @@ impl Station {
         if let Some(e) = engine {
             let _ = e.tx.cmd.send(engine::TxCmd::Config(tx.clone()));
         }
-        tracing::info!("radio {id}: transmit limits set: {} W, SWR {}/{}, {} s", tx.max_power_w, tx.swr_backoff, tx.swr_trip, tx.timeout_s);
+        tracing::info!(
+            "radio {id}: transmit limits set: {} W, SWR {}/{}, {} s",
+            tx.max_power_w,
+            tx.swr_backoff,
+            tx.swr_trip,
+            tx.timeout_s
+        );
         let _ = self.events.send(StationEvent::Changed);
         Ok(())
     }
@@ -909,7 +958,13 @@ impl Station {
     /// A radio's name, kept: spaces collapsed, control characters dropped, at most 40 characters; empty clears it
     /// (the pages then show "HL2" and the end of its MAC).
     pub fn set_name(&self, id: u32, name: &str) -> Result<(), String> {
-        let clean: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean: String = name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let clean: String = clean.chars().take(40).collect();
         let name = (!clean.is_empty()).then_some(clean);
         {
@@ -927,7 +982,13 @@ impl Station {
     /// A radio's antenna, kept: free text, spaces collapsed, control characters dropped, at most 100 characters;
     /// empty clears it. PSK Reporter shows it with the spots.
     pub fn set_antenna(&self, id: u32, antenna: &str) -> Result<(), String> {
-        let clean: String = antenna.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean: String = antenna
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let clean: String = clean.chars().take(100).collect();
         let antenna = (!clean.is_empty()).then_some(clean);
         {
@@ -961,21 +1022,27 @@ impl Station {
         if let Some(e) = engine {
             let _ = e.tx.cmd.send(engine::TxCmd::Config(tx));
         }
-        tracing::info!("radio {id}: linear amplifier {}", if on { format!("on, {gain_db:.1} dB") } else { "off".into() });
+        tracing::info!(
+            "radio {id}: linear amplifier {}",
+            if on { format!("on, {gain_db:.1} dB") } else { "off".into() }
+        );
         let _ = self.events.send(StationEvent::Changed);
         Ok(())
     }
 
     /// The live link of a running radio's amplifier on this port, if one has it open.
     pub fn amp_on(&self, port: &str) -> Option<engine::amp::Status> {
-        let engines: Vec<_> = self.state.lock().records.iter().filter_map(|r| r.lease.as_ref().map(|l| l.engine.clone())).collect();
+        let engines: Vec<_> =
+            self.state.lock().records.iter().filter_map(|r| r.lease.as_ref().map(|l| l.engine.clone())).collect();
         engines.iter().filter_map(|e| e.amp.status()).find(|s| s.port == port)
     }
 
     /// An amplifier with a link on a serial port of this computer (None: none): kept, and applied at once if the radio
     /// is running (its link opened, moved or closed).
     pub fn set_amp_link(&self, id: u32, cfg: Option<engine::amp::Config>) -> Result<(), String> {
-        let cfg = cfg.filter(|c| !c.port.trim().is_empty()).map(|c| engine::amp::Config { port: c.port.trim().to_string(), ..c });
+        let cfg = cfg
+            .filter(|c| !c.port.trim().is_empty())
+            .map(|c| engine::amp::Config { port: c.port.trim().to_string(), ..c });
         if cfg.as_ref().is_some_and(|c| c.port.len() > 200) {
             return Err("serial port: too long a name".into());
         }
@@ -997,7 +1064,16 @@ impl Station {
             let _ = e.tx.cmd.send(engine::TxCmd::Config(tx));
         }
         match &cfg {
-            Some(c) => tracing::info!("radio {id}: {} {} on {}{}, band following {}, auto power {}, band guard {}", c.kind.caps().maker, c.kind.caps().family, c.port, if c.baud != 0 { format!(" at {} bit/s", c.baud) } else { String::new() }, if c.follow { "on" } else { "off" }, if c.auto_power { "on" } else { "off" }, if c.guard { "on" } else { "off" }),
+            Some(c) => tracing::info!(
+                "radio {id}: {} {} on {}{}, band following {}, auto power {}, band guard {}",
+                c.kind.caps().maker,
+                c.kind.caps().family,
+                c.port,
+                if c.baud != 0 { format!(" at {} bit/s", c.baud) } else { String::new() },
+                if c.follow { "on" } else { "off" },
+                if c.auto_power { "on" } else { "off" },
+                if c.guard { "on" } else { "off" }
+            ),
             None => tracing::info!("radio {id}: no amplifier link"),
         }
         let _ = self.events.send(StationEvent::Changed);
@@ -1034,7 +1110,13 @@ impl Station {
         self.state.lock().config.dir().map(|d| d.join(format!("{what}-{}.json", mac_string(mac).replace(':', ""))))
     }
 
-    pub fn set_oc(&self, id: u32, board: engine::FilterBoard, oc: engine::oc::OcConfig, xv: Vec<engine::oc::Transverter>) -> Result<(), String> {
+    pub fn set_oc(
+        &self,
+        id: u32,
+        board: engine::FilterBoard,
+        oc: engine::oc::OcConfig,
+        xv: Vec<engine::oc::Transverter>,
+    ) -> Result<(), String> {
         engine::oc::check(&oc)?;
         engine::oc::check_transverters(&xv)?;
         let (engine, tx) = {
@@ -1047,7 +1129,12 @@ impl Station {
         if let Some(e) = engine {
             let _ = e.tx.cmd.send(engine::TxCmd::Config(tx.clone()));
         }
-        tracing::info!("radio {id}: OC pins set: board {:?}, receive filters {:?}, {} band settings", tx.filter_board, tx.oc.rx_filter, tx.oc.bands.len());
+        tracing::info!(
+            "radio {id}: OC pins set: board {:?}, receive filters {:?}, {} band settings",
+            tx.filter_board,
+            tx.oc.rx_filter,
+            tx.oc.bands.len()
+        );
         let _ = self.events.send(StationEvent::Changed);
         Ok(())
     }
@@ -1067,7 +1154,11 @@ impl Station {
     }
 
     /// A radio's power calibration: kept, and applied at once if it's running.
-    pub fn set_power_cal(&self, id: u32, cal: std::collections::BTreeMap<String, engine::tx::BandCal>) -> Result<(), String> {
+    pub fn set_power_cal(
+        &self,
+        id: u32,
+        cal: std::collections::BTreeMap<String, engine::tx::BandCal>,
+    ) -> Result<(), String> {
         engine::TxConfig::check_power_cal(&cal)?;
         let (engine, tx) = {
             let mut st = self.state.lock();
@@ -1085,7 +1176,8 @@ impl Station {
     }
 
     pub fn release(&self, user: &str, id: u32) -> bool {
-        let ok = self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user));
+        let ok =
+            self.state.lock().records.iter().any(|r| r.id == id && r.lease.as_ref().is_some_and(|l| l.user == user));
         if ok {
             self.release_inner(id, UnbindReason::Released);
         }
@@ -1095,7 +1187,11 @@ impl Station {
     /// A stolen radio's holder: its clients told who took it, then its transmitter off the air and its engine
     /// stopped (`quieten`), before the radio starts again for the thief.
     fn hand_over<E: Quiet>(&self, id: u32, l: Lease<E>, by: &str) {
-        let _ = self.events.send(StationEvent::Unbound { radio: id, user: l.user.clone(), reason: UnbindReason::Stolen(by.to_string()) });
+        let _ = self.events.send(StationEvent::Unbound {
+            radio: id,
+            user: l.user.clone(),
+            reason: UnbindReason::Stolen(by.to_string()),
+        });
         let quiet = quieten(&*l.engine);
         tracing::info!("radio {id} taken from {} by {by}{}", l.user, if quiet { "" } else { " (still keyed: cut)" });
         let _ = self.events.send(StationEvent::Changed);
@@ -1152,7 +1248,10 @@ impl Station {
         let (target, release) = {
             let mut st = self.state.lock();
             if let Some(r) = st.records.iter().find(|r| r.flashing) {
-                return Err(format!("{} is being flashed: one radio at a time", r.name.clone().unwrap_or_else(|| format!("radio {}", r.id))));
+                return Err(format!(
+                    "{} is being flashed: one radio at a time",
+                    r.name.clone().unwrap_or_else(|| format!("radio {}", r.id))
+                ));
             }
             if st.scanning {
                 return Err("a scan is running: try again in a moment".into());
@@ -1163,7 +1262,9 @@ impl Station {
                 return Err("the radio is starting or stopping: try again in a moment".into());
             }
             let release = match &r.lease {
-                Some(l) if !l.clients.is_empty() => return Err(format!("in use by {}: it must be released first", l.user)),
+                Some(l) if !l.clients.is_empty() => {
+                    return Err(format!("in use by {}: it must be released first", l.user));
+                }
                 Some(_) => true,
                 None => false,
             };
@@ -1205,7 +1306,8 @@ impl Station {
                     if r.address != Some(ip) {
                         tracing::info!("radio {} moved from {:?} to {ip}", mac_string(&r.mac), r.address);
                     }
-                    (r.address, r.reply, r.answering, r.last_seen) = (Some(ip), Some(reply), true, Some(SystemTime::now()));
+                    (r.address, r.reply, r.answering, r.last_seen) =
+                        (Some(ip), Some(reply), true, Some(SystemTime::now()));
                 }
                 None => r.answering = false,
             }
@@ -1257,11 +1359,20 @@ mod tests {
         st.set_name(id, "  Shack \t HL2\u{7}  ").unwrap();
         assert!(matches!(ev.try_recv(), Ok(StationEvent::Changed)));
         assert_eq!(st.radios()[0].name, "Shack HL2");
-        assert_eq!(Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default()).radios()[0].name, "Shack HL2", "kept across a restart");
+        assert_eq!(
+            Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default()).radios()[0]
+                .name,
+            "Shack HL2",
+            "kept across a restart"
+        );
         st.set_name(id, &"x".repeat(60)).unwrap();
         assert_eq!(st.radios()[0].name.len(), 40);
         st.set_name(id, "   ").unwrap();
-        assert_eq!(Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].name, "HL2 a2:3f:14", "cleared");
+        assert_eq!(
+            Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].name,
+            "HL2 a2:3f:14",
+            "cleared"
+        );
         assert!(st.set_name(999, "x").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1290,7 +1401,9 @@ mod tests {
         let t = st.begin_flash(id).unwrap();
         assert_eq!((t.ip, t.mac), (Ipv4Addr::new(192, 168, 9, 67), mac));
         assert!(st.begin_flash(other).unwrap_err().contains("one radio at a time"));
-        assert!(matches!(st.take("u", 1, id), Err(TakeError::Unsuitable(w)) if w.contains("gateware is being updated")));
+        assert!(
+            matches!(st.take("u", 1, id), Err(TakeError::Unsuitable(w)) if w.contains("gateware is being updated"))
+        );
         assert!(st.remove(id).is_err());
         st.scan();
         assert!(!st.scanning());
@@ -1318,7 +1431,8 @@ mod tests {
         let path = dir.join("hl2trx.db");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None)
+            .set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
         let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         let id = st.radios()[0].id;
         assert_eq!(st.radios()[0].antenna, "");
@@ -1333,7 +1447,11 @@ mod tests {
         assert_eq!(again.radios()[0].antenna, "Dipole", "kept across a restart");
         again.set_antenna(id, " ").unwrap();
         drop(again);
-        assert_eq!(Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].antenna, "", "cleared");
+        assert_eq!(
+            Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].antenna,
+            "",
+            "cleared"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1350,7 +1468,14 @@ mod tests {
         let id = st.radios()[0].id;
         assert_eq!(st.radios()[0].amp_link, None);
         assert!(st.set_amp_link(999, None).is_err());
-        let kxpa = Link { kind: Kind::Kxpa100, port: " /dev/ttyUSB0 ".into(), baud: 19200, follow: false, auto_power: true, guard: false };
+        let kxpa = Link {
+            kind: Kind::Kxpa100,
+            port: " /dev/ttyUSB0 ".into(),
+            baud: 19200,
+            follow: false,
+            auto_power: true,
+            guard: false,
+        };
         st.set_amp_link(id, Some(kxpa.clone())).unwrap();
         let kept = Link { port: "/dev/ttyUSB0".into(), ..kxpa.clone() };
         assert_eq!(st.radios()[0].amp_link, Some(kept.clone()));
@@ -1361,7 +1486,19 @@ mod tests {
         let opts = Config::open(Arc::new(Db::open(Some(path))), None).engine_opts(&mac, &engine::Options::default());
         assert_eq!(opts.amp, Some(kept));
         // an empty port: none
-        again.set_amp_link(id, Some(Link { kind: Kind::Acom, port: " ".into(), baud: 0, follow: true, auto_power: false, guard: true })).unwrap();
+        again
+            .set_amp_link(
+                id,
+                Some(Link {
+                    kind: Kind::Acom,
+                    port: " ".into(),
+                    baud: 0,
+                    follow: true,
+                    auto_power: false,
+                    guard: true,
+                }),
+            )
+            .unwrap();
         assert_eq!(again.radios()[0].amp_link, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1369,11 +1506,24 @@ mod tests {
     /// Settings kept before there were other families: an ACOM's, under their old names.
     #[test]
     fn an_acom_kept_under_the_old_names_is_read() {
-        let r: config::RadioConfig = serde_json::from_str(r#"{"mac":"00:1c:c0:a2:3f:15","acom_port":"/dev/ttyUSB0","acom_follow":false,"acom_auto_power":true}"#).unwrap();
+        let r: config::RadioConfig = serde_json::from_str(
+            r#"{"mac":"00:1c:c0:a2:3f:15","acom_port":"/dev/ttyUSB0","acom_follow":false,"acom_auto_power":true}"#,
+        )
+        .unwrap();
         let mut c = config::Config::default();
         c.radios.push(r);
         let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15];
-        assert_eq!(c.amp_link(&mac), Some(engine::amp::Config { kind: engine::amp::Kind::Acom, port: "/dev/ttyUSB0".into(), baud: 0, follow: false, auto_power: true, guard: true }));
+        assert_eq!(
+            c.amp_link(&mac),
+            Some(engine::amp::Config {
+                kind: engine::amp::Kind::Acom,
+                port: "/dev/ttyUSB0".into(),
+                baud: 0,
+                follow: false,
+                auto_power: true,
+                guard: true
+            })
+        );
         let j = serde_json::to_string(&c.radios[0]).unwrap();
         assert!(j.contains("\"amp_port\"") && !j.contains("acom"), "{j}");
     }
@@ -1384,7 +1534,8 @@ mod tests {
         let path = dir.join("hl2trx.db");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None)
+            .set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
         let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         let id = st.radios()[0].id;
         assert_eq!((st.radios()[0].amp_on, st.radios()[0].amp_gain_db, st.radios()[0].amp_rated_w), (false, 0.0, 0.0));
@@ -1405,7 +1556,10 @@ mod tests {
         st.set_amp(id, false, 13.0, 100.0).unwrap();
         drop(st);
         let again = Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default());
-        assert_eq!((again.radios()[0].amp_on, again.radios()[0].amp_gain_db, again.radios()[0].amp_rated_w), (false, 13.0, 100.0));
+        assert_eq!(
+            (again.radios()[0].amp_on, again.radios()[0].amp_gain_db, again.radios()[0].amp_rated_w),
+            (false, 13.0, 100.0)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1415,7 +1569,8 @@ mod tests {
         let path = dir.join("hl2trx.db");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None)
+            .set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
         let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         let id = st.radios()[0].id;
         assert!(!st.radios()[0].marked_receive_only);
@@ -1429,7 +1584,10 @@ mod tests {
         let again = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         assert!(again.radios()[0].marked_receive_only, "kept across a restart");
         again.set_receive_only(again.radios()[0].id, false).unwrap();
-        assert!(!Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0].marked_receive_only);
+        assert!(
+            !Station::new(Arc::new(Db::open(Some(path))), None, vec![], engine::Options::default()).radios()[0]
+                .marked_receive_only
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1441,12 +1599,19 @@ mod tests {
         let path = dir.join("hl2trx.db");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Config::open(Arc::new(Db::open(Some(path.clone()))), None).set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
+        Config::open(Arc::new(Db::open(Some(path.clone()))), None)
+            .set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("bench".into()));
         let st = Station::new(Arc::new(Db::open(Some(path.clone()))), None, vec![], engine::Options::default());
         let id = st.radios()[0].id;
         let mut oc = engine::oc::OcConfig::default();
         oc.bands.insert("20m".into(), engine::oc::BandOc { ant_rx: Some(2), ..Default::default() });
-        let x = engine::oc::Transverter { name: "2m".into(), rf_hz: 144e6, if_hz: 28e6, width_hz: 2e6, ..Default::default() };
+        let x = engine::oc::Transverter {
+            name: "2m".into(),
+            rf_hz: 144e6,
+            if_hz: 28e6,
+            width_hz: 2e6,
+            ..Default::default()
+        };
         st.set_oc(id, engine::FilterBoard::N2adr, oc.clone(), vec![x.clone()]).unwrap();
         st.set_rx_filter(id, engine::oc::RxFilter::Manual, true, 0x08).unwrap();
         let r = &st.radios()[0];
@@ -1480,7 +1645,8 @@ mod tests {
             }
         }
         fn on_air(&self) -> bool {
-            let on = !self.stopped.load(std::sync::atomic::Ordering::SeqCst) && self.off_at.lock().is_none_or(|t| Instant::now() < t);
+            let on = !self.stopped.load(std::sync::atomic::Ordering::SeqCst)
+                && self.off_at.lock().is_none_or(|t| Instant::now() < t);
             self.calls.lock().push(if on { "on air" } else { "off the air" });
             on
         }

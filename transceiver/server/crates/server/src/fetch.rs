@@ -36,8 +36,12 @@ impl What {
         match e {
             ureq::Error::StatusCode(c) => format!("{site} answered HTTP {c}"),
             ureq::Error::Timeout(_) => format!("{site} didn't answer in time"),
-            ureq::Error::HostNotFound => format!("{site} wasn't found: the server needs the internet once, to download the {thing}"),
-            ureq::Error::ConnectionFailed => format!("couldn't connect to {site}: the server needs the internet once, to download the {thing}"),
+            ureq::Error::HostNotFound => {
+                format!("{site} wasn't found: the server needs the internet once, to download the {thing}")
+            }
+            ureq::Error::ConnectionFailed => {
+                format!("couldn't connect to {site}: the server needs the internet once, to download the {thing}")
+            }
             _ => format!("couldn't reach {site}"),
         }
     }
@@ -48,7 +52,14 @@ impl What {
 
     /// `url` into `to` (a name of its own while it arrives), if it's what it should be. `step` is told of each piece
     /// (its bytes) and says whether to go on.
-    pub fn get(&self, url: &str, size: u64, sha256: &str, to: &Path, step: &mut dyn FnMut(u64) -> bool) -> Result<(), String> {
+    pub fn get(
+        &self,
+        url: &str,
+        size: u64,
+        sha256: &str,
+        to: &Path,
+        step: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), String> {
         let thing = self.thing;
         let disk = |e: std::io::Error| self.disk(to.parent().unwrap_or(to), e);
         // (no limit on the whole: it's tens of MB, over whatever the line is)
@@ -83,7 +94,9 @@ impl What {
             return Err(format!("The download stopped short ({got} of {size} bytes). Try again."));
         }
         if hex(h.finalize()) != sha256 {
-            return Err(format!("The download did not match the {thing} it should be, so it was thrown away. Try again."));
+            return Err(format!(
+                "The download did not match the {thing} it should be, so it was thrown away. Try again."
+            ));
         }
         out.sync_all().map_err(disk)
     }

@@ -33,7 +33,10 @@ fn wav_read(path: &str) -> Vec<f32> {
         let id = &b[i..i + 4];
         let n = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
         if id == b"data" {
-            return b[i + 8..(i + 8 + n).min(b.len())].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32_768.0).collect();
+            return b[i + 8..(i + 8 + n).min(b.len())]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32_768.0)
+                .collect();
         }
         i += 8 + n + (n & 1);
     }
@@ -61,7 +64,10 @@ fn wav_write(path: &str, x: &[i16], channels: u16) {
     std::fs::write(path, o).unwrap();
 }
 
-async fn connect(url: &str, proto: &str) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+async fn connect(
+    url: &str,
+    proto: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     let mut req = url.into_client_request().unwrap();
     req.headers_mut().insert("Sec-WebSocket-Protocol", proto.parse().unwrap());
     tokio_tungstenite::connect_async(req).await.expect("connect").0
@@ -131,7 +137,12 @@ async fn main() {
     let mut session = session_file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|h| (0..h.trim().len()).step_by(2).map(|i| u8::from_str_radix(h.trim().get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>())
+        .and_then(|h| {
+            (0..h.trim().len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(h.trim().get(i..i + 2)?, 16).ok())
+                .collect::<Option<Vec<u8>>>()
+        })
         .unwrap_or_else(|| vec![0x7e; 16]);
 
     // The audio to send.
@@ -154,7 +165,17 @@ async fn main() {
     let mut rx = connect(&format!("{base}/ws/rx"), wire::SUBPROTOCOL_RX).await;
     // AS_SESSION: run as a saved session (its id): the same user as its pages, sharing their radio.
     let as_session = env("AS_SESSION", "");
-    rx.send(frame(1, C::Hello(pb::Hello { client: "txclient".into(), session: session.clone(), profile: as_session, ..Default::default() }))).await.unwrap();
+    rx.send(frame(
+        1,
+        C::Hello(pb::Hello {
+            client: "txclient".into(),
+            session: session.clone(),
+            profile: as_session,
+            ..Default::default()
+        }),
+    ))
+    .await
+    .unwrap();
     rx.send(frame(2, C::RadioTake(pb::RadioTake { radio_id: radio }))).await.unwrap();
     let rx_mode = match mode {
         pb::TxModeKind::TxLsb | pb::TxModeKind::TxDigl => pb::Mode::Lsb,
@@ -194,8 +215,14 @@ async fn main() {
                     agc: Some(pb::Agc { speed: pb::RxAgc::Off as i32, gain_db: Some(0.0), ..Default::default() }),
                     ..Default::default()
                 };
-                let audio = pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() };
-                rx.send(frame(3, C::ReceiverCreate(pb::ReceiverCreate { client_ref: 1, params: Some(params), audio: Some(audio) }))).await.unwrap();
+                let audio =
+                    pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() };
+                rx.send(frame(
+                    3,
+                    C::ReceiverCreate(pb::ReceiverCreate { client_ref: 1, params: Some(params), audio: Some(audio) }),
+                ))
+                .await
+                .unwrap();
                 break;
             }
             Some(S::Error(e)) => panic!("take: {}", e.message),
@@ -211,7 +238,12 @@ async fn main() {
     let mut rx2 = None;
     if let Some(id2) = std::env::var("LISTEN").ok().and_then(|s| s.parse::<u32>().ok()) {
         let mut w = connect(&format!("{base}/ws/rx"), wire::SUBPROTOCOL_RX).await;
-        w.send(frame(1, C::Hello(pb::Hello { client: "txclient-listen".into(), session: vec![0x3c; 16], ..Default::default() }))).await.unwrap();
+        w.send(frame(
+            1,
+            C::Hello(pb::Hello { client: "txclient-listen".into(), session: vec![0x3c; 16], ..Default::default() }),
+        ))
+        .await
+        .unwrap();
         w.send(frame(2, C::RadioTake(pb::RadioTake { radio_id: id2 }))).await.unwrap();
         loop {
             let Some(Ok(Message::Binary(b))) = w.next().await else { panic!("listen socket closed") };
@@ -233,7 +265,12 @@ async fn main() {
             ..Default::default()
         };
         let audio = pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() };
-        w.send(frame(3, C::ReceiverCreate(pb::ReceiverCreate { client_ref: 1, params: Some(params), audio: Some(audio) }))).await.unwrap();
+        w.send(frame(
+            3,
+            C::ReceiverCreate(pb::ReceiverCreate { client_ref: 1, params: Some(params), audio: Some(audio) }),
+        ))
+        .await
+        .unwrap();
         println!("listening on radio {id2} too");
         tokio::time::sleep(Duration::from_millis(1500)).await;
         rx2 = Some(w);
@@ -241,7 +278,12 @@ async fn main() {
 
     // /ws/tx.
     let mut tx = connect(&format!("{base}/ws/tx"), wire::SUBPROTOCOL_TX).await;
-    tx.send(frame(1, C::Hello(pb::Hello { client: "txclient".into(), session: session.clone(), ..Default::default() }))).await.unwrap();
+    tx.send(frame(
+        1,
+        C::Hello(pb::Hello { client: "txclient".into(), session: session.clone(), ..Default::default() }),
+    ))
+    .await
+    .unwrap();
     let settings = pb::TxSettings {
         freq_mhz: Some((mhz * 1e9) as i64),
         mode: Some(mode as i32),
@@ -254,7 +296,13 @@ async fn main() {
         rx_mute: Some(env("RXMUTE", "0") == "1"),
         test: std::env::var("TEST").ok().map(|t| {
             let f: Vec<f32> = t.split(',').map(|x| x.parse().unwrap()).collect();
-            pb::TestSignal { on: true, f1_hz: f[0], f2_hz: f.get(1).copied().unwrap_or(0.0), level_dbfs: env("LEVEL", "0").parse().unwrap(), processed: env("PROCESSED", "0") == "1" }
+            pb::TestSignal {
+                on: true,
+                f1_hz: f[0],
+                f2_hz: f.get(1).copied().unwrap_or(0.0),
+                level_dbfs: env("LEVEL", "0").parse().unwrap(),
+                processed: env("PROCESSED", "0") == "1",
+            }
         }),
         ..Default::default()
     };
@@ -268,7 +316,17 @@ async fn main() {
     // PS=1: measure; PS=correct: and correct (printing the correction as it learns).
     let ps_mode = env("PS", "0");
     if ps_mode != "0" {
-        tx.send(frame(7, C::PsControl(pb::PsControl { monitor: true, correct: ps_mode == "correct", reset: false, auto_feedback: false }))).await.unwrap();
+        tx.send(frame(
+            7,
+            C::PsControl(pb::PsControl {
+                monitor: true,
+                correct: ps_mode == "correct",
+                reset: false,
+                auto_feedback: false,
+            }),
+        ))
+        .await
+        .unwrap();
     }
     let mut ps_seen = (0i32, 0u32, String::new());
     let mut ps_last: Option<pb::PsState> = None;
@@ -281,7 +339,12 @@ async fn main() {
         println!("rehearsing (no PTT; {source})");
     } else if let Some(t) = &cw_text {
         println!("CW ({}; {t:?} at {} wpm)", if loopback { "loopback, no RF" } else { "RF" }, env("WPM", "20"));
-        tx.send(frame(3, C::CwText(pb::CwText { text: t.clone(), stop: false, wpm: env("WPM", "20").parse().unwrap() }))).await.unwrap();
+        tx.send(frame(
+            3,
+            C::CwText(pb::CwText { text: t.clone(), stop: false, wpm: env("WPM", "20").parse().unwrap() }),
+        ))
+        .await
+        .unwrap();
     } else {
         println!("PTT on ({}; {})", if loopback { "loopback, no RF" } else { "RF" }, source);
         tx.send(frame(3, C::Ptt(pb::Ptt { on: true, tune, auto: false }))).await.unwrap();
@@ -327,7 +390,9 @@ async fn main() {
         if ptt_off_at.is_none() && now.duration_since(start).as_secs_f32() >= secs {
             println!("{}", if rehearse { "rehearsal off" } else { "PTT off" });
             if rehearse {
-                tx.send(frame(6, C::TxMonitor(pb::TxMonitor { audio: true, rehearse: false, as_sent: false }))).await.unwrap();
+                tx.send(frame(6, C::TxMonitor(pb::TxMonitor { audio: true, rehearse: false, as_sent: false })))
+                    .await
+                    .unwrap();
             }
             tx.send(frame(4, C::Ptt(pb::Ptt { on: false, tune: false, auto: false }))).await.unwrap();
             ptt_off_at = Some(now);
@@ -393,7 +458,11 @@ async fn main() {
         show(t, Instant::now().duration_since(start).as_secs_f32());
     }
     let peak = got.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
-    println!("received {:.2} s of audio, peak {:.1} dBFS", got.len() as f32 / 48_000.0, 20.0 * (peak.max(1) as f32 / 32_768.0).log10());
+    println!(
+        "received {:.2} s of audio, peak {:.1} dBFS",
+        got.len() as f32 / 48_000.0,
+        20.0 * (peak.max(1) as f32 / 32_768.0).log10()
+    );
     if let Some(p) = &ps_last {
         println!(
             "PureSignal tap: {} blocks, feedback {:.1} dBFS, IMD3 {} IMD5 {} IMD7 {} dBc, balance {} dB {}",
@@ -414,7 +483,11 @@ async fn main() {
     }
     if monitor {
         let peak = mon.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
-        println!("monitor: {:.2} s of audio, peak {:.1} dBFS", mon.len() as f32 / 48_000.0, 20.0 * (peak.max(1) as f32 / 32_768.0).log10());
+        println!(
+            "monitor: {:.2} s of audio, peak {:.1} dBFS",
+            mon.len() as f32 / 48_000.0,
+            20.0 * (peak.max(1) as f32 / 32_768.0).log10()
+        );
         if let Ok(p) = std::env::var("MON") {
             wav_write(&p, &mon, 1);
             println!("saved {p}");
@@ -426,7 +499,11 @@ async fn main() {
     }
     if rx2.is_some() {
         let peak = got2.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
-        println!("listener: {:.2} s of audio, peak {:.1} dBFS", got2.len() as f32 / 48_000.0, 20.0 * (peak.max(1) as f32 / 32_768.0).log10());
+        println!(
+            "listener: {:.2} s of audio, peak {:.1} dBFS",
+            got2.len() as f32 / 48_000.0,
+            20.0 * (peak.max(1) as f32 / 32_768.0).log10()
+        );
         if let Ok(p) = std::env::var("OUT2") {
             wav_write(&p, &got2, 1);
             println!("saved {p}");

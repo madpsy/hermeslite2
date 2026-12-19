@@ -7,7 +7,9 @@
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
 use parking_lot::Mutex;
-use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -80,7 +82,10 @@ pub fn also_named(name: &str) {
 
 fn here() -> Vec<String> {
     let nets = sysinfo::Networks::new_with_refreshed_list();
-    let mut v = names(host().as_deref(), nets.iter().flat_map(|n| n.values()).flat_map(|n| n.ip_networks().iter().map(|i| i.addr)));
+    let mut v = names(
+        host().as_deref(),
+        nets.iter().flat_map(|n| n.values()).flat_map(|n| n.ip_networks().iter().map(|i| i.addr)),
+    );
     if let Some(n) = ALSO.get()
         && !v.contains(n)
     {
@@ -168,7 +173,12 @@ impl Certs {
         };
         let (made, current) = match kept() {
             Some((m, c)) if due(&m, names, now.unix_timestamp()).is_none() => (m, c),
-            k => issue(dir, &ca_pem, due(&k.map(|k| k.0).unwrap_or_default(), names, now.unix_timestamp()).unwrap_or_else(|| names.to_vec()), now)?,
+            k => issue(
+                dir,
+                &ca_pem,
+                due(&k.map(|k| k.0).unwrap_or_default(), names, now.unix_timestamp()).unwrap_or_else(|| names.to_vec()),
+                now,
+            )?,
         };
         Ok(Arc::new(Certs { dir: dir.to_path_buf(), ca_pem, made: Mutex::new(made), current: Mutex::new(current) }))
     }
@@ -195,7 +205,8 @@ impl Certs {
 
 fn new_ca(key: &KeyPair, host: Option<&str>, now: OffsetDateTime) -> Result<String, Error> {
     let mut p = CertificateParams::default();
-    p.distinguished_name.push(DnType::CommonName, format!("hl2trx on {}", host.filter(|h| h.is_ascii()).unwrap_or("this computer")));
+    p.distinguished_name
+        .push(DnType::CommonName, format!("hl2trx on {}", host.filter(|h| h.is_ascii()).unwrap_or("this computer")));
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
     p.not_before = now - time::Duration::days(1);
@@ -204,7 +215,12 @@ fn new_ca(key: &KeyPair, host: Option<&str>, now: OffsetDateTime) -> Result<Stri
 }
 
 /// A certificate for `names`, by the authority in `dir`, kept there.
-fn issue(dir: &Path, ca_pem: &str, names: Vec<String>, now: OffsetDateTime) -> Result<(Made, Arc<CertifiedKey>), Error> {
+fn issue(
+    dir: &Path,
+    ca_pem: &str,
+    names: Vec<String>,
+    now: OffsetDateTime,
+) -> Result<(Made, Arc<CertifiedKey>), Error> {
     let issuer = Issuer::from_ca_cert_pem(ca_pem, KeyPair::from_pem(&std::fs::read_to_string(dir.join("ca.key"))?)?)?;
     let key = KeyPair::generate()?;
     let mut p = CertificateParams::new(names.clone())?;
@@ -289,7 +305,9 @@ impl Https {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let Some(c) = certs.upgrade() else { return };
                 match tokio::task::spawn_blocking(move || c.renew(&here(), OffsetDateTime::now_utc())).await {
-                    Ok(Ok(true)) => tracing::info!("https: a new certificate (this computer's addresses changed, or the old one was ending)"),
+                    Ok(Ok(true)) => tracing::info!(
+                        "https: a new certificate (this computer's addresses changed, or the old one was ending)"
+                    ),
                     Ok(Err(e)) => tracing::warn!("https: no new certificate: {e}"),
                     _ => {}
                 }
@@ -341,7 +359,8 @@ async fn greet(mut s: TcpStream, acceptor: TlsAcceptor, ca_pem: &str) -> Option<
 /// The answer to a plain http request on the https port: the authority's certificate (a device has to have it before
 /// it trusts https), or the same address over https.
 fn plain(req: &str, ca_pem: &str) -> String {
-    let path = req.split(' ').nth(1).filter(|p| p.starts_with('/') && p.bytes().all(|b| b.is_ascii_graphic())).unwrap_or("/");
+    let path =
+        req.split(' ').nth(1).filter(|p| p.starts_with('/') && p.bytes().all(|b| b.is_ascii_graphic())).unwrap_or("/");
     if path == "/ca.crt" {
         return format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {CA_TYPE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ca_pem}",
@@ -355,7 +374,9 @@ fn plain(req: &str, ca_pem: &str) -> String {
         .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim()))
         .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)));
     match host {
-        Some(h) => format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: https://{h}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        Some(h) => format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://{h}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
         None => "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
     }
 }
@@ -378,10 +399,20 @@ mod tests {
 
     #[test]
     fn the_names_it_is_for() {
-        let ips = ["192.168.9.54", "127.0.0.1", "169.254.3.4", "fe80::1", "2001:db8::5", "10.0.0.2", "192.168.9.54"].map(|a| a.parse().unwrap());
+        let ips = ["192.168.9.54", "127.0.0.1", "169.254.3.4", "fe80::1", "2001:db8::5", "10.0.0.2", "192.168.9.54"]
+            .map(|a| a.parse().unwrap());
         assert_eq!(
             names(Some("Shack-PC.lan"), ips),
-            v(&["localhost", "127.0.0.1", "::1", "shack-pc.lan", "shack-pc", "shack-pc.local", "10.0.0.2", "192.168.9.54"])
+            v(&[
+                "localhost",
+                "127.0.0.1",
+                "::1",
+                "shack-pc.lan",
+                "shack-pc",
+                "shack-pc.local",
+                "10.0.0.2",
+                "192.168.9.54"
+            ])
         );
         assert_eq!(names(Some("mac.local"), []), v(&["localhost", "127.0.0.1", "::1", "mac.local", "mac"]));
         assert_eq!(names(Some("Bob’s PC"), []).len(), 3);
@@ -392,7 +423,10 @@ mod tests {
     fn made_again_only_when_needed() {
         let made = Made { names: v(&["localhost", "a", "10.0.0.1"]), until: 100 * DAY };
         assert_eq!(due(&made, &v(&["localhost", "a"]), 0), None, "fewer addresses");
-        assert_eq!(due(&made, &v(&["localhost", "a", "10.0.0.2"]), 0), Some(v(&["localhost", "a", "10.0.0.2", "10.0.0.1"])));
+        assert_eq!(
+            due(&made, &v(&["localhost", "a", "10.0.0.2"]), 0),
+            Some(v(&["localhost", "a", "10.0.0.2", "10.0.0.1"]))
+        );
         assert!(due(&made, &v(&["localhost"]), 69 * DAY).is_none());
         assert!(due(&made, &v(&["localhost"]), 70 * DAY).is_some());
         let many = Made { names: (0..40).map(|i| format!("n{i}")).collect(), until: 100 * DAY };
@@ -423,7 +457,10 @@ mod tests {
     #[test]
     fn plain_http_is_sent_to_https() {
         let r = |s: &str| plain(s, "PEM");
-        assert!(r("GET /?s=1 HTTP/1.1\r\nHost: 192.168.9.54:8443\r\n\r\n").contains("\r\nLocation: https://192.168.9.54:8443/?s=1\r\n"));
+        assert!(
+            r("GET /?s=1 HTTP/1.1\r\nHost: 192.168.9.54:8443\r\n\r\n")
+                .contains("\r\nLocation: https://192.168.9.54:8443/?s=1\r\n")
+        );
         assert!(r("GET /ca.crt HTTP/1.1\r\nHost: x\r\n\r\n").ends_with("\r\n\r\nPEM"));
         assert!(r("GET / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 400"));
         assert!(r("GET / HTTP/1.1\r\nHost: a/b\r\n\r\n").starts_with("HTTP/1.1 400"));
@@ -436,20 +473,25 @@ mod tests {
     async fn served_to_a_client_that_trusts_the_authority() {
         use axum::extract::ConnectInfo;
         let d = dir("served");
-        let certs = Certs::open_for(&d, &v(&["localhost", "127.0.0.1", "shack.local"]), OffsetDateTime::now_utc()).unwrap();
+        let certs =
+            Certs::open_for(&d, &v(&["localhost", "127.0.0.1", "shack.local"]), OffsetDateTime::now_utc()).unwrap();
         let https = Https::bind("127.0.0.1:0".parse().unwrap(), certs.clone()).await.unwrap();
         let addr = https.local_addr().unwrap();
-        let app = axum::Router::new().route("/", axum::routing::get(|ConnectInfo(p): ConnectInfo<Peer>| async move { format!("hello {}", p.0.ip()) }));
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|ConnectInfo(p): ConnectInfo<Peer>| async move { format!("hello {}", p.0.ip()) }),
+        );
         tokio::spawn(async move { axum::serve(https, app.into_make_service_with_connect_info::<Peer>()).await });
         let _silent = TcpStream::connect(addr).await.unwrap();
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from_pem_slice(certs.ca_pem().as_bytes()).unwrap()).unwrap();
-        let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let client =
+            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         let client = tokio_rustls::TlsConnector::from(Arc::new(client));
         let connect = |name: &'static str| {
             let c = client.clone();

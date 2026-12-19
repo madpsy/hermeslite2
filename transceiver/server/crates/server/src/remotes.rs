@@ -126,7 +126,10 @@ fn public_pb(p: &ubersdr::PublicInstance) -> pb::UbersdrPublic {
             p.band_conditions
                 .iter()
                 .filter(|(b, _)| !UNSHOWN_BANDS.contains(&b.as_str()))
-                .map(|(b, snr)| pb::UbersdrBand { band: b.clone(), quality: ubersdr::band_quality(*snr).unwrap_or("").to_string() })
+                .map(|(b, snr)| pb::UbersdrBand {
+                    band: b.clone(),
+                    quality: ubersdr::band_quality(*snr).unwrap_or("").to_string(),
+                })
                 .collect()
         } else {
             Vec::new()
@@ -189,7 +192,12 @@ impl Ubersdr {
     pub fn target(&self, id: u32) -> Option<engine::remote::UbersdrTarget> {
         let list = self.saved.lock();
         let s = list.iter().find(|s| s.id == id)?;
-        Some(engine::remote::UbersdrTarget { instance_id: s.id, label: s.label.clone(), url: s.url.clone(), password: s.password.clone() })
+        Some(engine::remote::UbersdrTarget {
+            instance_id: s.id,
+            label: s.label.clone(),
+            url: s.url.clone(),
+            password: s.password.clone(),
+        })
     }
 
     /// A saved instance's description refreshed (a receiver connected to it read it again).
@@ -207,7 +215,12 @@ impl Ubersdr {
     }
 
     /// Add or change one (blocking: its address is checked, a password tried). The id, and a word on the password.
-    pub fn save(&self, inst: pb::UbersdrInstance, password: Option<String>, clear_password: bool) -> Result<(u32, String), String> {
+    pub fn save(
+        &self,
+        inst: pb::UbersdrInstance,
+        password: Option<String>,
+        clear_password: bool,
+    ) -> Result<(u32, String), String> {
         let existing = (inst.id != 0).then(|| self.saved.lock().iter().find(|s| s.id == inst.id).cloned()).flatten();
         if inst.id != 0 && existing.is_none() {
             return Err("that instance isn't saved any more".into());
@@ -217,7 +230,11 @@ impl Ubersdr {
             return Err("that password is too long".into());
         }
         // The address: checked (and its description fetched) when it's new or changed.
-        let address = if inst.url.trim().is_empty() { existing.as_ref().map(|e| e.url.clone()).unwrap_or_default() } else { inst.url.trim().to_string() };
+        let address = if inst.url.trim().is_empty() {
+            existing.as_ref().map(|e| e.url.clone()).unwrap_or_default()
+        } else {
+            inst.url.trim().to_string()
+        };
         if address.is_empty() {
             return Err("give its address".into());
         }
@@ -246,8 +263,19 @@ impl Ubersdr {
                     };
                 }
                 // (an instance with no password set takes any, checked against nothing: not one to keep)
-                Ok(a) if a.allowed => return Err("the receiver let us in without taking it as a password (it may have none set): nothing saved".into()),
-                Ok(a) => return Err(if a.reason.is_empty() { "the receiver refused the password".into() } else { a.reason }),
+                Ok(a) if a.allowed => {
+                    return Err(
+                        "the receiver let us in without taking it as a password (it may have none set): nothing saved"
+                            .into(),
+                    );
+                }
+                Ok(a) => {
+                    return Err(if a.reason.is_empty() {
+                        "the receiver refused the password".into()
+                    } else {
+                        a.reason
+                    });
+                }
                 Err(ubersdr::Error::BadPassword) => return Err("the receiver says that password is wrong".into()),
                 Err(e) => return Err(format!("the password couldn't be tried: {e}")),
             }
@@ -270,7 +298,10 @@ impl Ubersdr {
             } else if let Some(e) = list.iter().find(|s| s.id == id) {
                 e.label.clone()
             } else {
-                desc.as_ref().map(|d| if d.name.is_empty() { d.callsign.clone() } else { d.name.clone() }).filter(|n| !n.is_empty()).unwrap_or_else(|| url.clone())
+                desc.as_ref()
+                    .map(|d| if d.name.is_empty() { d.callsign.clone() } else { d.name.clone() })
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| url.clone())
             }
         };
         let prev = list.iter().position(|s| s.id == id);
@@ -279,8 +310,16 @@ impl Ubersdr {
             id,
             label: clean_label(&label),
             url,
-            origin: if inst.origin.is_empty() { if old.origin.is_empty() { "manual".into() } else { old.origin.clone() } } else { inst.origin.chars().take(16).collect() },
-            origin_key: if inst.origin_key.is_empty() { old.origin_key.clone() } else { inst.origin_key.chars().take(200).collect() },
+            origin: if inst.origin.is_empty() {
+                if old.origin.is_empty() { "manual".into() } else { old.origin.clone() }
+            } else {
+                inst.origin.chars().take(16).collect()
+            },
+            origin_key: if inst.origin_key.is_empty() {
+                old.origin_key.clone()
+            } else {
+                inst.origin_key.chars().take(200).collect()
+            },
             password: if clear_password { None } else { password.or(old.password.clone()) },
             described_ms: if desc.is_some() { now_ms() } else { old.described_ms },
             description: desc,
@@ -352,7 +391,8 @@ impl Ubersdr {
     pub fn browse(self: &Arc<Self>, local: bool, public: bool, refresh: bool) {
         if public {
             let mut p = self.public.lock();
-            let stale = p.fetched.is_none_or(|t| t.elapsed() > PUBLIC_FRESH || (refresh && t.elapsed() > PUBLIC_REFRESH_MIN));
+            let stale =
+                p.fetched.is_none_or(|t| t.elapsed() > PUBLIC_FRESH || (refresh && t.elapsed() > PUBLIC_REFRESH_MIN));
             if stale && !p.fetching {
                 p.fetching = true;
                 let me = self.clone();
@@ -431,7 +471,10 @@ impl Ubersdr {
                 for a in addrs {
                     let url = format!("http://{a}:{port}{path}");
                     if let Ok(d) = ubersdr::describe(&url) {
-                        me.local.lock().found.insert(name.clone(), pb::UbersdrLocal { mdns: name.clone(), url, description: Some(description_pb(&d)) });
+                        me.local.lock().found.insert(
+                            name.clone(),
+                            pb::UbersdrLocal { mdns: name.clone(), url, description: Some(description_pb(&d)) },
+                        );
                         me.found_v.send_modify(|v| *v += 1);
                         return;
                     }
@@ -480,7 +523,14 @@ mod tests {
     fn saved_list_keeps_passwords_from_pages() {
         let db = Arc::new(station::Db::memory());
         let u = Ubersdr::new(db.clone());
-        let s = Saved { id: 3, label: "Test".into(), url: "http://192.0.2.1:8080".into(), origin: "manual".into(), password: Some("secret".into()), ..Default::default() };
+        let s = Saved {
+            id: 3,
+            label: "Test".into(),
+            url: "http://192.0.2.1:8080".into(),
+            origin: "manual".into(),
+            password: Some("secret".into()),
+            ..Default::default()
+        };
         u.saved.lock().push(s.clone());
         u.store(&[s]);
         let pbs = u.instances();

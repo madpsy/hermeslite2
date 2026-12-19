@@ -20,7 +20,7 @@
 //! follows from the frequency (`^FR`, 1500–55000 kHz, which also recalls its tuner's setting without transmitting);
 //! faults are two hex digits as its display shows them. It can be keyed over the link (`^TX`): never done here.
 
-use super::{Atu, Caps, Command, Driver, Link, PowerOn, Reading, State, Status, HF_6M};
+use super::{Atu, Caps, Command, Driver, HF_6M, Link, PowerOn, Reading, State, Status};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -109,7 +109,16 @@ pub const KPA1500_CAPS: Caps = Caps {
     band_set: true,
     guard: false,
     bands: HF_6M,
-    readings: &[Reading::Fwd, Reading::Rev, Reading::Swr, Reading::Drive, Reading::Temp, Reading::SupplyV, Reading::DrainA, Reading::Fan],
+    readings: &[
+        Reading::Fwd,
+        Reading::Rev,
+        Reading::Swr,
+        Reading::Drive,
+        Reading::Temp,
+        Reading::SupplyV,
+        Reading::DrainA,
+        Reading::Fan,
+    ],
     fault_clear: true,
     atu_modes: true,
     atu_manual: false,
@@ -243,7 +252,13 @@ impl Elecraft {
         };
         Elecraft {
             model,
-            st: Status { kind, port: port.to_string(), link: Link::NoAnswer, baud: kind.caps().default_baud, ..Default::default() },
+            st: Status {
+                kind,
+                port: port.to_string(),
+                link: Link::NoAnswer,
+                baud: kind.caps().default_baud,
+                ..Default::default()
+            },
             buf: Vec::new(),
             pending: None,
             queue: VecDeque::new(),
@@ -282,13 +297,27 @@ impl Elecraft {
         match self.model {
             Model::Kxpa100 if self.st.atu != Atu::None => (
                 &["^PF;", "^SW;", "^PV;", "^PI;"],
-                &["^OP;", "^BN;", "^FL;", "^TP;", "^TM;", "^SV;", "^OP;", "^PC;", "^PD;", "^F;", "^FL;", "^AN;", "^MD;", "^AT;", "^AD;", "^SB;", "^TU;"],
+                &[
+                    "^OP;", "^BN;", "^FL;", "^TP;", "^TM;", "^SV;", "^OP;", "^PC;", "^PD;", "^F;", "^FL;", "^AN;",
+                    "^MD;", "^AT;", "^AD;", "^SB;", "^TU;",
+                ],
                 4,
             ),
-            Model::Kxpa100 => (&["^PF;", "^SW;", "^PV;", "^PI;"], &["^OP;", "^BN;", "^FL;", "^TM;", "^SV;", "^OP;", "^PC;", "^PD;", "^F;", "^FL;", "^AT;", "^AD;", "^TU;"], 4),
+            Model::Kxpa100 => (
+                &["^PF;", "^SW;", "^PV;", "^PI;"],
+                &[
+                    "^OP;", "^BN;", "^FL;", "^TM;", "^SV;", "^OP;", "^PC;", "^PD;", "^F;", "^FL;", "^AT;", "^AD;",
+                    "^TU;",
+                ],
+                4,
+            ),
             Model::Kpa500 => (&["^WS;"], &["^OS;", "^BN;", "^FL;", "^TM;", "^VI;"], 1),
             // (its meters every round, one of its settings after each)
-            Model::Kpa1500 => (&["^PWF;", "^PWR;", "^SW;", "^TM;", "^TP;", "^PWI;", "^VI;"], &["^FL;", "^OS;", "^BN;", "^AN;", "^AM;", "^AI;", "^ON;", "^FS;", "^AS;", "^FR;"], 7),
+            Model::Kpa1500 => (
+                &["^PWF;", "^PWR;", "^SW;", "^TM;", "^TP;", "^PWI;", "^VI;"],
+                &["^FL;", "^OS;", "^BN;", "^AN;", "^AM;", "^AI;", "^ON;", "^FS;", "^AS;", "^FR;"],
+                7,
+            ),
         }
     }
 
@@ -355,7 +384,16 @@ impl Elecraft {
         self.tuning = false;
         self.pending = None;
         self.queue.clear();
-        let keep = Status { kind: self.st.kind, port: std::mem::take(&mut self.st.port), baud: self.st.baud, follow: self.st.follow, link: Link::NoAnswer, powering: self.st.powering, frames: self.st.frames, ..Default::default() };
+        let keep = Status {
+            kind: self.st.kind,
+            port: std::mem::take(&mut self.st.port),
+            baud: self.st.baud,
+            follow: self.st.follow,
+            link: Link::NoAnswer,
+            powering: self.st.powering,
+            frames: self.st.frames,
+            ..Default::default()
+        };
         self.st = keep;
     }
 
@@ -397,7 +435,9 @@ impl Elecraft {
                 } else if let Some(v) = r.strip_prefix("FL") {
                     let mut c = v.chars();
                     match c.next() {
-                        Some('N') | None => (st.fault, st.fault_code, st.fault_detail) = (String::new(), String::new(), String::new()),
+                        Some('N') | None => {
+                            (st.fault, st.fault_code, st.fault_detail) = (String::new(), String::new(), String::new())
+                        }
                         Some(code) => {
                             let (name, unit, scale) = kxpa_fault(code);
                             st.fault = if name.is_empty() { format!("fault {code}") } else { name.to_string() };
@@ -730,7 +770,10 @@ impl Driver for Elecraft {
             self.queue.push_back("^FR;".into());
             return self.set(&format!("^FR{khz:05};"), "^BN;");
         }
-        if self.model == Model::Kxpa100 && matches!(self.st.atu, Atu::Auto | Atu::Manual) && (1500..=60000).contains(&khz) {
+        if self.model == Model::Kxpa100
+            && matches!(self.st.atu, Atu::Auto | Atu::Manual)
+            && (1500..=60000).contains(&khz)
+        {
             return self.set(&format!("^MT{khz:05};"), "^BN;");
         }
         self.set(&format!("^BN{b:02};"), "^BN;")
@@ -822,7 +865,10 @@ mod tests {
         assert_eq!(d.st.swr, 1.3);
         // faults: the letter and its detail
         d.on_bytes(b"^FLT00652;", t0);
-        assert_eq!((d.st.fault.as_str(), d.st.fault_code.as_str(), d.st.fault_detail.as_str()), ("temperature too high", "T", "65.2 °C"));
+        assert_eq!(
+            (d.st.fault.as_str(), d.st.fault_code.as_str(), d.st.fault_detail.as_str()),
+            ("temperature too high", "T", "65.2 °C")
+        );
         d.on_bytes(b"^FLL11800;", t0);
         assert_eq!((d.st.fault.as_str(), d.st.fault_detail.as_str()), ("supply voltage too low", "11.8 V"));
         d.on_bytes(b"^FLA00999;", t0);
@@ -921,7 +967,9 @@ mod tests {
         }
         sent.extend(s(&d.band_to(5, 14.074e6, t0)));
         assert!(sent.iter().all(|c| !c.bytes().any(|b| b.is_ascii_uppercase())), "{sent:?}");
-        for want in ["^sn;", "^os;", "^bn;", "^fl;", "^ws;", "^tm;", "^vi;", "^os1;", "^os0;", "^flc;", "^on0;", "^bn05;"] {
+        for want in
+            ["^sn;", "^os;", "^bn;", "^fl;", "^ws;", "^tm;", "^vi;", "^os1;", "^os0;", "^flc;", "^on0;", "^bn05;"]
+        {
             assert!(sent.iter().any(|c| c == want), "{want} in {sent:?}");
         }
         assert_eq!(s(&d.command(Command::PowerOn, t0).unwrap()), ["P"], "its boot loader's");
@@ -968,18 +1016,34 @@ mod tests {
         assert_eq!(s(&d.tick(ms(1310), TxView::default())), ["^SN;"]);
         d.on_bytes(b"^SN01500;^OS1;^BN05;^FL00;^AN2;^AMI;^PWF1234;^PWR012;^PWI035;^SW013;^TM045;^TP0;^VI512 31;^FS3;^AS60;^FR14074;^FC1;^DAANT1 L 2.1;^WL1;^MA54:10:EC:14:75:22;", ms(1320));
         let st = &d.st;
-        assert_eq!((st.serial.as_str(), st.band, st.antenna, st.antennas, st.atu, st.fault.as_str()), ("01500", 1 << 5, 2, 2, Atu::Auto, ""));
-        assert_eq!((st.fwd_w, st.rev_w, st.drive_w, st.swr, st.temp_c, st.supply_v, st.drain_a, st.fan), (1234.0, 12.0, 35.0, 1.3, 45.0, 51.2, 31.0, 3));
+        assert_eq!(
+            (st.serial.as_str(), st.band, st.antenna, st.antennas, st.atu, st.fault.as_str()),
+            ("01500", 1 << 5, 2, 2, Atu::Auto, "")
+        );
+        assert_eq!(
+            (st.fwd_w, st.rev_w, st.drive_w, st.swr, st.temp_c, st.supply_v, st.drain_a, st.fan),
+            (1234.0, 12.0, 35.0, 1.3, 45.0, 51.2, 31.0, 3)
+        );
         assert_eq!((st.attenuator, st.atten_reason.as_str(), st.carrier_khz), (true, "input power", 14074));
         assert_eq!(st.state, State::Transmitting);
         // a decimal SWR; faults in hex; an external switch's antenna; bypassed
         d.on_bytes(b"^SW1.5;^FLB0;^AN17;^AI0;^AS00;", ms(1330));
-        assert_eq!((d.st.swr, d.st.fault.as_str(), d.st.fault_code.as_str(), d.st.antenna, d.st.atu, d.st.attenuator), (1.5, "fault B0", "B0", 17, Atu::Bypass, false));
+        assert_eq!(
+            (d.st.swr, d.st.fault.as_str(), d.st.fault_code.as_str(), d.st.antenna, d.st.atu, d.st.attenuator),
+            (1.5, "fault B0", "B0", 17, Atu::Bypass, false)
+        );
         d.on_bytes(b"^FL0G;^SW-1;", ms(1340));
         assert_eq!((d.st.fault.as_str(), d.st.swr), ("fault B0", 0.0), "not two hex digits: kept");
         // commands: never ^TX; band by frequency, read back
         d.on_bytes(b"^PWF0000;", ms(1350));
-        for (c, want) in [(Command::Operate, "^OS1;"), (Command::Standby, "^OS0;"), (Command::ClearFaults, "^FLC;"), (Command::Antenna(1), "^AN1;"), (Command::AtuMode(Atu::Auto), "^AI1;"), (Command::PowerOff, "^ON0;")] {
+        for (c, want) in [
+            (Command::Operate, "^OS1;"),
+            (Command::Standby, "^OS0;"),
+            (Command::ClearFaults, "^FLC;"),
+            (Command::Antenna(1), "^AN1;"),
+            (Command::AtuMode(Atu::Auto), "^AI1;"),
+            (Command::PowerOff, "^ON0;"),
+        ] {
             assert_eq!(s(&d.command(c, ms(1400)).unwrap()), [want]);
         }
         d.st.antenna = 1;
@@ -990,6 +1054,9 @@ mod tests {
         assert!(d.band_to(10, 70.2e6, ms(1400)).is_empty(), "past 55 MHz: not sent");
         // asleep again: its readings gone, still known
         d.on_bytes(b"^ON0;", ms(1500));
-        assert_eq!((d.st.link, d.st.fwd_w, d.st.model.as_str(), d.st.state), (Link::NoAnswer, 0.0, "KPA1500", State::Unknown));
+        assert_eq!(
+            (d.st.link, d.st.fwd_w, d.st.model.as_str(), d.st.state),
+            (Link::NoAnswer, 0.0, "KPA1500", State::Unknown)
+        );
     }
 }

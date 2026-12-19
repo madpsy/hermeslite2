@@ -115,13 +115,16 @@ pub fn parse_forecast(text: &str) -> Option<Forecast> {
     for d in 0..3 {
         f.max_kp[d] = f.kp[d].iter().fold(0.0, |a: f64, &b| a.max(b));
     }
-    let three = |pat: &str| -> [i32; 3] { re(pat).captures(text).map_or([0; 3], |m| [1, 2, 3].map(|i| m[i].parse().unwrap_or(0))) };
+    let three = |pat: &str| -> [i32; 3] {
+        re(pat).captures(text).map_or([0; 3], |m| [1, 2, 3].map(|i| m[i].parse().unwrap_or(0)))
+    };
     f.r1r2 = three(r"R1-R2\s+(\d+)%\s+(\d+)%\s+(\d+)%");
     f.r3 = three(r"R3 or greater\s+(\d+)%\s+(\d+)%\s+(\d+)%");
     f.s1 = three(r"S1 or greater\s+(\d+)%\s+(\d+)%\s+(\d+)%");
     // The rationales: the geomagnetic section's (A) and the radio blackouts' (C), each its first sentence, across the
     // lines it's wrapped over (whatever it says: a storm expected or none).
-    let rationale = |part: &str| re(r"(?s)Rationale: (.*?(?:\.|$))").captures(part).map(|m| simplified(&m[1])).unwrap_or_default();
+    let rationale =
+        |part: &str| re(r"(?s)Rationale: (.*?(?:\.|$))").captures(part).map(|m| simplified(&m[1])).unwrap_or_default();
     let a = text.split("B. NOAA").next().unwrap_or(text);
     f.geomag_rationale = rationale(a);
     f.blackout_rationale = text.split_once("C. NOAA").map(|(_, c)| rationale(c)).unwrap_or_default();
@@ -130,10 +133,12 @@ pub fn parse_forecast(text: &str) -> Option<Forecast> {
 
 /// The daily solar indices' last line: its 10.7 cm flux and sunspot number.
 pub fn parse_indices(text: &str) -> Option<(i32, i32)> {
-    text.lines().filter(|l| !l.trim().is_empty()).rev().filter(|l| !l.starts_with('#') && !l.starts_with(':')).find_map(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        (f.len() >= 5).then(|| (f[3].parse().unwrap_or(0), f[4].parse().unwrap_or(0)))
-    })
+    text.lines().filter(|l| !l.trim().is_empty()).rev().filter(|l| !l.starts_with('#') && !l.starts_with(':')).find_map(
+        |l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() >= 5).then(|| (f[3].parse().unwrap_or(0), f[4].parse().unwrap_or(0)))
+        },
+    )
 }
 
 /// N0NBH's XML: the band conditions, VHF's phenomena and the solar data it adds.
@@ -199,10 +204,18 @@ fn fetch(old: &Solar) -> Solar {
         .build()
         .into();
     let got: Vec<Result<String, String>> = std::thread::scope(|s| {
-        let hs: Vec<_> = [WWV, FORECAST, INDICES, BANDS, XRAY].map(|u| (u, s.spawn(|| get(&agent, u)))).into_iter().collect();
-        hs.into_iter().map(|(u, h)| h.join().unwrap_or_else(|_| Err("failed".into())).map_err(|e| format!("{u}: {e}"))).collect()
+        let hs: Vec<_> =
+            [WWV, FORECAST, INDICES, BANDS, XRAY].map(|u| (u, s.spawn(|| get(&agent, u)))).into_iter().collect();
+        hs.into_iter()
+            .map(|(u, h)| h.join().unwrap_or_else(|_| Err("failed".into())).map_err(|e| format!("{u}: {e}")))
+            .collect()
     });
-    let mut out = Solar { fetched_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64), ..Default::default() };
+    let mut out = Solar {
+        fetched_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        ..Default::default()
+    };
     let mut text = |i: usize| match &got[i] {
         Ok(t) => Some(t.clone()),
         Err(e) => {
@@ -240,7 +253,11 @@ pub async fn solar(State(app): State<Arc<App>>) -> Response {
     }
     let body = Arc::new(serde_json::to_string(&new).unwrap_or_else(|_| "{}".into()));
     // (nothing at all: asked again sooner, in 2 minutes)
-    let at = if new.wwv.is_none() && new.forecast.is_none() && new.bands.is_none() { Instant::now() - EVERY + Duration::from_secs(120) } else { Instant::now() };
+    let at = if new.wwv.is_none() && new.forecast.is_none() && new.bands.is_none() {
+        Instant::now() - EVERY + Duration::from_secs(120)
+    } else {
+        Instant::now()
+    };
     *last = Some((at, body.clone(), new));
     json(body.as_str().to_owned())
 }
@@ -317,12 +334,21 @@ over the next three days.
         assert_eq!(f.max_kp, [3.0, 4.0, 2.33]);
         assert_eq!((f.r1r2, f.r3, f.s1), ([35, 35, 30], [5, 5, 5], [1, 1, 1]));
         assert_eq!(f.geomag_rationale, "No G1 (Minor) or greater geomagnetic storms are expected.");
-        assert_eq!(f.blackout_rationale, "There is a chance for R1-R2 (Minor-Moderate) radio blackouts over the next three days.");
+        assert_eq!(
+            f.blackout_rationale,
+            "There is a chance for R1-R2 (Minor-Moderate) radio blackouts over the next three days."
+        );
         assert_eq!(parse_forecast("nothing here"), None);
         // (a storm expected, and no blackouts: said as they are)
         let g = FORECAST_TXT
-            .replace("Rationale: No G1 (Minor) or greater geomagnetic storms are expected.", "Rationale: G1 (Minor) storms are likely on 17 Dec\ndue to CME effects.")
-            .replace("Rationale: There is a chance for R1-R2 (Minor-Moderate) radio blackouts\nover the next three days.", "Rationale: No R1 (Minor) or greater radio blackouts are expected. No\nsignificant flare activity.");
+            .replace(
+                "Rationale: No G1 (Minor) or greater geomagnetic storms are expected.",
+                "Rationale: G1 (Minor) storms are likely on 17 Dec\ndue to CME effects.",
+            )
+            .replace(
+                "Rationale: There is a chance for R1-R2 (Minor-Moderate) radio blackouts\nover the next three days.",
+                "Rationale: No R1 (Minor) or greater radio blackouts are expected. No\nsignificant flare activity.",
+            );
         let f = parse_forecast(&g).unwrap();
         assert_eq!(f.geomag_rationale, "G1 (Minor) storms are likely on 17 Dec due to CME effects.");
         assert_eq!(f.blackout_rationale, "No R1 (Minor) or greater radio blackouts are expected.");
@@ -350,8 +376,14 @@ over the next three days.
         let b = parse_bands(xml);
         assert_eq!(b.day, ["Fair", "Good", "Good", "Fair"]);
         assert_eq!(b.night, ["Good", "Good", "Fair", "Poor"]);
-        assert_eq!((b.solar_wind, b.xray.as_str(), b.geomag_field.as_str(), b.signal_noise.as_str()), (412.5, "B6.2", "QUIET", "S1-S2"));
-        assert_eq!((b.vhf_aurora.as_str(), b.es_europe.as_str(), b.es_north_america.as_str()), ("Band Closed", "Band Open", "Band Closed"));
+        assert_eq!(
+            (b.solar_wind, b.xray.as_str(), b.geomag_field.as_str(), b.signal_noise.as_str()),
+            (412.5, "B6.2", "QUIET", "S1-S2")
+        );
+        assert_eq!(
+            (b.vhf_aurora.as_str(), b.es_europe.as_str(), b.es_north_america.as_str()),
+            ("Band Closed", "Band Open", "Band Closed")
+        );
         assert_eq!(parse_bands("").solar_wind, -1.0);
     }
 

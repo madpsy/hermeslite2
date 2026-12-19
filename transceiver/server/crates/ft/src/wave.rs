@@ -105,9 +105,7 @@ pub fn ft4_wave(tones: &[u8; FT4_SYMBOLS], f0_hz: f32, sample_rate: u32) -> Vec<
 /// The frequency-smoothing pulse over three symbols (gen_ft8wave's and gen_ft4wave's pulse(1:3*nsps)).
 fn pulse(bt: f32, nsps: usize) -> Vec<f32> {
     let n = nsps as f32;
-    (1..=3 * nsps)
-        .map(|i| gfsk_pulse(bt, (i as f32 - 1.5 * n) / n))
-        .collect()
+    (1..=3 * nsps).map(|i| gfsk_pulse(bt, (i as f32 - 1.5 * n) / n)).collect()
 }
 
 /// Each symbol's smoothed step, symbol j's pulse starting at sample j*nsps.
@@ -166,37 +164,10 @@ fn erff(x: f32) -> f32 {
     let b = f32::from_bits;
     let (tiny, one, erx) = (1e-30f32, 1.0f32, b(0x3f58560b));
     let efx = b(0x3e0375d4);
-    let (pp0, pp1, pp2, pp3, pp4) = (
-        b(0x3e0375d4),
-        b(0xbea66beb),
-        b(0xbce9528f),
-        b(0xbbbd1489),
-        b(0xb7c756b1),
-    );
-    let (qq1, qq2, qq3, qq4, qq5) = (
-        b(0x3ecbbbce),
-        b(0x3d852a63),
-        b(0x3ba68116),
-        b(0x390aee49),
-        b(0xb684e21a),
-    );
-    let pa = [
-        b(0xbb1acdc6),
-        b(0x3ed46805),
-        b(0xbebe9208),
-        b(0x3ea2fe54),
-        b(0xbde31cc2),
-        b(0x3d1151b3),
-        b(0xbb0df9c0),
-    ];
-    let qa = [
-        b(0x3dd9f331),
-        b(0x3f0a5785),
-        b(0x3d931ae7),
-        b(0x3e013307),
-        b(0x3c5f6e13),
-        b(0x3c445aa3),
-    ];
+    let (pp0, pp1, pp2, pp3, pp4) = (b(0x3e0375d4), b(0xbea66beb), b(0xbce9528f), b(0xbbbd1489), b(0xb7c756b1));
+    let (qq1, qq2, qq3, qq4, qq5) = (b(0x3ecbbbce), b(0x3d852a63), b(0x3ba68116), b(0x390aee49), b(0xb684e21a));
+    let pa = [b(0xbb1acdc6), b(0x3ed46805), b(0xbebe9208), b(0x3ea2fe54), b(0xbde31cc2), b(0x3d1151b3), b(0xbb0df9c0)];
+    let qa = [b(0x3dd9f331), b(0x3f0a5785), b(0x3d931ae7), b(0x3e013307), b(0x3c5f6e13), b(0x3c445aa3)];
     let ra = [
         b(0xbc21a093),
         b(0xbf31a0b7),
@@ -217,24 +188,8 @@ fn erff(x: f32) -> f32 {
         b(0x40d23f7c),
         b(0xbd777f97),
     ];
-    let rb = [
-        b(0xbc21a092),
-        b(0xbf4c9dd4),
-        b(0xc18e104b),
-        b(0xc320a2ea),
-        b(0xc41f6441),
-        b(0xc480230b),
-        b(0xc3f1c275),
-    ];
-    let sb = [
-        b(0x41f2b459),
-        b(0x43a2e571),
-        b(0x44c01759),
-        b(0x4547fdbb),
-        b(0x451f90ce),
-        b(0x43ed43a7),
-        b(0xc1b38712),
-    ];
+    let rb = [b(0xbc21a092), b(0xbf4c9dd4), b(0xc18e104b), b(0xc320a2ea), b(0xc41f6441), b(0xc480230b), b(0xc3f1c275)];
+    let sb = [b(0x41f2b459), b(0x43a2e571), b(0x44c01759), b(0x4547fdbb), b(0x451f90ce), b(0x43ed43a7), b(0xc1b38712)];
     let hx = x.to_bits() as i32;
     let ix = hx & 0x7fff_ffff;
     if ix >= 0x7f80_0000 {

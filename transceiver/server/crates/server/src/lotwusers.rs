@@ -29,9 +29,7 @@ pub struct Info {
 }
 
 pub fn info(db: &Db) -> Info {
-    db.setting(KEY_INFO)
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default()
+    db.setting(KEY_INFO).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
 }
 
 fn put_info(db: &Db, i: &Info) {
@@ -93,12 +91,7 @@ fn download(modified: &str) -> Result<Got, String> {
         200 => {}
         c => return Err(format!("LoTW answered HTTP {c}")),
     }
-    let m = r
-        .headers()
-        .get("last-modified")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+    let m = r.headers().get("last-modified").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let text = r
         .body_mut()
         .with_config()
@@ -115,12 +108,7 @@ pub fn keep(db: &Db, text: &str, modified: &str, min: usize, now_ms: i64) -> Res
         return Err(format!("it lists {} users: not LoTW's list", users.len()));
     }
     db.lotw_users_replace(&users)?;
-    let i = Info {
-        count: users.len(),
-        at_ms: now_ms,
-        modified: modified.into(),
-        error: String::new(),
-    };
+    let i = Info { count: users.len(), at_ms: now_ms, modified: modified.into(), error: String::new() };
     put_info(db, &i);
     Ok(i)
 }
@@ -129,11 +117,7 @@ pub fn keep(db: &Db, text: &str, modified: &str, min: usize, now_ms: i64) -> Res
 pub fn fetch(db: &Db) -> Result<Info, String> {
     let mut i = info(db);
     // (none kept, whatever the state says: asked for whole)
-    let since = if db.lotw_users_count() > 0 {
-        i.modified.clone()
-    } else {
-        String::new()
-    };
+    let since = if db.lotw_users_count() > 0 { i.modified.clone() } else { String::new() };
     let now = station::now_ms();
     let r = download(&since).and_then(|g| match g {
         Got::Unchanged => {
@@ -216,9 +200,7 @@ pub mod api {
             .filter(|c| !c.is_empty() && c.len() <= 20)
             .collect();
         let db = app.log.db.clone();
-        let users = tokio::task::spawn_blocking(move || db.lotw_users_of(&calls))
-            .await
-            .unwrap_or_default();
+        let users = tokio::task::spawn_blocking(move || db.lotw_users_of(&calls)).await.unwrap_or_default();
         let users: serde_json::Map<String, serde_json::Value> =
             users.into_iter().map(|(c, ms)| (c, ms.into())).collect();
         Json(serde_json::json!({ "users": users, "info": super::info(&app.log.db) })).into_response()
@@ -270,25 +252,12 @@ mod tests {
         let db = Db::open(Some(dir.join("hl2trx.db")));
         let now = 1_797_000_000_000;
         assert!(due(&info(&db), now));
-        assert!(
-            keep(&db, "K1ABC,2024-05-06,07:08:09\n", "x", MIN_USERS, now)
-                .unwrap_err()
-                .contains("1 users")
-        );
+        assert!(keep(&db, "K1ABC,2024-05-06,07:08:09\n", "x", MIN_USERS, now).unwrap_err().contains("1 users"));
         assert_eq!(db.lotw_users_count(), 0, "nothing kept from a short download");
-        keep(
-            &db,
-            "K1ABC,2024-05-06,07:08:09\nG4ABC,2026-12-01,00:00:00\n",
-            "Mon, 14 Dec 2026 01:10:38 GMT",
-            1,
-            now,
-        )
-        .unwrap();
+        keep(&db, "K1ABC,2024-05-06,07:08:09\nG4ABC,2026-12-01,00:00:00\n", "Mon, 14 Dec 2026 01:10:38 GMT", 1, now)
+            .unwrap();
         let got = db.lotw_users_of(&["G4ABC".into(), "M9PSY".into(), "K1ABC".into()]);
-        assert_eq!(
-            got.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
-            ["G4ABC", "K1ABC"]
-        );
+        assert_eq!(got.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["G4ABC", "K1ABC"]);
         assert_eq!(info(&db).modified, "Mon, 14 Dec 2026 01:10:38 GMT");
         assert!(!due(&info(&db), now + WEEK_MS - 1));
         assert!(due(&info(&db), now + WEEK_MS));

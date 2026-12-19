@@ -54,11 +54,26 @@ const fn pinned() -> Option<Pin> {
             packed: Some("0a36e20797f48bf8db09baa95a99a5f1293ebdc027b46ad9bc82b3166e0d791b"),
         })
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some(Pin { file: "cloudflared-linux-amd64", size: 40_420_102, sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef", packed: None })
+        Some(Pin {
+            file: "cloudflared-linux-amd64",
+            size: 40_420_102,
+            sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef",
+            packed: None,
+        })
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        Some(Pin { file: "cloudflared-linux-arm64", size: 37_846_263, sha256: "113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373", packed: None })
+        Some(Pin {
+            file: "cloudflared-linux-arm64",
+            size: 37_846_263,
+            sha256: "113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373",
+            packed: None,
+        })
     } else if cfg!(all(windows, target_arch = "x86_64")) {
-        Some(Pin { file: "cloudflared-windows-amd64.exe", size: 55_584_112, sha256: "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba", packed: None })
+        Some(Pin {
+            file: "cloudflared-windows-amd64.exe",
+            size: 55_584_112,
+            sha256: "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba",
+            packed: None,
+        })
     } else {
         None
     }
@@ -121,7 +136,8 @@ pub struct Status {
     pub total: u64,
 }
 
-const OFF: Status = Status { on: false, state: State::Off, url: None, note: None, retry_s: None, received: 0, total: 0 };
+const OFF: Status =
+    Status { on: false, state: State::Off, url: None, note: None, retry_s: None, received: 0, total: 0 };
 
 /// Whether an address answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -191,7 +207,10 @@ impl Tunnel {
 
     pub fn status(&self) -> Status {
         let s = self.status.lock();
-        Status { retry_s: s.1.map(|t| t.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64), ..s.0.clone() }
+        Status {
+            retry_s: s.1.map(|t| t.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64),
+            ..s.0.clone()
+        }
     }
 
     fn now(&self, state: State, f: impl FnOnce(&mut Status)) {
@@ -350,7 +369,9 @@ impl Tunnel {
                         was_up = true;
                         let url = format!("https://{h}/");
                         // (in the log as well as the banner: a service's log is where its address is looked for)
-                        tracing::info!("tunnel: up: the internet link is {url} (sign in there with the remote-access password; a new address each time it starts)");
+                        tracing::info!(
+                            "tunnel: up: the internet link is {url} (sign in there with the remote-access password; a new address each time it starts)"
+                        );
                         banner(&url);
                         self.now(State::Up, |s| {
                             s.url = Some(url);
@@ -410,12 +431,21 @@ impl Tunnel {
             return Ok(p.clone());
         }
         let exe = if cfg!(windows) { ".exe" } else { "" };
-        let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(format!("cloudflared{exe}")))).filter(|p| p.is_file());
-        let installed = || std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(format!("cloudflared{exe}"))).find(|p| p.is_file());
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|p| Some(p.parent()?.join(format!("cloudflared{exe}"))))
+            .filter(|p| p.is_file());
+        let installed = || {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|d| d.join(format!("cloudflared{exe}")))
+                .find(|p| p.is_file())
+        };
         let Some(pin) = pinned() else {
-            return beside
-                .or_else(installed)
-                .ok_or_else(|| Missing::Never("there's no cloudflared for this system to download: install it, then turn this on again".into()));
+            return beside.or_else(installed).ok_or_else(|| {
+                Missing::Never(
+                    "there's no cloudflared for this system to download: install it, then turn this on again".into(),
+                )
+            });
         };
         let ours = self.dir.join(format!("cloudflared-{VERSION}{exe}"));
         if file_sha(&ours).as_deref() == Some(pin.packed.unwrap_or(pin.sha256)) {
@@ -460,7 +490,16 @@ fn unpack(dir: &Path, tgz: &Path, to: &Path, sha: &str) -> Result<(), String> {
     let tmp = dir.join("unpack");
     let _ = std::fs::remove_dir_all(&tmp);
     let r = std::fs::create_dir_all(&tmp)
-        .and_then(|()| Command::new("/usr/bin/tar").arg("-xzf").arg(tgz).arg("-C").arg(&tmp).arg("cloudflared").stdin(Stdio::null()).output())
+        .and_then(|()| {
+            Command::new("/usr/bin/tar")
+                .arg("-xzf")
+                .arg(tgz)
+                .arg("-C")
+                .arg(&tmp)
+                .arg("cloudflared")
+                .stdin(Stdio::null())
+                .output()
+        })
         .map_err(|e| format!("the tunnel program couldn't be unpacked: {e}"))
         .and_then(|_| {
             let p = tmp.join("cloudflared");
@@ -552,7 +591,8 @@ fn box_host(line: &str) -> Option<String> {
     let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).unwrap_or(rest.len());
     let host = rest[..end].to_ascii_lowercase();
     let after = rest[end..].chars().next();
-    let ok = host.strip_suffix(SUFFIX).is_some_and(|n| !n.is_empty() && n != "api") && after.is_none_or(|c| " |/".contains(c));
+    let ok = host.strip_suffix(SUFFIX).is_some_and(|n| !n.is_empty() && n != "api")
+        && after.is_none_or(|c| " |/".contains(c));
     ok.then_some(host)
 }
 
@@ -571,7 +611,13 @@ fn answers(host: &str) -> Check {
     let mut asked = false;
     for at in ["https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"] {
         let r = dns.get(format!("{at}?name={host}&type=A")).header("accept", "application/dns-json").call();
-        let Some(v) = r.ok().filter(|r| r.status() == 200).and_then(|mut r| r.body_mut().with_config().limit(65_536).read_to_string().ok()) else { continue };
+        let Some(v) = r
+            .ok()
+            .filter(|r| r.status() == 200)
+            .and_then(|mut r| r.body_mut().with_config().limit(65_536).read_to_string().ok())
+        else {
+            continue;
+        };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&v) else { continue };
         asked = true;
         ip = dns_address(&v);
@@ -580,10 +626,15 @@ fn answers(host: &str) -> Check {
         }
     }
     let Some(ip) = ip else { return if asked { Check::Not } else { Check::CantTell } };
-    let there = ureq::Agent::with_parts(config(), ureq::unversioned::transport::DefaultConnector::default(), At((ip, 443).into()));
+    let there = ureq::Agent::with_parts(
+        config(),
+        ureq::unversioned::transport::DefaultConnector::default(),
+        At((ip, 443).into()),
+    );
     match there.get(format!("https://{host}/api/info")).call() {
         Ok(mut r) => {
-            let ours = r.status() == 200 && r.body_mut().with_config().limit(65_536).read_to_string().is_ok_and(|b| b.contains("\"hl2trx "));
+            let ours = r.status() == 200
+                && r.body_mut().with_config().limit(65_536).read_to_string().is_ok_and(|b| b.contains("\"hl2trx "));
             if ours { Check::Answers } else { Check::Not }
         }
         Err(ureq::Error::ConnectionFailed | ureq::Error::Io(_)) => Check::CantTell,
@@ -754,7 +805,11 @@ pub mod api {
     }
 
     /// How it is, with its link: to pages with full access.
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Full {
             return no(StatusCode::FORBIDDEN, "sign in to see the internet link");
         }
@@ -769,7 +824,12 @@ pub mod api {
     }
 
     /// On or off.
-    pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(p): Json<Put>) -> Response {
+    pub async fn put(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(p): Json<Put>,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Full || !access::same_origin(&h) {
             return no(StatusCode::FORBIDDEN, "sign in to change the internet link");
         }
@@ -790,7 +850,10 @@ pub mod api {
             tracing::info!("remote access: password set");
         } else if p.on && app.access.weak() {
             // (one from before the rule, or given on the command line: fine on a private network, not the internet)
-            return no(StatusCode::CONFLICT, "the password is too weak for the internet: change it first (Remote access, in the Radios window)");
+            return no(
+                StatusCode::CONFLICT,
+                "the password is too weak for the internet: change it first (Remote access, in the Radios window)",
+            );
         }
         let t = app.tunnel.clone();
         if !p.on && access::through_tunnel(&h) {
@@ -843,7 +906,12 @@ mod tests {
             assert!(boxed(no).is_empty(), "{no}");
         }
         assert!(read("t INF |  https://a-b.trycloudflare.com  |").0.is_empty(), "no box");
-        assert!(read("t ERR Error unmarshaling QuickTunnel response: error code: 1015 status_code=\"429 Too Many Requests\"").1);
+        assert!(
+            read(
+                "t ERR Error unmarshaling QuickTunnel response: error code: 1015 status_code=\"429 Too Many Requests\""
+            )
+            .1
+        );
     }
 
     #[test]
@@ -858,7 +926,10 @@ mod tests {
     #[test]
     fn an_address_from_dns_json() {
         let v = |s: &str| dns_address(&serde_json::from_str(s).unwrap());
-        assert_eq!(v(r#"{"Status":0,"Answer":[{"type":5,"data":"x."},{"type":1,"data":"104.16.230.132"}]}"#), Some([104, 16, 230, 132].into()));
+        assert_eq!(
+            v(r#"{"Status":0,"Answer":[{"type":5,"data":"x."},{"type":1,"data":"104.16.230.132"}]}"#),
+            Some([104, 16, 230, 132].into())
+        );
         assert_eq!(v(r#"{"Status":3}"#), None);
     }
 
@@ -868,7 +939,11 @@ mod tests {
 
         const MS: Duration = Duration::from_millis(1);
 
-        fn setup(name: &str, script: &str, check: impl Fn(&str) -> Check + Send + Sync + 'static) -> (Arc<Tunnel>, PathBuf) {
+        fn setup(
+            name: &str,
+            script: &str,
+            check: impl Fn(&str) -> Check + Send + Sync + 'static,
+        ) -> (Arc<Tunnel>, PathBuf) {
             let d = std::env::temp_dir().join(format!("hl2trx-tunnel-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             std::fs::create_dir_all(&d).unwrap();
@@ -921,7 +996,9 @@ mod tests {
 
         #[test]
         fn on_until_turned_off_and_kept_so() {
-            let (t, d) = setup("on", &format!("{BOX}\nexec sleep 30"), |h| if h == "n1.trycloudflare.com" { Check::Answers } else { Check::Not });
+            let (t, d) = setup("on", &format!("{BOX}\nexec sleep 30"), |h| {
+                if h == "n1.trycloudflare.com" { Check::Answers } else { Check::Not }
+            });
             assert!(!t.kept_on() && !t.is_on() && t.status().state == State::Off);
             t.set(true);
             assert!(t.kept_on() && t.is_on());
@@ -929,7 +1006,10 @@ mod tests {
             assert_eq!(s.url.as_deref(), Some("https://n1.trycloudflare.com/"));
             assert!(alive(&d, 1));
             let args = std::fs::read_to_string(d.join("args")).unwrap();
-            assert!(args.starts_with("tunnel --config ") && args.trim_end().ends_with("--url http://127.0.0.1:4321"), "{args}");
+            assert!(
+                args.starts_with("tunnel --config ") && args.trim_end().ends_with("--url http://127.0.0.1:4321"),
+                "{args}"
+            );
             // (on again: the same one)
             t.set(true);
             assert_eq!(t.status().url, s.url);
@@ -945,7 +1025,10 @@ mod tests {
 
         #[test]
         fn one_that_ends_is_followed_by_another_with_its_own_address() {
-            let (t, d) = setup("ends", &format!("{BOX}\n[ $N = 1 ] && {{ sleep 0.3; exit 1; }}\nexec sleep 30"), |_| Check::Answers);
+            let (t, d) =
+                setup("ends", &format!("{BOX}\n[ $N = 1 ] && {{ sleep 0.3; exit 1; }}\nexec sleep 30"), |_| {
+                    Check::Answers
+                });
             t.set(true);
             until(&t, "up", |s| s.url.as_deref() == Some("https://n1.trycloudflare.com/"));
             let s = until(&t, "waiting", |s| s.state == State::Waiting);
@@ -957,7 +1040,9 @@ mod tests {
 
         #[test]
         fn one_that_never_answers_is_replaced() {
-            let (t, d) = setup("silent", &format!("{BOX}\nexec sleep 30"), |h| if h.starts_with("n1.") { Check::Not } else { Check::Answers });
+            let (t, d) = setup("silent", &format!("{BOX}\nexec sleep 30"), |h| {
+                if h.starts_with("n1.") { Check::Not } else { Check::Answers }
+            });
             t.set(true);
             until(&t, "up", |s| s.url.as_deref() == Some("https://n2.trycloudflare.com/"));
             assert!(!alive(&d, 1));
@@ -991,7 +1076,8 @@ mod tests {
 
         #[test]
         fn cloudflares_limit_is_waited_out_longer() {
-            let (t, d) = setup("limited", "echo 't ERR status_code=\"429 Too Many Requests\"' >&2; exit 1", |_| Check::Answers);
+            let (t, d) =
+                setup("limited", "echo 't ERR status_code=\"429 Too Many Requests\"' >&2; exit 1", |_| Check::Answers);
             t.set(true);
             let s = until(&t, "waiting", |s| s.state == State::Waiting);
             assert!(s.retry_s.is_some_and(|r| r >= 4) && s.note.as_deref().unwrap().contains("too many"), "{s:?}");

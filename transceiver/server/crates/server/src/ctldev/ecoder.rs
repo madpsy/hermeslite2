@@ -61,10 +61,7 @@ mod tests {
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
-        (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-            .collect()
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
     }
 
     #[test]
@@ -75,11 +72,7 @@ mod tests {
         for t in v {
             assert_eq!(
                 parse(&bytes(&t.hex)),
-                Some(Report {
-                    word: t.word,
-                    dial: t.dial,
-                    knobs: t.knobs
-                }),
+                Some(Report { word: t.word, dial: t.dial, knobs: t.knobs }),
                 "{}",
                 t.name
             );
@@ -96,14 +89,7 @@ mod tests {
         b[3] = 0x28;
         b[13] = 3;
         let s = strip(&b, FOOT | DOT | DASH);
-        assert_eq!(
-            parse(&s),
-            Some(Report {
-                word: 0x2,
-                dial: 3,
-                knobs: [0; 3]
-            })
-        );
+        assert_eq!(parse(&s), Some(Report { word: 0x2, dial: 3, knobs: [0; 3] }));
         assert!(parse(&s).unwrap().turned());
         assert_eq!(strip(&b, 0), b);
     }

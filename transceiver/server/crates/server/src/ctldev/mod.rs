@@ -152,10 +152,7 @@ impl CtlDevs {
             .and_then(|j| serde_json::from_str(&j).ok())
             .unwrap_or_default();
         Arc::new(CtlDevs {
-            inner: Mutex::new(Inner {
-                assign,
-                ..Inner::default()
-            }),
+            inner: Mutex::new(Inner { assign, ..Inner::default() }),
             db,
             changed: watch::channel(0).0,
             epoch: Instant::now(),
@@ -202,10 +199,7 @@ impl CtlDevs {
                 kind,
                 name: name.to_string(),
                 out,
-                key: Keying {
-                    keys: kind.keying(),
-                    ..Keying::default()
-                },
+                key: Keying { keys: kind.keying(), ..Keying::default() },
                 last: vec![],
             },
         );
@@ -287,17 +281,10 @@ impl CtlDevs {
                 }
                 let bound = midi::control(data).and_then(|(ctl, down)| {
                     let full = format!("{id}/{ctl}");
-                    page.keyer
-                        .ptt
-                        .iter()
-                        .find(|p| p.control == full)
-                        .map(|p| (full, down, p.toggle))
+                    page.keyer.ptt.iter().find(|p| p.control == full).map(|p| (full, down, p.toggle))
                 });
                 let Some((ctl, down, toggle)) = bound else {
-                    let _ = page.tx.send(pb::CtlInput {
-                        device: id.to_string(),
-                        data: data.to_vec(),
-                    });
+                    let _ = page.tx.send(pb::CtlInput { device: id.to_string(), data: data.to_vec() });
                     return;
                 };
                 let k = &mut d.key;
@@ -319,20 +306,13 @@ impl CtlDevs {
                 if !down {
                     k.midi_down.remove(&ctl);
                 }
-                let held = page
-                    .keyer
-                    .ptt
-                    .iter()
-                    .any(|p| !p.toggle && k.midi_down.contains(&p.control));
+                let held = page.keyer.ptt.iter().any(|p| !p.toggle && k.midi_down.contains(&p.control));
                 key_ptt(k, held, u32::from(rose && toggle), send);
             }
             Kind::Rc28 | Kind::Tm2 => {
                 let Some(word) = d.kind.pressed(data) else {
                     // (an RC-28's firmware answer: on to the page as it is)
-                    let _ = page.tx.send(pb::CtlInput {
-                        device: id.to_string(),
-                        data: data.to_vec(),
-                    });
+                    let _ = page.tx.send(pb::CtlInput { device: id.to_string(), data: data.to_vec() });
                     return;
                 };
                 let rc28 = d.kind == Kind::Rc28;
@@ -349,11 +329,7 @@ impl CtlDevs {
                 };
                 let (mut hold, mut toggle) = (0u32, 0u32);
                 for p in &page.keyer.ptt {
-                    let bit = if rc28 {
-                        rc28::bit(&p.control)
-                    } else {
-                        tm2::bit(&p.control)
-                    };
+                    let bit = if rc28 { rc28::bit(&p.control) } else { tm2::bit(&p.control) };
                     match bit {
                         Some(b) if p.toggle => toggle |= b,
                         Some(b) => hold |= b,
@@ -364,19 +340,12 @@ impl CtlDevs {
                 let rose = free & !was;
                 key_ptt(k, free & hold != 0, (rose & toggle).count_ones(), send);
                 let mask = hold | toggle;
-                let out = if rc28 {
-                    rc28::strip(data, mask)
-                } else {
-                    tm2::strip(data, mask)
-                };
+                let out = if rc28 { rc28::strip(data, mask) } else { tm2::strip(data, mask) };
                 // (the RC-28's dial reports its counts: each is news, the same bytes or not)
                 let turned = rc28 && out.get(1).is_some_and(|&n| n != 0);
                 if turned || out != d.last {
                     d.last = out.clone();
-                    let _ = page.tx.send(pb::CtlInput {
-                        device: id.to_string(),
-                        data: out,
-                    });
+                    let _ = page.tx.send(pb::CtlInput { device: id.to_string(), data: out });
                 }
             }
             Kind::Ecoder => {
@@ -402,16 +371,10 @@ impl CtlDevs {
                         let down = r.word & ecoder::FOOT != 0;
                         if cfg.foot == 1 && down != k.ptt {
                             k.ptt = down;
-                            send(DevKey::Ptt {
-                                on: down,
-                                toggle: false,
-                            });
+                            send(DevKey::Ptt { on: down, toggle: false });
                         } else if cfg.foot == 2 && down {
                             k.toggled = !k.toggled;
-                            send(DevKey::Ptt {
-                                on: k.toggled,
-                                toggle: true,
-                            });
+                            send(DevKey::Ptt { on: k.toggled, toggle: true });
                         }
                     }
                 }
@@ -434,10 +397,7 @@ impl CtlDevs {
                     send(DevKey::Cw { down, at_ms });
                 }
                 if r.turned() || ch & !mask != 0 {
-                    let _ = page.tx.send(pb::CtlInput {
-                        device: id.to_string(),
-                        data: ecoder::strip(data, mask),
-                    });
+                    let _ = page.tx.send(pb::CtlInput { device: id.to_string(), data: ecoder::strip(data, mask) });
                 }
             }
         }
@@ -491,14 +451,7 @@ impl CtlDevs {
         let keyer = i.pages.get(&client).map(|p| p.keyer.clone()).unwrap_or_default();
         i.pages.insert(
             client,
-            Page {
-                mac: mac.map(str::to_string),
-                user: user.to_string(),
-                full,
-                seq,
-                tx: tx.clone(),
-                keyer,
-            },
+            Page { mac: mac.map(str::to_string), user: user.to_string(), full, seq, tx: tx.clone(), keyer },
         );
         self.retarget(&mut i, before, now);
         drop(i);
@@ -566,12 +519,7 @@ impl CtlDevs {
         p.keyer = k;
         // (the footswitch's meaning, or which controls key PTT, changed under a press: let go)
         if foot_changed {
-            let ids: Vec<String> = i
-                .devs
-                .keys()
-                .filter(|d| Self::target(i, d) == Some(client))
-                .cloned()
-                .collect();
+            let ids: Vec<String> = i.devs.keys().filter(|d| Self::target(i, d) == Some(client)).cloned().collect();
             for id in ids {
                 if let Some(d) = i.devs.get_mut(&id) {
                     release(&i.routes, &mut d.key, now);
@@ -618,12 +566,7 @@ impl CtlDevs {
         if Self::target(&i, id) != Some(client) {
             return;
         }
-        if let Some(out) = i
-            .devs
-            .get(id)
-            .filter(|d| d.kind == Kind::Ecoder)
-            .and_then(|d| d.out.as_ref())
-        {
+        if let Some(out) = i.devs.get(id).filter(|d| d.kind == Kind::Ecoder).and_then(|d| d.out.as_ref()) {
             let _ = out.send(vec![bits as u8]);
         }
     }
@@ -655,22 +598,14 @@ impl CtlDevs {
                     id: id.clone(),
                     kind: d.kind.name().into(),
                     name: d.name.clone(),
-                    radio_name: if radio.is_empty() {
-                        String::new()
-                    } else {
-                        radio_name(&radio)
-                    },
+                    radio_name: if radio.is_empty() { String::new() } else { radio_name(&radio) },
                     here: !radio.is_empty() && mine.as_deref() == Some(radio.as_str()),
                     applying: Self::target(&i, id) == Some(client),
                     radio,
                 }
             })
             .collect();
-        pb::CtlDevices {
-            devices,
-            available: self.available,
-            error: self.error.lock().clone(),
-        }
+        pb::CtlDevices { devices, available: self.available, error: self.error.lock().clone() }
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -723,17 +658,11 @@ fn claim(routes: &HashMap<String, mpsc::UnboundedSender<DevKey>>, k: &mut Keying
 fn key_ptt(k: &mut Keying, held: bool, presses: u32, send: impl Fn(DevKey)) {
     if held != k.ptt {
         k.ptt = held;
-        send(DevKey::Ptt {
-            on: held,
-            toggle: false,
-        });
+        send(DevKey::Ptt { on: held, toggle: false });
     }
     for _ in 0..presses {
         k.toggled = !k.toggled;
-        send(DevKey::Ptt {
-            on: k.toggled,
-            toggle: true,
-        });
+        send(DevKey::Ptt { on: k.toggled, toggle: true });
     }
 }
 
@@ -747,10 +676,7 @@ fn release(routes: &HashMap<String, mpsc::UnboundedSender<DevKey>>, k: &mut Keyi
         }
     };
     if k.ptt || k.toggled {
-        send(DevKey::Ptt {
-            on: false,
-            toggle: false,
-        });
+        send(DevKey::Ptt { on: false, toggle: false });
     }
     let busy = k.keyer.busy();
     let mut edges = vec![];
@@ -803,25 +729,12 @@ mod tests {
         hub.assign(1, "ecoder:1", true).unwrap();
         hub.keyer(
             1,
-            pb::CtlKeyer {
-                foot,
-                paddle: "iambicB".into(),
-                swap: false,
-                wpm: 20.0,
-                weight: 50,
-                ..Default::default()
-            },
+            pb::CtlKeyer { foot, paddle: "iambicB".into(), swap: false, wpm: 20.0, weight: 50, ..Default::default() },
         );
         let (ktx, keys) = mpsc::unbounded_channel();
         hub.route("u", ktx);
         hub.input("ecoder:1", &rep(IDLE, 0, 0));
-        Rig {
-            hub,
-            page_rx,
-            page_tx,
-            keys,
-            leds: rx,
-        }
+        Rig { hub, page_rx, page_tx, keys, leds: rx }
     }
 
     fn drain<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> Vec<T> {
@@ -833,10 +746,7 @@ mod tests {
     }
 
     fn ptts(keys: &mut mpsc::UnboundedReceiver<DevKey>) -> Vec<bool> {
-        drain(keys)
-            .into_iter()
-            .filter_map(|k| if let DevKey::Ptt { on, .. } = k { Some(on) } else { None })
-            .collect()
+        drain(keys).into_iter().filter_map(|k| if let DevKey::Ptt { on, .. } = k { Some(on) } else { None }).collect()
     }
 
     #[test]
@@ -869,31 +779,15 @@ mod tests {
         r.hub.input("ecoder:1", &rep(FOOT | DOT, 0x02, 5));
         let got = drain(&mut r.page_rx);
         assert_eq!(got.len(), 1);
-        assert_eq!(
-            ecoder::parse(&got[0].data),
-            Some(ecoder::Report {
-                word: 0x2,
-                dial: 5,
-                knobs: [0; 3]
-            })
-        );
+        assert_eq!(ecoder::parse(&got[0].data), Some(ecoder::Report { word: 0x2, dial: 5, knobs: [0; 3] }));
         // Idle reports, and the footswitch alone, aren't passed on.
         r.hub.input("ecoder:1", &rep(FOOT | DOT, 0x02, 0));
         r.hub.input("ecoder:1", &rep(DOT, 0x02, 0));
         assert!(drain(&mut r.page_rx).is_empty());
         // The footswitch as the page's own binding (foot 0): passed on.
-        r.hub.keyer(
-            1,
-            pb::CtlKeyer {
-                foot: 0,
-                ..Default::default()
-            },
-        );
+        r.hub.keyer(1, pb::CtlKeyer { foot: 0, ..Default::default() });
         r.hub.input("ecoder:1", &rep(FOOT, 0x02, 0));
-        assert_eq!(
-            ecoder::parse(&drain(&mut r.page_rx)[0].data).unwrap().word,
-            0x2 | ecoder::FOOT
-        );
+        assert_eq!(ecoder::parse(&drain(&mut r.page_rx)[0].data).unwrap().word, 0x2 | ecoder::FOOT);
     }
 
     #[test]
@@ -904,13 +798,7 @@ mod tests {
         r.hub.input("ecoder:1", &rep(IDLE, 0, 0));
         assert_eq!(ptts(&mut r.keys), vec![true, false]);
         assert!(!r.hub.renews_for("u"));
-        r.hub.keyer(
-            1,
-            pb::CtlKeyer {
-                foot: 2,
-                ..Default::default()
-            },
-        );
+        r.hub.keyer(1, pb::CtlKeyer { foot: 2, ..Default::default() });
         for b in [FOOT, IDLE, FOOT, IDLE] {
             r.hub.input("ecoder:1", &rep(b, 0, 0));
         }
@@ -946,10 +834,7 @@ mod tests {
         r.hub.input("ecoder:1", &rep(DASH, 0, 0));
         r.hub.input("ecoder:1", &rep(IDLE, 0, 0));
         let k = drain(&mut r.keys);
-        assert!(
-            matches!(k[..], [DevKey::Cw { down: true, .. }, DevKey::Cw { down: false, .. }]),
-            "{k:?}"
-        );
+        assert!(matches!(k[..], [DevKey::Cw { down: true, .. }, DevKey::Cw { down: false, .. }]), "{k:?}");
     }
 
     #[test]
@@ -970,10 +855,7 @@ mod tests {
         drain(&mut r.keys);
         r.hub.removed("ecoder:1");
         let k = drain(&mut r.keys);
-        assert!(k.contains(&DevKey::Ptt {
-            on: false,
-            toggle: false
-        }));
+        assert!(k.contains(&DevKey::Ptt { on: false, toggle: false }));
         assert!(k.iter().any(|x| matches!(x, DevKey::Cw { down: false, .. })));
         assert!(!r.hub.renews_for("u"));
     }
@@ -987,13 +869,7 @@ mod tests {
         assert_eq!(ptts(&mut r.keys), vec![false]);
         // Still held: a page coming back doesn't key it; let go and pressed again does.
         r.hub.page(2, Some("aa"), "u", true, &r.page_tx);
-        r.hub.keyer(
-            2,
-            pb::CtlKeyer {
-                foot: 1,
-                ..Default::default()
-            },
-        );
+        r.hub.keyer(2, pb::CtlKeyer { foot: 1, ..Default::default() });
         r.hub.input("ecoder:1", &rep(FOOT, 0, 0));
         r.hub.input("ecoder:1", &rep(FOOT, 0, 0));
         assert!(ptts(&mut r.keys).is_empty());
@@ -1017,10 +893,7 @@ mod tests {
         r.hub.focus(3);
         let v = r.hub.view(3, |m| format!("radio {m}"));
         assert!(!v.devices[0].applying && !v.devices[0].here);
-        assert_eq!(
-            (v.devices[0].radio.as_str(), v.devices[0].radio_name.as_str()),
-            ("aa", "radio aa")
-        );
+        assert_eq!((v.devices[0].radio.as_str(), v.devices[0].radio_name.as_str()), ("aa", "radio aa"));
         r.hub.input("ecoder:1", &rep(IDLE, 0x02, 0));
         assert!(drain(&mut rx2).is_empty() && drain(&mut rx3).is_empty());
         // A listening page can't take it, nor apply it.
@@ -1057,10 +930,7 @@ mod tests {
         hub.input("midi:DJ", &[0xf8]);
         let got = drain(&mut rx);
         assert_eq!(got.len(), 1);
-        assert_eq!(
-            (got[0].device.as_str(), &got[0].data[..]),
-            ("midi:DJ", &[0xb0u8, 21, 1][..])
-        );
+        assert_eq!((got[0].device.as_str(), &got[0].data[..]), ("midi:DJ", &[0xb0u8, 21, 1][..]));
     }
 
     /// A device of `kind` on radio "aa", page 1 of session "u" applying it, these controls bound to PTT there.
@@ -1071,29 +941,11 @@ mod tests {
         let (page_tx, page_rx) = mpsc::unbounded_channel();
         hub.page(1, Some("aa"), "u", true, &page_tx);
         hub.assign(1, id, true).unwrap();
-        let ptt = ptt
-            .iter()
-            .map(|&(c, toggle)| pb::CtlPttInput {
-                control: c.into(),
-                toggle,
-            })
-            .collect();
-        hub.keyer(
-            1,
-            pb::CtlKeyer {
-                ptt,
-                ..Default::default()
-            },
-        );
+        let ptt = ptt.iter().map(|&(c, toggle)| pb::CtlPttInput { control: c.into(), toggle }).collect();
+        hub.keyer(1, pb::CtlKeyer { ptt, ..Default::default() });
         let (ktx, keys) = mpsc::unbounded_channel();
         hub.route("u", ktx);
-        Rig {
-            hub,
-            page_rx,
-            page_tx,
-            keys,
-            leds: rx,
-        }
+        Rig { hub, page_rx, page_tx, keys, leds: rx }
     }
 
     fn rc(buttons: u8, speed: u8) -> Vec<u8> {
@@ -1118,10 +970,7 @@ mod tests {
         r.hub.input("rc28:1", &rc(0x07, 0));
         assert_eq!(ptts(&mut r.keys), vec![true, false]);
         let got: Vec<Vec<u8>> = drain(&mut r.page_rx).into_iter().map(|m| m.data).collect();
-        assert_eq!(
-            got.iter().map(|d| (d[1], d[5])).collect::<Vec<_>>(),
-            vec![(0, 7), (3, 7), (3, 7), (0, 5), (0, 7)]
-        );
+        assert_eq!(got.iter().map(|d| (d[1], d[5])).collect::<Vec<_>>(), vec![(0, 7), (3, 7), (3, 7), (0, 5), (0, 7)]);
     }
 
     #[test]
@@ -1157,10 +1006,7 @@ mod tests {
         r.hub.keyer(
             2,
             pb::CtlKeyer {
-                ptt: vec![pb::CtlPttInput {
-                    control: "tm2:f6".into(),
-                    toggle: false,
-                }],
+                ptt: vec![pb::CtlPttInput { control: "tm2:f6".into(), toggle: false }],
                 ..Default::default()
             },
         );
@@ -1178,11 +1024,7 @@ mod tests {
 
     #[test]
     fn a_midi_note_or_cc_bound_to_ptt_keys_here_and_isnt_passed_on() {
-        let mut r = other(
-            Kind::Midi,
-            "midi:DJ",
-            &[("midi:DJ/note:1:36", false), ("midi:DJ/cc:2:64", true)],
-        );
+        let mut r = other(Kind::Midi, "midi:DJ", &[("midi:DJ/note:1:36", false), ("midi:DJ/cc:2:64", true)]);
         r.hub.input("midi:DJ", &[0x90, 36, 100]);
         r.hub.input("midi:DJ", &[0x90, 37, 100]);
         r.hub.input("midi:DJ", &[0x80, 36, 0]);
@@ -1201,10 +1043,7 @@ mod tests {
         r.hub.keyer(
             2,
             pb::CtlKeyer {
-                ptt: vec![pb::CtlPttInput {
-                    control: "midi:DJ/note:1:36".into(),
-                    toggle: false,
-                }],
+                ptt: vec![pb::CtlPttInput { control: "midi:DJ/note:1:36".into(), toggle: false }],
                 ..Default::default()
             },
         );
@@ -1226,10 +1065,7 @@ mod tests {
         let got: Vec<Vec<u8>> = r.leds.try_iter().collect();
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].len(), &got[0][..2]), (32, &[1u8, 0x0e][..]));
-        assert_eq!(
-            out_bytes(Kind::Midi, &[0x90, 1, 127, 0xb0, 2, 3]),
-            Some(vec![0x90, 1, 127, 0xb0, 2, 3])
-        );
+        assert_eq!(out_bytes(Kind::Midi, &[0x90, 1, 127, 0xb0, 2, 3]), Some(vec![0x90, 1, 127, 0xb0, 2, 3]));
         assert_eq!(out_bytes(Kind::Midi, &[0x90, 1]), None);
         assert_eq!(out_bytes(Kind::Midi, &[0xf0, 1, 2]), None);
         assert_eq!(out_bytes(Kind::Tm2, &[1]).map(|v| v.len()), Some(43));

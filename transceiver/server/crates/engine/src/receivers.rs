@@ -272,7 +272,10 @@ impl NrStage {
                 }
                 self.state = NrState::Resting;
             } else if self.load.update(used, dur, queued) {
-                tracing::warn!("NR can't keep up on this computer (load {:.0} %): standing aside", self.load.value * 100.0);
+                tracing::warn!(
+                    "NR can't keep up on this computer (load {:.0} %): standing aside",
+                    self.load.value * 100.0
+                );
                 f.samples.copy_from_slice(&self.dry);
                 f.discontinuity = true;
                 self.state = NrState::Stood;
@@ -307,7 +310,11 @@ impl Load {
         }
         let a = (dur / 1.0).min(1.0);
         self.value += a * (used / dur - self.value);
-        if self.value > Self::LIMIT || queued > QUEUE / 2 { self.over_s += dur } else { self.over_s = 0.0 }
+        if self.value > Self::LIMIT || queued > QUEUE / 2 {
+            self.over_s += dur
+        } else {
+            self.over_s = 0.0
+        }
         if self.over_s > Self::GRACE_S && !self.bypass {
             self.bypass = true;
             return true;
@@ -750,7 +757,9 @@ impl Receivers {
         let mute = self.mute;
         let listens = |r: &Receiver| match stream {
             // (A blanker's receivers too, until its blocks are whole.)
-            Stream::Raw(pending) => r.spec.nb.is_none_or(|s| pending.iter().any(|&(p, ready)| p == s && f.block < ready)),
+            Stream::Raw(pending) => {
+                r.spec.nb.is_none_or(|s| pending.iter().any(|&(p, ready)| p == s && f.block < ready))
+            }
             Stream::Blanked(s) => r.spec.nb == Some(s),
         };
         for r in self.map.values_mut().filter(|r| r.window == Some(w) && listens(r)) {
@@ -819,7 +828,10 @@ impl Receivers {
             let span = (f.n / d).max(64).min(f.n);
             let c = (off / bin).round() as i64;
             r.bins.clear();
-            r.bins.extend((0..span as i64).map(|j| f.spectrum[(c - span as i64 / 2 + j).rem_euclid(f.n as i64) as usize].norm_sqr()));
+            r.bins.extend(
+                (0..span as i64)
+                    .map(|j| f.spectrum[(c - span as i64 / 2 + j).rem_euclid(f.n as i64) as usize].norm_sqr()),
+            );
             let est = dsp::squelch::noise_bin_energy(&mut r.bins);
             if est.is_finite() {
                 // (About 0.5 s of smoothing; the first block starts it.)
@@ -830,21 +842,32 @@ impl Receivers {
             let snr_db = dsp::squelch::snr_db(p, noise);
             // The strongest carrier in the passband, 15 dB over the noise per bin, steady (within 30 Hz) for 100 ms:
             // not a speech peak. Notches already placed are passed over, so the next one is found.
-            let mut skip: Vec<(f64, f64)> = r.spec.notches.iter().map(|&(hz, w)| ((hz - center - w) / bin, (hz - center + w) / bin)).collect();
+            let mut skip: Vec<(f64, f64)> =
+                r.spec.notches.iter().map(|&(hz, w)| ((hz - center - w) / bin, (hz - center + w) / bin)).collect();
             // In AM, SAM and FM the carrier at the dial is the station's own: never the one to notch.
             if matches!(r.spec.mode, Mode::Am | Mode::Sam | Mode::Fm) {
                 let k = (r.spec.freq_hz - center) / bin;
                 skip.push((k - 3.0, k + 3.0));
             }
-            let found = dsp::notch::carrier(&f.spectrum, ((off + lo) / bin).ceil() as i64, ((off + hi) / bin).floor() as i64, r.n0, 15.0, &skip)
-                .map(|(k, db)| (center + k * bin, db));
+            let found = dsp::notch::carrier(
+                &f.spectrum,
+                ((off + lo) / bin).ceil() as i64,
+                ((off + hi) / bin).floor() as i64,
+                r.n0,
+                15.0,
+                &skip,
+            )
+            .map(|(k, db)| (center + k * bin, db));
             r.carrier = match found {
                 Some((hz, db)) if (hz - r.carrier.0).abs() < 30.0 => (hz, r.carrier.1 + 1, db),
                 Some((hz, db)) => (hz, 1, db),
                 None => (f64::NAN, 0, f32::NAN),
             };
-            let (carrier_hz, carrier_db) =
-                if r.carrier.1 >= 5 { ((r.carrier.0 - r.spec.freq_hz) as f32, r.carrier.2) } else { (f32::NAN, f32::NAN) };
+            let (carrier_hz, carrier_db) = if r.carrier.1 >= 5 {
+                ((r.carrier.0 - r.spec.freq_hz) as f32, r.carrier.2)
+            } else {
+                (f32::NAN, f32::NAN)
+            };
             let dt = r.iq.len() as f32 / r.spec.rate.max(1) as f32;
             let open = r.gate.update(snr_db, r.spec.squelch, r.spec.squelch_hang_s, dt);
             r.demod.process(&r.iq, &mut r.audio);
@@ -892,24 +915,27 @@ impl Receivers {
                 _ => open,
             };
             if r.spec.raw {
-                deliver(&r.sink, AudioFrame {
-                    tick,
-                    utc_ns: None,
-                    rate: r.spec.rate,
-                    channels: if r.spec.mode.stereo() { 2 } else { 1 },
-                    samples: r.audio.clone(),
-                    discontinuity: std::mem::take(&mut r.discontinuity),
-                    signal_db,
-                    nr_load: f32::NAN,
-                    snr_db,
-                    carrier_hz,
-                    carrier_db,
-                    open: true,
-                    binaural: false,
-                    cw_text,
-                    cw_wpm,
-                    adaptive: None,
-                });
+                deliver(
+                    &r.sink,
+                    AudioFrame {
+                        tick,
+                        utc_ns: None,
+                        rate: r.spec.rate,
+                        channels: if r.spec.mode.stereo() { 2 } else { 1 },
+                        samples: r.audio.clone(),
+                        discontinuity: std::mem::take(&mut r.discontinuity),
+                        signal_db,
+                        nr_load: f32::NAN,
+                        snr_db,
+                        carrier_hz,
+                        carrier_db,
+                        open: true,
+                        binaural: false,
+                        cw_text,
+                        cw_wpm,
+                        adaptive: None,
+                    },
+                );
                 continue;
             }
             r.eq.process(&mut r.audio);
@@ -980,7 +1006,10 @@ fn adapt(r: &mut Receiver, center: f64, f: &Forward, mute: bool) -> (f64, f64) {
         let bin = f.bin_hz();
         let k = ((r.spec.freq_hz - center) / bin).round() as i64;
         r.adapt_bins.clear();
-        r.adapt_bins.extend((-ADAPT_HALF..ADAPT_HALF).map(|j| 10.0 * f.spectrum[(k + j).rem_euclid(f.n as i64) as usize].norm_sqr().max(1e-30).log10()));
+        r.adapt_bins.extend(
+            (-ADAPT_HALF..ADAPT_HALF)
+                .map(|j| 10.0 * f.spectrum[(k + j).rem_euclid(f.n as i64) as usize].norm_sqr().max(1e-30).log10()),
+        );
         let floor = if r.n0.is_finite() && r.n0 > 0.0 { 10.0 * r.n0.log10() } else { -1000.0 };
         let usb = r.spec.mode == Mode::Usb;
         let width = 2.0 * ADAPT_HALF as f64 * bin;
@@ -997,7 +1026,9 @@ pub fn flat_range(center: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{deliver, AudioFrame, AudioSink, Load, NrStage, NrState, NrWorker, ReceiverSpec, Receivers, Stream, NR_HOLD_S};
+    use super::{
+        AudioFrame, AudioSink, Load, NR_HOLD_S, NrStage, NrState, NrWorker, ReceiverSpec, Receivers, Stream, deliver,
+    };
     use dsp::demod::{AgcSpeed, Mode};
     use dsp::fastconv::Forward;
     use num_complex::Complex32;
@@ -1052,14 +1083,22 @@ mod tests {
             let mut fwd = Forward::new(fs, 30_720, 15_360);
             let center = 14.2e6;
             let x: Vec<Complex32> = (0..15_360 * 30)
-                .map(|i| Complex32::from_polar(0.01, (std::f64::consts::TAU * ((tone - center) * i as f64 / fs).fract()) as f32))
+                .map(|i| {
+                    Complex32::from_polar(
+                        0.01,
+                        (std::f64::consts::TAU * ((tone - center) * i as f64 / fs).fract()) as f32,
+                    )
+                })
                 .collect();
             fwd.push(&x, |f| rxs.block(0, Stream::Raw(&[]), center, f, 0));
             let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
             let last = q.last().unwrap();
             assert_eq!((last.rate, last.channels), (rate, 2));
             assert_eq!(last.samples.len(), 2 * rate as usize / 50, "20 ms of I/Q pairs");
-            let z: Vec<Complex32> = q[q.len() - 10..].iter().flat_map(|f| f.samples.chunks_exact(2).map(|p| Complex32::new(p[0], p[1]))).collect();
+            let z: Vec<Complex32> = q[q.len() - 10..]
+                .iter()
+                .flat_map(|f| f.samples.chunks_exact(2).map(|p| Complex32::new(p[0], p[1])))
+                .collect();
             let level = z.iter().map(|v| v.norm()).sum::<f32>() / z.len() as f32;
             assert!((level - 0.01).abs() < 0.0005, "{rate}: level {level}");
             // (the frequency from the phase's turn per sample)
@@ -1115,7 +1154,11 @@ mod tests {
         let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
         let tail: Vec<f32> = q[q.len() - 25..].iter().flat_map(|f| f.samples.iter().copied()).collect();
         let last = q.last().unwrap();
-        (10.0 * (tail.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / tail.len() as f64).log10(), last.carrier_hz, last.signal_db)
+        (
+            10.0 * (tail.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / tail.len() as f64).log10(),
+            last.carrier_hz,
+            last.signal_db,
+        )
     }
 
     /// The adaptive filter on a wide SSB signal (tones every 50 Hz from 150 Hz to 3.6 kHz over the noise): in force
@@ -1143,7 +1186,8 @@ mod tests {
                 ((seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5
             };
             let side = if mode == Mode::Usb { 1.0 } else { -1.0 };
-            let tones: Vec<(f64, f64)> = (3..=72).map(|k| (dial - center + side * 50.0 * k as f64, k as f64 * 2.4)).collect();
+            let tones: Vec<(f64, f64)> =
+                (3..=72).map(|k| (dial - center + side * 50.0 * k as f64, k as f64 * 2.4)).collect();
             let x: Vec<Complex32> = (0..15_360 * 200)
                 .map(|i| {
                     let t = i as f64 / fs;
@@ -1253,13 +1297,16 @@ mod tests {
             t += d;
         }
         let env = |t: f64| {
-            edges.iter().map(|&(a, b)| {
-                let rise = ((t - a) / 0.005 + 0.5).clamp(0.0, 1.0);
-                let fall = ((b - t) / 0.005 + 0.5).clamp(0.0, 1.0);
-                let r = 0.5 - 0.5 * (std::f64::consts::PI * rise).cos();
-                let f = 0.5 - 0.5 * (std::f64::consts::PI * fall).cos();
-                r.min(f)
-            }).fold(0.0, f64::max)
+            edges
+                .iter()
+                .map(|&(a, b)| {
+                    let rise = ((t - a) / 0.005 + 0.5).clamp(0.0, 1.0);
+                    let fall = ((b - t) / 0.005 + 0.5).clamp(0.0, 1.0);
+                    let r = 0.5 - 0.5 * (std::f64::consts::PI * rise).cos();
+                    let f = 0.5 - 0.5 * (std::f64::consts::PI * fall).cos();
+                    r.min(f)
+                })
+                .fold(0.0, f64::max)
         };
         let n = ((t * fs) as usize / 15_360 + 1) * 15_360;
         let mut seed = 5u64;
@@ -1270,8 +1317,10 @@ mod tests {
         let x: Vec<Complex32> = (0..n)
             .map(|i| {
                 let t = i as f64 / fs;
-                Complex32::from_polar(0.01 * env(t) as f32, (std::f64::consts::TAU * ((dial - center) * t).fract()) as f32)
-                    + Complex32::new(u(), u()) * 3.5e-4
+                Complex32::from_polar(
+                    0.01 * env(t) as f32,
+                    (std::f64::consts::TAU * ((dial - center) * t).fract()) as f32,
+                ) + Complex32::new(u(), u()) * 3.5e-4
             })
             .collect();
         // (in pieces, the frames taken as they come: the sink holds a second)
@@ -1372,9 +1421,30 @@ mod tests {
         s.mode = Mode::Am;
         assert_eq!(s.channels(), 1, "binaural is for SSB and CW only");
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
-        let tone: Vec<f32> = (0..960).map(|i| (std::f32::consts::TAU * 600.0 * i as f32 / 48_000.0).sin() * 0.5).collect();
+        let tone: Vec<f32> =
+            (0..960).map(|i| (std::f32::consts::TAU * 600.0 * i as f32 / 48_000.0).sin() * 0.5).collect();
         for k in 0..10 {
-            deliver(&sink, AudioFrame { tick: k, utc_ns: None, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: k == 0, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: true, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
+            deliver(
+                &sink,
+                AudioFrame {
+                    tick: k,
+                    utc_ns: None,
+                    rate: 48_000,
+                    channels: 1,
+                    samples: tone.clone(),
+                    discontinuity: k == 0,
+                    signal_db: 0.0,
+                    nr_load: f32::NAN,
+                    snr_db: 0.0,
+                    carrier_hz: f32::NAN,
+                    carrier_db: f32::NAN,
+                    open: true,
+                    binaural: true,
+                    cw_text: String::new(),
+                    cw_wpm: f32::NAN,
+                    adaptive: None,
+                },
+            );
         }
         let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
         let f = &q[9];
@@ -1384,14 +1454,51 @@ mod tests {
         let lr = l.iter().zip(&r).map(|(a, b)| a * b).sum::<f32>() / (p(&l) * p(&r)).sqrt();
         assert!((10.0 * (p(&l) / p(&r)).log10()).abs() < 0.2 && lr.abs() < 0.05, "corr {lr}");
         // Back to mono: one channel again.
-        deliver(&sink, AudioFrame { tick: 11, utc_ns: None, rate: 48_000, channels: 1, samples: tone.clone(), discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None });
+        deliver(
+            &sink,
+            AudioFrame {
+                tick: 11,
+                utc_ns: None,
+                rate: 48_000,
+                channels: 1,
+                samples: tone.clone(),
+                discontinuity: false,
+                signal_db: 0.0,
+                nr_load: f32::NAN,
+                snr_db: 0.0,
+                carrier_hz: f32::NAN,
+                carrier_db: f32::NAN,
+                open: true,
+                binaural: false,
+                cw_text: String::new(),
+                cw_wpm: f32::NAN,
+                adaptive: None,
+            },
+        );
         assert_eq!(sink.frames.lock().back().unwrap().channels, 1);
     }
 
     #[test]
     fn squelch_fades_to_silence_and_back() {
         let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
-        let frame = |open| AudioFrame { tick: 0, utc_ns: None, rate: 48_000, channels: 1, samples: vec![1.0; 960], discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None };
+        let frame = |open| AudioFrame {
+            tick: 0,
+            utc_ns: None,
+            rate: 48_000,
+            channels: 1,
+            samples: vec![1.0; 960],
+            discontinuity: false,
+            signal_db: 0.0,
+            nr_load: f32::NAN,
+            snr_db: 0.0,
+            carrier_hz: f32::NAN,
+            carrier_db: f32::NAN,
+            open,
+            binaural: false,
+            cw_text: String::new(),
+            cw_wpm: f32::NAN,
+            adaptive: None,
+        };
         deliver(&sink, frame(true));
         deliver(&sink, frame(false));
         deliver(&sink, frame(false));
@@ -1400,7 +1507,13 @@ mod tests {
         assert!(q[0].samples.iter().all(|&v| v == 1.0), "open: untouched");
         // Closing: a 10 ms fade (480 samples), falling all the way, then silence.
         let c = &q[1].samples;
-        assert!(c[0] > 0.99 && c[240] > 0.45 && c[240] < 0.55 && c[479] == 0.0 && c[959] == 0.0, "{} {} {}", c[0], c[240], c[479]);
+        assert!(
+            c[0] > 0.99 && c[240] > 0.45 && c[240] < 0.55 && c[479] == 0.0 && c[959] == 0.0,
+            "{} {} {}",
+            c[0],
+            c[240],
+            c[479]
+        );
         assert!(q[2].samples.iter().all(|&v| v == 0.0));
         // Opening: 2 ms (96 samples) up, then whole.
         let o = &q[3].samples;
@@ -1412,7 +1525,24 @@ mod tests {
     }
 
     fn mono(samples: Vec<f32>, rate: u32) -> AudioFrame {
-        AudioFrame { tick: 0, utc_ns: None, rate, channels: 1, samples, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: 0.0, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None }
+        AudioFrame {
+            tick: 0,
+            utc_ns: None,
+            rate,
+            channels: 1,
+            samples,
+            discontinuity: false,
+            signal_db: 0.0,
+            nr_load: f32::NAN,
+            snr_db: 0.0,
+            carrier_hz: f32::NAN,
+            carrier_db: f32::NAN,
+            open: true,
+            binaural: false,
+            cw_text: String::new(),
+            cw_wpm: f32::NAN,
+            adaptive: None,
+        }
     }
 
     /// A 500 Hz sine at 12 kHz, `n` samples from sample `at`.
@@ -1430,21 +1560,22 @@ mod tests {
         let fade = (12_000.0 * super::NR_FADE_S) as usize;
         let mut st = NrStage::new(nr::NrModel::Voice, 12_000);
         let (mut at, mut out, mut input) = (0usize, Vec::new(), Vec::new());
-        let mut run = |st: &mut NrStage, heard: bool, frames: usize, out: &mut Vec<f32>, input: &mut Vec<f32>| -> Vec<f32> {
-            let mut loads = Vec::new();
-            for _ in 0..frames {
-                let x = sine(at, 240);
-                let mut f = mono(x.clone(), 12_000);
-                st.frame(&mut f, 0.0, heard, 0);
-                assert_eq!(f.samples.len(), 240);
-                assert!(!f.discontinuity);
-                loads.push(f.nr_load);
-                out.extend(f.samples);
-                input.extend(x);
-                at += 240;
-            }
-            loads
-        };
+        let mut run =
+            |st: &mut NrStage, heard: bool, frames: usize, out: &mut Vec<f32>, input: &mut Vec<f32>| -> Vec<f32> {
+                let mut loads = Vec::new();
+                for _ in 0..frames {
+                    let x = sine(at, 240);
+                    let mut f = mono(x.clone(), 12_000);
+                    st.frame(&mut f, 0.0, heard, 0);
+                    assert_eq!(f.samples.len(), 240);
+                    assert!(!f.discontinuity);
+                    loads.push(f.nr_load);
+                    out.extend(f.samples);
+                    input.extend(x);
+                    at += 240;
+                }
+                loads
+            };
         // Not heard from the start: never starts.
         let loads = run(&mut st, false, 50, &mut out, &mut input);
         assert!(!st.running() && loads.iter().all(|&l| l == 0.0));

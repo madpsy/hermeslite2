@@ -20,7 +20,8 @@ pub enum RxFocus {
 }
 
 impl RxFocus {
-    pub const ALL: [RxFocus; 6] = [RxFocus::Rx1, RxFocus::Rx2, RxFocus::Rx1S, RxFocus::Rx2S, RxFocus::Rx1R, RxFocus::Rx2R];
+    pub const ALL: [RxFocus; 6] =
+        [RxFocus::Rx1, RxFocus::Rx2, RxFocus::Rx1S, RxFocus::Rx2S, RxFocus::Rx1R, RxFocus::Rx2R];
 
     pub fn name(self) -> &'static str {
         match self {

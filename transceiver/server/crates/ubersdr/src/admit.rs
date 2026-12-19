@@ -36,14 +36,7 @@ fn uuid_v4(mut b: [u8; 16]) -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 /// POST `{base}/connection`: asks for a place for `session_id`, which every audio socket then names (the server
@@ -51,11 +44,8 @@ fn uuid_v4(mut b: [u8; 16]) -> String {
 /// `Error::Refused` with the server's reason; a wrong password as `Error::BadPassword`. The server allows ten of
 /// these a minute from one address.
 pub fn admit(base: &str, session_id: &str, password: Option<&str>) -> Result<Admission, Error> {
-    let (status, body) = http::post_json(
-        &format!("{base}/connection"),
-        &admit_request(session_id, password),
-        http::TIMEOUT,
-    )?;
+    let (status, body) =
+        http::post_json(&format!("{base}/connection"), &admit_request(session_id, password), http::TIMEOUT)?;
     admission_from_response(status, &body)
 }
 
@@ -78,10 +68,7 @@ pub fn admission_from_response(status: u16, body: &str) -> Result<Admission, Err
             return Err(match status {
                 200 => Error::Protocol("the admission reply was not JSON".into()),
                 404 => Error::NotUberSdr("no admission check".into()),
-                s => Error::Refused {
-                    status: s,
-                    reason: first_line(body),
-                },
+                s => Error::Refused { status: s, reason: first_line(body) },
             });
         }
     };
@@ -122,8 +109,7 @@ mod tests {
             let parts: Vec<&str> = s.split('-').collect();
             let lens: Vec<usize> = parts.iter().map(|p| p.len()).collect();
             lens == [8, 4, 4, 4, 12]
-                && s.chars()
-                    .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c))
+                && s.chars().all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c))
                 && parts[2].starts_with(['1', '2', '3', '4', '5'])
                 && parts[3].starts_with(['8', '9', 'a', 'b'])
         };
@@ -142,10 +128,7 @@ mod tests {
         let id = "0e8d6e2a-3c39-4f43-9d3e-2b0f1c7e9a11";
         assert_eq!(admit_request(id, None), format!(r#"{{"user_session_id":"{id}"}}"#));
         assert_eq!(admit_request(id, Some("")), format!(r#"{{"user_session_id":"{id}"}}"#));
-        assert_eq!(
-            admit_request(id, Some("s\"cret")),
-            format!(r#"{{"password":"s\"cret","user_session_id":"{id}"}}"#)
-        );
+        assert_eq!(admit_request(id, Some("s\"cret")), format!(r#"{{"password":"s\"cret","user_session_id":"{id}"}}"#));
     }
 
     #[test]
@@ -179,10 +162,7 @@ mod tests {
         let old =
             r#"{"allowed":true,"session_timeout":300,"max_session_time":0,"bypassed":false,"allowed_iq_modes":null}"#;
         let a = admission_from_response(200, old).unwrap();
-        assert_eq!(
-            (a.session_timeout_s, a.daily_remaining_s, a.allowed_iq_modes.len()),
-            (300, None, 0)
-        );
+        assert_eq!((a.session_timeout_s, a.daily_remaining_s, a.allowed_iq_modes.len()), (300, None, 0));
     }
 
     fn refusal(status: u16, reason: &str) -> Error {
@@ -206,10 +186,7 @@ mod tests {
             (410, "Your session has been terminated. Please refresh the page."),
             (503, "Maximum unique users reached (20 of 20)"),
             (503, "Maximum unique users per IP reached (2)"),
-            (
-                429,
-                "Daily time limit reached (60 minutes per 24 hours). Please try again later.",
-            ),
+            (429, "Daily time limit reached (60 minutes per 24 hours). Please try again later."),
             (405, "Method not allowed, use POST"),
             (400, "Invalid request body"),
         ] {
@@ -228,14 +205,8 @@ mod tests {
 
     #[test]
     fn replies_that_are_not_the_servers() {
-        assert!(matches!(
-            admission_from_response(200, "<html>"),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            admission_from_response(404, "404 page not found"),
-            Err(Error::NotUberSdr(_))
-        ));
+        assert!(matches!(admission_from_response(200, "<html>"), Err(Error::Protocol(_))));
+        assert!(matches!(admission_from_response(404, "404 page not found"), Err(Error::NotUberSdr(_))));
         match admission_from_response(502, "\n  Bad Gateway  \n<hr>") {
             Err(Error::Refused { status: 502, reason }) => assert_eq!(reason, "Bad Gateway"),
             e => panic!("{e:?}"),

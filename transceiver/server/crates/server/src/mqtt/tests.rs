@@ -8,16 +8,31 @@ fn cfg() -> Config {
 
 #[test]
 fn settings_cleaned_and_the_password_kept_from_pages() {
-    let c = Config { host: " broker.lan ".into(), prefix: "/shack/".into(), password: "secret".into(), subs: vec![Sub { topic: " rot/pos ".into(), display: true }, Sub { topic: "".into(), display: false }], buttons: vec![Button { label: "".into(), topic: "rot/cmd".into(), payload: "CW".into() }], ..cfg() };
+    let c = Config {
+        host: " broker.lan ".into(),
+        prefix: "/shack/".into(),
+        password: "secret".into(),
+        subs: vec![Sub { topic: " rot/pos ".into(), display: true }, Sub { topic: "".into(), display: false }],
+        buttons: vec![Button { label: "".into(), topic: "rot/cmd".into(), payload: "CW".into() }],
+        ..cfg()
+    };
     let c = c.clean().unwrap();
-    assert_eq!((c.host.as_str(), c.prefix.as_str(), c.subs.len(), c.buttons[0].label.as_str()), ("broker.lan", "shack", 1, "rot/cmd"));
+    assert_eq!(
+        (c.host.as_str(), c.prefix.as_str(), c.subs.len(), c.buttons[0].label.as_str()),
+        ("broker.lan", "shack", 1, "rot/cmd")
+    );
     let p = serde_json::to_string(&c.for_page()).unwrap();
     assert!(!p.contains("secret") && p.contains("\"has_password\":true"));
     assert!(Config { prefix: "a/+".into(), ..cfg() }.clean().is_err());
     assert!(Config { subs: vec![Sub { topic: "a/#/b".into(), display: false }], ..cfg() }.clean().is_err());
-    assert!(Config { buttons: vec![Button { label: "x".into(), topic: "a/#".into(), payload: String::new() }], ..cfg() }.clean().is_err());
+    assert!(
+        Config { buttons: vec![Button { label: "x".into(), topic: "a/#".into(), payload: String::new() }], ..cfg() }
+            .clean()
+            .is_err()
+    );
     assert!(Config { port: 0, ..cfg() }.clean().is_err());
-    let f = Config { subs: vec![Sub { topic: "x/y".into(), display: false }], sub_cw_transmit: true, ..cfg() }.filters();
+    let f =
+        Config { subs: vec![Sub { topic: "x/y".into(), display: false }], sub_cw_transmit: true, ..cfg() }.filters();
     assert_eq!(f, ["x/y", "hl2trx/antenna/name/+", "hl2trx/antenna/names", "hl2trx/cw/transmit"]);
     // A page's update without a password keeps the one kept; "" clears it.
     let m = Mqtt::new(Arc::new(station::Db::memory()));
@@ -31,16 +46,34 @@ fn settings_cleaned_and_the_password_kept_from_pages() {
 #[test]
 fn commands_read() {
     let c = cfg();
-    assert_eq!(command(&c, "hl2trx/antenna/name/2", b" Beam "), vec![Command::Antenna { radio: "2".into(), name: "Beam".into() }]);
+    assert_eq!(
+        command(&c, "hl2trx/antenna/name/2", b" Beam "),
+        vec![Command::Antenna { radio: "2".into(), name: "Beam".into() }]
+    );
     let mut n = command(&c, "hl2trx/antenna/names", br#"{"1":"Vertical","Shack":"Loop","x":3}"#);
     n.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-    assert_eq!(n, vec![Command::Antenna { radio: "1".into(), name: "Vertical".into() }, Command::Antenna { radio: "Shack".into(), name: "Loop".into() }]);
+    assert_eq!(
+        n,
+        vec![
+            Command::Antenna { radio: "1".into(), name: "Vertical".into() },
+            Command::Antenna { radio: "Shack".into(), name: "Loop".into() }
+        ]
+    );
     // CW: only when switched on.
     assert!(command(&c, "hl2trx/cw/transmit", b"CQ").is_empty());
     let c = Config { sub_cw_transmit: true, ..c };
-    assert_eq!(command(&c, "hl2trx/cw/transmit", b"CQ TEST"), vec![Command::Cw { radio: "".into(), text: "CQ TEST".into(), wpm: 0, stop: false }]);
-    assert_eq!(command(&c, "hl2trx/cw/transmit", br#"{"text":"de G4ABC","speed_wpm":99,"radio":2,"pitch_hz":600}"#), vec![Command::Cw { radio: "2".into(), text: "de G4ABC".into(), wpm: 60, stop: false }]);
-    assert_eq!(command(&c, "hl2trx/cw/transmit", br#"{"stop":true}"#), vec![Command::Cw { radio: "".into(), text: "".into(), wpm: 0, stop: true }]);
+    assert_eq!(
+        command(&c, "hl2trx/cw/transmit", b"CQ TEST"),
+        vec![Command::Cw { radio: "".into(), text: "CQ TEST".into(), wpm: 0, stop: false }]
+    );
+    assert_eq!(
+        command(&c, "hl2trx/cw/transmit", br#"{"text":"de G4ABC","speed_wpm":99,"radio":2,"pitch_hz":600}"#),
+        vec![Command::Cw { radio: "2".into(), text: "de G4ABC".into(), wpm: 60, stop: false }]
+    );
+    assert_eq!(
+        command(&c, "hl2trx/cw/transmit", br#"{"stop":true}"#),
+        vec![Command::Cw { radio: "".into(), text: "".into(), wpm: 0, stop: true }]
+    );
     assert!(command(&c, "hl2trx/cw/transmit", b"  ").is_empty());
     assert!(command(&c, "other/cw/transmit", b"CQ").is_empty());
     assert_eq!(which("", &[(3, "A".into())]), Ok(3));
@@ -52,14 +85,40 @@ fn commands_read() {
 
 #[test]
 fn state_and_decodes_as_published() {
-    let tx = engine::TxStatus { freq_hz: 14_074_000.4, keyed: true, ptt: true, fwd_w: 4.96, swr: Some(1.234), max_power_w: 5.0, ..Default::default() };
-    assert_eq!(radio_json(1, "HL2", &tx, None), serde_json::json!({ "radio": "HL2", "id": 1, "connected": true, "tx": true, "freq": 14074000u64, "max_power_w": 5.0 }));
+    let tx = engine::TxStatus {
+        freq_hz: 14_074_000.4,
+        keyed: true,
+        ptt: true,
+        fwd_w: 4.96,
+        swr: Some(1.234),
+        max_power_w: 5.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        radio_json(1, "HL2", &tx, None),
+        serde_json::json!({ "radio": "HL2", "id": 1, "connected": true, "tx": true, "freq": 14074000u64, "max_power_w": 5.0 })
+    );
     let cat = pb::CatState { rx_hz: 7_074_000, rx_mode: "PKTUSB".into(), ..Default::default() };
     assert_eq!(radio_json(1, "HL2", &tx, Some(&cat))["mode"], "PKTUSB");
     let t = tx_json(1, "HL2", &tx);
     assert_eq!((t["fwd_w"].as_f64(), t["swr"].as_f64(), t["keyed"].as_bool()), (Some(5.0), Some(1.23), Some(true)));
-    let c = crate::report::Cycle { mode: "FT8".into(), dial_hz: 14_074_000.0, period_ms: 1000, ft: vec![crate::report::FtHeard { snr: -10, dt: 0.12, freq: 1234.4, message: "CQ G4ABC IO91".into(), low_confidence: false }], wspr: vec![] };
-    assert_eq!(decode_json(&c, false)[0], serde_json::json!({ "mode": "FT8", "dial_hz": 14074000u64, "time_ms": 1000, "snr": -10, "dt": 0.1, "freq_hz": 1234, "message": "CQ G4ABC IO91", "skimmer": false }));
+    let c = crate::report::Cycle {
+        mode: "FT8".into(),
+        dial_hz: 14_074_000.0,
+        period_ms: 1000,
+        ft: vec![crate::report::FtHeard {
+            snr: -10,
+            dt: 0.12,
+            freq: 1234.4,
+            message: "CQ G4ABC IO91".into(),
+            low_confidence: false,
+        }],
+        wspr: vec![],
+    };
+    assert_eq!(
+        decode_json(&c, false)[0],
+        serde_json::json!({ "mode": "FT8", "dial_hz": 14074000u64, "time_ms": 1000, "snr": -10, "dt": 0.1, "freq_hz": 1234, "message": "CQ G4ABC IO91", "skimmer": false })
+    );
 }
 
 /// A broker stand-in: takes the CONNECT (sent back to the test), answers CONNACK `code`, then the test's bytes go
@@ -172,7 +231,10 @@ async fn talks_to_a_broker() {
     send.send(packet::publish("rotator/pos", b"240", false)).unwrap();
     send.send(packet::publish("shack/temp", b"21", true)).unwrap();
     let s = until(&mut w, |s| s.log.len() >= 2).await;
-    assert_eq!(s.displays.iter().map(|d| (d.topic.as_str(), d.value.as_str())).collect::<Vec<_>>(), [("rotator/pos", "240")]);
+    assert_eq!(
+        s.displays.iter().map(|d| (d.topic.as_str(), d.value.as_str())).collect::<Vec<_>>(),
+        [("rotator/pos", "240")]
+    );
     assert_eq!(s.log[1].topic, "shack/temp");
     // A button.
     m.button(0).unwrap();
@@ -184,7 +246,19 @@ async fn talks_to_a_broker() {
     assert_eq!(t, "hl2trx/cw/result");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&p).unwrap()["why"], "no radio is in use");
     // A decode: once, however many pages give it.
-    let c = crate::report::Cycle { mode: "FT8".into(), dial_hz: 14_074_000.0, period_ms: 15_000, ft: vec![crate::report::FtHeard { snr: -3, dt: 0.1, freq: 1500.0, message: "CQ K1ABC FN42".into(), low_confidence: false }], wspr: vec![] };
+    let c = crate::report::Cycle {
+        mode: "FT8".into(),
+        dial_hz: 14_074_000.0,
+        period_ms: 15_000,
+        ft: vec![crate::report::FtHeard {
+            snr: -3,
+            dt: 0.1,
+            freq: 1500.0,
+            message: "CQ K1ABC FN42".into(),
+            low_confidence: false,
+        }],
+        wspr: vec![],
+    };
     m.decodes(&c, false);
     m.decodes(&c, false);
     let (t, p) = next_publish(&mut got).await;

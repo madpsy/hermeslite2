@@ -31,8 +31,7 @@ impl Db {
     pub fn refdir_replace(&self, prog: &str, refs: &[Ref]) -> Result<(), String> {
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
-        t.execute("DELETE FROM ref_dir WHERE prog = ?1", [prog])
-            .map_err(|e| e.to_string())?;
+        t.execute("DELETE FROM ref_dir WHERE prog = ?1", [prog]).map_err(|e| e.to_string())?;
         {
             let mut ins = t
                 .prepare("INSERT OR REPLACE INTO ref_dir (prog, ref, name, place, grid, active) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
@@ -51,13 +50,7 @@ impl Db {
             return Vec::new();
         };
         q.query_map(p, |r| {
-            Ok(Ref {
-                reference: r.get(0)?,
-                name: r.get(1)?,
-                place: r.get(2)?,
-                grid: r.get(3)?,
-                active: r.get(4)?,
-            })
+            Ok(Ref { reference: r.get(0)?, name: r.get(1)?, place: r.get(2)?, grid: r.get(3)?, active: r.get(4)? })
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
@@ -89,10 +82,7 @@ impl Db {
     }
 
     pub fn refdir_count(&self, prog: &str) -> i64 {
-        self.c
-            .lock()
-            .query_row("SELECT count(*) FROM ref_dir WHERE prog = ?1", [prog], |r| r.get(0))
-            .unwrap_or(0)
+        self.c.lock().query_row("SELECT count(*) FROM ref_dir WHERE prog = ?1", [prog], |r| r.get(0)).unwrap_or(0)
     }
 }
 
@@ -103,42 +93,22 @@ mod tests {
     #[test]
     fn kept_searched_by_prefix_and_found() {
         let d = Db::memory();
-        let r = |x: &str, n: &str| Ref {
-            reference: x.into(),
-            name: n.into(),
-            active: true,
-            ..Default::default()
-        };
+        let r = |x: &str, n: &str| Ref { reference: x.into(), name: n.into(), active: true, ..Default::default() };
         d.refdir_replace(
             "pota",
-            &[
-                r("US-0001", "Acadia"),
-                r("US-0002", "Alagnak"),
-                r("US-0100", "X"),
-                r("GB-0001", "Y"),
-            ],
+            &[r("US-0001", "Acadia"), r("US-0002", "Alagnak"), r("US-0100", "X"), r("GB-0001", "Y")],
         )
         .unwrap();
         d.refdir_replace("sota", &[r("G/LD-001", "Scafell Pike")]).unwrap();
         assert_eq!(
-            d.refdir_search("pota", "us-000", 10)
-                .iter()
-                .map(|x| x.reference.as_str())
-                .collect::<Vec<_>>(),
+            d.refdir_search("pota", "us-000", 10).iter().map(|x| x.reference.as_str()).collect::<Vec<_>>(),
             ["US-0001", "US-0002"]
         );
         assert_eq!(d.refdir_search("pota", "US", 1).len(), 1);
         assert!(d.refdir_search("pota", "", 10).is_empty());
-        assert_eq!(
-            d.refdir_get("sota", " g/ld-001").map(|x| x.name),
-            Some("Scafell Pike".into())
-        );
+        assert_eq!(d.refdir_get("sota", " g/ld-001").map(|x| x.name), Some("Scafell Pike".into()));
         assert_eq!(d.refdir_count("pota"), 4);
         d.refdir_replace("pota", &[r("US-9999", "Z")]).unwrap();
-        assert_eq!(
-            (d.refdir_count("pota"), d.refdir_count("sota")),
-            (1, 1),
-            "one programme's replaced, not another's"
-        );
+        assert_eq!((d.refdir_count("pota"), d.refdir_count("sota")), (1, 1), "one programme's replaced, not another's");
     }
 }

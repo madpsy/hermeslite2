@@ -94,13 +94,7 @@ pub fn downsample(x: &[f32], x_lp: &mut [f32], len: usize) {
         *v *= tmp;
     }
     let c1 = 0.8f32;
-    let num = [
-        a[0] + 0.8,
-        a[1] + c1 * a[0],
-        a[2] + c1 * a[1],
-        a[3] + c1 * a[2],
-        c1 * a[3],
-    ];
+    let num = [a[0] + 0.8, a[1] + c1 * a[0], a[2] + c1 * a[1], a[3] + c1 * a[2], c1 * a[3]];
     // (the FIR in place: each sample read before it's written)
     let mut mem = [0.0f32; 5];
     for i in 0..len >> 1 {
@@ -175,10 +169,7 @@ pub fn search(x_lp: &[f32], y: &[f32], len: usize, max_pitch: usize) -> usize {
     // Finer, 2x
     for i in 0..max_pitch >> 1 {
         xc[i] = 0.0;
-        let (a, b) = (
-            (i as i64 - 2 * best[0] as i64).abs(),
-            (i as i64 - 2 * best[1] as i64).abs(),
-        );
+        let (a, b) = ((i as i64 - 2 * best[0] as i64).abs(), (i as i64 - 2 * best[1] as i64).abs());
         if a > 2 && b > 2 {
             continue;
         }
@@ -293,11 +284,7 @@ pub fn remove_doubling(
         }
     }
     best_xy = if 0.0 > best_xy { 0.0 } else { best_xy };
-    let mut pg = if best_yy <= best_xy {
-        1.0
-    } else {
-        best_xy / (best_yy + 1.0)
-    };
+    let mut pg = if best_yy <= best_xy { 1.0 } else { best_xy / (best_yy + 1.0) };
     let mut xc = [0.0f32; 3];
     for (k, c) in xc.iter_mut().enumerate() {
         let lag = t + k - 1;

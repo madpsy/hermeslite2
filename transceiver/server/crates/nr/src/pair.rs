@@ -116,7 +116,9 @@ fn helper(sh: &Shared) {
             fp_set(fp);
         }
         // SAFETY: `join` stored a `call::<B>` and its own slot for it before posting, and waits for DONE.
-        let (f, data) = unsafe { (std::mem::transmute::<usize, unsafe fn(*mut ())>(sh.call.load(Relaxed)), sh.data.load(Relaxed) as *mut ()) };
+        let (f, data) = unsafe {
+            (std::mem::transmute::<usize, unsafe fn(*mut ())>(sh.call.load(Relaxed)), sh.data.load(Relaxed) as *mut ())
+        };
         // SAFETY: as above.
         if catch_unwind(AssertUnwindSafe(|| unsafe { f(data) })).is_err() {
             sh.panicked.store(true, Relaxed);

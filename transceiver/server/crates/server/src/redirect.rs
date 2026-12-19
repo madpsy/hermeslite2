@@ -26,20 +26,12 @@ pub fn target(peer: SocketAddr, method: &Method, h: &HeaderMap, uri: &Uri, port:
     }
     let host = h.get(header::HOST)?.to_str().ok()?.trim();
     // (the name without its port: "[fe80::1]:80" → "[fe80::1]", "pi.local:80" → "pi.local")
-    let name = if host.starts_with('[') {
-        host.split_inclusive(']').next()?
-    } else {
-        host.split(':').next()?
-    };
+    let name = if host.starts_with('[') { host.split_inclusive(']').next()? } else { host.split(':').next()? };
     if name.is_empty() || name.contains(['/', '\\', '@', ' ']) {
         return None;
     }
     let pq = uri.path_and_query().map_or("/", |p| p.as_str());
-    Some(if port == 443 {
-        format!("https://{name}{pq}")
-    } else {
-        format!("https://{name}:{port}{pq}")
-    })
+    Some(if port == 443 { format!("https://{name}{pq}") } else { format!("https://{name}:{port}{pq}") })
 }
 
 /// The layer: sends on what `target` says goes.
@@ -82,10 +74,7 @@ mod tests {
             ask(lan, Method::GET, Some("192.168.9.110:80"), "/assets/x.js", &[]).as_deref(),
             Some("https://192.168.9.110/assets/x.js")
         );
-        assert_eq!(
-            ask(lan, Method::HEAD, Some("[fe80::1]:80"), "/", &[]).as_deref(),
-            Some("https://[fe80::1]/")
-        );
+        assert_eq!(ask(lan, Method::HEAD, Some("[fe80::1]:80"), "/", &[]).as_deref(), Some("https://[fe80::1]/"));
         let mut h = HeaderMap::new();
         h.insert(header::HOST, "pi.local:8073".parse().unwrap());
         assert_eq!(
@@ -97,24 +86,12 @@ mod tests {
     #[test]
     fn this_computer_the_api_a_websocket_a_post_and_the_ca_stay() {
         let lan = "192.168.9.55:50000";
-        assert_eq!(
-            ask("127.0.0.1:50000", Method::GET, Some("localhost:8073"), "/", &[]),
-            None
-        );
+        assert_eq!(ask("127.0.0.1:50000", Method::GET, Some("localhost:8073"), "/", &[]), None);
         assert_eq!(ask("[::1]:50000", Method::GET, Some("localhost:8073"), "/", &[]), None);
         assert_eq!(ask(lan, Method::POST, Some("hl2trx.local"), "/", &[]), None);
         assert_eq!(ask(lan, Method::GET, Some("hl2trx.local"), "/api/info", &[]), None);
         assert_eq!(ask(lan, Method::GET, Some("hl2trx.local"), "/ca.crt", &[]), None);
-        assert_eq!(
-            ask(
-                lan,
-                Method::GET,
-                Some("hl2trx.local"),
-                "/ws/rx",
-                &[(header::UPGRADE, "websocket")]
-            ),
-            None
-        );
+        assert_eq!(ask(lan, Method::GET, Some("hl2trx.local"), "/ws/rx", &[(header::UPGRADE, "websocket")]), None);
         // (no name to send it to, or one that isn't a name)
         assert_eq!(ask(lan, Method::GET, None, "/", &[]), None);
         assert_eq!(ask(lan, Method::GET, Some("evil.com@x"), "/", &[]), None);

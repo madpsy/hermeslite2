@@ -145,10 +145,7 @@ pub fn freq_text(hz: Option<u64>) -> String {
     if khz > 250_000_000 {
         return "LIGHT".into();
     }
-    BANDS
-        .iter()
-        .find(|(lo, hi, _)| (*lo..=*hi).contains(&khz))
-        .map_or_else(|| khz.to_string(), |b| b.2.to_string())
+    BANDS.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&khz)).map_or_else(|| khz.to_string(), |b| b.2.to_string())
 }
 
 /// ADIF's mode as one of Cabrillo's five: CW, PH (phone), FM, RY (RTTY), DG (the rest: the digital modes).
@@ -207,14 +204,9 @@ pub fn leading_int(s: &str) -> i64 {
     let num = &t[..int_end];
     if float {
         let v: f64 = num.parse().unwrap_or(0.0);
-        if v.is_finite() && v.abs() < 9.2e18 {
-            v.trunc() as i64
-        } else {
-            0
-        }
+        if v.is_finite() && v.abs() < 9.2e18 { v.trunc() as i64 } else { 0 }
     } else {
-        num.parse::<i64>()
-            .unwrap_or(if num.starts_with('-') { i64::MIN } else { i64::MAX })
+        num.parse::<i64>().unwrap_or(if num.starts_with('-') { i64::MIN } else { i64::MAX })
     }
 }
 
@@ -228,17 +220,11 @@ pub fn qso_line(f: &Fields, station: &str) -> String {
     let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
     let freq = freq_text(given(f, "FREQ").and_then(freq_hz));
     let date = get("QSO_DATE");
-    let date = if date.len() == 8 {
-        format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..])
-    } else {
-        date.to_string()
-    };
+    let date =
+        if date.len() == 8 { format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]) } else { date.to_string() };
     let time: String = get("TIME_ON").chars().take(4).collect();
-    let mut s = format!(
-        "QSO: {freq:>6} {} {date} {time} {station:<13} {:>3} ",
-        mode_text(get("MODE")),
-        get("RST_SENT")
-    );
+    let mut s =
+        format!("QSO: {freq:>6} {} {date} {time} {station:<13} {:>3} ", mode_text(get("MODE")), get("RST_SENT"));
     let stx = given(f, "STX");
     let stx_string = after_serial(get("STX_STRING"), stx);
     if let Some(n) = stx {
@@ -278,14 +264,8 @@ pub fn after_serial<'a>(exch: &'a str, serial: Option<&str>) -> &'a str {
     let after = after.trim_start();
     let is_rst = (2..=3).contains(&first.len())
         && first.starts_with('5')
-        && first[1..]
-            .chars()
-            .all(|c| c.is_ascii_digit() || c.eq_ignore_ascii_case(&'N'));
-    let rest = if is_rst && after.starts_with(|c: char| c.is_ascii_digit()) {
-        after
-    } else {
-        t
-    };
+        && first[1..].chars().all(|c| c.is_ascii_digit() || c.eq_ignore_ascii_case(&'N'));
+    let rest = if is_rst && after.starts_with(|c: char| c.is_ascii_digit()) { after } else { t };
     let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
     if digits == 0 || rest[..digits].parse::<i64>().ok() != Some(n) {
         return exch;
@@ -500,10 +480,7 @@ mod tests {
             c,
             vec![
                 ("ARRL-10".to_string(), vec!["20261212".to_string()]),
-                (
-                    "CQ-WW-CW".to_string(),
-                    vec!["20261128".into(), "20261129".into(), "20261130".into()]
-                )
+                ("CQ-WW-CW".to_string(), vec!["20261128".into(), "20261129".into(), "20261130".into()])
             ]
         );
         let calls = |q: Vec<Fields>| q.iter().map(|f| f["CALL"].clone()).collect::<Vec<_>>();
@@ -512,9 +489,6 @@ mod tests {
             ["G4ABC", "K1ABC", "DL1XYZ"],
             "oldest first, its id in any case"
         );
-        assert_eq!(
-            calls(contest_qsos(&d, b, "cq-ww-cw", Some("20261129"), Some("20261129"))),
-            ["K1ABC"]
-        );
+        assert_eq!(calls(contest_qsos(&d, b, "cq-ww-cw", Some("20261129"), Some("20261129"))), ["K1ABC"]);
     }
 }

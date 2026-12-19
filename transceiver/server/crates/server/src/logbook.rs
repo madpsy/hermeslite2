@@ -82,12 +82,21 @@ pub mod api {
         };
     }
 
-    pub async fn books(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn books(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         guard!(app, peer, h, false);
         Json(serde_json::json!({ "books": app.log.db.logbooks(), "version": app.log.version(), "scp": crate::scp::info(&app.log.db), "uploads": app.log.db.log_upload_problems() })).into_response()
     }
 
-    pub async fn book_create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(b): Json<Logbook>) -> Response {
+    pub async fn book_create(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(b): Json<Logbook>,
+    ) -> Response {
         guard!(app, peer, h, true);
         match app.log.db.logbook_create(&b) {
             Ok(id) => {
@@ -98,7 +107,13 @@ pub mod api {
         }
     }
 
-    pub async fn book_update(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(b): Json<Logbook>) -> Response {
+    pub async fn book_update(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+        Json(b): Json<Logbook>,
+    ) -> Response {
         guard!(app, peer, h, true);
         match app.log.db.logbook_update(id, &b) {
             Ok(()) => {
@@ -109,7 +124,13 @@ pub mod api {
         }
     }
 
-    pub async fn book_delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Query(q): Q) -> Response {
+    pub async fn book_delete(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, true);
         if app.log.db.logbooks().len() <= 1 {
             return err(StatusCode::BAD_REQUEST, "the last logbook can't be deleted: make another first");
@@ -124,7 +145,12 @@ pub mod api {
         }
     }
 
-    pub async fn qsos(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn qsos(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, false);
         let num = |k: &str| q.get(k).and_then(|v| v.parse::<i64>().ok());
         let Some(book) = num("book") else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
@@ -152,7 +178,12 @@ pub mod api {
         (!others.is_empty()).then(|| format!("serial {stx} was sent to {} too", others.join(", ")))
     }
 
-    pub async fn qso_add(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(q): Json<QsoIn>) -> Response {
+    pub async fn qso_add(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(q): Json<QsoIn>,
+    ) -> Response {
         guard!(app, peer, h, true);
         let Some(book) = q.book else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
         match app.log.db.qso_add_from(book, &q.fields, &q.uploads_off) {
@@ -165,7 +196,13 @@ pub mod api {
         }
     }
 
-    pub async fn qso_update(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(q): Json<QsoIn>) -> Response {
+    pub async fn qso_update(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+        Json(q): Json<QsoIn>,
+    ) -> Response {
         guard!(app, peer, h, true);
         match app.log.db.qso_update(id, q.book, &q.fields, q.if_updated) {
             Ok(r) => {
@@ -177,7 +214,12 @@ pub mod api {
         }
     }
 
-    pub async fn qso_delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    pub async fn qso_delete(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+    ) -> Response {
         guard!(app, peer, h, true);
         match app.log.db.qso_delete(id) {
             Ok(()) => {
@@ -189,7 +231,11 @@ pub mod api {
     }
 
     /// Every QSO in every book, column by column (smaller than a list of objects): what the pages look calls up in.
-    pub async fn index(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn index(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         guard!(app, peer, h, false);
         let version = app.log.version();
         let rows = app.log.db.qso_index();
@@ -213,7 +259,12 @@ pub mod api {
         p.trim_matches('_').to_string()
     }
 
-    pub async fn export(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q) -> Response {
+    pub async fn export(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
         guard!(app, peer, h, false);
         let Some(book) = q.get("book").and_then(|v| v.parse::<i64>().ok()).and_then(|id| app.log.db.logbook(id)) else {
             return err(StatusCode::NOT_FOUND, "no such logbook");
@@ -227,7 +278,14 @@ pub mod api {
         let name = format!("{}-{d}.{}", file_part(&book.name), if adx { "adx" } else { "adi" });
         (
             [
-                (header::CONTENT_TYPE, if adx { "application/xml; charset=utf-8".to_string() } else { "text/plain; charset=utf-8".to_string() }),
+                (
+                    header::CONTENT_TYPE,
+                    if adx {
+                        "application/xml; charset=utf-8".to_string()
+                    } else {
+                        "text/plain; charset=utf-8".to_string()
+                    },
+                ),
                 (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
             ],
             body,
@@ -235,9 +293,17 @@ pub mod api {
             .into_response()
     }
 
-    pub async fn import(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Q, body: axum::body::Bytes) -> Response {
+    pub async fn import(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+        body: axum::body::Bytes,
+    ) -> Response {
         guard!(app, peer, h, true);
-        let Some(book) = q.get("book").and_then(|v| v.parse::<i64>().ok()) else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
+        let Some(book) = q.get("book").and_then(|v| v.parse::<i64>().ok()) else {
+            return err(StatusCode::BAD_REQUEST, "which logbook?");
+        };
         // (ADIF is ASCII, or UTF-8; a file in another encoding: its bytes as Latin-1, as old loggers wrote it)
         let text = match String::from_utf8(body.to_vec()) {
             Ok(t) => t,
@@ -251,7 +317,12 @@ pub mod api {
         .await;
         match r {
             Ok((n, Ok(r))) => {
-                tracing::info!("logbook {book}: imported {} of {n} records ({} already there, {} not QSOs)", r.added, r.duplicates, r.invalid.len());
+                tracing::info!(
+                    "logbook {book}: imported {} of {n} records ({} already there, {} not QSOs)",
+                    r.added,
+                    r.duplicates,
+                    r.invalid.len()
+                );
                 if r.added > 0 {
                     app.log.changed();
                 }

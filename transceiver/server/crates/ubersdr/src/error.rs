@@ -103,34 +103,21 @@ mod tests {
     use super::*;
 
     fn refused(status: u16, reason: &str) -> String {
-        Error::Refused {
-            status,
-            reason: reason.into(),
-        }
-        .to_string()
+        Error::Refused { status, reason: reason.into() }.to_string()
     }
 
     #[test]
     fn refusals_in_plain_words() {
-        assert_eq!(
-            refused(503, "Maximum unique users reached (20 of 20)"),
-            "the receiver is full (20 of 20 users)"
-        );
+        assert_eq!(refused(503, "Maximum unique users reached (20 of 20)"), "the receiver is full (20 of 20 users)");
         assert_eq!(
             refused(503, "Maximum unique users per IP reached (2)"),
             "too many users from your address (the limit is 2)"
         );
         assert_eq!(
-            refused(
-                429,
-                "Daily time limit reached (60 minutes per 24 hours). Please try again later."
-            ),
+            refused(429, "Daily time limit reached (60 minutes per 24 hours). Please try again later."),
             "your daily time on this receiver is used up (60 minutes per 24 hours); try again later"
         );
-        assert_eq!(
-            refused(403, "This receiver requires a password to access"),
-            "this receiver needs a password"
-        );
+        assert_eq!(refused(403, "This receiver requires a password to access"), "this receiver needs a password");
         assert_eq!(
             refused(429, "Rate limit exceeded. Please wait before trying again."),
             "too many connection attempts; wait a minute and try again"
@@ -143,10 +130,7 @@ mod tests {
             refused(429, "Rate limit exceeded. Please slow down."),
             "commands sent too fast; the receiver ignored one"
         );
-        assert_eq!(
-            refused(403, "Your IP address has been banned"),
-            "this receiver has banned your address"
-        );
+        assert_eq!(refused(403, "Your IP address has been banned"), "this receiver has banned your address");
         assert_eq!(refused(401, "Unauthorized"), "this receiver has banned your address");
         assert_eq!(
             refused(403, "Your browser or client has been banned"),
@@ -160,10 +144,7 @@ mod tests {
             refused(0, "Invalid session. Please refresh the page and try again."),
             "the receiver no longer knows this session; connect again"
         );
-        assert_eq!(
-            refused(0, "Invalid mode 'xyz'"),
-            "the receiver refused: Invalid mode 'xyz'"
-        );
+        assert_eq!(refused(0, "Invalid mode 'xyz'"), "the receiver refused: Invalid mode 'xyz'");
         assert_eq!(refused(0, ""), "the receiver refused");
         assert_eq!(refused(502, " "), "the receiver refused (HTTP 502)");
         assert_eq!(refused(503, "Maximum unique users reached"), "the receiver is full");
@@ -172,26 +153,14 @@ mod tests {
     #[test]
     fn other_errors_in_plain_words() {
         assert_eq!(Error::BadPassword.to_string(), "password rejected");
-        assert_eq!(
-            Error::Closed(String::new()).to_string(),
-            "the receiver closed the connection"
-        );
-        assert_eq!(
-            Error::Closed("going away".into()).to_string(),
-            "the receiver closed the connection (going away)"
-        );
+        assert_eq!(Error::Closed(String::new()).to_string(), "the receiver closed the connection");
+        assert_eq!(Error::Closed("going away".into()).to_string(), "the receiver closed the connection (going away)");
         assert_eq!(Error::NotUberSdr(String::new()).to_string(), "not an UberSDR receiver");
         assert_eq!(
             Error::NotUberSdr("http://a/ answered HTTP 404".into()).to_string(),
             "not an UberSDR receiver (http://a/ answered HTTP 404)"
         );
-        assert_eq!(
-            Error::Http("no address entered".into()).to_string(),
-            "no address entered"
-        );
-        assert_eq!(
-            Error::Protocol("bad magic".into()).to_string(),
-            "unexpected data from the receiver: bad magic"
-        );
+        assert_eq!(Error::Http("no address entered".into()).to_string(), "no address entered");
+        assert_eq!(Error::Protocol("bad magic".into()).to_string(), "unexpected data from the receiver: bad magic");
     }
 }

@@ -52,12 +52,7 @@ fn qso_lines() {
 #[test]
 fn headers() {
     for c in golden()["header"].as_array().unwrap() {
-        let a: Vec<String> = c[0]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_string())
-            .collect();
+        let a: Vec<String> = c[0].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
         let h = Header {
             contest: a[0].clone(),
             callsign: a[1].clone(),

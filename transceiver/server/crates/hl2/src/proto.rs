@@ -226,7 +226,8 @@ mod tests {
     #[test]
     fn the_ddc_delay_is_the_simulated_one() {
         // (Icarus Verilog on ko_s1 + ko_cic_engine + the scaler + ko_fir: a Gaussian's centroid, out against in)
-        for (r2, ticks) in [(1, 1028), (2, 2003), (4, 3953), (5, 4928), (8, 7853), (10, 9803), (16, 15653), (20, 19553)] {
+        for (r2, ticks) in [(1, 1028), (2, 2003), (4, 3953), (5, 4928), (8, 7853), (10, 9803), (16, 15653), (20, 19553)]
+        {
             assert_eq!(DdcCfg { r2, bits: 16, enable: true }.delay_ticks(), ticks, "r2 {r2}");
         }
     }
@@ -315,7 +316,13 @@ pub fn tx_control(allowed: bool, clear_faults: bool, loopback: bool, tune: bool,
 
 /// `0x35` TX sequencing: OC code, relay settle, `rf_delay`, `ptt_out_delay` (ms).
 pub fn tx_sequencing(oc: u8, settle_ms: u8, rf_delay_ms: u8, ptt_out_delay_ms: u8) -> (u8, u32) {
-    (0x35, (oc & 0x7f) as u32 | (settle_ms as u32) << 8 | (rf_delay_ms.max(settle_ms) as u32) << 16 | (ptt_out_delay_ms as u32) << 24)
+    (
+        0x35,
+        (oc & 0x7f) as u32
+            | (settle_ms as u32) << 8
+            | (rf_delay_ms.max(settle_ms) as u32) << 16
+            | (ptt_out_delay_ms as u32) << 24,
+    )
 }
 
 /// `0x36` TX limits: watchdog (×10 ms), maximum key-down (s: its low 8 bits in [15:8], its high 4 in [31:28], which

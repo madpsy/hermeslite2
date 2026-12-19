@@ -76,7 +76,11 @@ pub fn list() -> Listing {
                 let id = id.to_string();
                 let name = d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| id.clone());
                 if d.supports_input() {
-                    l.inputs.push(Dev { id: id.clone(), name: name.clone(), default: def_in.as_deref() == Some(id.as_str()) });
+                    l.inputs.push(Dev {
+                        id: id.clone(),
+                        name: name.clone(),
+                        default: def_in.as_deref() == Some(id.as_str()),
+                    });
                 }
                 if d.supports_output() {
                     l.outputs.push(Dev { default: def_out.as_deref() == Some(id.as_str()), id, name });
@@ -128,7 +132,9 @@ fn pick(dev: &cpal::Device, input: bool) -> Result<cpal::SupportedStreamConfig, 
     let want = if input { 1i32 } else { 2 };
     let best = ranges
         .iter()
-        .filter(|r| format_rank(r.sample_format()).is_some() && r.min_sample_rate() <= RATE && RATE <= r.max_sample_rate())
+        .filter(|r| {
+            format_rank(r.sample_format()).is_some() && r.min_sample_rate() <= RATE && RATE <= r.max_sample_rate()
+        })
         .min_by_key(|r| {
             let c = r.channels() as i32;
             (if c >= want { c - want } else { 100 + want - c }, format_rank(r.sample_format()))
@@ -172,7 +178,10 @@ pub struct Opened {
 async fn open<R: Send + 'static>(
     id: String,
     input: bool,
-    build: impl FnOnce(&cpal::Device, &cpal::SupportedStreamConfig, bool) -> Result<(cpal::Stream, R), String> + Send + Clone + 'static,
+    build: impl FnOnce(&cpal::Device, &cpal::SupportedStreamConfig, bool) -> Result<(cpal::Stream, R), String>
+    + Send
+    + Clone
+    + 'static,
 ) -> Result<(R, Opened, std::sync::mpsc::Sender<()>), String> {
     let (tx, rx) = oneshot::channel();
     std::thread::Builder::new()
@@ -672,7 +681,9 @@ where
         move |data: &[T], _| {
             // (the channels mixed to one, as the browser's microphone is)
             mono.clear();
-            mono.extend(data.chunks_exact(ch).map(|f| f.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / ch as f32));
+            mono.extend(
+                data.chunks_exact(ch).map(|f| f.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / ch as f32),
+            );
             framer.push(&mono, |seq, x| {
                 let f = MicFrame { seq, samples: Arc::new(x) };
                 for s in subs.lock().iter() {
@@ -699,7 +710,8 @@ impl HostAudio {
     pub async fn play(&self, id: &str) -> Result<OutSource, String> {
         let _one = self.opening.lock().await;
         // (one open as asked is shared; one opened as the default in its place is tried again: it may be back)
-        let open_now = self.outs.lock().get(id).and_then(Weak::upgrade).filter(|o| o.error.lock().is_none() && !o.opened.instead);
+        let open_now =
+            self.outs.lock().get(id).and_then(Weak::upgrade).filter(|o| o.error.lock().is_none() && !o.opened.instead);
         let out = match open_now {
             Some(o) => o,
             None => {
@@ -707,11 +719,18 @@ impl HostAudio {
                 let err = error.clone();
                 let ((mixer, rate, channels), opened, keep) = open(id.to_string(), false, move |dev, cfg, small| {
                     let mixer = Arc::new(Mutex::new(Mixer::new(cfg.sample_rate(), cfg.channels() as usize)));
-                    let s = by_format!(cfg.sample_format(), build_out(dev, stream_config(cfg, small), mixer.clone(), err.clone()))?;
+                    let s = by_format!(
+                        cfg.sample_format(),
+                        build_out(dev, stream_config(cfg, small), mixer.clone(), err.clone())
+                    )?;
                     Ok((s, (mixer, cfg.sample_rate(), cfg.channels())))
                 })
                 .await?;
-                tracing::info!("audio output {} ({id}{}): {rate} Hz, {channels} channel(s)", opened.name, if opened.instead { ": not there, the default instead" } else { "" });
+                tracing::info!(
+                    "audio output {} ({id}{}): {rate} Hz, {channels} channel(s)",
+                    opened.name,
+                    if opened.instead { ": not there, the default instead" } else { "" }
+                );
                 let o = Arc::new(Output { id: id.to_string(), opened, mixer, error, _keep: keep });
                 self.outs.lock().insert(id.to_string(), Arc::downgrade(&o));
                 o
@@ -725,7 +744,8 @@ impl HostAudio {
     /// Input device `id`'s frames (the device opened if it isn't).
     pub async fn listen(&self, id: &str) -> Result<MicSub, String> {
         let _one = self.opening.lock().await;
-        let open_now = self.ins.lock().get(id).and_then(Weak::upgrade).filter(|i| i.error.lock().is_none() && !i.opened.instead);
+        let open_now =
+            self.ins.lock().get(id).and_then(Weak::upgrade).filter(|i| i.error.lock().is_none() && !i.opened.instead);
         let input = match open_now {
             Some(i) => i,
             None => {
@@ -733,11 +753,18 @@ impl HostAudio {
                 let subs: Subs = Arc::default();
                 let (err, s2) = (error.clone(), subs.clone());
                 let ((rate, channels), opened, keep) = open(id.to_string(), true, move |dev, cfg, small| {
-                    let s = by_format!(cfg.sample_format(), build_in(dev, stream_config(cfg, small), s2.clone(), err.clone()))?;
+                    let s = by_format!(
+                        cfg.sample_format(),
+                        build_in(dev, stream_config(cfg, small), s2.clone(), err.clone())
+                    )?;
                     Ok((s, (cfg.sample_rate(), cfg.channels())))
                 })
                 .await?;
-                tracing::info!("audio input {} ({id}{}): {rate} Hz, {channels} channel(s)", opened.name, if opened.instead { ": not there, the default instead" } else { "" });
+                tracing::info!(
+                    "audio input {} ({id}{}): {rate} Hz, {channels} channel(s)",
+                    opened.name,
+                    if opened.instead { ": not there, the default instead" } else { "" }
+                );
                 let i = Arc::new(Input { id: id.to_string(), opened, subs, error, _keep: keep });
                 self.ins.lock().insert(id.to_string(), Arc::downgrade(&i));
                 i
@@ -770,9 +797,17 @@ pub mod api {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
-    pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn list(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Full {
-            return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to use the server computer's audio devices" }))).into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "sign in to use the server computer's audio devices" })),
+            )
+                .into_response();
         }
         let l = tokio::task::spawn_blocking(super::list).await.unwrap_or_default();
         let (outs, ins) = app.host_audio.in_use();
@@ -893,7 +928,10 @@ mod tests {
         m.add(1);
         m.push(1, &vec![0.3; 12_000], 12_000, 1, 1.0, 0.0);
         // a second at 12 kHz: a second at 48 kHz (to the sample, near enough)
-        assert!((m.buffered(1) as i64 - (MAX_S * 48_000.0) as i64).abs() <= (MAX_S * 48_000.0) as i64, "cut back past the most");
+        assert!(
+            (m.buffered(1) as i64 - (MAX_S * 48_000.0) as i64).abs() <= (MAX_S * 48_000.0) as i64,
+            "cut back past the most"
+        );
         let mut m = Mixer::new(44_100, 2);
         m.add(1);
         m.push(1, &vec![0.3; 4_800], 48_000, 1, 1.0, 0.0);

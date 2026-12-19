@@ -11,7 +11,9 @@ fn main() {
         for e in l.take_events() {
             match e {
                 Event::Message(m) => println!("msg {m}"),
-                Event::Picture(p) => println!("pic {} {} {}", p.mode.id, p.image.px.iter().map(|&v| v as u64).sum::<u64>(), p.meta),
+                Event::Picture(p) => {
+                    println!("pic {} {} {}", p.mode.id, p.image.px.iter().map(|&v| v as u64).sum::<u64>(), p.meta)
+                }
                 Event::Call { call, picture } => println!("call {call} {picture:?}"),
             }
         }

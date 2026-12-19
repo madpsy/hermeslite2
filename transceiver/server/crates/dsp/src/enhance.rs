@@ -63,7 +63,14 @@ pub struct EnhancerParams {
 
 impl Default for EnhancerParams {
     fn default() -> Self {
-        EnhancerParams { bass_on: false, bass_hz: 120.0, bass_db: 6.0, exciter_on: false, exciter_hz: 1_500.0, exciter_pct: 30.0 }
+        EnhancerParams {
+            bass_on: false,
+            bass_hz: 120.0,
+            bass_db: 6.0,
+            exciter_on: false,
+            exciter_hz: 1_500.0,
+            exciter_pct: 30.0,
+        }
     }
 }
 
@@ -129,7 +136,11 @@ impl DeEsser {
         self.ms += coef(2.0) * (s * s - self.ms);
         let lvl = 10.0 * self.ms.max(1e-12).log10() + 3.01;
         self.level_dbfs = lvl;
-        let want = if p.on && lvl > p.threshold_dbfs { (-(lvl - p.threshold_dbfs) * 0.75).max(p.range_db.min(0.0)) } else { 0.0 };
+        let want = if p.on && lvl > p.threshold_dbfs {
+            (-(lvl - p.threshold_dbfs) * 0.75).max(p.range_db.min(0.0))
+        } else {
+            0.0
+        };
         let a = if want < self.gain_db { coef(0.5) } else { coef(60.0) };
         self.gain_db += a * (want - self.gain_db);
         let mut lo = x;
@@ -213,7 +224,9 @@ impl Enhancer {
         let g = (BASS_REF / self.bass_env.max(1e-6)).powf(0.75).clamp(0.25, 4.0);
         // Exciter: the harmonics only (the saturated band less the band), high-passed again.
         let hi = self.exc_hp.run(x);
-        let h = self.exc_out_hp.run((EXC_DRIVE * hi).tanh() / EXC_DRIVE - hi + 0.15 * (EXC_DRIVE * hi).tanh().powi(2) / EXC_DRIVE);
+        let h = self
+            .exc_out_hp
+            .run((EXC_DRIVE * hi).tanh() / EXC_DRIVE - hi + 0.15 * (EXC_DRIVE * hi).tanh().powi(2) / EXC_DRIVE);
         if self.bass_mix.abs() < 1e-5 && self.exc_mix.abs() < 1e-5 && !p.bass_on && !p.exciter_on {
             self.bass_lift_db = 0.0;
             self.exciter_level = 0.0;
@@ -251,7 +264,8 @@ mod tests {
     fn de_esser_cuts_the_top_on_an_s_and_leaves_the_rest() {
         let p = DeEsserParams { on: true, ..Default::default() };
         // A voice at 500 Hz and 3.5 kHz, with a loud "s" (6 kHz) in the side-chain.
-        let voice: Vec<f32> = sine(500.0, -12.0, 24_000).iter().zip(sine(3_500.0, -20.0, 24_000)).map(|(a, b)| a + b).collect();
+        let voice: Vec<f32> =
+            sine(500.0, -12.0, 24_000).iter().zip(sine(3_500.0, -20.0, 24_000)).map(|(a, b)| a + b).collect();
         let s = sine(6_000.0, -10.0, 24_000);
         let mut d = DeEsser::new();
         let out: Vec<f32> = voice.iter().zip(&s).map(|(&v, &si)| d.run(v + si, v, &p)).collect();
@@ -309,7 +323,8 @@ mod tests {
         let mut e = Enhancer::new();
         let off = EnhancerParams::default();
         assert!(x.iter().all(|&v| e.run(v, &off) == v));
-        let on = EnhancerParams { bass_on: true, bass_db: 12.0, exciter_on: true, exciter_pct: 100.0, ..Default::default() };
+        let on =
+            EnhancerParams { bass_on: true, bass_db: 12.0, exciter_on: true, exciter_pct: 100.0, ..Default::default() };
         let y: Vec<f32> = x.iter().map(|&v| e.run(v, &on)).collect();
         let worst = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         assert!(worst < 0.2, "{worst}");
@@ -319,7 +334,15 @@ mod tests {
     fn clamps() {
         let d = DeEsserParams { on: true, threshold_dbfs: 9.0, range_db: -99.0, hz: 1.0 }.clamped();
         assert_eq!((d.threshold_dbfs, d.range_db, d.hz), (0.0, -20.0, 1_500.0));
-        let e = EnhancerParams { bass_on: true, bass_hz: 9_999.0, bass_db: -3.0, exciter_on: true, exciter_hz: 1.0, exciter_pct: 300.0 }.clamped();
+        let e = EnhancerParams {
+            bass_on: true,
+            bass_hz: 9_999.0,
+            bass_db: -3.0,
+            exciter_on: true,
+            exciter_hz: 1.0,
+            exciter_pct: 300.0,
+        }
+        .clamped();
         assert_eq!((e.bass_hz, e.bass_db, e.exciter_hz, e.exciter_pct), (250.0, 0.0, 800.0, 100.0));
     }
 }

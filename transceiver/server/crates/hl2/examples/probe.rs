@@ -132,15 +132,16 @@ fn main() -> std::io::Result<()> {
         replies,
         other
     );
-    println!(
-        "ADC: peak {:.1} dBFS, {} clipped samples",
-        20.0 * (c.peak.max(1) as f64 / 2047.0).log10(),
-        c.clips
-    );
+    println!("ADC: peak {:.1} dBFS, {} clipped samples", 20.0 * (c.peak.max(1) as f64 / 2047.0).log10(), c.clips);
     for (n, &f) in freqs.iter().enumerate() {
         let rate = c.samples[n] as f64 / el;
         let p = c.power[n] / c.samples[n].max(1) as f64;
-        println!("DDC {n} {:9.4} MHz: {:.1} kS/s (expect 768.0), rms {:.1} dBFS", f / 1e6, rate / 1e3, 10.0 * p.max(1e-20).log10());
+        println!(
+            "DDC {n} {:9.4} MHz: {:.1} kS/s (expect 768.0), rms {:.1} dBFS",
+            f / 1e6,
+            rate / 1e3,
+            10.0 * p.max(1e-20).log10()
+        );
     }
     let span = (c.last_snap_tick.wrapping_sub(c.first_snap_tick.unwrap_or(0))) as f64 / proto::ADC_HZ;
     println!(

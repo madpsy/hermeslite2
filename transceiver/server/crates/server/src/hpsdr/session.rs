@@ -34,7 +34,10 @@ pub enum Out {
     /// Send this to that address.
     Send(SocketAddr, Vec<u8>),
     /// The receivers wanted now, a slice each (None: no frequency yet), all at `rate`; empty: none.
-    Slices { rate: u32, freqs: Vec<Option<f64>> },
+    Slices {
+        rate: u32,
+        freqs: Vec<Option<f64>>,
+    },
     Tx(engine::TxCmd),
     /// The program streaming now (None: no one).
     Peer(Option<SocketAddr>),
@@ -212,7 +215,12 @@ impl Session {
     fn transmit(&mut self, frames: &[p1::Frame; 2], out: &mut Vec<Out>) {
         // (in the transmit log: the program by its address)
         let label = self.peer.map_or(String::new(), |p| format!("HPSDR program at {}", p.ip()));
-        let spec = || ExtSpec { freq_hz: self.ctl.tx_hz as f64, drive4: self.ctl.drive4(), mode: "HPSDR".into(), label: label.clone() };
+        let spec = || ExtSpec {
+            freq_hz: self.ctl.tx_hz as f64,
+            drive4: self.ctl.drive4(),
+            mode: "HPSDR".into(),
+            label: label.clone(),
+        };
         let rising = self.ctl.mox && !self.mox;
         self.mox = self.ctl.mox;
         if !self.ctl.mox {
@@ -370,7 +378,10 @@ mod tests {
         let out = s.datagram(a, &ep2(1, [reg(false, 0x06, 14_074_000), reg(false, 0x08, 21_074_000)], &[]), t);
         assert_eq!(slices(&out), Some((192_000, vec![Some(7.074e6), Some(14.074e6), Some(21.074e6)])));
         // (unchanged: not asked again)
-        assert_eq!(slices(&s.datagram(a, &ep2(2, [reg(false, 0x06, 14_074_000), config(false, 192_000, 3)], &[]), t)), None);
+        assert_eq!(
+            slices(&s.datagram(a, &ep2(2, [reg(false, 0x06, 14_074_000), config(false, 192_000, 3)], &[]), t)),
+            None
+        );
         // Twelve asked: seven served.
         let out = s.datagram(a, &ep2(3, [config(false, 48_000, 12), reg(false, 0x10, 28_074_000)], &[]), t);
         let (rate, f) = slices(&out).unwrap();
@@ -447,7 +458,8 @@ mod tests {
         s.set_tx_ok(true);
         let iq: Vec<Complex32> = (0..126).map(|k| Complex32::from_polar(0.7, k as f32 * 0.1)).collect();
         let out = s.datagram(a, &ep2(0, [reg(true, 0x02, 7_074_000), (0x12 | 1, [0xF0, 0, 0, 0])], &iq), t);
-        let got = out.iter().find_map(|o| if let Out::Tx(TxCmd::ExtIq(v)) = o { Some(v.clone()) } else { None }).unwrap();
+        let got =
+            out.iter().find_map(|o| if let Out::Tx(TxCmd::ExtIq(v)) = o { Some(v.clone()) } else { None }).unwrap();
         assert_eq!(got.len(), 126);
         for (x, y) in got.iter().zip(&iq) {
             assert!((x - y).norm() < 1e-4);
@@ -464,7 +476,9 @@ mod tests {
         let per = p1::per_dgram(3);
         assert_eq!(per, 50);
         // Each slice its own ramp; one datagram's worth and a bit: one datagram, the rest kept.
-        let ramp = |k: usize, n: usize, from: usize| -> Vec<Complex32> { (from..from + n).map(|i| Complex32::new(i as f32 / 1e4, k as f32 / 10.0)).collect() };
+        let ramp = |k: usize, n: usize, from: usize| -> Vec<Complex32> {
+            (from..from + n).map(|i| Complex32::new(i as f32 / 1e4, k as f32 / 10.0)).collect()
+        };
         for k in 0..3 {
             s.rx(k, &ramp(k, 70, 0));
         }
@@ -476,7 +490,10 @@ mod tests {
         for (k, v) in rx.iter().enumerate() {
             assert_eq!(v.len(), per);
             for (i, z) in v.iter().enumerate() {
-                assert!((z - Complex32::new(i as f32 / 1e4, k as f32 / 10.0)).norm() < 1e-5, "slice {k} sample {i}: {z}");
+                assert!(
+                    (z - Complex32::new(i as f32 / 1e4, k as f32 / 10.0)).norm() < 1e-5,
+                    "slice {k} sample {i}: {z}"
+                );
             }
         }
         // One slice short: nothing until it catches up (the radio's clock is theirs alike) ...

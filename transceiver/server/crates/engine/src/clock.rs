@@ -76,7 +76,9 @@ impl Ticks {
             }
             if t < b {
                 // (a datagram read out of order: it can still be the tighter bound for the last slot)
-                if b.duration_since(t) < Duration::from_millis(100) && (k as i64 - tick as i64) as f64 / self.hz > b.duration_since(t).as_secs_f64() {
+                if b.duration_since(t) < Duration::from_millis(100)
+                    && (k as i64 - tick as i64) as f64 / self.hz > b.duration_since(t).as_secs_f64()
+                {
                     *self.v.back_mut().unwrap() = (t, tick);
                 }
                 return;
@@ -90,7 +92,8 @@ impl Ticks {
         // placed 5 s from the last pairing by a millisecond or more at the nominal rate)
         if self.measured.is_none_or(|m| t.duration_since(m) >= Duration::from_secs(5)) {
             self.measured = Some(t);
-            self.hz = self.rate_robust(Duration::from_secs(10)).filter(|r| (r / ADC_HZ - 1.0).abs() < 2e-3).unwrap_or(ADC_HZ);
+            self.hz =
+                self.rate_robust(Duration::from_secs(10)).filter(|r| (r / ADC_HZ - 1.0).abs() < 2e-3).unwrap_or(ADC_HZ);
         }
     }
 
@@ -121,7 +124,10 @@ impl Ticks {
     /// The sources lately, and the radio's clock as measured.
     pub fn info(&self) -> TickInfo {
         const NAMES: [&str; 3] = ["window", "status", "snapshot"];
-        let sources = (0..3).filter(|&i| self.seen[i].is_some_and(|t| t.elapsed() < Duration::from_secs(2))).map(|i| NAMES[i]).collect();
+        let sources = (0..3)
+            .filter(|&i| self.seen[i].is_some_and(|t| t.elapsed() < Duration::from_secs(2)))
+            .map(|i| NAMES[i])
+            .collect();
         TickInfo { sources, ppm: self.measured.filter(|_| self.hz != ADC_HZ).map(|_| (self.hz / ADC_HZ - 1.0) * 1e6) }
     }
 
@@ -223,7 +229,13 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// Reads the chip and sets the configured reference (before the stream starts).
-    pub fn start(ctl: &Control, who: String, opts: &Options, ticks: Arc<Mutex<Ticks>>, status: Arc<Mutex<Status>>) -> Supervisor {
+    pub fn start(
+        ctl: &Control,
+        who: String,
+        opts: &Options,
+        ticks: Arc<Mutex<Ticks>>,
+        status: Arc<Mutex<Status>>,
+    ) -> Supervisor {
         let now = Instant::now();
         let mut s = Supervisor {
             clock: None,
@@ -282,7 +294,8 @@ impl Supervisor {
         self.applied = Instant::now();
         self.checked = self.applied;
         self.state = if self.want_in == RefIn::Crystal { State::Idle } else { State::Verify };
-        let what = if self.state == State::Verify { format!("{}: checking", self.want_in.name()) } else { "crystal".into() };
+        let what =
+            if self.state == State::Verify { format!("{}: checking", self.want_in.name()) } else { "crystal".into() };
         self.publish(what, None);
     }
 
@@ -303,7 +316,10 @@ impl Supervisor {
         self.state = State::Failed;
         self.retry = Instant::now() + self.backoff;
         tracing::warn!("clock {}: retrying in {} s", self.who, self.backoff.as_secs());
-        self.publish(format!("crystal ({} {why}; retrying in {} s)", self.want_in.name(), self.backoff.as_secs()), None);
+        self.publish(
+            format!("crystal ({} {why}; retrying in {} s)", self.want_in.name(), self.backoff.as_secs()),
+            None,
+        );
         self.backoff = (self.backoff * 2).min(Duration::from_secs(1_800));
     }
 
@@ -355,7 +371,9 @@ impl Supervisor {
                 // on it puts the chip on its crystal, taking the reference from any radio clocked from its CL2)
                 Ok(Some(why)) => match self.clock.as_ref().unwrap().still_set(ctl) {
                     Ok(Some(_)) => return self.fail(ctl, &why),
-                    Ok(None) => tracing::warn!("clock {}: a misread of the clock chip, read again fine ({why})", self.who),
+                    Ok(None) => {
+                        tracing::warn!("clock {}: a misread of the clock chip, read again fine ({why})", self.who)
+                    }
                     Err(e) => tracing::warn!("clock {}: can't read the chip: {e}", self.who),
                 },
                 Ok(None) => {}
@@ -518,7 +536,11 @@ mod tests {
             let first = i * 768_000;
             let sent = (SNAP_LAST + (i * 7919 % 11) * 60_000) as f64 / ADC_HZ;
             let way = 1e-4 + (i * 104_729 % 9) as f64 * 1e-4;
-            t.add_from(t0 + Duration::from_secs_f64(first as f64 / ADC_HZ + sent + way), first + SNAP_LAST, Source::Snapshot);
+            t.add_from(
+                t0 + Duration::from_secs_f64(first as f64 / ADC_HZ + sent + way),
+                first + SNAP_LAST,
+                Source::Snapshot,
+            );
         }
         let e = err_us(&t, t0, ADC_HZ, 380 * 768_000);
         assert!((0.0..=150.0).contains(&e), "{e:.0} µs");
@@ -533,7 +555,11 @@ mod tests {
         for w in 1..4_500u64 {
             let wait = (w * 7919 % 400) as f64 * 1e-6;
             let held = if w % 5 == 0 { (2 + w * 104_729 % 28) as f64 * 1e-3 } else { 0.0 };
-            t.add_from(t0 + Duration::from_secs_f64((w << 16) as f64 / ADC_HZ + wait + 60e-6 + held), w << 16, Source::Window);
+            t.add_from(
+                t0 + Duration::from_secs_f64((w << 16) as f64 / ADC_HZ + wait + 60e-6 + held),
+                w << 16,
+                Source::Window,
+            );
         }
         for k in [4_000u64 << 16, (4_400 << 16) + 12_345] {
             let e = err_us(&t, t0, ADC_HZ, k);

@@ -137,7 +137,11 @@ fn the_spectrum_stays_within_its_channel() {
     let mut psd = vec![0f64; n / 2];
     let mut frames = 0;
     for c in x.chunks_exact(n) {
-        let mut re: Vec<f64> = c.iter().enumerate().map(|(i, &v)| v as f64 * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())).collect();
+        let mut re: Vec<f64> = c
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| v as f64 * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos()))
+            .collect();
         let mut im = vec![0f64; n];
         super::rx::fft(&mut re, &mut im);
         for b in 0..n / 2 {
@@ -149,7 +153,8 @@ fn the_spectrum_stays_within_its_channel() {
     let bin = rate as f64 / n as f64;
     let centre = 1585.0 - 85.0;
     let total: f64 = psd.iter().sum();
-    let out: f64 = psd.iter().enumerate().filter(|(b, _)| ((*b as f64 * bin) - centre).abs() > 250.0).map(|(_, p)| p).sum();
+    let out: f64 =
+        psd.iter().enumerate().filter(|(b, _)| ((*b as f64 * bin) - centre).abs() > 250.0).map(|(_, p)| p).sum();
     let db = 10.0 * (out / total).log10();
     assert!(db < -40.0, "{db:.1} dB outside ±250 Hz");
 }
@@ -306,7 +311,9 @@ fn watterson(x: &[f32], rate: f64, paths: &[(f64, f64)], seed: u64) -> Vec<f32> 
         let hn = h.iter().map(|v| v * v).sum::<f64>().sqrt();
         let w: Vec<(f64, f64)> = (0..m + h.len()).map(|_| (r.g() / 2f64.sqrt(), r.g() / 2f64.sqrt())).collect();
         let g: Vec<(f64, f64)> = (0..m)
-            .map(|i| h.iter().enumerate().fold((0.0, 0.0), |(a, b), (j, hj)| (a + hj * w[i + j].0, b + hj * w[i + j].1)))
+            .map(|i| {
+                h.iter().enumerate().fold((0.0, 0.0), |(a, b), (j, hj)| (a + hj * w[i + j].0, b + hj * w[i + j].1))
+            })
             .map(|(a, b)| (a / hn, b / hn))
             .collect();
         let ds = (delay * rate).round() as usize;

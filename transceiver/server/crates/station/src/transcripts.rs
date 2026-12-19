@@ -90,7 +90,21 @@ impl Db {
         let to = lines.iter().map(|l| l.at).max().unwrap_or(0);
         let tx = lines.iter().filter(|l| l.tx).count() as i64;
         let c = self.c.lock();
-        let p = params![short(&i.call), short(&i.radio), i.freq_hz, short(&i.mode), short(&i.lang), from, to, now_ms(), lines.len() as i64, tx, text, data, id];
+        let p = params![
+            short(&i.call),
+            short(&i.radio),
+            i.freq_hz,
+            short(&i.mode),
+            short(&i.lang),
+            from,
+            to,
+            now_ms(),
+            lines.len() as i64,
+            tx,
+            text,
+            data,
+            id
+        ];
         match id {
             None => c
                 .execute(
@@ -139,10 +153,13 @@ impl Db {
     pub fn transcript(&self, id: i64) -> Result<Option<Transcript>, String> {
         let c = self.c.lock();
         let row = c
-            .query_row(&format!("SELECT {COLS}, data FROM transcripts WHERE id = ?1"), [id], |r| Ok((info(r)?, r.get::<_, String>(11)?)))
+            .query_row(&format!("SELECT {COLS}, data FROM transcripts WHERE id = ?1"), [id], |r| {
+                Ok((info(r)?, r.get::<_, String>(11)?))
+            })
             .optional()
             .map_err(|e| e.to_string())?;
-        row.map(|(info, data)| Ok(Transcript { info, lines: serde_json::from_str(&data).map_err(|e| e.to_string())? })).transpose()
+        row.map(|(info, data)| Ok(Transcript { info, lines: serde_json::from_str(&data).map_err(|e| e.to_string())? }))
+            .transpose()
     }
 
     pub fn transcript_delete(&self, id: i64) -> Result<(), String> {
@@ -160,7 +177,15 @@ mod tests {
 
     fn said(freq_hz: i64, mode: &str, lines: &[(i64, &str, bool)]) -> Transcript {
         Transcript {
-            info: Info { call: "M9PSY".into(), radio: "HL2".into(), freq_hz, mode: mode.into(), lang: "en".into(), count: 99, ..Default::default() },
+            info: Info {
+                call: "M9PSY".into(),
+                radio: "HL2".into(),
+                freq_hz,
+                mode: mode.into(),
+                lang: "en".into(),
+                count: 99,
+                ..Default::default()
+            },
             lines: lines.iter().map(|&(at, text, tx)| Line { at, text: text.into(), tx }).collect(),
         }
     }
@@ -168,7 +193,16 @@ mod tests {
     #[test]
     fn kept_listed_read_and_deleted() {
         let d = Db::memory();
-        let a = d.transcript_put(None, &said(7_153_500, "LSB", &[(2000, "CQ contest", false), (5000, "M9PSY five nine", true), (3000, " ", false)])).unwrap();
+        let a = d
+            .transcript_put(
+                None,
+                &said(
+                    7_153_500,
+                    "LSB",
+                    &[(2000, "CQ contest", false), (5000, "M9PSY five nine", true), (3000, " ", false)],
+                ),
+            )
+            .unwrap();
         let b = d.transcript_put(None, &said(14_250_000, "USB", &[(9000, "100% copy", false)])).unwrap();
         let p = d.transcripts("", 0, 0).unwrap();
         assert_eq!((p.total, p.all, p.rows.iter().map(|r| r.id).collect::<Vec<_>>()), (2, 2, vec![b, a]));
@@ -180,10 +214,16 @@ mod tests {
         assert_eq!(t.lines[1], Line { at: 5000, text: "M9PSY five nine".into(), tx: true });
         // Found by what was said, the mode or the frequency; a % is a %.
         let ids = |s: &str| d.transcripts(s, 0, 0).unwrap().rows.iter().map(|r| r.id).collect::<Vec<_>>();
-        assert_eq!((ids("CONTEST"), ids("usb"), ids("7153"), ids("0%"), ids("%"), ids("nothing")), (vec![a], vec![b], vec![a], vec![b], vec![b], vec![]));
+        assert_eq!(
+            (ids("CONTEST"), ids("usb"), ids("7153"), ids("0%"), ids("%"), ids("nothing")),
+            (vec![a], vec![b], vec![a], vec![b], vec![b], vec![])
+        );
         assert_eq!(d.transcripts("", 1, 1).unwrap().rows[0].id, a);
         // Saved again as it goes on: in place.
-        assert_eq!(d.transcript_put(Some(a), &said(7_153_500, "LSB", &[(2000, "CQ contest", false), (7000, "QSL", false)])), Ok(a));
+        assert_eq!(
+            d.transcript_put(Some(a), &said(7_153_500, "LSB", &[(2000, "CQ contest", false), (7000, "QSL", false)])),
+            Ok(a)
+        );
         assert_eq!(d.transcripts("qsl", 0, 0).unwrap().rows[0].to_ms, 7000);
         d.transcript_delete(a).unwrap();
         assert!(d.transcript(a).unwrap().is_none());
@@ -207,6 +247,9 @@ mod tests {
         let id = d.transcript_put(None, &t).unwrap();
         let v = serde_json::to_value(d.transcript(id).unwrap().unwrap()).unwrap();
         assert_eq!(v["lines"], serde_json::json!([{"at":5,"text":"hi"},{"at":6,"text":"over","tx":true}]));
-        assert_eq!((v["id"].as_i64(), v["freq_hz"].as_i64(), v["tx_count"].as_i64()), (Some(id), Some(7_153_500), Some(1)));
+        assert_eq!(
+            (v["id"].as_i64(), v["freq_hz"].as_i64(), v["tx_count"].as_i64()),
+            (Some(id), Some(7_153_500), Some(1))
+        );
     }
 }

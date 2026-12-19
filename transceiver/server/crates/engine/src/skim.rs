@@ -75,13 +75,17 @@ impl ChanSpec {
 
 impl BandSpec {
     pub fn range(&self) -> (f64, f64) {
-        self.chans.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.center_hz - c.half_hz), hi.max(c.center_hz + c.half_hz)))
+        self.chans.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+            (lo.min(c.center_hz - c.half_hz), hi.max(c.center_hz + c.half_hz))
+        })
     }
 
     /// The narrowest DDC (its R2) that has every channel in its flat part; None: they're too far apart.
     pub fn r2(&self) -> Option<u16> {
         let (lo, hi) = self.range();
-        R2S.into_iter().find(|&r| hi - lo <= 2.0 * FLAT / r as f64 && self.chans.iter().all(|c| c.decimation().is_multiple_of(r as usize)))
+        R2S.into_iter().find(|&r| {
+            hi - lo <= 2.0 * FLAT / r as f64 && self.chans.iter().all(|c| c.decimation().is_multiple_of(r as usize))
+        })
     }
 }
 
@@ -95,10 +99,13 @@ impl SkimSpec {
             }
             for c in &b.chans {
                 let d = if c.rate == 0 { 0 } else { c.decimation() };
-                if d == 0 || d * c.rate as usize != RATE as usize || !RX_N.is_multiple_of(d) || !RX_L.is_multiple_of(d) {
+                if d == 0 || d * c.rate as usize != RATE as usize || !RX_N.is_multiple_of(d) || !RX_L.is_multiple_of(d)
+                {
                     return Err(format!("band {}: {} samples a second isn't a rate there is", b.key, c.rate));
                 }
-                if !(c.center_hz.is_finite() && c.center_hz > 0.0 && c.center_hz < 38.4e6) || !(c.half_hz > 0.0 && c.half_hz <= c.rate as f64 / 2.0) {
+                if !(c.center_hz.is_finite() && c.center_hz > 0.0 && c.center_hz < 38.4e6)
+                    || !(c.half_hz > 0.0 && c.half_hz <= c.rate as f64 / 2.0)
+                {
                     return Err(format!("band {}: a channel at {} Hz ±{} Hz", b.key, c.center_hz, c.half_hz));
                 }
                 if c.period_ms > 0 && c.busy_ms > c.period_ms || !ids.insert(c.id) {
@@ -150,7 +157,14 @@ pub struct SkimSink {
 
 impl SkimSink {
     pub fn new(notify: Arc<Notify>) -> Arc<SkimSink> {
-        Arc::new(SkimSink { frames: Default::default(), info: Default::default(), info_changed: AtomicBool::new(false), replaced: AtomicBool::new(false), stopped: AtomicBool::new(false), notify })
+        Arc::new(SkimSink {
+            frames: Default::default(),
+            info: Default::default(),
+            info_changed: AtomicBool::new(false),
+            replaced: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            notify,
+        })
     }
 }
 
@@ -174,7 +188,13 @@ impl Chan {
         if self.acc.is_empty() {
             return;
         }
-        let f = SkimFrame { id: self.spec.id, tick: self.tick, rate: self.spec.rate, gap: std::mem::take(&mut self.gap), iq: std::mem::take(&mut self.acc) };
+        let f = SkimFrame {
+            id: self.spec.id,
+            tick: self.tick,
+            rate: self.spec.rate,
+            gap: std::mem::take(&mut self.gap),
+            iq: std::mem::take(&mut self.acc),
+        };
         self.blocks = 0;
         {
             let mut q = sink.frames.lock();
@@ -262,9 +282,14 @@ impl Skimmer {
             let chans = b
                 .chans
                 .iter()
-                .map(|c| match old.as_mut().and_then(|o| o.chans.iter().position(|x| x.spec == *c).map(|i| o.chans.swap_remove(i))) {
-                    Some(c) => c,
-                    None => Chan::new(c.clone()),
+                .map(|c| {
+                    match old
+                        .as_mut()
+                        .and_then(|o| o.chans.iter().position(|x| x.spec == *c).map(|i| o.chans.swap_remove(i)))
+                    {
+                        Some(c) => c,
+                        None => Chan::new(c.clone()),
+                    }
                 })
                 .collect();
             self.bands.push(Band { r2, lo, hi, window: old.and_then(|o| o.window), chans, spec: b });
@@ -402,7 +427,10 @@ mod tests {
 
     #[test]
     fn a_spec_that_cannot_be_is_refused() {
-        let ok = SkimSpec { bands: vec![band("20", 14.074e6, 14.08e6, 14.0956e6, 1), band("40", 7.074e6, 7.0475e6, 7.0386e6, 4)], open_filters: true };
+        let ok = SkimSpec {
+            bands: vec![band("20", 14.074e6, 14.08e6, 14.0956e6, 1), band("40", 7.074e6, 7.0475e6, 7.0386e6, 4)],
+            open_filters: true,
+        };
         assert_eq!(ok.check(), Ok(()));
         let with = |f: &dyn Fn(&mut SkimSpec)| {
             let mut s = ok.clone();
@@ -424,7 +452,11 @@ mod tests {
     fn a_band_is_quiet_only_between_every_cycle() {
         let mut s = Skimmer::default();
         let only = BandSpec { key: "x".into(), chans: vec![ft(1, 14.074e6, 15_000, 14_400)] };
-        s.set(SkimSpec { bands: vec![band("20", 14.074e6, 14.08e6, 14.0956e6, 4), only], open_filters: false }, SkimSink::new(Arc::new(Notify::new())), true);
+        s.set(
+            SkimSpec { bands: vec![band("20", 14.074e6, 14.08e6, 14.0956e6, 4), only], open_filters: false },
+            SkimSink::new(Arc::new(Notify::new())),
+            true,
+        );
         let t0 = 1_797_000_000_000i64 / 120_000 * 120_000;
         let quiet = |b: usize| (0..120_000).step_by(50).filter(|&ms| s.bands[b].quiet(t0 + ms)).collect::<Vec<_>>();
         assert_eq!(quiet(0), [119_550, 119_600, 119_650, 119_700, 119_750]);
@@ -442,7 +474,17 @@ mod tests {
         let run = |r2: usize, center: f64| -> Vec<SkimFrame> {
             let sink = SkimSink::new(Arc::new(Notify::new()));
             let mut s = Skimmer::default();
-            s.set(SkimSpec { bands: vec![BandSpec { key: "20".into(), chans: vec![ft(1, dial, 15_000, 14_400), wspr(2, 14.0956e6)] }], open_filters: false }, sink.clone(), true);
+            s.set(
+                SkimSpec {
+                    bands: vec![BandSpec {
+                        key: "20".into(),
+                        chans: vec![ft(1, dial, 15_000, 14_400), wspr(2, 14.0956e6)],
+                    }],
+                    open_filters: false,
+                },
+                sink.clone(),
+                true,
+            );
             s.set_window(0, Some(3));
             let fs = RATE / r2 as f64;
             let (n, l) = (RX_N / r2, RX_L / r2);
@@ -450,12 +492,23 @@ mod tests {
             let x: Vec<Complex32> = (0..(fs * 2.0) as usize)
                 .map(|i| {
                     let t = i as f64 / fs;
-                    let tone = |hz: f64, a: f64| Complex32::from_polar(a as f32, (std::f64::consts::TAU * ((hz - center) * t).fract()) as f32);
+                    let tone = |hz: f64, a: f64| {
+                        Complex32::from_polar(a as f32, (std::f64::consts::TAU * ((hz - center) * t).fract()) as f32)
+                    };
                     tone(dial + 1000.0, 0.01) + tone(14.0956e6 + 1520.0, 0.003)
                 })
                 .collect();
             // (as windows.rs times a block's first output sample)
-            f.push(&x, |f| s.block(3, center, f, ((f.block * l as u64).saturating_sub(((n - l) / 2) as u64)) * 100 * r2 as u64, 1.0, false));
+            f.push(&x, |f| {
+                s.block(
+                    3,
+                    center,
+                    f,
+                    ((f.block * l as u64).saturating_sub(((n - l) / 2) as u64)) * 100 * r2 as u64,
+                    1.0,
+                    false,
+                )
+            });
             sink.frames.lock().drain(..).collect()
         };
         let wide = run(1, 14.1e6);
@@ -491,12 +544,20 @@ mod tests {
     fn nothing_while_transmitting_then_a_gap() {
         let sink = SkimSink::new(Arc::new(Notify::new()));
         let mut s = Skimmer::default();
-        s.set(SkimSpec { bands: vec![BandSpec { key: "20".into(), chans: vec![ft(1, 14.074e6, 15_000, 14_400)] }], open_filters: false }, sink.clone(), true);
+        s.set(
+            SkimSpec {
+                bands: vec![BandSpec { key: "20".into(), chans: vec![ft(1, 14.074e6, 15_000, 14_400)] }],
+                open_filters: false,
+            },
+            sink.clone(),
+            true,
+        );
         s.set_window(0, Some(0));
         let mut f = Forward::new(RATE, RX_N, RX_L);
         let x = vec![Complex32::new(0.1, 0.0); RX_L * 20];
         f.push(&x, |f| s.block(0, 14.1e6, f, f.block * 1000, 1.0, (7..12).contains(&f.block)));
-        let got: Vec<(u64, bool, usize)> = sink.frames.lock().iter().map(|f| (f.tick / 1000, f.gap, f.iq.len())).collect();
+        let got: Vec<(u64, bool, usize)> =
+            sink.frames.lock().iter().map(|f| (f.tick / 1000, f.gap, f.iq.len())).collect();
         assert_eq!(got, [(0, true, 400), (5, false, 160), (12, true, 400)]);
     }
 
@@ -527,7 +588,10 @@ mod tests {
         // Another's.
         let b = SkimSink::new(Arc::new(Notify::new()));
         s.set(SkimSpec { bands: vec![b20.clone()], open_filters: false }, b.clone(), false);
-        assert!(b.replaced.swap(false, Ordering::AcqRel) && !a.replaced.load(Ordering::Acquire), "left as it is unless taken");
+        assert!(
+            b.replaced.swap(false, Ordering::AcqRel) && !a.replaced.load(Ordering::Acquire),
+            "left as it is unless taken"
+        );
         assert_eq!(s.held(), [5, 4]);
         s.set(SkimSpec { bands: vec![b20], open_filters: false }, b.clone(), true);
         assert!(a.replaced.load(Ordering::Acquire) && !b.replaced.load(Ordering::Acquire));

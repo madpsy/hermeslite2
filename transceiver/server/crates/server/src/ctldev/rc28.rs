@@ -80,12 +80,7 @@ mod tests {
         let v: Vectors = serde_json::from_str(include_str!("../../../../../web/src/engine/rc28.vectors.json")).unwrap();
         assert!(v.inputs.len() >= 5);
         for t in v.inputs {
-            assert_eq!(
-                pressed(&bytes(&t.hex)),
-                Some((!t.buttons & BUTTONS) as u32),
-                "{}",
-                t.name
-            );
+            assert_eq!(pressed(&bytes(&t.hex)), Some((!t.buttons & BUTTONS) as u32), "{}", t.name);
         }
         assert_eq!(pressed(&bytes(&v.firmware.hex)), None);
         assert_eq!(pressed(&[1, 2, 3]), None);

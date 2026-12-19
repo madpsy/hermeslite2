@@ -44,7 +44,17 @@ pub struct Status {
 
 impl Status {
     fn new() -> Status {
-        Status { state: State::Idle, mode: None, vis: 0, offset: 0.0, lines: 0, lines_total: 0, syncs: 0, clock_ppm: 0.0, snr: f64::NAN }
+        Status {
+            state: State::Idle,
+            mode: None,
+            vis: 0,
+            offset: 0.0,
+            lines: 0,
+            lines_total: 0,
+            syncs: 0,
+            clock_ppm: 0.0,
+            snr: f64::NAN,
+        }
     }
 }
 
@@ -72,7 +82,10 @@ pub enum Event {
     Message(String),
     Picture(Picture),
     /// An FSK ID; `picture`: the picture kept just before it (within 20 s), its callsign now in its meta.
-    Call { call: String, picture: Option<u32> },
+    Call {
+        call: String,
+        picture: Option<u32>,
+    },
 }
 
 /// A picture cut by a fade waits here until its expected end: when the same mode comes back in step with it, it goes
@@ -378,10 +391,28 @@ impl Live {
         out
     }
 
-    fn save_image(&mut self, img: Image, m: &'static Mode, partial: bool, meta: String, st: Status, lq: Vec<u8>, started: i64) {
+    fn save_image(
+        &mut self,
+        img: Image,
+        m: &'static Mode,
+        partial: bool,
+        meta: String,
+        st: Status,
+        lq: Vec<u8>,
+        started: i64,
+    ) {
         self.seq += 1;
         self.last = Some(Last { seq: self.seq, saved: self.now(), has_call: false });
-        self.events.push(Event::Picture(Picture { seq: self.seq, mode: m, image: img, partial, status: st, lq, start: started, meta }));
+        self.events.push(Event::Picture(Picture {
+            seq: self.seq,
+            mode: m,
+            image: img,
+            partial,
+            status: st,
+            lq,
+            start: started,
+            meta,
+        }));
     }
 
     // ----------------------------------------------------------------------------------------------- engine ---
@@ -466,7 +497,14 @@ impl Live {
             let started = self.started;
             self.save_image(keep, m, partial, meta, st, info.lq.clone(), started);
         } else {
-            self.set_msg(if reason == 2 { "Stopped - too little received, not saved" } else { "Signal lost - too little received, not saved" }.into());
+            self.set_msg(
+                if reason == 2 {
+                    "Stopped - too little received, not saved"
+                } else {
+                    "Signal lost - too little received, not saved"
+                }
+                .into(),
+            );
         }
         // (the next picture looked for right after what was used)
         let next = if reason == 0 { info.end as i64 } else { (start + got as f64 * bb) as i64 };

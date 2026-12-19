@@ -352,7 +352,8 @@ impl Decoder {
         let mut pos: usize;
         let mut idx = Vec::new();
         if flags & FLAG_MASK_SPARSE != 0 {
-            let m = u16::from_le_bytes([*p.first().ok_or(DecodeError::Payload)?, *p.get(1).ok_or(DecodeError::Payload)?]);
+            let m =
+                u16::from_le_bytes([*p.first().ok_or(DecodeError::Payload)?, *p.get(1).ok_or(DecodeError::Payload)?]);
             pos = 2;
             let mut last = -1i64;
             for _ in 0..m {

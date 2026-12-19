@@ -57,10 +57,10 @@ pub const CONTROL_TEXT: [&str; 18] = [
 /// packjt77_grammar's PACK77_ARRL_SECTIONS (the ARRL/RAC sections, 1-based in the frames).
 pub const ARRL_SECTIONS: [&str; 86] = [
     "AB", "AK", "AL", "AR", "AZ", "BC", "CO", "CT", "DE", "EB", "EMA", "ENY", "EPA", "EWA", "GA", "GH", "IA", "ID",
-    "IL", "IN", "KS", "KY", "LA", "LAX", "NS", "MB", "MDC", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NFL",
-    "NH", "NL", "NLI", "NM", "NNJ", "NNY", "TER", "NTX", "NV", "OH", "OK", "ONE", "ONN", "ONS", "OR", "ORG", "PAC",
-    "PR", "QC", "RI", "SB", "SC", "SCV", "SD", "SDG", "SF", "SFL", "SJV", "SK", "SNJ", "STX", "SV", "TN", "UT", "VA",
-    "VI", "VT", "WCF", "WI", "WMA", "WNY", "WPA", "WTX", "WV", "WWA", "WY", "DX", "PE", "NB",
+    "IL", "IN", "KS", "KY", "LA", "LAX", "NS", "MB", "MDC", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE",
+    "NFL", "NH", "NL", "NLI", "NM", "NNJ", "NNY", "TER", "NTX", "NV", "OH", "OK", "ONE", "ONN", "ONS", "OR", "ORG",
+    "PAC", "PR", "QC", "RI", "SB", "SC", "SCV", "SD", "SDG", "SF", "SFL", "SJV", "SK", "SNJ", "STX", "SV", "TN", "UT",
+    "VA", "VI", "VT", "WCF", "WI", "WMA", "WNY", "WPA", "WTX", "WV", "WWA", "WY", "DX", "PE", "NB",
 ];
 
 const BASE36: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -130,7 +130,11 @@ pub fn grid4_atom(role: i32, grid: &str) -> Atom {
 }
 /// jtty_text5_atom: the first five characters (fewer: blank-padded when packed).
 pub fn text5_atom(text: &str) -> Atom {
-    Atom { kind: ATOM_TEXT5, text: text.chars().take(5).collect::<String>().trim_end_matches(' ').to_string(), ..Atom::default() }
+    Atom {
+        kind: ATOM_TEXT5,
+        text: text.chars().take(5).collect::<String>().trim_end_matches(' ').to_string(),
+        ..Atom::default()
+    }
 }
 
 /// The atom's text as Fortran's blank-padded character(len=13), or as many characters as `n`.
@@ -333,7 +337,8 @@ pub fn pack_atom(atom: &Atom, eom: bool) -> Option<Frame> {
                 return None;
             }
             let token = pack_base36(&padded(&atom.text, n))?;
-            let body = ((atom.role as u64) << 26) + ((atom.subtype as u64) << 22) + (((n - 2) as u64) << 21) + (token << 5);
+            let body =
+                ((atom.role as u64) << 26) + ((atom.subtype as u64) << 22) + (((n - 2) as u64) << 21) + (token << 5);
             finish_struct(body, 1)
         }
         ATOM_EXCH_PAIR => {
@@ -610,10 +615,7 @@ pub fn render(atom: &Atom) -> Option<String> {
 /// Fortran's words(2) is), -1 if none.
 pub fn arrl_section_index(word: &str) -> i32 {
     let w = padded(word, 3);
-    ARRL_SECTIONS
-        .iter()
-        .position(|s| padded(s, 3) == w)
-        .map_or(-1, |i| i as i32 + 1)
+    ARRL_SECTIONS.iter().position(|s| padded(s, 3) == w).map_or(-1, |i| i as i32 + 1)
 }
 
 /// pack_jtty_atoms: each atom's frame, the end-of-message flag on the last if `is_final`; None if there are none,
@@ -646,7 +648,15 @@ mod tests {
             (text5_atom("HELLO"), true, "0100010011100101010101010110001101"),
         ];
         let renders = [
-            "CQ K1ABC CQ", "599 123", "599 123", "599 CA", "599 05 NWT", "1D EMA", "599 156 1749", "AGN?", "FN42",
+            "CQ K1ABC CQ",
+            "599 123",
+            "599 123",
+            "599 CA",
+            "599 05 NWT",
+            "1D EMA",
+            "599 156 1749",
+            "AGN?",
+            "FN42",
             "HELLO",
         ];
         for ((a, eom, bits), r) in v.iter().zip(renders) {

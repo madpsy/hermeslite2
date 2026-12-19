@@ -120,7 +120,9 @@ mod tests {
         let n = 5 * 48_000;
         let s = 1e-3;
         let nz = noise(n, s / 10.0, 21);
-        let tones: Vec<f64> = (0..n).map(|i| s * ((TAU * 1_000.0 * i as f64 / FS).sin() + 0.7 * (TAU * 2_350.0 * i as f64 / FS + 1.0).sin())).collect();
+        let tones: Vec<f64> = (0..n)
+            .map(|i| s * ((TAU * 1_000.0 * i as f64 / FS).sin() + 0.7 * (TAU * 2_350.0 * i as f64 / FS + 1.0).sin()))
+            .collect();
         let mut x: Vec<f32> = tones.iter().zip(&nz).map(|(t, z)| (t + z) as f32).collect();
         let mut anf = Anf::default();
         anf.process(&mut x);

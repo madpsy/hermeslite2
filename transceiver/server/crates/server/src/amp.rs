@@ -223,9 +223,19 @@ mod tests {
             assert_eq!(c.readings.len(), k.caps().readings.len());
             assert!(c.readings.iter().all(|&r| r != pb::AmpReading::Unspecified as i32));
         }
-        let st = Status { kind: Kind::Acom, link: Link::Up, model: "ACOM 700S".into(), state: State::Operate, band: 0b1100, ..Default::default() };
+        let st = Status {
+            kind: Kind::Acom,
+            link: Link::Up,
+            model: "ACOM 700S".into(),
+            state: State::Operate,
+            band: 0b1100,
+            ..Default::default()
+        };
         let p = status_pb(&st, 7.074e6, false);
-        assert_eq!((p.band.as_str(), p.tx_band.as_str(), p.band_ok, p.state_name.as_str()), ("60/40 m", "40 m", true, "operate"));
+        assert_eq!(
+            (p.band.as_str(), p.tx_band.as_str(), p.band_ok, p.state_name.as_str()),
+            ("60/40 m", "40 m", true, "operate")
+        );
         let p = status_pb(&st, 14.074e6, false);
         assert_eq!((p.tx_band.as_str(), p.band_ok), ("20 m", false));
         assert_eq!(status_pb(&st, 14.074e6, true).tx_band, "", "a transverter's IF");
@@ -236,10 +246,19 @@ mod tests {
         let c = caps_pb(Kind::Kpa1500.caps());
         assert_eq!((c.net.as_str(), c.net_port, c.serial, c.atu_modes, c.atu_manual), ("tcp", 1500, true, true, false));
         let j = caps_json();
-        assert!(j["amps"].as_array().unwrap().iter().any(|a| a["kind"] == "rfkit" && a["net"] == "http" && a["netPort"] == 8080 && a["serial"] == false));
+        assert!(
+            j["amps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["kind"] == "rfkit" && a["net"] == "http" && a["netPort"] == 8080 && a["serial"] == false)
+        );
         assert_eq!(kind(""), Ok(None));
         assert!(kind("vk3amp").is_err());
-        assert_eq!(command(&pb::AmpCommand { action: pb::AmpAction::AmpAtuMode as i32, arg: 3 }), Ok(amp::Command::AtuMode(amp::Atu::Bypass)));
+        assert_eq!(
+            command(&pb::AmpCommand { action: pb::AmpAction::AmpAtuMode as i32, arg: 3 }),
+            Ok(amp::Command::AtuMode(amp::Atu::Bypass))
+        );
         assert!(command(&pb::AmpCommand { action: pb::AmpAction::AmpAtuMode as i32, arg: 9 }).is_err());
     }
 }

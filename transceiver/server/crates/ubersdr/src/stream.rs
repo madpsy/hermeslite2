@@ -35,10 +35,7 @@ pub struct StreamOptions {
 
 impl Default for StreamOptions {
     fn default() -> Self {
-        StreamOptions {
-            opus: false,
-            iq_margin_db: MARGIN_DEFAULT_DB,
-        }
+        StreamOptions { opus: false, iq_margin_db: MARGIN_DEFAULT_DB }
     }
 }
 /// A stalled write gives up after this; the server allows itself 10 s too.
@@ -215,12 +212,10 @@ impl AudioStream {
     }
 
     fn send(&mut self, text: String) -> Result<(), Error> {
-        self.ws
-            .send(Message::text(text))
-            .map_err(|e| match read_error::<()>(e) {
-                Ok(_) => Error::Http("the receiver is not taking commands (timed out)".into()),
-                Err(e) => e,
-            })
+        self.ws.send(Message::text(text)).map_err(|e| match read_error::<()>(e) {
+            Ok(_) => Error::Http("the receiver is not taking commands (timed out)".into()),
+            Err(e) => e,
+        })
     }
 
     fn set_read_timeout(&mut self, t: Duration) -> io::Result<()> {
@@ -394,19 +389,10 @@ fn connect(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, Error> {
 
 /// Opens a websocket; `what` names it in a 404 ("has no audio socket").
 pub(crate) fn connect_socket(url: &str, what: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, Error> {
-    let mut req = url
-        .into_client_request()
-        .map_err(|e| Error::Http(format!("“{url}” is not usable ({e})")))?;
-    req.headers_mut()
-        .insert("User-Agent", HeaderValue::from_static(USER_AGENT));
+    let mut req = url.into_client_request().map_err(|e| Error::Http(format!("“{url}” is not usable ({e})")))?;
+    req.headers_mut().insert("User-Agent", HeaderValue::from_static(USER_AGENT));
     let secure = req.uri().scheme_str() == Some("wss");
-    let host = req
-        .uri()
-        .host()
-        .unwrap_or("")
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
+    let host = req.uri().host().unwrap_or("").trim_start_matches('[').trim_end_matches(']').to_string();
     let port = req.uri().port_u16().unwrap_or(if secure { 443 } else { 80 });
     let shown = http::host_of(url).to_string();
 
@@ -415,11 +401,7 @@ pub(crate) fn connect_socket(url: &str, what: &str) -> Result<WebSocket<MaybeTls
     let _ = tcp.set_read_timeout(Some(http::TIMEOUT));
     let _ = tcp.set_write_timeout(Some(WRITE_TIMEOUT));
     let _ = tcp.set_nodelay(true);
-    let connector = if secure {
-        Connector::Rustls(tls_config())
-    } else {
-        Connector::Plain
-    };
+    let connector = if secure { Connector::Rustls(tls_config()) } else { Connector::Plain };
     match tungstenite::client_tls_with_config(req, tcp, None, Some(connector)) {
         Ok((ws, _)) => Ok(ws),
         Err(HandshakeError::Interrupted(_)) => Err(Error::Http(format!("no answer from {shown} (timed out)"))),
@@ -436,10 +418,7 @@ fn handshake_error(shown: &str, what: &str, e: tungstenite::Error) -> Error {
             let body = resp.body().as_deref().map(String::from_utf8_lossy).unwrap_or_default();
             match status {
                 404 => Error::NotUberSdr(format!("{shown} has no {what} socket")),
-                s => Error::Refused {
-                    status: s,
-                    reason: first_line(&body),
-                },
+                s => Error::Refused { status: s, reason: first_line(&body) },
             }
         }
         tungstenite::Error::Io(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
@@ -453,9 +432,7 @@ fn handshake_error(shown: &str, what: &str, e: tungstenite::Error) -> Error {
 
 /// Each of the host's addresses in turn, each with the request timeout.
 fn tcp_connect(host: &str, port: u16, shown: &str) -> Result<TcpStream, Error> {
-    let addrs = (host, port)
-        .to_socket_addrs()
-        .map_err(|_| Error::Http(format!("{shown} was not found")))?;
+    let addrs = (host, port).to_socket_addrs().map_err(|_| Error::Http(format!("{shown} was not found")))?;
     let mut last = None;
     for a in addrs {
         match TcpStream::connect_timeout(&a, http::TIMEOUT) {
@@ -475,9 +452,7 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let roots = rustls::RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            };
+            let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
             let config =
                 rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
                     .with_safe_default_protocol_versions()
@@ -507,12 +482,7 @@ mod tests {
     use super::*;
 
     fn usb() -> Tuning {
-        Tuning {
-            frequency_hz: 14_074_000,
-            mode: "usb".into(),
-            low_hz: 50,
-            high_hz: 2700,
-        }
+        Tuning { frequency_hz: 14_074_000, mode: "usb".into(), low_hz: 50, high_hz: 2700 }
     }
 
     fn v(s: &str) -> Value {
@@ -523,14 +493,8 @@ mod tests {
 
     #[test]
     fn socket_urls() {
-        let lossless = StreamOptions {
-            opus: false,
-            iq_margin_db: 0,
-        };
-        let opus = StreamOptions {
-            opus: true,
-            ..StreamOptions::default()
-        };
+        let lossless = StreamOptions { opus: false, iq_margin_db: 0 };
+        let opus = StreamOptions { opus: true, ..StreamOptions::default() };
         assert_eq!(
             ws_url("http://44.31.241.12:8080", ID, None, &usb(), &StreamOptions::default()).unwrap(),
             format!(
@@ -538,104 +502,46 @@ mod tests {
             )
         );
         assert!(
-            ws_url("http://h", ID, None, &usb(), &opus)
-                .unwrap()
-                .contains("&format=opus&version=4&bandwidthLow=50")
+            ws_url("http://h", ID, None, &usb(), &opus).unwrap().contains("&format=opus&version=4&bandwidthLow=50")
         );
-        let iq48 = Tuning {
-            mode: "iq48".into(),
-            ..usb()
-        };
+        let iq48 = Tuning { mode: "iq48".into(), ..usb() };
         assert_eq!(
-            ws_url(
-                "https://sdr.example.org/sdr/",
-                ID,
-                Some("p&w d=1"),
-                &iq48,
-                &StreamOptions::default()
-            )
-            .unwrap(),
+            ws_url("https://sdr.example.org/sdr/", ID, Some("p&w d=1"), &iq48, &StreamOptions::default()).unwrap(),
             format!(
                 "wss://sdr.example.org/sdr/ws?frequency=14074000&mode=iq48&user_session_id={ID}&format=pcm-zstd&version=4&password=p%26w%20d%3D1&min_margin=15"
             )
         );
-        assert!(
-            ws_url("http://h", ID, None, &iq48, &lossless)
-                .unwrap()
-                .ends_with("&format=pcm-zstd&version=4")
-        );
+        assert!(ws_url("http://h", ID, None, &iq48, &lossless).unwrap().ends_with("&format=pcm-zstd&version=4"));
         // Opus asked for in IQ still asks (the server sends lossless until the mode leaves IQ), but not where it
         // could not build an Opus encoder
+        assert!(ws_url("http://h", ID, None, &iq48, &opus).unwrap().contains("&format=opus&"));
+        let iq192 = Tuning { mode: "iq192".into(), ..usb() };
+        let wide = StreamOptions { opus: true, iq_margin_db: 70 };
         assert!(
-            ws_url("http://h", ID, None, &iq48, &opus)
-                .unwrap()
-                .contains("&format=opus&")
+            ws_url("http://h", ID, None, &iq192, &wide).unwrap().ends_with("&format=pcm-zstd&version=4&min_margin=60")
         );
-        let iq192 = Tuning {
-            mode: "iq192".into(),
-            ..usb()
-        };
-        let wide = StreamOptions {
-            opus: true,
-            iq_margin_db: 70,
-        };
-        assert!(
-            ws_url("http://h", ID, None, &iq192, &wide)
-                .unwrap()
-                .ends_with("&format=pcm-zstd&version=4&min_margin=60")
-        );
-        let iq = Tuning {
-            mode: "iq".into(),
-            ..usb()
-        };
-        let narrow = StreamOptions {
-            opus: false,
-            iq_margin_db: 3,
-        };
-        assert!(
-            ws_url("http://h", ID, None, &iq, &narrow)
-                .unwrap()
-                .ends_with("version=4&min_margin=10")
-        );
-        let lsb = Tuning {
-            mode: "lsb".into(),
-            low_hz: -2700,
-            high_hz: -50,
-            ..usb()
-        };
+        let iq = Tuning { mode: "iq".into(), ..usb() };
+        let narrow = StreamOptions { opus: false, iq_margin_db: 3 };
+        assert!(ws_url("http://h", ID, None, &iq, &narrow).unwrap().ends_with("version=4&min_margin=10"));
+        let lsb = Tuning { mode: "lsb".into(), low_hz: -2700, high_hz: -50, ..usb() };
         assert!(
             ws_url("HTTPS://h", ID, Some(""), &lsb, &StreamOptions::default())
                 .unwrap()
                 .ends_with("version=4&bandwidthLow=-2700&bandwidthHigh=-50")
         );
-        assert!(matches!(
-            ws_url("h:8080", ID, None, &usb(), &lossless),
-            Err(Error::Http(_))
-        ));
+        assert!(matches!(ws_url("h:8080", ID, None, &usb(), &lossless), Err(Error::Http(_))));
     }
 
     #[test]
     fn margins() {
-        assert_eq!(
-            (clamp_margin(0), clamp_margin(1), clamp_margin(15), clamp_margin(61)),
-            (0, 10, 15, 60)
-        );
+        assert_eq!((clamp_margin(0), clamp_margin(1), clamp_margin(15), clamp_margin(61)), (0, 10, 15, 60));
         assert_eq!(margin_to_wire("usb", 15), 0);
         assert_eq!(margin_to_wire("iq", 15), 15);
         assert_eq!(margin_to_wire("iq384", 0), 0);
         assert_eq!(margin_to_wire("iq96", 99), 60);
-        assert_eq!(
-            v(&margin_message(15)),
-            json!({"type": "set_min_margin", "min_margin": 15})
-        );
+        assert_eq!(v(&margin_message(15)), json!({"type": "set_min_margin", "min_margin": 15}));
         assert!(is_iq_mode("iq") && is_iq_mode("iq384") && !is_iq_mode("iqx") && !is_iq_mode("usb"));
-        assert_eq!(
-            StreamOptions::default(),
-            StreamOptions {
-                opus: false,
-                iq_margin_db: 15
-            }
-        );
+        assert_eq!(StreamOptions::default(), StreamOptions { opus: false, iq_margin_db: 15 });
     }
 
     #[test]
@@ -646,10 +552,7 @@ mod tests {
         );
         for mode in ["iq", "iq48", "iq384"] {
             assert_eq!(
-                v(&tune_message(&Tuning {
-                    mode: mode.into(),
-                    ..usb()
-                })),
+                v(&tune_message(&Tuning { mode: mode.into(), ..usb() })),
                 json!({"type": "tune", "frequency": 14074000, "mode": mode})
             );
         }
@@ -657,32 +560,17 @@ mod tests {
 
     #[test]
     fn agc_messages() {
-        let a = Agc {
-            enable: true,
-            hang_time: 1.1,
-            recovery_rate: 20.0,
-            threshold: -15.0,
-        };
+        let a = Agc { enable: true, hang_time: 1.1, recovery_rate: 20.0, threshold: -15.0 };
         assert_eq!(
             agc_message(&a),
             r#"{"agcEnable":true,"agcHangTime":1.1,"agcRecoveryRate":20.0,"agcThreshold":-15.0,"type":"set_agc"}"#
         );
-        let wild = Agc {
-            enable: false,
-            hang_time: 12.0,
-            recovery_rate: 0.5,
-            threshold: -60.0,
-        };
+        let wild = Agc { enable: false, hang_time: 12.0, recovery_rate: 0.5, threshold: -60.0 };
         assert_eq!(
             v(&agc_message(&wild)),
             json!({"type": "set_agc", "agcEnable": false, "agcHangTime": 10.0, "agcRecoveryRate": 1.0, "agcThreshold": -30.0})
         );
-        let neg = Agc {
-            enable: true,
-            hang_time: -1.0,
-            recovery_rate: 200.0,
-            threshold: 3.0,
-        };
+        let neg = Agc { enable: true, hang_time: -1.0, recovery_rate: 200.0, threshold: 3.0 };
         assert_eq!(
             v(&agc_message(&neg)),
             json!({"type": "set_agc", "agcEnable": true, "agcHangTime": 0.0, "agcRecoveryRate": 100.0, "agcThreshold": 0.0})
@@ -691,18 +579,9 @@ mod tests {
 
     #[test]
     fn squelch_messages() {
-        assert_eq!(
-            v(&squelch_message(-999.0, 0.0)),
-            json!({"type": "set_squelch", "squelchOpen": -999})
-        );
-        assert_eq!(
-            v(&squelch_message(-1500.0, 0.0)),
-            json!({"type": "set_squelch", "squelchOpen": -999})
-        );
-        assert_eq!(
-            v(&squelch_message(f32::NAN, 0.0)),
-            json!({"type": "set_squelch", "squelchOpen": -999})
-        );
+        assert_eq!(v(&squelch_message(-999.0, 0.0)), json!({"type": "set_squelch", "squelchOpen": -999}));
+        assert_eq!(v(&squelch_message(-1500.0, 0.0)), json!({"type": "set_squelch", "squelchOpen": -999}));
+        assert_eq!(v(&squelch_message(f32::NAN, 0.0)), json!({"type": "set_squelch", "squelchOpen": -999}));
         assert_eq!(
             v(&squelch_message(10.0, 7.5)),
             json!({"type": "set_squelch", "squelchOpen": 10.0, "squelchClose": 7.5})
@@ -735,10 +614,7 @@ mod tests {
             Err(Error::Refused { status: 0, reason }) => assert!(reason.starts_with("Invalid session")),
             e => panic!("{e:?}"),
         }
-        assert!(matches!(
-            server_message(r#"{"type":"pong","serverTimeNs":1765965600123456789}"#),
-            Ok(Event::Pong)
-        ));
+        assert!(matches!(server_message(r#"{"type":"pong","serverTimeNs":1765965600123456789}"#), Ok(Event::Pong)));
         match server_message(
             r#"{"type":"status","sessionId":"x","frequency":7074000,"mode":"usb","sampleRate":12000,"channels":1}"#,
         ) {
@@ -759,20 +635,14 @@ mod tests {
         assert!(matches!(read_error::<Event>(io(ErrorKind::TimedOut)), Ok(None)));
         assert!(matches!(read_error::<Event>(io(ErrorKind::UnexpectedEof)), Err(Error::Closed(r)) if r.is_empty()));
         assert!(matches!(read_error::<Event>(io(ErrorKind::ConnectionReset)), Err(Error::Closed(r)) if !r.is_empty()));
-        assert!(matches!(
-            read_error::<Event>(tungstenite::Error::ConnectionClosed),
-            Err(Error::Closed(_))
-        ));
+        assert!(matches!(read_error::<Event>(tungstenite::Error::ConnectionClosed), Err(Error::Closed(_))));
         assert!(matches!(
             read_error::<Event>(tungstenite::Error::Protocol(
                 tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
             )),
             Err(Error::Closed(_))
         ));
-        assert!(matches!(
-            read_error::<Event>(tungstenite::Error::Utf8("x".into())),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(read_error::<Event>(tungstenite::Error::Utf8("x".into())), Err(Error::Protocol(_))));
     }
 
     #[test]

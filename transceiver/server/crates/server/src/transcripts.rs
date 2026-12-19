@@ -29,35 +29,71 @@ fn answer(r: Result<serde_json::Value, String>) -> Response {
     }
 }
 
-pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<Find>) -> Response {
+pub async fn list(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Query(q): Query<Find>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, false) {
         return r;
     }
-    answer(app.station.db().transcripts(&q.search.chars().take(100).collect::<String>(), q.offset, q.limit).map(|p| serde_json::json!(p)))
+    answer(
+        app.station
+            .db()
+            .transcripts(&q.search.chars().take(100).collect::<String>(), q.offset, q.limit)
+            .map(|p| serde_json::json!(p)),
+    )
 }
 
-pub async fn create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(t): Json<Transcript>) -> Response {
+pub async fn create(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(t): Json<Transcript>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, true) {
         return r;
     }
     answer(app.station.db().transcript_put(None, &t).map(|id| serde_json::json!({ "id": id })))
 }
 
-pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+pub async fn get(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, false) {
         return r;
     }
-    answer(app.station.db().transcript(id).and_then(|t| t.map(|t| serde_json::json!(t)).ok_or_else(|| "no such transcript".into())))
+    answer(
+        app.station
+            .db()
+            .transcript(id)
+            .and_then(|t| t.map(|t| serde_json::json!(t)).ok_or_else(|| "no such transcript".into())),
+    )
 }
 
-pub async fn update(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(t): Json<Transcript>) -> Response {
+pub async fn update(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(t): Json<Transcript>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, true) {
         return r;
     }
     answer(app.station.db().transcript_put(Some(id), &t).map(|id| serde_json::json!({ "id": id })))
 }
 
-pub async fn delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+pub async fn delete(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, true) {
         return r;
     }

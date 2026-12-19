@@ -32,8 +32,17 @@ fn md_mode(d: &str) -> Option<&'static str> {
 }
 
 /// The ZZ modes (ZZMD, two digits).
-const ZZ_MODES: &[(&str, &str)] =
-    &[("00", "LSB"), ("01", "USB"), ("03", "CWR"), ("04", "CW"), ("05", "FM"), ("06", "AM"), ("07", "PKTUSB"), ("09", "PKTLSB"), ("11", "AMS")];
+const ZZ_MODES: &[(&str, &str)] = &[
+    ("00", "LSB"),
+    ("01", "USB"),
+    ("03", "CWR"),
+    ("04", "CW"),
+    ("05", "FM"),
+    ("06", "AM"),
+    ("07", "PKTUSB"),
+    ("09", "PKTLSB"),
+    ("11", "AMS"),
+];
 
 /// The S-meter as the TS-2000 reads it: 0–30, S9 at 15.
 fn s_reading(db_over_s9: f32) -> u32 {
@@ -50,7 +59,10 @@ fn hz11(hz: u64) -> String {
 }
 
 fn parse_hz(s: &str) -> Option<u64> {
-    (s.len() == 11 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten().filter(|&h| h as f64 <= crate::cat::MAX_HZ)
+    (s.len() == 11 && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse::<u64>().ok())
+        .flatten()
+        .filter(|&h| h as f64 <= crate::cat::MAX_HZ)
 }
 
 /// `IF`: the TS-2000's status, 38 characters: frequency, RIT/XIT offset and switches, TX, mode, VFO, split.
@@ -85,7 +97,13 @@ pub fn handle(raw: &str, st: Option<&pb::CatState>) -> Option<Act> {
         return None;
     }
     let up = c.to_ascii_uppercase();
-    let (cmd, arg) = if up.starts_with("ZZ") && up.len() >= 4 { up.split_at(4) } else if up.len() >= 2 { up.split_at(2) } else { return reply(ERR.into()) };
+    let (cmd, arg) = if up.starts_with("ZZ") && up.len() >= 4 {
+        up.split_at(4)
+    } else if up.len() >= 2 {
+        up.split_at(2)
+    } else {
+        return reply(ERR.into());
+    };
 
     // Fixed answers and settings with nothing to do.
     match (cmd, arg) {
@@ -104,16 +122,21 @@ pub fn handle(raw: &str, st: Option<&pb::CatState>) -> Option<Act> {
 
     // Changes.
     match (cmd, arg) {
-        ("FA" | "ZZFA", a) if !a.is_empty() => return parse_hz(a).map_or(reply(ERR.into()), |hz| change(Op::Freq(pb::CatFreq { tx: false, hz }))),
-        ("FB" | "ZZFB", a) if !a.is_empty() => return parse_hz(a).map_or(reply(ERR.into()), |hz| change(Op::Freq(pb::CatFreq { tx: true, hz }))),
+        ("FA" | "ZZFA", a) if !a.is_empty() => {
+            return parse_hz(a).map_or(reply(ERR.into()), |hz| change(Op::Freq(pb::CatFreq { tx: false, hz })));
+        }
+        ("FB" | "ZZFB", a) if !a.is_empty() => {
+            return parse_hz(a).map_or(reply(ERR.into()), |hz| change(Op::Freq(pb::CatFreq { tx: true, hz })));
+        }
         ("MD", a) if !a.is_empty() => {
-            return md_mode(a).map_or(reply(ERR.into()), |m| change(Op::Mode(pb::CatMode { tx: false, mode: m.into(), passband: 0 })));
+            return md_mode(a).map_or(reply(ERR.into()), |m| {
+                change(Op::Mode(pb::CatMode { tx: false, mode: m.into(), passband: 0 }))
+            });
         }
         ("ZZMD", a) if !a.is_empty() => {
-            return ZZ_MODES
-                .iter()
-                .find(|(d, _)| *d == a)
-                .map_or(reply(ERR.into()), |(_, m)| change(Op::Mode(pb::CatMode { tx: false, mode: (*m).into(), passband: 0 })));
+            return ZZ_MODES.iter().find(|(d, _)| *d == a).map_or(reply(ERR.into()), |(_, m)| {
+                change(Op::Mode(pb::CatMode { tx: false, mode: (*m).into(), passband: 0 }))
+            });
         }
         ("TX", "" | "0" | "1" | "2") => return change(Op::Ptt(true)),
         ("RX", "") => return change(Op::Ptt(false)),
@@ -133,7 +156,9 @@ pub fn handle(raw: &str, st: Option<&pb::CatState>) -> Option<Act> {
         ("ZZFA", "") => reply(format!("ZZFA{};", hz11(s.rx_hz))),
         ("ZZFB", "") => reply(format!("ZZFB{};", hz11(s.tx_hz))),
         ("MD", "") => reply(format!("MD{};", md_digit(&s.rx_mode))),
-        ("ZZMD", "") => reply(format!("ZZMD{};", ZZ_MODES.iter().find(|(_, m)| *m == s.rx_mode).map_or("01", |(d, _)| d))),
+        ("ZZMD", "") => {
+            reply(format!("ZZMD{};", ZZ_MODES.iter().find(|(_, m)| *m == s.rx_mode).map_or("01", |(d, _)| d)))
+        }
         ("IF", "") => reply(if_status(s)),
         ("FT", "") => reply(format!("FT{};", u8::from(s.split))),
         ("ZZSP", "") => reply(format!("ZZSP{};", u8::from(s.split))),

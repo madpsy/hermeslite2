@@ -73,13 +73,19 @@ pub fn station_ok(b: &Logbook, f: &Fields) -> Result<(), String> {
     let call = f.get("CALL").map(|c| c.trim()).unwrap_or("");
     let me = f.get("STATION_CALLSIGN").map(|c| c.trim()).filter(|c| !c.is_empty()).unwrap_or(b.station_call.trim());
     if !call.is_empty() && call.eq_ignore_ascii_case(me) {
-        return Err(format!("{} is this station's own callsign: a QSO is with another station", call.to_ascii_uppercase()));
+        return Err(format!(
+            "{} is this station's own callsign: a QSO is with another station",
+            call.to_ascii_uppercase()
+        ));
     }
     let mine = b.station_call.trim();
     match f.get("STATION_CALLSIGN").map(|c| c.trim()) {
-        Some(c) if !mine.is_empty() && !c.eq_ignore_ascii_case(mine) => {
-            Err(format!("made as {}, and {} is {mine}'s logbook: log it into a logbook of {} (or change the station's callsign)", c.to_ascii_uppercase(), b.name, c.to_ascii_uppercase()))
-        }
+        Some(c) if !mine.is_empty() && !c.eq_ignore_ascii_case(mine) => Err(format!(
+            "made as {}, and {} is {mine}'s logbook: log it into a logbook of {} (or change the station's callsign)",
+            c.to_ascii_uppercase(),
+            b.name,
+            c.to_ascii_uppercase()
+        )),
         _ => Ok(()),
     }
 }
@@ -108,7 +114,11 @@ pub fn clean(f: &Fields) -> Result<Fields, String> {
         if !name_ok(&k) {
             return Err(format!("{k:?} isn't an ADIF field name"));
         }
-        let v = if k == "NOTES" || k == "NOTES_INTL" || k == "COMMENT" { v.trim().replace("\r\n", "\n") } else { v.trim().to_string() };
+        let v = if k == "NOTES" || k == "NOTES_INTL" || k == "COMMENT" {
+            v.trim().replace("\r\n", "\n")
+        } else {
+            v.trim().to_string()
+        };
         let max = if k.starts_with("NOTES") { MAX_NOTES } else { MAX_VALUE };
         if v.len() > max {
             return Err(format!("{k} is too long"));
@@ -138,7 +148,9 @@ pub fn clean(f: &Fields) -> Result<Fields, String> {
 
 /// A locator as written: field letters in capitals, subsquare letters small ("IO75tv").
 fn grid_case(g: &str) -> String {
-    g.char_indices().map(|(i, c)| if (4..6).contains(&(i % 8)) { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() }).collect()
+    g.char_indices()
+        .map(|(i, c)| if (4..6).contains(&(i % 8)) { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() })
+        .collect()
 }
 
 fn book_in(b: &Logbook) -> Result<Logbook, String> {
@@ -162,7 +174,12 @@ fn book_in(b: &Logbook) -> Result<Logbook, String> {
     if serde_json::to_string(&out.settings).map_or(0, |s| s.len()) > 16_384 {
         return Err("its settings are too long".into());
     }
-    for (what, v) in [("callsign", &out.station_call), ("operator", &out.operator), ("locator", &out.my_grid), ("contest", &out.contest)] {
+    for (what, v) in [
+        ("callsign", &out.station_call),
+        ("operator", &out.operator),
+        ("locator", &out.my_grid),
+        ("contest", &out.contest),
+    ] {
         if v.len() > MAX_NAME {
             return Err(format!("the {what} is too long"));
         }
@@ -264,7 +281,12 @@ impl Db {
     pub fn qso_add_from(&self, book: i64, fields: &Fields, skip: &[String]) -> Result<QsoRow, String> {
         let b = self.logbook(book).ok_or("no such logbook")?;
         let mut f = clean(fields)?;
-        for (k, v) in [("STATION_CALLSIGN", &b.station_call), ("OPERATOR", &b.operator), ("MY_GRIDSQUARE", &b.my_grid), ("CONTEST_ID", &b.contest)] {
+        for (k, v) in [
+            ("STATION_CALLSIGN", &b.station_call),
+            ("OPERATOR", &b.operator),
+            ("MY_GRIDSQUARE", &b.my_grid),
+            ("CONTEST_ID", &b.contest),
+        ] {
             if !v.is_empty() && !f.contains_key(k) {
                 f.insert(k.into(), v.clone());
             }
@@ -292,7 +314,13 @@ impl Db {
     /// A QSO's fields replaced (all of them: what's left out goes), or it moved to another book. `expect`: its
     /// `updated_ms` as the page read it: if it has changed since (another page saved it), nothing is written
     /// (CONFLICT), so no one's edit is lost. Read and written under one lock.
-    pub fn qso_update(&self, id: i64, book: Option<i64>, fields: &Fields, expect: Option<i64>) -> Result<QsoRow, String> {
+    pub fn qso_update(
+        &self,
+        id: i64,
+        book: Option<i64>,
+        fields: &Fields,
+        expect: Option<i64>,
+    ) -> Result<QsoRow, String> {
         let mut f = clean(fields)?;
         let q = adif::qso(&f)?;
         // (into the logbook it's in, or moved to: its callsign)
@@ -306,7 +334,9 @@ impl Db {
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         let (old, sync) = t
-            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))
+            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| {
+                Ok((Self::row(r)?, r.get::<_, String>(5)?))
+            })
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or("no such QSO (deleted on another page?)")?;
@@ -337,7 +367,9 @@ impl Db {
     pub fn serial_clash(&self, book: i64, id: i64, stx: &str) -> Vec<String> {
         let c = self.c.lock();
         let r = (|| {
-            let mut s = c.prepare("SELECT call FROM qso_log WHERE book = ?1 AND id != ?2 AND json_extract(fields, '$.STX') = ?3")?;
+            let mut s = c.prepare(
+                "SELECT call FROM qso_log WHERE book = ?1 AND id != ?2 AND json_extract(fields, '$.STX') = ?3",
+            )?;
             s.query_map(params![book, id, stx], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
         })();
         Self::report("checking a serial", r).unwrap_or_default()
@@ -348,7 +380,9 @@ impl Db {
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         let (old, sync) = t
-            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))
+            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| {
+                Ok((Self::row(r)?, r.get::<_, String>(5)?))
+            })
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or("no such QSO")?;
@@ -373,19 +407,26 @@ impl Db {
     /// Rows with their sync column (after ROW_COLS), their uploads filled in.
     fn with_uploads(c: &rusqlite::Connection, rows: Vec<(QsoRow, String)>) -> Vec<QsoRow> {
         let ids: Vec<i64> = rows.iter().map(|(r, _)| r.id).collect();
-        let syncs: Vec<serde_json::Map<String, serde_json::Value>> = rows.iter().map(|(_, s)| serde_json::from_str(s).unwrap_or_default()).collect();
+        let syncs: Vec<serde_json::Map<String, serde_json::Value>> =
+            rows.iter().map(|(_, s)| serde_json::from_str(s).unwrap_or_default()).collect();
         let ups = Db::uploads_of(c, &ids, &syncs);
-        rows.into_iter().zip(ups).map(|((mut r, _), up)| {
-            r.up = up;
-            r
-        }).collect()
+        rows.into_iter()
+            .zip(ups)
+            .map(|((mut r, _), up)| {
+                r.up = up;
+                r
+            })
+            .collect()
     }
 
     pub fn qso(&self, id: i64) -> Option<QsoRow> {
         let c = self.c.lock();
         let r = Self::report(
             "reading a QSO",
-            c.query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?))).optional(),
+            c.query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| {
+                Ok((Self::row(r)?, r.get::<_, String>(5)?))
+            })
+            .optional(),
         )
         .flatten()?;
         Self::with_uploads(&c, vec![r]).pop()
@@ -404,8 +445,10 @@ impl Db {
                    AND (start_ms < ?3 OR (start_ms = ?3 AND id < ?4))
                  ORDER BY start_ms DESC, id DESC LIMIT ?5",
             )?;
-            s.query_map(params![book, like, bt, bid, limit.clamp(1, 5000) as i64], |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()
+            s.query_map(params![book, like, bt, bid, limit.clamp(1, 5000) as i64], |r| {
+                Ok((Self::row(r)?, r.get::<_, String>(5)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
         })();
         let rows = Self::report("reading QSOs", r).unwrap_or_default();
         Self::with_uploads(&c, rows)
@@ -418,7 +461,11 @@ impl Db {
             let mut s = c.prepare("SELECT fields FROM qso_log WHERE book = ?1 ORDER BY start_ms, id")?;
             s.query_map([book], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
         })();
-        Self::report("reading QSOs", r).unwrap_or_default().into_iter().map(|j| serde_json::from_str(&j).unwrap_or_default()).collect()
+        Self::report("reading QSOs", r)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|j| serde_json::from_str(&j).unwrap_or_default())
+            .collect()
     }
 
     /// Every QSO in every book, briefly (call, start, band, mode): the pages' index for looking calls up.
@@ -436,9 +483,18 @@ impl Db {
                     rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
                     _ => String::new(),
                 };
-                Ok(IndexRow { id: r.get(0)?, book: r.get(1)?, call: r.get(2)?, start_ms: r.get(3)?, band: r.get(4)?, mode: r.get(5)?, grid, confirmed: r.get(7)? })
+                Ok(IndexRow {
+                    id: r.get(0)?,
+                    book: r.get(1)?,
+                    call: r.get(2)?,
+                    start_ms: r.get(3)?,
+                    band: r.get(4)?,
+                    mode: r.get(5)?,
+                    grid,
+                    confirmed: r.get(7)?,
+                })
             })?
-                .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<rusqlite::Result<Vec<_>>>()
         })();
         Self::report("reading the QSO index", r).unwrap_or_default()
     }
@@ -452,9 +508,18 @@ impl Db {
         let t = c.transaction().map_err(|e| e.to_string())?;
         {
             let mut have = std::collections::HashSet::new();
-            let mut s = t.prepare("SELECT call, start_ms, band, mode FROM qso_log WHERE book = ?1").map_err(|e| e.to_string())?;
+            let mut s = t
+                .prepare("SELECT call, start_ms, band, mode FROM qso_log WHERE book = ?1")
+                .map_err(|e| e.to_string())?;
             let rows = s
-                .query_map([book], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? / 60_000, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+                .query_map([book], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)? / 60_000,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
                 .map_err(|e| e.to_string())?;
             for r in rows.flatten() {
                 have.insert(r);
@@ -482,8 +547,18 @@ impl Db {
                     out.duplicates += 1;
                     continue;
                 }
-                ins.execute(params![book, q.call, q.start_ms, q.end_ms, q.freq_hz, q.band, q.mode, serde_json::to_string(&f).unwrap_or_default(), now])
-                    .map_err(|e| e.to_string())?;
+                ins.execute(params![
+                    book,
+                    q.call,
+                    q.start_ms,
+                    q.end_ms,
+                    q.freq_hz,
+                    q.band,
+                    q.mode,
+                    serde_json::to_string(&f).unwrap_or_default(),
+                    now
+                ])
+                .map_err(|e| e.to_string())?;
                 out.added += 1;
             }
         }
@@ -518,7 +593,8 @@ mod tests {
         let b = d.logbook_create(&book("Main", "mm3ndh", "")).unwrap();
         let any = d.logbook_create(&book("Anyone", "", "")).unwrap();
         let q = |station: &str| {
-            let mut x = f(&[("CALL", "G4ABC"), ("QSO_DATE", "20261211"), ("TIME_ON", "1500"), ("BAND", "20m"), ("MODE", "CW")]);
+            let mut x =
+                f(&[("CALL", "G4ABC"), ("QSO_DATE", "20261211"), ("TIME_ON", "1500"), ("BAND", "20m"), ("MODE", "CW")]);
             if !station.is_empty() {
                 x.insert("STATION_CALLSIGN".into(), station.into());
             }
@@ -527,7 +603,11 @@ mod tests {
         let e = d.qso_add(b, &q("K1ABC")).unwrap_err();
         assert!(e.contains("K1ABC") && e.contains("MM3NDH"), "{e}");
         let ok = d.qso_add(b, &q("mm3ndh")).unwrap();
-        assert_eq!(d.qso_add(b, &q("")).unwrap().fields.get("STATION_CALLSIGN").map(String::as_str), Some("MM3NDH"), "none given: the logbook's");
+        assert_eq!(
+            d.qso_add(b, &q("")).unwrap().fields.get("STATION_CALLSIGN").map(String::as_str),
+            Some("MM3NDH"),
+            "none given: the logbook's"
+        );
         assert!(d.qso_add(any, &q("K1ABC")).is_ok(), "a logbook with no callsign takes any");
         // an edit to another call, or a move into another call's logbook: refused
         assert!(d.qso_update(ok.id, None, &q("GM9PSY"), None).is_err());
@@ -543,7 +623,16 @@ mod tests {
         other_me.insert("CALL".into(), "K1ABC".into());
         assert!(d.qso_add(any, &other_me).is_err());
         // an import: another call's records refused, said why
-        let r = d.qso_import(b, &[q("K1ABC"), { let mut x = q("MM3NDH"); x.insert("TIME_ON".into(), "1600".into()); x }]).unwrap();
+        let r = d
+            .qso_import(
+                b,
+                &[q("K1ABC"), {
+                    let mut x = q("MM3NDH");
+                    x.insert("TIME_ON".into(), "1600".into());
+                    x
+                }],
+            )
+            .unwrap();
         assert_eq!((r.added, r.invalid.len()), (1, 1));
         assert!(r.invalid[0].1.contains("K1ABC"));
     }
@@ -560,10 +649,18 @@ mod tests {
         assert_eq!((all[0].station_call.as_str(), all[0].contest.as_str()), ("GM9PSY", "CQ-WW-CW"));
         let mut settings = serde_json::Map::new();
         settings.insert("dupe".into(), "band-mode".into());
-        d.logbook_update(a, &Logbook { my_grid: "io75TV".into(), settings: settings.clone(), ..book("Home", "M9PSY", "") }).unwrap();
+        d.logbook_update(
+            a,
+            &Logbook { my_grid: "io75TV".into(), settings: settings.clone(), ..book("Home", "M9PSY", "") },
+        )
+        .unwrap();
         assert_eq!(d.logbook(a).unwrap().my_grid, "IO75tv");
         assert_eq!(d.logbook(a).unwrap().settings, settings);
-        d.qso_add(b, &f(&[("CALL", "DL1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0005"), ("MODE", "CW"), ("FREQ", "7.025")])).unwrap();
+        d.qso_add(
+            b,
+            &f(&[("CALL", "DL1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0005"), ("MODE", "CW"), ("FREQ", "7.025")]),
+        )
+        .unwrap();
         // not without its name typed
         assert!(d.logbook_delete(b, "yes").unwrap_err().contains("CQWW CW 2026"));
         assert_eq!(d.logbooks().len(), 2);
@@ -575,9 +672,28 @@ mod tests {
     #[test]
     fn a_qso_takes_its_books_station_and_keeps_every_field() {
         let d = db("qso");
-        let b = d.logbook_create(&Logbook { operator: "m9psy".into(), my_grid: "IO75".into(), ..book("Contest", "GM9PSY", "CQ-WW-CW") }).unwrap();
+        let b = d
+            .logbook_create(&Logbook {
+                operator: "m9psy".into(),
+                my_grid: "IO75".into(),
+                ..book("Contest", "GM9PSY", "CQ-WW-CW")
+            })
+            .unwrap();
         let r = d
-            .qso_add(b, &f(&[("call", "dl1abc"), ("QSO_DATE", "20261128"), ("TIME_ON", "000512"), ("MODE", "cw"), ("FREQ", "7.025300"), ("SRX_STRING", "14"), ("NOTES", " line\r\nline 2 "), ("APP_N1MM_POINTS", "3"), ("NAME", "")]))
+            .qso_add(
+                b,
+                &f(&[
+                    ("call", "dl1abc"),
+                    ("QSO_DATE", "20261128"),
+                    ("TIME_ON", "000512"),
+                    ("MODE", "cw"),
+                    ("FREQ", "7.025300"),
+                    ("SRX_STRING", "14"),
+                    ("NOTES", " line\r\nline 2 "),
+                    ("APP_N1MM_POINTS", "3"),
+                    ("NAME", ""),
+                ]),
+            )
             .unwrap();
         assert_eq!(r.fields.get("CALL").unwrap(), "DL1ABC");
         assert_eq!(r.fields.get("BAND").unwrap(), "40m");
@@ -588,11 +704,30 @@ mod tests {
         assert_eq!(r.fields.get("APP_N1MM_POINTS").unwrap(), "3");
         assert!(!r.fields.contains_key("NAME"), "empty fields dropped");
         // made as another callsign (a portable one is another too): not this logbook's
-        assert!(d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("STATION_CALLSIGN", "GM9PSY/P")])).is_err());
-        let r2 = d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("STATION_CALLSIGN", "gm9psy")])).unwrap();
+        assert!(
+            d.qso_add(
+                b,
+                &f(&[
+                    ("CALL", "K1ABC"),
+                    ("QSO_DATE", "20261128"),
+                    ("TIME_ON", "0010"),
+                    ("STATION_CALLSIGN", "GM9PSY/P")
+                ])
+            )
+            .is_err()
+        );
+        let r2 = d
+            .qso_add(
+                b,
+                &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("STATION_CALLSIGN", "gm9psy")]),
+            )
+            .unwrap();
         assert_eq!(r2.fields.get("STATION_CALLSIGN").unwrap(), "GM9PSY");
         assert!(d.qso_add(b, &f(&[("CALL", "K1ABC")])).is_err(), "no time");
-        assert!(d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("BAD NAME", "x")])).is_err());
+        assert!(
+            d.qso_add(b, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010"), ("BAD NAME", "x")]))
+                .is_err()
+        );
         assert!(d.qso_add(999, &f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261128"), ("TIME_ON", "0010")])).is_err());
 
         // edited: all its fields replaced, moved to another book
@@ -602,7 +737,10 @@ mod tests {
         g.insert("FREQ".into(), "14.025".into());
         g.remove("BAND");
         let u = d.qso_update(r.id, Some(other), &g, Some(r.updated_ms)).unwrap();
-        assert_eq!((u.book, u.fields.get("BAND").unwrap().as_str(), u.fields.get("NAME").unwrap().as_str()), (other, "20m", "Hans"));
+        assert_eq!(
+            (u.book, u.fields.get("BAND").unwrap().as_str(), u.fields.get("NAME").unwrap().as_str()),
+            (other, "20m", "Hans")
+        );
         assert_eq!(d.qso(r.id).unwrap(), u);
         // another page, which read it before that save: refused, the first save kept
         g.insert("NAME".into(), "Fritz".into());
@@ -615,7 +753,9 @@ mod tests {
         assert!(d.qso_update(r.id, Some(999), &g, None).unwrap_err().contains("no such logbook"));
         // a serial sent twice
         d.qso_add(other, &f(&[("CALL", "W1AW"), ("QSO_DATE", "20261128"), ("TIME_ON", "0020"), ("STX", "7")])).unwrap();
-        let x = d.qso_add(other, &f(&[("CALL", "W2AW"), ("QSO_DATE", "20261128"), ("TIME_ON", "0021"), ("STX", "7")])).unwrap();
+        let x = d
+            .qso_add(other, &f(&[("CALL", "W2AW"), ("QSO_DATE", "20261128"), ("TIME_ON", "0021"), ("STX", "7")]))
+            .unwrap();
         assert_eq!(d.serial_clash(other, x.id, "7"), ["W1AW"]);
         assert!(d.serial_clash(other, x.id, "8").is_empty());
         d.qso_delete(r2.id).unwrap();
@@ -633,7 +773,20 @@ mod tests {
                 3 => ("N", "R"),
                 _ => ("", ""),
             };
-            d.qso_add(b, &f(&[("CALL", call), ("QSO_DATE", "20261201"), ("TIME_ON", &format!("12{i:02}")), ("MODE", "SSB"), ("NAME", if i == 2 { "Bob_100%" } else { "" }), ("GRIDSQUARE", if i == 1 { "JO31" } else { "" }), ("QSL_RCVD", qsl), ("LOTW_QSL_RCVD", lotw)])).unwrap();
+            d.qso_add(
+                b,
+                &f(&[
+                    ("CALL", call),
+                    ("QSO_DATE", "20261201"),
+                    ("TIME_ON", &format!("12{i:02}")),
+                    ("MODE", "SSB"),
+                    ("NAME", if i == 2 { "Bob_100%" } else { "" }),
+                    ("GRIDSQUARE", if i == 1 { "JO31" } else { "" }),
+                    ("QSL_RCVD", qsl),
+                    ("LOTW_QSL_RCVD", lotw),
+                ]),
+            )
+            .unwrap();
         }
         let calls = |v: Vec<QsoRow>| v.into_iter().map(|r| r.fields["CALL"].clone()).collect::<Vec<_>>();
         assert_eq!(calls(d.qsos(b, "", 10, None)), ["G4XYZ", "K1XYZ", "DL1ABC", "G4ABC"]);
@@ -647,8 +800,16 @@ mod tests {
         let idx = d.qso_index();
         assert_eq!(idx.len(), 4);
         assert_eq!((idx[0].call.as_str(), idx[0].mode.as_str(), idx[0].band.as_str()), ("G4ABC", "SSB", ""));
-        assert_eq!(idx.iter().map(|r| r.grid.as_str()).collect::<Vec<_>>(), ["", "JO31", "", ""], "their locator as logged");
-        assert_eq!(idx.iter().map(|r| r.confirmed).collect::<Vec<_>>(), [false, true, true, false], "a QSL or LoTW received (Y or V, either case)");
+        assert_eq!(
+            idx.iter().map(|r| r.grid.as_str()).collect::<Vec<_>>(),
+            ["", "JO31", "", ""],
+            "their locator as logged"
+        );
+        assert_eq!(
+            idx.iter().map(|r| r.confirmed).collect::<Vec<_>>(),
+            [false, true, true, false],
+            "a QSL or LoTW received (Y or V, either case)"
+        );
     }
 
     #[test]

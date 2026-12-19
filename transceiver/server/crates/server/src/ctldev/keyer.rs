@@ -148,11 +148,7 @@ impl Keyer {
         let dah = self.held[1] || self.mem[1];
         self.mem = [false; 2];
         let next = match (dit, dah) {
-            (true, true) => Some(if self.last == Some(Paddle::Dit) {
-                Paddle::Dah
-            } else {
-                Paddle::Dit
-            }),
+            (true, true) => Some(if self.last == Some(Paddle::Dit) { Paddle::Dah } else { Paddle::Dit }),
             (true, false) => Some(Paddle::Dit),
             (false, true) => Some(Paddle::Dah),
             _ => None,
@@ -182,10 +178,7 @@ mod tests {
     use super::*;
 
     fn keyer(mode: Mode) -> Keyer {
-        Keyer {
-            mode,
-            ..Keyer::default()
-        }
+        Keyer { mode, ..Keyer::default() }
     }
 
     #[test]
@@ -246,10 +239,7 @@ mod tests {
         k.paddle(Paddle::Dah, true, 1.0, &mut e);
         k.poll(120.0, &mut e);
         k.poll(360.0, &mut e);
-        assert_eq!(
-            e.iter().filter(|x| x.0).map(|x| x.1).collect::<Vec<_>>(),
-            vec![0.0, 120.0, 360.0]
-        );
+        assert_eq!(e.iter().filter(|x| x.0).map(|x| x.1).collect::<Vec<_>>(), vec![0.0, 120.0, 360.0]);
         assert_eq!(e[3].1 - e[2].1, 180.0, "the second a dah");
     }
 

@@ -37,9 +37,7 @@ fn key(prog: &str) -> String {
 }
 
 pub fn info(db: &Db, prog: &str) -> Info {
-    db.setting(&key(prog))
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default()
+    db.setting(&key(prog)).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
 }
 
 fn put_info(db: &Db, prog: &str, i: &Info) {
@@ -95,44 +93,28 @@ pub fn locator(lat: f64, lon: f64) -> String {
     let a = |n: f64| (b'A' + n as u8) as char;
     let s = |n: f64| (b'a' + n as u8) as char;
     let d = |n: f64| (b'0' + n as u8) as char;
-    [
-        a(x / 20.0),
-        a(y / 10.0),
-        d((x % 20.0) / 2.0),
-        d(y % 10.0),
-        s((x % 2.0) * 12.0),
-        s((y % 1.0) * 24.0),
-    ]
-    .iter()
-    .collect()
+    [a(x / 20.0), a(y / 10.0), d((x % 20.0) / 2.0), d(y % 10.0), s((x % 2.0) * 12.0), s((y % 1.0) * 24.0)]
+        .iter()
+        .collect()
 }
 
 /// "DD/MM/YYYY" as "YYYYMMDD" (comparable).
 fn dmy(s: &str) -> String {
     let p: Vec<&str> = s.trim().split('/').collect();
-    if p.len() == 3 {
-        format!("{}{}{}", p[2], p[1], p[0])
-    } else {
-        String::new()
-    }
+    if p.len() == 3 { format!("{}{}{}", p[2], p[1], p[0]) } else { String::new() }
 }
 
 /// A list's references, by programme, as its site publishes it (`today` YYYYMMDD: whether a summit is retired).
 pub fn parse(prog: &str, text: &str, today: &str) -> Vec<Ref> {
     let rows = csv(text);
     let head = rows.iter().position(|r| {
-        r.first()
-            .is_some_and(|f| matches!(f.trim().to_ascii_lowercase().as_str(), "reference" | "summitcode"))
+        r.first().is_some_and(|f| matches!(f.trim().to_ascii_lowercase().as_str(), "reference" | "summitcode"))
     });
     let Some(h) = head else { return Vec::new() };
     let names: Vec<String> = rows[h].iter().map(|f| f.trim().to_ascii_lowercase()).collect();
     let col = |n: &str| names.iter().position(|x| x == n);
-    let get = |r: &Vec<String>, n: &str| {
-        col(n)
-            .and_then(|i| r.get(i))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default()
-    };
+    let get =
+        |r: &Vec<String>, n: &str| col(n).and_then(|i| r.get(i)).map(|s| s.trim().to_string()).unwrap_or_default();
     let num = |r: &Vec<String>, n: &str| get(r, n).parse::<f64>().ok();
     let mut out = Vec::new();
     for r in &rows[h + 1..] {
@@ -228,11 +210,7 @@ pub fn fetch(db: &Db, prog: &str) -> Result<Info, String> {
             return Err(format!("it lists {} references: not the list", refs.len()));
         }
         db.refdir_replace(prog, &refs)?;
-        Ok(Info {
-            count: refs.len(),
-            at_ms: now,
-            error: String::new(),
-        })
+        Ok(Info { count: refs.len(), at_ms: now, error: String::new() })
     });
     match &r {
         Ok(i) => put_info(db, prog, i),
@@ -287,11 +265,7 @@ pub mod api {
 
     fn prog_ok(p: &str) -> Result<&'static str, Response> {
         PROGS.into_iter().find(|x| *x == p).ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "no such list" })),
-            )
-                .into_response()
+            (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "no such list" }))).into_response()
         })
     }
 
@@ -309,11 +283,8 @@ pub mod api {
             .map(|p| {
                 (
                     p.to_string(),
-                    serde_json::to_value(Info {
-                        count: app.log.db.refdir_count(p) as usize,
-                        ..info(&app.log.db, p)
-                    })
-                    .unwrap_or_default(),
+                    serde_json::to_value(Info { count: app.log.db.refdir_count(p) as usize, ..info(&app.log.db, p) })
+                        .unwrap_or_default(),
                 )
             })
             .collect();
@@ -336,12 +307,8 @@ pub mod api {
         };
         let query = q.get("q").cloned().unwrap_or_default();
         let db = app.log.db.clone();
-        Json(
-            tokio::task::spawn_blocking(move || db.refdir_search(prog, &query, 100))
-                .await
-                .unwrap_or_default(),
-        )
-        .into_response()
+        Json(tokio::task::spawn_blocking(move || db.refdir_search(prog, &query, 100)).await.unwrap_or_default())
+            .into_response()
     }
 
     pub async fn one(
@@ -360,16 +327,10 @@ pub mod api {
         match app.log.db.refdir_get(prog, &reference) {
             Some(x) => Json(x).into_response(),
             // (no list yet, as after a restore: not known, rather than not in it)
-            None if app.log.db.refdir_count(prog) == 0 => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({ "error": "no list yet" })),
-            )
-                .into_response(),
-            None => (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "not in the list" })),
-            )
-                .into_response(),
+            None if app.log.db.refdir_count(prog) == 0 => {
+                (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": "no list yet" }))).into_response()
+            }
+            None => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "not in the list" }))).into_response(),
         }
     }
 
@@ -383,10 +344,7 @@ pub mod api {
         }
         let db = app.log.db.clone();
         let r = tokio::task::spawn_blocking(move || {
-            PROGS
-                .iter()
-                .map(|p| (p.to_string(), super::fetch(&db, p).map_err(|e| e.to_string())))
-                .collect::<Vec<_>>()
+            PROGS.iter().map(|p| (p.to_string(), super::fetch(&db, p).map_err(|e| e.to_string()))).collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();
@@ -413,14 +371,7 @@ mod tests {
     #[test]
     fn csv_as_written() {
         let t = "a,\"b, c\",\"say \"\"hi\"\"\"\r\n\"multi\nline\",x\n\nlast,y";
-        assert_eq!(
-            csv(t),
-            [
-                vec!["a", "b, c", "say \"hi\""],
-                vec!["multi\nline", "x"],
-                vec!["last", "y"]
-            ]
-        );
+        assert_eq!(csv(t), [vec!["a", "b, c", "say \"hi\""], vec!["multi\nline", "x"], vec!["last", "y"]]);
     }
 
     #[test]

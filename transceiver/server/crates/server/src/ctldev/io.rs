@@ -22,23 +22,14 @@ const SCAN: Duration = Duration::from_secs(3);
 
 /// The HID devices looked for: kind, vendor, product, usage page (0: any), name, as ids are made ("ecoder:<serial>").
 const HID: [(Kind, u16, u16, u16, &str, &str); 3] = [
-    (
-        Kind::Ecoder,
-        ecoder::VENDOR,
-        ecoder::PRODUCT,
-        ecoder::USAGE_PAGE,
-        "E-Coder panel",
-        "ecoder",
-    ),
+    (Kind::Ecoder, ecoder::VENDOR, ecoder::PRODUCT, ecoder::USAGE_PAGE, "E-Coder panel", "ecoder"),
     (Kind::Rc28, rc28::VENDOR, rc28::PRODUCT, 0, "Icom RC-28", "rc28"),
     (Kind::Tm2, tm2::VENDOR, tm2::PRODUCT, 0, "ELAD TM-2", "tm2"),
 ];
 
 /// Look for controllers until the server stops.
 pub fn start(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
-    let r = std::thread::Builder::new()
-        .name("controllers".into())
-        .spawn(move || scan(hub, stopping));
+    let r = std::thread::Builder::new().name("controllers".into()).spawn(move || scan(hub, stopping));
     if let Err(e) = r {
         tracing::warn!("controllers: can't look for them: {e}");
     }
@@ -55,9 +46,8 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
         errors.clear();
         match hid.as_mut() {
             Ok(api) => {
-                if let Err(e) = api
-                    .reset_devices()
-                    .and_then(|_| HID.iter().try_for_each(|&(_, v, p, ..)| api.add_devices(v, p)))
+                if let Err(e) =
+                    api.reset_devices().and_then(|_| HID.iter().try_for_each(|&(_, v, p, ..)| api.add_devices(v, p)))
                 {
                     errors.push(format!("HID: {e}"));
                 } else {
@@ -80,7 +70,12 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
                         }
                     }
                     let now: HashSet<&String> = found.iter().map(|f| &f.0).collect();
-                    for id in present.iter().filter(|id| !now.contains(id) && !open.lock().contains(*id)).cloned().collect::<Vec<_>>() {
+                    for id in present
+                        .iter()
+                        .filter(|id| !now.contains(id) && !open.lock().contains(*id))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                    {
                         present.remove(&id);
                         hub.removed(&id);
                     }
@@ -95,13 +90,11 @@ fn scan(hub: Arc<CtlDevs>, stopping: watch::Receiver<bool>) {
                             Ok(dev) => {
                                 open.lock().insert(id.clone());
                                 let (hub, open, alive) = (hub.clone(), open.clone(), alive.clone());
-                                let _ = std::thread::Builder::new()
-                                    .name(pre_thread(kind).into())
-                                    .spawn(move || {
-                                        read(&hub, &id, kind, name, dev, &alive);
-                                        hub.opened(&id, None);
-                                        open.lock().remove(&id);
-                                    });
+                                let _ = std::thread::Builder::new().name(pre_thread(kind).into()).spawn(move || {
+                                    read(&hub, &id, kind, name, dev, &alive);
+                                    hub.opened(&id, None);
+                                    open.lock().remove(&id);
+                                });
                             }
                             Err(e) => errors.push(format!(
                                 "{name} at {}: {e} (on Linux: the udev rule, install-linux.sh adds it)",
@@ -198,10 +191,7 @@ fn scan_midi(hub: &Arc<CtlDevs>, open: &mut HashMap<String, midir::MidiInputConn
         .ports()
         .into_iter()
         .filter_map(|p| {
-            m.port_name(&p)
-                .ok()
-                .filter(|n| midi::wanted(n))
-                .map(|n| (format!("midi:{}", midi::name(&n)), p))
+            m.port_name(&p).ok().filter(|n| midi::wanted(n)).map(|n| (format!("midi:{}", midi::name(&n)), p))
         })
         .collect();
     let now: HashSet<&String> = ports.iter().map(|(id, _)| id).collect();
@@ -241,18 +231,12 @@ fn scan_midi(hub: &Arc<CtlDevs>, open: &mut HashMap<String, midir::MidiInputConn
 /// The output port of a MIDI input's name, opened, its messages through a thread of its own (None: it has none).
 fn midi_output(id: &str) -> Option<std::sync::mpsc::Sender<Vec<u8>>> {
     let m = midir::MidiOutput::new("hl2trx").ok()?;
-    let port = m.ports().into_iter().find(|p| {
-        m.port_name(p)
-            .is_ok_and(|n| midi::wanted(&n) && format!("midi:{}", midi::name(&n)) == id)
-    })?;
-    let c = m
-        .connect(&port, "hl2trx-out")
-        .map_err(|e| tracing::info!("MIDI out {id}: {e}"))
-        .ok()?;
+    let port = m
+        .ports()
+        .into_iter()
+        .find(|p| m.port_name(p).is_ok_and(|n| midi::wanted(&n) && format!("midi:{}", midi::name(&n)) == id))?;
+    let c = m.connect(&port, "hl2trx-out").map_err(|e| tracing::info!("MIDI out {id}: {e}")).ok()?;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("midi-out".into())
-        .spawn(move || midi_out(c, rx))
-        .ok()?;
+    std::thread::Builder::new().name("midi-out".into()).spawn(move || midi_out(c, rx)).ok()?;
     Some(tx)
 }

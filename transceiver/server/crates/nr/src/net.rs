@@ -140,7 +140,13 @@ fn dot2x4_plain<const F: bool>(w0: &[f32], w1: &[f32], x: [&[f32]; 4]) -> [[f32;
     let cols = w0.len();
     let z = [0.0f32; L];
     let (mut s00, mut s01, mut s02, mut s03, mut s10, mut s11, mut s12, mut s13) = (z, z, z, z, z, z, z, z);
-    let it = w0.chunks_exact(L).zip(w1.chunks_exact(L)).zip(x[0].chunks_exact(L)).zip(x[1].chunks_exact(L)).zip(x[2].chunks_exact(L)).zip(x[3].chunks_exact(L));
+    let it = w0
+        .chunks_exact(L)
+        .zip(w1.chunks_exact(L))
+        .zip(x[0].chunks_exact(L))
+        .zip(x[1].chunks_exact(L))
+        .zip(x[2].chunks_exact(L))
+        .zip(x[3].chunks_exact(L));
     for (((((a, b), x0), x1), x2), x3) in it {
         for l in 0..L {
             s00[l] = madd::<F>(a[l], x0[l], s00[l]);
@@ -211,8 +217,10 @@ mod neon {
             let (p0, p1, p2, p3) = (x[0].as_ptr(), x[1].as_ptr(), x[2].as_ptr(), x[3].as_ptr());
             let z = vdupq_n_f32(0.0);
             // sRQ_lo / sRQ_hi: row R's sum with vector Q, lanes 0-3 and 4-7
-            let (mut s00l, mut s00h, mut s01l, mut s01h, mut s02l, mut s02h, mut s03l, mut s03h) = (z, z, z, z, z, z, z, z);
-            let (mut s10l, mut s10h, mut s11l, mut s11h, mut s12l, mut s12h, mut s13l, mut s13h) = (z, z, z, z, z, z, z, z);
+            let (mut s00l, mut s00h, mut s01l, mut s01h, mut s02l, mut s02h, mut s03l, mut s03h) =
+                (z, z, z, z, z, z, z, z);
+            let (mut s10l, mut s10h, mut s11l, mut s11h, mut s12l, mut s12h, mut s13l, mut s13h) =
+                (z, z, z, z, z, z, z, z);
             let mut i = 0;
             while i < full {
                 let (al, ah) = (vld1q_f32(pa.add(i)), vld1q_f32(pa.add(i + 4)));
@@ -268,7 +276,9 @@ fn prefetch(s: &[f32]) {
     #[cfg(target_arch = "aarch64")]
     for c in s.chunks(16) {
         // SAFETY: a prefetch hint for an address inside `s`; it reads nothing and can't fault.
-        unsafe { std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) c.as_ptr(), options(nostack, preserves_flags, readonly)) };
+        unsafe {
+            std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) c.as_ptr(), options(nostack, preserves_flags, readonly))
+        };
     }
     #[cfg(not(target_arch = "aarch64"))]
     let _ = s;
@@ -277,7 +287,16 @@ fn prefetch(s: &[f32]) {
 /// out[k·os + r] = W[r]·x[k·xs ..][..cols] + b[r], for every row r of W ([rows × cols], rows = b.len()) and every band k.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn matmul<const F: bool>(w: &[f32], b: &[f32], cols: usize, x: &[f32], xs: usize, bands: usize, out: &mut [f32], os: usize) {
+fn matmul<const F: bool>(
+    w: &[f32],
+    b: &[f32],
+    cols: usize,
+    x: &[f32],
+    xs: usize,
+    bands: usize,
+    out: &mut [f32],
+    os: usize,
+) {
     let rows = b.len();
     let xk = |k: usize| &x[k * xs..k * xs + cols];
     let mut r = 0;
@@ -450,7 +469,9 @@ impl Net {
             }
         }
         for j in 0..n {
-            let v = self.ere[0] + 2.0 * self.frame[j] + (self.ere[last] * m.cos[last * n + j] - self.eim[last] * m.sin[last * n + j]);
+            let v = self.ere[0]
+                + 2.0 * self.frame[j]
+                + (self.ere[last] * m.cos[last * n + j] - self.eim[last] * m.sin[last * n + j]);
             self.frame[j] = v / n as f32 * m.window[j];
         }
         for j in 0..n {
@@ -512,7 +533,11 @@ impl Net {
             }
             matmul::<F>(&l.w_cat, &l.b, 2 * h, &self.cat, 2 * h, bands, &mut self.gates, g4);
             for b in 0..bands {
-                lstm_cell::<F>(&self.gates[b * g4..(b + 1) * g4], &mut th[b * h..(b + 1) * h], &mut tc[b * h..(b + 1) * h]);
+                lstm_cell::<F>(
+                    &self.gates[b * g4..(b + 1) * g4],
+                    &mut th[b * h..(b + 1) * h],
+                    &mut tc[b * h..(b + 1) * h],
+                );
             }
             linear_all::<F>(&blk.time_proj, th, &mut self.proj, bands);
             for (e, p) in self.enc.iter_mut().zip(&self.proj[..bands * h]) {
@@ -554,7 +579,22 @@ impl Net {
                 let (tc_a, tc_b) = self.tc[k].split_at_mut(s * h);
                 pair.join(
                     || time_half::<F>(m, blk, prev, s, enc_a, norm_a, cat_a, gates_a, out_a, proj_a, th_a, tc_a),
-                    || time_half::<F>(m, blk, prev, bands - s, enc_b, norm_b, cat_b, gates_b, out_b, proj_b, th_b, tc_b),
+                    || {
+                        time_half::<F>(
+                            m,
+                            blk,
+                            prev,
+                            bands - s,
+                            enc_b,
+                            norm_b,
+                            cat_b,
+                            gates_b,
+                            out_b,
+                            proj_b,
+                            th_b,
+                            tc_b,
+                        )
+                    },
                 );
             }
             {
@@ -621,7 +661,16 @@ impl Net {
 /// directions' pre-activations ([2 × bands × 4·hb]).
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn band_lstm<const F: bool>(fwd: &Lstm, rev: &Lstm, x: &[f32], gates: &mut [f32], out: &mut [f32], bands: usize, h: usize, hb: usize) {
+fn band_lstm<const F: bool>(
+    fwd: &Lstm,
+    rev: &Lstm,
+    x: &[f32],
+    gates: &mut [f32],
+    out: &mut [f32],
+    bands: usize,
+    h: usize,
+    hb: usize,
+) {
     let g4 = 4 * hb;
     debug_assert!(fwd.input == h && rev.input == h);
     let (gf, gr) = gates.split_at_mut(bands * g4);
@@ -702,7 +751,16 @@ fn project_add<const F: bool>(l: &Linear, x: &[f32], proj: &mut [f32], enc: &mut
 /// One direction of the band LSTM (as `band_lstm` steps it), its states into `out` [bands × hb].
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn band_dir<const F: bool>(l: &Lstm, x: &[f32], gates: &mut [f32], out: &mut [f32], bands: usize, h: usize, hb: usize, reverse: bool) {
+fn band_dir<const F: bool>(
+    l: &Lstm,
+    x: &[f32],
+    gates: &mut [f32],
+    out: &mut [f32],
+    bands: usize,
+    h: usize,
+    hb: usize,
+    reverse: bool,
+) {
     let g4 = 4 * hb;
     matmul::<F>(&l.w_ih, &l.b, h, x, h, bands, gates, g4);
     let (mut hs, mut cs, mut g) = ([0.0f32; 48], [0.0f32; 48], [0.0f32; 4 * 48]);
@@ -744,7 +802,11 @@ mod tests {
                 let (got, want) = (dot2x4::<FMA>(&a, &w1, xs), dot2x4_plain::<FMA>(&a, &w1, xs));
                 for r in 0..2 {
                     for q in 0..4 {
-                        assert_eq!(got[r][q].to_bits(), want[r][q].to_bits(), "dot2x4, length {n}, row {r}, vector {q}");
+                        assert_eq!(
+                            got[r][q].to_bits(),
+                            want[r][q].to_bits(),
+                            "dot2x4, length {n}, row {r}, vector {q}"
+                        );
                     }
                 }
             }
@@ -761,7 +823,11 @@ mod tests {
             let mut seed = 3u32;
             let (mut a, mut b) = (vec![0.0f32; m.hop], vec![0.0f32; m.hop]);
             for hop in 0..60 {
-                let x: Vec<f32> = noise(&mut seed, m.hop).iter().enumerate().map(|(i, v)| 0.05 * v + 0.3 * ((hop * m.hop + i) as f32 * 0.37).sin()).collect();
+                let x: Vec<f32> = noise(&mut seed, m.hop)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| 0.05 * v + 0.3 * ((hop * m.hop + i) as f32 * 0.37).sin())
+                    .collect();
                 one.process(m, true, &x, &mut a);
                 two.process(m, true, &x, &mut b);
                 assert!(a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()), "hop {hop}");

@@ -235,7 +235,21 @@ struct Uart {
 
 impl Uart {
     fn new(pol: f32) -> Uart {
-        Uart { pol, locked: false, chain: 0, last_start: f64::NEG_INFINITY, held: vec![], scan: 0.0, bad_run: 0, last_good: 0.0, due: None, figs: false, score: 0.0, good: 0, bad: 0 }
+        Uart {
+            pol,
+            locked: false,
+            chain: 0,
+            last_start: f64::NEG_INFINITY,
+            held: vec![],
+            scan: 0.0,
+            bad_run: 0,
+            last_good: 0.0,
+            due: None,
+            figs: false,
+            score: 0.0,
+            good: 0,
+            bad: 0,
+        }
     }
 }
 
@@ -553,7 +567,8 @@ impl Rx {
         } else {
             self.unlocked_s += 1.0;
             // Unlocked a while: the two tones near where it's set, by the spectrum (the AFC's wide search).
-            if self.s.afc && self.unlocked_s >= 2.0
+            if self.s.afc
+                && self.unlocked_s >= 2.0
                 && let Some(hi) = self.find(self.s.hi_hz, self.s.shift / 2.0)
                 && (hi - self.hi_now()).abs() > 4.0
             {
@@ -733,7 +748,14 @@ impl Rx {
                 && i == self.active
             {
                 let code = (1..6).fold(0u8, |c, k| c | (((b[k] > 0.0) as u8) << (k - 1)));
-                t.push(format!("{:8.3}s {} ok={} due={} code={code:2} bits={:?} before={before:.2} pres={pres:.2}", p / self.front_rate, if locked { "L" } else { "h" }, ok as u8, due == Some(p0), b.map(|x| (x * 100.0).round() / 100.0)));
+                t.push(format!(
+                    "{:8.3}s {} ok={} due={} code={code:2} bits={:?} before={before:.2} pres={pres:.2}",
+                    p / self.front_rate,
+                    if locked { "L" } else { "h" },
+                    ok as u8,
+                    due == Some(p0),
+                    b.map(|x| (x * 100.0).round() / 100.0)
+                ));
             }
             let u = &mut self.uarts[i];
             if !ok {
@@ -889,14 +911,21 @@ impl Rx {
         let bin = self.rate / FFT_N as f64;
         let hi = self.hi_now();
         let edge = self.s.baud * 1.5;
-        let (a, b) = (((hi - self.s.shift - edge) / bin).floor().max(1.0) as usize, (((hi + edge) / bin).ceil() as usize).min(n / 2));
+        let (a, b) = (
+            ((hi - self.s.shift - edge) / bin).floor().max(1.0) as usize,
+            (((hi + edge) / bin).ceil() as usize).min(n / 2),
+        );
         let pw = |k: usize| re[k] * re[k] + im[k] * im[k];
         // (one spectrum's bins: exponential, the median ln 2 of the mean)
         let nb = (self.flanks(a, b, pw) / std::f64::consts::LN_2).max(1e-30);
         let excess: f64 = (a..=b).map(|k| pw(k) - nb).sum::<f64>() / (nb * (b - a + 1) as f64);
         let present = self.psd_frames >= 3 && excess >= PRESENT;
         if let Some(t) = self.trace.as_mut() {
-            t.push(format!("{:8.3}s SPEC excess={excess:.2} present={present} queued={}", self.n as f64 / self.front_rate, self.queue.len()));
+            t.push(format!(
+                "{:8.3}s SPEC excess={excess:.2} present={present} queued={}",
+                self.n as f64 / self.front_rate,
+                self.queue.len()
+            ));
         }
         let end = self.n as f64;
         self.wins.push_back((end - FFT_N as f64 * self.front_rate / self.rate, end, present));
@@ -937,7 +966,9 @@ impl Rx {
                         None => break,
                         Some(w) => drop = !w.2,
                     },
-                    Edge::Start => drop = self.wins.iter().any(|w| !w.2 && w.1 >= t - 7.0 * l - 0.2 * self.front_rate && w.1 <= t),
+                    Edge::Start => {
+                        drop = self.wins.iter().any(|w| !w.2 && w.1 >= t - 7.0 * l - 0.2 * self.front_rate && w.1 <= t)
+                    }
                     Edge::No => {}
                 }
             }
@@ -1040,7 +1071,10 @@ impl Rx {
         let bin = self.rate / FFT_N as f64;
         let hi = self.hi_now();
         let edge = self.s.baud * 1.5;
-        let (a, b) = (((hi - self.s.shift - edge) / bin).floor().max(1.0) as usize, (((hi + edge) / bin).ceil() as usize).min(self.psd.len() - 1));
+        let (a, b) = (
+            ((hi - self.s.shift - edge) / bin).floor().max(1.0) as usize,
+            (((hi + edge) / bin).ceil() as usize).min(self.psd.len() - 1),
+        );
         let n = (self.flanks(a, b, |k| self.psd[k]) / MEDIAN_BIAS).max(1e-30);
         let sig: f64 = self.psd[a..=b].iter().map(|p| p - n).sum();
         let db = 10.0 * (sig.max(1e-30) / (n * 3000.0 / bin)).log10();

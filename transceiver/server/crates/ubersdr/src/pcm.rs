@@ -60,9 +60,7 @@ fn decode_packet(p: &[u8], last: Option<(u32, u8)>) -> Result<Packet, Error> {
                 1 => FULL_V1,
                 2 | 3 => FULL_V2,
                 v => {
-                    return Err(Error::Protocol(format!(
-                        "audio protocol version {v} is not one this reads"
-                    )));
+                    return Err(Error::Protocol(format!("audio protocol version {v} is not one this reads")));
                 }
             };
             if p.len() < size {
@@ -71,11 +69,7 @@ fn decode_packet(p: &[u8], last: Option<(u32, u8)>) -> Result<Packet, Error> {
             // [3] is the format (2, pcm-zstd); [12..20] the same time in milliseconds, kept for old clients
             let rate = u32_le(&p[20..]);
             let channels = p[24];
-            let (power, noise) = if size == FULL_V2 {
-                (reading(&p[25..]), reading(&p[29..]))
-            } else {
-                (None, None)
-            };
+            let (power, noise) = if size == FULL_V2 { (reading(&p[25..]), reading(&p[29..])) } else { (None, None) };
             (u64_le(&p[4..]), rate, channels, power, noise, &p[size..])
         }
         MAGIC_MINIMAL => {
@@ -92,25 +86,10 @@ fn decode_packet(p: &[u8], last: Option<(u32, u8)>) -> Result<Packet, Error> {
         return Err(Error::Protocol(format!("audio format {rate} Hz, {channels} channels")));
     }
     if data.len() % (2 * channels as usize) != 0 {
-        return Err(Error::Protocol(format!(
-            "{} bytes of audio is not whole {channels}-channel samples",
-            data.len()
-        )));
+        return Err(Error::Protocol(format!("{} bytes of audio is not whole {channels}-channel samples", data.len())));
     }
-    let samples = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| i16::from_be_bytes(*b) as f32 / 32768.0)
-        .collect();
-    Ok(Packet {
-        utc_ns,
-        rate,
-        channels,
-        samples,
-        power_dbfs: power,
-        noise_dbfs: noise,
-    })
+    let samples = data.as_chunks::<2>().0.iter().map(|b| i16::from_be_bytes(*b) as f32 / 32768.0).collect();
+    Ok(Packet { utc_ns, rate, channels, samples, power_dbfs: power, noise_dbfs: noise })
 }
 
 fn u32_le(b: &[u8]) -> u32 {
@@ -147,14 +126,7 @@ mod tests {
         let p = decode_pcm_zstd(&data("v1_full_mono12k.zst"), None).unwrap();
         assert_eq!(
             p,
-            Packet {
-                utc_ns: T0,
-                rate: 12000,
-                channels: 1,
-                samples: f(&MONO),
-                power_dbfs: None,
-                noise_dbfs: None
-            }
+            Packet { utc_ns: T0, rate: 12000, channels: 1, samples: f(&MONO), power_dbfs: None, noise_dbfs: None }
         );
         assert_eq!(p.samples[3], 32767.0 / 32768.0);
         assert_eq!(p.samples[4], -1.0);
@@ -225,31 +197,20 @@ mod tests {
         );
         assert!(matches!(decode_pcm_zstd(&frame, None), Err(Error::Protocol(_))));
         // 4 samples are not whole 3-channel frames
-        assert!(matches!(
-            decode_pcm_zstd(&frame, Some((48000, 3))),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(decode_pcm_zstd(&frame, Some((48000, 3))), Err(Error::Protocol(_))));
     }
 
     #[test]
     fn compressed_blocks() {
         let p = decode_pcm_zstd(&data("v3_full_long12k.zst"), None).unwrap();
-        let want: Vec<i16> = (0..960)
-            .map(|i: i32| ((i % 48) * 40 - 960 + (i / 96) * 3) as i16)
-            .collect();
+        let want: Vec<i16> = (0..960).map(|i: i32| ((i % 48) * 40 - 960 + (i / 96) * 3) as i16).collect();
         assert_eq!(p.samples, f(&want));
-        assert_eq!(
-            (p.rate, p.channels, p.power_dbfs, p.noise_dbfs),
-            (12000, 1, Some(-20.0), Some(-80.0))
-        );
+        assert_eq!((p.rate, p.channels, p.power_dbfs, p.noise_dbfs), (12000, 1, Some(-20.0), Some(-80.0)));
     }
 
     #[test]
     fn bad_frames() {
-        assert!(matches!(
-            decode_pcm_zstd(b"not zstd at all", None),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(decode_pcm_zstd(b"not zstd at all", None), Err(Error::Protocol(_))));
         let mut cut = data("v3_full_long12k.zst");
         cut.truncate(cut.len() / 2);
         assert!(decode_pcm_zstd(&cut, None).is_err());
@@ -274,34 +235,13 @@ mod tests {
         let ok = decode_packet(&full(3, 24000, 1, &[0x80, 0x00, 0x7f, 0xff]), None).unwrap();
         assert_eq!(ok.samples, [-1.0, 32767.0 / 32768.0]);
         assert_eq!((ok.power_dbfs, ok.noise_dbfs), (Some(-3.0), Some(-9.0)));
-        assert!(matches!(
-            decode_packet(&full(4, 24000, 1, &[]), None),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            decode_packet(&full(3, 0, 1, &[]), None),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            decode_packet(&full(3, 12000, 0, &[]), None),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            decode_packet(&full(3, 12000, 1, &[1]), None),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            decode_packet(&full(2, 12000, 1, &[])[..30], None),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            decode_packet(&[0x4d, 0x50, 1, 0, 0], Some((12000, 1))),
-            Err(Error::Protocol(_))
-        ));
-        assert!(matches!(
-            decode_packet(&[0x00, 0x00, 1, 0, 0], None),
-            Err(Error::Protocol(_))
-        ));
+        assert!(matches!(decode_packet(&full(4, 24000, 1, &[]), None), Err(Error::Protocol(_))));
+        assert!(matches!(decode_packet(&full(3, 0, 1, &[]), None), Err(Error::Protocol(_))));
+        assert!(matches!(decode_packet(&full(3, 12000, 0, &[]), None), Err(Error::Protocol(_))));
+        assert!(matches!(decode_packet(&full(3, 12000, 1, &[1]), None), Err(Error::Protocol(_))));
+        assert!(matches!(decode_packet(&full(2, 12000, 1, &[])[..30], None), Err(Error::Protocol(_))));
+        assert!(matches!(decode_packet(&[0x4d, 0x50, 1, 0, 0], Some((12000, 1))), Err(Error::Protocol(_))));
+        assert!(matches!(decode_packet(&[0x00, 0x00, 1, 0, 0], None), Err(Error::Protocol(_))));
         assert!(matches!(decode_packet(&[0x43], None), Err(Error::Protocol(_))));
         // empty audio is still a packet (silence while muted)
         assert!(decode_packet(&full(1, 12000, 1, &[]), None).unwrap().samples.is_empty());

@@ -113,7 +113,8 @@ pub fn day_on(days: &str, dow: u32) -> bool {
 
 /// On the air at this minute of the UTC day (the end minute included) on this day.
 pub fn on_air(e: &Entry, dow: u32, mins: u32) -> bool {
-    day_on(&e.days, dow) && if e.start <= e.end { mins >= e.start && mins <= e.end } else { mins >= e.start || mins <= e.end }
+    day_on(&e.days, dow)
+        && if e.start <= e.end { mins >= e.start && mins <= e.end } else { mins >= e.start || mins <= e.end }
 }
 
 struct Codes {
@@ -206,7 +207,10 @@ pub fn site(itu: &str, code: &str) -> String {
     let s = &codes().site;
     if let Some(r) = code.strip_prefix('/') {
         let (host, at) = r.split_once('-').map_or((r, ""), |(h, a)| (h, a));
-        let ok = (1..=4).contains(&host.len()) && host.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) && at.len() <= 5 && at.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let ok = (1..=4).contains(&host.len())
+            && host.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && at.len() <= 5
+            && at.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if ok {
             let name = country(host);
             if at.is_empty() {
@@ -225,7 +229,12 @@ pub fn format_days(d: &str) -> String {
         return "Daily".into();
     }
     if d.chars().all(|c| c.is_ascii_digit()) {
-        let n: Vec<&str> = d.chars().filter_map(|c| c.to_digit(10)).filter(|v| (1..=7).contains(v)).map(|v| NAMES[v as usize - 1]).collect();
+        let n: Vec<&str> = d
+            .chars()
+            .filter_map(|c| c.to_digit(10))
+            .filter(|v| (1..=7).contains(v))
+            .map(|v| NAMES[v as usize - 1])
+            .collect();
         if !n.is_empty() {
             return n.join(", ");
         }
@@ -268,7 +277,12 @@ pub fn format_time(start: u32, end: u32) -> String {
 /// What a broadcast is, in words, as a spot's comment.
 pub fn comment(e: &Entry) -> String {
     let mut p = vec![format!("Schedule: {}", format_time(e.start, e.end)), format!("Days: {}", format_days(&e.days))];
-    for (label, v) in [("Origin", country(&e.itu)), ("Lang", language(&e.lang)), ("Target", target(&e.target)), ("Site", site(&e.itu, &e.remarks))] {
+    for (label, v) in [
+        ("Origin", country(&e.itu)),
+        ("Lang", language(&e.lang)),
+        ("Target", target(&e.target)),
+        ("Site", site(&e.itu, &e.remarks)),
+    ] {
         if !v.is_empty() {
             p.push(format!("{label}: {v}"));
         }
@@ -490,13 +504,26 @@ pub async fn get(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, St
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let broadcasts = tokio::task::spawn_blocking(move || active(&entries, now, &r)).await.unwrap_or_default();
     let total = app.eibi.snapshot().0.len();
-    Json(Answer { broadcasts, total, fetched_ms: fetched.map_or(0, ms), next_ms: fetched.map_or(0, |t| ms(t + MAX_AGE)), fetching, error }).into_response()
+    Json(Answer {
+        broadcasts,
+        total,
+        fetched_ms: fetched.map_or(0, ms),
+        next_ms: fetched.map_or(0, |t| ms(t + MAX_AGE)),
+        fetching,
+        error,
+    })
+    .into_response()
 }
 
 /// POST /api/eibi/refresh: fetched again now (signed-in pages).
-pub async fn refresh(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+pub async fn refresh(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+) -> Response {
     if app.access.level(peer, &h) < Level::Full || !access::same_origin(&h) {
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to fetch the schedule" }))).into_response();
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to fetch the schedule" })))
+            .into_response();
     }
     app.eibi.ensure(path(&app), true, download);
     StatusCode::NO_CONTENT.into_response()
@@ -531,10 +558,28 @@ mod tests {
     fn the_schedule_s_columns() {
         let e = parse(&sample()).unwrap();
         assert_eq!(e.len(), 3);
-        assert_eq!(e[0], Entry { khz: 5975.0, start: 1260, end: 1320, days: String::new(), itu: "G".into(), station: "BBC".into(), lang: "E".into(), target: "WAf".into(), remarks: "/ASC".into() });
+        assert_eq!(
+            e[0],
+            Entry {
+                khz: 5975.0,
+                start: 1260,
+                end: 1320,
+                days: String::new(),
+                itu: "G".into(),
+                station: "BBC".into(),
+                lang: "E".into(),
+                target: "WAf".into(),
+                remarks: "/ASC".into()
+            }
+        );
         assert_eq!((e[1].start, e[1].end, e[1].days.as_str()), (0, 1440, "Mo-Fr"));
-        assert_eq!((e[2].station.as_str(), e[2].start, e[2].end, e[2].days.as_str()), ("ERA Voice of Greece", 1320, 60, "1357"));
-        assert!(parse("no header\n===\n  5975.0     2100-2200        G   BBC                    E     WAf\n").is_none());
+        assert_eq!(
+            (e[2].station.as_str(), e[2].start, e[2].end, e[2].days.as_str()),
+            ("ERA Voice of Greece", 1320, 60, "1357")
+        );
+        assert!(
+            parse("no header\n===\n  5975.0     2100-2200        G   BBC                    E     WAf\n").is_none()
+        );
     }
 
     #[test]
@@ -577,12 +622,22 @@ mod tests {
         let wed = 1_704_317_400;
         let all = active(&e, wed, &[]);
         assert_eq!(all.iter().map(|b| b.station.as_str()).collect::<Vec<_>>(), ["BBC", "Shortwave Radio"]);
-        assert_eq!(all[0].comment, format!("Schedule: 21:00 - 22:00 UTC | Days: Daily | Origin: {} | Lang: English | Target: West Africa | Site: {}", country("G"), site("G", "/ASC")));
+        assert_eq!(
+            all[0].comment,
+            format!(
+                "Schedule: 21:00 - 22:00 UTC | Days: Daily | Origin: {} | Lang: English | Target: West Africa | Site: {}",
+                country("G"),
+                site("G", "/ASC")
+            )
+        );
         assert_eq!((all[0].hz, all[0].mode.as_str()), (5_975_000.0, "AM"));
         assert_eq!(active(&e, wed, &[(6_000_000.0, 6_010_000.0)]).len(), 1);
         assert!(active(&e, wed, &[(1e6, 2e6)]).is_empty());
         // Wednesday 23:00: Greece (days 1357 includes Wednesday) and the 24-hour one.
-        assert_eq!(active(&e, wed + 5400, &[]).iter().map(|b| b.station.as_str()).collect::<Vec<_>>(), ["Shortwave Radio", "ERA Voice of Greece"]);
+        assert_eq!(
+            active(&e, wed + 5400, &[]).iter().map(|b| b.station.as_str()).collect::<Vec<_>>(),
+            ["Shortwave Radio", "ERA Voice of Greece"]
+        );
         assert_eq!(ranges("1-2, 5-3,x,7000000-7300000"), vec![(1.0, 2.0), (7e6, 7.3e6)]);
         assert_eq!(http_date(UNIX_EPOCH + Duration::from_secs(784_111_777)), "Sun, 06 Nov 1994 08:49:37 GMT");
     }

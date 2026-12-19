@@ -28,8 +28,16 @@ const PACES: [(i64, usize); 3] = [(1, 600), (10, 360), (120, 720)];
 /// This computer's time zone by its name ("Europe/London"), as a browser takes it: TZ's, where that names one, else the
 /// system's. "": not known.
 pub fn time_zone() -> String {
-    let named = |z: &str| !z.is_empty() && z.len() < 64 && !z.starts_with('/') && z.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b));
-    let tz = std::env::var("TZ").ok().map(|z| z.trim_start_matches(':').to_string()).filter(|z| named(z) && (z.contains('/') || z == "UTC"));
+    let named = |z: &str| {
+        !z.is_empty()
+            && z.len() < 64
+            && !z.starts_with('/')
+            && z.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
+    };
+    let tz = std::env::var("TZ")
+        .ok()
+        .map(|z| z.trim_start_matches(':').to_string())
+        .filter(|z| named(z) && (z.contains('/') || z == "UTC"));
     tz.or_else(|| iana_time_zone::get_timezone().ok().filter(|z| named(z))).unwrap_or_default()
 }
 
@@ -145,8 +153,31 @@ fn made_up(os: &str, name: &str) -> bool {
     match os {
         // (en0, en1, ...: Ethernet and Wi-Fi; the rest are tunnels, bridges, AirDrop's and the like)
         "macos" => !(n.starts_with("en") && n[2..].bytes().all(|b| b.is_ascii_digit())),
-        "windows" => ["vethernet", "loopback", "local area connection*", "virtualbox", "vmware", "npcap", "bluetooth"].iter().any(|p| n.contains(p)),
-        _ => ["lo", "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "tailscale", "zt", "dummy", "ifb", "bond", "team", "vxlan", "cni", "flannel", "cali"].iter().any(|p| n.starts_with(p) && (*p != "lo" || n == "lo")),
+        "windows" => ["vethernet", "loopback", "local area connection*", "virtualbox", "vmware", "npcap", "bluetooth"]
+            .iter()
+            .any(|p| n.contains(p)),
+        _ => [
+            "lo",
+            "veth",
+            "docker",
+            "br-",
+            "virbr",
+            "tun",
+            "tap",
+            "wg",
+            "tailscale",
+            "zt",
+            "dummy",
+            "ifb",
+            "bond",
+            "team",
+            "vxlan",
+            "cni",
+            "flannel",
+            "cali",
+        ]
+        .iter()
+        .any(|p| n.starts_with(p) && (*p != "lo" || n == "lo")),
     }
 }
 
@@ -165,7 +196,12 @@ fn counted(all: &[(String, bool)]) -> Vec<&str> {
     if !hw.is_empty() {
         return hw;
     }
-    all.iter().map(|(n, _)| n.as_str()).filter(|n| !matches!(n.to_ascii_lowercase().as_str(), "lo" | "lo0") && !n.to_ascii_lowercase().contains("loopback")).collect()
+    all.iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| {
+            !matches!(n.to_ascii_lowercase().as_str(), "lo" | "lo0") && !n.to_ascii_lowercase().contains("loopback")
+        })
+        .collect()
 }
 
 /// The disk of `mounts` that `path` is on: the longest mount point it's under.
@@ -192,7 +228,8 @@ fn system_root() -> PathBuf {
 
 /// The disk with the data on it, then the system's if it's another. (Used: all that can't be had, as df counts it.)
 fn disks_of(data: &Path, disks: &Disks) -> Vec<pb::HostDisk> {
-    let mounts: Vec<PathBuf> = disks.iter().filter(|d| d.total_space() > 0).map(|d| d.mount_point().to_path_buf()).collect();
+    let mounts: Vec<PathBuf> =
+        disks.iter().filter(|d| d.total_space() > 0).map(|d| d.mount_point().to_path_buf()).collect();
     let mut out: Vec<pb::HostDisk> = vec![];
     for (path, is_data) in [(plain(data), true), (system_root(), false)] {
         let Some(m) = mount_of(&path, &mounts) else { continue };
@@ -215,7 +252,15 @@ fn pressure() -> u32 {
     let mut v: libc::c_int = 0;
     let mut n = std::mem::size_of::<libc::c_int>();
     // SAFETY: a NUL-terminated name, an int and its size.
-    let r = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut v).cast(), &mut n, std::ptr::null_mut(), 0) };
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&raw mut v).cast(),
+            &mut n,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if r == 0 { v.max(0) as u32 } else { 0 }
 }
 #[cfg(not(target_os = "macos"))]
@@ -249,7 +294,9 @@ mod queue {
             // SAFETY: an open query and its counter; the value read as the type asked for.
             unsafe {
                 let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
-                (PdhCollectQueryData(self.0) == 0 && PdhGetFormattedCounterValue(self.1, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut v) == 0).then(|| v.Anonymous.doubleValue)
+                (PdhCollectQueryData(self.0) == 0
+                    && PdhGetFormattedCounterValue(self.1, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut v) == 0)
+                    .then(|| v.Anonymous.doubleValue)
             }
         }
     }
@@ -296,7 +343,12 @@ fn unix_ms() -> i64 {
 impl Host {
     /// Measuring from now on; `data`: where the server keeps its data.
     pub fn start(data: PathBuf) -> Arc<Host> {
-        let h = Arc::new(Host { now: watch::Sender::new(pb::HostStats::default()), paces: Mutex::new(PACES.map(Pace::new)), disks: Mutex::new(None), about: Mutex::new(None) });
+        let h = Arc::new(Host {
+            now: watch::Sender::new(pb::HostStats::default()),
+            paces: Mutex::new(PACES.map(Pace::new)),
+            disks: Mutex::new(None),
+            about: Mutex::new(None),
+        });
         let w = Arc::downgrade(&h);
         let _ = std::thread::Builder::new().name("host-disks".into()).spawn(move || {
             let mut disks = match Disks::new() {
@@ -377,11 +429,16 @@ fn measure(host: &std::sync::Weak<Host>) {
         if let Some(p) = sys.process(me) {
             (s.own_cpu, s.own_mem) = (p.cpu_usage(), p.memory());
         }
-        let all: Vec<(String, bool)> = nets.iter().map(|(name, _)| (name.to_string_lossy().into_owned(), hardware(&name.to_string_lossy()))).collect();
+        let all: Vec<(String, bool)> = nets
+            .iter()
+            .map(|(name, _)| (name.to_string_lossy().into_owned(), hardware(&name.to_string_lossy())))
+            .collect();
         let counted = counted(&all);
         s.nets = nets
             .iter()
-            .filter(|(name, d)| counted.contains(&name.to_string_lossy().as_ref()) && d.total_received() + d.total_transmitted() > 0)
+            .filter(|(name, d)| {
+                counted.contains(&name.to_string_lossy().as_ref()) && d.total_received() + d.total_transmitted() > 0
+            })
             .map(|(name, d)| pb::HostNet {
                 name: name.to_string_lossy().into_owned(),
                 rx_bps: d.received() as f64 * 8.0 / dt,
@@ -399,7 +456,8 @@ fn measure(host: &std::sync::Weak<Host>) {
         }
         if n.is_multiple_of(SLOW_S) {
             sys.refresh_memory();
-            (s.mem_used, s.mem_total, s.swap_used, s.swap_total) = (sys.used_memory(), sys.total_memory(), sys.used_swap(), sys.total_swap());
+            (s.mem_used, s.mem_total, s.swap_used, s.swap_total) =
+                (sys.used_memory(), sys.total_memory(), sys.used_swap(), sys.total_swap());
             s.mem_pressure = pressure();
             s.load_estimated = loads.get().is_some();
             s.load = match (loads.get(), System::load_average()) {
@@ -408,7 +466,14 @@ fn measure(host: &std::sync::Weak<Host>) {
                 (None, Err(_)) => vec![],
             };
         }
-        s.disks = h.disks.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed() < DISKS_STALE).map(|(_, d)| d.clone()).unwrap_or_default();
+        s.disks = h
+            .disks
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < DISKS_STALE)
+            .map(|(_, d)| d.clone())
+            .unwrap_or_default();
         n += 1;
 
         let pct = |used: u64, total: u64| if total > 0 { used as f64 / total as f64 * 100.0 } else { f64::NAN };
@@ -440,13 +505,26 @@ pub struct Span {
 }
 
 /// What the computer is, and its figures' past: a column each, to three figures or so (null: not known).
-pub async fn history(State(app): State<Arc<crate::App>>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Query(q): Query<Span>) -> Response {
+pub async fn history(
+    State(app): State<Arc<crate::App>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    h: HeaderMap,
+    Query(q): Query<Span>,
+) -> Response {
     if app.access.level(peer, &h) < crate::access::Level::Full {
         return StatusCode::FORBIDDEN.into_response();
     }
     let (step_s, p) = app.host.history(q.span.unwrap_or(300).clamp(60, 86_400));
-    let col = |f: fn(&Point) -> f64, to: f64| p.iter().map(|x| Some((f(x) * to).round() / to).filter(|v| v.is_finite())).collect::<Vec<_>>();
-    let about = app.host.about.lock().unwrap().as_ref().map(|a| serde_json::json!({ "name": a.name, "os": a.os, "cpu": a.cpu, "cores": a.cores }));
+    let col = |f: fn(&Point) -> f64, to: f64| {
+        p.iter().map(|x| Some((f(x) * to).round() / to).filter(|v| v.is_finite())).collect::<Vec<_>>()
+    };
+    let about = app
+        .host
+        .about
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|a| serde_json::json!({ "name": a.name, "os": a.os, "cpu": a.cpu, "cores": a.cores }));
     axum::Json(serde_json::json!({
         "host": about,
         "uptime_s": System::uptime().ok(),
@@ -471,7 +549,19 @@ mod tests {
     use super::*;
 
     fn at(t_ms: i64, cpu: f64) -> Point {
-        Point { t_ms, cpu, cpu_max: cpu, own: 5.0, rx: cpu * 1e6, rx_max: cpu * 1e6, tx: 0.0, tx_max: 0.0, mem: f64::NAN, load: 1.0, disk: cpu }
+        Point {
+            t_ms,
+            cpu,
+            cpu_max: cpu,
+            own: 5.0,
+            rx: cpu * 1e6,
+            rx_max: cpu * 1e6,
+            tx: 0.0,
+            tx_max: 0.0,
+            mem: f64::NAN,
+            load: 1.0,
+            disk: cpu,
+        }
     }
 
     #[test]
@@ -540,9 +630,26 @@ mod tests {
     #[test]
     fn the_hardware_is_counted_once() {
         for (os, name, out) in [
-            ("macos", "en0", false), ("macos", "en10", false), ("macos", "utun3", true), ("macos", "bridge0", true), ("macos", "awdl0", true), ("macos", "lo0", true), ("macos", "enx", true),
-            ("linux", "eth0", false), ("linux", "enp3s0", false), ("linux", "wlan0", false), ("linux", "lo", true), ("linux", "docker0", true), ("linux", "veth12ab", true), ("linux", "br-3f", true), ("linux", "wg0", true),
-            ("windows", "Ethernet", false), ("windows", "Wi-Fi", false), ("windows", "vEthernet (WSL)", true), ("windows", "Loopback Pseudo-Interface 1", true), ("windows", "Local Area Connection* 2", true),
+            ("macos", "en0", false),
+            ("macos", "en10", false),
+            ("macos", "utun3", true),
+            ("macos", "bridge0", true),
+            ("macos", "awdl0", true),
+            ("macos", "lo0", true),
+            ("macos", "enx", true),
+            ("linux", "eth0", false),
+            ("linux", "enp3s0", false),
+            ("linux", "wlan0", false),
+            ("linux", "lo", true),
+            ("linux", "docker0", true),
+            ("linux", "veth12ab", true),
+            ("linux", "br-3f", true),
+            ("linux", "wg0", true),
+            ("windows", "Ethernet", false),
+            ("windows", "Wi-Fi", false),
+            ("windows", "vEthernet (WSL)", true),
+            ("windows", "Loopback Pseudo-Interface 1", true),
+            ("windows", "Local Area Connection* 2", true),
         ] {
             assert_eq!(made_up(os, name), out, "{os} {name}");
         }
@@ -569,7 +676,15 @@ mod tests {
         for _ in 0..20 {
             std::thread::sleep(Duration::from_secs(1));
             let s = h.now.borrow().clone();
-            println!("cpu {:.1} own {:.1} rx {:.1} tx {:.1} Mb/s mem {:.2} GiB load {:?}", s.cpu, s.own_cpu, s.rx_bps / 1e6, s.tx_bps / 1e6, s.mem_used as f64 / 1_073_741_824.0, s.load);
+            println!(
+                "cpu {:.1} own {:.1} rx {:.1} tx {:.1} Mb/s mem {:.2} GiB load {:?}",
+                s.cpu,
+                s.own_cpu,
+                s.rx_bps / 1e6,
+                s.tx_bps / 1e6,
+                s.mem_used as f64 / 1_073_741_824.0,
+                s.load
+            );
         }
     }
 

@@ -14,7 +14,10 @@ fn main() {
     while i + 8 <= b.len() {
         let n = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
         if &b[i..i + 4] == b"data" {
-            x = b[i + 8..(i + 8 + n).min(b.len())].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32_768.0).collect();
+            x = b[i + 8..(i + 8 + n).min(b.len())]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32_768.0)
+                .collect();
             break;
         }
         i += 8 + n + (n & 1);
@@ -66,9 +69,16 @@ fn main() {
     for blk in x.chunks_exact(960) {
         ms.push(c.process(blk, &mut out));
     }
-    let bad: Vec<usize> = out.iter().enumerate().filter(|(_, z)| !z.re.is_finite() || !z.im.is_finite()).map(|(i, _)| i).collect();
+    let bad: Vec<usize> =
+        out.iter().enumerate().filter(|(_, z)| !z.re.is_finite() || !z.im.is_finite()).map(|(i, _)| i).collect();
     let peak = out.iter().map(|z| z.norm()).fold(0f32, |a, b| if b.is_finite() { a.max(b) } else { a });
-    eprintln!("output: {} samples, {} non-finite (first at {:?} s), peak {:.3}", out.len(), bad.len(), bad.first().map(|&i| i as f32 / 48_000.0), peak);
+    eprintln!(
+        "output: {} samples, {} non-finite (first at {:?} s), peak {:.3}",
+        out.len(),
+        bad.len(),
+        bad.first().map(|&i| i as f32 / 48_000.0),
+        peak
+    );
     // Meters over the blocks with speech in them (mic over −40 dBFS).
     let act: Vec<_> = ms.iter().filter(|m| m.mic_dbfs > -40.0).collect();
     let pct = |f: &dyn Fn(&dsp::tx::TxMeters) -> f32, q: f32| {
@@ -76,14 +86,22 @@ fn main() {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         v.get(((v.len() as f32 - 1.0) * q) as usize).copied().unwrap_or(0.0)
     };
-    eprintln!("{} speech blocks; median / 90 %: mic {:.1}/{:.1} dBFS, leveller {:+.1}/{:+.1}, compressor {:.1}/{:.1}, clip {:.1}/{:.1}, ALC {:.1}/{:.1} dB, out {:.1}/{:.1} dBFS",
+    eprintln!(
+        "{} speech blocks; median / 90 %: mic {:.1}/{:.1} dBFS, leveller {:+.1}/{:+.1}, compressor {:.1}/{:.1}, clip {:.1}/{:.1}, ALC {:.1}/{:.1} dB, out {:.1}/{:.1} dBFS",
         act.len(),
-        pct(&|m| m.mic_dbfs, 0.5), pct(&|m| m.mic_dbfs, 0.9),
-        pct(&|m| m.leveller_db, 0.5), pct(&|m| m.leveller_db, 0.9),
-        pct(&|m| m.compressor_db, 0.5), pct(&|m| m.compressor_db, 0.1),
-        pct(&|m| m.clip_db, 0.5), pct(&|m| m.clip_db, 0.9),
-        pct(&|m| m.alc_db, 0.5), pct(&|m| m.alc_db, 0.1),
-        pct(&|m| m.out_dbfs, 0.5), pct(&|m| m.out_dbfs, 0.9));
+        pct(&|m| m.mic_dbfs, 0.5),
+        pct(&|m| m.mic_dbfs, 0.9),
+        pct(&|m| m.leveller_db, 0.5),
+        pct(&|m| m.leveller_db, 0.9),
+        pct(&|m| m.compressor_db, 0.5),
+        pct(&|m| m.compressor_db, 0.1),
+        pct(&|m| m.clip_db, 0.5),
+        pct(&|m| m.clip_db, 0.9),
+        pct(&|m| m.alc_db, 0.5),
+        pct(&|m| m.alc_db, 0.1),
+        pct(&|m| m.out_dbfs, 0.5),
+        pct(&|m| m.out_dbfs, 0.9)
+    );
     let mut o = Vec::new();
     let n = (out.len() * 2) as u32;
     o.extend_from_slice(b"RIFF");

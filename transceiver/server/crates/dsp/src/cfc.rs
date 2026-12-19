@@ -53,7 +53,10 @@ impl Default for CfcSpec {
             precomp_db: 0.0,
             post_eq: false,
             post_eq_pre_db: 0.0,
-            points: [200.0, 1000.0, 2000.0, 3000.0, 4000.0].iter().map(|&hz| Point { hz, compress_db: 0.0, post_eq_db: 0.0 }).collect(),
+            points: [200.0, 1000.0, 2000.0, 3000.0, 4000.0]
+                .iter()
+                .map(|&hz| Point { hz, compress_db: 0.0, post_eq_db: 0.0 })
+                .collect(),
         }
     }
 }
@@ -65,7 +68,11 @@ impl CfcSpec {
             .points
             .iter()
             .filter(|p| p.hz.is_finite() && p.compress_db.is_finite() && p.post_eq_db.is_finite())
-            .map(|p| Point { hz: p.hz.clamp(20.0, 12_000.0), compress_db: p.compress_db.clamp(0.0, 16.0), post_eq_db: p.post_eq_db.clamp(-24.0, 24.0) })
+            .map(|p| Point {
+                hz: p.hz.clamp(20.0, 12_000.0),
+                compress_db: p.compress_db.clamp(0.0, 16.0),
+                post_eq_db: p.post_eq_db.clamp(-24.0, 24.0),
+            })
             .collect();
         points.sort_by(|a, b| a.hz.total_cmp(&b.hz));
         points.truncate(10);
@@ -73,7 +80,13 @@ impl CfcSpec {
             points = CfcSpec::default().points;
         }
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
-        CfcSpec { on: self.on, precomp_db: f(self.precomp_db, 0.0, 16.0), post_eq: self.post_eq, post_eq_pre_db: f(self.post_eq_pre_db, -24.0, 24.0), points }
+        CfcSpec {
+            on: self.on,
+            precomp_db: f(self.precomp_db, 0.0, 16.0),
+            post_eq: self.post_eq,
+            post_eq_pre_db: f(self.post_eq_pre_db, -24.0, 24.0),
+            points,
+        }
     }
 
     /// A curve through the points at frequency `f` (dB): flat beyond the ends, linear between.
@@ -158,7 +171,8 @@ impl Cfc {
         for k in 0..=N / 2 {
             let f = k as f32 * self.fs / N as f32;
             self.gain[k] = pre * 10f32.powf(CfcSpec::curve(&s.points, f, |p| p.compress_db) / 20.0);
-            self.peq[k] = if s.post_eq { ppre * 10f32.powf(CfcSpec::curve(&s.points, f, |p| p.post_eq_db) / 20.0) } else { 1.0 };
+            self.peq[k] =
+                if s.post_eq { ppre * 10f32.powf(CfcSpec::curve(&s.points, f, |p| p.post_eq_db) / 20.0) } else { 1.0 };
         }
         self.spec = s;
     }
@@ -178,7 +192,10 @@ impl Cfc {
         std::array::from_fn(|i| {
             let f = GAIN_LO * step.powi(i as i32);
             let mid = (bin(f).round() as usize).min(N / 2);
-            let (a, b) = ((bin(f / step.sqrt()).ceil() as usize).min(mid), (bin(f * step.sqrt()).floor() as usize).clamp(mid, N / 2));
+            let (a, b) = (
+                (bin(f / step.sqrt()).ceil() as usize).min(mid),
+                (bin(f * step.sqrt()).floor() as usize).clamp(mid, N / 2),
+            );
             let (mut s, mut w) = (0f32, 0f32);
             for k in a..=b {
                 let p = self.pow[k] + 1e-14;
@@ -305,13 +322,21 @@ mod tests {
         let mut s = CfcSpec { on: true, precomp_db: 10.0, ..Default::default() };
         s.points[3].compress_db = 6.0; // 3 kHz
         c.configure(&s);
-        let at = |g: &[f32; GAINS], f: f32| g[((f / GAIN_LO).ln() / (GAIN_HI / GAIN_LO).ln() * (GAINS - 1) as f32).round() as usize];
+        let at = |g: &[f32; GAINS], f: f32| {
+            g[((f / GAIN_LO).ln() / (GAIN_HI / GAIN_LO).ln() * (GAINS - 1) as f32).round() as usize]
+        };
         // Silence: what the settings give (the same everywhere but round 3 kHz).
         c.process(&mut vec![0.0; 4 * N]);
         let g = c.gains_db();
-        assert!((at(&g, 200.0) - 10.0).abs() < 0.1 && (at(&g, 3_000.0) - 16.0).abs() < 0.7 && (at(&g, 9_000.0) - 10.0).abs() < 0.1, "{g:?}");
+        assert!(
+            (at(&g, 200.0) - 10.0).abs() < 0.1
+                && (at(&g, 3_000.0) - 16.0).abs() < 0.7
+                && (at(&g, 9_000.0) - 10.0).abs() < 0.1,
+            "{g:?}"
+        );
         // A loud 500 Hz held at the ceiling, a quiet 3 kHz raised by all of it: each shown at its own frequency.
-        let mut y: Vec<f32> = tone(500.0, 0.3, 48_000).iter().zip(tone(3_000.0, 0.005, 48_000)).map(|(a, b)| a + b).collect();
+        let mut y: Vec<f32> =
+            tone(500.0, 0.3, 48_000).iter().zip(tone(3_000.0, 0.005, 48_000)).map(|(a, b)| a + b).collect();
         c.process(&mut y);
         let g = c.gains_db();
         assert!(at(&g, 500.0) < 0.0, "loud: {}", at(&g, 500.0));
@@ -344,7 +369,10 @@ mod tests {
             precomp_db: 40.0,
             post_eq: true,
             post_eq_pre_db: f32::NAN,
-            points: vec![Point { hz: 3000.0, compress_db: 30.0, post_eq_db: -40.0 }, Point { hz: 5.0, compress_db: -3.0, post_eq_db: 1.0 }],
+            points: vec![
+                Point { hz: 3000.0, compress_db: 30.0, post_eq_db: -40.0 },
+                Point { hz: 5.0, compress_db: -3.0, post_eq_db: 1.0 },
+            ],
         }
         .clamped();
         assert_eq!(s.precomp_db, 16.0);

@@ -61,8 +61,18 @@ impl Config {
         let d = Config::default();
         Config {
             on: v.get("on").and_then(|x| x.as_bool()).unwrap_or(false),
-            host: v.get("host").and_then(|x| x.as_str()).map(str::to_string).filter(|h| !h.is_empty()).unwrap_or(d.host),
-            port: v.get("port").and_then(|x| x.as_u64()).and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).unwrap_or(d.port),
+            host: v
+                .get("host")
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+                .filter(|h| !h.is_empty())
+                .unwrap_or(d.host),
+            port: v
+                .get("port")
+                .and_then(|x| x.as_u64())
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p > 0)
+                .unwrap_or(d.port),
             id: v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         }
     }
@@ -74,14 +84,20 @@ impl Config {
 
 /// A host as typed: a name or an address, nothing else ("" or junk: why not).
 pub fn check_host(h: &str) -> Result<(), &'static str> {
-    let ok = !h.is_empty() && h.len() <= 253 && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'));
+    let ok = !h.is_empty()
+        && h.len() <= 253
+        && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'));
     if ok { Ok(()) } else { Err("the host is a name or an IP address (127.0.0.1, 239.255.0.1, a computer's name)") }
 }
 
 /// An id as typed: 1–40 printable characters.
 pub fn check_id(id: &str) -> Result<(), &'static str> {
     let n = id.chars().count();
-    if (1..=40).contains(&n) && id.chars().all(|c| !c.is_control()) { Ok(()) } else { Err("the id is 1 to 40 characters") }
+    if (1..=40).contains(&n) && id.chars().all(|c| !c.is_control()) {
+        Ok(())
+    } else {
+        Err("the id is 1 to 40 characters")
+    }
 }
 
 /// Whether two ids would be taken for the same program (case and surrounding spaces aside).
@@ -372,7 +388,8 @@ impl Broadcaster {
         let key = Key { mode: c.mode.clone(), dial_hz: c.dial_hz.round() as i64, period_ms: c.period_ms };
         let msgs = cycle_messages(&self.cfg.id, c);
         let seen = &mut self.seen.entry(key).or_insert_with(|| (now, HashSet::new())).1;
-        let fresh: Vec<Vec<u8>> = msgs.into_iter().filter(|(text, _)| seen.insert(text.clone())).map(|(_, m)| m).collect();
+        let fresh: Vec<Vec<u8>> =
+            msgs.into_iter().filter(|(text, _)| seen.insert(text.clone())).map(|(_, m)| m).collect();
         if fresh.is_empty() {
             return;
         }
@@ -381,7 +398,10 @@ impl Broadcaster {
             self.last = Some((dial, c.mode.clone()));
             let band = station::adif::band_of(c.dial_hz);
             let config = if band.is_empty() { c.mode.clone() } else { format!("{band}_{}", c.mode) };
-            let m = status(&self.cfg.id, &Status { dial_hz: dial, mode: &c.mode, de_call: call, de_grid: locator, config: &config });
+            let m = status(
+                &self.cfg.id,
+                &Status { dial_hz: dial, mode: &c.mode, de_call: call, de_grid: locator, config: &config },
+            );
             self.send(&m);
         }
         for m in &fresh {
@@ -413,8 +433,10 @@ impl Udp {
         if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let wanted: HashMap<&str, &Config> = want.iter().filter(|(_, c)| c.on && !c.id.is_empty()).map(|(s, c)| (s.as_str(), c)).collect();
-        let gone: Vec<String> = on.keys().filter(|s| wanted.get(s.as_str()).is_none_or(|c| **c != on[*s].cfg)).cloned().collect();
+        let wanted: HashMap<&str, &Config> =
+            want.iter().filter(|(_, c)| c.on && !c.id.is_empty()).map(|(s, c)| (s.as_str(), c)).collect();
+        let gone: Vec<String> =
+            on.keys().filter(|s| wanted.get(s.as_str()).is_none_or(|c| **c != on[*s].cfg)).cloned().collect();
         for s in gone {
             if let Some(mut b) = on.remove(&s) {
                 b.stop();
@@ -430,7 +452,11 @@ impl Udp {
     /// A page's cycle on session `session`: its decodes to the session's broadcaster, if it has one on.
     pub fn cycle(&self, session: &str, c: &Cycle, call: &str, locator: &str) {
         let now_ms = station::db::now_ms();
-        if c.period_ms < now_ms - LIVE_MS || c.period_ms > now_ms + super::MAX_AHEAD_MS || !c.dial_hz.is_finite() || c.dial_hz <= 0.0 {
+        if c.period_ms < now_ms - LIVE_MS
+            || c.period_ms > now_ms + super::MAX_AHEAD_MS
+            || !c.dial_hz.is_finite()
+            || c.dial_hz <= 0.0
+        {
             return;
         }
         if let Some(b) = self.on.lock().unwrap().get_mut(session) {
@@ -518,7 +544,16 @@ mod tests {
             mode: mode.into(),
             dial_hz: 14_074_000.0,
             period_ms: T,
-            ft: decodes.iter().map(|&(snr, dt, freq, m, lc)| super::super::FtHeard { snr, dt, freq, message: m.into(), low_confidence: lc }).collect(),
+            ft: decodes
+                .iter()
+                .map(|&(snr, dt, freq, m, lc)| super::super::FtHeard {
+                    snr,
+                    dt,
+                    freq,
+                    message: m.into(),
+                    low_confidence: lc,
+                })
+                .collect(),
             wspr: vec![],
         }
     }
@@ -542,7 +577,10 @@ mod tests {
 
     #[test]
     fn a_status_has_every_field_in_order() {
-        let m = status("id", &Status { dial_hz: 14_074_000, mode: "FT8", de_call: "M9PSY", de_grid: "IO86ha", config: "20m_FT8" });
+        let m = status(
+            "id",
+            &Status { dial_hz: 14_074_000, mode: "FT8", de_call: "M9PSY", de_grid: "IO86ha", config: "20m_FT8" },
+        );
         let mut r = Rd(&m);
         r.header(1, "id");
         assert_eq!(r.u64(), 14_074_000);
@@ -571,7 +609,14 @@ mod tests {
 
     #[test]
     fn ft_decodes_are_as_wsjtx_sends_them() {
-        let c = ft_cycle("FT4", &[(-12, 0.3, 1234.6, "CQ DL1ABC JO62", false), (3, -0.1, 800.0, "M9PSY DL1ABC -05", true), (-20, 0.2, 1500.0, "CQ DL1ABC JO62", false)]);
+        let c = ft_cycle(
+            "FT4",
+            &[
+                (-12, 0.3, 1234.6, "CQ DL1ABC JO62", false),
+                (3, -0.1, 800.0, "M9PSY DL1ABC -05", true),
+                (-20, 0.2, 1500.0, "CQ DL1ABC JO62", false),
+            ],
+        );
         let ms = cycle_messages("id", &c);
         assert_eq!(ms.len(), 2, "a message repeated in a cycle: once");
         let mut r = Rd(&ms[0].1);
@@ -602,7 +647,13 @@ mod tests {
     #[test]
     fn wspr_decodes_come_from_the_lines() {
         let line = "251212 1200 -21  0.4  14.097087  DL1ABC JO62 37           -1  0.40  1  1    0  0  25     1   818";
-        let c = Cycle { mode: "WSPR".into(), dial_hz: 14_095_600.0, period_ms: T - 15_000, ft: vec![], wspr: vec![line.into(), line.into(), "junk".into()] };
+        let c = Cycle {
+            mode: "WSPR".into(),
+            dial_hz: 14_095_600.0,
+            period_ms: T - 15_000,
+            ft: vec![],
+            wspr: vec![line.into(), line.into(), "junk".into()],
+        };
         let ms = cycle_messages("id", &c);
         assert_eq!(ms.len(), 1);
         let mut r = Rd(&ms[0].1);
@@ -671,7 +722,13 @@ mod tests {
         assert_eq!(next().0, STATUS);
         assert_eq!(next().0, DECODE);
         // (the same cycle from another page, with one more decode: only that one; the dial unchanged, no Status)
-        c.ft.push(super::super::FtHeard { snr: -3, dt: 0.0, freq: 900.0, message: "M9PSY DL1ABC -05".into(), low_confidence: false });
+        c.ft.push(super::super::FtHeard {
+            snr: -3,
+            dt: 0.0,
+            freq: 900.0,
+            message: "M9PSY DL1ABC -05".into(),
+            low_confidence: false,
+        });
         udp.cycle("s1", &c, "M9PSY", "IO86ha");
         assert_eq!(next().0, DECODE);
         // (an old cycle: not sent; another session's: none of this one's)

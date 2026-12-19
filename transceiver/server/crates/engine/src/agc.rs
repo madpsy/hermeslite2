@@ -211,7 +211,8 @@ impl Agc {
                 if p50 > s.high && self.gain > s.min_db {
                     self.t_attack = now;
                     self.state = State::PreEmpt;
-                    return self.change(self.gain - 3, format!("peaks near full scale ({p50:.1} dBFS, median over 3 s)"));
+                    return self
+                        .change(self.gain - 3, format!("peaks near full scale ({p50:.1} dBFS, median over 3 s)"));
                 }
             }
         }
@@ -256,7 +257,12 @@ mod tests {
             let out = level + agc.gain as f64;
             let clip = out >= 0.0;
             let peak = (2047.0 * 10f64.powf(out.min(0.0) / 20.0)) as u16;
-            let b = Block { windows: 117, peak, clip_samples: if clip { 50 } else { 0 }, clip_windows: if clip { 60 } else { 0 } };
+            let b = Block {
+                windows: 117,
+                peak,
+                clip_samples: if clip { 50 } else { 0 },
+                clip_windows: if clip { 60 } else { 0 },
+            };
             let g = agc.step(&b, t);
             if g != agc.gain {
                 agc.applied(g, t);

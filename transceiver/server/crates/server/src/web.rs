@@ -42,7 +42,8 @@ pub fn build() -> Option<String> {
 }
 
 fn build_of(html: &str) -> Option<String> {
-    let tag = html.split("<script").skip(1).find(|t| t.split('>').next().is_some_and(|a| a.contains("type=\"module\"")))?;
+    let tag =
+        html.split("<script").skip(1).find(|t| t.split('>').next().is_some_and(|a| a.contains("type=\"module\"")))?;
     let attrs = tag.split('>').next()?;
     let src = attrs.split("src=\"").nth(1)?.split('"').next()?;
     (!src.is_empty()).then(|| src.to_string())
@@ -77,18 +78,31 @@ pub async fn serve(uri: Uri) -> Response {
         // The client is one page: anything else is it.
         _ => match Client::get("index.html") {
             Some(f) => (f, "index.html"),
-            None => return (StatusCode::NOT_FOUND, "this build has no web client: build transceiver/web first, or pass --web").into_response(),
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "this build has no web client: build transceiver/web first, or pass --web",
+                )
+                    .into_response();
+            }
         },
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     // Vite's assets carry a content hash in their names, and a file asked for with ?v= its version: they never change.
     // The page itself must be fetched fresh.
     let versioned = name == path && uri.query().is_some_and(|q| q.starts_with("v="));
-    let cache = if name.starts_with("assets/") || versioned { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let cache =
+        if name.starts_with("assets/") || versioned { "public, max-age=31536000, immutable" } else { "no-cache" };
     Response::builder()
         .header(header::CONTENT_TYPE, mime.as_ref())
         .header(header::CACHE_CONTROL, cache)
-        .header(header::ETAG, format!("\"{}\"", file.metadata.sha256_hash().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>()))
+        .header(
+            header::ETAG,
+            format!(
+                "\"{}\"",
+                file.metadata.sha256_hash().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>()
+            ),
+        )
         .body(match file.data {
             // (built in: sent from where it is)
             std::borrow::Cow::Borrowed(b) => Body::from(axum::body::Bytes::from_static(b)),

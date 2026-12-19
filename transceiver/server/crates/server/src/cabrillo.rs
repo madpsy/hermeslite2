@@ -18,10 +18,7 @@ use std::sync::Arc;
 
 /// A file name's part: letters, digits, dashes.
 fn file_part(s: &str) -> String {
-    let p: String = s
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
+    let p: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     p.trim_matches('_').to_string()
 }
 
@@ -40,17 +37,11 @@ pub async fn contests(
     if let Err(r) = may(&app, peer, &h, false) {
         return r;
     }
-    let Some(book) = q
-        .get("book")
-        .and_then(|v| v.parse::<i64>().ok())
-        .and_then(|id| app.log.db.logbook(id))
-    else {
+    let Some(book) = q.get("book").and_then(|v| v.parse::<i64>().ok()).and_then(|id| app.log.db.logbook(id)) else {
         return err(StatusCode::NOT_FOUND, "no such logbook");
     };
     let db = app.log.db.clone();
-    let list = tokio::task::spawn_blocking(move || cabrillo::contests(&db, book.id))
-        .await
-        .unwrap_or_default();
+    let list = tokio::task::spawn_blocking(move || cabrillo::contests(&db, book.id)).await.unwrap_or_default();
     Json(json!({ "contests": list.into_iter().map(|(c, days)| json!({ "contest": c, "days": days })).collect::<Vec<_>>() })).into_response()
 }
 
@@ -63,11 +54,7 @@ pub async fn export(
     if let Err(r) = may(&app, peer, &h, false) {
         return r;
     }
-    let Some(book) = q
-        .get("book")
-        .and_then(|v| v.parse::<i64>().ok())
-        .and_then(|id| app.log.db.logbook(id))
-    else {
+    let Some(book) = q.get("book").and_then(|v| v.parse::<i64>().ok()).and_then(|id| app.log.db.logbook(id)) else {
         return err(StatusCode::NOT_FOUND, "no such logbook");
     };
     let contest = q.get("contest").map(|c| c.trim().to_string()).unwrap_or_default();
@@ -93,20 +80,14 @@ pub async fn export(
     let db = app.log.db.clone();
     let [from, to] = range;
     let (qsos, book) = tokio::task::spawn_blocking(move || {
-        (
-            cabrillo::contest_qsos(&db, book.id, &contest, from.as_deref(), to.as_deref()),
-            book,
-        )
+        (cabrillo::contest_qsos(&db, book.id, &contest, from.as_deref(), to.as_deref()), book)
     })
     .await
     .unwrap_or_default();
     // (the logbook's callsign; one for any callsign: the callsign its QSOs were made as)
     let station = Some(book.station_call.trim().to_ascii_uppercase())
         .filter(|c| !c.is_empty())
-        .or_else(|| {
-            qsos.iter()
-                .find_map(|f| f.get("STATION_CALLSIGN").map(|c| c.trim().to_ascii_uppercase()))
-        })
+        .or_else(|| qsos.iter().find_map(|f| f.get("STATION_CALLSIGN").map(|c| c.trim().to_ascii_uppercase())))
         .unwrap_or_default();
     head.callsign = station.clone();
     // (the logbook's locator; one without: the locator its QSOs were made from)
@@ -114,11 +95,7 @@ pub async fn export(
         head.grid_locator = Some(book.my_grid.trim().to_string())
             .filter(|g| !g.is_empty())
             .or_else(|| {
-                qsos.iter().find_map(|f| {
-                    f.get("MY_GRIDSQUARE")
-                        .map(|g| g.trim().to_string())
-                        .filter(|g| !g.is_empty())
-                })
+                qsos.iter().find_map(|f| f.get("MY_GRIDSQUARE").map(|g| g.trim().to_string()).filter(|g| !g.is_empty()))
             })
             .unwrap_or_default();
     }
@@ -126,12 +103,7 @@ pub async fn export(
     let body = cabrillo::log(&head, &qsos, &station);
     let now = station::now_ms();
     let (d, t) = station::adif::date_time(now);
-    let name = format!(
-        "{}-{}-{d}-{}.cbr",
-        file_part(&station),
-        file_part(&head.contest),
-        &t[..4]
-    );
+    let name = format!("{}-{}-{d}-{}.cbr", file_part(&station), file_part(&head.contest), &t[..4]);
     (
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),

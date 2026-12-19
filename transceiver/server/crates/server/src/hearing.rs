@@ -176,12 +176,7 @@ pub mod mqtt {
                 } else {
                     (None, rest)
                 };
-                Packet::Publish {
-                    topic,
-                    payload: payload.to_vec(),
-                    retain: head & 1 == 1,
-                    id,
-                }
+                Packet::Publish { topic, payload: payload.to_vec(), retain: head & 1 == 1, id }
             }
             13 => Packet::PingResp,
             k => Packet::Other(k),
@@ -228,9 +223,7 @@ pub fn to_page(topic: &str, payload: &[u8]) -> Option<String> {
         let info = if payload.is_empty() {
             serde_json::Value::Null
         } else {
-            serde_json::from_slice(payload)
-                .ok()
-                .filter(|v: &serde_json::Value| v.is_object())?
+            serde_json::from_slice(payload).ok().filter(|v: &serde_json::Value| v.is_object())?
         };
         return Some(serde_json::json!({ "k": "rx", "call": call.replace('.', "/"), "info": info }).to_string());
     }
@@ -296,11 +289,7 @@ async fn back(call: &str) -> String {
             .build()
             .into();
         let mut r = agent.get(&url).call().map_err(|e| e.to_string())?;
-        r.body_mut()
-            .with_config()
-            .limit(32 << 20)
-            .read_to_string()
-            .map_err(|e| e.to_string())
+        r.body_mut().with_config().limit(32 << 20).read_to_string().map_err(|e| e.to_string())
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -366,13 +355,7 @@ fn wanted(text: &str, have: &BTreeSet<String>) -> Vec<String> {
         return vec![];
     };
     let mut out: Vec<String> = Vec::new();
-    for c in v
-        .get("rx")
-        .and_then(|r| r.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c.as_str())
-    {
+    for c in v.get("rx").and_then(|r| r.as_array()).into_iter().flatten().filter_map(|c| c.as_str()) {
         let c = c.trim().to_ascii_uppercase();
         if have.len() + out.len() >= MAX_RX {
             break;
@@ -397,11 +380,7 @@ async fn session(mut ws: WebSocket, call: String, mut stopping: tokio::sync::wat
     let mut wait = RETRY_FIRST;
     // (never given up: only the page going, or the server stopping, ends it)
     loop {
-        if ws
-            .send(Message::Text(state("connecting", None, None).into()))
-            .await
-            .is_err()
-        {
+        if ws.send(Message::Text(state("connecting", None, None).into())).await.is_err() {
             return;
         }
         let started = Instant::now();
@@ -419,11 +398,7 @@ async fn session(mut ws: WebSocket, call: String, mut stopping: tokio::sync::wat
         }
         let pause = pause_for(wait, rand_u32());
         tracing::info!("hearing {call}: {e}; again in {} s", pause.as_secs());
-        if ws
-            .send(Message::Text(state("retrying", Some(pause), Some(&e)).into()))
-            .await
-            .is_err()
-        {
+        if ws.send(Message::Text(state("retrying", Some(pause), Some(&e)).into())).await.is_err() {
             return;
         }
         let until = tokio::time::Instant::now() + pause;
@@ -605,10 +580,7 @@ mod tests {
     #[test]
     fn connect_and_subscribe_bytes() {
         let c = mqtt::connect("ab", 60);
-        assert_eq!(
-            c,
-            [0x10, 14, 0, 4, b'M', b'Q', b'T', b'T', 4, 2, 0, 60, 0, 2, b'a', b'b']
-        );
+        assert_eq!(c, [0x10, 14, 0, 4, b'M', b'Q', b'T', b'T', 4, 2, 0, 60, 0, 2, b'a', b'b']);
         let s = mqtt::subscribe(7, &["a/b".into(), "c".into()]);
         assert_eq!(s, [0x82, 12, 0, 7, 0, 3, b'a', b'/', b'b', 0, 0, 1, b'c', 0]);
         assert_eq!(mqtt::puback(0x0102), [0x40, 2, 1, 2]);
@@ -616,41 +588,19 @@ mod tests {
 
     #[test]
     fn packets_parsed_whole_or_not_yet() {
-        assert_eq!(
-            mqtt::parse(&[0x20, 2, 0, 0], 100).unwrap(),
-            Some((Packet::ConnAck(0), 4))
-        );
+        assert_eq!(mqtt::parse(&[0x20, 2, 0, 0], 100).unwrap(), Some((Packet::ConnAck(0), 4)));
         assert_eq!(mqtt::parse(&[0x20, 2, 0], 100).unwrap(), None);
-        assert_eq!(
-            mqtt::parse(&[0x90, 4, 0, 1, 0, 0x80], 100).unwrap(),
-            Some((Packet::SubAck(1, vec![0, 0x80]), 6))
-        );
+        assert_eq!(mqtt::parse(&[0x90, 4, 0, 1, 0, 0x80], 100).unwrap(), Some((Packet::SubAck(1, vec![0, 0x80]), 6)));
         // a retained PUBLISH at QoS 0, then a PINGRESP after it
         let mut b = vec![0x31, 7, 0, 3, b'x', b'/', b'y', b'h', b'i', 0xD0, 0];
         let (p, n) = mqtt::parse(&b, 100).unwrap().unwrap();
-        assert_eq!(
-            p,
-            Packet::Publish {
-                topic: "x/y".into(),
-                payload: b"hi".to_vec(),
-                retain: true,
-                id: None
-            }
-        );
+        assert_eq!(p, Packet::Publish { topic: "x/y".into(), payload: b"hi".to_vec(), retain: true, id: None });
         b.drain(..n);
         assert_eq!(mqtt::parse(&b, 100).unwrap(), Some((Packet::PingResp, 2)));
         // QoS 1: a packet id before the payload
         assert_eq!(
             mqtt::parse(&[0x32, 7, 0, 1, b't', 0, 9, b'o', b'k'], 100).unwrap(),
-            Some((
-                Packet::Publish {
-                    topic: "t".into(),
-                    payload: b"ok".to_vec(),
-                    retain: false,
-                    id: Some(9)
-                },
-                9
-            ))
+            Some((Packet::Publish { topic: "t".into(), payload: b"ok".to_vec(), retain: false, id: Some(9) }, 9))
         );
         assert!(mqtt::parse(&[0x30, 0x80, 0x80, 0x80, 0x80, 1], 1 << 30).is_err());
         assert!(mqtt::parse(&[0x30, 0xFF, 0x7F], 100).is_err());
@@ -737,10 +687,7 @@ mod tests {
     #[test]
     fn receivers_wanted() {
         let have: BTreeSet<String> = ["ES5PC".to_string()].into();
-        assert_eq!(
-            wanted(r#"{"rx":["es5pc","sa6fol","SA6FOL","bad/#","OK1AB"]}"#, &have),
-            ["SA6FOL", "OK1AB"]
-        );
+        assert_eq!(wanted(r#"{"rx":["es5pc","sa6fol","SA6FOL","bad/#","OK1AB"]}"#, &have), ["SA6FOL", "OK1AB"]);
         assert!(wanted("nonsense", &have).is_empty());
     }
 }

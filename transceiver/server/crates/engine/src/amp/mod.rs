@@ -14,9 +14,9 @@ pub mod acom;
 pub mod elecraft;
 pub mod net;
 pub mod rfkit;
-pub mod spe;
 #[cfg(all(test, unix))]
 mod sim;
+pub mod spe;
 
 use crate::tx::TxStatus;
 use parking_lot::Mutex;
@@ -243,7 +243,12 @@ pub fn band_of(hz: f64) -> Option<usize> {
 
 /// A band mask by name: "20 m", "60/40 m" (one setting covering both); "" for none.
 pub fn bands_name(mask: u16) -> String {
-    let names: Vec<&str> = HAM.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, b)| b.name.trim_end_matches(" m")).collect();
+    let names: Vec<&str> = HAM
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, b)| b.name.trim_end_matches(" m"))
+        .collect();
     if names.is_empty() { String::new() } else { format!("{} m", names.join("/")) }
 }
 
@@ -504,7 +509,10 @@ impl AmpNow {
         }
         let mhz = freq_hz / 1e6;
         let Some(b) = band_of(freq_hz) else {
-            return Some(format!("the {} is in operate, but has no band for {mhz:.3} MHz: put it in standby", self.model));
+            return Some(format!(
+                "the {} is in operate, but has no band for {mhz:.3} MHz: put it in standby",
+                self.model
+            ));
         };
         if self.band & (1 << b) != 0 {
             return None;
@@ -514,7 +522,11 @@ impl AmpNow {
             (0, true) => format!("the {} reports no band: asked for {name}", self.model),
             (_, true) => format!("the {} is moving to {name}", self.model),
             (0, _) => format!("the {} is in operate, its band not known yet", self.model),
-            (have, _) => format!("the {} is on {}, not {name} ({mhz:.3} MHz): set its band, or put it in standby", self.model, bands_name(have)),
+            (have, _) => format!(
+                "the {} is on {}, not {name} ({mhz:.3} MHz): set its band, or put it in standby",
+                self.model,
+                bands_name(have)
+            ),
         })
     }
 }
@@ -566,14 +578,24 @@ pub fn check(st: &Status, c: Command, keyed: bool) -> Result<(), String> {
         Command::PowerOn => caps.power_on != PowerOn::None,
         Command::PowerOff => caps.power_off,
         Command::ClearFaults => caps.fault_clear,
-        Command::Antenna(n) => caps.antennas > 0 && st.antennas > 0 && (n == 0 || (!caps.antenna_next_only && n <= st.antennas)),
-        Command::AtuMode(m) => caps.atu_modes && !matches!(st.atu, Atu::None) && (matches!(m, Atu::Auto | Atu::Bypass) || (m == Atu::Manual && caps.atu_manual)),
+        Command::Antenna(n) => {
+            caps.antennas > 0 && st.antennas > 0 && (n == 0 || (!caps.antenna_next_only && n <= st.antennas))
+        }
+        Command::AtuMode(m) => {
+            caps.atu_modes
+                && !matches!(st.atu, Atu::None)
+                && (matches!(m, Atu::Auto | Atu::Bypass) || (m == Atu::Manual && caps.atu_manual))
+        }
         Command::Level => caps.levels,
         Command::Input => caps.inputs > 1,
         Command::Operate | Command::Standby => caps.standby,
     };
     if !can {
-        return Err(format!("the {} can't {} over its link", if st.model.is_empty() { caps.family } else { &st.model }, c.name()));
+        return Err(format!(
+            "the {} can't {} over its link",
+            if st.model.is_empty() { caps.family } else { &st.model },
+            c.name()
+        ));
     }
     if c == Command::PowerOn {
         return match st.link {
@@ -588,7 +610,11 @@ pub fn check(st: &Status, c: Command, keyed: bool) -> Result<(), String> {
         return Err("the amplifier doesn't answer".into());
     }
     if keyed || matches!(st.state, State::Transmitting | State::Tuning) {
-        return Err(if st.state == State::Tuning { "not while it's tuning".into() } else { "not while transmitting".into() });
+        return Err(if st.state == State::Tuning {
+            "not while it's tuning".into()
+        } else {
+            "not while transmitting".into()
+        });
     }
     let shown = if st.state_name.is_empty() { st.state.name() } else { &st.state_name };
     match (c, st.state) {
@@ -689,7 +715,17 @@ pub struct Session {
 
 impl Session {
     pub fn new(d: Box<dyn Driver>) -> Session {
-        Session { d, rest: None, sent: None, asked: None, probing: None, unident: None, stale: false, note: String::new(), note_at: None }
+        Session {
+            d,
+            rest: None,
+            sent: None,
+            asked: None,
+            probing: None,
+            unident: None,
+            stale: false,
+            note: String::new(),
+            note_at: None,
+        }
     }
 
     /// Its status as published: its own, with what the link watch says (a command not taken; not listening, its state
@@ -733,7 +769,8 @@ impl Session {
                 }
             } else if now.duration_since(at) >= TAKE_WAIT {
                 self.asked = None;
-                self.note = format!("the amplifier didn't take {} ({} s after it was sent)", c.name(), TAKE_WAIT.as_secs());
+                self.note =
+                    format!("the amplifier didn't take {} ({} s after it was sent)", c.name(), TAKE_WAIT.as_secs());
                 self.note_at = Some(now);
                 tracing::warn!("amplifier on {port}: {}", self.note);
                 check_now = self.d.streams() && self.probing.is_none();
@@ -820,7 +857,11 @@ impl Session {
     fn follow(&mut self, now: Instant, tx: TxView) -> Vec<Vec<u8>> {
         let caps = self.d.st().kind.caps();
         let st = self.d.st_mut();
-        let want = if !st.follow || tx.transverter || !caps.band_set { None } else { band_of(tx.freq_hz).filter(|&b| caps.bands & (1 << b) != 0) };
+        let want = if !st.follow || tx.transverter || !caps.band_set {
+            None
+        } else {
+            band_of(tx.freq_hz).filter(|&b| caps.bands & (1 << b) != 0)
+        };
         st.want = want;
         let Some(b) = want else {
             (self.rest, self.sent) = (None, None);
@@ -861,7 +902,11 @@ impl Session {
                 }
                 if n >= BAND_TRIES {
                     if st.note.is_empty() {
-                        let on = if st.band == 0 { "reported no band".to_string() } else { format!("stayed on {}", bands_name(st.band)) };
+                        let on = if st.band == 0 {
+                            "reported no band".to_string()
+                        } else {
+                            format!("stayed on {}", bands_name(st.band))
+                        };
                         st.note = format!("the amplifier {on} when asked for {}", HAM[b].name);
                         tracing::warn!("{} on {}: {}", st.model, st.port, st.note);
                     }
@@ -904,7 +949,11 @@ pub fn ports() -> Result<Vec<PortInfo>, String> {
             };
             let name = match by_id.iter().find(|(_, dev)| *dev == p.port_name) {
                 Some((stable, _)) => {
-                    description = if description.is_empty() { p.port_name.clone() } else { format!("{description} ({})", p.port_name) };
+                    description = if description.is_empty() {
+                        p.port_name.clone()
+                    } else {
+                        format!("{description} ({})", p.port_name)
+                    };
                     stable.clone()
                 }
                 None => p.port_name,
@@ -950,7 +999,9 @@ fn open(kind: Kind, port: &str, baud: u32) -> Result<Port, String> {
         .open()
         .map_err(|e| match e.kind() {
             serialport::ErrorKind::NoDevice => format!("{port}: no such port, or it's in use"),
-            serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => format!("{port}: permission denied (on Linux, the server's user needs to be in the dialout group)"),
+            serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => {
+                format!("{port}: permission denied (on Linux, the server's user needs to be in the dialout group)")
+            }
             _ => format!("{port}: {e}"),
         })?;
     // (DTR and RTS low: an ACOM's power-on input, an SPE's power cable)
@@ -973,7 +1024,9 @@ fn bauds(kind: Kind, port: &str, baud: u32) -> Vec<u32> {
         vec![baud]
     } else if caps.baud_auto {
         // (the default first: an amplifier fresh from a firmware load is on it)
-        std::iter::once(caps.default_baud).chain(caps.bauds.iter().copied().filter(|&b| b != caps.default_baud)).collect()
+        std::iter::once(caps.default_baud)
+            .chain(caps.bauds.iter().copied().filter(|&b| b != caps.default_baud))
+            .collect()
     } else {
         vec![caps.default_baud]
     }
@@ -1029,7 +1082,14 @@ pub fn probe(kind: Kind, port: &str, baud: u32, wait: Duration) -> Result<Probe,
                 let until = *done_at.get_or_insert(now + Duration::from_millis(500));
                 if d.st().state != State::Unknown || now >= until {
                     let st = d.st();
-                    return Ok(Probe { model: st.model.clone(), firmware: st.firmware.clone(), serial: st.serial.clone(), baud: b, mode: if st.state_name.is_empty() { st.state.name().into() } else { st.state_name.clone() }, band: bands_name(st.band) });
+                    return Ok(Probe {
+                        model: st.model.clone(),
+                        firmware: st.firmware.clone(),
+                        serial: st.serial.clone(),
+                        baud: b,
+                        mode: if st.state_name.is_empty() { st.state.name().into() } else { st.state_name.clone() },
+                        band: bands_name(st.band),
+                    });
                 }
             }
         }
@@ -1101,9 +1161,20 @@ impl Amp {
         let release = Arc::new(AtomicBool::new(false));
         let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
         let (cmds, rx) = crossbeam_channel::unbounded();
-        let link = LinkCtx { cfg: shared_cfg.clone(), stop: stop.clone(), release: release.clone(), shared: self.status.clone(), amp: self.amp.clone(), tx: self.tx.clone(), cmds: rx };
+        let link = LinkCtx {
+            cfg: shared_cfg.clone(),
+            stop: stop.clone(),
+            release: release.clone(),
+            shared: self.status.clone(),
+            amp: self.amp.clone(),
+            tx: self.tx.clone(),
+            cmds: rx,
+        };
         match std::thread::Builder::new().name("amp".into()).spawn(move || run_port(link)) {
-            Ok(thread) => *run = Some(Runner { cfg: shared_cfg, key: (cfg.kind, cfg.port, cfg.baud), stop, release, cmds, thread }),
+            Ok(thread) => {
+                *run =
+                    Some(Runner { cfg: shared_cfg, key: (cfg.kind, cfg.port, cfg.baud), stop, release, cmds, thread })
+            }
             Err(e) => tracing::warn!("amplifier: no thread: {e}"),
         }
     }
@@ -1175,7 +1246,13 @@ fn run_port(l: LinkCtx) {
     };
     {
         let c = l.cfg.lock();
-        tracing::info!("{} {} on {name}: band following {}, auto power {}", caps.maker, caps.family, if c.follow { "on" } else { "off" }, if c.auto_power { "on" } else { "off" });
+        tracing::info!(
+            "{} {} on {name}: band following {}, auto power {}",
+            caps.maker,
+            caps.family,
+            if c.follow { "on" } else { "off" },
+            if c.auto_power { "on" } else { "off" }
+        );
     }
     let publish = |s: Status| {
         // (a new reply: the reading from it; the link gone, none)
@@ -1248,7 +1325,11 @@ fn run_port(l: LinkCtx) {
                         let _ = power_lines(&mut port, false);
                     }
                     let keyed = l.tx.lock().keyed;
-                    if l.release.load(Ordering::SeqCst) && cfg.auto_power && caps.power_off && check(s.st(), Command::PowerOff, keyed).is_ok() {
+                    if l.release.load(Ordering::SeqCst)
+                        && cfg.auto_power
+                        && caps.power_off
+                        && check(s.st(), Command::PowerOff, keyed).is_ok()
+                    {
                         tracing::info!("amplifier on {name}: switched off (auto power: the radio let go)");
                         if let Ok(f) = s.d.command(Command::PowerOff, Instant::now()) {
                             let _ = send(&mut port, f);
@@ -1264,14 +1345,22 @@ fn run_port(l: LinkCtx) {
                 let was = s.st().link;
                 let frames = match port.read(&mut buf) {
                     Ok(n) => s.on_bytes(&buf[..n], now),
-                    Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => vec![],
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                    {
+                        vec![]
+                    }
                     Err(e) => break e,
                 };
                 if let Err(e) = send(&mut port, frames) {
                     break e;
                 }
                 // Not answering at this speed: the next (finding its speed, never while switching it on).
-                if speeds.len() > 1 && s.st().link != Link::Up && powering.is_none() && speed_since.elapsed() >= BAUD_TRY {
+                if speeds.len() > 1
+                    && s.st().link != Link::Up
+                    && powering.is_none()
+                    && speed_since.elapsed() >= BAUD_TRY
+                {
                     speed_i = (speed_i + 1) % speeds.len();
                     speed_since = Instant::now();
                     if let Err(e) = port.set_baud_rate(speeds[speed_i]) {
@@ -1380,7 +1469,13 @@ fn run_port(l: LinkCtx) {
                 }
                 if s.st().link != was && s.st().link == Link::Up {
                     let st = s.st();
-                    tracing::info!("amplifier on {name}: answering at {} bit/s ({}, firmware {}, serial {})", st.baud, st.model, st.firmware, st.serial);
+                    tracing::info!(
+                        "amplifier on {name}: answering at {} bit/s ({}, firmware {}, serial {})",
+                        st.baud,
+                        st.model,
+                        st.firmware,
+                        st.serial
+                    );
                 }
                 // (and when it goes quiet: with the radio keyed or not, to tell a lead picking up RF from the rest)
                 if was == Link::Up && s.st().link != Link::Up {
@@ -1390,15 +1485,24 @@ fn run_port(l: LinkCtx) {
                 // (each band it reports, as it changes)
                 if s.st().link == Link::Up && s.st().band != band_said {
                     band_said = s.st().band;
-                    tracing::info!("amplifier on {name}: reports {}", if band_said == 0 { "no band".to_string() } else { bands_name(band_said) });
+                    tracing::info!(
+                        "amplifier on {name}: reports {}",
+                        if band_said == 0 { "no band".to_string() } else { bands_name(band_said) }
+                    );
                 }
                 // (each fault and warning as it comes and goes: the amplifier beeps for some that last a moment)
                 let now_said = (s.st().fault_code.clone(), s.st().warning_code.clone());
                 if s.st().link == Link::Up && now_said != said {
                     let st = s.st();
                     let keyed = if l.tx.lock().keyed { ", the radio keyed" } else { "" };
-                    let say = |what: &str, code: &str, text: &str| if code.is_empty() { format!("no {what}") } else { format!("{what} {code} ({text})") };
-                    tracing::info!("amplifier on {name}: {}, {}{keyed}", say("fault", &st.fault_code, &st.fault), say("warning", &st.warning_code, &st.warning));
+                    let say = |what: &str, code: &str, text: &str| {
+                        if code.is_empty() { format!("no {what}") } else { format!("{what} {code} ({text})") }
+                    };
+                    tracing::info!(
+                        "amplifier on {name}: {}, {}{keyed}",
+                        say("fault", &st.fault_code, &st.fault),
+                        say("warning", &st.warning_code, &st.warning)
+                    );
                     said = now_said;
                 }
                 publish(s.view());
@@ -1468,17 +1572,32 @@ mod tests {
         let kx = Status { antennas: 2, atu: Atu::Manual, ..up(Kind::Kxpa100) };
         assert_eq!(check(&kx, Command::Antenna(2), false), Ok(()));
         assert_eq!(check(&kx, Command::AtuMode(Atu::Auto), false), Ok(()));
-        assert!(check(&Status { atu: Atu::None, ..kx.clone() }, Command::AtuMode(Atu::Auto), false).is_err(), "no tuner fitted");
+        assert!(
+            check(&Status { atu: Atu::None, ..kx.clone() }, Command::AtuMode(Atu::Auto), false).is_err(),
+            "no tuner fitted"
+        );
         for c in [Command::Operate, Command::Antenna(1), Command::ClearFaults] {
             assert_eq!(check(&kx, c, true).unwrap_err(), "not while transmitting");
         }
-        assert_eq!(check(&Status { state: State::Tuning, ..kx.clone() }, Command::Antenna(1), false).unwrap_err(), "not while it's tuning");
-        assert_eq!(check(&Status { state: State::Unknown, ..kx.clone() }, Command::Operate, false).unwrap_err(), "its state isn't known yet");
-        assert_eq!(check(&Status { link: Link::NoAnswer, ..kx }, Command::Operate, false).unwrap_err(), "the amplifier doesn't answer");
+        assert_eq!(
+            check(&Status { state: State::Tuning, ..kx.clone() }, Command::Antenna(1), false).unwrap_err(),
+            "not while it's tuning"
+        );
+        assert_eq!(
+            check(&Status { state: State::Unknown, ..kx.clone() }, Command::Operate, false).unwrap_err(),
+            "its state isn't known yet"
+        );
+        assert_eq!(
+            check(&Status { link: Link::NoAnswer, ..kx }, Command::Operate, false).unwrap_err(),
+            "the amplifier doesn't answer"
+        );
         // switching on: only an answering-not amplifier on an open port
         let off = Status { link: Link::NoAnswer, ..up(Kind::Kpa500) };
         assert_eq!(check(&off, Command::PowerOn, false), Ok(()));
-        assert_eq!(check(&Status { powering: true, ..off.clone() }, Command::PowerOn, false).unwrap_err(), "it's being switched on");
+        assert_eq!(
+            check(&Status { powering: true, ..off.clone() }, Command::PowerOn, false).unwrap_err(),
+            "it's being switched on"
+        );
         assert_eq!(check(&up(Kind::Kpa500), Command::PowerOn, false).unwrap_err(), "it's on already");
         let closed = Status { link: Link::Opening, error: "No such file or directory".into(), ..off };
         assert!(check(&closed, Command::PowerOn, false).unwrap_err().contains("can't be opened"));
@@ -1487,10 +1606,14 @@ mod tests {
     #[test]
     fn keying_waits_for_an_amplifier_on_another_band_where_offered() {
         let t0 = Instant::now();
-        let mut st = Status { model: "ACOM 700S".into(), state: State::Operate, band: 1 << 5, follow: true, ..up(Kind::Acom) };
+        let mut st =
+            Status { model: "ACOM 700S".into(), state: State::Operate, band: 1 << 5, follow: true, ..up(Kind::Acom) };
         let now = |st: &Status, guard| st.now(t0, guard).unwrap();
         assert_eq!(now(&st, true).refusal(14.074e6), None);
-        assert_eq!(now(&st, true).refusal(7.074e6).as_deref(), Some("the ACOM 700S is on 20 m, not 40 m (7.074 MHz): set its band, or put it in standby"));
+        assert_eq!(
+            now(&st, true).refusal(7.074e6).as_deref(),
+            Some("the ACOM 700S is on 20 m, not 40 m (7.074 MHz): set its band, or put it in standby")
+        );
         assert_eq!(now(&st, false).refusal(7.074e6), None, "the guard off");
         assert!(now(&st, true).refusal(4.5e6).unwrap().contains("no band for 4.500 MHz"));
         st.want = Some(3);

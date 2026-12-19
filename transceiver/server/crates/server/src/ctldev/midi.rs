@@ -37,9 +37,7 @@ pub fn name(port: &str) -> String {
     match t.rsplit_once(' ') {
         Some((head, tail))
             if tail.split(':').count() == 2
-                && tail
-                    .split(':')
-                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) =>
+                && tail.split(':').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) =>
         {
             head.to_string()
         }

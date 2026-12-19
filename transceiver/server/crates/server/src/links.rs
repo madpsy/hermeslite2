@@ -64,7 +64,15 @@ pub struct Links {
 
 impl Links {
     pub fn new(bases: Bases, db: Arc<station::Db>, stopping: watch::Receiver<bool>) -> Arc<Links> {
-        Arc::new(Links { bases, db, stopping, routes: TxRoutes::default(), links: Mutex::default(), clients: Mutex::default(), listen: true })
+        Arc::new(Links {
+            bases,
+            db,
+            stopping,
+            routes: TxRoutes::default(),
+            links: Mutex::default(),
+            clients: Mutex::default(),
+            listen: true,
+        })
     }
 
     #[cfg(test)]
@@ -74,7 +82,15 @@ impl Links {
             kenwood: Some("127.0.0.1:4533".parse().unwrap()),
             tci: Some("127.0.0.1:40001".parse().unwrap()),
         };
-        Arc::new(Links { bases: b, db, stopping: watch::channel(false).1, routes: TxRoutes::default(), links: Mutex::default(), clients: Mutex::default(), listen: false })
+        Arc::new(Links {
+            bases: b,
+            db,
+            stopping: watch::channel(false).1,
+            routes: TxRoutes::default(),
+            links: Mutex::default(),
+            clients: Mutex::default(),
+            listen: false,
+        })
     }
 
     /// The radios' slots as kept.

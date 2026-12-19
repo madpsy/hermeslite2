@@ -211,7 +211,8 @@ mod tests {
         for rate in [48_000u32, 24_000, 12_000] {
             let mut nr = Nr::new(NrModel::Voice, rate);
             nr.strength = 0.0;
-            let x: Vec<f32> = (0..rate as usize).map(|i| ((i as f32) * 0.05).sin() * 0.3 + ((i as f32) * 0.71).sin() * 0.1).collect();
+            let x: Vec<f32> =
+                (0..rate as usize).map(|i| ((i as f32) * 0.05).sin() * 0.3 + ((i as f32) * 0.71).sin() * 0.1).collect();
             let mut y = x.clone();
             for c in y.chunks_mut(rate as usize / 50) {
                 nr.process(c);
@@ -231,7 +232,8 @@ mod tests {
             for (f, want) in [(1_000.0f32, 1.0f32), (3_000.0, 1.0), (5_200.0, 0.5)] {
                 let mut nr = Nr::new(NrModel::Voice, rate);
                 nr.force = Some(0.5);
-                let x: Vec<f32> = (0..rate as usize).map(|i| 0.3 * (2.0 * std::f32::consts::PI * f * i as f32 / fs).sin()).collect();
+                let x: Vec<f32> =
+                    (0..rate as usize).map(|i| 0.3 * (2.0 * std::f32::consts::PI * f * i as f32 / fs).sin()).collect();
                 let mut y = x.clone();
                 for c in y.chunks_mut(rate as usize / 50) {
                     nr.process(c);

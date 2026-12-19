@@ -71,9 +71,8 @@ pub struct PublicInstance {
 }
 
 /// The bands in the list's own order (its knownBandOrder).
-const BAND_ORDER: [&str; 13] = [
-    "2200m", "630m", "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m",
-];
+const BAND_ORDER: [&str; 13] =
+    ["2200m", "630m", "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"];
 
 /// The public list, online receivers only, with band conditions. No position is sent: the list's distances are
 /// from its own estimate of where the request came from.
@@ -106,15 +105,11 @@ pub fn parse_public(json: &str) -> Result<Vec<PublicInstance>, Error> {
 
 fn instance(i: &Value) -> Option<PublicInstance> {
     let host = text(&i["host"]);
-    let port = num(&i["port"])
-        .filter(|p| *p >= 1.0 && *p <= 65535.0)
-        .map_or(0, |p| p as u16);
+    let port = num(&i["port"]).filter(|p| *p >= 1.0 && *p <= 65535.0).map_or(0, |p| p as u16);
     let tls = i["tls"].as_bool().unwrap_or(false);
     let url = instance_url(&text(&i["public_url"]), &host, port, tls)?;
-    let (lat, lon) = position(
-        num(&i["latitude"]).or_else(|| num(&i["lat"])),
-        num(&i["longitude"]).or_else(|| num(&i["lon"])),
-    );
+    let (lat, lon) =
+        position(num(&i["latitude"]).or_else(|| num(&i["lat"])), num(&i["longitude"]).or_else(|| num(&i["lon"])));
     let mut iq = vec!["iq".to_string()];
     iq.extend(strings(&i["public_iq_modes"]).into_iter().filter(|m| m != "iq"));
     let range = &i["tuning_range"];
@@ -150,15 +145,10 @@ fn instance(i: &Value) -> Option<PublicInstance> {
         bearing_deg: num(&i["bearing_degrees"]),
         // the list is asked for online receivers only, and older lists do not say
         online: i["is_online"].as_bool().unwrap_or(true),
-        last_report_age_s: num(&i["last_report_age_seconds"])
-            .filter(|s| *s >= 0.0)
-            .map(|s| s as u64),
+        last_report_age_s: num(&i["last_report_age_seconds"]).filter(|s| *s >= 0.0).map(|s| s as u64),
         is_daylight: i["is_daylight"].as_bool().unwrap_or(false),
         version: text(&i["version"]),
-        password_only: i["bypassed_users_only"]
-            .as_bool()
-            .or_else(|| i["password_only"].as_bool())
-            .unwrap_or(false),
+        password_only: i["bypassed_users_only"].as_bool().or_else(|| i["password_only"].as_bool()).unwrap_or(false),
         gps: i["gps_enabled"].as_bool().unwrap_or(false),
         gpsdo: i["gpsdo_enabled"].as_bool().unwrap_or(false),
         freq_ref_offset_hz: num(&i["freq_ref_offset"]),
@@ -175,9 +165,7 @@ fn instance_url(public_url: &str, host: &str, port: u16, tls: bool) -> Option<St
     let lower = public_url.to_ascii_lowercase();
     let real = (lower.starts_with("https://") || lower.starts_with("http://"))
         && lower.trim_end_matches('/') != "https://example.com"
-        && public_url
-            .split_once("://")
-            .is_some_and(|(_, rest)| !rest.trim_matches('/').is_empty());
+        && public_url.split_once("://").is_some_and(|(_, rest)| !rest.trim_matches('/').is_empty());
     if real {
         return Some(public_url.trim_end_matches('/').to_string());
     }
@@ -204,10 +192,8 @@ fn snr(v: &Value) -> Option<f32> {
 /// Band to SNR, in band order, any band the list adds after them.
 fn conditions(v: &Value) -> Vec<(String, f32)> {
     let Some(o) = v.as_object() else { return Vec::new() };
-    let mut out: Vec<(String, f32)> = o
-        .iter()
-        .filter_map(|(band, snr)| num(snr).map(|s| (band.clone(), s as f32)))
-        .collect();
+    let mut out: Vec<(String, f32)> =
+        o.iter().filter_map(|(band, snr)| num(snr).map(|s| (band.clone(), s as f32))).collect();
     let rank = |b: &str| BAND_ORDER.iter().position(|x| *x == b).unwrap_or(BAND_ORDER.len());
     out.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
     out
@@ -229,7 +215,13 @@ impl PublicInstance {
 /// An RFC 3339 time ("2026-12-17T11:50:00Z", with fractions of a second or an offset) as Unix ms.
 fn rfc3339_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
@@ -399,10 +391,7 @@ mod tests {
         );
         let s = &l[1];
         assert_eq!(s.url, "http://[2001:db8::7]:8080");
-        assert_eq!(
-            (s.lat, s.lon, s.snr_db, s.distance_km, s.last_report_age_s),
-            (None, None, None, None, None)
-        );
+        assert_eq!((s.lat, s.lon, s.snr_db, s.distance_km, s.last_report_age_s), (None, None, None, None, None));
         assert_eq!(s.public_iq_modes, ["iq"]);
         assert_eq!(s.conditions_updated_ms, None);
         assert!(!s.conditions_fresh(i64::MAX));
@@ -435,38 +424,17 @@ mod tests {
         let back: Vec<PublicInstance> = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         assert_eq!(back, l);
         let old: PublicInstance = serde_json::from_str(r#"{"url": "https://a.example"}"#).unwrap();
-        assert_eq!(
-            (old.url.as_str(), old.band_conditions.len(), old.online),
-            ("https://a.example", 0, false)
-        );
+        assert_eq!((old.url.as_str(), old.band_conditions.len(), old.online), ("https://a.example", 0, false));
     }
 
     #[test]
     fn urls() {
-        assert_eq!(
-            instance_url("https://a.example/", "x", 1, false).unwrap(),
-            "https://a.example"
-        );
-        assert_eq!(
-            instance_url("http://1.2.3.4:8080/", "", 0, false).unwrap(),
-            "http://1.2.3.4:8080"
-        );
-        assert_eq!(
-            instance_url("https://example.com", "h.example", 443, true).unwrap(),
-            "https://h.example"
-        );
-        assert_eq!(
-            instance_url("https://example.com/", "H.example", 80, false).unwrap(),
-            "http://h.example"
-        );
-        assert_eq!(
-            instance_url("", "h.example", 8443, true).unwrap(),
-            "https://h.example:8443"
-        );
-        assert_eq!(
-            instance_url("h.example", "h.example", 0, true).unwrap(),
-            "https://h.example"
-        );
+        assert_eq!(instance_url("https://a.example/", "x", 1, false).unwrap(), "https://a.example");
+        assert_eq!(instance_url("http://1.2.3.4:8080/", "", 0, false).unwrap(), "http://1.2.3.4:8080");
+        assert_eq!(instance_url("https://example.com", "h.example", 443, true).unwrap(), "https://h.example");
+        assert_eq!(instance_url("https://example.com/", "H.example", 80, false).unwrap(), "http://h.example");
+        assert_eq!(instance_url("", "h.example", 8443, true).unwrap(), "https://h.example:8443");
+        assert_eq!(instance_url("h.example", "h.example", 0, true).unwrap(), "https://h.example");
         assert_eq!(instance_url("https://", "", 0, false), None);
         assert_eq!(instance_url("", "", 0, false), None);
     }
@@ -487,11 +455,7 @@ mod tests {
     fn distances_match_the_collector() {
         // printed by the collector's calculateDistance and calculateBearing
         for (q, km, deg) in [
-            (
-                [56.036568, -3.351259, 43.297186, -8.317401],
-                1459.9982997225886,
-                196.10223938825524,
-            ),
+            ([56.036568, -3.351259, 43.297186, -8.317401], 1459.9982997225886, 196.10223938825524),
             ([51.5, -0.1, 41.7145, -72.7279], 5419.3832710017368, 288.60369774342274),
             ([0.0, 0.0, 0.0, 90.0], 10007.543398010286, 90.0),
             ([-33.9, 151.2, 40.7, -74.0], 15991.374131711947, 65.664230859584109),
@@ -517,7 +481,9 @@ mod time_tests {
         assert_eq!(rfc3339_ms("2026-12-17T12:50:00+01:00"), Some(1_797_508_200_000));
         assert_eq!(rfc3339_ms("2026-12-17T10:20:00-01:30"), Some(1_797_508_200_000));
         assert_eq!(rfc3339_ms("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
-        for bad in ["", "2026-12-17", "2026-13-01T00:00:00Z", "2026-12-17T11:50:00", "2026-12-17T11:50:00Zx", "yesterday"] {
+        for bad in
+            ["", "2026-12-17", "2026-13-01T00:00:00Z", "2026-12-17T11:50:00", "2026-12-17T11:50:00Zx", "yesterday"]
+        {
             assert_eq!(rfc3339_ms(bad), None, "{bad}");
         }
     }

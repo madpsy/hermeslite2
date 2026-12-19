@@ -90,7 +90,7 @@ impl VoxMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tx::{TxChain, TxMeters, TxMode, BLOCK, RATE};
+    use crate::tx::{BLOCK, RATE, TxChain, TxMeters, TxMode};
 
     fn tone(f: f32, amp: f32, n: usize) -> Vec<f32> {
         (0..n).map(|i| amp * (2.0 * std::f32::consts::PI * f * i as f32 / RATE).sin()).collect()
@@ -123,8 +123,14 @@ mod tests {
     #[test]
     fn both_off_reads_the_frame_as_it_is() {
         let p = params(false, false);
-        assert!(!VoxMeter::wanted(&p) && VoxMeter::wanted(&params(true, false)) && VoxMeter::wanted(&params(false, true)));
-        assert!(!VoxMeter::wanted(&TxParams { input_nr: params(true, true).input_nr, gate: params(true, true).gate, ..TxParams::data(TxMode::DigU) }));
+        assert!(
+            !VoxMeter::wanted(&p) && VoxMeter::wanted(&params(true, false)) && VoxMeter::wanted(&params(false, true))
+        );
+        assert!(!VoxMeter::wanted(&TxParams {
+            input_nr: params(true, true).input_nr,
+            gate: params(true, true).gate,
+            ..TxParams::data(TxMode::DigU)
+        }));
         let x = tone(1_000.0, 0.1, 9_600);
         let r = readings(&p, &x);
         let last = r.last().unwrap();
@@ -147,7 +153,10 @@ mod tests {
         let x = tone(1_000.0, 10f32.powf(-55.0 / 20.0), 48_000);
         let r = readings(&params(false, true), &x);
         let last = r.last().unwrap();
-        assert!(!last.gate_open && (last.level_dbfs - -95.0).abs() < 1.0 && (last.gate_dbfs - -55.0).abs() < 1.0, "{last:?}");
+        assert!(
+            !last.gate_open && (last.level_dbfs - -95.0).abs() < 1.0 && (last.gate_dbfs - -55.0).abs() < 1.0,
+            "{last:?}"
+        );
         assert_eq!(last.lag_frames, 1); // (the 10 ms look-ahead)
         // A voice over it: open, its level as it is.
         let x = tone(1_000.0, 0.1, 9_600);
@@ -217,8 +226,16 @@ mod tests {
         for s in 1..4 {
             let talk = &r[s * 50 + 1..s * 50 + 7];
             let gap = &r[s * 50 + 35..s * 50 + 47];
-            assert!(talk.iter().all(|r| r.gate_open && r.level_dbfs > -42.0), "second {s}: {:?}", talk.iter().map(|r| r.level_dbfs).collect::<Vec<_>>());
-            assert!(gap.iter().all(|r| !r.gate_open && r.level_dbfs < -60.0), "second {s}: {:?}", gap.iter().map(|r| r.level_dbfs).collect::<Vec<_>>());
+            assert!(
+                talk.iter().all(|r| r.gate_open && r.level_dbfs > -42.0),
+                "second {s}: {:?}",
+                talk.iter().map(|r| r.level_dbfs).collect::<Vec<_>>()
+            );
+            assert!(
+                gap.iter().all(|r| !r.gate_open && r.level_dbfs < -60.0),
+                "second {s}: {:?}",
+                gap.iter().map(|r| r.level_dbfs).collect::<Vec<_>>()
+            );
         }
     }
 

@@ -5,25 +5,25 @@
 //! its socket); `ctl` owns the command socket, so a slow command reply never stalls the stream.
 
 pub mod adaptive;
-pub mod amp;
-pub mod audiospec;
 pub mod agc;
-pub mod cw;
-pub mod ps;
-mod clock;
-pub mod bands;
-pub mod oc;
-pub mod ioboard;
+pub mod amp;
 pub mod atu;
-pub mod tx;
-pub mod radetx;
-pub mod so2r;
-pub mod sweep;
+pub mod audiospec;
+pub mod bands;
+mod clock;
+pub mod cw;
 pub mod estop;
+pub mod ioboard;
+mod narrow;
+pub mod oc;
+pub mod ps;
+pub mod radetx;
 pub mod receivers;
 pub mod remote;
 pub mod skim;
-mod narrow;
+pub mod so2r;
+pub mod sweep;
+pub mod tx;
 mod views;
 mod windows;
 
@@ -40,17 +40,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+pub use adaptive::AdaptiveSpec;
+pub use bands::FilterBoard;
 pub use dsp::demod::{AgcSpeed, AgcTuning, Mode};
 pub use dsp::eq::{EqBand, EqKind};
-pub use bands::FilterBoard;
+pub use dsp::tx::{TxMeters, TxMode, TxParams};
 pub use nr::NrModel;
-pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 /// Which RADE a transmitter sends (the `rade` crate's).
 pub use rade::Version as RadeVersion;
-pub use dsp::tx::{TxMeters, TxMode, TxParams};
-pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
-pub use adaptive::AdaptiveSpec;
 pub use receivers::{AudioFrame, AudioSink, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec};
+pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
+pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use views::{ViewInfo, ViewSpec};
 pub use wire::spectrum::Line;
 
@@ -273,7 +273,20 @@ impl Engine {
         let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let rx_freqs: tx::RxFreqs = Default::default();
         let amp_now: amp::Shared = Default::default();
-        let (txh, txt) = tx::start(sender.try_clone()?, wtx.clone(), gate, hls_rx, keyed.clone(), mute.clone(), opts.ppm, rx_freqs.clone(), io, amp_now.clone(), ip.to_string(), radio.long_key())?;
+        let (txh, txt) = tx::start(
+            sender.try_clone()?,
+            wtx.clone(),
+            gate,
+            hls_rx,
+            keyed.clone(),
+            mute.clone(),
+            opts.ppm,
+            rx_freqs.clone(),
+            io,
+            amp_now.clone(),
+            ip.to_string(),
+            radio.long_key(),
+        )?;
         sender.run(true, false)?;
         let estop_id = estop::register(sender.try_clone()?);
         let amp = amp::Amp::new(txh.status.clone(), amp_now);
@@ -282,13 +295,27 @@ impl Engine {
         let status_notify = Arc::new(Notify::new());
         let st = status.clone();
         let sn = status_notify.clone();
-        let rx = std::thread::Builder::new()
-            .name("hl2-rx".into())
-            .spawn({
-                let mute = mute.clone();
-                move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs)
-            })?;
-        Ok(Engine { cmd: ctx, status, status_notify, rx: Some(rx), ctl: Some(ctl_thread), txt: Some(txt), tx: txh, radio, ip, amp, estop_id, clock: clk_tx, ids: Default::default(), ticks: ticks_e, rx_muted: mute })
+        let rx = std::thread::Builder::new().name("hl2-rx".into()).spawn({
+            let mute = mute.clone();
+            move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs)
+        })?;
+        Ok(Engine {
+            cmd: ctx,
+            status,
+            status_notify,
+            rx: Some(rx),
+            ctl: Some(ctl_thread),
+            txt: Some(txt),
+            tx: txh,
+            radio,
+            ip,
+            amp,
+            estop_id,
+            clock: clk_tx,
+            ids: Default::default(),
+            ticks: ticks_e,
+            rx_muted: mute,
+        })
     }
 
     /// The receivers muted now: transmitting (and for a moment after), unless the operator hears them through it.
@@ -302,7 +329,11 @@ impl Engine {
         let at = self.ticks.lock().instant_of(tick)?;
         let now = Instant::now();
         let sys = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
-        Some(if at <= now { sys - now.duration_since(at).as_nanos() as i64 } else { sys + at.duration_since(now).as_nanos() as i64 })
+        Some(if at <= now {
+            sys - now.duration_since(at).as_nanos() as i64
+        } else {
+            sys + at.duration_since(now).as_nanos() as i64
+        })
     }
 
     /// What places the radio's ticks in time lately, and the radio's clock as measured against this one.
@@ -709,7 +740,11 @@ fn rx_loop(
             s.snapshots_per_s = d.snapshots as f32;
             tracing::trace!(
                 "rx: {} snapshots/s, ADC peak {:.1} dBFS, {} clips/s, {:.0} Mb/s, {:?}",
-                d.snapshots, s.adc_peak_dbfs, d.clips, bytes as f32 * 8.0 / 1e6, dec.stats
+                d.snapshots,
+                s.adc_peak_dbfs,
+                d.clips,
+                bytes as f32 * 8.0 / 1e6,
+                dec.stats
             );
             s.stream_mbps = bytes as f32 * 8.0 / 1e6;
             s.windows = d.windows.info();
@@ -823,13 +858,27 @@ mod bench {
         };
         d.rxs.level_db = receivers::LEVEL_DBM_REF;
         let notify = Arc::new(Notify::new());
-        let view = |c: f64, span: f64| ViewSpec { center_hz: c, span_hz: span, width_px: 1600, line_rate: 25, peak: false, allow_ddc: true };
+        let view = |c: f64, span: f64| ViewSpec {
+            center_hz: c,
+            span_hz: span,
+            width_px: 1600,
+            line_rate: 25,
+            peak: false,
+            allow_ddc: true,
+        };
         let vsinks: Vec<_> = (0..3).map(|_| ViewSink::new(notify.clone())).collect();
         d.views.set(1, view(27.5e6, 55e6), vsinks[0].clone());
         d.views.set(2, view(14.2e6, 192e3), vsinks[1].clone());
         d.views.set(3, view(7.1e6, 24e3), vsinks[2].clone());
         d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
-        let specs = [rx(14.2e6, Mode::Usb), rx(14.074e6, Mode::Usb), rx(14.06e6, Mode::Cwu), rx(7.1e6, Mode::Lsb), rx(7.2e6, Mode::Am), rx(7.15e6, Mode::Fm)];
+        let specs = [
+            rx(14.2e6, Mode::Usb),
+            rx(14.074e6, Mode::Usb),
+            rx(14.06e6, Mode::Cwu),
+            rx(7.1e6, Mode::Lsb),
+            rx(7.2e6, Mode::Am),
+            rx(7.15e6, Mode::Fm),
+        ];
         let sinks: Vec<_> = specs.iter().map(|_| AudioSink::new(notify.clone())).collect();
         for (i, (s, k)) in specs.iter().zip(&sinks).enumerate() {
             d.rxs.set(10 + i as u32, s.clone(), k.clone());
@@ -852,11 +901,18 @@ mod bench {
             .map(|n| {
                 let t = n as f32 / 768e3;
                 let tone = |hz: f32, a: f32| Complex32::from_polar(a, std::f32::consts::TAU * hz * t);
-                Complex32::new(rnd(), rnd()) * 1e-3 + tone(1_000.0, 1e-2) + tone(-126_000.0, 3e-3) + tone(50_000.0, 1e-3)
+                Complex32::new(rnd(), rnd()) * 1e-3
+                    + tone(1_000.0, 1e-2)
+                    + tone(-126_000.0, 3e-3)
+                    + tone(50_000.0, 1e-3)
             })
             .collect();
-        let snap: Vec<i16> = (0..hl2::stream::SNAP_SAMPLES).map(|n| (rnd() * 40.0 + 300.0 * (n as f32 * 0.37).sin()) as i16).collect();
-        let epochs: Vec<Epoch> = active.iter().map(|&w| Epoch { ddc: w, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 }).collect();
+        let snap: Vec<i16> =
+            (0..hl2::stream::SNAP_SAMPLES).map(|n| (rnd() * 40.0 + 300.0 * (n as f32 * 0.37).sin()) as i16).collect();
+        let epochs: Vec<Epoch> = active
+            .iter()
+            .map(|&w| Epoch { ddc: w, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 })
+            .collect();
         const CHUNK: usize = 630; // (about a datagram's worth)
         let t0 = Instant::now();
         let (mut t_snap, mut t_iq, mut t_emit) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);

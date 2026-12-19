@@ -1,10 +1,10 @@
 //! `/ws/rx`: spectrum views (and later audio, receivers and radio status) for one client.
 
 use crate::App;
+use crate::audio;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use crate::audio;
 use engine::{AgcSpeed, AudioSink, Engine, Mode, NrModel, NrSpec, ReceiverSpec, ViewSink, ViewSpec};
 use station::{Availability, RadioEntry, StationEvent, UnbindReason};
 use std::collections::{BTreeMap, HashMap};
@@ -125,7 +125,22 @@ fn spec(p: &pb::ViewParams) -> ViewSpec {
 
 fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
     macro_rules! m { ($($f:ident),*) => { $( if p.$f.is_some() { into.$f = p.$f.clone(); } )* } }
-    m!(center_hz, span_hz, width_px, line_rate, threshold_cdb, averaging, source, paused, keyframe_ms, band, pinned, label, marks, ubersdr_receiver_id);
+    m!(
+        center_hz,
+        span_hz,
+        width_px,
+        line_rate,
+        threshold_cdb,
+        averaging,
+        source,
+        paused,
+        keyframe_ms,
+        band,
+        pinned,
+        label,
+        marks,
+        ubersdr_receiver_id
+    );
 }
 
 pub(crate) fn msg(req_id: u32, m: S) -> Message {
@@ -275,7 +290,12 @@ struct HostTap {
 
 impl HostRoute {
     fn new(src: crate::hostaudio::OutSource, gain: f32, pan: f32, sink: &Arc<AudioSink>) -> HostRoute {
-        let tap = Arc::new(HostTap { src, mix: parking_lot::Mutex::new((gain, pan)), page: false.into(), error: parking_lot::Mutex::new(None) });
+        let tap = Arc::new(HostTap {
+            src,
+            mix: parking_lot::Mutex::new((gain, pan)),
+            page: false.into(),
+            error: parking_lot::Mutex::new(None),
+        });
         let t = tap.clone();
         *sink.tap.lock() = Some(Box::new(move |f: &engine::AudioFrame| {
             if t.error.lock().is_some() || t.page.load(Ordering::Relaxed) {
@@ -375,7 +395,9 @@ fn mark_heard(rxs: &mut BTreeMap<u32, Rx>, page: Option<&[u32]>, program: impl F
 
 fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::AdaptiveState {
     match a {
-        Some(a) => pb::AdaptiveState { receiver_id: id, on: true, active: a.active, low_hz: a.low_hz, high_hz: a.high_hz },
+        Some(a) => {
+            pb::AdaptiveState { receiver_id: id, on: true, active: a.active, low_hz: a.low_hz, high_hz: a.high_hz }
+        }
         None => pb::AdaptiveState { receiver_id: id, ..Default::default() },
     }
 }
@@ -385,10 +407,15 @@ fn adaptive_state(id: u32, a: Option<engine::adaptive::Applied>) -> pb::Adaptive
 fn freedv_ident(app: &App, saved: Option<&str>) -> crate::report::freedv::Ident {
     use crate::report::freedv;
     let (call, locator) = saved.map(|id| crate::sessions::station_of(app, id)).unwrap_or_default();
-    let on = saved.is_some_and(|id| freedv::on(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref()));
+    let on =
+        saved.is_some_and(|id| freedv::on(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref()));
     let call = call.trim().to_ascii_uppercase();
     let ok = on && freedv::valid_call(&call) && crate::report::psk::valid_locator(&locator);
-    freedv::Ident { station: ok.then_some((call, locator)), version: concat!("HL2Trx ", env!("CARGO_PKG_VERSION")).into(), rx_only: false }
+    freedv::Ident {
+        station: ok.then_some((call, locator)),
+        version: concat!("HL2Trx ", env!("CARGO_PKG_VERSION")).into(),
+        rx_only: false,
+    }
 }
 
 /// FreeDV Reporter's list for the pages.
@@ -462,38 +489,85 @@ fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
     // the operator's passband taking over.
     let retune = p.freq_mhz.is_some() && p.freq_mhz != into.freq_mhz;
     let edited = (p.low_hz.is_some() && p.low_hz != into.low_hz) || (p.high_hz.is_some() && p.high_hz != into.high_hz);
-    if edited && !retune && !mode_changed && p.adaptive.is_none()
+    if edited
+        && !retune
+        && !mode_changed
+        && p.adaptive.is_none()
         && let Some(a) = into.adaptive.as_mut()
     {
         a.on = false;
     }
-    if p.adaptive.is_some() { into.adaptive = p.adaptive; }
-    if p.freq_mhz.is_some() { into.freq_mhz = p.freq_mhz; }
-    if p.mode.is_some() { into.mode = p.mode; }
-    if p.agc.is_some() { into.agc = p.agc; }
-    if p.cw_pitch_hz.is_some() { into.cw_pitch_hz = p.cw_pitch_hz; }
-    if p.name.is_some() { into.name = p.name.clone(); }
-    if p.nr.is_some() { into.nr = p.nr; }
-    if p.eq.is_some() { into.eq = p.eq; }
-    if p.squelch.is_some() { into.squelch = p.squelch; }
-    if p.nb.is_some() { into.nb = p.nb; }
-    if p.notches.is_some() { into.notches = p.notches.clone(); }
-    if p.rit.is_some() { into.rit = p.rit; }
-    if p.apf.is_some() { into.apf = p.apf; }
-    if p.sam_sideband.is_some() { into.sam_sideband = p.sam_sideband; }
-    if p.binaural.is_some() { into.binaural = p.binaural; }
-    if p.cw_decode.is_some() { into.cw_decode = p.cw_decode; }
-    if p.ctcss_hz.is_some() { into.ctcss_hz = p.ctcss_hz; }
-    if p.keep_during_tx.is_some() { into.keep_during_tx = p.keep_during_tx; }
-    if p.ubersdr_opus.is_some() { into.ubersdr_opus = p.ubersdr_opus; }
-    if let Some(m) = p.ubersdr_iq_margin_db { into.ubersdr_iq_margin_db = Some(if m == 0 { 0 } else { m.clamp(10, 60) }); }
+    if p.adaptive.is_some() {
+        into.adaptive = p.adaptive;
+    }
+    if p.freq_mhz.is_some() {
+        into.freq_mhz = p.freq_mhz;
+    }
+    if p.mode.is_some() {
+        into.mode = p.mode;
+    }
+    if p.agc.is_some() {
+        into.agc = p.agc;
+    }
+    if p.cw_pitch_hz.is_some() {
+        into.cw_pitch_hz = p.cw_pitch_hz;
+    }
+    if p.name.is_some() {
+        into.name = p.name.clone();
+    }
+    if p.nr.is_some() {
+        into.nr = p.nr;
+    }
+    if p.eq.is_some() {
+        into.eq = p.eq;
+    }
+    if p.squelch.is_some() {
+        into.squelch = p.squelch;
+    }
+    if p.nb.is_some() {
+        into.nb = p.nb;
+    }
+    if p.notches.is_some() {
+        into.notches = p.notches.clone();
+    }
+    if p.rit.is_some() {
+        into.rit = p.rit;
+    }
+    if p.apf.is_some() {
+        into.apf = p.apf;
+    }
+    if p.sam_sideband.is_some() {
+        into.sam_sideband = p.sam_sideband;
+    }
+    if p.binaural.is_some() {
+        into.binaural = p.binaural;
+    }
+    if p.cw_decode.is_some() {
+        into.cw_decode = p.cw_decode;
+    }
+    if p.ctcss_hz.is_some() {
+        into.ctcss_hz = p.ctcss_hz;
+    }
+    if p.keep_during_tx.is_some() {
+        into.keep_during_tx = p.keep_during_tx;
+    }
+    if p.ubersdr_opus.is_some() {
+        into.ubersdr_opus = p.ubersdr_opus;
+    }
+    if let Some(m) = p.ubersdr_iq_margin_db {
+        into.ubersdr_iq_margin_db = Some(if m == 0 { 0 } else { m.clamp(10, 60) });
+    }
     if mode_changed && p.low_hz.is_none() && p.high_hz.is_none() {
         // A new mode without a passband: that mode's default.
         into.low_hz = None;
         into.high_hz = None;
     }
-    if p.low_hz.is_some() { into.low_hz = p.low_hz; }
-    if p.high_hz.is_some() { into.high_hz = p.high_hz; }
+    if p.low_hz.is_some() {
+        into.low_hz = p.low_hz;
+    }
+    if p.high_hz.is_some() {
+        into.high_hz = p.high_hz;
+    }
 }
 
 /// Fill in defaults and limits; the result is what the receiver runs with (and what the client is told).
@@ -566,7 +640,8 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
         anf: p.notches.as_ref().is_some_and(|n| n.anf),
         apf: {
             let a = p.apf.get_or_insert(pb::Apf { on: false, width_hz: 100.0, gain_db: 12.0 });
-            a.width_hz = if a.width_hz.is_finite() && a.width_hz > 0.0 { a.width_hz.clamp(10.0, 1000.0) } else { 100.0 };
+            a.width_hz =
+                if a.width_hz.is_finite() && a.width_hz > 0.0 { a.width_hz.clamp(10.0, 1000.0) } else { 100.0 };
             a.gain_db = if a.gain_db.is_finite() { a.gain_db.clamp(0.0, 30.0) } else { 12.0 };
             a.on.then_some((a.width_hz, a.gain_db))
         },
@@ -606,7 +681,15 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
 
 /// The adaptive filter's settings, each one of its choices (the nearest), written back; Some while it is on.
 fn adaptive_spec(p: &mut pb::ReceiverParams) -> Option<engine::AdaptiveSpec> {
-    let a = p.adaptive.get_or_insert(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 3000, min_snr: 1, response: 1, splatter: 1, het_reject: false });
+    let a = p.adaptive.get_or_insert(pb::AdaptiveFilter {
+        on: false,
+        min_low_hz: 0,
+        max_high_hz: 3000,
+        min_snr: 1,
+        response: 1,
+        splatter: 1,
+        het_reject: false,
+    });
     let near = |v: i32, of: &[i32]| *of.iter().min_by_key(|&&c| (c - v).unsigned_abs()).unwrap();
     a.min_low_hz = near(a.min_low_hz, &[0, 50, 100, 200]);
     a.max_high_hz = near(a.max_high_hz, &[3000, 3500, 4000, 6000]);
@@ -643,7 +726,11 @@ fn notch_spec(p: &mut pb::ReceiverParams) -> Vec<(f64, f64)> {
 /// The noise blanker as it will run (off on create, at level 50), its level limited and written back.
 fn nb_spec(p: &mut pb::ReceiverParams) -> Option<engine::NbSpec> {
     use dsp::nb::{Fill, Kind};
-    let n = p.nb.get_or_insert(pb::NoiseBlanker { kind: pb::NbKind::NbOff as i32, level: 50.0, fill: pb::NbFill::Zero as i32 });
+    let n = p.nb.get_or_insert(pb::NoiseBlanker {
+        kind: pb::NbKind::NbOff as i32,
+        level: 50.0,
+        fill: pb::NbFill::Zero as i32,
+    });
     n.level = if n.level.is_finite() { n.level.clamp(0.0, 100.0).round() } else { 50.0 };
     let fill = pb::NbFill::try_from(n.fill).unwrap_or(pb::NbFill::Zero);
     n.fill = fill as i32;
@@ -762,14 +849,25 @@ fn remote_settings(p: &pb::ReceiverParams) -> engine::remote::RemoteSettings {
 /// The instance an UberSDR receiver asks for: a saved one, or one by its address.
 fn remote_target(app: &App, src: &pb::UbersdrSource) -> Result<engine::remote::UbersdrTarget, String> {
     if src.instance_id != 0 {
-        return app.remotes.target(src.instance_id).ok_or_else(|| "that UberSDR instance isn't saved any more".to_string());
+        return app
+            .remotes
+            .target(src.instance_id)
+            .ok_or_else(|| "that UberSDR instance isn't saved any more".to_string());
     }
     let url = src.url.trim().trim_end_matches('/').to_string();
-    if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > 300 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if !(url.starts_with("http://") || url.starts_with("https://"))
+        || url.len() > 300
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err("an UberSDR receiver needs its address (http:// or https://)".into());
     }
     let label: String = src.label.trim().chars().filter(|c| !c.is_control()).take(60).collect();
-    Ok(engine::remote::UbersdrTarget { instance_id: 0, label: if label.is_empty() { url.clone() } else { label }, url, password: None })
+    Ok(engine::remote::UbersdrTarget {
+        instance_id: 0,
+        label: if label.is_empty() { url.clone() } else { label },
+        url,
+        password: None,
+    })
 }
 
 fn stream_state(id: u32, r: &Rx, channels: u32) -> S {
@@ -810,7 +908,11 @@ fn radio_list(app: &App, user: &str) -> S {
                 availability: availability as i32,
                 holder: r.holder.as_ref().map(|h| pb::Holder {
                     user: h.user.clone(),
-                    since_utc_ns: h.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0),
+                    since_utc_ns: h
+                        .since
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as i64)
+                        .unwrap_or(0),
                     from: vec![],
                     you: h.user == user,
                 }),
@@ -854,7 +956,15 @@ fn radio_list(app: &App, user: &str) -> S {
                         ant_tx: b.ant_tx.unwrap_or(0) as u32,
                     })
                     .collect(),
-                power_cal: r.power_cal.iter().map(|(band, c)| pb::BandPowerCal { band: band.clone(), meter_db: c.meter_db, drive_db: c.drive_db }).collect(),
+                power_cal: r
+                    .power_cal
+                    .iter()
+                    .map(|(band, c)| pb::BandPowerCal {
+                        band: band.clone(),
+                        meter_db: c.meter_db,
+                        drive_db: c.drive_db,
+                    })
+                    .collect(),
                 transverters: r
                     .transverters
                     .iter()
@@ -926,7 +1036,9 @@ fn rx_filter_from(f: &str, hpf: bool, lpf: u32) -> Result<(engine::oc::RxFilter,
 }
 
 /// A RadioOcSet as the engine's settings.
-fn oc_from_wire(c: &pb::RadioOcSet) -> Result<(engine::FilterBoard, engine::oc::OcConfig, Vec<engine::oc::Transverter>), String> {
+fn oc_from_wire(
+    c: &pb::RadioOcSet,
+) -> Result<(engine::FilterBoard, engine::oc::OcConfig, Vec<engine::oc::Transverter>), String> {
     let board = match c.filter_board.as_str() {
         "none" | "" => engine::FilterBoard::None,
         "n2adr" => engine::FilterBoard::N2adr,
@@ -985,8 +1097,9 @@ static PAGES: parking_lot::Mutex<BTreeMap<u64, String>> = parking_lot::Mutex::ne
 /// Until accounts exist, a browser is a user: the session ids this server issued, each with its own name (random, not
 /// taken from the id: the name is shown to everyone, the id is the browser's secret). Only an id issued here is
 /// accepted again, so no client can pick another's.
-static SESSIONS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<Vec<u8>, (String, std::time::Instant)>>> =
-    std::sync::LazyLock::new(Default::default);
+static SESSIONS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<Vec<u8>, (String, std::time::Instant)>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// The user a session id stands for, if this server issued it.
 pub(crate) fn user_name(session: &[u8]) -> Option<String> {
@@ -1055,7 +1168,12 @@ impl Skim {
             replaced: self.sink.replaced.load(Ordering::Acquire),
             stopped: self.sink.stopped.load(Ordering::Acquire),
             bands: (self.sink.info.lock().iter())
-                .map(|b| pb::SkimBandState { key: b.key.clone(), ddc: b.window.map_or(0, |w| w as u32 + 1), shared: b.shared, rate: b.rate })
+                .map(|b| pb::SkimBandState {
+                    key: b.key.clone(),
+                    ddc: b.window.map_or(0, |w| w as u32 + 1),
+                    shared: b.shared,
+                    rate: b.rate,
+                })
                 .collect(),
         }
     }
@@ -1067,7 +1185,14 @@ fn skim_spec(s: pb::SkimSet, full: bool) -> Result<engine::SkimSpec, String> {
         let mut chans = Vec::new();
         for c in b.chans {
             let id = u16::try_from(c.id).map_err(|_| format!("channel {}: 1 to 65535", c.id))?;
-            chans.push(engine::ChanSpec { id, center_hz: c.center_hz, half_hz: c.half_hz, rate: c.rate, period_ms: c.period_ms, busy_ms: c.busy_ms });
+            chans.push(engine::ChanSpec {
+                id,
+                center_hz: c.center_hz,
+                half_hz: c.half_hz,
+                rate: c.rate,
+                period_ms: c.period_ms,
+                busy_ms: c.busy_ms,
+            });
         }
         bands.push(engine::BandSpec { key: b.key, chans });
     }
@@ -1144,7 +1269,14 @@ fn browser(agent: &str) -> &'static str {
 }
 
 /// `full`: may change radios' settings; `local`: on this machine (may set the remote-access password).
-async fn session(mut ws: WebSocket, app: Arc<App>, here: &crate::visitors::Here, full: bool, local: bool, tag: String) -> Result<(), axum::Error> {
+async fn session(
+    mut ws: WebSocket,
+    app: Arc<App>,
+    here: &crate::visitors::Here,
+    full: bool,
+    local: bool,
+    tag: String,
+) -> Result<(), axum::Error> {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     tracing::info!("page {client}: receive link from {tag}");
     PAGES.lock().insert(client, tag);
@@ -1193,7 +1325,11 @@ fn cat_bind(
     let Some(l) = link.as_ref() else {
         *tci_w = None;
         *info_w = None;
-        return vec![S::TciStatus(pb::TciStatus::default()), S::CatStatus(pb::CatStatus::default()), S::HpsdrStatus(app.hpsdr.status(None))];
+        return vec![
+            S::TciStatus(pb::TciStatus::default()),
+            S::CatStatus(pb::CatStatus::default()),
+            S::HpsdrStatus(app.hpsdr.status(None)),
+        ];
     };
     if let Some(s) = last {
         app.links.update(client, user, s.clone(), cat_tx);
@@ -2386,7 +2522,10 @@ mod tests {
         let firefox = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0";
         let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
         let safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
-        assert_eq!([chrome, firefox, edge, safari, "curl/8"].map(super::browser), ["Chrome", "Firefox", "Edge", "Safari", ""]);
+        assert_eq!(
+            [chrome, firefox, edge, safari, "curl/8"].map(super::browser),
+            ["Chrome", "Firefox", "Edge", "Safari", ""]
+        );
     }
 
     use super::*;
@@ -2401,9 +2540,28 @@ mod tests {
     /// until it says again.
     #[test]
     fn receivers_are_heard_while_the_page_or_a_program_uses_them() {
-        let rx = || Rx { host: None, params: params(), sub: Default::default(), client_ref: 0, sink: AudioSink::new(Arc::new(tokio::sync::Notify::new())), stream: audio::Stream::new(1, pb::Codec::PcmS16le, 0), revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate: 48_000, adaptive: None, remote: None, heard: true };
+        let rx = || Rx {
+            host: None,
+            params: params(),
+            sub: Default::default(),
+            client_ref: 0,
+            sink: AudioSink::new(Arc::new(tokio::sync::Notify::new())),
+            stream: audio::Stream::new(1, pb::Codec::PcmS16le, 0),
+            revision: 1,
+            signal_db: f32::NAN,
+            nr_load: f32::NAN,
+            snr_db: f32::NAN,
+            open: true,
+            carrier_hz: f32::NAN,
+            carrier_db: f32::NAN,
+            rate: 48_000,
+            adaptive: None,
+            remote: None,
+            heard: true,
+        };
         let mut rxs: BTreeMap<u32, Rx> = [(1, rx()), (2, rx()), (3, rx())].into_iter().collect();
-        let heard = |rxs: &BTreeMap<u32, Rx>| rxs.iter().filter(|(_, r)| r.sink.heard()).map(|(&id, _)| id).collect::<Vec<_>>();
+        let heard =
+            |rxs: &BTreeMap<u32, Rx>| rxs.iter().filter(|(_, r)| r.sink.heard()).map(|(&id, _)| id).collect::<Vec<_>>();
         mark_heard(&mut rxs, None, |_| false);
         assert_eq!(heard(&rxs), [1, 2, 3]);
         mark_heard(&mut rxs, Some(&[2]), |_| false);
@@ -2427,10 +2585,32 @@ mod tests {
     /// again while unchanged); lines with the transmitter in them aren't looked at; turned off, an empty list once.
     #[test]
     fn a_view_s_signal_markers() {
-        let mut v = View { params: pb::ViewParams::default(), client_ref: 1, sink: ViewSink::new(Arc::new(Notify::new())), enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new(), remote: 0 };
+        let mut v = View {
+            params: pb::ViewParams::default(),
+            client_ref: 1,
+            sink: ViewSink::new(Arc::new(Notify::new())),
+            enc: Encoder::new(),
+            revision: 1,
+            marks: None,
+            floor: f32::NAN,
+            marks_sent: Vec::new(),
+            remote: 0,
+        };
         let mut db = vec![-120.0f32; 2000];
         db[600] = -80.0;
-        let line = wire::spectrum::Line { source: 0, first_px_hz: 14_150_000.0, hz_per_px: 50.0, frames: 1, tick: 0, window: None, windows_stitched: 0, lna_db: 0, rx_filter: 0, flags: 0, db };
+        let line = wire::spectrum::Line {
+            source: 0,
+            first_px_hz: 14_150_000.0,
+            hz_per_px: 50.0,
+            frames: 1,
+            tick: 0,
+            window: None,
+            windows_stitched: 0,
+            lna_db: 0,
+            rx_filter: 0,
+            flags: 0,
+            db,
+        };
         assert_eq!(view_marks(&mut v, &line, 1000), None);
         v.params.marks = Some(pb::SignalMarks { signals: true, qrm: true, ..Default::default() });
         let mut sent = Vec::new();
@@ -2455,15 +2635,55 @@ mod tests {
     fn adaptive_filter_settings_and_a_manual_edit() {
         let mut p = params();
         assert_eq!(normalise(&mut p).unwrap().adaptive, None);
-        assert_eq!(p.adaptive, Some(pb::AdaptiveFilter { on: false, min_low_hz: 0, max_high_hz: 3000, min_snr: 1, response: 1, splatter: 1, het_reject: false }));
-        p.adaptive = Some(pb::AdaptiveFilter { on: true, min_low_hz: 120, max_high_hz: 5000, min_snr: 2, response: 7, splatter: 0, het_reject: true });
+        assert_eq!(
+            p.adaptive,
+            Some(pb::AdaptiveFilter {
+                on: false,
+                min_low_hz: 0,
+                max_high_hz: 3000,
+                min_snr: 1,
+                response: 1,
+                splatter: 1,
+                het_reject: false
+            })
+        );
+        p.adaptive = Some(pb::AdaptiveFilter {
+            on: true,
+            min_low_hz: 120,
+            max_high_hz: 5000,
+            min_snr: 2,
+            response: 7,
+            splatter: 0,
+            het_reject: true,
+        });
         let s = normalise(&mut p).unwrap();
-        assert_eq!(s.adaptive, Some(engine::AdaptiveSpec { min_low_hz: 100, max_high_hz: 4000, min_snr: 2, response: 1, splatter: 0, het_reject: true }));
-        assert_eq!((p.adaptive.unwrap().min_low_hz, p.adaptive.unwrap().max_high_hz, p.adaptive.unwrap().response), (100, 4000, 1));
+        assert_eq!(
+            s.adaptive,
+            Some(engine::AdaptiveSpec {
+                min_low_hz: 100,
+                max_high_hz: 4000,
+                min_snr: 2,
+                response: 1,
+                splatter: 0,
+                het_reject: true
+            })
+        );
+        assert_eq!(
+            (p.adaptive.unwrap().min_low_hz, p.adaptive.unwrap().max_high_hz, p.adaptive.unwrap().response),
+            (100, 4000, 1)
+        );
         let on = p.clone();
         // A retune with a passband: still on.
         let mut q = on.clone();
-        merge_rx(&mut q, pb::ReceiverParams { freq_mhz: Some(7_150_000_000), low_hz: Some(200), high_hz: Some(2700), ..Default::default() });
+        merge_rx(
+            &mut q,
+            pb::ReceiverParams {
+                freq_mhz: Some(7_150_000_000),
+                low_hz: Some(200),
+                high_hz: Some(2700),
+                ..Default::default()
+            },
+        );
         assert!(q.adaptive.unwrap().on);
         // The same passband sent again (a page repeating itself): still on.
         let mut q = on.clone();
@@ -2481,14 +2701,21 @@ mod tests {
         assert!(q.adaptive.unwrap().on);
         assert_eq!(adaptive_state(3, None), pb::AdaptiveState { receiver_id: 3, ..Default::default() });
         let a = engine::adaptive::Applied { low_hz: -3700, high_hz: -50, active: true };
-        assert_eq!(adaptive_state(3, Some(a)), pb::AdaptiveState { receiver_id: 3, on: true, active: true, low_hz: -3700, high_hz: -50 });
+        assert_eq!(
+            adaptive_state(3, Some(a)),
+            pb::AdaptiveState { receiver_id: 3, on: true, active: true, low_hz: -3700, high_hz: -50 }
+        );
     }
 
     /// A page whose radio was stolen is told so, and by whom (its client then doesn't take it back by itself); any
     /// other reason names no one.
     #[test]
     fn i_q_is_never_opus() {
-        let sub = |codec: pb::Codec, rate: u32| pb::AudioSubscribe { codec: codec as i32, sample_rate: rate, ..Default::default() };
+        let sub = |codec: pb::Codec, rate: u32| pb::AudioSubscribe {
+            codec: codec as i32,
+            sample_rate: rate,
+            ..Default::default()
+        };
         let spec_of = |mode: pb::Mode, sub: &pb::AudioSubscribe| {
             let mut p = pb::ReceiverParams { mode: Some(mode as i32), ..params() };
             let mut spec = normalise(&mut p).unwrap();
@@ -2498,7 +2725,10 @@ mod tests {
         // Opus asked: I/Q as PCM at 48 kHz, its full ±24 kHz; the rest as asked
         let opus = sub(pb::Codec::Opus, 0);
         let (iq, p) = spec_of(pb::Mode::Iq, &opus);
-        assert_eq!((codec_for(&opus, &iq, &p), engine::receivers::effective_rate(&iq), iq.channels()), (pb::Codec::PcmS16le, 48_000, 2));
+        assert_eq!(
+            (codec_for(&opus, &iq, &p), engine::receivers::effective_rate(&iq), iq.channels()),
+            (pb::Codec::PcmS16le, 48_000, 2)
+        );
         let (usb, p) = spec_of(pb::Mode::Usb, &opus);
         assert_eq!(codec_for(&opus, &usb, &p), pb::Codec::Opus);
         // PCM asked: as asked (I/Q's rate raised to its passband)
@@ -2525,15 +2755,28 @@ mod tests {
         };
         let mut spec = normalise(&mut p).unwrap();
         assert_eq!(spec.mode, Mode::Usb);
-        assert!(!spec.eq_on && spec.nr.is_none() && !spec.anf && spec.adaptive.is_none() && !spec.binaural && spec.squelch.is_none());
+        assert!(
+            !spec.eq_on
+                && spec.nr.is_none()
+                && !spec.anf
+                && spec.adaptive.is_none()
+                && !spec.binaural
+                && spec.squelch.is_none()
+        );
         assert_eq!(spec.agc, AgcSpeed::Medium);
         // the settings are the operator's still, and the mode RADE
         assert!(p.eq.as_ref().unwrap().on && p.nr.as_ref().unwrap().enabled && p.binaural == Some(true));
         assert_eq!(p.mode, Some(pb::Mode::Rade as i32));
         assert_eq!((p.low_hz, p.high_hz), (Some(-4_000), Some(4_000)));
-        for asked in [pb::AudioSubscribe { codec: pb::Codec::Opus as i32, opus_bps: 32_000, ..Default::default() }, pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() }] {
+        for asked in [
+            pb::AudioSubscribe { codec: pb::Codec::Opus as i32, opus_bps: 32_000, ..Default::default() },
+            pb::AudioSubscribe { codec: pb::Codec::PcmS16le as i32, sample_rate: 48_000, ..Default::default() },
+        ] {
             subscribe_spec(&mut spec, &asked, &p);
-            assert_eq!((codec_for(&asked, &spec, &p), engine::receivers::effective_rate(&spec)), (pb::Codec::PcmS16le, 12_000));
+            assert_eq!(
+                (codec_for(&asked, &spec, &p), engine::receivers::effective_rate(&spec)),
+                (pb::Codec::PcmS16le, 12_000)
+            );
         }
         // the same settings in USB run as set
         let mut u = pb::ReceiverParams { mode: Some(pb::Mode::Usb as i32), ..p.clone() };
@@ -2552,7 +2795,10 @@ mod tests {
     #[test]
     fn a_stolen_radio_names_who_took_it() {
         let S::RadioUnbound(u) = unbound(&UnbindReason::Stolen("contest".into()), 3) else { panic!() };
-        assert_eq!((u.reason, u.by.as_str(), u.message.as_str(), u.bind_epoch), (pb::UnbindReason::Stolen as i32, "contest", "taken by contest", 3));
+        assert_eq!(
+            (u.reason, u.by.as_str(), u.message.as_str(), u.bind_epoch),
+            (pb::UnbindReason::Stolen as i32, "contest", "taken by contest", 3)
+        );
         let S::RadioUnbound(u) = unbound(&UnbindReason::Released, 4) else { panic!() };
         assert_eq!((u.reason, u.by.as_str(), u.message.as_str()), (pb::UnbindReason::Released as i32, "", ""));
     }
@@ -2593,8 +2839,17 @@ mod tests {
     #[test]
     fn eq_and_agc_tuning_are_clamped_and_echoed() {
         let mut p = params();
-        p.eq = Some(pb::RxEq { on: true, graphic: true, bands: vec![pb::EqBandSetting { gain_db: 40.0, ..Default::default() }] });
-        p.agc = Some(pb::Agc { speed: pb::RxAgc::Fast as i32, hang_ms: Some(50_000.0), max_gain_db: Some(60.0), ..Default::default() });
+        p.eq = Some(pb::RxEq {
+            on: true,
+            graphic: true,
+            bands: vec![pb::EqBandSetting { gain_db: 40.0, ..Default::default() }],
+        });
+        p.agc = Some(pb::Agc {
+            speed: pb::RxAgc::Fast as i32,
+            hang_ms: Some(50_000.0),
+            max_gain_db: Some(60.0),
+            ..Default::default()
+        });
         let s = normalise(&mut p).unwrap();
         assert!(s.eq_on && s.eq_graphic);
         assert_eq!(s.eq.len(), 10);
@@ -2664,11 +2919,21 @@ mod tests {
     fn squelch_blanker_and_notches_are_limited_and_echoed() {
         let mut p = params();
         p.squelch = Some(pb::Squelch { on: true, snr_db: 99.0, hang_ms: 0 });
-        p.nb = Some(pb::NoiseBlanker { kind: pb::NbKind::NbFill as i32, level: 140.0, fill: pb::NbFill::Interpolate as i32 });
+        p.nb = Some(pb::NoiseBlanker {
+            kind: pb::NbKind::NbFill as i32,
+            level: 140.0,
+            fill: pb::NbFill::Interpolate as i32,
+        });
         p.notches = Some(pb::Notches {
             on: true,
             anf: true,
-            list: (0..20).map(|i| pb::Notch { freq_mhz: 14_226_000_000 + i * 100_000, width_hz: if i == 0 { 1 } else { 0 }, on: i != 1 }).collect(),
+            list: (0..20)
+                .map(|i| pb::Notch {
+                    freq_mhz: 14_226_000_000 + i * 100_000,
+                    width_hz: if i == 0 { 1 } else { 0 },
+                    on: i != 1,
+                })
+                .collect(),
         });
         let s = normalise(&mut p).unwrap();
         assert_eq!((s.squelch, s.squelch_hang_s), (Some(60.0), 0.5));
@@ -2692,7 +2957,10 @@ mod tests {
         let mut into = params();
         into.rit = Some(pb::Rit { on: true, hz: 50 });
         into.squelch = Some(pb::Squelch { on: true, snr_db: 12.0, hang_ms: 300 });
-        merge_rx(&mut into, pb::ReceiverParams { notches: Some(pb::Notches { on: true, ..Default::default() }), ..Default::default() });
+        merge_rx(
+            &mut into,
+            pb::ReceiverParams { notches: Some(pb::Notches { on: true, ..Default::default() }), ..Default::default() },
+        );
         assert_eq!(into.rit, Some(pb::Rit { on: true, hz: 50 }));
         assert!(into.squelch.unwrap().on);
         assert!(into.notches.unwrap().on);
@@ -2701,27 +2969,58 @@ mod tests {
     #[test]
     fn oc_settings() {
         let set = |board: &str, rx: &str, bands: Vec<pb::BandOc>| {
-            oc_from_wire(&pb::RadioOcSet { radio_id: 1, filter_board: board.into(), rx_filter: rx.into(), bands, transverters: vec![], ..Default::default() })
+            oc_from_wire(&pb::RadioOcSet {
+                radio_id: 1,
+                filter_board: board.into(),
+                rx_filter: rx.into(),
+                bands,
+                transverters: vec![],
+                ..Default::default()
+            })
         };
-        let (b, oc, _) = set("n2adr", "band", vec![pb::BandOc { band: "20m".into(), rx: 1, tx: -1, ..Default::default() }, pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ..Default::default() }]).unwrap();
+        let (b, oc, _) = set(
+            "n2adr",
+            "band",
+            vec![
+                pb::BandOc { band: "20m".into(), rx: 1, tx: -1, ..Default::default() },
+                pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ..Default::default() },
+            ],
+        )
+        .unwrap();
         assert_eq!(b, engine::FilterBoard::N2adr);
         assert_eq!(oc.rx_filter, engine::oc::RxFilter::Band);
         // (a band left as worked out isn't kept)
         assert_eq!(oc.bands.len(), 1);
         assert_eq!(oc.bands["20m"], engine::oc::BandOc { rx: Some(1), ..Default::default() });
-        let (_, oc, _) = set("none", "auto", vec![pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ant_rx: 2, ant_tx: 0 }]).unwrap();
+        let (_, oc, _) =
+            set("none", "auto", vec![pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ant_rx: 2, ant_tx: 0 }]).unwrap();
         assert_eq!(oc.bands["40m"].ant_rx, Some(2));
-        assert!(set("none", "auto", vec![pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ant_rx: 4, ant_tx: 0 }]).is_err());
+        assert!(
+            set("none", "auto", vec![pb::BandOc { band: "40m".into(), rx: -1, tx: -1, ant_rx: 4, ant_tx: 0 }]).is_err()
+        );
         assert!(set("", "", vec![]).is_ok());
         assert!(set("hercules", "auto", vec![]).is_err());
         assert!(set("none", "always", vec![]).is_err());
         // Manual: the high-pass and a low-pass; one low-pass, a real one.
-        let m = |hpf, lpf| oc_from_wire(&pb::RadioOcSet { filter_board: "n2adr".into(), rx_filter: "manual".into(), rx_hpf: hpf, rx_lpf: lpf, ..Default::default() });
+        let m = |hpf, lpf| {
+            oc_from_wire(&pb::RadioOcSet {
+                filter_board: "n2adr".into(),
+                rx_filter: "manual".into(),
+                rx_hpf: hpf,
+                rx_lpf: lpf,
+                ..Default::default()
+            })
+        };
         let (_, oc, _) = m(true, 0x08).unwrap();
         assert_eq!((oc.rx_filter, oc.rx_hpf, oc.rx_lpf), (engine::oc::RxFilter::Manual, true, 0x08));
         assert!(m(false, 0x0c).is_err());
         assert!(m(false, 0x100).is_err());
-        assert!(set("none", "auto", vec![pb::BandOc { band: "20m".into(), rx: 0x80, tx: -1, ..Default::default() }]).is_err());
-        assert!(set("none", "auto", vec![pb::BandOc { band: "6m".into(), rx: 1, tx: -1, ..Default::default() }]).is_err());
+        assert!(
+            set("none", "auto", vec![pb::BandOc { band: "20m".into(), rx: 0x80, tx: -1, ..Default::default() }])
+                .is_err()
+        );
+        assert!(
+            set("none", "auto", vec![pb::BandOc { band: "6m".into(), rx: 1, tx: -1, ..Default::default() }]).is_err()
+        );
     }
 }

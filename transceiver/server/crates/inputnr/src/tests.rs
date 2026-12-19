@@ -49,10 +49,7 @@ fn reference() -> Vec<Ref> {
     d.chunks_exact(rec)
         .map(|r| {
             let f = |o: usize, n: usize| -> Vec<f32> {
-                r[o..o + 4 * n]
-                    .chunks_exact(4)
-                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                    .collect()
+                r[o..o + 4 * n].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
             };
             Ref {
                 silent: i32::from_le_bytes(r[..4].try_into().unwrap()) != 0,
@@ -96,10 +93,7 @@ fn matches_the_original() {
     eprintln!(
         "worst: features {wf:.2e}, gains {wg:.2e}, vad {wv:.2e}, audio {wo:.2e} (of {peak:.1} peak, 16-bit scale)"
     );
-    assert!(
-        wf < 1e-3 && wg < 1e-3 && wv < 1e-3,
-        "features {wf}, gains {wg}, vad {wv}"
-    );
+    assert!(wf < 1e-3 && wg < 1e-3 && wv < 1e-3, "features {wf}, gains {wg}, vad {wv}");
     assert!(wo < 0.05, "audio {wo} (16-bit scale)");
 }
 
@@ -108,9 +102,8 @@ fn matches_the_original() {
 #[test]
 fn strength_zero_passes_the_input_delayed() {
     let n = 100 * FRAME;
-    let x: Vec<f32> = (0..n)
-        .map(|i| 8000.0 * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48_000.0).sin())
-        .collect();
+    let x: Vec<f32> =
+        (0..n).map(|i| 8000.0 * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48_000.0).sin()).collect();
     let mut d = Denoise::new();
     let mut y = vec![0.0f32; n];
     for k in 0..100 {

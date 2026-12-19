@@ -110,7 +110,12 @@ struct FloorHist {
 
 impl FloorHist {
     fn new(floor: f32) -> Self {
-        FloorHist { counts: [0; FLOOR_BUCKETS], total: 0, lo: floor - FLOOR_BELOW_DB, bucket_db: (FLOOR_BELOW_DB + FLOOR_ABOVE_DB) / FLOOR_BUCKETS as f32 }
+        FloorHist {
+            counts: [0; FLOOR_BUCKETS],
+            total: 0,
+            lo: floor - FLOOR_BELOW_DB,
+            bucket_db: (FLOOR_BELOW_DB + FLOOR_ABOVE_DB) / FLOOR_BUCKETS as f32,
+        }
     }
     fn bucket(&self, v: f32) -> usize {
         if !v.is_finite() {
@@ -154,7 +159,16 @@ fn pct_of(v: &mut [f32], pct: usize) -> f32 {
 /// at `carrier_hz`; `floor_db` the noise floor per bin (≤ −500: none, estimated here). `avg_env` carries the envelope's
 /// average from frame to frame (fast attack, slow release).
 #[allow(clippy::too_many_arguments)]
-pub fn measure(bins: &[f32], center_hz: f64, bandwidth_hz: f64, carrier_hz: f64, usb: bool, floor_db: f32, avg_env: &mut Vec<f32>, params: &Params) -> Region {
+pub fn measure(
+    bins: &[f32],
+    center_hz: f64,
+    bandwidth_hz: f64,
+    carrier_hz: f64,
+    usb: bool,
+    floor_db: f32,
+    avg_env: &mut Vec<f32>,
+    params: &Params,
+) -> Region {
     let r = Region::default();
     let n = bins.len();
     if n < 32 || bandwidth_hz <= 0.0 {
@@ -166,7 +180,9 @@ pub fn measure(bins: &[f32], center_hz: f64, bandwidth_hz: f64, carrier_hz: f64,
         let d = (MIN_MEASURE_HZ_PER_BIN / hz_per_bin).ceil() as usize;
         let nd = n / d;
         if nd >= 32 {
-            let deci: Vec<f32> = (0..nd).map(|i| (bins[i * d..i * d + d].iter().map(|&v| v as f64).sum::<f64>() / d as f64) as f32).collect();
+            let deci: Vec<f32> = (0..nd)
+                .map(|i| (bins[i * d..i * d + d].iter().map(|&v| v as f64).sum::<f64>() / d as f64) as f32)
+                .collect();
             let bw = bandwidth_hz * (nd * d) as f64 / n as f64;
             let start = center_hz - bandwidth_hz / 2.0;
             return measure(&deci, start + bw / 2.0, bw, carrier_hz, usb, floor_db, avg_env, params);
@@ -269,7 +285,8 @@ pub fn measure(bins: &[f32], center_hz: f64, bandwidth_hz: f64, carrier_hz: f64,
                 for k in first.max(kept_end - rebound_look + 1)..kept_end {
                     pre_gap = pre_gap.max(env_at(k));
                 }
-                let ref_so_far = if run_vals.len() >= 3 { pct_of(&mut run_vals.clone(), REFERENCE_PCT) } else { run_max };
+                let ref_so_far =
+                    if run_vals.len() >= 3 { pct_of(&mut run_vals.clone(), REFERENCE_PCT) } else { run_max };
                 if plateau > pre_gap.max(ref_so_far) + REBOUND_DB {
                     let established = run_max >= floor + params.min_peak_db + RUN_CONFIDENT_HYST_DB;
                     let separate = plateau > pre_gap.max(ref_so_far) + REBOUND_DB + SEPARATE_MARGIN_DB;
@@ -281,7 +298,8 @@ pub fn measure(bins: &[f32], center_hz: f64, bandwidth_hz: f64, carrier_hz: f64,
                     }
                     if !established {
                         let inner_w = (kept_end - first) as f64 * hz_per_bin;
-                        let inner_real = inner_w >= INNER_REANCHOR_MIN_WIDTH_HZ && run_max >= floor + ENV_GATE_DB + INNER_REANCHOR_MIN_DB;
+                        let inner_real = inner_w >= INNER_REANCHOR_MIN_WIDTH_HZ
+                            && run_max >= floor + ENV_GATE_DB + INNER_REANCHOR_MIN_DB;
                         if !inner_real {
                             break;
                         }
@@ -399,14 +417,16 @@ pub fn measure(bins: &[f32], center_hz: f64, bandwidth_hz: f64, carrier_hz: f64,
         let is_het = |o: i64| o >= 0 && o <= scan && raw(bin_at(o)) - env_at(o) >= HET_EXCESS_DB;
         for o in (peak_o + 1).max(far - search)..=scan.min(far + search) {
             if is_het(o) {
-                het_high = ((peak_o as f64 * hz_per_bin) as i32).max((o as f64 * hz_per_bin) as i32 - HET_GUARD_HZ as i32);
+                het_high =
+                    ((peak_o as f64 * hz_per_bin) as i32).max((o as f64 * hz_per_bin) as i32 - HET_GUARD_HZ as i32);
                 break;
             }
         }
         let mut o = (peak_o - 1).min(near + search);
         while o >= 0.max(near - search) {
             if is_het(o) {
-                het_low = ((peak_o as f64 * hz_per_bin) as i32).min((o as f64 * hz_per_bin) as i32 + HET_GUARD_HZ as i32);
+                het_low =
+                    ((peak_o as f64 * hz_per_bin) as i32).min((o as f64 * hz_per_bin) as i32 + HET_GUARD_HZ as i32);
                 break;
             }
             o -= 1;
@@ -573,7 +593,18 @@ impl Adaptive {
     /// One spectrum: `now_ns` its time; `freq_hz` the carrier (the dial); `base` the operator's passband (signed, as
     /// the receiver has it: LSB's negative); `bins` as for `measure`. Returns what to apply.
     #[allow(clippy::too_many_arguments)]
-    pub fn frame(&mut self, now_ns: i64, freq_hz: f64, usb: bool, base: (i32, i32), spec: &AdaptiveSpec, bins: &[f32], center_hz: f64, bandwidth_hz: f64, floor_db: f32) -> Applied {
+    pub fn frame(
+        &mut self,
+        now_ns: i64,
+        freq_hz: f64,
+        usb: bool,
+        base: (i32, i32),
+        spec: &AdaptiveSpec,
+        bins: &[f32],
+        center_hz: f64,
+        bandwidth_hz: f64,
+        floor_db: f32,
+    ) -> Applied {
         // (paced: about one frame in 31 ms, the timers' unit)
         if self.last_frame_ns == 0 || self.cur.is_none() {
             self.last_frame_ns = now_ns;
@@ -717,7 +748,10 @@ impl Adaptive {
             return Applied { low_hz: cur.0, high_hz: cur.1, active: self.active };
         }
         self.since_write += 1;
-        eprintln!("GL cur={:?} tgt={:?} sw={} last={} now={}", cur, self.tgt, self.since_write, self.last_send_ns, now_ns);
+        eprintln!(
+            "GL cur={:?} tgt={:?} sw={} last={} now={}",
+            cur, self.tgt, self.since_write, self.last_send_ns, now_ns
+        );
         if self.since_write < SEND_EVERY || (self.last_send_ns != 0 && now_ns - self.last_send_ns < MIN_SEND_NS) {
             return Applied { low_hz: cur.0, high_hz: cur.1, active: self.active };
         }
@@ -758,7 +792,9 @@ mod tests {
     fn spectrum_at(n: usize, bw: f64, usb: bool, floor: f32, tilt: f32, sig: &dyn Fn(f64) -> f32) -> Vec<f32> {
         let c = (n / 2) as i64;
         let hpb = bw / n as f64;
-        let mut b: Vec<f32> = (0..n as i64).map(|i| floor + tilt * (((i - c) as f64 * hpb).abs() / 6500.0).clamp(0.0, 1.0) as f32).collect();
+        let mut b: Vec<f32> = (0..n as i64)
+            .map(|i| floor + tilt * (((i - c) as f64 * hpb).abs() / 6500.0).clamp(0.0, 1.0) as f32)
+            .collect();
         let mut o = 0i64;
         while o as f64 * hpb <= 6500.0 {
             let s = sig(o as f64 * hpb);
@@ -803,13 +839,37 @@ mod tests {
     #[test]
     fn narrow_het_and_gap_and_splatter_and_neighbour() {
         both(|usb| {
-            let het = |f: f64| if (1950.0..=2050.0).contains(&f) { -50.0 } else if (300.0..=2700.0).contains(&f) { -80.0 } else { -1000.0 };
+            let het = |f: f64| {
+                if (1950.0..=2050.0).contains(&f) {
+                    -50.0
+                } else if (300.0..=2700.0).contains(&f) {
+                    -80.0
+                } else {
+                    -1000.0
+                }
+            };
             let r = m(&spectrum(usb, -110.0, 0.0, &het), usb, -110.0);
             assert!(r.valid && r.low_hz <= 500 && (2400..=3200).contains(&r.high_hz), "het {r:?}");
-            let gap = |f: f64| if (1200.0..=1600.0).contains(&f) { -1000.0 } else if (300.0..=2700.0).contains(&f) { -80.0 } else { -1000.0 };
+            let gap = |f: f64| {
+                if (1200.0..=1600.0).contains(&f) {
+                    -1000.0
+                } else if (300.0..=2700.0).contains(&f) {
+                    -80.0
+                } else {
+                    -1000.0
+                }
+            };
             let r = m(&spectrum(usb, -110.0, 0.0, &gap), usb, -110.0);
             assert!(r.valid && (2400..=3200).contains(&r.high_hz), "gap {r:?}");
-            let splat = |f: f64| if (300.0..=2400.0).contains(&f) { -60.0 } else if f > 2400.0 && f <= 6000.0 { -90.0 } else { -1000.0 };
+            let splat = |f: f64| {
+                if (300.0..=2400.0).contains(&f) {
+                    -60.0
+                } else if f > 2400.0 && f <= 6000.0 {
+                    -90.0
+                } else {
+                    -1000.0
+                }
+            };
             let r = m(&spectrum(usb, -120.0, 0.0, &splat), usb, -120.0);
             assert!(r.valid && r.high_hz < 3500 && r.high_hz > 1900, "splatter {r:?}");
             let nb = |f: f64| {
@@ -860,9 +920,20 @@ mod tests {
             assert!(!r.valid, "weak {r:?}");
             let r = m(&spectrum(usb, -120.0, 17.0, &hump(300.0, 2700.0, -70.0)), usb, -120.0);
             assert!(r.valid && (2400..=3500).contains(&r.high_hz), "tilt {r:?}");
-            let tr = |f: f64| if (750.0..=850.0).contains(&f) { -50.0 } else if (300.0..=2700.0).contains(&f) { -80.0 } else { -1000.0 };
+            let tr = |f: f64| {
+                if (750.0..=850.0).contains(&f) {
+                    -50.0
+                } else if (300.0..=2700.0).contains(&f) {
+                    -80.0
+                } else {
+                    -1000.0
+                }
+            };
             let r = m(&spectrum(usb, -110.0, 0.0, &tr), usb, -110.0);
-            assert!(r.valid && r.reference_db <= -74.0 && r.reference_db >= -88.0 && r.reference_db < r.peak_db - 3.0, "reference {r:?}");
+            assert!(
+                r.valid && r.reference_db <= -74.0 && r.reference_db >= -88.0 && r.reference_db < r.peak_db - 3.0,
+                "reference {r:?}"
+            );
             let r = m(&spectrum(usb, -112.0, 0.0, &declining), usb, -112.0);
             assert!(r.valid && (2700..=3300).contains(&r.high_hz), "declining {r:?}");
         });
@@ -909,7 +980,12 @@ mod tests {
                 let rc = m(&spectrum(usb, -120.0, 0.0, s), usb, -120.0);
                 let rf = m_at(50_000.0, &spectrum_at(8192, 50_000.0, usb, -120.0, 0.0, s), usb, -120.0);
                 assert!(rc.valid && rf.valid, "{rc:?} {rf:?}");
-                assert!((rf.low_hz - rc.low_hz).abs() <= 150 && (rf.high_hz - rc.high_hz).abs() <= 150 && (rf.reference_db - rc.reference_db).abs() <= 2.0, "{rc:?} {rf:?}");
+                assert!(
+                    (rf.low_hz - rc.low_hz).abs() <= 150
+                        && (rf.high_hz - rc.high_hz).abs() <= 150
+                        && (rf.reference_db - rc.reference_db).abs() <= 2.0,
+                    "{rc:?} {rf:?}"
+                );
             }
         });
     }
@@ -917,7 +993,15 @@ mod tests {
     #[test]
     fn two_humps() {
         let two = |a: (f64, f64, f32), b: (f64, f64, f32)| {
-            move |f: f64| if f >= a.0 && f <= a.1 { a.2 } else if f >= b.0 && f <= b.1 { b.2 } else { -1000.0 }
+            move |f: f64| {
+                if f >= a.0 && f <= a.1 {
+                    a.2
+                } else if f >= b.0 && f <= b.1 {
+                    b.2
+                } else {
+                    -1000.0
+                }
+            }
         };
         both(|usb| {
             let r = m(&spectrum(usb, -120.0, 0.0, &two((300.0, 1000.0, -100.0), (1150.0, 2800.0, -95.0))), usb, -120.0);
@@ -934,9 +1018,18 @@ mod tests {
             assert!(!r.valid, "g {r:?}");
             let r = m(&spectrum(usb, -120.0, 0.0, &two((250.0, 400.0, -111.0), (1800.0, 3200.0, -80.0))), usb, -120.0);
             assert!(!r.valid || r.high_hz < 1500, "h {r:?}");
-            let lo = m(&spectrum(usb, -120.0, 0.0, &two((300.0, 1100.0, -111.3), (1500.0, 2900.0, -95.0))), usb, -120.0);
-            let hi = m(&spectrum(usb, -120.0, 0.0, &two((300.0, 1100.0, -110.7), (1500.0, 2900.0, -95.0))), usb, -120.0);
-            assert!(lo.valid && hi.valid && lo.high_hz >= 2600 && hi.high_hz >= 2600 && (lo.high_hz - hi.high_hz).abs() <= 200, "i {lo:?} {hi:?}");
+            let lo =
+                m(&spectrum(usb, -120.0, 0.0, &two((300.0, 1100.0, -111.3), (1500.0, 2900.0, -95.0))), usb, -120.0);
+            let hi =
+                m(&spectrum(usb, -120.0, 0.0, &two((300.0, 1100.0, -110.7), (1500.0, 2900.0, -95.0))), usb, -120.0);
+            assert!(
+                lo.valid
+                    && hi.valid
+                    && lo.high_hz >= 2600
+                    && hi.high_hz >= 2600
+                    && (lo.high_hz - hi.high_hz).abs() <= 200,
+                "i {lo:?} {hi:?}"
+            );
         });
     }
 
@@ -946,7 +1039,15 @@ mod tests {
             let highs: Vec<i32> = [-60.0f32, -70.0, -80.0]
                 .iter()
                 .map(|&c| {
-                    let s = move |f: f64| if f < 300.0 { -1000.0 } else if f <= 2400.0 { c } else { (c as f64 - 30.0 * (f - 2400.0) / 1000.0) as f32 };
+                    let s = move |f: f64| {
+                        if f < 300.0 {
+                            -1000.0
+                        } else if f <= 2400.0 {
+                            c
+                        } else {
+                            (c as f64 - 30.0 * (f - 2400.0) / 1000.0) as f32
+                        }
+                    };
                     let r = m(&spectrum(usb, -120.0, 0.0, &s), usb, -120.0);
                     assert!(r.valid);
                     r.high_hz
@@ -975,7 +1076,10 @@ mod tests {
                     }
                 };
                 let r = m(&spectrum(usb, -120.0, 0.0, &s), usb, -120.0);
-                assert!(r.valid && r.low_hz <= f1 as i32 && r.high_hz >= f2 as i32 - 100 && r.high_hz <= f2 as i32 + 500, "{f1} {f2} {r:?}");
+                assert!(
+                    r.valid && r.low_hz <= f1 as i32 && r.high_hz >= f2 as i32 - 100 && r.high_hz <= f2 as i32 + 500,
+                    "{f1} {f2} {r:?}"
+                );
             }
         });
     }
@@ -986,7 +1090,14 @@ mod tests {
             let b = spectrum(usb, -110.0, 0.0, &hump(300.0, 2700.0, -80.0));
             let rs = m(&b, usb, -110.0);
             let rf = m(&b, usb, -1000.0);
-            assert!(rs.valid && rf.valid && (rs.floor_db + 110.0).abs() < 0.1 && rf.floor_db > -114.0 && rf.floor_db < -105.0, "{rs:?} {rf:?}");
+            assert!(
+                rs.valid
+                    && rf.valid
+                    && (rs.floor_db + 110.0).abs() < 0.1
+                    && rf.floor_db > -114.0
+                    && rf.floor_db < -105.0,
+                "{rs:?} {rf:?}"
+            );
             let edge = |n: usize, bw: f64| {
                 let hpb = bw / n as f64;
                 let start = CENTER - bw / 2.0;
@@ -1012,13 +1123,30 @@ mod tests {
     #[test]
     fn edge_het_rejection() {
         both(|usb| {
-            let s = |f: f64| if (2600.0..=2700.0).contains(&f) { -45.0 } else if (300.0..=2900.0).contains(&f) { -85.0 } else { -1000.0 };
+            let s = |f: f64| {
+                if (2600.0..=2700.0).contains(&f) {
+                    -45.0
+                } else if (300.0..=2900.0).contains(&f) {
+                    -85.0
+                } else {
+                    -1000.0
+                }
+            };
             let b = spectrum(usb, -115.0, 0.0, &s);
             let on = mp(&b, usb, -115.0, &Params { het_reject: true, ..Default::default() });
             let off = mp(&b, usb, -115.0, &Params::default());
             assert!(on.valid && off.valid && on.high_hz <= 2600 && off.high_hz > on.high_hz, "{on:?} {off:?}");
-            let mid = |f: f64| if (1950.0..=2050.0).contains(&f) { -45.0 } else if (300.0..=2700.0).contains(&f) { -85.0 } else { -1000.0 };
-            let r = mp(&spectrum(usb, -115.0, 0.0, &mid), usb, -115.0, &Params { het_reject: true, ..Default::default() });
+            let mid = |f: f64| {
+                if (1950.0..=2050.0).contains(&f) {
+                    -45.0
+                } else if (300.0..=2700.0).contains(&f) {
+                    -85.0
+                } else {
+                    -1000.0
+                }
+            };
+            let r =
+                mp(&spectrum(usb, -115.0, 0.0, &mid), usb, -115.0, &Params { het_reject: true, ..Default::default() });
             assert!(r.valid && (2400..=3200).contains(&r.high_hz), "{r:?}");
         });
     }
@@ -1037,7 +1165,15 @@ mod tests {
     }
 
     /// Frames 31 ms apart through the filter; the last applied.
-    fn run(a: &mut Adaptive, t: &mut i64, frames: usize, usb: bool, base: (i32, i32), spec: &AdaptiveSpec, b: &[f32]) -> Applied {
+    fn run(
+        a: &mut Adaptive,
+        t: &mut i64,
+        frames: usize,
+        usb: bool,
+        base: (i32, i32),
+        spec: &AdaptiveSpec,
+        b: &[f32],
+    ) -> Applied {
         let mut last = None;
         for _ in 0..frames {
             *t += FRAME_NS;

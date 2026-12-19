@@ -69,7 +69,14 @@ pub mod skim {
     /// `type, hlen, u16 channel, u16 seq, u8 flags, u8 0, u32 rate, f32 scale, i64 utc_ns`, then I and Q, each an i16
     /// to be multiplied by `scale` (the block's own: its largest value fills the 16 bits). `utc_ns`: the first
     /// sample's time at the antenna (0: unknown).
-    pub fn frame(chan: u16, seq: u16, gap: bool, rate: u32, utc_ns: i64, iq: impl Iterator<Item = (f32, f32)> + Clone) -> Vec<u8> {
+    pub fn frame(
+        chan: u16,
+        seq: u16,
+        gap: bool,
+        rate: u32,
+        utc_ns: i64,
+        iq: impl Iterator<Item = (f32, f32)> + Clone,
+    ) -> Vec<u8> {
         let peak = iq.clone().fold(0f32, |m, (i, q)| m.max(i.abs()).max(q.abs()));
         let scale = if peak > 0.0 && peak.is_finite() { peak / 32767.0 } else { 1.0 };
         let mut out = Vec::with_capacity(HLEN + 4 * iq.size_hint().0);
@@ -153,7 +160,16 @@ pub mod audio {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn header(out: &mut Vec<u8>, receiver: u16, seq: u16, codec: u8, flags: u8, tick: u64, rate: u32, channels: u8) {
+    pub fn header(
+        out: &mut Vec<u8>,
+        receiver: u16,
+        seq: u16,
+        codec: u8,
+        flags: u8,
+        tick: u64,
+        rate: u32,
+        channels: u8,
+    ) {
         out.push(TYPE);
         out.push(HLEN as u8);
         out.extend_from_slice(&receiver.to_le_bytes());
@@ -169,7 +185,17 @@ pub mod audio {
     /// sample the payload represents at the antenna, ns since the Unix epoch (i64; 0: unknown). A reader goes by
     /// `hlen`, so one that knows only the 16 bytes skips the stamp.
     #[allow(clippy::too_many_arguments)]
-    pub fn header_utc(out: &mut Vec<u8>, receiver: u16, seq: u16, codec: u8, flags: u8, tick: u64, rate: u32, channels: u8, utc_ns: i64) {
+    pub fn header_utc(
+        out: &mut Vec<u8>,
+        receiver: u16,
+        seq: u16,
+        codec: u8,
+        flags: u8,
+        tick: u64,
+        rate: u32,
+        channels: u8,
+        utc_ns: i64,
+    ) {
         header(out, receiver, seq, codec, flags, tick, rate, channels);
         out[1] = HLEN_UTC as u8;
         out.extend_from_slice(&utc_ns.to_le_bytes());

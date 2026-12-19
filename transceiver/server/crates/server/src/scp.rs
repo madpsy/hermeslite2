@@ -100,7 +100,11 @@ pub fn due(i: &Info, now_ms: i64) -> bool {
 
 /// MASTER.SCP from supercheckpartial.com (8 MB at most, 30 s).
 fn download() -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION"))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
     let mut r = agent.get(URL).call().map_err(|e| match e {
         ureq::Error::StatusCode(c) => format!("supercheckpartial.com answered HTTP {c}"),
         ureq::Error::Timeout(_) => "supercheckpartial.com didn't answer in time".into(),
@@ -162,7 +166,8 @@ pub mod api {
 
     fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
         if app.access.level(peer, h) < Level::Full {
-            return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to use the logbook" }))).into_response());
+            return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to use the logbook" })))
+                .into_response());
         }
         if change && !access::same_origin(h) {
             return Err(StatusCode::FORBIDDEN.into_response());
@@ -180,14 +185,23 @@ pub mod api {
         }
     }
 
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
         ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], super::calls(&app.log.db)).into_response()
     }
 
-    pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    pub async fn put(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
@@ -196,12 +210,18 @@ pub mod api {
         answer(&app, r)
     }
 
-    pub async fn fetch(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn fetch(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
         let db = app.log.db.clone();
-        let r = tokio::task::spawn_blocking(move || super::fetch(&db)).await.unwrap_or_else(|_| Err("the fetch failed".into()));
+        let r = tokio::task::spawn_blocking(move || super::fetch(&db))
+            .await
+            .unwrap_or_else(|_| Err("the fetch failed".into()));
         if r.is_err() {
             // (its failure noted: the pages see it)
             app.log.changed();
@@ -209,7 +229,11 @@ pub mod api {
         answer(&app, r)
     }
 
-    pub async fn delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn delete(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
@@ -231,7 +255,9 @@ mod tests {
 
     #[test]
     fn a_list_read_kept_and_when_fetched() {
-        let (list, release) = parse("!!Order!!,Call\n# Comment\n# Release 2026-12-10\n\nk1abc\r\nG4ABC  \nG4ABC\nX\nBAD-CALL\nDL1XYZ/P\n");
+        let (list, release) = parse(
+            "!!Order!!,Call\n# Comment\n# Release 2026-12-10\n\nk1abc\r\nG4ABC  \nG4ABC\nX\nBAD-CALL\nDL1XYZ/P\n",
+        );
         assert_eq!(list, ["DL1XYZ/P", "G4ABC", "K1ABC"]);
         assert_eq!(release, "2026-12-10");
         let d = db();

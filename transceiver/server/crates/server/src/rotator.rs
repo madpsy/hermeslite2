@@ -111,7 +111,8 @@ pub fn parse_model(lines: &[String]) -> String {
 
 /// The azimuth range from `+\dump_caps` ("Min Azimuth:  -180.00"); 0–360 when it doesn't say.
 pub fn parse_caps(lines: &[String]) -> (f64, f64) {
-    let field = |k: &str| lines.iter().find_map(|l| l.trim().strip_prefix(k).and_then(|v| v.trim().parse::<f64>().ok()));
+    let field =
+        |k: &str| lines.iter().find_map(|l| l.trim().strip_prefix(k).and_then(|v| v.trim().parse::<f64>().ok()));
     match (field("Min Azimuth:"), field("Max Azimuth:")) {
         (Some(a), Some(b)) if b > a => (a, b),
         _ => (0.0, 360.0),
@@ -122,7 +123,8 @@ pub fn parse_caps(lines: &[String]) -> (f64, f64) {
 /// past 360 on an overlap rotator: the nearer way from where it points).
 pub fn target(bearing: f64, min: f64, max: f64, now: Option<f64>) -> f64 {
     let b = bearing.rem_euclid(360.0);
-    let mut c: Vec<f64> = [b - 360.0, b, b + 360.0].into_iter().filter(|x| *x >= min - 1e-9 && *x <= max + 1e-9).collect();
+    let mut c: Vec<f64> =
+        [b - 360.0, b, b + 360.0].into_iter().filter(|x| *x >= min - 1e-9 && *x <= max + 1e-9).collect();
     if c.is_empty() {
         return b.clamp(min, max);
     }
@@ -143,7 +145,11 @@ fn jitter((lo, hi): (u64, u64)) -> Duration {
 
 /// `ask`, and if the answer isn't `good`, once more after a random wait (AGAIN_MS). Every command it's used for is
 /// harmless to repeat (read the heading, turn to a heading, stop, park).
-async fn ask_twice<S>(r: &mut BufReader<S>, line: &str, good: impl Fn(&[String], bool) -> bool) -> Result<(Vec<String>, bool), String>
+async fn ask_twice<S>(
+    r: &mut BufReader<S>,
+    line: &str,
+    good: impl Fn(&[String], bool) -> bool,
+) -> Result<(Vec<String>, bool), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -192,7 +198,16 @@ impl Rotator {
     }
 
     fn idle(c: &Config, error: &str) -> pb::RotatorState {
-        pb::RotatorState { enabled: c.enabled, address: format!("{}:{}", c.host, c.port), min_az: 0.0, max_az: 360.0, error: error.into(), beam_deg: c.beam_deg, park_deg: c.park_deg, ..Default::default() }
+        pb::RotatorState {
+            enabled: c.enabled,
+            address: format!("{}:{}", c.host, c.port),
+            min_az: 0.0,
+            max_az: 360.0,
+            error: error.into(),
+            beam_deg: c.beam_deg,
+            park_deg: c.park_deg,
+            ..Default::default()
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<pb::RotatorState> {
@@ -272,8 +287,13 @@ impl Rotator {
             if tries.is_power_of_two() {
                 tracing::info!("rotator: {why} (attempt {tries}; again in {} s)", wait_for.as_secs());
             }
-            let next = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default() + wait_for;
-            self.state.send_replace(pb::RotatorState { next_try_ms: next.as_millis() as f64, tries, ..Self::idle(&c, &why) });
+            let next =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default() + wait_for;
+            self.state.send_replace(pb::RotatorState {
+                next_try_ms: next.as_millis() as f64,
+                tries,
+                ..Self::idle(&c, &why)
+            });
             // (a while, or the settings changed: commands meanwhile are dropped, the page was told it's not connected)
             let wait = tokio::time::sleep(wait_for);
             tokio::pin!(wait);
@@ -295,7 +315,12 @@ impl Rotator {
     }
 
     /// Connected: the range asked, the heading read each second, commands sent. Ok: the settings changed.
-    pub async fn session<S>(&self, c: &Config, mut r: BufReader<S>, rx: &mut mpsc::UnboundedReceiver<Option<Cmd>>) -> Result<(), String>
+    pub async fn session<S>(
+        &self,
+        c: &Config,
+        mut r: BufReader<S>,
+        rx: &mut mpsc::UnboundedReceiver<Option<Cmd>>,
+    ) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
@@ -303,7 +328,16 @@ impl Rotator {
             (l, true) => parse_caps(&l),
             _ => (0.0, 360.0),
         };
-        let mut st = pb::RotatorState { enabled: true, connected: true, address: format!("{}:{}", c.host, c.port), min_az: min, max_az: max, beam_deg: c.beam_deg, park_deg: c.park_deg, ..Default::default() };
+        let mut st = pb::RotatorState {
+            enabled: true,
+            connected: true,
+            address: format!("{}:{}", c.host, c.port),
+            min_az: min,
+            max_az: max,
+            beam_deg: c.beam_deg,
+            park_deg: c.park_deg,
+            ..Default::default()
+        };
         let mut next = tokio::time::Instant::now();
         loop {
             tokio::select! {
@@ -359,7 +393,9 @@ impl Rotator {
 
 fn may(app: &App, peer: std::net::SocketAddr, h: &HeaderMap) -> Result<(), Response> {
     if app.access.level(peer, h) < Level::Full || !access::same_origin(h) {
-        return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to use the rotator" }))).into_response());
+        return Err(
+            (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to use the rotator" }))).into_response()
+        );
     }
     Ok(())
 }
@@ -370,7 +406,12 @@ pub async fn get(State(app): State<Arc<App>>) -> Response {
 }
 
 /// PUT /api/rotator: new settings (signed in).
-pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Json(c): Json<Config>) -> Response {
+pub async fn put(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    h: HeaderMap,
+    Json(c): Json<Config>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h) {
         return r;
     }
@@ -392,7 +433,12 @@ pub struct Move {
 }
 
 /// POST /api/rotator/move: point, stop or park (signed in).
-pub async fn move_(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Json(m): Json<Move>) -> Response {
+pub async fn move_(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    h: HeaderMap,
+    Json(m): Json<Move>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h) {
         return r;
     }
@@ -400,7 +446,13 @@ pub async fn move_(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<s
         ("point", Some(a)) if a.is_finite() => Cmd::Point(a),
         ("stop", _) => Cmd::Stop,
         ("park", _) => Cmd::Park,
-        _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "point (with a heading), stop or park" }))).into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "point (with a heading), stop or park" })),
+            )
+                .into_response();
+        }
     };
     match app.rotator.command(c) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -416,7 +468,12 @@ pub struct Probe {
 
 /// POST /api/rotator/test: try a rotctld at the address given (saved or not): its model, range and heading, or why
 /// not (signed in).
-pub async fn test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Json(p): Json<Probe>) -> Response {
+pub async fn test(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    h: HeaderMap,
+    Json(p): Json<Probe>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h) {
         return r;
     }
@@ -431,14 +488,18 @@ pub async fn test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<st
 pub async fn probe(host: &str, port: u16) -> serde_json::Value {
     let s = match tokio::time::timeout(ANSWER, TcpStream::connect((host, port))).await {
         Ok(Ok(s)) => s,
-        Ok(Err(e)) => return serde_json::json!({ "ok": false, "error": format!("couldn't connect to {host}:{port}: {e}") }),
+        Ok(Err(e)) => {
+            return serde_json::json!({ "ok": false, "error": format!("couldn't connect to {host}:{port}: {e}") });
+        }
         Err(_) => return serde_json::json!({ "ok": false, "error": format!("{host}:{port} didn't answer") }),
     };
     let _ = s.set_nodelay(true);
     let mut r = BufReader::new(s);
     let (caps, ok) = match ask(&mut r, "+\\dump_caps").await {
         Ok(x) => x,
-        Err(e) => return serde_json::json!({ "ok": false, "error": format!("connected to {host}:{port}, but {e}: is it rotctld?") }),
+        Err(e) => {
+            return serde_json::json!({ "ok": false, "error": format!("connected to {host}:{port}, but {e}: is it rotctld?") });
+        }
     };
     let ((min, max), model) = if ok { (parse_caps(&caps), parse_model(&caps)) } else { ((0.0, 360.0), String::new()) };
     let pos = match ask_twice(&mut r, "+p", |l, ok| ok && parse_pos(l).is_some()).await {
@@ -470,7 +531,10 @@ mod tests {
         assert_eq!(parse_pos(&l(&["get_pos:", "Azimuth: 123.500000", "Elevation: 4.000000"])), Some((123.5, 4.0)));
         assert_eq!(parse_pos(&l(&["270.000000", "0.000000"])), Some((270.0, 0.0)));
         assert_eq!(parse_pos(&l(&["get_pos:"])), None);
-        assert_eq!(parse_caps(&l(&["dump_caps:", "Model name:\tDummy", "Min Azimuth:\t\t-180.00", "Max Azimuth:\t\t180.00"])), (-180.0, 180.0));
+        assert_eq!(
+            parse_caps(&l(&["dump_caps:", "Model name:\tDummy", "Min Azimuth:\t\t-180.00", "Max Azimuth:\t\t180.00"])),
+            (-180.0, 180.0)
+        );
         assert_eq!(parse_caps(&l(&["nothing"])), (0.0, 360.0));
         assert_eq!(Config { host: " rot.local ".into(), ..Default::default() }.clean().unwrap().host, "rot.local");
         assert!(Config { host: "a b".into(), ..Default::default() }.clean().is_err());
@@ -483,7 +547,10 @@ mod tests {
         // (the park heading 0–360, or none)
         assert_eq!(Config { park_deg: Some(-10.0), ..Default::default() }.clean().unwrap().park_deg, Some(350.0));
         assert_eq!(Config { park_deg: Some(f64::INFINITY), ..Default::default() }.clean().unwrap().park_deg, None);
-        assert_eq!(serde_json::from_str::<Config>(r#"{"enabled":true,"host":"h","port":4533}"#).unwrap().beam_deg, DEFAULT_BEAM);
+        assert_eq!(
+            serde_json::from_str::<Config>(r#"{"enabled":true,"host":"h","port":4533}"#).unwrap().beam_deg,
+            DEFAULT_BEAM
+        );
     }
 
     #[test]
@@ -506,7 +573,11 @@ mod tests {
     async fn fake<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(sock: S, log: Arc<Mutex<Vec<String>>>) {
         fake_with(sock, log, false).await
     }
-    async fn fake_with<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(sock: S, log: Arc<Mutex<Vec<String>>>, flaky: bool) {
+    async fn fake_with<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        sock: S,
+        log: Arc<Mutex<Vec<String>>>,
+        flaky: bool,
+    ) {
         let mut r = BufReader::new(sock);
         let mut az = 10.0f64;
         let mut garble = true;
@@ -544,7 +615,8 @@ mod tests {
         let db = Arc::new(station::Db::memory());
         let (state, mut seen) = watch::channel(pb::RotatorState::default());
         let (cmd, mut rx) = mpsc::unbounded_channel();
-        let rot = Rotator { db, cfg: Mutex::new(Config { enabled: true, ..Default::default() }), state, cmd: cmd.clone() };
+        let rot =
+            Rotator { db, cfg: Mutex::new(Config { enabled: true, ..Default::default() }), state, cmd: cmd.clone() };
         let (a, b) = tokio::io::duplex(4096);
         let log = Arc::new(Mutex::new(Vec::new()));
         tokio::spawn(fake(b, log.clone()));
@@ -594,7 +666,11 @@ mod tests {
         assert_eq!(r, Ok(()));
         let sent = log.lock().clone();
         assert_eq!(sent[0], "+\\dump_caps");
-        assert!(sent.contains(&"+P -90.0 0.0".to_string()) && sent.contains(&"+S".to_string()) && sent.contains(&"+K".to_string()));
+        assert!(
+            sent.contains(&"+P -90.0 0.0".to_string())
+                && sent.contains(&"+S".to_string())
+                && sent.contains(&"+K".to_string())
+        );
         assert!(sent.contains(&"+P -160.0 0.0".to_string()), "{sent:?}");
     }
 
@@ -605,7 +681,12 @@ mod tests {
         let db = Arc::new(station::Db::memory());
         let (state, mut seen) = watch::channel(pb::RotatorState::default());
         let (cmd, mut rx) = mpsc::unbounded_channel();
-        let rot = Arc::new(Rotator { db, cfg: Mutex::new(Config { enabled: true, ..Default::default() }), state, cmd: cmd.clone() });
+        let rot = Arc::new(Rotator {
+            db,
+            cfg: Mutex::new(Config { enabled: true, ..Default::default() }),
+            state,
+            cmd: cmd.clone(),
+        });
         let (a, b) = tokio::io::duplex(4096);
         let log = Arc::new(Mutex::new(Vec::new()));
         tokio::spawn(fake_with(b, log.clone(), true));
@@ -643,7 +724,9 @@ mod tests {
         let sent = log.lock().clone();
         assert_eq!(sent.iter().filter(|l| *l == "+P -90.0 0.0").count(), 2, "{sent:?}");
         let w: Vec<u64> = (0..200).map(|_| jitter(AGAIN_MS).as_millis() as u64).collect();
-        assert!(w.iter().all(|&x| (100..=400).contains(&x)) && w.iter().any(|&x| x < 200) && w.iter().any(|&x| x > 300));
+        assert!(
+            w.iter().all(|&x| (100..=400).contains(&x)) && w.iter().any(|&x| x < 200) && w.iter().any(|&x| x > 300)
+        );
         assert!((0..200).map(|_| jitter(POLL_MS).as_millis() as u64).all(|x| (850..=1150).contains(&x)));
     }
 
@@ -667,7 +750,10 @@ mod tests {
             fake(s, l2).await;
         });
         let v = probe("127.0.0.1", port).await;
-        assert_eq!(v, serde_json::json!({ "ok": true, "model": "Dummy", "min": -180.0, "max": 180.0, "azimuth": 10.0, "elevation": 0.0 }));
+        assert_eq!(
+            v,
+            serde_json::json!({ "ok": true, "model": "Dummy", "min": -180.0, "max": 180.0, "azimuth": 10.0, "elevation": 0.0 })
+        );
         // (nothing listening: said why)
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let v = probe("127.0.0.1", free).await;

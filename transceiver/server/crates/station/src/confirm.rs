@@ -331,11 +331,7 @@ pub mod county {
         if v.is_empty() || v == "," {
             return String::new();
         }
-        let alnum = |s: &str| {
-            s.chars()
-                .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-                .collect::<String>()
-        };
+        let alnum = |s: &str| s.chars().filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit()).collect::<String>();
         let (state, name) = match v.find(',') {
             Some(i) => (alnum(&v[..i]), &v[i + 1..]),
             None => (String::new(), v.as_str()),
@@ -350,11 +346,7 @@ pub mod county {
         if name.is_empty() {
             return String::new();
         }
-        if state.is_empty() {
-            name
-        } else {
-            format!("{state},{name}")
-        }
+        if state.is_empty() { name } else { format!("{state},{name}") }
     }
 
     /// Two counties that are both named and aren't the same (a blank one differs from none).
@@ -413,23 +405,14 @@ pub fn lotw_state(r: &Fields) -> String {
         "150" if !g("AU_STATE").is_empty() => g("AU_STATE").to_ascii_uppercase(),
         "5" if !g("FI_KUNTA").is_empty() => {
             let k = g("FI_KUNTA");
-            if k.bytes().all(|b| b.is_ascii_digit()) {
-                format!("{k:0>3}")
-            } else {
-                k
-            }
+            if k.bytes().all(|b| b.is_ascii_digit()) { format!("{k:0>3}") } else { k }
         }
         "15" | "54" if !g("RU_OBLAST").is_empty() => {
             let o = g("RU_OBLAST").to_ascii_uppercase();
             // (TQSL's oblast codes that logs, and the RDA award, write otherwise)
-            let map: &[(&str, &str)] = if dxcc == "15" {
-                &[("EV", "EW"), ("YN", "JN"), ("KY", "KJ")]
-            } else {
-                &[("CN", "CC"), ("YR", "JA")]
-            };
-            map.iter()
-                .find(|(_, lotw)| *lotw == o)
-                .map_or(o.clone(), |(ours, _)| ours.to_string())
+            let map: &[(&str, &str)] =
+                if dxcc == "15" { &[("EV", "EW"), ("YN", "JN"), ("KY", "KJ")] } else { &[("CN", "CC"), ("YR", "JA")] };
+            map.iter().find(|(_, lotw)| *lotw == o).map_or(o.clone(), |(ours, _)| ours.to_string())
         }
         "1" if !g("CA_PROVINCE").is_empty() => match g("CA_PROVINCE").to_ascii_uppercase().as_str() {
             "PQ" => "QC".into(),
@@ -471,16 +454,8 @@ pub fn locator_latlon(s: &str) -> Option<(f64, f64)> {
             return None;
         }
         let (a, b) = (part(g[0]), part(g[1]));
-        let lat = if a.0 != b.0 {
-            round1((a.0 + b.0) / 2.0)
-        } else {
-            round1(a.0)
-        };
-        let lon = if a.1 != b.1 {
-            ((a.1 + b.1) / 2.0).round()
-        } else {
-            a.1.round()
-        };
+        let lat = if a.0 != b.0 { round1((a.0 + b.0) / 2.0) } else { round1(a.0) };
+        let lon = if a.1 != b.1 { ((a.1 + b.1) / 2.0).round() } else { a.1.round() };
         return Some((lat, lon));
     }
     if commas > 0 {
@@ -536,11 +511,7 @@ pub fn distance_km(a: &str, b: &str) -> Option<f64> {
 
 /// A distance as ADIF's DISTANCE is written: "1234.5", "1234".
 fn distance_text(km: f64) -> String {
-    if km.fract() == 0.0 {
-        format!("{}", km as i64)
-    } else {
-        format!("{km:.1}")
-    }
+    if km.fract() == 0.0 { format!("{}", km as i64) } else { format!("{km:.1}") }
 }
 
 /// Whether LoTW's locator goes on a QSO logged with `logged`: when there's none, or LoTW's is the same square
@@ -610,18 +581,9 @@ pub fn lotw_failure_hint(body: &str) -> String {
             _ => {}
         }
     }
-    let text: String = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|c| (' '..='~').contains(c))
-        .collect();
-    if text.len() > 160 {
-        format!("{}...", &text[..157])
-    } else {
-        text
-    }
+    let text: String =
+        text.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| (' '..='~').contains(c)).collect();
+    if text.len() > 160 { format!("{}...", &text[..157]) } else { text }
 }
 
 fn head_bytes(s: &str, n: usize) -> &str {
@@ -651,15 +613,7 @@ pub fn lotw_next_since(body: &str) -> Option<String> {
 /// UTC ms as LoTW's qso_qslsince takes it: "YYYY-MM-DD HH:MM:SS".
 pub fn since_text(ms: i64) -> String {
     let (d, t) = adif::date_time(ms);
-    format!(
-        "{}-{}-{} {}:{}:{}",
-        &d[..4],
-        &d[4..6],
-        &d[6..],
-        &t[..2],
-        &t[2..4],
-        &t[4..]
-    )
+    format!("{}-{}-{} {}:{}:{}", &d[..4], &d[4..6], &d[6..], &t[..2], &t[2..4], &t[4..])
 }
 
 /// A confirmation from a report, as matched.
@@ -697,11 +651,7 @@ pub fn lotw_confirmations(records: &[Fields]) -> Vec<Option<Confirmation>> {
             }
             let t = time.trim();
             let time_s = adif::when(date.trim(), t.get(..4).unwrap_or(t)).map(|ms| ms / 1000)?;
-            let qsl_rcvd = if r.get("QSL_RCVD").is_some_and(|v| v == "Y") {
-                "Y".to_string()
-            } else {
-                g("QSL_RCVD")
-            };
+            let qsl_rcvd = if r.get("QSL_RCVD").is_some_and(|v| v == "Y") { "Y".to_string() } else { g("QSL_RCVD") };
             let raw_mode = g("MODE").trim().to_ascii_uppercase();
             let mode = mode_of_submode(&raw_mode).map_or(raw_mode, str::to_string);
             Some(Confirmation {
@@ -766,15 +716,10 @@ pub fn match_lotw(confirmations: &[Option<Confirmation>], logged: &[Logged]) -> 
     let mut data: HashMap<String, Vec<&Logged>> = HashMap::new();
     for q in logged {
         for m in logged_mode_keys(&q.mode, &q.submode) {
-            buckets
-                .entry(format!("{}|{}|{m}|{}", q.call, q.band, q.station))
-                .or_default()
-                .push(q);
+            buckets.entry(format!("{}|{}|{m}|{}", q.call, q.band, q.station)).or_default().push(q);
         }
         if lotw_mode(&q.mode, &q.submode) == "DATA" {
-            data.entry(format!("{}|{}|{}", q.call, q.band, q.station))
-                .or_default()
-                .push(q);
+            data.entry(format!("{}|{}|{}", q.call, q.band, q.station)).or_default().push(q);
         }
     }
     let mut claimed: HashSet<i64> = HashSet::new();
@@ -847,18 +792,10 @@ pub fn apply_lotw(f: &mut Fields, c: &Confirmation, station_grid: &str) -> Appli
         set(f, "LOTW_QSL_RCVD", &c.qsl_rcvd);
         set(f, "LOTW_QSL_SENT", "Y");
         // (the zones as numbers, as the reference's integer columns keep them: "05" is 5)
-        let zone = |z: &str| {
-            z.trim()
-                .parse::<u32>()
-                .map(|n| n.to_string())
-                .unwrap_or_else(|_| z.to_string())
-        };
-        for (k, v) in [
-            ("STATE", c.state.clone()),
-            ("IOTA", c.iota.clone()),
-            ("CQZ", zone(&c.cqz)),
-            ("ITUZ", zone(&c.ituz)),
-        ] {
+        let zone = |z: &str| z.trim().parse::<u32>().map(|n| n.to_string()).unwrap_or_else(|_| z.to_string());
+        for (k, v) in
+            [("STATE", c.state.clone()), ("IOTA", c.iota.clone()), ("CQZ", zone(&c.cqz)), ("ITUZ", zone(&c.ituz))]
+        {
             if !v.is_empty() {
                 set(f, k, &v);
             }
@@ -877,20 +814,12 @@ pub fn apply_lotw(f: &mut Fields, c: &Confirmation, station_grid: &str) -> Appli
             if grid_applies(&get(f, "GRIDSQUARE"), &c.gridsquare) {
                 set(f, "GRIDSQUARE", &c.gridsquare);
                 // (a locator of either end not one: 0, as the reference writes)
-                set(
-                    f,
-                    "DISTANCE",
-                    &distance_text(distance_km(station_grid, &c.gridsquare).unwrap_or(0.0)),
-                );
+                set(f, "DISTANCE", &distance_text(distance_km(station_grid, &c.gridsquare).unwrap_or(0.0)));
                 a.grid = true;
             }
         } else {
             set(f, "VUCC_GRIDS", &c.vucc_grids);
-            set(
-                f,
-                "DISTANCE",
-                &distance_text(distance_km(station_grid, &c.vucc_grids).unwrap_or(0.0)),
-            );
+            set(f, "DISTANCE", &distance_text(distance_km(station_grid, &c.vucc_grids).unwrap_or(0.0)));
             a.grid = true;
         }
     }
@@ -990,13 +919,11 @@ impl Db {
                 },
             )
             .optional();
-        Self::report("reading a download's state", r)
-            .flatten()
-            .unwrap_or(DownloadState {
-                service: service.into(),
-                login,
-                ..Default::default()
-            })
+        Self::report("reading a download's state", r).flatten().unwrap_or(DownloadState {
+            service: service.into(),
+            login,
+            ..Default::default()
+        })
     }
 
     pub fn download_state_save(&self, s: &DownloadState) {
@@ -1033,10 +960,8 @@ impl Db {
                         json_extract(q.fields, '$.LOTW_QSLRDATE')
                  FROM qso_log q JOIN logbooks b ON b.id = q.book WHERE json_extract(q.fields, '$.LOTW_QSLRDATE') IS NOT NULL",
             )?;
-            s.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, rusqlite::types::Value>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, rusqlite::types::Value>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
         })();
         let mut best = String::new();
         for (call, d) in Self::report("reading LoTW dates", r).unwrap_or_default() {
@@ -1050,28 +975,16 @@ impl Db {
                 best = d;
             }
         }
-        if best.is_empty() {
-            "1970-01-01".into()
-        } else {
-            format!("{}-{}-{}", &best[..4], &best[4..6], &best[6..])
-        }
+        if best.is_empty() { "1970-01-01".into() } else { format!("{}-{}-{}", &best[..4], &best[4..6], &best[6..]) }
     }
 
     /// A LoTW report's records put on the logged QSOs (every logbook's): matched, and each QSO it confirms
     /// changed, in one transaction.
     pub fn lotw_confirm(&self, records: &[Fields]) -> Result<Summary, String> {
         let confs = lotw_confirmations(records);
-        let mut sum = Summary {
-            confirmations: confs.iter().flatten().count(),
-            ..Default::default()
-        };
-        let calls: Vec<String> = confs
-            .iter()
-            .flatten()
-            .map(|c| c.call.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let mut sum = Summary { confirmations: confs.iter().flatten().count(), ..Default::default() };
+        let calls: Vec<String> =
+            confs.iter().flatten().map(|c| c.call.clone()).collect::<HashSet<_>>().into_iter().collect();
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         // (the QSOs with those calls, each with its fields, sync and its logbook's callsign and locator)
@@ -1138,12 +1051,7 @@ impl Db {
             upload::on_update(&t, *book, *id, old, &mut f, &mut sync, when, false).map_err(|e| e.to_string())?;
             t.execute(
                 "UPDATE qso_log SET fields = ?2, sync = ?3, updated_ms = ?4 WHERE id = ?1",
-                params![
-                    id,
-                    serde_json::to_string(&f).unwrap_or_default(),
-                    Value::Object(sync).to_string(),
-                    when
-                ],
+                params![id, serde_json::to_string(&f).unwrap_or_default(), Value::Object(sync).to_string(), when],
             )
             .map_err(|e| e.to_string())?;
             sum.changed.push(*id);
@@ -1182,10 +1090,7 @@ fn rows_of(t: &rusqlite::Transaction, books: &[i64], calls: Option<&[String]>) -
             continue;
         }
         let filter = if calls.is_some() {
-            format!(
-                " AND q.call IN ({})",
-                (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
-            )
+            format!(" AND q.call IN ({})", (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(","))
         } else {
             String::new()
         };
@@ -1211,12 +1116,7 @@ fn rows_of(t: &rusqlite::Transaction, books: &[i64], calls: Option<&[String]>) -
             .map_err(|e| e.to_string())?;
         for (id, start, band, fj, updated_ms, call) in found {
             let fields: Fields = serde_json::from_str(&fj).unwrap_or_default();
-            out.push(Row {
-                id,
-                logged: Logged::of(id, start, &band, &fields, &call),
-                fields,
-                updated_ms,
-            });
+            out.push(Row { id, logged: Logged::of(id, start, &band, &fields, &call), fields, updated_ms });
         }
     }
     out.sort_by_key(|r| r.id);
@@ -1244,11 +1144,7 @@ fn today() -> String {
 /// A record's start to the minute (UTC s), from QSO_DATE and TIME_ON's hours and minutes.
 fn record_minute(r: &Fields) -> Option<i64> {
     let t = r.get("TIME_ON").map(|t| t.trim()).unwrap_or("");
-    adif::when(
-        r.get("QSO_DATE").map(|d| d.trim()).unwrap_or(""),
-        t.get(..4).unwrap_or(t),
-    )
-    .map(|ms| ms / 1000)
+    adif::when(r.get("QSO_DATE").map(|d| d.trim()).unwrap_or(""), t.get(..4).unwrap_or(t)).map(|ms| ms / 1000)
 }
 
 /// eQSL's inbox: a confirmation, as matched.
@@ -1318,8 +1214,7 @@ pub struct Tally {
 impl Db {
     /// The newest eQSL confirmation date on the QSOs of these logbooks (YYYYMMDD; 19700101 for none).
     pub fn eqsl_last_qsl_date(&self, books: &[i64]) -> String {
-        self.newest_date(books, "EQSL_QSLRDATE", None)
-            .unwrap_or_else(|| "19700101".into())
+        self.newest_date(books, "EQSL_QSLRDATE", None).unwrap_or_else(|| "19700101".into())
     }
 
     /// The newest of a date field on the QSOs of these logbooks (YYYYMMDD), those with `only` (field, value).
@@ -1333,8 +1228,7 @@ impl Db {
             let mut s = c.prepare(&format!(
                 "SELECT fields FROM qso_log WHERE book IN ({blist}) AND json_extract(fields, '$.{field}') IS NOT NULL"
             ))?;
-            s.query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
+            s.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
         })();
         let mut best: Option<String> = None;
         for fj in Self::report("reading confirmation dates", r).unwrap_or_default() {
@@ -1344,10 +1238,8 @@ impl Db {
             {
                 continue;
             }
-            let d: String = f
-                .get(field)
-                .map(|d| d.chars().filter(char::is_ascii_digit).take(8).collect())
-                .unwrap_or_default();
+            let d: String =
+                f.get(field).map(|d| d.chars().filter(char::is_ascii_digit).take(8).collect()).unwrap_or_default();
             if d.len() == 8 && best.as_ref().is_none_or(|b| &d > b) {
                 best = Some(d);
             }
@@ -1359,21 +1251,13 @@ impl Db {
     /// today, unless it is already.
     pub fn eqsl_confirm(&self, records: &[Fields], books: &[i64], station: &str) -> Result<Tally, String> {
         let confs = eqsl_confirmations(records);
-        let calls: Vec<String> = confs
-            .iter()
-            .flatten()
-            .map(|c| c.call.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let calls: Vec<String> =
+            confs.iter().flatten().map(|c| c.call.clone()).collect::<HashSet<_>>().into_iter().collect();
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         let mut rows = rows_of(&t, books, Some(&calls))?;
         let logged: Vec<Logged> = rows.iter().map(|r| r.logged.clone()).collect();
-        let mut tally = Tally {
-            records: records.len(),
-            ..Default::default()
-        };
+        let mut tally = Tally { records: records.len(), ..Default::default() };
         // (whether each was confirmed already, as it was before this download)
         let was: HashMap<i64, bool> = rows
             .iter()
@@ -1408,11 +1292,8 @@ impl Db {
                 touched.push(id);
             }
         }
-        let writes: Vec<(i64, &Fields, i64)> = rows
-            .iter()
-            .filter(|r| touched.contains(&r.id))
-            .map(|r| (r.id, &r.fields, r.updated_ms))
-            .collect();
+        let writes: Vec<(i64, &Fields, i64)> =
+            rows.iter().filter(|r| touched.contains(&r.id)).map(|r| (r.id, &r.fields, r.updated_ms)).collect();
         write_rows(&t, &writes)?;
         t.commit().map_err(|e| e.to_string())?;
         tally.changed = touched;
@@ -1517,10 +1398,7 @@ pub fn qrz_fetch_adif(body: &str) -> Result<String, String> {
             body.to_string()
         }
     };
-    let cut = [content.find("&RESULT="), content.find("&COUNT=")]
-        .into_iter()
-        .flatten()
-        .min();
+    let cut = [content.find("&RESULT="), content.find("&COUNT=")].into_iter().flatten().min();
     if let Some(c) = cut {
         content.truncate(c);
     }
@@ -1559,12 +1437,8 @@ pub fn html_unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest[1..]
-            .find(|c: char| c == ';' || c == '&' || c.is_whitespace())
-            .map(|e| e + 1);
-        let ent = end
-            .filter(|&e| rest.as_bytes().get(e) == Some(&b';'))
-            .map(|e| &rest[1..e]);
+        let end = rest[1..].find(|c: char| c == ';' || c == '&' || c.is_whitespace()).map(|e| e + 1);
+        let ent = end.filter(|&e| rest.as_bytes().get(e) == Some(&b';')).map(|e| &rest[1..e]);
         let ch = ent.and_then(|e| match e {
             "lt" => Some('<'),
             "gt" => Some('>'),
@@ -1614,11 +1488,7 @@ pub fn qrz_confirmations(records: &[Fields]) -> Vec<QrzConfirmation> {
             if !r.contains_key("APP_QRZLOG_QSLDATE") || !r.contains_key("QSO_DATE") {
                 return None;
             }
-            let qsl_date: String = g("APP_QRZLOG_QSLDATE")
-                .chars()
-                .filter(char::is_ascii_digit)
-                .take(8)
-                .collect();
+            let qsl_date: String = g("APP_QRZLOG_QSLDATE").chars().filter(char::is_ascii_digit).take(8).collect();
             Some(QrzConfirmation {
                 call: g("CALL").replace('_', "/").to_ascii_uppercase(),
                 band: g("BAND").to_ascii_lowercase(),
@@ -1629,11 +1499,7 @@ pub fn qrz_confirmations(records: &[Fields]) -> Vec<QrzConfirmation> {
                     record_minute(r)?
                 },
                 qsl_date,
-                qsl_rcvd: if g("APP_QRZLOG_STATUS") == "C" {
-                    "Y".into()
-                } else {
-                    String::new()
-                },
+                qsl_rcvd: if g("APP_QRZLOG_STATUS") == "C" { "Y".into() } else { String::new() },
             })
         })
         .collect()
@@ -1644,31 +1510,16 @@ impl Db {
     /// QRZ.com's confirmation status and date.
     pub fn qrz_confirm(&self, records: &[Fields], books: &[i64]) -> Result<Tally, String> {
         let confs = qrz_confirmations(records);
-        let calls: Vec<String> = confs
-            .iter()
-            .map(|c| c.call.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let calls: Vec<String> = confs.iter().map(|c| c.call.clone()).collect::<HashSet<_>>().into_iter().collect();
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         let mut rows = rows_of(&t, books, Some(&calls))?;
         // (each call, minute and band's QSO: the last logged)
         let mut by_key: HashMap<(String, i64, String), usize> = HashMap::new();
         for (i, r) in rows.iter().enumerate() {
-            by_key.insert(
-                (
-                    r.logged.call.clone(),
-                    r.logged.time_s.div_euclid(60),
-                    r.logged.band.clone(),
-                ),
-                i,
-            );
+            by_key.insert((r.logged.call.clone(), r.logged.time_s.div_euclid(60), r.logged.band.clone()), i);
         }
-        let mut tally = Tally {
-            records: records.len(),
-            ..Default::default()
-        };
+        let mut tally = Tally { records: records.len(), ..Default::default() };
         let mut touched = Vec::new();
         for c in &confs {
             let Some(&i) = by_key.get(&(c.call.clone(), c.time_s.div_euclid(60), c.band.clone())) else {
@@ -1691,11 +1542,8 @@ impl Db {
                 touched.push(r.id);
             }
         }
-        let writes: Vec<(i64, &Fields, i64)> = rows
-            .iter()
-            .filter(|r| touched.contains(&r.id))
-            .map(|r| (r.id, &r.fields, r.updated_ms))
-            .collect();
+        let writes: Vec<(i64, &Fields, i64)> =
+            rows.iter().filter(|r| touched.contains(&r.id)).map(|r| (r.id, &r.fields, r.updated_ms)).collect();
         write_rows(&t, &writes)?;
         t.commit().map_err(|e| e.to_string())?;
         let confirmed = confs.iter().filter(|c| c.qsl_rcvd == "Y").count();
@@ -1786,11 +1634,7 @@ pub fn clublog_matches(body: &str) -> Result<Vec<ClublogMatch>, ClublogError> {
         if call.is_empty() || !shape {
             continue;
         }
-        out.push(ClublogMatch {
-            call,
-            time,
-            band: s(&r[3]),
-        });
+        out.push(ClublogMatch { call, time, band: s(&r[3]) });
     }
     Ok(out)
 }
@@ -1843,19 +1687,11 @@ impl Db {
 
     /// Club Log's matches put on the QSOs of these logbooks: each match's QSO marked matched today, unless it is.
     pub fn clublog_confirm(&self, matches: &[ClublogMatch], books: &[i64]) -> Result<Tally, String> {
-        let calls: Vec<String> = matches
-            .iter()
-            .map(|m| m.call.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let calls: Vec<String> = matches.iter().map(|m| m.call.clone()).collect::<HashSet<_>>().into_iter().collect();
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         let mut rows = rows_of(&t, books, Some(&calls))?;
-        let mut tally = Tally {
-            records: matches.len(),
-            ..Default::default()
-        };
+        let mut tally = Tally { records: matches.len(), ..Default::default() };
         let date = today();
         let mut touched = Vec::new();
         for m in matches {
@@ -1867,11 +1703,7 @@ impl Db {
                 .iter()
                 .filter(|r| r.logged.call == m.call && (r.logged.time_s - at).abs() <= 900)
                 .map(|r| {
-                    (
-                        r.id,
-                        r.logged.time_s,
-                        r.fields.get("BAND").cloned().unwrap_or_else(|| r.logged.band.clone()),
-                    )
+                    (r.id, r.logged.time_s, r.fields.get("BAND").cloned().unwrap_or_else(|| r.logged.band.clone()))
                 })
                 .collect();
             let Some(id) = clublog_pick(m, &cands) else {
@@ -1888,18 +1720,12 @@ impl Db {
             tally.updated += 1;
             touched.push(id);
         }
-        let writes: Vec<(i64, &Fields, i64)> = rows
-            .iter()
-            .filter(|r| touched.contains(&r.id))
-            .map(|r| (r.id, &r.fields, r.updated_ms))
-            .collect();
+        let writes: Vec<(i64, &Fields, i64)> =
+            rows.iter().filter(|r| touched.contains(&r.id)).map(|r| (r.id, &r.fields, r.updated_ms)).collect();
         write_rows(&t, &writes)?;
         t.commit().map_err(|e| e.to_string())?;
         tally.changed = touched;
-        tally.line = format!(
-            "{} matches downloaded, {} newly confirmed",
-            tally.records, tally.updated
-        );
+        tally.line = format!("{} matches downloaded, {} newly confirmed", tally.records, tally.updated);
         Ok(tally)
     }
 }
@@ -1956,13 +1782,8 @@ mod tests {
         let main = book(&d, "Main", "M9PSY", "IO86ha");
         let other = book(&d, "Portable", "M9PSY/P", "");
         let q = |b: i64, call: &str, time: &str, band: &str, mode: &str, sub: &str| {
-            let mut x = f(&[
-                ("CALL", call),
-                ("QSO_DATE", "20261210"),
-                ("TIME_ON", time),
-                ("BAND", band),
-                ("MODE", mode),
-            ]);
+            let mut x =
+                f(&[("CALL", call), ("QSO_DATE", "20261210"), ("TIME_ON", time), ("BAND", band), ("MODE", mode)]);
             if !sub.is_empty() {
                 x.insert("SUBMODE".into(), sub.into());
             }
@@ -1988,11 +1809,7 @@ mod tests {
         assert_eq!(lotw_report_check(&text), ReportCheck::Ok);
         let (_, recs) = adif::read(&text);
         let sum = d.lotw_confirm(&recs).unwrap();
-        assert_eq!(
-            (sum.confirmations, sum.found, sum.updated, sum.grids, sum.not_matched),
-            (5, 3, 3, 1, 2),
-            "{sum:?}"
-        );
+        assert_eq!((sum.confirmations, sum.found, sum.updated, sum.grids, sum.not_matched), (5, 3, 3, 1, 2), "{sum:?}");
         assert_eq!(
             sum.line(),
             "Found: 3 QSOs, Updated: 3 QSOs, Already confirmed: 0 QSOs, Gridsquares updated: 1, Counties updated: 0, Not matched: 2"
@@ -2000,11 +1817,7 @@ mod tests {
 
         let r = d.qso(ft4).unwrap().fields;
         assert_eq!(
-            (
-                r["LOTW_QSL_RCVD"].as_str(),
-                r["LOTW_QSLRDATE"].as_str(),
-                r["LOTW_QSL_SENT"].as_str()
-            ),
+            (r["LOTW_QSL_RCVD"].as_str(), r["LOTW_QSLRDATE"].as_str(), r["LOTW_QSL_SENT"].as_str()),
             ("Y", "20261215", "Y")
         );
         assert_eq!((r["GRIDSQUARE"].as_str(), r["CQZ"].as_str()), ("IO91wm", "14"));
@@ -2014,19 +1827,9 @@ mod tests {
             "from the logbook's locator"
         );
         assert_eq!(d.qso(js8).unwrap().fields["LOTW_QSL_RCVD"], "Y", "JS8 is DATA at LoTW");
-        assert!(
-            !d.qso(cw).unwrap().fields.contains_key("LOTW_QSL_RCVD"),
-            "16 minutes out"
-        );
-        assert_eq!(
-            d.qso(port).unwrap().fields["LOTW_QSL_RCVD"],
-            "Y",
-            "the other logbook's, by its callsign"
-        );
-        assert!(
-            !d.qso(far).unwrap().fields.contains_key("LOTW_QSL_RCVD"),
-            "another station callsign"
-        );
+        assert!(!d.qso(cw).unwrap().fields.contains_key("LOTW_QSL_RCVD"), "16 minutes out");
+        assert_eq!(d.qso(port).unwrap().fields["LOTW_QSL_RCVD"], "Y", "the other logbook's, by its callsign");
+        assert!(!d.qso(far).unwrap().fields.contains_key("LOTW_QSL_RCVD"), "another station callsign");
 
         // Again: nothing more to do
         let again = d.lotw_confirm(&recs).unwrap();
@@ -2071,9 +1874,7 @@ mod tests {
         assert_eq!(d.log_counts(b, "lotw").unsent, 1);
         let before = d.qso(id).unwrap().updated_ms;
 
-        let sum = d
-            .lotw_confirm(&[conf("G4ABC", "20261210", "101500", "20M", "FT8", "M9PSY")])
-            .unwrap();
+        let sum = d.lotw_confirm(&[conf("G4ABC", "20261210", "101500", "20M", "FT8", "M9PSY")]).unwrap();
         assert_eq!(sum.changed, vec![id]);
         let r = d.qso(id).unwrap();
         assert!(r.updated_ms > before);
@@ -2084,10 +1885,7 @@ mod tests {
 
     #[test]
     fn answers_that_arent_reports() {
-        assert_eq!(
-            lotw_report_check("<html><body>Username/password incorrect</body></html>"),
-            ReportCheck::Auth
-        );
+        assert_eq!(lotw_report_check("<html><body>Username/password incorrect</body></html>"), ReportCheck::Auth);
         assert_eq!(
             lotw_report_check("<html><head><title>Oops</title></head><body>\n  Service   unavailable </body></html>"),
             ReportCheck::Other("Oops Service unavailable".into())
@@ -2103,38 +1901,15 @@ mod tests {
 
     #[test]
     fn a_distance_needs_the_stations_locator() {
-        let c = Confirmation {
-            qsl_rcvd: "Y".into(),
-            gridsquare: "IO91".into(),
-            ..Default::default()
-        };
+        let c = Confirmation { qsl_rcvd: "Y".into(), gridsquare: "IO91".into(), ..Default::default() };
         let mut q = Fields::new();
         assert!(apply_lotw(&mut q, &c, "").grid);
         assert_eq!(q.get("GRIDSQUARE").map(String::as_str), Some("IO91"));
-        assert_eq!(
-            q.get("DISTANCE").map(String::as_str),
-            Some("0"),
-            "0, as the reference writes"
-        );
+        assert_eq!(q.get("DISTANCE").map(String::as_str), Some("0"), "0, as the reference writes");
         let mut q = Fields::from([("DISTANCE".to_string(), "999".to_string())]);
-        apply_lotw(
-            &mut q,
-            &Confirmation {
-                cqz: "14".into(),
-                ituz: "05".into(),
-                ..c.clone()
-            },
-            "IO86",
-        );
-        assert_eq!(
-            (q.get("CQZ").map(String::as_str), q.get("ITUZ").map(String::as_str)),
-            (Some("14"), Some("5"))
-        );
-        assert_ne!(
-            q.get("DISTANCE").map(String::as_str),
-            Some("999"),
-            "the old distance replaced"
-        );
+        apply_lotw(&mut q, &Confirmation { cqz: "14".into(), ituz: "05".into(), ..c.clone() }, "IO86");
+        assert_eq!((q.get("CQZ").map(String::as_str), q.get("ITUZ").map(String::as_str)), (Some("14"), Some("5")));
+        assert_ne!(q.get("DISTANCE").map(String::as_str), Some("999"), "the old distance replaced");
         assert_eq!(distance_text(1234.0), "1234");
         assert_eq!(distance_text(12.5), "12.5");
     }
@@ -2156,13 +1931,8 @@ mod tests {
         let b = book(&d, "Main", "M9PSY", "IO86");
         let other = book(&d, "Other", "M9PSY", "IO86");
         let q = |b: i64, call: &str, time: &str, band: &str, mode: &str, sub: &str| {
-            let mut x = f(&[
-                ("CALL", call),
-                ("QSO_DATE", "20261210"),
-                ("TIME_ON", time),
-                ("BAND", band),
-                ("MODE", mode),
-            ]);
+            let mut x =
+                f(&[("CALL", call), ("QSO_DATE", "20261210"), ("TIME_ON", time), ("BAND", band), ("MODE", mode)]);
             if !sub.is_empty() {
                 x.insert("SUBMODE".into(), sub.into());
             }
@@ -2194,54 +1964,29 @@ mod tests {
                 ("MODE", "SSB"),
                 ("QSL_SENT", "Y"),
             ]),
-            f(&[
-                ("CALL", "K1ABC"),
-                ("QSO_DATE", "20261210"),
-                ("TIME_ON", "1200"),
-                ("BAND", "40M"),
-                ("MODE", "CW"),
-            ]),
+            f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261210"), ("TIME_ON", "1200"), ("BAND", "40M"), ("MODE", "CW")]),
         ];
         assert_eq!(d.eqsl_last_qsl_date(&[b]), "19700101");
         let t = d.eqsl_confirm(&recs, &[b], "m9psy").unwrap();
         assert_eq!((t.updated, t.duplicates, t.not_found), (1, 0, 2), "{t:?}");
         assert_eq!(t.line, "3 QSO: 1 updated / 0 duplicates / 2 not found");
         let r = d.qso(a).unwrap().fields;
-        assert_eq!(
-            (r["EQSL_QSL_RCVD"].as_str(), r["EQSL_QSLRDATE"].as_str()),
-            ("Y", today().as_str())
-        );
-        assert!(
-            !d.qso(other).unwrap().fields.contains_key("EQSL_QSL_RCVD"),
-            "another logbook's"
-        );
+        assert_eq!((r["EQSL_QSL_RCVD"].as_str(), r["EQSL_QSLRDATE"].as_str()), ("Y", today().as_str()));
+        assert!(!d.qso(other).unwrap().fields.contains_key("EQSL_QSL_RCVD"), "another logbook's");
         assert_eq!(d.log_jobs_due(i64::MAX, 10).len(), 0, "nothing sent again");
         let t = d.eqsl_confirm(&recs, &[b], "M9PSY").unwrap();
         assert_eq!((t.updated, t.duplicates), (0, 1));
         assert_eq!(d.eqsl_last_qsl_date(&[b]), today());
-        assert_eq!(
-            d.eqsl_confirm(&recs, &[b], "G0XXX").unwrap().updated,
-            0,
-            "made as another callsign"
-        );
+        assert_eq!(d.eqsl_confirm(&recs, &[b], "G0XXX").unwrap().updated, 0, "made as another callsign");
     }
 
     #[test]
     fn eqsl_pages() {
         assert_eq!(eqsl_inbox(200, "<b>You have no log entries</b>"), EqslInbox::Empty);
-        assert_eq!(
-            eqsl_inbox(200, "Error: No such Username/Password found"),
-            EqslInbox::Auth
-        );
+        assert_eq!(eqsl_inbox(200, "Error: No such Username/Password found"), EqslInbox::Auth);
         assert!(matches!(eqsl_inbox(500, ""), EqslInbox::Other(m) if m.contains("problems")));
-        assert!(matches!(
-            eqsl_inbox(200, "Your ADIF log file has been built"),
-            EqslInbox::Other(_)
-        ));
-        assert_eq!(
-            eqsl_file_url("../downloadedfiles/x.adi"),
-            "https://www.eqsl.cc/downloadedfiles/x.adi"
-        );
+        assert!(matches!(eqsl_inbox(200, "Your ADIF log file has been built"), EqslInbox::Other(_)));
+        assert_eq!(eqsl_file_url("../downloadedfiles/x.adi"), "https://www.eqsl.cc/downloadedfiles/x.adi");
         assert_eq!(eqsl_file_url("/qslcard/x.adi"), "https://www.eqsl.cc/qslcard/x.adi");
         assert_eq!(eqsl_file_url("x.adi"), "https://www.eqsl.cc/qslcard/x.adi");
         assert_eq!(eqsl_file_url("https://eqsl.cc/a.adi"), "https://eqsl.cc/a.adi");
@@ -2253,10 +1998,7 @@ mod tests {
             qrz_fetch_adif("RESULT=OK&ADIF=<call:5>G4ABC&lt;x&gt;<eor>&RESULT=OK&COUNT=1"),
             Ok("<call:5>G4ABC<x><eor>".into())
         );
-        assert_eq!(
-            qrz_fetch_adif("RESULT=AUTH&REASON=invalid%20api+key&EXTENDED="),
-            Err("invalid api key".into())
-        );
+        assert_eq!(qrz_fetch_adif("RESULT=AUTH&REASON=invalid%20api+key&EXTENDED="), Err("invalid api key".into()));
         assert_eq!(qrz_fetch_adif("STATUS=FAIL&REASON=no%2"), Err("no%2".into()));
         assert_eq!(qrz_fetch_adif("ADIF=&COUNT=0"), Ok(String::new()));
         assert_eq!(html_unescape("a &amp; b &#65;&#x42; &nope; & c"), "a & b AB &nope; & c");
@@ -2282,21 +2024,13 @@ mod tests {
                 ("APP_QRZLOG_QSLDATE", "20261212"),
                 ("APP_QRZLOG_STATUS", "C"),
             ]),
-            f(&[
-                ("CALL", "K1ABC"),
-                ("QSO_DATE", "20261210"),
-                ("TIME_ON", "120000"),
-                ("BAND", "40m"),
-            ]),
+            f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261210"), ("TIME_ON", "120000"), ("BAND", "40m")]),
         ];
         let t = d.qrz_confirm(&recs, &[b]).unwrap();
         assert_eq!((t.records, t.updated, t.not_found), (3, 1, 1), "{t:?}");
         let r = d.qso(a).unwrap().fields;
         assert_eq!(
-            (
-                r["QRZCOM_QSO_DOWNLOAD_STATUS"].as_str(),
-                r["QRZCOM_QSO_DOWNLOAD_DATE"].as_str()
-            ),
+            (r["QRZCOM_QSO_DOWNLOAD_STATUS"].as_str(), r["QRZCOM_QSO_DOWNLOAD_DATE"].as_str()),
             ("Y", "20261212")
         );
         assert!(!d.qso(other).unwrap().fields.contains_key("QRZCOM_QSO_DOWNLOAD_STATUS"));
@@ -2312,10 +2046,7 @@ mod tests {
         assert_eq!((t.records, t.updated, t.not_found), (3, 1, 2), "{t:?}");
         assert_eq!(t.line, "3 matches downloaded, 1 newly confirmed");
         assert_eq!(d.qso(a).unwrap().fields[CLUBLOG_MATCH], "Y");
-        assert_eq!(
-            d.clublog_last_match_date(&[b]).map(|s| s.replace('-', "")),
-            Some(today())
-        );
+        assert_eq!(d.clublog_last_match_date(&[b]).map(|s| s.replace('-', "")), Some(today()));
         assert_eq!(d.clublog_confirm(&m, &[b]).unwrap().duplicates, 1);
     }
 }

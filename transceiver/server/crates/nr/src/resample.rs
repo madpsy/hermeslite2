@@ -38,7 +38,11 @@ impl Resampler {
         let h: Vec<f64> = (0..k)
             .map(|i| {
                 let t = i as f64 - mid;
-                let sinc = if t == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t) };
+                let sinc = if t == 0.0 {
+                    2.0 * fc
+                } else {
+                    (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t)
+                };
                 let x = t / mid;
                 sinc * i0(beta * (1.0 - x * x).max(0.0).sqrt()) / i0(beta)
             })
@@ -102,7 +106,9 @@ mod tests {
             let mut dn = Resampler::new(u, d, r, fs, 4_320.0, 8.0);
             let mut up = Resampler::new(d, u, r, 9_600.0, 4_320.0, 8.0);
             let f = 1_000.0;
-            let x: Vec<f32> = (0..(fs as usize)).map(|i| (2.0 * std::f64::consts::PI * f * i as f64 / fs).sin() as f32 * 0.5).collect();
+            let x: Vec<f32> = (0..(fs as usize))
+                .map(|i| (2.0 * std::f64::consts::PI * f * i as f64 / fs).sin() as f32 * 0.5)
+                .collect();
             let mut mid = Vec::new();
             let mut y = Vec::new();
             for c in x.chunks(480) {
@@ -118,7 +124,9 @@ mod tests {
             assert!(err < 2e-3, "{fs}: error {err}");
             // A tone above the cut-off is removed.
             let f = 5_500.0;
-            let x: Vec<f32> = (0..(fs as usize)).map(|i| (2.0 * std::f64::consts::PI * f * i as f64 / fs).sin() as f32 * 0.5).collect();
+            let x: Vec<f32> = (0..(fs as usize))
+                .map(|i| (2.0 * std::f64::consts::PI * f * i as f64 / fs).sin() as f32 * 0.5)
+                .collect();
             let mut dn = Resampler::new(u, d, r, fs, 4_320.0, 8.0);
             let mut mid = Vec::new();
             dn.process(&x, &mut mid);

@@ -191,7 +191,8 @@ impl Store {
     fn new(db: Arc<station::db::Db>, mac: String, legacy: Option<std::path::PathBuf>) -> Store {
         let s = Store { db, mac };
         if let Some(p) = legacy.filter(|p| p.exists()) {
-            let old: KeptFile = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let old: KeptFile =
+                std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let have = s.read();
             for (k, v) in &old {
                 if !have.contains_key(k) {
@@ -205,7 +206,11 @@ impl Store {
     }
 
     fn read(&self) -> KeptFile {
-        self.db.ps_corrections(&self.mac).into_iter().filter_map(|(k, j)| Some((k, serde_json::from_str(&j).ok()?))).collect()
+        self.db
+            .ps_corrections(&self.mac)
+            .into_iter()
+            .filter_map(|(k, j)| Some((k, serde_json::from_str(&j).ok()?)))
+            .collect()
     }
 
     fn put(&self, key: &str, k: Option<&Kept>) {
@@ -268,7 +273,13 @@ fn ps_spec(freq_hz: f64) -> engine::ReceiverSpec {
         squelch_hang_s: 0.5,
         nb: None,
         notches: Vec::new(),
-        anf: false, apf: None, sam_sideband: 0, binaural: false, ctcss_hz: 0.0, cw_decode: false, adaptive: None,
+        anf: false,
+        apf: None,
+        sam_sideband: 0,
+        binaural: false,
+        ctcss_hz: 0.0,
+        cw_decode: false,
+        adaptive: None,
     }
 }
 
@@ -347,7 +358,9 @@ impl Ps {
         let k = Kept {
             table: self.pd.table().iter().map(|c| [c.re, c.im]).collect(),
             updates: self.updates,
-            saved_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+            saved_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
             tx_lna_db: self.lna,
         };
         self.kept = kept_text(&k);
@@ -552,7 +565,8 @@ impl Ps {
             self.save();
         }
         for f in frames {
-            let iq: Vec<num_complex::Complex32> = f.samples.chunks_exact(2).map(|c| num_complex::Complex32::new(c[0], c[1])).collect();
+            let iq: Vec<num_complex::Complex32> =
+                f.samples.chunks_exact(2).map(|c| num_complex::Complex32::new(c[0], c[1])).collect();
             self.an.push(&iq);
             if self.correct {
                 if f.discontinuity {
@@ -569,11 +583,12 @@ impl Ps {
     fn state(&self, e: &Engine, spec: &TxSpec) -> pb::PsState {
         let on_air = e.tx.status.lock().on_air.clone();
         let window = self.sink.info.lock().window.is_some();
-        let tones = spec.test.as_ref().and_then(|t| t.f2.map(|f2| (t.f1, f2))).and_then(|(a, b)| match spec.params.mode {
-            TxMode::Usb | TxMode::DigU => Some((a, b)),
-            TxMode::Lsb | TxMode::DigL => Some((-a, -b)),
-            _ => None,
-        });
+        let tones =
+            spec.test.as_ref().and_then(|t| t.f2.map(|f2| (t.f1, f2))).and_then(|(a, b)| match spec.params.mode {
+                TxMode::Usb | TxMode::DigU => Some((a, b)),
+                TxMode::Lsb | TxMode::DigL => Some((-a, -b)),
+                _ => None,
+            });
         let r = self.an.result(tones);
         let imd = r.imd.as_ref();
         pb::PsState {
@@ -608,19 +623,34 @@ impl Ps {
                 pb::PsCorrection::PsCorrecting
             } as i32,
             updates: self.updates,
-            am_am: self.fit.as_ref().map(|f| f.am_am.iter().map(|v| if v.is_nan() { -1.0 } else { *v }).collect()).unwrap_or_default(),
-            am_pm_deg: self.fit.as_ref().map(|f| f.am_pm_deg.iter().map(|v| if v.is_nan() { 0.0 } else { *v }).collect()).unwrap_or_default(),
+            am_am: self
+                .fit
+                .as_ref()
+                .map(|f| f.am_am.iter().map(|v| if v.is_nan() { -1.0 } else { *v }).collect())
+                .unwrap_or_default(),
+            am_pm_deg: self
+                .fit
+                .as_ref()
+                .map(|f| f.am_pm_deg.iter().map(|v| if v.is_nan() { 0.0 } else { *v }).collect())
+                .unwrap_or_default(),
             correction_db: self.pd.table().iter().map(|c| 20.0 * c.norm().max(1e-6).log10()).collect(),
             correction_deg: self.pd.table().iter().map(|c| c.arg().to_degrees()).collect(),
             residual_db: self.fit.as_ref().map_or(0.0, |f| f.residual_db),
             peak: self.fit.as_ref().map_or(0.0, |f| f.peak),
             tx_lna_db: self.lna,
             auto_feedback: self.auto,
-            kept: if self.kept.is_empty() { String::new() } else { format!("{}: {}", kept_key(self.band, self.drive4), self.kept) },
+            kept: if self.kept.is_empty() {
+                String::new()
+            } else {
+                format!("{}: {}", kept_key(self.band, self.drive4), self.kept)
+            },
             splatter_db: {
                 // The passband, Hz from the carrier (CW: the keyed carrier's own)
                 // (the last over's: what was measured)
-                let (cw, mode, l, h) = on_air.map_or((spec.cw, spec.params.mode, spec.params.low_hz, spec.params.high_hz), |o| (o.cw, o.mode, o.low_hz, o.high_hz));
+                let (cw, mode, l, h) = on_air
+                    .map_or((spec.cw, spec.params.mode, spec.params.low_hz, spec.params.high_hz), |o| {
+                        (o.cw, o.mode, o.low_hz, o.high_hz)
+                    });
                 let (lo, hi) = if cw {
                     (-100.0, 100.0)
                 } else {
@@ -703,7 +733,8 @@ fn apply(spec: &mut TxSpec, s: &pb::TxSettings) {
         spec.rade = v;
     }
     if let Some(v) = s.rade_version {
-        spec.rade_version = if v == pb::RadeVersion::RadeV2 as i32 { engine::RadeVersion::V2 } else { engine::RadeVersion::V1 };
+        spec.rade_version =
+            if v == pb::RadeVersion::RadeV2 as i32 { engine::RadeVersion::V2 } else { engine::RadeVersion::V1 };
     }
     if let Some(c) = &s.cw {
         spec.cw_cfg.wpm = c.wpm.clamp(5.0, 60.0);
@@ -727,7 +758,15 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
     // The modulation's settings (AM's carrier; FM's deviation, emphasis and tone) aren't the voice profile's:
     // they stay across a profile change, as do the CFC's curve, the noise gate and the voice's correction (the
     // operator's own, the room's, the microphone's; data modes bypass them).
-    let keep = (p.am_carrier, p.fm_deviation_hz, p.fm_preemphasis, p.fm_ctcss_hz, std::mem::take(&mut p.cfc), p.gate, std::mem::take(&mut p.voice_eq));
+    let keep = (
+        p.am_carrier,
+        p.fm_deviation_hz,
+        p.fm_preemphasis,
+        p.fm_ctcss_hz,
+        std::mem::take(&mut p.cfc),
+        p.gate,
+        std::mem::take(&mut p.voice_eq),
+    );
     match profile {
         pb::TxProfile::ProfileFull => *p = TxParams::full(mode),
         pb::TxProfile::ProfileDx => *p = TxParams::dx(mode),
@@ -774,7 +813,13 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
         a.gate_lookahead_ms.map(|v| g.lookahead_ms = v);
         // (NaN from a client: the default's value instead of poisoning the chain)
         let d = dsp::gate::GateParams::default();
-        for (v, dv) in [(&mut g.threshold_dbfs, d.threshold_dbfs), (&mut g.range_db, d.range_db), (&mut g.hold_ms, d.hold_ms), (&mut g.release_ms, d.release_ms), (&mut g.lookahead_ms, d.lookahead_ms)] {
+        for (v, dv) in [
+            (&mut g.threshold_dbfs, d.threshold_dbfs),
+            (&mut g.range_db, d.range_db),
+            (&mut g.hold_ms, d.hold_ms),
+            (&mut g.release_ms, d.release_ms),
+            (&mut g.lookahead_ms, d.lookahead_ms),
+        ] {
             if !v.is_finite() {
                 *v = dv;
             }
@@ -821,7 +866,11 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
         match a.voice_eq_on {
             Some(false) => p.voice_eq.clear(),
             Some(true) if a.voice_eq.len() == dsp::eq::GRAPHIC_HZ.len() => {
-                p.voice_eq = a.voice_eq.iter().map(|&v| fin(v, 0.0).clamp(-dsp::voicematch::MAX_DB, dsp::voicematch::MAX_DB)).collect();
+                p.voice_eq = a
+                    .voice_eq
+                    .iter()
+                    .map(|&v| fin(v, 0.0).clamp(-dsp::voicematch::MAX_DB, dsp::voicematch::MAX_DB))
+                    .collect();
             }
             _ => {}
         }
@@ -853,12 +902,17 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
                 precomp_db: c.precomp_db,
                 post_eq: c.post_eq,
                 post_eq_pre_db: c.post_eq_pre_db,
-                points: c.points.iter().map(|q| dsp::cfc::Point { hz: q.hz, compress_db: q.compress_db, post_eq_db: q.post_eq_db }).collect(),
+                points: c
+                    .points
+                    .iter()
+                    .map(|q| dsp::cfc::Point { hz: q.hz, compress_db: q.compress_db, post_eq_db: q.post_eq_db })
+                    .collect(),
             }
             .clamped();
         }
         // One of the standard tones (the nearest within 0.5 Hz), else none.
-        a.fm_ctcss_hz.map(|v| p.fm_ctcss_hz = dsp::ctcss::TONES.iter().copied().find(|t| (t - v).abs() <= 0.5).unwrap_or(0.0));
+        a.fm_ctcss_hz
+            .map(|v| p.fm_ctcss_hz = dsp::ctcss::TONES.iter().copied().find(|t| (t - v).abs() <= 0.5).unwrap_or(0.0));
     }
     if let Some(v) = s.drive_db {
         spec.drive_db = v.clamp(-60.0, 0.0);
@@ -968,7 +1022,12 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
                 precomp_db: p.cfc.precomp_db,
                 post_eq: p.cfc.post_eq,
                 post_eq_pre_db: p.cfc.post_eq_pre_db,
-                points: p.cfc.points.iter().map(|q| pb::CfcPoint { hz: q.hz, compress_db: q.compress_db, post_eq_db: q.post_eq_db }).collect(),
+                points: p
+                    .cfc
+                    .points
+                    .iter()
+                    .map(|q| pb::CfcPoint { hz: q.hz, compress_db: q.compress_db, post_eq_db: q.post_eq_db })
+                    .collect(),
             }),
         }),
         drive_db: Some(spec.drive_db),
@@ -981,11 +1040,16 @@ fn settings_pb(spec: &TxSpec) -> pb::TxSettings {
         cw: Some(pb::CwSettings { wpm: spec.cw_cfg.wpm, hang_ms: spec.cw_cfg.hang_ms, lead_ms: spec.cw_cfg.lead_ms }),
         test: Some({
             let t = &spec.test_cfg;
-            pb::TestSignal { on: spec.test.is_some(), f1_hz: t.f1, f2_hz: t.f2.unwrap_or(0.0), level_dbfs: t.level_db, processed: t.processed }
+            pb::TestSignal {
+                on: spec.test.is_some(),
+                f1_hz: t.f1,
+                f2_hz: t.f2.unwrap_or(0.0),
+                level_dbfs: t.level_db,
+                processed: t.processed,
+            }
         }),
     }
 }
-
 
 /// Idle, whether `now` says nothing new beside `last`: the levels that move on their own (the mic's, and the
 /// amplifier's readings: its voltages, temperatures, power, current, hours) left out, as those go once a second
@@ -999,7 +1063,8 @@ fn same_when_idle(last: &pb::TxStatus, now: &pb::TxStatus) -> bool {
         if let Some(a) = q.amp.as_mut() {
             (a.fwd_w, a.rev_w, a.swr, a.swr_atu, a.drive_w) = (0.0, 0.0, 0.0, 0.0, 0.0);
             (a.temp_c, a.temp2_c, a.temp3_c) = (0.0, 0.0, 0.0);
-            (a.supply_v, a.hv_v, a.drain_a, a.diss_w, a.dc_in_w, a.vcc5_v, a.vcc26_v) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            (a.supply_v, a.hv_v, a.drain_a, a.diss_w, a.dc_in_w, a.vcc5_v, a.vcc26_v) =
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
             (a.carrier_khz, a.op_time_s) = (0, 0);
         }
         q
@@ -1110,7 +1175,13 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
 }
 
 fn voice_match_pb(v: &dsp::tx::VoiceMatchState) -> pb::VoiceMatchState {
-    pb::VoiceMatchState { running: v.running, speech_s: v.speech_s, need_s: v.need_s, gains: v.gains.map_or(vec![], |g| g.to_vec()), done: v.done }
+    pb::VoiceMatchState {
+        running: v.running,
+        speech_s: v.speech_s,
+        need_s: v.need_s,
+        gains: v.gains.map_or(vec![], |g| g.to_vec()),
+        done: v.done,
+    }
 }
 
 /// A TX monitor stream's receiving end: 20 ms blocks of 48 kHz audio.
@@ -1151,7 +1222,13 @@ fn mon_set((chain, sent): Monitors, m: &pb::TxMonitor, mon: &mut Option<MonRx>, 
 /// something it shows changes, so without this one asked before the radio was taken (a page's start, or its return
 /// after a server restart: /ws/tx says hello before /ws/rx takes the radio), or kept on another radio or on the same
 /// one before its restart, never came: no Monitor, and no transmission on a decoder window's waterfall.
-fn mon_follow(old: Option<Monitors>, new: Option<Monitors>, want: Option<&pb::TxMonitor>, mon: &mut Option<MonRx>, mon_s: &mut Option<MonRx>) {
+fn mon_follow(
+    old: Option<Monitors>,
+    new: Option<Monitors>,
+    want: Option<&pb::TxMonitor>,
+    mon: &mut Option<MonRx>,
+    mon_s: &mut Option<MonRx>,
+) {
     if let Some((chain, sent)) = old {
         if mon.is_some() {
             *chain.lock() = None;
@@ -1170,7 +1247,16 @@ fn mon_follow(old: Option<Monitors>, new: Option<Monitors>, want: Option<&pb::Tx
 /// Everything that may be on the air, off: PTT, the carrier, CW, the tuner, a rehearsal, a data transmission (and
 /// a voice measurement: the page that started it is gone).
 fn stop_all(engine: &Engine) {
-    for c in [TxCmd::SweepStop, TxCmd::Ptt(false), TxCmd::Rehearse(false), TxCmd::Tune(false), TxCmd::CwStop, TxCmd::Atu(false), TxCmd::DataCancel { id: 0, now: true }, TxCmd::VoiceMatch(false)] {
+    for c in [
+        TxCmd::SweepStop,
+        TxCmd::Ptt(false),
+        TxCmd::Rehearse(false),
+        TxCmd::Tune(false),
+        TxCmd::CwStop,
+        TxCmd::Atu(false),
+        TxCmd::DataCancel { id: 0, now: true },
+        TxCmd::VoiceMatch(false),
+    ] {
         let _ = engine.tx.cmd.send(c);
     }
 }
@@ -1188,11 +1274,22 @@ fn ps_apply(app: &App, client: u64, b: &Bound, spec: &TxSpec, ps: &mut Option<Ps
         *o == Some(client)
     };
     if c.monitor && ps.is_none() && b.can_transmit && free {
-        let store = Store::new(app.station.db().clone(), station::mac_string(&b.engine.radio.mac), app.station.radio_file(&b.engine.radio.mac, "ps"));
+        let store = Store::new(
+            app.station.db().clone(),
+            station::mac_string(&b.engine.radio.mac),
+            app.station.radio_file(&b.engine.radio.mac, "ps"),
+        );
         let p = Ps::start(&b.engine, spec.freq_hz, spec.drive4, Some(store));
-        tracing::info!("PureSignal on: {}@{}{}", p.band, p.drive4, if p.kept.is_empty() { " (nothing kept: learning)" } else { "" });
+        tracing::info!(
+            "PureSignal on: {}@{}{}",
+            p.band,
+            p.drive4,
+            if p.kept.is_empty() { " (nothing kept: learning)" } else { "" }
+        );
         *ps = Some(p);
-    } else if !c.monitor && let Some(mut p) = ps.take() {
+    } else if !c.monitor
+        && let Some(mut p) = ps.take()
+    {
         p.stop(&b.engine);
         b.engine.delete_receiver(p.id);
         stopped = true;
@@ -1303,7 +1400,12 @@ fn mic_flags(h: &[u8]) -> (u8, u32) {
 /// delays the audio measured has come through (it began that many frames earlier), so VOX's lead counts from there.
 fn vox_reading(m: &mut dsp::vox::VoxMeter, x: &[f32], p: &TxParams, frame: u32) -> pb::TxVox {
     let r = m.process(x, p);
-    pb::TxVox { frame: frame.wrapping_sub(r.lag_frames), level_dbfs: r.level_dbfs, gate_open: r.gate_open, gate_dbfs: r.gate_dbfs }
+    pb::TxVox {
+        frame: frame.wrapping_sub(r.lag_frames),
+        level_dbfs: r.level_dbfs,
+        gate_open: r.gate_open,
+        gate_dbfs: r.gate_dbfs,
+    }
 }
 
 /// Where the server computer's microphone frames go: this connection's radio's transmitter, as the page's own
@@ -1356,7 +1458,10 @@ async fn run_inner(
     tci_tx: &tokio::sync::mpsc::UnboundedSender<Vec<f32>>,
     tci_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<f32>>,
     routed: &mut Option<String>,
-    (dev_tx, dev_rx): (&tokio::sync::mpsc::UnboundedSender<crate::ctldev::DevKey>, &mut tokio::sync::mpsc::UnboundedReceiver<crate::ctldev::DevKey>),
+    (dev_tx, dev_rx): (
+        &tokio::sync::mpsc::UnboundedSender<crate::ctldev::DevKey>,
+        &mut tokio::sync::mpsc::UnboundedReceiver<crate::ctldev::DevKey>,
+    ),
 ) -> Result<(), axum::Error> {
     let mut stopping = app.stopping.clone();
     let mut events = app.station.subscribe();
@@ -1909,7 +2014,6 @@ async fn run_inner(
     }
 }
 
-
 /// How far ahead of now a controller's keyed edge is, for the page's sidetone (ms, never behind).
 fn sidetone_delay(at_ms: f64, now_ms: f64) -> f32 {
     (at_ms - now_ms).clamp(0.0, 1000.0) as f32
@@ -1931,13 +2035,21 @@ mod tests {
             ..Default::default()
         };
         apply(&mut spec, &on);
-        assert!(spec.rade && spec.params.mode == TxMode::DigL && spec.params.input_nr.on && spec.params.mic_gain_db == 3.0);
+        assert!(
+            spec.rade && spec.params.mode == TxMode::DigL && spec.params.input_nr.on && spec.params.mic_gain_db == 3.0
+        );
         let s = settings_pb(&spec);
-        assert_eq!((s.rade, s.low_hz, s.high_hz, s.mode), (Some(true), Some(600), Some(2_400), Some(pb::TxModeKind::TxDigl as i32)));
+        assert_eq!(
+            (s.rade, s.low_hz, s.high_hz, s.mode),
+            (Some(true), Some(600), Some(2_400), Some(pb::TxModeKind::TxDigl as i32))
+        );
         assert!(spec.chain_params().constant_envelope == false && spec.chain_params().low_hz == 600.0);
         apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxCw as i32), ..Default::default() });
         assert!(spec.rade && spec.cw);
-        apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxUsb as i32), rade: Some(false), ..Default::default() });
+        apply(
+            &mut spec,
+            &pb::TxSettings { mode: Some(pb::TxModeKind::TxUsb as i32), rade: Some(false), ..Default::default() },
+        );
         assert!(!spec.rade && !spec.cw && spec.params.mode == TxMode::Usb);
     }
 
@@ -1950,14 +2062,24 @@ mod tests {
         let mut spec = TxSpec::default();
         assert_eq!(spec.rade_version, RadeVersion::V1);
         assert_eq!(settings_pb(&spec).rade_version, Some(pb::RadeVersion::RadeV1 as i32));
-        apply(&mut spec, &pb::TxSettings { rade: Some(true), rade_version: Some(pb::RadeVersion::RadeV2 as i32), ..Default::default() });
+        apply(
+            &mut spec,
+            &pb::TxSettings {
+                rade: Some(true),
+                rade_version: Some(pb::RadeVersion::RadeV2 as i32),
+                ..Default::default()
+            },
+        );
         assert_eq!((spec.rade, spec.rade_version), (true, RadeVersion::V2));
         assert_eq!(settings_pb(&spec).rade_version, Some(pb::RadeVersion::RadeV2 as i32));
         apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxDigu as i32), ..Default::default() });
         assert_eq!(spec.rade_version, RadeVersion::V2);
         apply(&mut spec, &pb::TxSettings { rade_version: Some(pb::RadeVersion::RadeV1 as i32), ..Default::default() });
         assert_eq!(spec.rade_version, RadeVersion::V1);
-        apply(&mut spec, &pb::TxSettings { rade_version: Some(pb::RadeVersion::Unspecified as i32), ..Default::default() });
+        apply(
+            &mut spec,
+            &pb::TxSettings { rade_version: Some(pb::RadeVersion::Unspecified as i32), ..Default::default() },
+        );
         assert_eq!(spec.rade_version, RadeVersion::V1);
     }
 
@@ -1980,7 +2102,8 @@ mod tests {
     fn vox_reads_through_input_nr_and_the_gate() {
         use super::{TxMode, TxParams, vox_reading};
         let mut p = TxParams::full(TxMode::Usb);
-        let x: Vec<f32> = (0..960).map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
+        let x: Vec<f32> =
+            (0..960).map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
         // Both off: the frame's own level, the frame itself.
         p.input_nr.on = false;
         let mut m = dsp::vox::VoxMeter::new();
@@ -2008,7 +2131,8 @@ mod tests {
         // (a block through a transmitter's monitor reaches the page's stream)
         let flows = |m: &M, rx: &mut Option<MonRx>| {
             let Some(tx) = m.lock().clone() else { return false };
-            tx.try_send(vec![0.5; 960]).is_ok() && rx.as_mut().is_some_and(|r| r.try_recv().is_ok_and(|b| b.len() == 960))
+            tx.try_send(vec![0.5; 960]).is_ok()
+                && rx.as_mut().is_some_and(|r| r.try_recv().is_ok_and(|b| b.len() == 960))
         };
         let (mut mon, mut mon_s): (Option<MonRx>, Option<MonRx>) = (None, None);
         let want = pb::TxMonitor { audio: true, rehearse: false, as_sent: false };
@@ -2054,12 +2178,30 @@ mod tests {
     #[test]
     fn idle_the_amplifiers_readings_are_no_change_its_state_is() {
         use super::{pb, same_when_idle};
-        let amp = |vcc5: f32, op: u32, state: i32, fault: &str| pb::AmpStatus { vcc5_v: vcc5, vcc26_v: 25.3, hv_v: 43.7, op_time_s: op, temp_c: 31.0, state, fault: fault.into(), model: "ACOM 700S".into(), ..Default::default() };
-        let st = |a: pb::AmpStatus, mic: f32| pb::TxStatus { amp: Some(a), mic_dbfs: mic, temp_c: 40.0, ..Default::default() };
+        let amp = |vcc5: f32, op: u32, state: i32, fault: &str| pb::AmpStatus {
+            vcc5_v: vcc5,
+            vcc26_v: 25.3,
+            hv_v: 43.7,
+            op_time_s: op,
+            temp_c: 31.0,
+            state,
+            fault: fault.into(),
+            model: "ACOM 700S".into(),
+            ..Default::default()
+        };
+        let st = |a: pb::AmpStatus, mic: f32| pb::TxStatus {
+            amp: Some(a),
+            mic_dbfs: mic,
+            temp_c: 40.0,
+            ..Default::default()
+        };
         let last = st(amp(5.088, 1768261, 1, ""), -60.0);
         // (its readings and the mic's moving: nothing new)
         assert!(same_when_idle(&last, &st(amp(5.091, 1768262, 1, ""), -55.0)));
-        assert!(same_when_idle(&last, &st(pb::AmpStatus { temp_c: 33.0, supply_v: 13.9, drain_a: 0.1, ..amp(5.07, 1768261, 1, "") }, -60.0)));
+        assert!(same_when_idle(
+            &last,
+            &st(pb::AmpStatus { temp_c: 33.0, supply_v: 13.9, drain_a: 0.1, ..amp(5.07, 1768261, 1, "") }, -60.0)
+        ));
         // (its state, a fault, the radio's own readings: new)
         assert!(!same_when_idle(&last, &st(amp(5.088, 1768261, 2, ""), -60.0)));
         assert!(!same_when_idle(&last, &st(amp(5.088, 1768261, 1, "SWR"), -60.0)));
@@ -2119,11 +2261,16 @@ mod tests {
         store.put("20m@15", None);
         assert!(!store.read().contains_key("20m@15"));
         assert!(Store::new(db, "00:1c:c0:a2:3f:14".into(), None).read().is_empty());
-        let pd = dsp::pd::Predistorter::from_table(back["20m"].table.iter().map(|&[a, b]| num_complex::Complex32::new(a, b)).collect());
+        let pd = dsp::pd::Predistorter::from_table(
+            back["20m"].table.iter().map(|&[a, b]| num_complex::Complex32::new(a, b)).collect(),
+        );
         assert!(pd.is_some());
         // Damaged or foreign tables aren't used.
         assert!(dsp::pd::Predistorter::from_table(vec![num_complex::Complex32::new(1.0, 0.0); 3]).is_none());
-        assert!(dsp::pd::Predistorter::from_table(vec![num_complex::Complex32::new(f32::NAN, 0.0); dsp::pd::BINS]).is_none());
+        assert!(
+            dsp::pd::Predistorter::from_table(vec![num_complex::Complex32::new(f32::NAN, 0.0); dsp::pd::BINS])
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2133,10 +2280,15 @@ mod tests {
     /// client's nonsense (NaN, out of range) harmless.
     #[test]
     fn the_passband_graphs_curve() {
-        let q = |s: &str| axum::extract::Query::<ResponseQ>::try_from_uri(&format!("/x?{s}").parse().unwrap()).unwrap().0;
+        let q =
+            |s: &str| axum::extract::Query::<ResponseQ>::try_from_uri(&format!("/x?{s}").parse().unwrap()).unwrap().0;
         let (hz, db) = response(&q("mode=usb&lo=300&hi=2700&hp=0&lp=0&fmax=6000&n=100"));
         assert_eq!(hz.len(), 100);
-        assert!((hz[0] - 20.0).abs() < 1e-3 && (hz[99] - 6000.0).abs() < 0.5 && (hz[50] / hz[49] - hz[1] / hz[0]).abs() < 1e-4);
+        assert!(
+            (hz[0] - 20.0).abs() < 1e-3
+                && (hz[99] - 6000.0).abs() < 0.5
+                && (hz[50] / hz[49] - hz[1] / hz[0]).abs() < 1e-4
+        );
         let at = |f: f32| db[hz.iter().position(|h| *h >= f).unwrap()];
         assert!(at(1_000.0).abs() < 0.2 && at(150.0) < -60.0 && at(4_000.0) < -60.0);
         // a 6 dB/oct high-pass at 600 Hz: about 1 dB down at 1.2 kHz
@@ -2156,8 +2308,19 @@ mod tests {
             (pb::TxProfile::ProfileRagchew, TxParams::ragchew(TxMode::Usb)),
             (pb::TxProfile::ProfileContest, TxParams::contest(TxMode::Usb)),
         ] {
-            apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxUsb as i32), profile: Some(prof as i32), ..Default::default() });
-            assert_eq!((spec.params.low_hz, spec.params.high_hz, spec.params.deesser, spec.params.enhancer), (want.low_hz, want.high_hz, want.deesser, want.enhancer), "{prof:?}");
+            apply(
+                &mut spec,
+                &pb::TxSettings {
+                    mode: Some(pb::TxModeKind::TxUsb as i32),
+                    profile: Some(prof as i32),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                (spec.params.low_hz, spec.params.high_hz, spec.params.deesser, spec.params.enhancer),
+                (want.low_hz, want.high_hz, want.deesser, want.enhancer),
+                "{prof:?}"
+            );
         }
         let a = pb::TxAudio {
             deesser_on: Some(true),
@@ -2170,7 +2333,10 @@ mod tests {
         };
         apply(&mut spec, &pb::TxSettings { audio: Some(a), ..Default::default() });
         let e = settings_pb(&spec).audio.unwrap();
-        assert_eq!((e.deesser_on, e.deesser_hz, e.bass_on, e.bass_db, e.exciter_on, e.exciter_pct), (Some(true), Some(5_000.0), Some(true), Some(6.0), Some(true), Some(40.0)));
+        assert_eq!(
+            (e.deesser_on, e.deesser_hz, e.bass_on, e.bass_db, e.exciter_on, e.exciter_pct),
+            (Some(true), Some(5_000.0), Some(true), Some(6.0), Some(true), Some(40.0))
+        );
     }
 
     #[test]
@@ -2186,7 +2352,14 @@ mod tests {
             ..Default::default()
         };
         apply(&mut spec, &pb::TxSettings { audio: Some(g), ..Default::default() });
-        let want = dsp::gate::GateParams { on: true, threshold_dbfs: -52.0, range_db: -80.0, hold_ms: 200.0, release_ms: 250.0, lookahead_ms: 20.0 };
+        let want = dsp::gate::GateParams {
+            on: true,
+            threshold_dbfs: -52.0,
+            range_db: -80.0,
+            hold_ms: 200.0,
+            release_ms: 250.0,
+            lookahead_ms: 20.0,
+        };
         assert_eq!(spec.params.gate, want);
         let a = settings_pb(&spec).audio.unwrap();
         assert_eq!(
@@ -2198,14 +2371,23 @@ mod tests {
             assert_eq!(spec.params.gate, want, "{prof:?}");
         }
         // Only the fields given change.
-        apply(&mut spec, &pb::TxSettings { audio: Some(pb::TxAudio { gate_on: Some(false), ..Default::default() }), ..Default::default() });
+        apply(
+            &mut spec,
+            &pb::TxSettings {
+                audio: Some(pb::TxAudio { gate_on: Some(false), ..Default::default() }),
+                ..Default::default()
+            },
+        );
         assert_eq!(spec.params.gate, dsp::gate::GateParams { on: false, ..want });
     }
 
     #[test]
     fn the_voice_correction_is_set_echoed_clamped_and_stays_across_profiles() {
         let mut spec = TxSpec::default();
-        let set = |on: Option<bool>, v: Vec<f32>| pb::TxSettings { audio: Some(pb::TxAudio { voice_eq_on: on, voice_eq: v, ..Default::default() }), ..Default::default() };
+        let set = |on: Option<bool>, v: Vec<f32>| pb::TxSettings {
+            audio: Some(pb::TxAudio { voice_eq_on: on, voice_eq: v, ..Default::default() }),
+            ..Default::default()
+        };
         // None to begin with, and echoed as none.
         let a = settings_pb(&spec).audio.unwrap();
         assert_eq!((a.voice_eq_on, a.voice_eq.len()), (Some(false), 0));
@@ -2219,10 +2401,21 @@ mod tests {
         // Any other count, or nothing said: unchanged.
         apply(&mut spec, &set(Some(true), vec![1.0; 9]));
         apply(&mut spec, &set(None, vec![1.0; 10]));
-        apply(&mut spec, &pb::TxSettings { audio: Some(pb::TxAudio { mic_gain_db: Some(3.0), ..Default::default() }), ..Default::default() });
+        apply(
+            &mut spec,
+            &pb::TxSettings {
+                audio: Some(pb::TxAudio { mic_gain_db: Some(3.0), ..Default::default() }),
+                ..Default::default()
+            },
+        );
         assert_eq!(spec.params.voice_eq, want);
         // A profile change, into a data mode and back: kept (it's the microphone's).
-        for prof in [pb::TxProfile::ProfileDx, pb::TxProfile::ProfileEssb, pb::TxProfile::ProfileData, pb::TxProfile::ProfileFull] {
+        for prof in [
+            pb::TxProfile::ProfileDx,
+            pb::TxProfile::ProfileEssb,
+            pb::TxProfile::ProfileData,
+            pb::TxProfile::ProfileFull,
+        ] {
             apply(&mut spec, &pb::TxSettings { profile: Some(prof as i32), ..Default::default() });
             assert_eq!(spec.params.voice_eq, want, "{prof:?}");
         }
@@ -2237,19 +2430,38 @@ mod tests {
 
     #[test]
     fn the_voice_match_state_goes_to_the_page_as_it_is() {
-        let none = super::voice_match_pb(&dsp::tx::VoiceMatchState { running: true, speech_s: 7.5, need_s: 20.0, gains: None, done: 2 });
+        let none = super::voice_match_pb(&dsp::tx::VoiceMatchState {
+            running: true,
+            speech_s: 7.5,
+            need_s: 20.0,
+            gains: None,
+            done: 2,
+        });
         assert_eq!(none, pb::VoiceMatchState { running: true, speech_s: 7.5, need_s: 20.0, gains: vec![], done: 2 });
         let g = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0];
-        let done = super::voice_match_pb(&dsp::tx::VoiceMatchState { running: false, speech_s: 0.0, need_s: 20.0, gains: Some(g), done: 3 });
+        let done = super::voice_match_pb(&dsp::tx::VoiceMatchState {
+            running: false,
+            speech_s: 0.0,
+            need_s: 20.0,
+            gains: Some(g),
+            done: 3,
+        });
         assert_eq!((done.gains, done.done, done.running), (g.to_vec(), 3, false));
     }
 
     #[test]
     fn the_fm_tone_is_a_standard_one_and_stays_across_profiles() {
         let mut spec = TxSpec::default();
-        let fm = pb::TxSettings { mode: Some(pb::TxModeKind::TxFm as i32), profile: Some(pb::TxProfile::ProfileFull as i32), ..Default::default() };
+        let fm = pb::TxSettings {
+            mode: Some(pb::TxModeKind::TxFm as i32),
+            profile: Some(pb::TxProfile::ProfileFull as i32),
+            ..Default::default()
+        };
         apply(&mut spec, &fm);
-        let tone = |hz: f32| pb::TxSettings { audio: Some(pb::TxAudio { fm_ctcss_hz: Some(hz), fm_preemphasis: Some(false), ..Default::default() }), ..Default::default() };
+        let tone = |hz: f32| pb::TxSettings {
+            audio: Some(pb::TxAudio { fm_ctcss_hz: Some(hz), fm_preemphasis: Some(false), ..Default::default() }),
+            ..Default::default()
+        };
         apply(&mut spec, &tone(88.6));
         assert_eq!((spec.params.fm_ctcss_hz, spec.params.fm_preemphasis), (88.5, false));
         // A profile change keeps them.
@@ -2268,13 +2480,22 @@ mod tests {
             precomp_db: 30.0,
             post_eq: true,
             post_eq_pre_db: -3.0,
-            points: vec![pb::CfcPoint { hz: 2500.0, compress_db: 4.0, post_eq_db: 2.0 }, pb::CfcPoint { hz: 300.0, compress_db: 9.0, post_eq_db: -50.0 }],
+            points: vec![
+                pb::CfcPoint { hz: 2500.0, compress_db: 4.0, post_eq_db: 2.0 },
+                pb::CfcPoint { hz: 300.0, compress_db: 9.0, post_eq_db: -50.0 },
+            ],
         };
-        apply(&mut spec, &pb::TxSettings { audio: Some(pb::TxAudio { cfc: Some(cfc), ..Default::default() }), ..Default::default() });
+        apply(
+            &mut spec,
+            &pb::TxSettings { audio: Some(pb::TxAudio { cfc: Some(cfc), ..Default::default() }), ..Default::default() },
+        );
         let c = spec.params.cfc.clone();
         assert!(c.on && c.post_eq);
         assert_eq!(c.precomp_db, 16.0);
-        assert_eq!(c.points.iter().map(|p| (p.hz, p.compress_db, p.post_eq_db)).collect::<Vec<_>>(), vec![(300.0, 9.0, -24.0), (2500.0, 4.0, 2.0)]);
+        assert_eq!(
+            c.points.iter().map(|p| (p.hz, p.compress_db, p.post_eq_db)).collect::<Vec<_>>(),
+            vec![(300.0, 9.0, -24.0), (2500.0, 4.0, 2.0)]
+        );
         for prof in [pb::TxProfile::ProfileDx, pb::TxProfile::ProfileFull, pb::TxProfile::ProfileData] {
             apply(&mut spec, &pb::TxSettings { profile: Some(prof as i32), ..Default::default() });
             assert_eq!(spec.params.cfc, c, "{prof:?}");

@@ -21,11 +21,7 @@ fn s(v: &Value) -> String {
 }
 
 fn fields(v: &Value) -> Fields {
-    v.as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.to_ascii_uppercase(), s(v)))
-        .collect()
+    v.as_object().unwrap().iter().map(|(k, v)| (k.to_ascii_uppercase(), s(v))).collect()
 }
 
 #[test]
@@ -34,25 +30,12 @@ fn counties() {
     for c in g["county"].as_array().unwrap() {
         let (a, b) = (s(&c[0]), s(&c[1]));
         assert_eq!(county::key(&a), s(&c[2]), "key({a:?})");
-        assert_eq!(
-            county::differs(&a, &b),
-            c[3].as_bool().unwrap(),
-            "differs({a:?}, {b:?})"
-        );
+        assert_eq!(county::differs(&a, &b), c[3].as_bool().unwrap(), "differs({a:?}, {b:?})");
     }
     for c in g["pick"].as_array().unwrap() {
-        let rows: Vec<(i64, String)> = c[0]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| (r[0].as_i64().unwrap(), s(&r[1])))
-            .collect();
-        assert_eq!(
-            county::pick_match(&rows, &s(&c[1])),
-            c[2].as_i64(),
-            "pick_match({rows:?}, {:?})",
-            c[1]
-        );
+        let rows: Vec<(i64, String)> =
+            c[0].as_array().unwrap().iter().map(|r| (r[0].as_i64().unwrap(), s(&r[1]))).collect();
+        assert_eq!(county::pick_match(&rows, &s(&c[1])), c[2].as_i64(), "pick_match({rows:?}, {:?})", c[1]);
     }
 }
 
@@ -93,17 +76,10 @@ fn locators() {
         let (a, b, want) = (s(&c[0]), s(&c[1]), c[2].as_f64().unwrap());
         // (where it can't say, the original says 0 km)
         let got = confirm::distance_km(&a, &b).unwrap_or(0.0);
-        assert!(
-            (got - want).abs() < 1e-6,
-            "distance({a:?}, {b:?}) = {got}, wanted {want}"
-        );
+        assert!((got - want).abs() < 1e-6, "distance({a:?}, {b:?}) = {got}, wanted {want}");
     }
     for c in g["gridapply"].as_array().unwrap() {
-        assert_eq!(
-            confirm::grid_applies(&s(&c[0]), &s(&c[1])),
-            c[2].as_bool().unwrap(),
-            "{c}"
-        );
+        assert_eq!(confirm::grid_applies(&s(&c[0]), &s(&c[1])), c[2].as_bool().unwrap(), "{c}");
     }
 }
 
@@ -141,16 +117,7 @@ fn reports() {
             .iter()
             .map(|l| {
                 let f = logged_fields(l);
-                (
-                    Logged::of(
-                        l["id"].as_i64().unwrap(),
-                        l["time"].as_i64().unwrap() * 1000,
-                        &s(&l["band"]),
-                        &f,
-                        "",
-                    ),
-                    f,
-                )
+                (Logged::of(l["id"].as_i64().unwrap(), l["time"].as_i64().unwrap() * 1000, &s(&l["band"]), &f, ""), f)
             })
             .collect();
         let confs = confirm::lotw_confirmations(&records);
@@ -163,17 +130,8 @@ fn reports() {
         let only: Vec<Logged> = logged.iter().map(|(l, _)| l.clone()).collect();
         let got = confirm::match_lotw(&confs, &only);
         assert_eq!(got, want, "report {n}: matches\n{r}");
-        let counts: Vec<i64> = r["counts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap())
-            .collect();
-        assert_eq!(
-            confs.iter().flatten().count() as i64,
-            counts[0],
-            "report {n}: confirmations"
-        );
+        let counts: Vec<i64> = r["counts"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        assert_eq!(confs.iter().flatten().count() as i64, counts[0], "report {n}: confirmations");
         matched += got.len();
 
         // What each match changes
@@ -191,10 +149,7 @@ fn reports() {
             counties += a.county as i64;
             let want = updates.get(&id.to_string());
             if !a.updated {
-                assert!(
-                    want.is_none(),
-                    "report {n}: QSO {id} left alone, the reference changed it: {want:?}"
-                );
+                assert!(want.is_none(), "report {n}: QSO {id} left alone, the reference changed it: {want:?}");
                 continue;
             }
             changed += 1;
@@ -212,11 +167,9 @@ fn reports() {
                 keys.push(k.to_string());
                 let ours = after.get(k).cloned().unwrap_or_default();
                 match k {
-                    "LOTW_QSLRDATE" => assert_eq!(
-                        ours,
-                        s(v).get(..10).unwrap_or("").replace('-', ""),
-                        "report {n}: QSO {id}: {k}"
-                    ),
+                    "LOTW_QSLRDATE" => {
+                        assert_eq!(ours, s(v).get(..10).unwrap_or("").replace('-', ""), "report {n}: QSO {id}: {k}")
+                    }
                     "DISTANCE" => assert!(
                         (ours.parse::<f64>().unwrap() - v.as_f64().unwrap()).abs() < 1e-6,
                         "report {n}: QSO {id}: {k} {ours} vs {v}"
@@ -239,8 +192,5 @@ fn reports() {
             "report {n}: updated, locators, counties"
         );
     }
-    assert!(
-        matched > 1000 && changed > 800,
-        "the golden file exercises matching ({matched}) and changes ({changed})"
-    );
+    assert!(matched > 1000 && changed > 800, "the golden file exercises matching ({matched}) and changes ({changed})");
 }

@@ -183,11 +183,7 @@ pub fn items(xml: &str) -> Result<Vec<Item>, String> {
             return Err("an item never closes".into());
         };
         let b = &body[..e];
-        out.push(Item {
-            title: element(b, "title"),
-            description: element(b, "description"),
-            link: element(b, "link"),
-        });
+        out.push(Item { title: element(b, "title"), description: element(b, "description"), link: element(b, "link") });
         rest = &body[e..];
     }
     Ok(out)
@@ -204,11 +200,7 @@ pub fn parse(xml: &str) -> Result<Vec<Dxped>, String> {
         return Err(format!("the feed had {} items but none could be read", items.len()));
     }
     if out.len() < items.len() {
-        tracing::info!(
-            "DXpeditions: {} of {} items could not be read",
-            items.len() - out.len(),
-            items.len()
-        );
+        tracing::info!("DXpeditions: {} of {} items could not be read", items.len() - out.len(), items.len());
     }
     Ok(out)
 }
@@ -317,9 +309,7 @@ pub fn prefix_only(call: &str) -> bool {
     !CALL.is_match(call)
 }
 
-const MONTHS: [&str; 12] = [
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-];
+const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /// Half of a run: "Sep 1", "Oct 10, 2026", "12, 2026" → (month 1-12 or 0, day, year or 0).
 fn day_part(s: &str) -> Option<(u32, u32, i32)> {
@@ -327,19 +317,12 @@ fn day_part(s: &str) -> Option<(u32, u32, i32)> {
     let f: Vec<&str> = s.split_whitespace().collect();
     let mut i = 0;
     let mut mon = 0;
-    if let Some(m) = f
-        .first()
-        .and_then(|w| MONTHS.iter().position(|m| *m == w.to_ascii_lowercase()))
-    {
+    if let Some(m) = f.first().and_then(|w| MONTHS.iter().position(|m| *m == w.to_ascii_lowercase())) {
         mon = m as u32 + 1;
         i = 1;
     }
     let day: u32 = f.get(i)?.parse().ok().filter(|d| (1..=31).contains(d))?;
-    let year = f
-        .get(i + 1)
-        .and_then(|y| y.parse::<i32>().ok())
-        .filter(|y| (2000..2100).contains(y))
-        .unwrap_or(0);
+    let year = f.get(i + 1).and_then(|y| y.parse::<i32>().ok()).filter(|y| (2000..2100).contains(y)).unwrap_or(0);
     Some((mon, day, year))
 }
 
@@ -437,21 +420,13 @@ pub fn bands(info: &str) -> Vec<String> {
             }
         }
     }
-    LADDER
-        .iter()
-        .filter(|b| seen.contains(&b.1))
-        .map(|b| b.0.to_string())
-        .collect()
+    LADDER.iter().filter(|b| seen.contains(&b.1)).map(|b| b.0.to_string()).collect()
 }
 
 /// The modes the text announces, in `MODES`' order; "digital" (a category, any case) last as DIGITAL.
 pub fn modes(info: &str) -> Vec<String> {
-    let mut out: Vec<String> = MODE_RES
-        .iter()
-        .zip(MODES)
-        .filter(|(r, _)| r.is_match(info))
-        .map(|(_, m)| m.to_string())
-        .collect();
+    let mut out: Vec<String> =
+        MODE_RES.iter().zip(MODES).filter(|(r, _)| r.is_match(info)).map(|(_, m)| m.to_string()).collect();
     if DIGITAL.is_match(info) {
         out.push("DIGITAL".into());
     }
@@ -519,11 +494,7 @@ pub static CALENDAR: LazyLock<Mutex<Calendar>> = LazyLock::new(Mutex::default);
 
 pub enum Got {
     Unchanged,
-    Feed {
-        body: String,
-        etag: String,
-        modified: String,
-    },
+    Feed { body: String, etag: String, modified: String },
 }
 
 /// One try at the transfer, with the last good one's validators.
@@ -552,13 +523,7 @@ pub fn fetch_once(url: &str, etag: &str, modified: &str) -> Result<Got, String> 
         200 => {}
         c => return Err(format!("ng3k.com answered HTTP {c}")),
     }
-    let h = |n: &str| {
-        r.headers()
-            .get(n)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string()
-    };
+    let h = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let (etag, modified) = (h("etag"), h("last-modified"));
     let body = r
         .body_mut()
@@ -593,15 +558,8 @@ pub fn take(cal: &mut Calendar, got: Result<Got, String>, now_ms: i64) -> Result
         Err(e) => return fail(cal, e),
     };
     entries.sort_by(|a, b| a.start_unix.cmp(&b.start_unix).then_with(|| a.call.cmp(&b.call)));
-    *cal = Calendar {
-        entries,
-        loaded_ms: now_ms,
-        attempt_ms: now_ms,
-        error: String::new(),
-        failures: 0,
-        etag,
-        modified,
-    };
+    *cal =
+        Calendar { entries, loaded_ms: now_ms, attempt_ms: now_ms, error: String::new(), failures: 0, etag, modified };
     Ok(cal.entries.len())
 }
 
@@ -627,11 +585,7 @@ pub async fn refresh(
             got = Err(format!("{} attempts failed, the last: {e}", RETRIES + 1));
             break;
         }
-        tracing::info!(
-            "DXpeditions: attempt {attempt}/{} failed ({e}): again in {} ms",
-            RETRIES + 1,
-            wait.as_millis()
-        );
+        tracing::info!("DXpeditions: attempt {attempt}/{} failed ({e}): again in {} ms", RETRIES + 1, wait.as_millis());
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
             _ = stopping.wait_for(|s| *s) => return Err("stopping".into()),
@@ -745,10 +699,7 @@ pub async fn list(State(_app): State<std::sync::Arc<App>>, Query(ask): Query<Ask
     let r = answer(&CALENDAR.lock().unwrap(), &ask, station::now_ms());
     match r {
         Ok(v) => (
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, "public, max-age=300"),
-            ],
+            [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=300")],
             v.to_string(),
         )
             .into_response(),

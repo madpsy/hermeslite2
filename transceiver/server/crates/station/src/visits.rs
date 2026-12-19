@@ -78,7 +78,19 @@ impl Db {
         let r = c.execute(
             "INSERT INTO visits (kind, ip, country, agent, tunnel, full, session_id, session, start_ms, end_ms, count)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![v.kind, v.ip, v.country, v.agent, v.tunnel, v.full, v.session_id, v.session, v.start_ms, v.end_ms, v.count],
+            params![
+                v.kind,
+                v.ip,
+                v.country,
+                v.agent,
+                v.tunnel,
+                v.full,
+                v.session_id,
+                v.session,
+                v.start_ms,
+                v.end_ms,
+                v.count
+            ],
         );
         Self::report("the access log", r).map_or(0, |_| c.last_insert_rowid())
     }
@@ -102,12 +114,23 @@ impl Db {
     pub fn visits_seen(&self, ids: &[i64], ms: i64) {
         let c = self.c.lock();
         for id in ids {
-            Self::report("the access log", c.execute("UPDATE visits SET end_ms = MAX(end_ms, ?2) WHERE id = ?1", params![id, ms]));
+            Self::report(
+                "the access log",
+                c.execute("UPDATE visits SET end_ms = MAX(end_ms, ?2) WHERE id = ?1", params![id, ms]),
+            );
         }
     }
 
     /// The last of a kind from an address and browser, there since `since`, but none of `but`.
-    pub fn visit_recent(&self, kind: &str, ip: &str, agent: &str, session_id: &str, since: i64, but: &[i64]) -> Option<Visit> {
+    pub fn visit_recent(
+        &self,
+        kind: &str,
+        ip: &str,
+        agent: &str,
+        session_id: &str,
+        since: i64,
+        but: &[i64],
+    ) -> Option<Visit> {
         let c = self.c.lock();
         let r = c
             .prepare(&format!(
@@ -141,15 +164,19 @@ impl Db {
 
     pub fn blocks(&self) -> Vec<Block> {
         let c = self.c.lock();
-        let r = c
-            .prepare("SELECT net, at_ms, until_ms FROM blocks")
-            .and_then(|mut s| s.query_map([], |r| Ok(Block { net: r.get(0)?, at_ms: r.get(1)?, until_ms: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>());
+        let r = c.prepare("SELECT net, at_ms, until_ms FROM blocks").and_then(|mut s| {
+            s.query_map([], |r| Ok(Block { net: r.get(0)?, at_ms: r.get(1)?, until_ms: r.get(2)? }))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
         Self::report("the blocked addresses", r).unwrap_or_default()
     }
 
     pub fn block_put(&self, b: &Block) -> bool {
         let c = self.c.lock();
-        let r = c.execute("INSERT OR REPLACE INTO blocks (net, at_ms, until_ms) VALUES (?1, ?2, ?3)", params![b.net, b.at_ms, b.until_ms]);
+        let r = c.execute(
+            "INSERT OR REPLACE INTO blocks (net, at_ms, until_ms) VALUES (?1, ?2, ?3)",
+            params![b.net, b.at_ms, b.until_ms],
+        );
         Self::report("the blocked addresses", r).is_some()
     }
 
@@ -161,7 +188,11 @@ impl Db {
     #[doc(hidden)]
     pub fn visit(&self, id: i64) -> Option<Visit> {
         let c = self.c.lock();
-        Self::report("the access log", c.query_row(&format!("SELECT {COLS} FROM visits WHERE id = ?1"), [id], visit).optional()).flatten()
+        Self::report(
+            "the access log",
+            c.query_row(&format!("SELECT {COLS} FROM visits WHERE id = ?1"), [id], visit).optional(),
+        )
+        .flatten()
     }
 }
 
@@ -170,7 +201,16 @@ mod tests {
     use super::*;
 
     fn v(kind: &str, ip: &str, end: i64) -> Visit {
-        Visit { kind: kind.into(), ip: ip.into(), agent: "B".into(), session_id: "s".into(), start_ms: end - 5, end_ms: end, count: 1, ..Default::default() }
+        Visit {
+            kind: kind.into(),
+            ip: ip.into(),
+            agent: "B".into(),
+            session_id: "s".into(),
+            start_ms: end - 5,
+            end_ms: end,
+            count: 1,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -186,7 +226,10 @@ mod tests {
         db.visits_seen(&[a], 50);
         assert_eq!(db.visit(a).unwrap().end_ms, 400, "never earlier");
         db.visit_update(&Visit { count: 3, session: "Home".into(), ..db.visit(b).unwrap() });
-        assert_eq!((db.visit(b).unwrap().count, db.visit(b).unwrap().session.as_str(), db.visit(b).unwrap().start_ms), (3, "Home", 195));
+        assert_eq!(
+            (db.visit(b).unwrap().count, db.visit(b).unwrap().session.as_str(), db.visit(b).unwrap().start_ms),
+            (3, "Home", 195)
+        );
         assert_eq!(db.visits(2).iter().map(|v| v.end_ms).collect::<Vec<_>>(), [400, 300]);
         // Any number of wrong passwords leave the sessions.
         for i in 0..20 {
@@ -194,7 +237,10 @@ mod tests {
         }
         db.visits_trim(150, 5);
         let left = db.visits(100);
-        assert_eq!((left.iter().filter(|v| v.kind == SESSION).count(), left.iter().filter(|v| v.kind == REFUSED).count()), (2, 5));
+        assert_eq!(
+            (left.iter().filter(|v| v.kind == SESSION).count(), left.iter().filter(|v| v.kind == REFUSED).count()),
+            (2, 5)
+        );
         db.visits_trim(250, 5);
         assert!(db.visit(b).is_none() && db.visit(a).is_some());
     }

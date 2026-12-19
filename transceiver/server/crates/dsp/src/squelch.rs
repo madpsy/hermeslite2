@@ -26,7 +26,8 @@ pub fn noise_bin_energy(energies: &mut [f32]) -> f32 {
     let k = ((n as f32 * Q) as usize).min(n - 1);
     let (_, q, _) = energies.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
     let cut = T * *q;
-    let (sum, count) = energies.iter().filter(|&&e| e <= cut).fold((0.0f64, 0usize), |(s, c), &e| (s + e as f64, c + 1));
+    let (sum, count) =
+        energies.iter().filter(|&&e| e <= cut).fold((0.0f64, 0usize), |(s, c), &e| (s + e as f64, c + 1));
     if count == 0 || sum <= 0.0 {
         return f32::NAN;
     }
@@ -186,7 +187,10 @@ mod tests {
             let span = f.n / d;
             let c = (10_000.0 / f.bin_hz()).round() as i64;
             bins.clear();
-            bins.extend((0..span as i64).map(|j| f.spectrum[(c - span as i64 / 2 + j).rem_euclid(f.n as i64) as usize].norm_sqr()));
+            bins.extend(
+                (0..span as i64)
+                    .map(|j| f.spectrum[(c - span as i64 / 2 + j).rem_euclid(f.n as i64) as usize].norm_sqr()),
+            );
             let n0 = noise_bin_energy(&mut bins);
             let noise = n0 / f.n as f32 * ((hi - lo) / f.fs) as f32;
             // (The first block is half the zeros the overlap starts with.)

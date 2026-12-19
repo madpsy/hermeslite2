@@ -242,10 +242,18 @@ impl AudioAgc {
         self.max_gain = 10f32.powf(100.0 / 20.0);
         self.set_speed(speed);
         let t = t.clamped();
-        if let Some(v) = t.hang_s { self.hang_s = v; }
-        if let Some(v) = t.recovery_db_s { self.recovery_db_s = v; }
-        if let Some(v) = t.target_db { self.target = 10f32.powf(v / 20.0); }
-        if let Some(v) = t.max_gain_db { self.max_gain = 10f32.powf(v / 20.0); }
+        if let Some(v) = t.hang_s {
+            self.hang_s = v;
+        }
+        if let Some(v) = t.recovery_db_s {
+            self.recovery_db_s = v;
+        }
+        if let Some(v) = t.target_db {
+            self.target = 10f32.powf(v / 20.0);
+        }
+        if let Some(v) = t.max_gain_db {
+            self.max_gain = 10f32.powf(v / 20.0);
+        }
         self.gain = self.gain.min(self.max_gain);
     }
 
@@ -349,7 +357,10 @@ mod tests {
         let mut a = AudioAgc::new(48e3);
         a.configure(AgcSpeed::Fast, AgcTuning::default());
         assert_eq!((a.hang_s, a.recovery_db_s), (0.2, 40.0));
-        a.configure(AgcSpeed::Fast, AgcTuning { hang_s: Some(0.5), max_gain_db: Some(30.0), target_db: Some(-6.0), ..Default::default() });
+        a.configure(
+            AgcSpeed::Fast,
+            AgcTuning { hang_s: Some(0.5), max_gain_db: Some(30.0), target_db: Some(-6.0), ..Default::default() },
+        );
         assert_eq!((a.hang_s, a.recovery_db_s), (0.5, 40.0));
         // A weak, steady tone: the gain stops at the threshold.
         let mut x = vec![0.001f32; 48_000];

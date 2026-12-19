@@ -15,8 +15,8 @@ pub mod freedv;
 pub mod psk;
 #[cfg(test)]
 mod psk_golden;
-pub mod wspr;
 pub mod wsjtx;
+pub mod wspr;
 pub mod wsprnet;
 
 use calls::{OwnCalls, extract_sender};
@@ -146,7 +146,15 @@ impl Reporting {
         let inner: Arc<Mutex<Inner>> = Arc::default();
         let mut o = wsprnet::Options::new(PROGRAM, spool);
         o.on_upload = Some(Box::new(|r: wsprnet::UploadReport| {
-            tracing::info!("wsprnet: {} at {}: {} ({} of {} spots): {}", r.call, r.grid, r.outcome, r.added, r.offered, r.reply)
+            tracing::info!(
+                "wsprnet: {} at {}: {} ({} of {} spots): {}",
+                r.call,
+                r.grid,
+                r.outcome,
+                r.added,
+                r.offered,
+                r.reply
+            )
         }));
         let busy = inner.clone();
         o.decoders_busy = Some(Box::new(move || busy.lock().unwrap().gather.values().filter(|g| g.open).count()));
@@ -261,7 +269,13 @@ impl Reporting {
         if c.period_ms < now_ms - MAX_AGE_MS || c.period_ms > now_ms + MAX_AHEAD_MS {
             return;
         }
-        let key = CycleKey { call: st.call.clone(), locator: st.locator.clone(), mode: c.mode.clone(), dial_hz: c.dial_hz.round() as i64, period_ms: c.period_ms };
+        let key = CycleKey {
+            call: st.call.clone(),
+            locator: st.locator.clone(),
+            mode: c.mode.clone(),
+            dial_hz: c.dial_hz.round() as i64,
+            period_ms: c.period_ms,
+        };
         match c.mode.as_str() {
             "FT8" | "FT4" => {
                 if st.psk {
@@ -314,7 +328,8 @@ impl Reporting {
     fn wspr(&self, st: &Station, key: &CycleKey, c: &Cycle) {
         // Every decode read as the skimmer reads its wsprd's; the station's own call (it heard itself transmit):
         // nowhere.
-        let spots: Vec<Spot> = c.wspr.iter().filter_map(|l| wspr::parse_all_wspr(l)).filter(|s| !st.own.has(&s.call)).collect();
+        let spots: Vec<Spot> =
+            c.wspr.iter().filter_map(|l| wspr::parse_all_wspr(l)).filter(|s| !st.own.has(&s.call)).collect();
         let cty = self.cty.as_deref();
         if st.wsprnet {
             let band = station::adif::band_of(c.dial_hz);
@@ -341,7 +356,14 @@ impl Reporting {
             let reports = wspr::best_per_call_and_mode(&spots)
                 .into_iter()
                 .filter(|s| wspr::for_pskreporter(s, cty))
-                .map(|s| psk::Report { call: s.call.clone(), locator: s.grid.clone(), snr: s.snr, freq_hz: (s.freq_mhz * 1e6).round() as u64, at, mode: "WSPR".into() })
+                .map(|s| psk::Report {
+                    call: s.call.clone(),
+                    locator: s.grid.clone(),
+                    snr: s.snr,
+                    freq_hz: (s.freq_mhz * 1e6).round() as u64,
+                    at,
+                    mode: "WSPR".into(),
+                })
                 .collect();
             self.to_psk(st, key, reports);
         }
@@ -358,7 +380,10 @@ impl Reporting {
                     continue;
                 }
                 g.open = false;
-                let spots: Vec<Spot> = wspr::for_wsprnet(&g.spots, self.cty.as_deref()).into_iter().filter(|s| !g.written.contains(&s.call)).collect();
+                let spots: Vec<Spot> = wspr::for_wsprnet(&g.spots, self.cty.as_deref())
+                    .into_iter()
+                    .filter(|s| !g.written.contains(&s.call))
+                    .collect();
                 if g.files > 0 && spots.is_empty() {
                     continue;
                 }
@@ -384,7 +409,12 @@ impl Reporting {
             }
             inner.gather.retain(|_, g| g.open || now.duration_since(g.last) < SEEN_KEEP);
             inner.seen.retain(|_, (at, _)| now.duration_since(*at) < SEEN_KEEP);
-            let idle: Vec<_> = inner.psk.iter().filter(|(_, (r, at))| now.duration_since(*at) >= PSK_IDLE && r.queued() == 0).map(|(k, _)| k.clone()).collect();
+            let idle: Vec<_> = inner
+                .psk
+                .iter()
+                .filter(|(_, (r, at))| now.duration_since(*at) >= PSK_IDLE && r.queued() == 0)
+                .map(|(k, _)| k.clone())
+                .collect();
             for k in idle {
                 if let Some(r) = inner.psk.remove(&k) {
                     closed.push(r);
@@ -434,7 +464,14 @@ fn ft_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
     let at = c.period_ms.div_euclid(1000);
     best.into_iter()
         .filter(|(_, b)| dial + b.freq > 0)
-        .map(|(call, b)| psk::Report { call, locator: b.locator, snr: b.snr, freq_hz: (dial + b.freq) as u64, at, mode: c.mode.clone() })
+        .map(|(call, b)| psk::Report {
+            call,
+            locator: b.locator,
+            snr: b.snr,
+            freq_hz: (dial + b.freq) as u64,
+            at,
+            mode: c.mode.clone(),
+        })
         .collect()
 }
 
@@ -446,7 +483,8 @@ pub(crate) fn is_standard_call(w: &str) -> bool {
     let part2 = |p: &[u8]| !p.is_empty() && p.len() <= 4 && digit(p[0]) && p[1..].iter().all(|&c| letter(c));
     (0..=2.min(body.len())).any(|n| {
         let (p1, p2) = body.split_at(n);
-        let first = p1.iter().all(|&c| letter(c)) || (n == 2 && ((letter(p1[0]) && digit(p1[1])) || (digit(p1[0]) && letter(p1[1]))));
+        let first = p1.iter().all(|&c| letter(c))
+            || (n == 2 && ((letter(p1[0]) && digit(p1[1])) || (digit(p1[0]) && letter(p1[1]))));
         first && part2(p2)
     })
 }
@@ -454,7 +492,10 @@ pub(crate) fn is_standard_call(w: &str) -> bool {
 /// Radio::decoded_grid_pattern: `\A(?![Rr]{2}73)[A-Ra-r]{2}[0-9]{2}([A-Xa-x]{2}){0,1}\z`.
 pub(crate) fn is_decoded_grid(w: &str) -> bool {
     let b = w.as_bytes();
-    let (field, sub) = (|c: u8| (b'A'..=b'R').contains(&c.to_ascii_uppercase()), |c: u8| (b'A'..=b'X').contains(&c.to_ascii_uppercase()));
+    let (field, sub) = (
+        |c: u8| (b'A'..=b'R').contains(&c.to_ascii_uppercase()),
+        |c: u8| (b'A'..=b'X').contains(&c.to_ascii_uppercase()),
+    );
     (b.len() == 4 || b.len() == 6)
         && !w.to_ascii_uppercase().starts_with("RR73")
         && field(b[0])
@@ -477,14 +518,22 @@ fn jtty_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
         if f.len() < 2 {
             continue;
         }
-        let structured = (f[0].eq_ignore_ascii_case("CQ") || f[0].eq_ignore_ascii_case("DE") || is_standard_call(f[0])) && is_standard_call(f[1]);
+        let structured = (f[0].eq_ignore_ascii_case("CQ") || f[0].eq_ignore_ascii_case("DE") || is_standard_call(f[0]))
+            && is_standard_call(f[1]);
         if !structured || st.own.has(&f[1].to_ascii_uppercase()) {
             continue;
         }
         let locator = if f.len() >= 3 && is_decoded_grid(f[2]) { f[2].to_string() } else { String::new() };
         let freq = dial + (*freq as f64).round() as i64;
         if freq > 0 && !out.iter().any(|r| r.call == f[1]) {
-            out.push(psk::Report { call: f[1].to_string(), locator, snr: *snr, freq_hz: freq as u64, at, mode: c.mode.clone() });
+            out.push(psk::Report {
+                call: f[1].to_string(),
+                locator,
+                snr: *snr,
+                freq_hz: freq as u64,
+                at,
+                mode: c.mode.clone(),
+            });
         }
     }
     out
@@ -495,7 +544,14 @@ mod tests {
     use super::*;
 
     fn station(psk: bool, wsprnet: bool) -> Station {
-        Station { call: "M9PSY".into(), locator: "IO86ha".into(), antenna: "Dipole".into(), psk, wsprnet, own: OwnCalls::new(&["M9PSY", "G0OTHER"]) }
+        Station {
+            call: "M9PSY".into(),
+            locator: "IO86ha".into(),
+            antenna: "Dipole".into(),
+            psk,
+            wsprnet,
+            own: OwnCalls::new(&["M9PSY", "G0OTHER"]),
+        }
     }
 
     fn cty() -> String {
@@ -520,7 +576,16 @@ mod tests {
     }
 
     fn ft(period_ms: i64, decodes: &[(i32, f32, &str)]) -> Cycle {
-        Cycle { mode: "FT8".into(), dial_hz: 14_074_000.0, period_ms, ft: decodes.iter().map(|(s, f, m)| FtHeard { snr: *s, dt: 0.0, freq: *f, message: m.to_string(), low_confidence: false }).collect(), wspr: vec![] }
+        Cycle {
+            mode: "FT8".into(),
+            dial_hz: 14_074_000.0,
+            period_ms,
+            ft: decodes
+                .iter()
+                .map(|(s, f, m)| FtHeard { snr: *s, dt: 0.0, freq: *f, message: m.to_string(), low_confidence: false })
+                .collect(),
+            wspr: vec![],
+        }
     }
 
     fn sent(r: &Reporting) -> Vec<psk::Report> {
@@ -530,7 +595,14 @@ mod tests {
     #[test]
     fn jtty_spots_as_wsjtx_makes_them() {
         // test_jtty_receive_results' reportSyntax rows (the station N0ME)
-        let st = Station { call: "N0ME".into(), locator: "IO86ha".into(), antenna: String::new(), psk: true, wsprnet: false, own: OwnCalls::new(&["N0ME"]) };
+        let st = Station {
+            call: "N0ME".into(),
+            locator: "IO86ha".into(),
+            antenna: String::new(),
+            psk: true,
+            wsprnet: false,
+            own: OwnCalls::new(&["N0ME"]),
+        };
         let rows = [
             ("cq  k1abc fn42ab", Some("fn42ab")),
             ("De K1ABC", Some("")),
@@ -544,17 +616,41 @@ mod tests {
             ("CQ", None),
         ];
         for (text, want) in rows {
-            let c = Cycle { mode: "JTTY".into(), dial_hz: 14_078_000.0, period_ms: 1_000_000, ft: vec![FtHeard { snr: -3, dt: 0.0, freq: 1501.4, message: text.into(), low_confidence: false }], wspr: vec![] };
+            let c = Cycle {
+                mode: "JTTY".into(),
+                dial_hz: 14_078_000.0,
+                period_ms: 1_000_000,
+                ft: vec![FtHeard { snr: -3, dt: 0.0, freq: 1501.4, message: text.into(), low_confidence: false }],
+                wspr: vec![],
+            };
             let r = jtty_reports(&st, &c);
             assert_eq!(r.first().map(|r| r.locator.as_str()), want, "{text}");
             if let Some(r) = r.first() {
                 assert_eq!((r.freq_hz, r.snr, r.at, r.mode.as_str()), (14_079_501, -3, 1000, "JTTY"));
             }
         }
-        for (w, ok) in [("K1ABC", true), ("k1abc/r", true), ("2E0ABC", true), ("M9PSY", true), ("EA8/K1ABC", false), ("K1ABCDE", false), ("CQ", false), ("123", false), (" W1AW ", true)] {
+        for (w, ok) in [
+            ("K1ABC", true),
+            ("k1abc/r", true),
+            ("2E0ABC", true),
+            ("M9PSY", true),
+            ("EA8/K1ABC", false),
+            ("K1ABCDE", false),
+            ("CQ", false),
+            ("123", false),
+            (" W1AW ", true),
+        ] {
             assert_eq!(is_standard_call(w), ok, "{w}");
         }
-        for (w, ok) in [("FN42", true), ("fn42ab", true), ("RR73", false), ("RR73AB", false), ("ZZ99", false), ("FN42AY", false), ("FN4", false)] {
+        for (w, ok) in [
+            ("FN42", true),
+            ("fn42ab", true),
+            ("RR73", false),
+            ("RR73AB", false),
+            ("ZZ99", false),
+            ("FN42AY", false),
+            ("FN4", false),
+        ] {
             assert_eq!(is_decoded_grid(w), ok, "{w}");
         }
     }
@@ -585,9 +681,30 @@ mod tests {
         assert_eq!(
             got,
             [
-                psk::Report { call: "DL1ABC".into(), locator: "JO62".into(), snr: -3, freq_hz: 14_075_202, at, mode: "FT8".into() },
-                psk::Report { call: "G4XYZ".into(), locator: "".into(), snr: -8, freq_hz: 14_076_000, at, mode: "FT8".into() },
-                psk::Report { call: "K1ABC".into(), locator: "FN42".into(), snr: -15, freq_hz: 14_074_800, at, mode: "FT8".into() },
+                psk::Report {
+                    call: "DL1ABC".into(),
+                    locator: "JO62".into(),
+                    snr: -3,
+                    freq_hz: 14_075_202,
+                    at,
+                    mode: "FT8".into()
+                },
+                psk::Report {
+                    call: "G4XYZ".into(),
+                    locator: "".into(),
+                    snr: -8,
+                    freq_hz: 14_076_000,
+                    at,
+                    mode: "FT8".into()
+                },
+                psk::Report {
+                    call: "K1ABC".into(),
+                    locator: "FN42".into(),
+                    snr: -15,
+                    freq_hz: 14_074_800,
+                    at,
+                    mode: "FT8".into()
+                },
             ]
         );
         assert_eq!(r.psk_sink.lock().unwrap()[0].0, "Dipole");
@@ -637,7 +754,13 @@ mod tests {
         let d = spool("wspr");
         let r = Reporting::new(d.0.clone(), Some(&cty()));
         let p = now_cycle(120_000);
-        let cyc = |lines: Vec<String>| Cycle { mode: "WSPR".into(), dial_hz: 14_095_600.0, period_ms: p, ft: vec![], wspr: lines };
+        let cyc = |lines: Vec<String>| Cycle {
+            mode: "WSPR".into(),
+            dial_hz: 14_095_600.0,
+            period_ms: p,
+            ft: vec![],
+            wspr: lines,
+        };
         let page_a = cyc(vec![
             line(p, -18, 14.097033, "K1ABC FN42 37"),
             line(p, -25, 14.097100, "M9PSY IO86 23"), // ourselves: nowhere
@@ -647,8 +770,12 @@ mod tests {
         let page_b = cyc(vec![line(p, -17, 14.097034, "K1ABC FN42 37"), line(p, -20, 14.097150, "DL1XYZ JO62 30")]);
         r.submit(&station(true, true), &page_a);
         r.submit(&station(true, true), &page_b);
-        let psk: Vec<(String, String, i32, u64)> = sent(&r).into_iter().map(|x| (x.call, x.locator, x.snr, x.freq_hz)).collect();
-        assert_eq!(psk, [("K1ABC".into(), "FN42".into(), -18, 14_097_033), ("DL1XYZ".into(), "JO62".into(), -20, 14_097_150)]);
+        let psk: Vec<(String, String, i32, u64)> =
+            sent(&r).into_iter().map(|x| (x.call, x.locator, x.snr, x.freq_hz)).collect();
+        assert_eq!(
+            psk,
+            [("K1ABC".into(), "FN42".into(), -18, 14_097_033), ("DL1XYZ".into(), "JO62".into(), -20, 14_097_150)]
+        );
         assert!(sent(&r).iter().all(|x| x.mode == "WSPR" && x.at == p / 1000));
         // Gathered: nothing spooled until the pages have had their say, the uploader waiting for it.
         let t0 = Instant::now();
@@ -665,7 +792,10 @@ mod tests {
         assert_eq!(calls, ["K1ABC", "K1ABC/P", "DL1XYZ"]);
         assert!(text.lines().next().unwrap().contains(" -17 "));
         // A page later still: a file of its own, the calls not spooled yet.
-        r.submit(&station(true, true), &cyc(vec![line(p, -17, 14.097034, "K1ABC FN42 37"), line(p, -22, 14.097180, "F5ABC JN18 33")]));
+        r.submit(
+            &station(true, true),
+            &cyc(vec![line(p, -17, 14.097034, "K1ABC FN42 37"), line(p, -22, 14.097180, "F5ABC JN18 33")]),
+        );
         r.housekeep(later + GATHER + Duration::from_secs(1));
         let more = std::fs::read_to_string(dir.join(format!("{}_20m_120-1_spots.txt", wspr::period_name(p)))).unwrap();
         assert_eq!(more.lines().map(|l| wspr::words(l)[6]).collect::<Vec<_>>(), ["F5ABC"]);

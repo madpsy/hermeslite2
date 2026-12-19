@@ -17,7 +17,8 @@ pub fn url(listen: SocketAddr) -> String {
 /// a desktop is told by it (`x11`: Linux and the like), there is one.
 fn at_the_screen(var: impl Fn(&str) -> Option<String>, x11: bool) -> bool {
     let set = |k: &str| var(k).is_some_and(|v| !v.is_empty());
-    !["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].into_iter().any(set) && (!x11 || set("DISPLAY") || set("WAYLAND_DISPLAY"))
+    !["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].into_iter().any(set)
+        && (!x11 || set("DISPLAY") || set("WAYLAND_DISPLAY"))
 }
 
 /// Opens `listen`'s page in the default browser, if it can; returns at once.
@@ -84,7 +85,16 @@ mod sys {
     pub fn open(url: &str) -> Result<(), String> {
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (verb, url) = (wide("open"), wide(url));
-        let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        let r = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
         // (over 32 is success, by its documentation)
         if r as usize > 32 { Ok(()) } else { Err(format!("ShellExecute: {}", r as usize)) }
     }
@@ -105,7 +115,9 @@ mod tests {
 
     #[test]
     fn only_with_someone_at_the_screen() {
-        let at = |env: &[(&str, &str)], x11| at_the_screen(|k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()), x11);
+        let at = |env: &[(&str, &str)], x11| {
+            at_the_screen(|k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()), x11)
+        };
         assert!(at(&[], false));
         assert!(!at(&[("SSH_CONNECTION", "10.0.0.2 5 10.0.0.1 22")], false));
         assert!(!at(&[], true));

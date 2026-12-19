@@ -98,7 +98,12 @@ pub struct Note(pub pb::Note);
 
 impl Note {
     pub fn new(category: &str, level: Level, title: &str) -> Self {
-        Note(pb::Note { category: category.into(), level: level.name().into(), title: title.into(), ..Default::default() })
+        Note(pb::Note {
+            category: category.into(),
+            level: level.name().into(),
+            title: title.into(),
+            ..Default::default()
+        })
     }
     pub fn body(mut self, b: &str) -> Self {
         self.0.body = b.into();
@@ -205,7 +210,9 @@ pub fn clean(mut n: pb::Note) -> pb::Note {
     }
     let action = |v: &Value| v.get("label").is_some_and(Value::is_string) && v.get("run").is_some_and(Value::is_string);
     n.actions_json = match serde_json::from_str::<Value>(&n.actions_json) {
-        Ok(Value::Array(a)) if n.actions_json.len() <= MAX_JSON => Value::Array(a.into_iter().filter(action).take(MAX_ACTIONS).collect()).to_string(),
+        Ok(Value::Array(a)) if n.actions_json.len() <= MAX_JSON => {
+            Value::Array(a.into_iter().filter(action).take(MAX_ACTIONS).collect()).to_string()
+        }
         _ => String::new(),
     };
     if n.actions_json == "[]" {
@@ -223,7 +230,9 @@ pub fn clean(mut n: pb::Note) -> pb::Note {
 /// (its id kept, `count` up, unread again, to the top); else added with a new id. The last `HISTORY` kept. Returns
 /// the note as kept.
 pub fn upsert(h: &mut VecDeque<pb::Note>, mut n: pb::Note, new_id: impl FnOnce() -> String) -> pb::Note {
-    let same = (!n.coalesce.is_empty()).then(|| h.iter().position(|o| o.category == n.category && o.coalesce == n.coalesce)).flatten();
+    let same = (!n.coalesce.is_empty())
+        .then(|| h.iter().position(|o| o.category == n.category && o.coalesce == n.coalesce))
+        .flatten();
     match same.and_then(|i| h.remove(i)) {
         Some(old) => {
             n.id = old.id;
@@ -281,7 +290,11 @@ impl Notifier {
     /// The page of a session that shows system notifications: the one focused most recently (the first connected if
     /// none has been).
     fn chosen(g: &Inner, session: &str) -> Option<u64> {
-        g.pages.iter().filter(|(_, p)| p.session == session).max_by_key(|(id, p)| (p.focused_at, std::cmp::Reverse(**id))).map(|(id, _)| *id)
+        g.pages
+            .iter()
+            .filter(|(_, p)| p.session == session)
+            .max_by_key(|(id, p)| (p.focused_at, std::cmp::Reverse(**id)))
+            .map(|(id, _)| *id)
     }
 
     /// Post a notification (kept, and sent to the session's pages). Returns its id in each session it went to.
@@ -300,10 +313,14 @@ impl Notifier {
         };
         let mut ids = vec![];
         for s in sessions {
-            let kept = upsert(g.history.entry(s.clone()).or_default(), n.clone(), || format!("n{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1));
+            let kept = upsert(g.history.entry(s.clone()).or_default(), n.clone(), || {
+                format!("n{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1)
+            });
             let chosen = Self::chosen(&g, &s);
             for (id, p) in g.pages.iter().filter(|(_, p)| p.session == s) {
-                let _ = p.tx.send(S::NotifyPosted(pb::NotifyPosted { note: Some(kept.clone()), system: chosen == Some(*id) }));
+                let _ = p
+                    .tx
+                    .send(S::NotifyPosted(pb::NotifyPosted { note: Some(kept.clone()), system: chosen == Some(*id) }));
             }
             ids.push(kept.id);
         }
@@ -351,7 +368,11 @@ impl Notifier {
         let (session, full, note) = {
             let g = self.inner.lock();
             let p = g.pages.get(&page).ok_or("this page isn't known")?;
-            let n = g.history.get(&p.session).and_then(|h| h.iter().find(|n| n.id == id)).ok_or("that notification is gone")?;
+            let n = g
+                .history
+                .get(&p.session)
+                .and_then(|h| h.iter().find(|n| n.id == id))
+                .ok_or("that notification is gone")?;
             (p.session.clone(), p.full, n.clone())
         };
         if note.expires != 0 && now_ms() > note.expires {
@@ -360,7 +381,10 @@ impl Notifier {
         let a: Value = if action < 0 {
             serde_json::from_str(&note.click_json).map_err(|_| "it has no click action")?
         } else {
-            serde_json::from_str::<Vec<Value>>(&note.actions_json).ok().and_then(|v| v.into_iter().nth(action as usize)).ok_or("no such action")?
+            serde_json::from_str::<Vec<Value>>(&note.actions_json)
+                .ok()
+                .and_then(|v| v.into_iter().nth(action as usize))
+                .ok_or("no such action")?
         };
         if a.get("run").and_then(Value::as_str) != Some("server") {
             return Err("not an action the server runs".into());
@@ -430,7 +454,13 @@ pub fn builtin(n: &Notifier) {
         let what = a.args.get("say").and_then(Value::as_str).unwrap_or("");
         n.post(
             To::Session(a.session.clone()),
-            Note::new("test", Level::Success, "The server ran the test's action").body(&format!("It came back from notification {}{}.", a.note.id, if what.is_empty() { String::new() } else { format!(" saying \"{}\"", cut(what, 100)) })).glyph("↩"),
+            Note::new("test", Level::Success, "The server ran the test's action")
+                .body(&format!(
+                    "It came back from notification {}{}.",
+                    a.note.id,
+                    if what.is_empty() { String::new() } else { format!(" saying \"{}\"", cut(what, 100)) }
+                ))
+                .glyph("↩"),
         );
         Ok(())
     });
@@ -468,7 +498,10 @@ mod tests {
             timeout_ms: 9_999_999,
             ..Default::default()
         });
-        assert_eq!((n.title.len(), n.level.as_str(), n.category.as_str(), n.click_json.as_str(), n.timeout_ms), (200, "info", "abc", "", 600_000));
+        assert_eq!(
+            (n.title.len(), n.level.as_str(), n.category.as_str(), n.click_json.as_str(), n.timeout_ms),
+            (200, "info", "abc", "", 600_000)
+        );
         let a: Vec<Value> = serde_json::from_str(&n.actions_json).unwrap();
         assert_eq!(a.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
         assert_eq!(clean(pb::Note { actions_json: "[1]".into(), ..Default::default() }).actions_json, "");
@@ -483,7 +516,13 @@ mod tests {
             k += 1;
             format!("n{k}")
         };
-        let n = |q: bool| pb::Note { category: "wanted.cq".into(), title: "3D2AG".into(), coalesce: "3D2AG:20m:FT8".into(), quiet: q, ..Default::default() };
+        let n = |q: bool| pb::Note {
+            category: "wanted.cq".into(),
+            title: "3D2AG".into(),
+            coalesce: "3D2AG:20m:FT8".into(),
+            quiet: q,
+            ..Default::default()
+        };
         let first = upsert(&mut h, n(true), &mut id);
         assert_eq!((first.count, first.read, first.quiet), (1, false, true), "the first is new, unread");
         h[0].read = true;
@@ -501,15 +540,25 @@ mod tests {
             k += 1;
             format!("n{k}")
         };
-        let n = |t: &str, c: &str| pb::Note { category: "spot".into(), title: t.into(), coalesce: c.into(), ..Default::default() };
+        let n = |t: &str, c: &str| pb::Note {
+            category: "spot".into(),
+            title: t.into(),
+            coalesce: c.into(),
+            ..Default::default()
+        };
         let a = upsert(&mut h, n("one", "k"), &mut id);
         upsert(&mut h, n("other", ""), &mut id);
         h[1].read = true;
         let again = upsert(&mut h, n("one again", "k"), &mut id);
         assert_eq!((again.id.as_str(), again.count, again.read), (a.id.as_str(), 2, false));
-        assert_eq!(h.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["one again", "other"], "to the top, not stacked");
+        assert_eq!(
+            h.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(),
+            ["one again", "other"],
+            "to the top, not stacked"
+        );
         // another category with the same key: its own
-        let other = upsert(&mut h, pb::Note { category: "test".into(), coalesce: "k".into(), ..Default::default() }, &mut id);
+        let other =
+            upsert(&mut h, pb::Note { category: "test".into(), coalesce: "k".into(), ..Default::default() }, &mut id);
         assert_eq!(other.count, 1);
         for i in 0..250 {
             upsert(&mut h, n(&format!("{i}"), ""), &mut id);
@@ -547,7 +596,10 @@ mod tests {
             assert!(matches!(&drain(rx)[..], [S::NotifyRead(r)] if r.ids == ids && !r.all));
         }
         let (mut c, hist) = nf.attach(4, "s1", false);
-        assert_eq!(hist.notes.iter().map(|n| (n.title.as_str(), n.read)).collect::<Vec<_>>(), [("three", true), ("two", false), ("hello", false)]);
+        assert_eq!(
+            hist.notes.iter().map(|n| (n.title.as_str(), n.read)).collect::<Vec<_>>(),
+            [("three", true), ("two", false), ("hello", false)]
+        );
         nf.read(4, &[], true);
         assert!(nf.attach(5, "s1", true).1.notes.iter().all(|n| n.read));
         nf.detach(5);
@@ -564,7 +616,17 @@ mod tests {
         assert!(matches!(&drain(&mut b)[..], [S::NotifyHistory(h)] if h.notes.is_empty()));
         assert!(nf.attach(6, "s1", true).1.notes.is_empty());
         // a page's own post: its session's, to all its pages
-        let id = nf.post_from(2, pb::Note { title: "from the page".into(), level: "success".into(), category: "test".into(), ..Default::default() }).unwrap();
+        let id = nf
+            .post_from(
+                2,
+                pb::Note {
+                    title: "from the page".into(),
+                    level: "success".into(),
+                    category: "test".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert!(posted(&drain(&mut c)).iter().any(|p| p.0 == "from the page"));
         assert!(id.starts_with('n'));
         assert_eq!(nf.post_from(99, pb::Note::default()), None);
@@ -599,9 +661,19 @@ mod tests {
         assert_eq!(nf.act(1, "n999", 1).unwrap_err(), "that notification is gone");
         assert_eq!(nf.act(7, &id, 1).unwrap_err(), "this page isn't known");
         // expired: refused
-        let old = nf.post(To::Session("s".into()), Note::new("test", Level::Info, "old").actions(&[Action::server("Echo", "test.echo", json!({}))]).expires(now_ms() - 1))[0].clone();
+        let old = nf.post(
+            To::Session("s".into()),
+            Note::new("test", Level::Info, "old")
+                .actions(&[Action::server("Echo", "test.echo", json!({}))])
+                .expires(now_ms() - 1),
+        )[0]
+        .clone();
         assert!(nf.act(1, &old, 0).unwrap_err().contains("expired"));
-        let click = nf.post(To::Session("s".into()), Note::new("test", Level::Info, "c").click(Action::server("Echo", "test.echo", json!({}))))[0].clone();
+        let click = nf.post(
+            To::Session("s".into()),
+            Note::new("test", Level::Info, "c").click(Action::server("Echo", "test.echo", json!({}))),
+        )[0]
+        .clone();
         assert!(nf.act(1, &click, -1).is_ok());
     }
 

@@ -189,9 +189,7 @@ impl HeaderDecoder {
             return Ok(off + 8);
         }
         if !self.have_metadata {
-            return Err(bad(format!(
-                "{what} v4 header: delta packet before any resynchronisation point"
-            )));
+            return Err(bad(format!("{what} v4 header: delta packet before any resynchronisation point")));
         }
         let (delta, n) =
             varint(&pkt[off..]).ok_or_else(|| bad(format!("{what} v4 header: malformed timestamp delta")))?;
@@ -403,15 +401,7 @@ struct RealStage {
 impl RealStage {
     fn new(order: usize, mu: i64) -> RealStage {
         let n = history_len(order);
-        RealStage {
-            order,
-            mu,
-            w: vec![0; order],
-            h: vec![0; n],
-            s: vec![0; n],
-            idx: order,
-            fast: false,
-        }
+        RealStage { order, mu, w: vec![0; order], h: vec![0; n], s: vec![0; n], idx: order, fast: false }
     }
 
     fn predict(&self) -> i64 {
@@ -542,12 +532,7 @@ impl Codec {
             PROFILE_AUDIO => (false, &[8, 8, 4, 2], &[16, 16, 32, 32]),
             p => return Err(bad(format!("predictive codec: unknown profile id {p}"))),
         };
-        let mut c = Codec {
-            profile,
-            complex: Vec::new(),
-            real: Vec::new(),
-            res: Vec::new(),
-        };
+        let mut c = Codec { profile, complex: Vec::new(), real: Vec::new(), res: Vec::new() };
         for (&o, &m) in orders.iter().zip(mus) {
             if complex {
                 c.complex.push(ComplexStage::new(o, m));
@@ -603,9 +588,7 @@ impl Codec {
     fn decode_body(&mut self, body: &[u8], count: usize, escape: bool) -> Result<Vec<i16>, Error> {
         let step = self.step();
         if count == 0 || !count.is_multiple_of(step) {
-            return Err(bad(format!(
-                "predictive codec: bad sample count {count} for {step}-channel profile"
-            )));
+            return Err(bad(format!("predictive codec: bad sample count {count} for {step}-channel profile")));
         }
         let mut out = vec![0i16; count];
         if escape {
@@ -682,10 +665,7 @@ impl Default for PcmV4Decoder {
 
 impl PcmV4Decoder {
     pub fn new() -> PcmV4Decoder {
-        PcmV4Decoder {
-            header: HeaderDecoder::default(),
-            codec: None,
-        }
+        PcmV4Decoder { header: HeaderDecoder::default(), codec: None }
     }
 
     /// The header and the samples (interleaved I/Q with two channels).
@@ -700,10 +680,7 @@ impl PcmV4Decoder {
         };
         if h.silent {
             if pkt.len() != off {
-                return Err(bad(format!(
-                    "pcm v4: silent packet carries {} bytes of body",
-                    pkt.len() - off
-                )));
+                return Err(bad(format!("pcm v4: silent packet carries {} bytes of body", pkt.len() - off)));
             }
             codec.advance_silence(h.count)?;
             let n = h.count;
@@ -774,11 +751,7 @@ impl OpusV4Decoder {
             2 => opus::Channels::Stereo,
             c => return Err(bad(format!("opus frame: {c} channels"))),
         };
-        if self
-            .opus
-            .as_ref()
-            .is_none_or(|(r, c, _)| *r != h.rate || *c != h.channels)
-        {
+        if self.opus.as_ref().is_none_or(|(r, c, _)| *r != h.rate || *c != h.channels) {
             self.opus = None;
             let d = opus::Decoder::new(h.rate, channels)
                 .map_err(|e| bad(format!("opus decoder for {} Hz: {e}", h.rate)))?;
@@ -788,9 +761,7 @@ impl OpusV4Decoder {
             return Err(bad("opus: no decoder"));
         };
         self.buf.resize(MAX_OPUS_FRAME * h.channels as usize, 0.0);
-        let n = dec
-            .decode_float(&frame[off..], &mut self.buf, false)
-            .map_err(|e| bad(format!("opus: {e}")))?;
+        let n = dec.decode_float(&frame[off..], &mut self.buf, false).map_err(|e| bad(format!("opus: {e}")))?;
         let samples = self.buf[..n * h.channels as usize].to_vec();
         Ok(Packet {
             utc_ns: h.utc_ns,
@@ -848,20 +819,8 @@ mod tests {
             let power = f32::from_bits(u32_at(i + 13));
             let noise = f32::from_bits(u32_at(i + 17));
             let n = u32_at(i + 21) as usize;
-            let samples = d[i + 25..i + 25 + 2 * n]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| i16::from_le_bytes(*b))
-                .collect();
-            out.push(Want {
-                ts,
-                rate,
-                channels,
-                power,
-                noise,
-                samples,
-            });
+            let samples = d[i + 25..i + 25 + 2 * n].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+            out.push(Want { ts, rate, channels, power, noise, samples });
             i += 25 + 2 * n;
         }
         out
@@ -877,16 +836,8 @@ mod tests {
         let mut headers = Vec::new();
         for (i, (p, w)) in packets(name).iter().zip(wants(name)).enumerate() {
             let (h, s) = d.decode_samples(p).unwrap_or_else(|e| panic!("{name} #{i}: {e}"));
-            assert_eq!(
-                (h.utc_ns, h.rate, h.channels),
-                (w.ts, w.rate, w.channels),
-                "{name} #{i}"
-            );
-            assert_eq!(
-                (h.power_dbfs, h.noise_dbfs),
-                (reading(w.power), reading(w.noise)),
-                "{name} #{i}"
-            );
+            assert_eq!((h.utc_ns, h.rate, h.channels), (w.ts, w.rate, w.channels), "{name} #{i}");
+            assert_eq!((h.power_dbfs, h.noise_dbfs), (reading(w.power), reading(w.noise)), "{name} #{i}");
             assert!(s == w.samples, "{name} #{i}: samples differ");
             headers.push(h);
         }
@@ -910,10 +861,7 @@ mod tests {
     #[test]
     fn iq_lossless() {
         let h = check_pcm("v4_iq48k");
-        assert!(
-            h.iter()
-                .all(|h| h.profile == PROFILE_IQ && h.count == 1920 && h.channels == 2 && h.rate == 48000)
-        );
+        assert!(h.iter().all(|h| h.profile == PROFILE_IQ && h.count == 1920 && h.channels == 2 && h.rate == 48000));
     }
 
     #[test]
@@ -937,10 +885,7 @@ mod tests {
         let h = check_pcm("v4_switch");
         let profiles: Vec<u8> = h.iter().map(|h| h.profile).collect();
         assert_eq!(profiles, [1, 1, 0, 2, 0, 1]);
-        assert_eq!(
-            h.iter().map(|h| h.rate).collect::<Vec<_>>(),
-            [12000, 12000, 48000, 48000, 48000, 12000]
-        );
+        assert_eq!(h.iter().map(|h| h.rate).collect::<Vec<_>>(), [12000, 12000, 48000, 48000, 48000, 12000]);
     }
 
     #[test]
@@ -958,12 +903,8 @@ mod tests {
             assert_eq!(p.samples.len(), 240);
             assert_eq!(p.samples.len(), w.samples.len());
             // libopus here and libopus under Go agree to within a few LSB (float against int16 output)
-            let worst = p
-                .samples
-                .iter()
-                .zip(&w.samples)
-                .map(|(a, &b)| (a * 32768.0 - b as f32).abs())
-                .fold(0.0, f32::max);
+            let worst =
+                p.samples.iter().zip(&w.samples).map(|(a, &b)| (a * 32768.0 - b as f32).abs()).fold(0.0, f32::max);
             assert!(worst <= 2.0, "#{i}: {worst}");
         }
         assert_eq!(frames[0][0], OPUS_FLAG_METADATA | OPUS_FLAG_QUALITY);
@@ -1003,13 +944,7 @@ mod tests {
         cut.truncate(cut.len() - 40);
         assert!(PcmV4Decoder::new().decode(&cut).is_err());
         // silent with a body
-        let mut silent = vec![
-            0x50,
-            0x43,
-            0x4d,
-            0x34,
-            FLAG_SILENT | FLAG_METADATA | FLAG_COUNT | PROFILE_AUDIO,
-        ];
+        let mut silent = vec![0x50, 0x43, 0x4d, 0x34, FLAG_SILENT | FLAG_METADATA | FLAG_COUNT | PROFILE_AUDIO];
         silent.extend(T0.to_le_bytes());
         silent.extend([0xf0, 0x01, 0xe0, 0x5d, 1]); // 240, 12000, mono
         assert_eq!(PcmV4Decoder::new().decode(&silent).unwrap().samples, vec![0.0; 240]);
@@ -1023,14 +958,8 @@ mod tests {
         assert_eq!(uvarint(&[0x80]), None);
         assert_eq!(uvarint(&[]), None);
         assert_eq!(uvarint(&[0xff; 11]), None);
-        assert_eq!(
-            uvarint(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]),
-            Some((u64::MAX, 10))
-        );
-        assert_eq!(
-            uvarint(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]),
-            None
-        );
+        assert_eq!(uvarint(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]), Some((u64::MAX, 10)));
+        assert_eq!(uvarint(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]), None);
         assert_eq!(varint(&[0x01]), Some((-1, 1)));
         assert_eq!(varint(&[0xf6, 0x01]), Some((123, 2)));
         assert_eq!(varint(&[0x0d]), Some((-7, 1)));

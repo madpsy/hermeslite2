@@ -225,7 +225,13 @@ mod tests {
             .collect();
         for _ in 0..200 {
             // (either may have the focus: the one without it is refused; never both keyed)
-            let hs: Vec<_> = seats.iter().map(|s| { let s = s.clone(); std::thread::spawn(move || s.claim().is_none()) }).collect();
+            let hs: Vec<_> = seats
+                .iter()
+                .map(|s| {
+                    let s = s.clone();
+                    std::thread::spawn(move || s.claim().is_none())
+                })
+                .collect();
             let won = hs.into_iter().map(|h| h.join().unwrap()).filter(|&w| w).count();
             assert!(won <= 1);
             for s in &seats {

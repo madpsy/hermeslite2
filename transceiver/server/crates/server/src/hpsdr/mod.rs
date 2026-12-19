@@ -54,7 +54,12 @@ pub struct Hpsdr {
 
 impl Hpsdr {
     /// Started (the radio it served last served again), unless there's no port (`addr` None).
-    pub fn start(addr: Option<SocketAddr>, links: Arc<Links>, station: Arc<station::Station>, stopping: watch::Receiver<bool>) -> Arc<Hpsdr> {
+    pub fn start(
+        addr: Option<SocketAddr>,
+        links: Arc<Links>,
+        station: Arc<station::Station>,
+        stopping: watch::Receiver<bool>,
+    ) -> Arc<Hpsdr> {
         let db = station.db().clone();
         let kept = addr.and(db.setting(SETTING)).and_then(|j| serde_json::from_str::<Served>(&j).ok());
         let h = Arc::new(Hpsdr { addr, db, radio: watch::channel(kept).0, live: watch::channel(Live::default()).0 });
@@ -76,7 +81,9 @@ impl Hpsdr {
         }
         let now = self.radio.borrow().clone();
         let next = match (on, &now) {
-            (true, Some(s)) if s.mac != radio.mac => return Err(format!("HPSDR is serving {}: turn it off there first", s.name)),
+            (true, Some(s)) if s.mac != radio.mac => {
+                return Err(format!("HPSDR is serving {}: turn it off there first", s.name));
+            }
             (true, _) => Some(radio.clone()),
             (false, Some(s)) if s.mac == radio.mac => None,
             (false, _) => return Ok(()),
@@ -125,10 +132,17 @@ fn our_mac(mac: &str) -> [u8; 6] {
 /// Whether the radio of this engine may transmit (not receive only, by the radio or its settings).
 fn may_transmit(station: &station::Station, e: &engine::Engine) -> bool {
     let mac = station::mac_string(&e.radio.mac);
-    e.radio.can_transmit() && station.radios().into_iter().find(|r| station::mac_string(&r.mac) == mac).is_some_and(|r| !r.receive_only)
+    e.radio.can_transmit()
+        && station.radios().into_iter().find(|r| station::mac_string(&r.mac) == mac).is_some_and(|r| !r.receive_only)
 }
 
-async fn run(h: Arc<Hpsdr>, addr: SocketAddr, links: Arc<Links>, station: Arc<station::Station>, mut stopping: watch::Receiver<bool>) {
+async fn run(
+    h: Arc<Hpsdr>,
+    addr: SocketAddr,
+    links: Arc<Links>,
+    station: Arc<station::Station>,
+    mut stopping: watch::Receiver<bool>,
+) {
     let mut radio = h.radio.subscribe();
     loop {
         let served = radio.borrow_and_update().clone();
@@ -155,7 +169,14 @@ async fn run(h: Arc<Hpsdr>, addr: SocketAddr, links: Arc<Links>, station: Arc<st
         tracing::info!("HPSDR: listening on {addr} for {} ({})", served.name, served.mac);
         h.live.send_replace(Live { listening: true, ..Default::default() });
         let link = links.radio(&served.mac);
-        let mut s = Serve { session: Session::new(our_mac(&served.mac), Instant::now()), engine: None, slices: vec![], rate: 0, tx_ok: false, buf: vec![] };
+        let mut s = Serve {
+            session: Session::new(our_mac(&served.mac), Instant::now()),
+            engine: None,
+            slices: vec![],
+            rate: 0,
+            tx_ok: false,
+            buf: vec![],
+        };
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut b = vec![0u8; 2048];
@@ -222,7 +243,9 @@ impl Serve {
                         match (f, self.slices[k].as_mut(), self.engine.as_ref()) {
                             (None, ..) | (_, _, None) => self.slices[k] = None,
                             (Some(f), Some(r), Some(_)) => r.retune(*f, rate),
-                            (Some(f), None, Some(e)) => self.slices[k] = Some(IqRx::new(e.clone(), Owner::Hpsdr, *f, rate)),
+                            (Some(f), None, Some(e)) => {
+                                self.slices[k] = Some(IqRx::new(e.clone(), Owner::Hpsdr, *f, rate))
+                            }
                         }
                     }
                     if !freqs.is_empty() {
@@ -259,7 +282,10 @@ impl Serve {
             self.apply(o, sock).await;
             self.tx_ok = false;
             // (asked again of the new one)
-            let freqs: Vec<Option<f64>> = self.session.control().rx_hz[..self.session.served()].iter().map(|&f| (f > 0).then_some(f as f64)).collect();
+            let freqs: Vec<Option<f64>> = self.session.control().rx_hz[..self.session.served()]
+                .iter()
+                .map(|&f| (f > 0).then_some(f as f64))
+                .collect();
             if self.session.peer().is_some() {
                 let rate = self.session.control().rate;
                 self.apply(vec![Out::Slices { rate, freqs }], sock).await;

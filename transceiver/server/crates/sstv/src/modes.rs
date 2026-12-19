@@ -84,13 +84,30 @@ const fn scanr(c: Ch, ms: f64, row: usize) -> Seg {
 /// Scottie: sep, G, sep, B, sync, porch, R (and one more sync before line 0).
 macro_rules! scottie {
     ($t:expr) => {
-        &[tone(1.5, 1500.0), scan(Ch::G, $t), tone(1.5, 1500.0), scan(Ch::B, $t), sync(9.0), tone(1.5, 1500.0), scan(Ch::R, $t)]
+        &[
+            tone(1.5, 1500.0),
+            scan(Ch::G, $t),
+            tone(1.5, 1500.0),
+            scan(Ch::B, $t),
+            sync(9.0),
+            tone(1.5, 1500.0),
+            scan(Ch::R, $t),
+        ]
     };
 }
 /// Martin: sync, porch, G, sep, B, sep, R, sep.
 macro_rules! martin {
     ($t:expr) => {
-        &[sync(4.862), tone(0.572, 1500.0), scan(Ch::G, $t), tone(0.572, 1500.0), scan(Ch::B, $t), tone(0.572, 1500.0), scan(Ch::R, $t), tone(0.572, 1500.0)]
+        &[
+            sync(4.862),
+            tone(0.572, 1500.0),
+            scan(Ch::G, $t),
+            tone(0.572, 1500.0),
+            scan(Ch::B, $t),
+            tone(0.572, 1500.0),
+            scan(Ch::R, $t),
+            tone(0.572, 1500.0),
+        ]
     };
 }
 /// Wraase SC2: sync, porch, R, G, B.
@@ -102,7 +119,16 @@ macro_rules! wraase {
 /// Pasokon: sync, porch, R, porch, G, porch, B, porch.
 macro_rules! pasokon {
     ($s:expr, $p:expr, $t:expr) => {
-        &[sync($s), tone($p, 1500.0), scan(Ch::R, $t), tone($p, 1500.0), scan(Ch::G, $t), tone($p, 1500.0), scan(Ch::B, $t), tone($p, 1500.0)]
+        &[
+            sync($s),
+            tone($p, 1500.0),
+            scan(Ch::R, $t),
+            tone($p, 1500.0),
+            scan(Ch::G, $t),
+            tone($p, 1500.0),
+            scan(Ch::B, $t),
+            tone($p, 1500.0),
+        ]
     };
 }
 /// PD: sync, porch, Y (row 0), R-Y, B-Y, Y (row 1).
@@ -159,7 +185,17 @@ const ROBOT36: &[Seg] = &[
 ];
 const FAX480: &[Seg] = &[sync(5.12), scan(Ch::Y, 262.144)];
 
-const fn m(name: &'static str, id: &'static str, vis: i32, width: usize, height: usize, rows: usize, pre_sync_ms: f64, seg: &'static [Seg], flags: u32) -> Mode {
+const fn m(
+    name: &'static str,
+    id: &'static str,
+    vis: i32,
+    width: usize,
+    height: usize,
+    rows: usize,
+    pre_sync_ms: f64,
+    seg: &'static [Seg],
+    flags: u32,
+) -> Mode {
     Mode { name, id, vis, width, height, rows, pre_sync_ms, seg, flags }
 }
 const fn nvis(d: i32) -> i32 {
@@ -300,7 +336,11 @@ impl Mode {
             return ycc_to_rgb(y, cr, cb);
         }
         let (y, cr, cb) = (y - 16.0, cr - 128.0, cb - 128.0);
-        [clamp8(1.164457 * y + 1.596128 * cr), clamp8(1.164457 * y - 0.813022 * cr - 0.391786 * cb), clamp8(1.164457 * y + 2.017364 * cb)]
+        [
+            clamp8(1.164457 * y + 1.596128 * cr),
+            clamp8(1.164457 * y - 0.813022 * cr - 0.391786 * cb),
+            clamp8(1.164457 * y + 2.017364 * cb),
+        ]
     }
 
     pub fn rgb_to_ycc(&self, rgb: [u8; 3]) -> (f64, f64, f64) {
@@ -328,7 +368,11 @@ fn clamp8(v: f64) -> u8 {
 
 /// Full-range YCrCb, chroma centred on 128 (as MMSSTV and slowrx have it).
 pub fn ycc_to_rgb(y: f64, cr: f64, cb: f64) -> [u8; 3] {
-    [clamp8(y + 1.402 * (cr - 128.0)), clamp8(y - 0.714 * (cr - 128.0) - 0.344 * (cb - 128.0)), clamp8(y + 1.772 * (cb - 128.0))]
+    [
+        clamp8(y + 1.402 * (cr - 128.0)),
+        clamp8(y - 0.714 * (cr - 128.0) - 0.344 * (cb - 128.0)),
+        clamp8(y + 1.772 * (cb - 128.0)),
+    ]
 }
 
 pub fn rgb_to_ycc(rgb: [u8; 3]) -> (f64, f64, f64) {

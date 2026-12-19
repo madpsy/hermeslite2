@@ -3,7 +3,7 @@
 pub mod clock;
 pub mod flash;
 pub mod hls1;
-pub mod power;
 pub mod io;
+pub mod power;
 pub mod proto;
 pub mod stream;

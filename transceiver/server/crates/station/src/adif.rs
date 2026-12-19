@@ -110,19 +110,29 @@ pub fn mode_fields(name: &str) -> (String, String) {
 /// A record's mode as shown: its SUBMODE if it has one ("FT4"), else its MODE ("FT8").
 pub fn mode_shown(f: &Fields) -> String {
     let sub = f.get("SUBMODE").map(|s| s.trim()).unwrap_or("");
-    if !sub.is_empty() { sub.to_ascii_uppercase() } else { f.get("MODE").map(|s| s.trim().to_ascii_uppercase()).unwrap_or_default() }
+    if !sub.is_empty() {
+        sub.to_ascii_uppercase()
+    } else {
+        f.get("MODE").map(|s| s.trim().to_ascii_uppercase()).unwrap_or_default()
+    }
 }
 
 /// UTC ms from ADIF's date (YYYYMMDD) and time (HHMM or HHMMSS).
 pub fn when(date: &str, time: &str) -> Option<i64> {
     let d = date.trim();
     let t = time.trim();
-    if d.len() != 8 || !d.bytes().all(|b| b.is_ascii_digit()) || !(t.len() == 4 || t.len() == 6) || !t.bytes().all(|b| b.is_ascii_digit()) {
+    if d.len() != 8
+        || !d.bytes().all(|b| b.is_ascii_digit())
+        || !(t.len() == 4 || t.len() == 6)
+        || !t.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let (y, m, dd): (i64, i64, i64) = (d[..4].parse().ok()?, d[4..6].parse().ok()?, d[6..].parse().ok()?);
-    let (hh, mm, ss): (i64, i64, i64) = (t[..2].parse().ok()?, t[2..4].parse().ok()?, if t.len() == 6 { t[4..].parse().ok()? } else { 0 });
-    if !(1930..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&dd) || hh > 23 || mm > 59 || ss > 59 {
+    let (hh, mm, ss): (i64, i64, i64) =
+        (t[..2].parse().ok()?, t[2..4].parse().ok()?, if t.len() == 6 { t[4..].parse().ok()? } else { 0 });
+    if !(1930..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&dd) || hh > 23 || mm > 59 || ss > 59
+    {
         return None;
     }
     Some(((days_from_civil(y, m, dd) * 86_400) + hh * 3600 + mm * 60 + ss) * 1000)
@@ -184,8 +194,16 @@ pub fn qso(f: &Fields) -> Result<Qso, String> {
         Some(e) => e,
         None => start_ms,
     };
-    let freq_hz = f.get("FREQ").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).map_or(0.0, |mhz| (mhz * 1e6).round());
-    let band = f.get("BAND").map(|b| b.trim().to_ascii_lowercase()).filter(|b| !b.is_empty()).unwrap_or_else(|| band_of(freq_hz).to_string());
+    let freq_hz = f
+        .get("FREQ")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(0.0, |mhz| (mhz * 1e6).round());
+    let band = f
+        .get("BAND")
+        .map(|b| b.trim().to_ascii_lowercase())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| band_of(freq_hz).to_string());
     Ok(Qso { call, start_ms, end_ms, freq_hz, band, mode: mode_shown(f) })
 }
 
@@ -265,7 +283,19 @@ fn adi_allowed(name: &str) -> bool {
 
 /// The order fields are written in: the QSO's essentials first, the rest by name.
 fn ordered(f: &Fields) -> Vec<(&String, &String)> {
-    const FIRST: &[&str] = &["CALL", "QSO_DATE", "TIME_ON", "QSO_DATE_OFF", "TIME_OFF", "BAND", "FREQ", "MODE", "SUBMODE", "RST_SENT", "RST_RCVD"];
+    const FIRST: &[&str] = &[
+        "CALL",
+        "QSO_DATE",
+        "TIME_ON",
+        "QSO_DATE_OFF",
+        "TIME_OFF",
+        "BAND",
+        "FREQ",
+        "MODE",
+        "SUBMODE",
+        "RST_SENT",
+        "RST_RCVD",
+    ];
     let mut v: Vec<(&String, &String)> = FIRST.iter().filter_map(|k| f.get_key_value(*k)).collect();
     v.extend(f.iter().filter(|(k, _)| !FIRST.contains(&k.as_str())));
     v
@@ -284,25 +314,184 @@ fn adi_field(out: &mut String, name: &str, value: &str) {
 /// ADIF 3.1.5's QSO fields (those in use and those kept for old files): any other in a record, not an application's
 /// (APP_), is a user-defined one, declared in an export's header.
 pub const KNOWN: &[&str] = &[
-    "ADDRESS", "ADDRESS_INTL", "AGE", "ALTITUDE", "ANT_AZ", "ANT_EL", "ANT_PATH", "ARRL_SECT", "AWARD_GRANTED", "AWARD_SUBMITTED", "A_INDEX",
-    "BAND", "BAND_RX", "CALL", "CHECK", "CLASS", "CLUBLOG_QSO_UPLOAD_DATE", "CLUBLOG_QSO_UPLOAD_STATUS", "CNTY", "COMMENT", "COMMENT_INTL",
-    "CONT", "CONTACTED_OP", "CONTEST_ID", "COUNTRY", "COUNTRY_INTL", "CQZ", "CREDIT_GRANTED", "CREDIT_SUBMITTED", "DARC_DOK", "DCL_QSLRDATE",
-    "DCL_QSLSDATE", "DCL_QSL_RCVD", "DCL_QSL_SENT", "DISTANCE", "DXCC", "EMAIL", "EQ_CALL", "EQSL_AG", "EQSL_QSLRDATE", "EQSL_QSLSDATE",
-    "EQSL_QSL_RCVD", "EQSL_QSL_SENT", "FISTS", "FISTS_CC", "FORCE_INIT", "FREQ", "FREQ_RX", "GRIDSQUARE", "GRIDSQUARE_EXT", "GUEST_OP",
-    "HAMLOGEU_QSO_UPLOAD_DATE", "HAMLOGEU_QSO_UPLOAD_STATUS", "HAMQTH_QSO_UPLOAD_DATE", "HAMQTH_QSO_UPLOAD_STATUS", "HRDLOG_QSO_UPLOAD_DATE",
-    "HRDLOG_QSO_UPLOAD_STATUS", "IOTA", "IOTA_ISLAND_ID", "ITUZ", "K_INDEX", "LAT", "LON", "LOTW_QSLRDATE", "LOTW_QSLSDATE", "LOTW_QSL_RCVD",
-    "LOTW_QSL_SENT", "MAX_BURSTS", "MODE", "MORSE_KEY_INFO", "MORSE_KEY_TYPE", "MS_SHOWER", "MY_ALTITUDE", "MY_ANTENNA", "MY_ANTENNA_INTL",
-    "MY_ARRL_SECT", "MY_CITY", "MY_CITY_INTL", "MY_CNTY", "MY_COUNTRY", "MY_COUNTRY_INTL", "MY_CQ_ZONE", "MY_DXCC", "MY_FISTS",
-    "MY_GRIDSQUARE", "MY_GRIDSQUARE_EXT", "MY_IOTA", "MY_IOTA_ISLAND_ID", "MY_ITU_ZONE", "MY_LAT", "MY_LON", "MY_MORSE_KEY_INFO",
-    "MY_MORSE_KEY_TYPE", "MY_NAME", "MY_NAME_INTL", "MY_POSTAL_CODE", "MY_POSTAL_CODE_INTL", "MY_POTA_REF", "MY_RIG", "MY_RIG_INTL", "MY_SIG",
-    "MY_SIG_INFO", "MY_SIG_INFO_INTL", "MY_SIG_INTL", "MY_SOTA_REF", "MY_STATE", "MY_STREET", "MY_STREET_INTL", "MY_USACA_COUNTIES",
-    "MY_VUCC_GRIDS", "MY_WWFF_REF", "NAME", "NAME_INTL", "NOTES", "NOTES_INTL", "NR_BURSTS", "NR_PINGS", "OPERATOR", "OWNER_CALLSIGN", "PFX",
-    "POTA_REF", "PRECEDENCE", "PROP_MODE", "PUBLIC_KEY", "QRZCOM_QSO_DOWNLOAD_DATE", "QRZCOM_QSO_DOWNLOAD_STATUS", "QRZCOM_QSO_UPLOAD_DATE",
-    "QRZCOM_QSO_UPLOAD_STATUS", "QSLMSG", "QSLMSG_INTL", "QSLMSG_RCVD", "QSLRDATE", "QSLSDATE", "QSL_RCVD", "QSL_RCVD_VIA", "QSL_SENT",
-    "QSL_SENT_VIA", "QSL_VIA", "QSO_COMPLETE", "QSO_DATE", "QSO_DATE_OFF", "QSO_RANDOM", "QTH", "QTH_INTL", "REGION", "RIG", "RIG_INTL",
-    "RST_RCVD", "RST_SENT", "RX_PWR", "SAT_MODE", "SAT_NAME", "SFI", "SIG", "SIG_INFO", "SIG_INFO_INTL", "SIG_INTL", "SILENT_KEY", "SKCC",
-    "SOTA_REF", "SRX", "SRX_STRING", "STATE", "STATION_CALLSIGN", "STX", "STX_STRING", "SUBMODE", "SWL", "TEN_TEN", "TIME_OFF", "TIME_ON",
-    "TX_PWR", "UKSMG", "USACA_COUNTIES", "VE_PROV", "VUCC_GRIDS", "WEB", "WWFF_REF",
+    "ADDRESS",
+    "ADDRESS_INTL",
+    "AGE",
+    "ALTITUDE",
+    "ANT_AZ",
+    "ANT_EL",
+    "ANT_PATH",
+    "ARRL_SECT",
+    "AWARD_GRANTED",
+    "AWARD_SUBMITTED",
+    "A_INDEX",
+    "BAND",
+    "BAND_RX",
+    "CALL",
+    "CHECK",
+    "CLASS",
+    "CLUBLOG_QSO_UPLOAD_DATE",
+    "CLUBLOG_QSO_UPLOAD_STATUS",
+    "CNTY",
+    "COMMENT",
+    "COMMENT_INTL",
+    "CONT",
+    "CONTACTED_OP",
+    "CONTEST_ID",
+    "COUNTRY",
+    "COUNTRY_INTL",
+    "CQZ",
+    "CREDIT_GRANTED",
+    "CREDIT_SUBMITTED",
+    "DARC_DOK",
+    "DCL_QSLRDATE",
+    "DCL_QSLSDATE",
+    "DCL_QSL_RCVD",
+    "DCL_QSL_SENT",
+    "DISTANCE",
+    "DXCC",
+    "EMAIL",
+    "EQ_CALL",
+    "EQSL_AG",
+    "EQSL_QSLRDATE",
+    "EQSL_QSLSDATE",
+    "EQSL_QSL_RCVD",
+    "EQSL_QSL_SENT",
+    "FISTS",
+    "FISTS_CC",
+    "FORCE_INIT",
+    "FREQ",
+    "FREQ_RX",
+    "GRIDSQUARE",
+    "GRIDSQUARE_EXT",
+    "GUEST_OP",
+    "HAMLOGEU_QSO_UPLOAD_DATE",
+    "HAMLOGEU_QSO_UPLOAD_STATUS",
+    "HAMQTH_QSO_UPLOAD_DATE",
+    "HAMQTH_QSO_UPLOAD_STATUS",
+    "HRDLOG_QSO_UPLOAD_DATE",
+    "HRDLOG_QSO_UPLOAD_STATUS",
+    "IOTA",
+    "IOTA_ISLAND_ID",
+    "ITUZ",
+    "K_INDEX",
+    "LAT",
+    "LON",
+    "LOTW_QSLRDATE",
+    "LOTW_QSLSDATE",
+    "LOTW_QSL_RCVD",
+    "LOTW_QSL_SENT",
+    "MAX_BURSTS",
+    "MODE",
+    "MORSE_KEY_INFO",
+    "MORSE_KEY_TYPE",
+    "MS_SHOWER",
+    "MY_ALTITUDE",
+    "MY_ANTENNA",
+    "MY_ANTENNA_INTL",
+    "MY_ARRL_SECT",
+    "MY_CITY",
+    "MY_CITY_INTL",
+    "MY_CNTY",
+    "MY_COUNTRY",
+    "MY_COUNTRY_INTL",
+    "MY_CQ_ZONE",
+    "MY_DXCC",
+    "MY_FISTS",
+    "MY_GRIDSQUARE",
+    "MY_GRIDSQUARE_EXT",
+    "MY_IOTA",
+    "MY_IOTA_ISLAND_ID",
+    "MY_ITU_ZONE",
+    "MY_LAT",
+    "MY_LON",
+    "MY_MORSE_KEY_INFO",
+    "MY_MORSE_KEY_TYPE",
+    "MY_NAME",
+    "MY_NAME_INTL",
+    "MY_POSTAL_CODE",
+    "MY_POSTAL_CODE_INTL",
+    "MY_POTA_REF",
+    "MY_RIG",
+    "MY_RIG_INTL",
+    "MY_SIG",
+    "MY_SIG_INFO",
+    "MY_SIG_INFO_INTL",
+    "MY_SIG_INTL",
+    "MY_SOTA_REF",
+    "MY_STATE",
+    "MY_STREET",
+    "MY_STREET_INTL",
+    "MY_USACA_COUNTIES",
+    "MY_VUCC_GRIDS",
+    "MY_WWFF_REF",
+    "NAME",
+    "NAME_INTL",
+    "NOTES",
+    "NOTES_INTL",
+    "NR_BURSTS",
+    "NR_PINGS",
+    "OPERATOR",
+    "OWNER_CALLSIGN",
+    "PFX",
+    "POTA_REF",
+    "PRECEDENCE",
+    "PROP_MODE",
+    "PUBLIC_KEY",
+    "QRZCOM_QSO_DOWNLOAD_DATE",
+    "QRZCOM_QSO_DOWNLOAD_STATUS",
+    "QRZCOM_QSO_UPLOAD_DATE",
+    "QRZCOM_QSO_UPLOAD_STATUS",
+    "QSLMSG",
+    "QSLMSG_INTL",
+    "QSLMSG_RCVD",
+    "QSLRDATE",
+    "QSLSDATE",
+    "QSL_RCVD",
+    "QSL_RCVD_VIA",
+    "QSL_SENT",
+    "QSL_SENT_VIA",
+    "QSL_VIA",
+    "QSO_COMPLETE",
+    "QSO_DATE",
+    "QSO_DATE_OFF",
+    "QSO_RANDOM",
+    "QTH",
+    "QTH_INTL",
+    "REGION",
+    "RIG",
+    "RIG_INTL",
+    "RST_RCVD",
+    "RST_SENT",
+    "RX_PWR",
+    "SAT_MODE",
+    "SAT_NAME",
+    "SFI",
+    "SIG",
+    "SIG_INFO",
+    "SIG_INFO_INTL",
+    "SIG_INTL",
+    "SILENT_KEY",
+    "SKCC",
+    "SOTA_REF",
+    "SRX",
+    "SRX_STRING",
+    "STATE",
+    "STATION_CALLSIGN",
+    "STX",
+    "STX_STRING",
+    "SUBMODE",
+    "SWL",
+    "TEN_TEN",
+    "TIME_OFF",
+    "TIME_ON",
+    "TX_PWR",
+    "UKSMG",
+    "USACA_COUNTIES",
+    "VE_PROV",
+    "VUCC_GRIDS",
+    "WEB",
+    "WWFF_REF",
 ];
 
 /// The user-defined fields in records (not ADIF's, not an application's): each once, in order.
@@ -420,7 +609,12 @@ fn xml_fields(body: &str) -> Fields {
             v
         };
         let name = match el.to_ascii_uppercase().as_str() {
-            "APP" => format!("APP_{}_{}", attr(attrs, "PROGRAMID").unwrap_or_default(), attr(attrs, "FIELDNAME").unwrap_or_default()).to_ascii_uppercase(),
+            "APP" => format!(
+                "APP_{}_{}",
+                attr(attrs, "PROGRAMID").unwrap_or_default(),
+                attr(attrs, "FIELDNAME").unwrap_or_default()
+            )
+            .to_ascii_uppercase(),
             "USERDEF" => match attr(attrs, "FIELDNAME") {
                 // (a record's user-defined field: its value under its name)
                 Some(n) if attr(attrs, "FIELDID").is_none() => n.to_ascii_uppercase(),
@@ -493,7 +687,11 @@ pub fn write_adx(records: &[Fields], now_ms: i64, program_version: &str) -> Stri
             if let Some(app) = k.strip_prefix("APP_")
                 && let Some((prog, field)) = app.split_once('_')
             {
-                out.push_str(&format!("      <APP PROGRAMID=\"{}\" FIELDNAME=\"{}\" TYPE=\"S\">{v}</APP>\n", xml_escape(prog), xml_escape(field)));
+                out.push_str(&format!(
+                    "      <APP PROGRAMID=\"{}\" FIELDNAME=\"{}\" TYPE=\"S\">{v}</APP>\n",
+                    xml_escape(prog),
+                    xml_escape(field)
+                ));
             } else if user.iter().any(|u| u.eq_ignore_ascii_case(k)) {
                 out.push_str(&format!("      <USERDEF FIELDNAME=\"{}\">{v}</USERDEF>\n", xml_escape(k)));
             } else {
@@ -535,14 +733,19 @@ mod tests {
         assert_eq!(when("20261211", "134502"), Some(1_796_996_702_000));
         assert_eq!(date_time(1_796_996_702_000), ("20261211".into(), "134502".into()));
         assert_eq!(date_time(when("20000229", "000000").unwrap()), ("20000229".into(), "000000".into()));
-        for bad in [("2026121", "1345"), ("20261311", "1345"), ("20261211", "2460"), ("20261211", "13"), ("abcdefgh", "1345")] {
+        for bad in
+            [("2026121", "1345"), ("20261311", "1345"), ("20261211", "2460"), ("20261211", "13"), ("abcdefgh", "1345")]
+        {
             assert_eq!(when(bad.0, bad.1), None, "{bad:?}");
         }
     }
 
     #[test]
     fn bands_and_modes() {
-        assert_eq!([band_of(14_074_000.0), band_of(7_030_000.0), band_of(144_300_000.0), band_of(13_000_000.0)], ["20m", "40m", "2m", ""]);
+        assert_eq!(
+            [band_of(14_074_000.0), band_of(7_030_000.0), band_of(144_300_000.0), band_of(13_000_000.0)],
+            ["20m", "40m", "2m", ""]
+        );
         assert_eq!(mode_fields("FT4"), ("MFSK".into(), "FT4".into()));
         assert_eq!(mode_fields("ft8"), ("FT8".into(), String::new()));
         assert_eq!(mode_fields("USB"), ("SSB".into(), "USB".into()));
@@ -553,7 +756,15 @@ mod tests {
 
     #[test]
     fn a_record_read() {
-        let q = qso(&f(&[("CALL", "g4abc"), ("QSO_DATE", "20261211"), ("TIME_ON", "235900"), ("TIME_OFF", "000130"), ("FREQ", "14.074150"), ("MODE", "FT8")])).unwrap();
+        let q = qso(&f(&[
+            ("CALL", "g4abc"),
+            ("QSO_DATE", "20261211"),
+            ("TIME_ON", "235900"),
+            ("TIME_OFF", "000130"),
+            ("FREQ", "14.074150"),
+            ("MODE", "FT8"),
+        ]))
+        .unwrap();
         assert_eq!(q.call, "G4ABC");
         assert_eq!(q.freq_hz, 14_074_150.0);
         assert_eq!(q.band, "20m");
@@ -563,7 +774,10 @@ mod tests {
         assert!(qso(&f(&[("QSO_DATE", "20261211"), ("TIME_ON", "1200")])).is_err());
         assert!(qso(&f(&[("CALL", "X1X")])).is_err());
         // a band without a frequency
-        assert_eq!(qso(&f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261211"), ("TIME_ON", "1200"), ("BAND", "40M")])).unwrap().band, "40m");
+        assert_eq!(
+            qso(&f(&[("CALL", "K1ABC"), ("QSO_DATE", "20261211"), ("TIME_ON", "1200"), ("BAND", "40M")])).unwrap().band,
+            "40m"
+        );
     }
 
     #[test]
@@ -584,7 +798,10 @@ mod tests {
         let (_, r) = read_adi("<CALL:5>G4ABC <NAME:5>José <EOR>");
         assert_eq!(r[0].get("NAME").unwrap(), "José");
         // no header at all, with a byte-order mark too
-        for t in ["<CALL:5>G4ABC <QSO_DATE:8>20261211 <TIME_ON:4>1345 <EOR>", "\u{feff}<CALL:5>G4ABC <QSO_DATE:8>20261211 <TIME_ON:4>1345 <EOR>"] {
+        for t in [
+            "<CALL:5>G4ABC <QSO_DATE:8>20261211 <TIME_ON:4>1345 <EOR>",
+            "\u{feff}<CALL:5>G4ABC <QSO_DATE:8>20261211 <TIME_ON:4>1345 <EOR>",
+        ] {
             let (h, r) = read_adi(t);
             assert!(h.is_empty());
             assert_eq!(r[0].get("CALL").unwrap(), "G4ABC");
@@ -660,6 +877,9 @@ mod tests {
         assert_eq!(r[0].get("SWEATERSIZE").unwrap(), "M");
         assert_eq!(r[0].get("APP_MONOLOG_COMPRESSION").unwrap(), "off");
         let q = qso(&r[1]).unwrap();
-        assert_eq!((q.call.as_str(), q.band.as_str(), q.mode.as_str(), q.freq_hz), ("ON4UN", "40m", "PSK63", 7_037_800.0));
+        assert_eq!(
+            (q.call.as_str(), q.band.as_str(), q.mode.as_str(), q.freq_hz),
+            ("ON4UN", "40m", "PSK63", 7_037_800.0)
+        );
     }
 }

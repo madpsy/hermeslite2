@@ -70,7 +70,6 @@ impl std::fmt::Display for PackError {
 
 impl std::error::Error for PackError {}
 
-
 /// The power to a level WSPR carries (wqencode: clamped to 0–60, the last digit to 0, 3 or 7).
 pub fn level(dbm: i32) -> i32 {
     const NU: [i32; 10] = [0, -1, 1, 0, -1, 2, 1, 0, -1, 1];
@@ -133,7 +132,12 @@ fn packcall(call: &str) -> Option<u32> {
 /// packgrid for a 4-character locator (the only kind a WSPR message carries here): 15 bits.
 fn packgrid(g: &str) -> Option<u32> {
     let b = g.as_bytes();
-    if b.len() != 4 || !(b'A'..=b'R').contains(&b[0]) || !(b'A'..=b'R').contains(&b[1]) || !b[2].is_ascii_digit() || !b[3].is_ascii_digit() {
+    if b.len() != 4
+        || !(b'A'..=b'R').contains(&b[0])
+        || !(b'A'..=b'R').contains(&b[1])
+        || !b[2].is_ascii_digit()
+        || !b[3].is_ascii_digit()
+    {
         return None;
     }
     // (packgrid's grid2deg of the square's middle, as wsprsim's pack_grid4_power has it)
@@ -210,12 +214,17 @@ pub fn pack(text: &str) -> Result<Packed, PackError> {
     if w[0].starts_with('<') {
         // Type 3: the call's hash; the 6-character locator as a call (its first character moved to the end).
         let [c, g, p] = w[..] else { return Err(PackError::Shape(SHAPES)) };
-        let call = c.strip_prefix('<').and_then(|c| c.strip_suffix('>')).filter(|c| !c.is_empty()).ok_or(PackError::Shape(SHAPES))?;
+        let call = c
+            .strip_prefix('<')
+            .and_then(|c| c.strip_suffix('>'))
+            .filter(|c| !c.is_empty())
+            .ok_or(PackError::Shape(SHAPES))?;
         if call.contains(['<', '>']) {
             return Err(PackError::Call(call.into()));
         }
         let gb = g.as_bytes();
-        let six = gb.len() == 6 && gb[4].is_ascii_uppercase() && gb[5].is_ascii_uppercase() && gb[4] <= b'X' && gb[5] <= b'X';
+        let six =
+            gb.len() == 6 && gb[4].is_ascii_uppercase() && gb[5].is_ascii_uppercase() && gb[4] <= b'X' && gb[5] <= b'X';
         if (!six && gb.len() != 4) || packgrid(&g[..4]).is_none() {
             return Err(PackError::Locator(g.into()));
         }
@@ -286,11 +295,11 @@ pub fn symbols(data: &[u8; 11]) -> [u8; SYMBOLS] {
 
 /// The sync vector (npr3).
 pub const SYNC: [u8; SYMBOLS] = [
-    1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1,
-    0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1,
-    0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1,
-    0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0,
-    0, 0,
+    1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1,
+    0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0,
+    1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0,
+    1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0,
+    1, 1, 0, 0, 0, 1, 1, 0, 0, 0,
 ];
 
 /// Samples per symbol at `rate` (a multiple of 375 Hz: 12 and 48 kHz are).

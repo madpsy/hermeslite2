@@ -13,7 +13,7 @@
 //! steps it in standby or operate, unkeyed, and reads it back. Switching on is its REMOTE ON line (not this port);
 //! switching off is its OFF key, refused by the amplifier while REMOTE ON holds it.
 
-use super::{first_band, Caps, Command, Driver, Link, PowerOn, Reading, State, Status};
+use super::{Caps, Command, Driver, Link, PowerOn, Reading, State, Status, first_band};
 use std::time::{Duration, Instant};
 
 pub const CAPS: Caps = Caps {
@@ -146,7 +146,11 @@ impl Parser {
             }
             let d = &self.buf[i + 4..i + 4 + n];
             let sum: u32 = d.iter().map(|&b| b as u32).sum();
-            let ok = if n == 1 { self.buf[i + 5] == sum as u8 } else { self.buf[i + 4 + n] == sum as u8 && self.buf[i + 5 + n] == (sum >> 8) as u8 };
+            let ok = if n == 1 {
+                self.buf[i + 5] == sum as u8
+            } else {
+                self.buf[i + 4 + n] == sum as u8 && self.buf[i + 5 + n] == (sum >> 8) as u8
+            };
             if ok {
                 out.push(d.to_vec());
                 i += 4 + n + sum_len;
@@ -179,7 +183,14 @@ pub struct Spe {
 impl Spe {
     pub fn new(port: &str, _now: Instant) -> Spe {
         Spe {
-            st: Status { kind: super::Kind::Spe, port: port.to_string(), link: Link::NoAnswer, baud: CAPS.default_baud, temp_unit_unknown: true, ..Default::default() },
+            st: Status {
+                kind: super::Kind::Spe,
+                port: port.to_string(),
+                link: Link::NoAnswer,
+                baud: CAPS.default_baud,
+                temp_unit_unknown: true,
+                ..Default::default()
+            },
             parser: Parser::default(),
             detected: false,
             poll_at: None,
@@ -314,7 +325,16 @@ impl Driver for Spe {
     fn tick(&mut self, now: Instant, tx: super::TxView) -> Vec<Vec<u8>> {
         if self.detected && self.last_rx.is_some_and(|t| now.duration_since(t) >= SILENCE) {
             self.detected = false;
-            let keep = Status { kind: self.st.kind, port: std::mem::take(&mut self.st.port), baud: self.st.baud, follow: self.st.follow, temp_unit_unknown: true, link: Link::NoAnswer, frames: self.st.frames, ..Default::default() };
+            let keep = Status {
+                kind: self.st.kind,
+                port: std::mem::take(&mut self.st.port),
+                baud: self.st.baud,
+                follow: self.st.follow,
+                temp_unit_unknown: true,
+                link: Link::NoAnswer,
+                frames: self.st.frames,
+                ..Default::default()
+            };
             self.st = keep;
         }
         // (a command held back: once the last key has had its effect, if it can still go)
@@ -337,7 +357,15 @@ impl Driver for Spe {
 
     /// A key held back if the last one went too recently (sent from `tick`, checked again then).
     fn command(&mut self, c: Command, now: Instant) -> Result<Vec<Vec<u8>>, String> {
-        if !matches!(c, Command::Operate | Command::Standby | Command::PowerOff | Command::Antenna(_) | Command::Level | Command::Input) {
+        if !matches!(
+            c,
+            Command::Operate
+                | Command::Standby
+                | Command::PowerOff
+                | Command::Antenna(_)
+                | Command::Level
+                | Command::Input
+        ) {
             return Err(format!("an SPE Expert can't {} over its link", c.name()));
         }
         if self.key_at.is_some_and(|t| now.duration_since(t) < KEY_SETTLE) {
@@ -360,7 +388,7 @@ impl Driver for Spe {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check, Session, TxView};
+    use super::super::{Session, TxView, check};
     use super::*;
 
     /// A status frame as the amplifier sends it: the fields, its sum and CR LF.
@@ -391,7 +419,10 @@ mod tests {
         assert_eq!(d.start(t0), vec![key(STATUS)]);
         d.on_bytes(&frame(EXAMPLE), t0);
         let st = d.st();
-        assert_eq!((st.link, st.model.as_str(), st.state, st.band, st.input), (Link::Up, "SPE Expert 2K-FA", State::Standby, 1, 1));
+        assert_eq!(
+            (st.link, st.model.as_str(), st.state, st.band, st.input),
+            (Link::Up, "SPE Expert 2K-FA", State::Standby, 1, 1)
+        );
         assert_eq!((st.antenna, st.antennas, st.atu, st.level.as_str()), (1, 6, super::super::Atu::Auto, "LOW"));
         assert_eq!((st.fwd_w, st.swr, st.temp_c, st.fault.as_str()), (0.0, 0.0, 33.0, ""));
         assert!(st.temp_unit_unknown);
@@ -404,13 +435,22 @@ mod tests {
         let mut d = Spe::new("test", t0);
         d.on_bytes(&frame(",15K,O,T,A,2,05,3a,0r,H,1452, 1.85, 1.32,48.1,41.5, 45,  0,  0,K,S,"), t0);
         let st = d.st();
-        assert_eq!((st.model.as_str(), st.state, st.band, st.input, st.antenna, st.level.as_str()), ("SPE Expert 1.5K-FA", State::Transmitting, 1 << 5, 2, 3, "MAX"));
+        assert_eq!(
+            (st.model.as_str(), st.state, st.band, st.input, st.antenna, st.level.as_str()),
+            ("SPE Expert 1.5K-FA", State::Transmitting, 1 << 5, 2, 3, "MAX")
+        );
         assert_eq!((st.fwd_w, st.swr_atu, st.swr, st.supply_v, st.drain_a), (1452.0, 1.85, 1.32, 48.1, 41.5));
-        assert_eq!((st.fault.as_str(), st.fault_code.as_str(), st.warning.as_str(), st.warning_code.as_str()), ("SWR exceeding limits", "S", "ATU bypassed", "K"));
+        assert_eq!(
+            (st.fault.as_str(), st.fault_code.as_str(), st.warning.as_str(), st.warning_code.as_str()),
+            ("SWR exceeding limits", "S", "ATU bypassed", "K")
+        );
         assert_eq!((st.rated_w, st.max_w, st.antennas), (1500.0, 1600.0, 4));
         d.on_bytes(&frame(",13K,O,R,A,1,11,1b,0r,M,0000, 0.00, 0.00, 0.0, 0.0, 30,  0,  0,R,N,"), t0);
         let st = d.st();
-        assert_eq!((st.model.as_str(), st.state, st.band, st.level.as_str()), ("SPE Expert 1.3K-FA", State::Operate, 1 << 11, "MID"));
+        assert_eq!(
+            (st.model.as_str(), st.state, st.band, st.level.as_str()),
+            ("SPE Expert 1.3K-FA", State::Operate, 1 << 11, "MID")
+        );
         assert_eq!((st.fault.as_str(), st.warning.as_str()), ("", "power switch held by remote"));
     }
 
@@ -461,7 +501,10 @@ mod tests {
         assert_eq!(s.command(Command::PowerOff, none, t3 + KEY_SETTLE), Ok(vec![key(KEY_OFF)]));
         assert!(check(s.st(), Command::ClearFaults, false).is_err());
         assert!(check(s.st(), Command::PowerOn, false).is_err());
-        assert_eq!(s.command(Command::Operate, TxView { keyed: true, ..none }, t3 + KEY_SETTLE * 2).unwrap_err(), "not while transmitting");
+        assert_eq!(
+            s.command(Command::Operate, TxView { keyed: true, ..none }, t3 + KEY_SETTLE * 2).unwrap_err(),
+            "not while transmitting"
+        );
     }
 
     #[test]
@@ -493,7 +536,10 @@ mod tests {
         let t0 = Instant::now();
         let mut d = Spe::new("test", t0);
         d.start(t0);
-        assert!(d.tick(t0 + Duration::from_millis(500), TxView::default()).is_empty(), "once a second while it doesn't answer");
+        assert!(
+            d.tick(t0 + Duration::from_millis(500), TxView::default()).is_empty(),
+            "once a second while it doesn't answer"
+        );
         assert_eq!(d.tick(t0 + Duration::from_secs(1), TxView::default()), vec![key(STATUS)]);
         d.on_bytes(&frame(EXAMPLE), t0 + Duration::from_secs(1));
         assert_eq!(d.tick(t0 + Duration::from_millis(1200), TxView::default()), vec![key(STATUS)]);

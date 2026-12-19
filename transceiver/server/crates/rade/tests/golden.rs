@@ -17,11 +17,7 @@ const MODEM_V2: &[u8] = include_bytes!("data/modem_v2.f32");
 const TEXT_V2: &[u8] = include_bytes!("data/text_v2.f32");
 
 fn f32s(b: &[u8]) -> Vec<f32> {
-    b.as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// How near `got` is to `want`: want's power over the difference's, in dB.
@@ -34,12 +30,7 @@ fn snr(got: &[f32], want: &[f32]) -> f32 {
 /// The speech, through a transmitter of `version` streaming or carrying K6AQ, compared with `want` as the file's head
 /// says.
 fn compare(version: rade::Version, want: &[u8]) {
-    let speech: Vec<i16> = SPEECH
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
+    let speech: Vec<i16> = SPEECH.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     let want = f32s(want);
     let mut tx = rade::Tx::new(version).unwrap();
     tx.set_callsign("K6AQ").unwrap();
@@ -66,10 +57,7 @@ fn compare(version: rade::Version, want: &[u8]) {
     let per: Vec<f32> = gf.chunks(n).zip(wf.chunks(n)).map(|(g, w)| snr(g, w)).collect();
     let mean = per.iter().sum::<f32>() / per.len() as f32;
     let worst = per.iter().cloned().fold(f32::INFINITY, f32::min);
-    eprintln!(
-        "{version:?} modem frames: mean {mean:.1} dB, worst {worst:.1} dB; end of over {:.1} dB",
-        snr(ge, we)
-    );
+    eprintln!("{version:?} modem frames: mean {mean:.1} dB, worst {worst:.1} dB; end of over {:.1} dB", snr(ge, we));
     if cfg!(target_arch = "aarch64") {
         assert!(worst > 120.0, "frames {per:?}");
     } else {

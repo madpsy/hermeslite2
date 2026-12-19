@@ -12,7 +12,7 @@
 //! cable with those crossed gives them) until it answers. One alone doesn't do it; a second is too short (it starts,
 //! then stops); held, it answers in about 1.5 s and stays on when they drop (a 700S).
 
-use super::{Caps, Command, Driver, Link, PowerOn, Reading, State, Status, HF_6M};
+use super::{Caps, Command, Driver, HF_6M, Link, PowerOn, Reading, State, Status};
 use std::time::{Duration, Instant};
 
 pub const CAPS: Caps = Caps {
@@ -282,7 +282,6 @@ fn u16le(f: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([f[at], f[at + 1]])
 }
 
-
 /// No answer to the versions request for this long: asked again.
 pub const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// Nothing from the amplifier for this long once it answered: it's gone (switched off, unplugged).
@@ -307,7 +306,13 @@ pub struct Acom {
 impl Acom {
     pub fn new(port: &str, now: Instant) -> Acom {
         Acom {
-            st: Status { kind: super::Kind::Acom, port: port.to_string(), link: Link::NoAnswer, baud: 9600, ..Default::default() },
+            st: Status {
+                kind: super::Kind::Acom,
+                port: port.to_string(),
+                link: Link::NoAnswer,
+                baud: 9600,
+                ..Default::default()
+            },
             parser: Parser::default(),
             mode: 0,
             model: 0,
@@ -368,9 +373,16 @@ impl Driver for Acom {
                 MSG_VERSIONS if f.len() >= 30 => {
                     self.model = f[3];
                     self.st.model = model_name(f[3]).into();
-                    (self.st.rated_w, self.st.max_w, self.st.rev_rated_w, self.st.rev_max_w, self.st.hot_c) = limits(&self.st.model);
+                    (self.st.rated_w, self.st.max_w, self.st.rev_rated_w, self.st.rev_max_w, self.st.hot_c) =
+                        limits(&self.st.model);
                     self.st.firmware = format!("{}.{}", f[5], f[4]);
-                    self.st.serial = f[16..28].iter().map(|&c| c as char).filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+                    self.st.serial = f[16..28]
+                        .iter()
+                        .map(|&c| c as char)
+                        .filter(|c| !c.is_control())
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
                     self.st.hard_faults = f[28] as u32;
                     if !self.detected && !self.probe {
                         out.push(telemetry(true));
@@ -407,13 +419,21 @@ impl Driver for Acom {
                         n => n.to_string(),
                     });
                     self.st.fault_code = fault.map_or(String::new(), |c| c.to_string());
-                    self.st.fault_detail = if fault.is_some() && param != 0xFFFF { format!("parameter {param}") } else { String::new() };
+                    self.st.fault_detail =
+                        if fault.is_some() && param != 0xFFFF { format!("parameter {param}") } else { String::new() };
                     if f.len() >= 71 {
                         let band = reported_band(f[69] & 0x0F);
                         // (what it sent, when it gives no band: seen on a 700S after a mid-over clock failure, its
                         // display still on the band, a band command not taken)
                         if band == 0 && (self.st.band != 0 || self.raw_said != Some(f[69])) {
-                            tracing::info!("{}: no band in its status: byte 69 {:#04x}, mode {:#04x}, {} bytes: {:02x?}", self.st.model, f[69], f[3], f.len(), &f[..]);
+                            tracing::info!(
+                                "{}: no band in its status: byte 69 {:#04x}, mode {:#04x}, {} bytes: {:02x?}",
+                                self.st.model,
+                                f[69],
+                                f[3],
+                                f.len(),
+                                &f[..]
+                            );
                         }
                         self.raw_said = (band == 0).then_some(f[69]);
                         self.st.band = band;
@@ -486,7 +506,7 @@ impl Driver for Acom {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check, Session, TxView, HAM};
+    use super::super::{HAM, Session, TxView, check};
     use super::*;
 
     fn hex(f: &[u8]) -> String {
@@ -549,9 +569,15 @@ mod tests {
         let st = a.st();
         assert_eq!((st.model.as_str(), st.firmware.as_str(), st.serial.as_str()), ("ACOM 700S", "1.8", "220271"));
         assert_eq!((st.rated_w, st.max_w, st.rev_rated_w, st.rev_max_w), (700.0, 800.0, 129.0, 170.0));
-        assert_eq!((a.mode, st.state, st.band, st.band_lo_khz, st.band_hi_khz), (MODE_STANDBY, State::Standby, 1, 1800, 2000));
+        assert_eq!(
+            (a.mode, st.state, st.band, st.band_lo_khz, st.band_hi_khz),
+            (MODE_STANDBY, State::Standby, 1, 1800, 2000)
+        );
         // (its CAT error: a notice, no fault)
-        assert_eq!((st.warning.as_str(), st.warning_code.as_str(), st.fault.as_str(), st.fault_code.as_str()), ("CAT error", "112", "", ""));
+        assert_eq!(
+            (st.warning.as_str(), st.warning_code.as_str(), st.fault.as_str(), st.fault_code.as_str()),
+            ("CAT error", "112", "", "")
+        );
         assert_eq!(st.temp_c, 29.0);
     }
 
@@ -591,7 +617,10 @@ mod tests {
         let mut a = up(t0);
         a.on_bytes(&frame(MSG_STATUS, &p), t0);
         let st = a.st();
-        assert_eq!((st.state, st.dc_in_w, st.diss_w, st.hv_v, st.drain_a), (State::Transmitting, 915.0, 435.0, 47.8, 19.25));
+        assert_eq!(
+            (st.state, st.dc_in_w, st.diss_w, st.hv_v, st.drain_a),
+            (State::Transmitting, 915.0, 435.0, 47.8, 19.25)
+        );
         assert_eq!((st.carrier_khz, st.fwd_w), (14_074, 480.0));
         assert_eq!((st.fault.as_str(), st.fault_detail.as_str()), ("PA load SWR too high", "parameter 258"));
     }
@@ -622,7 +651,10 @@ mod tests {
         assert_eq!(a.start(now), vec![request(MSG_VERSIONS)]);
         let out = a.on_bytes(&versions(), now);
         assert_eq!(out, vec![ack(MSG_VERSIONS), telemetry(true)]);
-        assert_eq!((a.st.link, a.st.model.as_str(), a.st.firmware.as_str(), a.st.serial.as_str()), (Link::Up, "ACOM 600S", "2.7", "AC7001234567"));
+        assert_eq!(
+            (a.st.link, a.st.model.as_str(), a.st.firmware.as_str(), a.st.serial.as_str()),
+            (Link::Up, "ACOM 600S", "2.7", "AC7001234567")
+        );
         a
     }
 
@@ -740,7 +772,10 @@ mod tests {
         assert_eq!(reported_band(10), 1 << 10);
         assert_eq!(reported_band(0), 0);
         // the command: ACOM Director's segments
-        assert_eq!((band_cmd(2), band_cmd(3), band_cmd(5), band_cmd(10), band_cmd(11)), (Some(3), Some(4), Some(6), Some(11), None));
+        assert_eq!(
+            (band_cmd(2), band_cmd(3), band_cmd(5), band_cmd(10), band_cmd(11)),
+            (Some(3), Some(4), Some(6), Some(11), None)
+        );
         for (i, b) in HAM.iter().enumerate().take(11) {
             assert_ne!(reported_band(band_cmd(i).unwrap() - u8::from(i >= 3)) & (1 << i), 0, "{}", b.name);
         }
@@ -817,7 +852,10 @@ mod tests {
         let xv = TxView { transverter: true, ..tx(28.1e6) };
         assert!(s.tick(t0, xv).is_empty() && s.tick(later, xv).is_empty(), "a transverter's IF");
         s.on_bytes(&status(MODE_TX, 5, 0xFF), later);
-        assert!(s.tick(later, tx(21.1e6)).is_empty() && s.tick(later + Duration::from_secs(1), tx(21.1e6)).is_empty(), "transmitting");
+        assert!(
+            s.tick(later, tx(21.1e6)).is_empty() && s.tick(later + Duration::from_secs(1), tx(21.1e6)).is_empty(),
+            "transmitting"
+        );
         let l2 = later + Duration::from_secs(2);
         s.on_bytes(&status(10, 5, 0xFF), l2);
         assert!(s.tick(l2, tx(21.1e6)).is_empty(), "switching off");

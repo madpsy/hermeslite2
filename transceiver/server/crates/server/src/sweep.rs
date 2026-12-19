@@ -39,8 +39,17 @@ pub fn plan(engine: &Engine, can_transmit: bool, n: u32) -> pb::SweepPlan {
             .map(|b| {
                 let (lo, hi) = span(&cfg, b);
                 match sweep::plan(&cfg, b, n) {
-                    Ok(f) => pb::SweepBandPlan { band: b.into(), points: f.len() as u32, seconds: sweep::seconds(f.len()), lo_hz: lo, hi_hz: hi, refused: String::new() },
-                    Err(e) => pb::SweepBandPlan { band: b.into(), refused: e, lo_hz: lo, hi_hz: hi, ..Default::default() },
+                    Ok(f) => pb::SweepBandPlan {
+                        band: b.into(),
+                        points: f.len() as u32,
+                        seconds: sweep::seconds(f.len()),
+                        lo_hz: lo,
+                        hi_hz: hi,
+                        refused: String::new(),
+                    },
+                    Err(e) => {
+                        pb::SweepBandPlan { band: b.into(), refused: e, lo_hz: lo, hi_hz: hi, ..Default::default() }
+                    }
                 }
             })
             .collect(),
@@ -56,7 +65,14 @@ fn span(cfg: &engine::TxConfig, band: &str) -> (f64, f64) {
 
 enum Stage {
     /// The filters set at the first; a view of the band from then, its loudest at each frequency kept.
-    Listen { since: Instant, view: Option<(u32, Arc<ViewSink>)>, heard: Option<Instant>, first_hz: f64, hz_per: f64, db: Vec<f32> },
+    Listen {
+        since: Instant,
+        view: Option<(u32, Arc<ViewSink>)>,
+        heard: Option<Instant>,
+        first_hz: f64,
+        hz_per: f64,
+        db: Vec<f32>,
+    },
     Measure,
 }
 
@@ -100,7 +116,15 @@ fn band_pb(b: &Band, planned: usize) -> pb::SweepBand {
         points: b
             .points
             .iter()
-            .map(|p| pb::SweepPoint { freq_hz: p.hz, fwd_w: p.fwd_w, rev_w: p.rev_w, swr: p.swr, fwd_raw: p.fwd_raw, rev_raw: p.rev_raw, zero_raw: p.zero_raw })
+            .map(|p| pb::SweepPoint {
+                freq_hz: p.hz,
+                fwd_w: p.fwd_w,
+                rev_w: p.rev_w,
+                swr: p.swr,
+                fwd_raw: p.fwd_raw,
+                rev_raw: p.rev_raw,
+                zero_raw: p.zero_raw,
+            })
             .collect(),
     }
 }
@@ -141,7 +165,8 @@ impl Sweeps {
             match sweep::plan(&cfg, b, n) {
                 Ok(f) => {
                     let (lo_hz, hi_hz) = span(&cfg, b);
-                    let parts = sweep::segments(&cfg, b).iter().map(|s| (s.0 - sweep::EDGE_HZ, s.1 + sweep::EDGE_HZ)).collect();
+                    let parts =
+                        sweep::segments(&cfg, b).iter().map(|s| (s.0 - sweep::EDGE_HZ, s.1 + sweep::EDGE_HZ)).collect();
                     list.push(Band { band: b.into(), lo_hz, hi_hz, parts, ..Default::default() });
                     planned.push(f);
                 }
@@ -151,7 +176,10 @@ impl Sweeps {
         if list.is_empty() {
             return refused(m.id, "no band chosen");
         }
-        tracing::info!("SWR sweep: {} ({n} points a band)", list.iter().map(|b| b.band.as_str()).collect::<Vec<_>>().join(", "));
+        tracing::info!(
+            "SWR sweep: {} ({n} points a band)",
+            list.iter().map(|b| b.band.as_str()).collect::<Vec<_>>().join(", ")
+        );
         let stage = hear(engine, &planned[0]);
         self.run = Some(Run { id: m.id, engine_id: 0, bands: list, planned, at: 0, stage, info });
         self.state("listening")
@@ -181,7 +209,14 @@ impl Sweeps {
             let id = engine.new_id(&NEXT_VIEW);
             let sink = ViewSink::new(Default::default());
             let span_hz = (b.hi_hz - b.lo_hz) * 1.1 + 5_000.0;
-            let spec = ViewSpec { center_hz: (b.lo_hz + b.hi_hz) / 2.0, span_hz, width_px: 2_000, line_rate: 20, peak: true, allow_ddc: true };
+            let spec = ViewSpec {
+                center_hz: (b.lo_hz + b.hi_hz) / 2.0,
+                span_hz,
+                width_px: 2_000,
+                line_rate: 20,
+                peak: true,
+                allow_ddc: true,
+            };
             engine.set_view(id, spec, sink.clone());
             (id, sink)
         });
@@ -200,7 +235,11 @@ impl Sweeps {
         let cfg = engine.tx.config.lock().clone();
         let (freqs, busy) = sweep::clear(&cfg, &b.band, &r.planned[r.at], *first_hz, *hz_per, db);
         let moved = freqs.iter().zip(&r.planned[r.at]).filter(|(a, b)| a != b).count();
-        tracing::info!("SWR sweep: {}: {} frequencies, {moved} moved clear of signals, {busy} with nothing clear near them", b.band, freqs.len());
+        tracing::info!(
+            "SWR sweep: {}: {} frequencies, {moved} moved clear of signals, {busy} with nothing clear near them",
+            b.band,
+            freqs.len()
+        );
         if let Some((id, _)) = view.take() {
             engine.delete_view(id);
         }
@@ -217,7 +256,15 @@ impl Sweeps {
         let r = self.run.as_mut()?;
         match e {
             Event::Point { id, point: p } if id == r.engine_id => {
-                r.bands[r.at].points.push(Point { hz: p.freq_hz, fwd_w: p.fwd_w, rev_w: p.rev_w, swr: p.swr, fwd_raw: p.fwd_raw, rev_raw: p.rev_raw, zero_raw: p.zero_raw });
+                r.bands[r.at].points.push(Point {
+                    hz: p.freq_hz,
+                    fwd_w: p.fwd_w,
+                    rev_w: p.rev_w,
+                    swr: p.swr,
+                    fwd_raw: p.fwd_raw,
+                    rev_raw: p.rev_raw,
+                    zero_raw: p.zero_raw,
+                });
                 Some(self.state("measuring"))
             }
             Event::Ended { id, how, level_db } if id == r.engine_id => {
@@ -332,28 +379,54 @@ pub mod api {
         }
     }
 
-    pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<Of>) -> Response {
+    pub async fn list(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Query<Of>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
         answer(app.station.db().sweeps(&q.mac).map(|v| serde_json::json!(v)))
     }
 
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
-        answer(app.station.db().sweep(id).and_then(|s| s.map(|s| serde_json::json!(s)).ok_or_else(|| "no such sweep".into())))
+        answer(
+            app.station
+                .db()
+                .sweep(id)
+                .and_then(|s| s.map(|s| serde_json::json!(s)).ok_or_else(|| "no such sweep".into())),
+        )
     }
 
-    pub async fn name(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(n): Json<Name>) -> Response {
+    pub async fn name(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+        Json(n): Json<Name>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
         answer(app.station.db().sweep_name(id, &n.name).map(|()| serde_json::json!({ "ok": true })))
     }
 
-    pub async fn delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    pub async fn delete(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Path(id): Path<i64>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
@@ -382,9 +455,19 @@ mod tests {
     #[test]
     fn a_band_for_the_log() {
         let p = |hz: f64, swr: Option<f32>| Point { hz, fwd_w: 0.05, rev_w: 0.001, swr, ..Default::default() };
-        let b = Band { band: "40m".into(), points: vec![p(7e6, Some(2.0)), p(7.1e6, Some(1.2)), p(7.2e6, None)], ..Default::default() };
-        assert_eq!(summary(&b, -10.4), "3 points, SWR 1.20 at 7.1000 MHz to 2.00 at 7.0000 MHz; forward 50 mW, reflected 1.0 mW (averages), level -10.4 dB");
+        let b = Band {
+            band: "40m".into(),
+            points: vec![p(7e6, Some(2.0)), p(7.1e6, Some(1.2)), p(7.2e6, None)],
+            ..Default::default()
+        };
+        assert_eq!(
+            summary(&b, -10.4),
+            "3 points, SWR 1.20 at 7.1000 MHz to 2.00 at 7.0000 MHz; forward 50 mW, reflected 1.0 mW (averages), level -10.4 dB"
+        );
         assert_eq!(summary(&Band::default(), 0.0), "no readings");
-        assert_eq!((points(0), points(31), points(101), points(9_999), points(1)), (sweep::POINTS, 31, 101, sweep::MAX_POINTS, 5));
+        assert_eq!(
+            (points(0), points(31), points(101), points(9_999), points(1)),
+            (sweep::POINTS, 31, 101, sweep::MAX_POINTS, 5)
+        );
     }
 }

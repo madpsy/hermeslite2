@@ -231,7 +231,8 @@ impl Channel {
         self.ifft.process_with_scratch(&mut self.work, &mut self.scratch);
         // Shifting by `shift` bins mixes each block from its own start; the stream is continuous if each block is
         // rotated by the phase its start has: e^{-j2π·shift·block·l/n}.
-        let cyc = ((self.shift as i128 * fwd.block as i128 * self.l_in as i128).rem_euclid(n as i128)) as f64 / n as f64;
+        let cyc =
+            ((self.shift as i128 * fwd.block as i128 * self.l_in as i128).rem_euclid(n as i128)) as f64 / n as f64;
         let rot = C::from_polar(1.0, (-TAU * cyc) as f32);
         // Then the fine mixer, continuous across blocks.
         let step = -self.residual / self.rate();

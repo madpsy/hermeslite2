@@ -119,7 +119,16 @@ impl Views {
                 let avg = Averager::new(BINS, spec.peak);
                 self.map.insert(
                     id,
-                    View { spec, sink, src: Src::Snapshot, avg, due: Instant::now(), bins: vec![0.0; BINS], last_tick: 0, narrow: None },
+                    View {
+                        spec,
+                        sink,
+                        src: Src::Snapshot,
+                        avg,
+                        due: Instant::now(),
+                        bins: vec![0.0; BINS],
+                        last_tick: 0,
+                        narrow: None,
+                    },
                 );
             }
         }

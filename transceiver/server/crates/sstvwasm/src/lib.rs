@@ -46,7 +46,14 @@ fn jn(v: f64) -> String {
 pub fn event_json(e: Event) -> (String, Vec<u8>) {
     match e {
         Event::Message(m) => (format!("{{\"t\":\"msg\",\"text\":{}}}", js(&m)), Vec::new()),
-        Event::Call { call, picture } => (format!("{{\"t\":\"call\",\"call\":{},\"seq\":{}}}", js(&call), picture.map_or("null".into(), |s| s.to_string())), Vec::new()),
+        Event::Call { call, picture } => (
+            format!(
+                "{{\"t\":\"call\",\"call\":{},\"seq\":{}}}",
+                js(&call),
+                picture.map_or("null".into(), |s| s.to_string())
+            ),
+            Vec::new(),
+        ),
         Event::Picture(p) => {
             let s = &p.status;
             let j = format!(
@@ -76,7 +83,18 @@ pub fn event_json(e: Event) -> (String, Vec<u8>) {
 pub fn modes_json() -> String {
     let v: Vec<String> = MODES
         .iter()
-        .map(|m| format!("{{\"id\":{},\"name\":{},\"w\":{},\"h\":{},\"secs\":{},\"narrow\":{},\"bw\":{}}}", js(m.id), js(m.name), m.width, m.height, jn((m.duration_s() * 10.0).round() / 10.0), m.is_narrow(), m.is_bw()))
+        .map(|m| {
+            format!(
+                "{{\"id\":{},\"name\":{},\"w\":{},\"h\":{},\"secs\":{},\"narrow\":{},\"bw\":{}}}",
+                js(m.id),
+                js(m.name),
+                m.width,
+                m.height,
+                jn((m.duration_s() * 10.0).round() / 10.0),
+                m.is_narrow(),
+                m.is_bw()
+            )
+        })
         .collect();
     format!("[{}]", v.join(","))
 }
@@ -84,7 +102,14 @@ pub fn modes_json() -> String {
 /// A receiver for mono audio at `rate` (Hz).
 #[unsafe(no_mangle)]
 pub extern "C" fn sstv_new(rate: u32) -> *mut Handle {
-    Box::into_raw(Box::new(Handle { live: Live::new(rate as f64), input: Vec::new(), events: Vec::new(), status: [0.0; 12], rgba: Vec::new(), text: String::new() }))
+    Box::into_raw(Box::new(Handle {
+        live: Live::new(rate as f64),
+        input: Vec::new(),
+        events: Vec::new(),
+        status: [0.0; 12],
+        rgba: Vec::new(),
+        text: String::new(),
+    }))
 }
 
 /// # Safety
@@ -278,7 +303,9 @@ mod tests {
                 std::slice::from_raw_parts_mut(p, c.len()).copy_from_slice(c);
                 let n = sstv_feed(h, c.len());
                 for i in 0..n {
-                    let j = std::str::from_utf8(std::slice::from_raw_parts(sstv_event(h, i), sstv_event_len(h, i))).unwrap().to_string();
+                    let j = std::str::from_utf8(std::slice::from_raw_parts(sstv_event(h, i), sstv_event_len(h, i)))
+                        .unwrap()
+                        .to_string();
                     if j.contains("\"t\":\"pic\"") {
                         let px = std::slice::from_raw_parts(sstv_event_pixels(h, i), 320 * 240 * 3);
                         let mean = px.iter().map(|&v| v as f64).sum::<f64>() / px.len() as f64;
@@ -290,20 +317,26 @@ mod tests {
                 rx |= s[0] == 1.0 && s[1] == modes::index(m) as f64 && s[10] == 320.0;
             }
             assert!(!sstv_picture(h).is_null());
-            let msg = std::str::from_utf8(std::slice::from_raw_parts(sstv_message(h), sstv_text_len(h))).unwrap().to_string();
+            let msg =
+                std::str::from_utf8(std::slice::from_raw_parts(sstv_message(h), sstv_text_len(h))).unwrap().to_string();
             assert_eq!(msg, "FSK ID: G4ABC");
             sstv_free(h);
         }
         assert!(rx);
         assert!(events.iter().any(|e| e.starts_with("{\"t\":\"pic\",\"seq\":1,\"mode\":\"r36\",\"name\":\"Robot 36\",\"partial\":false,\"w\":320,\"h\":240,\"vis\":8,\"lines\":120,\"total\":120,")), "{events:?}");
         assert!(events.contains(&"{\"t\":\"call\",\"call\":\"G4ABC\",\"seq\":1}".to_string()), "{events:?}");
-        assert!(events.contains(&"{\"t\":\"msg\",\"text\":\"VIS 8: Robot 36, tuning offset +0 Hz\"}".to_string()) || events.iter().any(|e| e.contains("VIS 8: Robot 36")));
+        assert!(
+            events.contains(&"{\"t\":\"msg\",\"text\":\"VIS 8: Robot 36, tuning offset +0 Hz\"}".to_string())
+                || events.iter().any(|e| e.contains("VIS 8: Robot 36"))
+        );
     }
 
     #[test]
     fn the_modes_list_is_json() {
         let j = modes_json();
-        assert!(j.starts_with("[{\"id\":\"r36\",\"name\":\"Robot 36\",\"w\":320,\"h\":240,\"secs\":36,\"narrow\":false,\"bw\":false},"));
+        assert!(j.starts_with(
+            "[{\"id\":\"r36\",\"name\":\"Robot 36\",\"w\":320,\"h\":240,\"secs\":36,\"narrow\":false,\"bw\":false},"
+        ));
         assert_eq!(j.matches("\"id\"").count(), MODES.len());
         assert_eq!(js("a\"b\\c\n\u{1}"), "\"a\\\"b\\\\c\\n\\u0001\"");
         assert_eq!(jn(f64::NAN), "null");
@@ -312,7 +345,9 @@ mod tests {
     #[test]
     fn the_pages_list_of_modes_is_this() {
         // (web/src/engine/decoders/spec.ts: SSTV_MODES, the modes a page offers to send or force)
-        let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/src/engine/decoders/spec.ts")).unwrap();
+        let spec =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/src/engine/decoders/spec.ts"))
+                .unwrap();
         let list = spec.split("export const SSTV_MODES = [").nth(1).unwrap().split("];").next().unwrap();
         let ids: Vec<&str> = list.split(',').map(|s| s.trim().trim_matches('\'')).filter(|s| !s.is_empty()).collect();
         assert_eq!(ids, MODES.iter().map(|m| m.id).collect::<Vec<_>>());

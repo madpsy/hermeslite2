@@ -1,7 +1,7 @@
 //! Sockets: discovery, the command channel (port 1025, one command in flight, reply awaited) and the stream
 //! socket (receives the stream; sends run/stop and keepalives, so the radio sees one host address and port).
 
-use crate::proto::{self, Found, Reply, PACKET_LEN, PORT_CMD, PORT_DATA};
+use crate::proto::{self, Found, PACKET_LEN, PORT_CMD, PORT_DATA, Reply};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -183,15 +183,18 @@ impl Stream {
             return Ok(Some((Packet::Other, at)));
         }
         let d = &self.buf[..n];
-        Ok(Some((if d.starts_with(b"KOD1") {
-            Packet::Stream(d)
-        } else if d.starts_with(b"HLS1") {
-            Packet::Status(d)
-        } else if d.starts_with(&[0xef, 0xfe]) {
-            Packet::Reply
-        } else {
-            Packet::Other
-        }, at)))
+        Ok(Some((
+            if d.starts_with(b"KOD1") {
+                Packet::Stream(d)
+            } else if d.starts_with(b"HLS1") {
+                Packet::Status(d)
+            } else if d.starts_with(&[0xef, 0xfe]) {
+                Packet::Reply
+            } else {
+                Packet::Other
+            },
+            at,
+        )))
     }
 }
 
@@ -214,9 +217,20 @@ mod stamps {
     pub fn enable(sock: &UdpSocket) {
         let on: libc::c_int = 1;
         // SAFETY: a valid socket and an int option.
-        let r = unsafe { libc::setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, OPT, (&raw const on).cast(), size_of::<libc::c_int>() as libc::socklen_t) };
+        let r = unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::SOL_SOCKET,
+                OPT,
+                (&raw const on).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
         if r != 0 {
-            tracing::debug!("stream socket: no kernel arrival times ({}): the time read is used", io::Error::last_os_error());
+            tracing::debug!(
+                "stream socket: no kernel arrival times ({}): the time read is used",
+                io::Error::last_os_error()
+            );
         }
     }
 
@@ -294,14 +308,41 @@ mod stamps {
             let mut f: ws::LPFN_WSARECVMSG = None;
             let id = ws::WSAID_WSARECVMSG;
             // SAFETY: the documented way to get WSARecvMsg: a GUID in, a function pointer out.
-            let r = unsafe { ws::WSAIoctl(s, ws::SIO_GET_EXTENSION_FUNCTION_POINTER, (&raw const id).cast(), size_of_val(&id) as u32, (&raw mut f).cast(), size_of_val(&f) as u32, &raw mut got, std::ptr::null_mut(), None) };
+            let r = unsafe {
+                ws::WSAIoctl(
+                    s,
+                    ws::SIO_GET_EXTENSION_FUNCTION_POINTER,
+                    (&raw const id).cast(),
+                    size_of_val(&id) as u32,
+                    (&raw mut f).cast(),
+                    size_of_val(&f) as u32,
+                    &raw mut got,
+                    std::ptr::null_mut(),
+                    None,
+                )
+            };
             if r == 0 { f } else { None }
         });
         let cfg = ws::TIMESTAMPING_CONFIG { Flags: ws::TIMESTAMPING_FLAG_RX, TxTimestampsBuffered: 0 };
         // SAFETY: a valid socket, the config struct in, nothing out.
-        let r = unsafe { ws::WSAIoctl(s, ws::SIO_TIMESTAMPING, (&raw const cfg).cast(), size_of_val(&cfg) as u32, std::ptr::null_mut(), 0, &raw mut got, std::ptr::null_mut(), None) };
+        let r = unsafe {
+            ws::WSAIoctl(
+                s,
+                ws::SIO_TIMESTAMPING,
+                (&raw const cfg).cast(),
+                size_of_val(&cfg) as u32,
+                std::ptr::null_mut(),
+                0,
+                &raw mut got,
+                std::ptr::null_mut(),
+                None,
+            )
+        };
         if r != 0 {
-            tracing::debug!("stream socket: no kernel arrival times ({}): the time read is used", io::Error::last_os_error());
+            tracing::debug!(
+                "stream socket: no kernel arrival times ({}): the time read is used",
+                io::Error::last_os_error()
+            );
         }
     }
 
@@ -323,14 +364,19 @@ mod stamps {
         let mut n = 0u32;
         // SAFETY: msg points at the buffers above, which outlive the call; no overlapped I/O (the socket's read
         // timeout applies, as to recv_from).
-        let r = unsafe { recvmsg(sock.as_raw_socket() as ws::SOCKET, &raw mut msg, &raw mut n, std::ptr::null_mut(), None) };
+        let r = unsafe {
+            recvmsg(sock.as_raw_socket() as ws::SOCKET, &raw mut msg, &raw mut n, std::ptr::null_mut(), None)
+        };
         if r != 0 {
             // SAFETY: no arguments.
             return Err(io::Error::from_raw_os_error(unsafe { ws::WSAGetLastError() }));
         }
         let from = if addr.sin_family == ws::AF_INET {
             // SAFETY: every view of the address union is plain bytes.
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(u32::from_be(unsafe { addr.sin_addr.S_un.S_addr })), u16::from_be(addr.sin_port)))
+            SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::from(u32::from_be(unsafe { addr.sin_addr.S_un.S_addr })),
+                u16::from_be(addr.sin_port),
+            ))
         } else {
             SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
         };
@@ -344,7 +390,10 @@ mod stamps {
             if h.cmsg_len < hdr || off + h.cmsg_len > bytes {
                 break;
             }
-            if h.cmsg_level == ws::SOL_SOCKET && h.cmsg_type == ws::SO_TIMESTAMP as i32 && h.cmsg_len >= hdr.next_multiple_of(8) + 8 {
+            if h.cmsg_level == ws::SOL_SOCKET
+                && h.cmsg_type == ws::SO_TIMESTAMP as i32
+                && h.cmsg_len >= hdr.next_multiple_of(8) + 8
+            {
                 // SAFETY: an SO_TIMESTAMP message holds a u64 after its header.
                 qpc = Some(unsafe { std::ptr::read_unaligned(base.add(off + hdr.next_multiple_of(8)).cast::<u64>()) });
             }
@@ -357,7 +406,10 @@ mod stamps {
     fn on_clock(at: u64) -> Option<SystemTime> {
         let (mut now, mut hz) = (0i64, 0i64);
         // SAFETY: two out-parameters.
-        if unsafe { QueryPerformanceCounter(&raw mut now) } == 0 || unsafe { QueryPerformanceFrequency(&raw mut hz) } == 0 || hz <= 0 {
+        if unsafe { QueryPerformanceCounter(&raw mut now) } == 0
+            || unsafe { QueryPerformanceFrequency(&raw mut hz) } == 0
+            || hz <= 0
+        {
             return None;
         }
         let ago = (now as u64).checked_sub(at)?;
@@ -425,7 +477,10 @@ mod stamp_tests {
         assert!(matches!(p, Packet::Stream(_)));
         let read = std::time::SystemTime::now();
         let waited = read.duration_since(at).expect("arrived before it was read");
-        assert!(waited >= Duration::from_millis(60), "arrival {waited:?} before the read: the read time, not the kernel's");
+        assert!(
+            waited >= Duration::from_millis(60),
+            "arrival {waited:?} before the read: the read time, not the kernel's"
+        );
         let late = at.duration_since(before).unwrap_or_default();
         assert!(late < Duration::from_millis(20), "arrival {late:?} after it was sent");
         // (a timeout is no datagram, not an error)

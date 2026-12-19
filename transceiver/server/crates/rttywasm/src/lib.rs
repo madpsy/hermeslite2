@@ -32,7 +32,15 @@ fn settings(hi_hz: f64, shift: f64, baud: f64, polarity: u32, usos: u32, afc: u3
 
 /// A receiver for mono audio at `rate` (Hz); polarity 0 auto, 1 normal (the higher tone mark), 2 reverse.
 #[unsafe(no_mangle)]
-pub extern "C" fn rtty_new(rate: u32, hi_hz: f64, shift: f64, baud: f64, polarity: u32, usos: u32, afc: u32) -> *mut Handle {
+pub extern "C" fn rtty_new(
+    rate: u32,
+    hi_hz: f64,
+    shift: f64,
+    baud: f64,
+    polarity: u32,
+    usos: u32,
+    afc: u32,
+) -> *mut Handle {
     let rx = Rx::new(settings(hi_hz, shift, baud, polarity, usos, afc), rate);
     Box::into_raw(Box::new(Handle { rx, input: Vec::new(), events: Vec::new(), status: [0.0; 6] }))
 }
@@ -50,7 +58,15 @@ pub unsafe extern "C" fn rtty_free(h: *mut Handle) {
 /// # Safety
 /// `h` from [`rtty_new`], not yet freed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rtty_set(h: *mut Handle, hi_hz: f64, shift: f64, baud: f64, polarity: u32, usos: u32, afc: u32) {
+pub unsafe extern "C" fn rtty_set(
+    h: *mut Handle,
+    hi_hz: f64,
+    shift: f64,
+    baud: f64,
+    polarity: u32,
+    usos: u32,
+    afc: u32,
+) {
     let h = unsafe { &mut *h };
     h.rx.set(settings(hi_hz, shift, baud, polarity, usos, afc));
 }
@@ -100,7 +116,14 @@ pub unsafe extern "C" fn rtty_events(h: *mut Handle) -> *const u32 {
 pub unsafe extern "C" fn rtty_status(h: *mut Handle) -> *const f64 {
     let h = unsafe { &mut *h };
     let r = &h.rx;
-    h.status = [r.state() as f64, r.hi_now(), r.snr_db(), r.reverse() as u8 as f64, r.quality(), r.hi_now() - r.settings().hi_hz];
+    h.status = [
+        r.state() as f64,
+        r.hi_now(),
+        r.snr_db(),
+        r.reverse() as u8 as f64,
+        r.quality(),
+        r.hi_now() - r.settings().hi_hz,
+    ];
     h.status.as_ptr()
 }
 

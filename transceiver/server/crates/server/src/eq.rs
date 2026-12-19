@@ -69,7 +69,11 @@ mod tests {
     fn round_trips_and_limits() {
         let b = eq::parametric_flat();
         assert_eq!(from_pb(&to_pb(&b), false), b);
-        let wild = vec![pb::EqBandSetting { freq_hz: 50_000.0, gain_db: -40.0, q: 0.0, kind: pb::EqKind::EqHighShelf as i32 }; 12];
+        let wild =
+            vec![
+                pb::EqBandSetting { freq_hz: 50_000.0, gain_db: -40.0, q: 0.0, kind: pb::EqKind::EqHighShelf as i32 };
+                12
+            ];
         let c = from_pb(&wild, false);
         assert_eq!(c.len(), 10);
         assert_eq!(c[0], EqBand::high_shelf(12_000.0, -18.0, 0.3));
@@ -77,7 +81,13 @@ mod tests {
 
     #[test]
     fn graphic_takes_faders_by_position() {
-        let g = from_pb(&[pb::EqBandSetting { gain_db: 6.0, freq_hz: 9.0, ..Default::default() }, pb::EqBandSetting { gain_db: 30.0, ..Default::default() }], true);
+        let g = from_pb(
+            &[
+                pb::EqBandSetting { gain_db: 6.0, freq_hz: 9.0, ..Default::default() },
+                pb::EqBandSetting { gain_db: 30.0, ..Default::default() },
+            ],
+            true,
+        );
         assert_eq!(g.len(), 10);
         assert_eq!((g[0].freq, g[0].gain_db), (63.0, 6.0));
         assert_eq!(g[1].gain_db, 18.0);

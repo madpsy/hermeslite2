@@ -34,7 +34,12 @@ impl EqBand {
     /// Within the limits (frequency 20 Hz–12 kHz, gain ±18 dB, Q 0.3–8; NaN takes a neutral value).
     pub fn clamped(self) -> EqBand {
         let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
-        EqBand { kind: self.kind, freq: f(self.freq, 20.0, 12_000.0, 1_000.0), gain_db: f(self.gain_db, -MAX_GAIN_DB, MAX_GAIN_DB, 0.0), q: f(self.q, 0.3, 8.0, 0.7) }
+        EqBand {
+            kind: self.kind,
+            freq: f(self.freq, 20.0, 12_000.0, 1_000.0),
+            gain_db: f(self.gain_db, -MAX_GAIN_DB, MAX_GAIN_DB, 0.0),
+            q: f(self.q, 0.3, 8.0, 0.7),
+        }
     }
     /// The band's biquad at sample rate `fs`.
     pub fn biquad(&self, fs: f32) -> Biquad {
@@ -61,8 +66,11 @@ pub const GRAPHIC_Q: f32 = 1.2;
 pub fn graphic(faders: &[f32]) -> Vec<EqBand> {
     const FS: f32 = 48_000.0;
     const N: usize = 10;
-    let t: Vec<f32> = (0..N).map(|i| faders.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-MAX_GAIN_DB, MAX_GAIN_DB)).collect();
-    let mk = |g: &[f32]| -> Vec<EqBand> { GRAPHIC_HZ.iter().zip(g).map(|(&f, &g)| EqBand::peak(f, g, GRAPHIC_Q)).collect() };
+    let t: Vec<f32> = (0..N)
+        .map(|i| faders.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-MAX_GAIN_DB, MAX_GAIN_DB))
+        .collect();
+    let mk =
+        |g: &[f32]| -> Vec<EqBand> { GRAPHIC_HZ.iter().zip(g).map(|(&f, &g)| EqBand::peak(f, g, GRAPHIC_Q)).collect() };
     // The interaction matrix: band j's response at centre i per dB of its gain, taken at the gain it has (a
     // peaking filter's dB response is close to, not exactly, proportional to its gain), solved and refined.
     let mut g = t.clone();
@@ -140,7 +148,13 @@ pub struct ParamEq {
 
 impl ParamEq {
     pub fn new(fs: f64, channels: usize) -> ParamEq {
-        ParamEq { fs: fs as f32, on: false, bands: vec![], ch: vec![vec![]; channels.max(1)], channels: channels.max(1) }
+        ParamEq {
+            fs: fs as f32,
+            on: false,
+            bands: vec![],
+            ch: vec![vec![]; channels.max(1)],
+            channels: channels.max(1),
+        }
     }
 
     /// The bands as given (a client's go through `clamp_bands` or `graphic` first).
@@ -151,7 +165,8 @@ impl ParamEq {
             return;
         }
         let new: Vec<Biquad> = bands.iter().map(|b| b.biquad(self.fs)).collect();
-        let same_shape = bands.len() == self.bands.len() && bands.iter().zip(&self.bands).all(|(a, b)| a.kind == b.kind);
+        let same_shape =
+            bands.len() == self.bands.len() && bands.iter().zip(&self.bands).all(|(a, b)| a.kind == b.kind);
         for c in self.ch.iter_mut() {
             if same_shape {
                 for (b, n) in c.iter_mut().zip(&new) {

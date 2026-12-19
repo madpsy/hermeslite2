@@ -31,13 +31,7 @@ fn parse(blob: &[u8]) -> Result<HashMap<String, Array<'_>>, String> {
         }
         let end = name.iter().position(|&c| c == 0).unwrap_or(43);
         let name = String::from_utf8_lossy(&name[..end]).into_owned();
-        out.insert(
-            name,
-            Array {
-                kind,
-                data: &p[64..64 + size as usize],
-            },
-        );
+        out.insert(name, Array { kind, data: &p[64..64 + size as usize] });
         p = &p[64 + block as usize..];
     }
     Ok(out)
@@ -48,10 +42,7 @@ fn floats(a: &HashMap<String, Array>, name: &str, n: usize) -> Result<Vec<f32>, 
     if x.kind != 0 || x.data.len() != 4 * n {
         return Err(format!("{name}: {} bytes, not {n} floats", x.data.len()));
     }
-    Ok(x.data
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-        .collect())
+    Ok(x.data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
 }
 
 /// A dense layer of float weights, stored by input: w[j·out + i].
@@ -113,14 +104,8 @@ impl Int8 {
         let mut idx = Vec::with_capacity(n_out / 8);
         let mut blocks = 0;
         if sparse {
-            let x = a
-                .get(&format!("{name}_weights_idx"))
-                .ok_or_else(|| format!("no {name}_weights_idx"))?;
-            let v: Vec<i32> = x
-                .data
-                .chunks_exact(4)
-                .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
-                .collect();
+            let x = a.get(&format!("{name}_weights_idx")).ok_or_else(|| format!("no {name}_weights_idx"))?;
+            let v: Vec<i32> = x.data.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
             let mut p = 0;
             while p < v.len() {
                 let nb = v[p] as usize;
@@ -133,10 +118,7 @@ impl Int8 {
                 p += nb + 1;
             }
             if idx.len() * 8 != n_out {
-                return Err(format!(
-                    "{name}: the index covers {} outputs, not {n_out}",
-                    idx.len() * 8
-                ));
+                return Err(format!("{name}: the index covers {} outputs, not {n_out}", idx.len() * 8));
             }
         } else {
             for _ in 0..n_out / 8 {
@@ -144,9 +126,7 @@ impl Int8 {
             }
             blocks = n_out / 8 * n_in / 4;
         }
-        let x = a
-            .get(&format!("{name}_weights_int8"))
-            .ok_or_else(|| format!("no {name}_weights_int8"))?;
+        let x = a.get(&format!("{name}_weights_int8")).ok_or_else(|| format!("no {name}_weights_int8"))?;
         if x.kind != 3 || x.data.len() != 32 * blocks {
             return Err(format!("{name}: {} weights, not {}", x.data.len(), 32 * blocks));
         }
@@ -160,11 +140,7 @@ impl Int8 {
             idx,
             scale: floats(a, &format!("{name}_scale"), n_out)?,
             bias: floats(a, &format!("{name}_bias"), n_out)?,
-            diag: if diag {
-                Some(floats(a, &format!("{name}_weights_diag"), n_out)?)
-            } else {
-                None
-            },
+            diag: if diag { Some(floats(a, &format!("{name}_weights_diag"), n_out)?) } else { None },
             n_in,
         })
     }
@@ -268,9 +244,7 @@ unsafe fn blocks_sdot(w: &[i8], pos: &[u16], q: &[i8], acc: &mut [i32; 8]) {
     while j + 1 < n {
         unsafe {
             let x0 = vreinterpretq_s8_s32(vdupq_n_s32((qp.add(pos[j] as usize) as *const i32).read_unaligned()));
-            let x1 = vreinterpretq_s8_s32(vdupq_n_s32(
-                (qp.add(pos[j + 1] as usize) as *const i32).read_unaligned(),
-            ));
+            let x1 = vreinterpretq_s8_s32(vdupq_n_s32((qp.add(pos[j + 1] as usize) as *const i32).read_unaligned()));
             let p = wp.add(32 * j);
             a0 = vdotq_s32(a0, vld1q_s8(p), x0);
             a1 = vdotq_s32(a1, vld1q_s8(p.add(16)), x0);
@@ -397,11 +371,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State {
-            conv1: [0.0; 2 * CONV1_IN],
-            conv2: [0.0; 2 * CONV1_OUT],
-            gru: [[0.0; GRU]; 3],
-        }
+        State { conv1: [0.0; 2 * CONV1_IN], conv2: [0.0; 2 * CONV1_OUT], gru: [[0.0; GRU]; 3] }
     }
 }
 
@@ -429,11 +399,7 @@ pub fn compute(m: &Model, st: &mut State, k: Kernel, features: &[f32; CONV1_IN],
     }
     // The GRUs, each fed the one before
     for g in 0..3 {
-        let input: [f32; GRU] = if g == 0 {
-            cat[..GRU].try_into().unwrap()
-        } else {
-            st.gru[g - 1]
-        };
+        let input: [f32; GRU] = if g == 0 { cat[..GRU].try_into().unwrap() } else { st.gru[g - 1] };
         gru(&m.gru_in[g], &m.gru_rec[g], &mut st.gru[g], &input, k);
         cat[CONV2_OUT + g * GRU..CONV2_OUT + (g + 1) * GRU].copy_from_slice(&st.gru[g]);
     }

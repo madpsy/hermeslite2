@@ -57,8 +57,12 @@ impl Visitor {
         let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
         let tunnel = peer.ip().to_canonical().is_loopback() && access::through_tunnel(h);
         let ip = client_ip(peer, h);
-        let country = text("cf-ipcountry").filter(|c| tunnel && c.len() == 2 && *c != "XX" && c.bytes().all(|b| b.is_ascii_alphanumeric()));
-        let agent: String = h.get(header::USER_AGENT).map(|v| String::from_utf8_lossy(v.as_bytes()).chars().filter(|c| !c.is_control()).take(300).collect()).unwrap_or_default();
+        let country = text("cf-ipcountry")
+            .filter(|c| tunnel && c.len() == 2 && *c != "XX" && c.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let agent: String = h
+            .get(header::USER_AGENT)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).chars().filter(|c| !c.is_control()).take(300).collect())
+            .unwrap_or_default();
         Visitor { ip, tunnel, country: country.unwrap_or("").to_string(), agent }
     }
 }
@@ -144,7 +148,13 @@ pub struct Visitors {
 impl Visitors {
     pub fn new(db: Arc<station::Db>) -> Arc<Visitors> {
         let blocks = db.blocks().into_iter().filter_map(|b| Some((b.net.parse().ok()?, b))).collect();
-        Arc::new(Visitors { db, live: Mutex::default(), blocks: Mutex::new(blocks), tries: Mutex::default(), next: AtomicU64::new(1) })
+        Arc::new(Visitors {
+            db,
+            live: Mutex::default(),
+            blocks: Mutex::new(blocks),
+            tries: Mutex::default(),
+            next: AtomicU64::new(1),
+        })
     }
 
     /// Blocked by the operator.
@@ -154,7 +164,11 @@ impl Visitors {
 
     /// How long an address waits after wrong passwords, s.
     fn waits(&self, ip: IpAddr, now: i64) -> Option<u64> {
-        self.blocks.lock().get(&net(ip)).filter(|b| b.until_ms > now).map(|b| ((b.until_ms - now) as u64).div_ceil(1000))
+        self.blocks
+            .lock()
+            .get(&net(ip))
+            .filter(|b| b.until_ms > now)
+            .map(|b| ((b.until_ms - now) as u64).div_ceil(1000))
     }
 
     /// Try a password: not while its address waits; after enough wrong ones, it does.
@@ -173,7 +187,8 @@ impl Visitors {
         let e = t.entry(key).or_insert((0, now));
         *e = (e.0 + 1, now);
         let n = e.0;
-        let was = self.db.visit_recent(REFUSED, &who.ip.to_string(), &who.agent, "", now - FORGET.as_millis() as i64, &[]);
+        let was =
+            self.db.visit_recent(REFUSED, &who.ip.to_string(), &who.agent, "", now - FORGET.as_millis() as i64, &[]);
         match was {
             Some(v) => self.db.visit_update(&Visit { end_ms: now, count: v.count + 1, ..v }),
             None => {
@@ -186,7 +201,11 @@ impl Visitors {
         let b = Block { net: key.to_string(), at_ms: now, until_ms: now + WAIT.as_millis() as i64 };
         self.db.block_put(&b);
         self.blocks.lock().insert(key, b);
-        tracing::warn!("access: {}: {n} wrong passwords: no sign-in from it for {} minutes", net_text(key), WAIT.as_secs() / 60);
+        tracing::warn!(
+            "access: {}: {n} wrong passwords: no sign-in from it for {} minutes",
+            net_text(key),
+            WAIT.as_secs() / 60
+        );
         Tried::Wait(WAIT.as_secs())
     }
 
@@ -194,10 +213,24 @@ impl Visitors {
     pub fn signed_in(&self, who: &Visitor) {
         let now = now_ms();
         tracing::info!("access: {} signed in{}", who.ip, if who.tunnel { " (internet link)" } else { "" });
-        match self.db.visit_recent(SIGN_IN, &who.ip.to_string(), &who.agent, "", now - SAME_VISIT.as_millis() as i64, &[]) {
+        match self.db.visit_recent(
+            SIGN_IN,
+            &who.ip.to_string(),
+            &who.agent,
+            "",
+            now - SAME_VISIT.as_millis() as i64,
+            &[],
+        ) {
             Some(v) => self.db.visit_update(&Visit { end_ms: now, count: v.count + 1, ..v }),
             None => {
-                self.db.visit_add(&Visit { kind: SIGN_IN.into(), full: true, start_ms: now, end_ms: now, count: 1, ..row(who) });
+                self.db.visit_add(&Visit {
+                    kind: SIGN_IN.into(),
+                    full: true,
+                    start_ms: now,
+                    end_ms: now,
+                    count: 1,
+                    ..row(who)
+                });
             }
         }
     }
@@ -235,7 +268,14 @@ impl Visitors {
         };
         l.row = match was {
             Some(v) => {
-                self.db.visit_update(&Visit { kind: SESSION.into(), full: l.full, session_id: session_id.into(), session: name.into(), end_ms: now, ..v });
+                self.db.visit_update(&Visit {
+                    kind: SESSION.into(),
+                    full: l.full,
+                    session_id: session_id.into(),
+                    session: name.into(),
+                    end_ms: now,
+                    ..v
+                });
                 v.id
             }
             None => self.db.visit_add(&Visit {
@@ -257,7 +297,13 @@ impl Visitors {
         let live = self.live.lock();
         let mut v: Vec<_> = live
             .values()
-            .filter_map(|l| l.session.as_ref().map(|(id, since)| Connected { session_id: id.clone(), who: l.who.clone(), since_ms: *since }))
+            .filter_map(|l| {
+                l.session.as_ref().map(|(id, since)| Connected {
+                    session_id: id.clone(),
+                    who: l.who.clone(),
+                    since_ms: *since,
+                })
+            })
             .collect();
         v.sort_by_key(|c| c.since_ms);
         v
@@ -314,7 +360,13 @@ impl Visitors {
 }
 
 fn row(who: &Visitor) -> Visit {
-    Visit { ip: who.ip.to_string(), country: who.country.clone(), agent: who.agent.clone(), tunnel: who.tunnel, ..Default::default() }
+    Visit {
+        ip: who.ip.to_string(),
+        country: who.country.clone(),
+        agent: who.agent.clone(),
+        tunnel: who.tunnel,
+        ..Default::default()
+    }
 }
 
 /// A connection, while it's open.
@@ -364,7 +416,10 @@ impl Drop for Here {
 
 /// How a blocked page's connection is closed.
 pub fn closed() -> axum::extract::ws::Message {
-    axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame { code: CLOSED_BLOCKED, reason: "this address is blocked".into() }))
+    axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+        code: CLOSED_BLOCKED,
+        reason: "this address is blocked".into(),
+    }))
 }
 
 const BLOCKED_PAGE: &str = "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"color-scheme\" content=\"dark\"><title>Blocked</title>\
@@ -378,7 +433,12 @@ fn open_to_all(path: &str) -> bool {
 
 /// Before every request, on every port: nothing for a blocked address; a password sent with it (`Authorization`) is
 /// tried as one typed is; and through the tunnel, nothing but the page before signing in (before any of it is read).
-pub async fn guard(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut r: Request, next: Next) -> Response {
+pub async fn guard(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut r: Request,
+    next: Next,
+) -> Response {
     let tunnel = r.extensions().get::<ByTunnel>().is_some();
     if !tunnel {
         r.headers_mut().remove(access::TUNNEL);
@@ -447,14 +507,28 @@ pub mod api {
             })
             .collect();
         let now = now_ms();
-        let mut blocks: Vec<_> = v.blocks.lock().iter().filter(|(_, b)| b.until_ms == 0 || b.until_ms > now).map(|(n, b)| (*n, b.clone())).collect();
+        let mut blocks: Vec<_> = v
+            .blocks
+            .lock()
+            .iter()
+            .filter(|(_, b)| b.until_ms == 0 || b.until_ms > now)
+            .map(|(n, b)| (*n, b.clone()))
+            .collect();
         blocks.sort_by_key(|(_, b)| -b.at_ms);
-        let blocks: Vec<_> = blocks.into_iter().map(|(n, b)| json!({ "ip": b.net, "net": net_text(n), "at_ms": b.at_ms, "until_ms": b.until_ms })).collect();
-        ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "now_ms": now, "visits": visits, "blocks": blocks }))).into_response()
+        let blocks: Vec<_> = blocks
+            .into_iter()
+            .map(|(n, b)| json!({ "ip": b.net, "net": net_text(n), "at_ms": b.at_ms, "until_ms": b.until_ms }))
+            .collect();
+        ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "now_ms": now, "visits": visits, "blocks": blocks })))
+            .into_response()
     }
 
     /// `GET /api/access`: the visits, newest first, and the addresses blocked (full access only).
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Full {
             return refused();
         }
@@ -468,7 +542,12 @@ pub mod api {
     }
 
     /// `PUT /api/access {ip, blocked}`: keep an address out, or let it in again. Answers as `GET` does.
-    pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(p): Json<Put>) -> Response {
+    pub async fn put(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(p): Json<Put>,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Full {
             return refused();
         }
@@ -478,7 +557,8 @@ pub mod api {
             return answer(&app, you);
         }
         if net(p.ip) == net(you) && !private(you) {
-            return (StatusCode::CONFLICT, Json(json!({ "error": "that’s the address you’re connected from" }))).into_response();
+            return (StatusCode::CONFLICT, Json(json!({ "error": "that’s the address you’re connected from" })))
+                .into_response();
         }
         match app.visitors.block(p.ip) {
             Ok(_) => {
@@ -516,7 +596,13 @@ mod tests {
         assert_eq!(of("192.168.9.20:5", &[]), "192.168.9.20");
         assert_eq!(of("[::ffff:203.0.113.9]:5", &[]), "203.0.113.9");
         assert_eq!(of("127.0.0.1:5", &[]), "127.0.0.1");
-        let tunnel = [(access::TUNNEL, "1"), ("cf-connecting-ip", "203.0.113.9"), ("cf-ipcountry", "GB"), ("x-forwarded-for", "10.0.0.1"), ("user-agent", "B")];
+        let tunnel = [
+            (access::TUNNEL, "1"),
+            ("cf-connecting-ip", "203.0.113.9"),
+            ("cf-ipcountry", "GB"),
+            ("x-forwarded-for", "10.0.0.1"),
+            ("user-agent", "B"),
+        ];
         assert_eq!(of("127.0.0.1:5", &tunnel), "203.0.113.9");
         let v = Visitor::of("127.0.0.1:5".parse().unwrap(), &hm(&tunnel));
         assert!(v.tunnel && v.country == "GB");
@@ -524,7 +610,10 @@ mod tests {
         assert_eq!(of("198.51.100.7:5", &tunnel), "198.51.100.7");
         assert!(!Visitor::of("198.51.100.7:5".parse().unwrap(), &hm(&tunnel)).tunnel);
         assert_eq!(of("127.0.0.1:5", &[("x-forwarded-for", "127.0.0.1, 203.0.113.9")]), "203.0.113.9");
-        assert_eq!(of("127.0.0.1:5", &[("x-forwarded-for", "127.0.0.1"), ("x-forwarded-for", "203.0.113.8")]), "203.0.113.8");
+        assert_eq!(
+            of("127.0.0.1:5", &[("x-forwarded-for", "127.0.0.1"), ("x-forwarded-for", "203.0.113.8")]),
+            "203.0.113.8"
+        );
         assert_eq!(of("127.0.0.1:5", &[("x-real-ip", "203.0.113.9")]), "203.0.113.9");
         // Not said: not this computer.
         for kv in [[("forwarded", "for=x")], [("x-forwarded-for", "junk")], [(access::TUNNEL, "1")]] {
@@ -535,7 +624,21 @@ mod tests {
     #[test]
     fn this_computer_and_private_networks_are_never_blocked() {
         let v = new();
-        for ip in ["127.0.0.1", "127.9.9.9", "::1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.9.20", "169.254.1.1", "fd00::1", "fc00::1", "fe80::1", "febf::1", "::ffff:192.168.1.1"] {
+        for ip in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.1",
+            "192.168.9.20",
+            "169.254.1.1",
+            "fd00::1",
+            "fc00::1",
+            "fe80::1",
+            "febf::1",
+            "::ffff:192.168.1.1",
+        ] {
             assert!(v.block(ip.parse().unwrap()).is_err(), "{ip}");
             for i in 0..20 {
                 assert_eq!(v.attempt(&who(ip), i, || false), Tried::Wrong, "{ip}");
@@ -638,7 +741,17 @@ mod tests {
         for p in ["/", "/assets/index-x.js", "/api/info", "/api/login", "/api/logout"] {
             assert!(open_to_all(p), "{p}");
         }
-        for p in ["/api/sessions", "/api/info/", "/api/infox", "/api", "/api/log/import", "/ws/rx", "/ws/tx", "/api/tunnel", "/api/access"] {
+        for p in [
+            "/api/sessions",
+            "/api/info/",
+            "/api/infox",
+            "/api",
+            "/api/log/import",
+            "/ws/rx",
+            "/ws/tx",
+            "/api/tunnel",
+            "/api/access",
+        ] {
             assert!(!open_to_all(p), "{p}");
         }
     }

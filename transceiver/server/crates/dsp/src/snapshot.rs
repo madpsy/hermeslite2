@@ -176,7 +176,12 @@ mod tests {
         sp.power(&sig(-164.0), &mut p);
         sp.power(&sig(0.0), &mut q);
         for b in 0..BINS {
-            assert!((power_db(p[b]) - power_db(q[b])).abs() < 0.05, "bin {b}: {} against {}", power_db(p[b]), power_db(q[b]));
+            assert!(
+                (power_db(p[b]) - power_db(q[b])).abs() < 0.05,
+                "bin {b}: {} against {}",
+                power_db(p[b]),
+                power_db(q[b])
+            );
         }
         assert_eq!(p[0], p[1]);
         // (20/2048 → −40.2 dBFS)

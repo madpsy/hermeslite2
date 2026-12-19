@@ -40,10 +40,7 @@ const OID_DXCC: &[u64] = &[1, 3, 6, 1, 4, 1, 12348, 1, 4];
 /// A file that's another of LoTW's, not a certificate: why it isn't (None: it may be one).
 pub fn not_a_certificate(file_name: &str, bytes: &[u8]) -> Option<&'static str> {
     const WHY: &str = "that's a log file (a .tq8, .tq5 or ADIF), not the callsign certificate: in TQSL, Callsign Certificates, then Save the Callsign Certificate File (.p12)";
-    let ext = file_name
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
+    let ext = file_name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     if ["tq8", "tq5", "adi", "adif"].contains(&ext.as_str()) || bytes.starts_with(&[0x1f, 0x8b]) {
         return Some(WHY);
     }
@@ -107,13 +104,7 @@ pub fn read_p12(bytes: &[u8], password: &str) -> Result<CertRead, String> {
         .and_then(|a| a.as_str().ok())
         .unwrap_or("")
         .to_string();
-    let name = x
-        .subject()
-        .iter_common_name()
-        .next()
-        .and_then(|a| a.as_str().ok())
-        .unwrap_or("")
-        .to_string();
+    let name = x.subject().iter_common_name().next().and_then(|a| a.as_str().ok()).unwrap_or("").to_string();
     // (their values are the text itself, as TQSL reads them)
     let ext = |o: &[u64]| {
         x.extensions()
@@ -203,9 +194,8 @@ pub struct Station {
 }
 
 const AU_STATES: &[&str] = &["ACT", "NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT"];
-const FI_KUNTA_5: &[&str] = &[
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "51",
-];
+const FI_KUNTA_5: &[&str] =
+    &["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "51"];
 const RU_MAP_15: &[(&str, &str)] = &[("EV", "EW"), ("YN", "JN"), ("KY", "KJ")];
 const RU_MAP_54: &[(&str, &str)] = &[("CN", "CC"), ("YR", "JA")];
 const RU_15: &[&str] = &[
@@ -245,11 +235,7 @@ pub fn region_fields(state: &str, cert_dxcc: &str) -> (String, String, String) {
     }
     if cert_dxcc == "15" || cert_dxcc == "54" {
         let mut code = state.to_ascii_uppercase();
-        let (map, list) = if cert_dxcc == "15" {
-            (RU_MAP_15, RU_15)
-        } else {
-            (RU_MAP_54, RU_54)
-        };
+        let (map, list) = if cert_dxcc == "15" { (RU_MAP_15, RU_15) } else { (RU_MAP_54, RU_54) };
         if let Some((_, to)) = map.iter().find(|(f, _)| *f == code) {
             code = to.to_string();
         }
@@ -272,11 +258,7 @@ pub fn ca_province(p: &str) -> String {
 /// A Chinese province, if it's one of TQSL's.
 pub fn cn_province(p: &str) -> String {
     let p = p.trim().to_ascii_uppercase();
-    if CN_PROVINCES.contains(&p.as_str()) {
-        p
-    } else {
-        String::new()
-    }
+    if CN_PROVINCES.contains(&p.as_str()) { p } else { String::new() }
 }
 
 /// A Japanese prefecture (01 to 47), if it's one.
@@ -359,11 +341,7 @@ fn field(name: &str, value: &str) -> String {
 
 /// A zone as the station's location gives it: its number, without a leading 0 (None: not given).
 fn zone(z: &str) -> String {
-    if z.is_empty() {
-        String::new()
-    } else {
-        station::cabrillo::leading_int(z).to_string()
-    }
+    if z.is_empty() { String::new() } else { station::cabrillo::leading_int(z).to_string() }
 }
 
 /// The certificate and the station: what the file is signed for.
@@ -382,30 +360,15 @@ pub fn tq8(c: &Signer, st: &Station, qsos: &[Qso], sign: &dyn Fn(&str) -> Option
     let iota = st.iota.to_ascii_uppercase();
     let cq = zone(&st.cq);
     let itu = zone(&st.itu);
-    let ca = if !st.state.is_empty() && st.canada {
-        ca_province(&st.state).to_ascii_uppercase()
-    } else {
-        String::new()
-    };
-    let cn = if c.dxcc == "318" {
-        cn_province(&st.state)
-    } else {
-        String::new()
-    };
-    let ja = if c.dxcc == "339" {
-        ja_prefecture(&st.state)
-    } else {
-        String::new()
-    };
+    let ca =
+        if !st.state.is_empty() && st.canada { ca_province(&st.state).to_ascii_uppercase() } else { String::new() };
+    let cn = if c.dxcc == "318" { cn_province(&st.state) } else { String::new() };
+    let ja = if c.dxcc == "339" { ja_prefecture(&st.state) } else { String::new() };
     let (mut us_state, mut us_county) = (String::new(), String::new());
     match st.dxcc.as_str() {
         "110" => {
             us_state = "HI".into();
-            us_county = if st.cnty.trim().is_empty() {
-                "Hawaii".into()
-            } else {
-                st.cnty.trim().into()
-            };
+            us_county = if st.cnty.trim().is_empty() { "Hawaii".into() } else { st.cnty.trim().into() };
         }
         "291" | "6" => {
             us_state = st.state.trim().into();
@@ -413,18 +376,10 @@ pub fn tq8(c: &Signer, st: &Station, qsos: &[Qso], sign: &dyn Fn(&str) -> Option
         }
         _ => {}
     }
-    let cert = c
-        .cert_pem
-        .trim()
-        .replace("-----BEGIN CERTIFICATE-----", "")
-        .replace("-----END CERTIFICATE-----", "");
+    let cert = c.cert_pem.trim().replace("-----BEGIN CERTIFICATE-----", "").replace("-----END CERTIFICATE-----", "");
     let cert = cert.trim();
     let opt = |name: &str, v: &str| {
-        if v.is_empty() {
-            "\n".to_string()
-        } else {
-            format!("{}\n", field(name, v))
-        }
+        if v.is_empty() { "\n".to_string() } else { format!("{}\n", field(name, v)) }
     };
     let mut out = String::new();
     out.push_str("<TQSL_IDENT:54>TQSL V2.5.4 Lib: V2.5 Config: V11.12 AllowDupes: false\n\n");
@@ -502,11 +457,7 @@ pub fn tq8(c: &Signer, st: &Station, qsos: &[Qso], sign: &dyn Fn(&str) -> Option
         };
         written.push(q.id);
         let raw = |name: &str, v: &str| {
-            if v.is_empty() {
-                "\n".to_string()
-            } else {
-                format!("<{name}:{}>{}\n", v.len(), v.to_ascii_uppercase())
-            }
+            if v.is_empty() { "\n".to_string() } else { format!("<{name}:{}>{}\n", v.len(), v.to_ascii_uppercase()) }
         };
         out.push_str("<Rec_Type:8>tCONTACT\n<STATION_UID:1>1\n");
         out.push_str(&format!("{}\n", field("CALL", &q.call)));
@@ -528,9 +479,7 @@ pub fn tq8(c: &Signer, st: &Station, qsos: &[Qso], sign: &dyn Fn(&str) -> Option
 
 /// The file gzipped, as it goes to LoTW (the most compression).
 pub fn gzip(text: &str) -> Vec<u8> {
-    let mut e = flate2::GzBuilder::new()
-        .operating_system(3)
-        .write(Vec::new(), flate2::Compression::best());
+    let mut e = flate2::GzBuilder::new().operating_system(3).write(Vec::new(), flate2::Compression::best());
     let _ = e.write_all(text.as_bytes());
     e.finish().unwrap_or_default()
 }
@@ -563,15 +512,11 @@ fn val<'a>(f: &'a Fields, k: &str) -> &'a str {
 /// it was: the logbook's, as the reference signs with its station location's (its LoTW settings: DXCC entity, CQ
 /// and ITU zones, state, county, IOTA; its locator), and for each the logbook doesn't give, the QSO's MY_ field.
 pub fn station_of(f: &Fields, book: &Logbook, s: &Service) -> (String, Station) {
-    let call = [
-        book.station_call.trim(),
-        val(f, "STATION_CALLSIGN"),
-        s.callsign().trim(),
-    ]
-    .into_iter()
-    .find(|c| !c.is_empty())
-    .unwrap_or("")
-    .to_ascii_uppercase();
+    let call = [book.station_call.trim(), val(f, "STATION_CALLSIGN"), s.callsign().trim()]
+        .into_iter()
+        .find(|c| !c.is_empty())
+        .unwrap_or("")
+        .to_ascii_uppercase();
     let or = |field: &str, k: &str| {
         let v = s.text(k);
         if v.is_empty() { val(f, field).to_string() } else { v }
@@ -645,15 +590,7 @@ pub enum Verdict {
 /// A UTC time as text, to the second ("2026-12-16 18:05:00").
 fn when(ms: i64) -> String {
     let (d, t) = station::adif::date_time(ms);
-    format!(
-        "{}-{}-{} {}:{}:{}",
-        &d[..4],
-        &d[4..6],
-        &d[6..8],
-        &t[..2],
-        &t[2..4],
-        &t[4..6]
-    )
+    format!("{}-{}-{} {}:{}:{}", &d[..4], &d[4..6], &d[6..8], &t[..2], &t[2..4], &t[4..6])
 }
 
 /// The jobs sorted: each QSO's certificate (by its station's callsign and DXCC entity) and station, those that go
@@ -673,10 +610,7 @@ pub fn plan(
     for (i, j) in jobs.iter().enumerate() {
         let f = &j.fields;
         if j.kind != "send" {
-            verdicts.push((
-                i,
-                Verdict::Now(Outcome::Reject("LoTW can't be asked to delete a QSO".into())),
-            ));
+            verdicts.push((i, Verdict::Now(Outcome::Reject("LoTW can't be asked to delete a QSO".into()))));
             continue;
         }
         if val(f, "LOTW_QSL_SENT").eq_ignore_ascii_case("Y") {
@@ -684,10 +618,7 @@ pub fn plan(
             continue;
         }
         let Some(q) = qso_of(j.qso.unwrap_or(0), f) else {
-            verdicts.push((
-                i,
-                Verdict::Now(Outcome::Reject("its date or time can't be read".into())),
-            ));
+            verdicts.push((i, Verdict::Now(Outcome::Reject("its date or time can't be read".into()))));
             continue;
         };
         if ["INTERNET", "RPT"].contains(&q.prop.to_ascii_uppercase().as_str()) {
@@ -701,16 +632,11 @@ pub fn plan(
             continue;
         }
         let (call, mut st) = station_of(f, book, s);
-        let mine: Vec<&LotwCert> = certs
-            .iter()
-            .filter(|c| c.callsign.eq_ignore_ascii_case(&call))
-            .collect();
+        let mine: Vec<&LotwCert> = certs.iter().filter(|c| c.callsign.eq_ignore_ascii_case(&call)).collect();
         let cert = if st.dxcc.is_empty() {
             match mine.as_slice() {
                 [c] => Ok(*c),
-                [] => Err(format!(
-                    "no callsign certificate for {call}: add its .p12 to the LoTW account"
-                )),
+                [] => Err(format!("no callsign certificate for {call}: add its .p12 to the LoTW account")),
                 _ => Err(format!(
                     "{call} has certificates for DXCC entities {}: say which the station's in (the logbook's LoTW settings, or the QSO's MY_DXCC)",
                     mine.iter().map(|c| c.dxcc.as_str()).collect::<Vec<_>>().join(", ")
@@ -771,22 +697,13 @@ pub fn plan(
             ));
             continue;
         }
-        match groups
-            .iter_mut()
-            .find(|g| g.cert.id == cert.id && g.callsign == call && g.station == st)
-        {
+        match groups.iter_mut().find(|g| g.cert.id == cert.id && g.callsign == call && g.station == st) {
             Some(g) => g.qsos.push((i, q)),
-            None => groups.push(Group {
-                cert: cert.clone(),
-                callsign: call,
-                station: st,
-                qsos: vec![(i, q)],
-            }),
+            None => groups.push(Group { cert: cert.clone(), callsign: call, station: st, qsos: vec![(i, q)] }),
         }
     }
     for g in &mut groups {
-        g.qsos
-            .sort_by(|a, b| (&b.1.date, &b.1.time).cmp(&(&a.1.date, &a.1.time)));
+        g.qsos.sort_by(|a, b| (&b.1.date, &b.1.time).cmp(&(&a.1.date, &a.1.time)));
         g.qsos.truncate(BATCH);
     }
     (groups, verdicts)
@@ -812,21 +729,13 @@ pub fn send(g: &Group, batch: usize, now_ms: i64) -> Vec<(usize, Outcome)> {
 }
 
 fn send_to(url: &str, g: &Group, batch: usize, now_ms: i64) -> Vec<(usize, Outcome)> {
-    let signer = Signer {
-        callsign: &g.callsign,
-        dxcc: &g.cert.dxcc,
-        cert_pem: &g.cert.cert_pem,
-    };
+    let signer = Signer { callsign: &g.callsign, dxcc: &g.cert.dxcc, cert_pem: &g.cert.cert_pem };
     let qsos: Vec<Qso> = g.qsos.iter().map(|(_, q)| q.clone()).collect();
     let (file, written) = tq8(&signer, &g.station, &qsos, &|t| sign(&g.cert.key_der, t));
     let unsigned = || Outcome::Reject("it couldn't be signed with the certificate's key".into());
     let place = |id: i64| g.qsos.iter().find(|(_, q)| q.id == id).map(|(i, _)| *i);
-    let mut out: Vec<(usize, Outcome)> = g
-        .qsos
-        .iter()
-        .filter(|(_, q)| !written.contains(&q.id))
-        .map(|(i, _)| (*i, unsigned()))
-        .collect();
+    let mut out: Vec<(usize, Outcome)> =
+        g.qsos.iter().filter(|(_, q)| !written.contains(&q.id)).map(|(i, _)| (*i, unsigned())).collect();
     if written.is_empty() {
         return out;
     }
@@ -843,15 +752,10 @@ fn send_to(url: &str, g: &Group, batch: usize, now_ms: i64) -> Vec<(usize, Outco
     ) {
         Err(e) => Outcome::Retry(e),
         Ok(a) if accepted(&a.body) => Outcome::Sent(serde_json::Map::new()),
-        Ok(a) if a.status != 200 => Outcome::Retry(format!(
-            "LoTW answered HTTP {}: {}",
-            a.status,
-            super::services::brief(&a.body)
-        )),
-        Ok(a) => Outcome::Retry(format!(
-            "LoTW didn't take the file: {}",
-            super::services::brief(&a.body)
-        )),
+        Ok(a) if a.status != 200 => {
+            Outcome::Retry(format!("LoTW answered HTTP {}: {}", a.status, super::services::brief(&a.body)))
+        }
+        Ok(a) => Outcome::Retry(format!("LoTW didn't take the file: {}", super::services::brief(&a.body))),
     };
     for id in written {
         if let Some(i) = place(id) {
@@ -942,10 +846,7 @@ pub fn certs_said(certs: &[LotwCert], now_ms: i64) -> (Vec<String>, bool) {
                 any_ok = true;
                 format!("valid to {}", &when(c.valid_to_ms)[..10])
             };
-            format!(
-                "{} (DXCC {}, QSOs {} to {}): {state}",
-                c.callsign, c.dxcc, c.qso_first, c.qso_end
-            )
+            format!("{} (DXCC {}, QSOs {} to {}): {state}", c.callsign, c.dxcc, c.qso_first, c.qso_end)
         })
         .collect();
     (said, any_ok)
@@ -1009,13 +910,7 @@ mod tests {
                 )
             };
             assert_eq!(
-                (
-                    r.callsign.as_str(),
-                    r.name.as_str(),
-                    r.dxcc.as_str(),
-                    r.qso_first.as_str(),
-                    r.qso_end.as_str()
-                ),
+                (r.callsign.as_str(), r.name.as_str(), r.dxcc.as_str(), r.qso_first.as_str(), r.qso_end.as_str()),
                 (
                     s(&c["callsign"]).as_str(),
                     s(&c["name"]).as_str(),
@@ -1024,10 +919,7 @@ mod tests {
                     s(&c["qso_end"]).as_str()
                 )
             );
-            assert_eq!(
-                (date(r.valid_from_ms), date(r.valid_to_ms)),
-                (s(&c["valid_from"]), s(&c["valid_to"]))
-            );
+            assert_eq!((date(r.valid_from_ms), date(r.valid_to_ms)), (s(&c["valid_from"]), s(&c["valid_to"])));
             assert_eq!(r.cert_pem, s(&c["cert"]));
             // (the same key: it signs the same)
             assert_eq!(sign(&r.key_der, "abc"), sign(&der_of_pem(&s(&c["key"])), "abc"));
@@ -1082,11 +974,7 @@ mod tests {
             let (out, written) = tq8(&signer, &st, &qsos, &|t| sign(&key, t));
             let want = c["out"].as_str().unwrap();
             if out != want {
-                let at = out
-                    .bytes()
-                    .zip(want.bytes())
-                    .position(|(a, b)| a != b)
-                    .unwrap_or(out.len().min(want.len()));
+                let at = out.bytes().zip(want.bytes()).position(|(a, b)| a != b).unwrap_or(out.len().min(want.len()));
                 panic!(
                     "case {i}: differs at {at}:\n--- here\n{}\n--- reference\n{}",
                     &out[at.saturating_sub(200)..(at + 200).min(out.len())],
@@ -1095,12 +983,7 @@ mod tests {
             }
             assert_eq!(
                 written,
-                c["written"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_i64().unwrap())
-                    .collect::<Vec<_>>()
+                c["written"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect::<Vec<_>>()
             );
         }
     }
@@ -1114,12 +997,7 @@ mod tests {
         assert!(read_p12(b"rubbish", "").is_err());
         assert!(accepted("<html><!-- .UPL. accepted --></html>") && !accepted("<!-- .UPL. rejected -->"));
         assert_eq!(
-            (
-                mhz_text(14_074_000),
-                mhz_text(14_000_000),
-                mhz_text(432_065_001),
-                mhz_text(10_368_100_000)
-            ),
+            (mhz_text(14_074_000), mhz_text(14_000_000), mhz_text(432_065_001), mhz_text(10_368_100_000)),
             ("14.074".into(), "14".into(), "432.065001".into(), "10368.1".into())
         );
     }
@@ -1175,21 +1053,11 @@ mod tests {
     }
 
     fn book() -> Logbook {
-        Logbook {
-            id: 1,
-            station_call: "M9PSY".into(),
-            my_grid: "IO86ha".into(),
-            ..Default::default()
-        }
+        Logbook { id: 1, station_call: "M9PSY".into(), my_grid: "IO86ha".into(), ..Default::default() }
     }
 
     fn svc(config: serde_json::Value) -> Service {
-        Service {
-            book: 1,
-            service: "lotw".into(),
-            config: config.as_object().unwrap().clone(),
-            account: None,
-        }
+        Service { book: 1, service: "lotw".into(), config: config.as_object().unwrap().clone(), account: None }
     }
 
     fn kind(v: &Verdict) -> String {
@@ -1220,20 +1088,10 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         let q = qso_of(5, &f).unwrap();
-        assert_eq!(
-            (q.date.as_str(), q.time.as_str(), q.freq_hz),
-            ("2025-12-06", "12:03:00", Some(7_074_500))
-        );
+        assert_eq!((q.date.as_str(), q.time.as_str(), q.freq_hz), ("2025-12-06", "12:03:00", Some(7_074_500)));
         let (call, st) = station_of(&f, &book(), &svc(json!({ "cq": "14", "state": "XX" })));
         assert_eq!(call, "M9PSY", "the logbook's, as the reference's station location's");
-        let (call, _) = station_of(
-            &f,
-            &Logbook {
-                station_call: String::new(),
-                ..book()
-            },
-            &svc(json!({})),
-        );
+        let (call, _) = station_of(&f, &Logbook { station_call: String::new(), ..book() }, &svc(json!({})));
         assert_eq!(call, "K1ABC", "a logbook without one: the QSO's");
         assert_eq!(
             st,
@@ -1252,47 +1110,22 @@ mod tests {
         let mut f2 = f.clone();
         f2.insert("TIME_ON".into(), "12".into());
         assert!(qso_of(1, &f2).is_none());
-        assert_eq!(
-            file_name("GB2HL2/P", NOW, 2),
-            "gb2hl2-p-2025-12-06-05-46-40-batch-2-hl2trx.tq8"
-        );
+        assert_eq!(file_name("GB2HL2/P", NOW, 2), "gb2hl2-p-2025-12-06-05-46-40-batch-2-hl2trx.tq8");
     }
 
     #[test]
     fn what_goes_and_what_doesnt() {
-        let certs = [
-            cert(1, "M9PSY", "223"),
-            cert(2, "K1ABC", "291"),
-            cert(3, "K1ABC", "6"),
-            cert(4, "OLD", "223"),
-        ];
+        let certs = [cert(1, "M9PSY", "223"), cert(2, "K1ABC", "291"), cert(3, "K1ABC", "6"), cert(4, "OLD", "223")];
         let mut old = cert(4, "OLD", "223");
         old.valid_to_ms = NOW - 1000;
         let certs = [certs[0].clone(), certs[1].clone(), certs[2].clone(), old];
         let mut jobs = vec![
             j(1, base("G4ABC", "20251201", "1200")),
             j(2, base("G4ABD", "20251202", "120000")),
-            j(
-                3,
-                [base("G4ABE", "20251203", "1200"), vec![("LOTW_QSL_SENT", "Y".into())]].concat(),
-            ),
-            j(
-                4,
-                [
-                    base("G4ABF", "20251203", "1200"),
-                    vec![("PROP_MODE", "internet".into())],
-                ]
-                .concat(),
-            ),
+            j(3, [base("G4ABE", "20251203", "1200"), vec![("LOTW_QSL_SENT", "Y".into())]].concat()),
+            j(4, [base("G4ABF", "20251203", "1200"), vec![("PROP_MODE", "internet".into())]].concat()),
             j(5, base("G4ABG", "20191231", "2359")),
-            j(
-                6,
-                [
-                    base("G4ABH", "20251203", "1200"),
-                    vec![("STATION_CALLSIGN", "K1ABC".into())],
-                ]
-                .concat(),
-            ),
+            j(6, [base("G4ABH", "20251203", "1200"), vec![("STATION_CALLSIGN", "K1ABC".into())]].concat()),
             j(
                 7,
                 [
@@ -1301,30 +1134,9 @@ mod tests {
                 ]
                 .concat(),
             ),
-            j(
-                8,
-                [
-                    base("G4ABJ", "20251203", "1200"),
-                    vec![("STATION_CALLSIGN", "G9XYZ".into())],
-                ]
-                .concat(),
-            ),
-            j(
-                9,
-                [
-                    base("G4ABK", "20251203", "1200"),
-                    vec![("STATION_CALLSIGN", "OLD".into())],
-                ]
-                .concat(),
-            ),
-            j(
-                10,
-                [
-                    base("G4ABL", "20251203", "1200"),
-                    vec![("MY_GRIDSQUARE", "IO85".into())],
-                ]
-                .concat(),
-            ),
+            j(8, [base("G4ABJ", "20251203", "1200"), vec![("STATION_CALLSIGN", "G9XYZ".into())]].concat()),
+            j(9, [base("G4ABK", "20251203", "1200"), vec![("STATION_CALLSIGN", "OLD".into())]].concat()),
+            j(10, [base("G4ABL", "20251203", "1200"), vec![("MY_GRIDSQUARE", "IO85".into())]].concat()),
             j(11, base("G4ABM", "2025120", "1200")),
             j(
                 12,
@@ -1339,42 +1151,22 @@ mod tests {
         jobs[12].kind = "delete".into();
         let all: Vec<&Job> = jobs.iter().collect();
         // (a logbook without a callsign: each QSO's STATION_CALLSIGN chooses)
-        let any = Logbook {
-            station_call: String::new(),
-            ..book()
-        };
+        let any = Logbook { station_call: String::new(), ..book() };
         let (groups, verdicts) = plan(&svc(json!({})), &any, &certs, &all, NOW);
         let v: Vec<(i64, String)> = verdicts.iter().map(|(i, v)| (all[*i].id, kind(v))).collect();
-        let said = |id: i64| {
-            v.iter()
-                .find(|(i, _)| *i == id)
-                .map(|(_, k)| k.clone())
-                .unwrap_or_default()
-        };
+        let said = |id: i64| v.iter().find(|(i, _)| *i == id).map(|(_, k)| k.clone()).unwrap_or_default();
         assert_eq!(said(3), "drop");
-        assert!(
-            said(4).starts_with("reject: LoTW doesn't take QSOs made by INTERNET"),
-            "{}",
-            said(4)
-        );
+        assert!(said(4).starts_with("reject: LoTW doesn't take QSOs made by INTERNET"), "{}", said(4));
         assert!(
             said(5).starts_with("reject: outside the QSO dates M9PSY's certificate signs (2020-01-01 to 2030-12-31)"),
             "{}",
             said(5)
         );
         assert!(said(6).contains("certificates for DXCC entities 291, 6"), "{}", said(6));
-        assert!(
-            said(8).starts_with("reject: no callsign certificate for G9XYZ"),
-            "{}",
-            said(8)
-        );
+        assert!(said(8).starts_with("reject: no callsign certificate for G9XYZ"), "{}", said(8));
         assert!(said(9).contains("OLD's certificate expired 2025-12-06"), "{}", said(9));
         assert!(said(11).contains("date or time"), "{}", said(11));
-        assert!(
-            said(12).contains("in DXCC entity 1 (its certificates are for 291, 6)"),
-            "{}",
-            said(12)
-        );
+        assert!(said(12).contains("in DXCC entity 1 (its certificates are for 291, 6)"), "{}", said(12));
         assert!(said(13).contains("delete"), "{}", said(13));
         // (the logbook's locator for all: one file for each certificate; the newest first in each)
         let g: Vec<(String, String, String, Vec<i64>)> = groups
@@ -1396,21 +1188,13 @@ mod tests {
             ]
         );
         // (a logbook without one: each QSO's own, M9PSY's from two places then two files)
-        let no_grid = Logbook {
-            my_grid: String::new(),
-            ..any.clone()
-        };
+        let no_grid = Logbook { my_grid: String::new(), ..any.clone() };
         let (g2, _) = plan(&svc(json!({})), &no_grid, &certs, &all, NOW);
         assert_eq!(
-            g2.iter()
-                .map(|g| (g.station.grid.clone(), g.qsos.len()))
-                .collect::<Vec<_>>(),
+            g2.iter().map(|g| (g.station.grid.clone(), g.qsos.len())).collect::<Vec<_>>(),
             [("".into(), 2), ("".into(), 1), ("IO85".into(), 1)]
         );
-        assert_eq!(
-            groups[0].station.dxcc, "223",
-            "the certificate's entity, the logbook giving none"
-        );
+        assert_eq!(groups[0].station.dxcc, "223", "the certificate's entity, the logbook giving none");
         // (a logbook's entity given: its certificate; not yet valid: later)
         let mut soon = cert(1, "M9PSY", "223");
         soon.valid_from_ms = NOW + 1000;
@@ -1424,23 +1208,14 @@ mod tests {
     #[test]
     fn at_most_a_batch_the_newest_first() {
         let jobs: Vec<Job> = (0..BATCH as i64 + 20)
-            .map(|n| {
-                j(
-                    n + 1,
-                    base("G4ABC", &format!("2025{:02}{:02}", 1 + n / 28 % 12, 1 + n % 28), "1200"),
-                )
-            })
+            .map(|n| j(n + 1, base("G4ABC", &format!("2025{:02}{:02}", 1 + n / 28 % 12, 1 + n % 28), "1200")))
             .collect();
         let all: Vec<&Job> = jobs.iter().collect();
         let (groups, verdicts) = plan(&svc(json!({})), &book(), &[cert(1, "M9PSY", "223")], &all, NOW);
         assert!(verdicts.is_empty());
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].qsos.len(), BATCH);
-        let d: Vec<String> = groups[0]
-            .qsos
-            .iter()
-            .map(|(_, q)| format!("{} {}", q.date, q.time))
-            .collect();
+        let d: Vec<String> = groups[0].qsos.iter().map(|(_, q)| format!("{} {}", q.date, q.time)).collect();
         assert!(d.windows(2).all(|w| w[0] >= w[1]));
     }
 
@@ -1469,12 +1244,8 @@ mod tests {
             }
             let mut b = vec![0; length];
             r.read_exact(&mut b).unwrap();
-            write!(
-                s,
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            write!(s, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                .unwrap();
             head.extend_from_slice(b"\r\n");
             head.extend_from_slice(&b);
             head
@@ -1484,18 +1255,13 @@ mod tests {
 
     #[test]
     fn a_file_sent_and_its_answer() {
-        let jobs = [
-            j(1, base("G4ABC", "20251201", "1200")),
-            j(2, base("G4ABD", "20251202", "1200")),
-        ];
+        let jobs = [j(1, base("G4ABC", "20251201", "1200")), j(2, base("G4ABD", "20251202", "1200"))];
         let all: Vec<&Job> = jobs.iter().collect();
         let (groups, _) = plan(&svc(json!({})), &book(), &[cert(1, "M9PSY", "223")], &all, NOW);
         let (url, h) = upload_server(200, "<html><!-- .UPL. accepted --> File queued for processing</html>");
         let out = send_to(&url, &groups[0], 1, NOW);
         assert_eq!(
-            out.iter()
-                .map(|(i, o)| (*i, matches!(o, Outcome::Sent(_))))
-                .collect::<Vec<_>>(),
+            out.iter().map(|(i, o)| (*i, matches!(o, Outcome::Sent(_)))).collect::<Vec<_>>(),
             [(1, true), (0, true)]
         );
         let req = h.join().unwrap();
@@ -1508,11 +1274,7 @@ mod tests {
         std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&req[at..]), &mut plain).unwrap();
         let qsos: Vec<Qso> = groups[0].qsos.iter().map(|(_, q)| q.clone()).collect();
         let want = tq8(
-            &Signer {
-                callsign: "M9PSY",
-                dxcc: "223",
-                cert_pem: &groups[0].cert.cert_pem,
-            },
+            &Signer { callsign: "M9PSY", dxcc: "223", cert_pem: &groups[0].cert.cert_pem },
             &groups[0].station,
             &qsos,
             &|t| sign(&groups[0].cert.key_der, t),
@@ -1529,19 +1291,11 @@ mod tests {
         let (url, h) = upload_server(200, "<html><!-- .UPL. rejected --> Bad file</html>");
         let out = send_to(&url, &groups[0], 1, NOW);
         h.join().unwrap();
-        assert!(
-            out.iter()
-                .all(|(_, o)| matches!(o, Outcome::Retry(m) if m.contains("Bad file"))),
-            "{out:?}"
-        );
+        assert!(out.iter().all(|(_, o)| matches!(o, Outcome::Retry(m) if m.contains("Bad file"))), "{out:?}");
         // (a key that can't sign: that QSO not sent, nothing asked)
         let mut g = groups[0].clone();
         g.cert.key_der = vec![1, 2, 3];
         let out = send_to("http://127.0.0.1:9/x", &g, 1, NOW);
-        assert!(
-            out.iter()
-                .all(|(_, o)| matches!(o, Outcome::Reject(m) if m.contains("signed"))),
-            "{out:?}"
-        );
+        assert!(out.iter().all(|(_, o)| matches!(o, Outcome::Reject(m) if m.contains("signed"))), "{out:?}");
     }
 }

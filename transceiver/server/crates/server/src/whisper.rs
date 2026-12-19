@@ -29,7 +29,14 @@ const VAD: &str = "vad";
 
 /// whisper.cpp's own conversions of OpenAI's multilingual models (q5_1), and Silero VAD's: the ones the receiver project pins.
 fn pins() -> Vec<Pin> {
-    let p = |id, label, file, url: &str, size, sha256: &str| Pin { id, label, file, url: url.into(), size, sha256: sha256.into() };
+    let p = |id, label, file, url: &str, size, sha256: &str| Pin {
+        id,
+        label,
+        file,
+        url: url.into(),
+        size,
+        sha256: sha256.into(),
+    };
     vec![
         p(
             "base",
@@ -155,7 +162,13 @@ impl Whisper {
     }
 
     pub fn status(&self) -> Status {
-        let m = |p: &Pin| Model { id: p.id, label: p.label, size: p.size, installed: self.have(p).is_some(), url: format!("/api/whisper/model/{}", p.sha256) };
+        let m = |p: &Pin| Model {
+            id: p.id,
+            label: p.label,
+            size: p.size,
+            installed: self.have(p).is_some(),
+            url: format!("/api/whisper/model/{}", p.sha256),
+        };
         let vad = m(self.pin(VAD).expect("the voice activity model is pinned"));
         let models = self.pins.iter().filter(|p| p.id != VAD).map(m).collect();
         let mut i = self.inner.lock();
@@ -173,15 +186,21 @@ impl Whisper {
     /// Download a model (and the voice activity one, if it isn't here). One already running for it goes on; one for
     /// another is refused. Nothing to do when both are here.
     pub fn start(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let pin = self.pin(id).filter(|p| p.id != VAD).ok_or_else(|| format!("there is no speech model called {id}"))?;
+        let pin =
+            self.pin(id).filter(|p| p.id != VAD).ok_or_else(|| format!("there is no speech model called {id}"))?;
         // (a stalled one given up on first)
         let _ = self.status();
-        let want: Vec<Pin> = [self.pin(VAD), Some(pin)].into_iter().flatten().filter(|p| self.have(p).is_none()).cloned().collect();
+        let want: Vec<Pin> =
+            [self.pin(VAD), Some(pin)].into_iter().flatten().filter(|p| self.have(p).is_none()).cloned().collect();
         let cancel = Arc::new(AtomicBool::new(false));
         let n = {
             let mut i = self.inner.lock();
             if let Some(j) = &i.job {
-                return if j.id == pin.id { Ok(()) } else { Err("another speech model is downloading: try again when it's done".into()) };
+                return if j.id == pin.id {
+                    Ok(())
+                } else {
+                    Err("another speech model is downloading: try again when it's done".into())
+                };
             }
             i.error = None;
             if want.is_empty() {
@@ -189,7 +208,14 @@ impl Whisper {
             }
             i.next += 1;
             let n = i.next;
-            i.job = Some(Job { n, id: pin.id, received: 0, total: want.iter().map(|p| p.size).sum(), moved: Instant::now(), cancel: cancel.clone() });
+            i.job = Some(Job {
+                n,
+                id: pin.id,
+                received: 0,
+                total: want.iter().map(|p| p.size).sum(),
+                moved: Instant::now(),
+                cancel: cancel.clone(),
+            });
             n
         };
         tracing::info!("speech model {}: downloading to {}", pin.label, self.dir.display());
@@ -229,7 +255,8 @@ impl Whisper {
         let disk = |e: std::io::Error| WHAT.disk(&self.dir, e);
         std::fs::create_dir_all(&self.dir).map_err(disk)?;
         let part = self.dir.join(format!("{}.{}.{n}.part", p.file, std::process::id()));
-        let r = self.arrive(p, n, cancel, &part).and_then(|()| std::fs::rename(&part, self.dir.join(p.file)).map_err(disk));
+        let r =
+            self.arrive(p, n, cancel, &part).and_then(|()| std::fs::rename(&part, self.dir.join(p.file)).map_err(disk));
         if r.is_err() {
             let _ = std::fs::remove_file(&part);
         }
@@ -270,7 +297,11 @@ pub mod api {
     }
 
     /// The models: which are here, and the download running.
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Listen {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -278,7 +309,12 @@ pub mod api {
     }
 
     /// Download one: `{"id": "base"}`. From whoever may listen: what's fetched is fixed.
-    pub async fn download(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(v): Json<serde_json::Value>) -> Response {
+    pub async fn download(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(v): Json<serde_json::Value>,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Listen || !access::same_origin(&h) {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -291,7 +327,11 @@ pub mod api {
         }
     }
 
-    pub async fn cancel(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn cancel(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if app.access.level(peer, &h) < Level::Listen || !access::same_origin(&h) {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -300,18 +340,31 @@ pub mod api {
     }
 
     /// A model, by its SHA-256 (so a browser may keep it for good).
-    pub async fn model(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(sha): Path<String>, req: Request) -> Response {
+    pub async fn model(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        Path(sha): Path<String>,
+        req: Request,
+    ) -> Response {
         if app.access.level(peer, req.headers()) < Level::Listen {
             return StatusCode::FORBIDDEN.into_response();
         }
         let Ok(Some(path)) = tokio::task::spawn_blocking(move || app.whisper.file(&sha)).await else {
-            return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")], "the speech model isn't on the server").into_response();
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-store")],
+                "the speech model isn't on the server",
+            )
+                .into_response();
         };
         match tower_http::services::ServeFile::new(path).try_call(req).await {
             Ok(r) => {
                 let ok = r.status().is_success() || r.status() == StatusCode::NOT_MODIFIED;
                 let mut r = r.into_response();
-                r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(if ok { "private, max-age=31536000, immutable" } else { "no-store" }));
+                r.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(if ok { "private, max-age=31536000, immutable" } else { "no-store" }),
+                );
                 r
             }
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -349,7 +402,10 @@ mod tests {
                     let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     continue;
                 };
-                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                        .as_bytes(),
+                );
                 let half = body.len() / 2;
                 let _ = s.write_all(&body[..half]);
                 while hold.as_ref().is_some_and(|h| h.load(Ordering::Relaxed)) {
@@ -362,7 +418,14 @@ mod tests {
     }
 
     fn pin(id: &'static str, base: &str, body: &[u8]) -> Pin {
-        Pin { id, label: id, file: id, url: format!("{base}/{id}"), size: body.len() as u64, sha256: crate::fetch::hex(<sha2::Sha256 as sha2::Digest>::digest(body)) }
+        Pin {
+            id,
+            label: id,
+            file: id,
+            url: format!("{base}/{id}"),
+            size: body.len() as u64,
+            sha256: crate::fetch::hex(<sha2::Sha256 as sha2::Digest>::digest(body)),
+        }
     }
 
     fn until(w: &Arc<Whisper>, f: impl Fn(&Status) -> bool) -> Status {
@@ -383,7 +446,11 @@ mod tests {
         for p in &p {
             assert_eq!(p.sha256.len(), 64, "{}", p.id);
             let commit = p.url.split("/resolve/").nth(1).and_then(|s| s.split('/').next()).unwrap();
-            assert!(commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()), "{}: pinned to a commit", p.id);
+            assert!(
+                commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+                "{}: pinned to a commit",
+                p.id
+            );
             assert!(p.url.ends_with(p.file));
         }
     }
@@ -414,7 +481,8 @@ mod tests {
         // a new server finds them, and nothing is left of the downloads
         let again = Arc::new(Whisper::with(d.clone(), pins));
         assert!(again.status().models.iter().all(|m| m.installed));
-        let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut names: Vec<String> =
+            std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["base", "tiny", "vad"]);
         let _ = std::fs::remove_dir_all(d);
@@ -452,11 +520,18 @@ mod tests {
         let d = dir("cancel");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("vad"), &vad).unwrap();
-        let w = Arc::new(Whisper::with(d.clone(), vec![pin("base", &url, &body), pin("tiny", &url, &body), pin("vad", &url, &vad)]));
+        let w = Arc::new(Whisper::with(
+            d.clone(),
+            vec![pin("base", &url, &body), pin("tiny", &url, &body), pin("vad", &url, &vad)],
+        ));
         assert!(w.start("vad").is_err() && w.start("huge").is_err());
         w.start("base").unwrap();
         let s = until(&w, |s| s.job.as_ref().is_some_and(|j| j.received > 0));
-        assert_eq!(s.job.as_ref().map(|j| (j.id, j.total)), Some(("base", 200_000)), "the voice activity model was here already");
+        assert_eq!(
+            s.job.as_ref().map(|j| (j.id, j.total)),
+            Some(("base", 200_000)),
+            "the voice activity model was here already"
+        );
         assert!(w.start("base").is_ok(), "joined");
         assert!(w.start("tiny").is_err());
         assert_eq!(asked.lock().len(), 1);

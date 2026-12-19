@@ -53,8 +53,15 @@ pub fn generate_password() -> String {
         }
     };
     loop {
-        let pw = (0..4).map(|_| (0..5).map(|_| ALPHABET[below(ALPHABET.len())] as char).collect::<String>()).collect::<Vec<_>>().join("-");
-        if pw.chars().any(|c| c.is_ascii_lowercase()) && pw.chars().any(|c| c.is_ascii_uppercase()) && pw.chars().any(|c| c.is_ascii_digit()) && password_problem(&pw).is_none() {
+        let pw = (0..4)
+            .map(|_| (0..5).map(|_| ALPHABET[below(ALPHABET.len())] as char).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("-");
+        if pw.chars().any(|c| c.is_ascii_lowercase())
+            && pw.chars().any(|c| c.is_ascii_uppercase())
+            && pw.chars().any(|c| c.is_ascii_digit())
+            && password_problem(&pw).is_none()
+        {
             return pw;
         }
     }
@@ -72,7 +79,12 @@ pub fn password_problem(pw: &str) -> Option<String> {
     if n > MAX_PASSWORD {
         return Some(format!("at most {MAX_PASSWORD} characters"));
     }
-    let kinds = [pw.chars().any(|c| c.is_ascii_lowercase()), pw.chars().any(|c| c.is_ascii_uppercase()), pw.chars().any(|c| c.is_ascii_digit()), pw.chars().any(|c| !c.is_ascii_alphanumeric())];
+    let kinds = [
+        pw.chars().any(|c| c.is_ascii_lowercase()),
+        pw.chars().any(|c| c.is_ascii_uppercase()),
+        pw.chars().any(|c| c.is_ascii_digit()),
+        pw.chars().any(|c| !c.is_ascii_alphanumeric()),
+    ];
     let have = kinds.iter().filter(|k| **k).count();
     if have < 3 {
         return Some(format!("three of: lower case, upper case, digits, symbols ({have} of them now)"));
@@ -130,7 +142,11 @@ pub struct Access {
 
 impl Access {
     pub fn new(token: Option<String>, fixed: bool) -> Access {
-        Access { token: Mutex::new(token.filter(|t| !t.trim().is_empty())), fixed, sessions: Mutex::new(HashMap::new()) }
+        Access {
+            token: Mutex::new(token.filter(|t| !t.trim().is_empty())),
+            fixed,
+            sessions: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn has_token(&self) -> bool {
@@ -179,7 +195,10 @@ impl Access {
         let mut s = self.sessions.lock();
         let now = Instant::now();
         s.retain(|_, i| i.until > now);
-        let Some(id) = [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)).find(|id| s.contains_key(*id)) else { return false };
+        let Some(id) = [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)).find(|id| s.contains_key(*id))
+        else {
+            return false;
+        };
         if let Some(i) = s.get_mut(id).filter(|i| i.from.len() < 64) {
             i.from.insert(crate::visitors::net(crate::visitors::Visitor::of(peer, h).ip));
         }
@@ -248,7 +267,9 @@ pub fn closed(peer: SocketAddr, h: &HeaderMap) -> bool {
 /// client look local), asking for a loopback name (a page whose own name was pointed at 127.0.0.1 afterwards, DNS
 /// rebinding, passes the origin check but names itself, not localhost).
 pub fn is_local(peer: SocketAddr, h: &HeaderMap) -> bool {
-    local_trust() && loopback_peer(peer, h) && h.get(header::HOST).and_then(|v| v.to_str().ok()).is_none_or(loopback_host)
+    local_trust()
+        && loopback_peer(peer, h)
+        && h.get(header::HOST).and_then(|v| v.to_str().ok()).is_none_or(loopback_host)
 }
 
 /// `localhost` (or a name under it), 127.x.x.x or [::1], with or without a port.
@@ -259,7 +280,9 @@ fn loopback_host(host: &str) -> bool {
         host.rsplit_once(':').map_or(host, |(n, p)| if p.chars().all(|c| c.is_ascii_digit()) { n } else { host })
     };
     let name = name.trim_end_matches('.').to_ascii_lowercase();
-    name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    name == "localhost"
+        || name.ends_with(".localhost")
+        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn loopback_peer(peer: SocketAddr, h: &HeaderMap) -> bool {
@@ -394,7 +417,10 @@ mod tests {
             assert!(!is_local(peer, &hm(&[("host", host), (TUNNEL, "1")])));
             assert_eq!(a.level(peer, &hm(&[("host", host), (TUNNEL, "1")])), Level::None, "{host}");
             let id = a.login("s3cret").unwrap();
-            assert_eq!(a.level(peer, &hm(&[("host", host), (TUNNEL, "1"), ("cookie", &format!("{SECURE_COOKIE}={id}"))])), Level::Full);
+            assert_eq!(
+                a.level(peer, &hm(&[("host", host), (TUNNEL, "1"), ("cookie", &format!("{SECURE_COOKIE}={id}"))])),
+                Level::Full
+            );
         }
     }
 
@@ -402,10 +428,13 @@ mod tests {
     #[test]
     fn a_blocked_addresss_sign_ins_end() {
         let a = Access::new(Some("s3cret".into()), false);
-        let with = |id: &str, ip: &str| hm(&[(TUNNEL, "1"), ("cf-connecting-ip", ip), ("cookie", &format!("{SECURE_COOKIE}={id}"))]);
+        let with = |id: &str, ip: &str| {
+            hm(&[(TUNNEL, "1"), ("cf-connecting-ip", ip), ("cookie", &format!("{SECURE_COOKIE}={id}"))])
+        };
         let peer = LOCAL.parse().unwrap();
         let (bad, own, other) = (a.login("s3cret").unwrap(), a.login("s3cret").unwrap(), a.login("s3cret").unwrap());
-        for (id, ip) in [(&bad, "203.0.113.9"), (&own, "203.0.113.9"), (&own, "198.51.100.7"), (&other, "198.51.100.7")] {
+        for (id, ip) in [(&bad, "203.0.113.9"), (&own, "203.0.113.9"), (&own, "198.51.100.7"), (&other, "198.51.100.7")]
+        {
             assert_eq!(a.level(peer, &with(id, ip)), Level::Full);
         }
         a.forget("203.0.113.9".parse().unwrap(), &with(&own, "198.51.100.7"));
@@ -427,17 +456,33 @@ mod tests {
     /// The rule, with the same cases as the page's (web/src/engine/password.test.ts).
     #[test]
     fn the_password_rule() {
-        for ok in ["abcdefGHIJ12", "abcdefghij1!", "ABCDEFGHIJ1 ", "Pa55word-xyz", "k7Rm2-Qx9Lp-W4tZc-8NbHd", "abcDEF!@#$%^", "ábcdefgh1234"] {
+        for ok in [
+            "abcdefGHIJ12",
+            "abcdefghij1!",
+            "ABCDEFGHIJ1 ",
+            "Pa55word-xyz",
+            "k7Rm2-Qx9Lp-W4tZc-8NbHd",
+            "abcDEF!@#$%^",
+            "ábcdefgh1234",
+        ] {
             assert_eq!(password_problem(ok), None, "{ok}");
         }
-        for (bad, why) in [("abcDEF123", "at least 12"), ("abcdefghijkl", "three of"), ("ABCDEFGH1234", "three of"), ("abcdefgh!!!!", "three of"), ("", "at least 12")] {
+        for (bad, why) in [
+            ("abcDEF123", "at least 12"),
+            ("abcdefghijkl", "three of"),
+            ("ABCDEFGH1234", "three of"),
+            ("abcdefgh!!!!", "three of"),
+            ("", "at least 12"),
+        ] {
             assert!(password_problem(bad).is_some_and(|e| e.contains(why)), "{bad}");
         }
         assert!(password_problem(&format!("aA1{}", "x".repeat(126))).is_some_and(|e| e.contains("at most")));
         assert_eq!(password_problem(&format!("aA1{}", "x".repeat(125))), None);
         // (counted in characters, not bytes)
         assert!(password_problem("ééééééééAA1").is_some());
-        assert!(Access::new(Some("short".into()), false).weak() && !Access::new(Some("abcdefGHIJ12".into()), false).weak());
+        assert!(
+            Access::new(Some("short".into()), false).weak() && !Access::new(Some("abcdefGHIJ12".into()), false).weak()
+        );
         assert!(!Access::new(None, false).weak());
     }
 
@@ -454,13 +499,35 @@ mod tests {
             assert!(closed(peer.parse().unwrap(), &hm(&[])));
         }
         let lo = LOCAL.parse().unwrap();
-        assert_eq!(open.level(lo, &hm(&[("x-forwarded-for", "203.0.113.9")])), Level::None, "a proxy here, for the internet");
-        assert_eq!(open.level(lo, &hm(&[("x-forwarded-for", "192.168.9.20")])), Level::Listen, "a proxy here, for the network");
-        assert_eq!(open.level(lo, &hm(&[("forwarded", "for=192.168.9.20")])), Level::None, "a proxy that doesn't say in a way read");
-        assert_eq!(open.level(lo, &hm(&[(TUNNEL, "1"), ("cf-connecting-ip", "192.168.9.20")])), Level::None, "the tunnel");
+        assert_eq!(
+            open.level(lo, &hm(&[("x-forwarded-for", "203.0.113.9")])),
+            Level::None,
+            "a proxy here, for the internet"
+        );
+        assert_eq!(
+            open.level(lo, &hm(&[("x-forwarded-for", "192.168.9.20")])),
+            Level::Listen,
+            "a proxy here, for the network"
+        );
+        assert_eq!(
+            open.level(lo, &hm(&[("forwarded", "for=192.168.9.20")])),
+            Level::None,
+            "a proxy that doesn't say in a way read"
+        );
+        assert_eq!(
+            open.level(lo, &hm(&[(TUNNEL, "1"), ("cf-connecting-ip", "192.168.9.20")])),
+            Level::None,
+            "the tunnel"
+        );
         // (a remote peer's own headers say nothing)
-        assert_eq!(open.level("203.0.113.9:5".parse().unwrap(), &hm(&[("x-forwarded-for", "192.168.1.2")])), Level::None);
-        assert_eq!(open.level("192.168.9.20:5".parse().unwrap(), &hm(&[("x-forwarded-for", "203.0.113.9")])), Level::Listen);
+        assert_eq!(
+            open.level("203.0.113.9:5".parse().unwrap(), &hm(&[("x-forwarded-for", "192.168.1.2")])),
+            Level::None
+        );
+        assert_eq!(
+            open.level("192.168.9.20:5".parse().unwrap(), &hm(&[("x-forwarded-for", "203.0.113.9")])),
+            Level::Listen
+        );
     }
 
     /// `--no-local-trust`: this computer is nobody special: it signs in; without a password, it's the internet's.
@@ -472,7 +539,10 @@ mod tests {
         assert!(!is_local(peer, &h));
         let a = Access::new(Some("abcdefGHIJ12".into()), false);
         assert_eq!(a.level(peer, &h), Level::None);
-        assert_eq!(a.level(peer, &hm(&[("host", "127.0.0.1:8073"), ("authorization", "Bearer abcdefGHIJ12")])), Level::Full);
+        assert_eq!(
+            a.level(peer, &hm(&[("host", "127.0.0.1:8073"), ("authorization", "Bearer abcdefGHIJ12")])),
+            Level::Full
+        );
         let open = Access::new(None, false);
         assert_eq!(open.level(peer, &h), Level::None, "a proxy here that doesn't say: not the network's");
         assert_eq!(open.level(peer, &hm(&[("x-forwarded-for", "192.168.9.20")])), Level::Listen);
@@ -490,7 +560,10 @@ mod tests {
             let pw = generate_password();
             assert_eq!(password_problem(&pw), None, "{pw}");
             let groups: Vec<&str> = pw.split('-').collect();
-            assert!(groups.len() == 4 && groups.iter().all(|g| g.len() == 5 && g.bytes().all(|c| ALPHABET.contains(&c))), "{pw}");
+            assert!(
+                groups.len() == 4 && groups.iter().all(|g| g.len() == 5 && g.bytes().all(|c| ALPHABET.contains(&c))),
+                "{pw}"
+            );
             assert!(seen.insert(pw));
         }
         assert_eq!(ALPHABET.len(), 56);

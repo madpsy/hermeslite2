@@ -147,7 +147,11 @@ fn against_wsjtx() {
                     Plan::Failed => assert_eq!(head[1], "2", "{case}"),
                     Plan::Planned { segments, substituted } => {
                         assert_eq!((head[1], head[3]), ("0", if substituted { "1" } else { "0" }), "{case}");
-                        assert_eq!((head[4], head[5]), (after.columns.to_string().as_str(), if after.separator { "1" } else { "0" }), "{case}");
+                        assert_eq!(
+                            (head[4], head[5]),
+                            (after.columns.to_string().as_str(), if after.separator { "1" } else { "0" }),
+                            "{case}"
+                        );
                         assert_eq!(segments.len(), n, "{case}");
                         for (p, w) in segments.iter().zip(&want) {
                             let s = &p.segment;

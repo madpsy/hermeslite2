@@ -29,7 +29,14 @@ struct Section {
 
 impl Section {
     fn new(spec: Spec, fs: f64) -> Section {
-        let mut s = Section { spec, zero: C::new(1.0, 0.0), pole: C::new(0.0, 0.0), g: 1.0, x1: C::new(0.0, 0.0), y1: C::new(0.0, 0.0) };
+        let mut s = Section {
+            spec,
+            zero: C::new(1.0, 0.0),
+            pole: C::new(0.0, 0.0),
+            g: 1.0,
+            x1: C::new(0.0, 0.0),
+            y1: C::new(0.0, 0.0),
+        };
         s.design(spec, fs);
         s
     }
@@ -149,7 +156,9 @@ mod tests {
         };
         for &k in &[200.0, 200.25, -731.5, 1_000.83] {
             // A tone 30 dB over the noise per bin, between bins; another search range without it finds nothing.
-            let mut x: Vec<C> = (0..n).map(|i| C::from_polar(0.05, (TAU * k * i as f64 / n as f64) as f32) + C::new(u(), u()) * 0.002).collect();
+            let mut x: Vec<C> = (0..n)
+                .map(|i| C::from_polar(0.05, (TAU * k * i as f64 / n as f64) as f32) + C::new(u(), u()) * 0.002)
+                .collect();
             fft.process(&mut x);
             let n0 = noise_floor(&x);
             let lo = (k as i64) - 40;

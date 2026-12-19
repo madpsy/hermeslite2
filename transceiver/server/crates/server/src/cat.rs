@@ -179,7 +179,10 @@ impl CatHub {
         self.audio.subscribe()
     }
     pub fn unlisten(&self) {
-        let _ = self.listeners.try_update(std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire, |n| n.checked_sub(1));
+        let _ =
+            self.listeners.try_update(std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire, |n| {
+                n.checked_sub(1)
+            });
     }
 
     /// Whether this session's receiver `rx` is the one a program listens to.
@@ -251,7 +254,9 @@ impl CatHub {
             }
             let was = self.last_user.lock().replace(user.to_string());
             if was.is_some_and(|w| w != user) {
-                tracing::info!("CAT: {user}'s session serves the radio now: the programs connected for the last are disconnected");
+                tracing::info!(
+                    "CAT: {user}'s session serves the radio now: the programs connected for the last are disconnected"
+                );
                 self.holder.send_modify(|n| *n += 1);
             }
             g.0 = Some(Target { client, user: user.to_string(), state, tx: tx.clone(), pending: HashMap::new() });
@@ -296,7 +301,8 @@ impl CatHub {
     /// Whether `user`'s transmitter lease is to be renewed for CAT: a program holds PTT and `user`'s browser serves
     /// CAT.
     pub fn renews_for(&self, user: &str) -> bool {
-        self.held.load(std::sync::atomic::Ordering::Acquire) > 0 && self.inner.lock().0.as_ref().is_some_and(|t| t.user == user)
+        self.held.load(std::sync::atomic::Ordering::Acquire) > 0
+            && self.inner.lock().0.as_ref().is_some_and(|t| t.user == user)
     }
 
     pub(crate) fn hold(&self, on: bool) {
@@ -359,7 +365,10 @@ pub enum Act {
     /// The reply, as it goes out.
     Reply(String),
     /// A change for the browser; the reply follows its answer (`echo`: the extended-mode first line).
-    Change { op: Op, echo: Option<String> },
+    Change {
+        op: Op,
+        echo: Option<String>,
+    },
     Quit,
 }
 
@@ -532,8 +541,20 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
         "dump_state" => return Act::Reply(dump_state() + if ext { "RPRT 0\n" } else { "" }),
         "chk_vfo" => return Act::Reply(values(n, ext, &[("VFO Mode", "0".into())])),
         "get_powerstat" => return Act::Reply(values(n, ext, &[("Power Status", "1".into())])),
-        "get_lock_mode" => return Act::Reply(if ext { values(n, ext, &[("Lock Mode", "0".into())]) } else { "0\n".to_string() + &rprt(0) }),
-        "hamlib_version" => return Act::Reply(if ext { values(n, ext, &[("Hamlib Version", "hl2trx".into())]) } else { "hl2trx\n".to_string() + &rprt(0) }),
+        "get_lock_mode" => {
+            return Act::Reply(if ext {
+                values(n, ext, &[("Lock Mode", "0".into())])
+            } else {
+                "0\n".to_string() + &rprt(0)
+            });
+        }
+        "hamlib_version" => {
+            return Act::Reply(if ext {
+                values(n, ext, &[("Hamlib Version", "hl2trx".into())])
+            } else {
+                "hl2trx\n".to_string() + &rprt(0)
+            });
+        }
         "get_info" => return Act::Reply(values(n, ext, &[("Info", "Hermes-Lite 2 (hl2trx)".into())])),
         "get_modes" => return Act::Reply(values(n, ext, &[("Modes", MODE_NAMES.into())])),
         "get_vfo" => return Act::Reply(values(n, ext, &[("VFO", "VFOA".into())])),
@@ -542,8 +563,8 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
         "dump_conf" => return Act::Reply("done\n".into()),
         "quit" | "halt" => return Act::Quit,
         // Accepted, nothing to do: VFO selection (A receives, B transmits), the program's announcements.
-        "set_vfo" | "set_vfo_opt" | "client_version" | "set_trn" | "set_powerstat" | "set_lock_mode" | "set_twiddle" | "set_cache"
-        | "password" => {
+        "set_vfo" | "set_vfo_opt" | "client_version" | "set_trn" | "set_powerstat" | "set_lock_mode"
+        | "set_twiddle" | "set_cache" | "password" => {
             if n == "set_powerstat" && args.first().is_some_and(|a| *a != "1") {
                 return Act::Reply(rprt(err::ERJCTED));
             }
@@ -560,7 +581,9 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
     let num = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok()).filter(|v| v.is_finite());
     match n {
         "set_freq" | "set_split_freq" => {
-            let Some(hz) = num(0).filter(|&h| (0.0..=crate::cat::MAX_HZ).contains(&h)) else { return Act::Reply(rprt(err::EINVAL)) };
+            let Some(hz) = num(0).filter(|&h| (0.0..=crate::cat::MAX_HZ).contains(&h)) else {
+                return Act::Reply(rprt(err::EINVAL));
+            };
             return change(Op::Freq(pb::CatFreq { tx: tx || n == "set_split_freq", hz: hz.round() as u64 }));
         }
         "set_mode" | "set_split_mode" => {
@@ -577,7 +600,9 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
         "set_split_freq_mode" => {
             // (freq, mode, passband: the frequency now, the mode as a second change would be needed; programs send
             // them separately as well)
-            let Some(hz) = num(0).filter(|&h| (0.0..=crate::cat::MAX_HZ).contains(&h)) else { return Act::Reply(rprt(err::EINVAL)) };
+            let Some(hz) = num(0).filter(|&h| (0.0..=crate::cat::MAX_HZ).contains(&h)) else {
+                return Act::Reply(rprt(err::EINVAL));
+            };
             return change(Op::Freq(pb::CatFreq { tx: true, hz: hz.round() as u64 }));
         }
         "set_ptt" => {
@@ -605,13 +630,23 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
         "get_freq" => values(n, ext, &[("Frequency", hz.to_string())]),
         "get_mode" => values(n, ext, &[("Mode", mode.clone()), ("Passband", pbw.to_string())]),
         "get_ptt" => values(n, ext, &[("PTT", u8::from(s.ptt).to_string())]),
-        "get_split_vfo" => values(n, ext, &[("Split", u8::from(s.split).to_string()), ("TX VFO", if s.split { "VFOB" } else { "VFOA" }.into())]),
+        "get_split_vfo" => values(
+            n,
+            ext,
+            &[("Split", u8::from(s.split).to_string()), ("TX VFO", if s.split { "VFOB" } else { "VFOA" }.into())],
+        ),
         "get_split_freq" => values(n, ext, &[("TX Frequency", s.tx_hz.to_string())]),
-        "get_split_mode" => values(n, ext, &[("TX Mode", s.tx_mode.clone()), ("TX Passband", s.tx_passband.to_string())]),
+        "get_split_mode" => {
+            values(n, ext, &[("TX Mode", s.tx_mode.clone()), ("TX Passband", s.tx_passband.to_string())])
+        }
         "get_split_freq_mode" => values(
             n,
             ext,
-            &[("TX Frequency", s.tx_hz.to_string()), ("TX Mode", s.tx_mode.clone()), ("TX Passband", s.tx_passband.to_string())],
+            &[
+                ("TX Frequency", s.tx_hz.to_string()),
+                ("TX Mode", s.tx_mode.clone()),
+                ("TX Passband", s.tx_passband.to_string()),
+            ],
         ),
         "get_rit" => values(n, ext, &[("RIT", s.rit_hz.to_string())]),
         "get_xit" => values(n, ext, &[("XIT", s.xit_hz.to_string())]),
@@ -632,7 +667,9 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
                 "STRENGTH" if s.strength_db.is_finite() => format!("{}", s.strength_db.round() as i32),
                 "STRENGTH" => "-54".into(),
                 "SWR" => format!("{:.2}", if s.swr.is_finite() { s.swr } else { 1.0 }),
-                "RFPOWER_METER" => format!("{:.3}", if s.power_w.is_finite() { (s.power_w / 5.0).clamp(0.0, 1.0) } else { 0.0 }),
+                "RFPOWER_METER" => {
+                    format!("{:.3}", if s.power_w.is_finite() { (s.power_w / 5.0).clamp(0.0, 1.0) } else { 0.0 })
+                }
                 "RFPOWER_METER_WATTS" => format!("{:.2}", if s.power_w.is_finite() { s.power_w } else { 0.0 }),
                 "?" => GET_LEVELS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" "),
                 _ => return Act::Reply(rprt(err::ENAVAIL)),
@@ -648,7 +685,10 @@ pub fn command(cmd: &str, ext: bool, st: Option<&pb::CatState>) -> Act {
 /// Whether a connection's first line (or Kenwood command) is an HTTP request.
 pub fn looks_like_http(first: &str) -> bool {
     let t = first.trim_start();
-    ["GET ", "POST ", "PUT ", "HEAD ", "OPTIONS ", "DELETE ", "PATCH ", "CONNECT ", "TRACE "].iter().any(|m| t.starts_with(m)) || t.contains(" HTTP/1.")
+    ["GET ", "POST ", "PUT ", "HEAD ", "OPTIONS ", "DELETE ", "PATCH ", "CONNECT ", "TRACE "]
+        .iter()
+        .any(|m| t.starts_with(m))
+        || t.contains(" HTTP/1.")
 }
 
 /// The reply to a change, once the browser has answered.
@@ -683,7 +723,9 @@ pub async fn port(addr: std::net::SocketAddr, hub: Arc<CatHub>, dialect: Dialect
             Ok(l) => l,
             Err(e) => {
                 if !std::mem::replace(&mut warned, true) {
-                    tracing::warn!("{name}: can't listen on {addr} ({e}); is another CAT server running? (trying again)");
+                    tracing::warn!(
+                        "{name}: can't listen on {addr} ({e}); is another CAT server running? (trying again)"
+                    );
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(5)) => {}
@@ -834,7 +876,8 @@ mod tests {
     #[test]
     fn the_programs_connected_by_address() {
         let hub = CatHub::new();
-        let (a, b): (std::net::SocketAddr, std::net::SocketAddr) = ("192.168.9.10:50001".parse().unwrap(), "127.0.0.1:50002".parse().unwrap());
+        let (a, b): (std::net::SocketAddr, std::net::SocketAddr) =
+            ("192.168.9.10:50001".parse().unwrap(), "127.0.0.1:50002".parse().unwrap());
         hub.connected(a, true);
         hub.connected(b, true);
         assert_eq!((hub.peers(), hub.info().borrow().programs), (vec![a, b], 2));
@@ -918,12 +961,24 @@ mod tests {
         let acts = handle_line("I 7076000", None);
         assert_eq!(acts, vec![Act::Change { op: Op::Freq(pb::CatFreq { tx: true, hz: 7_076_000 }), echo: None }]);
         let acts = handle_line("M PKTUSB 3000", None);
-        assert_eq!(acts, vec![Act::Change { op: Op::Mode(pb::CatMode { tx: false, mode: "PKTUSB".into(), passband: 3000 }), echo: None }]);
+        assert_eq!(
+            acts,
+            vec![Act::Change {
+                op: Op::Mode(pb::CatMode { tx: false, mode: "PKTUSB".into(), passband: 3000 }),
+                echo: None
+            }]
+        );
         let acts = handle_line("\\set_mode cw -1", None);
-        assert_eq!(acts, vec![Act::Change { op: Op::Mode(pb::CatMode { tx: false, mode: "CW".into(), passband: 0 }), echo: None }]);
+        assert_eq!(
+            acts,
+            vec![Act::Change { op: Op::Mode(pb::CatMode { tx: false, mode: "CW".into(), passband: 0 }), echo: None }]
+        );
         assert_eq!(handle_line("T 1", None), vec![Act::Change { op: Op::Ptt(true), echo: None }]);
         assert_eq!(handle_line("S 1 VFOB", None), vec![Act::Change { op: Op::Split(true), echo: None }]);
-        assert_eq!(handle_line("+Z -120", None), vec![Act::Change { op: Op::XitHz(-120), echo: Some("set_xit: -120".into()) }]);
+        assert_eq!(
+            handle_line("+Z -120", None),
+            vec![Act::Change { op: Op::XitHz(-120), echo: Some("set_xit: -120".into()) }]
+        );
         assert_eq!(change_reply(Some("set_xit: -120".into()), 0), "set_xit: -120\nRPRT 0\n");
         assert_eq!(change_reply(None, err::ERJCTED), "RPRT -9\n");
     }
@@ -989,7 +1044,11 @@ mod tests {
         settle().await;
         assert!(!up().await, "switched off: closed");
         let mut b = [0u8; 16];
-        assert_eq!(tokio::time::timeout(Duration::from_secs(1), prog.read(&mut b)).await.unwrap().unwrap_or(0), 0, "the program is dropped");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), prog.read(&mut b)).await.unwrap().unwrap_or(0),
+            0,
+            "the program is dropped"
+        );
         hub.update(2, "op", state(), &tx);
         settle().await;
         assert!(up().await);

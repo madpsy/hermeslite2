@@ -182,7 +182,9 @@ pub fn check_board(path: &str, board_id: u8) -> Result<(), String> {
 
 /// hl2tool's `release_image_name` for a NAME.rbf: letters, digits, `_`, `-` and `.`, ending .rbf.
 pub fn image_name_ok(name: &str) -> bool {
-    name.len() > 4 && name.ends_with(".rbf") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    name.len() > 4
+        && name.ends_with(".rbf")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
 }
 
 /// A release's SHA256SUMS entry for `image` ("<64 hex>  <name>", sha256sum or shasum; a `*` marks binary mode).
@@ -302,7 +304,13 @@ impl Link for UdpLink {
 
 /// hl2tool's `Udp::recv`: a valid reply, from `from` (if given), source port `port` (if not 0), of type `want` (if
 /// not 0); anything else skipped, until `timeout`.
-pub fn recv_match<L: Link>(link: &mut L, from: Option<Ipv4Addr>, port: u16, want: u8, timeout: Duration) -> Option<Heard> {
+pub fn recv_match<L: Link>(
+    link: &mut L,
+    from: Option<Ipv4Addr>,
+    port: u16,
+    want: u8,
+    timeout: Duration,
+) -> Option<Heard> {
     let deadline = link.now() + timeout;
     loop {
         let now = link.now();
@@ -341,7 +349,13 @@ pub enum Restart {
 /// network for several seconds), then a reply `matches` accepts must come, unicast to the old address or by
 /// broadcast (the address may change). Requiring the silence first means the old gateware can't be mistaken for
 /// the new.
-pub fn wait_for_restart<L: Link>(link: &mut L, ip: Ipv4Addr, matches: impl Fn(&Heard) -> bool, down_timeout: Duration, up_timeout: Duration) -> (Restart, Option<Heard>) {
+pub fn wait_for_restart<L: Link>(
+    link: &mut L,
+    ip: Ipv4Addr,
+    matches: impl Fn(&Heard) -> bool,
+    down_timeout: Duration,
+    up_timeout: Duration,
+) -> (Restart, Option<Heard>) {
     let start = link.now();
     let mut down_at = start;
     let mut down = false;
@@ -427,7 +441,15 @@ fn failed(m: impl Into<String>) -> FlashError {
 /// a Hermes-Lite, and `name` for its board (`force`: those two only warn); then erase, every block acknowledged
 /// (none resent: blocks carry no sequence number, so a resend after a lost acknowledgement would write a block
 /// twice), and the restart awaited.
-pub fn flash<L: Link>(link: &mut L, ip: Ipv4Addr, mac: [u8; 6], image: &[u8], name: &str, force: bool, progress: &mut dyn FnMut(Step)) -> Result<Flashed, FlashError> {
+pub fn flash<L: Link>(
+    link: &mut L,
+    ip: Ipv4Addr,
+    mac: [u8; 6],
+    image: &[u8],
+    name: &str,
+    force: bool,
+    progress: &mut dyn FnMut(Step),
+) -> Result<Flashed, FlashError> {
     progress(Step::Checking);
     check_rbf(image, name).map_err(refused)?;
     let total = blocks(image.len());
@@ -495,7 +517,9 @@ pub fn flash<L: Link>(link: &mut L, ip: Ipv4Addr, mac: [u8; 6], image: &[u8], na
     progress(Step::Restarting);
     match wait_for_restart(link, ip, |x| x.mac == mac, DOWN_TIMEOUT, UP_TIMEOUT) {
         (Restart::Ok, Some(after)) => Ok(Flashed { before: r, after, warning, secs, astray }),
-        (Restart::NeverWentDown, _) => Err(failed("The radio is still running the old gateware. Power-cycle it to start the new one.")),
+        (Restart::NeverWentDown, _) => {
+            Err(failed("The radio is still running the old gateware. Power-cycle it to start the new one."))
+        }
         _ => Err(failed(format!(
             "The radio restarted but hasn't answered within a minute. Wait a little, then scan. If the new image were bad the HL2 would start its factory gateware. {FACTORY_HINT}"
         ))),
@@ -781,7 +805,10 @@ mod tests {
         b[3..9].copy_from_slice(&MAC);
         (b[0x09], b[0x0a], b[0x13], b[0x14], b[0x15], b[0x16]) = (74, 6, 10, 0xc5, 201, 1);
         let r = parse(&b, from).unwrap();
-        assert_eq!((r.kind, r.mac, r.gateware_major, r.radio_id, r.receivers, r.board_id, r.gateware_minor, r.caps), (4, MAC, 74, 6, 10, 5, 201, 1));
+        assert_eq!(
+            (r.kind, r.mac, r.gateware_major, r.radio_id, r.receivers, r.board_id, r.gateware_minor, r.caps),
+            (4, MAC, 74, 6, 10, 5, 201, 1)
+        );
         b[2] = 5;
         assert!(parse(&b, from).is_none());
         b[2] = 2;
@@ -809,7 +836,12 @@ mod tests {
     fn a_file_name_names_its_boards() {
         let ok = |n: &str, b: u8| check_board(n, b).is_ok();
         assert!(ok("hl2b5up_ko.rbf", 5) && ok("hl2b5up_ko.rbf", 63) && !ok("hl2b5up_ko.rbf", 4));
-        assert!(ok("hl2b3to4_main.rbf", 3) && ok("hl2b3to4_main.rbf", 4) && !ok("hl2b3to4_main.rbf", 5) && !ok("hl2b3to4_main.rbf", 2));
+        assert!(
+            ok("hl2b3to4_main.rbf", 3)
+                && ok("hl2b3to4_main.rbf", 4)
+                && !ok("hl2b3to4_main.rbf", 5)
+                && !ok("hl2b3to4_main.rbf", 2)
+        );
         assert!(ok("hl2b5_main.rbf", 5) && !ok("hl2b5_main.rbf", 6));
         assert!(ok("dir/sub/hl2b5up_cicrx-883a338.rbf", 5) && ok("C:\\Users\\x\\hl2b5up_kotx.rbf", 5));
         assert!(ok("my-hl2b5up.rbf", 5));
@@ -820,9 +852,18 @@ mod tests {
         for n in ["hermeslite.rbf", "hl2b.rbf", "hl2b", "hl2bx5up.rbf"] {
             assert!(check_board(n, 5).unwrap_err().contains("Can't tell from the file name"), "{n}");
         }
-        assert_eq!(check_board("hl2b5up_ko.rbf", 4).unwrap_err(), "File hl2b5up_ko.rbf is for board 5 and up, but this radio reports board id 4.");
-        assert_eq!(check_board("hl2b3to4_main.rbf", 5).unwrap_err(), "File hl2b3to4_main.rbf is for board 3-4, but this radio reports board id 5.");
-        assert_eq!(check_board("hl2b5_main.rbf", 6).unwrap_err(), "File hl2b5_main.rbf is for board 5, but this radio reports board id 6.");
+        assert_eq!(
+            check_board("hl2b5up_ko.rbf", 4).unwrap_err(),
+            "File hl2b5up_ko.rbf is for board 5 and up, but this radio reports board id 4."
+        );
+        assert_eq!(
+            check_board("hl2b3to4_main.rbf", 5).unwrap_err(),
+            "File hl2b3to4_main.rbf is for board 3-4, but this radio reports board id 5."
+        );
+        assert_eq!(
+            check_board("hl2b5_main.rbf", 6).unwrap_err(),
+            "File hl2b5_main.rbf is for board 5, but this radio reports board id 6."
+        );
         // A huge number stops at 1000 or more, as hl2tool's loop does.
         assert!(!ok("hl2b99999up.rbf", 5));
     }
@@ -830,7 +871,13 @@ mod tests {
     #[test]
     fn image_names_and_sums() {
         assert!(image_name_ok("hl2b5up_kotx.rbf") && image_name_ok("a-b.c.rbf"));
-        assert!(!image_name_ok(".rbf") && !image_name_ok("x.bin") && !image_name_ok("../x.rbf") && !image_name_ok("a b.rbf") && !image_name_ok("a/b.rbf"));
+        assert!(
+            !image_name_ok(".rbf")
+                && !image_name_ok("x.bin")
+                && !image_name_ok("../x.rbf")
+                && !image_name_ok("a b.rbf")
+                && !image_name_ok("a/b.rbf")
+        );
         let h1 = "a".repeat(64);
         let h2 = "b".repeat(64);
         let h3 = "c".repeat(64);
@@ -958,7 +1005,10 @@ mod tests {
         let mut sim = Sim::new();
         sim.drop_acks = (2..60).collect();
         let e = run(&mut sim, &image(256 * 60), "hl2b5up_ko.rbf", false).0.unwrap_err();
-        assert!(e.touched && e.message.contains("Programming stopped at block 35/60 (no acknowledgement for 33 blocks)"), "{e:?}");
+        assert!(
+            e.touched && e.message.contains("Programming stopped at block 35/60 (no acknowledgement for 33 blocks)"),
+            "{e:?}"
+        );
         assert_eq!(sim.programs().len(), 35);
     }
 

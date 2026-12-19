@@ -38,12 +38,22 @@ pub fn parse_addr(s: &str, default_port: u16) -> Result<(String, u16), String> {
     }
     let a = a.trim_end_matches('/');
     if a.is_empty() || a.contains(['/', '@', ' ', '?', '#']) {
-        return Err(format!("\"{}\" isn't an address (a host name or IP address, and :port if not {default_port})", s.trim()));
+        return Err(format!(
+            "\"{}\" isn't an address (a host name or IP address, and :port if not {default_port})",
+            s.trim()
+        ));
     }
     let port = |p: &str| p.parse::<u16>().ok().filter(|&p| p > 0).ok_or_else(|| format!("\"{p}\" isn't a port"));
     if let Some(rest) = a.strip_prefix('[') {
         let (host, after) = rest.split_once(']').ok_or_else(|| format!("\"{a}\": no closing ]"))?;
-        return Ok((host.to_string(), if after.is_empty() { default_port } else { port(after.strip_prefix(':').ok_or_else(|| format!("\"{a}\": : and the port after ]"))?)? }));
+        return Ok((
+            host.to_string(),
+            if after.is_empty() {
+                default_port
+            } else {
+                port(after.strip_prefix(':').ok_or_else(|| format!("\"{a}\": : and the port after ]"))?)?
+            },
+        ));
     }
     match a.matches(':').count() {
         0 => Ok((a.to_string(), default_port)),
@@ -65,13 +75,21 @@ fn host_header(host: &str, port: u16) -> String {
 }
 
 fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
-    (host, port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.next().ok_or_else(|| format!("{host}: no address"))
+    (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("{host}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("{host}: no address"))
 }
 
 fn connect(addr: SocketAddr, what: &str) -> Result<TcpStream, String> {
     let s = TcpStream::connect_timeout(&addr, CONNECT).map_err(|e| match e.kind() {
-        ErrorKind::ConnectionRefused => format!("{what}: connection refused (another program connected to it, or not its port?)"),
-        ErrorKind::TimedOut | ErrorKind::WouldBlock => format!("{what}: no answer from the address (is it on, on this network?)"),
+        ErrorKind::ConnectionRefused => {
+            format!("{what}: connection refused (another program connected to it, or not its port?)")
+        }
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+            format!("{what}: no answer from the address (is it on, on this network?)")
+        }
         _ => format!("{what}: {e}"),
     })?;
     let _ = s.set_nodelay(true);
@@ -183,7 +201,9 @@ impl Read for NetPort {
         self.s.set_read_timeout(Some(self.timeout.max(Duration::from_millis(1))))?;
         match self.s.read(out) {
             // (closed by the amplifier: an error, so the link opens it again)
-            Ok(0) if !out.is_empty() => Err(std::io::Error::new(ErrorKind::UnexpectedEof, "the amplifier closed the connection")),
+            Ok(0) if !out.is_empty() => {
+                Err(std::io::Error::new(ErrorKind::UnexpectedEof, "the amplifier closed the connection"))
+            }
             r => r,
         }
     }
@@ -270,7 +290,12 @@ impl Drop for HttpPort {
 
 /// A response with its body's length.
 pub fn response(code: u16, body: &[u8]) -> Vec<u8> {
-    let mut r = format!("HTTP/1.1 {code} {}\r\nContent-Length: {}\r\n\r\n", if code == NO_RESPONSE { "No response" } else { "-" }, body.len()).into_bytes();
+    let mut r = format!(
+        "HTTP/1.1 {code} {}\r\nContent-Length: {}\r\n\r\n",
+        if code == NO_RESPONSE { "No response" } else { "-" },
+        body.len()
+    )
+    .into_bytes();
     r.extend_from_slice(body);
     r
 }
@@ -318,7 +343,9 @@ fn request(addr: SocketAddr, host: &str, req: &[u8]) -> Result<(u16, Vec<u8>), S
             Ok(0) => break,
             Ok(n) => got.extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Err(format!("{host}: no answer for {} s", IDLE.as_secs())),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(format!("{host}: no answer for {} s", IDLE.as_secs()));
+            }
             Err(e) => return Err(format!("{host}: {e}")),
         }
         if got.len() > MAX_BODY + 8192 {
@@ -328,7 +355,10 @@ fn request(addr: SocketAddr, host: &str, req: &[u8]) -> Result<(u16, Vec<u8>), S
         if let Some(end) = find(&got, b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&got[..end]);
             let chunked = header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
-            if !chunked && let Some(len) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) && got.len() >= end + 4 + len {
+            if !chunked
+                && let Some(len) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok())
+                && got.len() >= end + 4 + len
+            {
                 got.truncate(end + 4 + len);
                 break;
             }
@@ -343,7 +373,11 @@ pub fn parse_response(got: &[u8]) -> Result<(u16, Vec<u8>), String> {
     let head = String::from_utf8_lossy(&got[..end]);
     let mut first = head.split("\r\n").next().unwrap_or("").split(' ');
     let proto = first.next().unwrap_or("");
-    let code = first.next().and_then(|c| c.parse::<u16>().ok()).filter(|_| proto.starts_with("HTTP/")).ok_or("not an HTTP response")?;
+    let code = first
+        .next()
+        .and_then(|c| c.parse::<u16>().ok())
+        .filter(|_| proto.starts_with("HTTP/"))
+        .ok_or("not an HTTP response")?;
     let rest = &got[end + 4..];
     let body = if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         dechunk(rest)?
@@ -363,7 +397,8 @@ fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {
     loop {
         let e = find(b, b"\r\n").ok_or("a chunk without its size")?;
         let size_s = String::from_utf8_lossy(&b[..e]);
-        let size = usize::from_str_radix(size_s.split(';').next().unwrap_or("").trim(), 16).map_err(|_| "a chunk's size isn't a number")?;
+        let size = usize::from_str_radix(size_s.split(';').next().unwrap_or("").trim(), 16)
+            .map_err(|_| "a chunk's size isn't a number")?;
         b = &b[e + 2..];
         if size == 0 {
             return Ok(out);
@@ -461,9 +496,20 @@ mod tests {
 
     #[test]
     fn responses_are_read_by_length_chunked_or_to_the_end() {
-        assert_eq!(parse_response(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}"), Ok((200, b"{\"a\":1}".to_vec())));
-        assert_eq!(parse_response(b"HTTP/1.1 409 Conflict\r\ncontent-length: 2\r\n\r\nabXX"), Ok((409, b"ab".to_vec())));
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n"), Ok((200, b"abcde".to_vec())));
+        assert_eq!(
+            parse_response(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}"),
+            Ok((200, b"{\"a\":1}".to_vec()))
+        );
+        assert_eq!(
+            parse_response(b"HTTP/1.1 409 Conflict\r\ncontent-length: 2\r\n\r\nabXX"),
+            Ok((409, b"ab".to_vec()))
+        );
+        assert_eq!(
+            parse_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n"
+            ),
+            Ok((200, b"abcde".to_vec()))
+        );
         assert!(parse_response(b"SSH-2.0-OpenSSH\r\n\r\n").is_err());
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nab").is_err());
         let (head, body, n) = message(b"PUT /x HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcGET").unwrap();
@@ -513,7 +559,8 @@ mod tests {
 
     #[test]
     fn http_requests_go_one_per_connection_and_come_back_with_their_length() {
-        let (addr, sent) = server(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"operate_mode\":\"STANDBY\"}");
+        let (addr, sent) =
+            server(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"operate_mode\":\"STANDBY\"}");
         let mut p = http(&addr.to_string(), 8080).unwrap();
         // two requests, written in pieces
         p.write_all(b"GET /operate-mode HTTP/1.1\r\n\r\nPUT /operate-mode HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 26\r\n").unwrap();
@@ -522,9 +569,16 @@ mod tests {
         assert_eq!(read_all(&mut *p, one.len() * 2), [one.clone(), one].concat());
         // (the connect check at open is a connection without a request: the server skips it)
         let a = sent.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(a.starts_with("GET /operate-mode HTTP/1.1\r\nHost: 127.0.0.1:") && a.contains("Connection: close\r\n"), "{a}");
+        assert!(
+            a.starts_with("GET /operate-mode HTTP/1.1\r\nHost: 127.0.0.1:") && a.contains("Connection: close\r\n"),
+            "{a}"
+        );
         let b = sent.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(b.starts_with("PUT /operate-mode HTTP/1.1\r\nHost: ") && b.ends_with("\r\n\r\n{\"operate_mode\":\"OPERATE\"}"), "{b}");
+        assert!(
+            b.starts_with("PUT /operate-mode HTTP/1.1\r\nHost: ")
+                && b.ends_with("\r\n\r\n{\"operate_mode\":\"OPERATE\"}"),
+            "{b}"
+        );
     }
 
     #[test]
@@ -553,7 +607,10 @@ mod tests {
         let n = c.read(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"^RV;");
         let mut empty = [0u8; 16];
-        assert!(matches!(p.read(&mut empty).unwrap_err().kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut), "nothing yet: as a serial port's timeout");
+        assert!(
+            matches!(p.read(&mut empty).unwrap_err().kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            "nothing yet: as a serial port's timeout"
+        );
         c.write_all(b"^RV03.02;").unwrap();
         assert_eq!(read_all(&mut *p, 9), b"^RV03.02;");
         drop(c);

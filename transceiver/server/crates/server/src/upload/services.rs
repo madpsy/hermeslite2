@@ -65,7 +65,12 @@ fn read(who: &str, r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> 
     let mut r = r.map_err(|e| net(who, e))?;
     let status = r.status().as_u16();
     // (as text however it's encoded: a byte that isn't UTF-8 is no reason not to read the rest)
-    let body = r.body_mut().with_config().limit(2 << 20).read_to_vec().map_err(|_| format!("{who}'s answer couldn't be read"))?;
+    let body = r
+        .body_mut()
+        .with_config()
+        .limit(2 << 20)
+        .read_to_vec()
+        .map_err(|_| format!("{who}'s answer couldn't be read"))?;
     Ok(Answer { status, body: String::from_utf8_lossy(&body).into_owned() })
 }
 
@@ -83,20 +88,37 @@ fn get(who: &str, url: &str, query: &[(&str, &str)]) -> Result<Answer, String> {
 
 /// A form POST with a file (multipart/form-data): of that type, given `secs` to go and be answered.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn post_file(who: &str, url: &str, form: &[(&str, &str)], file_field: &str, file_name: &str, mime: &str, file: &[u8], secs: u64) -> Result<Answer, String> {
+pub(super) fn post_file(
+    who: &str,
+    url: &str,
+    form: &[(&str, &str)],
+    file_field: &str,
+    file_name: &str,
+    mime: &str,
+    file: &[u8],
+    secs: u64,
+) -> Result<Answer, String> {
     let mut rnd = [0u8; 12];
     let _ = getrandom::fill(&mut rnd);
     let boundary = format!("----hl2trx{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let mut body = Vec::new();
     for (k, v) in form {
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes(),
+        );
     }
     body.extend_from_slice(
         format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{file_name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),
     );
     body.extend_from_slice(file);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    read(who, agent(secs).post(url).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]))
+    read(
+        who,
+        agent(secs)
+            .post(url)
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .send(&body[..]),
+    )
 }
 
 /// A QSO's fields as they go to a service: not the operator's own notes (NOTES: private), nor this program's or
@@ -147,7 +169,12 @@ pub fn strip_tags(html: &str) -> String {
         } else {
             (">", None)
         };
-        if lower.starts_with("<br") || lower.starts_with("<p") || lower.starts_with("</p") || lower.starts_with("<li") || lower.starts_with("<div") {
+        if lower.starts_with("<br")
+            || lower.starts_with("<p")
+            || lower.starts_with("</p")
+            || lower.starts_with("<li")
+            || lower.starts_with("<div")
+        {
             out.push('\n');
         }
         let Some(j) = tag.find(end) else { break };
@@ -211,9 +238,18 @@ fn qrz_text<'a>(m: &'a Map<String, Value>, k: &str) -> &'a str {
 /// The account refused (the key wrong, or not one for a logbook): stop.
 fn qrz_auth(a: &Answer, m: &Map<String, Value>) -> Option<String> {
     let reason = qrz_text(m, "REASON").to_ascii_lowercase();
-    if a.status == 401 || a.status == 403 || qrz_text(m, "RESULT") == "AUTH" || qrz_text(m, "STATUS") == "AUTH" || reason.contains("invalid api key") || reason.contains("api key") && reason.contains("invalid") {
+    if a.status == 401
+        || a.status == 403
+        || qrz_text(m, "RESULT") == "AUTH"
+        || qrz_text(m, "STATUS") == "AUTH"
+        || reason.contains("invalid api key")
+        || reason.contains("api key") && reason.contains("invalid")
+    {
         let r = qrz_text(m, "REASON");
-        return Some(format!("QRZ.com refused the API key{}: stopped until it's put right", if r.is_empty() { String::new() } else { format!(" ({r})") }));
+        return Some(format!(
+            "QRZ.com refused the API key{}: stopped until it's put right",
+            if r.is_empty() { String::new() } else { format!(" ({r})") }
+        ));
     }
     None
 }
@@ -240,8 +276,13 @@ pub fn qrz_insert_answer(a: &Answer) -> Outcome {
         }
         _ if lower.contains("duplicate") => Outcome::Sent(Map::new()),
         // (every QSO would be refused the same: the logbook is another call's)
-        _ if lower.contains("wrong station_callsign") => Outcome::Hold(format!("QRZ.com: {reason} (this API key's logbook is another callsign's): stopped")),
-        "FAIL" | "PARTIAL" => Outcome::Reject(format!("QRZ.com refused it: {}", if reason.is_empty() { "no reason given" } else { reason })),
+        _ if lower.contains("wrong station_callsign") => {
+            Outcome::Hold(format!("QRZ.com: {reason} (this API key's logbook is another callsign's): stopped"))
+        }
+        "FAIL" | "PARTIAL" => Outcome::Reject(format!(
+            "QRZ.com refused it: {}",
+            if reason.is_empty() { "no reason given" } else { reason }
+        )),
         _ => Outcome::Retry(format!("QRZ.com's answer wasn't its API's (HTTP {}): {}", a.status, brief(&a.body))),
     }
 }
@@ -259,7 +300,10 @@ pub fn qrz_delete_answer(a: &Answer) -> Outcome {
     match qrz_text(&m, "RESULT") {
         "OK" => Outcome::Sent(Map::new()),
         _ if reason.to_ascii_lowercase().contains("not found") => Outcome::Sent(Map::new()),
-        "FAIL" | "PARTIAL" => Outcome::Reject(format!("QRZ.com didn't delete it: {}", if reason.is_empty() { "no reason given" } else { reason })),
+        "FAIL" | "PARTIAL" => Outcome::Reject(format!(
+            "QRZ.com didn't delete it: {}",
+            if reason.is_empty() { "no reason given" } else { reason }
+        )),
         _ => Outcome::Retry(format!("QRZ.com's answer wasn't its API's (HTTP {}): {}", a.status, brief(&a.body))),
     }
 }
@@ -272,7 +316,11 @@ pub fn qrz_status_answer(a: &Answer, station_call: &str) -> Result<String, Strin
     }
     if qrz_text(&m, "RESULT") != "OK" {
         let r = qrz_text(&m, "REASON");
-        return Err(if r.is_empty() { format!("QRZ.com's answer wasn't its API's (HTTP {}): {}", a.status, brief(&a.body)) } else { format!("QRZ.com: {r}") });
+        return Err(if r.is_empty() {
+            format!("QRZ.com's answer wasn't its API's (HTTP {}): {}", a.status, brief(&a.body))
+        } else {
+            format!("QRZ.com: {r}")
+        });
     }
     let mut info = m.clone();
     if let Some(d) = m.get("DATA").and_then(Value::as_str) {
@@ -294,7 +342,9 @@ pub fn qrz_status_answer(a: &Answer, station_call: &str) -> Result<String, Strin
         msg.push_str(&format!(", {count} QSOs in it"));
     }
     if !call.is_empty() && !station_call.is_empty() && !call.eq_ignore_ascii_case(station_call) {
-        msg.push_str(&format!(". Note: this logbook's station call is {station_call}: QRZ.com refuses QSOs of another call"));
+        msg.push_str(&format!(
+            ". Note: this logbook's station call is {station_call}: QRZ.com refuses QSOs of another call"
+        ));
     }
     Ok(msg)
 }
@@ -335,7 +385,9 @@ pub fn qrz_send(s: &Service, job: &Job, f: &Fields) -> Outcome {
 pub fn qrz_delete(s: &Service, job: &Job) -> Outcome {
     let logid = job.data.pointer("/sent/logid").and_then(Value::as_str).unwrap_or("");
     if logid.is_empty() {
-        return Outcome::Reject("QRZ.com gave no log ID when it took this QSO (it had it already): delete it on QRZ.com".into());
+        return Outcome::Reject(
+            "QRZ.com gave no log ID when it took this QSO (it had it already): delete it on QRZ.com".into(),
+        );
     }
     match post_form("QRZ.com", QRZ_URL, &[("KEY", &s.text("api_key")), ("ACTION", "DELETE"), ("LOGIDS", logid)]) {
         Ok(a) => qrz_delete_answer(&a),
@@ -401,7 +453,11 @@ pub fn clublog_file_answer(a: &Answer) -> Outcome {
     if lower.contains("too many uploads already queued") || a.status >= 500 {
         return Outcome::Retry(format!("Club Log is busy (HTTP {}): {}", a.status, brief(&a.body)));
     }
-    if a.status == 200 || lower.contains("accepted") || lower.contains("no qsos to upload") || lower.contains("checksum duplicate") {
+    if a.status == 200
+        || lower.contains("accepted")
+        || lower.contains("no qsos to upload")
+        || lower.contains("checksum duplicate")
+    {
         return Outcome::Sent(Map::new());
     }
     Outcome::Reject(format!("Club Log refused the file (HTTP {}): {}", a.status, brief(&a.body)))
@@ -457,10 +513,26 @@ fn clublog_delete_one(s: &Service, call: &str, dx: &str, date: &str, time: &str,
         Err(m) => return Outcome::Hold(m),
     };
     let Some(bandid) = clublog_band_id(band) else {
-        return Outcome::Reject(format!("Club Log can't be told to delete a {band} QSO from here: delete it on clublog.org"));
+        return Outcome::Reject(format!(
+            "Club Log can't be told to delete a {band} QSO from here: delete it on clublog.org"
+        ));
     };
-    let Some(dt) = clublog_datetime(date, time) else { return Outcome::Reject("its date or time isn't readable to tell Club Log".into()) };
-    match post_form("Club Log", &format!("{CLUBLOG}/delete.php"), &[("email", &e), ("password", &p), ("callsign", call), ("dxcall", dx), ("datetime", &dt), ("bandid", &bandid), ("api", &k)]) {
+    let Some(dt) = clublog_datetime(date, time) else {
+        return Outcome::Reject("its date or time isn't readable to tell Club Log".into());
+    };
+    match post_form(
+        "Club Log",
+        &format!("{CLUBLOG}/delete.php"),
+        &[
+            ("email", &e),
+            ("password", &p),
+            ("callsign", call),
+            ("dxcall", dx),
+            ("datetime", &dt),
+            ("bandid", &bandid),
+            ("api", &k),
+        ],
+    ) {
         Ok(a) => {
             if let Some(m) = clublog_refused(&a) {
                 Outcome::Hold(m)
@@ -483,7 +555,10 @@ pub fn clublog_send(s: &Service, job: &Job, f: &Fields) -> Outcome {
     };
     let call = clublog_call(s, f);
     if call.is_empty() {
-        return Outcome::Reject("no callsign to send it to Club Log under: give the logbook a station call, or Club Log's settings one".into());
+        return Outcome::Reject(
+            "no callsign to send it to Club Log under: give the logbook a station call, or Club Log's settings one"
+                .into(),
+        );
     }
     // (sent before as another call, time or band: Club Log's old one deleted first, as it was sent)
     if let Some(was) = job.sent.as_object() {
@@ -499,7 +574,11 @@ pub fn clublog_send(s: &Service, job: &Job, f: &Fields) -> Outcome {
     }
     let sent = upload_fields(f);
     let rec = adif::write_record(&sent);
-    match post_form("Club Log", &format!("{CLUBLOG}/realtime.php"), &[("email", &e), ("password", &p), ("callsign", &call), ("adif", &rec), ("api", &k)]) {
+    match post_form(
+        "Club Log",
+        &format!("{CLUBLOG}/realtime.php"),
+        &[("email", &e), ("password", &p), ("callsign", &call), ("adif", &rec), ("api", &k)],
+    ) {
         Ok(a) => with_sent_as(clublog_answer(&a), &sent, &call),
         Err(m) => Outcome::Retry(m),
     }
@@ -527,7 +606,16 @@ pub fn clublog_send_file(s: &Service, call: &str, records: &[Fields]) -> Outcome
     };
     let recs: Vec<Fields> = records.iter().map(upload_fields).collect();
     let file = adif::write_adi(&recs, station::now_ms(), env!("CARGO_PKG_VERSION"));
-    match post_file("Club Log", &format!("{CLUBLOG}/putlogs.php"), &[("email", &e), ("password", &p), ("callsign", call), ("api", &k)], "file", "hl2trx.adi", "text/plain", file.as_bytes(), 120) {
+    match post_file(
+        "Club Log",
+        &format!("{CLUBLOG}/putlogs.php"),
+        &[("email", &e), ("password", &p), ("callsign", call), ("api", &k)],
+        "file",
+        "hl2trx.adi",
+        "text/plain",
+        file.as_bytes(),
+        120,
+    ) {
         Ok(a) => clublog_file_answer(&a),
         Err(m) => Outcome::Retry(m),
     }
@@ -535,12 +623,26 @@ pub fn clublog_send_file(s: &Service, call: &str, records: &[Fields]) -> Outcome
 
 pub fn clublog_delete(s: &Service, job: &Job) -> Outcome {
     let d = &job.data;
-    let g = |p: &str, alt: &str| d.pointer(p).and_then(Value::as_str).filter(|v| !v.is_empty()).or_else(|| d.get(alt).and_then(Value::as_str)).unwrap_or("").to_string();
+    let g = |p: &str, alt: &str| {
+        d.pointer(p)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .or_else(|| d.get(alt).and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string()
+    };
     let call = {
         let c = g("/sent/station_call", "station_call");
         if c.is_empty() { s.callsign() } else { c }
     };
-    clublog_delete_one(s, &call, &g("/sent/call", "call"), &g("/sent/qso_date", "qso_date"), &g("/sent/time_on", "time_on"), &g("/sent/band", "band"))
+    clublog_delete_one(
+        s,
+        &call,
+        &g("/sent/call", "call"),
+        &g("/sent/qso_date", "qso_date"),
+        &g("/sent/time_on", "time_on"),
+        &g("/sent/band", "band"),
+    )
 }
 
 pub fn clublog_test(s: &Service, station_call: &str) -> Result<String, String> {
@@ -556,7 +658,15 @@ pub fn clublog_test(s: &Service, station_call: &str) -> Result<String, String> {
     let a = get(
         "Club Log",
         &format!("{CLUBLOG}/getmatches.php"),
-        &[("api", &k), ("email", &e), ("password", &p), ("callsign", &call), ("startyear", &d[..4]), ("startmonth", &d[4..6]), ("startday", &d[6..8])],
+        &[
+            ("api", &k),
+            ("email", &e),
+            ("password", &p),
+            ("callsign", &call),
+            ("startyear", &d[..4]),
+            ("startmonth", &d[4..6]),
+            ("startday", &d[6..8]),
+        ],
     )?;
     clublog_test_answer(&a, &call)
 }
@@ -622,7 +732,16 @@ pub fn eqsl_send(s: &Service, f: &Fields) -> Outcome {
         adif_header_field("EQSL_PSWD", &pass),
         adif::write_record(&rec)
     );
-    match post_file("eQSL", &format!("{EQSL}/ImportADIF.cfm"), &[], "Filename", "hl2trx.adi", "text/plain", file.as_bytes(), 120) {
+    match post_file(
+        "eQSL",
+        &format!("{EQSL}/ImportADIF.cfm"),
+        &[],
+        "Filename",
+        "hl2trx.adi",
+        "text/plain",
+        file.as_bytes(),
+        120,
+    ) {
         Ok(a) => eqsl_answer(&a),
         Err(m) => Outcome::Retry(m),
     }
@@ -670,7 +789,11 @@ pub fn lotw_test(s: &Service, certs: &[station::lotw::LotwCert]) -> Result<Strin
     if !user.is_empty() && !pass.is_empty() {
         let (d, _) = adif::date_time(station::now_ms());
         let since = format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..8]);
-        let a = get("LoTW", LOTW_REPORT, &[("login", &user), ("password", &pass), ("qso_query", "1"), ("qso_qsl", "yes"), ("qso_qslsince", &since)])?;
+        let a = get(
+            "LoTW",
+            LOTW_REPORT,
+            &[("login", &user), ("password", &pass), ("qso_query", "1"), ("qso_qsl", "yes"), ("qso_qslsince", &since)],
+        )?;
         if !lotw_report_ok(&a.body) {
             return Err(format!("{}; but LoTW refused the website login: {}", msg.join("; "), brief(&a.body)));
         }
@@ -706,7 +829,13 @@ mod tests {
         let o = qrz_insert_answer(&a(200, "RESULT=OK&LOGID=130877825&COUNT=1"));
         assert!(matches!(&o, Outcome::Sent(e) if e.get("logid") == Some(&json!("130877825"))));
         assert_eq!(kind(&qrz_insert_answer(&a(200, "RESULT=REPLACE&LOGID=1&COUNT=1"))), "sent");
-        assert_eq!(kind(&qrz_insert_answer(&a(200, "STATUS=FAIL&RESULT=FAIL&REASON=Unable to add QSO to database: duplicate&EXTENDED="))), "sent");
+        assert_eq!(
+            kind(&qrz_insert_answer(&a(
+                200,
+                "STATUS=FAIL&RESULT=FAIL&REASON=Unable to add QSO to database: duplicate&EXTENDED="
+            ))),
+            "sent"
+        );
         assert_eq!(kind(&qrz_insert_answer(&a(200, "STATUS=AUTH"))), "hold");
         assert_eq!(kind(&qrz_insert_answer(&a(200, "RESULT=AUTH&REASON=invalid api key"))), "hold");
         assert_eq!(kind(&qrz_insert_answer(&a(200, "RESULT=FAIL&REASON=wrong station_callsign"))), "hold");
@@ -715,7 +844,8 @@ mod tests {
         assert_eq!(kind(&qrz_insert_answer(&a(200, "<html>maintenance</html>"))), "retry");
         assert_eq!(kind(&qrz_delete_answer(&a(200, "RESULT=OK&COUNT=1"))), "sent");
         assert_eq!(kind(&qrz_delete_answer(&a(200, "RESULT=FAIL&REASON=logid not found"))), "sent");
-        let m = qrz_status_answer(&a(200, "RESULT=OK&DATA=CALLSIGN%3DM9PSY%26BOOK_NAME%3DMain%26COUNT%3D42"), "GM9PSY").unwrap();
+        let m = qrz_status_answer(&a(200, "RESULT=OK&DATA=CALLSIGN%3DM9PSY%26BOOK_NAME%3DMain%26COUNT%3D42"), "GM9PSY")
+            .unwrap();
         assert!(m.contains("\"Main\"") && m.contains("M9PSY") && m.contains("42 QSOs") && m.contains("GM9PSY"), "{m}");
         assert!(qrz_status_answer(&a(200, "RESULT=AUTH"), "").is_err());
     }
@@ -744,22 +874,48 @@ mod tests {
 
     #[test]
     fn eqsl_answers() {
-        let page = |s: &str| format!("<HTML><BODY><!-- Reply form eQSL.cc ADIF Real-time Interface -->{s}</BODY></HTML>");
-        assert_eq!(kind(&eqsl_answer(&a(200, &page("Information: Received 300 bytes<BR>Result: 1 out of 1 records added<BR>")))), "sent");
-        assert_eq!(kind(&eqsl_answer(&a(200, &page("Warning: Y=2026 M=12 D=11 Bad record: Duplicate<BR>Result: 0 out of 1 records added<BR>")))), "sent");
+        let page =
+            |s: &str| format!("<HTML><BODY><!-- Reply form eQSL.cc ADIF Real-time Interface -->{s}</BODY></HTML>");
+        assert_eq!(
+            kind(&eqsl_answer(&a(
+                200,
+                &page("Information: Received 300 bytes<BR>Result: 1 out of 1 records added<BR>")
+            ))),
+            "sent"
+        );
+        assert_eq!(
+            kind(&eqsl_answer(&a(
+                200,
+                &page("Warning: Y=2026 M=12 D=11 Bad record: Duplicate<BR>Result: 0 out of 1 records added<BR>")
+            ))),
+            "sent"
+        );
         assert_eq!(kind(&eqsl_answer(&a(200, &page("Error: No match on eQSL_User/eQSL_Pswd<BR>")))), "hold");
         assert_eq!(kind(&eqsl_answer(&a(200, &page("Error: The system is down until 0300 UTC<BR>")))), "retry");
-        assert_eq!(kind(&eqsl_answer(&a(200, &page("Warning: Y=2026 M=12 D=11 Bad Callsign: X<BR>Result: 0 out of 1 records added<BR>")))), "reject");
+        assert_eq!(
+            kind(&eqsl_answer(&a(
+                200,
+                &page("Warning: Y=2026 M=12 D=11 Bad Callsign: X<BR>Result: 0 out of 1 records added<BR>")
+            ))),
+            "reject"
+        );
         assert_eq!(kind(&eqsl_answer(&a(503, ""))), "retry");
         assert_eq!(kind(&eqsl_answer(&a(200, "<html>who knows</html>"))), "retry");
     }
 
     #[test]
     fn what_goes_up_and_secrets_out_of_messages() {
-        let f: Fields = [("CALL", "G4ABC"), ("NOTES", "owes me a beer"), ("APP_HL2TRX_X", "1"), ("QRZCOM_QSO_UPLOAD_STATUS", "Y"), ("MY_OWN_THING", "x"), ("NAME", "Bob")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let f: Fields = [
+            ("CALL", "G4ABC"),
+            ("NOTES", "owes me a beer"),
+            ("APP_HL2TRX_X", "1"),
+            ("QRZCOM_QSO_UPLOAD_STATUS", "Y"),
+            ("MY_OWN_THING", "x"),
+            ("NAME", "Bob"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
         let u = upload_fields(&f);
         assert_eq!(u.keys().map(String::as_str).collect::<Vec<_>>(), ["CALL", "NAME"]);
         assert_eq!(redact("bad password hunter2 for x", &["hunter2".into(), "".into()]), "bad password *** for x");

@@ -26,11 +26,7 @@ const OPUS_C: &[&str] = &[
     "celt/entcode.c",
 ];
 /// On 64-bit ARM: Opus's NEON kernels (c/config.h says so there).
-const OPUS_C_AARCH64: &[&str] = &[
-    "celt/arm/celt_neon_intr.c",
-    "celt/arm/pitch_neon_intr.c",
-    "dnn/arm/nnet_neon.c",
-];
+const OPUS_C_AARCH64: &[&str] = &["celt/arm/celt_neon_intr.c", "celt/arm/pitch_neon_intr.c", "dnn/arm/nnet_neon.c"];
 const RADE_C: &[&str] = &[
     "rade_speech.c",
     "rade_tx.c",

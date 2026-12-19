@@ -163,7 +163,8 @@ impl Clock {
             && now[0x2e] & 0xf0 == 0x10
             && now[0x22] == 0;
         // CL2 as found: its divider gives its frequency (from this input's VCO).
-        let found_in = if now[0x10] == 0x40 && now[0x13] == 0x03 && now[0x17] == 0x12 { RefIn::TenMhz } else { RefIn::Hl2 };
+        let found_in =
+            if now[0x10] == 0x40 && now[0x13] == 0x03 && now[0x17] == 0x12 { RefIn::TenMhz } else { RefIn::Hl2 };
         let vco = if crystal { RefIn::Crystal.vco() } else { found_in.vco() };
         let out_found = decode_out(&now, vco);
         if crystal {
@@ -176,7 +177,10 @@ impl Clock {
             base[0x63] = 0;
             if let Some(p) = state {
                 let text: String = REGS.iter().map(|&r| format!("{r:02x} {:02x}\n", base[r as usize])).collect();
-                let _ = std::fs::write(p, format!("# the Versa clock chip's registers on the crystal (reg value, hex)\n{text}"));
+                let _ = std::fs::write(
+                    p,
+                    format!("# the Versa clock chip's registers on the crystal (reg value, hex)\n{text}"),
+                );
             }
             return Ok(Clock {
                 base,
@@ -250,7 +254,9 @@ impl Clock {
             }
             let got = i2c_read(ctl, r)?;
             if got != v {
-                return Err(io::Error::other(format!("clock: {what}: register 0x{r:02x} reads 0x{got:02x}, wrote 0x{v:02x}")));
+                return Err(io::Error::other(format!(
+                    "clock: {what}: register 0x{r:02x} reads 0x{got:02x}, wrote 0x{v:02x}"
+                )));
             }
         }
         Ok(())

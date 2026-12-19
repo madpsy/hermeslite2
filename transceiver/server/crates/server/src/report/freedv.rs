@@ -58,7 +58,10 @@ const SYNC_EVERY: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
     /// The transport is open: a ping comes every `ping_interval` ms, and is late after `ping_timeout` more.
-    Open { ping_interval: u64, ping_timeout: u64 },
+    Open {
+        ping_interval: u64,
+        ping_timeout: u64,
+    },
     Close,
     Ping,
     /// The Socket.IO namespace accepted the connection.
@@ -77,7 +80,10 @@ pub fn parse(s: &str) -> Frame {
     match c.next() {
         Some('0') => {
             let v: Value = serde_json::from_str(c.as_str()).unwrap_or_default();
-            Frame::Open { ping_interval: v["pingInterval"].as_u64().unwrap_or(25_000), ping_timeout: v["pingTimeout"].as_u64().unwrap_or(20_000) }
+            Frame::Open {
+                ping_interval: v["pingInterval"].as_u64().unwrap_or(25_000),
+                ping_timeout: v["pingTimeout"].as_u64().unwrap_or(20_000),
+            }
         }
         Some('1') => Frame::Close,
         Some('2') => Frame::Ping,
@@ -90,9 +96,10 @@ pub fn parse(s: &str) -> Frame {
                     Frame::Refused(v["message"].as_str().unwrap_or("refused").to_string())
                 }
                 Some('2') => match serde_json::from_str::<Value>(&rest[1..]) {
-                    Ok(Value::Array(a)) if a.first().is_some_and(Value::is_string) => {
-                        Frame::Event(a[0].as_str().unwrap_or_default().to_string(), a.get(1).cloned().unwrap_or(Value::Null))
-                    }
+                    Ok(Value::Array(a)) if a.first().is_some_and(Value::is_string) => Frame::Event(
+                        a[0].as_str().unwrap_or_default().to_string(),
+                        a.get(1).cloned().unwrap_or(Value::Null),
+                    ),
                     _ => Frame::Other,
                 },
                 _ => Frame::Other,
@@ -210,7 +217,10 @@ pub fn apply(list: &mut BTreeMap<String, Station>, name: &str, a: &Value) -> boo
             }
             match name {
                 "freq_change" => {
-                    st.freq_hz = a.get("freq").and_then(|f| f.as_u64().or_else(|| f.as_f64().map(|x| x.max(0.0) as u64))).unwrap_or(0);
+                    st.freq_hz = a
+                        .get("freq")
+                        .and_then(|f| f.as_u64().or_else(|| f.as_f64().map(|x| x.max(0.0) as u64)))
+                        .unwrap_or(0);
                     // (from FreeDV 3: only where it's there, as FreeDV takes it; anything but the two, not known)
                     if let Some(sb) = a.get("sideband") {
                         st.sideband = sideband(sb.as_str().unwrap_or_default()).to_string();
@@ -268,7 +278,16 @@ pub struct Proto {
 
 impl Proto {
     pub fn new(ident: Ident, want: Report) -> Proto {
-        Proto { ident, want, told: None, hidden_told: false, full: false, stations: BTreeMap::new(), dirty: true, ping_deadline: Duration::from_secs(60) }
+        Proto {
+            ident,
+            want,
+            told: None,
+            hidden_told: false,
+            full: false,
+            stations: BTreeMap::new(),
+            dirty: true,
+            ping_deadline: Duration::from_secs(60),
+        }
     }
 
     pub fn reporting(&self) -> bool {
@@ -343,7 +362,12 @@ impl Proto {
 
     /// A station heard (callsign "" while in sync with none read) by the page's decoder of `mode`.
     pub fn heard(&self, callsign: &str, snr: f32, mode: &str) -> Option<String> {
-        (self.full && self.reporting()).then(|| emit("rx_report", Some(json!({ "callsign": callsign, "mode": self::mode(mode), "snr": snr.round() as i32 }))))
+        (self.full && self.reporting()).then(|| {
+            emit(
+                "rx_report",
+                Some(json!({ "callsign": callsign, "mode": self::mode(mode), "snr": snr.round() as i32 })),
+            )
+        })
     }
 }
 
@@ -369,7 +393,13 @@ enum Cmd {
 
 /// The connection's thread: connects (again after a failure, waiting longer each time up to a minute), passes
 /// frames through `Proto`, publishes the list.
-fn run(url: String, mut ident: Ident, mut want: Report, cmds: std::sync::mpsc::Receiver<Cmd>, out: tokio::sync::watch::Sender<Arc<Snapshot>>) {
+fn run(
+    url: String,
+    mut ident: Ident,
+    mut want: Report,
+    cmds: std::sync::mpsc::Receiver<Cmd>,
+    out: tokio::sync::watch::Sender<Arc<Snapshot>>,
+) {
     use tungstenite::Message;
     use tungstenite::stream::MaybeTlsStream;
     let mut wait = Duration::from_secs(5);
@@ -377,7 +407,10 @@ fn run(url: String, mut ident: Ident, mut want: Report, cmds: std::sync::mpsc::R
         let mut req = match tungstenite::client::IntoClientRequest::into_client_request(url.as_str()) {
             Ok(r) => r,
             Err(e) => {
-                out.send_replace(Arc::new(Snapshot { error: format!("FreeDV Reporter's address isn't usable ({e})"), ..Default::default() }));
+                out.send_replace(Arc::new(Snapshot {
+                    error: format!("FreeDV Reporter's address isn't usable ({e})"),
+                    ..Default::default()
+                }));
                 return;
             }
         };
@@ -388,7 +421,10 @@ fn run(url: String, mut ident: Ident, mut want: Report, cmds: std::sync::mpsc::R
         let mut ws = match conn {
             Ok((ws, _)) => ws,
             Err(e) => {
-                out.send_replace(Arc::new(Snapshot { error: format!("can't reach FreeDV Reporter ({e})"), ..Default::default() }));
+                out.send_replace(Arc::new(Snapshot {
+                    error: format!("can't reach FreeDV Reporter ({e})"),
+                    ..Default::default()
+                }));
                 if wait_for(&cmds, &mut ident, &mut want, wait) {
                     return;
                 }
@@ -451,7 +487,8 @@ fn run(url: String, mut ident: Ident, mut want: Report, cmds: std::sync::mpsc::R
                 }
                 Ok(Message::Close(_)) => break "the service closed the connection".into(),
                 Ok(_) => {}
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
                 Err(e) => break format!("FreeDV Reporter's connection failed ({e})"),
             }
             if last_ping.elapsed() > p.ping_deadline {
@@ -461,7 +498,12 @@ fn run(url: String, mut ident: Ident, mut want: Report, cmds: std::sync::mpsc::R
                 was_full = true;
                 p.dirty = false;
                 published = Instant::now();
-                out.send_replace(Arc::new(Snapshot { connected: true, reporting: p.reporting(), error: String::new(), stations: p.stations.values().cloned().collect() }));
+                out.send_replace(Arc::new(Snapshot {
+                    connected: true,
+                    reporting: p.reporting(),
+                    error: String::new(),
+                    stations: p.stations.values().cloned().collect(),
+                }));
             }
         };
         if why.is_empty() {
@@ -562,7 +604,12 @@ pub struct Page {
 impl Hub {
     /// A page of `session` joins (its connection made if it has none): `ident` the station as the session has it
     /// now. The list, as it changes.
-    pub fn join(self: &Arc<Hub>, session: &str, ident: Ident, full: bool) -> (Page, tokio::sync::watch::Receiver<Arc<Snapshot>>) {
+    pub fn join(
+        self: &Arc<Hub>,
+        session: &str,
+        ident: Ident,
+        full: bool,
+    ) -> (Page, tokio::sync::watch::Receiver<Arc<Snapshot>>) {
         let id = self.next_page.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut conns = self.conns.lock();
         let c = conns.entry(session.to_string()).or_insert_with(|| {
@@ -571,8 +618,18 @@ impl Hub {
             // (as the station only for a signed-in page, from the first frame)
             let first = Ident { station: ident.station.clone().filter(|_| full), ..ident.clone() };
             let (i, url) = (first.clone(), URL.to_string());
-            std::thread::Builder::new().name("freedv-reporter".into()).spawn(move || run(url, i, Report::default(), rx, otx)).expect("thread");
-            Conn { cmds: tx, out: orx, pages: HashMap::new(), ident: first, heard: HeardLimit::default(), empty_since: None }
+            std::thread::Builder::new()
+                .name("freedv-reporter".into())
+                .spawn(move || run(url, i, Report::default(), rx, otx))
+                .expect("thread");
+            Conn {
+                cmds: tx,
+                out: orx,
+                pages: HashMap::new(),
+                ident: first,
+                heard: HeardLimit::default(),
+                empty_since: None,
+            }
         });
         c.pages.insert(id, PageWant { full, ..Default::default() });
         c.empty_since = None;
@@ -669,7 +726,11 @@ pub fn valid_call(c: &str) -> bool {
     let parts: Vec<&str> = c.split('/').collect();
     parts.len() <= 3
         && parts.iter().all(|p| !p.is_empty() && p.chars().all(|ch| ch.is_ascii_alphanumeric()))
-        && parts.iter().any(|p| (3..=10).contains(&p.len()) && p.chars().any(|ch| ch.is_ascii_digit()) && p.chars().any(|ch| ch.is_ascii_alphabetic()))
+        && parts.iter().any(|p| {
+            (3..=10).contains(&p.len())
+                && p.chars().any(|ch| ch.is_ascii_digit())
+                && p.chars().any(|ch| ch.is_ascii_alphabetic())
+        })
 }
 
 #[cfg(test)]
@@ -677,17 +738,29 @@ mod tests {
     use super::*;
 
     fn ident(report: bool) -> Ident {
-        Ident { station: report.then(|| ("N0CALL".into(), "JJ00aa".into())), version: "hl2trx 1.0".into(), rx_only: true }
+        Ident {
+            station: report.then(|| ("N0CALL".into(), "JJ00aa".into())),
+            version: "hl2trx 1.0".into(),
+            rx_only: true,
+        }
     }
 
     /// The frames, as the service sends them (its open, a ping, Socket.IO's connect, an event, a refusal).
     #[test]
     fn frames_parse() {
-        assert_eq!(parse(r#"0{"sid":"x","upgrades":["websocket"],"pingTimeout":5000,"pingInterval":5000,"maxPayload":1000000}"#), Frame::Open { ping_interval: 5000, ping_timeout: 5000 });
+        assert_eq!(
+            parse(
+                r#"0{"sid":"x","upgrades":["websocket"],"pingTimeout":5000,"pingInterval":5000,"maxPayload":1000000}"#
+            ),
+            Frame::Open { ping_interval: 5000, ping_timeout: 5000 }
+        );
         assert_eq!(parse("2"), Frame::Ping);
         assert_eq!(parse("1"), Frame::Close);
         assert_eq!(parse(r#"40{"sid":"abc"}"#), Frame::Connected);
-        assert_eq!(parse(r#"42["freq_change",{"sid":"a","freq":7177000}]"#), Frame::Event("freq_change".into(), json!({"sid": "a", "freq": 7177000})));
+        assert_eq!(
+            parse(r#"42["freq_change",{"sid":"a","freq":7177000}]"#),
+            Frame::Event("freq_change".into(), json!({"sid": "a", "freq": 7177000}))
+        );
         assert_eq!(parse(r#"42["connection_successful"]"#), Frame::Event("connection_successful".into(), Value::Null));
         assert_eq!(parse(r#"44{"message":"bad auth"}"#), Frame::Refused("bad auth".into()));
         assert_eq!(parse("6"), Frame::Other);
@@ -700,7 +773,10 @@ mod tests {
     #[test]
     fn auth_as_freedv_sends_it() {
         let v: Value = serde_json::from_str(&connect_frame(&ident(true))[2..]).unwrap();
-        assert_eq!(v, json!({"role": "report", "callsign": "N0CALL", "grid_square": "JJ00aa", "version": "hl2trx 1.0", "rx_only": true, "os": os(), "protocol_version": 2}));
+        assert_eq!(
+            v,
+            json!({"role": "report", "callsign": "N0CALL", "grid_square": "JJ00aa", "version": "hl2trx 1.0", "rx_only": true, "os": os(), "protocol_version": 2})
+        );
         assert!(connect_frame(&ident(true)).starts_with("40{"));
         let v: Value = serde_json::from_str(&connect_frame(&ident(false))[2..]).unwrap();
         assert_eq!(v, json!({"role": "view", "protocol_version": 2}));
@@ -712,10 +788,22 @@ mod tests {
     fn the_list_follows_the_events() {
         let mut l = BTreeMap::new();
         let evs = [
-            ("new_connection", json!({"sid": "a", "last_update": "t0", "callsign": "DL6YJB", "grid_square": "JO31QP", "version": "FreeDV 2.4.1", "rx_only": false, "connect_time": "t0"})),
-            ("freq_change", json!({"sid": "a", "last_update": "t1", "callsign": "DL6YJB", "grid_square": "JO31QP", "freq": 7177000})),
-            ("tx_report", json!({"sid": "a", "last_update": "t2", "callsign": "DL6YJB", "grid_square": "JO31QP", "last_tx": "t2", "mode": "RADEV1", "transmitting": true})),
-            ("rx_report", json!({"sid": "a", "last_update": "t3", "receiver_callsign": "DL6YJB", "receiver_grid_square": "JO31QP", "callsign": "F5NPK", "snr": 4, "mode": "RADEV1"})),
+            (
+                "new_connection",
+                json!({"sid": "a", "last_update": "t0", "callsign": "DL6YJB", "grid_square": "JO31QP", "version": "FreeDV 2.4.1", "rx_only": false, "connect_time": "t0"}),
+            ),
+            (
+                "freq_change",
+                json!({"sid": "a", "last_update": "t1", "callsign": "DL6YJB", "grid_square": "JO31QP", "freq": 7177000}),
+            ),
+            (
+                "tx_report",
+                json!({"sid": "a", "last_update": "t2", "callsign": "DL6YJB", "grid_square": "JO31QP", "last_tx": "t2", "mode": "RADEV1", "transmitting": true}),
+            ),
+            (
+                "rx_report",
+                json!({"sid": "a", "last_update": "t3", "receiver_callsign": "DL6YJB", "receiver_grid_square": "JO31QP", "callsign": "F5NPK", "snr": 4, "mode": "RADEV1"}),
+            ),
             ("message_update", json!({"sid": "a", "last_update": "t4", "message": "CQ"})),
             // (for a station not on the list: nothing)
             ("freq_change", json!({"sid": "zz", "freq": 1})),
@@ -768,8 +856,21 @@ mod tests {
     /// reports once connected, then only what changes; hidden: hide_self once; shown again: show_self and all three.
     #[test]
     fn reports_as_freedv_does() {
-        let mut p = Proto::new(ident(true), Report { shown: true, freq_hz: 7_177_000, transmitting: false, message: String::new(), mode: "", sideband: "LSB" });
-        assert_eq!(p.on_text(r#"0{"pingInterval":5000,"pingTimeout":5000}"#).unwrap(), vec![connect_frame(&ident(true))]);
+        let mut p = Proto::new(
+            ident(true),
+            Report {
+                shown: true,
+                freq_hz: 7_177_000,
+                transmitting: false,
+                message: String::new(),
+                mode: "",
+                sideband: "LSB",
+            },
+        );
+        assert_eq!(
+            p.on_text(r#"0{"pingInterval":5000,"pingTimeout":5000}"#).unwrap(),
+            vec![connect_frame(&ident(true))]
+        );
         assert_eq!(p.ping_deadline, Duration::from_secs(10));
         assert_eq!(p.on_text("2").unwrap(), vec!["3".to_string()]);
         assert!(p.on_text("40").unwrap().is_empty());
@@ -778,30 +879,76 @@ mod tests {
         assert!(p.heard("F5NPK", 4.4, "").is_none());
         assert_eq!(
             p.on_text(r#"42["connection_successful"]"#).unwrap(),
-            vec![r#"42["freq_change",{"freq":7177000,"sideband":"LSB"}]"#, r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#, r#"42["message_update",{"message":""}]"#]
+            vec![
+                r#"42["freq_change",{"freq":7177000,"sideband":"LSB"}]"#,
+                r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#,
+                r#"42["message_update",{"message":""}]"#
+            ]
         );
-        assert_eq!(p.heard("F5NPK", 4.4, "").unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#);
+        assert_eq!(
+            p.heard("F5NPK", 4.4, "").unwrap(),
+            r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#
+        );
         assert_eq!(p.heard("", -1.6, "").unwrap(), r#"42["rx_report",{"callsign":"","mode":"RADEV1","snr":-2}]"#);
         // only what changed
         assert!(p.set(Report { shown: true, freq_hz: 7_177_000, sideband: "LSB", ..Default::default() }).is_empty());
-        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "LSB", ..Default::default() }), vec![r#"42["freq_change",{"freq":7177020,"sideband":"LSB"}]"#]);
+        assert_eq!(
+            p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "LSB", ..Default::default() }),
+            vec![r#"42["freq_change",{"freq":7177020,"sideband":"LSB"}]"#]
+        );
         // (the sideband alone changed: freq_change, the frequency with it)
-        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "USB", ..Default::default() }), vec![r#"42["freq_change",{"freq":7177020,"sideband":"USB"}]"#]);
-        assert_eq!(p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "USB", transmitting: true, ..Default::default() }), vec![r#"42["tx_report",{"mode":"RADEV1","transmitting":true}]"#]);
+        assert_eq!(
+            p.set(Report { shown: true, freq_hz: 7_177_020, sideband: "USB", ..Default::default() }),
+            vec![r#"42["freq_change",{"freq":7177020,"sideband":"USB"}]"#]
+        );
+        assert_eq!(
+            p.set(Report {
+                shown: true,
+                freq_hz: 7_177_020,
+                sideband: "USB",
+                transmitting: true,
+                ..Default::default()
+            }),
+            vec![r#"42["tx_report",{"mode":"RADEV1","transmitting":true}]"#]
+        );
         // hidden; hidden again (nothing); shown again
         assert_eq!(p.set(Report { shown: false, ..Default::default() }), vec![r#"42["hide_self"]"#]);
         assert!(p.set(Report { shown: false, freq_hz: 1, ..Default::default() }).is_empty());
         assert_eq!(
-            p.set(Report { shown: true, freq_hz: 14_236_000, message: "hl2trx".into(), sideband: "USB", ..Default::default() }),
-            vec![r#"42["show_self"]"#, r#"42["freq_change",{"freq":14236000,"sideband":"USB"}]"#, r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#, r#"42["message_update",{"message":"hl2trx"}]"#]
+            p.set(Report {
+                shown: true,
+                freq_hz: 14_236_000,
+                message: "hl2trx".into(),
+                sideband: "USB",
+                ..Default::default()
+            }),
+            vec![
+                r#"42["show_self"]"#,
+                r#"42["freq_change",{"freq":14236000,"sideband":"USB"}]"#,
+                r#"42["tx_report",{"mode":"RADEV1","transmitting":false}]"#,
+                r#"42["message_update",{"message":"hl2trx"}]"#
+            ]
         );
         // V2: a change of mode alone is a tx_report; what a V2 decoder heard is RADEV2's; nothing but the two names
-        let v2 = |transmitting| Report { shown: true, freq_hz: 14_236_000, message: "hl2trx".into(), transmitting, mode: "RADEV2", sideband: "USB" };
+        let v2 = |transmitting| Report {
+            shown: true,
+            freq_hz: 14_236_000,
+            message: "hl2trx".into(),
+            transmitting,
+            mode: "RADEV2",
+            sideband: "USB",
+        };
         assert_eq!(p.set(v2(false)), vec![r#"42["tx_report",{"mode":"RADEV2","transmitting":false}]"#]);
         assert!(p.set(v2(false)).is_empty());
         assert_eq!(p.set(v2(true)), vec![r#"42["tx_report",{"mode":"RADEV2","transmitting":true}]"#]);
-        assert_eq!(p.heard("F5NPK", 4.4, "radev2").unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV2","snr":4}]"#);
-        assert_eq!(p.heard("F5NPK", 4.4, "RADEV9").unwrap(), r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#);
+        assert_eq!(
+            p.heard("F5NPK", 4.4, "radev2").unwrap(),
+            r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV2","snr":4}]"#
+        );
+        assert_eq!(
+            p.heard("F5NPK", 4.4, "RADEV9").unwrap(),
+            r#"42["rx_report",{"callsign":"F5NPK","mode":"RADEV1","snr":4}]"#
+        );
         assert_eq!((mode(" RADEV2 "), mode(""), mode("FREEDV")), (MODE_V2, MODE, MODE));
         assert_eq!((sideband("usb"), sideband(" LSB"), sideband(""), sideband("DIGU")), ("USB", "LSB", "", ""));
         // the list, and the end
@@ -830,10 +977,31 @@ mod tests {
         let t = Instant::now();
         let mut pages = HashMap::new();
         assert!(!combine(&pages).shown);
-        pages.insert(1, PageWant { full: true, report: Report { shown: true, freq_hz: 7_177_000, ..Default::default() }, at: Some(t) });
-        pages.insert(2, PageWant { full: false, report: Report { shown: false, freq_hz: 3_643_000, ..Default::default() }, at: Some(t + Duration::from_secs(5)) });
+        pages.insert(
+            1,
+            PageWant {
+                full: true,
+                report: Report { shown: true, freq_hz: 7_177_000, ..Default::default() },
+                at: Some(t),
+            },
+        );
+        pages.insert(
+            2,
+            PageWant {
+                full: false,
+                report: Report { shown: false, freq_hz: 3_643_000, ..Default::default() },
+                at: Some(t + Duration::from_secs(5)),
+            },
+        );
         assert_eq!(combine(&pages).freq_hz, 7_177_000);
-        pages.insert(3, PageWant { full: false, report: Report { shown: true, freq_hz: 14_236_000, ..Default::default() }, at: Some(t + Duration::from_secs(2)) });
+        pages.insert(
+            3,
+            PageWant {
+                full: false,
+                report: Report { shown: true, freq_hz: 14_236_000, ..Default::default() },
+                at: Some(t + Duration::from_secs(2)),
+            },
+        );
         assert_eq!(combine(&pages).freq_hz, 14_236_000);
     }
 
@@ -870,7 +1038,13 @@ mod tests {
         t.join().unwrap();
         let rade = snap.stations.iter().filter(|s| s.mode.starts_with("RADE")).count();
         let on = snap.stations.iter().filter(|s| s.freq_hz > 0).count();
-        eprintln!("connected {} reporting {} error '{}': {} stations, {rade} in RADE, {on} with a frequency", snap.connected, snap.reporting, snap.error, snap.stations.len());
+        eprintln!(
+            "connected {} reporting {} error '{}': {} stations, {rade} in RADE, {on} with a frequency",
+            snap.connected,
+            snap.reporting,
+            snap.error,
+            snap.stations.len()
+        );
         assert!(snap.connected && !snap.reporting && snap.stations.len() > 5);
     }
 

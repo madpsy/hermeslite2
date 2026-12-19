@@ -65,7 +65,8 @@ impl Ctcss {
     pub fn new(fs: f32, tone: f32) -> Ctcss {
         let n = (fs * 0.4) as usize;
         // (Butterworth's two section Qs for 4th order; the notch about 25 Hz wide at 254 Hz)
-        let hp = [Biquad::highpass(fs, 300.0, 0.5412), Biquad::highpass(fs, 300.0, 1.3066), Biquad::notch(fs, tone, 10.0)];
+        let hp =
+            [Biquad::highpass(fs, 300.0, 0.5412), Biquad::highpass(fs, 300.0, 1.3066), Biquad::notch(fs, tone, 10.0)];
         Ctcss {
             fs,
             tone,
@@ -160,7 +161,8 @@ mod tests {
         (0..n)
             .map(|i| {
                 let t = i as f32 / fs;
-                let speech: f32 = parts.iter().map(|&(f, a)| a * (TAU * f * t + 3.0 * (TAU * 2.0 * t).sin()).sin()).sum();
+                let speech: f32 =
+                    parts.iter().map(|&(f, a)| a * (TAU * f * t + 3.0 * (TAU * 2.0 * t).sin()).sin()).sum();
                 speech + tone.map_or(0.0, |f| 0.1 * (TAU * f * t).sin()) + 0.02 * (rnd() - 0.5)
             })
             .collect()

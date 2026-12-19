@@ -113,10 +113,7 @@ fn inverse(x: &[Cpx; FREQ], out: &mut [f32; WINDOW]) {
     let mut a = [Cpx::default(); WINDOW];
     a[..FREQ].copy_from_slice(x);
     for i in FREQ..WINDOW {
-        a[i] = Cpx {
-            r: a[WINDOW - i].r,
-            i: -a[WINDOW - i].i,
-        };
+        a[i] = Cpx { r: a[WINDOW - i].r, i: -a[WINDOW - i].i };
     }
     let mut y = [Cpx::default(); WINDOW];
     fft::fft(&a, &mut y);
@@ -193,10 +190,7 @@ impl Denoise {
     /// (benchmarks) without SIMD in the 8-bit sums.
     #[doc(hidden)]
     pub fn plain() -> Denoise {
-        Denoise {
-            kernel: Kernel::Plain,
-            ..Denoise::new()
-        }
+        Denoise { kernel: Kernel::Plain, ..Denoise::new() }
     }
 
     /// Which code sums the 8-bit layers here.
@@ -248,15 +242,8 @@ impl Denoise {
         pitch::downsample(&self.pitch_buf, &mut lp, BUF);
         let mut index = pitch::search(&lp[MAX_PERIOD >> 1..], &lp, PF, MAX_PERIOD - 3 * MIN_PERIOD);
         index = MAX_PERIOD - index;
-        let gain = pitch::remove_doubling(
-            &lp,
-            MAX_PERIOD,
-            MIN_PERIOD,
-            PF,
-            &mut index,
-            self.last_period,
-            self.last_gain,
-        );
+        let gain =
+            pitch::remove_doubling(&lp, MAX_PERIOD, MIN_PERIOD, PF, &mut index, self.last_period, self.last_gain);
         self.last_period = index;
         self.last_gain = gain;
         let mut pw = [0.0f32; WINDOW];
@@ -276,19 +263,11 @@ impl Denoise {
         for i in 0..BANDS {
             // (as the original: the comparisons with follow − 1.5 in double)
             let v = (1e-2 + ex[i] as f64).log10() as f32;
-            let inner = if follow as f64 - 1.5 > v as f64 {
-                follow as f64 - 1.5
-            } else {
-                v as f64
-            };
+            let inner = if follow as f64 - 1.5 > v as f64 { follow as f64 - 1.5 } else { v as f64 };
             let lm = (log_max - 7.0) as f64;
             ly[i] = (if lm > inner { lm } else { inner }) as f32;
             log_max = if log_max > ly[i] { log_max } else { ly[i] };
-            follow = (if follow as f64 - 1.5 > ly[i] as f64 {
-                follow as f64 - 1.5
-            } else {
-                ly[i] as f64
-            }) as f32;
+            follow = (if follow as f64 - 1.5 > ly[i] as f64 { follow as f64 - 1.5 } else { ly[i] as f64 }) as f32;
             e += ex[i];
         }
         if (e as f64) < 0.04 {
@@ -382,11 +361,7 @@ impl Denoise {
         self.delayed_ex = ex;
         self.delayed_ep = ep;
         self.delayed_exp = exp;
-        FrameInfo {
-            vad,
-            silent,
-            reduction_db,
-        }
+        FrameInfo { vad, silent, reduction_db }
     }
 }
 

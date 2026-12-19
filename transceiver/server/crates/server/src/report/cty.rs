@@ -137,7 +137,8 @@ mod tests {
 
     #[test]
     fn calls_found_as_the_skimmer_finds_them() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/public/cty/cty.dat")).unwrap();
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/public/cty/cty.dat")).unwrap();
         let c = CtyDat::parse(&text);
         assert!(c.entities() > 300);
         let name = |call: &str| c.lookup(call);
@@ -151,7 +152,9 @@ mod tests {
         assert!(name("QQ1QQQ").is_none());
         assert!(name("").is_none());
         // Overrides are no part of a prefix; an exact call is found whole.
-        let small = CtyDat::parse("Fake:5:8:NA:40.00:75.00:5.0:K:\n    K(4)[8],=W1AW<41/72>{SA}~5~,N~unclosed;\nOther:1:1:EU:0:0:0:G:\n    G;");
+        let small = CtyDat::parse(
+            "Fake:5:8:NA:40.00:75.00:5.0:K:\n    K(4)[8],=W1AW<41/72>{SA}~5~,N~unclosed;\nOther:1:1:EU:0:0:0:G:\n    G;",
+        );
         assert_eq!(small.entities(), 2);
         assert_eq!(small.lookup("K1ABC"), Some(0));
         assert_eq!(small.lookup("W1AW"), Some(0));

@@ -28,7 +28,17 @@ pub struct TxOpts {
 
 impl Default for TxOpts {
     fn default() -> Self {
-        TxOpts { fs: 11025.0, clock_ppm: 0.0, freq_offset: 0.0, snr_db: -1000.0, lead_ms: 500.0, tail_ms: 500.0, seed: 12345, amp: 0.5, mirror_hz: 0.0 }
+        TxOpts {
+            fs: 11025.0,
+            clock_ppm: 0.0,
+            freq_offset: 0.0,
+            snr_db: -1000.0,
+            lead_ms: 500.0,
+            tail_ms: 500.0,
+            seed: 12345,
+            amp: 0.5,
+            mirror_hz: 0.0,
+        }
     }
 }
 
@@ -185,7 +195,16 @@ pub fn encode(m: &Mode, src: &Image, o: &TxOpts) -> Vec<f32> {
 /// click at the join).
 pub fn encode_with_phase(m: &Mode, src: &Image, o: &TxOpts) -> (Vec<f32>, f64) {
     let img = src.resize(m.width, m.height);
-    let mut t = Txs { fs: o.fs, k: 1.0 + o.clock_ppm * 1e-6, foff: o.freq_offset, amp: o.amp, mirror: o.mirror_hz, ph: 0.0, t: 0.0, buf: Vec::new() };
+    let mut t = Txs {
+        fs: o.fs,
+        k: 1.0 + o.clock_ppm * 1e-6,
+        foff: o.freq_offset,
+        amp: o.amp,
+        mirror: o.mirror_hz,
+        ph: 0.0,
+        t: 0.0,
+        buf: Vec::new(),
+    };
     t.tone(0.0, o.lead_ms);
     if m.is_narrow() {
         t.narrow_vis_header(m.vis & 0xFF);

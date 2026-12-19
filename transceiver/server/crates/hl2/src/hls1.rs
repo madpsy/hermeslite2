@@ -3,8 +3,18 @@
 pub const LEN: usize = 48;
 
 pub const FAULT_NAMES: [&str; 12] = [
-    "underrun", "overflow", "gap", "late", "watchdog", "TX inhibit input", "over-temperature", "reflected power",
-    "not settled", "key-down limit", "abort", "clock",
+    "underrun",
+    "overflow",
+    "gap",
+    "late",
+    "watchdog",
+    "TX inhibit input",
+    "over-temperature",
+    "reflected power",
+    "not settled",
+    "key-down limit",
+    "abort",
+    "clock",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

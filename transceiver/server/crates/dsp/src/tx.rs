@@ -188,7 +188,10 @@ impl Biquad {
 /// odd order.
 pub fn butterworth(f: f32, order: u32, high: bool) -> Vec<Biquad> {
     let order = order.clamp(1, 8) as usize;
-    let mut v: Vec<Biquad> = butterworth_q(order).into_iter().map(|q| if high { Biquad::highpass(f, q) } else { Biquad::lowpass(f, q) }).collect();
+    let mut v: Vec<Biquad> = butterworth_q(order)
+        .into_iter()
+        .map(|q| if high { Biquad::highpass(f, q) } else { Biquad::lowpass(f, q) })
+        .collect();
     if order % 2 == 1 {
         v.push(if high { Biquad::highpass1(f) } else { Biquad::lowpass1(f) });
     }
@@ -230,7 +233,8 @@ fn i0(x: f64) -> f64 {
 /// A complex band-pass from lo to hi Hz (signed; lo < hi), Kaiser windowed, `taps` odd, gain `gain` in the band.
 pub fn bandpass_taps(lo: f32, hi: f32, taps: usize, beta: f64, gain: f32) -> Vec<Complex32> {
     let mid = (taps - 1) as f64 / 2.0;
-    let (wl, wh) = (2.0 * std::f64::consts::PI * lo as f64 / RATE as f64, 2.0 * std::f64::consts::PI * hi as f64 / RATE as f64);
+    let (wl, wh) =
+        (2.0 * std::f64::consts::PI * lo as f64 / RATE as f64, 2.0 * std::f64::consts::PI * hi as f64 / RATE as f64);
     (0..taps)
         .map(|k| {
             let t = k as f64 - mid;
@@ -240,7 +244,8 @@ pub fn bandpass_taps(lo: f32, hi: f32, taps: usize, beta: f64, gain: f32) -> Vec
                 num_complex::Complex64::new((wh - wl) / (2.0 * std::f64::consts::PI), 0.0)
             } else {
                 // (e^{j wh t} − e^{j wl t}) / (j 2π t)
-                let d = num_complex::Complex64::from_polar(1.0, wh * t) - num_complex::Complex64::from_polar(1.0, wl * t);
+                let d =
+                    num_complex::Complex64::from_polar(1.0, wh * t) - num_complex::Complex64::from_polar(1.0, wl * t);
                 d / num_complex::Complex64::new(0.0, 2.0 * std::f64::consts::PI * t)
             };
             let v = v * w * gain as f64;
@@ -468,8 +473,21 @@ impl TxParams {
             eq: BROADCAST_EQ.to_vec(),
             voice_eq: Vec::new(),
             // (18 dB: the EQ takes the voice's loudest part, 200–500 Hz, down 5–6 dB, which a quiet mic needs back)
-            leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 1_000.0, freeze_dbfs: -50.0 },
-            compressor: Compressor { on: true, threshold_dbfs: -12.0, ratio: 2.0, knee_db: 6.0, attack_ms: 10.0, release_ms: 250.0 },
+            leveller: Leveller {
+                on: true,
+                target_dbfs: -6.0,
+                max_gain_db: 18.0,
+                decay_ms: 1_000.0,
+                freeze_dbfs: -50.0,
+            },
+            compressor: Compressor {
+                on: true,
+                threshold_dbfs: -12.0,
+                ratio: 2.0,
+                knee_db: 6.0,
+                attack_ms: 10.0,
+                release_ms: 250.0,
+            },
             clip_db: Some(2.0),
             cessb: true,
             alc_release_ms: 100.0,
@@ -513,7 +531,14 @@ impl TxParams {
                 EqBand::high_shelf(5_000.0, 0.0, 0.7),
             ],
             leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 500.0, freeze_dbfs: -50.0 },
-            compressor: Compressor { on: true, threshold_dbfs: -22.0, ratio: 4.0, knee_db: 6.0, attack_ms: 3.0, release_ms: 120.0 },
+            compressor: Compressor {
+                on: true,
+                threshold_dbfs: -22.0,
+                ratio: 4.0,
+                knee_db: 6.0,
+                attack_ms: 3.0,
+                release_ms: 120.0,
+            },
             clip_db: Some(8.0),
             ..TxParams::full(mode)
         }
@@ -542,11 +567,26 @@ impl TxParams {
             prefilter_lp_hz: 4_400.0,
             prefilter_hp_order: 4,
             prefilter_lp_order: 4,
-            eq: [&BROADCAST_EQ[..], &[EqBand::low_shelf(100.0, 5.0, 0.7), EqBand::high_shelf(3_500.0, 3.0, 0.7)]].concat(),
+            eq: [&BROADCAST_EQ[..], &[EqBand::low_shelf(100.0, 5.0, 0.7), EqBand::high_shelf(3_500.0, 3.0, 0.7)]]
+                .concat(),
             deesser: crate::enhance::DeEsserParams { on: true, threshold_dbfs: -32.0, range_db: -8.0, hz: 3_000.0 },
-            enhancer: crate::enhance::EnhancerParams { bass_on: true, bass_hz: 120.0, bass_db: 3.0, exciter_on: true, exciter_hz: 1_800.0, exciter_pct: 25.0 },
+            enhancer: crate::enhance::EnhancerParams {
+                bass_on: true,
+                bass_hz: 120.0,
+                bass_db: 3.0,
+                exciter_on: true,
+                exciter_hz: 1_800.0,
+                exciter_pct: 25.0,
+            },
             leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 300.0, freeze_dbfs: -50.0 },
-            compressor: Compressor { on: true, threshold_dbfs: -26.0, ratio: 4.0, knee_db: 8.0, attack_ms: 5.0, release_ms: 180.0 },
+            compressor: Compressor {
+                on: true,
+                threshold_dbfs: -26.0,
+                ratio: 4.0,
+                knee_db: 8.0,
+                attack_ms: 5.0,
+                release_ms: 180.0,
+            },
             // Density for its average power (measured on speech: 3.6 dB over no post gain, louder than DX): a few dB
             // of CESSB clipping on the envelope's peaks, and the finished audio driven 6 dB into a quicker ALC.
             clip_db: Some(4.0),
@@ -568,7 +608,14 @@ impl TxParams {
             prefilter_lp_order: 4,
             eq: BROADCAST_EQ.to_vec(),
             leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 700.0, freeze_dbfs: -50.0 },
-            compressor: Compressor { on: true, threshold_dbfs: -18.0, ratio: 3.0, knee_db: 6.0, attack_ms: 8.0, release_ms: 200.0 },
+            compressor: Compressor {
+                on: true,
+                threshold_dbfs: -18.0,
+                ratio: 3.0,
+                knee_db: 6.0,
+                attack_ms: 8.0,
+                release_ms: 200.0,
+            },
             clip_db: Some(3.0),
             ..TxParams::full(mode)
         }
@@ -605,9 +652,21 @@ impl TxParams {
                 EqBand::high_shelf(4_000.0, 0.0, 0.7),
             ],
             deesser: crate::enhance::DeEsserParams { on: true, threshold_dbfs: -30.0, range_db: -6.0, hz: 2_000.0 },
-            enhancer: crate::enhance::EnhancerParams { exciter_on: true, exciter_hz: 1_200.0, exciter_pct: 30.0, ..Default::default() },
+            enhancer: crate::enhance::EnhancerParams {
+                exciter_on: true,
+                exciter_hz: 1_200.0,
+                exciter_pct: 30.0,
+                ..Default::default()
+            },
             leveller: Leveller { on: true, target_dbfs: -6.0, max_gain_db: 14.0, decay_ms: 400.0, freeze_dbfs: -50.0 },
-            compressor: Compressor { on: true, threshold_dbfs: -26.0, ratio: 6.0, knee_db: 4.0, attack_ms: 2.0, release_ms: 100.0 },
+            compressor: Compressor {
+                on: true,
+                threshold_dbfs: -26.0,
+                ratio: 6.0,
+                knee_db: 4.0,
+                attack_ms: 2.0,
+                release_ms: 100.0,
+            },
             clip_db: Some(12.0),
             ..TxParams::full(mode)
         }
@@ -991,11 +1050,7 @@ impl TxChain {
     pub fn configure(&mut self, p: TxParams) {
         let (lo, hi) = p.clamped();
         // Band-passes: SSB from lo to hi (mirrored for LSB); AM/FM a symmetric low-pass of the audio width.
-        let (flo, fhi) = if p.mode.is_ssb() {
-            if p.mode.lower() { (-hi, -lo) } else { (lo, hi) }
-        } else {
-            (-hi, hi)
-        };
+        let (flo, fhi) = if p.mode.is_ssb() { if p.mode.lower() { (-hi, -lo) } else { (lo, hi) } } else { (-hi, hi) };
         // bp0 turns real audio into the analytic signal: gain 2 for SSB (a real tone's positive half carries half).
         let g0 = if p.mode.is_ssb() { 2.0 } else { 1.0 };
         self.bp0.set_taps(&bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, g0));
@@ -1007,13 +1062,21 @@ impl TxChain {
         self.rot.resize(p.rotator_sections.min(16) as usize, (0.0, 0.0, 0.0));
         retune_all(&mut self.pre, prefilter(&p));
         self.cfc.configure(&p.cfc);
-        self.emph.retune(if p.fm_preemphasis { Biquad::emphasis(300.0, 3_000.0, RATE, false) } else { Biquad::unity() });
+        self.emph.retune(if p.fm_preemphasis {
+            Biquad::emphasis(300.0, 3_000.0, RATE, false)
+        } else {
+            Biquad::unity()
+        });
         let q = butterworth_q(4);
         for (b, q) in self.fm_hp.iter_mut().zip(q) {
             b.retune(if p.fm_ctcss_hz > 0.0 { Biquad::highpass(300.0, q) } else { Biquad::unity() });
         }
         let eq = if p.eq_on {
-            let bands = if p.eq_graphic { crate::eq::graphic(&p.eq.iter().map(|b| b.gain_db).collect::<Vec<_>>()) } else { crate::eq::clamp_bands(&p.eq) };
+            let bands = if p.eq_graphic {
+                crate::eq::graphic(&p.eq.iter().map(|b| b.gain_db).collect::<Vec<_>>())
+            } else {
+                crate::eq::clamp_bands(&p.eq)
+            };
             bands.iter().map(|b| b.biquad(RATE)).collect()
         } else {
             vec![]
@@ -1046,7 +1109,15 @@ impl TxChain {
 
     /// Total delay, samples (filters, leveller and ALC look-ahead).
     pub fn delay(&self) -> usize {
-        crate::input_nr::InputNr::delay_for(self.inr_active()) + self.gate.delay() + self.bp0.delay() + self.bp1.delay() + self.bp2.delay() + LEV_LOOK + ALC_LOOK + 2 + if self.cfc_on() { self.cfc.delay() } else { 0 }
+        crate::input_nr::InputNr::delay_for(self.inr_active())
+            + self.gate.delay()
+            + self.bp0.delay()
+            + self.bp1.delay()
+            + self.bp2.delay()
+            + LEV_LOOK
+            + ALC_LOOK
+            + 2
+            + if self.cfc_on() { self.cfc.delay() } else { 0 }
     }
 
     /// Start of an over: clear every state and ramp in (the peak leveller's gain kept: the voice is the same; and
@@ -1108,7 +1179,13 @@ impl TxChain {
         assert_eq!(mic.len(), BLOCK);
         let p = self.p.clone();
         let p = &p;
-        let mut m = TxMeters { expander_dbfs: -120.0, deesser_dbfs: -120.0, compressor_dbfs: -120.0, blocks: 1, ..Default::default() };
+        let mut m = TxMeters {
+            expander_dbfs: -120.0,
+            deesser_dbfs: -120.0,
+            compressor_dbfs: -120.0,
+            blocks: 1,
+            ..Default::default()
+        };
         let mic_g = undb(p.mic_gain_db.clamp(-20.0, 40.0));
         let data = p.mode.is_data();
         // 0, 2: DC block, mic gain.
@@ -1118,7 +1195,10 @@ impl TxChain {
             peak = peak.max(a.abs());
         }
         // 2: "match my voice" hears the microphone as it comes, before anything shapes it.
-        if !data && self.vm_mic && let Some(vm) = self.vm.as_mut() {
+        if !data
+            && self.vm_mic
+            && let Some(vm) = self.vm.as_mut()
+        {
             vm.push(&self.audio);
             if vm.done() {
                 self.vm_result = vm.gains_db();
@@ -1171,7 +1251,8 @@ impl TxChain {
             self.audio[i] = v;
         }
         m.mic_dbfs = db(peak);
-        (m.eq_dbfs, m.deesser_db, m.bass_db, m.exciter_dbfs) = (if data { -120.0 } else { db(eq_pk) }, des, bass, db(exc));
+        (m.eq_dbfs, m.deesser_db, m.bass_db, m.exciter_dbfs) =
+            (if data { -120.0 } else { db(eq_pk) }, des, bass, db(exc));
         if !data {
             self.dynamics(&mut m);
             if self.cfc_on() {
@@ -1392,7 +1473,11 @@ impl TxChain {
                         d.exp_open = false;
                     }
                 }
-                let want = if d.exp_open { 0.0 } else { ((lvl - ex.threshold_dbfs) * (ex.ratio.max(1.0) - 1.0)).clamp(ex.range_db.min(0.0), 0.0) };
+                let want = if d.exp_open {
+                    0.0
+                } else {
+                    ((lvl - ex.threshold_dbfs) * (ex.ratio.max(1.0) - 1.0)).clamp(ex.range_db.min(0.0), 0.0)
+                };
                 let a = if want > d.exp_gain_db { ea } else { er };
                 d.exp_gain_db += a * (want - d.exp_gain_db);
                 x *= undb(d.exp_gain_db);
@@ -1451,7 +1536,11 @@ fn prefilter(p: &TxParams) -> Vec<Biquad> {
 pub fn passband_response_db(p: &TxParams, freqs: &[f32]) -> Vec<f32> {
     let (lo, hi) = p.clamped();
     let (flo, fhi) = if p.mode.is_ssb() { (lo, hi) } else { (-hi, hi) };
-    let firs = [bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, 1.0), bandpass_taps(flo, fhi, BP1_TAPS, KAISER_70, 1.0), bandpass_taps(flo, fhi, BP2_TAPS, KAISER_70, 1.0)];
+    let firs = [
+        bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, 1.0),
+        bandpass_taps(flo, fhi, BP1_TAPS, KAISER_70, 1.0),
+        bandpass_taps(flo, fhi, BP2_TAPS, KAISER_70, 1.0),
+    ];
     let pre = prefilter(p);
     freqs
         .iter()
@@ -1464,7 +1553,8 @@ pub fn passband_response_db(p: &TxParams, freqs: &[f32]) -> Vec<f32> {
                     let mut acc = num_complex::Complex64::default();
                     for (k, c) in h.iter().enumerate() {
                         let t = k as f64 - mid;
-                        acc += num_complex::Complex64::new(c.re as f64, c.im as f64) * num_complex::Complex64::from_polar(1.0, -w * t);
+                        acc += num_complex::Complex64::new(c.re as f64, c.im as f64)
+                            * num_complex::Complex64::from_polar(1.0, -w * t);
                     }
                     db(acc.norm().max(1e-9) as f32)
                 })
@@ -1552,7 +1642,10 @@ mod tests {
         // A noise-only stretch (0.7–0.95 s of each second, after the delays) against the chain without it.
         let gap = |z: &[Complex32]| {
             let d = c.delay();
-            let e: f32 = (1..3).flat_map(|s| (s * 48_000 + 33_600 + d)..(s * 48_000 + 45_600 + d)).map(|i| z[i].norm_sqr()).sum();
+            let e: f32 = (1..3)
+                .flat_map(|s| (s * 48_000 + 33_600 + d)..(s * 48_000 + 45_600 + d))
+                .map(|i| z[i].norm_sqr())
+                .sum();
             10.0 * e.max(1e-20).log10()
         };
         let (z_off, _) = run(p.clone(), &x);
@@ -1573,7 +1666,10 @@ mod tests {
     fn input_nr_switches_without_a_click() {
         let x = tone(400.0, 0.3, 48_000);
         let mut n = crate::input_nr::InputNr::new();
-        let (on, off) = (crate::input_nr::InputNrParams::default(), crate::input_nr::InputNrParams { on: false, ..Default::default() });
+        let (on, off) = (
+            crate::input_nr::InputNrParams::default(),
+            crate::input_nr::InputNrParams { on: false, ..Default::default() },
+        );
         let mut y = x.clone();
         for (k, b) in y.chunks_exact_mut(BLOCK).enumerate() {
             let p = if (10..30).contains(&k) { on } else { off };
@@ -1617,8 +1713,20 @@ mod tests {
     #[test]
     fn full_makes_standard_speech_even() {
         const LTASS: [(f32, f32); 14] = [
-            (160.0, 32.41), (200.0, 34.48), (250.0, 34.75), (315.0, 33.98), (400.0, 34.59), (500.0, 34.27), (630.0, 32.06),
-            (800.0, 28.30), (1_000.0, 25.01), (1_250.0, 23.00), (1_600.0, 20.15), (2_000.0, 17.32), (2_500.0, 13.18), (3_150.0, 11.55),
+            (160.0, 32.41),
+            (200.0, 34.48),
+            (250.0, 34.75),
+            (315.0, 33.98),
+            (400.0, 34.59),
+            (500.0, 34.27),
+            (630.0, 32.06),
+            (800.0, 28.30),
+            (1_000.0, 25.01),
+            (1_250.0, 23.00),
+            (1_600.0, 20.15),
+            (2_000.0, 17.32),
+            (2_500.0, 13.18),
+            (3_150.0, 11.55),
         ];
         let c = tchain(TxParams::full(TxMode::Usb));
         let out: Vec<(f32, f32)> = LTASS.iter().map(|&(f, l)| (f, l + c.audio_response_db(f))).collect();
@@ -1644,7 +1752,8 @@ mod tests {
     fn profiles_have_their_sound() {
         let n = BLOCK * 100;
         let fs = [100.0, 300.0, 1_000.0, 2_000.0, 3_500.0];
-        let x: Vec<f32> = (0..n).map(|i| fs.iter().map(|f| 0.06 * (2.0 * PI * f * i as f32 / RATE + f / 7.0).sin()).sum()).collect();
+        let x: Vec<f32> =
+            (0..n).map(|i| fs.iter().map(|f| 0.06 * (2.0 * PI * f * i as f32 / RATE + f / 7.0).sin()).sum()).collect();
         let tilt = |p: TxParams| {
             let (z, _) = run(p, &x);
             (power_at(&z, 100.0) - power_at(&z, 1_000.0), power_at(&z, 3_500.0) - power_at(&z, 1_000.0))
@@ -1667,7 +1776,9 @@ mod tests {
         let voice: Vec<f32> = (0..n)
             .map(|i| {
                 let t = i as f32 / RATE;
-                0.05 * (2.0 * PI * 90.0 * t).sin() + 0.2 * (2.0 * PI * 700.0 * t).sin() + if (t * 4.0) as u32 % 2 == 1 { 0.3 * (2.0 * PI * 6_500.0 * t).sin() } else { 0.0 }
+                0.05 * (2.0 * PI * 90.0 * t).sin()
+                    + 0.2 * (2.0 * PI * 700.0 * t).sin()
+                    + if (t * 4.0) as u32 % 2 == 1 { 0.3 * (2.0 * PI * 6_500.0 * t).sin() } else { 0.0 }
             })
             .collect();
         let (_, ms) = run(TxParams::essb(TxMode::Usb), &voice);
@@ -1681,8 +1792,16 @@ mod tests {
         assert!(held.exciter_dbfs > -70.0, "exciter {}", held.exciter_dbfs);
         assert!(held.compressor_db < -3.0 && held.out_dbfs > -6.0, "{held:?}");
         // The levels their thresholds are against, and the average power under the peak.
-        assert!((held.deesser_dbfs - -12.5).abs() < 1.5, "the s band (−10.5 less its filter at 6.5 kHz) {}", held.deesser_dbfs);
-        assert!(held.compressor_dbfs > -10.0 && held.compressor_dbfs < 6.0, "into the compressor {}", held.compressor_dbfs);
+        assert!(
+            (held.deesser_dbfs - -12.5).abs() < 1.5,
+            "the s band (−10.5 less its filter at 6.5 kHz) {}",
+            held.deesser_dbfs
+        );
+        assert!(
+            held.compressor_dbfs > -10.0 && held.compressor_dbfs < 6.0,
+            "into the compressor {}",
+            held.compressor_dbfs
+        );
         let avg = 10.0 * held.out_pow.log10();
         assert!(avg < held.out_dbfs - 1.0 && avg > held.out_dbfs - 15.0, "average {avg} peak {}", held.out_dbfs);
         assert_eq!((held.blocks, held.modulation), (ms.len() as u32 - 10, 0.0));
@@ -1699,7 +1818,8 @@ mod tests {
     /// The expander's level is the voice's, whichever side of the threshold it's on.
     #[test]
     fn the_leveller_reads_up_and_down_and_the_expander_its_level() {
-        let tone = |a: f32| -> Vec<f32> { (0..BLOCK * 50).map(|i| a * (2.0 * PI * 700.0 * i as f32 / RATE).sin()).collect() };
+        let tone =
+            |a: f32| -> Vec<f32> { (0..BLOCK * 50).map(|i| a * (2.0 * PI * 700.0 * i as f32 / RATE).sin()).collect() };
         let mut p = TxParams::full(TxMode::Usb);
         p.eq_on = false;
         p.leveller = Leveller { on: true, target_dbfs: -6.0, max_gain_db: 15.0, decay_ms: 500.0, freeze_dbfs: -50.0 };
@@ -1709,7 +1829,12 @@ mod tests {
         let (quiet, loud) = (last(0.01), last(0.9));
         assert!((quiet.leveller_db - 15.0).abs() < 0.5, "quiet {}", quiet.leveller_db);
         assert!(loud.leveller_db < -3.0 && loud.leveller_db > -7.0, "loud {}", loud.leveller_db);
-        assert!((quiet.expander_dbfs - -40.0).abs() < 1.5 && (loud.expander_dbfs - -0.9).abs() < 1.5, "{} {}", quiet.expander_dbfs, loud.expander_dbfs);
+        assert!(
+            (quiet.expander_dbfs - -40.0).abs() < 1.5 && (loud.expander_dbfs - -0.9).abs() < 1.5,
+            "{} {}",
+            quiet.expander_dbfs,
+            loud.expander_dbfs
+        );
         p.leveller.on = false;
         assert_eq!(run(p, &tone(0.9)).1.last().unwrap().leveller_db, 0.0);
     }
@@ -1720,7 +1845,8 @@ mod tests {
         for p in [TxParams::full(TxMode::Am), TxParams::full(TxMode::Fm)] {
             let at = |a: f32| {
                 let mut p = p.clone();
-                (p.leveller.on, p.compressor.on, p.eq_on, p.expander.on, p.clip_db, p.fm_preemphasis) = (false, false, false, false, None, false);
+                (p.leveller.on, p.compressor.on, p.eq_on, p.expander.on, p.clip_db, p.fm_preemphasis) =
+                    (false, false, false, false, None, false);
                 let x: Vec<f32> = (0..BLOCK * 50).map(|i| a * (2.0 * PI * 1_000.0 * i as f32 / RATE).sin()).collect();
                 run(p, &x).1.last().unwrap().modulation
             };
@@ -1738,10 +1864,13 @@ mod tests {
         let x: Vec<f32> = (0..n)
             .map(|i| {
                 let t = i as f32 / RATE;
-                (0.3 * (2.0 * PI * 3.0 * t).sin().abs() + 0.05) * ((2.0 * PI * 400.0 * t).sin() + 0.5 * (2.0 * PI * 1_300.0 * t).sin())
+                (0.3 * (2.0 * PI * 3.0 * t).sin().abs() + 0.05)
+                    * ((2.0 * PI * 400.0 * t).sin() + 0.5 * (2.0 * PI * 1_300.0 * t).sin())
             })
             .collect();
-        let avg = |z: &[Complex32]| db((z[z.len() / 2..].iter().map(|v| v.norm_sqr()).sum::<f32>() / (z.len() / 2) as f32).sqrt());
+        let avg = |z: &[Complex32]| {
+            db((z[z.len() / 2..].iter().map(|v| v.norm_sqr()).sum::<f32>() / (z.len() / 2) as f32).sqrt())
+        };
         let mut p = TxParams::essb(TxMode::Usb);
         p.post_gain_db = 0.0;
         let (z0, m0) = run(p.clone(), &x);
@@ -1755,7 +1884,10 @@ mod tests {
         let alc8 = m8.iter().map(|m| m.alc_db).fold(0.0, f32::min);
         assert!(alc8 < alc0 - 4.0, "ALC {alc0:.1} → {alc8:.1} dB");
         let (lo, hi) = p.clamped();
-        assert!(power_at(&z8, hi + 600.0) < power_at(&z8, 1_300.0) - 40.0 && power_at(&z8, -lo - 600.0) < power_at(&z8, 1_300.0) - 40.0);
+        assert!(
+            power_at(&z8, hi + 600.0) < power_at(&z8, 1_300.0) - 40.0
+                && power_at(&z8, -lo - 600.0) < power_at(&z8, 1_300.0) - 40.0
+        );
         // AM: untouched (the carrier mustn't be squashed).
         let mut a = p.clone();
         a.mode = TxMode::Am;
@@ -1799,11 +1931,15 @@ mod tests {
                 let peak = z.iter().map(|v| v.norm()).fold(0f32, f32::max);
                 assert!(peak <= ALC_CEILING + 1e-4, "{name} at {mic} dBFS: a sample at {peak}");
                 // (the last 4 s: the words' loudest blocks)
-                let mut blocks: Vec<f32> = z[z.len() / 2..].chunks(BLOCK).map(|b| b.iter().map(|v| v.norm()).fold(0f32, f32::max)).collect();
+                let mut blocks: Vec<f32> =
+                    z[z.len() / 2..].chunks(BLOCK).map(|b| b.iter().map(|v| v.norm()).fold(0f32, f32::max)).collect();
                 blocks.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 let top = db(*blocks.last().unwrap());
                 let p90 = db(blocks[blocks.len() * 9 / 10]);
-                assert!(top > db(ALC_CEILING) - 0.3 && p90 > db(ALC_CEILING) - 1.5, "{name} at {mic} dBFS: its peaks reach only {top:.2} dBFS ({p90:.2} for 90 %)");
+                assert!(
+                    top > db(ALC_CEILING) - 0.3 && p90 > db(ALC_CEILING) - 1.5,
+                    "{name} at {mic} dBFS: its peaks reach only {top:.2} dBFS ({p90:.2} for 90 %)"
+                );
             }
         }
         // The next over starts where the last left off (a quiet mic: the gain already up).
@@ -1833,8 +1969,18 @@ mod tests {
             assert_eq!(hp.len(), order.div_ceil(2) as usize);
             let r = |v: &[Biquad], f: f32| v.iter().map(|b| b.response_db(f)).sum::<f32>();
             for f in [50.0, 100.0, 141.0, 200.0, 400.0, 2_000.0, 4_000.0, 8_000.0] {
-                assert!((r(&hp, f) - ideal(f, 200.0, order, true)).abs() < 0.05, "order {order} HP at {f}: {:.2} vs {:.2}", r(&hp, f), ideal(f, 200.0, order, true));
-                assert!((r(&lp, f) - ideal(f, 2_000.0, order, false)).abs() < 0.05, "order {order} LP at {f}: {:.2} vs {:.2}", r(&lp, f), ideal(f, 2_000.0, order, false));
+                assert!(
+                    (r(&hp, f) - ideal(f, 200.0, order, true)).abs() < 0.05,
+                    "order {order} HP at {f}: {:.2} vs {:.2}",
+                    r(&hp, f),
+                    ideal(f, 200.0, order, true)
+                );
+                assert!(
+                    (r(&lp, f) - ideal(f, 2_000.0, order, false)).abs() < 0.05,
+                    "order {order} LP at {f}: {:.2} vs {:.2}",
+                    r(&lp, f),
+                    ideal(f, 2_000.0, order, false)
+                );
             }
             // -3 dB at the corner, about 6 dB an octave per order beyond.
             assert!((r(&hp, 200.0) + 3.01).abs() < 0.05);
@@ -1846,10 +1992,15 @@ mod tests {
     /// curve, for SSB (both sidebands) and AM, odd and even slopes.
     #[test]
     fn the_passband_curve_is_what_goes_out() {
-        let shapes = [(TxMode::Usb, 300.0, 2_700.0, 200.0, 3, 3_000.0, 6), (TxMode::Lsb, 100.0, 3_000.0, 150.0, 1, 2_500.0, 8), (TxMode::Am, 0.0, 4_000.0, 120.0, 2, 3_500.0, 5)];
+        let shapes = [
+            (TxMode::Usb, 300.0, 2_700.0, 200.0, 3, 3_000.0, 6),
+            (TxMode::Lsb, 100.0, 3_000.0, 150.0, 1, 2_500.0, 8),
+            (TxMode::Am, 0.0, 4_000.0, 120.0, 2, 3_500.0, 5),
+        ];
         for (mode, lo, hi, hp, hpo, lp, lpo) in shapes {
             let mut p = TxParams::full(mode);
-            (p.low_hz, p.high_hz, p.prefilter_hp_hz, p.prefilter_hp_order, p.prefilter_lp_hz, p.prefilter_lp_order) = (lo, hi, hp, hpo, lp, lpo);
+            (p.low_hz, p.high_hz, p.prefilter_hp_hz, p.prefilter_hp_order, p.prefilter_lp_hz, p.prefilter_lp_order) =
+                (lo, hi, hp, hpo, lp, lpo);
             p.expander.on = false;
             p.deesser.on = false;
             p.enhancer.bass_on = false;
@@ -2031,12 +2182,16 @@ mod tests {
             }
             let mean = errs.iter().map(|e| e.1).sum::<f32>() / errs.len() as f32;
             for (f, e) in &errs {
-                assert!((e - mean).abs() < 1.0, "{name}: at {f:.0} Hz the response is {:.1} dB off its EQ curve ({errs:?})", e - mean);
+                assert!(
+                    (e - mean).abs() < 1.0,
+                    "{name}: at {f:.0} Hz the response is {:.1} dB off its EQ curve ({errs:?})",
+                    e - mean
+                );
             }
         }
     }
 
-        /// A loud onset after a quiet passage meets the compressor's gain already down (its look-ahead): the clipper
+    /// A loud onset after a quiet passage meets the compressor's gain already down (its look-ahead): the clipper
     /// sees no more than its set depth (plus a dB), in every voice profile.
     #[test]
     fn onset_does_not_overshoot_into_the_clipper() {
@@ -2060,7 +2215,7 @@ mod tests {
         }
     }
 
-        /// USB: a 1 kHz tone comes out at +1 kHz; the image at −1 kHz is far down. LSB the other way.
+    /// USB: a 1 kHz tone comes out at +1 kHz; the image at −1 kHz is far down. LSB the other way.
     #[test]
     fn sideband_and_image() {
         let x = tone(1_000.0, 0.3, BLOCK * 50);
@@ -2088,7 +2243,9 @@ mod tests {
     /// No sample ever passes the ALC's ceiling, whatever goes in.
     #[test]
     fn alc_ceiling() {
-        let x: Vec<f32> = (0..BLOCK * 40).map(|i| if (i / 4_000) % 2 == 0 { 0.9 } else { 0.05 } * ((i as f32) * 0.13).sin()).collect();
+        let x: Vec<f32> = (0..BLOCK * 40)
+            .map(|i| if (i / 4_000) % 2 == 0 { 0.9 } else { 0.05 } * ((i as f32) * 0.13).sin())
+            .collect();
         for p in [TxParams::data(TxMode::DigU), TxParams::full(TxMode::Usb), TxParams::dx(TxMode::Lsb)] {
             let mut p = p;
             p.mic_gain_db = 20.0;
@@ -2182,7 +2339,9 @@ mod tests {
         let base = TxParams::full(TxMode::Usb);
         let with = |p: &TxParams, v: Vec<f32>| TxParams { voice_eq: v, ..p.clone() };
         let gains = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0];
-        let diff = |p: TxParams, f: f32| tchain(p.clone()).audio_response_db(f) - tchain(TxParams { voice_eq: vec![], ..p }).audio_response_db(f);
+        let diff = |p: TxParams, f: f32| {
+            tchain(p.clone()).audio_response_db(f) - tchain(TxParams { voice_eq: vec![], ..p }).audio_response_db(f)
+        };
         assert!((diff(with(&base, gains.clone()), 2_500.0) - 6.0).abs() < 0.2);
         assert!(diff(with(&base, gains.clone()), 1_000.0).abs() < 0.5);
         assert!((diff(with(&TxParams::essb(TxMode::Lsb), gains.clone()), 2_500.0) - 6.0).abs() < 0.2);

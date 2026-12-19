@@ -180,8 +180,7 @@ impl Decoder {
         if d.len() < KOD1_HDR + KOW2_HDR || &d[..4] != b"KOD1" {
             return Err("header");
         }
-        if u16::from_le_bytes([d[8], d[9]]) != 0 || u16::from_le_bytes([d[10], d[11]]) as usize != d.len() - KOD1_HDR
-        {
+        if u16::from_le_bytes([d[8], d[9]]) != 0 || u16::from_le_bytes([d[10], d[11]]) as usize != d.len() - KOD1_HDR {
             return Err("KOD1 length");
         }
         if &d[12..16] != b"KOW2" {

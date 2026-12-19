@@ -138,11 +138,31 @@ impl Stream {
                 };
                 // The tick of the first sample the decoded packet represents.
                 let tick = f.tick.saturating_sub(lookahead as u64 * 1600);
-                af::header_utc(&mut out, self.receiver, self.seq, af::CODEC_OPUS, flags, tick, 48_000, channels, utc(tick).unwrap_or(0));
+                af::header_utc(
+                    &mut out,
+                    self.receiver,
+                    self.seq,
+                    af::CODEC_OPUS,
+                    flags,
+                    tick,
+                    48_000,
+                    channels,
+                    utc(tick).unwrap_or(0),
+                );
                 out.extend_from_slice(&self.buf[..n]);
             }
             _ => {
-                af::header_utc(&mut out, self.receiver, self.seq, af::CODEC_PCM, flags, f.tick, f.rate, f.channels, utc(f.tick).unwrap_or(0));
+                af::header_utc(
+                    &mut out,
+                    self.receiver,
+                    self.seq,
+                    af::CODEC_PCM,
+                    flags,
+                    f.tick,
+                    f.rate,
+                    f.channels,
+                    utc(f.tick).unwrap_or(0),
+                );
                 self.pcm.clear();
                 self.pcm.extend(f.samples.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16));
                 for s in &self.pcm {

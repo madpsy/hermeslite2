@@ -95,7 +95,8 @@ async fn a_contest_program_sets_and_reads_the_focus() {
     let (s, board) = so2r(None);
     s.set_config(on());
     let (prog, ours) = tokio::io::duplex(4096);
-    let serve = tokio::spawn(s.clone().serve(ours, "127.0.0.1:5000".parse().unwrap(), s.generation.load(Ordering::SeqCst)));
+    let serve =
+        tokio::spawn(s.clone().serve(ours, "127.0.0.1:5000".parse().unwrap(), s.generation.load(Ordering::SeqCst)));
     let mut prog = prog;
     assert_eq!(say(&mut prog, "?NAME\r", 11).await, "NAMEhl2trx\r");
     assert_eq!(say(&mut prog, "TX2\r?TX\rRX1S\r?RX\r", 9).await, "TX2\rRX1S\r");

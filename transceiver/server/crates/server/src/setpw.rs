@@ -73,13 +73,19 @@ pub fn run(db: std::sync::Arc<station::db::Db>, given: &str, overridden: bool) -
     station::store_access_token(db.clone(), station::legacy_path(), Some(pw.clone()));
     let at = db.path().map(|p| p.display().to_string()).unwrap_or_default();
     if auto {
-        println!("The remote-access password is now:\n\n    {pw}\n\nKeep it somewhere safe (--show-password shows it again; --set-password sets another).");
+        println!(
+            "The remote-access password is now:\n\n    {pw}\n\nKeep it somewhere safe (--show-password shows it again; --set-password sets another)."
+        );
     } else {
         println!("The remote-access password is set.");
     }
-    println!("It's kept in {at}. Start the server again, without --set-password (as a service: sudo systemctl start hl2trx).");
+    println!(
+        "It's kept in {at}. Start the server again, without --set-password (as a service: sudo systemctl start hl2trx)."
+    );
     if overridden {
-        println!("Note: a password is also given with --token or HL2TRX_TOKEN: while it is, it's that one the server uses, not this.");
+        println!(
+            "Note: a password is also given with --token or HL2TRX_TOKEN: while it is, it's that one the server uses, not this."
+        );
     }
     0
 }
@@ -132,7 +138,11 @@ fn owner_problem(db: Option<&Path>) -> Option<String> {
     }
     .unwrap_or_else(|| owner.to_string());
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "hl2trx".into());
-    Some(format!("{} belongs to {name}: run this as {name}, so that the files it makes stay theirs:\n\n    sudo -u {name} {exe} --db {} --set-password", db.display(), db.display()))
+    Some(format!(
+        "{} belongs to {name}: run this as {name}, so that the files it makes stay theirs:\n\n    sudo -u {name} {exe} --db {} --set-password",
+        db.display(),
+        db.display()
+    ))
 }
 
 #[cfg(not(unix))]

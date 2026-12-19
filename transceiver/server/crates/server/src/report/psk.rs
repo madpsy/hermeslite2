@@ -77,7 +77,14 @@ pub struct Options {
 
 impl Options {
     pub fn new(call: &str, locator: &str, program: &str, antenna: &str) -> Options {
-        Options { call: call.into(), locator: locator.into(), program: program.into(), antenna: antenna.into(), host: SERVER_HOST.into(), port: SERVER_PORT }
+        Options {
+            call: call.into(),
+            locator: locator.into(),
+            program: program.into(),
+            antenna: antenna.into(),
+            host: SERVER_HOST.into(),
+            port: SERVER_PORT,
+        }
     }
 }
 
@@ -130,7 +137,9 @@ fn now_s() -> i64 {
 }
 
 fn random32() -> u32 {
-    getrandom::u32().unwrap_or_else(|_| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0x5eed, |d| d.subsec_nanos() ^ d.as_secs() as u32))
+    getrandom::u32().unwrap_or_else(|_| {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0x5eed, |d| d.subsec_nanos() ^ d.as_secs() as u32)
+    })
 }
 
 fn put16(b: &mut [u8], v: u16) {
@@ -156,7 +165,13 @@ impl Reporter {
             o,
             packet_id: random32(),
             queue: Mutex::new(VecDeque::new()),
-            st: Mutex::new(State { sequence: 0, packets_with_descriptors: 0, descriptors_sent: now_s() - 24 * 3600, sent_reports: Vec::new(), stats: Stats::default() }),
+            st: Mutex::new(State {
+                sequence: 0,
+                packets_with_descriptors: 0,
+                descriptors_sent: now_s() - 24 * 3600,
+                sent_reports: Vec::new(),
+                stats: Stats::default(),
+            }),
             running: Mutex::new(false),
             cv: Condvar::new(),
         });
@@ -239,7 +254,8 @@ impl Shared {
             // A locator improves a queued report that has none.
             let merged = !r.locator.is_empty()
                 && q.iter_mut().any(|x| {
-                    let hit = x.call == r.call && same_band(x.freq_hz, r.freq_hz) && x.mode == r.mode && x.locator.is_empty();
+                    let hit =
+                        x.call == r.call && same_band(x.freq_hz, r.freq_hz) && x.mode == r.mode && x.locator.is_empty();
                     if hit {
                         x.locator = r.locator.clone();
                         x.snr = r.snr;
@@ -324,7 +340,8 @@ impl Shared {
 
     /// A UDP socket to the server (IPv4, as the skimmer's), or None, said.
     fn connect(&self) -> Option<UdpSocket> {
-        let addr: Option<SocketAddr> = (self.o.host.as_str(), self.o.port).to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4()));
+        let addr: Option<SocketAddr> =
+            (self.o.host.as_str(), self.o.port).to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4()));
         let Some(addr) = addr else {
             tracing::warn!("pskreporter: cannot resolve {}", self.o.host);
             return None;
@@ -347,7 +364,12 @@ impl Shared {
     }
 
     fn should_skip(st: &State, r: &Report, now: i64) -> bool {
-        st.sent_reports.iter().any(|s| s.call == r.call && same_band(s.freq_hz, r.freq_hz) && s.mode == r.mode && now - s.at <= MIN_SECONDS_BETWEEN_REPORTS)
+        st.sent_reports.iter().any(|s| {
+            s.call == r.call
+                && same_band(s.freq_hz, r.freq_hz)
+                && s.mode == r.mode
+                && now - s.at <= MIN_SECONDS_BETWEEN_REPORTS
+        })
     }
 
     fn make_packet(&self, now: i64) -> (Vec<u8>, Vec<Report>) {

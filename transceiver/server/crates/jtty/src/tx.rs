@@ -185,7 +185,10 @@ impl Tx {
         }
         // Held back from the last word (of its last line) before which it doesn't run on; all of it, if none.
         let line_start = whole.rfind('\n').map_or(0, |i| i + 1);
-        let cuts = whole.char_indices().filter(|&(i, c)| c == ' ' && i + 1 > line_start && i + 1 < whole.len()).map(|(i, _)| i + 1);
+        let cuts = whole
+            .char_indices()
+            .filter(|&(i, c)| c == ' ' && i + 1 > line_start && i + 1 < whole.len())
+            .map(|(i, _)| i + 1);
         let cuts: Vec<usize> = cuts.collect();
         for &p in cuts.iter().rev() {
             let mut open = self.open;
@@ -582,8 +585,10 @@ mod tests {
     /// taken; it ends within what was queued once ended; done, everything taken has gone.
     #[test]
     fn random_live_typing_loses_nothing_and_never_holds_text_through_silence() {
-        const WORDS: [&str; 16] =
-            ["CQ", "DE", "M9PSY", "K1ABC", "TNX", "FER", "CALL", "UR", "599", "NAME", "NATHAN", "QTH", "HELLO", "WORLD", "73", "123"];
+        const WORDS: [&str; 16] = [
+            "CQ", "DE", "M9PSY", "K1ABC", "TNX", "FER", "CALL", "UR", "599", "NAME", "NATHAN", "QTH", "HELLO", "WORLD",
+            "73", "123",
+        ];
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut rnd = move |n: u64| {
             seed ^= seed << 13;
@@ -642,7 +647,10 @@ mod tests {
                 if k < 4800 {
                     break;
                 }
-                assert!(pulled <= queued + 4800, "case {case}: still going {pulled} samples after the end ({queued} queued)");
+                assert!(
+                    pulled <= queued + 4800,
+                    "case {case}: still going {pulled} samples after the end ({queued} queued)"
+                );
             }
             assert!(tx.is_finished(), "case {case}");
             if lag == 0 {

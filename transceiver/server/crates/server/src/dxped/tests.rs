@@ -87,22 +87,12 @@ fn fixture() -> Vec<Dxped> {
 }
 
 fn by_call<'a>(e: &'a [Dxped], call: &str) -> &'a Dxped {
-    e.iter()
-        .find(|d| d.call == call)
-        .unwrap_or_else(|| panic!("no entry for {call}"))
+    e.iter().find(|d| d.call == call).unwrap_or_else(|| panic!("no entry for {call}"))
 }
 
 fn ymd(unix: i64) -> String {
     let d = time::OffsetDateTime::from_unix_timestamp(unix).unwrap();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        d.year(),
-        d.month() as u8,
-        d.day(),
-        d.hour(),
-        d.minute(),
-        d.second()
-    )
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", d.year(), d.month() as u8, d.day(), d.hour(), d.minute(), d.second())
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -118,10 +108,7 @@ fn an_items_fields_are_read() {
     assert_eq!(v.source, "MM0NDX (Jul 5, 2026)");
     assert_eq!(v.dates, "Aug 25-Oct 10, 2026");
     // (the text as written: the bands read from it lose its "incl 60m")
-    assert_eq!(
-        v.info,
-        "By DK2WH fm nr Omaruru; 160-6m, incl 60m; QRV as V55Y in CQWW RTTY Contest"
-    );
+    assert_eq!(v.info, "By DK2WH fm nr Omaruru; 160-6m, incl 60m; QRV as V55Y in CQWW RTTY Contest");
 }
 
 #[test]
@@ -149,10 +136,7 @@ fn a_run_in_one_month_and_one_over_new_year_without_its_first_year() {
     assert_eq!(dates("not a date at all"), None);
     // (one day; a day past the month's end runs into the next, as the original's calendar does)
     let (s, e) = dates("Mar 3, 2027").unwrap();
-    assert_eq!(
-        (ymd(s), ymd(e)),
-        ("2027-03-03T00:00:00".into(), "2027-03-03T23:59:59".into())
-    );
+    assert_eq!((ymd(s), ymd(e)), ("2027-03-03T00:00:00".into(), "2027-03-03T23:59:59".into()));
     assert_eq!(&ymd(dates("Feb 30-31, 2027").unwrap().0)[..10], "2027-03-02");
 }
 
@@ -161,9 +145,7 @@ fn bands_from_runs_lists_and_hf() {
     let e = fixture();
     assert_eq!(
         by_call(&e, "V51WH").bands,
-        strs(&[
-            "160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"
-        ])
+        strs(&["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"])
     );
     // ("40 15 10m" shares one "m"; "50-100w" is power)
     assert_eq!(by_call(&e, "TF/DA6IC").bands, strs(&["40m", "15m", "10m"]));
@@ -196,14 +178,10 @@ fn a_grid_and_an_iota_reference() {
 
 #[test]
 fn a_prefix_by_its_shape() {
-    for c in [
-        "TF", "J3", "9N", "HP", "HK0", "V4", "S79", "PJ2", "FO", "FS", "VP9", "JD1", "ZA", "J6",
-    ] {
+    for c in ["TF", "J3", "9N", "HP", "HK0", "V4", "S79", "PJ2", "FO", "FS", "VP9", "JD1", "ZA", "J6"] {
         assert!(prefix_only(c), "{c} read as a call");
     }
-    for c in [
-        "V51WH", "P29YY", "D44TWO", "8R1TM", "T88PB", "3W9C", "Z68PX", "S9R", "C8K", "C5H",
-    ] {
+    for c in ["V51WH", "P29YY", "D44TWO", "8R1TM", "T88PB", "3W9C", "Z68PX", "S9R", "C8K", "C5H"] {
         assert!(!prefix_only(c), "{c} read as a prefix");
     }
 }
@@ -246,36 +224,20 @@ fn other_calls_mentioned() {
 #[test]
 fn the_calls_for_a_prefix() {
     for (prefix, info, want) in [
-        (
-            "PJ2",
-            "By K5SL as PJ2/K5SL; 40-17m; CW; mornings and late afternoons",
-            vec!["PJ2/K5SL"],
-        ),
+        ("PJ2", "By K5SL as PJ2/K5SL; 40-17m; CW; mornings and late afternoons", vec!["PJ2/K5SL"]),
         (
             "S79",
             "By DL2SBY as S79/DL2SBY fm Mahe I (IOTA AF-024, LI75rk); 80-6m; CW SSB FT8; QSL via DL2SBY direct",
             vec!["S79/DL2SBY"],
         ),
-        (
-            "VP9",
-            "By W9HT as W9HT/VP9; HF + 6m; CW SSB FT8; QSL via W9HT Direct",
-            vec!["W9HT/VP9"],
-        ),
-        (
-            "J3",
-            "By MM8IJU as J38LD and GM5RDX as J38DX fm IOTA NA-024; 80-6m; SSB FT8 FT4",
-            vec!["J38LD", "J38DX"],
-        ),
+        ("VP9", "By W9HT as W9HT/VP9; HF + 6m; CW SSB FT8; QSL via W9HT Direct", vec!["W9HT/VP9"]),
+        ("J3", "By MM8IJU as J38LD and GM5RDX as J38DX fm IOTA NA-024; 80-6m; SSB FT8 FT4", vec!["J38LD", "J38DX"]),
         (
             "JD1",
             "By JA1XYZ as JD1BON, JD1BOK, JE1NVD/JD1 and JI1CRM/JD1; 160-6m",
             vec!["JD1BON", "JD1BOK", "JE1NVD/JD1", "JI1CRM/JD1"],
         ),
-        (
-            "HK0",
-            "By PY8WW fm IOTA NA-033; 20-6m; SSB CW + digital; holiday style operation",
-            vec![],
-        ),
+        ("HK0", "By PY8WW fm IOTA NA-033; 20-6m; SSB CW + digital; holiday style operation", vec![]),
         ("FT", "By G0ABC; 20m; FT8 FT4; 100w", vec![]),
         ("FS", "By DL1MGB; FS is the entity; 160-10m; CW", vec![]),
     ] {
@@ -293,19 +255,12 @@ fn a_feed_that_doesnt_read_is_an_error() {
 
 #[test]
 fn escapes_and_cdata_undone() {
-    assert_eq!(
-        text_of("A &amp; B &lt;x&gt; &#65;&#x42; &bogus; & c"),
-        "A & B <x> AB &bogus; & c"
-    );
+    assert_eq!(text_of("A &amp; B &lt;x&gt; &#65;&#x42; &bogus; & c"), "A & B <x> AB &bogus; & c");
     assert_eq!(text_of("<![CDATA[a & <b>]]>"), "a & <b>");
     let x = "<rss><channel><item><title>t</title><description><![CDATA[x]]></description><link>https://a.b/?x=1&amp;y=2</link></item></channel></rss>";
     assert_eq!(
         items(x).unwrap()[0],
-        Item {
-            title: "t".into(),
-            description: "x".into(),
-            link: "https://a.b/?x=1&y=2".into()
-        }
+        Item { title: "t".into(), description: "x".into(), link: "https://a.b/?x=1&y=2".into() }
     );
 }
 
@@ -392,36 +347,15 @@ async fn a_dead_feed_is_tried_4_times_and_what_was_loaded_stays() {
     up.store(true, Ordering::SeqCst);
     assert_eq!(refresh(&url, Duration::from_millis(1), &mut rx).await, Ok(5));
     let c = CALENDAR.lock().unwrap();
-    assert!(
-        answer(&c, &Ask::default(), station::now_ms())
-            .unwrap()
-            .get("lastError")
-            .is_none()
-    );
+    assert!(answer(&c, &Ask::default(), station::now_ms()).unwrap().get("lastError").is_none());
 }
 
 #[test]
 fn a_feed_that_no_longer_reads_keeps_what_was_loaded() {
     let mut c = Calendar::default();
-    take(
-        &mut c,
-        Ok(Got::Feed {
-            body: FIXTURE.into(),
-            etag: "e".into(),
-            modified: String::new(),
-        }),
-        1,
-    )
-    .unwrap();
-    let r = take(
-        &mut c,
-        Ok(Got::Feed {
-            body: "<html>moved</html>".into(),
-            etag: "f".into(),
-            modified: String::new(),
-        }),
-        2,
-    );
+    take(&mut c, Ok(Got::Feed { body: FIXTURE.into(), etag: "e".into(), modified: String::new() }), 1).unwrap();
+    let r =
+        take(&mut c, Ok(Got::Feed { body: "<html>moved</html>".into(), etag: "f".into(), modified: String::new() }), 2);
     assert!(r.is_err());
     assert_eq!((c.entries.len(), c.etag.as_str(), c.failures), (5, "e", 1));
 }
@@ -436,12 +370,7 @@ fn the_list_asked_for() {
         ..Default::default()
     };
     let c = Calendar {
-        entries: vec![
-            d("ON1NOW", -24, 24),
-            d("SO2ON", 48, 96),
-            d("FA3R", 60 * 24, 65 * 24),
-            d("PA5ST", -96, -48),
-        ],
+        entries: vec![d("ON1NOW", -24, 24), d("SO2ON", 48, 96), d("FA3R", 60 * 24, 65 * 24), d("PA5ST", -96, -48)],
         loaded_ms: now * 1000,
         ..Default::default()
     };
@@ -451,51 +380,24 @@ fn the_list_asked_for() {
         limit: limit.map(Into::into),
     };
     let calls = |v: serde_json::Value| -> Vec<String> {
-        v["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["call"].as_str().unwrap().to_string())
-            .collect()
+        v["entries"].as_array().unwrap().iter().map(|e| e["call"].as_str().unwrap().to_string()).collect()
     };
     let at = now * 1000;
     let all = answer(&c, &ask(None, None, None), at).unwrap();
     assert_eq!(all["count"], 4);
-    assert_eq!(
-        (all["loaded"].clone(), all["stale"].clone()),
-        (true.into(), false.into())
-    );
-    assert_eq!(
-        calls(answer(&c, &ask(Some("1"), None, None), at).unwrap()),
-        strs(&["ON1NOW"])
-    );
-    assert_eq!(
-        calls(answer(&c, &ask(None, Some("7"), None), at).unwrap()),
-        strs(&["ON1NOW", "SO2ON"])
-    );
-    assert_eq!(
-        calls(answer(&c, &ask(None, None, Some("2")), at).unwrap()),
-        strs(&["ON1NOW", "SO2ON"])
-    );
-    for e in answer(&c, &ask(Some("1"), None, None), at).unwrap()["entries"]
-        .as_array()
-        .unwrap()
-    {
+    assert_eq!((all["loaded"].clone(), all["stale"].clone()), (true.into(), false.into()));
+    assert_eq!(calls(answer(&c, &ask(Some("1"), None, None), at).unwrap()), strs(&["ON1NOW"]));
+    assert_eq!(calls(answer(&c, &ask(None, Some("7"), None), at).unwrap()), strs(&["ON1NOW", "SO2ON"]));
+    assert_eq!(calls(answer(&c, &ask(None, None, Some("2")), at).unwrap()), strs(&["ON1NOW", "SO2ON"]));
+    for e in answer(&c, &ask(Some("1"), None, None), at).unwrap()["entries"].as_array().unwrap() {
         assert_eq!(e["active"], true);
     }
     assert!(answer(&c, &ask(None, Some("-1"), None), at).is_err());
     assert!(answer(&c, &ask(None, Some("soon"), None), at).is_err());
     assert!(answer(&c, &ask(None, None, Some("-3")), at).is_err());
     // (two days without reaching the feed: said to be old)
-    assert_eq!(
-        answer(&c, &ask(None, None, None), at + STALE_AFTER_MS + 1).unwrap()["stale"],
-        true
-    );
+    assert_eq!(answer(&c, &ask(None, None, None), at + STALE_AFTER_MS + 1).unwrap()["stale"], true);
     // (nothing loaded: not "stale", just not loaded)
     let v = answer(&Calendar::default(), &ask(None, None, None), at).unwrap();
-    assert_eq!(
-        (v["loaded"].clone(), v["stale"].clone(), v["count"].clone()),
-        (false.into(), false.into(), 0.into())
-    );
+    assert_eq!((v["loaded"].clone(), v["stale"].clone(), v["count"].clone()), (false.into(), false.into(), 0.into()));
 }
-

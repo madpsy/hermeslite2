@@ -179,19 +179,40 @@ mod tests {
     #[test]
     fn an_all_wspr_line_read_as_the_skimmer_reads_it() {
         // (the skimmer's tests/test_wsprd.cpp's line, as its wsprd and the pages' write it)
-        let s = parse_all_wspr("261010 1200 -18 -0.02  14.0970040  K1ABC FN42 37           0  0.56  1  1    0  0   0     1 33931\n").unwrap();
-        assert_eq!((s.date.as_str(), s.time.as_str(), s.snr, s.dt, s.freq_mhz), ("261010", "1200", -18, -0.02, 14.097004));
-        assert_eq!((s.call.as_str(), s.grid.as_str(), s.dbm, s.drift, s.sync, s.hard_errors), ("K1ABC", "FN42", 37, 0, 0.56, 0));
+        let s = parse_all_wspr(
+            "261010 1200 -18 -0.02  14.0970040  K1ABC FN42 37           0  0.56  1  1    0  0   0     1 33931\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (s.date.as_str(), s.time.as_str(), s.snr, s.dt, s.freq_mhz),
+            ("261010", "1200", -18, -0.02, 14.097004)
+        );
+        assert_eq!(
+            (s.call.as_str(), s.grid.as_str(), s.dbm, s.drift, s.sync, s.hard_errors),
+            ("K1ABC", "FN42", 37, 0, 0.56, 0)
+        );
         assert_eq!(s.message, "K1ABC FN42 37");
         assert!(s.dbm_known);
         assert_eq!(mept_line(&s), "261010 1200  0.56 -18 -0.02   14.0970040 K1ABC          FN42   37  0    2");
         // A type 2 (a compound call, no locator); a type 3 with its call resolved; one not resolved: none.
-        let s = parse_all_wspr("261008 1200 -12  1.50  14.0970770  K1ABC/P 23           2  0.52  1  1    0  0   0     1 33931").unwrap();
+        let s = parse_all_wspr(
+            "261008 1200 -12  1.50  14.0970770  K1ABC/P 23           2  0.52  1  1    0  0   0     1 33931",
+        )
+        .unwrap();
         assert_eq!((s.call.as_str(), s.grid.as_str(), s.dbm, s.drift), ("K1ABC/P", "", 23, 2));
         assert_eq!(mept_line(&s), "261008 1200  0.52 -12  1.50   14.0970770 K1ABC/P               23  2    2");
-        let s = parse_all_wspr("261008 1200 -18 -0.20  14.0970330  <PJ4/K1ABC> FK52UD 37  0  0.41  1  1    0  0   0     1 33931").unwrap();
-        assert_eq!((s.call.as_str(), s.grid.as_str(), s.message.as_str()), ("PJ4/K1ABC", "FK52UD", "<PJ4/K1ABC> FK52UD 37"));
-        assert!(parse_all_wspr("261008 1200 -18 -0.20  14.0970330  <...> FK52UD 37  0  0.41  1  1    0  0   0     1 33931").is_none());
+        let s = parse_all_wspr(
+            "261008 1200 -18 -0.20  14.0970330  <PJ4/K1ABC> FK52UD 37  0  0.41  1  1    0  0   0     1 33931",
+        )
+        .unwrap();
+        assert_eq!(
+            (s.call.as_str(), s.grid.as_str(), s.message.as_str()),
+            ("PJ4/K1ABC", "FK52UD", "<PJ4/K1ABC> FK52UD 37")
+        );
+        assert!(
+            parse_all_wspr("261008 1200 -18 -0.20  14.0970330  <...> FK52UD 37  0  0.41  1  1    0  0   0     1 33931")
+                .is_none()
+        );
         // Not a decode line.
         assert!(parse_all_wspr("<DecodeFinished>   0   1        0").is_none());
         assert!(parse_all_wspr("").is_none());
@@ -214,16 +235,41 @@ mod tests {
         };
         assert_eq!(mept_line(&s), "261008 1200  0.50 -20  0.10   14.0971000 K1ABC          FN42   30  0    2");
         // printf's rounding (the binary value's, half to even when exact) and widths running over.
-        let s = Spot { sync: 0.125, dt: -0.005, snr: -100, freq_mhz: 144.4891235, dbm: 60, drift: -4, call: "PJ4/K1ABCDEFGHIJ".into(), ..s };
+        let s = Spot {
+            sync: 0.125,
+            dt: -0.005,
+            snr: -100,
+            freq_mhz: 144.4891235,
+            dbm: 60,
+            drift: -4,
+            call: "PJ4/K1ABCDEFGHIJ".into(),
+            ..s
+        };
         assert_eq!(mept_line(&s), "261008 1200  0.12 -100 -0.01  144.4891235 PJ4/K1ABCDEFGHIJ FN42   60 -4    2");
     }
 
     #[test]
     fn one_a_call_the_best_in_the_order_first_heard() {
-        let sp = |call: &str, snr: i32, dbm_known: bool| Spot { call: call.into(), snr, snr_db: snr as f64, dbm_known, grid: "FN42".into(), ..Default::default() };
-        let all = vec![sp("B1B", -20, true), sp("A1A", -25, true), sp("B1B", -10, true), sp("A1A", -25, true), sp("C1C", -5, false)];
+        let sp = |call: &str, snr: i32, dbm_known: bool| Spot {
+            call: call.into(),
+            snr,
+            snr_db: snr as f64,
+            dbm_known,
+            grid: "FN42".into(),
+            ..Default::default()
+        };
+        let all = vec![
+            sp("B1B", -20, true),
+            sp("A1A", -25, true),
+            sp("B1B", -10, true),
+            sp("A1A", -25, true),
+            sp("C1C", -5, false),
+        ];
         let best = best_per_call(&all);
-        assert_eq!(best.iter().map(|s| (s.call.as_str(), s.snr)).collect::<Vec<_>>(), [("B1B", -10), ("A1A", -25), ("C1C", -5)]);
+        assert_eq!(
+            best.iter().map(|s| (s.call.as_str(), s.snr)).collect::<Vec<_>>(),
+            [("B1B", -10), ("A1A", -25), ("C1C", -5)]
+        );
         // Only what cty.dat knows; wsprnet's with a power; none without cty.dat.
         let cty = CtyDat::parse("Fake:5:8:NA:40.00:75.00:5.0:K:\n    B,C;\n");
         assert_eq!(for_wsprnet(&all, Some(&cty)).iter().map(|s| s.call.as_str()).collect::<Vec<_>>(), ["B1B"]);

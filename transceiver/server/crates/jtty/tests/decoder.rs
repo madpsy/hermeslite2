@@ -27,7 +27,11 @@ fn to_12k(x: &[f32]) -> Vec<f32> {
     let h: Vec<f64> = (0..TAPS)
         .map(|i| {
             let m = i as f64 - (TAPS - 1) as f64 / 2.0;
-            let sinc = if m == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * m).sin() / (std::f64::consts::PI * m) };
+            let sinc = if m == 0.0 {
+                2.0 * fc
+            } else {
+                (2.0 * std::f64::consts::PI * fc * m).sin() / (std::f64::consts::PI * m)
+            };
             let w = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (TAPS - 1) as f64).cos()
                 + 0.08 * (4.0 * std::f64::consts::PI * i as f64 / (TAPS - 1) as f64).cos();
             sinc * w
@@ -149,12 +153,36 @@ fn the_decoder_reads_what_we_send() {
         (&[("CQ K1ABC CQ", true)], 1500.0, Profile::Unknown, 0.0, &["CQ K1ABC CQ"]),
         (&[("M9PSY 599 005 TU", true)], 1234.0, Profile::Unknown, -5.0, &["M9PSY 599 005 TU"]),
         // live typing: words committed as they're typed, one message until the last carries its end
-        (&[("HELLO ", false), ("WORLD ", false), ("THIS IS JTTY", true)], 1800.0, Profile::Unknown, -5.0, &["HELLO WORLD THIS IS JTTY"]),
-        (&[("HI ", false), ("THERE ", false), ("ABCD ", false), ("FGHIJ ", false), ("KLMNO", true)], 1600.0, Profile::Unknown, -3.0, &["HI THERE ABCD FGHIJ KLMNO"]),
+        (
+            &[("HELLO ", false), ("WORLD ", false), ("THIS IS JTTY", true)],
+            1800.0,
+            Profile::Unknown,
+            -5.0,
+            &["HELLO WORLD THIS IS JTTY"],
+        ),
+        (
+            &[("HI ", false), ("THERE ", false), ("ABCD ", false), ("FGHIJ ", false), ("KLMNO", true)],
+            1600.0,
+            Profile::Unknown,
+            -3.0,
+            &["HI THERE ABCD FGHIJ KLMNO"],
+        ),
         // a word flushed half typed (a pause), the rest after it; then a slice starting with its space
-        (&[("WORL", false), ("D", false), (" HELLO", false), (" AGAIN", true)], 1700.0, Profile::Unknown, -3.0, &["WORLD HELLO AGAIN"]),
+        (
+            &[("WORL", false), ("D", false), (" HELLO", false), (" AGAIN", true)],
+            1700.0,
+            Profile::Unknown,
+            -3.0,
+            &["WORLD HELLO AGAIN"],
+        ),
         // the filler between slices, collapsed by the receiver's display as WSJT-X's is
-        (&[("QRZ ", false), ("<<<<<", false), ("DE M9PSY", true)], 1400.0, Profile::Unknown, -3.0, &["QRZ <<<<<DE M9PSY"]),
+        (
+            &[("QRZ ", false), ("<<<<<", false), ("DE M9PSY", true)],
+            1400.0,
+            Profile::Unknown,
+            -3.0,
+            &["QRZ <<<<<DE M9PSY"],
+        ),
         // two lines: two messages
         (&[("CQ CQ DE M9PSY\nPSE K", true)], 900.0, Profile::Unknown, 0.0, &["CQ CQ DE M9PSY", "PSE K"]),
         (&[("K1ABC 599 MA", true)], 2400.0, Profile::RttyRoundup, -8.0, &["K1ABC 599 MA"]),
@@ -163,7 +191,8 @@ fn the_decoder_reads_what_we_send() {
         let heard = decode(&mjs, &over(requests, f0, profile, snr), f0);
         let complete: Vec<&Heard> = heard.iter().filter(|h| h.state == "complete").collect();
         // (as WSJT-X shows them: blanks collapsed, a frame's padding with them)
-        let texts: Vec<String> = complete.iter().map(|h| h.text.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        let texts: Vec<String> =
+            complete.iter().map(|h| h.text.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
         assert_eq!(texts, want, "{requests:?}: heard {heard:?}");
         for h in complete {
             assert!((h.freq - f0 as f64).abs() < 3.0, "{requests:?} at {} Hz, sent at {f0}", h.freq);

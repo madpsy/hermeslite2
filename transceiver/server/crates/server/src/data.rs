@@ -32,7 +32,11 @@ pub fn utc_now_ns() -> i64 {
 pub fn instant_of(utc_ns: i64) -> Instant {
     let (now, now_ns) = (Instant::now(), utc_now_ns());
     let d = utc_ns - now_ns;
-    if d >= 0 { now + Duration::from_nanos(d as u64) } else { now.checked_sub(Duration::from_nanos(d.unsigned_abs())).unwrap_or(now) }
+    if d >= 0 {
+        now + Duration::from_nanos(d as u64)
+    } else {
+        now.checked_sub(Duration::from_nanos(d.unsigned_abs())).unwrap_or(now)
+    }
 }
 
 /// The UTC time of an instant, ns.
@@ -241,7 +245,12 @@ impl DataSession {
                 t.0.set_f0(u.audio_hz);
                 h.audio_hz = u.audio_hz;
             } else {
-                h.rejected = format!("{:.0} Hz is outside {:.0}–{:.0} Hz", u.audio_hz, crate::encoders::JTTY_LO_HZ, crate::encoders::JTTY_HI_HZ);
+                h.rejected = format!(
+                    "{:.0} Hz is outside {:.0}–{:.0} Hz",
+                    u.audio_hz,
+                    crate::encoders::JTTY_LO_HZ,
+                    crate::encoders::JTTY_HI_HZ
+                );
             }
         }
         if h.rejected.is_empty() {
@@ -286,10 +295,11 @@ impl DataSession {
     /// `DataTx` for RTTY: its encoder made, fed the first of the text, on the air as soon as the transmitter keys.
     fn start_streamed(&mut self, engine: &Engine, m: pb::DataTx) -> Option<pb::DataTxState> {
         let id = m.id;
-        let (settings, low_hz, high_hz) = match crate::encoders::rtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
-            Ok(p) => p,
-            Err(e) => return Some(refused(id, e)),
-        };
+        let (settings, low_hz, high_hz) =
+            match crate::encoders::rtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
+                Ok(p) => p,
+                Err(e) => return Some(refused(id, e)),
+            };
         if let Some(h) = &self.held
             && h.client_id != id
         {
@@ -301,7 +311,14 @@ impl DataSession {
         let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let label = if m.source.is_empty() { "RTTY".to_string() } else { m.source.chars().take(40).collect() };
-        tracing::info!("{label}: {} Bd, {} Hz shift{}, mark {:.0} Hz at {:.3} kHz", settings.baud, settings.shift, if settings.reverse { ", reversed" } else { "" }, m.audio_hz, m.dial_mhz as f64 / 1e6);
+        tracing::info!(
+            "{label}: {} Bd, {} Hz shift{}, mark {:.0} Hz at {:.3} kHz",
+            settings.baud,
+            settings.shift,
+            if settings.reverse { ", reversed" } else { "" },
+            m.audio_hz,
+            m.dial_mhz as f64 / 1e6
+        );
         let level_db = m.level_db.clamp(-40.0, 0.0);
         let dyn_stream: Arc<Mutex<dyn DataStream>> = stream.clone();
         let _ = engine.tx.cmd.send(TxCmd::Data(DataReq {
@@ -344,10 +361,11 @@ impl DataSession {
     /// transmitter keys.
     fn start_jtty(&mut self, engine: &Engine, m: pb::DataTx) -> Option<pb::DataTxState> {
         let id = m.id;
-        let (profile, low_hz, high_hz) = match crate::encoders::jtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
-            Ok(p) => p,
-            Err(e) => return Some(refused(id, e)),
-        };
+        let (profile, low_hz, high_hz) =
+            match crate::encoders::jtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
+                Ok(p) => p,
+                Err(e) => return Some(refused(id, e)),
+            };
         if let Some(h) = &self.held
             && h.client_id != id
         {
@@ -368,11 +386,16 @@ impl DataSession {
         let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let label = if m.source.is_empty() { "JTTY".to_string() } else { m.source.chars().take(40).collect() };
-        tracing::info!("{label}: {:.0} Hz at {:.3} kHz{}", m.audio_hz, m.dial_mhz as f64 / 1e6, match profile {
-            jtty::Profile::Unknown => "",
-            jtty::Profile::FieldDay => ", Field Day",
-            jtty::Profile::RttyRoundup => ", RTTY Roundup",
-        });
+        tracing::info!(
+            "{label}: {:.0} Hz at {:.3} kHz{}",
+            m.audio_hz,
+            m.dial_mhz as f64 / 1e6,
+            match profile {
+                jtty::Profile::Unknown => "",
+                jtty::Profile::FieldDay => ", Field Day",
+                jtty::Profile::RttyRoundup => ", RTTY Roundup",
+            }
+        );
         let level_db = m.level_db.clamp(-40.0, 0.0);
         let dyn_stream: Arc<Mutex<dyn DataStream>> = stream.clone();
         let _ = engine.tx.cmd.send(TxCmd::Data(DataReq {
@@ -435,15 +458,28 @@ impl DataSession {
         let set = engine.tx.config.lock().timeout_s;
         let limit = engine::tx::effective_timeout_s(set, engine.radio.long_key());
         if secs > limit && limit < set {
-            return Some(refused(id, format!("that takes {secs} s, longer than this radio's gateware stays keyed ({limit} s; newer gateware: an hour)")));
+            return Some(refused(
+                id,
+                format!(
+                    "that takes {secs} s, longer than this radio's gateware stays keyed ({limit} s; newer gateware: an hour)"
+                ),
+            ));
         }
         if secs > limit {
-            return Some(refused(id, format!("that takes {secs} s, longer than the transmit time-out ({limit} s; Radios → Transmit limits)")));
+            return Some(refused(
+                id,
+                format!("that takes {secs} s, longer than the transmit time-out ({limit} s; Radios → Transmit limits)"),
+            ));
         }
         let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let label = if m.source.is_empty() { "SSTV".to_string() } else { m.source.chars().take(40).collect() };
-        tracing::info!("{label}: {} ({secs} s) at {:.3} kHz{}", r.sent, m.dial_mhz as f64 / 1e6, if lsb { " LSB" } else { "" });
+        tracing::info!(
+            "{label}: {} ({secs} s) at {:.3} kHz{}",
+            r.sent,
+            m.dial_mhz as f64 / 1e6,
+            if lsb { " LSB" } else { "" }
+        );
         // (lower sideband: made on the upper, the carrier under the dial, the tones turned over)
         let carrier_hz = m.dial_mhz as f64 / 1e3 - if lsb { crate::encoders::SSTV_MIRROR_HZ } else { 0.0 };
         let level_db = m.level_db.clamp(-40.0, 0.0);
@@ -516,7 +552,10 @@ impl DataSession {
             && h.client_id != id
             && !(m.replace == h.client_id && h.state == DataState::Queued)
         {
-            return Some(refused(id, "this session already has a data transmission (cancel it, or replace a queued one)"));
+            return Some(refused(
+                id,
+                "this session already has a data transmission (cancel it, or replace a queued one)",
+            ));
         }
         let r = match self.render(&m.encoder, &m.text, m.audio_hz) {
             Ok(r) => r,
@@ -530,7 +569,10 @@ impl DataSession {
             _ => now_ns - now_ns.rem_euclid(period_ns),
         };
         if now_ns - slot_ns > r.late_ms as i64 * 1_000_000 {
-            return Some(refused(id, format!("too late for that slot (more than {:.1} s into it)", r.late_ms as f64 / 1e3)));
+            return Some(refused(
+                id,
+                format!("too late for that slot (more than {:.1} s into it)", r.late_ms as f64 / 1e3),
+            ));
         }
         if slot_ns - now_ns > 60_000_000_000 {
             return Some(refused(id, "that slot is more than a minute away"));
@@ -691,7 +733,13 @@ fn sstv_check(c: &pb::DataTxCheck) -> pb::DataTxChecked {
     if !call.is_empty() && !sstv::fskid::valid_call(&call) {
         return pb::DataTxChecked { error: format!("{call:?} can't go as an FSK ID"), ..Default::default() };
     }
-    let sent = format!("{} {}×{}{}", m.name, m.width, m.height, if call.is_empty() { String::new() } else { format!(", ID {call}") });
+    let sent = format!(
+        "{} {}×{}{}",
+        m.name,
+        m.width,
+        m.height,
+        if call.is_empty() { String::new() } else { format!(", ID {call}") }
+    );
     pb::DataTxChecked { ok: true, sent, kind: format!("{:.0} s", m.duration_s()), ..Default::default() }
 }
 
@@ -725,24 +773,27 @@ mod tests {
     fn a_refusal_is_said_once() {
         let tx = jtty::tx::Tx::new(1500.0, 48_000, jtty::Profile::Unknown);
         let st = Arc::new(Mutex::new(JttyStream(tx)));
-        let mut d = DataSession { held: Some(Held {
-            client_id: 7,
-            engine_id: 1,
-            encoder: "jtty".into(),
-            dial_mhz: 7_090_000,
-            audio_hz: 1500.0,
-            receiver_id: 0,
-            at: Instant::now(),
-            level_db: 0.0,
-            label: "JTTY".into(),
-            sent: String::new(),
-            late_ms: 0,
-            slot_ns: 0,
-            state: DataState::OnAir,
-            stream: Some(Streamed::Jtty(st.clone())),
-            told: Progress::default(),
-            rejected: String::new(),
-        }), ..Default::default() };
+        let mut d = DataSession {
+            held: Some(Held {
+                client_id: 7,
+                engine_id: 1,
+                encoder: "jtty".into(),
+                dial_mhz: 7_090_000,
+                audio_hz: 1500.0,
+                receiver_id: 0,
+                at: Instant::now(),
+                level_db: 0.0,
+                label: "JTTY".into(),
+                sent: String::new(),
+                late_ms: 0,
+                slot_ns: 0,
+                state: DataState::OnAir,
+                stream: Some(Streamed::Jtty(st.clone())),
+                told: Progress::default(),
+                rejected: String::new(),
+            }),
+            ..Default::default()
+        };
         let up = |text: &str| pb::DataTxUpdate { id: 7, append: text.into(), ..Default::default() };
         let r = d.update_jtty(&up("HELLO ")).unwrap();
         assert_eq!((r.rejected.as_str(), r.pending + r.sent_chars), ("", 6));
@@ -759,7 +810,9 @@ mod tests {
         let r = d.update_jtty(&up("WORLD ")).unwrap();
         assert_eq!(r.rejected, "");
         // a Tx frequency out of range: refused, said once, nothing else of that update done
-        let r = d.update_jtty(&pb::DataTxUpdate { id: 7, append: "MORE ".into(), audio_hz: 50.0, ..Default::default() }).unwrap();
+        let r = d
+            .update_jtty(&pb::DataTxUpdate { id: 7, append: "MORE ".into(), audio_hz: 50.0, ..Default::default() })
+            .unwrap();
         assert!(r.rejected.contains("outside"));
         assert_eq!(r.pending + r.sent_chars, 12);
         st.lock().0.fill(&mut buf);

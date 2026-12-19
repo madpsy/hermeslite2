@@ -22,11 +22,7 @@ fn main() {
     println!("{:<10} {:>10} {:>12}", "kernel", "ms/s", "% of a core");
     // (`best`: the CPU's SIMD only, for a profiler)
     let only_best = std::env::args().nth(1).as_deref() == Some("best");
-    let runs = if only_best {
-        vec![Denoise::new()]
-    } else {
-        vec![Denoise::new(), Denoise::plain()]
-    };
+    let runs = if only_best { vec![Denoise::new()] } else { vec![Denoise::new(), Denoise::plain()] };
     for mut d in runs {
         let mut out = [0.0f32; FRAME];
         let t0 = Instant::now();

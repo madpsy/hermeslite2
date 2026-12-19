@@ -73,12 +73,7 @@ pub struct Source {
 
 impl Source {
     fn text(&self, k: &str) -> String {
-        self.config
-            .get(k)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string()
+        self.config.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string()
     }
 
     /// What a stop is kept against: the credentials (changed, it's tried again). Not the credentials themselves.
@@ -99,19 +94,11 @@ impl Source {
     }
 
     fn secrets(&self) -> Vec<String> {
-        [
-            "web_user",
-            "web_password",
-            "password",
-            "api_key",
-            "app_key",
-            "email",
-            "user",
-        ]
-        .iter()
-        .map(|k| self.text(k))
-        .filter(|s| s.len() >= 3)
-        .collect()
+        ["web_user", "web_password", "password", "api_key", "app_key", "email", "user"]
+            .iter()
+            .map(|k| self.text(k))
+            .filter(|s| s.len() >= 3)
+            .collect()
     }
 }
 
@@ -178,12 +165,7 @@ pub struct Tries {
     pub timeout_s: u64,
 }
 
-pub const ROUTINE: Tries = Tries {
-    max: 3,
-    first_s: 2,
-    most_s: 16,
-    timeout_s: 300,
-};
+pub const ROUTINE: Tries = Tries { max: 3, first_s: 2, most_s: 16, timeout_s: 300 };
 pub const PATIENT: Tries = Tries {
     max: 8,
     first_s: 30,
@@ -255,11 +237,7 @@ pub fn fetch_report(
         let (status, retry_after, body) = match r {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
-                let ra = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
+                let ra = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
                 match resp.body_mut().with_config().limit(MAX_REPORT).read_to_string() {
                     Ok(b) => (Some(status), ra, b),
                     Err(e) => {
@@ -277,10 +255,9 @@ pub fn fetch_report(
             return match confirm::lotw_report_check(&body) {
                 ReportCheck::Ok => Ok(body),
                 ReportCheck::Auth => Err(Fetch::Auth),
-                ReportCheck::Other(m) => Err(Fetch::Failed(services::redact(
-                    &format!("LoTW download failed. {m}"),
-                    &secrets,
-                ))),
+                ReportCheck::Other(m) => {
+                    Err(Fetch::Failed(services::redact(&format!("LoTW download failed. {m}"), &secrets)))
+                }
             };
         }
         if confirm::lotw_auth_failure(&body) {
@@ -364,18 +341,13 @@ fn lotw(app: &App, s: &Source, ask: &Ask, st: &station::confirm::DownloadState) 
             PATIENT
         }
     };
-    tracing::info!(
-        "confirmations: LoTW for {} ({}) since {since}",
-        s.key,
-        s.calls.join(", ")
-    );
+    tracing::info!("confirmations: LoTW for {} ({}) since {since}", s.key, s.calls.join(", "));
     let report = fetch_lotw(app, &s.text("web_user"), &s.text("web_password"), &since, tries)?;
     let next = confirm::lotw_next_since(&report).filter(|_| matches!(ask, Ask::Scheduled | Ask::Now(None)));
     let (_, records) = station::adif::read(&report);
     drop(report);
-    let sum = db
-        .lotw_confirm(&records)
-        .map_err(|e| Fetch::Failed(format!("the report couldn't be put on the log: {e}")))?;
+    let sum =
+        db.lotw_confirm(&records).map_err(|e| Fetch::Failed(format!("the report couldn't be put on the log: {e}")))?;
     Ok((sum.line(), sum.changed, next))
 }
 
@@ -396,11 +368,7 @@ fn eqsl(s: &Source, ask: &Ask, db: &station::Db, at: &Sites) -> Outcome {
     let secrets = s.secrets();
     tracing::info!(
         "confirmations: eQSL for {user}{} since {since}",
-        if nick.is_empty() {
-            String::new()
-        } else {
-            format!(" ({nick})")
-        }
+        if nick.is_empty() { String::new() } else { format!(" ({nick})") }
     );
     let a = agent(300);
     let (status, page) = body(
@@ -415,11 +383,7 @@ fn eqsl(s: &Source, ask: &Ask, db: &station::Db, at: &Sites) -> Outcome {
         &secrets,
     )?;
     match confirm::eqsl_inbox(status, &page) {
-        EqslInbox::Empty => Ok((
-            "There are no QSLs waiting for download at eQSL.cc.".into(),
-            Vec::new(),
-            None,
-        )),
+        EqslInbox::Empty => Ok(("There are no QSLs waiting for download at eQSL.cc.".into(), Vec::new(), None)),
         EqslInbox::Auth => Err(Fetch::Auth),
         EqslInbox::Other(m) => Err(Fetch::Failed(m)),
         EqslInbox::File(url) => {
@@ -429,9 +393,7 @@ fn eqsl(s: &Source, ask: &Ask, db: &station::Db, at: &Sites) -> Outcome {
             };
             let (status, file) = body("eQSL", a.get(&url).call(), &secrets)?;
             if status != 200 {
-                return Err(Fetch::Failed(format!(
-                    "eQSL's file couldn't be fetched (HTTP {status})"
-                )));
+                return Err(Fetch::Failed(format!("eQSL's file couldn't be fetched (HTTP {status})")));
             }
             let (_, records) = station::adif::read(&file);
             let t = db
@@ -454,9 +416,7 @@ fn qrz(s: &Source, db: &station::Db, at: &Sites) -> Outcome {
     tracing::info!("confirmations: QRZ.com logbook for {}", s.calls[0]);
     let (status, answer) = body(
         "QRZ.com",
-        agent(300)
-            .post(&at.qrz_api)
-            .send_form([("KEY", key.as_str()), ("ACTION", "FETCH"), ("OPTION", "TYPE:ADIF")]),
+        agent(300).post(&at.qrz_api).send_form([("KEY", key.as_str()), ("ACTION", "FETCH"), ("OPTION", "TYPE:ADIF")]),
         &secrets,
     )?;
     if status != 200 {
@@ -505,9 +465,7 @@ fn clublog(app: &App, s: &Source, ask: &Ask) -> Outcome {
             }
             app.uploads.clublog_turn(&email)
         }) {
-            return Err(Fetch::Failed(
-                "Club Log is being asked for this account's uploads: later".into(),
-            ));
+            return Err(Fetch::Failed("Club Log is being asked for this account's uploads: later".into()));
         }
         let one = Source { books, ..s.clone() };
         let (line, c, _) = clublog_get(&one, &call, since.as_deref(), db, &Sites::live())?;
@@ -516,11 +474,7 @@ fn clublog(app: &App, s: &Source, ask: &Ask) -> Outcome {
     }
     let line = match lines.len() {
         1 => lines.remove(0).1,
-        _ => lines
-            .into_iter()
-            .map(|(c, l)| format!("{c}: {l}"))
-            .collect::<Vec<_>>()
-            .join("; "),
+        _ => lines.into_iter().map(|(c, l)| format!("{c}: {l}")).collect::<Vec<_>>().join("; "),
     };
     Ok((line, changed, None))
 }
@@ -528,11 +482,7 @@ fn clublog(app: &App, s: &Source, ask: &Ask) -> Outcome {
 /// The account's logbooks by their station callsign (the logbook's, else the account's), as the reference asks per
 /// station location's callsign.
 fn station_calls(db: &station::Db, s: &Source) -> Vec<(String, Vec<i64>)> {
-    let own = s
-        .calls
-        .first()
-        .map(|c| c.trim().to_ascii_uppercase())
-        .unwrap_or_default();
+    let own = s.calls.first().map(|c| c.trim().to_ascii_uppercase()).unwrap_or_default();
     let mut out: Vec<(String, Vec<i64>)> = Vec::new();
     for &b in &s.books {
         let call = db
@@ -554,10 +504,7 @@ fn station_calls(db: &station::Db, s: &Source) -> Vec<(String, Vec<i64>)> {
 /// Club Log's matches for the account's callsign, since a date (YYYY-MM-DD), put on the log.
 fn clublog_get(s: &Source, call: &str, since: Option<&str>, db: &station::Db, at: &Sites) -> Outcome {
     let email = s.text("email");
-    tracing::info!(
-        "confirmations: Club Log matches for {call} since {}",
-        since.unwrap_or("the start")
-    );
+    tracing::info!("confirmations: Club Log matches for {call} since {}", since.unwrap_or("the start"));
     let (pw, key) = (s.text("password"), s.text("app_key"));
     let mut req = agent(120)
         .get(&at.clublog_matches)
@@ -566,10 +513,7 @@ fn clublog_get(s: &Source, call: &str, since: Option<&str>, db: &station::Db, at
         .query("password", &pw)
         .query("callsign", call);
     if let Some(d) = since.filter(|d| d.len() >= 10) {
-        req = req
-            .query("startyear", &d[..4])
-            .query("startmonth", &d[5..7])
-            .query("startday", &d[8..10]);
+        req = req.query("startyear", &d[..4]).query("startmonth", &d[5..7]).query("startday", &d[8..10]);
     }
     let (status, answer) = body("Club Log", req.call(), &s.secrets())?;
     let matches = match confirm::clublog_matches(&answer) {
@@ -579,9 +523,7 @@ fn clublog_get(s: &Source, call: &str, since: Option<&str>, db: &station::Db, at
             return Err(Fetch::Failed(format!("Club Log has no log for {call} on this account")));
         }
         Err(_) => {
-            return Err(Fetch::Failed(format!(
-                "Club Log sent an unexpected reply (HTTP {status})"
-            )));
+            return Err(Fetch::Failed(format!("Club Log sent an unexpected reply (HTTP {status})")));
         }
         Ok(m) => m,
     };
@@ -674,9 +616,7 @@ pub fn start(app: Arc<App>) {
                 }
                 // (a Club Log account whose uploads are stopped isn't asked either)
                 if s.service == "clublog"
-                    && s.accounts
-                        .iter()
-                        .any(|a| app.log.db.log_account(*a).is_some_and(|a| !a.held.is_empty()))
+                    && s.accounts.iter().any(|a| app.log.db.log_account(*a).is_some_and(|a| !a.held.is_empty()))
                 {
                     continue;
                 }
@@ -770,10 +710,7 @@ pub mod api {
         {
             return err(StatusCode::BAD_REQUEST, "a date, YYYY-MM-DD");
         }
-        let Some(s) = sources(&app)
-            .into_iter()
-            .find(|s| s.service == service && s.accounts.contains(&id))
-        else {
+        let Some(s) = sources(&app).into_iter().find(|s| s.service == service && s.accounts.contains(&id)) else {
             return err(
                 StatusCode::BAD_REQUEST,
                 "that account hasn't what a download needs (a login and password, or a key)",
@@ -809,11 +746,7 @@ mod tests {
         assert_eq!(wait_s(2, Some("10"), ROUTINE), 10);
         assert_eq!(wait_s(2, Some("600"), ROUTINE), 16, "no longer than the longest");
         assert_eq!(wait_s(8, Some("3"), ROUTINE), 8, "no shorter than the gap");
-        assert_eq!(
-            wait_s(30, Some("Wed, 21 Oct 2026 07:28:00 GMT"), PATIENT),
-            30,
-            "a date isn't read"
-        );
+        assert_eq!(wait_s(30, Some("Wed, 21 Oct 2026 07:28:00 GMT"), PATIENT), 30, "a date isn't read");
         assert_eq!(wait_s(30, Some("600"), PATIENT), 300);
     }
 
@@ -851,11 +784,7 @@ mod tests {
                     let last = asked.last_mut().unwrap();
                     *last = format!("{last} {}", String::from_utf8_lossy(&b));
                 }
-                let extra = if header.is_empty() {
-                    String::new()
-                } else {
-                    format!("{header}\r\n")
-                };
+                let extra = if header.is_empty() { String::new() } else { format!("{header}\r\n") };
                 write!(
                     s,
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
@@ -868,12 +797,7 @@ mod tests {
         (url, h)
     }
 
-    const QUICK: Tries = Tries {
-        max: 3,
-        first_s: 0,
-        most_s: 1,
-        timeout_s: 10,
-    };
+    const QUICK: Tries = Tries { max: 3, first_s: 0, most_s: 1, timeout_s: 10 };
     const REPORT: &str =
         "ARRL Logbook of the World Status Report\nGenerated at 2026-12-16 14:05:09\n<eoh>\n<CALL:5>G4ABC<eor>\n";
 
@@ -902,38 +826,22 @@ mod tests {
 
     #[test]
     fn a_refused_login_isnt_tried_again() {
-        let (url, h) = mock(vec![(
-            200,
-            "",
-            "<html><body>Username/password incorrect</body></html>".into(),
-        )]);
-        assert_eq!(
-            fetch_report(&url, &|| false, "m9psy", "wrong", "2026-12-01", QUICK),
-            Err(Fetch::Auth)
-        );
+        let (url, h) = mock(vec![(200, "", "<html><body>Username/password incorrect</body></html>".into())]);
+        assert_eq!(fetch_report(&url, &|| false, "m9psy", "wrong", "2026-12-01", QUICK), Err(Fetch::Auth));
         assert_eq!(h.join().unwrap().len(), 1);
     }
 
     #[test]
     fn failures_said_without_the_password() {
-        let (url, h) = mock(vec![(
-            404,
-            "",
-            "<p>no page for login m9psy, password sekrit</p>".into(),
-        )]);
+        let (url, h) = mock(vec![(404, "", "<p>no page for login m9psy, password sekrit</p>".into())]);
         match fetch_report(&url, &|| false, "m9psy", "sekrit", "2026-12-01", QUICK) {
-            Err(Fetch::Failed(m)) => assert!(
-                m.contains("HTTP 404") && !m.contains("sekrit") && !m.contains("m9psy"),
-                "{m}"
-            ),
+            Err(Fetch::Failed(m)) => {
+                assert!(m.contains("HTTP 404") && !m.contains("sekrit") && !m.contains("m9psy"), "{m}")
+            }
             other => panic!("{other:?}"),
         }
         assert_eq!(h.join().unwrap().len(), 1, "a 404 isn't tried again");
-        let (url, h) = mock(vec![
-            (500, "", "x".into()),
-            (502, "", "x".into()),
-            (503, "", "x".into()),
-        ]);
+        let (url, h) = mock(vec![(500, "", "x".into()), (502, "", "x".into()), (503, "", "x".into())]);
         assert!(
             matches!(fetch_report(&url, &|| false, "m9psy", "sekrit", "2026-12-01", QUICK), Err(Fetch::Failed(m)) if m.contains("HTTP 503"))
         );
@@ -962,17 +870,10 @@ mod tests {
         let m = source("lotw", &[("web_user", "m9psy"), ("web_password", "b")]);
         assert_eq!(l.fingerprint(), l.clone().fingerprint());
         assert_ne!(l.fingerprint(), m.fingerprint());
-        let e = source(
-            "eqsl",
-            &[("user", "m9psy"), ("password", "a"), ("qth_nickname", "home")],
-        );
+        let e = source("eqsl", &[("user", "m9psy"), ("password", "a"), ("qth_nickname", "home")]);
         assert_ne!(
             e.fingerprint(),
-            source(
-                "eqsl",
-                &[("user", "m9psy"), ("password", "a"), ("qth_nickname", "away")]
-            )
-            .fingerprint()
+            source("eqsl", &[("user", "m9psy"), ("password", "a"), ("qth_nickname", "away")]).fingerprint()
         );
         assert!(!l.fingerprint().contains("m9psy"));
     }
@@ -1001,9 +902,7 @@ mod tests {
             })
             .unwrap();
         let f = |k: &[(&str, &str)]| {
-            k.iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect::<station::adif::Fields>()
+            k.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<station::adif::Fields>()
         };
         let q = db
             .qso_add(
@@ -1036,45 +935,25 @@ mod tests {
             ),
             (200, "", file),
         ]);
-        let mut s = source(
-            "eqsl",
-            &[("user", "m9psy"), ("password", "sekrit"), ("qth_nickname", "Home")],
-        );
+        let mut s = source("eqsl", &[("user", "m9psy"), ("password", "sekrit"), ("qth_nickname", "Home")]);
         s.books = vec![b];
-        let at = Sites {
-            eqsl: site(&url),
-            ..Sites::live()
-        };
+        let at = Sites { eqsl: site(&url), ..Sites::live() };
         let (line, changed, _) = eqsl(&s, &Ask::Now(Some("2026-12-01".into())), &db, &at).unwrap();
-        assert_eq!(
-            (line.as_str(), changed),
-            ("1 QSO: 1 updated / 0 duplicates / 0 not found", vec![q])
-        );
+        assert_eq!((line.as_str(), changed), ("1 QSO: 1 updated / 0 duplicates / 0 not found", vec![q]));
         let asked = h.join().unwrap();
         assert!(asked[0].starts_with("POST /qslcard/DownloadInBox.cfm "), "{asked:?}");
-        for part in [
-            "UserName=m9psy",
-            "RcvdSince=20261201",
-            "QTHNickname=Home",
-            "ConfirmedOnly=1",
-        ] {
+        for part in ["UserName=m9psy", "RcvdSince=20261201", "QTHNickname=Home", "ConfirmedOnly=1"] {
             assert!(asked[0].contains(part), "{part}: {asked:?}");
         }
         assert!(asked[1].starts_with("GET /downloadedfiles/m9psy1.adi "), "{asked:?}");
         assert_eq!(db.qso(q).unwrap().fields["EQSL_QSL_RCVD"], "Y");
 
         let (url, h) = mock(vec![(200, "", "Error: No such Username/Password found".into())]);
-        let at = Sites {
-            eqsl: site(&url),
-            ..Sites::live()
-        };
+        let at = Sites { eqsl: site(&url), ..Sites::live() };
         assert_eq!(eqsl(&s, &Ask::Scheduled, &db, &at), Err(Fetch::Auth));
         assert!(h.join().unwrap()[0].contains(&format!("RcvdSince={}", db.eqsl_last_qsl_date(&[b]))));
         let (url, h) = mock(vec![(200, "", "<b>You have no log entries</b>".into())]);
-        let at = Sites {
-            eqsl: site(&url),
-            ..Sites::live()
-        };
+        let at = Sites { eqsl: site(&url), ..Sites::live() };
         assert!(eqsl(&s, &Ask::Scheduled, &db, &at).unwrap().1.is_empty());
         h.join().unwrap();
     }
@@ -1087,44 +966,17 @@ mod tests {
         let (url, h) = mock(vec![(200, "", answer)]);
         let mut s = source("qrz", &[("api_key", "ABCD-1234")]);
         s.books = vec![b];
-        let at = Sites {
-            qrz_api: url,
-            ..Sites::live()
-        };
+        let at = Sites { qrz_api: url, ..Sites::live() };
         let (_, changed, _) = qrz(&s, &db, &at).unwrap();
         assert_eq!(changed, vec![q]);
         let asked = h.join().unwrap();
-        assert!(
-            asked[0].contains("ACTION=FETCH") && asked[0].contains("KEY=ABCD-1234"),
-            "{asked:?}"
-        );
+        assert!(asked[0].contains("ACTION=FETCH") && asked[0].contains("KEY=ABCD-1234"), "{asked:?}");
         assert_eq!(db.qso(q).unwrap().fields["QRZCOM_QSO_DOWNLOAD_STATUS"], "Y");
         let (url, h) = mock(vec![(200, "", "RESULT=AUTH&REASON=invalid api key ABCD-1234".into())]);
-        assert_eq!(
-            qrz(
-                &s,
-                &db,
-                &Sites {
-                    qrz_api: url,
-                    ..Sites::live()
-                }
-            ),
-            Err(Fetch::Auth)
-        );
+        assert_eq!(qrz(&s, &db, &Sites { qrz_api: url, ..Sites::live() }), Err(Fetch::Auth));
         h.join().unwrap();
-        let (url, h) = mock(vec![(
-            200,
-            "",
-            "RESULT=FAIL&REASON=no logbook for key ABCD-1234".into(),
-        )]);
-        match qrz(
-            &s,
-            &db,
-            &Sites {
-                qrz_api: url,
-                ..Sites::live()
-            },
-        ) {
+        let (url, h) = mock(vec![(200, "", "RESULT=FAIL&REASON=no logbook for key ABCD-1234".into())]);
+        match qrz(&s, &db, &Sites { qrz_api: url, ..Sites::live() }) {
             Err(Fetch::Failed(m)) => assert!(m.contains("no logbook") && !m.contains("ABCD-1234"), "{m}"),
             other => panic!("{other:?}"),
         }
@@ -1135,48 +987,20 @@ mod tests {
     fn clublog_matches_fetched() {
         let db = station::Db::memory();
         let (b, q) = logged(&db);
-        let mut s = source(
-            "clublog",
-            &[("email", "a@b.c"), ("password", "sekrit"), ("app_key", "k3y")],
-        );
+        let mut s = source("clublog", &[("email", "a@b.c"), ("password", "sekrit"), ("app_key", "k3y")]);
         s.books = vec![b];
-        let (url, h) = mock(vec![(
-            200,
-            "",
-            r#"[["G4ABC","223","2026-12-10 10:16:00","20","FT8"]]"#.into(),
-        )]);
-        let at = Sites {
-            clublog_matches: url,
-            ..Sites::live()
-        };
+        let (url, h) = mock(vec![(200, "", r#"[["G4ABC","223","2026-12-10 10:16:00","20","FT8"]]"#.into())]);
+        let at = Sites { clublog_matches: url, ..Sites::live() };
         let (line, changed, _) = clublog_get(&s, "M9PSY", Some("2026-12-01"), &db, &at).unwrap();
-        assert_eq!(
-            (line.as_str(), changed),
-            ("1 matches downloaded, 1 newly confirmed", vec![q])
-        );
+        assert_eq!((line.as_str(), changed), ("1 matches downloaded, 1 newly confirmed", vec![q]));
         let asked = h.join().unwrap();
-        for part in [
-            "callsign=M9PSY",
-            "startyear=2026",
-            "startmonth=12",
-            "startday=01",
-            "api=k3y",
-        ] {
+        for part in ["callsign=M9PSY", "startyear=2026", "startmonth=12", "startday=01", "api=k3y"] {
             assert!(asked[0].contains(part), "{part}: {asked:?}");
         }
         for (status, answer) in [(200, "Login rejected"), (403, "Forbidden")] {
             let (url, h) = mock(vec![(status, "", answer.into())]);
             assert_eq!(
-                clublog_get(
-                    &s,
-                    "M9PSY",
-                    None,
-                    &db,
-                    &Sites {
-                        clublog_matches: url,
-                        ..Sites::live()
-                    }
-                ),
+                clublog_get(&s, "M9PSY", None, &db, &Sites { clublog_matches: url, ..Sites::live() }),
                 Err(Fetch::Auth)
             );
             h.join().unwrap();

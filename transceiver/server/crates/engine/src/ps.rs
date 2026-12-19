@@ -179,7 +179,8 @@ mod tests {
         let d = f2 - f1;
         let a3 = 10f32.powf(imd3_db / 20.0);
         let a5 = 10f32.powf(imd5_db / 20.0);
-        let comps = [(f1, 1.0), (f2, 1.0), (f1 - d, a3), (f2 + d, a3 * 0.7), (f1 - 2.0 * d, a5 * 0.5), (f2 + 2.0 * d, a5)];
+        let comps =
+            [(f1, 1.0), (f2, 1.0), (f1 - d, a3), (f2 + d, a3 * 0.7), (f1 - 2.0 * d, a5 * 0.5), (f2 + 2.0 * d, a5)];
         let mut seed = 1u32;
         (0..n)
             .map(|i| {

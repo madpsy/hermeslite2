@@ -17,13 +17,13 @@ use std::f64::consts::PI;
 
 /// The letters, by code (index): `\0` none.
 const LETTERS: [char; 32] = [
-    '\0', 'E', '\n', 'A', ' ', 'S', 'I', 'U', '\r', 'D', 'R', 'J', 'N', 'F', 'C', 'K', 'T', 'Z', 'L', 'W', 'H', 'Y', 'P', 'Q', 'O', 'B', 'G',
-    '\0', 'M', 'X', 'V', '\0',
+    '\0', 'E', '\n', 'A', ' ', 'S', 'I', 'U', '\r', 'D', 'R', 'J', 'N', 'F', 'C', 'K', 'T', 'Z', 'L', 'W', 'H', 'Y',
+    'P', 'Q', 'O', 'B', 'G', '\0', 'M', 'X', 'V', '\0',
 ];
 /// The figures (US TTY, as amateur software uses), by code: `\0` none, `\x07` the bell.
 const FIGURES: [char; 32] = [
-    '\0', '3', '\n', '-', ' ', '\x07', '8', '7', '\r', '$', '4', '\'', ',', '!', ':', '(', '5', '"', ')', '2', '#', '6', '0', '1', '9', '?', '&',
-    '\0', '.', '/', ';', '\0',
+    '\0', '3', '\n', '-', ' ', '\x07', '8', '7', '\r', '$', '4', '\'', ',', '!', ':', '(', '5', '"', ')', '2', '#',
+    '6', '0', '1', '9', '?', '&', '\0', '.', '/', ';', '\0',
 ];
 pub const LTRS: u8 = 0x1f;
 pub const FIGS: u8 = 0x1b;
@@ -68,11 +68,17 @@ impl Settings {
             match k {
                 "baud" => {
                     let b: f64 = v.parse().map_err(|_| format!("baud {v:?} isn't a number"))?;
-                    s.baud = *BAUDS.iter().find(|x| (*x - b).abs() < 0.01).ok_or_else(|| format!("{v} baud isn't offered (45.45, 50 or 75)"))?;
+                    s.baud = *BAUDS
+                        .iter()
+                        .find(|x| (*x - b).abs() < 0.01)
+                        .ok_or_else(|| format!("{v} baud isn't offered (45.45, 50 or 75)"))?;
                 }
                 "shift" => {
                     let h: f64 = v.parse().map_err(|_| format!("shift {v:?} isn't a number"))?;
-                    s.shift = *SHIFTS.iter().find(|x| (*x - h).abs() < 0.5).ok_or_else(|| format!("a {v} Hz shift isn't offered (170, 200, 425, 450 or 850)"))?;
+                    s.shift = *SHIFTS
+                        .iter()
+                        .find(|x| (*x - h).abs() < 0.5)
+                        .ok_or_else(|| format!("a {v} Hz shift isn't offered (170, 200, 425, 450 or 850)"))?;
                 }
                 "reverse" => s.reverse = matches!(v, "1" | "true"),
                 _ => return Err(format!("RTTY takes no option {k:?}")),

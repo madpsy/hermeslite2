@@ -22,7 +22,8 @@ pub struct Sender {
 
 /// As parser.go: an optional prefix (a visitor's), a call, an optional suffix. After the digit up to seven characters:
 /// special event calls (HB9SPACE, GB2025ROSE) run longer than everyday ones.
-static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new("^([A-Z0-9]{1,4}/)?[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,6}[A-Z](/[A-Z0-9]{1,4})?$").unwrap());
+static CALL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("^([A-Z0-9]{1,4}/)?[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,6}[A-Z](/[A-Z0-9]{1,4})?$").unwrap());
 
 /// Words after CQ that are not the caller (CQ DX ..., CQ TEST ...).
 fn contest_word(w: &str) -> bool {

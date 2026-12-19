@@ -27,9 +27,14 @@ pub const VERSION: (u8, u8) = (74, 2);
 pub enum Packet<'a> {
     Discover,
     /// Start (`run`) or stop the stream to the host.
-    StartStop { run: bool },
+    StartStop {
+        run: bool,
+    },
     /// Command and control and transmit I/Q (endpoint 2): its two frames.
-    Data { seq: u32, frames: [Frame<'a>; 2] },
+    Data {
+        seq: u32,
+        frames: [Frame<'a>; 2],
+    },
     /// Anything else (programming, set-IP, another endpoint, the wrong size): ignored.
     Other,
 }
@@ -67,10 +72,17 @@ pub fn parse(b: &[u8]) -> Packet<'_> {
         0x01 if b.len() == DGRAM && b[3] == 0x02 => {
             let frame = |o: usize| -> Option<Frame<'_>> {
                 let f = &b[o..o + 512];
-                (f[..3] == [0x7F; 3]).then(|| Frame { mox: f[3] & 1 != 0, addr: f[3] & 0xFE, c: [f[4], f[5], f[6], f[7]], payload: &f[8..] })
+                (f[..3] == [0x7F; 3]).then(|| Frame {
+                    mox: f[3] & 1 != 0,
+                    addr: f[3] & 0xFE,
+                    c: [f[4], f[5], f[6], f[7]],
+                    payload: &f[8..],
+                })
             };
             match (frame(8), frame(520)) {
-                (Some(a), Some(b2)) => Packet::Data { seq: u32::from_be_bytes([b[4], b[5], b[6], b[7]]), frames: [a, b2] },
+                (Some(a), Some(b2)) => {
+                    Packet::Data { seq: u32::from_be_bytes([b[4], b[5], b[6], b[7]]), frames: [a, b2] }
+                }
                 _ => Packet::Other,
             }
         }
@@ -273,7 +285,10 @@ pub mod host {
             for s in 0..per {
                 let o = f + 8 + s * (6 * nrx + 2);
                 for (r, v) in rx.iter_mut().enumerate() {
-                    let g = |p: usize| ((((d[p] as i32) << 24) | ((d[p + 1] as i32) << 16) | ((d[p + 2] as i32) << 8)) >> 8) as f32 / 8_388_608.0;
+                    let g = |p: usize| {
+                        ((((d[p] as i32) << 24) | ((d[p + 1] as i32) << 16) | ((d[p + 2] as i32) << 8)) >> 8) as f32
+                            / 8_388_608.0
+                    };
                     v.push(Complex32::new(g(o + 6 * r), g(o + 6 * r + 3)));
                 }
             }
@@ -360,11 +375,21 @@ mod tests {
         for nrx in 1..=4 {
             let per = per_dgram(nrx);
             let rx: Vec<Vec<Complex32>> = (0..nrx)
-                .map(|r| (0..per).map(|s| Complex32::new((s as f32 / per as f32) - 0.5, r as f32 / 8.0 - 0.3)).collect())
+                .map(|r| {
+                    (0..per).map(|s| Complex32::new((s as f32 / per as f32) - 0.5, r as f32 / 8.0 - 0.3)).collect()
+                })
                 .collect();
             let views: Vec<&[Complex32]> = rx.iter().map(|v| v.as_slice()).collect();
             let mut e = Ep6::default();
-            let st = Status { ptt: true, overload: true, underrun: true, temp: 0x0123, fwd: 0x0456, rev: 0x0789, current: 0x0ABC };
+            let st = Status {
+                ptt: true,
+                overload: true,
+                underrun: true,
+                temp: 0x0123,
+                fwd: 0x0456,
+                rev: 0x0789,
+                current: 0x0ABC,
+            };
             let (seq0, ..) = read_ep6(&e.dgram(&views, &st), nrx);
             let (seq1, cc, got) = read_ep6(&e.dgram(&views, &st), nrx);
             assert_eq!((seq0, seq1), (0, 1));

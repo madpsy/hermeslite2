@@ -44,13 +44,19 @@ const STATION_KEY: &str = "hl2trx.station";
 
 /// A session's station, as kept: (call, locator), "" where unset.
 pub(crate) fn station_of(app: &App, id: &str) -> (String, String) {
-    let v: serde_json::Value = app.station.db().session_value(id, STATION_KEY).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    let v: serde_json::Value =
+        app.station.db().session_value(id, STATION_KEY).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     (get("call"), get("locator"))
 }
 
 /// How the session's reporting is going (its station's PSK Reporter spots, WSPRnet's uploads).
-pub async fn reporting(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn reporting(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if !allowed(&app, peer, &h) {
         return refused();
     }
@@ -67,13 +73,24 @@ pub async fn reporting(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectIn
 pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::DigiSpots) {
     let (call, locator) = station_of(app, id);
     // (the session's settings, then the decoder's own choice)
-    let (psk, wsprnet) = crate::report::settings(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref());
+    let (psk, wsprnet) =
+        crate::report::settings(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref());
     let (psk, wsprnet) = (psk && !d.no_psk, wsprnet && !d.no_wsprnet);
     let c = crate::report::Cycle {
         mode: d.mode,
         dial_hz: d.dial_hz,
         period_ms: d.period_ms,
-        ft: d.ft.into_iter().map(|h| crate::report::FtHeard { snr: h.snr, dt: h.dt, freq: h.freq, message: h.message, low_confidence: h.low_confidence }).collect(),
+        ft: d
+            .ft
+            .into_iter()
+            .map(|h| crate::report::FtHeard {
+                snr: h.snr,
+                dt: h.dt,
+                freq: h.freq,
+                message: h.message,
+                low_confidence: h.low_confidence,
+            })
+            .collect(),
         wspr: d.wspr,
     };
     // (every decode to the session's WSJT-X UDP listener, if it has one: no station needed)
@@ -90,7 +107,8 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     let others: Vec<String> = app.station.db().sessions().iter().map(|s| station_of(app, &s.id).0).collect();
     let mut own: Vec<&str> = vec![call.as_str()];
     own.extend(others.iter().map(String::as_str));
-    let st = crate::report::Station { own: crate::report::calls::OwnCalls::new(&own), call, locator, antenna, psk, wsprnet };
+    let st =
+        crate::report::Station { own: crate::report::calls::OwnCalls::new(&own), call, locator, antenna, psk, wsprnet };
     app.reporting.submit(&st, &c);
 }
 
@@ -112,7 +130,14 @@ pub(crate) fn udp_configs(app: &App) -> Vec<(String, wsjtx::Config)> {
 
 /// The ids the other sessions have (`but`: this one's own left out), with their sessions' names.
 fn udp_ids_but(app: &App, but: &str) -> Vec<(String, String)> {
-    app.station.db().sessions().into_iter().filter(|s| s.id != but).map(|s| (udp_config(app, &s.id).id, s.name)).filter(|(i, _)| !i.is_empty()).collect()
+    app.station
+        .db()
+        .sessions()
+        .into_iter()
+        .filter(|s| s.id != but)
+        .map(|s| (udp_config(app, &s.id).id, s.name))
+        .filter(|(i, _)| !i.is_empty())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -126,14 +151,20 @@ pub struct UdpSet {
 }
 
 /// `GET /api/sessions/{id}/wsjtx-udp`: `{config: {on, host, port, id}, status: {to, sent, errors, last_error} | null}`.
-pub async fn get_udp(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn get_udp(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if !allowed(&app, peer, &h) {
         return refused();
     }
     if app.station.db().session(&id).is_none() {
         return bad(StatusCode::NOT_FOUND, "no such session");
     }
-    Json(serde_json::json!({ "config": udp_config(&app, &id).json(), "status": app.reporting.udp.status(&id) })).into_response()
+    Json(serde_json::json!({ "config": udp_config(&app, &id).json(), "status": app.reporting.udp.status(&id) }))
+        .into_response()
 }
 
 /// `PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id}`: the session's WSJT-X UDP broadcasting (only a page that
@@ -154,7 +185,9 @@ pub async fn set_udp(
     if let Err(e) = wsjtx::check_host(&host) {
         return bad(StatusCode::BAD_REQUEST, e);
     }
-    let Some(port) = u16::try_from(u.port).ok().filter(|p| *p > 0) else { return bad(StatusCode::BAD_REQUEST, "the port is 1 to 65535") };
+    let Some(port) = u16::try_from(u.port).ok().filter(|p| *p > 0) else {
+        return bad(StatusCode::BAD_REQUEST, "the port is 1 to 65535");
+    };
     let cfg = {
         let _one = UDP_IDS.lock().unwrap();
         let others = udp_ids_but(&app, &id);
@@ -166,7 +199,10 @@ pub async fn set_udp(
                 return bad(StatusCode::BAD_REQUEST, e);
             }
             if let Some((_, name)) = others.iter().find(|(i, _)| wsjtx::same_id(i, want)) {
-                return bad(StatusCode::CONFLICT, format!("the id {want} is session {name}'s: each session needs its own"));
+                return bad(
+                    StatusCode::CONFLICT,
+                    format!("the id {want} is session {name}'s: each session needs its own"),
+                );
             }
             want.to_string()
         };
@@ -183,14 +219,23 @@ pub async fn set_udp(
 
 /// A callsign as the page keeps one (letters, digits, '/', 3–16) and a Maidenhead locator (4, 6 or 8).
 fn valid_station(call: &str, locator: &str) -> Result<(), &'static str> {
-    let call_ok = (3..=16).contains(&call.len()) && call.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '/');
+    let call_ok = (3..=16).contains(&call.len())
+        && call.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '/');
     if !call_ok {
         return Err("a callsign is needed (letters, digits and /)");
     }
     let l = locator.as_bytes();
-    let pair = |i: usize, lo: u8, hi: u8| l.len() > i + 1 && (lo..=hi).contains(&l[i].to_ascii_uppercase()) && (lo..=hi).contains(&l[i + 1].to_ascii_uppercase());
+    let pair = |i: usize, lo: u8, hi: u8| {
+        l.len() > i + 1
+            && (lo..=hi).contains(&l[i].to_ascii_uppercase())
+            && (lo..=hi).contains(&l[i + 1].to_ascii_uppercase())
+    };
     let digits = |i: usize| l.len() > i + 1 && l[i].is_ascii_digit() && l[i + 1].is_ascii_digit();
-    let loc_ok = matches!(l.len(), 4 | 6 | 8) && pair(0, b'A', b'R') && digits(2) && (l.len() < 6 || pair(4, b'A', b'X')) && (l.len() < 8 || digits(6));
+    let loc_ok = matches!(l.len(), 4 | 6 | 8)
+        && pair(0, b'A', b'R')
+        && digits(2)
+        && (l.len() < 6 || pair(4, b'A', b'X'))
+        && (l.len() < 8 || digits(6));
     if !loc_ok {
         return Err("a locator is needed: 4, 6 or 8 characters (IO91, IO91wm)");
     }
@@ -259,7 +304,12 @@ pub struct Create {
     copy: Option<String>,
 }
 
-pub async fn create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(c): Json<Create>) -> Response {
+pub async fn create(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(c): Json<Create>,
+) -> Response {
     if !allowed(&app, peer, &h) {
         return refused();
     }
@@ -307,7 +357,12 @@ pub async fn create(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     }
 }
 
-pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn get(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if !allowed(&app, peer, &h) {
         return refused();
     }
@@ -377,7 +432,12 @@ pub async fn rename(
     }
 }
 
-pub async fn delete(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Path(id): Path<String>) -> Response {
+pub async fn delete(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if !allowed(&app, peer, &h) {
         return refused();
     }
@@ -435,7 +495,8 @@ pub async fn blob_get(
         return refused();
     }
     match app.station.db().blob(&id, &store, &key) {
-        Some(b) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")], b).into_response(),
+        Some(b) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")], b)
+            .into_response(),
         None => bad(StatusCode::NOT_FOUND, "no such blob"),
     }
 }
@@ -452,7 +513,10 @@ pub async fn blob_put(
         return refused();
     }
     if !store_ok(&store) || key.is_empty() || key.len() > 64 {
-        return bad(StatusCode::BAD_REQUEST, "a store (voice, recordings, sstv, sstvtpl, sstvbg) and a key (up to 64 characters)");
+        return bad(
+            StatusCode::BAD_REQUEST,
+            "a store (voice, recordings, sstv, sstvtpl, sstvbg) and a key (up to 64 characters)",
+        );
     }
     let meta = q.get("meta").cloned().unwrap_or_else(|| "{}".into());
     if serde_json::from_str::<serde_json::Value>(&meta).is_err() || meta.len() > 64 << 10 {
@@ -475,12 +539,19 @@ pub async fn blob_delete(
     if !allowed(&app, peer, &h) {
         return refused();
     }
-    if app.station.db().delete_blob(&id, &store, &key) { StatusCode::NO_CONTENT.into_response() } else { bad(StatusCode::NOT_FOUND, "no such blob") }
+    if app.station.db().delete_blob(&id, &store, &key) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        bad(StatusCode::NOT_FOUND, "no such blob")
+    }
 }
 
 /// A locator as the page keeps it: the field and square upper case, the subsquare lower (IO91wm).
 fn format_locator(l: &str) -> String {
-    l.chars().enumerate().map(|(i, c)| if (4..6).contains(&i) { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() }).collect()
+    l.chars()
+        .enumerate()
+        .map(|(i, c)| if (4..6).contains(&i) { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() })
+        .collect()
 }
 
 #[derive(Deserialize)]

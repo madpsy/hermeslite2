@@ -159,7 +159,11 @@ fn vis_eval(b: &FBuf, s: f64, tmp: &mut Vec<f32>) -> Option<(f64, i32, u32, f64)
     let mb = median_rng(b, s - 308.0 * ms, s - 302.0 * ms, tmp);
     let ms0 = median_rng(b, s + 4.0 * ms, s + 26.0 * ms, tmp);
     let ms9 = median_rng(b, s + 274.0 * ms, s + 296.0 * ms, tmp);
-    if ((mb > 850.0 && mb < 1550.0) as i32) + ((ms0 > 870.0 && ms0 < 1530.0) as i32) + ((ms9 > 870.0 && ms9 < 1530.0) as i32) < 2 {
+    if ((mb > 850.0 && mb < 1550.0) as i32)
+        + ((ms0 > 870.0 && ms0 < 1530.0) as i32)
+        + ((ms9 > 870.0 && ms9 < 1530.0) as i32)
+        < 2
+    {
         return None;
     }
     let l = median_rng(b, s - 250.0 * ms, s - 5.0 * ms, tmp);
@@ -346,7 +350,14 @@ fn vis_find_fm(b: &FBuf, from: i64, tmp: &mut Vec<f32>) -> Option<Vis> {
         if cand == 0 {
             cand = all_modes();
         }
-        return Some(Vis { narrow: false, offset: l - 1900.0, img_start: s as f64 + 300.0 * ms, cand, complete, code: if complete { code & 0x7F } else { -1 } });
+        return Some(Vis {
+            narrow: false,
+            offset: l - 1900.0,
+            img_start: s as f64 + 300.0 * ms,
+            cand,
+            complete,
+            code: if complete { code & 0x7F } else { -1 },
+        });
     }
     None
 }
@@ -617,7 +628,9 @@ fn vis_find_narrow(b0: &FBuf, from: i64, tmp: &mut Vec<f32>) -> Option<Vis> {
     let fat = |i: i64| -> Option<f64> { if i >= 0 && i < n { Some(b.f[i as usize] as f64) } else { None } };
     let mut s = from + (402.0 * ms) as i64;
     while s + ((NV_BIT * 25.0 + 2.0) * ms) as i64 + 0 < n {
-        let Some((_, mut bits, mut known, mut l, mut g)) = nvis_eval(b, s as f64, tmp).filter(|r| nvis_header_ok(r.1, r.2)) else {
+        let Some((_, mut bits, mut known, mut l, mut g)) =
+            nvis_eval(b, s as f64, tmp).filter(|r| nvis_header_ok(r.1, r.2))
+        else {
             s += 1;
             continue;
         };
@@ -686,7 +699,8 @@ fn vis_find_narrow(b0: &FBuf, from: i64, tmp: &mut Vec<f32>) -> Option<Vis> {
                 continue;
             }
             let mb = q.vis & 0x3F;
-            let ok = ((mb ^ c2) as u32 & (known >> 12) & 0x3F) == 0 && ((mb ^ 0x15 ^ c3) as u32 & (known >> 18) & 0x3F) == 0;
+            let ok =
+                ((mb ^ c2) as u32 & (known >> 12) & 0x3F) == 0 && ((mb ^ 0x15 ^ c3) as u32 & (known >> 18) & 0x3F) == 0;
             if ok || !complete {
                 cand |= if ok { 1u64 << i } else { 0 };
             }
@@ -1289,7 +1303,10 @@ pub fn auto_find(b: &FBuf, from: i64, off: f64) -> Option<(&'static Mode, f64)> 
         // (the same timing as an earlier mode (S3 = S1 ...): no telling them apart without a VIS)
         let dup = (0..mi).any(|k| {
             let o = &modes::MODES[k];
-            o.is_narrow() == nar && (o.line_ms() - m.line_ms()).abs() < 0.01 && o.sync_count() == m.sync_count() && o.height >= m.height
+            o.is_narrow() == nar
+                && (o.line_ms() - m.line_ms()).abs() < 0.01
+                && o.sync_count() == m.sync_count()
+                && o.height >= m.height
         });
         if dup {
             continue;
@@ -1641,7 +1658,9 @@ pub fn decode(b0: &FBuf, m: &Mode, t0: f64, off: f64, flags: u32) -> (Image, RxI
         let nlq = hh.min(1024);
         lq = vec![0u8; nlq];
         for (k, q) in lq.iter_mut().enumerate() {
-            let Some(v) = sync_purity(b, (a + bb * k as f64 + 0.1 * w as f64).round() as i64, plen, off, fsync) else { continue };
+            let Some(v) = sync_purity(b, (a + bb * k as f64 + 0.1 * w as f64).round() as i64, plen, off, fsync) else {
+                continue;
+            };
             let d = purity_snr(v, plen, b.fs);
             *q = (d.round() as i64 + 20).clamp(1, 80) as u8;
         }
@@ -1727,7 +1746,11 @@ pub fn decode(b0: &FBuf, m: &Mode, t0: f64, off: f64, flags: u32) -> (Image, RxI
     }
     let mut img = Image::new(wd, m.height);
     for i in 0..plane {
-        let px = if ycc { m.ycc_to_rgb(pl[i] as f64, pl[plane + i] as f64, pl[2 * plane + i] as f64) } else { [pl[i], pl[plane + i], pl[2 * plane + i]] };
+        let px = if ycc {
+            m.ycc_to_rgb(pl[i] as f64, pl[plane + i] as f64, pl[2 * plane + i] as f64)
+        } else {
+            [pl[i], pl[plane + i], pl[2 * plane + i]]
+        };
         img.px[i * 3..i * 3 + 3].copy_from_slice(&px);
     }
     let info = RxInfo {
@@ -1781,11 +1804,33 @@ impl Signal {
     }
 
     pub fn narrow(&self) -> FBuf<'_> {
-        FBuf { f: &self.nf, fs: self.fs, fc: NFM_CENTER, nb: None, p: &self.np, t: &[], tn: 0, y: &self.ny, t0f: 0.0, tstep: self.fs / 1000.0 }
+        FBuf {
+            f: &self.nf,
+            fs: self.fs,
+            fc: NFM_CENTER,
+            nb: None,
+            p: &self.np,
+            t: &[],
+            tn: 0,
+            y: &self.ny,
+            t0f: 0.0,
+            tstep: self.fs / 1000.0,
+        }
     }
 
     pub fn wide<'a>(&'a self, nb: Option<&'a FBuf<'a>>) -> FBuf<'a> {
-        FBuf { f: &self.f, fs: self.fs, fc: FM_CENTER, nb, p: &self.p, t: &self.t, tn: self.tn, y: &self.y, t0f: 0.0, tstep: self.fs / 1000.0 }
+        FBuf {
+            f: &self.f,
+            fs: self.fs,
+            fc: FM_CENTER,
+            nb,
+            p: &self.p,
+            t: &self.t,
+            tn: self.tn,
+            y: &self.y,
+            t0f: 0.0,
+            tstep: self.fs / 1000.0,
+        }
     }
 }
 
@@ -1834,7 +1879,9 @@ pub fn decode_recording(x: &[f32], fs: f64, forced: Option<&'static Mode>, flags
             && let Some(ts) = sync_find(&b, fm, from, 0.0).filter(|&ts| before(ts))
         {
             (m, t0, off, how) = (fm, ts, f64::NAN, Found::Sync);
-        } else if let Some((am, ts)) = if forced.is_none() { auto_find(&b, from, 0.0).filter(|&(_, ts)| before(ts)) } else { None } {
+        } else if let Some((am, ts)) =
+            if forced.is_none() { auto_find(&b, from, 0.0).filter(|&(_, ts)| before(ts)) } else { None }
+        {
             (m, t0, off, how) = (am, ts, f64::NAN, Found::Auto);
         } else if let Some(mut v) = vis {
             let mut found = Found::Vis;

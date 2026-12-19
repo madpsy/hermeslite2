@@ -25,7 +25,14 @@ pub struct GateParams {
 
 impl Default for GateParams {
     fn default() -> Self {
-        GateParams { on: false, threshold_dbfs: -45.0, range_db: -40.0, hold_ms: 200.0, release_ms: 100.0, lookahead_ms: 10.0 }
+        GateParams {
+            on: false,
+            threshold_dbfs: -45.0,
+            range_db: -40.0,
+            hold_ms: 200.0,
+            release_ms: 100.0,
+            lookahead_ms: 10.0,
+        }
     }
 }
 
@@ -155,7 +162,14 @@ mod tests {
     use super::*;
     use std::f32::consts::PI;
 
-    const ON: GateParams = GateParams { on: true, threshold_dbfs: -40.0, range_db: -40.0, hold_ms: 100.0, release_ms: 50.0, lookahead_ms: 10.0 };
+    const ON: GateParams = GateParams {
+        on: true,
+        threshold_dbfs: -40.0,
+        range_db: -40.0,
+        hold_ms: 100.0,
+        release_ms: 50.0,
+        lookahead_ms: 10.0,
+    };
 
     fn sine(db: f32, n: usize, from: usize) -> Vec<f32> {
         (0..n).map(|i| 10f32.powf(db / 20.0) * (2.0 * PI * 1000.0 * (from + i) as f32 / RATE).sin()).collect()
@@ -238,7 +252,16 @@ mod tests {
         let mut out = Vec::new();
         for (f, b) in x[9600..].chunks(960).enumerate() {
             let mut b = b.to_vec();
-            g.process(&mut b, if f < 10 { &low } else if f < 25 { &long } else { &off });
+            g.process(
+                &mut b,
+                if f < 10 {
+                    &low
+                } else if f < 25 {
+                    &long
+                } else {
+                    &off
+                },
+            );
             out.extend(b);
         }
         let step = 2.0 * PI * 1000.0 / RATE * 10f32.powf(-0.5);
@@ -249,7 +272,25 @@ mod tests {
 
     #[test]
     fn params_are_clamped() {
-        let c = GateParams { on: true, threshold_dbfs: 5.0, range_db: -200.0, hold_ms: -1.0, release_ms: 0.0, lookahead_ms: 400.0 }.clamped();
-        assert_eq!(c, GateParams { on: true, threshold_dbfs: -10.0, range_db: -80.0, hold_ms: 0.0, release_ms: 5.0, lookahead_ms: 50.0 });
+        let c = GateParams {
+            on: true,
+            threshold_dbfs: 5.0,
+            range_db: -200.0,
+            hold_ms: -1.0,
+            release_ms: 0.0,
+            lookahead_ms: 400.0,
+        }
+        .clamped();
+        assert_eq!(
+            c,
+            GateParams {
+                on: true,
+                threshold_dbfs: -10.0,
+                range_db: -80.0,
+                hold_ms: 0.0,
+                release_ms: 5.0,
+                lookahead_ms: 50.0
+            }
+        );
     }
 }

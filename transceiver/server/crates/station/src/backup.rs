@@ -36,10 +36,7 @@ impl Db {
         let tmp = dir.join(format!(".snapshot-{}-{}.db", std::process::id(), crate::db::now_ms()));
         let _ = std::fs::remove_file(&tmp);
         let r = (|| {
-            self.c
-                .lock()
-                .execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])
-                .map_err(|e| e.to_string())?;
+            self.c.lock().execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]).map_err(|e| e.to_string())?;
             // (without the lists fetched again in seconds: LoTW's users, the award programmes' references)
             {
                 let c = Connection::open(&tmp).map_err(|e| e.to_string())?;
@@ -60,11 +57,7 @@ pub fn check(bytes: &[u8]) -> Result<Summary, String> {
     if !bytes.starts_with(b"SQLite format 3\0") {
         return Err("it holds no database".into());
     }
-    let tmp = std::env::temp_dir().join(format!(
-        ".hl2trx-check-{}-{}.db",
-        std::process::id(),
-        crate::db::now_ms()
-    ));
+    let tmp = std::env::temp_dir().join(format!(".hl2trx-check-{}-{}.db", std::process::id(), crate::db::now_ms()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("couldn't be checked: {e}"))?;
     let r = (|| {
         let c = Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
@@ -75,11 +68,9 @@ pub fn check(bytes: &[u8]) -> Result<Summary, String> {
             return Err(format!("its database is damaged: {ok}"));
         }
         let has = |t: &str| {
-            c.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [t],
-                |r| r.get::<_, i64>(0),
-            )
+            c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [t], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap_or(0)
                 > 0
         };
@@ -88,10 +79,8 @@ pub fn check(bytes: &[u8]) -> Result<Summary, String> {
                 return Err("its database isn't this program's".into());
             }
         }
-        let count = |t: &str| {
-            c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0))
-                .unwrap_or(0)
-        };
+        let count =
+            |t: &str| c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap_or(0);
         Ok(Summary {
             logbooks: count("logbooks"),
             qsos: count("qso_log"),
@@ -162,11 +151,7 @@ pub fn apply_staged(db_path: &Path, now_ms: i64) -> Result<Option<PathBuf>, Stri
         keep = dir.join(format!("{KEPT_PREFIX}{d}-{t}-{n}"));
     }
     std::fs::create_dir_all(&keep).map_err(|e| e.to_string())?;
-    let name = db_path
-        .file_name()
-        .ok_or("the database has no name")?
-        .to_string_lossy()
-        .to_string();
+    let name = db_path.file_name().ok_or("the database has no name")?.to_string_lossy().to_string();
     // the database as it was, with its journal; then the restored one in its place
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let p = dir.join(format!("{name}{suffix}"));
@@ -207,15 +192,8 @@ pub fn apply_staged(db_path: &Path, now_ms: i64) -> Result<Option<PathBuf>, Stri
 /// Whether a file of the data folder goes in a backup: not the database (it goes as itself) or its journal, not
 /// downloads made again on demand (speech models), not a restore's stage or what one kept, nor a passing copy.
 pub fn backed_up(rel: &Path, db_name: &str) -> bool {
-    let first = rel
-        .components()
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .unwrap_or_default();
-    let name = rel
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
+    let name = rel.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     // (the database, its journal, and the lock a running server holds beside it)
     if rel.components().count() == 1
         && (name == db_name || name.starts_with(&format!("{db_name}-")) || name.ends_with(".lock"))
@@ -252,10 +230,8 @@ mod tests {
         // (the lists fetched again on demand left out)
         let tmp = dir.join("copy.db");
         std::fs::write(&tmp, &bytes).unwrap();
-        let n: i64 = Connection::open(&tmp)
-            .unwrap()
-            .query_row("SELECT count(*) FROM lotw_users", [], |r| r.get(0))
-            .unwrap();
+        let n: i64 =
+            Connection::open(&tmp).unwrap().query_row("SELECT count(*) FROM lotw_users", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
         assert_eq!(db.lotw_users_count(), 1, "the live one keeps them");
         assert!(check(b"SQLite format 3\0garbage").is_err());
@@ -307,32 +283,15 @@ mod tests {
             assert!(d.logbooks().is_empty());
         }
         std::fs::write(dir.join("tls").join("ca.pem"), "old").unwrap();
-        stage(
-            &path,
-            &backup,
-            &[
-                ("tls/ca.pem".into(), b"new".to_vec()),
-                ("clock-1.txt".into(), b"c".to_vec()),
-            ],
-        )
-        .unwrap();
+        stage(&path, &backup, &[("tls/ca.pem".into(), b"new".to_vec()), ("clock-1.txt".into(), b"c".to_vec())])
+            .unwrap();
         assert!(staged(&path));
         assert!(stage(&path, &backup, &[("../escape".into(), vec![])]).is_err());
         assert!(!staged(&path), "a refused stage leaves none");
-        stage(
-            &path,
-            &backup,
-            &[
-                ("tls/ca.pem".into(), b"new".to_vec()),
-                ("clock-1.txt".into(), b"c".to_vec()),
-            ],
-        )
-        .unwrap();
+        stage(&path, &backup, &[("tls/ca.pem".into(), b"new".to_vec()), ("clock-1.txt".into(), b"c".to_vec())])
+            .unwrap();
         let d = Db::open(Some(path.clone()));
-        assert_eq!(
-            d.logbooks().iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
-            ["Restored"]
-        );
+        assert_eq!(d.logbooks().iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["Restored"]);
         assert_eq!(std::fs::read_to_string(dir.join("tls").join("ca.pem")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(dir.join("clock-1.txt")).unwrap(), "c");
         assert!(!dir.join(STAGE).exists());
@@ -344,10 +303,7 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert!(kept[0].join("hl2trx.db").is_file());
-        assert_eq!(
-            std::fs::read_to_string(kept[0].join("tls").join("ca.pem")).unwrap(),
-            "old"
-        );
+        assert_eq!(std::fs::read_to_string(kept[0].join("tls").join("ca.pem")).unwrap(), "old");
         drop(d);
         // a stage cut short (no READY): dropped, nothing replaced
         std::fs::create_dir_all(dir.join(STAGE)).unwrap();

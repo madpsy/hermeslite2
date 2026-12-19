@@ -239,7 +239,8 @@ impl Learner {
         let mut table: Vec<Option<Complex32>> = inv;
         table[0] = Some(Complex32::new(1.0, 0.0));
         let table = fill_gaps(&table);
-        let am_am: Vec<f32> = (0..BINS).map(|k| pa[k].map_or(f32::NAN, |p| p.norm() * k as f32 / (BINS - 1) as f32)).collect();
+        let am_am: Vec<f32> =
+            (0..BINS).map(|k| pa[k].map_or(f32::NAN, |p| p.norm() * k as f32 / (BINS - 1) as f32)).collect();
         let am_pm_deg: Vec<f32> = (0..BINS).map(|k| pa[k].map_or(f32::NAN, |p| p.arg().to_degrees())).collect();
         // How well the inverse explains the data.
         let (mut err, mut sig) = (0.0f32, 0.0f32);
@@ -369,7 +370,8 @@ pub fn shift(x: &[Complex32], d: f32) -> Vec<Complex32> {
                 }
                 let u = t - j as f32;
                 let w = 0.5 + 0.5 * (std::f32::consts::PI * u / H as f32).cos();
-                let sinc = if u.abs() < 1e-6 { 1.0 } else { (std::f32::consts::PI * u).sin() / (std::f32::consts::PI * u) };
+                let sinc =
+                    if u.abs() < 1e-6 { 1.0 } else { (std::f32::consts::PI * u).sin() / (std::f32::consts::PI * u) };
                 s += x[j as usize] * (sinc * w);
             }
             s
@@ -397,7 +399,8 @@ mod tests {
         (0..n)
             .map(|i| {
                 let t = i as f32 / 48_000.0;
-                (Complex32::from_polar(1.0, 2.0 * PI * 700.0 * t) + Complex32::from_polar(1.0, 2.0 * PI * 1900.0 * t)) * (peak / 2.0)
+                (Complex32::from_polar(1.0, 2.0 * PI * 700.0 * t) + Complex32::from_polar(1.0, 2.0 * PI * 1900.0 * t))
+                    * (peak / 2.0)
             })
             .collect()
     }
@@ -452,13 +455,17 @@ mod tests {
         // Identity: 1.
         assert!((Predistorter::default().full_scale() - 1.0).abs() < 1e-3);
         // A correction that lowers the top by 0.63 dB (an amplifier whose gain rises): scaled up by as much.
-        let t: Vec<Complex32> = (0..BINS).map(|k| Complex32::from_polar(10f32.powf(-0.63 * k as f32 / (BINS - 1) as f32 / 20.0), 0.03)).collect();
+        let t: Vec<Complex32> = (0..BINS)
+            .map(|k| Complex32::from_polar(10f32.powf(-0.63 * k as f32 / (BINS - 1) as f32 / 20.0), 0.03))
+            .collect();
         let p = Predistorter::from_table(t).unwrap();
         let s = p.full_scale();
         assert!((20.0 * s.log10() - 0.63).abs() < 0.02, "{s}");
         assert!((p.apply(Complex32::new(s, 0.0)).norm() - 1.0).abs() < 1e-3);
         // One that raises the top by 2 dB (a compressing amplifier): scaled down so the peak fits.
-        let t: Vec<Complex32> = (0..BINS).map(|k| Complex32::new(10f32.powf(2.0 * (k as f32 / (BINS - 1) as f32).powi(2) / 20.0), 0.0)).collect();
+        let t: Vec<Complex32> = (0..BINS)
+            .map(|k| Complex32::new(10f32.powf(2.0 * (k as f32 / (BINS - 1) as f32).powi(2) / 20.0), 0.0))
+            .collect();
         let p = Predistorter::from_table(t).unwrap();
         let s = p.full_scale();
         assert!(s < 1.0 && (s * p.gain(s).norm() - 1.0).abs() < 1e-3, "{s}");
@@ -471,11 +478,13 @@ mod tests {
     #[test]
     fn a_correction_that_cuts_past_its_limit_is_refused() {
         // The one kept for 20 m at drive 13 on 2026-12-16: 0.97 at the bottom, 0.53 from half amplitude up.
-        let bad: Vec<Complex32> = (0..BINS).map(|i| Complex32::new(if i < BINS / 4 { 0.97 } else { 0.53 }, 0.0)).collect();
+        let bad: Vec<Complex32> =
+            (0..BINS).map(|i| Complex32::new(if i < BINS / 4 { 0.97 } else { 0.53 }, 0.0)).collect();
         assert!(!plausible(&bad));
         assert!(Predistorter::from_table(bad.clone()).is_none());
         // The HL2's own (40 m at drive 15: 1.15 at the bottom to 0.87 at the top) is kept.
-        let good: Vec<Complex32> = (0..BINS).map(|i| Complex32::new(1.15 - 0.28 * i as f32 / (BINS - 1) as f32, 0.02)).collect();
+        let good: Vec<Complex32> =
+            (0..BINS).map(|i| Complex32::new(1.15 - 0.28 * i as f32 / (BINS - 1) as f32, 0.02)).collect();
         assert!(Predistorter::from_table(good).is_some());
         // Learning towards it stops at the limit, so a constant envelope keeps its power within 1 dB.
         let mut p = Predistorter::default();
@@ -518,7 +527,8 @@ mod tests {
         let at = o as f32 + d;
         assert!((at - (25_000.0 - 0.4)).abs() < 0.2, "{o} {d}");
         // Something else entirely: no clear peak.
-        let other: Vec<Complex32> = (0..8_000).map(|i| Complex32::from_polar(0.1, i as f32 * 0.37 + (i as f32 * 0.001).sin() * 40.0)).collect();
+        let other: Vec<Complex32> =
+            (0..8_000).map(|i| Complex32::from_polar(0.1, i as f32 * 0.37 + (i as f32 * 0.001).sin() * 40.0)).collect();
         assert!(locate(&r, &other).map_or(true, |(o, _)| (o as i64 - 25_000).abs() > 10));
     }
 

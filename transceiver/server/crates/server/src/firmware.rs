@@ -42,7 +42,8 @@ pub const MANIFEST: &str = "gateware.json";
 /// gateware.json: `{"images": [{"name": "hl2b5up_kotx.rbf", "version": "74.202", ...}, ...]}`; each image's version
 /// set from it (an image it doesn't list keeps none).
 pub fn apply_manifest(r: &mut Release, json: &str) -> Result<(), String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| format!("the release's {MANIFEST} couldn't be read"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| format!("the release's {MANIFEST} couldn't be read"))?;
     for e in v["images"].as_array().map(|a| a.as_slice()).unwrap_or_default() {
         let (Some(name), Some(ver)) = (e["name"].as_str(), e["version"].as_str()) else { continue };
         if parse_version(ver).is_none() {
@@ -65,7 +66,9 @@ pub fn parse_version(s: &str) -> Option<(u8, u8)> {
 pub fn about(name: &str) -> String {
     match name {
         "hl2b5up_kotx.rbf" => "Receive and transmit: the gateware hl2trx needs".into(),
-        "hl2b5up_ko.rbf" => "Receive only, 15 receivers and wideband (for radiod and other receivers): hl2trx can't use it".into(),
+        "hl2b5up_ko.rbf" => {
+            "Receive only, 15 receivers and wideband (for radiod and other receivers): hl2trx can't use it".into()
+        }
         "hl2b5up_cicrx.rbf" => "Stock Hermes-Lite 74.2, receive only: hl2trx can't use it".into(),
         n if n.contains("hl2b") => "A gateware image".into(),
         _ => "A file without a board in its name".into(),
@@ -79,7 +82,8 @@ fn tag_ok(t: &str) -> bool {
 
 /// GitHub's answer for a release: its tag and its .rbf images (names hl2tool would take).
 pub fn parse_release(json: &str) -> Result<Release, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "GitHub's answer couldn't be read".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer couldn't be read".to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
     if !tag_ok(&tag) {
         return Err("GitHub's newest release has no usable tag".into());
@@ -91,12 +95,24 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
         .iter()
         .filter_map(|a| {
             let name = a["name"].as_str()?;
-            flash::image_name_ok(name).then(|| Image { name: name.into(), size: a["size"].as_u64().unwrap_or(0), about: about(name), recommended: name == RECOMMENDED, version: None })
+            flash::image_name_ok(name).then(|| Image {
+                name: name.into(),
+                size: a["size"].as_u64().unwrap_or(0),
+                about: about(name),
+                recommended: name == RECOMMENDED,
+                version: None,
+            })
         })
         .collect();
     images.sort_by(|a, b| b.recommended.cmp(&a.recommended).then(a.name.cmp(&b.name)));
     let app = tag.strip_prefix('v').unwrap_or(&tag).to_string();
-    Ok(Release { tag, published: v["published_at"].as_str().unwrap_or_default().into(), url: v["html_url"].as_str().unwrap_or_default().into(), images, app })
+    Ok(Release {
+        tag,
+        published: v["published_at"].as_str().unwrap_or_default().into(),
+        url: v["html_url"].as_str().unwrap_or_default().into(),
+        images,
+        app,
+    })
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -106,16 +122,23 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// A downloaded image against the release's SHA256SUMS (hl2tool's check): its SHA-256, or why it isn't flashed.
 pub fn verify(sums: &str, name: &str, data: &[u8]) -> Result<String, String> {
-    let want = flash::sums_entry(sums, name).ok_or_else(|| format!("The release's SHA256SUMS has no entry for {name}: not flashing it."))?;
+    let want = flash::sums_entry(sums, name)
+        .ok_or_else(|| format!("The release's SHA256SUMS has no entry for {name}: not flashing it."))?;
     let got = sha256_hex(data);
     if got != want {
-        return Err(format!("The downloaded {name} doesn't match the release's SHA256SUMS (got {got}, expected {want}): not flashing it."));
+        return Err(format!(
+            "The downloaded {name} doesn't match the release's SHA256SUMS (got {got}, expected {want}): not flashing it."
+        ));
     }
     Ok(got)
 }
 
 fn agent(secs: u64) -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION"))).build().into()
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(secs)))
+        .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
 }
 
 fn http_err(e: ureq::Error) -> String {
@@ -134,11 +157,19 @@ fn fetch_release() -> Result<Release, String> {
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(http_err)?;
-    let json = r.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|_| "GitHub's answer couldn't be read".to_string())?;
+    let json = r
+        .body_mut()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_string()
+        .map_err(|_| "GitHub's answer couldn't be read".to_string())?;
     let mut rel = parse_release(&json)?;
     // (a release without one, or one that can't be fetched: its images just carry no version)
     if json.contains(&format!("\"{MANIFEST}\"")) {
-        match download(&rel.tag, MANIFEST, 1 << 16).map(|d| String::from_utf8_lossy(&d).into_owned()).and_then(|m| apply_manifest(&mut rel, &m)) {
+        match download(&rel.tag, MANIFEST, 1 << 16)
+            .map(|d| String::from_utf8_lossy(&d).into_owned())
+            .and_then(|m| apply_manifest(&mut rel, &m))
+        {
             Ok(()) => {}
             Err(e) => tracing::warn!("gateware list: {e}"),
         }
@@ -196,7 +227,10 @@ pub enum Source {
 
 impl Firmware {
     pub fn release(&self, refresh: bool) -> Result<Release, String> {
-        if !refresh && let Some((at, r)) = self.list.lock().as_ref() && at.elapsed() < LIST_FOR {
+        if !refresh
+            && let Some((at, r)) = self.list.lock().as_ref()
+            && at.elapsed() < LIST_FOR
+        {
             return Ok(r.clone());
         }
         let r = fetch_release()?;
@@ -261,7 +295,10 @@ pub fn start(app: Arc<App>, radio: u32, src: Source, force: bool) -> Result<(), 
         });
     }
     tracing::info!("gateware update: {image} to {} ({})", entry.name, station::mac_string(&entry.mac));
-    std::thread::Builder::new().name("flash".into()).spawn(move || run(app, radio, src, force)).map_err(|e| e.to_string())?;
+    std::thread::Builder::new()
+        .name("flash".into())
+        .spawn(move || run(app, radio, src, force))
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -278,7 +315,12 @@ fn run(app: Arc<App>, radio: u32, src: Source, force: bool) {
     let fw = &app.firmware;
     // (what a release's image should come back reporting, from its gateware.json)
     let expected = match &src {
-        Source::Release { tag, name } => fw.list.lock().as_ref().filter(|(_, r)| &r.tag == tag).and_then(|(_, r)| r.images.iter().find(|i| &i.name == name)?.version.clone()),
+        Source::Release { tag, name } => fw
+            .list
+            .lock()
+            .as_ref()
+            .filter(|(_, r)| &r.tag == tag)
+            .and_then(|(_, r)| r.images.iter().find(|i| &i.name == name)?.version.clone()),
         Source::File { .. } => None,
     };
     let (name, data) = match src {
@@ -312,7 +354,10 @@ fn run(app: Arc<App>, radio: u32, src: Source, force: bool) {
     };
     let mut held = Held(&app.station, radio, None);
     if !target.clock_dependents.is_empty() {
-        let w = format!("{} takes its clock from this radio: it loses it while this one restarts.", target.clock_dependents.join(", "));
+        let w = format!(
+            "{} takes its clock from this radio: it loses it while this one restarts.",
+            target.clock_dependents.join(", ")
+        );
         fw.set(|j| j.warnings.push(w));
     }
     let mut link = match flash::UdpLink::new() {
@@ -351,9 +396,16 @@ fn run(app: Arc<App>, radio: u32, src: Source, force: bool) {
                     response: 0,
                 },
             ));
-            tracing::info!("gateware update: {name} flashed in {:.1} s; back at {} with {}", f.secs, a.from, version(a.gateware_major, a.gateware_minor));
+            tracing::info!(
+                "gateware update: {name} flashed in {:.1} s; back at {} with {}",
+                f.secs,
+                a.from,
+                version(a.gateware_major, a.gateware_minor)
+            );
             let back = version(a.gateware_major, a.gateware_minor);
-            if let Some(want) = expected.as_ref().filter(|w| parse_version(w) != Some((a.gateware_major, a.gateware_minor))) {
+            if let Some(want) =
+                expected.as_ref().filter(|w| parse_version(w) != Some((a.gateware_major, a.gateware_minor)))
+            {
                 tracing::warn!("gateware update: {name} should report {want}, the radio reports {back}");
                 fw.set(|j| j.warnings.push(format!("It came back reporting gateware {back}, not the {want} that {name} is: power it off and on, and look again; if it still says {back}, flash it again.")));
             }
@@ -392,7 +444,11 @@ pub mod api {
 
     fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
         if app.access.level(peer, h) < Level::Full {
-            return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to update a radio's gateware" }))).into_response());
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "sign in to update a radio's gateware" })),
+            )
+                .into_response());
         }
         if change && !access::same_origin(h) {
             return Err(StatusCode::FORBIDDEN.into_response());
@@ -411,12 +467,19 @@ pub mod api {
     }
 
     /// The newest release's images, and the update running or last run.
-    pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<ListQ>) -> Response {
+    pub async fn get(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Query<ListQ>,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
         let a = app.clone();
-        let rel = tokio::task::spawn_blocking(move || a.firmware.release(q.refresh)).await.unwrap_or_else(|_| Err("the list failed".into()));
+        let rel = tokio::task::spawn_blocking(move || a.firmware.release(q.refresh))
+            .await
+            .unwrap_or_else(|_| Err("the list failed".into()));
         let (release, error) = match rel {
             Ok(r) => (Some(r), None),
             Err(e) => (None, Some(e)),
@@ -424,7 +487,11 @@ pub mod api {
         Json(serde_json::json!({ "repo": super::REPO, "app": env!("CARGO_PKG_VERSION"), "release": release, "error": error, "job": app.firmware.job() })).into_response()
     }
 
-    pub async fn job(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    pub async fn job(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
@@ -441,7 +508,12 @@ pub mod api {
     }
 
     /// Flash an image of the release (downloaded and checked first).
-    pub async fn flash(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(r): Json<FlashReq>) -> Response {
+    pub async fn flash(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(r): Json<FlashReq>,
+    ) -> Response {
         if let Err(e) = may(&app, peer, &h, true) {
             return e;
         }
@@ -460,7 +532,13 @@ pub mod api {
     }
 
     /// Flash a file of the user's (the body; its name says its board).
-    pub async fn flash_file(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<FileQ>, body: axum::body::Bytes) -> Response {
+    pub async fn flash_file(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Query<FileQ>,
+        body: axum::body::Bytes,
+    ) -> Response {
         if let Err(e) = may(&app, peer, &h, true) {
             return e;
         }

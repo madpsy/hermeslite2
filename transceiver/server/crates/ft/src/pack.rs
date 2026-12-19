@@ -149,45 +149,29 @@ fn is_upper(c: u8) -> bool {
 // ---------------------------------------------------------------- grammar (packjt77_grammar.f90)
 
 fn rtty_multiplier(i: usize) -> S {
-    if i <= 72 {
-        RTTY_STATES[i - 1].to_vec()
-    } else {
-        format!("X{:02}", i - 72).into_bytes()
-    }
+    if i <= 72 { RTTY_STATES[i - 1].to_vec() } else { format!("X{:02}", i - 72).into_bytes() }
 }
 
 fn arrl_section_index(section: &[u8]) -> i32 {
     if section.len() < 3 {
         return -1;
     }
-    (1..=NSEC)
-        .find(|&i| feq(ARRL_SECTIONS[i - 1], sub(section, 1, 3)))
-        .map_or(-1, |i| i as i32)
+    (1..=NSEC).find(|&i| feq(ARRL_SECTIONS[i - 1], sub(section, 1, 3))).map_or(-1, |i| i as i32)
 }
 
 fn arrl_section_name(isec: i32) -> S {
-    if (1..=NSEC as i32).contains(&isec) {
-        ARRL_SECTIONS[isec as usize - 1].to_vec()
-    } else {
-        b"   ".to_vec()
-    }
+    if (1..=NSEC as i32).contains(&isec) { ARRL_SECTIONS[isec as usize - 1].to_vec() } else { b"   ".to_vec() }
 }
 
 fn rtty_multiplier_index(m: &[u8]) -> i32 {
     if m.len() < 3 {
         return -1;
     }
-    (1..=NUSCAN)
-        .find(|&i| feq(&rtty_multiplier(i), sub(m, 1, 3)))
-        .map_or(-1, |i| i as i32)
+    (1..=NUSCAN).find(|&i| feq(&rtty_multiplier(i), sub(m, 1, 3))).map_or(-1, |i| i as i32)
 }
 
 fn rtty_multiplier_name(imult: i32) -> S {
-    if (1..=NUSCAN as i32).contains(&imult) {
-        rtty_multiplier(imult as usize)
-    } else {
-        b"   ".to_vec()
-    }
+    if (1..=NUSCAN as i32).contains(&imult) { rtty_multiplier(imult as usize) } else { b"   ".to_vec() }
 }
 
 fn report_index_from_snr(isnr: i32) -> i32 {
@@ -239,11 +223,7 @@ fn format_exchange_message(call_1: &[u8], call_2: &[u8], ir: i32, exchange: &[u8
 
 fn format_type3_message(itu: i32, ir: i32, call_1: &[u8], call_2: &[u8], crpt: &[u8], exchange: &[u8]) -> S {
     let body = format_exchange_message(call_1, call_2, ir, &[crpt, b" ", exchange].concat(), true);
-    if itu == 1 {
-        fix(&[b"TU; ", trim(&body)].concat(), 37)
-    } else {
-        body
-    }
+    if itu == 1 { fix(&[b"TU; ", trim(&body)].concat(), 37) } else { body }
 }
 
 fn type3_message_len(itu: i32, ir: i32, n1: i32, n2: i32, nexch: i32) -> i32 {
@@ -455,11 +435,7 @@ fn gate_message_checks(input: &[u8], decoded: &[u8], staged: &[Call]) -> (bool, 
                 set(&mut body, t);
                 let nbody = len_trim(&body);
                 if nbody >= 2 && ch(&body, 1) == b'<' && ch(&body, nbody) == b'>' {
-                    let inner = if nbody > 2 {
-                        sub(t, 2, nbody - 1).to_vec()
-                    } else {
-                        S::new()
-                    };
+                    let inner = if nbody > 2 { sub(t, 2, nbody - 1).to_vec() } else { S::new() };
                     set(&mut body, &inner);
                 }
                 token_match = staged.iter().any(|c| feq(c, &body));
@@ -521,12 +497,7 @@ struct Type12Call {
 }
 
 fn parse_type12_call(token: &[u8], allow_special: bool) -> Option<Type12Call> {
-    let mut s = Type12Call {
-        c28_token: blank(13),
-        suffix: Suffix::None,
-        is_hash: false,
-        is_cq: false,
-    };
+    let mut s = Type12Call { c28_token: blank(13), suffix: Suffix::None, is_hash: false, is_cq: false };
     let n = len_trim(token);
     if !(1..=13).contains(&n) {
         return None;
@@ -643,18 +614,8 @@ fn parse_type12_source(msg: &[u8]) -> Option<Type12Source> {
     {
         return None;
     }
-    let i3 = if call_1.suffix == Suffix::P || call_2.suffix == Suffix::P {
-        2
-    } else {
-        1
-    };
-    let mut s = Type12Source {
-        call_1,
-        call_2,
-        ir: 0,
-        igrid4: 0,
-        i3,
-    };
+    let i3 = if call_1.suffix == Suffix::P || call_2.suffix == Suffix::P { 2 } else { 1 };
+    let mut s = Type12Source { call_1, call_2, ir: 0, igrid4: 0, i3 };
     let ntail = nwords as i32 - tail_start as i32 + 1;
     if !(0..=2).contains(&ntail) {
         return None;
@@ -777,14 +738,7 @@ fn parse_field_day_source(msg: &[u8]) -> Option<FieldDaySource> {
         ir = 1;
     }
     let (ntx, nclass) = parse_field_day_exchange(&w[nwords - 2])?;
-    Some(FieldDaySource {
-        call_1: fix(trim(&w[0]), 13),
-        call_2: fix(trim(&w[1]), 13),
-        ir,
-        ntx,
-        nclass,
-        isec,
-    })
+    Some(FieldDaySource { call_1: fix(trim(&w[0]), 13), call_2: fix(trim(&w[1]), 13), ir, ntx, nclass, isec })
 }
 
 fn wspr_affix_index(t: &[u8], slash: usize, len: usize) -> Option<i32> {
@@ -872,20 +826,12 @@ fn parse_wspr_source(msg: &[u8]) -> Option<WsprSource> {
             return None;
         }
         let idbm = parse_wspr_dbm(&w[2])?;
-        return Some(WsprSource::Type1 {
-            call: fix(trim(&w[0]), 13),
-            grid4: sub(&w[1], 1, 4).to_vec(),
-            idbm,
-        });
+        return Some(WsprSource::Type1 { call: fix(trim(&w[0]), 13), grid4: sub(&w[1], 1, 4).to_vec(), idbm });
     }
     if (5..=10).contains(&m1) && m2 <= 2 {
         let slash = indexc(sub(&w[0], 1, m1), b'/');
         if slash >= 2 && slash < m1 && indexc(sub(&w[0], slash + 1, m1), b'/') == 0 {
-            let base = if slash <= 4 {
-                fix(sub(&w[0], slash + 1, m1), 37)
-            } else {
-                fix(sub(&w[0], 1, slash - 1), 37)
-            };
+            let base = if slash <= 4 { fix(sub(&w[0], slash + 1, m1), 37) } else { fix(sub(&w[0], 1, slash - 1), 37) };
             if type12_standard_call(&base) {
                 let idbm = parse_wspr_dbm(&w[1])?;
                 let npfx = wspr_affix_index(&w[0], slash, m1)?;
@@ -898,11 +844,7 @@ fn parse_wspr_source(msg: &[u8]) -> Option<WsprSource> {
                 } else if is_prefix || !feq(trim(&cpfx), sub(&w[0], slash + 1, m1)) {
                     return None;
                 }
-                return Some(WsprSource::Type2 {
-                    base_call: fix(trim(&base), 6),
-                    npfx,
-                    idbm,
-                });
+                return Some(WsprSource::Type2 { base_call: fix(trim(&base), 6), npfx, idbm });
             }
         }
     }
@@ -983,13 +925,7 @@ fn parse_type4_source(msg: &[u8]) -> Option<Type4Source> {
     }
     let hash_1 = valid_hash_call_token(&w[0]);
     let hash_2 = valid_hash_call_token(&w[1]);
-    let mut s = Type4Source {
-        hash_token: blank(13),
-        c11: blank(11),
-        icq: 0,
-        iflip: 0,
-        itail: 0,
-    };
+    let mut s = Type4Source { hash_token: blank(13), c11: blank(11), icq: 0, iflip: 0, itail: 0 };
     if feq(&w[0], b"CQ") {
         let c = &w[1];
         if nwords != 2 || hash_2 || len_trim(c) < 5 || !valid_type4_c11(c) || type12_standard_call(c) {
@@ -1077,9 +1013,7 @@ fn type4_call_text_from_n58(n58: i64) -> S {
 }
 
 fn type4_n58_from_call_text(c11: &[u8]) -> i64 {
-    c11[..11]
-        .iter()
-        .fold(0i64, |n, &c| n * 38 + indexc(BASE38, c) as i64 - 1)
+    c11[..11].iter().fold(0i64, |n, &c| n * 38 + indexc(BASE38, c) as i64 - 1)
 }
 
 fn to_grid4(n: i32) -> Option<S> {
@@ -1112,14 +1046,7 @@ fn to_grid6(n: i32, base: i32) -> Option<S> {
     if !ok(j1, 17) || !ok(j2, 17) || !ok(j3, 9) || !ok(j4, 9) || !ok(j5, base - 1) || !ok(j6, base - 1) {
         return None;
     }
-    let mut g = vec![
-        b'A' + j1 as u8,
-        b'A' + j2 as u8,
-        b'0' + j3 as u8,
-        b'0' + j4 as u8,
-        b' ',
-        b' ',
-    ];
+    let mut g = vec![b'A' + j1 as u8, b'A' + j2 as u8, b'0' + j3 as u8, b'0' + j4 as u8, b' ', b' '];
     if base == 24 || j5 != 24 || j6 != 24 {
         g[4] = b'A' + j5 as u8;
         g[5] = b'A' + j6 as u8;
@@ -1137,9 +1064,7 @@ fn begin_message() -> C77 {
 }
 
 fn field(c: &[u8], start: usize, width: usize) -> i64 {
-    c[start - 1..start - 1 + width]
-        .iter()
-        .fold(0, |v, &b| 2 * v + (b == b'1') as i64)
+    c[start - 1..start - 1 + width].iter().fold(0, |v, &b| 2 * v + (b == b'1') as i64)
 }
 
 /// The encode side's range check and bits (put_int): every field of a layout or none.
@@ -1150,21 +1075,14 @@ struct Writer {
 
 impl Writer {
     fn new() -> Writer {
-        Writer {
-            c: begin_message(),
-            ok: true,
-        }
+        Writer { c: begin_message(), ok: true }
     }
     fn put(&mut self, start: usize, width: usize, vmin: i64, vmax: i64, value: i64) -> &mut Writer {
         if self.ok {
             self.ok = (vmin..=vmax).contains(&value);
             if self.ok {
                 for i in 0..width {
-                    self.c[start - 1 + i] = if (value >> (width - 1 - i)) & 1 == 1 {
-                        b'1'
-                    } else {
-                        b'0'
-                    };
+                    self.c[start - 1 + i] = if (value >> (width - 1 - i)) & 1 == 1 { b'1' } else { b'0' };
                 }
             }
         }
@@ -1293,9 +1211,7 @@ fn packtext77(c13: &[u8]) -> S {
     for &c in &w[..13] {
         v = 42 * v + (indexc(TEXT_ALPHABET, c) as u128).saturating_sub(1);
     }
-    (0..71)
-        .map(|i| if (v >> (70 - i)) & 1 == 1 { b'1' } else { b'0' })
-        .collect()
+    (0..71).map(|i| if (v >> (70 - i)) & 1 == 1 { b'1' } else { b'0' }).collect()
 }
 
 fn unpacktext77(c71: &[u8]) -> S {
@@ -1396,11 +1312,7 @@ fn ihashcall(c: &[u8], m: u32) -> i32 {
         p[i] = term % 65536;
         carry = term / 65536;
     }
-    if m <= 16 {
-        (p[3] / (1 << (16 - m))) as i32
-    } else {
-        (p[3] * (1 << (m - 16)) + p[2] / (1 << (32 - m))) as i32
-    }
+    if m <= 16 { (p[3] / (1 << (16 - m))) as i32 } else { (p[3] * (1 << (m - 16)) + p[2] / (1 << (32 - m))) as i32 }
 }
 
 /// The call a "<CALL>" token or a plain call names (13 characters), if any.
@@ -1482,9 +1394,7 @@ fn pack28_core(c13: &[u8], facts: &mut HashFacts) -> i32 {
                     break 'n 3 + nqsy;
                 }
                 let c4 = adjustr(&fix(sub(&c13, 4, n), 4));
-                let m = c4
-                    .iter()
-                    .fold(0, |m, &c| 27 * m + if is_upper(c) { (c - b'A' + 1) as i32 } else { 0 });
+                let m = c4.iter().fold(0, |m, &c| 27 * m + if is_upper(c) { (c - b'A' + 1) as i32 } else { 0 });
                 break 'n 3 + 1000 + m;
             }
         }
@@ -1720,12 +1630,7 @@ impl Packer {
         for (b, &c) in bits.iter_mut().zip(&c77) {
             *b = (c == b'1') as u8;
         }
-        Ok(Packed {
-            i3,
-            n3,
-            bits,
-            sent: String::from_utf8_lossy(trim(&u.msg)).into_owned(),
-        })
+        Ok(Packed { i3, n3, bits, sent: String::from_utf8_lossy(trim(&u.msg)).into_owned() })
     }
 
     // ------------------------------------------------------------ the tables
@@ -1820,10 +1725,7 @@ impl Packer {
                 n -= 27 * 27 * i2;
                 let i3 = n / 27;
                 let i4 = n - 27 * i3;
-                let t = adjustl(&fix(
-                    &[C4[i1 as usize], C4[i2 as usize], C4[i3 as usize], C4[i4 as usize]],
-                    13,
-                ));
+                let t = adjustl(&fix(&[C4[i1 as usize], C4[i2 as usize], C4[i3 as usize], C4[i4 as usize]], 13));
                 set(&mut c13, &[b"CQ_", sub(&t, 1, 10)].concat());
                 done = true;
             }
@@ -1836,9 +1738,8 @@ impl Packer {
             } else {
                 let mut n = n28 - MAX22;
                 let mut d = [0i32; 6];
-                for (k, r) in [36 * 10 * 27 * 27 * 27, 10 * 27 * 27 * 27, 27 * 27 * 27, 27 * 27, 27, 1]
-                    .iter()
-                    .enumerate()
+                for (k, r) in
+                    [36 * 10 * 27 * 27 * 27, 10 * 27 * 27 * 27, 27 * 27 * 27, 27 * 27, 27, 1].iter().enumerate()
                 {
                     d[k] = n / r;
                     n -= d[k] * r;
@@ -1870,13 +1771,7 @@ impl Packer {
     /// unpack77 with no calls set: `hashmy12` is the my-call hash type 5 compares with unguarded (genft8's unpack
     /// has unpack77's SAVEd 0, the packer's round trip -1).
     fn unpack77_core(&self, c77: &[u8], hashmy12: i32) -> Unpacked {
-        let mut u = Unpacked {
-            ok: false,
-            i3: -1,
-            n3: -1,
-            msg: blank(37),
-            hash_calls: Vec::new(),
-        };
+        let mut u = Unpacked { ok: false, i3: -1, n3: -1, msg: blank(37), hash_calls: Vec::new() };
         if !c77.iter().all(|&c| c == b'0' || c == b'1') {
             set(&mut u.msg, b"failed unpack");
             return u;
@@ -1929,19 +1824,7 @@ impl Packer {
                     u.ok = false;
                 }
                 let call_3 = self.hash10(n10);
-                u.msg = fix(
-                    &[
-                        trim(&call_1),
-                        b" RR73; ",
-                        trim(&call_2),
-                        b" ",
-                        trim(&call_3),
-                        b" ",
-                        &crpt,
-                    ]
-                    .concat(),
-                    37,
-                );
+                u.msg = fix(&[trim(&call_1), b" RR73; ", trim(&call_2), b" ", trim(&call_3), b" ", &crpt].concat(), 37);
             }
             3 | 4 => {
                 // WA9XYZ KA1ABC R 16A EMA: ARRL Field Day.
@@ -2149,11 +2032,7 @@ impl Packer {
             return;
         }
         // Compared with no check that a call is set: before one is, unpack77's SAVEd hash is 0 and the call blank.
-        let call_1 = if n12 == hashmy12 {
-            fix(b"<>", 13)
-        } else {
-            self.hash12(n12)
-        };
+        let call_1 = if n12 == hashmy12 { fix(b"<>", 13) } else { self.hash12(n12) };
         let call_2 = self.hash22(n22);
         let cexch = format_vhf_exchange(irpt, iserial);
         let grid6 = to_grid6(igrid6, 24);
@@ -2197,11 +2076,7 @@ impl Packer {
         if n1 < 0 || n2 < 0 || n > 37 {
             return None;
         }
-        let (n3, intx) = if s.ntx > 16 {
-            (4, s.ntx - 17)
-        } else {
-            (3, s.ntx - 1)
-        };
+        let (n3, intx) = if s.ntx > 16 { (4, s.ntx - 17) } else { (3, s.ntx - 1) };
         let mut facts = HashFacts::default();
         let n28a = lower_c28_slot(&s.call_1, true, &mut facts)?;
         let n28b = lower_c28_slot(&s.call_2, true, &mut facts)?;
@@ -2299,13 +2174,7 @@ impl Packer {
                 return Some(t);
             }
         }
-        for cand in [
-            Self::pack77_06,
-            Self::pack77_1,
-            Self::pack77_3,
-            Self::pack77_4,
-            Self::pack77_5,
-        ] {
+        for cand in [Self::pack77_06, Self::pack77_1, Self::pack77_3, Self::pack77_4, Self::pack77_5] {
             if let Some(r) = self.take(&msg, cand(&msg)) {
                 return Some(r);
             }

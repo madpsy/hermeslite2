@@ -73,7 +73,11 @@ fn parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R
 fn every_mode_decodes_its_own_picture() {
     let errs = parallel(MODES.iter().collect(), |m: &'static Mode| {
         let src = picture(m.width, m.height);
-        let x = tx::encode(m, &src, &TxOpts { fs: 11025.0, snr_db: 30.0, clock_ppm: 50.0, freq_offset: 20.0, ..TxOpts::default() });
+        let x = tx::encode(
+            m,
+            &src,
+            &TxOpts { fs: 11025.0, snr_db: 30.0, clock_ppm: 50.0, freq_offset: 20.0, ..TxOpts::default() },
+        );
         let r = rx::decode_recording(&x, 11025.0, None, rx::NR);
         assert_eq!(r.len(), 1, "{}: {} pictures", m.name, r.len());
         let d = &r[0];
@@ -94,7 +98,22 @@ fn every_mode_decodes_its_own_picture() {
 #[test]
 fn the_modes_take_as_long_as_theyre_known_to() {
     // (the picture's own time, no header: seconds)
-    for (id, s) in [("r36", 36.0), ("r72", 72.0), ("m1", 114.3), ("m2", 58.1), ("s1", 109.6), ("s2", 71.1), ("sdx", 268.9), ("pd50", 49.7), ("pd90", 90.0), ("pd120", 126.1), ("pd290", 288.7), ("sc180", 182.0), ("bw8", 8.0), ("bw12", 12.0)] {
+    for (id, s) in [
+        ("r36", 36.0),
+        ("r72", 72.0),
+        ("m1", 114.3),
+        ("m2", 58.1),
+        ("s1", 109.6),
+        ("s2", 71.1),
+        ("sdx", 268.9),
+        ("pd50", 49.7),
+        ("pd90", 90.0),
+        ("pd120", 126.1),
+        ("pd290", 288.7),
+        ("sc180", 182.0),
+        ("bw8", 8.0),
+        ("bw12", 12.0),
+    ] {
         let m = modes::by_id(id).unwrap();
         assert!((m.duration_s() - s).abs() < 0.1, "{}: {:.2} s", m.name, m.duration_s());
     }
@@ -192,7 +211,10 @@ fn the_live_receiver_keeps_a_picture_and_its_callsign() {
     assert!(std::ptr::eq(p.mode, m) && !p.partial && p.status.vis == 32);
     assert!(mean_err(&src, &p.image) < 9.0);
     assert!(p.meta.starts_with("mode=m4;vis=32;lines=128/128;"), "{}", p.meta);
-    let calls: Vec<_> = events.iter().filter_map(|e| if let Event::Call { call, picture } = e { Some((call.as_str(), *picture)) } else { None }).collect();
+    let calls: Vec<_> = events
+        .iter()
+        .filter_map(|e| if let Event::Call { call, picture } = e { Some((call.as_str(), *picture)) } else { None })
+        .collect();
     assert_eq!(calls, vec![("G4ABC", Some(p.seq))]);
     assert!(events.iter().any(|e| matches!(e, Event::Message(m) if m.starts_with("VIS 32: Martin M4"))));
 }

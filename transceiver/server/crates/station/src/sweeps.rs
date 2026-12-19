@@ -90,7 +90,11 @@ impl Db {
         let best: Vec<Best> = bands
             .iter()
             .map(|b| {
-                let p = b.points.iter().filter(|p| p.swr.is_some()).min_by(|x, y| x.swr.partial_cmp(&y.swr).unwrap_or(std::cmp::Ordering::Equal));
+                let p = b
+                    .points
+                    .iter()
+                    .filter(|p| p.swr.is_some())
+                    .min_by(|x, y| x.swr.partial_cmp(&y.swr).unwrap_or(std::cmp::Ordering::Equal));
                 Best { band: b.band.clone(), swr: p.and_then(|p| p.swr), hz: p.map_or(0.0, |p| p.hz) }
             })
             .collect();
@@ -125,10 +129,13 @@ impl Db {
     pub fn sweep(&self, id: i64) -> Result<Option<Sweep>, String> {
         let c = self.c.lock();
         let r = c
-            .query_row(&format!("SELECT {COLS}, data FROM swr_sweeps WHERE id = ?1"), [id], |r| Ok((info(r)?, r.get::<_, String>(7)?)))
+            .query_row(&format!("SELECT {COLS}, data FROM swr_sweeps WHERE id = ?1"), [id], |r| {
+                Ok((info(r)?, r.get::<_, String>(7)?))
+            })
             .optional()
             .map_err(|e| e.to_string())?;
-        r.map(|(info, d)| serde_json::from_str(&d).map(|bands| Sweep { info, bands }).map_err(|e| e.to_string())).transpose()
+        r.map(|(info, d)| serde_json::from_str(&d).map(|bands| Sweep { info, bands }).map_err(|e| e.to_string()))
+            .transpose()
     }
 
     pub fn sweep_name(&self, id: i64, name: &str) -> Result<(), String> {
@@ -156,11 +163,33 @@ mod tests {
     #[test]
     fn kept_named_listed_and_deleted() {
         let db = Db::memory();
-        let p = |hz: f64, swr: Option<f32>| Point { hz, fwd_w: 0.05, rev_w: 0.0021, swr, fwd_raw: 265.0, rev_raw: 21.4, zero_raw: 2.5 };
+        let p = |hz: f64, swr: Option<f32>| Point {
+            hz,
+            fwd_w: 0.05,
+            rev_w: 0.0021,
+            swr,
+            fwd_raw: 265.0,
+            rev_raw: 21.4,
+            zero_raw: 2.5,
+        };
         let s = Sweep {
-            info: Info { at_ms: 5_000, mac: "aa".into(), radio: "Shack".into(), antenna: "Doublet".into(), ..Default::default() },
+            info: Info {
+                at_ms: 5_000,
+                mac: "aa".into(),
+                radio: "Shack".into(),
+                antenna: "Doublet".into(),
+                ..Default::default()
+            },
             bands: vec![
-                Band { band: "40m".into(), lo_hz: 7e6, hi_hz: 7.2e6, parts: vec![(7e6, 7.2e6)], points: vec![p(7.0e6, Some(2.1)), p(7.1e6, Some(1.31)), p(7.2e6, None)], done: true, note: String::new() },
+                Band {
+                    band: "40m".into(),
+                    lo_hz: 7e6,
+                    hi_hz: 7.2e6,
+                    parts: vec![(7e6, 7.2e6)],
+                    points: vec![p(7.0e6, Some(2.1)), p(7.1e6, Some(1.31)), p(7.2e6, None)],
+                    done: true,
+                    note: String::new(),
+                },
                 Band { band: "20m".into(), note: "no filter".into(), ..Default::default() },
             ],
         };
@@ -169,7 +198,9 @@ mod tests {
         // (a band with nothing measured isn't kept; every number of a point is, as it was)
         assert_eq!(back.bands, s.bands[..1]);
         assert_eq!(back.info.best, vec![Best { band: "40m".into(), swr: Some(1.31), hz: 7.1e6 }]);
-        let other = db.sweep_put(&Sweep { info: Info { at_ms: 9_000, mac: "bb".into(), ..Default::default() }, ..s.clone() }).unwrap();
+        let other = db
+            .sweep_put(&Sweep { info: Info { at_ms: 9_000, mac: "bb".into(), ..Default::default() }, ..s.clone() })
+            .unwrap();
         assert_eq!(db.sweeps("").unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), [other, id]);
         assert_eq!(db.sweeps("aa").unwrap().len(), 1);
         db.sweep_name(id, "  before the new balun\n").unwrap();

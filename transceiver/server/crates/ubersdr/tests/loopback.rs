@@ -16,12 +16,7 @@ fn data(name: &str) -> Vec<u8> {
 }
 
 fn usb() -> Tuning {
-    Tuning {
-        frequency_hz: 14_074_000,
-        mode: "usb".into(),
-        low_hz: 50,
-        high_hz: 2700,
-    }
+    Tuning { frequency_hz: 14_074_000, mode: "usb".into(), low_hz: 50, high_hz: 2700 }
 }
 
 fn text(m: Message) -> serde_json::Value {
@@ -74,20 +69,12 @@ fn audio_socket() {
             serde_json::json!({"type": "tune", "frequency": 7074000, "mode": "lsb", "bandwidthLow": -2700, "bandwidthHigh": -50})
         );
         assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "ping"}));
-        assert_eq!(
-            text(ws.read().unwrap()),
-            serde_json::json!({"type": "set_squelch", "squelchOpen": -999})
-        );
-        ws.send(Message::text(
-            r#"{"type":"status","frequency":7074000,"mode":"lsb","sampleRate":12000,"channels":1}"#,
-        ))
-        .unwrap();
-        ws.send(Message::text(r#"{"type":"pong","serverTimeNs":1765965600000000000}"#))
+        assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "set_squelch", "squelchOpen": -999}));
+        ws.send(Message::text(r#"{"type":"status","frequency":7074000,"mode":"lsb","sampleRate":12000,"channels":1}"#))
             .unwrap();
-        ws.send(Message::text(
-            r#"{"type":"error","error":"Rate limit exceeded. Please slow down.","status":429}"#,
-        ))
-        .unwrap();
+        ws.send(Message::text(r#"{"type":"pong","serverTimeNs":1765965600000000000}"#)).unwrap();
+        ws.send(Message::text(r#"{"type":"error","error":"Rate limit exceeded. Please slow down.","status":429}"#))
+            .unwrap();
         ws.close(Some(tungstenite::protocol::CloseFrame {
             code: tungstenite::protocol::frame::coding::CloseCode::Normal,
             reason: "bye".into(),
@@ -116,13 +103,7 @@ fn audio_socket() {
         }
         e => panic!("{e:?}"),
     }
-    s.tune(&Tuning {
-        frequency_hz: 7_074_000,
-        mode: "lsb".into(),
-        low_hz: -2700,
-        high_hz: -50,
-    })
-    .unwrap();
+    s.tune(&Tuning { frequency_hz: 7_074_000, mode: "lsb".into(), low_hz: -2700, high_hz: -50 }).unwrap();
     s.ping().unwrap();
     s.set_squelch(-999.0, 0.0).unwrap();
     match s.next(wait) {
@@ -151,14 +132,8 @@ fn dropped_without_a_word() {
         ws.send(Message::binary(data("v1_full_mono12k.zst"))).unwrap();
         drop(ws);
     });
-    let mut s = AudioStream::open(
-        &format!("http://127.0.0.1:{port}"),
-        ID,
-        None,
-        &usb(),
-        &StreamOptions::default(),
-    )
-    .unwrap();
+    let mut s =
+        AudioStream::open(&format!("http://127.0.0.1:{port}"), ID, None, &usb(), &StreamOptions::default()).unwrap();
     assert!(matches!(s.next(Duration::from_secs(5)), Ok(Some(Event::Audio(_)))));
     server.join().unwrap();
     match s.next(Duration::from_secs(5)) {
@@ -188,26 +163,17 @@ fn refused_before_the_upgrade() {
                 body.len()
             ),
         );
-        answer_once(
-            &listener,
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
+        answer_once(&listener, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
     let base = format!("http://127.0.0.1:{port}");
     match AudioStream::open(&base, ID, None, &usb(), &StreamOptions::default()) {
         Err(e @ Error::Refused { status: 429, .. }) => {
-            assert_eq!(
-                e.to_string(),
-                "too many connection attempts; wait a minute and try again"
-            )
+            assert_eq!(e.to_string(), "too many connection attempts; wait a minute and try again")
         }
         Err(e) => panic!("{e:?}"),
         Ok(_) => panic!("opened"),
     }
-    assert!(matches!(
-        AudioStream::open(&base, ID, None, &usb(), &StreamOptions::default()),
-        Err(Error::NotUberSdr(_))
-    ));
+    assert!(matches!(AudioStream::open(&base, ID, None, &usb(), &StreamOptions::default()), Err(Error::NotUberSdr(_))));
     server.join().unwrap();
 }
 
@@ -215,13 +181,7 @@ fn refused_before_the_upgrade() {
 fn nothing_listening() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     assert!(matches!(
-        AudioStream::open(
-            &format!("http://127.0.0.1:{port}"),
-            ID,
-            None,
-            &usb(),
-            &StreamOptions::default()
-        ),
+        AudioStream::open(&format!("http://127.0.0.1:{port}"), ID, None, &usb(), &StreamOptions::default()),
         Err(Error::Http(_))
     ));
 }
@@ -256,28 +216,19 @@ fn handle(tcp: &mut TcpStream) {
             let head = String::from_utf8_lossy(&req[..end]).to_string();
             let len = head
                 .lines()
-                .find_map(|l| {
-                    l.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(|v| v.trim().parse().unwrap())
-                })
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
                 .unwrap_or(0usize);
             while req.len() < end + 4 + len {
                 let n = tcp.read(&mut buf).unwrap();
                 req.extend_from_slice(&buf[..n]);
             }
             let body = String::from_utf8_lossy(&req[end + 4..end + 4 + len]).to_string();
-            let ua = head
-                .lines()
-                .any(|l| l.eq_ignore_ascii_case(&format!("user-agent: {}", ubersdr::USER_AGENT)));
+            let ua = head.lines().any(|l| l.eq_ignore_ascii_case(&format!("user-agent: {}", ubersdr::USER_AGENT)));
             let (status, reply) = if head.starts_with("GET /api/description ") {
                 (200, DESCRIPTION.to_string())
             } else if head.starts_with("POST /connection ") && ua && body.contains(ID) {
                 if body.contains(r#""password":"wrong""#) {
-                    (
-                        403,
-                        r#"{"client_ip":"127.0.0.1","allowed":false,"reason":"Invalid bypass password"}"#.into(),
-                    )
+                    (403, r#"{"client_ip":"127.0.0.1","allowed":false,"reason":"Invalid bypass password"}"#.into())
                 } else {
                     (200, r#"{"client_ip":"127.0.0.1","allowed":true,"session_timeout":0,"max_session_time":0,"bypassed":false,"allowed_iq_modes":[],"daily_time_used_secs":0,"daily_time_remaining_secs":-1}"#.into())
                 }
@@ -302,21 +253,12 @@ fn probe_and_admit() {
     let server = thread::spawn(move || http_server(listener, 5));
     let (base, d) = ubersdr::probe(&format!("127.0.0.1:{port}")).unwrap();
     assert_eq!(base, format!("http://127.0.0.1:{port}"));
-    assert_eq!(
-        (d.name.as_str(), d.max_clients, d.available_clients),
-        ("Loopback", 8, 7)
-    );
+    assert_eq!((d.name.as_str(), d.max_clients, d.available_clients), ("Loopback", 8, 7));
     assert_eq!(d.public_iq_modes, ["iq"]);
     let a = ubersdr::admit(&base, ID, None).unwrap();
     assert!(a.allowed && !a.bypassed && a.daily_remaining_s.is_none());
-    assert!(matches!(
-        ubersdr::admit(&base, ID, Some("wrong")),
-        Err(Error::BadPassword)
-    ));
-    assert!(matches!(
-        ubersdr::describe(&format!("{base}/elsewhere")),
-        Err(Error::NotUberSdr(_))
-    ));
+    assert!(matches!(ubersdr::admit(&base, ID, Some("wrong")), Err(Error::BadPassword)));
+    assert!(matches!(ubersdr::describe(&format!("{base}/elsewhere")), Err(Error::NotUberSdr(_))));
     server.join().unwrap();
 }
 
@@ -384,10 +326,7 @@ fn version_4_opus_iq_and_margins() {
         while ws.read().is_ok() {}
     });
 
-    let opts = StreamOptions {
-        opus: true,
-        ..StreamOptions::default()
-    };
+    let opts = StreamOptions { opus: true, ..StreamOptions::default() };
     let mut s = AudioStream::open(&format!("http://127.0.0.1:{port}"), ID, None, &usb(), &opts).unwrap();
     let wait = Duration::from_secs(5);
     let audio = |s: &mut AudioStream| match s.next(wait) {
@@ -396,16 +335,9 @@ fn version_4_opus_iq_and_margins() {
     };
     for _ in 0..2 {
         let p = audio(&mut s);
-        assert_eq!(
-            (p.rate, p.channels, p.samples.len(), p.power_dbfs),
-            (12000, 1, 240, Some(-50.25))
-        );
+        assert_eq!((p.rate, p.channels, p.samples.len(), p.power_dbfs), (12000, 1, 240, Some(-50.25)));
     }
-    s.tune(&Tuning {
-        mode: "iq48".into(),
-        ..usb()
-    })
-    .unwrap();
+    s.tune(&Tuning { mode: "iq48".into(), ..usb() }).unwrap();
     s.ping().unwrap();
     for _ in 0..4 {
         let p = audio(&mut s);
@@ -444,28 +376,14 @@ fn margin_on_the_url() {
             uri,
             format!("/ws?frequency=7074000&mode=iq&user_session_id={ID}&format=pcm-zstd&version=4&min_margin=15")
         );
-        assert_eq!(
-            text(ws.read().unwrap()),
-            serde_json::json!({"type": "set_min_margin", "min_margin": 30})
-        );
+        assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "set_min_margin", "min_margin": 30}));
         assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "ping"}));
         ws.close(None).unwrap();
         while ws.read().is_ok() {}
     });
-    let t = Tuning {
-        frequency_hz: 7_074_000,
-        mode: "iq".into(),
-        low_hz: 0,
-        high_hz: 0,
-    };
-    let mut s = AudioStream::open(
-        &format!("http://127.0.0.1:{port}"),
-        ID,
-        None,
-        &t,
-        &StreamOptions::default(),
-    )
-    .unwrap();
+    let t = Tuning { frequency_hz: 7_074_000, mode: "iq".into(), low_hz: 0, high_hz: 0 };
+    let mut s =
+        AudioStream::open(&format!("http://127.0.0.1:{port}"), ID, None, &t, &StreamOptions::default()).unwrap();
     s.set_iq_margin(15).unwrap();
     s.set_iq_margin(30).unwrap();
     s.ping().unwrap();
@@ -513,36 +431,22 @@ fn spectrum_socket() {
             text(ws.read().unwrap()),
             serde_json::json!({"type": "zoom", "frequency": 14074000, "binBandwidth": 0.25})
         );
-        assert_eq!(
-            text(ws.read().unwrap()),
-            serde_json::json!({"type": "pan", "frequency": 7074000})
-        );
-        assert_eq!(
-            text(ws.read().unwrap()),
-            serde_json::json!({"type": "set_rate", "divisor": 2})
-        );
+        assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "pan", "frequency": 7074000}));
+        assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "set_rate", "divisor": 2}));
         assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "ping"}));
         assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "reset"}));
         assert_eq!(text(ws.read().unwrap()), serde_json::json!({"type": "get_status"}));
         // a deep zoom: fewer, narrower bins, then a full frame of them
-        ws.send(gz(
-            serde_json::json!({"type": "config", "centerFreq": 7074000, "binCount": 256,
+        ws.send(gz(serde_json::json!({"type": "config", "centerFreq": 7074000, "binCount": 256,
             "binBandwidth": 0.5, "totalBandwidth": 128.0, "sessionId": "s", "defaultBinCount": 1024,
-            "defaultBinBandwidth": 29296.875}),
-        ))
-        .unwrap();
+            "defaultBinBandwidth": 29296.875})))
+            .unwrap();
         let narrow = frames.iter().find(|f| f.len() == 24 + 3 + 256).unwrap();
         ws.send(Message::binary(narrow.clone())).unwrap();
         ws.send(gz(serde_json::json!({"type": "pong"}))).unwrap();
-        ws.send(gz(
-            serde_json::json!({"type": "error", "error": "Center frequency must be at least 10 kHz"}),
-        ))
-        .unwrap();
+        ws.send(gz(serde_json::json!({"type": "error", "error": "Center frequency must be at least 10 kHz"}))).unwrap();
         // an older server's uncompressed text
-        ws.send(Message::text(
-            r#"{"type":"status","centerFreq":7074000,"binCount":256,"binBandwidth":0.5}"#,
-        ))
-        .unwrap();
+        ws.send(Message::text(r#"{"type":"status","centerFreq":7074000,"binCount":256,"binBandwidth":0.5}"#)).unwrap();
         ws.close(Some(tungstenite::protocol::CloseFrame {
             code: tungstenite::protocol::frame::coding::CloseCode::Normal,
             reason: "bye".into(),
@@ -554,12 +458,7 @@ fn spectrum_socket() {
     let wait = Duration::from_secs(5);
     let mut s = SpectrumStream::open(&format!("http://127.0.0.1:{port}"), ID, Some("pw"), 15_000_000, 2.9).unwrap();
     match s.next(wait) {
-        Ok(Some(SpectrumEvent::Config {
-            center_hz,
-            bin_count,
-            bin_bw_hz,
-            ..
-        })) => {
+        Ok(Some(SpectrumEvent::Config { center_hz, bin_count, bin_bw_hz, .. })) => {
             assert_eq!((center_hz, bin_count, bin_bw_hz), (15_000_000, 1024, 29296.875));
         }
         e => panic!("{e:?}"),
@@ -583,12 +482,9 @@ fn spectrum_socket() {
     s.reset().unwrap();
     s.get_status().unwrap();
     match s.next(wait) {
-        Ok(Some(SpectrumEvent::Config {
-            bin_count,
-            bin_bw_hz,
-            total_bw_hz,
-            ..
-        })) => assert_eq!((bin_count, bin_bw_hz, total_bw_hz), (256, 0.5, 128.0)),
+        Ok(Some(SpectrumEvent::Config { bin_count, bin_bw_hz, total_bw_hz, .. })) => {
+            assert_eq!((bin_count, bin_bw_hz, total_bw_hz), (256, 0.5, 128.0))
+        }
         e => panic!("{e:?}"),
     }
     assert_eq!(s.config().unwrap().center_hz, 7_074_000);
@@ -621,15 +517,9 @@ fn spectrum_refused() {
         let body = "Invalid session. Please refresh the page and try again.\n";
         answer_once(
             &listener,
-            &format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ),
+            &format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
         );
-        answer_once(
-            &listener,
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
+        answer_once(&listener, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
     let base = format!("http://127.0.0.1:{port}");
     match SpectrumStream::open(&base, ID, None, 0, 0.0) {

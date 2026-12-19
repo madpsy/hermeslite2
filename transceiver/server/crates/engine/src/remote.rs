@@ -110,7 +110,13 @@ impl Drop for UbersdrRx {
 }
 
 impl UbersdrRx {
-    pub fn start(target: UbersdrTarget, spec: ReceiverSpec, keep_tx: RemoteSettings, sink: Arc<AudioSink>, ctl: Arc<UbersdrCtl>) -> UbersdrRx {
+    pub fn start(
+        target: UbersdrTarget,
+        spec: ReceiverSpec,
+        keep_tx: RemoteSettings,
+        sink: Arc<AudioSink>,
+        ctl: Arc<UbersdrCtl>,
+    ) -> UbersdrRx {
         let (tx, rx) = crossbeam_channel::unbounded();
         let status = Arc::new(Mutex::new(UbersdrStatus::default()));
         let (t, st) = (target.clone(), status.clone());
@@ -181,7 +187,15 @@ fn set_status(st: &Mutex<UbersdrStatus>, sink: &AudioSink, f: impl FnOnce(&mut U
     }
 }
 
-fn run(target: UbersdrTarget, mut spec: ReceiverSpec, mut keep: RemoteSettings, sink: Arc<AudioSink>, ctl: Arc<UbersdrCtl>, st: Arc<Mutex<UbersdrStatus>>, rx: Rx<Cmd>) {
+fn run(
+    target: UbersdrTarget,
+    mut spec: ReceiverSpec,
+    mut keep: RemoteSettings,
+    sink: Arc<AudioSink>,
+    ctl: Arc<UbersdrCtl>,
+    st: Arc<Mutex<UbersdrStatus>>,
+    rx: Rx<Cmd>,
+) {
     let mut chain = Chain::new(sink.clone());
     let mut views: Views = Vec::new();
     let mut faults = 0usize;
@@ -376,7 +390,9 @@ fn session(
     };
     set_status(st, sink, |s| s.description = Some(desc.clone()));
     if desc.password_only && target.password.is_none() {
-        return End::Final("this receiver accepts only its password's holders: set its password in the UberSDR window".into());
+        return End::Final(
+            "this receiver accepts only its password's holders: set its password in the UberSDR window".into(),
+        );
     }
     let id = ubersdr::new_session_id();
     let adm = match ubersdr::admit(&base, &id, target.password.as_deref()) {
@@ -385,9 +401,15 @@ fn session(
         Err(e) => return End::Final(e.to_string()),
     };
     if !adm.allowed {
-        return End::Final(if adm.reason.is_empty() { "the receiver refused the connection".into() } else { adm.reason });
+        return End::Final(if adm.reason.is_empty() {
+            "the receiver refused the connection".into()
+        } else {
+            adm.reason
+        });
     }
-    let iq48 = adm.bypassed || adm.allowed_iq_modes.iter().any(|m| m == "iq48") || desc.public_iq_modes.iter().any(|m| m == "iq48");
+    let iq48 = adm.bypassed
+        || adm.allowed_iq_modes.iter().any(|m| m == "iq48")
+        || desc.public_iq_modes.iter().any(|m| m == "iq48");
     // (the range the instance tunes: a frequency outside it would be refused)
     let clamp = |s: &ReceiverSpec| {
         let mut t = tuning_of(s, iq48);
@@ -411,7 +433,8 @@ fn session(
         return net(e);
     }
     let start = now_ms();
-    let ends = if adm.max_session_time_s > 0 && !adm.bypassed { start + adm.max_session_time_s as i64 * 1000 } else { 0 };
+    let ends =
+        if adm.max_session_time_s > 0 && !adm.bypassed { start + adm.max_session_time_s as i64 * 1000 } else { 0 };
     let daily_ends = match adm.daily_remaining_s {
         Some(d) if !adm.bypassed && d >= 0 => start + d * 1000,
         _ => 0,
@@ -456,7 +479,17 @@ fn session(
             .iter()
             .take(limit)
             .enumerate()
-            .map(|(i, (_, vs, vsink))| SpecWorker::start(base.clone(), id.clone(), target.password.clone(), vs.clone(), vsink.clone(), range, i as u32))
+            .map(|(i, (_, vs, vsink))| {
+                SpecWorker::start(
+                    base.clone(),
+                    id.clone(),
+                    target.password.clone(),
+                    vs.clone(),
+                    vsink.clone(),
+                    range,
+                    i as u32,
+                )
+            })
             .collect()
     };
     let mut specw = spectra(views);
@@ -509,7 +542,15 @@ fn session(
                     Change::Added(i) => {
                         if i < limit && specw.len() == i {
                             let (_, vs, vsink) = &views[i];
-                            specw.push(SpecWorker::start(base.clone(), id.clone(), target.password.clone(), vs.clone(), vsink.clone(), range, i as u32));
+                            specw.push(SpecWorker::start(
+                                base.clone(),
+                                id.clone(),
+                                target.password.clone(),
+                                vs.clone(),
+                                vsink.clone(),
+                                range,
+                                i as u32,
+                            ));
                         }
                     }
                     Change::Reset => {
@@ -575,7 +616,11 @@ fn session(
 /// The rate the audio goes on at: the subscribed one when it's a whole multiple of the instance's (mono; I/Q as
 /// it comes).
 fn out_rate(spec: &ReceiverSpec, in_rate: u32, channels: u8) -> u32 {
-    if channels == 1 && spec.mode != Mode::Iq && spec.rate > in_rate && spec.rate.is_multiple_of(in_rate) { spec.rate } else { in_rate }
+    if channels == 1 && spec.mode != Mode::Iq && spec.rate > in_rate && spec.rate.is_multiple_of(in_rate) {
+        spec.rate
+    } else {
+        in_rate
+    }
 }
 
 /// The audio's processing here, after the instance's demodulator.
@@ -632,7 +677,9 @@ impl Chain {
         let rate = out_rate(spec, in_rate, channels);
         if rate != self.rate || in_rate != self.in_rate || channels != self.channels {
             self.in_rate = in_rate;
-            self.up = (rate != in_rate).then(|| nr::Resampler::new((rate / in_rate) as usize, 1, 8, in_rate as f64, 0.45 * in_rate as f64, 8.0));
+            self.up = (rate != in_rate).then(|| {
+                nr::Resampler::new((rate / in_rate) as usize, 1, 8, in_rate as f64, 0.45 * in_rate as f64, 8.0)
+            });
             self.rate = rate;
             self.channels = channels;
             self.eq = ParamEq::new(rate as f64, channels as usize);
@@ -641,7 +688,11 @@ impl Chain {
             self.nr = None;
             self.discontinuity = true;
         }
-        let bands = if spec.eq_graphic { dsp::eq::graphic(&spec.eq.iter().map(|b| b.gain_db).collect::<Vec<_>>()) } else { spec.eq.clone() };
+        let bands = if spec.eq_graphic {
+            dsp::eq::graphic(&spec.eq.iter().map(|b| b.gain_db).collect::<Vec<_>>())
+        } else {
+            spec.eq.clone()
+        };
         self.eq.set(spec.eq_on, &bands);
         let cw = matches!(spec.mode, Mode::Cwu | Mode::Cwl);
         match (cw && spec.apf.is_some(), self.apf.is_some()) {
@@ -659,7 +710,9 @@ impl Chain {
                 self.nr = None;
                 self.discontinuity = true;
             }
-            (Some((m, s)), Some(w)) if w.model == m && w.rate == rate => w.strength.store(s.to_bits(), Ordering::Relaxed),
+            (Some((m, s)), Some(w)) if w.model == m && w.rate == rate => {
+                w.strength.store(s.to_bits(), Ordering::Relaxed)
+            }
             (Some((m, s)), _) => {
                 self.nr = Some(NrWorker::start(m, rate, s, self.sink.clone()));
                 self.discontinuity = true;
@@ -701,9 +754,11 @@ impl Chain {
             _ => f32::NAN,
         };
         let dt = per_ch as f32 / p.rate as f32;
-        let open = if spec.mode == Mode::Iq { true } else { self.gate.update(snr_db, spec.squelch, spec.squelch_hang_s, dt) };
+        let open =
+            if spec.mode == Mode::Iq { true } else { self.gate.update(snr_db, spec.squelch, spec.squelch_hang_s, dt) };
         let (cw_text, cw_wpm) = if spec.cw_decode && matches!(spec.mode, Mode::Cwu | Mode::Cwl) && p.channels == 1 {
-            let d = self.cwdec.get_or_insert_with(|| dsp::cwdecode::CwDecoder::new(rate as f32, spec.cw_pitch_hz as f32));
+            let d =
+                self.cwdec.get_or_insert_with(|| dsp::cwdecode::CwDecoder::new(rate as f32, spec.cw_pitch_hz as f32));
             d.set_pitch(spec.cw_pitch_hz as f32);
             d.process(&audio);
             (d.take(), d.wpm())
@@ -787,10 +842,12 @@ mod tests {
         let (_, _, px) = bins_to_pixels(&view(1000.0, 800.0, 2), 1050.0, 100.0, &db);
         assert_eq!(px, vec![5.0, -1.0]);
         // Pixels narrower than bins: the bin each falls in.
-        let (_, _, px) = bins_to_pixels(&view(1000.0, 800.0, 16), 1050.0, 100.0, &(0..8).map(|i| i as f32).collect::<Vec<_>>());
+        let (_, _, px) =
+            bins_to_pixels(&view(1000.0, 800.0, 16), 1050.0, 100.0, &(0..8).map(|i| i as f32).collect::<Vec<_>>());
         assert_eq!(px, vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0, 5.0, 6.0, 6.0, 7.0, 7.0]);
         // A view past the frame's edge: no bin there.
-        let (_, _, px) = bins_to_pixels(&view(1400.0, 800.0, 8), 1050.0, 100.0, &(0..8).map(|i| i as f32).collect::<Vec<_>>());
+        let (_, _, px) =
+            bins_to_pixels(&view(1400.0, 800.0, 8), 1050.0, 100.0, &(0..8).map(|i| i as f32).collect::<Vec<_>>());
         assert_eq!(px, vec![4.0, 5.0, 6.0, 7.0, NO_BIN_DB, NO_BIN_DB, NO_BIN_DB, NO_BIN_DB]);
     }
 
@@ -837,7 +894,16 @@ mod tests {
 
     #[test]
     fn bin_widths_cover_the_view() {
-        for (want, got) in [(0.2, 0.5), (0.5, 0.5), (0.6, 1.0), (250.0, 300.0), (1465.0, 2000.0), (5000.0, 5000.0), (6000.0, 7500.0), (14648.4375, 14648.4375)] {
+        for (want, got) in [
+            (0.2, 0.5),
+            (0.5, 0.5),
+            (0.6, 1.0),
+            (250.0, 300.0),
+            (1465.0, 2000.0),
+            (5000.0, 5000.0),
+            (6000.0, 7500.0),
+            (14648.4375, 14648.4375),
+        ] {
             assert_eq!(bin_bw_covering(want), got, "{want}");
             // (each one the instance keeps as asked)
             assert_eq!(ubersdr::snap_bin_bw(got), got, "{got}");
@@ -915,7 +981,14 @@ mod tests {
     }
 
     fn packet(utc_ns: u64, v: f32) -> ubersdr::Packet {
-        ubersdr::Packet { utc_ns, rate: 12_000, channels: 1, samples: vec![v; 240], power_dbfs: Some(-80.0), noise_dbfs: Some(-100.0) }
+        ubersdr::Packet {
+            utc_ns,
+            rate: 12_000,
+            channels: 1,
+            samples: vec![v; 240],
+            power_dbfs: Some(-80.0),
+            noise_dbfs: Some(-100.0),
+        }
     }
 
     #[test]
@@ -1000,7 +1073,12 @@ pub struct FrameAvg {
 
 impl FrameAvg {
     pub fn add(&mut self, center_hz: f64, bin_bw_hz: f64, db: &[f32], peak: bool) {
-        if self.n == 0 || center_hz != self.center_hz || bin_bw_hz != self.bin_bw_hz || db.len() != self.sum.len() || peak != self.peak {
+        if self.n == 0
+            || center_hz != self.center_hz
+            || bin_bw_hz != self.bin_bw_hz
+            || db.len() != self.sum.len()
+            || peak != self.peak
+        {
             (self.center_hz, self.bin_bw_hz, self.peak, self.n) = (center_hz, bin_bw_hz, peak, 0);
             self.sum.clear();
             self.sum.resize(db.len(), if peak { f64::NEG_INFINITY } else { 0.0 });
@@ -1021,7 +1099,11 @@ impl FrameAvg {
             return None;
         }
         let n = self.n as f64;
-        let db = self.sum.iter().map(|&s| if self.peak { s as f32 } else { (10.0 * (s / n).max(1e-30).log10()) as f32 }).collect();
+        let db = self
+            .sum
+            .iter()
+            .map(|&s| if self.peak { s as f32 } else { (10.0 * (s / n).max(1e-30).log10()) as f32 })
+            .collect();
         self.n = 0;
         Some((self.center_hz, self.bin_bw_hz, db))
     }
@@ -1031,9 +1113,19 @@ impl FrameAvg {
 const NO_BIN_DB: f32 = -160.0;
 
 impl SpecWorker {
-    fn start(base: String, sid: String, password: Option<String>, spec: crate::ViewSpec, sink: Arc<crate::ViewSink>, range: (f64, f64), vfo: u32) -> SpecWorker {
+    fn start(
+        base: String,
+        sid: String,
+        password: Option<String>,
+        spec: crate::ViewSpec,
+        sink: Arc<crate::ViewSink>,
+        range: (f64, f64),
+        vfo: u32,
+    ) -> SpecWorker {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let _ = std::thread::Builder::new().name("ubersdr-spectrum".into()).spawn(move || spectrum_loop(base, sid, password, spec, sink, range, vfo, rx));
+        let _ = std::thread::Builder::new()
+            .name("ubersdr-spectrum".into())
+            .spawn(move || spectrum_loop(base, sid, password, spec, sink, range, vfo, rx));
         SpecWorker { tx }
     }
 
@@ -1092,7 +1184,16 @@ pub fn bins_to_pixels(v: &crate::ViewSpec, center_hz: f64, bin_bw_hz: f64, db: &
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spectrum_loop(base: String, sid: String, password: Option<String>, mut spec: crate::ViewSpec, sink: Arc<crate::ViewSink>, range: (f64, f64), vfo: u32, rx: Rx<Option<crate::ViewSpec>>) {
+fn spectrum_loop(
+    base: String,
+    sid: String,
+    password: Option<String>,
+    mut spec: crate::ViewSpec,
+    sink: Arc<crate::ViewSink>,
+    range: (f64, f64),
+    vfo: u32,
+    rx: Rx<Option<crate::ViewSpec>>,
+) {
     let mut bins = GUESS_BINS;
     let mut tries = 0u32;
     // (another spectrum than the main one: after the main one is up, which it needs)

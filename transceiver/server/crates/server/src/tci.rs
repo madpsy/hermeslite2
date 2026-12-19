@@ -77,11 +77,20 @@ pub fn tx_samples(b: &[u8]) -> Option<Vec<f32>> {
     let scalars: Vec<f32> = match format {
         stream::FLOAT32 => data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
         stream::INT16 => data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32_768.0).collect(),
-        stream::INT32 => data.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0).collect(),
+        stream::INT32 => data
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0)
+            .collect(),
         _ => return None,
     };
     let n = length.min(scalars.len());
-    Some(scalars[..n].chunks_exact(channels).map(|f| (f.iter().sum::<f32>() / channels as f32).clamp(-1.0, 1.0)).filter(|v| v.is_finite()).collect())
+    Some(
+        scalars[..n]
+            .chunks_exact(channels)
+            .map(|f| (f.iter().sum::<f32>() / channels as f32).clamp(-1.0, 1.0))
+            .filter(|v| v.is_finite())
+            .collect(),
+    )
 }
 
 /// Raises audio's rate by a whole factor: a windowed-sinc low-pass (cut at 0.45 of the input rate, ~80 dB of image
@@ -105,7 +114,11 @@ impl Upsampler {
         let h: Vec<f64> = (0..n)
             .map(|i| {
                 let t = i as f64 - mid;
-                let sinc = if t == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t) };
+                let sinc = if t == 0.0 {
+                    2.0 * fc
+                } else {
+                    (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t)
+                };
                 let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
                 let w = 0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos();
                 sinc * w * up as f64
@@ -316,7 +329,9 @@ impl Iq {
                 }
                 format!("dds:0,{hz};")
             }
-            Ask::Dds(None) => format!("dds:0,{};", self.dds.or_else(|| hub.state().map(|s| s.rx_hz as i64)).unwrap_or(0)),
+            Ask::Dds(None) => {
+                format!("dds:0,{};", self.dds.or_else(|| hub.state().map(|s| s.rx_hz as i64)).unwrap_or(0))
+            }
             _ => String::new(),
         }
     }
@@ -367,7 +382,10 @@ impl Iq {
         if !self.on {
             return vec![];
         }
-        q.into_iter().filter(|f| f.rate == self.rate && f.channels == 2).map(|f| frame_at(f.rate, stream::IQ, 2, &f.samples)).collect()
+        q.into_iter()
+            .filter(|f| f.rate == self.rate && f.channels == 2)
+            .map(|f| frame_at(f.rate, stream::IQ, 2, &f.samples))
+            .collect()
     }
 }
 
@@ -416,7 +434,9 @@ pub enum Ask {
 pub fn command(c: &str) -> Ask {
     let c = c.trim();
     let (name, args) = match c.split_once(':') {
-        Some((n, a)) => (n.trim().to_ascii_lowercase(), a.split(',').map(|x| x.trim().to_ascii_lowercase()).collect::<Vec<_>>()),
+        Some((n, a)) => {
+            (n.trim().to_ascii_lowercase(), a.split(',').map(|x| x.trim().to_ascii_lowercase()).collect::<Vec<_>>())
+        }
         None => (c.to_ascii_lowercase(), vec![]),
     };
     let arg = |i: usize| args.get(i).map(String::as_str);
@@ -428,31 +448,55 @@ pub fn command(c: &str) -> Ask {
     let int = |i: usize| arg(i).and_then(|x| x.parse::<i64>().ok());
     // Spots (no transceiver argument): SPOT:call,mode,freq,argb,text (the text may hold commas);
     // SPOT_DELETE:call; SPOT_CLEAR.
-    let tci_spot = |call: &str, remove: bool| pb::Spot { source: "tci".into(), call: call.trim().to_ascii_uppercase(), remove, ..Default::default() };
+    let tci_spot = |call: &str, remove: bool| pb::Spot {
+        source: "tci".into(),
+        call: call.trim().to_ascii_uppercase(),
+        remove,
+        ..Default::default()
+    };
     match name.as_str() {
         "spot" => {
             let raw: Vec<&str> = c.split_once(':').map(|(_, a)| a.splitn(5, ',').collect()).unwrap_or_default();
-            let hz = raw.get(2).and_then(|x| x.trim().parse::<u64>().ok()).filter(|&h| (1_000..=500_000_000).contains(&h));
+            let hz =
+                raw.get(2).and_then(|x| x.trim().parse::<u64>().ok()).filter(|&h| (1_000..=500_000_000).contains(&h));
             let call = raw.first().map(|x| x.trim()).unwrap_or("");
             return match hz {
-                Some(hz) if !call.is_empty() && call.len() <= 20 && call.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') => Ask::Spot(pb::Spot {
-                    hz,
-                    mode: raw.get(1).map_or(String::new(), |m| m.trim().to_ascii_uppercase()),
-                    argb: raw.get(3).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0),
-                    comment: raw.get(4).map_or(String::new(), |t| t.trim().chars().take(120).collect()),
-                    time_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
-                    ..tci_spot(call, false)
-                }),
+                Some(hz)
+                    if !call.is_empty()
+                        && call.len() <= 20
+                        && call.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/') =>
+                {
+                    Ask::Spot(pb::Spot {
+                        hz,
+                        mode: raw.get(1).map_or(String::new(), |m| m.trim().to_ascii_uppercase()),
+                        argb: raw.get(3).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0),
+                        comment: raw.get(4).map_or(String::new(), |t| t.trim().chars().take(120).collect()),
+                        time_ms: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as i64),
+                        ..tci_spot(call, false)
+                    })
+                }
                 _ => Ask::Nothing,
             };
         }
-        "spot_delete" => return arg(0).filter(|c| !c.is_empty()).map_or(Ask::Nothing, |c| Ask::Spot(tci_spot(c, true))),
+        "spot_delete" => {
+            return arg(0).filter(|c| !c.is_empty()).map_or(Ask::Nothing, |c| Ask::Spot(tci_spot(c, true)));
+        }
         "spot_clear" => return Ask::Spot(tci_spot("", true)),
         _ => {}
     }
     // (one transceiver: trx 0)
-    if !matches!(name.as_str(), "audio_samplerate" | "audio_stream_channels" | "audio_stream_sample_type" | "iq_samplerate" | "start" | "stop" | "ready")
-        && arg(0).is_some_and(|t| t != "0")
+    if !matches!(
+        name.as_str(),
+        "audio_samplerate"
+            | "audio_stream_channels"
+            | "audio_stream_sample_type"
+            | "iq_samplerate"
+            | "start"
+            | "stop"
+            | "ready"
+    ) && arg(0).is_some_and(|t| t != "0")
     {
         return Ask::Nothing;
     }
@@ -466,7 +510,9 @@ pub fn command(c: &str) -> Ask {
             _ => Ask::Nothing,
         },
         "modulation" => match arg(1) {
-            Some(m) => hamlib_mode(m).map_or(Ask::Nothing, |h| Ask::Change(Op::Mode(pb::CatMode { tx: false, mode: h.into(), passband: 0 }), "modulation")),
+            Some(m) => hamlib_mode(m).map_or(Ask::Nothing, |h| {
+                Ask::Change(Op::Mode(pb::CatMode { tx: false, mode: h.into(), passband: 0 }), "modulation")
+            }),
             None => Ask::State("modulation"),
         },
         "trx" => match truth(1) {
@@ -485,8 +531,12 @@ pub fn command(c: &str) -> Ask {
             Some(false) => Ask::Change(Op::XitHz(0), "xit_enable"),
             _ => Ask::State("xit_enable"),
         },
-        "rit_offset" => int(1).filter(|v| v.abs() <= 9999).map_or(Ask::State("rit_offset"), |v| Ask::Change(Op::RitHz(v as i32), "rit_offset")),
-        "xit_offset" => int(1).filter(|v| v.abs() <= 9999).map_or(Ask::State("xit_offset"), |v| Ask::Change(Op::XitHz(v as i32), "xit_offset")),
+        "rit_offset" => int(1)
+            .filter(|v| v.abs() <= 9999)
+            .map_or(Ask::State("rit_offset"), |v| Ask::Change(Op::RitHz(v as i32), "rit_offset")),
+        "xit_offset" => int(1)
+            .filter(|v| v.abs() <= 9999)
+            .map_or(Ask::State("xit_offset"), |v| Ask::Change(Op::XitHz(v as i32), "xit_offset")),
         "rx_filter_band" => match (int(1), int(2)) {
             (Some(lo), Some(hi)) if lo < hi && lo.abs() <= 12_000 && hi.abs() <= 12_000 => {
                 Ask::Change(Op::Filter(pb::CatFilter { low_hz: lo as i32, high_hz: hi as i32 }), "rx_filter_band")
@@ -534,9 +584,20 @@ const SETTING: &str = "tci.on";
 impl Tci {
     /// One radio's TCI: `addr` to listen on (None: the server was started without TCI, and the pages can't switch
     /// it on), its programs acting through `hub` (the radio's CAT), switched on and off as `setting` keeps.
-    pub fn start(addr: Option<SocketAddr>, setting: String, hub: Arc<CatHub>, db: Arc<station::Db>, stopping: watch::Receiver<bool>) -> Arc<Tci> {
+    pub fn start(
+        addr: Option<SocketAddr>,
+        setting: String,
+        hub: Arc<CatHub>,
+        db: Arc<station::Db>,
+        stopping: watch::Receiver<bool>,
+    ) -> Arc<Tci> {
         let on = db.setting(&setting).or_else(|| db.setting(SETTING)).is_none_or(|v| v != "0");
-        let status = pb::TciStatus { available: addr.is_some(), on, address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(), ..Default::default() };
+        let status = pb::TciStatus {
+            available: addr.is_some(),
+            on,
+            address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(),
+            ..Default::default()
+        };
         let t = Arc::new(Tci { addr, on: watch::channel(on).0, status: watch::channel(status).0, db, setting });
         if let Some(a) = addr {
             tokio::spawn(supervise(t.clone(), a, hub, stopping));
@@ -546,8 +607,18 @@ impl Tci {
 
     /// One that never listens (tests of what routes to it).
     pub fn idle(addr: Option<SocketAddr>, db: Arc<station::Db>) -> Arc<Tci> {
-        let status = pb::TciStatus { available: addr.is_some(), address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(), ..Default::default() };
-        Arc::new(Tci { addr, on: watch::channel(false).0, status: watch::channel(status).0, db, setting: String::new() })
+        let status = pb::TciStatus {
+            available: addr.is_some(),
+            address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(),
+            ..Default::default()
+        };
+        Arc::new(Tci {
+            addr,
+            on: watch::channel(false).0,
+            status: watch::channel(status).0,
+            db,
+            setting: String::new(),
+        })
     }
 
     /// Switch it on or off (and keep that).
@@ -557,7 +628,11 @@ impl Tci {
         }
         self.db.set_setting(&self.setting, Some(if on { "1" } else { "0" }));
         if *self.on.borrow() != on {
-            tracing::info!("TCI on {} switched {} from a page", self.addr.map(|a| a.to_string()).unwrap_or_default(), if on { "on" } else { "off" });
+            tracing::info!(
+                "TCI on {} switched {} from a page",
+                self.addr.map(|a| a.to_string()).unwrap_or_default(),
+                if on { "on" } else { "off" }
+            );
         }
         self.on.send_replace(on);
         Ok(())
@@ -604,7 +679,8 @@ async fn supervise(t: Arc<Tci>, addr: SocketAddr, hub: Arc<CatHub>, mut stopping
                     s.error.clear();
                 });
                 let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                let router = Router::new().route("/", get(upgrade)).with_state((hub.clone(), open, t.clone(), on.clone()));
+                let router =
+                    Router::new().route("/", get(upgrade)).with_state((hub.clone(), open, t.clone(), on.clone()));
                 let (mut off, mut st) = (on.clone(), stopping.clone());
                 let _ = axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>())
                     .with_graceful_shutdown(async move {
@@ -930,12 +1006,18 @@ mod tests {
         assert_eq!(command("vfo:0,0,7074000"), Ask::Change(Op::Freq(pb::CatFreq { tx: false, hz: 7_074_000 }), "vfo0"));
         assert_eq!(command("VFO:0,1,7075000"), Ask::Change(Op::Freq(pb::CatFreq { tx: true, hz: 7_075_000 }), "vfo1"));
         assert_eq!(command("vfo:0,0"), Ask::State("vfo0"));
-        assert_eq!(command("modulation:0,DIGU"), Ask::Change(Op::Mode(pb::CatMode { tx: false, mode: "PKTUSB".into(), passband: 0 }), "modulation"));
+        assert_eq!(
+            command("modulation:0,DIGU"),
+            Ask::Change(Op::Mode(pb::CatMode { tx: false, mode: "PKTUSB".into(), passband: 0 }), "modulation")
+        );
         assert_eq!(command("trx:0,true,tci"), Ask::Change(Op::TciPtt(true), "trx"));
         assert_eq!(command("trx:0,true"), Ask::Change(Op::Ptt(true), "trx"));
         assert_eq!(command("trx:0,false"), Ask::Change(Op::Ptt(false), "trx"));
         assert_eq!(command("trx:0"), Ask::State("trx"));
-        assert_eq!(command("rx_filter_band:0,200,2800"), Ask::Change(Op::Filter(pb::CatFilter { low_hz: 200, high_hz: 2800 }), "rx_filter_band"));
+        assert_eq!(
+            command("rx_filter_band:0,200,2800"),
+            Ask::Change(Op::Filter(pb::CatFilter { low_hz: 200, high_hz: 2800 }), "rx_filter_band")
+        );
         assert_eq!(command("rit_offset:0,-50"), Ask::Change(Op::RitHz(-50), "rit_offset"));
         assert_eq!(command("audio_start:0"), Ask::AudioStart);
         assert_eq!(command("audio_samplerate:12000"), Ask::Tell("audio_samplerate:48000;".into()));
@@ -947,13 +1029,26 @@ mod tests {
         assert_eq!(command("dds:0,14100000"), Ask::Dds(Some(14_100_000)));
         assert_eq!(command("dds:0"), Ask::Dds(None));
         let Ask::Spot(s) = command("SPOT:dl1abc,cw,14025000,4294901760,599, tnx") else { panic!() };
-        assert_eq!((s.call.as_str(), s.mode.as_str(), s.hz, s.argb, s.comment.as_str(), s.remove), ("DL1ABC", "CW", 14_025_000, 0xFFFF_0000, "599, tnx", false));
+        assert_eq!(
+            (s.call.as_str(), s.mode.as_str(), s.hz, s.argb, s.comment.as_str(), s.remove),
+            ("DL1ABC", "CW", 14_025_000, 0xFFFF_0000, "599, tnx", false)
+        );
         assert!(matches!(command("spot_delete:dl1abc"), Ask::Spot(s) if s.call == "DL1ABC" && s.remove));
         assert!(matches!(command("spot_clear"), Ask::Spot(s) if s.call.is_empty() && s.remove));
         assert_eq!(command("spot:,cw,14025000,0,x"), Ask::Nothing);
         assert_eq!(command("spot:dl1abc,cw,abc,0,x"), Ask::Nothing);
         // Another transceiver, nonsense, unknown commands: ignored.
-        for c in ["vfo:1,0,7074000", "vfo:0,0,abc", "vfo:0,2,7074000", "vfo:0,0,99999999999", "modulation:0,wfm", "rx_filter_band:0,3000,100", "trx:0,maybe,tci", "iq_start:1", "bogus"] {
+        for c in [
+            "vfo:1,0,7074000",
+            "vfo:0,0,abc",
+            "vfo:0,2,7074000",
+            "vfo:0,0,99999999999",
+            "modulation:0,wfm",
+            "rx_filter_band:0,3000,100",
+            "trx:0,maybe,tci",
+            "iq_start:1",
+            "bogus",
+        ] {
             let a = command(c);
             assert!(matches!(a, Ask::Nothing | Ask::State(_)), "{c}: {a:?}");
         }

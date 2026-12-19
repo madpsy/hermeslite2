@@ -18,11 +18,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
 
 /// GET `url`: the status and the body.
 pub(crate) fn get(url: &str, timeout: Duration) -> Result<(u16, String), Error> {
-    let resp = agent(timeout)
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(|e| unreachable(url, e))?;
+    let resp = agent(timeout).get(url).header("User-Agent", USER_AGENT).call().map_err(|e| unreachable(url, e))?;
     read(url, resp)
 }
 
@@ -39,12 +35,7 @@ pub(crate) fn post_json(url: &str, json: &str, timeout: Duration) -> Result<(u16
 
 fn read(url: &str, mut resp: ureq::http::Response<ureq::Body>) -> Result<(u16, String), Error> {
     let status = resp.status().as_u16();
-    let body = resp
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY)
-        .read_to_string()
-        .map_err(|e| unreachable(url, e))?;
+    let body = resp.body_mut().with_config().limit(MAX_BODY).read_to_string().map_err(|e| unreachable(url, e))?;
     Ok((status, body))
 }
 
@@ -81,13 +72,7 @@ mod tests {
     fn transport_errors_in_words() {
         let words = |e| unreachable("http://h:1/x", e).to_string();
         assert_eq!(words(ureq::Error::HostNotFound), "h:1 was not found");
-        assert_eq!(
-            words(ureq::Error::ConnectionFailed),
-            "could not connect to http://h:1/x"
-        );
-        assert_eq!(
-            words(ureq::Error::Timeout(ureq::Timeout::Global)),
-            "no answer from http://h:1/x (timed out)"
-        );
+        assert_eq!(words(ureq::Error::ConnectionFailed), "could not connect to http://h:1/x");
+        assert_eq!(words(ureq::Error::Timeout(ureq::Timeout::Global)), "no answer from http://h:1/x (timed out)");
     }
 }

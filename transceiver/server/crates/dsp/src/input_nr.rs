@@ -19,10 +19,7 @@ pub struct InputNrParams {
 
 impl Default for InputNrParams {
     fn default() -> Self {
-        InputNrParams {
-            on: true,
-            strength_pct: 100.0,
-        }
+        InputNrParams { on: true, strength_pct: 100.0 }
     }
 }
 
@@ -30,11 +27,7 @@ impl InputNrParams {
     pub fn clamped(self) -> InputNrParams {
         InputNrParams {
             on: self.on,
-            strength_pct: if self.strength_pct.is_finite() {
-                self.strength_pct.clamp(0.0, 100.0)
-            } else {
-                100.0
-            },
+            strength_pct: if self.strength_pct.is_finite() { self.strength_pct.clamp(0.0, 100.0) } else { 100.0 },
         }
     }
 }
@@ -74,12 +67,7 @@ impl Default for InputNr {
 
 impl InputNr {
     pub fn new() -> InputNr {
-        InputNr {
-            nr: None,
-            hist: vec![0.0; LATENCY],
-            on: false,
-            fade: 0,
-        }
+        InputNr { nr: None, hist: vec![0.0; LATENCY], on: false, fade: 0 }
     }
 
     /// The delay while on, or off, samples.
@@ -130,18 +118,11 @@ impl InputNr {
             voice = voice.max(info.vad);
         }
         if self.on {
-            m = InputNrMeter {
-                reduction_db: red,
-                voice,
-            };
+            m = InputNrMeter { reduction_db: red, voice };
         }
         // Crossfade: from the input (coming on) or to it (going off)
         for (i, (v, &w)) in x.iter_mut().zip(&y).enumerate() {
-            let t = if self.fade > i {
-                (self.fade - i) as f32 / FADE as f32
-            } else {
-                0.0
-            };
+            let t = if self.fade > i { (self.fade - i) as f32 / FADE as f32 } else { 0.0 };
             let (now, before) = if self.on { (w, *v) } else { (*v, w) };
             *v = now * (1.0 - t) + before * t;
         }

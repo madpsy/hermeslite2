@@ -67,7 +67,8 @@ impl FakeWsprnet {
                 let reply = {
                     let mut r = rq.lock().unwrap();
                     r.push(String::from_utf8_lossy(&req).into_owned());
-                    let x = if replies.is_empty() { String::new() } else { replies[next.min(replies.len() - 1)].clone() };
+                    let x =
+                        if replies.is_empty() { String::new() } else { replies[next.min(replies.len() - 1)].clone() };
                     next += 1;
                     x
                 };
@@ -80,7 +81,10 @@ impl FakeWsprnet {
                         Some(b) => ("500 Internal Server Error", b.to_string()),
                         None => ("200 OK", reply),
                     };
-                    let r = format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let r = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
                     let _ = c.write_all(r.as_bytes());
                 }
             }
@@ -129,7 +133,11 @@ struct Spool {
 
 impl Spool {
     fn new() -> Spool {
-        let dir = std::env::temp_dir().join(format!("hl2trx_wsprnet_{}_{}", std::process::id(), SPOOLS.fetch_add(1, Ordering::SeqCst)));
+        let dir = std::env::temp_dir().join(format!(
+            "hl2trx_wsprnet_{}_{}",
+            std::process::id(),
+            SPOOLS.fetch_add(1, Ordering::SeqCst)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         Spool { dir }
     }
@@ -231,8 +239,14 @@ fn replies_read() {
 
 #[test]
 fn a_reply_as_it_is_shown() {
-    assert_eq!(Uploader::said("<html><body>\n35 out of 35 spot(s) added<br>\n</body>\n</html>\n"), "35 out of 35 spot(s) added");
-    assert_eq!(Uploader::said("<p>Upload limit of 2000 spots per hour reached</p>\n</html>"), "Upload limit of 2000 spots per hour reached");
+    assert_eq!(
+        Uploader::said("<html><body>\n35 out of 35 spot(s) added<br>\n</body>\n</html>\n"),
+        "35 out of 35 spot(s) added"
+    );
+    assert_eq!(
+        Uploader::said("<p>Upload limit of 2000 spots per hour reached</p>\n</html>"),
+        "Upload limit of 2000 spots per hour reached"
+    );
     assert_eq!(Uploader::said("<html>\n<b>ERROR:</b>   invalid   grid\n</html>"), "ERROR: invalid grid");
     assert_eq!(Uploader::said("</html>"), "(nothing but markup)");
     assert_eq!(Uploader::said(""), "(nothing but markup)");
@@ -252,7 +266,12 @@ fn an_upload_as_it_is_made() {
     let sp = Spool::new();
     let net = FakeWsprnet::new(&["3 out of 3 spot(s) added"]);
     let up = Uploader::new(options(&sp, &net.url()));
-    assert!(queue(&up, "20_120", "261008_1200", &[spot("1200", 14.0971, "K1ABC"), spot("1200", 14.0969, "W1AW"), spot("1200", 14.0970, "M9PSY")]));
+    assert!(queue(
+        &up,
+        "20_120",
+        "261008_1200",
+        &[spot("1200", 14.0971, "K1ABC"), spot("1200", 14.0969, "W1AW"), spot("1200", 14.0970, "M9PSY")]
+    ));
     assert!(queue(&up, "40_120", "261008_1200", &[spot("1200", 7.0401, "G4ABC")]));
     assert!(queue(&up, "40_120", "261008_1158", &[spot("1158", 7.0400, "DL1XYZ")]));
     assert_eq!(sp.files(), 3);
@@ -334,7 +353,12 @@ fn the_newest_spots_first_up_to_the_upload_size() {
     o.max_spots = 5;
     o.min_spots = 1;
     let up = Uploader::new(o);
-    queue(&up, "20_120", "261008_1200", &[spot("1200", 14.0971, "A1A"), spot("1200", 14.0972, "B1B"), spot("1200", 14.0973, "C1C")]);
+    queue(
+        &up,
+        "20_120",
+        "261008_1200",
+        &[spot("1200", 14.0971, "A1A"), spot("1200", 14.0972, "B1B"), spot("1200", 14.0973, "C1C")],
+    );
     queue(&up, "40_120", "261008_1200", &[spot("1200", 7.0401, "D1D")]);
     queue(&up, "20_120", "261008_1202", &[spot("1202", 14.0971, "E1E"), spot("1202", 14.0972, "F1F")]);
     up.pass(true);
@@ -393,7 +417,12 @@ fn what_each_reply_does_to_the_spool() {
         let mut o = options(&sp, NOWHERE);
         hooked(&mut o, &["2 out of 3 spot(s) added"]);
         let up = Uploader::new(o);
-        queue(&up, "20_120", "261008_1200", &[spot("1200", 14.0971, "A1A"), spot("1200", 14.0972, "B1B"), spot("1200", 14.0973, "C1C")]);
+        queue(
+            &up,
+            "20_120",
+            "261008_1200",
+            &[spot("1200", 14.0971, "A1A"), spot("1200", 14.0972, "B1B"), spot("1200", 14.0973, "C1C")],
+        );
         up.pass(true);
         assert_eq!(sp.files(), 0);
         assert_eq!(up.status().spots_added, 2);
@@ -429,7 +458,13 @@ fn what_each_reply_does_to_the_spool() {
     {
         let sp = Spool::new();
         let mut o = options(&sp, NOWHERE);
-        let net = hooked(&mut o, &["<p>Upload limit of 1000 spots or 100 dupes reached.</p> 1 out of 3 spot(s) added", "2 out of 2 spot(s) added"]);
+        let net = hooked(
+            &mut o,
+            &[
+                "<p>Upload limit of 1000 spots or 100 dupes reached.</p> 1 out of 3 spot(s) added",
+                "2 out of 2 spot(s) added",
+            ],
+        );
         let told = Arc::new(Mutex::new(vec![]));
         let t = told.clone();
         o.on_upload = Some(Box::new(move |r| t.lock().unwrap().push(r)));
@@ -444,7 +479,10 @@ fn what_each_reply_does_to_the_spool() {
         {
             let told = told.lock().unwrap();
             assert_eq!(told.len(), 1);
-            assert_eq!((told[0].outcome.as_str(), told[0].offered, told[0].added, told[0].lines.len()), ("added", 3, 1, 3));
+            assert_eq!(
+                (told[0].outcome.as_str(), told[0].offered, told[0].added, told[0].lines.len()),
+                ("added", 3, 1, 3)
+            );
         }
         up.pass(true);
         let again = field(&net.lock().unwrap()[1], "allmept");
@@ -585,8 +623,20 @@ fn no_reply_waited_on_longer_each_time() {
     for _ in 0..7 {
         up.pass(true);
     }
-    let waits: Vec<String> = said.lock().unwrap().iter().map(|m| m[m.rfind("again in ").unwrap()..].to_string()).collect();
-    assert_eq!(waits, ["again in 10 s", "again in 20 s", "again in 40 s", "again in 60 s", "again in 60 s", "again in 60 s", "again in 60 s"]);
+    let waits: Vec<String> =
+        said.lock().unwrap().iter().map(|m| m[m.rfind("again in ").unwrap()..].to_string()).collect();
+    assert_eq!(
+        waits,
+        [
+            "again in 10 s",
+            "again in 20 s",
+            "again in 40 s",
+            "again in 60 s",
+            "again in 60 s",
+            "again in 60 s",
+            "again in 60 s"
+        ]
+    );
     assert_eq!(sp.files(), 1);
 }
 
@@ -681,7 +731,10 @@ fn each_upload_told_as_it_went() {
         let told = told.lock().unwrap();
         assert_eq!(told.len(), 3);
         assert_eq!((told[0].outcome.as_str(), told[0].offered, told[0].added), ("added", 2, 2));
-        assert_eq!((told[0].call.as_str(), told[0].grid.as_str(), told[0].reply.as_str()), ("M9PSY", "IO86HA", "2 out of 2 spot(s) added"));
+        assert_eq!(
+            (told[0].call.as_str(), told[0].grid.as_str(), told[0].reply.as_str()),
+            ("M9PSY", "IO86HA", "2 out of 2 spot(s) added")
+        );
         assert_eq!(told[0].lines.len(), 2);
         assert!(told[0].lines[0].contains("A1A"));
         assert_eq!(told[1].outcome, "unreadable");
@@ -705,7 +758,12 @@ fn an_upload_limit_with_no_counts_gives_up_the_spots_sent_alone() {
     o.max_spots = 2;
     o.min_spots = 1;
     let up = Uploader::new(o);
-    queue(&up, "20_120", "261008_1200", &[spot("1200", 14.0971, "A1A"), spot("1200", 14.0972, "B1B"), spot("1200", 14.0973, "C1C")]);
+    queue(
+        &up,
+        "20_120",
+        "261008_1200",
+        &[spot("1200", 14.0971, "A1A"), spot("1200", 14.0972, "B1B"), spot("1200", 14.0973, "C1C")],
+    );
     up.pass(true);
     assert_eq!((sp.files(), sp.rejected()), (1, 1));
     assert_eq!(up.status().spots_rejected, 2);
@@ -841,9 +899,15 @@ impl Sim {
         }
         let n = format!("{added} out of {looked} spot(s) added");
         if limit {
-            return Ok(Reply { status: 200, body: format!("<p>Upload limit of 1000 spots or 100 dupes reached. {n}</p>") });
+            return Ok(Reply {
+                status: 200,
+                body: format!("<p>Upload limit of 1000 spots or 100 dupes reached. {n}</p>"),
+            });
         }
-        Ok(Reply { status: 200, body: format!("<html>Processing Log Upload<br>\n{n}<br>\nProcessing took 1 milliseconds.</html>") })
+        Ok(Reply {
+            status: 200,
+            body: format!("<html>Processing Log Upload<br>\n{n}<br>\nProcessing took 1 milliseconds.</html>"),
+        })
     }
 }
 
@@ -882,7 +946,16 @@ impl<'a> Station<'a> {
         let mut o = sim_opts(net, sp);
         tweak(&mut o);
         let t = t_of(net);
-        Station { net: net.clone(), sp, up: Uploader::new(o), bands: 4, per_band: 15, next_cycle: (t / 120.0).floor() * 120.0 + 120.0, queued: BTreeMap::new(), serial: 0 }
+        Station {
+            net: net.clone(),
+            sp,
+            up: Uploader::new(o),
+            bands: 4,
+            per_band: 15,
+            next_cycle: (t / 120.0).floor() * 120.0 + 120.0,
+            queued: BTreeMap::new(),
+            serial: 0,
+        }
     }
 
     /// Until virtual time `until`; `each` after every look.
@@ -1136,7 +1209,10 @@ fn wsprnet_down_for_longer_than_spots_are_kept() {
     st.run(back + 3600.0, |s| peak = peak.max(s.up.status().waiting_spots));
     assert!(peak <= 2 * 1800 + 200);
     let [stored, waiting, rejected, twice] = st.account();
-    figures(&format!("down 5 h: queued {}, stored {stored}, waiting {waiting}, rejected {rejected}, peak {peak}", st.queued.len()));
+    figures(&format!(
+        "down 5 h: queued {}, stored {stored}, waiting {waiting}, rejected {rejected}, peak {peak}",
+        st.queued.len()
+    ));
     assert_eq!(stored + waiting + rejected - twice, st.queued.len());
     assert!(waiting <= 2 * 60 + 20);
     assert!(rejected >= 3 * 1800 && rejected <= 3 * 1800 + 600, "rejected {rejected}");
@@ -1169,7 +1245,12 @@ fn wsprnet_taking_spots_but_answering_with_nothing() {
     st.run(t0 + 9.0 * 3600.0, |_| {});
     let [stored, waiting, rejected, twice] = st.account();
     let n = net.lock().unwrap();
-    figures(&format!("empty replies: queued {}, stored {stored}, waiting {waiting}, empty {}, dupes {}", st.queued.len(), n.empty, n.dupes_sent));
+    figures(&format!(
+        "empty replies: queued {}, stored {stored}, waiting {waiting}, empty {}, dupes {}",
+        st.queued.len(),
+        n.empty,
+        n.dupes_sent
+    ));
     assert!(n.empty > 10);
     assert!(n.dupes_sent <= n.unanswered);
     assert_eq!(rejected, 0);
@@ -1285,7 +1366,12 @@ fn wsprnet_slower_than_we_hear_the_newest_go_the_backlog_bounded() {
     assert!(n.timeouts <= 5);
     assert!(n.dupes_sent <= n.unanswered);
     // Freshness: spots heard in the last 7 hours went in a median under 10 minutes.
-    let mut delay: Vec<f64> = st.queued.iter().filter(|(k, at)| **at > t0 + 3.0 * 3600.0 && n.stored.contains_key(*k)).map(|(k, at)| n.stored[k] - at).collect();
+    let mut delay: Vec<f64> = st
+        .queued
+        .iter()
+        .filter(|(k, at)| **at > t0 + 3.0 * 3600.0 && n.stored.contains_key(*k))
+        .map(|(k, at)| n.stored[k] - at)
+        .collect();
     assert!(delay.len() > 1000);
     let mid = delay.len() / 2;
     delay.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());

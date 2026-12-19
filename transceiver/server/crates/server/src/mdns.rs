@@ -15,9 +15,14 @@ pub fn name(given: &str) -> Result<Option<String>, String> {
     if n.is_empty() || n == "off" {
         return Ok(None);
     }
-    let ok = n.len() <= 63 && !n.starts_with('-') && !n.ends_with('-') && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let ok = n.len() <= 63
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if !ok {
-        return Err(format!("--mdns: \"{given}\" isn't a name (letters, digits and hyphens, at most 63; off for none)"));
+        return Err(format!(
+            "--mdns: \"{given}\" isn't a name (letters, digits and hyphens, at most 63; off for none)"
+        ));
     }
     Ok(Some(n.to_string()))
 }
@@ -45,7 +50,8 @@ pub fn start(name: &str, http: Option<SocketAddr>, https: Option<SocketAddr>) ->
     let host = format!("{name}.local.");
     let instance = format!("hl2trx on {name}");
     for (ty, port) in &open {
-        let info = ServiceInfo::new(ty, &instance, &host, (), *port, &[("path", "/")][..]).map(ServiceInfo::enable_addr_auto);
+        let info =
+            ServiceInfo::new(ty, &instance, &host, (), *port, &[("path", "/")][..]).map(ServiceInfo::enable_addr_auto);
         match info.and_then(|i| daemon.register(i)) {
             Ok(()) => {}
             Err(e) => {
@@ -61,13 +67,20 @@ pub fn start(name: &str, http: Option<SocketAddr>, https: Option<SocketAddr>) ->
             while let Ok(e) = events.recv() {
                 match e {
                     DaemonEvent::Error(e) => tracing::warn!("mdns: {e}"),
-                    DaemonEvent::NameChange(c) => tracing::warn!("mdns: another computer on the network has {}: this one is {} now", c.original.trim_end_matches('.'), c.new_name.trim_end_matches('.')),
+                    DaemonEvent::NameChange(c) => tracing::warn!(
+                        "mdns: another computer on the network has {}: this one is {} now",
+                        c.original.trim_end_matches('.'),
+                        c.new_name.trim_end_matches('.')
+                    ),
                     _ => {}
                 }
             }
         });
     }
-    let ports: Vec<String> = open.iter().map(|(ty, p)| format!("{}://{name}.local:{p}", if ty.starts_with("_https") { "https" } else { "http" })).collect();
+    let ports: Vec<String> = open
+        .iter()
+        .map(|(ty, p)| format!("{}://{name}.local:{p}", if ty.starts_with("_https") { "https" } else { "http" }))
+        .collect();
     tracing::info!("mdns: answering for {name}.local ({})", ports.join(", "));
     Some(daemon)
 }

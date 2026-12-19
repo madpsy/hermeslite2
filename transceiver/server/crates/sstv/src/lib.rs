@@ -3,7 +3,14 @@
 
 // (the original's shape kept, for comparing step by step: its index loops, comparisons that a NaN fails, argument lists
 // and arithmetic as written)
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::manual_clamp, clippy::neg_cmp_op_on_partial_ord, clippy::identity_op, clippy::manual_div_ceil)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    clippy::manual_clamp,
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::identity_op,
+    clippy::manual_div_ceil
+)]
 
 pub mod demod;
 pub mod fskid;

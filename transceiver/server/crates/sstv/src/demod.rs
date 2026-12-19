@@ -63,7 +63,18 @@ impl FmDemod {
         for hi in h.iter_mut() {
             *hi = (*hi as f64 / sum) as f32;
         }
-        FmDemod { fs, fc: center, h, bre: vec![0.0; 2 * n], bim: vec![0.0; 2 * n], pos: 0, ph: 0.0, dph: 2.0 * PI * center / fs, pre: 1.0, pim: 0.0 }
+        FmDemod {
+            fs,
+            fc: center,
+            h,
+            bre: vec![0.0; 2 * n],
+            bim: vec![0.0; 2 * n],
+            pos: 0,
+            ph: 0.0,
+            dph: 2.0 * PI * center / fs,
+            pre: 1.0,
+            pim: 0.0,
+        }
     }
 
     pub fn center(&self) -> f64 {

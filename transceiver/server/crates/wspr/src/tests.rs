@@ -23,7 +23,17 @@ fn the_kinds_and_what_goes_out() {
     assert_eq!(pack("K1ABC FN42 35").unwrap().sent, "K1ABC FN42 37");
     assert_eq!(pack("K1ABC FN42 99").unwrap().sent, "K1ABC FN42 60");
     assert_eq!(LEVELS.iter().map(|&d| level(d)).collect::<Vec<_>>(), LEVELS);
-    for bad in ["", "K1ABC", "K1ABC FN42", "K1ABC ZZ42 37", "TOOLONGCALL FN42 37", "K1ABC FN42 x", "ABCDEF FN42 37", "<K1ABC> FN 37", "K1ABC/QRP/X 37"] {
+    for bad in [
+        "",
+        "K1ABC",
+        "K1ABC FN42",
+        "K1ABC ZZ42 37",
+        "TOOLONGCALL FN42 37",
+        "K1ABC FN42 x",
+        "ABCDEF FN42 37",
+        "<K1ABC> FN 37",
+        "K1ABC/QRP/X 37",
+    ] {
         assert!(pack(bad).is_err(), "{bad:?} packed");
     }
 }

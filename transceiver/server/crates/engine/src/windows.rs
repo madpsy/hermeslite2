@@ -10,9 +10,9 @@ use crate::Write;
 use crate::receivers::{LNA_REF_DB, NbSpec, Receivers, Stream};
 use crate::skim::{SkimBandInfo, Skimmer};
 use crate::views::{Src, Views};
+use crossbeam_channel::Sender;
 use dsp::fastconv::Forward;
 use dsp::nb::Blanker;
-use crossbeam_channel::Sender;
 use hl2::proto::DdcCfg;
 use hl2::stream::Epoch;
 use num_complex::Complex32;
@@ -370,20 +370,27 @@ impl Windows {
                 let free = || (0..COUNT).find(|&i| self.w[i].state == State::Free && self.w[i].users.is_empty());
                 // (its own, but for one the skimmer is on too while there's another: the band goes on being heard)
                 let held = |i: usize| self.held.contains(&(i as u8));
-                let own = d.current.map(|i| i as usize).filter(|&i| self.w[i].users.is_empty() && !(held(i) && free().is_some()));
+                let own = d
+                    .current
+                    .map(|i| i as usize)
+                    .filter(|&i| self.w[i].users.is_empty() && !(held(i) && free().is_some()));
                 // A window in use until now that nobody is on, and that no user still to be placed calls its own.
                 let idle = || {
                     (0..COUNT).find(|&i| {
                         self.w[i].users.is_empty()
                             && !held(i)
-                            && !demands.iter().any(|o| o.current == Some(i as u8) && o.user != d.user && !done(&decided, o.user))
+                            && !demands
+                                .iter()
+                                .any(|o| o.current == Some(i as u8) && o.user != d.user && !done(&decided, o.user))
                     })
                 };
                 let skimmed = || self.held.iter().rev().map(|&i| i as usize).find(|&i| self.w[i].users.is_empty());
                 // (none left: a receiver takes one that only views are on; they fall back to the snapshots, which
                 // show the band too, where a receiver without a DDC would be silent)
                 let views_only = || {
-                    matches!(d.user, User::Rx(_)).then(|| (0..COUNT).find(|&i| self.w[i].users.iter().all(|u| matches!(u, User::View(_))))).flatten()
+                    matches!(d.user, User::Rx(_))
+                        .then(|| (0..COUNT).find(|&i| self.w[i].users.iter().all(|u| matches!(u, User::View(_)))))
+                        .flatten()
                 };
                 let pick = own.or_else(free).or_else(idle).or_else(skimmed).or_else(views_only);
                 if let Some(i) = pick {
@@ -435,23 +442,27 @@ impl Windows {
                     }
                 } else if skim.bands[b].quiet(ms)
                     && self.w[i].r2 < r2
-                    && !skim.bands.iter().enumerate().any(|(o, s)| o != b && s.window == Some(i as u8)) {
+                    && !skim.bands.iter().enumerate().any(|(o, s)| o != b && s.window == Some(i as u8))
+                {
                     self.tune_at(i, center, r2);
                 }
                 continue;
             }
             let taken = |w: &Windows, i: usize| !w.w[i].users.is_empty() || skim.on(i as u8);
-            let pick = theirs
-                .or_else(|| (0..COUNT).find(|&i| skim.on(i as u8) && self.reaches(i, lo, hi)))
-                .or_else(|| {
+            let pick =
+                theirs.or_else(|| (0..COUNT).find(|&i| skim.on(i as u8) && self.reaches(i, lo, hi))).or_else(|| {
                     let i = (0..COUNT)
                         .find(|&i| self.w[i].state == State::Free)
                         .or_else(|| (0..COUNT).find(|&i| !taken(self, i)))
                         // (the least important band's, if it's after this one and alone on it)
                         .or_else(|| {
-                            (b + 1..skim.bands.len()).rev().filter_map(|o| skim.bands[o].window.map(|i| i as usize)).find(|&i| {
-                                self.w[i].users.is_empty() && !skim.bands[..b].iter().any(|s| s.window == Some(i as u8))
-                            })
+                            (b + 1..skim.bands.len())
+                                .rev()
+                                .filter_map(|o| skim.bands[o].window.map(|i| i as usize))
+                                .find(|&i| {
+                                    self.w[i].users.is_empty()
+                                        && !skim.bands[..b].iter().any(|s| s.window == Some(i as u8))
+                                })
                         })?;
                     self.tune_at(i, center, r2);
                     Some(i)
@@ -478,7 +489,12 @@ impl Windows {
             .iter()
             .map(|b| {
                 let w = b.window.map(|i| &self.w[i as usize]);
-                SkimBandInfo { key: b.spec.key.clone(), window: b.window, shared: w.is_some_and(|w| !w.users.is_empty()), rate: w.map_or(0.0, |w| RATE / w.r2 as f64) }
+                SkimBandInfo {
+                    key: b.spec.key.clone(),
+                    window: b.window,
+                    shared: w.is_some_and(|w| !w.users.is_empty()),
+                    rate: w.map_or(0.0, |w| RATE / w.r2 as f64),
+                }
             })
             .collect();
         skim.publish(info);
@@ -535,7 +551,15 @@ impl Windows {
         }
     }
 
-    pub(crate) fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32], views: &mut Views, rxs: &mut Receivers, skim: &mut Skimmer) {
+    pub(crate) fn iq(
+        &mut self,
+        epoch: &Epoch,
+        first: u64,
+        data: &[Complex32],
+        views: &mut Views,
+        rxs: &mut Receivers,
+        skim: &mut Skimmer,
+    ) {
         let i = epoch.ddc as usize;
         // (nor what was on its way at another rate)
         if i >= COUNT || self.w[i].state != State::Active || self.w[i].r2 != epoch.cfg.r2 {
@@ -749,7 +773,8 @@ mod tests {
             assert!(got.len() >= 3, "{kind:?}: {} blocks", got.len());
             for (b, s) in &got {
                 let w = want.get(b).unwrap_or_else(|| panic!("{kind:?}: block {b} not in the window's"));
-                let err: f32 = s.iter().zip(w).map(|(a, b)| (a - b).norm_sqr()).sum::<f32>() / w.iter().map(|z| z.norm_sqr()).sum::<f32>();
+                let err: f32 = s.iter().zip(w).map(|(a, b)| (a - b).norm_sqr()).sum::<f32>()
+                    / w.iter().map(|z| z.norm_sqr()).sum::<f32>();
                 assert!(err < 1e-10, "{kind:?}: block {b} differs ({err})");
             }
         }
@@ -777,16 +802,48 @@ mod tests {
             let mut rxs = Receivers::default();
             let notify = Arc::new(tokio::sync::Notify::new());
             let sink = ViewSink::new(notify.clone());
-            views.set(1, ViewSpec { center_hz: 7.1e6, span_hz: 24e3, width_px: 800, line_rate: 10, peak: false, allow_ddc: true }, sink.clone());
+            views.set(
+                1,
+                ViewSpec {
+                    center_hz: 7.1e6,
+                    span_hz: 24e3,
+                    width_px: 800,
+                    line_rate: 10,
+                    peak: false,
+                    allow_ddc: true,
+                },
+                sink.clone(),
+            );
             w.place(&mut views, &mut rxs, &mut Default::default(), 0);
             if with_rx {
                 for (id, hz) in [(2, 7.1e6), (3, 7.105e6)] {
                     let (low_hz, high_hz) = Mode::Lsb.default_passband();
                     let s = ReceiverSpec {
-                        freq_hz: hz, mode: Mode::Lsb, low_hz, high_hz, cw_pitch_hz: 600.0, agc: AgcSpeed::Medium,
-                        agc_tuning: Default::default(), eq_on: false, eq_graphic: false, eq: vec![], gain_db: 0.0,
-                        rate: 48_000, nr: None, raw: false, squelch: None, squelch_hang_s: 0.5, nb: None, notches: vec![],
-                        anf: false, apf: None, sam_sideband: 0, binaural: false, ctcss_hz: 0.0, cw_decode: false, adaptive: None,
+                        freq_hz: hz,
+                        mode: Mode::Lsb,
+                        low_hz,
+                        high_hz,
+                        cw_pitch_hz: 600.0,
+                        agc: AgcSpeed::Medium,
+                        agc_tuning: Default::default(),
+                        eq_on: false,
+                        eq_graphic: false,
+                        eq: vec![],
+                        gain_db: 0.0,
+                        rate: 48_000,
+                        nr: None,
+                        raw: false,
+                        squelch: None,
+                        squelch_hang_s: 0.5,
+                        nb: None,
+                        notches: vec![],
+                        anf: false,
+                        apf: None,
+                        sam_sideband: 0,
+                        binaural: false,
+                        ctcss_hz: 0.0,
+                        cw_decode: false,
+                        adaptive: None,
                     };
                     rxs.set(id, s, AudioSink::new(notify.clone()));
                     w.place(&mut views, &mut rxs, &mut Default::default(), 0);
@@ -797,7 +854,13 @@ mod tests {
             w.marker(i, &mut views);
             let e = Epoch { ddc: i, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 };
             let data: Vec<Complex32> = (0..400_000)
-                .map(|n| Complex32::from_polar(0.01, n as f32 * 0.0123) + Complex32::new(((n as u64 * 7919) % 211) as f32 * 1e-5, ((n as u64 * 104_729) % 197) as f32 * 1e-5))
+                .map(|n| {
+                    Complex32::from_polar(0.01, n as f32 * 0.0123)
+                        + Complex32::new(
+                            ((n as u64 * 7919) % 211) as f32 * 1e-5,
+                            ((n as u64 * 104_729) % 197) as f32 * 1e-5,
+                        )
+                })
                 .collect();
             for (k, c) in data.chunks(630).enumerate() {
                 w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs, &mut Default::default());
@@ -825,7 +888,8 @@ mod tests {
         for flip in [false, true] {
             let mut w = windows();
             let bands: Vec<f64> = (0..COUNT).map(|i| 2e6 + i as f64 * 2e6).collect();
-            let mut ds: Vec<Demand> = bands.iter().enumerate().map(|(i, &f)| demand(User::Rx(i as u32), f, None)).collect();
+            let mut ds: Vec<Demand> =
+                bands.iter().enumerate().map(|(i, &f)| demand(User::Rx(i as u32), f, None)).collect();
             let got = w.assign(&ds);
             assert!(got.iter().all(|(_, win, starved)| win.is_some() && !starved));
             for i in 0..COUNT {
@@ -833,7 +897,11 @@ mod tests {
             }
             // An eleventh: none left.
             ds.push(demand(User::Rx(99), 30e6, None));
-            let got = w.assign(&ds.iter().map(|d| Demand { current: got.iter().find(|g| g.0 == d.user).and_then(|g| g.1), ..*d }).collect::<Vec<_>>());
+            let got = w.assign(
+                &ds.iter()
+                    .map(|d| Demand { current: got.iter().find(|g| g.0 == d.user).and_then(|g| g.1), ..*d })
+                    .collect::<Vec<_>>(),
+            );
             let late = got.iter().find(|g| g.0 == User::Rx(99)).unwrap();
             assert!(late.1.is_none() && late.2, "no DDC left: starved");
             // Receiver 9 moves next to receiver 0 (its window covers it); 99 should get 9's old window.
@@ -918,7 +986,14 @@ mod tests {
     fn skims(bands: &[f64]) -> SkimSpec {
         let band = |(i, &f): (usize, &f64)| BandSpec {
             key: format!("{:.0}", f / 1e6),
-            chans: vec![ChanSpec { id: i as u16, center_hz: f, half_hz: 1700.0, rate: 4000, period_ms: 15_000, busy_ms: 14_400 }],
+            chans: vec![ChanSpec {
+                id: i as u16,
+                center_hz: f,
+                half_hz: 1700.0,
+                rate: 4000,
+                period_ms: 15_000,
+                busy_ms: 14_400,
+            }],
         };
         SkimSpec { bands: bands.iter().enumerate().map(band).collect(), open_filters: false }
     }
@@ -944,14 +1019,22 @@ mod tests {
     #[test]
     fn the_skimmer_takes_only_free_ddcs() {
         let mut w = windows();
-        let mut ds: Vec<Demand> = (0..7).map(|i| demand(if i < 4 { User::Rx(i) } else { User::View(i) }, 1e6 + i as f64 * 1e6, None)).collect();
+        let mut ds: Vec<Demand> = (0..7)
+            .map(|i| demand(if i < 4 { User::Rx(i) } else { User::View(i) }, 1e6 + i as f64 * 1e6, None))
+            .collect();
         let (mut s, sink) = skimmer(&[14.07e6, 18.1e6, 21.07e6, 24.9e6, 28.07e6]);
         let got = go(&mut w, &mut ds, &mut s, BUSY);
         assert!(got.iter().all(|g| g.1.is_some() && !g.2));
-        assert!((0..3).all(|b| at(&s, b).is_some()) && (3..5).all(|b| at(&s, b).is_none()), "three free: the first three bands");
+        assert!(
+            (0..3).all(|b| at(&s, b).is_some()) && (3..5).all(|b| at(&s, b).is_none()),
+            "three free: the first three bands"
+        );
         assert!((0..3).all(|b| w.w[at(&s, b).unwrap() as usize].r2 == 16));
         let info = sink.info.lock().clone();
-        assert_eq!(info.iter().map(|i| (i.key.as_str(), i.window.is_some(), i.shared, i.rate)).collect::<Vec<_>>()[2..4], [("21", true, false, 48e3), ("25", false, false, 0.0)]);
+        assert_eq!(
+            info.iter().map(|i| (i.key.as_str(), i.window.is_some(), i.shared, i.rate)).collect::<Vec<_>>()[2..4],
+            [("21", true, false, 48e3), ("25", false, false, 0.0)]
+        );
         // The operator lets one go: the next band has it, without waiting for a moment.
         ds.pop();
         go(&mut w, &mut ds, &mut s, BUSY);
@@ -1059,7 +1142,11 @@ mod tests {
             match r(6) {
                 0 if ds.len() < 14 => {
                     let id = 100 + step as u32;
-                    ds.push(demand(if r(2) == 0 { User::Rx(id) } else { User::View(id) }, 1e6 + r(300) as f64 * 1e5, None))
+                    ds.push(demand(
+                        if r(2) == 0 { User::Rx(id) } else { User::View(id) },
+                        1e6 + r(300) as f64 * 1e5,
+                        None,
+                    ))
                 }
                 1 if !ds.is_empty() => drop(ds.remove(r(ds.len() as u64) as usize)),
                 2 | 3 if !ds.is_empty() => {
@@ -1084,7 +1171,10 @@ mod tests {
                     continue;
                 };
                 assert!(w.reaches(i as usize, x.lo, x.hi), "step {step}: band {b} isn't on its DDC");
-                assert!(!starved || !w.w[i as usize].users.is_empty(), "step {step}: the operator has none, the skimmer its own");
+                assert!(
+                    !starved || !w.w[i as usize].users.is_empty(),
+                    "step {step}: the operator has none, the skimmer its own"
+                );
             }
             for d in &ds {
                 if let Some(i) = d.current {
@@ -1093,8 +1183,14 @@ mod tests {
             }
             // A band waits only while no later band has one of its own.
             let first = s.bands.iter().position(|b| b.window.is_none()).unwrap_or(99);
-            assert!(s.bands.iter().skip(first).all(|b| b.window.is_none_or(|i| !w.w[i as usize].users.is_empty())), "step {step}: a later band before an earlier one");
-            assert!(w.w.iter().enumerate().all(|(i, x)| x.state == State::Free || !x.users.is_empty() || s.on(i as u8)), "step {step}: a DDC nobody is on");
+            assert!(
+                s.bands.iter().skip(first).all(|b| b.window.is_none_or(|i| !w.w[i as usize].users.is_empty())),
+                "step {step}: a later band before an earlier one"
+            );
+            assert!(
+                w.w.iter().enumerate().all(|(i, x)| x.state == State::Free || !x.users.is_empty() || s.on(i as u8)),
+                "step {step}: a DDC nobody is on"
+            );
         }
     }
 }

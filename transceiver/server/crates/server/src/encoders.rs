@@ -60,7 +60,10 @@ pub fn jtty_profile(name: &str) -> Result<jtty::Profile, String> {
 /// A JTTY transmission's profile and passband (`audio_hz` its lowest tone), or why not. The passband is the whole of
 /// JTTY's range, not the signal's: WSJT-X moves the Tx frequency during an over (Shift+F11/F12, 150 Hz a time), and a
 /// stream keeps the passband it started with.
-pub fn jtty_plan<'a>(options: impl IntoIterator<Item = (&'a str, &'a str)>, audio_hz: f32) -> Result<(jtty::Profile, f32, f32), String> {
+pub fn jtty_plan<'a>(
+    options: impl IntoIterator<Item = (&'a str, &'a str)>,
+    audio_hz: f32,
+) -> Result<(jtty::Profile, f32, f32), String> {
     let mut profile = jtty::Profile::Unknown;
     for (k, v) in options {
         match k {
@@ -87,7 +90,11 @@ pub fn jtty_check(text: &str, profile: jtty::Profile, is_final: bool) -> pb::Dat
                 sent.push_str(&s.text);
                 sent.push(if s.last { '\n' } else { ' ' });
             }
-            let kind = format!("{frames} frame{}{}", if frames == 1 { "" } else { "s" }, if substituted { ", characters replaced" } else { "" });
+            let kind = format!(
+                "{frames} frame{}{}",
+                if frames == 1 { "" } else { "s" },
+                if substituted { ", characters replaced" } else { "" }
+            );
             pb::DataTxChecked { ok: true, sent: sent.trim_end().to_string(), kind, ..Default::default() }
         }
     }
@@ -130,7 +137,8 @@ pub fn sstv_picture(bytes: &[u8]) -> Result<sstv::Image, String> {
     if bytes.len() > SSTV_MAX_BYTES {
         return Err(format!("the picture is too big ({} MB; at most {} MB)", bytes.len() >> 20, SSTV_MAX_BYTES >> 20));
     }
-    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut r =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(SSTV_MAX_SIDE);
     limits.max_image_height = Some(SSTV_MAX_SIDE);
@@ -180,7 +188,13 @@ pub fn render_sstv(bytes: &[u8], mode: &str, call: &str, lsb: bool) -> Result<(R
         audio[i] *= g;
         audio[n - 1 - i] *= g;
     }
-    let sent = format!("{} {}×{}{}", m.name, m.width, m.height, if call.is_empty() { String::new() } else { format!(", ID {call}") });
+    let sent = format!(
+        "{} {}×{}{}",
+        m.name,
+        m.width,
+        m.height,
+        if call.is_empty() { String::new() } else { format!(", ID {call}") }
+    );
     let r = Rendered {
         audio,
         sent,
@@ -215,7 +229,10 @@ pub const RTTY_LO_HZ: f32 = 300.0;
 pub const RTTY_HI_HZ: f32 = 2_900.0;
 
 /// An RTTY transmission's settings and tones (`audio_hz` the mark): its settings and the passband it needs; or why not.
-pub fn rtty_plan<'a>(options: impl IntoIterator<Item = (&'a str, &'a str)>, audio_hz: f32) -> Result<(rtty::Settings, f32, f32), String> {
+pub fn rtty_plan<'a>(
+    options: impl IntoIterator<Item = (&'a str, &'a str)>,
+    audio_hz: f32,
+) -> Result<(rtty::Settings, f32, f32), String> {
     let s = rtty::Settings::from_options(options)?;
     let space = s.space_hz(audio_hz as f64) as f32;
     let (lo, hi) = (audio_hz.min(space), audio_hz.max(space));
@@ -317,11 +334,18 @@ impl Encoders {
     /// What `text` would go out as, without sending it or learning anything.
     pub fn check(&self, encoder: &str, text: &str) -> pb::DataTxChecked {
         if encoder == "rtty" {
-            return pb::DataTxChecked { ok: true, sent: rtty::sendable(text), kind: "Baudot".into(), ..Default::default() };
+            return pb::DataTxChecked {
+                ok: true,
+                sent: rtty::sendable(text),
+                kind: "Baudot".into(),
+                ..Default::default()
+            };
         }
         if encoder == "wspr" {
             return match wspr::pack(text) {
-                Ok(p) => pb::DataTxChecked { ok: true, sent: p.sent, kind: format!("type {}", p.kind), ..Default::default() },
+                Ok(p) => {
+                    pb::DataTxChecked { ok: true, sent: p.sent, kind: format!("type {}", p.kind), ..Default::default() }
+                }
                 Err(e) => pb::DataTxChecked { error: e.to_string(), ..Default::default() },
             };
         }
@@ -428,7 +452,10 @@ mod tests {
         assert!(e.render("ft8", "", 1_500.0).is_err());
         assert!(e.render("psk31", "CQ", 1_500.0).is_err());
         let r = e.render("wspr", "k1abc fn42 35", 1_500.0).unwrap();
-        assert_eq!((r.sent.as_str(), r.audio.len(), r.period_ms, r.start_ms), ("K1ABC FN42 37", 162 * 32_768, 120_000, 1_000));
+        assert_eq!(
+            (r.sent.as_str(), r.audio.len(), r.period_ms, r.start_ms),
+            ("K1ABC FN42 37", 162 * 32_768, 120_000, 1_000)
+        );
         assert!(e.render("wspr", "K1ABC FN42 37", 1_300.0).is_err());
         let w = e.check("wspr", "PJ4/K1ABC 37");
         assert!(w.ok && w.kind == "type 2", "{w:?}");
@@ -444,7 +471,9 @@ mod tests {
 
     /// A test picture as a PNG file: a gradient, `w` × `h`.
     fn png(w: u32, h: u32) -> Vec<u8> {
-        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 128]));
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 128])
+        });
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
@@ -472,9 +501,13 @@ mod tests {
             l.push(c);
             ev.extend(l.take_events());
         }
-        let p = ev.iter().find_map(|e| if let sstv::live::Event::Picture(p) = e { Some(p) } else { None }).expect("a picture");
+        let p = ev
+            .iter()
+            .find_map(|e| if let sstv::live::Event::Picture(p) = e { Some(p) } else { None })
+            .expect("a picture");
         assert_eq!((p.mode.id, p.partial), ("r36", false));
-        let err = p.image.px.iter().zip(&pic.px).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>() / pic.px.len() as f64;
+        let err = p.image.px.iter().zip(&pic.px).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>()
+            / pic.px.len() as f64;
         assert!(err < 6.0, "mean error {err}");
         assert!(ev.iter().any(|e| matches!(e, sstv::live::Event::Call { call, picture: Some(1) } if call == "M0ABC")));
     }
@@ -506,7 +539,11 @@ mod tests {
             .map(|i| {
                 let n = i as f64 - 127.0;
                 let fc = 2_900.0 / RATE as f64;
-                let sinc = if n == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * n).sin() / (std::f64::consts::PI * n) };
+                let sinc = if n == 0.0 {
+                    2.0 * fc
+                } else {
+                    (2.0 * std::f64::consts::PI * fc * n).sin() / (std::f64::consts::PI * n)
+                };
                 (sinc * (0.54 - 0.46 * (2.0 * std::f64::consts::PI * i as f64 / 254.0).cos())) as f32
             })
             .collect();
@@ -521,12 +558,19 @@ mod tests {
             l.push(c);
             ev.extend(l.take_events());
         }
-        let p = ev.iter().find_map(|e| if let sstv::live::Event::Picture(p) = e { Some(p) } else { None }).expect("a picture");
+        let p = ev
+            .iter()
+            .find_map(|e| if let sstv::live::Event::Picture(p) = e { Some(p) } else { None })
+            .expect("a picture");
         assert_eq!((p.mode.id, p.partial), ("r36", false));
         assert!(p.status.offset.abs() < 3.0, "{}", p.status.offset);
-        let err = p.image.px.iter().zip(&pic.px).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>() / pic.px.len() as f64;
+        let err = p.image.px.iter().zip(&pic.px).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>()
+            / pic.px.len() as f64;
         assert!(err < 8.0, "mean error {err}");
-        assert!(ev.iter().any(|e| matches!(e, sstv::live::Event::Call { call, picture: Some(1) } if call == "M0ABC")), "no ID");
+        assert!(
+            ev.iter().any(|e| matches!(e, sstv::live::Event::Call { call, picture: Some(1) } if call == "M0ABC")),
+            "no ID"
+        );
     }
 
     #[test]
@@ -558,7 +602,9 @@ mod tests {
         // (the page sends a PNG cropped and sized to the mode: no crop or resize here, every pixel as sent; a busy
         // pattern, which any resampling would change)
         for (mode, w, h) in [("m1", 320u32, 256u32), ("r36", 320, 240), ("pd120", 640, 496)] {
-            let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7 + y) as u8, (y * 13) as u8, ((x ^ y) * 3) as u8]));
+            let img = image::RgbImage::from_fn(w, h, |x, y| {
+                image::Rgb([(x * 7 + y) as u8, (y * 13) as u8, ((x ^ y) * 3) as u8])
+            });
             let mut out = std::io::Cursor::new(Vec::new());
             img.write_to(&mut out, image::ImageFormat::Png).unwrap();
             let (_, pic) = render_sstv(&out.into_inner(), mode, "", false).map_err(|e| e.to_string()).unwrap();

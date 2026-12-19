@@ -432,14 +432,22 @@ fn rfkit_answer(method: &str, path: &str, body: &[u8], s: &mut Sim) -> Vec<u8> {
     let b = HAM[s.band as usize];
     s.got.push(format!("{method} {path}"));
     match (method, path) {
-        ("GET", "/info") => ok(serde_json::json!({"device": "RF2K-S", "custom_device_name": "", "software_version": {"GUI": 267, "controller": 200}})),
+        ("GET", "/info") => ok(
+            serde_json::json!({"device": "RF2K-S", "custom_device_name": "", "software_version": {"GUI": 267, "controller": 200}}),
+        ),
         ("GET", "/power") => {
             let rev = s.fwd_w / 40;
-            ok(serde_json::json!({"temperature": {"value": 33.0, "unit": "°C"}, "voltage": {"value": 50.0, "unit": "V"}, "current": {"value": if s.fwd_w > 0 { 30.0 } else { 0.5 }, "unit": "A"},
-                "forward": {"value": s.fwd_w, "unit": "W", "max_value": 1500}, "reflected": {"value": rev, "unit": "W", "max_value": 200}, "swr": {"value": if s.fwd_w > 0 { 1.4 } else { 1.0 }, "unit": ""}}))
+            ok(
+                serde_json::json!({"temperature": {"value": 33.0, "unit": "°C"}, "voltage": {"value": 50.0, "unit": "V"}, "current": {"value": if s.fwd_w > 0 { 30.0 } else { 0.5 }, "unit": "A"},
+                "forward": {"value": s.fwd_w, "unit": "W", "max_value": 1500}, "reflected": {"value": rev, "unit": "W", "max_value": 200}, "swr": {"value": if s.fwd_w > 0 { 1.4 } else { 1.0 }, "unit": ""}}),
+            )
         }
-        ("GET", "/data") => ok(serde_json::json!({"band": {"value": b.name.trim_end_matches(" m").parse::<u32>().unwrap_or(0), "unit": "m"}, "frequency": {"value": (b.lo / 1e3) as u32 + 74, "unit": "kHz"}, "status": s.fault})),
-        ("GET", "/operate-mode") => ok(serde_json::json!({"operate_mode": if s.operate { "OPERATE" } else { "STANDBY" }})),
+        ("GET", "/data") => ok(
+            serde_json::json!({"band": {"value": b.name.trim_end_matches(" m").parse::<u32>().unwrap_or(0), "unit": "m"}, "frequency": {"value": (b.lo / 1e3) as u32 + 74, "unit": "kHz"}, "status": s.fault}),
+        ),
+        ("GET", "/operate-mode") => {
+            ok(serde_json::json!({"operate_mode": if s.operate { "OPERATE" } else { "STANDBY" }}))
+        }
         ("PUT", "/operate-mode") => {
             let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             match v["operate_mode"].as_str() {
@@ -512,7 +520,12 @@ impl Drop for Rig {
 
 fn rig(kind: Kind, baud: u32, band: u32, freq_hz: f64) -> Rig {
     let (master, name) = fake_port();
-    let sim: SimRef = Arc::new(Mutex::new(Sim { band, khz: (HAM[band as usize].lo / 1e3) as u32, asleep: kind == Kind::Kpa1500, ..Default::default() }));
+    let sim: SimRef = Arc::new(Mutex::new(Sim {
+        band,
+        khz: (HAM[band as usize].lo / 1e3) as u32,
+        asleep: kind == Kind::Kpa1500,
+        ..Default::default()
+    }));
     let stop = Arc::new(AtomicBool::new(false));
     let (s2, st2) = (sim.clone(), stop.clone());
     let thread = std::thread::spawn(move || match kind {
@@ -562,7 +575,11 @@ fn a_kxpa100_is_found_read_followed_and_commanded() {
     assert_eq!((st.fwd_w, st.rev_w, st.swr, st.drive_w), (95.0, 3.4, 1.3, 5.0));
     let now = r.now.lock().clone().unwrap();
     assert_eq!((now.state, now.guard), (State::Transmitting, false), "it finds its band from the drive: no guard");
-    assert_eq!(r.amp.command(Command::Standby).unwrap_err(), "not while transmitting", "it says it is, from its output");
+    assert_eq!(
+        r.amp.command(Command::Standby).unwrap_err(),
+        "not while transmitting",
+        "it says it is, from its output"
+    );
     r.sim.lock().fwd_w = 0;
     until(&r, "operate again", |s| s.state == State::Operate);
     // a fault, shown, and cleared
@@ -695,8 +712,13 @@ fn a_kpa1500_is_woken_read_followed_and_commanded_never_keyed() {
     r.amp.command(Command::Operate).unwrap();
     until(&r, "operate", |s| s.state == State::Operate);
     r.sim.lock().fwd_w = 1200;
-    let st = until(&r, "transmitting", |s| s.state == State::Transmitting && s.swr > 1.0 && s.drive_w > 0.0 && s.drain_a > 0.0);
-    assert_eq!((st.fwd_w, st.rev_w, st.swr, st.drive_w, st.supply_v, st.drain_a), (1200.0, 24.0, 1.3, 30.0, 51.2, 30.0));
+    let st = until(&r, "transmitting", |s| {
+        s.state == State::Transmitting && s.swr > 1.0 && s.drive_w > 0.0 && s.drain_a > 0.0
+    });
+    assert_eq!(
+        (st.fwd_w, st.rev_w, st.swr, st.drive_w, st.supply_v, st.drain_a),
+        (1200.0, 24.0, 1.3, 30.0, 51.2, 30.0)
+    );
     assert_eq!(r.amp.command(Command::Antenna(2)).unwrap_err(), "not while transmitting");
     r.sim.lock().fwd_w = 0;
     until(&r, "operate again", |s| s.state == State::Operate);
@@ -715,15 +737,23 @@ fn a_kpa1500_is_woken_read_followed_and_commanded_never_keyed() {
     r.amp.command(Command::PowerOff).unwrap();
     until(&r, "asleep again", |s| s.link == Link::NoAnswer && s.state_name == "asleep");
     let got = r.sim.lock().got.clone();
-    assert!(got.iter().any(|c| c == "^AI0") && got.iter().any(|c| c == "^ON0") && got.iter().any(|c| c == "^ON1"), "{got:?}");
+    assert!(
+        got.iter().any(|c| c == "^AI0") && got.iter().any(|c| c == "^ON0") && got.iter().any(|c| c == "^ON1"),
+        "{got:?}"
+    );
     assert!(!got.iter().any(|c| c.starts_with("^TX") || c.starts_with("^RX")), "never keyed over its link: {got:?}");
 }
 
 #[test]
 fn an_rfkit_is_found_read_and_commanded() {
     let r = rig(Kind::Rfkit, 0, 5, 7.074e6);
-    let st = until(&r, "answering", |s| s.link == Link::Up && s.state == State::Standby && s.antennas > 0 && s.atu != Atu::None);
-    assert_eq!((st.model.as_str(), st.firmware.as_str(), st.band, st.carrier_khz), ("RF2K-S", "GUI 267, controller 200", 1 << 5, 14074));
+    let st = until(&r, "answering", |s| {
+        s.link == Link::Up && s.state == State::Standby && s.antennas > 0 && s.atu != Atu::None
+    });
+    assert_eq!(
+        (st.model.as_str(), st.firmware.as_str(), st.band, st.carrier_khz),
+        ("RF2K-S", "GUI 267, controller 200", 1 << 5, 14074)
+    );
     assert_eq!((st.antennas, st.antenna, st.atu, st.temp_c, st.supply_v), (4, 1, Atu::Auto, 33.0, 50.0));
     r.amp.command(Command::Operate).unwrap();
     until(&r, "operate", |s| s.state == State::Operate);
@@ -745,7 +775,22 @@ fn an_rfkit_is_found_read_and_commanded() {
     assert!(r.amp.command(Command::PowerOff).unwrap_err().contains("can't switch off"));
     // its band isn't set from here: nothing but its documented requests
     let got = r.sim.lock().got.clone();
-    assert!(got.iter().all(|c| ["GET /info", "GET /power", "GET /data", "GET /operate-mode", "PUT /operate-mode", "GET /antennas", "PUT /antennas/active", "GET /tuner", "GET /operational-interface", "POST /error/reset"].contains(&c.as_str())), "{got:?}");
+    assert!(
+        got.iter().all(|c| [
+            "GET /info",
+            "GET /power",
+            "GET /data",
+            "GET /operate-mode",
+            "PUT /operate-mode",
+            "GET /antennas",
+            "PUT /antennas/active",
+            "GET /tuner",
+            "GET /operational-interface",
+            "POST /error/reset"
+        ]
+        .contains(&c.as_str())),
+        "{got:?}"
+    );
     assert_eq!(r.amp.status().unwrap().band, 1 << 5, "still on 20 m, the radio on 40 m");
 }
 
@@ -764,7 +809,14 @@ fn a_kpa1500_on_its_lan_port_and_an_rfkit_over_http() {
     });
     let tx = Arc::new(Mutex::new(TxStatus { freq_hz: 14.074e6, ..Default::default() }));
     let amp = Amp::new(tx, Default::default());
-    amp.set(Some(Config { kind: Kind::Kpa1500, port: addr.to_string(), baud: 0, follow: false, auto_power: false, guard: false }));
+    amp.set(Some(Config {
+        kind: Kind::Kpa1500,
+        port: addr.to_string(),
+        baud: 0,
+        follow: false,
+        auto_power: false,
+        guard: false,
+    }));
     let end = Instant::now() + Duration::from_secs(5);
     while amp.status().is_none_or(|s| s.link != Link::Up || s.state != State::Standby) {
         assert!(Instant::now() < end, "{:?}", amp.status());
@@ -803,7 +855,14 @@ fn a_kpa1500_on_its_lan_port_and_an_rfkit_over_http() {
         }
     });
     let amp = Amp::new(Arc::new(Mutex::new(TxStatus::default())), Default::default());
-    amp.set(Some(Config { kind: Kind::Rfkit, port: format!("http://{addr}/"), baud: 0, follow: false, auto_power: false, guard: false }));
+    amp.set(Some(Config {
+        kind: Kind::Rfkit,
+        port: format!("http://{addr}/"),
+        baud: 0,
+        follow: false,
+        auto_power: false,
+        guard: false,
+    }));
     let end = Instant::now() + Duration::from_secs(5);
     while amp.status().is_none_or(|s| s.link != Link::Up || s.band != 1 << 3 || s.state != State::Standby) {
         assert!(Instant::now() < end, "{:?}", amp.status());

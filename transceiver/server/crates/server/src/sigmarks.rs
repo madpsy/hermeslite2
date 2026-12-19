@@ -44,7 +44,14 @@ pub fn s_label(dbm: f32) -> String {
 /// One line: `db` per pixel, pixel 0 centred on `first_hz`, `hz_per_px` apart. `voice`: the band plan's phone
 /// segments (empty: everywhere); `floor`: the noise floor (≤ −500: this line's 10th percentile); `sideband`: the
 /// receiver's (None: judged from each region's energy).
-pub fn detect(db: &[f32], first_hz: f64, hz_per_px: f64, voice: &[(f64, f64)], floor: f32, sideband: Option<bool>) -> Vec<Detected> {
+pub fn detect(
+    db: &[f32],
+    first_hz: f64,
+    hz_per_px: f64,
+    voice: &[(f64, f64)],
+    floor: f32,
+    sideband: Option<bool>,
+) -> Vec<Detected> {
     let mut out = Vec::new();
     let n = db.len();
     if n < 20 || hz_per_px <= 0.0 {
@@ -59,7 +66,8 @@ pub fn detect(db: &[f32], first_hz: f64, hz_per_px: f64, voice: &[(f64, f64)], f
     };
     let thr = floor + THRESHOLD_DB;
     let hz_of = |j: f64| first_hz + j * hz_per_px;
-    let in_voice: Vec<bool> = (0..n).map(|j| voice.is_empty() || voice.iter().any(|&(a, b)| (a..=b).contains(&hz_of(j as f64)))).collect();
+    let in_voice: Vec<bool> =
+        (0..n).map(|j| voice.is_empty() || voice.iter().any(|&(a, b)| (a..=b).contains(&hz_of(j as f64)))).collect();
     let fill = ((FILL_HZ / hz_per_px) as usize).max(1);
     let filled = sliding_max(db, fill);
     let max_at = |lo: usize, hi: usize| {
@@ -137,7 +145,8 @@ pub fn detect(db: &[f32], first_hz: f64, hz_per_px: f64, voice: &[(f64, f64)], f
             let adj_lo = if usb { (start + fill).min(end) } else { start };
             let adj_hi = if usb { end } else { end.saturating_sub(fill).max(start) };
             let prim = max_at(adj_lo, adj_hi);
-            let (s_lo, s_hi) = if usb { (prim + 1, adj_hi) } else { (adj_lo, if prim > adj_lo { prim - 1 } else { adj_lo }) };
+            let (s_lo, s_hi) =
+                if usb { (prim + 1, adj_hi) } else { (adj_lo, if prim > adj_lo { prim - 1 } else { adj_lo }) };
             let mut split = None;
             if s_lo < s_hi {
                 let v = min_at(s_lo, s_hi);
@@ -360,7 +369,10 @@ impl History {
                 } else if active {
                     let need = if e.confirmed { 2000 } else { QUALIFY_MS };
                     let hits = e.hits.iter().filter(|&&t| now_ms - t <= need).count();
-                    if now_ms - e.first_ms >= need && (e.confirmed || hits >= QUALIFY_MIN_HITS) && now_ms >= self.suppress_until {
+                    if now_ms - e.first_ms >= need
+                        && (e.confirmed || hits >= QUALIFY_MIN_HITS)
+                        && now_ms >= self.suppress_until
+                    {
                         e.visible = true;
                         if !e.qrm {
                             e.confirmed = true;
@@ -371,7 +383,15 @@ impl History {
         }
         let mut out = Vec::new();
         for e in self.entries.iter().filter(|e| e.visible) {
-            let m = Marker { hz: (e.hz / 100.0).round() * 100.0, peak_db: e.peak_db, usb: e.usb, width_hz: e.width_hz, qrm: e.qrm, voice_on_qrm: false, last_ms: e.last_ms };
+            let m = Marker {
+                hz: (e.hz / 100.0).round() * 100.0,
+                peak_db: e.peak_db,
+                usb: e.usb,
+                width_hz: e.width_hz,
+                qrm: e.qrm,
+                voice_on_qrm: false,
+                last_ms: e.last_ms,
+            };
             if (e.qrm && cfg.qrm) || (!e.qrm && cfg.signals) {
                 out.push(m.clone());
             }
@@ -388,14 +408,28 @@ pub fn to_pb(view_id: u32, ms: &[Marker]) -> pb::SignalMarkers {
         view_id,
         marks: ms
             .iter()
-            .map(|m| pb::SignalMarker { hz: m.hz, peak_dbm: m.peak_db, usb: m.usb, width_hz: m.width_hz as f32, qrm: m.qrm, voice_on_qrm: m.voice_on_qrm, label: if m.qrm { format!("QRM{}", &s_label(m.peak_db)[1..]) } else { s_label(m.peak_db) } })
+            .map(|m| pb::SignalMarker {
+                hz: m.hz,
+                peak_dbm: m.peak_db,
+                usb: m.usb,
+                width_hz: m.width_hz as f32,
+                qrm: m.qrm,
+                voice_on_qrm: m.voice_on_qrm,
+                label: if m.qrm { format!("QRM{}", &s_label(m.peak_db)[1..]) } else { s_label(m.peak_db) },
+            })
             .collect(),
     }
 }
 
 /// What a page needs to redraw: the markers' places, kinds and labels (not their times).
 pub fn same(a: &[Marker], b: &[Marker]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.hz == y.hz && x.qrm == y.qrm && x.voice_on_qrm == y.voice_on_qrm && s_label(x.peak_db) == s_label(y.peak_db))
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.hz == y.hz
+                && x.qrm == y.qrm
+                && x.voice_on_qrm == y.voice_on_qrm
+                && s_label(x.peak_db) == s_label(y.peak_db)
+        })
 }
 
 #[cfg(test)]
@@ -414,7 +448,10 @@ mod tests {
 
     #[test]
     fn s_labels() {
-        assert_eq!([-127.0, -121.0, -100.0, -73.0, -72.5, -60.0].map(s_label), ["S0", "S1", "S5", "S9", "S9+1", "S9+13"]);
+        assert_eq!(
+            [-127.0, -121.0, -100.0, -73.0, -72.5, -60.0].map(s_label),
+            ["S0", "S1", "S5", "S9", "S9+1", "S9+13"]
+        );
     }
 
     #[test]
@@ -426,12 +463,26 @@ mod tests {
         assert!(d[0].width_hz >= 2600.0 && d[0].width_hz <= 3500.0 && d[0].usb, "{d:?}");
         // LSB: the kHz above.
         // (voice loudest near its carrier: here the top)
-        let l = line(&|f: f64| if (14_197_100.0..=14_199_700.0).contains(&f) { (-100.0 + (f - 14_197_100.0) / 2600.0 * 15.0) as f32 } else { -200.0 });
+        let l = line(&|f: f64| {
+            if (14_197_100.0..=14_199_700.0).contains(&f) {
+                (-100.0 + (f - 14_197_100.0) / 2600.0 * 15.0) as f32
+            } else {
+                -200.0
+            }
+        });
         let d = detect(&l, F0, 50.0, &[], -120.0, Some(false));
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].hz, 14_200_000.0);
         // Sideband from the energy: more in the lower half reads USB.
-        let s = |f: f64| if (14_200_300.0..14_201_000.0).contains(&f) { -80.0 } else if (14_201_000.0..=14_202_900.0).contains(&f) { -95.0 } else { -200.0 };
+        let s = |f: f64| {
+            if (14_200_300.0..14_201_000.0).contains(&f) {
+                -80.0
+            } else if (14_201_000.0..=14_202_900.0).contains(&f) {
+                -95.0
+            } else {
+                -200.0
+            }
+        };
         assert!(detect(&line(&s), F0, 50.0, &[], -120.0, None)[0].usb);
     }
 
@@ -452,7 +503,10 @@ mod tests {
         assert!(detect(&line(&voice(14_200_300.0, 14_202_900.0, -90.0)), F0, 50.0, &phone, -120.0, None).is_empty());
         assert_eq!(detect(&line(&voice(14_195_000.0, 14_195_050.0, -80.0)), F0, 50.0, &phone, -120.0, None).len(), 1);
         // The floor from the line itself when none is given.
-        assert_eq!(detect(&line(&voice(14_200_300.0, 14_202_900.0, -90.0)), F0, 50.0, &[], -1000.0, Some(true)).len(), 1);
+        assert_eq!(
+            detect(&line(&voice(14_200_300.0, 14_202_900.0, -90.0)), F0, 50.0, &[], -1000.0, Some(true)).len(),
+            1
+        );
     }
 
     #[test]
@@ -478,7 +532,9 @@ mod tests {
     fn sliding_maximum() {
         assert_eq!(sliding_max(&[1.0, 5.0, 2.0, 0.0, 0.0, 3.0], 1), vec![5.0, 5.0, 5.0, 2.0, 3.0, 3.0]);
         let v: Vec<f32> = (0..50).map(|i| ((i * 37) % 11) as f32).collect();
-        let brute: Vec<f32> = (0..50).map(|j: usize| v[j.saturating_sub(3)..(j + 4).min(50)].iter().cloned().fold(f32::MIN, f32::max)).collect();
+        let brute: Vec<f32> = (0..50)
+            .map(|j: usize| v[j.saturating_sub(3)..(j + 4).min(50)].iter().cloned().fold(f32::MIN, f32::max))
+            .collect();
         assert_eq!(sliding_max(&v, 3), brute);
     }
 
@@ -487,7 +543,13 @@ mod tests {
     }
 
     /// Lines 100 ms apart (10 a second) for `secs`, `sig` on while `on(t)`.
-    fn feed(h: &mut History, t: &mut i64, secs: f64, sig: &dyn Fn(f64) -> f32, on: &dyn Fn(i64) -> bool) -> Vec<Marker> {
+    fn feed(
+        h: &mut History,
+        t: &mut i64,
+        secs: f64,
+        sig: &dyn Fn(f64) -> f32,
+        on: &dyn Fn(i64) -> bool,
+    ) -> Vec<Marker> {
         let quiet = line(&|_| -200.0);
         let busy = line(sig);
         let c = cfg();
@@ -576,11 +638,36 @@ mod tests {
 
     #[test]
     fn settings_from_the_page_are_limited() {
-        let c = Config::from_pb(&pb::SignalMarks { signals: true, qrm: false, lifetime_s: 1000, qrm_gate_s: 1, voice: vec![pb::FreqRange { low_hz: 1.0, high_hz: 2.0 }, pb::FreqRange { low_hz: 5.0, high_hz: 3.0 }], sideband: 2 });
-        assert_eq!(c, Config { signals: true, qrm: false, lifetime_s: 300, qrm_gate_s: 3, voice: vec![(1.0, 2.0)], sideband: Some(false) });
+        let c = Config::from_pb(&pb::SignalMarks {
+            signals: true,
+            qrm: false,
+            lifetime_s: 1000,
+            qrm_gate_s: 1,
+            voice: vec![pb::FreqRange { low_hz: 1.0, high_hz: 2.0 }, pb::FreqRange { low_hz: 5.0, high_hz: 3.0 }],
+            sideband: 2,
+        });
+        assert_eq!(
+            c,
+            Config {
+                signals: true,
+                qrm: false,
+                lifetime_s: 300,
+                qrm_gate_s: 3,
+                voice: vec![(1.0, 2.0)],
+                sideband: Some(false)
+            }
+        );
         let d = Config::from_pb(&pb::SignalMarks::default());
         assert_eq!((d.lifetime_s, d.qrm_gate_s, d.sideband, d.on()), (60, 6, None, false));
-        let a = Marker { hz: 1.0, peak_db: -90.0, usb: true, width_hz: 2000.0, qrm: false, voice_on_qrm: false, last_ms: 1 };
+        let a = Marker {
+            hz: 1.0,
+            peak_db: -90.0,
+            usb: true,
+            width_hz: 2000.0,
+            qrm: false,
+            voice_on_qrm: false,
+            last_ms: 1,
+        };
         assert!(same(std::slice::from_ref(&a), &[Marker { last_ms: 9, peak_db: -90.5, ..a.clone() }]));
         assert!(!same(std::slice::from_ref(&a), &[Marker { peak_db: -60.0, ..a.clone() }]));
     }

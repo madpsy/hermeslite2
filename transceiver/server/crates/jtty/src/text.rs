@@ -105,7 +105,10 @@ pub enum Encoded {
     Empty,
     /// A segment wouldn't encode (more than 16 frames after the RTTY Roundup respelling).
     Failed,
-    Encoded { segments: Vec<Segment>, substituted: bool },
+    Encoded {
+        segments: Vec<Segment>,
+        substituted: bool,
+    },
 }
 
 fn latin1(t: &[u16]) -> Vec<u8> {

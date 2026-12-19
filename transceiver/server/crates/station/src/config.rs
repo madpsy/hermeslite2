@@ -111,7 +111,9 @@ impl Config {
                 .radios()
                 .into_iter()
                 .filter_map(|(mac, json)| {
-                    serde_json::from_str::<RadioConfig>(&json).map_err(|e| tracing::error!("state, radio {mac}: {e}; its settings are not used")).ok()
+                    serde_json::from_str::<RadioConfig>(&json)
+                        .map_err(|e| tracing::error!("state, radio {mac}: {e}; its settings are not used"))
+                        .ok()
                 })
                 .collect(),
             access: AccessConfig { token: db.setting(TOKEN) },
@@ -184,9 +186,7 @@ impl Config {
             o.level_trim_db = self.radios[i].level_trim_db;
         }
         o.amp = self.amp_link(mac);
-        o.clock_state = self
-            .dir()
-            .map(|d| d.join(format!("clock-{}.txt", crate::mac_string(mac).replace(':', ""))));
+        o.clock_state = self.dir().map(|d| d.join(format!("clock-{}.txt", crate::mac_string(mac).replace(':', ""))));
         o
     }
 
@@ -216,7 +216,9 @@ impl Config {
 
     /// A radio's linear amplifier: on, its gain (dB) and its rated output (W; 0 not given).
     pub fn amp(&self, mac: &[u8; 6]) -> (bool, f32, f32) {
-        self.find(mac).map(|i| (self.radios[i].amp_on, self.radios[i].amp_gain_db, self.radios[i].amp_rated_w)).unwrap_or_default()
+        self.find(mac)
+            .map(|i| (self.radios[i].amp_on, self.radios[i].amp_gain_db, self.radios[i].amp_rated_w))
+            .unwrap_or_default()
     }
 
     pub fn set_amp(&mut self, mac: &[u8; 6], on: bool, gain_db: f32, rated_w: f32) {
@@ -240,7 +242,14 @@ impl Config {
             None => engine::amp::Kind::Acom,
             Some(k) => engine::amp::Kind::from_id(k)?,
         };
-        Some(engine::amp::Config { kind, port: r.amp_port.clone()?, baud: r.amp_baud, follow: r.amp_follow.unwrap_or(true), auto_power: r.amp_auto_power, guard: r.amp_guard.unwrap_or(true) })
+        Some(engine::amp::Config {
+            kind,
+            port: r.amp_port.clone()?,
+            baud: r.amp_baud,
+            follow: r.amp_follow.unwrap_or(true),
+            auto_power: r.amp_auto_power,
+            guard: r.amp_guard.unwrap_or(true),
+        })
     }
 
     pub fn set_amp_link(&mut self, mac: &[u8; 6], cfg: Option<engine::amp::Config>) {
@@ -296,7 +305,13 @@ impl Config {
     }
 
     /// Set a radio's filter board and OC pins (the rest of its TX config kept); the TX config now.
-    pub fn set_oc(&mut self, mac: &[u8; 6], board: engine::FilterBoard, oc: engine::oc::OcConfig, xv: Vec<engine::oc::Transverter>) -> engine::TxConfig {
+    pub fn set_oc(
+        &mut self,
+        mac: &[u8; 6],
+        board: engine::FilterBoard,
+        oc: engine::oc::OcConfig,
+        xv: Vec<engine::oc::Transverter>,
+    ) -> engine::TxConfig {
         let i = match self.find(mac) {
             Some(i) => i,
             None => {
@@ -313,7 +328,11 @@ impl Config {
     }
 
     /// Set a radio's power calibration (the rest of its TX config kept); the TX config now.
-    pub fn set_power_cal(&mut self, mac: &[u8; 6], cal: std::collections::BTreeMap<String, engine::tx::BandCal>) -> engine::TxConfig {
+    pub fn set_power_cal(
+        &mut self,
+        mac: &[u8; 6],
+        cal: std::collections::BTreeMap<String, engine::tx::BandCal>,
+    ) -> engine::TxConfig {
         let i = match self.find(mac) {
             Some(i) => i,
             None => {
@@ -421,7 +440,11 @@ impl Config {
         let rows: Vec<(String, String)> = self
             .radios
             .iter()
-            .filter_map(|r| serde_json::to_string(r).ok().map(|j| (crate::parse_mac(&r.mac).map(|m| crate::mac_string(&m)).unwrap_or(r.mac.clone()), j)))
+            .filter_map(|r| {
+                serde_json::to_string(r)
+                    .ok()
+                    .map(|j| (crate::parse_mac(&r.mac).map(|m| crate::mac_string(&m)).unwrap_or(r.mac.clone()), j))
+            })
             .collect();
         db.save_radios(&rows);
         db.set_setting(TOKEN, self.access.token.as_deref());
@@ -454,7 +477,11 @@ mod tests {
             c.set_clock(&other, Default::default(), Default::default());
         }
         let rows = Db::open(Some(path.clone())).radios();
-        assert_eq!(rows.iter().filter(|(_, j)| j.contains("freq_ppb")).count(), 1, "only the calibrated radio has it: {rows:?}");
+        assert_eq!(
+            rows.iter().filter(|(_, j)| j.contains("freq_ppb")).count(),
+            1,
+            "only the calibrated radio has it: {rows:?}"
+        );
         let c = open(&path);
         assert_eq!(c.calibration(&mac), (-1234.5, 2.5));
         assert_eq!(c.calibration(&other), (0.0, 0.0));

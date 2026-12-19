@@ -52,11 +52,7 @@ pub fn candidates(input: &str) -> Result<Vec<String>, Error> {
         (None, Some(443)) => vec![base("https", None)],
         (None, Some(80)) => vec![base("http", None)],
         (None, Some(p)) => vec![base("https", Some(p)), base("http", Some(p))],
-        (None, None) => vec![
-            base("https", None),
-            base("http", None),
-            base("http", Some(DEFAULT_PORT)),
-        ],
+        (None, None) => vec![base("https", None), base("http", None), base("http", Some(DEFAULT_PORT))],
     };
     Ok(out)
 }
@@ -69,9 +65,7 @@ fn split_host_port(a: &str) -> Result<(String, Option<u16>), Error> {
         Ok(n) => Ok(Some(n)),
     };
     if let Some(inner) = a.strip_prefix('[') {
-        let close = inner
-            .find(']')
-            .ok_or_else(|| Error::Http(format!("“{a}” is not an address")))?;
+        let close = inner.find(']').ok_or_else(|| Error::Http(format!("“{a}” is not an address")))?;
         let host = format!("[{}]", inner[..close].to_ascii_lowercase());
         let after = &inner[close + 1..];
         return match after.strip_prefix(':') {
@@ -103,42 +97,21 @@ mod tests {
     fn bare_host() {
         assert_eq!(
             c("sdr.example.org"),
-            [
-                "https://sdr.example.org",
-                "http://sdr.example.org",
-                "http://sdr.example.org:8080"
-            ]
+            ["https://sdr.example.org", "http://sdr.example.org", "http://sdr.example.org:8080"]
         );
-        assert_eq!(
-            c("  44.31.241.12 "),
-            [
-                "https://44.31.241.12",
-                "http://44.31.241.12",
-                "http://44.31.241.12:8080"
-            ]
-        );
+        assert_eq!(c("  44.31.241.12 "), ["https://44.31.241.12", "http://44.31.241.12", "http://44.31.241.12:8080"]);
         assert_eq!(
             c("SDR.Example.ORG"),
-            [
-                "https://sdr.example.org",
-                "http://sdr.example.org",
-                "http://sdr.example.org:8080"
-            ]
+            ["https://sdr.example.org", "http://sdr.example.org", "http://sdr.example.org:8080"]
         );
     }
 
     #[test]
     fn host_and_port() {
-        assert_eq!(
-            c("44.31.241.12:8080"),
-            ["https://44.31.241.12:8080", "http://44.31.241.12:8080"]
-        );
+        assert_eq!(c("44.31.241.12:8080"), ["https://44.31.241.12:8080", "http://44.31.241.12:8080"]);
         assert_eq!(c("sdr.example.org:443"), ["https://sdr.example.org"]);
         assert_eq!(c("sdr.example.org:80"), ["http://sdr.example.org"]);
-        assert_eq!(
-            c("sdr.example.org:8073/"),
-            ["https://sdr.example.org:8073", "http://sdr.example.org:8073"]
-        );
+        assert_eq!(c("sdr.example.org:8073/"), ["https://sdr.example.org:8073", "http://sdr.example.org:8073"]);
     }
 
     #[test]
@@ -147,10 +120,7 @@ mod tests {
         assert_eq!(c("https://sdr.example.org:443/"), ["https://sdr.example.org"]);
         assert_eq!(c("https://sdr.example.org:8443"), ["https://sdr.example.org:8443"]);
         assert_eq!(c("http://44.31.241.12:8080/"), ["http://44.31.241.12:8080"]);
-        assert_eq!(
-            c("http://sdr.example.org"),
-            ["http://sdr.example.org", "http://sdr.example.org:8080"]
-        );
+        assert_eq!(c("http://sdr.example.org"), ["http://sdr.example.org", "http://sdr.example.org:8080"]);
         assert_eq!(c("http://sdr.example.org:80"), ["http://sdr.example.org"]);
         assert_eq!(c("HTTPS://SDR.example.org"), ["https://sdr.example.org"]);
         assert_eq!(c("wss://sdr.example.org/ws"), ["https://sdr.example.org/ws"]);
@@ -159,60 +129,26 @@ mod tests {
 
     #[test]
     fn public_url_and_paths() {
-        assert_eq!(
-            c("https://m9psy-1.instance.ubersdr.org/"),
-            ["https://m9psy-1.instance.ubersdr.org"]
-        );
+        assert_eq!(c("https://m9psy-1.instance.ubersdr.org/"), ["https://m9psy-1.instance.ubersdr.org"]);
         assert_eq!(c("https://proxy.example.org/sdr/"), ["https://proxy.example.org/sdr"]);
-        assert_eq!(
-            c("https://sdr.example.org/?freq=14074000#x"),
-            ["https://sdr.example.org"]
-        );
+        assert_eq!(c("https://sdr.example.org/?freq=14074000#x"), ["https://sdr.example.org"]);
         assert_eq!(
             c("sdr.example.org/sdr?x=1"),
-            [
-                "https://sdr.example.org/sdr",
-                "http://sdr.example.org/sdr",
-                "http://sdr.example.org:8080/sdr"
-            ]
+            ["https://sdr.example.org/sdr", "http://sdr.example.org/sdr", "http://sdr.example.org:8080/sdr"]
         );
         assert_eq!(c("https://user:pw@sdr.example.org"), ["https://sdr.example.org"]);
     }
 
     #[test]
     fn ipv6() {
-        assert_eq!(
-            c("[2001:db8::1]:8080"),
-            ["https://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"]
-        );
-        assert_eq!(
-            c("http://[2001:DB8::1]"),
-            ["http://[2001:db8::1]", "http://[2001:db8::1]:8080"]
-        );
-        assert_eq!(
-            c("2001:db8::1"),
-            [
-                "https://[2001:db8::1]",
-                "http://[2001:db8::1]",
-                "http://[2001:db8::1]:8080"
-            ]
-        );
+        assert_eq!(c("[2001:db8::1]:8080"), ["https://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"]);
+        assert_eq!(c("http://[2001:DB8::1]"), ["http://[2001:db8::1]", "http://[2001:db8::1]:8080"]);
+        assert_eq!(c("2001:db8::1"), ["https://[2001:db8::1]", "http://[2001:db8::1]", "http://[2001:db8::1]:8080"]);
     }
 
     #[test]
     fn not_addresses() {
-        for s in [
-            "",
-            "   ",
-            "ftp://x.org",
-            "host:port",
-            "host:0",
-            "host:70000",
-            "[::1",
-            "[::1]x",
-            "http://",
-            "a b",
-        ] {
+        for s in ["", "   ", "ftp://x.org", "host:port", "host:0", "host:70000", "[::1", "[::1]x", "http://", "a b"] {
             assert!(matches!(candidates(s), Err(Error::Http(_))), "{s:?}");
         }
     }

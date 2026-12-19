@@ -64,7 +64,8 @@ impl Enc {
         format!("{} {} {} {} {} {} {}", self.mode, self.fs, self.ppm, self.foff, self.snr, self.w, self.h)
     }
     fn run(&self) -> Vec<f32> {
-        let o = TxOpts { fs: self.fs, clock_ppm: self.ppm, freq_offset: self.foff, snr_db: self.snr, ..TxOpts::default() };
+        let o =
+            TxOpts { fs: self.fs, clock_ppm: self.ppm, freq_offset: self.foff, snr_db: self.snr, ..TxOpts::default() };
         tx::encode(mode(self.mode), &testpic(self.w, self.h), &o)
     }
 }
@@ -137,7 +138,12 @@ impl Part {
     }
     fn fs(&self) -> f64 {
         match self {
-            Part::Enc(e) | Part::From(e, _) | Part::Burst(e, _, _) | Part::Splice(e, _, _) | Part::Until(e, _) | Part::Fade(e, _, _) => e.fs,
+            Part::Enc(e)
+            | Part::From(e, _)
+            | Part::Burst(e, _, _)
+            | Part::Splice(e, _, _)
+            | Part::Until(e, _)
+            | Part::Fade(e, _, _) => e.fs,
             Part::Cat(v) => v[0].fs(),
             Part::Silence(fs, _) | Part::Fsk(_, fs, _) => *fs,
             Part::Noisy(p, _, _) => p.fs(),
@@ -154,7 +160,10 @@ struct Dec {
 }
 
 fn encoder_cases() -> Vec<(String, Enc)> {
-    let mut v: Vec<(String, Enc)> = modes::MODES.iter().map(|m| (format!("enc-{}", m.id), enc(m.id, 11025.0, 0.0, 0.0, -1000.0, m.width, m.height))).collect();
+    let mut v: Vec<(String, Enc)> = modes::MODES
+        .iter()
+        .map(|m| (format!("enc-{}", m.id), enc(m.id, 11025.0, 0.0, 0.0, -1000.0, m.width, m.height)))
+        .collect();
     // (resized pictures, other rates, clock error, mistuning, noise)
     v.push(("enc-s1-48k-resize-slant".into(), enc("s1", 48000.0, 120.0, 35.0, -1000.0, 640, 480)));
     v.push(("enc-pd120-12k-noise".into(), enc("pd120", 12000.0, -80.0, -20.0, 15.0, 500, 400)));
@@ -164,14 +173,25 @@ fn encoder_cases() -> Vec<(String, Enc)> {
 }
 
 fn fit_cases() -> Vec<(String, [usize; 4])> {
-    [[1000, 700, 320, 256], [300, 200, 640, 496], [320, 256, 320, 256], [2000, 500, 320, 240], [97, 1201, 160, 120], [1280, 1024, 320, 256]]
-        .iter()
-        .map(|c| (format!("fit-{}x{}-{}x{}", c[0], c[1], c[2], c[3]), *c))
-        .collect()
+    [
+        [1000, 700, 320, 256],
+        [300, 200, 640, 496],
+        [320, 256, 320, 256],
+        [2000, 500, 320, 240],
+        [97, 1201, 160, 120],
+        [1280, 1024, 320, 256],
+    ]
+    .iter()
+    .map(|c| (format!("fit-{}x{}-{}x{}", c[0], c[1], c[2], c[3]), *c))
+    .collect()
 }
 
 fn fsk_cases() -> Vec<(String, &'static str, f64, f64)> {
-    vec![("fsk-11k".into(), "g4abc/p", 11025.0, 1500.0), ("fsk-48k-narrow".into(), "VK2XYZ-1", 48000.0, 1900.0), ("fsk-long".into(), "DL1ABCDEFGHIJK", 12000.0, 1500.0)]
+    vec![
+        ("fsk-11k".into(), "g4abc/p", 11025.0, 1500.0),
+        ("fsk-48k-narrow".into(), "VK2XYZ-1", 48000.0, 1900.0),
+        ("fsk-long".into(), "DL1ABCDEFGHIJK", 12000.0, 1500.0),
+    ]
 }
 
 fn decode_cases() -> Vec<Dec> {
@@ -201,12 +221,25 @@ fn decode_cases() -> Vec<Dec> {
         d("dec-m1-burst", Burst(enc("m1", 11025.0, 0.0, 0.0, 20.0, 320, 256), 1.2, 1.29), "-", true),
         d("dec-s1-burst-all", Burst(enc("s1", 11025.0, 0.0, 0.0, 25.0, 320, 256), 1.17, 1.38), "-", true),
         // (two pictures one after the other)
-        d("dec-m4-then-r36", Cat(vec![Enc(enc("m4", 11025.0, 0.0, 0.0, 25.0, 320, 128)), Enc(enc("r36", 11025.0, 0.0, 0.0, 25.0, 320, 240))]), "-", true),
+        d(
+            "dec-m4-then-r36",
+            Cat(vec![
+                Enc(enc("m4", 11025.0, 0.0, 0.0, 25.0, 320, 128)),
+                Enc(enc("r36", 11025.0, 0.0, 0.0, 25.0, 320, 240)),
+            ]),
+            "-",
+            true,
+        ),
         // (too weak for the discriminator's VIS: the tone rows')
         d("dec-r36-0db", Enc(enc("r36", 11025.0, 0.0, 0.0, 0.0, 320, 240)), "-", true),
         d("dec-s1-minus3db", Enc(enc("s1", 11025.0, 0.0, 15.0, -3.0, 320, 256)), "-", true),
         // (a VIS two bits away from the picture's (M4's for an M1 picture): it passes the parity, the syncs correct it)
-        d("dec-m1-under-m4-vis", Splice(enc("m4", 11025.0, 0.0, 0.0, 25.0, 320, 128), enc("m1", 11025.0, 0.0, 0.0, 25.0, 320, 256), 1.41), "-", true),
+        d(
+            "dec-m1-under-m4-vis",
+            Splice(enc("m4", 11025.0, 0.0, 0.0, 25.0, 320, 128), enc("m1", 11025.0, 0.0, 0.0, 25.0, 320, 256), 1.41),
+            "-",
+            true,
+        ),
         // (QRM over a narrow header's mode byte)
         d("dec-mp73n-burst", Burst(enc("mp73n", 11025.0, 0.0, 0.0, 25.0, 320, 256), 1.2, 1.3), "-", true),
         d("dec-silence", Silence(11025.0, 5.0), "-", true),
@@ -223,7 +256,16 @@ fn decode_cases() -> Vec<Dec> {
         // (another mode asked for than the one sent)
         d("dec-m1-forced-on-s1", Enc(enc("s1", 11025.0, 0.0, 0.0, 20.0, 320, 256)), "m1", true),
         // (a picture, its FSK ID, the next picture)
-        d("dec-sc120-fsk-m2", Cat(vec![Enc(enc("sc120", 11025.0, 0.0, 0.0, 25.0, 320, 256)), Fsk("G4ABC", 11025.0, 1500.0), Enc(enc("m2", 11025.0, 0.0, 0.0, 25.0, 320, 256))]), "-", true),
+        d(
+            "dec-sc120-fsk-m2",
+            Cat(vec![
+                Enc(enc("sc120", 11025.0, 0.0, 0.0, 25.0, 320, 256)),
+                Fsk("G4ABC", 11025.0, 1500.0),
+                Enc(enc("m2", 11025.0, 0.0, 0.0, 25.0, 320, 256)),
+            ]),
+            "-",
+            true,
+        ),
     ]
 }
 
@@ -232,10 +274,42 @@ fn fskrx_cases() -> Vec<(&'static str, Part)> {
     use Part::*;
     vec![
         ("fskrx-clean", Cat(vec![Silence(11025.0, 0.5), Fsk("G4ABC/P", 11025.0, 1500.0), Silence(11025.0, 0.5)])),
-        ("fskrx-after-picture", Noisy(Box::new(Cat(vec![Enc(enc("m4", 11025.0, 0.0, 0.0, -1000.0, 320, 128)), Fsk("VK2XYZ", 11025.0, 1500.0), Silence(11025.0, 0.3)])), 15.0, 3)),
-        ("fskrx-narrow-48k", Noisy(Box::new(Cat(vec![Silence(48000.0, 0.2), Fsk("DL1ABC", 48000.0, 1900.0), Fsk("W1AW", 48000.0, 1500.0)])), 12.0, 9)),
-        ("fskrx-weak", Noisy(Box::new(Cat(vec![Silence(12000.0, 0.2), Fsk("JA1XYZ", 12000.0, 1500.0), Silence(12000.0, 0.2)])), 3.0, 5)),
-        ("fskrx-invalid", Cat(vec![Silence(11025.0, 0.2), Fsk("HELLO", 11025.0, 1500.0), Fsk("TOOLONGCALLSIGN1", 11025.0, 1500.0)])),
+        (
+            "fskrx-after-picture",
+            Noisy(
+                Box::new(Cat(vec![
+                    Enc(enc("m4", 11025.0, 0.0, 0.0, -1000.0, 320, 128)),
+                    Fsk("VK2XYZ", 11025.0, 1500.0),
+                    Silence(11025.0, 0.3),
+                ])),
+                15.0,
+                3,
+            ),
+        ),
+        (
+            "fskrx-narrow-48k",
+            Noisy(
+                Box::new(Cat(vec![
+                    Silence(48000.0, 0.2),
+                    Fsk("DL1ABC", 48000.0, 1900.0),
+                    Fsk("W1AW", 48000.0, 1500.0),
+                ])),
+                12.0,
+                9,
+            ),
+        ),
+        (
+            "fskrx-weak",
+            Noisy(
+                Box::new(Cat(vec![Silence(12000.0, 0.2), Fsk("JA1XYZ", 12000.0, 1500.0), Silence(12000.0, 0.2)])),
+                3.0,
+                5,
+            ),
+        ),
+        (
+            "fskrx-invalid",
+            Cat(vec![Silence(11025.0, 0.2), Fsk("HELLO", 11025.0, 1500.0), Fsk("TOOLONGCALLSIGN1", 11025.0, 1500.0)]),
+        ),
     ]
 }
 
@@ -255,28 +329,198 @@ fn live_cases() -> Vec<LiveCase> {
     let noisy = |p: Part, snr: f64, seed: u32| Noisy(Box::new(p), snr, seed);
     vec![
         // (a picture, its FSK ID: the callsign goes with the picture)
-        c("live-m4-fsk", noisy(Cat(vec![Silence(11025.0, 2.0), Enc(enc("m4", 11025.0, 30.0, 12.0, -1000.0, 320, 128)), Fsk("G4ABC", 11025.0, 1500.0), Silence(11025.0, 3.0)]), 20.0, 1), 1024, "-", true, vec![]),
+        c(
+            "live-m4-fsk",
+            noisy(
+                Cat(vec![
+                    Silence(11025.0, 2.0),
+                    Enc(enc("m4", 11025.0, 30.0, 12.0, -1000.0, 320, 128)),
+                    Fsk("G4ABC", 11025.0, 1500.0),
+                    Silence(11025.0, 3.0),
+                ]),
+                20.0,
+                1,
+            ),
+            1024,
+            "-",
+            true,
+            vec![],
+        ),
         // (no VIS: recognised from the sync pulses)
-        c("live-s2-auto", Cat(vec![noisy(Silence(11025.0, 3.0), 10.0, 2), From(enc("s2", 11025.0, -70.0, 0.0, 18.0, 320, 256), 1.5), Silence(11025.0, 2.0)]), 441, "-", true, vec![]),
+        c(
+            "live-s2-auto",
+            Cat(vec![
+                noisy(Silence(11025.0, 3.0), 10.0, 2),
+                From(enc("s2", 11025.0, -70.0, 0.0, 18.0, 320, 256), 1.5),
+                Silence(11025.0, 2.0),
+            ]),
+            441,
+            "-",
+            true,
+            vec![],
+        ),
         // (a fade of 12 s in the middle: the picture lost, then going on when it comes back)
-        c("live-m2-fade", noisy(Cat(vec![Fade(enc("m2", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 25.0, 37.0), Silence(11025.0, 2.0)]), 15.0, 3), 1024, "-", true, vec![]),
+        c(
+            "live-m2-fade",
+            noisy(
+                Cat(vec![Fade(enc("m2", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 25.0, 37.0), Silence(11025.0, 2.0)]),
+                15.0,
+                3,
+            ),
+            1024,
+            "-",
+            true,
+            vec![],
+        ),
         // (another station's VIS during a picture)
-        c("live-m1-then-sc60", noisy(Cat(vec![Until(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 40.0), Enc(enc("sc60", 11025.0, 0.0, 0.0, -1000.0, 320, 256)), Silence(11025.0, 2.0)]), 22.0, 4), 2048, "-", true, vec![]),
+        c(
+            "live-m1-then-sc60",
+            noisy(
+                Cat(vec![
+                    Until(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 40.0),
+                    Enc(enc("sc60", 11025.0, 0.0, 0.0, -1000.0, 320, 256)),
+                    Silence(11025.0, 2.0),
+                ]),
+                22.0,
+                4,
+            ),
+            2048,
+            "-",
+            true,
+            vec![],
+        ),
         // (two pictures one after the other, and a mode asked for)
-        c("live-r36-pd50", noisy(Cat(vec![Enc(enc("r36", 11025.0, 0.0, 0.0, -1000.0, 320, 240)), Enc(enc("pd50", 11025.0, 0.0, 0.0, -1000.0, 320, 256)), Silence(11025.0, 2.0)]), 20.0, 5), 1500, "-", false, vec![]),
-        c("live-s2-forced", Cat(vec![noisy(Silence(11025.0, 2.0), 10.0, 6), From(enc("s2", 11025.0, 0.0, 0.0, 20.0, 320, 256), 1.5), Silence(11025.0, 2.0)]), 2048, "s2", true, vec![]),
-        c("live-mp73n-48k", noisy(Cat(vec![Silence(48000.0, 1.0), Enc(enc("mp73n", 48000.0, 0.0, 20.0, -1000.0, 320, 256)), Fsk("DL1ABC", 48000.0, 1900.0), Silence(48000.0, 2.0)]), 14.0, 7), 4800, "-", true, vec![]),
+        c(
+            "live-r36-pd50",
+            noisy(
+                Cat(vec![
+                    Enc(enc("r36", 11025.0, 0.0, 0.0, -1000.0, 320, 240)),
+                    Enc(enc("pd50", 11025.0, 0.0, 0.0, -1000.0, 320, 256)),
+                    Silence(11025.0, 2.0),
+                ]),
+                20.0,
+                5,
+            ),
+            1500,
+            "-",
+            false,
+            vec![],
+        ),
+        c(
+            "live-s2-forced",
+            Cat(vec![
+                noisy(Silence(11025.0, 2.0), 10.0, 6),
+                From(enc("s2", 11025.0, 0.0, 0.0, 20.0, 320, 256), 1.5),
+                Silence(11025.0, 2.0),
+            ]),
+            2048,
+            "s2",
+            true,
+            vec![],
+        ),
+        c(
+            "live-mp73n-48k",
+            noisy(
+                Cat(vec![
+                    Silence(48000.0, 1.0),
+                    Enc(enc("mp73n", 48000.0, 0.0, 20.0, -1000.0, 320, 256)),
+                    Fsk("DL1ABC", 48000.0, 1900.0),
+                    Silence(48000.0, 2.0),
+                ]),
+                14.0,
+                7,
+            ),
+            4800,
+            "-",
+            true,
+            vec![],
+        ),
         // (stopped; a new stream; transmitting for a while)
-        c("live-m1-stop", noisy(Enc(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256)), 20.0, 8), 1024, "-", true, vec![("stop", 40.0)]),
-        c("live-m1-reset", noisy(Enc(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256)), 20.0, 9), 1024, "-", true, vec![("reset", 50.0)]),
-        c("live-r36-mute", noisy(Cat(vec![Enc(enc("r36", 11025.0, 0.0, 0.0, -1000.0, 320, 240)), Enc(enc("m4", 11025.0, 0.0, 0.0, -1000.0, 320, 128))]), 20.0, 10), 1024, "-", true, vec![("mute", 20.0), ("unmute", 26.0)]),
+        c(
+            "live-m1-stop",
+            noisy(Enc(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256)), 20.0, 8),
+            1024,
+            "-",
+            true,
+            vec![("stop", 40.0)],
+        ),
+        c(
+            "live-m1-reset",
+            noisy(Enc(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256)), 20.0, 9),
+            1024,
+            "-",
+            true,
+            vec![("reset", 50.0)],
+        ),
+        c(
+            "live-r36-mute",
+            noisy(
+                Cat(vec![
+                    Enc(enc("r36", 11025.0, 0.0, 0.0, -1000.0, 320, 240)),
+                    Enc(enc("m4", 11025.0, 0.0, 0.0, -1000.0, 320, 128)),
+                ]),
+                20.0,
+                10,
+            ),
+            1024,
+            "-",
+            true,
+            vec![("mute", 20.0), ("unmute", 26.0)],
+        ),
         // (QRM over the VIS; a VIS that says M4 over an M1 picture)
-        c("live-m1-burst", noisy(Burst(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 1.2, 1.29), 20.0, 11), 1024, "-", true, vec![]),
-        c("live-m1-under-m4-vis", noisy(Splice(enc("m4", 11025.0, 0.0, 0.0, -1000.0, 320, 128), enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 1.41), 20.0, 12), 1024, "-", true, vec![]),
+        c(
+            "live-m1-burst",
+            noisy(Burst(enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256), 1.2, 1.29), 20.0, 11),
+            1024,
+            "-",
+            true,
+            vec![],
+        ),
+        c(
+            "live-m1-under-m4-vis",
+            noisy(
+                Splice(
+                    enc("m4", 11025.0, 0.0, 0.0, -1000.0, 320, 128),
+                    enc("m1", 11025.0, 0.0, 0.0, -1000.0, 320, 256),
+                    1.41,
+                ),
+                20.0,
+                12,
+            ),
+            1024,
+            "-",
+            true,
+            vec![],
+        ),
         // (75 s of noise first: the buffer trimmed while idle)
-        c("live-noise-then-r36", Cat(vec![noisy(Silence(11025.0, 75.0), 10.0, 13), noisy(Enc(enc("r36", 11025.0, 0.0, 0.0, -1000.0, 320, 240)), 15.0, 14)]), 2205, "-", true, vec![]),
+        c(
+            "live-noise-then-r36",
+            Cat(vec![
+                noisy(Silence(11025.0, 75.0), 10.0, 13),
+                noisy(Enc(enc("r36", 11025.0, 0.0, 0.0, -1000.0, 320, 240)), 15.0, 14),
+            ]),
+            2205,
+            "-",
+            true,
+            vec![],
+        ),
         // (weak)
-        c("live-r36-0db", noisy(Cat(vec![Silence(11025.0, 1.0), Enc(enc("r36", 11025.0, 0.0, -30.0, -1000.0, 320, 240)), Silence(11025.0, 1.0)]), 0.0, 15), 1024, "-", true, vec![]),
+        c(
+            "live-r36-0db",
+            noisy(
+                Cat(vec![
+                    Silence(11025.0, 1.0),
+                    Enc(enc("r36", 11025.0, 0.0, -30.0, -1000.0, 320, 240)),
+                    Silence(11025.0, 1.0),
+                ]),
+                0.0,
+                15,
+            ),
+            1024,
+            "-",
+            true,
+            vec![],
+        ),
     ]
 }
 
@@ -316,7 +560,12 @@ fn live_line(c: &LiveCase) -> String {
                 }
                 Event::Call { call, picture: Some(s) } => {
                     let (partial, h, meta) = &pics[&s];
-                    log.push(format!("save {} {:016x} {}", if *partial { "part" } else { "full" }, h, Live::meta_with_call(meta, &call)));
+                    log.push(format!(
+                        "save {} {:016x} {}",
+                        if *partial { "part" } else { "full" },
+                        h,
+                        Live::meta_with_call(meta, &call)
+                    ));
                 }
                 Event::Call { picture: None, .. } => {}
             }
@@ -357,18 +606,30 @@ fn live_line(c: &LiveCase) -> String {
 fn fskrx_line(x: &[f32], fs: f64) -> String {
     let mut d = sstv::demod::FmDemod::new(fs);
     let mut r = sstv::fskid::Rx::new(fs);
-    let heard: Vec<String> = x.iter().filter_map(|&s| r.process(d.process(s)).map(|c| format!("{c}@{}", r.samples()))).collect();
+    let heard: Vec<String> =
+        x.iter().filter_map(|&s| r.process(d.process(s)).map(|c| format!("{c}@{}", r.samples()))).collect();
     if heard.is_empty() { "none".into() } else { heard.join(" ") }
 }
 
 fn fm_cases() -> Vec<(String, Enc)> {
-    vec![("fm-11k".into(), enc("m1", 11025.0, 0.0, 30.0, 10.0, 320, 256)), ("fm-48k".into(), enc("mp73n", 48000.0, 50.0, -15.0, 6.0, 320, 256))]
+    vec![
+        ("fm-11k".into(), enc("m1", 11025.0, 0.0, 30.0, 10.0, 320, 256)),
+        ("fm-48k".into(), enc("mp73n", 48000.0, 50.0, -15.0, 6.0, 320, 256)),
+    ]
 }
 
 fn fm_line(x: &[f32], fs: f64) -> String {
     let s = Signal::new(x, fs);
     let tn = s.tn as usize;
-    format!("{:016x} {:016x} {:016x} {:016x} {} {:016x}", fnv_f32(&s.f), fnv_f32(&s.y), fnv_f32(&s.nf), fnv_f32(&s.ny), s.tn, fnv_f32(&s.t[..tn * sstv::tones::NB]))
+    format!(
+        "{:016x} {:016x} {:016x} {:016x} {} {:016x}",
+        fnv_f32(&s.f),
+        fnv_f32(&s.y),
+        fnv_f32(&s.nf),
+        fnv_f32(&s.ny),
+        s.tn,
+        fnv_f32(&s.t[..tn * sstv::tones::NB])
+    )
 }
 
 fn dec_line(x: &[f32], fs: f64, forced: &str, nr: bool) -> String {
@@ -437,7 +698,8 @@ fn wav() -> Option<(Vec<f32>, f64)> {
         p += 8 + u32::from_le_bytes(b[p + 4..p + 8].try_into().unwrap()) as usize;
     }
     let n = u32::from_le_bytes(b[p + 4..p + 8].try_into().unwrap()) as usize / 2;
-    let x = (0..n).map(|i| (i16::from_le_bytes([b[p + 8 + 2 * i], b[p + 9 + 2 * i]]) as f64 / 32768.0) as f32).collect();
+    let x =
+        (0..n).map(|i| (i16::from_le_bytes([b[p + 8 + 2 * i], b[p + 9 + 2 * i]]) as f64 / 32768.0) as f32).collect();
     Some((x, fs))
 }
 
@@ -447,19 +709,25 @@ type Job = Box<dyn FnOnce() -> String + Send>;
 fn port(filter: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
     let mut jobs: Vec<(String, Job)> = Vec::new();
     for (k, e) in encoder_cases() {
-        jobs.push((k, Box::new(move || {
-            let x = e.run();
-            format!("{} {:016x}", x.len(), fnv_f32(&x))
-        })));
+        jobs.push((
+            k,
+            Box::new(move || {
+                let x = e.run();
+                format!("{} {:016x}", x.len(), fnv_f32(&x))
+            }),
+        ));
     }
     for (k, c) in fit_cases() {
         jobs.push((k, Box::new(move || format!("{:016x}", fnv(&testpic(c[0], c[1]).fit(c[2], c[3]).px)))));
     }
     for (k, call, fs, lead) in fsk_cases() {
-        jobs.push((k, Box::new(move || {
-            let x = sstv::fskid::tx(call, fs, lead);
-            format!("{} {:016x}", x.len(), fnv_f32(&x))
-        })));
+        jobs.push((
+            k,
+            Box::new(move || {
+                let x = sstv::fskid::tx(call, fs, lead);
+                format!("{} {:016x}", x.len(), fnv_f32(&x))
+            }),
+        ));
     }
     for (k, e) in fm_cases() {
         jobs.push((k, Box::new(move || fm_line(&e.run(), e.fs))));
@@ -478,7 +746,8 @@ fn port(filter: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
         jobs.push(("fm-wav".into(), Box::new(|| wav().map_or(String::new(), |(x, fs)| fm_line(&x, fs)))));
     }
     let wav_set = wav_path().is_some();
-    let jobs: Vec<(String, Job)> = jobs.into_iter().filter(|(k, _)| filter(k) && (wav_set || !k.ends_with("-wav"))).collect();
+    let jobs: Vec<(String, Job)> =
+        jobs.into_iter().filter(|(k, _)| filter(k) && (wav_set || !k.ends_with("-wav"))).collect();
     let n = jobs.len();
     let queue = std::sync::Mutex::new(jobs.into_iter().enumerate().collect::<Vec<_>>());
     let done = std::sync::Mutex::new(Vec::with_capacity(n));
@@ -580,11 +849,26 @@ fn write_cases() {
         lines.push(format!("{k}\tfskrx {} {}", raw(k, &p.samples()), p.fs()));
     }
     for c in decode_cases() {
-        lines.push(format!("{}\tdec {} {} {} {}", c.key, raw(c.key, &c.part.samples()), c.part.fs(), c.forced, c.nr as i32));
+        lines.push(format!(
+            "{}\tdec {} {} {} {}",
+            c.key,
+            raw(c.key, &c.part.samples()),
+            c.part.fs(),
+            c.forced,
+            c.nr as i32
+        ));
     }
     for c in live_cases() {
         let cmds: String = c.cmds.iter().map(|(k, t)| format!(" {k}@{}", (t * c.part.fs()) as usize)).collect();
-        lines.push(format!("{}\tlive {} {} {} {} {}{cmds}", c.key, raw(c.key, &c.part.samples()), c.part.fs(), c.chunk, c.force, c.nr as i32));
+        lines.push(format!(
+            "{}\tlive {} {} {} {} {}{cmds}",
+            c.key,
+            raw(c.key, &c.part.samples()),
+            c.part.fs(),
+            c.chunk,
+            c.force,
+            c.nr as i32
+        ));
     }
     if let Some((x, fs)) = wav() {
         let p = raw("wav", &x);

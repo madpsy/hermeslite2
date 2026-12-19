@@ -2,59 +2,59 @@
 //!
 //! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
 
+mod access;
+mod amp;
+mod audio;
 mod backup;
+mod browser;
+mod cabrillo;
 mod cat;
 mod ctldev;
+mod data;
+mod dxped;
+mod eibi;
+mod encoders;
+mod eq;
+mod fetch;
+mod firmware;
+mod hearing;
+mod host;
+mod hostaudio;
+mod hostclock;
+mod hpsdr;
+mod iqrx;
+mod kenwood;
+mod links;
 mod logbook;
 mod lotwusers;
-mod dxped;
-mod refs;
-mod redirect;
-mod firmware;
-mod scp;
-mod upload;
-mod qrz;
-mod hearing;
-mod hostclock;
-mod sigmarks;
-mod eibi;
-mod rotator;
-mod remotes;
-mod so2r;
-mod notify;
+mod mdns;
 mod mqtt;
+mod notify;
+mod qrz;
+mod redirect;
+mod refs;
+mod remotes;
+mod report;
+mod rotator;
+mod rx;
+mod scp;
+mod sessions;
+mod setpw;
+mod sigmarks;
+mod so2r;
 mod solar;
 mod spots;
 mod sweep;
 mod tci;
+mod tls;
 mod transcripts;
-mod kenwood;
-mod access;
-mod audio;
-mod host;
-mod hostaudio;
-mod data;
-mod encoders;
-mod eq;
-mod amp;
-mod rx;
-mod sessions;
+mod tunnel;
 mod tx;
 mod txlog;
-mod links;
-mod hpsdr;
-mod browser;
-mod cabrillo;
-mod fetch;
-mod tls;
-mod tunnel;
+mod upload;
 mod visitors;
-mod iqrx;
 mod web;
 mod whisper;
-mod report;
-mod setpw;
-mod mdns;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, State};
@@ -221,9 +221,14 @@ pub struct App {
 #[tokio::main]
 async fn main() -> anyhow_free::Result {
     let args = Args::parse();
-    let log = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()));
+    let log = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()));
     // (--show-password's output is the password alone: what's said on the way goes to stderr)
-    if args.show_password { log.with_writer(std::io::stderr).init() } else { log.init() }
+    if args.show_password {
+        log.with_writer(std::io::stderr).init()
+    } else {
+        log.init()
+    }
     // A panic (the release build aborts) must not leave radios streaming.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -271,7 +276,11 @@ async fn main() -> anyhow_free::Result {
         }
     };
     if let Some(how) = args.set_password.as_deref() {
-        let overridden = args.token.as_deref().or(std::env::var("HL2TRX_TOKEN").ok().as_deref()).is_some_and(|t| !t.trim().is_empty());
+        let overridden = args
+            .token
+            .as_deref()
+            .or(std::env::var("HL2TRX_TOKEN").ok().as_deref())
+            .is_some_and(|t| !t.trim().is_empty());
         std::process::exit(setpw::run(db, how, overridden));
     }
     let station = station::Station::new(db, station::legacy_path(), args.radio.clone(), opts);
@@ -314,7 +323,9 @@ async fn main() -> anyhow_free::Result {
     let given = args.token.clone().or_else(|| std::env::var("HL2TRX_TOKEN").ok()).filter(|t| !t.trim().is_empty());
     let fixed = given.is_some();
     if let Some(e) = given.as_deref().and_then(|t| access::password_problem(t.trim())) {
-        tracing::warn!("the password given (--token or HL2TRX_TOKEN) is weak: it should have {e}; it's used all the same");
+        tracing::warn!(
+            "the password given (--token or HL2TRX_TOKEN) is weak: it should have {e}; it's used all the same"
+        );
     }
     access::set_local_trust(!args.no_local_trust);
     let access = access::Access::new(given.or_else(|| station.access_token()), fixed);
@@ -322,7 +333,9 @@ async fn main() -> anyhow_free::Result {
         if access.has_token() {
             tracing::info!("--no-local-trust: everyone signs in, on this computer too");
         } else {
-            tracing::warn!("--no-local-trust without a password: nobody can operate, and nobody can set one from a page: give it with --token or HL2TRX_TOKEN");
+            tracing::warn!(
+                "--no-local-trust without a password: nobody can operate, and nobody can set one from a page: give it with --token or HL2TRX_TOKEN"
+            );
         }
     }
     let https = match args.https.as_str() {
@@ -336,10 +349,16 @@ async fn main() -> anyhow_free::Result {
         if access.has_token() {
             tracing::info!("remote access: other computers sign in with the password");
         } else {
-            tracing::warn!("no password is set: other computers on this network may listen, not transmit, and the internet's get nothing (to set one, open the page on this computer, click the radio's name at the top left, then Remote access)");
+            tracing::warn!(
+                "no password is set: other computers on this network may listen, not transmit, and the internet's get nothing (to set one, open the page on this computer, click the radio's name at the top left, then Remote access)"
+            );
         }
     }
-    let bases = links::Bases { rigctld: base_port("CAT (rigctld)", &args.cat), kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood), tci: base_port("TCI", &args.tci) };
+    let bases = links::Bases {
+        rigctld: base_port("CAT (rigctld)", &args.cat),
+        kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood),
+        tci: base_port("TCI", &args.tci),
+    };
     let links = links::Links::new(bases, station.db().clone(), stopping.clone());
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
     let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
@@ -349,9 +368,11 @@ async fn main() -> anyhow_free::Result {
     let cty = web::asset(args.web.as_deref(), "cty/cty.dat").map(|b| String::from_utf8_lossy(&b).into_owned());
     let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
     reporting.start();
-    let whisper = Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
+    let whisper =
+        Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
     let host = host::Host::start(station.db().dir().unwrap_or_else(std::env::temp_dir));
-    let tunnel = tunnel::Tunnel::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("tunnel"), station.db().clone());
+    let tunnel =
+        tunnel::Tunnel::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("tunnel"), station.db().clone());
     let visitors = visitors::Visitors::new(station.db().clone());
     {
         let v = Arc::downgrade(&visitors);
@@ -374,7 +395,35 @@ async fn main() -> anyhow_free::Result {
     if !args.no_controllers {
         ctldev::io::start(ctldevs.clone(), stopping.clone());
     }
-    let app = Arc::new(App { station: station.clone(), stopping, access, links, ctldevs, hpsdr, psk: spots::Psk::default(), clusters: Arc::default(), solar: solar::Cache::default(), eibi: Arc::default(), rotator: rotator::Rotator::start(station.db().clone()), remotes: remotes::Ubersdr::new(station.db().clone()), so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)), mqtt: mqtt::Mqtt::new(station.db().clone()), notifier: notify::Notifier::new(), qrz, log, uploads: Arc::default(), firmware: Default::default(), host_audio: Arc::default(), reporting, whisper, host, tunnel, visitors, trying: Default::default(), freedv: Arc::default() });
+    let app = Arc::new(App {
+        station: station.clone(),
+        stopping,
+        access,
+        links,
+        ctldevs,
+        hpsdr,
+        psk: spots::Psk::default(),
+        clusters: Arc::default(),
+        solar: solar::Cache::default(),
+        eibi: Arc::default(),
+        rotator: rotator::Rotator::start(station.db().clone()),
+        remotes: remotes::Ubersdr::new(station.db().clone()),
+        so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)),
+        mqtt: mqtt::Mqtt::new(station.db().clone()),
+        notifier: notify::Notifier::new(),
+        qrz,
+        log,
+        uploads: Arc::default(),
+        firmware: Default::default(),
+        host_audio: Arc::default(),
+        reporting,
+        whisper,
+        host,
+        tunnel,
+        visitors,
+        trying: Default::default(),
+        freedv: Arc::default(),
+    });
     scp::start(app.clone());
     lotwusers::start(app.clone());
     refs::start(app.clone());
@@ -416,7 +465,10 @@ async fn main() -> anyhow_free::Result {
         .route("/api/firmware", get(firmware::api::get))
         .route("/api/firmware/job", get(firmware::api::job))
         .route("/api/firmware/flash", post(firmware::api::flash))
-        .route("/api/firmware/flash-file", post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)))
+        .route(
+            "/api/firmware/flash-file",
+            post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)),
+        )
         .route("/api/spots/pskreporter", get(pskreporter))
         .route("/api/solar", get(solar::solar))
         .route("/api/dxpeditions", get(dxped::list))
@@ -434,8 +486,19 @@ async fn main() -> anyhow_free::Result {
         .route("/api/whisper/download", post(whisper::api::download))
         .route("/api/whisper/cancel", post(whisper::api::cancel))
         .route("/api/whisper/model/{sha}", get(whisper::api::model))
-        .route("/api/transcripts", get(transcripts::list).post(transcripts::create).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
-        .route("/api/transcripts/{id}", get(transcripts::get).put(transcripts::update).delete(transcripts::delete).layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)))
+        .route(
+            "/api/transcripts",
+            get(transcripts::list)
+                .post(transcripts::create)
+                .layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)),
+        )
+        .route(
+            "/api/transcripts/{id}",
+            get(transcripts::get)
+                .put(transcripts::update)
+                .delete(transcripts::delete)
+                .layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)),
+        )
         .route("/api/sweeps", get(sweep::api::list))
         .route("/api/sweeps/{id}", get(sweep::api::get).patch(sweep::api::name).delete(sweep::api::delete))
         .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
@@ -447,7 +510,13 @@ async fn main() -> anyhow_free::Result {
         .route("/api/log/qsos", get(logbook::api::qsos).post(logbook::api::qso_add))
         .route("/api/log/qsos/{id}", axum::routing::put(logbook::api::qso_update).delete(logbook::api::qso_delete))
         .route("/api/log/index", get(logbook::api::index))
-        .route("/api/log/scp", get(scp::api::get).put(scp::api::put).delete(scp::api::delete).layer(axum::extract::DefaultBodyLimit::max(16 << 20)))
+        .route(
+            "/api/log/scp",
+            get(scp::api::get)
+                .put(scp::api::put)
+                .delete(scp::api::delete)
+                .layer(axum::extract::DefaultBodyLimit::max(16 << 20)),
+        )
         .route("/api/log/scp/fetch", post(scp::api::fetch))
         .route("/api/lotw-users", post(lotwusers::api::of))
         .route("/api/lotw-users/fetch", post(lotwusers::api::fetch))
@@ -458,7 +527,10 @@ async fn main() -> anyhow_free::Result {
         .route("/api/log/uploads", get(upload::api::get).put(upload::api::put))
         .route("/api/log/accounts", post(upload::api::account_create))
         .route("/api/log/accounts/test", post(upload::api::account_test))
-        .route("/api/log/accounts/{id}", axum::routing::put(upload::api::account_update).delete(upload::api::account_delete))
+        .route(
+            "/api/log/accounts/{id}",
+            axum::routing::put(upload::api::account_update).delete(upload::api::account_delete),
+        )
         .route("/api/log/accounts/{id}/lotw-certs", post(upload::api::cert_add))
         .route("/api/log/accounts/{id}/lotw-certs/{cert}", axum::routing::delete(upload::api::cert_delete))
         .route("/api/log/uploads/retry", post(upload::api::retry))
@@ -487,7 +559,10 @@ async fn main() -> anyhow_free::Result {
                 .layer(axum::extract::DefaultBodyLimit::max(station::db::MAX_BLOB_BYTES)),
         )
         .route("/api/backup", post(backup::api::backup))
-        .route("/api/restore", post(backup::api::restore).layer(axum::extract::DefaultBodyLimit::max(backup::MAX_BACKUP)))
+        .route(
+            "/api/restore",
+            post(backup::api::restore).layer(axum::extract::DefaultBodyLimit::max(backup::MAX_BACKUP)),
+        )
         .route("/api/login", post(login))
         .route("/api/logout", post(logout));
     let router = match &args.web {
@@ -530,11 +605,15 @@ async fn main() -> anyhow_free::Result {
         if args.tunnel || app.tunnel.kept_on() {
             if app.access.has_token() {
                 if app.access.weak() {
-                    tracing::warn!("tunnel: the password is weaker than the rule asks (12 or more characters, three kinds): change it soon, the link is open to anyone");
+                    tracing::warn!(
+                        "tunnel: the password is weaker than the rule asks (12 or more characters, three kinds): change it soon, the link is open to anyone"
+                    );
                 }
                 app.tunnel.start();
             } else {
-                tracing::warn!("tunnel: not started: it needs a remote-access password (open the page on this computer, click the radio's name at the top left, then Remote access; or --token)");
+                tracing::warn!(
+                    "tunnel: not started: it needs a remote-access password (open the page on this computer, click the radio's name at the top left, then Remote access; or --token)"
+                );
             }
         }
     }
@@ -551,11 +630,15 @@ async fn main() -> anyhow_free::Result {
             let router = router
                 .clone()
                 .route("/ca.crt", get(move || async move { ([(header::CONTENT_TYPE, tls::CA_TYPE)], pem) }))
-                .layer(axum::middleware::from_fn(|ConnectInfo(p): ConnectInfo<tls::Peer>, mut r: axum::extract::Request, next: axum::middleware::Next| {
-                    r.extensions_mut().insert(ConnectInfo(p.0));
-                    r.extensions_mut().insert(access::Secure);
-                    next.run(r)
-                }));
+                .layer(axum::middleware::from_fn(
+                    |ConnectInfo(p): ConnectInfo<tls::Peer>,
+                     mut r: axum::extract::Request,
+                     next: axum::middleware::Next| {
+                        r.extensions_mut().insert(ConnectInfo(p.0));
+                        r.extensions_mut().insert(access::Secure);
+                        next.run(r)
+                    },
+                ));
             let mut stop = app.stopping.clone();
             Some(tokio::spawn(async move {
                 axum::serve(listener, router.into_make_service_with_connect_info::<tls::Peer>())
@@ -608,9 +691,17 @@ async fn main() -> anyhow_free::Result {
 }
 
 /// GET /api/serial: the server computer's serial ports, for an amplifier's link (signed in, or on this computer).
-async fn serial_ports(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+async fn serial_ports(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+) -> Response {
     if app.access.level(peer, &h) < access::Level::Full {
-        return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "sign in to see the server computer's serial ports" }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "sign in to see the server computer's serial ports" })),
+        )
+            .into_response();
     }
     match tokio::task::spawn_blocking(engine::amp::ports).await {
         Ok(Ok(ports)) => axum::Json(serde_json::json!({ "ports": ports })).into_response(),
@@ -637,20 +728,40 @@ async fn amps() -> axum::Json<serde_json::Value> {
 
 /// POST /api/serial/test {port, kind, baud}: is an amplifier of that family there? It's asked what it is, as the
 /// family asks (nothing that changes it is sent); or, if a running radio's link has the port open, what that link knows.
-async fn serial_test(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, axum::Json(t): axum::Json<SerialTest>) -> Response {
+async fn serial_test(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    axum::Json(t): axum::Json<SerialTest>,
+) -> Response {
     if app.access.level(peer, &h) < access::Level::Full {
-        return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": "sign in to test the server computer's serial ports" }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "sign in to test the server computer's serial ports" })),
+        )
+            .into_response();
     }
     let port = t.port.trim().to_string();
     if port.is_empty() || port.len() > 200 {
-        return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": "a serial port, please" }))).into_response();
+        return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": "a serial port, please" })))
+            .into_response();
     }
     let kind = match amp::kind(if t.kind.is_empty() { "acom" } else { &t.kind }) {
         Ok(Some(k)) => k,
-        Ok(None) | Err(_) => return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": format!("no amplifier family \"{}\" here", t.kind) }))).into_response(),
+        Ok(None) | Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({ "error": format!("no amplifier family \"{}\" here", t.kind) })),
+            )
+                .into_response();
+        }
     };
     if t.baud != 0 && !kind.caps().bauds.contains(&t.baud) {
-        return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": format!("{} bit/s isn't one of its speeds", t.baud) }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({ "error": format!("{} bit/s isn't one of its speeds", t.baud) })),
+        )
+            .into_response();
     }
     use engine::amp::{self as eamp, Link};
     if let Some(s) = app.station.amp_on(&port) {
@@ -729,7 +840,10 @@ async fn login(
     if !app.access.has_token() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let token = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("token")?.as_str().map(str::to_owned)).unwrap_or_default();
+    let token = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("token")?.as_str().map(str::to_owned))
+        .unwrap_or_default();
     let who = visitors::Visitor::of(peer, &h);
     let mut id = None;
     let tried = visitors::attempt(&app, &who, || {
@@ -741,13 +855,18 @@ async fn login(
         (visitors::Tried::Wait(s), _) => visitors::wait(s),
         (_, Some(id)) => {
             app.visitors.signed_in(&who);
-            ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT).into_response()
+            ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT)
+                .into_response()
         }
         _ => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 
-async fn logout(State(app): State<Arc<App>>, secure: Option<axum::Extension<access::Secure>>, h: HeaderMap) -> Response {
+async fn logout(
+    State(app): State<Arc<App>>,
+    secure: Option<axum::Extension<access::Secure>>,
+    h: HeaderMap,
+) -> Response {
     app.access.logout(&h);
     ([(header::SET_COOKIE, access::Access::no_cookie(secure.is_some()))], StatusCode::NO_CONTENT).into_response()
 }

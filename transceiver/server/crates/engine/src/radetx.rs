@@ -113,7 +113,11 @@ fn lowpass(n: usize, cut_hz: f32, rate: f32) -> Vec<f32> {
     let mut h: Vec<f64> = (0..n)
         .map(|i| {
             let t = i as f64 - m / 2.0;
-            let sinc = if t == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t) };
+            let sinc = if t == 0.0 {
+                2.0 * fc
+            } else {
+                (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t)
+            };
             let r = 2.0 * i as f64 / m - 1.0;
             sinc * i0(beta * (1.0 - r * r).max(0.0).sqrt()) / i0(beta)
         })
@@ -213,7 +217,10 @@ impl RadeTx {
         // The leveller: the encoder codes the speech's loudness, so the far end hears the level that goes in; the
         // voice chain's leveller brings it up as it does SSB's, its target LEV_HEADROOM_DB lower (the decoder's
         // speech peaks higher than what went in: at the voice chain's target it clipped now and then).
-        let lk = dsp::tx::LevelCoefs::of(&dsp::tx::Leveller { target_dbfs: p.leveller.target_dbfs - LEV_HEADROOM_DB, ..p.leveller });
+        let lk = dsp::tx::LevelCoefs::of(&dsp::tx::Leveller {
+            target_dbfs: p.leveller.target_dbfs - LEV_HEADROOM_DB,
+            ..p.leveller
+        });
         let mut lev_db = 0f32;
         for a in self.audio.iter_mut() {
             *a = self.lev.run(*a, &lk);
@@ -235,7 +242,12 @@ impl RadeTx {
         self.iq.clear();
         self.tx.push(&self.speech, &mut self.iq);
         self.modem(out);
-        FrontMeters { mic_dbfs: 20.0 * peak.max(1e-6).log10(), nr: m, eq_dbfs: 20.0 * eq_peak.max(1e-6).log10(), lev_db }
+        FrontMeters {
+            mic_dbfs: 20.0 * peak.max(1e-6).log10(),
+            nr: m,
+            eq_dbfs: 20.0 * eq_peak.max(1e-6).log10(),
+            lev_db,
+        }
     }
 
     /// The EQ as the settings have it (the voice match's correction first, as in the voice chain): retuned in place
@@ -360,7 +372,9 @@ impl Worker {
                             let f = r.push(&mic[..], &p, nr, &mut out);
                             #[cfg(test)]
                             if !out.is_empty() {
-                                std::thread::sleep(std::time::Duration::from_micros(SLOW_US.load(std::sync::atomic::Ordering::Relaxed)));
+                                std::thread::sleep(std::time::Duration::from_micros(
+                                    SLOW_US.load(std::sync::atomic::Ordering::Relaxed),
+                                ));
                             }
                             let _ = dtx.send((n, Done::Audio(out, f, Box::new(r.speech()))));
                         }
@@ -541,7 +555,14 @@ mod tests {
             if (500..=2_500).contains(&f) { inside += e } else { outside += e }
         }
         let oob = 10.0 * (outside / inside).log10();
-        eprintln!("chain out: peak {:.2} dBFS, rms {:.2} dBFS, PAPR {:.2} dB, ALC {:.2} dB, outside {:.1} dB", db(peak), db(rms), db(peak / rms), alc, oob);
+        eprintln!(
+            "chain out: peak {:.2} dBFS, rms {:.2} dBFS, PAPR {:.2} dB, ALC {:.2} dB, outside {:.1} dB",
+            db(peak),
+            db(rms),
+            db(peak / rms),
+            alc,
+            oob
+        );
         assert!(db(peak) > -0.6 && db(peak) <= -0.1, "peak {:.2} dBFS", db(peak));
         assert!(alc > -1.6, "ALC {alc:.2} dB");
         assert!(db(rms) > -5.0, "rms {:.2} dBFS", db(rms));
@@ -644,7 +665,14 @@ mod tests {
             if (500..=2_500).contains(&f) { inside += e } else { outside += e }
         }
         let oob = 10.0 * (outside / inside).log10();
-        eprintln!("V2 chain out: peak {:.2} dBFS, rms {:.2} dBFS, PAPR {:.2} dB, ALC {:.2} dB, outside {:.1} dB", db(peak), db(rms), db(peak / rms), alc, oob);
+        eprintln!(
+            "V2 chain out: peak {:.2} dBFS, rms {:.2} dBFS, PAPR {:.2} dB, ALC {:.2} dB, outside {:.1} dB",
+            db(peak),
+            db(rms),
+            db(peak / rms),
+            alc,
+            oob
+        );
         assert!(db(peak) > -1.8 && db(peak) <= -0.1, "peak {:.2} dBFS", db(peak));
         assert!(alc > -1.0, "ALC {alc:.2} dB");
         assert!(db(rms) > -6.0, "rms {:.2} dBFS", db(rms));
@@ -671,7 +699,8 @@ mod tests {
         p.eq_on = true;
         p.eq_graphic = false;
         p.eq = vec![EqBand::peak(1_000.0, 12.0, 1.0)];
-        let tone: Vec<f32> = (0..BLOCK).map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
+        let tone: Vec<f32> =
+            (0..BLOCK).map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
         let level = |r: &mut RadeTx, p: &TxParams| {
             let mut out = Vec::new();
             for _ in 0..5 {
@@ -685,7 +714,8 @@ mod tests {
         assert!((20.0 * (boosted / flat).log10() - 12.0).abs() < 1.0, "{boosted} {flat}");
         // (the leveller: quiet speech brought up to its target less the headroom, the gain metered; off, as it came)
         assert!(!p.leveller.on);
-        p.leveller = dsp::tx::Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 500.0, freeze_dbfs: -50.0 };
+        p.leveller =
+            dsp::tx::Leveller { on: true, target_dbfs: -6.0, max_gain_db: 18.0, decay_ms: 500.0, freeze_dbfs: -50.0 };
         let mut out = Vec::new();
         let mut f = r.push(&tone, &p, false, &mut out);
         for _ in 0..40 {
@@ -730,7 +760,8 @@ mod tests {
         audio.resize(audio.len().div_ceil(BLOCK) * BLOCK + 48_000, 0.0);
         // (`HL2_RADE_LSB`: below the carrier, demodulated as LSB)
         let lsb = std::env::var("HL2_RADE_LSB").is_ok();
-        let mut chain = dsp::tx::TxChain::new(chain_params(if lsb { dsp::tx::TxMode::DigL } else { dsp::tx::TxMode::DigU }));
+        let mut chain =
+            dsp::tx::TxChain::new(chain_params(if lsb { dsp::tx::TxMode::DigL } else { dsp::tx::TxMode::DigU }));
         chain.start();
         let mut z = Vec::new();
         for b in audio.chunks_exact(BLOCK) {

@@ -119,7 +119,8 @@ pub fn plan(cfg: &TxConfig, band: &str, n: usize) -> Result<Vec<f64>, String> {
     let (lo, hi) = (first.0, last.1);
     let n = n.clamp(2, MAX_POINTS);
     let step = (hi - lo) / (n - 1) as f64;
-    let mut f: Vec<f64> = (0..n).map(|i| lo + step * i as f64).filter(|f| seg.iter().any(|s| *f >= s.0 && *f <= s.1)).collect();
+    let mut f: Vec<f64> =
+        (0..n).map(|i| lo + step * i as f64).filter(|f| seg.iter().any(|s| *f >= s.0 && *f <= s.1)).collect();
     f.extend(seg.iter().flat_map(|s| [s.0, s.1]));
     f.sort_by(f64::total_cmp);
     f.dedup_by(|b, a| *b - *a < (step / 4.0).min(1_000.0));
@@ -182,7 +183,8 @@ pub fn clear(cfg: &TxConfig, band: &str, freqs: &[f64], first_hz: f64, hz_per: f
             let step = hz_per.max(100.0);
             for k in 1..=(left.max(right) / step) as i32 {
                 for x in [f - k as f64 * step, f + k as f64 * step] {
-                    let inside = x >= f - left && x <= f + right && !beacon(x) && seg.iter().any(|s| x >= s.0 && x <= s.1);
+                    let inside =
+                        x >= f - left && x <= f + right && !beacon(x) && seg.iter().any(|s| x >= s.0 && x <= s.1);
                     let Some(v) = inside.then(|| at(x)).flatten() else { continue };
                     if v < floor + BUSY_DB {
                         return x.round();
@@ -221,7 +223,15 @@ pub fn measure(freq_hz: f64, reads: &[(u16, u16)], zero: f32, cal: f32) -> Point
     let fwd = (f[(n - 1) / 2] as f32 + f[n / 2] as f32) / 2.0;
     let rev = (reads.iter().map(|r| r.1 as f32).sum::<f32>() / n as f32 - zero).max(0.0);
     let (pf, pr) = (power::watts_at(fwd), power::watts_at(rev));
-    Point { freq_hz, fwd_w: pf * cal, rev_w: pr * cal, swr: (fwd >= MIN_FWD).then(|| power::swr_of(pf, pr)), fwd_raw: fwd, rev_raw: rev, zero_raw: zero }
+    Point {
+        freq_hz,
+        fwd_w: pf * cal,
+        rev_w: pr * cal,
+        swr: (fwd >= MIN_FWD).then(|| power::swr_of(pf, pr)),
+        fwd_raw: fwd,
+        rev_raw: rev,
+        zero_raw: zero,
+    }
 }
 
 /// Levels tried, at most (then the last, if it can be measured with).
@@ -270,7 +280,8 @@ mod tests {
                     assert!(bands::allowed(r, c, x - EDGE_HZ + 1.0, x + EDGE_HZ - 1.0), "{b}: {x}");
                     assert!(!beacon(*x), "{b}: {x}");
                 }
-                let code: std::collections::BTreeSet<_> = f.iter().map(|&x| oc::tx_code(cfg.filter_board, &cfg.oc, x, None)).collect();
+                let code: std::collections::BTreeSet<_> =
+                    f.iter().map(|&x| oc::tx_code(cfg.filter_board, &cfg.oc, x, None)).collect();
                 assert_eq!(code.len(), 1, "{b}");
             }
         }
@@ -318,7 +329,13 @@ mod tests {
         // 2:1 is a ninth of the power back, 3:1 a quarter.
         for (swr, part) in [(1.5f32, 0.04f32), (2.0, 1.0 / 9.0), (3.0, 0.25), (10.0, (9.0f32 / 11.0).powi(2))] {
             let fwd = 280u16;
-            let rev = (0..4096u16).min_by(|a, b| (power::watts(*a) - power::watts(fwd) * part).abs().total_cmp(&(power::watts(*b) - power::watts(fwd) * part).abs())).unwrap();
+            let rev = (0..4096u16)
+                .min_by(|a, b| {
+                    (power::watts(*a) - power::watts(fwd) * part)
+                        .abs()
+                        .total_cmp(&(power::watts(*b) - power::watts(fwd) * part).abs())
+                })
+                .unwrap();
             let p = measure(7e6, &[(fwd, rev + 3); 8], 3.0, 1.0);
             assert!((p.swr.unwrap() / swr - 1.0).abs() < 0.04, "{swr}: {p:?}");
             assert!((p.rev_w / p.fwd_w - part).abs() < 0.02);

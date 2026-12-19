@@ -6,9 +6,20 @@ pub const MAX_PACKET: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Packet {
-    ConnAck { code: u8 },
-    Publish { topic: String, payload: Vec<u8>, retain: bool, qos: u8, id: Option<u16> },
-    SubAck { id: u16, codes: Vec<u8> },
+    ConnAck {
+        code: u8,
+    },
+    Publish {
+        topic: String,
+        payload: Vec<u8>,
+        retain: bool,
+        qos: u8,
+        id: Option<u16>,
+    },
+    SubAck {
+        id: u16,
+        codes: Vec<u8>,
+    },
     PingResp,
     /// Anything else a client doesn't act on (its first byte).
     Other(u8),
@@ -131,7 +142,13 @@ pub fn parse(first: u8, body: &[u8]) -> Result<Packet, String> {
             } else {
                 None
             };
-            Ok(Packet::Publish { topic: String::from_utf8_lossy(topic).into_owned(), payload: body[at..].to_vec(), retain: first & 1 == 1, qos, id })
+            Ok(Packet::Publish {
+                topic: String::from_utf8_lossy(topic).into_owned(),
+                payload: body[at..].to_vec(),
+                retain: first & 1 == 1,
+                qos,
+                id,
+            })
         }
         9 => {
             let id = u16::from_be_bytes([*body.first().ok_or_else(short)?, *body.get(1).ok_or_else(short)?]);
@@ -183,7 +200,10 @@ mod tests {
     #[test]
     fn packets_as_the_standard_has_them() {
         // CONNECT: "MQTT", level 4, clean session, keep-alive 30, client id "c".
-        assert_eq!(connect("c", None, None, 30), vec![0x10, 13, 0, 4, b'M', b'Q', b'T', b'T', 4, 0x02, 0, 30, 0, 1, b'c']);
+        assert_eq!(
+            connect("c", None, None, 30),
+            vec![0x10, 13, 0, 4, b'M', b'Q', b'T', b'T', 4, 0x02, 0, 30, 0, 1, b'c']
+        );
         let c = connect("c", Some("u"), Some("p"), 30);
         assert_eq!(c[9], 0xC2);
         assert_eq!(&c[c.len() - 6..], &[0, 1, b'u', 0, 1, b'p']);
@@ -201,8 +221,14 @@ mod tests {
     #[test]
     fn packets_read() {
         assert_eq!(parse(0x20, &[0, 5]), Ok(Packet::ConnAck { code: 5 }));
-        assert_eq!(parse(0x31, &[0, 1, b't', b'v']), Ok(Packet::Publish { topic: "t".into(), payload: b"v".to_vec(), retain: true, qos: 0, id: None }));
-        assert_eq!(parse(0x32, &[0, 1, b't', 0, 9, b'v']), Ok(Packet::Publish { topic: "t".into(), payload: b"v".to_vec(), retain: false, qos: 1, id: Some(9) }));
+        assert_eq!(
+            parse(0x31, &[0, 1, b't', b'v']),
+            Ok(Packet::Publish { topic: "t".into(), payload: b"v".to_vec(), retain: true, qos: 0, id: None })
+        );
+        assert_eq!(
+            parse(0x32, &[0, 1, b't', 0, 9, b'v']),
+            Ok(Packet::Publish { topic: "t".into(), payload: b"v".to_vec(), retain: false, qos: 1, id: Some(9) })
+        );
         assert_eq!(parse(0x90, &[0, 7, 0]), Ok(Packet::SubAck { id: 7, codes: vec![0] }));
         assert_eq!(parse(0xD0, &[]), Ok(Packet::PingResp));
         assert!(parse(0x30, &[0, 5, b'a']).is_err());
@@ -211,7 +237,9 @@ mod tests {
 
     #[test]
     fn topics_and_filters() {
-        assert!(matches("a/+/c", "a/b/c") && !matches("a/+/c", "a/b/d") && matches("a/#", "a/b/c") && matches("a/#", "a"));
+        assert!(
+            matches("a/+/c", "a/b/c") && !matches("a/+/c", "a/b/d") && matches("a/#", "a/b/c") && matches("a/#", "a")
+        );
         assert!(matches("x/y", "x/y") && !matches("x/y", "x/y/z") && !matches("x/y/z", "x/y"));
         assert!(valid_filter("a/+/b/#") && !valid_filter("a/#/b") && !valid_filter("a/b+") && !valid_filter(""));
         assert!(valid_topic("hl2trx/radio/state") && !valid_topic("a/+"));

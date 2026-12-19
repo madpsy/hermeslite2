@@ -134,7 +134,13 @@ impl Config {
         }
         self.user = self.user.trim().chars().take(200).collect();
         self.ca_file = self.ca_file.trim().to_string();
-        self.client_id = self.client_id.trim().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).take(64).collect();
+        self.client_id = self
+            .client_id
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+            .take(64)
+            .collect();
         if self.client_id.is_empty() {
             self.client_id = Config::default().client_id;
         }
@@ -191,8 +197,16 @@ enum Out {
 #[derive(Debug, PartialEq)]
 pub enum Command {
     /// A radio (its id or name; "" the only one) to be called this.
-    Antenna { radio: String, name: String },
-    Cw { radio: String, text: String, wpm: u32, stop: bool },
+    Antenna {
+        radio: String,
+        name: String,
+    },
+    Cw {
+        radio: String,
+        text: String,
+        wpm: u32,
+        stop: bool,
+    },
 }
 
 /// The commands a message carries (none: not one of ours).
@@ -204,7 +218,10 @@ pub fn command(cfg: &Config, topic: &str, payload: &[u8]) -> Vec<Command> {
     }
     if topic == format!("{p}/antenna/names") {
         let Ok(serde_json::Value::Object(m)) = serde_json::from_str::<serde_json::Value>(&text) else { return vec![] };
-        return m.into_iter().filter_map(|(k, v)| v.as_str().map(|n| Command::Antenna { radio: k, name: n.chars().take(100).collect() })).collect();
+        return m
+            .into_iter()
+            .filter_map(|(k, v)| v.as_str().map(|n| Command::Antenna { radio: k, name: n.chars().take(100).collect() }))
+            .collect();
     }
     if cfg.sub_cw_transmit && topic == format!("{p}/cw/transmit") {
         // JSON {"text", "speed_wpm"?, "radio"?, "stop"?}, or the text itself.
@@ -236,7 +253,10 @@ pub fn which(radio: &str, held: &[(u32, String)]) -> Result<u32, String> {
             _ => Err("more than one radio is in use: say which (\"radio\": its name or number)".into()),
         };
     }
-    held.iter().find(|(id, name)| id.to_string() == r || name.eq_ignore_ascii_case(r)).map(|(id, _)| *id).ok_or_else(|| format!("no radio {r} in use"))
+    held.iter()
+        .find(|(id, name)| id.to_string() == r || name.eq_ignore_ascii_case(r))
+        .map(|(id, _)| *id)
+        .ok_or_else(|| format!("no radio {r} in use"))
 }
 
 /// A radio's state as published ({prefix}/radio/state): what's known only.
@@ -300,7 +320,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 impl Mqtt {
     pub fn new(db: Arc<station::Db>) -> Arc<Self> {
         let cfg = db.setting(SETTING).and_then(|j| serde_json::from_str::<Config>(&j).ok()).unwrap_or_default();
-        let (state, _) = watch::channel(pb::MqttState { enabled: cfg.enabled, buttons: cfg.buttons.iter().map(|b| b.label.clone()).collect(), ..Default::default() });
+        let (state, _) = watch::channel(pb::MqttState {
+            enabled: cfg.enabled,
+            buttons: cfg.buttons.iter().map(|b| b.label.clone()).collect(),
+            ..Default::default()
+        });
         let (out, rx) = mpsc::unbounded_channel();
         Arc::new(Mqtt { db, cfg: Mutex::new(cfg), state, out, rx: Mutex::new(Some(rx)), seen: Mutex::default() })
     }
@@ -342,7 +366,12 @@ impl Mqtt {
         if !self.state.borrow().connected {
             return Err("not connected to the broker".into());
         }
-        let _ = self.out.send(Out::Publish { topic: b.topic.clone(), payload: b.payload.clone().into_bytes(), retain: false, log: true });
+        let _ = self.out.send(Out::Publish {
+            topic: b.topic.clone(),
+            payload: b.payload.clone().into_bytes(),
+            retain: false,
+            log: true,
+        });
         Ok(())
     }
 
@@ -358,9 +387,20 @@ impl Mqtt {
         let mut seen = self.seen.lock();
         seen.retain(|_, t| now.duration_since(*t) < Duration::from_secs(600));
         for j in decode_json(c, skimmer) {
-            let key = format!("{}|{}|{}|{}", c.mode, c.dial_hz.round(), c.period_ms, j.get("message").or(j.get("line")).map(|v| v.to_string()).unwrap_or_default());
+            let key = format!(
+                "{}|{}|{}|{}",
+                c.mode,
+                c.dial_hz.round(),
+                c.period_ms,
+                j.get("message").or(j.get("line")).map(|v| v.to_string()).unwrap_or_default()
+            );
             if seen.insert(key, now).is_none() {
-                let _ = self.out.send(Out::Publish { topic: topic.clone(), payload: j.to_string().into_bytes(), retain: false, log: false });
+                let _ = self.out.send(Out::Publish {
+                    topic: topic.clone(),
+                    payload: j.to_string().into_bytes(),
+                    retain: false,
+                    log: false,
+                });
             }
         }
     }
@@ -374,7 +414,12 @@ impl Mqtt {
         });
     }
 
-    async fn run(self: Arc<Self>, mut rx: mpsc::UnboundedReceiver<Out>, station: Arc<station::Station>, links: Arc<crate::links::Links>) {
+    async fn run(
+        self: Arc<Self>,
+        mut rx: mpsc::UnboundedReceiver<Out>,
+        station: Arc<station::Station>,
+        links: Arc<crate::links::Links>,
+    ) {
         let mut backoff = BACKOFF_MIN;
         loop {
             let c = self.config();
@@ -438,7 +483,9 @@ impl Mqtt {
         let pass = (!c.password.is_empty()).then_some(c.password.as_str());
         s.write_all(&packet::connect(&c.client_id, user, pass, KEEP_ALIVE_S)).await.map_err(w)?;
         let mut buf: Vec<u8> = Vec::new();
-        let first = tokio::time::timeout(Duration::from_secs(10), read_packet(&mut s, &mut buf)).await.map_err(|_| "the broker didn't answer".to_string())??;
+        let first = tokio::time::timeout(Duration::from_secs(10), read_packet(&mut s, &mut buf))
+            .await
+            .map_err(|_| "the broker didn't answer".to_string())??;
         match first {
             Packet::ConnAck { code: 0 } => {}
             Packet::ConnAck { code } => return Err(packet::connack_text(code).into()),
@@ -457,7 +504,8 @@ impl Mqtt {
         let mut radios: BTreeMap<u32, (String, serde_json::Value)> = BTreeMap::new();
         let mut txs: BTreeMap<u32, (serde_json::Value, Instant)> = BTreeMap::new();
         let mut log: VecDeque<pb::MqttLine> = self.state.borrow().log.iter().cloned().collect();
-        let mut displays: BTreeMap<String, pb::MqttValue> = self.state.borrow().displays.iter().map(|d| (d.topic.clone(), d.clone())).collect();
+        let mut displays: BTreeMap<String, pb::MqttValue> =
+            self.state.borrow().displays.iter().map(|d| (d.topic.clone(), d.clone())).collect();
         let mut dirty = false;
         let mut told = Instant::now();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<(String, String)>();
@@ -598,7 +646,12 @@ fn push_log(log: &mut VecDeque<pb::MqttLine>, l: pb::MqttLine) {
 
 /// A command carried out: antenna names at once; CW through the radio's CAT page (its answer published as
 /// {prefix}/cw/result).
-fn act(cmd: Command, station: &Arc<station::Station>, links: &Arc<crate::links::Links>, done: &mpsc::UnboundedSender<(String, String)>) {
+fn act(
+    cmd: Command,
+    station: &Arc<station::Station>,
+    links: &Arc<crate::links::Links>,
+    done: &mpsc::UnboundedSender<(String, String)>,
+) {
     let held: Vec<(u32, String)> = station.held().into_iter().map(|h| (h.id, h.name)).collect();
     match cmd {
         Command::Antenna { radio, name } => {
@@ -625,8 +678,17 @@ fn act(cmd: Command, station: &Arc<station::Station>, links: &Arc<crate::links::
             let done = done.clone();
             tokio::spawn(async move {
                 let (code, why) = link.hub.command(pb::cat_command::Op::Cw(pb::CatCw { text, wpm, stop })).await;
-                let why = if code == 0 { String::new() } else if why.is_empty() { format!("refused ({code})") } else { why };
-                let _ = done.send(("cw/result".into(), serde_json::json!({ "ok": code == 0, "radio": h.name, "why": why }).to_string()));
+                let why = if code == 0 {
+                    String::new()
+                } else if why.is_empty() {
+                    format!("refused ({code})")
+                } else {
+                    why
+                };
+                let _ = done.send((
+                    "cw/result".into(),
+                    serde_json::json!({ "ok": code == 0, "radio": h.name, "why": why }).to_string(),
+                ));
             });
         }
     }
@@ -685,17 +747,23 @@ async fn connect(c: &Config) -> Result<Box<dyn Stream>, String> {
         .map_err(|e| e.to_string())?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let name = rustls::pki_types::ServerName::try_from(c.host.clone()).map_err(|_| format!("{} isn't a name TLS can check", c.host))?;
-    let s = tokio::time::timeout(Duration::from_secs(10), tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp))
-        .await
-        .map_err(|_| "the broker's TLS didn't answer".to_string())?
-        .map_err(|e| format!("TLS with the broker: {e}"))?;
+    let name = rustls::pki_types::ServerName::try_from(c.host.clone())
+        .map_err(|_| format!("{} isn't a name TLS can check", c.host))?;
+    let s = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp),
+    )
+    .await
+    .map_err(|_| "the broker's TLS didn't answer".to_string())?
+    .map_err(|e| format!("TLS with the broker: {e}"))?;
     Ok(Box::new(s))
 }
 
 fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
     if app.access.level(peer, h) < Level::Full || (change && !access::same_origin(h)) {
-        return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to set up MQTT" }))).into_response());
+        return Err(
+            (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to set up MQTT" }))).into_response()
+        );
     }
     Ok(())
 }
@@ -709,7 +777,12 @@ pub async fn get(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<Soc
 }
 
 /// PUT /api/mqtt: new settings (signed in).
-pub async fn put(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(u): Json<PageUpdate>) -> Response {
+pub async fn put(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(u): Json<PageUpdate>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, true) {
         return r;
     }
@@ -728,7 +801,12 @@ pub struct Press {
 }
 
 /// POST /api/mqtt/button: a publish button pressed (signed in).
-pub async fn button(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, Json(p): Json<Press>) -> Response {
+pub async fn button(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(p): Json<Press>,
+) -> Response {
     if let Err(r) = may(&app, peer, &h, true) {
         return r;
     }

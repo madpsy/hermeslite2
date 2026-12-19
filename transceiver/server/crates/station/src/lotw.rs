@@ -63,17 +63,11 @@ impl Db {
         let Ok(mut q) = c.prepare_cached("SELECT last_ms FROM lotw_users WHERE call = ?1") else {
             return Vec::new();
         };
-        calls
-            .iter()
-            .filter_map(|k| q.query_row([k], |r| r.get::<_, i64>(0)).ok().map(|ms| (k.clone(), ms)))
-            .collect()
+        calls.iter().filter_map(|k| q.query_row([k], |r| r.get::<_, i64>(0)).ok().map(|ms| (k.clone(), ms))).collect()
     }
 
     pub fn lotw_users_count(&self) -> i64 {
-        self.c
-            .lock()
-            .query_row("SELECT count(*) FROM lotw_users", [], |r| r.get(0))
-            .unwrap_or(0)
+        self.c.lock().query_row("SELECT count(*) FROM lotw_users", [], |r| r.get(0)).unwrap_or(0)
     }
 
     /// A certificate kept for an account: in place of the one of its callsign and DXCC entity, if there's one.
@@ -157,10 +151,7 @@ impl Db {
         let c = self.c.lock();
         Self::report(
             "removing a LoTW certificate",
-            c.execute(
-                "DELETE FROM lotw_certs WHERE id = ?1 AND account = ?2",
-                params![id, account],
-            ),
+            c.execute("DELETE FROM lotw_certs WHERE id = ?1 AND account = ?2", params![id, account]),
         )
         .is_some_and(|n| n > 0)
     }
@@ -170,10 +161,7 @@ impl Db {
         let c = self.c.lock();
         Self::report(
             "noting a LoTW upload",
-            c.execute(
-                "UPDATE lotw_certs SET last_upload_ms = ?2 WHERE id = ?1",
-                params![id, at_ms],
-            ),
+            c.execute("UPDATE lotw_certs SET last_upload_ms = ?2 WHERE id = ?1", params![id, at_ms]),
         );
     }
 }
@@ -199,24 +187,12 @@ mod tests {
         };
         let (id, replaced) = d.lotw_cert_store(&c).unwrap();
         assert!(!replaced);
-        let (id2, replaced) = d
-            .lotw_cert_store(&LotwCert {
-                valid_to_ms: 9,
-                key_der: vec![4],
-                ..c.clone()
-            })
-            .unwrap();
+        let (id2, replaced) = d.lotw_cert_store(&LotwCert { valid_to_ms: 9, key_der: vec![4], ..c.clone() }).unwrap();
         assert_eq!((id2, replaced), (id, true));
-        d.lotw_cert_store(&LotwCert {
-            dxcc: "291".into(),
-            ..c.clone()
-        })
-        .unwrap();
+        d.lotw_cert_store(&LotwCert { dxcc: "291".into(), ..c.clone() }).unwrap();
         let all = d.lotw_certs(7);
         assert_eq!(
-            all.iter()
-                .map(|c| (c.dxcc.as_str(), c.valid_to_ms, c.key_der.clone()))
-                .collect::<Vec<_>>(),
+            all.iter().map(|c| (c.dxcc.as_str(), c.valid_to_ms, c.key_der.clone())).collect::<Vec<_>>(),
             [("223", 9, vec![4]), ("291", 2, vec![1, 2, 3])]
         );
         assert!(d.lotw_certs(8).is_empty());

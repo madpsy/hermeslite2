@@ -55,7 +55,13 @@ pub fn now_ms() -> i64 {
 
 /// A session's name: spaces collapsed, control characters dropped, 1–40 characters.
 pub fn clean_name(name: &str) -> Result<String, String> {
-    let s: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let s: String = s.chars().take(40).collect();
     if s.is_empty() { Err("a name, please".into()) } else { Ok(s) }
 }
@@ -71,7 +77,9 @@ impl Db {
             }
             // (a restore staged last run: put in place before anything reads the database)
             match crate::backup::apply_staged(p, now_ms()) {
-                Ok(Some(kept)) => tracing::warn!("state: a backup restored; what it replaced is kept in {}", kept.display()),
+                Ok(Some(kept)) => {
+                    tracing::warn!("state: a backup restored; what it replaced is kept in {}", kept.display())
+                }
                 Ok(None) => {}
                 Err(e) => tracing::error!("state: the restore couldn't be put in place: {e}"),
             }
@@ -202,13 +210,20 @@ impl Db {
 
     pub fn setting(&self, key: &str) -> Option<String> {
         let c = self.c.lock();
-        Self::report("reading a setting", c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()).flatten()
+        Self::report(
+            "reading a setting",
+            c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional(),
+        )
+        .flatten()
     }
 
     pub fn set_setting(&self, key: &str, value: Option<&str>) {
         let c = self.c.lock();
         let r = match value {
-            Some(v) => c.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2", params![key, v]),
+            Some(v) => c.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+                params![key, v],
+            ),
             None => c.execute("DELETE FROM settings WHERE key = ?1", [key]),
         };
         Self::report("saving a setting", r);
@@ -218,7 +233,9 @@ impl Db {
 
     pub fn radios(&self) -> Vec<(String, String)> {
         let c = self.c.lock();
-        let r = c.prepare("SELECT mac, json FROM radios ORDER BY rowid").and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
+        let r = c
+            .prepare("SELECT mac, json FROM radios ORDER BY rowid")
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect());
         Self::report("reading the radios", r).unwrap_or_default()
     }
 
@@ -254,7 +271,11 @@ impl Db {
     /// The bytes kept with it (a picture), if any, however old.
     pub fn cached_data(&self, source: &str, key: &str) -> Option<Vec<u8>> {
         let c = self.c.lock();
-        let r = c.query_row("SELECT data FROM lookup_cache WHERE source = ?1 AND key = ?2", params![source, key], |r| r.get::<_, Vec<u8>>(0)).optional();
+        let r = c
+            .query_row("SELECT data FROM lookup_cache WHERE source = ?1 AND key = ?2", params![source, key], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .optional();
         Self::report("reading a cached lookup's data", r).flatten().filter(|d| !d.is_empty())
     }
 
@@ -268,7 +289,10 @@ impl Db {
             params![source, key, json, data, now_ms()],
         );
         Self::report("caching a lookup", r);
-        let r = c.execute("DELETE FROM lookup_cache WHERE source = ?1 AND at_ms < ?2", params![source, now_ms() - drop_after_ms]);
+        let r = c.execute(
+            "DELETE FROM lookup_cache WHERE source = ?1 AND at_ms < ?2",
+            params![source, now_ms() - drop_after_ms],
+        );
         Self::report("pruning the lookup cache", r);
     }
 
@@ -312,8 +336,16 @@ impl Db {
                  FROM sessions s ORDER BY s.used_ms DESC",
             )
             .and_then(|mut s| {
-                s.query_map([], |r| Ok(SessionInfo { id: r.get(0)?, name: r.get(1)?, created_ms: r.get(2)?, used_ms: r.get(3)?, bytes: r.get(4)? }))?
-                    .collect()
+                s.query_map([], |r| {
+                    Ok(SessionInfo {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        created_ms: r.get(2)?,
+                        used_ms: r.get(3)?,
+                        bytes: r.get(4)?,
+                    })
+                })?
+                .collect()
             });
         Self::report("listing the sessions", r).unwrap_or_default()
     }
@@ -334,12 +366,21 @@ impl Db {
         let now = now_ms();
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
-        if t.query_row("SELECT 1 FROM sessions WHERE name = ?1", [&name], |_| Ok(())).optional().map_err(|e| e.to_string())?.is_some() {
+        if t.query_row("SELECT 1 FROM sessions WHERE name = ?1", [&name], |_| Ok(()))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
             return Err(format!("there's already a session called {name}"));
         }
-        t.execute("INSERT INTO sessions (id, name, created_ms, used_ms) VALUES (?1, ?2, ?3, ?3)", params![id, name, now]).map_err(|e| e.to_string())?;
+        t.execute(
+            "INSERT INTO sessions (id, name, created_ms, used_ms) VALUES (?1, ?2, ?3, ?3)",
+            params![id, name, now],
+        )
+        .map_err(|e| e.to_string())?;
         for (k, v) in data {
-            t.execute("INSERT INTO session_kv (session, key, value) VALUES (?1, ?2, ?3)", params![id, k, v]).map_err(|e| e.to_string())?;
+            t.execute("INSERT INTO session_kv (session, key, value) VALUES (?1, ?2, ?3)", params![id, k, v])
+                .map_err(|e| e.to_string())?;
         }
         t.commit().map_err(|e| e.to_string())?;
         Ok(SessionInfo { id, name, created_ms: now, used_ms: now, bytes: 0 })
@@ -349,9 +390,9 @@ impl Db {
     pub fn session_data(&self, id: &str) -> Option<BTreeMap<String, String>> {
         self.session(id)?;
         let c = self.c.lock();
-        let r = c
-            .prepare("SELECT key, value FROM session_kv WHERE session = ?1")
-            .and_then(|mut s| s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<BTreeMap<String, String>>>());
+        let r = c.prepare("SELECT key, value FROM session_kv WHERE session = ?1").and_then(|mut s| {
+            s.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<BTreeMap<String, String>>>()
+        });
         Self::report("reading a session", r)
     }
 
@@ -378,15 +419,20 @@ impl Db {
             .map_err(|e| e.to_string())?;
         }
         for k in del {
-            t.execute("DELETE FROM session_kv WHERE session = ?1 AND key = ?2", params![id, k]).map_err(|e| e.to_string())?;
+            t.execute("DELETE FROM session_kv WHERE session = ?1 AND key = ?2", params![id, k])
+                .map_err(|e| e.to_string())?;
         }
-        t.execute("UPDATE sessions SET used_ms = ?2 WHERE id = ?1", params![id, now_ms()]).map_err(|e| e.to_string())?;
+        t.execute("UPDATE sessions SET used_ms = ?2 WHERE id = ?1", params![id, now_ms()])
+            .map_err(|e| e.to_string())?;
         t.commit().map_err(|e| e.to_string())
     }
 
     pub fn touch_session(&self, id: &str) {
         let c = self.c.lock();
-        Self::report("a session's use", c.execute("UPDATE sessions SET used_ms = ?2 WHERE id = ?1", params![id, now_ms()]));
+        Self::report(
+            "a session's use",
+            c.execute("UPDATE sessions SET used_ms = ?2 WHERE id = ?1", params![id, now_ms()]),
+        );
     }
 
     pub fn rename_session(&self, id: &str, name: &str) -> Result<SessionInfo, String> {
@@ -450,7 +496,11 @@ impl Db {
         Self::report("logging an over", ins)?;
         Self::report(
             "logging an over",
-            c.query_row("SELECT id FROM tx_log WHERE session = ?1 AND mac = ?2 AND start_ms = ?3", params![r.session, r.mac, r.start_ms], |x| x.get(0)),
+            c.query_row(
+                "SELECT id FROM tx_log WHERE session = ?1 AND mac = ?2 AND start_ms = ?3",
+                params![r.session, r.mac, r.start_ms],
+                |x| x.get(0),
+            ),
         )
     }
 
@@ -537,11 +587,19 @@ impl Db {
             .radios
             .iter()
             .map(|m| {
-                c.query_row("SELECT radio_name FROM tx_log WHERE session = ?1 AND mac = ?2 ORDER BY start_ms DESC LIMIT 1", params![session, m], |r| r.get(0))
-                    .unwrap_or_default()
+                c.query_row(
+                    "SELECT radio_name FROM tx_log WHERE session = ?1 AND mac = ?2 ORDER BY start_ms DESC LIMIT 1",
+                    params![session, m],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default()
             })
             .collect();
-        page.all = Self::report("the TX log", c.query_row("SELECT COUNT(*) FROM tx_log WHERE session = ?1", [session], |r| r.get::<_, i64>(0))).unwrap_or(0) as u32;
+        page.all = Self::report(
+            "the TX log",
+            c.query_row("SELECT COUNT(*) FROM tx_log WHERE session = ?1", [session], |r| r.get::<_, i64>(0)),
+        )
+        .unwrap_or(0) as u32;
         page
     }
 
@@ -589,10 +647,17 @@ impl Db {
     pub fn delete_tx(&self, session: &str, ids: &[i64], all: bool) -> usize {
         let c = self.c.lock();
         if all {
-            return Self::report("the TX log", c.execute("DELETE FROM tx_log WHERE session = ?1", [session])).unwrap_or(0);
+            return Self::report("the TX log", c.execute("DELETE FROM tx_log WHERE session = ?1", [session]))
+                .unwrap_or(0);
         }
         ids.iter()
-            .map(|id| Self::report("the TX log", c.execute("DELETE FROM tx_log WHERE session = ?1 AND id = ?2", params![session, id])).unwrap_or(0))
+            .map(|id| {
+                Self::report(
+                    "the TX log",
+                    c.execute("DELETE FROM tx_log WHERE session = ?1 AND id = ?2", params![session, id]),
+                )
+                .unwrap_or(0)
+            })
             .sum()
     }
 
@@ -600,9 +665,14 @@ impl Db {
 
     pub fn blobs(&self, session: &str, store: &str) -> Vec<BlobInfo> {
         let c = self.c.lock();
-        let r = c.prepare("SELECT key, meta, LENGTH(data) FROM blobs WHERE session = ?1 AND store = ?2 ORDER BY key").and_then(|mut s| {
-            s.query_map(params![session, store], |r| Ok(BlobInfo { key: r.get(0)?, meta: r.get(1)?, bytes: r.get(2)? }))?.collect()
-        });
+        let r = c
+            .prepare("SELECT key, meta, LENGTH(data) FROM blobs WHERE session = ?1 AND store = ?2 ORDER BY key")
+            .and_then(|mut s| {
+                s.query_map(params![session, store], |r| {
+                    Ok(BlobInfo { key: r.get(0)?, meta: r.get(1)?, bytes: r.get(2)? })
+                })?
+                .collect()
+            });
         Self::report("listing blobs", r).unwrap_or_default()
     }
 
@@ -610,7 +680,12 @@ impl Db {
         let c = self.c.lock();
         Self::report(
             "reading a blob",
-            c.query_row("SELECT data FROM blobs WHERE session = ?1 AND store = ?2 AND key = ?3", params![session, store, key], |r| r.get(0)).optional(),
+            c.query_row(
+                "SELECT data FROM blobs WHERE session = ?1 AND store = ?2 AND key = ?3",
+                params![session, store, key],
+                |r| r.get(0),
+            )
+            .optional(),
         )
         .flatten()
     }
@@ -632,8 +707,11 @@ impl Db {
 
     pub fn delete_blob(&self, session: &str, store: &str, key: &str) -> bool {
         let c = self.c.lock();
-        Self::report("removing a blob", c.execute("DELETE FROM blobs WHERE session = ?1 AND store = ?2 AND key = ?3", params![session, store, key]))
-            .is_some_and(|n| n > 0)
+        Self::report(
+            "removing a blob",
+            c.execute("DELETE FROM blobs WHERE session = ?1 AND store = ?2 AND key = ?3", params![session, store, key]),
+        )
+        .is_some_and(|n| n > 0)
     }
 }
 
@@ -671,32 +749,41 @@ mod tests {
         let db = Db::memory();
         let s = db.create_session("Shack", &BTreeMap::new()).unwrap();
         assert_eq!(db.session_id("shack").as_deref(), Some(s.id.as_str()));
-        let row = |start: i64, mode: &str, text: &str, freq: f64, band: &str, peak: f64, swr: f64, cut: bool| TxLogRow {
-            session: s.id.clone(),
-            mac: "00:1c:c0:a2:3f:14".into(),
-            start_ms: start,
-            duration_s: 12.9,
-            freq_hz: freq,
-            band: band.into(),
-            mode: mode.into(),
-            text: text.into(),
-            result: if cut { "radio: overflow".into() } else { "data sent".into() },
-            cut,
-            peak_w: peak,
-            swr_max: swr,
-            data: vec![start as u8],
-            call: "M9PSY".into(),
-            radio_name: "Shack HL2".into(),
-            ..Default::default()
-        };
+        let row =
+            |start: i64, mode: &str, text: &str, freq: f64, band: &str, peak: f64, swr: f64, cut: bool| TxLogRow {
+                session: s.id.clone(),
+                mac: "00:1c:c0:a2:3f:14".into(),
+                start_ms: start,
+                duration_s: 12.9,
+                freq_hz: freq,
+                band: band.into(),
+                mode: mode.into(),
+                text: text.into(),
+                result: if cut { "radio: overflow".into() } else { "data sent".into() },
+                cut,
+                peak_w: peak,
+                swr_max: swr,
+                data: vec![start as u8],
+                call: "M9PSY".into(),
+                radio_name: "Shack HL2".into(),
+                ..Default::default()
+            };
         let a = db.put_tx_over(&row(1_000, "FT8", "CQ M9PSY IO85", 7.074e6, "40m", 3.8, 1.1, false)).unwrap();
         // (every page of the session sends the same over: kept once)
         assert_eq!(db.put_tx_over(&row(1_000, "FT8", "CQ M9PSY IO85", 7.074e6, "40m", 3.8, 1.1, false)), Some(a));
-        let blank = db.put_tx_over(&TxLogRow { call: String::new(), ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }).unwrap();
-        assert_eq!(db.put_tx_over(&TxLogRow { data: vec![9], ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }), Some(blank));
+        let blank = db
+            .put_tx_over(&TxLogRow { call: String::new(), ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) })
+            .unwrap();
+        assert_eq!(
+            db.put_tx_over(&TxLogRow { data: vec![9], ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }),
+            Some(blank)
+        );
         let b = db.tx_over(&s.id, blank).unwrap();
         assert_eq!((b.call.as_str(), b.data.as_slice()), ("M9PSY", &[9u8][..]), "the call filled in");
-        assert_eq!(db.put_tx_over(&TxLogRow { call: "X1X".into(), ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }), Some(blank));
+        assert_eq!(
+            db.put_tx_over(&TxLogRow { call: "X1X".into(), ..row(500, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }),
+            Some(blank)
+        );
         assert_eq!(db.tx_over(&s.id, blank).unwrap().call, "M9PSY", "a call kept");
         db.delete_tx(&s.id, &[blank], false);
         db.put_tx_over(&row(2_000, "RTTY", "RYRY 50%_OFF", 14.08e6, "20m", 4.1, 1.4, false)).unwrap();
@@ -706,14 +793,27 @@ mod tests {
         assert_eq!((all.total, all.all, all.rows.len()), (3, 3, 3));
         assert_eq!(all.rows.iter().map(|r| r.start_ms).collect::<Vec<_>>(), [3_000, 2_000, 1_000], "newest first");
         assert!((all.total_s - 38.7).abs() < 1e-6 && all.swr_max == 2.6 && all.peak_w == 5.0);
-        assert_eq!((all.modes.clone(), all.bands.clone()), (vec!["FT8".to_string(), "RTTY".into(), "USB".into()], vec!["20m".to_string(), "40m".into()]));
+        assert_eq!(
+            (all.modes.clone(), all.bands.clone()),
+            (vec!["FT8".to_string(), "RTTY".into(), "USB".into()], vec!["20m".to_string(), "40m".into()])
+        );
         // Search: text, mode, the frequency in kHz; % and _ literally.
         assert_eq!(page(TxFilter { search: "io85".into(), ..Default::default() }).total, 1);
         assert_eq!(page(TxFilter { search: "m9psy".into(), ..Default::default() }).total, 3, "the call too");
-        assert_eq!(page(TxFilter { search: "shack hl2".into(), ..Default::default() }).total, 3, "the radio's name too");
+        assert_eq!(
+            page(TxFilter { search: "shack hl2".into(), ..Default::default() }).total,
+            3,
+            "the radio's name too"
+        );
         assert_eq!(all.radio_names, ["Shack HL2"]);
         let other = db.create_session("Other", &BTreeMap::new()).unwrap();
-        assert!(db.put_tx_over(&TxLogRow { session: other.id.clone(), ..row(1_000, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false) }).is_some_and(|i| i != a));
+        assert!(
+            db.put_tx_over(&TxLogRow {
+                session: other.id.clone(),
+                ..row(1_000, "FT8", "", 7.074e6, "40m", 1.0, 1.0, false)
+            })
+            .is_some_and(|i| i != a)
+        );
         assert_eq!(page(TxFilter { search: "rtty".into(), ..Default::default() }).total, 1);
         assert_eq!(page(TxFilter { search: "14080".into(), ..Default::default() }).total, 1);
         assert_eq!(page(TxFilter { search: "50%_".into(), ..Default::default() }).total, 1);
@@ -758,7 +858,10 @@ mod tests {
         assert_eq!(d, kv(&[("hl2trx.layout", "{\"a\":2}"), ("hl2trx.volume", "0.5")]));
         db.patch_session(&id, &BTreeMap::new(), &["hl2trx.volume".into()]).unwrap();
         assert_eq!(db.session_data(&id).unwrap().len(), 1);
-        assert_eq!(db.blobs(&id, "voice"), vec![BlobInfo { key: "1".into(), meta: "{\"name\":\"CQ\"}".into(), bytes: 3 }]);
+        assert_eq!(
+            db.blobs(&id, "voice"),
+            vec![BlobInfo { key: "1".into(), meta: "{\"name\":\"CQ\"}".into(), bytes: 3 }]
+        );
         assert_eq!(db.blob(&id, "voice", "1").unwrap(), vec![1, 2, 3]);
         let other = db.create_session("Laptop", &BTreeMap::new()).unwrap();
         assert!(db.rename_session(&other.id, "SHACK PC").is_err());
@@ -779,7 +882,10 @@ mod tests {
         assert_eq!(db.setting("access.token").as_deref(), Some("pw"));
         db.set_setting("access.token", None);
         assert_eq!(db.setting("access.token"), None);
-        db.save_radios(&[("00:1c:c0:a2:3f:14".into(), "{}".into()), ("00:1c:c0:a2:3f:15".into(), "{\"name\":\"b\"}".into())]);
+        db.save_radios(&[
+            ("00:1c:c0:a2:3f:14".into(), "{}".into()),
+            ("00:1c:c0:a2:3f:15".into(), "{\"name\":\"b\"}".into()),
+        ]);
         db.save_radios(&[("00:1c:c0:a2:3f:15".into(), "{\"name\":\"c\"}".into())]);
         assert_eq!(db.radios(), vec![("00:1c:c0:a2:3f:15".to_string(), "{\"name\":\"c\"}".to_string())]);
     }

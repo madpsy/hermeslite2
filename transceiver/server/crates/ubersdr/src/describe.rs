@@ -40,10 +40,7 @@ pub fn describe(base: &str) -> Result<Description, Error> {
     let url = format!("{base}/api/description");
     let (status, body) = http::get(&url, http::TIMEOUT)?;
     if status != 200 {
-        return Err(Error::NotUberSdr(format!(
-            "{} answered HTTP {status}",
-            http::host_of(base)
-        )));
+        return Err(Error::NotUberSdr(format!("{} answered HTTP {status}", http::host_of(base))));
     }
     parse_description(&body).map_err(|e| match e {
         Error::NotUberSdr(_) => Error::NotUberSdr(format!("{} gave no receiver description", http::host_of(base))),
@@ -67,9 +64,7 @@ pub fn probe(input: &str) -> Result<(String, Description), Error> {
             }
         }
     }
-    Err(not_uber
-        .or(first)
-        .unwrap_or_else(|| Error::Http("no address to try".into())))
+    Err(not_uber.or(first).unwrap_or_else(|| Error::Http("no address to try".into())))
 }
 
 /// The description from `/api/description`'s JSON. Missing fields take their defaults, as the server's own
@@ -102,12 +97,8 @@ pub fn parse_description(json: &str) -> Result<Description, Error> {
         maidenhead: text(&gps["maidenhead"]),
         gps: gps["gps_enabled"].as_bool().unwrap_or(false),
         // absent or zero, field by field: the server's contract with older clients
-        min_hz: num(&range["min_frequency"])
-            .filter(|f| *f > 0.0)
-            .unwrap_or(DEFAULT_MIN_HZ),
-        max_hz: num(&range["max_frequency"])
-            .filter(|f| *f > 0.0)
-            .unwrap_or(DEFAULT_MAX_HZ),
+        min_hz: num(&range["min_frequency"]).filter(|f| *f > 0.0).unwrap_or(DEFAULT_MIN_HZ),
+        max_hz: num(&range["max_frequency"]).filter(|f| *f > 0.0).unwrap_or(DEFAULT_MAX_HZ),
         max_clients: count(&v["max_clients"]),
         available_clients: count(&v["available_clients"]),
         password_only: v["bypassed_users_only"].as_bool().unwrap_or(false),
@@ -133,9 +124,7 @@ pub(crate) fn count(v: &Value) -> u32 {
 }
 
 pub(crate) fn strings(v: &Value) -> Vec<String> {
-    v.as_array().map_or_else(Vec::new, |a| {
-        a.iter().filter_map(Value::as_str).map(str::to_string).collect()
-    })
+    v.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 /// Go writes an unset position as 0, 0, which is not a station anyone runs (it is in the Gulf of Guinea).
@@ -236,14 +225,7 @@ mod tests {
 
     #[test]
     fn not_descriptions() {
-        for s in [
-            "<html>hello</html>",
-            "[]",
-            "{}",
-            r#"{"status": "ok"}"#,
-            r#"{"receiver": "x"}"#,
-            "",
-        ] {
+        for s in ["<html>hello</html>", "[]", "{}", r#"{"status": "ok"}"#, r#"{"receiver": "x"}"#, ""] {
             assert!(matches!(parse_description(s), Err(Error::NotUberSdr(_))), "{s:?}");
         }
     }
@@ -254,10 +236,7 @@ mod tests {
         let back: Description = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
         assert_eq!(back, d);
         let old: Description = serde_json::from_str(r#"{"name": "Kept", "max_clients": 3}"#).unwrap();
-        assert_eq!(
-            (old.name.as_str(), old.max_clients, old.lat, old.public_iq_modes.len()),
-            ("Kept", 3, None, 0)
-        );
+        assert_eq!((old.name.as_str(), old.max_clients, old.lat, old.public_iq_modes.len()), ("Kept", 3, None, 0));
     }
 
     #[test]

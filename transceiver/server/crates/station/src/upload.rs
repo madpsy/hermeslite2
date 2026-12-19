@@ -141,7 +141,12 @@ impl Service {
         self.config.get(k).and_then(Value::as_bool).unwrap_or(default)
     }
     pub fn delay_ms(&self) -> i64 {
-        self.config.get("delay_s").and_then(Value::as_i64).unwrap_or_else(|| default_delay_s(&self.service)).clamp(0, 86_400) * 1000
+        self.config
+            .get("delay_s")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| default_delay_s(&self.service))
+            .clamp(0, 86_400)
+            * 1000
     }
 }
 
@@ -204,7 +209,8 @@ fn date(ms: i64) -> String {
     crate::adif::date_time(ms).0
 }
 
-const ACCOUNT_COLS: &str = "a.id, a.service, a.callsign, a.label, a.config, a.held, a.last_ok_ms, a.last_error, a.created_ms";
+const ACCOUNT_COLS: &str =
+    "a.id, a.service, a.callsign, a.label, a.config, a.held, a.last_ok_ms, a.last_error, a.created_ms";
 
 fn account_at(r: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<Account>> {
     let Some(id) = r.get::<_, Option<i64>>(i)? else { return Ok(None) };
@@ -224,7 +230,12 @@ fn account_at(r: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<Account>> 
 
 fn service_row(r: &rusqlite::Row) -> rusqlite::Result<Service> {
     let c: String = r.get(2)?;
-    Ok(Service { book: r.get(0)?, service: r.get(1)?, config: serde_json::from_str(&c).unwrap_or_default(), account: account_at(r, 3)? })
+    Ok(Service {
+        book: r.get(0)?,
+        service: r.get(1)?,
+        config: serde_json::from_str(&c).unwrap_or_default(),
+        account: account_at(r, 3)?,
+    })
 }
 
 fn services_sql(filter: &str) -> String {
@@ -248,7 +259,8 @@ pub(crate) fn migrate_accounts(c: &Connection) -> rusqlite::Result<()> {
             "SELECT s.book, s.service, s.config, s.held, COALESCE(b.station_call, '') FROM log_services s JOIN logbooks b ON b.id = s.book
              WHERE json_extract(s.config, '$.account') IS NULL",
         )?;
-        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for (book, service, config, held, call) in rows {
         let mut cfg: Map<String, Value> = serde_json::from_str(&config).unwrap_or_default();
@@ -258,7 +270,11 @@ pub(crate) fn migrate_accounts(c: &Connection) -> rusqlite::Result<()> {
                 acc.insert(k.to_string(), v);
             }
         }
-        let call = cfg.remove("callsign").and_then(|v| v.as_str().map(str::to_string)).filter(|s| !s.trim().is_empty()).unwrap_or(call);
+        let call = cfg
+            .remove("callsign")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(call);
         if acc.is_empty() {
             continue;
         }
@@ -267,7 +283,10 @@ pub(crate) fn migrate_accounts(c: &Connection) -> rusqlite::Result<()> {
             params![service, call.trim().to_ascii_uppercase(), Value::Object(acc).to_string(), held, now_ms()],
         )?;
         cfg.insert("account".into(), json!(c.last_insert_rowid()));
-        c.execute("UPDATE log_services SET config = ?3 WHERE book = ?1 AND service = ?2", params![book, service, Value::Object(cfg).to_string()])?;
+        c.execute(
+            "UPDATE log_services SET config = ?3 WHERE book = ?1 AND service = ?2",
+            params![book, service, Value::Object(cfg).to_string()],
+        )?;
     }
     Ok(())
 }
@@ -297,7 +316,9 @@ pub fn requires_qsl_reupload(old: &Fields, new: &Fields) -> bool {
         let t = g(f, "TIME_ON");
         format!("{}{}", g(f, "QSO_DATE"), if t.len() == 4 { format!("{t}00") } else { t })
     };
-    ["CALL", "BAND", "MODE", "SUBMODE", "SAT_NAME", "SAT_MODE", "PROP_MODE", "BAND_RX", "GRIDSQUARE"].iter().any(|k| g(old, k) != g(new, k))
+    ["CALL", "BAND", "MODE", "SUBMODE", "SAT_NAME", "SAT_MODE", "PROP_MODE", "BAND_RX", "GRIDSQUARE"]
+        .iter()
+        .any(|k| g(old, k) != g(new, k))
         || hz(old, "FREQ") != hz(new, "FREQ")
         || hz(old, "FREQ_RX") != hz(new, "FREQ_RX")
         || int(old, "DXCC") != int(new, "DXCC")
@@ -311,8 +332,18 @@ pub fn requires_qsl_reupload(old: &Fields, new: &Fields) -> bool {
 /// as they are to be kept. `by_operator`: an edit (not what a service's confirmation put on it, which never sends
 /// it again).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn on_update(c: &Connection, book: i64, qso: i64, old: &Fields, f: &mut Fields, sync: &mut Map<String, Value>, now: i64, by_operator: bool) -> rusqlite::Result<()> {
-    let content = |x: &Fields| x.iter().filter(|(k, _)| !owned(k)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+pub(crate) fn on_update(
+    c: &Connection,
+    book: i64,
+    qso: i64,
+    old: &Fields,
+    f: &mut Fields,
+    sync: &mut Map<String, Value>,
+    now: i64,
+    by_operator: bool,
+) -> rusqlite::Result<()> {
+    let content =
+        |x: &Fields| x.iter().filter(|(k, _)| !owned(k)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
     if content(old) == content(f) {
         return Ok(());
     }
@@ -355,8 +386,17 @@ pub(crate) fn on_update(c: &Connection, book: i64, qso: i64, old: &Fields, f: &m
 
 /// A QSO deleted (its fields and `sync` as they were): deleted there too, from the services that delete and have
 /// it, unless the logbook says not to. (Its sends still waiting go with it: the foreign key.)
-pub(crate) fn on_delete(c: &Connection, book: i64, f: &Fields, sync: &Map<String, Value>, now: i64) -> rusqlite::Result<()> {
-    for s in services_in(c, book)?.into_iter().filter(|s| s.enabled() && follows_changes(&s.service) && s.flag("delete_remote", true)) {
+pub(crate) fn on_delete(
+    c: &Connection,
+    book: i64,
+    f: &Fields,
+    sync: &Map<String, Value>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    for s in services_in(c, book)?
+        .into_iter()
+        .filter(|s| s.enabled() && follows_changes(&s.service) && s.flag("delete_remote", true))
+    {
         let Some(entry) = sync.get(&s.service).and_then(Value::as_object) else { continue };
         let g = |k: &str| f.get(k).cloned().unwrap_or_default();
         // (what the service has: as it was sent, which an edit not yet sent again may differ from)
@@ -380,7 +420,12 @@ impl Db {
 
     pub fn log_service(&self, book: i64, service: &str) -> Option<Service> {
         let c = self.c.lock();
-        Self::report("reading upload settings", c.query_row(&services_sql("s.book = ?1 AND s.service = ?2"), params![book, service], service_row).optional()).flatten()
+        Self::report(
+            "reading upload settings",
+            c.query_row(&services_sql("s.book = ?1 AND s.service = ?2"), params![book, service], service_row)
+                .optional(),
+        )
+        .flatten()
     }
 
     /// A logbook's settings for a service saved (whole: the caller has checked them): what was given up is tried
@@ -396,9 +441,14 @@ impl Db {
              ON CONFLICT (book, service) DO UPDATE SET config = excluded.config",
             params![book, service, Value::Object(config.clone()).to_string()],
         )
-        .map_err(|e| if e.to_string().contains("FOREIGN KEY") { "no such logbook".to_string() } else { e.to_string() })?;
-        t.execute("UPDATE log_uploads SET failed = 0, tries = 0, due_ms = ?3 WHERE book = ?1 AND service = ?2 AND failed = 1", params![book, service, now_ms()])
-            .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if e.to_string().contains("FOREIGN KEY") { "no such logbook".to_string() } else { e.to_string() }
+        })?;
+        t.execute(
+            "UPDATE log_uploads SET failed = 0, tries = 0, due_ms = ?3 WHERE book = ?1 AND service = ?2 AND failed = 1",
+            params![book, service, now_ms()],
+        )
+        .map_err(|e| e.to_string())?;
         t.commit().map_err(|e| e.to_string())
     }
 
@@ -417,7 +467,9 @@ impl Db {
     pub fn log_accounts(&self) -> Vec<Account> {
         let c = self.c.lock();
         let r = (|| {
-            let mut s = c.prepare(&format!("SELECT {ACCOUNT_COLS} FROM log_accounts a ORDER BY a.service, a.callsign, a.label, a.id"))?;
+            let mut s = c.prepare(&format!(
+                "SELECT {ACCOUNT_COLS} FROM log_accounts a ORDER BY a.service, a.callsign, a.label, a.id"
+            ))?;
             s.query_map([], |r| account_at(r, 0).map(Option::unwrap_or_default))?.collect::<rusqlite::Result<Vec<_>>>()
         })();
         Self::report("reading accounts", r).unwrap_or_default()
@@ -425,27 +477,51 @@ impl Db {
 
     pub fn log_account(&self, id: i64) -> Option<Account> {
         let c = self.c.lock();
-        Self::report("reading an account", c.query_row(&format!("SELECT {ACCOUNT_COLS} FROM log_accounts a WHERE a.id = ?1"), [id], |r| account_at(r, 0)).optional())
-            .flatten()
-            .flatten()
+        Self::report(
+            "reading an account",
+            c.query_row(&format!("SELECT {ACCOUNT_COLS} FROM log_accounts a WHERE a.id = ?1"), [id], |r| {
+                account_at(r, 0)
+            })
+            .optional(),
+        )
+        .flatten()
+        .flatten()
     }
 
     /// An account made (its settings checked by the caller): its id.
-    pub fn log_account_create(&self, service: &str, callsign: &str, label: &str, config: &Map<String, Value>) -> Result<i64, String> {
+    pub fn log_account_create(
+        &self,
+        service: &str,
+        callsign: &str,
+        label: &str,
+        config: &Map<String, Value>,
+    ) -> Result<i64, String> {
         if !SERVICES.contains(&service) {
             return Err("no such service".into());
         }
         let c = self.c.lock();
         c.execute(
             "INSERT INTO log_accounts (service, callsign, label, config, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![service, callsign.trim().to_ascii_uppercase(), label.trim(), Value::Object(config.clone()).to_string(), now_ms()],
+            params![
+                service,
+                callsign.trim().to_ascii_uppercase(),
+                label.trim(),
+                Value::Object(config.clone()).to_string(),
+                now_ms()
+            ],
         )
         .map_err(|e| e.to_string())?;
         Ok(c.last_insert_rowid())
     }
 
     /// An account saved (whole): it starts again if it was stopped, and what its logbooks gave up is tried again.
-    pub fn log_account_update(&self, id: i64, callsign: &str, label: &str, config: &Map<String, Value>) -> Result<(), String> {
+    pub fn log_account_update(
+        &self,
+        id: i64,
+        callsign: &str,
+        label: &str,
+        config: &Map<String, Value>,
+    ) -> Result<(), String> {
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
         let n = t
@@ -490,7 +566,8 @@ impl Db {
     pub fn log_account_books(&self, id: i64) -> Vec<i64> {
         let c = self.c.lock();
         let r = (|| {
-            let mut s = c.prepare("SELECT book FROM log_services WHERE json_extract(config, '$.account') = ?1 ORDER BY book")?;
+            let mut s =
+                c.prepare("SELECT book FROM log_services WHERE json_extract(config, '$.account') = ?1 ORDER BY book")?;
             s.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()
         })();
         Self::report("reading an account's logbooks", r).unwrap_or_default()
@@ -542,8 +619,9 @@ impl Db {
             let t = c.transaction()?;
             let gone = t.execute("DELETE FROM log_uploads WHERE id = ?1 AND rev = ?2", params![job.id, job.rev])? == 1;
             if let Some(q) = job.qso {
-                let row: Option<(String, String)> =
-                    t.query_row("SELECT fields, sync FROM qso_log WHERE id = ?1", [q], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                let row: Option<(String, String)> = t
+                    .query_row("SELECT fields, sync FROM qso_log WHERE id = ?1", [q], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
                 if let Some((fj, sj)) = row {
                     let mut f: Fields = serde_json::from_str(&fj).unwrap_or_default();
                     let mut sync: Map<String, Value> = serde_json::from_str(&sj).unwrap_or_default();
@@ -597,7 +675,15 @@ impl Db {
                     let g = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                     start_ms = crate::adif::when(&g("qso_date"), &g("time_on")).unwrap_or(0);
                 }
-                Ok(Failed { id: r.get(0)?, qso: r.get(1)?, kind: r.get(2)?, call: r.get(3)?, start_ms, band: r.get(5)?, error: r.get(6)? })
+                Ok(Failed {
+                    id: r.get(0)?,
+                    qso: r.get(1)?,
+                    kind: r.get(2)?,
+                    call: r.get(3)?,
+                    start_ms,
+                    band: r.get(5)?,
+                    error: r.get(6)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })();
@@ -620,7 +706,15 @@ impl Db {
     /// A piece of the work dropped (a failure the operator has seen to elsewhere).
     pub fn log_job_drop(&self, book: i64, service: &str, job: i64) -> bool {
         let c = self.c.lock();
-        Self::report("dropping an upload", c.execute("DELETE FROM log_uploads WHERE id = ?1 AND book = ?2 AND service = ?3", params![job, book, service])).unwrap_or(0) == 1
+        Self::report(
+            "dropping an upload",
+            c.execute(
+                "DELETE FROM log_uploads WHERE id = ?1 AND book = ?2 AND service = ?3",
+                params![job, book, service],
+            ),
+        )
+        .unwrap_or(0)
+            == 1
     }
 
     /// A QSO marked sent to a service by hand (it's there already: sent from elsewhere), its sending dropped.
@@ -630,15 +724,23 @@ impl Db {
         let mut c = self.c.lock();
         let r = (|| {
             let t = c.transaction()?;
-            let row: Option<(String, String)> = t.query_row("SELECT fields, sync FROM qso_log WHERE id = ?1", [qso], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let row: Option<(String, String)> = t
+                .query_row("SELECT fields, sync FROM qso_log WHERE id = ?1", [qso], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
             let Some((fj, sj)) = row else { return Ok(false) };
             let mut f: Fields = serde_json::from_str(&fj).unwrap_or_default();
             let mut sync: Map<String, Value> = serde_json::from_str(&sj).unwrap_or_default();
             sync.insert(service.into(), json!({ "at": now, "key": key(&f), "by_hand": true }));
             f.insert(st.into(), "Y".into());
             f.insert(d.into(), date(now));
-            t.execute("UPDATE qso_log SET fields = ?2, sync = ?3 WHERE id = ?1", params![qso, serde_json::to_string(&f).unwrap_or_default(), Value::Object(sync).to_string()])?;
-            t.execute("DELETE FROM log_uploads WHERE qso = ?1 AND service = ?2 AND kind = 'send'", params![qso, service])?;
+            t.execute(
+                "UPDATE qso_log SET fields = ?2, sync = ?3 WHERE id = ?1",
+                params![qso, serde_json::to_string(&f).unwrap_or_default(), Value::Object(sync).to_string()],
+            )?;
+            t.execute(
+                "DELETE FROM log_uploads WHERE qso = ?1 AND service = ?2 AND kind = 'send'",
+                params![qso, service],
+            )?;
             t.commit()?;
             Ok(true)
         })();
@@ -652,7 +754,10 @@ impl Db {
     /// A changed QSO's mark cleared (the operator has seen to it there).
     pub fn log_clear_changed(&self, qso: i64, service: &str) {
         let c = self.c.lock();
-        let r = c.execute(&format!("UPDATE qso_log SET sync = json_remove(sync, '$.{service}.changed') WHERE id = ?1"), [qso]);
+        let r = c.execute(
+            &format!("UPDATE qso_log SET sync = json_remove(sync, '$.{service}.changed') WHERE id = ?1"),
+            [qso],
+        );
         Self::report("clearing a changed mark", r);
     }
 
@@ -684,7 +789,10 @@ impl Db {
                    WHERE json_extract(s.config, '$.enabled') = 1)
                  WHERE held != '' OR failed > 0 ORDER BY book, service",
             )?;
-            s.query_map([], |r| Ok(Problem { book: r.get(0)?, service: r.get(1)?, held: r.get(2)?, failed: r.get(3)? }))?.collect::<rusqlite::Result<Vec<_>>>()
+            s.query_map([], |r| {
+                Ok(Problem { book: r.get(0)?, service: r.get(1)?, held: r.get(2)?, failed: r.get(3)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
         })();
         Self::report("reading upload problems", r).unwrap_or_default()
     }
@@ -704,7 +812,15 @@ impl Db {
                    (SELECT COUNT(*) FROM qso_log WHERE book = ?1 AND json_extract(sync, '$.{service}.changed') = 1)"
             ),
             params![book, service],
-            |r| Ok(Counts { sent: r.get(0)?, pending: r.get(1)?, failed: r.get(2)?, unsent: r.get(3)?, changed: r.get(4)? }),
+            |r| {
+                Ok(Counts {
+                    sent: r.get(0)?,
+                    pending: r.get(1)?,
+                    failed: r.get(2)?,
+                    unsent: r.get(3)?,
+                    changed: r.get(4)?,
+                })
+            },
         );
         Self::report("counting uploads", r).unwrap_or_default()
     }
@@ -718,7 +834,10 @@ impl Db {
                 s.iter()
                     .filter_map(|(k, v)| {
                         let changed = v.get("changed").and_then(Value::as_bool).unwrap_or(false);
-                        Some((k.clone(), json!({ "state": if changed { "changed" } else { "sent" }, "at": v.get("at")? })))
+                        Some((
+                            k.clone(),
+                            json!({ "state": if changed { "changed" } else { "sent" }, "at": v.get("at")? }),
+                        ))
                     })
                     .collect()
             })
@@ -733,8 +852,16 @@ impl Db {
                  LEFT JOIN log_services s ON s.book = u.book AND s.service = u.service
                  LEFT JOIN log_accounts a ON a.id = json_extract(s.config, '$.account') WHERE u.kind = 'send' AND u.qso IN ({list})"
             ))?;
-            s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()
+            s.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
         })();
         for (q, service, failed, error, held) in Self::report("reading uploads", r).unwrap_or_default() {
             if let Some(i) = ids.iter().position(|&x| x == q) {
@@ -767,12 +894,21 @@ mod tests {
     }
 
     fn qso(call: &str) -> Fields {
-        f(&[("CALL", call), ("QSO_DATE", "20261211"), ("TIME_ON", "120000"), ("BAND", "20m"), ("MODE", "CW"), ("FREQ", "14.025")])
+        f(&[
+            ("CALL", call),
+            ("QSO_DATE", "20261211"),
+            ("TIME_ON", "120000"),
+            ("BAND", "20m"),
+            ("MODE", "CW"),
+            ("FREQ", "14.025"),
+        ])
     }
 
     fn setup() -> (Db, i64) {
         let d = Db::memory();
-        let b = d.logbook_create(&Logbook { name: "Main".into(), station_call: "M9PSY".into(), ..Default::default() }).unwrap();
+        let b = d
+            .logbook_create(&Logbook { name: "Main".into(), station_call: "M9PSY".into(), ..Default::default() })
+            .unwrap();
         (d, b)
     }
 
@@ -814,7 +950,10 @@ mod tests {
         d.log_account_status(qrz, Some("its key was refused"), None, None);
         assert!(d.log_jobs_due(now_ms() + 1, 100).is_empty());
         // shown to every page: in the problems, and on the QSO waiting
-        assert_eq!(d.log_upload_problems(), [Problem { book: b, service: "qrz".into(), held: "its key was refused".into(), failed: 0 }]);
+        assert_eq!(
+            d.log_upload_problems(),
+            [Problem { book: b, service: "qrz".into(), held: "its key was refused".into(), failed: 0 }]
+        );
         let up = d.qso(r.id).unwrap().up;
         assert_eq!(up.get("qrz").and_then(|v| v.get("state")).and_then(Value::as_str), Some("stopped"));
         assert_eq!(up.get("qrz").and_then(|v| v.get("error")).and_then(Value::as_str), Some("its key was refused"));
@@ -897,7 +1036,15 @@ mod tests {
     #[test]
     fn what_lotw_and_eqsl_know_a_qso_by() {
         let f = |kv: &[(&str, &str)]| -> Fields { kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
-        let base = f(&[("CALL", "G4ABC"), ("BAND", "20m"), ("MODE", "FT8"), ("FREQ", "14.074"), ("QSO_DATE", "20261216"), ("TIME_ON", "1200"), ("GRIDSQUARE", "IO86")]);
+        let base = f(&[
+            ("CALL", "G4ABC"),
+            ("BAND", "20m"),
+            ("MODE", "FT8"),
+            ("FREQ", "14.074"),
+            ("QSO_DATE", "20261216"),
+            ("TIME_ON", "1200"),
+            ("GRIDSQUARE", "IO86"),
+        ]);
         let with = |k: &str, v: &str| {
             let mut x = base.clone();
             x.insert(k.into(), v.into());
@@ -909,7 +1056,21 @@ mod tests {
         assert!(!requires_qsl_reupload(&base, &with("FREQ", "14.0740000")), "the same Hz");
         assert!(!requires_qsl_reupload(&base, &with("TIME_ON", "120000")), "the same second");
         assert!(!requires_qsl_reupload(&with("VUCC_GRIDS", "IO86,IO87"), &with("VUCC_GRIDS", "IO86, IO87")));
-        for (k, v) in [("CALL", "G4ABD"), ("BAND", "40m"), ("MODE", "FT4"), ("SUBMODE", "X"), ("FREQ", "14.075"), ("DXCC", "223"), ("SAT_NAME", "AO-7"), ("PROP_MODE", "SAT"), ("BAND_RX", "2m"), ("FREQ_RX", "1"), ("GRIDSQUARE", "IO85"), ("TIME_ON", "1201"), ("QSO_DATE", "20261217")] {
+        for (k, v) in [
+            ("CALL", "G4ABD"),
+            ("BAND", "40m"),
+            ("MODE", "FT4"),
+            ("SUBMODE", "X"),
+            ("FREQ", "14.075"),
+            ("DXCC", "223"),
+            ("SAT_NAME", "AO-7"),
+            ("PROP_MODE", "SAT"),
+            ("BAND_RX", "2m"),
+            ("FREQ_RX", "1"),
+            ("GRIDSQUARE", "IO85"),
+            ("TIME_ON", "1201"),
+            ("QSO_DATE", "20261217"),
+        ] {
             assert!(requires_qsl_reupload(&base, &with(k, v)), "{k}");
         }
     }
@@ -917,7 +1078,9 @@ mod tests {
     #[test]
     fn accounts_are_shared_by_logbooks_and_deleting_one_switches_its_logbooks_off() {
         let (d, b) = setup();
-        let b2 = d.logbook_create(&Logbook { name: "Contest".into(), station_call: "M9PSY".into(), ..Default::default() }).unwrap();
+        let b2 = d
+            .logbook_create(&Logbook { name: "Contest".into(), station_call: "M9PSY".into(), ..Default::default() })
+            .unwrap();
         let acc = on(&d, b, "qrz", 0);
         let mut m = Map::new();
         m.insert("enabled".into(), json!(true));
@@ -929,7 +1092,10 @@ mod tests {
         k.insert("api_key".into(), json!("K"));
         d.log_account_update(acc, "m9psy", "home", &k).unwrap();
         let s = d.log_service(b2, "qrz").unwrap();
-        assert_eq!((s.text("api_key"), s.callsign(), s.account.as_ref().map(|a| a.label.as_str())), ("K".into(), "M9PSY".into(), Some("home")));
+        assert_eq!(
+            (s.text("api_key"), s.callsign(), s.account.as_ref().map(|a| a.label.as_str())),
+            ("K".into(), "M9PSY".into(), Some("home"))
+        );
         // a stop is the account's: every logbook using it waits
         d.qso_add(b, &qso("G4AAA")).unwrap();
         d.qso_add(b2, &qso("G4BBB")).unwrap();
@@ -964,7 +1130,16 @@ mod tests {
     #[test]
     fn failures_back_off_then_wait_for_a_retry_and_unsent_qsos_can_be_queued() {
         let (d, b) = setup();
-        let imported = d.qso_import(b, &[qso("G4AAA"), { let mut q = qso("G4BBB"); q.insert("EQSL_QSL_SENT".into(), "Y".into()); q }]).unwrap();
+        let imported = d
+            .qso_import(
+                b,
+                &[qso("G4AAA"), {
+                    let mut q = qso("G4BBB");
+                    q.insert("EQSL_QSL_SENT".into(), "Y".into());
+                    q
+                }],
+            )
+            .unwrap();
         assert_eq!(imported.added, 2);
         on(&d, b, "eqsl", 0);
         assert!(d.log_jobs_due(i64::MAX, 100).is_empty(), "imports aren't sent by themselves");

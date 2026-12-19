@@ -84,8 +84,14 @@ pub const HPF_CORNER_HZ: f64 = 2.5e6;
 pub const HPF_BELOW_HZ: f64 = 3.0e6;
 
 /// The N2ADR board's low-passes: a name, the top of what each passes, its pin.
-pub const N2ADR_LPFS: &[(&str, f64, u8)] =
-    &[("160 m", 2.0e6, 0x01), ("80 m", 4.0e6, 0x02), ("60/40 m", 7.3e6, 0x04), ("30/20 m", 14.35e6, 0x08), ("17/15 m", 21.45e6, 0x10), ("12/10 m", 29.7e6, 0x20)];
+pub const N2ADR_LPFS: &[(&str, f64, u8)] = &[
+    ("160 m", 2.0e6, 0x01),
+    ("80 m", 4.0e6, 0x02),
+    ("60/40 m", 7.3e6, 0x04),
+    ("30/20 m", 14.35e6, 0x08),
+    ("17/15 m", 21.45e6, 0x10),
+    ("12/10 m", 29.7e6, 0x20),
+];
 
 /// The pins a filter board drives (its relays): the filters' only, never a band's or a transverter's to set.
 pub fn board_pins(board: FilterBoard) -> u8 {
@@ -113,7 +119,9 @@ fn rx_filters(board: FilterBoard, cfg: &OcConfig, op_hz: f64, rx_hz: &[f64]) -> 
     match cfg.rx_filter {
         RxFilter::Off => 0,
         RxFilter::Manual => (if cfg.rx_hpf { N2ADR_HPF } else { 0 }) | (cfg.rx_lpf & 0x3f),
-        RxFilter::Band => bands::tx_filter(board, op_hz).unwrap_or(0) | if op_hz > HPF_BELOW_HZ { N2ADR_HPF } else { 0 },
+        RxFilter::Band => {
+            bands::tx_filter(board, op_hz).unwrap_or(0) | if op_hz > HPF_BELOW_HZ { N2ADR_HPF } else { 0 }
+        }
         RxFilter::Auto => {
             let hz: Vec<f64> = if rx_hz.is_empty() { vec![op_hz] } else { rx_hz.to_vec() };
             let lo = hz.iter().copied().fold(f64::INFINITY, f64::min);
@@ -262,7 +270,16 @@ mod tests {
 
     #[test]
     fn transverters() {
-        let x = Transverter { name: "2m".into(), rf_hz: 144e6, if_hz: 28e6, width_hz: 2e6, rx_oc: 0x40, tx_oc: 0x41, max_drive: 4, pa: false };
+        let x = Transverter {
+            name: "2m".into(),
+            rf_hz: 144e6,
+            if_hz: 28e6,
+            width_hz: 2e6,
+            rx_oc: 0x40,
+            tx_oc: 0x41,
+            max_drive: 4,
+            pa: false,
+        };
         assert!(x.covers(28.1e6, 28.103e6));
         assert!(!x.covers(29.99e6, 30.01e6));
         assert_eq!(x.offset_hz(), 116e6);
@@ -272,7 +289,16 @@ mod tests {
         assert!(check_transverters(&[named("")]).is_err());
         assert!(check_transverters(&[Transverter { if_hz: 38e6, ..x.clone() }]).is_err(), "IF past 38.4 MHz");
         assert!(check_transverters(&[Transverter { max_drive: 16, ..x.clone() }]).is_err());
-        assert!(check_transverters(&vec![x.clone(); 9].iter().enumerate().map(|(i, t)| Transverter { name: format!("t{i}"), ..t.clone() }).collect::<Vec<_>>()).is_err());
+        assert!(
+            check_transverters(
+                &vec![x.clone(); 9]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| Transverter { name: format!("t{i}"), ..t.clone() })
+                    .collect::<Vec<_>>()
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -277,7 +277,14 @@ impl Uploader {
         let batch = o.max_spots;
         let _ = std::fs::create_dir_all(&o.spool);
         Uploader {
-            inner: Mutex::new(Inner { last_count: 0, retry_at: 0.0, batch, expired_said: 0.0, expired_unsaid: 0, net_failures: 0 }),
+            inner: Mutex::new(Inner {
+                last_count: 0,
+                retry_at: 0.0,
+                batch,
+                expired_said: 0.0,
+                expired_unsaid: 0,
+                net_failures: 0,
+            }),
             st: Mutex::new(Status { upload_size: batch, ..Default::default() }),
             o,
         }
@@ -334,7 +341,12 @@ impl Uploader {
             return false;
         }
         if let Err(e) = std::fs::rename(&tmp, &to) {
-            self.say(format!("wsprnet: cannot move {} to {} ({e}): {} spots lost", tmp.display(), to.display(), spots.len()));
+            self.say(format!(
+                "wsprnet: cannot move {} to {} ({e}): {} spots lost",
+                tmp.display(),
+                to.display(),
+                spots.len()
+            ));
             let _ = std::fs::remove_file(&tmp);
             return false;
         }
@@ -555,7 +567,9 @@ impl Uploader {
         let (mut files, mut spots) = (0usize, 0usize);
         let mut oldest = 0.0;
         let _ = std::fs::create_dir_all(&self.o.spool);
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&self.o.spool).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&self.o.spool)
+            .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .unwrap_or_default();
         entries.sort();
         for d in entries {
             self.expire(&mut inner, &d, t);
@@ -616,7 +630,11 @@ impl Uploader {
             .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
-        let mut r = agent.post(&self.o.url).header("Content-Type", content_type).send(body.as_bytes()).map_err(|e| e.to_string())?;
+        let mut r = agent
+            .post(&self.o.url)
+            .header("Content-Type", content_type)
+            .send(body.as_bytes())
+            .map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         let b = r.body_mut().with_config().limit(4 << 20).read_to_vec().map_err(|e| e.to_string())?;
         Ok(Reply { status, body: String::from_utf8_lossy(&b).into_owned() })
@@ -715,7 +733,8 @@ impl Uploader {
                 }
             }
             for (i, f) in picked.iter().enumerate() {
-                let keep: Vec<String> = (0..f.lines.len()).filter(|&k| !f.own[k] && !f.gone[k]).map(|k| f.lines[k].clone()).collect();
+                let keep: Vec<String> =
+                    (0..f.lines.len()).filter(|&k| !f.own[k] && !f.gone[k]).map(|k| f.lines[k].clone()).collect();
                 if !refused[i].is_empty() {
                     let _ = std::fs::create_dir_all(dir.join(REJECTED_DIR));
                     append_lines(&dir.join(REJECTED_DIR).join(file_name(&f.path)), &refused[i]);
@@ -836,7 +855,11 @@ impl Uploader {
             // again, they come back as dupes). As no reply. The size cut only if it was slow to come.
             pace(inner, lines.len() as u64, false);
             let why = if got.status >= 500 {
-                format!("HTTP {}{}", got.status, if last == "(nothing but markup)" { String::new() } else { format!(": {last}") })
+                format!(
+                    "HTTP {}{}",
+                    got.status,
+                    if last == "(nothing but markup)" { String::new() } else { format!(": {last}") }
+                )
             } else {
                 "a reply with nothing in it".into()
             };
@@ -905,7 +928,11 @@ impl Uploader {
             // It did not say it took them: offered again, up to max_attempts.
             let exhausted = self.bump_attempts(dir, &sent_files(&picked));
             if !exhausted.is_empty() {
-                let n = self.give_up(dir, &exhausted, &format!("not taken in {} tries; it said: {last}", self.o.max_attempts));
+                let n = self.give_up(
+                    dir,
+                    &exhausted,
+                    &format!("not taken in {} tries; it said: {last}", self.o.max_attempts),
+                );
                 if n > 0
                     && let Some(f) = &self.o.on_given_up
                 {
