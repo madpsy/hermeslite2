@@ -328,7 +328,7 @@ export function tuneFor(s: Pick<Spot, 'hz' | 'mode'>): { mode: Mode | null; data
   if (m === 'FM') return { mode: Mode.FM, data: false };
   // FreeDV's digital voice (its programs report FREEDV; only RADE is received here)
   if (m === 'FREEDV' || m.startsWith('RADE') || m === 'FDV') return { mode: Mode.RADE, data: false };
-  if (['FT8', 'FT4', 'JS8', 'RTTY', 'PSK', 'PSK31', 'OLIVIA', 'SSTV', 'DATA', 'DIGI', 'JT65', 'JT9', 'WSPR', 'MFSK', 'VARAC'].includes(m)) return { mode: Mode.USB, data: true };
+  if (['FT8', 'FT4', 'JTTY', 'JS8', 'RTTY', 'PSK', 'PSK31', 'OLIVIA', 'SSTV', 'DATA', 'DIGI', 'JT65', 'JT9', 'WSPR', 'MFSK', 'VARAC'].includes(m)) return { mode: Mode.USB, data: true };
   return { mode: null, data: false };
 }
 

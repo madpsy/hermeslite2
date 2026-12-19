@@ -57,8 +57,8 @@ pub fn parse_dx(line: &str, now_ms: i64, source: &str) -> Option<pb::Spot> {
 
 /// A mode a spot's comment names.
 fn mode_in(comment: &str) -> Option<&'static str> {
-    const MODES: [&str; 14] =
-        ["CW", "SSB", "USB", "LSB", "AM", "FM", "FT8", "FT4", "RTTY", "PSK31", "PSK", "JS8", "SSTV", "OLIVIA"];
+    const MODES: [&str; 15] =
+        ["CW", "SSB", "USB", "LSB", "AM", "FM", "FT8", "FT4", "JTTY", "RTTY", "PSK31", "PSK", "JS8", "SSTV", "OLIVIA"];
     comment
         .split(|c: char| !c.is_ascii_alphanumeric())
         .find_map(|w| MODES.iter().find(|m| w.eq_ignore_ascii_case(m)).copied())
@@ -495,6 +495,15 @@ pub fn reports(xml: &str) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comment_names_its_mode() {
+        assert_eq!(mode_in("JTTY cq 1500 Hz"), Some("JTTY"));
+        assert_eq!(mode_in("tnx jtty qso"), Some("JTTY"));
+        assert_eq!(mode_in("RTTY contest"), Some("RTTY"));
+        assert_eq!(mode_in("ft8 -10"), Some("FT8"));
+        assert_eq!(mode_in("tnx qso 73"), None);
+    }
 
     /// The next spot a page is sent (the console's lines and states before it passed over).
     async fn next_spot(rx: &mut mpsc::UnboundedReceiver<S>) -> S {

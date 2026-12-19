@@ -12,7 +12,7 @@ import * as P from '../engine/prefs';
 import * as Q from '../engine/qrz';
 import * as H from '../engine/hearing';
 import { between, toLatLon, type LatLon } from '../engine/maidenhead';
-import { WAC } from '../engine/worked';
+import { WAC, modesText } from '../engine/worked';
 import { useStation } from '../engine/station';
 import type { Qso } from '../engine/ftqsos';
 import { useLeaflet } from './leafmap';
@@ -393,7 +393,7 @@ export function HearingMap({
             </span>
             <span className="wk-sub">
               {band ? bandText(band) : 'All bands'}
-              {band && band === bandNow ? ' (on now)' : ''} · {modes === 'ft' ? 'FT8 + FT4' : 'any mode'} · last {spanMin < 60 ? `${spanMin} min` : `${spanMin / 60} h`}
+              {band && band === bandNow ? ' (on now)' : ''} · {modesText(modes)} · last {spanMin < 60 ? `${spanMin} min` : `${spanMin / 60} h`}
             </span>
             {short && <span className="wk-sub hr-warn">{`Spots from ${hhmm(had)} UTC only${st.back === 'failed' ? ' (PSK Reporter’s earlier ones couldn’t be had)' : ''}`}</span>}
             {st.status === 'retrying' && <span className="wk-sub hr-warn">{`PSK Reporter: ${st.error || 'not connected'}`}</span>}

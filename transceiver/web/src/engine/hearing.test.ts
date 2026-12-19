@@ -41,6 +41,14 @@ const sp = (rx: string, t: number, snr: number | null, o: Partial<Spot> = {}): S
 });
 
 describe('spots of me', () => {
+  it("names a JTTY spot's mode JTTY, counted as JTTY, not FT", () => {
+    const s = spotOf({ ...LIVE, f: 7_079_500, md: 'jtty' }, 5)!;
+    expect(s.mode).toBe('JTTY');
+    expect(chosenSpots([s], { band: '', modes: 'jtty', sinceMs: 0 })).toHaveLength(1);
+    expect(chosenSpots([s], { band: '', modes: 'ft', sinceMs: 0 })).toHaveLength(0);
+    expect(chosenSpots([s], { band: '', modes: 'any', sinceMs: 0 })).toHaveLength(1);
+  });
+
   it('reads the feed’s and the query API’s, the time sent where known', () => {
     expect(spotOf(LIVE, 5)).toEqual({
       rx: 'ES5PC',

@@ -14,7 +14,7 @@ import { between, toLatLon, type LatLon } from '../engine/maidenhead';
 import * as MS from '../engine/mapstats';
 import { CountryRanks } from './CountryRanks';
 import type { Heard } from '../engine/ftqsos';
-import { WAC, gridBounds, type Needed, type Worked, type WorkedModes } from '../engine/worked';
+import { WAC, gridBounds, modesText, type Needed, type Worked, type WorkedModes } from '../engine/worked';
 import { useStation } from '../engine/station';
 import { modsOf, type Mod } from '../engine/ftseq';
 import { useLeaflet } from './leafmap';
@@ -233,7 +233,7 @@ export function WorkedMap({
         <div className="wk-head">
           <span className="wk-title">Worked</span>
           <span className="wk-sub">
-            {band || 'All bands'} · {modes === 'ft' ? 'FT8 + FT4' : 'any mode'} · {book || 'no logbook'}
+            {band || 'All bands'} · {modesText(modes)} · {book || 'no logbook'}
             {cqOnly ? ' · CQ only' : ''}
           </span>
         </div>

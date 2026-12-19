@@ -73,6 +73,13 @@ export function rttyInstance(rx: number): RttyInstance | undefined {
 }
 
 /** The receiver's JTTY decoder, if it has one. */
+/** Every JTTY decoder, by receiver. */
+export function jttyInstances(): [number, JttyInstance][] {
+  const out: [number, JttyInstance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof JttyInstance) out.push([rx, l.inst]);
+  return out;
+}
+
 export function jttyInstance(rx: number): JttyInstance | undefined {
   const i = live.get(rx)?.inst;
   return i instanceof JttyInstance ? i : undefined;

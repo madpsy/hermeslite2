@@ -83,9 +83,9 @@ export function track(decodes: readonly FtDecode[], nowMs: number, spanMs: numbe
         h.freq = d.freq;
         h.dialHz = d.dialHz;
         h.count++;
-        h.last = d.message;
+        h.last = d.shown ?? d.message;
         if (grid) h.grid = grid;
-      } else heard.set(sender, { call: sender, grid, dialHz: d.dialHz, freq: d.freq, snr: d.snr, best: d.snr, firstMs: t, lastMs: t, count: 1, last: d.message });
+      } else heard.set(sender, { call: sender, grid, dialHz: d.dialHz, freq: d.freq, snr: d.snr, best: d.snr, firstMs: t, lastMs: t, count: 1, last: d.shown ?? d.message });
     }
     for (const s of stepsOf(d.message)) {
       const pair = [s.from, s.to].sort();
@@ -102,7 +102,7 @@ export function track(decodes: readonly FtDecode[], nowMs: number, spanMs: numbe
       const st = STAGE_OF[s.kind];
       if (st && STAGES.indexOf(st) > STAGES.indexOf(q.stage)) q.stage = st;
       q.lastMs = t;
-      q.last = d.message;
+      q.last = d.shown ?? d.message;
       q.freq = d.freq;
       q.snr = d.snr;
       q.count++;

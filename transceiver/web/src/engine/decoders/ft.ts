@@ -25,6 +25,9 @@ export interface FtDecode {
   message: string;
   lowConfidence: boolean;
   ap: number;
+  /** A JTTY message in FT's shape (engine/jttyqsos.ts): `message` its structure, `shown` its own text. */
+  jtty?: true;
+  shown?: string;
 }
 
 export interface FtState {

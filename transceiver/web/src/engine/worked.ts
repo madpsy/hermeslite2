@@ -4,8 +4,11 @@
 
 import type { Index } from './logfields';
 
-/** Which QSOs count: FT8 and FT4 only, or any mode. */
-export type WorkedModes = 'ft' | 'any';
+/** Which QSOs count: FT8 and FT4 only, JTTY only, or any mode. */
+export type WorkedModes = 'ft' | 'jtty' | 'any';
+
+/** The modes counted, as said ("FT8 + FT4", "JTTY", "any mode"). */
+export const modesText = (m: WorkedModes) => (m === 'ft' ? 'FT8 + FT4' : m === 'jtty' ? 'JTTY' : 'any mode');
 
 /** A call's place, as cty.dat has it (null: unknown). */
 export type PlaceOf = (call: string) => { name: string; continent: string; iso2: string } | null;
@@ -64,7 +67,8 @@ export function workedOn(idx: Index, book: number, band: string, modes: WorkedMo
   for (const i of order) {
     if (idx.book[i] !== book) continue;
     if (band && idx.band[i] !== band) continue;
-    if (modes === 'ft' && !isFt((idx.mode[i] ?? '').toUpperCase())) continue;
+    const mode = (idx.mode[i] ?? '').toUpperCase();
+    if ((modes === 'ft' && !isFt(mode)) || (modes === 'jtty' && mode !== 'JTTY')) continue;
     const call = (idx.call[i] ?? '').toUpperCase();
     if (!call) continue;
     w.qsos += 1;

@@ -637,6 +637,13 @@ mod tests {
         let gone: serde_json::Value = serde_json::from_str(&to_page("pskr/rxinfo/EA8.DL1ABC", b"").unwrap()).unwrap();
         assert_eq!(gone["call"], "EA8/DL1ABC");
         assert!(gone["info"].is_null());
+        // (a JTTY spot as the feed sends it: every mode passes, named as reported)
+        let jtty = SPOT.replace(r#""md":"FT8""#, r#""md":"JTTY""#);
+        let j: serde_json::Value = serde_json::from_str(
+            &to_page("pskr/filter/v2/40m/JTTY/M9PSY/ES5PC/IO86/KO38/223/52", jtty.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(j["s"]["md"], "JTTY");
         assert!(to_page("pskr/filter/v2/x", b"not json").is_none());
         assert!(to_page("pskr/filter/v2/x", b"[1]").is_none());
         assert!(to_page("elsewhere", SPOT.as_bytes()).is_none());
