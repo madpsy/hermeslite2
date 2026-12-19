@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { FtWfLines, paint, TOP_HZ, type Line } from './ftwf';
+import { FLOOR_DB, FtWfLines, PLAIN, floorBandOf, paint, TOP_HZ, type Line } from './ftwf';
+import { passband } from '../ui/cwpass';
+import { Mode } from '../wire/gen/control_pb';
 import { palette } from './palette';
 
 function tone(hz: number, n: number, start = 0): Float32Array {
@@ -69,6 +71,36 @@ describe('the FT waterfall', () => {
     const all = floorOf(null);
     const pass = floorOf([350, 850]);
     expect(pass - all).toBeGreaterThan(20);
+  });
+
+  it("RTTY's view (300-2700 Hz) under a 1.71 kHz filter: the floor from the passband, its noise not painted bright", () => {
+    const n = 12000;
+    const x = new Float32Array(n);
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32) * 2 - 1;
+    // (the filter's noise, 150-1860 Hz; silence above, as the screenshot's 7.046 MHz receiver)
+    for (let f = 150; f <= 1860; f += 5) {
+      const ph = rnd() * Math.PI;
+      for (let i = 0; i < n; i++) x[i]! += 0.002 * Math.sin((2 * Math.PI * f * i) / 12000 + ph);
+    }
+    const pass = passband({ mode: Mode.USB, lowHz: 150, highHz: 1860 }, 0);
+    expect(floorBandOf(pass, 300, 2700)).toEqual([150, 1860]);
+    expect(floorBandOf(passband({ mode: Mode.USB, lowHz: 100, highHz: 3000 }, 0), 300, 2700)).toBeNull();
+    const lineOf = (band: [number, number] | null) => {
+      const w = new FtWfLines(60_000, 480, { n: 2048, loHz: 300, hiHz: 2700 }, PLAIN);
+      w.setFloorBand(band);
+      let line: Line | null = null;
+      w.push(x, 0, (l) => (line = l));
+      return line!;
+    };
+    // (the passband's middle, 600-1500 Hz, as painted: its median level over the floor, in the line's range)
+    const level = (l: Line) => {
+      const bin = (hz: number) => Math.round(((hz - 300) / 2400) * l.db.length);
+      const v = [...l.db.slice(bin(600), bin(1500))].sort((a, b) => a - b);
+      return Math.max(0, Math.min(1, (v[v.length >> 1]! - l.floor - FLOOR_DB) / l.range));
+    };
+    expect(level(lineOf(null))).toBeGreaterThan(0.8);
+    expect(level(lineOf(floorBandOf(pass, 300, 2700)))).toBeLessThan(0.3);
   });
 
   it('paints the noise near black', () => {

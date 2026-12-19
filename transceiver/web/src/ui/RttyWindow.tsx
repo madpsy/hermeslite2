@@ -25,9 +25,10 @@ import * as tunectl from './tunectl';
 import { MarkCtx, Words } from './CwWindow';
 import * as LF from '../engine/logfields';
 import { CwMemories } from './CwMemories';
-import { FtWfLines, PLAIN } from '../engine/ftwf';
+import { FtWfLines, PLAIN, floorBandOf } from '../engine/ftwf';
 import { palette } from '../engine/palette';
 import { useWaterfall } from './wfcanvas';
+import { passband } from './cwpass';
 import { Toggle } from './controls';
 
 const NONE: RttyState = { status: 'loading', lines: [], rx: { state: 0, hiHz: 0, snrDb: 0, reverse: false, quality: 0, afcHz: 0 }, tx: 'idle' };
@@ -188,7 +189,7 @@ export function RttyWindow({ rx }: { rx: number }) {
         <Toggle on={o.usos} label="USOS" title="Unshift on space: back to letters after a space (as most amateur software sends)" onChange={(v) => set({ usos: v })} />
         <Toggle on={o.afc} label="AFC" title="Follow a drifting station; unlocked, look for the tones near where they're set" onChange={(v) => set({ afc: v })} />
       </div>
-      <RttyWaterfall inst={inst} hi={hi} shift={o.shift} set={o.markHz} onPick={(hz) => void pick(hz)} />
+      <RttyWaterfall inst={inst} hi={hi} shift={o.shift} set={o.markHz} pass={passband(p, 0)} onPick={(hz) => void pick(hz)} />
       <RttyText
         st={st}
         onClear={() => inst?.clear()}
@@ -201,8 +202,27 @@ export function RttyWindow({ rx }: { rx: number }) {
   );
 }
 
-function RttyWaterfall({ inst, hi, shift, set, onPick }: { inst: RttyInstance | undefined; hi: number; shift: number; set: number; onPick: (hz: number) => void }) {
-  const lines = useMemo(() => () => new FtWfLines(60_000, 480, { n: 2048, loHz: LO_HZ, hiHz: HI_HZ }, PLAIN), []);
+/** The noise floor's band: the receiver's passband while it's narrower than the view. */
+const floorBand = (pass: [number, number] | null) => floorBandOf(pass, LO_HZ, HI_HZ);
+
+function RttyWaterfall({ inst, hi, shift, set, pass, onPick }: { inst: RttyInstance | undefined; hi: number; shift: number; set: number; pass: [number, number] | null; onPick: (hz: number) => void }) {
+  const maker = useRef<FtWfLines | null>(null);
+  const passKey = pass ? `${pass[0]}:${pass[1]}` : '';
+  const lines = useMemo(
+    () => () => {
+      const l = new FtWfLines(60_000, 480, { n: 2048, loHz: LO_HZ, hiHz: HI_HZ }, PLAIN);
+      maker.current = l;
+      l.setFloorBand(floorBand(pass));
+      return l;
+    },
+    // (made once; the floor's band follows the filter below)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  useEffect(() => {
+    maker.current?.setFloorBand(floorBand(pass));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [passKey]);
   const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, LUT);
   const [hover, setHover] = useState<number | null>(null);
   const hzAt = (clientX: number) => {

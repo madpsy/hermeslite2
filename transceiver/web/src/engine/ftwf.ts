@@ -36,6 +36,13 @@ export interface Range {
   loHz: number;
   hiHz: number;
 }
+
+/** The band a waterfall's noise floor is found in: the receiver's passband (audio Hz) while it's narrower than the
+ * view (`loHz`–`hiHz`; its stopband is silence, and a floor from all of it would paint all of the passband bright),
+ * else all of the view (null). */
+export function floorBandOf(pass: [number, number] | null, loHz: number, hiHz: number): [number, number] | null {
+  return pass && pass[1] - pass[0] < (hiHz - loHz) * 0.8 ? pass : null;
+}
 export const FT_RANGE: Range = { n: 2048, loHz: 0, hiHz: TOP_HZ };
 
 export interface Line {

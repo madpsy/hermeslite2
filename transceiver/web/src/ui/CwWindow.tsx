@@ -29,7 +29,7 @@ import * as decwin from './decwin';
 import * as cty from '../engine/cty';
 import * as tunectl from './tunectl';
 import { meaning, wordKind } from '../engine/cwwords';
-import { FtWfLines, PLAIN } from '../engine/ftwf';
+import { FtWfLines, PLAIN, floorBandOf } from '../engine/ftwf';
 import { palette } from '../engine/palette';
 import { useWaterfall } from './wfcanvas';
 import { HI_HZ, LO_HZ, passInView, passband } from './cwpass';
@@ -199,7 +199,7 @@ function CwWaterfall({
     () => () => {
       const l = new FtWfLines(60_000, 600, { n: 4096, loHz: LO_HZ, hiHz: HI_HZ }, PLAIN);
       maker.current = l;
-      l.setFloorBand(pass && pass[1] - pass[0] < (HI_HZ - LO_HZ) * 0.8 ? pass : null);
+      l.setFloorBand(floorBandOf(pass, LO_HZ, HI_HZ));
       return l;
     },
     // (made once; the floor's band follows the filter below)
@@ -208,7 +208,7 @@ function CwWaterfall({
   );
   // (the floor from the passband only, while it's narrower than the view: a 500 Hz CW filter's stopband is silence)
   useEffect(() => {
-    maker.current?.setFloorBand(pass && pass[1] - pass[0] < (HI_HZ - LO_HZ) * 0.8 ? pass : null);
+    maker.current?.setFloorBand(floorBandOf(pass, LO_HZ, HI_HZ));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [passKey]);
   const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, LUT);
