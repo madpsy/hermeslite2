@@ -8,6 +8,12 @@
 //! note or CC), held or toggled, left out of what goes on to the page. What the page sends back (LEDs, a TM-2's
 //! display, MIDI feedback) goes out to the device (`CtlOut`). Nothing keys again by itself after a release: the device
 //! going, its radio changing, no page to apply it.
+//!
+//! A radio's key jack is one of its devices too (`jack`, never listed nor assigned: always its own radio's), its
+//! tip and ring as the gateware reports them: in CW the key (straight: the tip; iambic: tip the dot paddle, ring the
+//! dash, swapped as the page says) through the keyer here; in any other mode the ring as PTT, as the footswitch's.
+//! A change of mode lets go of what it keyed, and a contact held then keys again only once let go (a mono plug's ring
+//! is held for good: a straight key left in keys nothing after a switch to SSB).
 
 pub mod ecoder;
 pub mod io;
@@ -28,12 +34,137 @@ use keyer::{Keyer, Mode, Paddle};
 
 const ASSIGN_KEY: &str = "controllers.assign";
 
+/// A radio's key jack's device id, and its contacts' bits.
+const JACK_PREFIX: &str = "jack:";
+pub const JACK_TIP: u32 = 1;
+pub const JACK_RING: u32 = 2;
+
+/// Each engine's jack its own id (`jack:<mac>/<n>`), so one going never takes the next's with it.
+fn jack_id(mac: &str) -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("{JACK_PREFIX}{mac}/{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A jack's radio (its MAC), from its id.
+fn jack_mac(id: &str) -> Option<&str> {
+    id.strip_prefix(JACK_PREFIX).and_then(|r| r.split('/').next())
+}
+
+/// How long a jack contact must have stayed put for its next change to count at once (`Debounce`), ms.
+const JACK_SETTLE_MS: f64 = 20.0;
+
+/// The jack's contacts debounced. The gateware's debounce passes every millisecond's sample (its `stable` is "any of
+/// the last six high"), so a contact's bounce reaches here: seen on a paddle's ring, down and up again 5 to 15 ms
+/// apart, which in iambic B would be a second press (an extra element) and out of CW a dropout of PTT. A change
+/// counts at once if the contact had stayed put for `JACK_SETTLE_MS` before it (a press or release keeps its time);
+/// otherwise it's a bounce, and the contact's state counts only once it has stayed put that long.
+#[derive(Clone, Copy, Debug)]
+pub struct Debounce {
+    raw: [bool; 2],
+    clean: [bool; 2],
+    changed: [f64; 2],
+    cw: bool,
+    started: bool,
+}
+
+impl Default for Debounce {
+    fn default() -> Self {
+        Debounce { raw: [false; 2], clean: [false; 2], changed: [f64::NEG_INFINITY; 2], cw: false, started: false }
+    }
+}
+
+impl Debounce {
+    /// A report at `now` (ms): what's to go on (the first report, a contact's change, the mode's), if anything.
+    pub fn feed(&mut self, j: engine::Jack, now: f64) -> Option<engine::Jack> {
+        let raw = [j.tip, j.ring];
+        if !self.started {
+            (self.started, self.raw, self.clean, self.cw) = (true, raw, raw, j.cw);
+            return Some(j);
+        }
+        let mut news = j.cw != self.cw;
+        self.cw = j.cw;
+        for c in 0..2 {
+            if raw[c] != self.raw[c] {
+                let settled = now - self.changed[c] >= JACK_SETTLE_MS;
+                self.raw[c] = raw[c];
+                self.changed[c] = now;
+                if settled && self.clean[c] != raw[c] {
+                    self.clean[c] = raw[c];
+                    news = true;
+                }
+            }
+        }
+        news.then(|| self.now())
+    }
+
+    /// When a contact that bounced will have stayed put long enough to count (ms), if one has.
+    pub fn due(&self) -> Option<f64> {
+        (0..2).filter(|&c| self.raw[c] != self.clean[c]).map(|c| self.changed[c] + JACK_SETTLE_MS).reduce(f64::min)
+    }
+
+    /// The contacts that bounced and have stayed put since: what's to go on, if anything.
+    pub fn settle(&mut self, now: f64) -> Option<engine::Jack> {
+        let mut news = false;
+        for c in 0..2 {
+            if self.raw[c] != self.clean[c] && now - self.changed[c] >= JACK_SETTLE_MS {
+                self.clean[c] = self.raw[c];
+                news = true;
+            }
+        }
+        news.then(|| self.now())
+    }
+
+    fn now(&self) -> engine::Jack {
+        engine::Jack { tip: self.clean[0], ring: self.clean[1], cw: self.cw }
+    }
+}
+
+/// A radio's key jack into the hub: its engine's reports debounced, the keyer's timer polled while it sends; let go
+/// when the engine goes.
+pub fn forward_jack(hub: Arc<CtlDevs>, mac: String, mut rx: mpsc::UnboundedReceiver<engine::Jack>) {
+    tokio::spawn(async move {
+        let id = jack_id(&mac);
+        let mut deb = Debounce::default();
+        let go = |j: engine::Jack| {
+            tracing::debug!("key jack {mac}: tip {}, ring {}, {}", j.tip, j.ring, if j.cw { "CW" } else { "not CW" });
+            hub.jack(&id, j);
+        };
+        loop {
+            let busy = hub.busy(&id);
+            let wait = deb.due().map(|t| (t - hub.now_ms()).max(0.0));
+            let nap = match (busy, wait) {
+                (true, w) => Some(w.unwrap_or(2.0).min(2.0)),
+                (false, w) => w,
+            };
+            tokio::select! {
+                j = rx.recv() => match j {
+                    Some(j) => {
+                        if let Some(j) = deb.feed(j, hub.now_ms()) {
+                            go(j);
+                        }
+                    }
+                    None => break,
+                },
+                _ = tokio::time::sleep(std::time::Duration::from_secs_f64(nap.unwrap_or(0.0) / 1000.0)), if nap.is_some() => {
+                    if let Some(j) = deb.settle(hub.now_ms()) {
+                        go(j);
+                    }
+                    hub.poll(&id);
+                }
+            }
+        }
+        hub.removed(&id);
+    });
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Ecoder,
     Midi,
     Rc28,
     Tm2,
+    /// A radio's key jack (`jack`).
+    Jack,
 }
 
 impl Kind {
@@ -43,6 +174,7 @@ impl Kind {
             Kind::Midi => "midi",
             Kind::Rc28 => "rc28",
             Kind::Tm2 => "tm2",
+            Kind::Jack => "jack",
         }
     }
 
@@ -52,6 +184,7 @@ impl Kind {
             Kind::Ecoder => ecoder::FOOT | ecoder::DOT | ecoder::DASH,
             Kind::Rc28 => rc28::BUTTONS as u32,
             Kind::Tm2 => tm2::BUTTONS,
+            Kind::Jack => JACK_TIP | JACK_RING,
             Kind::Midi => 0,
         }
     }
@@ -62,6 +195,7 @@ impl Kind {
             Kind::Ecoder => ecoder::parse(data).map(|r| r.word),
             Kind::Rc28 => rc28::pressed(data),
             Kind::Tm2 => tm2::pressed(data),
+            Kind::Jack => data.first().map(|&b| u32::from(b) & (JACK_TIP | JACK_RING)),
             Kind::Midi => None,
         }
     }
@@ -72,7 +206,7 @@ impl Kind {
             Kind::Ecoder => Some(vec![0]),
             Kind::Rc28 => Some(rc28::dark()),
             Kind::Tm2 => Some(tm2::blank()),
-            Kind::Midi => None,
+            Kind::Midi | Kind::Jack => None,
         }
     }
 }
@@ -112,6 +246,8 @@ struct Keying {
     keyer: Keyer,
     /// The session the keying goes to (its transmitter's connection).
     user: Option<String>,
+    /// A key jack: whether its radio was in CW at its last report.
+    jack_cw: Option<bool>,
 }
 
 struct Dev {
@@ -211,7 +347,9 @@ impl CtlDevs {
         let now = self.now_ms();
         let mut i = self.inner.lock();
         if let Some(mut d) = i.devs.remove(id) {
-            tracing::info!("controller gone: {} ({id})", d.name);
+            if d.kind != Kind::Jack {
+                tracing::info!("controller gone: {} ({id})", d.name);
+            }
             release(&i.routes, &mut d.key, now);
         }
         drop(i);
@@ -249,12 +387,30 @@ impl CtlDevs {
 
     /// The page applying a device: of its radio's pages (signed in), the one focused last.
     fn target(i: &Inner, id: &str) -> Option<u64> {
-        let mac = i.assign.get(id)?;
+        let mac = i.assign.get(id).map(String::as_str).or_else(|| jack_mac(id))?;
         i.pages
             .iter()
-            .filter(|(_, p)| p.full && p.mac.as_deref() == Some(mac.as_str()))
+            .filter(|(_, p)| p.full && p.mac.as_deref() == Some(mac))
             .max_by_key(|(_, p)| p.seq)
             .map(|(c, _)| *c)
+    }
+
+    /// A radio's key jack as its engine reports it (the first report: where its contacts are, nothing keyed by it).
+    pub fn jack(&self, id: &str, j: engine::Jack) {
+        self.inner.lock().devs.entry(id.to_string()).or_insert_with(|| Dev {
+            kind: Kind::Jack,
+            name: "key jack".into(),
+            out: None,
+            key: Keying { keys: Kind::Jack.keying(), ..Keying::default() },
+            last: vec![],
+        });
+        let word = u32::from(j.tip) * JACK_TIP | u32::from(j.ring) * JACK_RING;
+        self.input(id, &[word as u8, j.cw as u8]);
+    }
+
+    /// Its keyer is sending (its timer wants polling).
+    pub fn busy(&self, id: &str) -> bool {
+        self.inner.lock().devs.get(id).is_some_and(|d| d.key.keyer.busy())
     }
 
     /// A report or message from a device.
@@ -346,6 +502,51 @@ impl CtlDevs {
                 if turned || out != d.last {
                     d.last = out.clone();
                     let _ = page.tx.send(pb::CtlInput { device: id.to_string(), data: out });
+                }
+            }
+            Kind::Jack => {
+                let word = u32::from(data[0]) & (JACK_TIP | JACK_RING);
+                let cw = data.get(1) == Some(&1);
+                let k = &mut d.key;
+                let was = k.word.unwrap_or(word);
+                k.word = Some(word);
+                claim(&i.routes, k, &page.user, now);
+                // (the mode changed: what it keyed let go, a contact held now blocked until let go)
+                if k.jack_cw.is_some_and(|c| c != cw) {
+                    release(&i.routes, k, now);
+                }
+                k.jack_cw = Some(cw);
+                k.blocked &= word;
+                let route = i.routes.get(&page.user);
+                let send = |m: DevKey| {
+                    if let Some(t) = route {
+                        let _ = t.send(m);
+                    }
+                };
+                let ch = (word ^ was) & !k.blocked;
+                if !cw {
+                    // (the ring as PTT; the tip keys nothing)
+                    if ch & JACK_RING != 0 {
+                        key_ptt(k, word & JACK_RING != 0, 0, send);
+                    }
+                    return;
+                }
+                let cfg = &page.keyer;
+                k.keyer.mode = Mode::parse(&cfg.jack);
+                k.keyer.wpm = if cfg.wpm > 0.0 { cfg.wpm } else { 20.0 };
+                k.keyer.weight = if cfg.weight > 0 { cfg.weight } else { 50 };
+                let straight = k.keyer.mode == Mode::Straight;
+                let mut edges = vec![];
+                for (bit, contact) in [(JACK_TIP, Paddle::Dit), (JACK_RING, Paddle::Dah)] {
+                    // (straight: the tip is the key, the ring nothing: a mono plug holds it)
+                    if ch & bit == 0 || (straight && bit != JACK_TIP) {
+                        continue;
+                    }
+                    let p = if cfg.jack_swap && !straight { contact.other() } else { contact };
+                    k.keyer.paddle(p, word & bit != 0, now, &mut edges);
+                }
+                for (down, at_ms) in edges {
+                    send(DevKey::Cw { down, at_ms });
                 }
             }
             Kind::Ecoder => {
@@ -541,6 +742,9 @@ impl CtlDevs {
         if !i.devs.contains_key(id) && on {
             return Err("no such controller on the server computer".into());
         }
+        if id.starts_with(JACK_PREFIX) {
+            return Err("a radio's key jack is always its own".into());
+        }
         let mac = p.mac.clone();
         if on {
             let Some(mac) = mac else {
@@ -592,6 +796,7 @@ impl CtlDevs {
         let devices = i
             .devs
             .iter()
+            .filter(|(_, d)| d.kind != Kind::Jack)
             .map(|(id, d)| {
                 let radio = i.assign.get(id).cloned().unwrap_or_default();
                 pb::CtlDevice {
@@ -627,7 +832,7 @@ impl CtlDevs {
 /// What a page may send a device: a whole report of its kind (shorter: padded), or MIDI notes and CCs.
 fn out_bytes(kind: Kind, data: &[u8]) -> Option<Vec<u8>> {
     let len = match kind {
-        Kind::Ecoder => return None,
+        Kind::Ecoder | Kind::Jack => return None,
         Kind::Midi => {
             let ok = !data.is_empty()
                 && data.len().is_multiple_of(3)
@@ -1083,5 +1288,162 @@ mod tests {
         let again = CtlDevs::new(Some(db), true);
         again.added("midi:DJ", Kind::Midi, "DJ", None);
         assert_eq!(again.view(1, |_| String::new()).devices[0].radio, "aa");
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // The radio's key jack
+
+    struct JackRig {
+        hub: Arc<CtlDevs>,
+        id: String,
+        keys: mpsc::UnboundedReceiver<DevKey>,
+        _page_rx: mpsc::UnboundedReceiver<pb::CtlInput>,
+    }
+
+    /// Radio "aa"'s key jack, page 1 of session "u" on it, the jack's keyer mode `mode`; its first report: `tip`,
+    /// `ring`, `cw`.
+    fn jack_rig(mode: &str, swap: bool, tip: bool, ring: bool, cw: bool) -> JackRig {
+        let hub = CtlDevs::new(None, true);
+        let (page_tx, _page_rx) = mpsc::unbounded_channel();
+        hub.page(1, Some("aa"), "u", true, &page_tx);
+        hub.keyer(1, pb::CtlKeyer { jack: mode.into(), jack_swap: swap, wpm: 20.0, weight: 50, ..Default::default() });
+        let (ktx, keys) = mpsc::unbounded_channel();
+        hub.route("u", ktx);
+        let id = jack_id("aa");
+        hub.jack(&id, engine::Jack { tip, ring, cw });
+        JackRig { hub, id, keys, _page_rx }
+    }
+
+    impl JackRig {
+        fn set(&mut self, tip: bool, ring: bool, cw: bool) -> Vec<DevKey> {
+            self.hub.jack(&self.id, engine::Jack { tip, ring, cw });
+            drain(&mut self.keys)
+        }
+    }
+
+    fn downs(k: &[DevKey]) -> Vec<bool> {
+        k.iter().filter_map(|x| if let DevKey::Cw { down, .. } = x { Some(*down) } else { None }).collect()
+    }
+
+    /// Each element's mark (ms, to the microsecond) from its edges.
+    fn marks(k: &[DevKey]) -> Vec<f64> {
+        let e: Vec<(bool, f64)> = k
+            .iter()
+            .filter_map(|x| if let DevKey::Cw { down, at_ms } = x { Some((*down, *at_ms)) } else { None })
+            .collect();
+        e.chunks(2)
+            .filter(|c| c.len() == 2 && c[0].0 && !c[1].0)
+            .map(|c| ((c[1].1 - c[0].1) * 1000.0).round() / 1000.0)
+            .collect()
+    }
+
+    #[test]
+    fn the_jack_out_of_cw_is_ptt_on_the_ring_and_the_tip_keys_nothing() {
+        let mut r = jack_rig("iambicB", false, false, false, false);
+        assert!(drain(&mut r.keys).is_empty(), "the first report keys nothing");
+        assert!(r.set(true, false, false).is_empty(), "the tip keys nothing out of CW");
+        assert_eq!(r.set(true, true, false), vec![DevKey::Ptt { on: true, toggle: false }]);
+        assert!(r.hub.renews_for("u"), "PTT held renews the transmitter's lease");
+        assert!(r.set(false, true, false).is_empty());
+        assert_eq!(r.set(false, false, false), vec![DevKey::Ptt { on: false, toggle: false }]);
+    }
+
+    #[test]
+    fn the_jack_in_cw_straight_is_the_tip_and_the_ring_nothing() {
+        // (a mono plug: the ring held for good, from the first report)
+        let mut r = jack_rig("straight", true, false, true, true);
+        assert_eq!(downs(&r.set(true, true, true)), vec![true]);
+        assert_eq!(downs(&r.set(false, true, true)), vec![false]);
+        // (the ring let go and pressed: still nothing, swapped or not)
+        assert!(r.set(false, false, true).is_empty());
+        assert!(r.set(false, true, true).is_empty());
+    }
+
+    #[test]
+    fn the_jack_in_cw_iambic_is_tip_dot_ring_dash_and_swaps() {
+        let mut r = jack_rig("iambicA", false, false, false, true);
+        let k = r.set(true, false, true);
+        assert_eq!(marks(&k), vec![60.0], "the tip: a dit at 20 wpm");
+        r.set(false, false, true);
+        std::thread::sleep(std::time::Duration::from_millis(130));
+        r.hub.poll(&r.id);
+        drain(&mut r.keys);
+        let k = r.set(false, true, true);
+        assert_eq!(marks(&k), vec![180.0], "the ring: a dah");
+        r.set(false, false, true);
+
+        let mut s = jack_rig("iambicB", true, false, false, true);
+        assert_eq!(marks(&s.set(true, false, true)), vec![180.0], "swapped: the tip a dah");
+    }
+
+    #[test]
+    fn a_change_of_mode_lets_go_and_a_contact_held_keys_again_only_once_let_go() {
+        // (CW with a mono plug's ring held, then SSB: no PTT until the ring is let go and pressed)
+        let mut r = jack_rig("straight", false, false, true, true);
+        assert!(r.set(false, true, false).is_empty(), "the ring held over the switch keys nothing");
+        assert!(r.set(false, false, false).is_empty());
+        assert_eq!(r.set(false, true, false), vec![DevKey::Ptt { on: true, toggle: false }]);
+        // (PTT held, then CW: let go, and the ring held isn't a dash)
+        r.hub.keyer(1, pb::CtlKeyer { jack: "iambicB".into(), wpm: 20.0, weight: 50, ..Default::default() });
+        assert_eq!(r.set(false, true, true), vec![DevKey::Ptt { on: false, toggle: false }]);
+        assert_eq!(marks(&r.set(true, true, true)), vec![60.0], "the tip still keys: a dit");
+        r.set(false, true, true);
+        std::thread::sleep(std::time::Duration::from_millis(130));
+        r.hub.poll(&r.id);
+        assert!(drain(&mut r.keys).is_empty(), "the ring held over the switch is no dash");
+    }
+
+    #[test]
+    fn the_jacks_bounces_are_dropped_and_its_presses_keep_their_time() {
+        let j = |tip, ring| engine::Jack { tip, ring, cw: true };
+        let mut d = Debounce::default();
+        assert_eq!(d.feed(j(false, false), 0.0), Some(j(false, false)), "the first report goes on");
+        // (the ring as seen on air: down, up 8 ms later, down 5 ms after, up 51 ms after that)
+        assert_eq!(d.feed(j(false, true), 1000.0), Some(j(false, true)), "a press after a quiet spell: at once");
+        assert_eq!(d.feed(j(false, false), 1008.0), None, "a bounce");
+        assert_eq!(d.feed(j(false, true), 1013.0), None, "back: nothing changed");
+        assert_eq!(d.due(), None);
+        assert_eq!(d.feed(j(false, false), 1064.0), Some(j(false, false)), "a release after 51 ms put: at once");
+        // (a release that bounces: down 10 ms later, up 10 ms after that, then put)
+        assert_eq!(d.feed(j(false, true), 2000.0), Some(j(false, true)));
+        assert_eq!(d.feed(j(false, false), 2010.0), None);
+        assert_eq!(d.feed(j(false, true), 2020.0), None);
+        assert_eq!(d.feed(j(false, false), 2030.0), None);
+        assert_eq!(d.due(), Some(2050.0));
+        assert_eq!(d.settle(2049.0), None);
+        assert_eq!(d.settle(2050.0), Some(j(false, false)), "it counts once it has stayed put");
+        // (contacts apart: the tip's bounce doesn't hold the ring's press; the mode goes on by itself)
+        assert_eq!(d.feed(j(true, false), 3000.0), Some(j(true, false)));
+        assert_eq!(d.feed(j(false, false), 3004.0), None);
+        assert_eq!(d.feed(j(false, true), 3006.0), Some(j(true, true)), "the ring at once, the tip still held");
+        let ssb = |tip, ring| engine::Jack { tip, ring, cw: false };
+        assert_eq!(d.feed(ssb(false, true), 3007.0), Some(ssb(true, true)), "the mode at once");
+        assert_eq!(d.settle(3024.0), Some(ssb(false, true)), "the tip's release once put");
+    }
+
+    #[test]
+    fn the_jack_needs_a_page_on_its_radio_and_is_never_listed_nor_assigned() {
+        let hub = CtlDevs::new(None, true);
+        let (ktx, mut keys) = mpsc::unbounded_channel();
+        hub.route("u", ktx);
+        let id = jack_id("aa");
+        hub.jack(&id, engine::Jack { tip: false, ring: false, cw: false });
+        hub.jack(&id, engine::Jack { tip: false, ring: true, cw: false });
+        assert!(drain(&mut keys).is_empty(), "no page on its radio: nothing keyed");
+        let (page_tx, _page_rx) = mpsc::unbounded_channel();
+        hub.page(1, Some("bb"), "u", true, &page_tx);
+        hub.jack(&id, engine::Jack { tip: false, ring: false, cw: false });
+        hub.jack(&id, engine::Jack { tip: false, ring: true, cw: false });
+        assert!(drain(&mut keys).is_empty(), "a page on another radio: nothing keyed");
+        hub.page(1, Some("aa"), "u", true, &page_tx);
+        assert!(drain(&mut keys).is_empty(), "held when its page came: nothing keyed until let go");
+        hub.jack(&id, engine::Jack { tip: false, ring: false, cw: false });
+        hub.jack(&id, engine::Jack { tip: false, ring: true, cw: false });
+        assert_eq!(ptts(&mut keys), vec![true]);
+        assert!(hub.view(1, |_| String::new()).devices.is_empty());
+        assert!(hub.assign(1, &id, true).is_err());
+        // (its engine gone: PTT let go)
+        hub.removed(&id);
+        assert_eq!(ptts(&mut keys), vec![false]);
     }
 }

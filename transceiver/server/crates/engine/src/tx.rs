@@ -320,6 +320,9 @@ fn drop_queued(iq: &mut VecDeque<Complex32>, mic: &mut VecDeque<f32>, k: u64) ->
 
 /// A frame's slow-ADC readings corrupt: forward, reverse and current all near the top of their 12 bits at once, and
 /// the temperature impossible (over 12 bits, or outside −20..150 °C).
+/// How long an over waits at most for the radio to say the last one is over (`radio_ending`).
+const RADIO_ENDING_MAX: Duration = Duration::from_millis(500);
+
 fn corrupt_adc(h: &Hls1) -> bool {
     let t = h.temperature_c();
     h.fwd >= 3800 && h.rev >= 3800 && h.current >= 3800 && !(h.temp <= 4095 && (-20.0..150.0).contains(&t))
@@ -788,9 +791,24 @@ pub struct Tx {
     pub config: Arc<Mutex<TxConfig>>,
     /// Its seat in SO2R (radio 1, 2, or not one of the pair: `so2r`).
     pub so2r: Arc<crate::so2r::Seat>,
+    /// The key jack's changes (`Jack`).
+    pub jack: JackEvents,
 }
 
 pub type Monitor = Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<f32>>>>>;
+
+/// The radio's key jack as it is now (`HLS1` byte 46: tip and ring, debounced by the gateware), with whether the
+/// transmitter is in CW: sent when either changes (the first: where they are). The server keys from it: CW, the key
+/// or paddles; any other mode, the ring as PTT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Jack {
+    pub tip: bool,
+    pub ring: bool,
+    pub cw: bool,
+}
+
+/// Where the key jack's changes go: taken once, by whoever keys from it.
+pub type JackEvents = Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Jack>>>>;
 pub type SweepEvents = Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<sweep::Event>>>>;
 pub type DataEvents = Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<DataStatus>>>>;
 
@@ -897,6 +915,9 @@ struct State {
     backoff_db: f32,
     swr_over_since: Option<Instant>,
     last_hls: Option<Hls1>,
+    /// The key jack's changes, and the last sent.
+    jack_tx: tokio::sync::mpsc::UnboundedSender<Jack>,
+    jack_sent: Option<Jack>,
     /// Smoothed temperature (°C), the time of the last plausible reading, and a jump waiting to be confirmed.
     temp_s: Option<f32>,
     temp_bad_since: Option<Instant>,
@@ -913,6 +934,9 @@ struct State {
     pairs: Vec<(i16, i16)>,
     written_spec: Option<(f64, u8, u8, bool, bool)>,
     last_end: Option<Instant>,
+    /// When the last over ended here, until the radio has said it's idle since (it plays out its FIFO, holds,
+    /// lets T/R go and waits `ptt_out_delay` after the last datagram): the next over doesn't start sending before.
+    radio_ending: Option<Instant>,
     /// When this over keyed (for the log).
     keyed_at: Option<Instant>,
     /// The radio's address (in the log, as two radios' transmitters log alike).
@@ -1143,6 +1167,8 @@ pub(crate) fn start(
     let config = Arc::new(Mutex::new(TxConfig::default()));
     let monitor_sent: Monitor = Arc::new(Mutex::new(None));
     let pd = Arc::new(Pd::default());
+    let (jack_tx, jack_rx) = tokio::sync::mpsc::unbounded_channel();
+    let jack: JackEvents = Arc::new(Mutex::new(Some(jack_rx)));
     let spec = TxSpec::default();
     let mut st = State {
         sender,
@@ -1182,6 +1208,8 @@ pub(crate) fn start(
         backoff_db: 0.0,
         swr_over_since: None,
         last_hls: None,
+        jack_tx,
+        jack_sent: None,
         temp_s: None,
         temp_bad_since: None,
         radio_burst: None,
@@ -1194,6 +1222,7 @@ pub(crate) fn start(
         pairs: Vec::with_capacity(360),
         written_spec: None,
         last_end: None,
+        radio_ending: None,
         keyed_at: None,
         radio,
         long_key,
@@ -1243,7 +1272,7 @@ pub(crate) fn start(
         so2r: so2r.clone(),
     };
     let t = std::thread::Builder::new().name("hl2-tx".into()).spawn(move || st.run(crx, hls))?;
-    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd, sweeps, config, so2r }, t))
+    Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd, sweeps, config, so2r, jack }, t))
 }
 
 impl State {
@@ -1288,6 +1317,7 @@ impl State {
             self.release_step(now);
             self.resume_step(now);
             self.atu_auto_step(now);
+            self.jack_step();
             if matches!(self.phase, Phase::Idle) {
                 self.so2r.release();
             }
@@ -2928,10 +2958,20 @@ impl State {
         let data = self.data_keyed();
         // (RADE's end on its way from the encoder: the burst goes on until it's sent)
         let finishing = self.rade.as_ref().is_some_and(|r| r.finishing);
+        let prev_ending = self.radio_ending.is_some_and(|t| now < t + RADIO_ENDING_MAX);
         let Phase::Over(o) = &mut self.phase else { return };
         let Some(t0) = o.t0 else { return };
         // Nothing before the burst's start, nor before the radio has TX allowed (it would drop the burst).
         if now < t0 || !gate_open {
+            return;
+        }
+        // An over keyed again just after the last ended (CW's break-in run out then a key-down, VOX, PTT): its first
+        // datagram waits until the radio is idle. Sent at once, the radio holds it while it ends the last burst, then
+        // sequences (relays, `rf_delay`), and the samples coming meanwhile overfill its FIFO: overflow, gap, then an
+        // underrun that ended the over (seen on .67 with a CW re-key 60 ms after an over, and with VOX). Started late,
+        // the timeline starts from then (below): CW's elements keep their length, voice starts that much later,
+        // data keeps its time.
+        if o.sent == 0 && prev_ending {
             return;
         }
         if o.sent == 0 && now > t0 + Duration::from_millis(20) {
@@ -3199,6 +3239,7 @@ impl State {
 
     fn ended(&mut self, why: &str) {
         self.last_end = Some(Instant::now());
+        self.radio_ending = self.last_end;
         // (a sweep's: how it ended; the spec back once the radio's own sequence is over, see `sweep_step`)
         let swept = self.sweep.as_mut().map(|x| {
             let how = x.how.get_or_insert_with(|| sweep::How::Stopped(why.to_string()));
@@ -3906,6 +3947,16 @@ impl State {
         }
     }
 
+    /// The key jack (the last `HLS1`'s inputs) and the mode, sent on a change.
+    fn jack_step(&mut self) {
+        let Some(h) = &self.last_hls else { return };
+        let j = Jack { tip: h.inputs & 1 != 0, ring: h.inputs & 2 != 0, cw: self.spec.cw };
+        if self.jack_sent != Some(j) {
+            self.jack_sent = Some(j);
+            let _ = self.jack_tx.send(j);
+        }
+    }
+
     /// Status from the radio: pacing trim, power, SWR, temperature, faults.
     fn hls1(&mut self, mut h: Hls1) {
         // A frame whose slow-ADC readings are corrupt (seen at a key-down: forward, reverse and current all at the top
@@ -4176,6 +4227,9 @@ impl State {
         s.backoff_db = self.backoff_db;
         s.warning =
             if temp >= cfg.temp_warn_c { Some(format!("PA temperature {temp:.0} °C")) } else { s.warning.take() };
+        if matches!(h.state, TxState::Idle | TxState::NotAllowed) {
+            self.radio_ending = None;
+        }
         self.last_hls = Some(h);
     }
 
@@ -5018,6 +5072,9 @@ mod tests {
         load: Arc<Mutex<Option<(f32, f32)>>>,
         /// A tune carrier it reports (state Tune, 0.3 W) from when, and the SWR it reads at each time since (s).
         tune: Arc<Mutex<Option<(Instant, fn(f32) -> f32)>>>,
+        /// How long it reports Ending after a burst's last datagram, as the gateware does (plays out its FIFO, holds,
+        /// T/R off, `ptt_out_delay`); zero: Idle at once.
+        linger: Arc<Mutex<Duration>>,
         writes: Receiver<Write>,
         gate: Arc<crate::KeyGate>,
         /// An ACOM amplifier as the transmitter sees it.
@@ -5065,8 +5122,10 @@ mod tests {
         let rides = Arc::new(AtomicBool::new(false));
         let load: Arc<Mutex<Option<(f32, f32)>>> = Default::default();
         let tune: Arc<Mutex<Option<(Instant, fn(f32) -> f32)>>> = Default::default();
+        let linger: Arc<Mutex<Duration>> = Default::default();
         let (d2, a2, f2, r2, l2, t2) =
             (dgrams.clone(), answering.clone(), faults.clone(), rides.clone(), load.clone(), tune.clone());
+        let lg2 = linger.clone();
         // The radio's acknowledgement of each "on", 5 ms after the key (as the command thread would get it).
         let g2 = gate.clone();
         std::thread::spawn(move || {
@@ -5092,6 +5151,7 @@ mod tests {
             let mut keyed = false;
             let mut level = 0f32;
             let mut next = Instant::now();
+            let mut ended: Option<Instant> = None;
             loop {
                 let mut got = false;
                 if let Ok(n) = data.recv(&mut buf) {
@@ -5132,12 +5192,19 @@ mod tests {
                         burst = g.burst;
                         level = g.peak / 32_767.0;
                         keyed = g.flags & (proto::hlt1::LAST | proto::hlt1::ABORT) == 0;
+                        ended = if keyed { None } else { Some(Instant::now()) };
                         d2.lock().push(g);
                         got = true;
                     }
                 }
-                if a2.load(Ordering::Relaxed) && (got || Instant::now() >= next) {
-                    next = Instant::now() + Duration::from_millis(100);
+                // (ending: a report the moment it's over, as the gateware sends one on each change)
+                let ending = ended.is_some_and(|t| t.elapsed() < *lg2.lock());
+                let over_now = ended.is_some_and(|t| t.elapsed() >= *lg2.lock()) && !lg2.lock().is_zero();
+                if over_now {
+                    ended = None;
+                }
+                if a2.load(Ordering::Relaxed) && (got || over_now || Instant::now() >= next) {
+                    next = Instant::now() + Duration::from_millis(if ending { 2 } else { 100 });
                     let fl = f2.load(Ordering::SeqCst);
                     let tuning = t2.lock().map(|(t0, f)| f(t0.elapsed().as_secs_f32()));
                     let (fwd, rev) = match tuning {
@@ -5159,6 +5226,8 @@ mod tests {
                             TxState::Tune
                         } else if keyed && (fl == 0 || fl == UNDERRUN && r2.load(Ordering::SeqCst)) {
                             TxState::Keyed
+                        } else if ending {
+                            TxState::Ending
                         } else {
                             TxState::Idle
                         },
@@ -5181,7 +5250,7 @@ mod tests {
                 }
             }
         });
-        Fake { tx, dgrams, answering, faults, rides, load, tune, writes: wrx, gate, amp }
+        Fake { tx, dgrams, answering, faults, rides, load, tune, linger, writes: wrx, gate, amp }
     }
 
     impl Fake {
@@ -5905,6 +5974,97 @@ mod tests {
 
     fn cw_spec() -> TxSpec {
         TxSpec { cw: true, cw_cfg: CwSpec { wpm: 20.0, hang_ms: 300, lead_ms: 60 }, ..TxSpec::default() }
+    }
+
+    #[test]
+    fn a_cw_over_keyed_while_the_radio_ends_the_last_waits_for_it_and_keeps_its_timing() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        *f.linger.lock() = Duration::from_millis(150);
+        f.tx.cmd.send(TxCmd::Spec(cw_spec())).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        // A dit, the break-in runs out (300 ms), and 20 ms after the burst's last datagram a 100 ms element.
+        f.tx.cmd.send(TxCmd::CwKey { down: true, client_ms: 1_000.0 }).unwrap();
+        f.tx.cmd.send(TxCmd::CwKey { down: false, client_ms: 1_060.0 }).unwrap();
+        let t0 = Instant::now();
+        let ended = loop {
+            assert!(t0.elapsed() < Duration::from_secs(2), "the first over never ended");
+            let _ = f.tx.cmd.send(TxCmd::Renew);
+            if let Some(d) = f.dgrams.lock().iter().rev().find(|d| d.flags & proto::hlt1::LAST != 0) {
+                break (d.at, d.burst);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        let now_ms = 1_060.0 + t0.elapsed().as_secs_f64() * 1e3;
+        f.tx.cmd.send(TxCmd::CwKey { down: true, client_ms: now_ms }).unwrap();
+        f.tx.cmd.send(TxCmd::CwKey { down: false, client_ms: now_ms + 100.0 }).unwrap();
+        f.renew_for(Duration::from_millis(900));
+        let g = f.dgrams.lock();
+        let first = g.iter().find(|d| d.burst != ended.1 && d.at > ended.0).expect("a second burst");
+        let waited = first.at.duration_since(ended.0);
+        assert!(waited >= Duration::from_millis(145), "the second burst waited for the radio: {waited:?}");
+        assert!(waited < Duration::from_millis(300), "and no longer: {waited:?}");
+        drop(g);
+        let runs = f.key_runs();
+        let downs: Vec<usize> = runs.iter().filter(|r| r.0).map(|r| r.1).collect();
+        assert_eq!(downs, vec![4_800], "the element keeps its length: {runs:?}");
+        let r = f.tx.status.lock().reason.clone().unwrap_or_default();
+        assert!(!r.contains("underrun") && !r.contains("overflow"), "{r}");
+    }
+
+    #[test]
+    fn a_voice_over_keyed_while_the_radio_ends_the_last_waits_for_it() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        *f.linger.lock() = Duration::from_millis(150);
+        // (the microphone: a block every 20 ms, as a page sends it)
+        let mic = f.tx.cmd.clone();
+        let feeder = std::thread::spawn(move || {
+            let t = Instant::now();
+            let mut n = 0u32;
+            while t.elapsed() < Duration::from_millis(1_500) {
+                let _ = mic.send(TxCmd::Audio(vec![0.05; BLOCK]));
+                n += 1;
+                let next = Duration::from_millis(20 * n as u64);
+                if let Some(w) = next.checked_sub(t.elapsed()) {
+                    std::thread::sleep(w);
+                }
+            }
+        });
+        // (VOX keying again just after an over: PTT off, then on 20 ms after the burst's last datagram)
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        f.renew_for(Duration::from_millis(300));
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        let t0 = Instant::now();
+        let ended = loop {
+            assert!(t0.elapsed() < Duration::from_secs(2), "the first over never ended");
+            if let Some(d) = f.dgrams.lock().iter().rev().find(|d| d.flags & proto::hlt1::LAST != 0) {
+                break (d.at, d.burst);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        f.renew_for(Duration::from_millis(500));
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        f.renew_for(Duration::from_millis(200));
+        feeder.join().unwrap();
+        let g = f.dgrams.lock();
+        let first = g.iter().find(|d| d.burst != ended.1 && d.at > ended.0).expect("a second burst");
+        let waited = first.at.duration_since(ended.0);
+        assert!(waited >= Duration::from_millis(145), "the second burst waited for the radio: {waited:?}");
+        assert!(waited < Duration::from_millis(300), "and no longer: {waited:?}");
+        // (sent at the real-time rate from its start: the radio's FIFO never overfilled)
+        let b: Vec<&Dgram> = g.iter().filter(|d| d.burst == first.burst).collect();
+        let span = b.last().unwrap().at.duration_since(b[0].at).as_secs_f64();
+        let samples = (b.len() - 1) as f64 * 360.0;
+        assert!(samples / 48_000.0 < span + 0.040, "{samples} samples in {span:.3} s");
+        drop(g);
+        let r = f.tx.status.lock().reason.clone().unwrap_or_default();
+        assert!(!r.contains("underrun") && !r.contains("overflow"), "{r}");
     }
 
     #[test]

@@ -2331,8 +2331,9 @@ message CtlLeds { string device = 1; uint32 bits = 2; }
 // How the server keys for this page's devices: the E-Coder's footswitch (0: the page's binding, sent on as input; 1:
 // PTT held; 2: PTT toggled), its paddle ("iambicA", "iambicB", "straight": the dot contact the key), swapped, the CW
 // speed (WPM) and weight (25..75); and the other controls bound to PTT (an RC-28's TX button, a TM-2's key, a MIDI
-// note or CC), keyed in the server likewise.
-message CtlKeyer { uint32 foot = 1; string paddle = 2; bool swap = 3; float wpm = 4; uint32 weight = 5; repeated CtlPttInput ptt = 6; }
+// note or CC), keyed in the server likewise; and the radio's key jack in CW: "iambicA", "iambicB" (tip the dot
+// paddle, ring the dash) or "straight" (the tip the key), its paddles swapped (in any other mode its ring is PTT).
+message CtlKeyer { uint32 foot = 1; string paddle = 2; bool swap = 3; float wpm = 4; uint32 weight = 5; repeated CtlPttInput ptt = 6; string jack = 7; bool jack_swap = 8; }
 // A control the server keys PTT from: "rc28:ptt", "rc28:f1", "rc28:f2", "tm2:f1".."tm2:f6", "tm2:main", "tm2:e1",
 // "tm2:e2", or a MIDI device's control ("<device id>/note:<ch>:<n>", "<device id>/cc:<ch>:<n>", channels from 1);
 // toggled (else held).

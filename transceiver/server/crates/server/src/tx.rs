@@ -1340,6 +1340,10 @@ fn bind(app: &App, user: &str, client: u64) -> Option<Bound> {
         address: engine.ip.to_string(),
         name: r.map(|r| r.name).unwrap_or_default(),
     };
+    // (its key jack keys through the controllers, from the first binding of this engine on)
+    if let Some(rx) = engine.tx.jack.lock().take() {
+        crate::ctldev::forward_jack(app.ctldevs.clone(), radio.mac.clone(), rx);
+    }
     Some(Bound { engine, can_transmit, marked, radio })
 }
 
@@ -1877,6 +1881,10 @@ async fn run_inner(
                         if !toggle && (!on || b.can_transmit) {
                             let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down: on, client_ms: app.ctldevs.now_ms() });
                             ws.send(msg(0, S::CtlSidetone(pb::CtlSidetone { down: on, delay_ms: 0.0 }))).await?;
+                        }
+                        // (a release to the page too: a PTT it keyed in a voice mode the moment before goes)
+                        if !on {
+                            ws.send(msg(0, S::CtlPtt(pb::CtlPtt { on }))).await?;
                         }
                     }
                     crate::ctldev::DevKey::Ptt { on, .. } => ws.send(msg(0, S::CtlPtt(pb::CtlPtt { on }))).await?,

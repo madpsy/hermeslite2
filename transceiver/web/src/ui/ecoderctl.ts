@@ -207,12 +207,15 @@ export function refresh(): void {
   sendKeyer();
 }
 
-/** The server keys from its devices' footswitch and paddle as this page's settings say. */
+/** The server keys from its devices' footswitch and paddle, and from the radio's key jack (in CW as this page's keyer
+ * mode and Reverse say: straight, the tip; iambic, the tip the dot paddle and the ring the dash), as this page's
+ * settings say. Sent whenever it has a radio (the jack is always there). */
 export function sendKeyer(): void {
   const st = useStore.getState();
-  if (!st.ctlServer?.devices.some((d) => d.applying)) return;
+  if (!st.connected || st.bound === null) return;
   const s = cfg();
-  const k = { foot: E.footCode(s.foot), paddle: s.paddle.mode, swap: s.paddle.swap, wpm: txctl.get()?.cwWpm() ?? 20, weight: loadKeyer().weight, ptt: ctlstate.pttInputs() };
+  const ks = loadKeyer();
+  const k = { foot: E.footCode(s.foot), paddle: s.paddle.mode, swap: s.paddle.swap, wpm: txctl.get()?.cwWpm() ?? 20, weight: ks.weight, ptt: ctlstate.pttInputs(), jack: ks.mode, jackSwap: ks.reverse };
   const key = JSON.stringify(k);
   if (key === keyerSent) return;
   keyerSent = key;
@@ -335,6 +338,8 @@ export function start(): () => void {
       releaseAll();
       keyerSent = '';
     }
+    // (the keyer's settings as they are now: the speed among them; sent only when they differ)
+    sendKeyer();
     if (s.tx?.keyed !== p.tx?.keyed || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers || s.mix !== p.mix || s.locked !== p.locked || s.recording !== p.recording) refresh();
   });
   window.addEventListener('pagehide', stop);

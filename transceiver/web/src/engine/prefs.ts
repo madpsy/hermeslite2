@@ -154,6 +154,9 @@ export const PREFS = {
   pttLockS: p('hl2trx.pttLockS', 60, num(5, 3600), 120),
   splitUpKhz: p('hl2trx.splitUpKhz', 5, num(-1000, 1000), 2),
   sidetoneDb: p('hl2trx.sidetoneDb', -12, num(-60, 0), -20),
+  /** CW: hear what's sent (the sidetone: the page's keying, the text sender's, the server's keyer's for the radio's
+   * key jack and the E-Coder's paddle). */
+  sidetoneOn: p('hl2trx.sidetoneOn', true, bool, false),
   monitorDb: p('hl2trx.monitorDb', -12, num(-60, 0), -30),
   monitorOn: p('hl2trx.monitorOn', false, bool, true),
   // PureSignal: on (measuring and correcting) unless turned off. (New keys: the old ones, off by default, held off.)

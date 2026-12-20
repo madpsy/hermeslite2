@@ -229,15 +229,34 @@ describe('the E-Coder in the page', () => {
 
   it('sends a server device it applies its lights and how to key, and none to one it does not', () => {
     const sent: unknown[] = [];
-    useStore.setState({ send: (m: unknown) => void sent.push(m) } as never);
+    useStore.setState({ send: (m: unknown) => void sent.push(m), connected: true, bound: 1 } as never);
     const list = [
       { id: 'ecoder:a', kind: 'ecoder', name: 'E-Coder panel', applying: true },
       { id: 'ecoder:b', kind: 'ecoder', name: 'E-Coder panel', applying: false },
     ];
     useStore.setState({ ctlServer: { devices: list as never, available: true, error: '' } });
     ecoderctl.serverDevices(list);
-    expect(sent).toContainEqual({ case: 'ctlLeds', value: { device: 'ecoder:a', bits: 0 } });
+    // (its lights as the page is: connected and on a radio here)
+    expect(sent.some((m) => JSON.stringify(m).startsWith('{"case":"ctlLeds","value":{"device":"ecoder:a"'))).toBe(true);
     expect(sent.some((m) => JSON.stringify(m).includes('ecoder:b'))).toBe(false);
-    expect(sent).toContainEqual({ case: 'ctlKeyer', value: { foot: 1, paddle: 'iambicB', swap: false, wpm: 20, weight: 50, ptt: [] } });
+    expect(sent).toContainEqual({ case: 'ctlKeyer', value: { foot: 1, paddle: 'iambicB', swap: false, wpm: 20, weight: 50, ptt: [], jack: 'iambicB', jackSwap: false } });
+  });
+
+  it("sends how to key from the radio's key jack whenever it has a radio, as the keyer's mode and Reverse say", () => {
+    const sent: { case: string; value: Record<string, unknown> }[] = [];
+    useStore.setState({ send: (m: unknown) => void sent.push(m as never) } as never);
+    ecoderctl.sendKeyer();
+    expect(sent).toEqual([]);
+    useStore.setState({ connected: true, bound: 1 });
+    ecoderctl.sendKeyer();
+    expect(sent.map((m) => [m.case, m.value.jack, m.value.jackSwap])).toEqual([['ctlKeyer', 'iambicB', false]]);
+    localStorage.setItem('hl2trx.keyer', JSON.stringify({ mode: 'straight', reverse: true }));
+    ecoderctl.sendKeyer();
+    ecoderctl.sendKeyer();
+    expect(sent.map((m) => [m.value.jack, m.value.jackSwap])).toEqual([
+      ['iambicB', false],
+      ['straight', true],
+    ]);
+    localStorage.removeItem('hl2trx.keyer');
   });
 });

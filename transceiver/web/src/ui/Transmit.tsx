@@ -74,6 +74,7 @@ const strip = (m: TxSettings): Partial<TxSettings> =>
   Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== '$typeName' && v !== undefined)) as Partial<TxSettings>;
 import { fromWire, toWire } from './eqwire';
 import { AmpPanel } from './AmpPanel';
+import * as ctlctl from './ctlctl';
 import { AmpAction } from '../wire/gen/control_pb';
 import { AmpState, DataTxState_State, Mode, RadeVersion, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
@@ -294,6 +295,9 @@ function TransmitPanelInner() {
   const [keyerSet, setKeyerSet] = useState<KeyerSettings>(loadKeyer);
   const [paddles, setPaddles] = useState({ dit: false, dah: false });
   const [sidetoneDb, setSidetoneDb] = useState(() => P.get('sidetoneDb'));
+  const [sidetoneOn, setSidetoneOn] = useState(() => P.get('sidetoneOn'));
+  // (the sidetone's gain: off, or its level; -60 dB is off too)
+  const sidetoneGain = () => (!sidetoneOn || sidetoneDb <= -60 ? 0 : 10 ** (sidetoneDb / 20));
   const [monOn, setMonOn] = useState(() => P.get('monitorOn'));
   // (the monitor turned on by rehearsal, not by the operator: off again with it)
   const monByRehearse = useRef(false);
@@ -938,7 +942,7 @@ function TransmitPanelInner() {
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [micOn, cw, can, refused, sidetoneDb, rehTone, lockOn, mox, lockS, status?.timeoutS, keyerSet]);
+  }, [micOn, cw, can, refused, sidetoneDb, sidetoneOn, rehTone, lockOn, mox, lockS, status?.timeoutS, keyerSet]);
 
   // The lock: latched for its time (never past the time-out), a tap releases; the countdown on the button.
   function latch(on: boolean) {
@@ -973,6 +977,7 @@ function TransmitPanelInner() {
   useEffect(() => P.put('pttLockS', lockS), [lockS]);
   useEffect(() => P.put('splitUpKhz', splitUp), [splitUp]);
   useEffect(() => P.put('sidetoneDb', sidetoneDb), [sidetoneDb]);
+  useEffect(() => P.put('sidetoneOn', sidetoneOn), [sidetoneOn]);
   useEffect(() => P.put('monitorDb', monDb), [monDb]);
   useEffect(() => P.put('monitorOn', monOn), [monOn]);
   useEffect(() => P.put('psOn', psOn), [psOn]);
@@ -1060,7 +1065,7 @@ function TransmitPanelInner() {
     if (!t || down === cwKeyDown.current || (down && (!cw || !can || !!refused))) return;
     cwKeyDown.current = down;
     t.tone.pitch = rx?.params?.cwPitchHz || 600;
-    t.tone.volume = sidetoneDb <= -60 ? 0 : 10 ** (sidetoneDb / 20);
+    t.tone.volume = sidetoneGain();
     t.tone.key(down);
     t.sock.send({ case: 'cwKey', value: { down, clientMs: performance.now() } } as never);
     t.sock.send({ case: 'txRenew', value: {} } as never);
@@ -1076,7 +1081,7 @@ function TransmitPanelInner() {
     const t = tx.current;
     if (!t) return;
     t.tone.pitch = rx?.params?.cwPitchHz || 600;
-    t.tone.volume = sidetoneDb <= -60 ? 0 : 10 ** (sidetoneDb / 20);
+    t.tone.volume = sidetoneGain();
     t.tone.keyAt(down, at);
   };
   edgeFn.current = (down: boolean, at: number) => {
@@ -1112,6 +1117,8 @@ function TransmitPanelInner() {
     keyer.current.stop();
     setKeyerSet(n);
     saveKeyer(n);
+    // (the radio's key jack keys by these too, in the server)
+    ctlctl.sendKeyer();
   };
   // Out of CW, or refused: the keyer lets go.
   useEffect(() => {
@@ -1134,7 +1141,7 @@ function TransmitPanelInner() {
     if (!cw || txId === null) return 'the transmitter isn’t in CW';
     const w = wpm > 0 ? Math.min(60, Math.max(5, Math.round(wpm))) : (settings?.cw?.wpm ?? 20);
     t.tone.pitch = rx?.params?.cwPitchHz || 600;
-    t.tone.volume = sidetoneDb <= -60 ? 0 : 10 ** (sidetoneDb / 20);
+    t.tone.volume = sidetoneGain();
     t.tone.text(text, w);
     t.sock.send({ case: 'cwText', value: { text, stop: false, wpm: wpm > 0 ? w : 0 } } as never);
     t.sock.send({ case: 'txRenew', value: {} } as never);
@@ -2091,17 +2098,25 @@ function TransmitPanelInner() {
             />
           )}
           <Num label="Break-in" value={settings?.cw?.hangMs ?? 400} min={0} max={2000} step={50} unit="ms" onChange={(v) => cwSet({ hangMs: v })} />
-          <Num
+          <Toggle
+            on={sidetoneOn}
             label="Sidetone"
-            value={sidetoneDb}
-            min={-60}
-            max={0}
-            step={1}
-            unit="dB"
-            onChange={(v) => {
-              setSidetoneDb(v);
-            }}
+            title="Hear the CW you send (from here, the text sender, the radio's key jack and a controller's paddle). Off: silent"
+            onChange={(v) => setSidetoneOn(v)}
           />
+          {sidetoneOn && (
+            <Num
+              label="Level"
+              value={sidetoneDb}
+              min={-60}
+              max={0}
+              step={1}
+              unit="dB"
+              onChange={(v) => {
+                setSidetoneDb(v);
+              }}
+            />
+          )}
         </div>
       )}
     </>

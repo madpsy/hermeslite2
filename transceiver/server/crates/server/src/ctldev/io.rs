@@ -130,6 +130,7 @@ fn pre_thread(kind: Kind) -> &'static str {
         Kind::Rc28 => "rc-28",
         Kind::Tm2 => "tm-2",
         Kind::Midi => "midi",
+        Kind::Jack => "jack",
     }
 }
 

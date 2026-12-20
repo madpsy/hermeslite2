@@ -60,7 +60,7 @@ pub use receivers::{
     spec_range,
 };
 pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
-pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
+pub use tx::{ExtSpec, Jack, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use views::{ViewInfo, ViewSpec};
 pub use wire::spectrum::Line;
 
