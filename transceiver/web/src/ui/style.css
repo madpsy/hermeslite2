@@ -3573,6 +3573,8 @@ img.ub-logo.src-hl2 { border-radius: 3px; }
 .addrx-panel > .kw-body { padding: 0 0 14px; }
 .addrx-panel > .kw-body > .addrx-head { margin-bottom: 0; }
 .addrx-panel > .kw-body > :not(.addrx-head) { margin-left: 16px; margin-right: 16px; }
+/* (a table's width: 100% is the panel's, which those margins would push past its edge: a scroll bar for nothing) */
+.addrx-panel > .kw-body > .ub-table { width: calc(100% - 32px); }
 @media (max-width: 640px) {
   .addrx-body { grid-template-columns: 1fr; overflow: auto; }
   .addrx-kinds { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line-1); }

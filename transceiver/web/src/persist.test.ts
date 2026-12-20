@@ -567,6 +567,7 @@ describe('every setting is remembered', () => {
     'Transmit.tsx:psOn': 'prefs:psOn',
     'Transmit.tsx:shift': 'module:repeater',
     'Transmit.tsx:sidetoneDb': 'prefs:sidetoneDb',
+    'Transmit.tsx:sidetoneOn': 'prefs:sidetoneOn',
     'Transmit.tsx:splitUp': 'prefs:splitUpKhz',
     'Transmit.tsx:vox': 'prefs:vox',
     'Transmit.tsx:xit': 'prefs:xit',
