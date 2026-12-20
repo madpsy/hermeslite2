@@ -21,12 +21,14 @@ export function DiversityToggle({ r }: { r: ReceiverState }) {
   const pairs = useStore((s) => s.divPairs);
   const full = useStore((s) => s.access) === 'full';
   const st = divctl.useDiv((s) => s.states[r.receiverId]);
-  // (shown by the receiver's controls on the radio's own receivers only)
-  if (!W.toggleShown(radios, bound, false)) return null;
+  // (its radio: the one held, or another HL2 a receiver is on beside it, paired with that radio's own partner)
+  const own = r.radioRx?.radioId || bound;
+  // (shown by the receiver's controls on receivers on radios only)
+  if (bound === null || !W.toggleShown(radios, own, false)) return null;
   const rx = r.receiverId;
   const d = D.settingsOf(r.params?.diversity);
   const status = D.toggleStatus(d, st);
-  const pair = W.pairOf(pairs, radios, bound);
+  const pair = W.pairOf(pairs, radios, own);
   const partner = pair ? radios.find((x) => x.radioId === pair.partner)?.name : undefined;
   const title = d.on
     ? `Diversity on${status ? `: ${status.title}` : ''}. Click to turn it off`

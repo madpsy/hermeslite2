@@ -27,7 +27,12 @@ import { PropagationDialog, PropagationPanel } from './Propagation';
 import { DxpedDialog, DxpedPanel } from './Dxpeditions';
 import { NetBanner, NetsDialog } from './Nets';
 import { RotatorHost } from './Rotator';
-import { PaneSource, UbersdrDialog } from './Ubersdr';
+import { UbersdrDialog } from './Ubersdr';
+import { AddRxDialog } from './AddRx';
+import { PaneSource } from './SourceLogo';
+import { KiwiHost } from './Kiwi';
+import * as kiwictl from './kiwictl';
+import * as hl2ctl from './hl2ctl';
 import * as uberctl from './uberctl';
 import { So2rDialog } from './So2r';
 import { NotifyDialog } from './Notifications';
@@ -133,7 +138,8 @@ interface PaneRt {
   timer: number | null;
   paused: boolean;
   views: ViewState | null;
-  /** The UberSDR receiver whose instance's spectrum the view draws (0: the radio's). */
+  /** What the view draws (panes.sourceOf): an UberSDR receiver's instance, a KiwiSDR (Offload) box or another HL2
+   * by its first receiver here, or 0: the radio's. */
   src: number;
   /** Its view requests so far (panes.viewRef): a view of an earlier one, when it speaks, is deleted. */
   gen: number;
@@ -156,6 +162,23 @@ interface Ctl {
 }
 
 const ctlRef: { current: Ctl | null } = { current: null };
+
+/** A new receiver on the radio, at the focused pane's centre (the audio started, as a click on the spectrum does). */
+function createRx(): void {
+  const c = ctlRef.current;
+  if (!c) return;
+  void c.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
+  const st = useStore.getState();
+  const g = c.panes.get(st.layout.focus)?.pan.geom ?? { center: 14.2e6, span: 0 };
+  c.sock.send({
+    case: 'receiverCreate',
+    value: {
+      clientRef: 2n,
+      params: { freqMhz: BigInt(Math.round(g.center / 10) * 10 * 1000), mode: defaultMode(g.center) },
+      audio: codecSub(st.codec),
+    },
+  } as never);
+}
 /** Panes that mounted before the app's socket existed: registered when it does. */
 const early = new Map<number, Panadapter>();
 
@@ -432,7 +455,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
               const g = ctlRef.current?.panes.get(spec.key)?.pan.geom ?? spec;
               const src = st.paneSources[spec.key] ?? 0;
               const list = Object.values(st.receivers)
-                .filter((r) => panes.rxSource(r.receiverId, !!r.ubersdr) === src)
+                .filter((r) => panes.sourceOf(r.receiverId, st.receivers) === src)
                 .map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
               const rx = panes.paneReceiver(list, st.selectedRx, g);
               if (rx === null) return notify('No receiver in this pane to pop out: tune one in it first');
@@ -766,8 +789,8 @@ export function App() {
       skimmer().setRadio(null);
       const st = useStore.getState();
       for (const rt of paneRts.values()) rt.src = 0;
-      // (receivers on UberSDR instances need no radio: they stay while the connection does)
-      const stays = (id: number) => st.connected && !!st.receivers[id]?.ubersdr;
+      // (receivers on UberSDR instances and KiwiSDR (Offload) boxes need no radio: they stay while the connection does)
+      const stays = (id: number) => st.connected && panes.offRadio(st.receivers[id]);
       const gone = Object.keys(st.receivers).map(Number).filter((id) => !stays(id));
       for (const id of gone) audio.remove(id);
       const receivers = Object.fromEntries(Object.entries(st.receivers).filter(([id]) => stays(Number(id))));
@@ -780,7 +803,7 @@ export function App() {
       for (const id of Object.keys(st.transcribe).map(Number)) if (!stays(id)) sttwin.gone(id);
       // (diversity is the radio's: every receiver's state and window goes with it)
       divctl.reset();
-      // (the server's views went with the radio: the UberSDR receiver's, again)
+      // (the server's views went with the radio: the UberSDR receiver's or the box's, again)
       syncSources();
     };
     // A receiver tuned from anywhere but the pane itself (the readout, keys, the wheel's steps, CAT, a memory): the
@@ -949,22 +972,27 @@ export function App() {
       if (s.spotCfg.sig !== p.spotCfg.sig || s.bandPlan !== p.bandPlan || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers) sendMarks();
       if (s.spotCfg.sig.smart && !p.spotCfg.sig.smart) spotsctl.smartOn();
     });
-    // What each pane draws (panes.rxSource): the radio's spectrum, or one UberSDR receiver's. Kept until a selection
-    // moves it (panes.placeSelection); its receiver gone, the radio's again (no radio: the selected UberSDR
-    // receiver's, or any's). A pane in a window of its own: its receiver's. The overview: the radio's, or with none,
-    // an UberSDR receiver's.
-    const isRemote = (id: number | null | undefined) => id != null && !!useStore.getState().receivers[id]?.ubersdr;
-    const srcOfRx = (id: number) => panes.rxSource(id, isRemote(id));
+    // What each pane draws (panes.sourceOf): the radio's spectrum, one UberSDR receiver's, a KiwiSDR (Offload) box's
+    // or another HL2's beside the radio (by its first receiver here). Kept until a selection moves it
+    // (panes.placeSelection); its receiver gone, the radio's again (no radio: the selected receiver's source, or
+    // any's). A pane in a window of its own: its receiver's. The overview: the radio's, or with none, an UberSDR
+    // receiver's or a box's.
+    const isRemote = (id: number | null | undefined) => id != null && panes.offRadio(useStore.getState().receivers[id]);
+    const hasOwn = (id: number | null | undefined) => id != null && panes.ownSource(useStore.getState().receivers[id]);
+    const srcOfRx = (id: number) => panes.sourceOf(id, useStore.getState().receivers);
     const srcOf = (key: number) => {
       const st = useStore.getState();
-      const anyRemote = () => (isRemote(st.selectedRx) ? st.selectedRx! : (Object.values(st.receivers).find((r) => r.ubersdr)?.receiverId ?? 0));
+      const anyRemote = () => (isRemote(st.selectedRx) ? srcOfRx(st.selectedRx!) : srcOfRx(Object.values(st.receivers).find((r) => panes.offRadio(r))?.receiverId ?? 0));
       if (key === OVERVIEW) return st.bound === null ? anyRemote() : 0;
       const pop = popouts.receiverOf(key);
       if (pop !== null && st.receivers[pop]) return srcOfRx(pop);
       // (the source a selection gave it: the layout's, kept)
       const c = st.layout.panes.find((p) => p.key === key)?.src ?? 0;
-      return isRemote(c) ? c : st.bound === null ? anyRemote() : 0;
+      return hasOwn(c) ? srcOfRx(c) : st.bound === null ? anyRemote() : 0;
     };
+    /** A view's source as its parameters say it: an UberSDR receiver's, a box's, or another HL2's (all three sent:
+     * one replaces the others). */
+    const viewSrc = (src: number) => panes.viewSource(src, useStore.getState().receivers);
     /** The selection last placed in a pane. */
     let placed: number | null = null;
     // A receiver selected: in the focused pane if it draws the receiver's source, else in one that does and shows
@@ -1024,13 +1052,13 @@ export function App() {
             thresholdCdb: 200,
             paused,
             marks: marksNow(),
-            ubersdrReceiverId: src,
+            ...viewSrc(src),
           },
         },
       } as never);
     };
     // A pane's source changed (another receiver selected, the focus moved, one removed): its view told, the pane
-    // started afresh (none yet and an UberSDR receiver to draw, made).
+    // started afresh (none yet and an UberSDR receiver or a box to draw, made).
     const syncSources = () => {
       placeSelected();
       for (const [key, rt] of paneRts) {
@@ -1043,7 +1071,7 @@ export function App() {
         rt.src = src;
         rt.pan.clear();
         syncMarks(rt.pan);
-        sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { ubersdrReceiverId: src } } } as never);
+        sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: viewSrc(src) } } as never);
       }
       publishSources();
     };
@@ -1078,11 +1106,15 @@ export function App() {
         .map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
       // In a receiver's own window, always its receiver (made the active one, and tuned, by the one click), wherever
       // its view is; elsewhere the active receiver if it's in the pane, else the nearest one there.
-      // A pane drawing an UberSDR receiver's spectrum: that receiver, as its own window's; no radio, the active one
-      // (none can be made).
-      const own = popouts.receiverOf(key) ?? (srcOf(key) || null);
+      // A pane drawing an UberSDR receiver's spectrum: that receiver, as its own window's. A box's or another HL2's:
+      // its receivers as the radio's are, and with none in view the active one if it's on it, else its first (a
+      // receiver there isn't made by a click). No radio, the active one (none can be made).
+      const src = srcOf(key);
+      const boxSrc = !!src && panes.groupOf(st.receivers[src]) !== null;
+      const own = popouts.receiverOf(key) ?? (boxSrc ? null : src || null);
       const mine = own !== null && st.receivers[own] ? own : null;
-      const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz) ?? (st.bound === null ? st.selectedRx : null);
+      const onBox = () => (st.selectedRx !== null && ownsRx(key, st.selectedRx) ? st.selectedRx : src);
+      const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz) ?? (boxSrc ? onBox() : st.bound === null ? st.selectedRx : null);
       const r = id !== null ? st.receivers[id] : undefined;
       // To the nearest step of the receiver's mode (a new one's: the mode it will have).
       const m = r?.params?.mode ?? defaultMode(hz);
@@ -1168,8 +1200,9 @@ export function App() {
             // (decoded cycles the server hasn't taken: again)
             reporting.connected();
             autoTake = true;
-            // (the receivers on UberSDR instances there were, back)
+            // (the receivers on UberSDR instances and KiwiSDR (Offload) boxes there were, back)
             uberctl.restore();
+            kiwictl.restore();
             break;
           case 'radioBound': {
             set({ bound: msg.value.radioId, pickerOpen: false, error: null, taken: null });
@@ -1191,8 +1224,8 @@ export function App() {
             // The station this browser had on this radio, as it was (the server drops a page's receivers when it
             // goes); none kept: one receiver on 20 m, in USB.
             const s2 = useStore.getState();
-            // (receivers on UberSDR instances aren't the radio's: its own come back beside them)
-            if (Object.values(s2.receivers).every((x) => x.ubersdr)) {
+            // (receivers on UberSDR instances and boxes aren't the radio's: its own come back beside them)
+            if (Object.values(s2.receivers).every((x) => panes.offRadio(x))) {
               const kept = r ? station.load(localStorage, macKey(r.mac)) : null;
               if (kept) {
                 restoring.clear();
@@ -1213,21 +1246,24 @@ export function App() {
                 });
                 // (a restore that never completes doesn't stop saving for good)
                 window.setTimeout(() => restoring.clear(), 5000);
-                break;
+              } else {
+                const b = s2.bandPlan.bands.find((x) => x.lo <= 14.1e6 && x.hi >= 14.1e6);
+                // (its phone register: a voice mode, so PTT and the test tones work from the start)
+                const reg = (b && [...bandstack.defaults(b)].reverse().find((x) => x.mode === Mode.USB || x.mode === Mode.LSB)) || { hz: 14.2e6, mode: Mode.USB, lowHz: 100, highHz: 2800 };
+                selectNew = true;
+                sock.send({
+                  case: 'receiverCreate',
+                  value: { clientRef: 1n, params: { freqMhz: BigInt(Math.round(reg.hz * 1000)), mode: reg.mode, lowHz: reg.lowHz, highHz: reg.highHz }, audio: codecSub(s2.codec) },
+                } as never);
+                // The focused pane on the band, when the overview shows the whole of it.
+                const fp = paneRts.get(s2.layout.focus)?.pan;
+                if (b && fp && fp.geom.span >= 30e6 && useDock.getState().docked && useDock.getState().layout.overview.on)
+                  fp.setGeometry({ center: (b.lo + b.hi) / 2, span: Math.max(b.hi - b.lo, 50e3) * 1.1 });
               }
-              const b = s2.bandPlan.bands.find((x) => x.lo <= 14.1e6 && x.hi >= 14.1e6);
-              // (its phone register: a voice mode, so PTT and the test tones work from the start)
-              const reg = (b && [...bandstack.defaults(b)].reverse().find((x) => x.mode === Mode.USB || x.mode === Mode.LSB)) || { hz: 14.2e6, mode: Mode.USB, lowHz: 100, highHz: 2800 };
-              selectNew = true;
-              sock.send({
-                case: 'receiverCreate',
-                value: { clientRef: 1n, params: { freqMhz: BigInt(Math.round(reg.hz * 1000)), mode: reg.mode, lowHz: reg.lowHz, highHz: reg.highHz }, audio: codecSub(s2.codec) },
-              } as never);
-              // The focused pane on the band, when the overview shows the whole of it.
-              const fp = paneRts.get(s2.layout.focus)?.pan;
-              if (b && fp && fp.geom.span >= 30e6 && useDock.getState().docked && useDock.getState().layout.overview.on)
-                fp.setGeometry({ center: (b.lo + b.hi) / 2, span: Math.max(b.hi - b.lo, 50e3) * 1.1 });
             }
+            // The receivers on other HL2s it had beside it, back: asked for after the radio's own, so the server
+            // numbers them after its own and they keep their letters (letters go by receiver id) as before.
+            hl2ctl.restore();
             break;
           }
           case 'receiverState': {
@@ -1307,9 +1343,12 @@ export function App() {
             sttwin.gone(msg.value.receiverId);
             divctl.gone(msg.value.receiverId);
             const ids = Object.keys(receivers).map(Number);
-            // (a pane drawing it: its source forgotten, so a receiver given its id later doesn't take the pane)
+            // (a pane drawing it: its source forgotten, so a receiver given its id later doesn't take the pane; one
+            // drawing its box or its other HL2 goes on with the next receiver there)
+            const was = panes.groupOf(st.receivers[msg.value.receiverId]);
+            const next = was !== null ? panes.firstOf(was, receivers) : 0;
             let layout = st.layout;
-            for (const p of st.layout.panes) if (p.src === msg.value.receiverId) layout = panes.setPaneSource(layout, p.key, 0);
+            for (const p of st.layout.panes) if (p.src === msg.value.receiverId) layout = panes.setPaneSource(layout, p.key, next);
             if (layout !== st.layout) panes.saveLayout(layout);
             set({
               layout,
@@ -1494,6 +1533,12 @@ export function App() {
           case 'ubersdrSaved':
             uberctl.reply(m.reqId, msg);
             break;
+          case 'kiwiBoxes':
+          case 'kiwiFound':
+          case 'kiwiProbed':
+          case 'kiwiSaved':
+            kiwictl.take(m.reqId, msg);
+            break;
           case 'skimState':
             skimmer().onState(msg.value);
             break;
@@ -1503,7 +1548,7 @@ export function App() {
             if (uberctl.reply(m.reqId, msg)) break;
             if (divctl.onError(m.reqId, msg.value.message)) break;
             set({ error: msg.value.message });
-            if (useStore.getState().bound !== null || Object.values(useStore.getState().receivers).some((x) => x.ubersdr)) notify(msg.value.message);
+            if (useStore.getState().bound !== null || Object.values(useStore.getState().receivers).some((x) => panes.offRadio(x))) notify(msg.value.message);
             break;
           case 'freedvStations': {
             fdvctl.take(msg.value);
@@ -1533,7 +1578,7 @@ export function App() {
         // The RBW from the source: the snapshot FFT, or a DDC's (both Blackman-Harris, ~2 bins); a zoomed-in view's
         // finer one (its level depends on the zoom) as the view's state says.
         const rbw =
-          h.source === Source.Ubersdr
+          h.source === Source.Ubersdr || h.source === Source.Kiwi
             ? rt.views?.rbwHz || 1000
             : h.source === Source.DdcNarrow
               ? rt.views?.rbwHz || (768e3 / 16384) * 2
@@ -1573,6 +1618,8 @@ export function App() {
     set({ send: (m) => sock.send(m) });
     const offUberActive = uberctl.watchActivity();
     const offUberKept = uberctl.watchKept();
+    const offKiwiKept = kiwictl.watchKept();
+    const offHl2Kept = hl2ctl.watchKept();
     wide.attach((m) => sock.send(m));
     skimmer().attach((m) => sock.send(m));
     onSkimNotice(notify);
@@ -1642,6 +1689,8 @@ export function App() {
       mq.removeEventListener('change', pauseHidden);
       offUberActive();
       offUberKept();
+      offKiwiKept();
+      offHl2Kept();
       unsub();
       offHostOut();
       offTapChange();
@@ -1953,6 +2002,8 @@ export function App() {
         <NetBanner />
         <RotatorHost />
         <UbersdrDialog />
+        <KiwiHost />
+        <AddRxDialog onRadio={createRx} />
         <So2rDialog />
         <NotifyDialog />
         <MqttDialog />
@@ -1985,23 +2036,7 @@ export function App() {
           ))}
         </nav>
         <div className="sheet-body">
-          <ReceiverStrip
-            onCreate={() => {
-              const c = ctlRef.current;
-              if (!c) return;
-              void c.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
-              const st = useStore.getState();
-              const g = c.panes.get(st.layout.focus)?.pan.geom ?? { center: 14.2e6, span: 0 };
-              c.sock.send({
-                case: 'receiverCreate',
-                value: {
-                  clientRef: 2n,
-                  params: { freqMhz: BigInt(Math.round(g.center / 10) * 10 * 1000), mode: defaultMode(g.center) },
-                  audio: codecSub(st.codec),
-                },
-              } as never);
-            }}
-          />
+          <ReceiverStrip />
           <TransmitPanel />
           {(phone || bottomOn) && <StatusBar />}
         </div>

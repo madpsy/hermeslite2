@@ -18,6 +18,7 @@ pub mod input_nr;
 pub mod nb;
 pub mod notch;
 pub mod pd;
+pub mod resample;
 pub mod snapshot;
 pub mod squelch;
 pub mod tx;

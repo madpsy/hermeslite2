@@ -4,6 +4,7 @@ use crate::windows::{self, Demand, User};
 use dsp::demod::{AgcSpeed, AgcTuning, AudioAgc, Demod, Mode};
 use dsp::eq::{EqBand, ParamEq};
 use dsp::fastconv::{Channel, Forward, Passband};
+use dsp::resample::Resampler;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -411,9 +412,11 @@ pub struct AudioFrame {
     /// CW decoded since the last frame, and the speed (wpm; NaN: the decoder is off).
     pub cw_text: String,
     pub cw_wpm: f32,
+    /// The first sample's time in `TICK_HZ` ticks: the HL2's ADC ticks; for audio from elsewhere, a count at that
+    /// rate, continuous while the audio is (`utc_ns` then places it).
     pub tick: u64,
     /// When it was received at the antenna (ns since 1970), for audio that doesn't come from this radio's ADC (an
-    /// UberSDR receiver's, stamped by the instance); None: from `tick`.
+    /// UberSDR receiver's, stamped by the instance; a feed's, from its source's `TimeBase`); None: from `tick`.
     pub utc_ns: Option<u64>,
     pub rate: u32,
     pub channels: u8,
@@ -541,6 +544,17 @@ pub(crate) struct Receiver {
     tap_gen: u64,
     /// Diversity's state (with a `DivSpec`).
     div: Option<Box<div::DivRx>>,
+    /// Diversity asked for on a window it can't run on (said once).
+    div_refused: bool,
+    /// From a window whose rate isn't a whole multiple of the output's: the channel's I/Q resampled to it, and
+    /// scratch.
+    resampler: Option<Resampler>,
+    rs_out: Vec<num_complex::Complex32>,
+    /// Where this block's audio starts, in window samples from the block's first channel sample (the resampler's
+    /// output isn't on the channel's samples).
+    t0: f64,
+    /// A feed's frames, made 20 ms each whatever its blocks are.
+    framer: Option<crate::feed::Framer>,
 }
 
 /// What a receiver spans (absolute Hz): its widest passband.
@@ -585,6 +599,11 @@ impl Receiver {
             adapt_bins: Vec::new(),
             tap_gen: 0,
             div: None,
+            div_refused: false,
+            resampler: None,
+            rs_out: Vec::new(),
+            t0: 0.0,
+            framer: None,
         };
         r.configure();
         r
@@ -686,7 +705,8 @@ pub struct Receivers {
     pub(crate) mute: bool,
 }
 
-/// I/Q's rates (TCI's four): the channel's I/Q at that rate, the window's 768 kHz decimated by 16, 8, 4 or 2.
+/// I/Q's rates (TCI's four): the channel's I/Q at that rate (from the HL2's 768 kHz windows, decimated by 16, 8, 4 or
+/// 2; from a window at another rate, resampled, and from one slower than the rate asked, only the window's own band).
 pub const IQ_RATES: [u32; 4] = [48_000, 96_000, 192_000, 384_000];
 
 /// The output rate: the one asked for, raised if the passband needs more (audio quality is never cut to fit). I/Q
@@ -700,15 +720,69 @@ pub fn effective_rate(spec: &ReceiverSpec) -> u32 {
     [12_000u32, 24_000, 48_000].into_iter().find(|&r| r >= spec.rate && r as f64 >= need).unwrap_or(48_000)
 }
 
-fn decimation(rate: u32) -> usize {
-    match rate {
-        12_000 => 64,
-        24_000 => 32,
-        96_000 => 8,
-        192_000 => 4,
-        384_000 => 2,
-        _ => 16,
+/// How a receiver's channel comes from a window: decimated by `d` (which divides the window's blocks), then, unless
+/// that is the output rate exactly, resampled to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub d: usize,
+    pub resample: bool,
+}
+
+/// The plan for output at `rate` from a window at `fs` (nominal; `fs_true` measured) in blocks of `l`, FFTs of `n`:
+/// the whole decimation that makes the rate exactly when there is one (the HL2's windows: every rate, 768 kHz over
+/// 64 to 2); else the most decimation that leaves at least the rate (the channel's FFT smallest, the resampler only
+/// taking off the rest), and a resampler; a rate above the window's, no decimation and the resampler up.
+pub fn plan(fs: f64, n: usize, l: usize, rate: u32, fs_true: f64) -> Plan {
+    let divides = |d: usize| n.is_multiple_of(d) && l.is_multiple_of(d);
+    let r = rate.max(1) as f64;
+    if fs_true == fs {
+        let d = (fs / r).round();
+        if d >= 1.0 && fs / d == r && divides(d as usize) {
+            return Plan { d: d as usize, resample: false };
+        }
     }
+    let most = ((fs / r).floor() as usize).max(1);
+    Plan { d: (1..=most).rev().find(|&d| divides(d)).unwrap_or(1), resample: true }
+}
+
+/// A window's blocks for receivers: (FFT size `n`, block `l`). The HL2's 768 kHz: 30720 and 15360, 20 ms blocks
+/// with 20 ms responses, 25 Hz bins. Any other rate: the same shape (`n` = 2`l`, so bins stay about 25 Hz and blocks
+/// about 20 ms): `l` within 16..25 ms, of 2s, 3s and 5s only (the FFTs' sizes fast, at every decimation), chosen so
+/// each output rate's decimation comes closest to leaving just that rate (least left to the resampler, smallest
+/// channel FFTs), then nearest 20 ms. A rate that makes 20 ms exactly in such a size (96 kHz: 1920) gets it, and
+/// with it whole decimations and no resampler.
+pub fn block_sizes(fs: f64) -> (usize, usize) {
+    if fs == windows::DDC_RATE {
+        return (windows::RX_N, windows::RX_L);
+    }
+    let smooth = |mut x: usize| {
+        for p in [2, 3, 5] {
+            while x.is_multiple_of(p) {
+                x /= p;
+            }
+        }
+        x == 1
+    };
+    let (lo, hi) = (((0.016 * fs) as usize).max(16), ((0.025 * fs).ceil() as usize).max(32));
+    let mut best = (f64::INFINITY, 0usize);
+    for l in (lo..=hi).filter(|&l| smooth(l)) {
+        let mut cost = 0.0;
+        for rate in [12_000u32, 24_000, 48_000, 96_000, 192_000, 384_000] {
+            let p = plan(fs, 2 * l, l, rate, fs);
+            if !p.resample {
+                continue;
+            }
+            // (what the channel leaves over the rate: the resampler's and the channel's extra work; and a little
+            // for needing the resampler at all)
+            cost += fs / p.d as f64 / rate as f64 - 1.0 + 0.01;
+        }
+        cost += 0.1 * (l as f64 / (0.02 * fs)).ln().abs();
+        if cost < best.0 {
+            best = (cost, l);
+        }
+    }
+    let l = if best.1 > 0 { best.1 } else { ((0.02 * fs) as usize).max(16) };
+    (2 * l, l)
 }
 
 impl Receivers {
@@ -794,7 +868,21 @@ impl Receivers {
     /// One block of one of the window's streams, for the receivers listening to it: each makes 20 ms of audio.
     /// `tick`: the ADC tick of the block's first output sample.
     pub(crate) fn block(&mut self, w: u8, stream: Stream, center: f64, f: &Forward, tick: u64) {
-        let ctx = Ctx { lna: self.lna_db, mute: self.mute, level_db: self.level_db };
+        self.block_from(w, stream, center, f, tick, None);
+    }
+
+    /// As `block`, from a window of a source other than the HL2's DDCs (`src`: its time, rate and clock; None: the
+    /// HL2's, `tick` its ADC's): its frames resampled as its rate needs and made 20 ms each, stamped from its clock.
+    pub(crate) fn block_from(
+        &mut self,
+        w: u8,
+        stream: Stream,
+        center: f64,
+        f: &Forward,
+        tick: u64,
+        src: Option<&crate::feed::SrcClock>,
+    ) {
+        let ctx = Ctx { lna: self.lna_db, mute: self.mute, level_db: self.level_db, src: src.copied() };
         let listens = |r: &Receiver| match stream {
             // (A blanker's receivers too, until its blocks are whole.)
             Stream::Raw(pending) => {
@@ -804,23 +892,50 @@ impl Receivers {
         };
         for r in self.map.values_mut().filter(|r| r.window == Some(w) && listens(r)) {
             if r.spec.diversity.is_some() {
-                div::block(r, f, center, tick, &ctx);
-                continue;
+                // (two HL2s on one ADC clock, their windows at its rate: nothing else lines up)
+                if src.is_none() && f.fs == div::WINDOW_RATE {
+                    div::block(r, f, center, tick, &ctx);
+                    continue;
+                }
+                if !r.div_refused {
+                    tracing::warn!(
+                        "diversity needs an HL2's {} kHz window: receiving without it",
+                        div::WINDOW_RATE / 1e3
+                    );
+                    r.div_refused = true;
+                }
             }
-            let off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
-            let d = decimation(r.spec.rate);
-            if let Some(frame) = process(r, f, center, off, tick, d, &ctx, false) {
-                send(r, frame);
+            let mut off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
+            let fs_true = src.map_or(f.fs, |s| s.fs);
+            // (a source whose true rate isn't its nominal one: the offset as its samples have it)
+            if fs_true != f.fs {
+                off *= f.fs / fs_true;
+            }
+            let p = plan(f.fs, f.n, f.l, r.spec.rate, fs_true);
+            let Some(frame) = process(r, f, center, off, tick, p, &ctx, false) else { continue };
+            match src {
+                None => send(r, frame),
+                Some(s) => {
+                    // (the block's audio: where it starts in the source's ticks, and its samples' spacing)
+                    let at = s.tick + r.t0 * s.per_sample;
+                    let per_out = s.per_sample * fs_true / frame.rate.max(1) as f64;
+                    let frames = r.framer.get_or_insert_with(Default::default).push(frame, at, per_out, s);
+                    for fr in frames {
+                        send(r, fr);
+                    }
+                }
             }
         }
     }
 }
 
-/// What every receiver's block shares: the LNA's gain, transmitting (the audio muted), and the level's reference.
+/// What every receiver's block shares: the LNA's gain, transmitting (the audio muted), the level's reference, and a
+/// source's clock (None: the HL2's).
 pub(crate) struct Ctx {
     pub lna: f32,
     pub mute: bool,
     pub level_db: f32,
+    pub src: Option<crate::feed::SrcClock>,
 }
 
 /// A frame made: to the NR thread, or out (a measuring tap's always straight out).
@@ -858,9 +973,10 @@ pub(crate) fn compensate(state: &mut f32, iq: &mut [num_complex::Complex32], tar
     }
 }
 
-/// One receiver's block from a stream (`f`, centred at `center`): its channel `off` from the centre at `f.fs`/`d`,
-/// then the whole chain to a frame (None: a diversity partner's tap, whose slice went to its link). `stage2`:
-/// diversity's second stage, whose stream is already referred to the antenna.
+/// One receiver's block from a stream (`f`, centred at `center`): its channel `off` from the centre at `f.fs`/`d`
+/// (resampled to the receiver's rate when the plan says), then the whole chain to a frame (None: a diversity
+/// partner's tap, whose slice went to its link). `stage2`: diversity's second stage, whose stream is already referred
+/// to the antenna.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn process(
     r: &mut Receiver,
@@ -868,12 +984,18 @@ pub(crate) fn process(
     center: f64,
     off: f64,
     tick: u64,
-    d: usize,
+    plan: Plan,
     ctx: &Ctx,
     stage2: bool,
 ) -> Option<AudioFrame> {
+    let d = plan.d;
     let (lna, mute) = (ctx.lna, ctx.mute);
-    let (lo, hi) = adapt(r, center, f, mute);
+    let (mut lo, mut hi) = adapt(r, center, f, mute);
+    if plan.resample {
+        // (inside what the resampler keeps flat; I/Q faster than the window: only the window's own band)
+        let edge = 0.46 * (f.fs / d as f64).min(r.spec.rate as f64);
+        (lo, hi) = (lo.clamp(-edge, edge), hi.clamp(-edge, edge));
+    }
     let pb = Passband { low: lo, high: hi };
     match r.channel.as_mut() {
         Some(c) if c.d == d => {
@@ -883,10 +1005,27 @@ pub(crate) fn process(
         _ => {
             r.channel = Some(Channel::new(f, d, off, pb));
             r.tap_gen += 1;
+            r.resampler = None;
         }
     }
     let ch = r.channel.as_mut().unwrap();
     ch.process(f, &mut r.iq);
+    // To the receiver's rate when the window's isn't a whole multiple of it, by the source's true rate (a change of
+    // it carries straight on).
+    r.t0 = 0.0;
+    let out_rate = if plan.resample {
+        let fs_true = ctx.src.map_or(f.fs, |s| s.fs);
+        let (fi, fo) = (fs_true / d as f64, r.spec.rate as f64);
+        let rs = r.resampler.get_or_insert_with(|| Resampler::new(fi, fo));
+        rs.set_rates(fi, fo);
+        let p = rs.process(&r.iq, &mut r.rs_out);
+        std::mem::swap(&mut r.iq, &mut r.rs_out);
+        r.t0 = p * d as f64;
+        fo
+    } else {
+        r.resampler = None;
+        ch.rate()
+    };
     // Referred to the antenna (not for a raw receiver: PureSignal's feedback sets its own level; not diversity's
     // second stage, whose input already is).
     if r.spec.raw {
@@ -894,8 +1033,10 @@ pub(crate) fn process(
     } else if !stage2 {
         compensate(&mut r.lna_comp, &mut r.iq, 10f32.powf((LNA_REF_DB - lna) / 20.0));
     }
-    // A diversity partner's tap: the slice, as it is, to the receiver it partners.
-    if let Some(link) = r.sink.iq_tap.lock().as_ref() {
+    // A diversity partner's tap: the slice, as it is, to the receiver it partners (an HL2's window's: its ticks).
+    if ctx.src.is_none()
+        && let Some(link) = r.sink.iq_tap.lock().as_ref()
+    {
         link.push_b(BBlock { tick, slice_hz: r.spec.freq_hz, generation: r.tap_gen, iq: r.iq.clone() });
         return None;
     }
@@ -908,7 +1049,7 @@ pub(crate) fn process(
             r.nspecs.push(dsp::notch::Spec { hz: b, width });
         }
     }
-    r.notches.set(&r.nspecs, ch.rate());
+    r.notches.set(&r.nspecs, out_rate);
     if !r.notches.is_empty() {
         r.notches.process(&mut r.iq);
     }
@@ -1074,9 +1215,9 @@ pub(crate) fn process(
     })
 }
 
-/// The bins either side of the carrier the adaptive filter measures (25 Hz each: ±9.6 kHz, its scan and the floor's
-/// window beyond it).
-const ADAPT_HALF: i64 = 384;
+/// How far either side of the carrier the adaptive filter measures (Hz: its scan and the floor's window beyond it):
+/// 384 of the HL2's 25 Hz bins.
+const ADAPT_SPAN_HZ: f64 = 9_600.0;
 
 /// The passband this block: the adaptive filter's (one frame of it on the window's spectrum; held while
 /// transmitting), else the operator's.
@@ -1090,15 +1231,16 @@ fn adapt(r: &mut Receiver, center: f64, f: &Forward, mute: bool) -> (f64, f64) {
     let a = r.adapt.get_or_insert_with(crate::adaptive::Adaptive::new);
     if !mute || a.applied().is_none() {
         let bin = f.bin_hz();
+        let half = (ADAPT_SPAN_HZ / bin).round() as i64;
         let k = ((r.spec.freq_hz - center) / bin).round() as i64;
         r.adapt_bins.clear();
         r.adapt_bins.extend(
-            (-ADAPT_HALF..ADAPT_HALF)
+            (-half..half)
                 .map(|j| 10.0 * f.spectrum[(k + j).rem_euclid(f.n as i64) as usize].norm_sqr().max(1e-30).log10()),
         );
         let floor = if r.n0.is_finite() && r.n0 > 0.0 { 10.0 * r.n0.log10() } else { -1000.0 };
         let usb = r.spec.mode == Mode::Usb;
-        let width = 2.0 * ADAPT_HALF as f64 * bin;
+        let width = 2.0 * half as f64 * bin;
         a.frame(r.adapt_ns, r.spec.freq_hz, usb, base, &spec, &r.adapt_bins, center + k as f64 * bin, width, floor);
     }
     let x = a.applied().unwrap();

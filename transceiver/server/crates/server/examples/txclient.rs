@@ -224,6 +224,8 @@ async fn main() {
                         params: Some(params),
                         audio: Some(audio),
                         ubersdr: None,
+                        kiwi: None,
+                        radio: None,
                     }),
                 ))
                 .await
@@ -277,6 +279,8 @@ async fn main() {
                 params: Some(params),
                 audio: Some(audio),
                 ubersdr: None,
+                kiwi: None,
+                radio: None,
             }),
         ))
         .await

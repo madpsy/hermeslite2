@@ -13,22 +13,11 @@ import L from 'leaflet';
 import { useLeaflet } from './leafmap';
 import { useStation } from '../engine/station';
 import { Mode, UbersdrRxState_Phase as Phase, type ReceiverParams, type ReceiverState, type UbersdrDescription, type UbersdrInstance, type UbersdrProbed } from '../wire/gen/control_pb';
-import { UbMark } from './UbLogo';
 import * as uberctl from './uberctl';
 
 const km = (p: { km: number; deg: number } | null) => (p ? `${p.km < 10 ? p.km.toFixed(1) : Math.round(p.km).toLocaleString()} km` : '—');
 const freq = (hz: number) => (hz < 1e6 ? `${Math.round(hz / 1e3)} kHz` : `${+(hz / 1e6).toFixed(hz % 1e6 === 0 ? 0 : 1)} MHz`);
 const range = (r: { minHz: number; maxHz: number }) => `${freq(r.minHz)}–${freq(r.maxHz)}`;
-
-/** "UberSDR…": the window, from the receiver strip. */
-export function UbersdrAdd() {
-  const set = useStore((s) => s.set);
-  return (
-    <button className="btn" title="Listen through an UberSDR receiver anywhere: its audio comes through this server, and you transmit on your radio as usual" onClick={() => set({ ubersdrOpen: true })}>
-      UberSDR…
-    </button>
-  );
-}
 
 export function UbersdrDialog() {
   const open = useStore((s) => s.ubersdrOpen);
@@ -39,33 +28,11 @@ type Tab = 'saved' | 'local' | 'public' | 'add';
 
 function Dialog() {
   const set = useStore((s) => s.set);
-  const full = useStore((s) => s.access) === 'full';
-  const saved = useStore((s) => s.ubersdrInstances);
-  const [tab, setTab] = useState<Tab>(() => {
-    const t = P.get('ubersdrTab');
-    return t === 'saved' && saved.length === 0 ? 'public' : t;
-  });
-  const [addr, setAddr] = useState('');
-  const go = (t: Tab) => {
-    setTab(t);
-    P.put('ubersdrTab', t);
-  };
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && set({ ubersdrOpen: false });
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, [set]);
-  // (an instance that needs its password: to the address tab with it, to type it)
-  const needPassword = (url: string) => {
-    setAddr(url);
-    go('add');
-  };
-  const tabs: [Tab, string][] = [
-    ['saved', `Saved${saved.length ? ` (${saved.length})` : ''}`],
-    ['local', 'On this network'],
-    ['public', 'Public list'],
-    ['add', 'By address'],
-  ];
   return (
     <div className="picker-wrap" onClick={(e) => e.target === e.currentTarget && set({ ubersdrOpen: false })}>
       <section className="picker ub" role="dialog" aria-label="UberSDR receivers">
@@ -79,22 +46,54 @@ function Dialog() {
           Listen through an UberSDR receiver anywhere. This server connects to it and its audio comes through here (noise reduction, EQ, decoders and the mixer work as on your radio’s), and you
           transmit on your radio as usual. No radio is needed to listen.
         </p>
-        {!full && <p className="warn-text ub-intro">Sign in to listen through UberSDR receivers.</p>}
-        <nav className="seg ub-tabs" role="tablist" aria-label="Where to find one">
-          {tabs.map(([t, n]) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => go(t)}>
-              {n}
-            </button>
-          ))}
-        </nav>
-        <div className="ub-body">
-          {tab === 'saved' && <Saved full={full} onPassword={needPassword} />}
-          {tab === 'local' && <Local full={full} onPassword={needPassword} />}
-          {tab === 'public' && <Public full={full} onPassword={needPassword} />}
-          {tab === 'add' && <ByAddress full={full} initial={addr} />}
-        </div>
+        <UbersdrBrowse />
       </section>
     </div>
+  );
+}
+
+/** Where to find an instance and listen (saved, on this network, the public list, by address): the window's, and the
+ * new receiver window's UberSDR choice. */
+export function UbersdrBrowse() {
+  const full = useStore((s) => s.access) === 'full';
+  const saved = useStore((s) => s.ubersdrInstances);
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = P.get('ubersdrTab');
+    return t === 'saved' && saved.length === 0 ? 'public' : t;
+  });
+  const [addr, setAddr] = useState('');
+  const go = (t: Tab) => {
+    setTab(t);
+    P.put('ubersdrTab', t);
+  };
+  // (an instance that needs its password: to the address tab with it, to type it)
+  const needPassword = (url: string) => {
+    setAddr(url);
+    go('add');
+  };
+  const tabs: [Tab, string][] = [
+    ['saved', `Saved${saved.length ? ` (${saved.length})` : ''}`],
+    ['local', 'On this network'],
+    ['public', 'Public list'],
+    ['add', 'By address'],
+  ];
+  return (
+    <>
+      {!full && <p className="warn-text ub-intro">Sign in to listen through UberSDR receivers.</p>}
+      <nav className="seg ub-tabs" role="tablist" aria-label="Where to find one">
+        {tabs.map(([t, n]) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => go(t)}>
+            {n}
+          </button>
+        ))}
+      </nav>
+      <div className="ub-body">
+        {tab === 'saved' && <Saved full={full} onPassword={needPassword} />}
+        {tab === 'local' && <Local full={full} onPassword={needPassword} />}
+        {tab === 'public' && <Public full={full} onPassword={needPassword} />}
+        {tab === 'add' && <ByAddress full={full} initial={addr} />}
+      </div>
+    </>
   );
 }
 
@@ -797,22 +796,6 @@ export function UbersdrBadge({ r, update }: { r: ReceiverState; update: (p: Part
           {d && <span className="dim">{[range({ minHz: d.minHz, maxHz: d.maxHz }), d.gps ? 'GPS' : '', st.bypassed ? 'password: no limits' : d.maxSessionTimeS ? `sessions ${U.sessionLimit(d.maxSessionTimeS)}` : ''].filter(Boolean).join(' · ')}</span>}
         </span>
       )}
-    </span>
-  );
-}
-
-
-/** A pane's tag for what it draws: an UberSDR instance's spectrum (its logo and callsign), or nothing (the radio's). */
-export function PaneSource({ paneKey }: { paneKey: number }) {
-  const src = useStore((s) => s.paneSources[paneKey] ?? 0);
-  const st = useStore((s) => (src ? s.receivers[src]?.ubersdr : undefined));
-  if (!src || !st) return null;
-  const d = st.description;
-  const where = [d?.location, d?.antenna].filter(Boolean).join(' · ');
-  return (
-    <span className="pane-ub" title={`This pane draws the spectrum of UberSDR ${st.label}${d?.callsign ? ` (${d.callsign})` : ''}${where ? `\n${where}` : ''}`}>
-      <UbMark />
-      {d?.callsign || st.label}
     </span>
   );
 }

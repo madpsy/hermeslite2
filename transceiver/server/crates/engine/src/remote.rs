@@ -623,8 +623,9 @@ fn out_rate(spec: &ReceiverSpec, in_rate: u32, channels: u8) -> u32 {
     }
 }
 
-/// The audio's processing here, after the instance's demodulator.
-struct Chain {
+/// The audio's processing here, after the instance's demodulator (an UberSDR instance's, or a KiwiSDR (Offload) box's
+/// web server's).
+pub(crate) struct Chain {
     sink: Arc<AudioSink>,
     /// The instance's rate, ours (the subscribed rate, when it's a multiple: Opus wants 48 kHz), and the resampler
     /// between them.
@@ -646,7 +647,7 @@ struct Chain {
 }
 
 impl Chain {
-    fn new(sink: Arc<AudioSink>) -> Chain {
+    pub(crate) fn new(sink: Arc<AudioSink>) -> Chain {
         Chain {
             sink,
             in_rate: 0,
@@ -667,7 +668,7 @@ impl Chain {
     }
 
     /// A new stream: what follows isn't continuous with what came before.
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.discontinuity = true;
         self.next_utc = None;
         self.gate.reset();
@@ -721,7 +722,14 @@ impl Chain {
         }
     }
 
-    fn packet(&mut self, p: &ubersdr::Packet, spec: &ReceiverSpec, keep: bool, keyed: bool, resume: Duration) {
+    pub(crate) fn packet(
+        &mut self,
+        p: &ubersdr::Packet,
+        spec: &ReceiverSpec,
+        keep: bool,
+        keyed: bool,
+        resume: Duration,
+    ) {
         if p.rate == 0 || p.channels == 0 || p.samples.is_empty() {
             return;
         }

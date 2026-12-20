@@ -21,11 +21,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const COUNT: usize = 10;
-pub const RATE: f64 = 768e3;
+/// The HL2's DDC rate at r2 = 1 (76.8 MHz / 100): the windows receivers and views are on. Receivers themselves run
+/// from a window at any rate (`receivers::plan`); this one is the HL2's.
+pub const DDC_RATE: f64 = hl2::proto::ADC_HZ / 100.0;
 pub const N: usize = 16_384;
 const HOP: usize = N / 2;
 /// The flat part of a DDC's band, each side of its centre.
-pub const FLAT: f64 = 0.4 * RATE;
+pub const FLAT: f64 = 0.4 * DDC_RATE;
 /// A view this wide or narrower takes a DDC; one that grows past `DDC_SPAN_OUT` goes back to the snapshots (both
 /// inside the flat 2 × FLAT = 614.4 kHz a DDC can cover).
 pub const DDC_SPAN_IN: f64 = 560e3;
@@ -70,7 +72,8 @@ pub(crate) struct Demand {
     pub want: bool,
 }
 
-/// Receivers: fast convolution, 20 ms blocks at 768 kS/s with 20 ms impulse responses (50 % overlap), 25 Hz bins.
+/// Receivers on the HL2's windows: fast convolution, 20 ms blocks at 768 kS/s with 20 ms impulse responses (50 %
+/// overlap), 25 Hz bins. (A window at another rate: `receivers::block_sizes`.)
 pub const RX_N: usize = 30_720;
 pub const RX_L: usize = 15_360;
 
@@ -105,32 +108,33 @@ struct Win {
 
 /// A noise blanker on the window's I/Q, and its own forward FFT: block for block in step with the window's (same
 /// samples, same block numbers), so a receiver moves between them without a break.
-struct NbChain {
-    spec: NbSpec,
-    nb: Blanker,
-    fwd: Forward,
+pub(crate) struct NbChain {
+    pub(crate) spec: NbSpec,
+    pub(crate) nb: Blanker,
+    pub(crate) fwd: Forward,
     /// Blanker output still to discard, to line up with the window's blocks.
-    skip: usize,
+    pub(crate) skip: usize,
     /// The first block made wholly of samples the blanker has seen: its receivers stay on the window's own blocks
     /// until then.
-    ready: u64,
-    out: Vec<Complex32>,
+    pub(crate) ready: u64,
+    pub(crate) out: Vec<Complex32>,
 }
 
 impl NbChain {
-    /// For the window's front end started at sample `fwd_start`, its next input sample being `next`.
-    fn new(spec: NbSpec, fwd_start: u64, next: u64) -> NbChain {
-        let nb = Blanker::new(spec.kind, spec.fill, RATE, spec.level);
-        let mut fwd = Forward::new(RATE, RX_N, RX_L);
+    /// For the window's front end (`fs`, blocks of `l` in FFTs of `n`) started at sample `fwd_start`, its next input
+    /// sample being `next`.
+    pub(crate) fn new(spec: NbSpec, fs: f64, n: usize, l: usize, fwd_start: u64, next: u64) -> NbChain {
+        let nb = Blanker::new(spec.kind, spec.fill, fs, spec.level);
+        let mut fwd = Forward::new(fs, n, l);
         // The blanker's first output is input sample next − delay: put it where that sample falls in the
         // window's blocks (zeros before it, in a block already begun), or drop what comes before the first.
         let pos = next as i64 - nb.delay() as i64 - fwd_start as i64;
         // Block b reads samples b·l − (n − l) .. (b + 1)·l of the window's.
-        let ready = (next - fwd_start + (RX_N - RX_L) as u64).div_ceil(RX_L as u64);
+        let ready = (next - fwd_start + (n - l) as u64).div_ceil(l as u64);
         let skip = if pos >= 0 {
-            let k = pos / RX_L as i64;
+            let k = pos / l as i64;
             fwd.block = k as u64;
-            let z = (pos - k * RX_L as i64) as usize;
+            let z = (pos - k * l as i64) as usize;
             fwd.push(&vec![Complex32::new(0.0, 0.0); z], |_| {});
             0
         } else {
@@ -144,6 +148,36 @@ impl NbChain {
         self.nb.set_level(spec.level);
         self.nb.set_fill(spec.fill);
         self.spec = spec;
+    }
+
+    /// The window's chains made to match the blankers its receivers want (`want`): one per setting in use; a changed
+    /// setting takes over an unused chain of its kind (no restart), a new one starts in step with the window.
+    pub(crate) fn sync(
+        chains: &mut Vec<NbChain>,
+        want: Vec<NbSpec>,
+        fs: f64,
+        n: usize,
+        l: usize,
+        fwd_start: u64,
+        next: u64,
+    ) {
+        let mut spare: Vec<NbChain> = Vec::new();
+        for c in std::mem::take(chains) {
+            if want.contains(&c.spec) { chains.push(c) } else { spare.push(c) }
+        }
+        for s in want {
+            if chains.iter().any(|c| c.spec == s) {
+                continue;
+            }
+            match spare.iter().position(|c| c.nb.kind() == s.kind) {
+                Some(k) => {
+                    let mut c = spare.swap_remove(k);
+                    c.retarget(s);
+                    chains.push(c);
+                }
+                None => chains.push(NbChain::new(s, fs, n, l, fwd_start, next)),
+            }
+        }
     }
 }
 
@@ -210,7 +244,7 @@ impl Windows {
             .map(|(i, w)| WindowInfo {
                 index: i as u8,
                 center_hz: w.center,
-                rate: RATE / w.r2 as f64,
+                rate: DDC_RATE / w.r2 as f64,
                 active: w.state == State::Active,
                 tuning: w.state == State::Tuning,
                 views: w.users.iter().filter_map(|u| if let User::View(v) = u { Some(*v) } else { None }).collect(),
@@ -493,7 +527,7 @@ impl Windows {
                     key: b.spec.key.clone(),
                     window: b.window,
                     shared: w.is_some_and(|w| !w.users.is_empty()),
-                    rate: w.map_or(0.0, |w| RATE / w.r2 as f64),
+                    rate: w.map_or(0.0, |w| DDC_RATE / w.r2 as f64),
                 }
             })
             .collect();
@@ -579,7 +613,7 @@ impl Windows {
             let w = &mut self.w[i];
             if w.fwd.is_none() || w.fwd_next != first {
                 // New, or samples went missing (the decoder zero-fills losses, so this is a new epoch): restart.
-                w.fwd = Some(Forward::new(RATE / w.r2 as f64, n, l));
+                w.fwd = Some(Forward::new(DDC_RATE / w.r2 as f64, n, l));
                 w.fwd_start = first;
                 w.nb.clear();
                 rxs.restart_window(i as u8);
@@ -588,25 +622,10 @@ impl Windows {
             }
             // The blankers: one per setting in use; a changed setting takes over an unused chain of its kind.
             let want = rxs.blankers(i as u8);
-            let mut spare: Vec<NbChain> = Vec::new();
-            for c in std::mem::take(&mut w.nb) {
-                if want.contains(&c.spec) { w.nb.push(c) } else { spare.push(c) }
-            }
-            for s in want {
-                if w.nb.iter().any(|c| c.spec == s) {
-                    continue;
-                }
-                match spare.iter().position(|c| c.nb.kind() == s.kind) {
-                    Some(k) => {
-                        let mut c = spare.swap_remove(k);
-                        c.retarget(s);
-                        w.nb.push(c);
-                    }
-                    None => w.nb.push(NbChain::new(s, w.fwd_start, first)),
-                }
-            }
+            NbChain::sync(&mut w.nb, want, DDC_RATE, RX_N, RX_L, w.fwd_start, first);
             w.fwd_next = first + data.len() as u64;
             let start = w.fwd_start;
+            // (R = 50·r2: 2R ADC ticks a sample, TICKS_PER_SAMPLE at r2 = 1)
             let r = 50 * epoch.cfg.r2 as u64;
             let tick0 = epoch.tick;
             let fwd = w.fwd.as_mut().unwrap();
@@ -743,7 +762,7 @@ mod tests {
         for kind in [Kind::Nb, Kind::Nb2] {
             let spec = NbSpec { kind, fill: Fill::Interpolate, level: 50.0 };
             let start = 1_000u64;
-            let mut raw = Forward::new(RATE, RX_N, RX_L);
+            let mut raw = Forward::new(DDC_RATE, RX_N, RX_L);
             let mut want = std::collections::HashMap::new();
             let mut chain: Option<NbChain> = None;
             let mut got = Vec::new();
@@ -758,7 +777,7 @@ mod tests {
                     want.insert(f.block, f.spectrum.clone());
                 });
                 if piece == 4 {
-                    chain = Some(NbChain::new(spec, start, start + at as u64));
+                    chain = Some(NbChain::new(spec, DDC_RATE, RX_N, RX_L, start, start + at as u64));
                 }
                 if let Some(c) = chain.as_mut() {
                     c.nb.process(d, &mut c.out, false);
@@ -1083,7 +1102,7 @@ mod tests {
         w.skim_tick(&mut s, QUIET_MS);
         assert_eq!(at(&s, 0), Some(rx));
         assert!(w.w[own as usize].state == State::Free, "its own let go");
-        assert!(sink.info.lock()[0].shared && sink.info.lock()[0].rate == RATE);
+        assert!(sink.info.lock()[0].shared && sink.info.lock()[0].rate == DDC_RATE);
         // A receiver is heard on it just the same; it goes: the band is heard on.
         ds.clear();
         go(&mut w, &mut ds, &mut s, BUSY);

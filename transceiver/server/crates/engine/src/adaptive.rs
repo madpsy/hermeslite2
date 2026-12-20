@@ -643,7 +643,6 @@ impl Adaptive {
             self.avg_env.clear();
         }
         let reg = measure(bins, center_hz, bandwidth_hz, freq_hz, usb, floor_db, &mut self.avg_env, &params);
-        eprintln!("DBG {:?} conf={} dwell={} tgt={:?} cand={:?}", reg, self.conf, self.dwell, self.tgt, self.cand);
         self.conf = if reg.valid { (self.conf + CONF_UP).min(CONF_MAX) } else { (self.conf - CONF_DOWN).max(0) };
         if !self.active && self.conf >= CONF_HIGH {
             self.active = true;

@@ -269,8 +269,8 @@ impl Views {
                     Src::Fallback => (0.0, BIN_HZ, SpectrumSource::SnapshotFallback, None, BIN_HZ * 2.0),
                     Src::Ddc(w) => {
                         let c = windows.center(w);
-                        let bh = windows::RATE / windows::N as f64;
-                        (c - windows::RATE / 2.0, bh, SpectrumSource::Ddc, Some(w), bh * 2.0)
+                        let bh = windows::DDC_RATE / windows::N as f64;
+                        (c - windows::DDC_RATE / 2.0, bh, SpectrumSource::Ddc, Some(w), bh * 2.0)
                     }
                 };
                 peak_bin(&v.bins, f0, bin_hz, lo, hi, &mut px);

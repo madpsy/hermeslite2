@@ -103,15 +103,24 @@ export function act(rx: number, action: DivActionKind): void {
 /** This page may pair radios (a radio setting: signed in, or on this computer). */
 export const canPair = (): boolean => useStore.getState().access === 'full';
 
-/** The radio this page holds and its partner, if paired. */
-export function pairNow(): { partner: number; wiring: string } | null {
+/** The radio a receiver is on: the one this page holds, or (a receiver on another HL2) that radio; with no receiver,
+ * the one this page holds. Diversity pairs it with its own partner. */
+export function radioOf(rx: number | null | undefined): number | null {
   const st = useStore.getState();
-  return W.pairOf(st.divPairs, st.radios, st.bound);
+  const r = rx != null ? st.receivers[rx] : undefined;
+  return r?.radioRx?.radioId || st.bound;
 }
 
-/** Diversity on: at once when the radio has a partner; else the wiring dialog first (on once it's confirmed). */
+/** The receiver's radio (the one this page holds, with none) and its partner, if paired. */
+export function pairNow(rx?: number | null): { partner: number; wiring: string } | null {
+  const st = useStore.getState();
+  return W.pairOf(st.divPairs, st.radios, radioOf(rx));
+}
+
+/** Diversity on: at once when the receiver's radio has a partner; else the wiring dialog first (on once it's
+ * confirmed). */
 export function turnOn(rx: number, from: 'main' | 'view' = 'main'): void {
-  if (pairNow()) return setDiv(rx, { on: true, partnerRadioId: 0 });
+  if (pairNow(rx)) return setDiv(rx, { on: true, partnerRadioId: 0 });
   if (!canPair()) {
     notify('Diversity needs a second radio paired with this one: sign in (or use this computer) to pair them');
     return;

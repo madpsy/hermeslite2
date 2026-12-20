@@ -17,10 +17,11 @@ import type { DecoderSpec } from './engine/decoders/spec';
 import type { LatencyNow } from './engine/latency';
 import type { SttSpec } from './engine/transcribe/spec';
 import type { Mix } from './engine/mixer';
+import type { Choices as KiwiChoices } from './engine/kiwi';
 import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
-import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome } from './wire/gen/control_pb';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
@@ -168,7 +169,18 @@ export interface Store {
   /** The saved UberSDR instances (everyone's on this server), and those found when the window looked. */
   ubersdrInstances: UbersdrInstance[];
   ubersdrFound: UbersdrFound | null;
-  /** The UberSDR receiver each pane draws (by pane key; absent or 0: the radio's spectrum). */
+  /** The KiwiSDR (Offload) window open without a dock (docked, it's a panel: engine/dock.ts). */
+  kiwiOpen: boolean;
+  /** The saved KiwiSDR (Offload) boxes (everyone's on this server), and those found on its network when looked for. */
+  kiwiBoxes: KiwiBox[];
+  kiwiFound: KiwiFound | null;
+  /** Who last demodulated a new receiver on each box: the box itself, or this server (the default). */
+  kiwiDemod: KiwiChoices;
+  /** The new receiver window open, and the kind of receiver it shows (the last chosen). */
+  addRxOpen: boolean;
+  addRxKind: P.AddRxKind;
+  /** What each pane draws (by pane key; absent or 0: the radio's spectrum): an UberSDR receiver's instance, or a
+   * KiwiSDR (Offload) box by its first receiver here (panes.sourceOf). */
   paneSources: Record<number, number>;
   /** The MQTT window open. */
   mqttOpen: boolean;
@@ -300,6 +312,12 @@ export const useStore = create<Store>((set) => ({
   ubersdrOpen: false,
   ubersdrInstances: [],
   ubersdrFound: null,
+  kiwiOpen: false,
+  kiwiBoxes: [],
+  kiwiFound: null,
+  kiwiDemod: P.get('kiwiDemod'),
+  addRxOpen: false,
+  addRxKind: P.get('addRxKind'),
   paneSources: {},
   mqttOpen: false,
   mqtt: null,
@@ -345,7 +363,7 @@ export function toggleMeterStyle(): void {
 }
 
 /** The store's fields that are settings: kept whenever they change, whoever changes them. */
-export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'smeter', 'barMeter', 'barTxMeter', 'clock', 'wheel', 'catOn', 'xvtr'] as const satisfies readonly (keyof Store & P.PrefName)[];
+export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'smeter', 'barMeter', 'barTxMeter', 'clock', 'wheel', 'catOn', 'xvtr', 'kiwiDemod', 'addRxKind'] as const satisfies readonly (keyof Store & P.PrefName)[];
 useStore.subscribe((s, prev) => {
   for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
   if (s.volume !== prev.volume) vol.changed(s.volume);

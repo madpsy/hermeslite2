@@ -17,6 +17,7 @@ import * as mem from '../engine/memories';
 import * as M from '../engine/cwmem';
 import * as LB from '../engine/logbook';
 import * as panes from '../engine/panes';
+import * as C from '../engine/rxcaps';
 import * as bandplan from '../engine/bandplan';
 import { fromWire as notchState } from '../engine/notches';
 import { GainMode, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, RxGainSetSchema, type ReceiverParams } from '../wire/gen/control_pb';
@@ -74,6 +75,8 @@ const st = () => useStore.getState();
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const ids = () => Object.keys(st().receivers).map(Number);
 const pOf = (c: Ctx): ReceiverParams | undefined => (c.rx !== null ? st().receivers[c.rx]?.params : undefined);
+/** What the receiver's demodulator has (a demodulator elsewhere's modes, widths, AGC speeds). */
+const capsOf = (c: Ctx): C.Caps => C.capsOf(c.rx !== null ? st().receivers[c.rx] : undefined);
 
 function update(rx: number | null, p: Partial<ReceiverParams>): void {
   if (rx === null || !st().receivers[rx]) return;
@@ -246,14 +249,14 @@ export const HANDLERS: Record<string, H> = {
     choice: (c) => MODE_NAME.get(pOf(c)?.mode ?? Mode.USB),
     choose: (v, c) => {
       const m = MODES.find(([, n]) => n === v)?.[0];
-      if (m !== undefined) update(c.rx, modeParams(m, width(pOf(c))));
+      if (m !== undefined && C.hasMode(capsOf(c), m)) update(c.rx, modeParams(m, width(pOf(c)), capsOf(c).maxWidthHz));
     },
   },
   'mode.next': action('mode.next'),
   'mode.prev': action('mode.prev'),
   'rx.width': {
     get: (c) => width(pOf(c)),
-    values: (c) => widths(pOf(c)?.mode ?? Mode.USB),
+    values: (c) => widths(pOf(c)?.mode ?? Mode.USB, capsOf(c).maxWidthHz),
     set: (v, c) => {
       const [lowHz, highHz] = passbandFor(pOf(c)?.mode ?? Mode.USB, v);
       update(c.rx, { lowHz, highHz });
@@ -293,7 +296,7 @@ export const HANDLERS: Record<string, H> = {
   },
   'rx.agc': {
     choice: (c) => Object.entries(AGC_V).find(([, a]) => a === pOf(c)?.agc?.speed)?.[0],
-    choose: (v, c) => AGC_V[v] !== undefined && update(c.rx, { agc: { speed: AGC_V[v], gainDb: pOf(c)?.agc?.gainDb } as never }),
+    choose: (v, c) => AGC_V[v] !== undefined && C.hasAgc(capsOf(c), AGC_V[v]) && update(c.rx, { agc: { speed: AGC_V[v], gainDb: pOf(c)?.agc?.gainDb } as never }),
   },
   'agc.next': action('agc.next'),
   'rx.rfgain': {

@@ -257,7 +257,8 @@ isn't edited by hand. A `config.toml` from before is imported into a new databas
 
 A receiver can be an UberSDR instance instead of the radio: no radio is needed to listen, and with one you transmit on
 it as usual while hearing yourself elsewhere. Add one from the UberSDR window (the radio picker's UberSDR… button, or
-the receiver strip's): instances on this network, the public list (as a table or on a map; sorted by distance from
+the receiver strip's Add receiver…): instances on this network, the public list (as a table or on a map; sorted by
+distance from
 your locator, free places or the list's SNR, its FT8 average over the HF bands; filtered to free ones, ones open
 without a password, GPS locked), or an address. A row's key takes a password for that instance before listening: tried there first (one it
 refuses isn't kept) and saved with it. Saved instances are the server's, shared by every session; a password is kept
@@ -273,6 +274,58 @@ The receiver's badge, beside its frequency, shows the connection and the instanc
 session or the day, and a prompt before the instance lets an idle listener go. A dropped link is retried by itself; a
 session that ended has a Resume button, which connects again with the same tuning, decoders and mix. Receivers on
 instances come back with the session.
+
+## KiwiSDR (Offload) receivers
+
+A receiver can also be a KiwiSDR running [kiwi-offload](https://github.com/madpsy/kiwi-offload), which replaces the
+KiwiSDR's own software. A KiwiSDR running its stock software can't be used: hl2trx says so when it's given one.
+kiwi-offload's kbridge (TCP 9073) sends raw I/Q, and each receiver takes a slice of the band from it (about 104 kHz,
+or wider for I/Q) and runs it through this server's own receiver chain. Every receiver control works as it does on
+the radio: modes and filters, noise blanker and reduction, notches, the squelch, the decoders, recording and the
+mixer. Each sample is dated by the box's clock, from GPS when it has a fix.
+
+Add one from the KiwiSDR (Offload) window (the radio picker's KiwiSDR (Offload)… button, or the receiver strip's
+Add receiver…).
+It lists boxes found on this server's networks (by a scan for kbridge, and by mDNS, which kiwi-offload's installer
+advertises) and saved ones. You can also enter an address. Saved boxes belong to the server and are shared by every
+session, each with its own calibration in dB. The box's attenuator is set on its own admin page.
+
+kbridge serves one host at a time. The server attaches to a box while it has receivers there, shared by every
+session, and lets go 30 s after the last one closes. It never takes a box from another host: the receiver says who
+has it ("in use by …") and tries again by itself. A slice the box refuses (its link full, or no DDC free) ends the
+receiver until it's retuned or resumed. The pane in focus draws the receiver's slice while it fits. A pane zoomed in
+elsewhere (1.96 MHz across or less) draws the box's own zoomable waterfall, which its web server (kweb, on 8073)
+serves as its web page gets it. hl2trx joins it as a listener with no audio, and leaves 15 s after no pane needs it.
+Like any listener, it starts the box's default band window and counts towards its listeners. Wider panes draw the
+whole band, from the box's raw ADC snapshots run through this server's FFT. The receiver's badge shows the slice,
+the link's use, GPS, an ADC overload and whether to hear it while transmitting (muted by default, as the radio's
+receivers are).
+
+Each receiver can instead be demodulated by the box ("Demodulated by: the KiwiSDR", in the window, or on the badge
+while it runs; remembered for each box). hl2trx then joins the box's web server as a listener, as its web page does,
+with one receiver set and tuned from this one's settings. It doesn't use kbridge, so it shares the box with that
+listener's other users (up to the box's limit) rather than taking it from them. The box's demodulator sets what's
+available: USB, LSB, CW, AM, SAM (either sideband), FM and I/Q, passbands up to ±12 kHz, Fast or Slow AGC or a fixed
+gain, and its noise blanker. Noise reduction, EQ, the squelch (on the box's SNR), the decoders, recording and the
+mixer still run here. Controls the box doesn't have are greyed out, and switching a receiver to the box first fits
+its settings (RADE becomes USB, Medium AGC becomes Slow, a wider filter is narrowed). Its panes draw the box's web
+waterfall, each over a listener of its own. A frequency no source on the box can cover just now silences the
+receiver, and says so, until it's retuned.
+
+## Receivers on another HL2
+
+A session's receiver can also run on another of the station's HL2s, beside the session's radio: Add receiver… in
+the receiver strip lists them under Another HL2. The server holds that radio receive only (nothing transmits on it) while receivers
+use it, and lets it go with the session's radio. The receiver runs through the same chain as the radio's own, so
+every control works, diversity included: a receiver on the second radio can take the session's radio, or another,
+as its partner. Its panes draw that radio's band and zoom as the session radio's do. When the two are paired for
+diversity with their clocks wired together, it is tuned by the session radio's frequency calibration.
+
+The radio can be the session radio's diversity partner and carry receivers at the same time: it is held once for
+both. While it's a partner its receive filters follow the session radio's, so a receiver on it tuned to another band
+hears through those filters (its badge says so). Its gain is held while the session's radio transmits, and its
+receivers are muted then unless set to be heard. Receivers on another HL2 are remembered with the session's radio
+and come back when it's taken again.
 
 ## Transcription
 

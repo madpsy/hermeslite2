@@ -8,6 +8,7 @@ import { DecodeButton } from './DecodeButton';
 import * as mixer from '../engine/mixer';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
+import * as C from '../engine/rxcaps';
 import { AGCS, FrequencyDisplay, MODES, SMeter, modeParams, passbandFor, widths } from './Receiver';
 import { Mode, ReceiverParamsSchema, RxAgc, type ReceiverParams } from '../wire/gen/control_pb';
 
@@ -66,7 +67,7 @@ export function PopoutBar({ rx, onDock }: { rx: number | null; onDock: () => voi
         onChange={(e) => update({ agc: { speed: Number(e.target.value) as RxAgc, gainDb: r.params?.agc?.gainDb } as never })}
       >
         {AGCS.map(([a, n]) => (
-          <option key={a} value={a}>
+          <option key={a} value={a} disabled={!C.hasAgc(C.capsOf(r), a)}>
             AGC {n}
           </option>
         ))}
@@ -108,26 +109,29 @@ export function RxTuning({ rx }: { rx: number }) {
   const update = (p: Partial<ReceiverParams>) => send({ case: 'receiverUpdate', value: { receiverId: rx, params: create(ReceiverParamsSchema, p) } } as never);
   const mode = (r.params?.mode ?? Mode.USB) as Mode;
   const width = (r.params?.highHz ?? 0) - (r.params?.lowHz ?? 0);
+  // (a demodulator elsewhere: its modes and widths)
+  const caps = C.capsOf(r);
+  const ws = widths(mode, caps.maxWidthHz);
   return (
     <>
       <FrequencyDisplay id={rx} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
-      <select aria-label="Mode" value={mode} onChange={(e) => update(modeParams(Number(e.target.value) as Mode, width))}>
+      <select aria-label="Mode" value={mode} onChange={(e) => update(modeParams(Number(e.target.value) as Mode, width, caps.maxWidthHz))}>
         {MODES.map(([m, n]) => (
-          <option key={m} value={m}>
+          <option key={m} value={m} disabled={!C.hasMode(caps, m)}>
             {n}
           </option>
         ))}
       </select>
       <select
         aria-label="Filter"
-        value={widths(mode).includes(width) ? width : ''}
+        value={ws.includes(width) ? width : ''}
         onChange={(e) => {
           const [lowHz, highHz] = passbandFor(mode, Number(e.target.value));
           update({ lowHz, highHz });
         }}
       >
-        {!widths(mode).includes(width) && <option value="">{(width / 1000).toFixed(2)} k</option>}
-        {widths(mode).map((w) => (
+        {!ws.includes(width) && <option value="">{(width / 1000).toFixed(2)} k</option>}
+        {ws.map((w) => (
           <option key={w} value={w}>
             {w >= 1000 ? `${w / 1000} k` : w}
           </option>

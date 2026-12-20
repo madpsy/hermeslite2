@@ -4,7 +4,7 @@
 //! a view up to 150 kHz wide, down to 24 kHz (2.9 Hz) for one up to 18.75 kHz. The DDC's own spectrum has 46.9 Hz
 //! bins whatever the zoom. Frames overlap by 3/4, so even the finest gives ~12 a second.
 
-use crate::windows::{RATE, RX_L, RX_N};
+use crate::windows::{DDC_RATE, RX_L, RX_N};
 use dsp::fastconv::{Channel, Forward, Passband};
 use dsp::snapshot::Averager;
 use rustfft::num_complex::Complex32;
@@ -35,7 +35,7 @@ const _: () = {
 /// spectrum is fine enough.
 pub fn decimation_for(span_hz: f64, now: Option<usize>) -> Option<usize> {
     // The finest level the span fits (entering one); the current one kept while the span still fits it (leaving).
-    let fits = |d: usize, share: f64| span_hz <= share * RATE / d as f64;
+    let fits = |d: usize, share: f64| span_hz <= share * DDC_RATE / d as f64;
     let finest = DECIMATIONS.iter().rev().copied().find(|&d| fits(d, IN));
     match now {
         Some(c) if fits(c, OUT) => Some(finest.map_or(c, |f| f.max(c))),
@@ -92,7 +92,7 @@ impl Narrow {
     }
 
     pub fn rate(&self) -> f64 {
-        RATE / self.d as f64
+        DDC_RATE / self.d as f64
     }
 
     pub fn bin_hz(&self) -> f64 {
@@ -155,7 +155,7 @@ impl Narrow {
 /// A front end of the DDC's own for its narrow views (the receivers' may not be running): the same blocks.
 #[cfg(test)]
 pub fn front_end() -> Forward {
-    Forward::new(RATE, RX_N, RX_L)
+    Forward::new(DDC_RATE, RX_N, RX_L)
 }
 
 #[cfg(test)]
@@ -184,8 +184,8 @@ mod tests {
         let tone = 12_345.6;
         let mut fwd = front_end();
         let mut n = Narrow::new(0, 32, 14.010e6, false);
-        let samples: Vec<Complex32> = (0..(RATE as usize))
-            .map(|i| Complex32::from_polar(0.5, (std::f64::consts::TAU * tone * i as f64 / RATE) as f32))
+        let samples: Vec<Complex32> = (0..(DDC_RATE as usize))
+            .map(|i| Complex32::from_polar(0.5, (std::f64::consts::TAU * tone * i as f64 / DDC_RATE) as f32))
             .collect();
         fwd.push(&samples, |f| n.block(f, 14.0e6, 0));
         assert!(n.avg.frames() > 0);

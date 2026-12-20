@@ -6,7 +6,7 @@
 //! takes one from a receiver or a view, gives its own up to them when there's none free (the last band in the list
 //! first), and uses theirs where they cover it.
 
-use crate::windows::{FLAT, RATE, RX_L, RX_N};
+use crate::windows::{DDC_RATE, FLAT, RX_L, RX_N};
 use dsp::fastconv::{Channel, Forward, Passband};
 use num_complex::Complex32;
 use parking_lot::Mutex;
@@ -59,7 +59,7 @@ pub struct SkimSpec {
 
 impl ChanSpec {
     fn decimation(&self) -> usize {
-        RATE as usize / self.rate as usize
+        DDC_RATE as usize / self.rate as usize
     }
 
     /// Whether its decoder has no use for what comes at `ms` (since the epoch) and for a moment after.
@@ -99,7 +99,10 @@ impl SkimSpec {
             }
             for c in &b.chans {
                 let d = if c.rate == 0 { 0 } else { c.decimation() };
-                if d == 0 || d * c.rate as usize != RATE as usize || !RX_N.is_multiple_of(d) || !RX_L.is_multiple_of(d)
+                if d == 0
+                    || d * c.rate as usize != DDC_RATE as usize
+                    || !RX_N.is_multiple_of(d)
+                    || !RX_L.is_multiple_of(d)
                 {
                     return Err(format!("band {}: {} samples a second isn't a rate there is", b.key, c.rate));
                 }
@@ -371,7 +374,7 @@ impl Skimmer {
     /// (what's heard is ourselves: nothing is passed on).
     pub(crate) fn block(&mut self, w: u8, center: f64, f: &Forward, tick: u64, gain: f32, mute: bool) {
         let Some(sink) = self.sink.clone() else { return };
-        let d0 = (RATE / f.fs).round() as usize;
+        let d0 = (DDC_RATE / f.fs).round() as usize;
         for c in self.bands.iter_mut().filter(|b| b.window == Some(w)).flat_map(|b| b.chans.iter_mut()) {
             if mute {
                 c.cut(&sink);
@@ -486,7 +489,7 @@ mod tests {
                 true,
             );
             s.set_window(0, Some(3));
-            let fs = RATE / r2 as f64;
+            let fs = DDC_RATE / r2 as f64;
             let (n, l) = (RX_N / r2, RX_L / r2);
             let mut f = Forward::new(fs, n, l);
             let x: Vec<Complex32> = (0..(fs * 2.0) as usize)
@@ -553,7 +556,7 @@ mod tests {
             true,
         );
         s.set_window(0, Some(0));
-        let mut f = Forward::new(RATE, RX_N, RX_L);
+        let mut f = Forward::new(DDC_RATE, RX_N, RX_L);
         let x = vec![Complex32::new(0.1, 0.0); RX_L * 20];
         f.push(&x, |f| s.block(0, 14.1e6, f, f.block * 1000, 1.0, (7..12).contains(&f.block)));
         let got: Vec<(u64, bool, usize)> =

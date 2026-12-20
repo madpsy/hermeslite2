@@ -4,6 +4,7 @@
 import * as H from '../engine/hostaudio';
 import * as V from '../engine/vfos';
 import { useStore } from '../store';
+import { offRadio } from '../engine/panes';
 
 /** Whether there's audio waiting to be started here: a receiver that plays on this browser, and none heard yet. */
 export function audioWaits(on: boolean, bound: boolean, ids: number[], hostOut: Record<string, string>): boolean {
@@ -12,8 +13,8 @@ export function audioWaits(on: boolean, bound: boolean, ids: number[], hostOut: 
 
 export function AudioStart({ onStart }: { onStart: () => void }) {
   const on = useStore((s) => s.audioOn);
-  // (a radio's, or an UberSDR instance's with no radio)
-  const bound = useStore((s) => s.bound !== null || Object.values(s.receivers).some((r) => r.ubersdr));
+  // (a radio's, or an UberSDR instance's or a KiwiSDR (Offload) box's with no radio)
+  const bound = useStore((s) => s.bound !== null || Object.values(s.receivers).some((r) => offRadio(r)));
   const receivers = useStore((s) => s.receivers);
   const out = H.useHost((s) => s.out);
   if (!audioWaits(on, bound, Object.keys(receivers).map(Number), out)) return null;

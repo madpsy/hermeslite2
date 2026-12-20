@@ -1,0 +1,21 @@
+[package]
+name = "kiwioffload"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Client for a KiwiSDR running kiwi-offload: kbridge's host port (probe, slices, the I/Q stream and its timing), address forms, identifying a box and finding one on the network; kweb's zoomable waterfall and a VFO's demodulated audio as its page gets them"
+
+[dependencies]
+crossbeam-channel = "0.5"
+if-addrs = "0.16"
+num-complex.workspace = true
+opus = "0.4"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+tungstenite = "0.28"
+ureq = "3"
+
+[dev-dependencies]
+rustfft.workspace = true

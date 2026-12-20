@@ -100,7 +100,7 @@ impl Stream {
         // (a frame stamped at its source, an UberSDR instance's: a tick before it is that much earlier)
         let stamped = |t: u64| -> Option<i64> {
             match f.utc_ns {
-                Some(u) => Some(u as i64 - (f.tick.saturating_sub(t) as i64 * 1_000_000_000 / 76_800_000)),
+                Some(u) => Some(u as i64 - (f.tick.saturating_sub(t) as i64 * 1_000_000_000 / engine::TICK_HZ as i64)),
                 None => utc(t),
             }
         };
@@ -115,7 +115,7 @@ impl Stream {
             self.last_channels = f.channels;
         }
         let per_ch = f.samples.len() / f.channels.max(1) as usize;
-        self.next_tick = Some(f.tick + per_ch as u64 * (76_800_000 / f.rate as u64));
+        self.next_tick = Some(f.tick + per_ch as u64 * (engine::TICK_HZ / f.rate as u64));
         self.seq = self.seq.wrapping_add(1);
         let mut out = Vec::with_capacity(af::HLEN_UTC + 2 * f.samples.len());
         match self.codec {
@@ -137,7 +137,7 @@ impl Stream {
                     }
                 };
                 // The tick of the first sample the decoded packet represents.
-                let tick = f.tick.saturating_sub(lookahead as u64 * 1600);
+                let tick = f.tick.saturating_sub(lookahead as u64 * (engine::TICK_HZ / 48_000));
                 af::header_utc(
                     &mut out,
                     self.receiver,

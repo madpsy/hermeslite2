@@ -1,0 +1,43 @@
+am12 adb7ecb90823b3bd frames 160 rate 12000 signal -50.2269 snr 44.9588 carrier 1000.00
+am12_nb1 dd52d0343f948469 frames 159 rate 12000 signal -50.2271 snr 44.8500 carrier 1000.00
+am24_anf c241e6da4d345c34 frames 160 rate 24000 signal -50.2270 snr 45.3908 carrier 1000.00
+am48 168a2f51422c3419 frames 160 rate 48000 signal -50.2270 snr 46.6713 carrier 1000.00
+cwl24 46af28b8ad7f6141 frames 160 rate 24000 signal -79.7936 snr 30.2984 carrier -4.51
+cwl48_binaural 25a1012034e32985 frames 160 rate 48000 signal -79.8572 snr 32.5317 carrier -4.51
+cwu12 95b23aee35946619 frames 160 rate 12000 signal -79.6677 snr 28.5594 carrier -4.51
+cwu24_narrow 97733604263ea2ad frames 160 rate 24000 signal -78.6269 snr 35.9566 carrier -4.51
+cwu48_apf 3db7875eed0f2d91 frames 160 rate 48000 signal -79.8572 snr 32.7604 carrier -4.51
+cwu48_squelch cc2b2ea4fc36bad5 frames 160 rate 48000 signal -79.8572 snr 32.7604 carrier -4.51
+div_a_cwu fdcec7f529064203 frames 120
+div_stereo_am bb56e05ab335ef37 frames 120
+div_sum_usb dd8216ea7200783c frames 120
+fm12 48f87892cd94ff78 frames 160 rate 24000 signal -54.3519 snr 35.7819 carrier NaN
+fm24_ctcss f190838fbd170f5b frames 160 rate 24000 signal -54.3519 snr 35.7819 carrier NaN
+fm48 1d09d4d2edfa33f6 frames 160 rate 48000 signal -54.3593 snr 40.4834 carrier NaN
+fm48_squelch 1d09d4d2edfa33f6 frames 160 rate 48000 signal -54.3593 snr 40.4834 carrier NaN
+iq192 473e56e16c16dd85 frames 160 rate 192000 signal -48.1348 snr 46.5840 carrier 5000.00
+iq384 d49b82a55838fb2a frames 160 rate 384000 signal -48.1052 snr 47.6672 carrier 5000.00
+iq48 ec111636e5a94d62 frames 160 rate 48000 signal -48.2240 snr 43.7455 carrier 5000.00
+iq48_default a32856c2f8c26792 frames 160 rate 48000 signal -48.2300 snr 44.1692 carrier 5000.00
+iq96 3f3cd811294cffae frames 160 rate 96000 signal -48.1882 snr 44.1002 carrier 5000.00
+lsb12 db6ca482d4ef4442 frames 160 rate 12000 signal -63.5585 snr 37.2822 carrier -800.00
+lsb48 7d118f37eb4f75ce frames 160 rate 48000 signal -63.5585 snr 40.7653 carrier -800.00
+sam24_upper d325d8c2df95e9e2 frames 160 rate 24000 signal -50.5032 snr 47.9824 carrier 1000.00
+sam48 2a4657fcadeee35e frames 160 rate 48000 signal -50.2270 snr 46.6713 carrier 1000.00
+sam48_lower 58faf728fd1cb5ce frames 160 rate 48000 signal -50.5302 snr 49.2361 carrier -1000.00
+usb12 b3969d77ad6b6b3b frames 160 rate 12000 signal -58.7184 snr 46.0009 carrier 1200.00
+usb12_fast 0ca30ee9d624315d frames 160 rate 12000 signal -58.7182 snr 46.1716 carrier 1500.00
+usb12_squelch_shut a59ea00aa6402563 frames 160 rate 12000 signal -58.7182 snr 46.1716 carrier 1500.00
+usb24 cf3d96277acd14a1 frames 160 rate 24000 signal -58.7182 snr 46.2931 carrier 1500.00
+usb24_notches2 0e0825e85273bb04 frames 160 rate 24000 signal -60.2542 snr 44.7570 carrier 1500.00
+usb48 2ba919303b99a939 frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_adaptive 026ee645478c0ad9 frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_agc_off 7406cac675c60f71 frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_anf 6e1a5810f6e54678 frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_binaural 80e657dc4048aadb frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_eq f69dd1abcdc4db8c frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_nb1 9c8ef60088d43ea5 frames 159 rate 48000 signal -58.7172 snr 47.3400 carrier 1500.00
+usb48_nb2 8ad934b397a0079c frames 158 rate 48000 signal -59.1874 snr 32.8615 carrier 1499.90
+usb48_notch ae7def0861d96b6b frames 160 rate 48000 signal -59.5930 snr 46.5240 carrier 1500.00
+usb48_raw 75b103dd3694342f frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00
+usb48_squelch 2ba919303b99a939 frames 160 rate 48000 signal -58.7182 snr 47.3988 carrier 1500.00

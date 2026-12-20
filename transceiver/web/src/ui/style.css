@@ -3504,3 +3504,72 @@ img.ub-logo { display: inline-block; vertical-align: -2px; border-radius: 2px; m
 /* Null and Peak while A + B is paused: they wait (a press is done when it starts) */
 .div-big-btn.div-waiting { border-style: dashed; color: var(--text-2); }
 .div-wait { color: var(--warn); }
+
+/* KiwiSDR (Offload): its mark (the light-blue wave on a dark tile, as UberSDR's logo is a tile), the window's
+   firmware note and sections, the new receiver's box choice, the receiver's badge extras */
+img.ub-logo.src-kiwi { background: #0b0d0f; box-shadow: inset 0 0 0 1px #24303a; padding: 1px; box-sizing: border-box; }
+/* another HL2: the app's radio mark (its own dark tile) */
+img.ub-logo.src-hl2 { border-radius: 3px; }
+.h2-pick-meta { display: flex; flex-direction: column; align-items: flex-end; margin-left: auto; }
+.h2-pick-meta .dim { margin-left: 0; }
+.h2-warn { white-space: normal; max-width: 340px; }
+.picker.kw { width: min(860px, calc(100% - 32px)); }
+.picker.kw h2 img { vertical-align: -2px; margin-right: 4px; }
+.kw-body { gap: 10px; }
+.kw-note { padding: 8px 10px; border: 1px solid var(--line-2); border-left: 3px solid #5ec4ff; background: var(--bg-2); font-size: 12px; line-height: 17px; }
+.kw-note p { margin: 0; }
+.kw-note p + p { margin-top: 4px; }
+.kw-note code, .kw-fw code { font-family: var(--mono); font-size: 11px; color: var(--text-1); }
+.kw-link { color: var(--accent); text-decoration: none; white-space: nowrap; }
+.kw-link:hover { text-decoration: underline; }
+.kw-page { margin-left: 8px; font-size: 11px; }
+.kw-intro { margin: 0; font-size: 12px; line-height: 17px; }
+.kw-sec { display: flex; flex-direction: column; gap: 6px; }
+.kw-sec h3 { margin: 4px 0 0; font: 600 12px/16px var(--sans); color: var(--text-2); }
+.kw-fw { margin: 0; font-size: 12px; line-height: 17px; white-space: normal; }
+.kw-empty p { margin: 0 0 4px; }
+.kw-addr-note { margin: 0; font: 11px/15px var(--mono); }
+.kw-num { width: 72px; }
+.kw-delete { padding: 8px; border: 1px solid var(--warn); }
+.kw-delete p { margin: 0 0 6px; }
+.kw-pop-head { font-weight: 600; }
+.kw-pop-list { display: flex; flex-direction: column; gap: 2px; align-self: stretch; }
+.kw-pick { display: flex; align-items: center; gap: 6px; padding: 3px 6px; background: none; border: 1px solid transparent; border-radius: 2px; color: var(--text-1); font: 12px/16px var(--sans); text-align: left; cursor: pointer; }
+.kw-pick:hover:not(:disabled) { background: var(--bg-3); border-color: var(--line-2); }
+.kw-pick:disabled { opacity: 0.55; cursor: default; }
+.kw-pick-name { font-weight: 600; }
+.kw-pick .dim { margin-left: auto; font-size: 11px; }
+.kw-ovl { flex: none; padding: 0 4px; border-radius: 2px; background: var(--warn); color: var(--bg-0); font: 600 10px/14px var(--mono); }
+.kw-time { flex: none; color: var(--warn); font-size: 11px; }
+.kw-opts-note { white-space: normal; max-width: 320px; }
+/* Who demodulates: this server or the box (the window's rows, a check's result, the badge) */
+.kw-demod { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: 12px; }
+.kw-demod .seg { flex-wrap: wrap; }
+.kw-demod .seg button { white-space: normal; text-align: left; }
+.kw-demod.short { font-size: 11px; }
+.kw-onbox { flex: none; padding: 0 4px; border: 1px solid #5ec4ff; border-radius: 2px; color: #5ec4ff; font: 500 10px/14px var(--sans); white-space: nowrap; }
+
+/* The new receiver window: the kinds (each with its line) beside the chosen kind's list */
+.addrx-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 0; flex: 1 1 auto; overflow: hidden; }
+.addrx-kinds { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; border-right: 1px solid var(--line-1); overflow: auto; }
+.addrx-kind { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 8px; background: none; border: 1px solid transparent; border-radius: 2px; color: var(--text-1); font: 12px/16px var(--sans); text-align: left; cursor: pointer; }
+.addrx-kind b { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.addrx-kind .dim { font-size: 11px; line-height: 15px; }
+.addrx-kind:hover { background: var(--bg-2); }
+.addrx-kind.on { background: var(--bg-3); border-color: var(--line-2); box-shadow: inset 3px 0 0 var(--accent); }
+.addrx-kind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.addrx-panel { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.addrx-panel > .ub-tabs { margin-top: 8px; }
+.addrx-head { display: flex; align-items: flex-start; gap: 8px; margin: 10px 16px 0; font-size: 12px; line-height: 17px; }
+.addrx-head > :first-child { flex: 1 1 auto; }
+.addrx-manage { flex: none; }
+.addrx-radio, .addrx-list { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 16px; }
+.addrx-radio p { margin: 0; }
+.addrx-panel > .kw-body { padding: 0 0 14px; }
+.addrx-panel > .kw-body > .addrx-head { margin-bottom: 0; }
+.addrx-panel > .kw-body > :not(.addrx-head) { margin-left: 16px; margin-right: 16px; }
+@media (max-width: 640px) {
+  .addrx-body { grid-template-columns: 1fr; overflow: auto; }
+  .addrx-kinds { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line-1); }
+  .addrx-kind .dim { display: none; }
+}

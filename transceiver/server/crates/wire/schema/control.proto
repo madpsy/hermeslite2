@@ -122,6 +122,14 @@ message ClientMessage {
     // wiring the operator confirmed.
     DiversityAction diversity_action = 159;
     DivPairSet div_pair_set = 160;
+    // KiwiSDR (Offload) boxes (/ws/rx): saved ones changed or removed (a signed-in page's), an address checked, the
+    // server's network searched.
+    KiwiSave kiwi_save = 161;
+    KiwiDelete kiwi_delete = 162;
+    KiwiProbe kiwi_probe = 163;
+    KiwiBrowse kiwi_browse = 164;
+    KiwiResume kiwi_resume = 165;
+    KiwiDemodSet kiwi_demod_set = 166;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -199,6 +207,12 @@ message ServerMessage {
     FreedvStations freedv_stations = 154;
     // A diversity receiver's state (about five a second while it runs).
     DiversityState diversity_state = 155;
+    // KiwiSDR (Offload): the saved boxes (on connect and whenever they change), an address checked, boxes found on
+    // the server's network, the reply to a save.
+    KiwiBoxes kiwi_boxes = 156;
+    KiwiProbed kiwi_probed = 157;
+    KiwiFound kiwi_found = 158;
+    KiwiSaved kiwi_saved = 159;
     PsState ps_state = 200;
   }
 }
@@ -375,6 +389,8 @@ enum SpectrumSource {
   TX_MONITOR = 4;
   LOOPBACK = 5;
   UBERSDR = 6;        // an UberSDR instance's spectrum (ViewParams.ubersdr_receiver_id)
+  KIWI = 7;           // a KiwiSDR (Offload) box's: its band snapshots, or a slice of its own when zoomed
+                      // (ViewParams.kiwi_receiver_id)
 }
 
 enum DbUnit {
@@ -399,6 +415,11 @@ message ViewParams {
   optional SignalMarks marks = 13;    // signal markers on this view (absent: unchanged on update, off on create)
   // Draw this UberSDR receiver's instance's spectrum instead of the radio's (no radio needed); 0: the radio's.
   optional uint32 ubersdr_receiver_id = 14;
+  // Draw this KiwiSDR (Offload) receiver's box instead of the radio (no radio needed); 0: the radio's.
+  optional uint32 kiwi_receiver_id = 15;
+  // Draw the radio this receiver on another HL2 is on (its full band and zoom, as the session's radio's); 0: the
+  // session's radio.
+  optional uint32 radio_receiver_id = 16;
 }
 
 // Signal markers: voice-width signals and lingering carriers (QRM) found in the view's lines and kept for a while.
@@ -1478,7 +1499,10 @@ message RxHeard { repeated uint32 receiver_ids = 1; }
 // `ubersdr` set: the receiver is an UberSDR instance's, not the radio's (no radio need be taken). Its params as any
 // receiver's; the instance demodulates (I/Q only in the IQ mode); the noise blanker, notches, ANF, binaural and the
 // adaptive filter don't apply.
-message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; UbersdrSource ubersdr = 4; }
+//
+// `kiwi` set: the receiver is on a KiwiSDR (Offload) box: a slice of its own from the box's kbridge, through this
+// server's receiver chain as a radio's receiver is (every control applies). No radio need be taken.
+message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; UbersdrSource ubersdr = 4; KiwiSource kiwi = 5; RadioSource radio = 6; }
 message ReceiverUpdate { uint32 receiver_id = 1; ReceiverParams params = 2; uint64 if_revision = 3; }
 message ReceiverDelete { uint32 receiver_id = 1; }
 message ReceiverRemoved { uint32 receiver_id = 1; }
@@ -1501,6 +1525,8 @@ message ReceiverState {
   string owner = 7;
   uint64 client_ref = 8;
   UbersdrRxState ubersdr = 9;  // an UberSDR receiver's connection (absent: the radio's)
+  KiwiRxState kiwi = 10;       // a KiwiSDR (Offload) receiver's (absent: not on a box)
+  RadioRxState radio_rx = 11;  // a receiver on another of the station's HL2s (absent: on the session's radio)
 }
 
 message AudioStreamState {
@@ -2478,4 +2504,163 @@ message FreedvStations {
   bool reporting = 2;      // as this station (else only looking)
   string error = 3;
   repeated FreedvStation stations = 4;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// KiwiSDR (Offload) boxes as receivers: a KiwiSDR running the kiwi-offload firmware (https://github.com/madpsy/kiwi-offload),
+// not its stock software. Its receivers take raw I/Q slices from the box's kbridge (TCP 9073: one host at a time, no
+// password) and run through this server's receiver chain.
+
+// Which box a receiver is on: a saved one, or one by its address (found on the network, not saved).
+message KiwiSource {
+  uint32 box_id = 1;                     // a saved box (KiwiBox.id); 0: by address
+  string address = 2;                    // host or host:port of its kbridge (unsaved)
+  string label = 3;                      // its name (unsaved), for the receiver's badge
+  KiwiDemod demod = 4;                   // who demodulates (the receiver's choice, kept with it)
+}
+
+// Who demodulates a KiwiSDR (Offload) receiver.
+enum KiwiDemod {
+  KIWI_DEMOD_SERVER = 0;                 // this server: raw I/Q from the box's kbridge, through the receiver chain here
+                                         // (one host at a time on the box; every control works)
+  KIWI_DEMOD_BOX = 1;                    // the box: a listener on its web server (kweb), its audio brought here and
+                                         // processed after its demodulator, as an UberSDR receiver's is (shares the box
+                                         // with its other listeners; what kweb doesn't do isn't offered)
+}
+
+// Change who demodulates a KiwiSDR (Offload) receiver: it reconnects the other way, tuned as it was.
+message KiwiDemodSet { uint32 receiver_id = 1; KiwiDemod demod = 2; }
+
+// What a box says of itself (kbridge's info).
+message KiwiInfo {
+  string kbridge = 1;                    // kbridge's version
+  string fpga_build = 2;
+  string board = 3;                      // "beaglebone", "flydog", …
+  uint32 model = 4;                      // KiwiSDR 1 or 2 (0: unknown)
+  uint32 ddcs = 5;
+  uint32 narrow_ddcs = 6;
+  uint32 host_ddcs = 7;                  // DDCs a host may have
+  uint32 host_ddcs_in_use = 8;
+  uint32 web_ddcs = 9;
+  uint32 max_slice = 10;
+  double adc_hz = 11;                    // the ADC clock as measured
+  uint32 adc_bits = 12;
+  bool ext_clock = 13;
+  bool host_attached = 14;               // a host has kbridge now
+  string host = 15;                      // its address
+  string host_label = 16;                // what it calls itself
+  string time_source = 17;               // "gps", "system clock", "none"
+  string gps_state = 18;                 // "acquiring", "tracking", "fix", …
+  uint32 gps_used = 19;
+  uint32 gps_fixes = 20;
+  double adc_ppm = 21;
+  bool attenuator = 22;                  // an RF attenuator fitted
+  float attenuator_db = 23;
+  float adc_overload_per_s = 24;
+  uint64 spi_max_bps = 25;
+  uint64 lanes_max_bps = 26;
+  uint64 total_max_bps = 27;
+  uint32 standing_slices = 28;           // the box's own host slices (left alone)
+  double utc = 29;                       // its clock (s since 1970)
+  bool host_is_us = 30;                  // the host attached is this server (set by the server, not the box)
+}
+
+// A saved box (shared by everyone on this server).
+message KiwiBox {
+  uint32 id = 1;                         // 0 in KiwiSave: a new one
+  string label = 2;                      // what it's called here (default: its address)
+  string host = 3;
+  uint32 port = 4;                       // kbridge's (9073)
+  uint32 web_port = 5;                   // kweb's (8073), for a link to its own page
+  string origin = 6;                     // "manual" or "local" (found on this server's network)
+  string origin_key = 7;                 // its mDNS name, when found that way
+  float cal_db = 8;                      // added to its levels (dBm), for this box's own calibration
+  float attenuator_db = 9;               // its attenuator while we have it (0: as it is)
+  bool attenuate_tx = 10;                // raise the attenuator to its most while this station transmits
+  KiwiInfo info = 11;                    // as last fetched
+  int64 info_ms = 12;
+}
+
+message KiwiBoxes { repeated KiwiBox boxes = 1; }
+
+// Save (add or change) a box: its address checked first (it must answer as kiwi-offload). A signed-in page's.
+message KiwiSave { KiwiBox box = 1; }
+message KiwiSaved { uint32 id = 1; string note = 2; }   // the reply (errors as Error)
+message KiwiDelete { uint32 id = 1; }
+
+// Check an address someone typed or pasted (host, host:port, or kweb's page URL such as http://host:8073/): what
+// answered there, or why not.
+message KiwiProbe { string address = 1; }
+message KiwiProbed {
+  string address = 1;                    // as asked
+  string host = 2;                       // what answered ("" on failure)
+  uint32 port = 3;
+  uint32 web_port = 4;
+  KiwiInfo info = 5;
+  string error = 6;                      // why not, in plain words
+  bool stock_kiwisdr = 7;                // a KiwiSDR running its stock software answered (not kiwi-offload)
+}
+
+// Search the server's own network (its IPv4 subnets probed on kbridge's port, and mDNS), a few seconds.
+message KiwiBrowse { bool refresh = 1; }
+message KiwiFound {
+  repeated KiwiLocal local = 1;
+  bool done = 2;                         // the search has finished
+  string note = 3;                       // what was searched ("192.168.9.0/24"), or why it couldn't be
+}
+message KiwiLocal { string host = 1; uint32 port = 2; string mdns = 3; KiwiInfo info = 4; uint32 web_port = 5; }
+// Try a receiver's box again (after it ended: another host had it, the network failed for good).
+message KiwiResume { uint32 receiver_id = 1; }
+
+// A KiwiSDR (Offload) receiver's connection now.
+// A receiver on another of the station's HL2s, beside the session's radio: that radio held receive only (never
+// transmitting) while receivers use it or it's the session radio's diversity partner, and let go with the session's
+// radio.
+message RadioSource { uint32 radio_id = 1; }
+message RadioRxState {
+  enum Phase {
+    STARTING = 0;
+    LIVE = 1;
+    ENDED = 2;                           // `message` says why (busy elsewhere, offline, the session's radio let go)
+  }
+  uint32 radio_id = 1;
+  string name = 2;
+  Phase phase = 3;
+  string message = 4;
+  bool diversity_partner = 5;            // also the session radio's diversity partner: its receive filters follow that
+                                         // radio's (a receiver here on another band hears through them)
+  bool on_clock = 6;                     // tuned with the session radio's frequency calibration (wired to its clock)
+  string beside = 7;                     // the session radio's name
+  bool nearby_tx_muted = 8;              // muted while the session's radio transmits (keep_during_tx off)
+}
+
+message KiwiRxState {
+  enum Phase {
+    CONNECTING = 0;
+    LIVE = 1;
+    RETRYING = 2;                        // the network failed: trying again (`message` says why, `retry_ms` when)
+    ENDED = 3;                           // stopped (`message`): refused by the box, or given up
+    BUSY = 4;                            // another host has the box's kbridge: `message` is "in use by <its label or
+                                         // address>" (as shown)
+  }
+  uint32 box_id = 1;
+  string label = 2;
+  Phase phase = 3;
+  string message = 4;
+  int64 retry_ms = 5;
+  double slice_center_hz = 6;            // its slice on the box
+  double slice_rate = 7;                 // S/s
+  uint32 slice_bits = 8;
+  uint64 link_bps = 9;                   // what the box's links carry for this server now, all its receivers
+  uint64 link_max_bps = 10;
+  string time_source = 11;               // the box's: "gps", "system clock", "none"
+  string gps_state = 12;
+  bool overload = 13;                    // its ADC overloaded in the last second
+  uint32 receivers = 14;                 // this server's receivers on the box
+  string address = 15;                   // the box's host:port (kbridge), as connected
+  uint32 web_port = 16;                  // its kweb port, for a link to its page
+  KiwiDemod demod = 17;                  // who demodulates it now
+  string box_source = 18;                // demodulated by the box: kweb's source the VFO is in (its band window, or
+                                         // a slice), as kweb names it
+  string box_codec = 19;                 // demodulated by the box: the audio's codec from it ("adpcm", "opus", …)
 }

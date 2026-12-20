@@ -16,6 +16,8 @@ export enum Source {
   Loopback = 5,
   /** An UberSDR instance's spectrum. */
   Ubersdr = 6,
+  /** A KiwiSDR (Offload) box's: its band snapshots, or a slice of its own when zoomed. */
+  Kiwi = 7,
 }
 
 export interface LineHeader {

@@ -115,6 +115,8 @@ export const PANELS: PanelDef[] = [
   { id: 'rotator', title: 'Rotator', home: { w: 1000, h: 660 }, startHidden: true },
   // (a receiver's diversity: two radios on one clock; narrow in a side, more of it with room)
   { id: 'diversity', title: 'Diversity', home: { w: 1040, h: 780 }, startHidden: true },
+  // (receivers on KiwiSDR (Offload) boxes: found, saved, checked by address)
+  { id: 'kiwi', title: 'KiwiSDR (Offload)', home: { w: 820, h: 720 }, startHidden: true },
 ];
 
 export const SIDE_MIN = 240;

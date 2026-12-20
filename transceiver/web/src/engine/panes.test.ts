@@ -186,6 +186,70 @@ describe('pane sources', () => {
     expect(panes.rxSource(7, true)).toBe(7);
     expect(panes.rxSource(7, false)).toBe(0);
   });
+  it('receivers on one KiwiSDR (Offload) box are one source (the first of them), each box its own', () => {
+    const shack = { boxId: 3, label: 'Shack' };
+    const rxs = {
+      1: {},
+      4: { kiwi: shack },
+      6: { kiwi: { ...shack } },
+      7: { kiwi: { boxId: 0, label: '192.168.9.41:9073' } },
+      8: { kiwi: { boxId: 0, label: '192.168.9.41:9073' } },
+      9: { kiwi: { boxId: 5, label: 'Shack' } },
+      10: { ubersdr: {} },
+    };
+    expect([1, 4, 6, 7, 8, 9, 10, 99].map((id) => panes.sourceOf(id, rxs))).toEqual([0, 4, 4, 7, 7, 9, 10, 0]);
+    // (an unsaved box by the address it's connected at, whatever its label)
+    expect(panes.sourceOf(12, { 11: { kiwi: { boxId: 0, label: 'garden', address: '192.168.9.41:9073' } }, 12: { kiwi: { boxId: 0, label: 'other name', address: '192.168.9.41:9073' } } })).toBe(11);
+    // (the box's first gone: its next is the source)
+    const { 4: _, ...rest } = rxs;
+    expect(panes.sourceOf(6, rest)).toBe(6);
+  });
+  it('where a receiver listens: kind, and whether it needs the radio', () => {
+    expect([undefined, {}, { ubersdr: {} }, { kiwi: { boxId: 1, label: 'x' } }].map((r) => [panes.kindOf(r), panes.offRadio(r)])).toEqual([
+      ['radio', false],
+      ['radio', false],
+      ['ubersdr', true],
+      ['kiwi', true],
+    ]);
+  });
+  it('receivers on one other HL2 are one source (the first of them), each radio its own, apart from boxes', () => {
+    const rxs = {
+      1: {},
+      3: { radioRx: { radioId: 2, name: 'Garden' } },
+      5: { radioRx: { radioId: 2, name: 'Garden' } },
+      6: { radioRx: { radioId: 4, name: 'Loft' } },
+      7: { kiwi: { boxId: 2, label: 'Shack' } },
+      8: { ubersdr: {} },
+    };
+    expect([1, 3, 5, 6, 7, 8].map((id) => panes.sourceOf(id, rxs))).toEqual([0, 3, 3, 6, 7, 8]);
+    expect([panes.groupOf(rxs[3]), panes.groupOf(rxs[7]), panes.groupOf(rxs[1]), panes.groupOf(rxs[8])]).toEqual(['r2', '#2', null, null]);
+    // (the first gone: the next on that radio)
+    expect(panes.firstOf('r2', { 1: {}, 5: rxs[5], 6: rxs[6] })).toBe(5);
+    expect(panes.firstOf('r9', rxs)).toBe(0);
+  });
+  it('one on another HL2: its own kind and spectrum, but it needs the radio, and every control works', () => {
+    const r = { radioRx: { radioId: 2, name: 'Garden' } };
+    expect([panes.kindOf(r), panes.offRadio(r), panes.ownSource(r), panes.demodulatedElsewhere(r)]).toEqual(['hl2', false, true, false]);
+    expect([undefined, {}, { ubersdr: {} }, { kiwi: { boxId: 1, label: 'x' } }].map((x) => panes.ownSource(x))).toEqual([false, false, true, true]);
+  });
+  it('a view’s source: radioReceiverId exactly when its receiver is on another HL2, the others 0', () => {
+    const rxs = { 1: {}, 3: { radioRx: { radioId: 2, name: 'Garden' } }, 7: { kiwi: { boxId: 2, label: 'Shack' } }, 8: { ubersdr: {} } };
+    expect(panes.viewSource(0, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 0 });
+    expect(panes.viewSource(3, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 3 });
+    expect(panes.viewSource(7, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 7, radioReceiverId: 0 });
+    expect(panes.viewSource(8, rxs)).toEqual({ ubersdrReceiverId: 8, kiwiReceiverId: 0, radioReceiverId: 0 });
+    // (gone: the radio's)
+    expect(panes.viewSource(9, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 0 });
+  });
+  it('an UberSDR receiver comes demodulated, and a box’s demodulating it itself: one sending raw I/Q has every control', () => {
+    expect(panes.demodulatedElsewhere({ ubersdr: {} })).toBe(true);
+    expect(panes.demodulatedElsewhere({ kiwi: { boxId: 1, label: 'x' } })).toBe(false);
+    expect(panes.demodulatedElsewhere({ kiwi: { boxId: 1, label: 'x', demod: 0 } })).toBe(false);
+    expect(panes.demodulatedElsewhere({ kiwi: { boxId: 1, label: 'x', demod: 1 } })).toBe(true);
+    expect([panes.boxDemod({ kiwi: { boxId: 1, label: 'x', demod: 1 } }), panes.boxDemod({ ubersdr: {} })]).toEqual([true, false]);
+    expect(panes.demodulatedElsewhere({})).toBe(false);
+    expect(panes.demodulatedElsewhere(undefined)).toBe(false);
+  });
   it('a selection stays in the focused pane when it draws that source', () => {
     expect(panes.placeSelection([[1, 0, true], [2, 9, true]], 1, 0)).toEqual({ focus: 1, take: false });
     expect(panes.placeSelection([[1, 0, true], [2, 9, true]], 2, 9)).toEqual({ focus: 2, take: false });

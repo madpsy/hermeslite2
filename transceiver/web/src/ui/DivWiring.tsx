@@ -109,12 +109,13 @@ function wiringNote(w: W.Wiring): string {
 export function WiringDialog() {
   const req = divctl.useDiv((s) => s.wiring);
   if (!req) return null;
-  return <Wiring enable={req.enable} />;
+  return <Wiring enable={req.enable} rx={req.rx} />;
 }
 
-function Wiring({ enable }: { enable: boolean }) {
+function Wiring({ enable, rx }: { enable: boolean; rx: number | null }) {
   const radios = useStore((s) => s.radios);
-  const bound = useStore((s) => s.bound);
+  // (the receiver's radio: the one held, or another HL2 it's on beside it)
+  const bound = useStore((s) => (rx !== null ? s.receivers[rx]?.radioRx?.radioId : undefined) || s.bound);
   const pairs = useStore((s) => s.divPairs);
   const full = useStore((s) => s.access) === 'full';
   const a = radios.find((r) => r.radioId === bound);

@@ -20,11 +20,15 @@ import * as vol from '../engine/volume';
 import { RxAudioPanel } from './RxAudio';
 import { RxFilterPanel } from './RxFilter';
 import { SkimmerPanel } from './Skimmer';
-import { UbersdrAdd, UbersdrBadge } from './Ubersdr';
+import { UbersdrBadge } from './Ubersdr';
+import { KiwiBadge } from './Kiwi';
+import { Hl2Badge } from './Hl2Rx';
+import { AddRxButton } from './AddRx';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import * as vfo from '../engine/vfo';
 import * as panes from '../engine/panes';
+import * as C from '../engine/rxcaps';
 import { OffsetControl } from './Offset';
 import * as V from '../engine/vfos';
 import * as vfoctl from './vfoctl';
@@ -35,7 +39,7 @@ import * as xvtrctl from './xvtrctl';
 import { InPanel, useDock, usePanel } from './Dock';
 import * as XV from '../engine/xvtr';
 import { CTCSS_TONES } from '../engine/repeater';
-import { UbLogo } from './UbLogo';
+import { SourceLogo } from './SourceLogo';
 import { RadePanel, RadeReadout } from './Rade';
 import { useRade } from '../engine/rade/runs';
 import { AudioSubscribeSchema, Codec, Mode, NbFill, NbKind, ReceiverParamsSchema, RxAgc, SamSideband, type ReceiverParams, type ReceiverState, ReceiverStatus, type TxStatus } from '../wire/gen/control_pb';
@@ -59,8 +63,13 @@ export const AGCS: [RxAgc, string][] = [
   [RxAgc.SLOW, 'Slow'],
 ];
 
-/** Filter widths per mode (Hz): SSB up to 6 kHz, AM as wide as broadcast stations use and more. */
-export function widths(mode: Mode): number[] {
+/** Filter widths per mode (Hz): SSB up to 6 kHz, AM as wide as broadcast stations use and more; none wider than
+ * `maxHz` (a demodulator elsewhere's widest: rxcaps.ts). */
+export function widths(mode: Mode, maxHz = Infinity): number[] {
+  return modeWidths(mode).filter((w) => w <= maxHz);
+}
+
+function modeWidths(mode: Mode): number[] {
   switch (mode) {
     case Mode.USB:
     case Mode.LSB:
@@ -112,15 +121,17 @@ export const DEFAULT_WIDTH: Partial<Record<Mode, number>> = {
   [Mode.RADE]: 2900,
 };
 
-/** A change of mode: the filter kept if the new mode has its width, else the mode's usual one. */
-export function modeParams(m: Mode, width: number): { mode: Mode; lowHz: number; highHz: number } {
-  const [lowHz, highHz] = passbandFor(m, widths(m).includes(width) ? width : (DEFAULT_WIDTH[m] ?? 2700));
+/** A change of mode: the filter kept if the new mode has its width, else the mode's usual one (at most `maxHz`). */
+export function modeParams(m: Mode, width: number, maxHz = Infinity): { mode: Mode; lowHz: number; highHz: number } {
+  const ws = widths(m, maxHz);
+  const d = DEFAULT_WIDTH[m] ?? 2700;
+  const [lowHz, highHz] = passbandFor(m, ws.includes(width) ? width : d <= maxHz ? d : (ws[ws.length - 1] ?? d));
   return { mode: m, lowHz, highHz };
 }
 
 /** The next filter width up or down the mode's list (from the nearest, for a width that isn't on it). */
-export function filterStep(mode: Mode, width: number, dir: number): [number, number] | null {
-  const ws = widths(mode);
+export function filterStep(mode: Mode, width: number, dir: number, maxHz = Infinity): [number, number] | null {
+  const ws = widths(mode, maxHz);
   if (!ws.length) return null;
   let i = ws.indexOf(width);
   if (i < 0) {
@@ -548,8 +559,9 @@ function AdaptiveFilter({ r, update }: { r: ReceiverState; update: (p: Partial<R
 
 function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update: (p: Partial<ReceiverParams>) => void }) {
   const p = r.params;
-  // (an UberSDR instance's receiver: its audio comes demodulated, so no binaural copy, no fitted passband)
-  const remote = !!r.ubersdr;
+  // (an UberSDR instance's receiver, or a box's demodulating it itself: its audio comes demodulated, so no binaural
+  // copy, no fitted passband)
+  const remote = panes.demodulatedElsewhere(r);
   const cw = mode === Mode.CWU || mode === Mode.CWL;
   const ssb = mode === Mode.USB || mode === Mode.LSB;
   const apf = p?.apf;
@@ -675,24 +687,28 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
   return null;
 }
 
-function Blanker({ r, update }: { r: ReceiverState; update: (p: Partial<ReceiverParams>) => void }) {
+/** `nb2`: NB2 there too (not on a box demodulating itself: its one blanker is NB, with its strength). */
+function Blanker({ r, update, nb2 = true }: { r: ReceiverState; update: (p: Partial<ReceiverParams>) => void; nb2?: boolean }) {
   const nb = r.params?.nb;
   const kind = nb?.kind ?? NbKind.NB_OFF;
   const level = nb?.level ?? 50;
   const set = (x: { kind?: NbKind; level?: number }) => update({ nb: { kind: x.kind ?? kind, level: x.level ?? level, fill: nb?.fill ?? NbFill.ZERO } as never });
-  const next = kind === NbKind.NB_OFF ? NbKind.NB_GATE : kind === NbKind.NB_GATE ? NbKind.NB_FILL : NbKind.NB_OFF;
+  const next = kind === NbKind.NB_OFF ? NbKind.NB_GATE : kind === NbKind.NB_GATE && nb2 ? NbKind.NB_FILL : NbKind.NB_OFF;
+  const title = !nb2
+    ? kind === NbKind.NB_OFF
+      ? 'Impulse noise blanker: the KiwiSDR’s own (click for NB)'
+      : 'Noise blanker NB: the KiwiSDR’s own, at this strength (click for off)'
+    : kind === NbKind.NB_GATE
+      ? 'Noise blanker NB: impulses gated out (click for NB2)'
+      : kind === NbKind.NB_FILL
+        ? 'Noise blanker NB2: impulses filled from either side, gentler on wanted signals (click for off)'
+        : 'Impulse noise blanker: ignition, power-line and switching clicks (click for NB, again for NB2)';
   return (
     <span className="nr">
       <button
         className={`btn ${kind !== NbKind.NB_OFF ? 'on' : ''}`}
         aria-pressed={kind !== NbKind.NB_OFF}
-        title={
-          kind === NbKind.NB_GATE
-            ? 'Noise blanker NB: impulses gated out (click for NB2)'
-            : kind === NbKind.NB_FILL
-              ? 'Noise blanker NB2: impulses filled from either side, gentler on wanted signals (click for off)'
-              : 'Impulse noise blanker: ignition, power-line and switching clicks (click for NB, again for NB2)'
-        }
+        title={title}
         onClick={() => set({ kind: next })}
       >
         {NB_NAMES[kind]}
@@ -752,7 +768,7 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
                 onClick={() => set({ selectedRx: id })}
               >
                 {L(id)}
-                <UbLogo rx={id} />
+                <SourceLogo rx={id} />
                 {id === tx && o.length > 1 && <i className="vfo-tx">TX</i>}
                 {side !== 'C' && <i className="vfo-side">{side}</i>}
                 {mix[id]?.mute && <i className="vfo-mute">M</i>}
@@ -1004,7 +1020,7 @@ function Memories({ r, update }: { r: ReceiverState; update: (p: Partial<Receive
   );
 }
 
-export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
+export function ReceiverStrip() {
   const receivers = useStore((s) => s.receivers);
   const sel = useStore((s) => s.selectedRx);
   const signal = useStore((s) => s.signal);
@@ -1028,9 +1044,13 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
   const adaptives = useStore((s) => s.adaptive);
   const ids = Object.keys(receivers).map(Number);
   const r = sel !== null ? receivers[sel] : undefined;
-  // (no radio: shown for receivers on UberSDR instances, which need none)
-  if (bound === null && !ids.some((id) => receivers[id]?.ubersdr)) return null;
-  const remote = !!r?.ubersdr;
+  // (no radio: shown for receivers on UberSDR instances and KiwiSDR (Offload) boxes, which need none)
+  if (bound === null && !ids.some((id) => panes.offRadio(receivers[id]))) return null;
+  // (an UberSDR instance demodulates, or a box demodulating it itself: what acts ahead of that is left out. Not a
+  // box's sending raw I/Q: that comes through this server's receiver chain, so every control is there)
+  const remote = panes.demodulatedElsewhere(r);
+  // (and what its demodulator has: its modes, filter widths, AGC speeds, blanker)
+  const caps = C.capsOf(r);
   const update = (p: Partial<ReceiverParams>) => r && send({ case: 'receiverUpdate', value: { receiverId: r.receiverId, params: create(ReceiverParamsSchema, p) } } as never);
   const mode = (r?.params?.mode ?? Mode.USB) as Mode;
   const lo = r?.params?.lowHz ?? 0;
@@ -1051,6 +1071,8 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       {(!docked || !meterOn || vfoBar) && <SMeter db={signal[r.receiverId]} snr={snr?.db} hz={vfo.rxHz(r.params)} remote={remote} />}
       <FrequencyDisplay id={r.receiverId} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
       {r.ubersdr && <UbersdrBadge r={r} update={update} />}
+      {r.kiwi && <KiwiBadge r={r} update={update} />}
+      {r.radioRx && <Hl2Badge r={r} update={update} />}
       <OffsetControl
         label="RIT"
         on={!!r.params?.rit?.on}
@@ -1066,7 +1088,15 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
     <>
       <span className="seg" role="radiogroup" aria-label="Mode">
         {MODES.map(([m, n]) => (
-          <button key={m} role="radio" aria-checked={m === mode} className={m === mode ? 'on' : ''} onClick={() => update(modeParams(m, width))}>
+          <button
+            key={m}
+            role="radio"
+            aria-checked={m === mode}
+            className={m === mode ? 'on' : ''}
+            disabled={!C.hasMode(caps, m)}
+            title={C.hasMode(caps, m) ? undefined : C.noMode(caps, n)}
+            onClick={() => update(modeParams(m, width, caps.maxWidthHz))}
+          >
             {n}
           </button>
         ))}
@@ -1074,14 +1104,14 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       <label className={`st ${fitted ? 'adf-fitted' : ''}`} title={fitted ? 'The adaptive filter’s passband, fitted to the signal now (choosing a width sets your own and turns AUTO off)' : undefined}>
         <span className="st-l">Filter</span>
         <select
-          value={widths(mode).includes(awidth) ? awidth : ''}
+          value={widths(mode, caps.maxWidthHz).includes(awidth) ? awidth : ''}
           onChange={(e) => {
             const [l, h] = passbandFor(mode, Number(e.target.value));
             update({ lowHz: l, highHz: h });
           }}
         >
-          {!widths(mode).includes(awidth) && <option value="">{(awidth / 1000).toFixed(2)} k</option>}
-          {widths(mode).map((w) => (
+          {!widths(mode, caps.maxWidthHz).includes(awidth) && <option value="">{(awidth / 1000).toFixed(2)} k</option>}
+          {widths(mode, caps.maxWidthHz).map((w) => (
             <option key={w} value={w}>
               {w >= 1000 ? `${w / 1000} k` : w}
             </option>
@@ -1106,14 +1136,23 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       <span className="seg" role="radiogroup" aria-label="AGC">
         {AGCS.map(([a, n]) => {
           const on = (r.params?.agc?.speed ?? RxAgc.MEDIUM) === a;
+          const has = C.hasAgc(caps, a);
           return (
-            <button key={a} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => update({ agc: { speed: a, gainDb: r.params?.agc?.gainDb } as never })}>
+            <button
+              key={a}
+              role="radio"
+              aria-checked={on}
+              className={on ? 'on' : ''}
+              disabled={!has}
+              title={has ? undefined : C.noAgc(caps, n)}
+              onClick={() => update({ agc: { speed: a, gainDb: r.params?.agc?.gainDb } as never })}
+            >
               {n}
             </button>
           );
         })}
       </span>
-      {!remote && <Blanker r={r} update={update} />}
+      {caps.blanker && <Blanker r={r} update={update} nb2={caps.nb2} />}
       {!remote && <Notches r={r} />}
       <Squelch r={r} snr={snr} update={update} />
       <span className="nr">
@@ -1137,7 +1176,8 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
           onChange={(e) => update({ nr: { enabled: true, strength: Number(e.target.value), model: r.params?.nr?.model ?? 0 } as never })}
         />
       </span>
-      {!remote && <DiversityToggle r={r} />}
+      {/* (diversity pairs two radios: not a receiver on a box; one on another HL2 pairs that radio with its own partner) */}
+      {!remote && !r.kiwi && <DiversityToggle r={r} />}
       <DecodeButton rx={r.receiverId} />
       <TranscribeButton rx={r.receiverId} />
     </>
@@ -1187,12 +1227,6 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       </button>
     </>
   ) : null;
-  // (another of the radio's: with a radio)
-  const add = bound !== null && ids.length > 0 && ids.length < 16 && (
-    <button className="btn" onClick={onCreate}>
-      Add receiver
-    </button>
-  );
   const tone = r && audioPanel && <RxAudioPanel p={r.params} update={update} rate={st?.sampleRate || 48000} id={r.receiverId} />;
   const cwDec = r && r.params?.cwDecode && (mode === Mode.CWU || mode === Mode.CWL) && <CwDecoded r={r} />;
   const remove = r && (
@@ -1241,18 +1275,15 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
           )}
         </InPanel>
         <InPanel id="rxaudio">
-          {(audioPart || add) && (
-            <section className="rxstrip rxp" aria-label="Receive audio">
-              {audioPart}
-              <Mixer />
-              {/* (the receivers: another, or the active one gone) */}
-              <div className="rxp-foot">
-                {remove}
-                {add}
-                <UbersdrAdd />
-              </div>
-            </section>
-          )}
+          <section className="rxstrip rxp" aria-label="Receive audio">
+            {audioPart}
+            <Mixer />
+            {/* (the receivers: another, anywhere, or the active one gone) */}
+            <div className="rxp-foot">
+              {remove}
+              <AddRxButton />
+            </div>
+          </section>
         </InPanel>
         <InPanel id="rade">
           <RadePanel />
@@ -1276,8 +1307,7 @@ export function ReceiverStrip({ onCreate }: { onCreate: () => void }) {
       {audioPart}
       {remove}
       <span className="grow" />
-      {add}
-      <UbersdrAdd />
+      <AddRxButton />
       <Mixer />
       {tone}
       {cwDec}

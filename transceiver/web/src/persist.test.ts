@@ -501,6 +501,18 @@ describe('every setting is remembered', () => {
     'Ubersdr.tsx:now': 'runtime: the clock its times are shown against',
     'Ubersdr.tsx:res': 'runtime: the last check of an address',
     'Ubersdr.tsx:opts': "runtime: the receiver's UberSDR settings shown (the settings themselves are the receiver's)",
+    'Kiwi.tsx:edit': 'runtime: the saved box being edited',
+    'Kiwi.tsx:name': "runtime: a name being typed (saved on the server)",
+    'Kiwi.tsx:cal': "runtime: a calibration being typed (saved on the server, with the box)",
+    'Kiwi.tsx:busy': 'runtime: a check or save under way',
+    'Kiwi.tsx:err': "runtime: why a save didn't go",
+    'Kiwi.tsx:deleting': "runtime: a box's removal asked for, its name to be typed",
+    'Kiwi.tsx:typed': 'runtime: the name typed to confirm a removal',
+    'Kiwi.tsx:addr': 'runtime: an address being typed',
+    'Kiwi.tsx:res': 'runtime: the last check of an address',
+    'Kiwi.tsx:now': 'runtime: the clock its countdowns are shown against',
+    'Kiwi.tsx:opts': "runtime: the receiver's box details shown",
+    'Hl2Rx.tsx:opts': "runtime: the receiver's radio details shown",
     'Notifications.tsx:tab': 'runtime: the tab shown in the notifications window',
     'Notifications.tsx:now': 'runtime: the time, for buttons that expire',
     'Notifications.tsx:clearing': 'runtime: the Clear question open',
@@ -993,6 +1005,12 @@ describe('every setting is remembered', () => {
       ubersdrOpen: 'runtime',
       ubersdrInstances: "runtime: the server says (the saved instances are the server's)",
       ubersdrFound: 'runtime: what the server found when the window looked',
+      kiwiOpen: 'runtime',
+      kiwiBoxes: "runtime: the server says (the saved boxes are the server's)",
+      kiwiFound: 'runtime: what the server found when the window looked',
+      kiwiDemod: 'prefs',
+      addRxOpen: 'runtime',
+      addRxKind: 'prefs',
       paneSources: 'runtime: what each pane draws, from its receivers',
       so2rOpen: 'runtime',
       notifyOpen: 'runtime',
@@ -1026,7 +1044,7 @@ describe('every setting is remembered', () => {
     for (const f of fields.filter((x) => STORE[x] === 'prefs')) expect(STORE_PREFS as readonly string[], `${f} must be in STORE_PREFS`).toContain(f);
     // and kept as it changes
     const { get } = await import('./engine/prefs');
-    useStore.getState().set({ lineRate: 25, volume: 0.35, codec: 'pcm24', meterStyle: 'analog', wheel: 'tune', catOn: true, xvtr: '2m' });
+    useStore.getState().set({ lineRate: 25, volume: 0.35, codec: 'pcm24', meterStyle: 'analog', wheel: 'tune', catOn: true, xvtr: '2m', kiwiDemod: { '#3': 'box' }, addRxKind: 'kiwi' });
     for (const f of STORE_PREFS) expect(get(f), `${f} wasn't kept when it changed`).toEqual(useStore.getState()[f]);
   });
 });

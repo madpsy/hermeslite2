@@ -53,22 +53,42 @@ struct View {
     marks: Option<(crate::sigmarks::History, crate::sigmarks::Config)>,
     floor: f32,
     marks_sent: Vec<crate::sigmarks::Marker>,
-    /// The UberSDR receiver whose instance's spectrum it draws (0: the radio's).
+    /// The UberSDR or KiwiSDR (Offload) receiver whose source it draws (0: the radio's).
     remote: u32,
+}
+
+/// The receiver (UberSDR or KiwiSDR (Offload)) a view asks to draw the source of (0: the radio).
+fn view_source(p: &pb::ViewParams) -> u32 {
+    [p.ubersdr_receiver_id, p.kiwi_receiver_id, p.radio_receiver_id]
+        .into_iter()
+        .flatten()
+        .find(|&r| r != 0)
+        .unwrap_or(0)
+}
+
+/// A view drawn from a receiver's source (or, None, not any more).
+fn source_view(r: &Rx, id: u32, v: Option<(engine::ViewSpec, Arc<ViewSink>)>) {
+    if let Some(rm) = r.remote.as_ref() {
+        rm.set_view(id, v);
+    } else if let Some(k) = r.kiwi.as_ref() {
+        k.set_view(id, v);
+    } else if let Some(h) = r.radio_rx.as_ref() {
+        h.set_view(id, v);
+    }
 }
 
 /// A view on what it draws: the UberSDR receiver it names (a spectrum of that receiver's instance), else the radio
 /// (none taken: nothing).
 fn route_view(id: u32, views: &mut BTreeMap<u32, View>, bound: Option<&Bound>, rxs: &BTreeMap<u32, Rx>) {
     let Some(v) = views.get(&id) else { return };
-    let want = v.params.ubersdr_receiver_id.unwrap_or(0);
-    let want = if rxs.get(&want).is_some_and(|r| r.remote.is_some()) { want } else { 0 };
+    let want = view_source(&v.params);
+    let want = if rxs.get(&want).is_some_and(Rx::elsewhere) { want } else { 0 };
     let was = v.remote;
     if was != 0
         && was != want
-        && let Some(r) = rxs.get(&was).and_then(|r| r.remote.as_ref())
+        && let Some(r) = rxs.get(&was)
     {
-        r.set_view(id, None);
+        source_view(r, id, None);
     }
     if want != 0 {
         let v = views.get_mut(&id).unwrap();
@@ -77,7 +97,7 @@ fn route_view(id: u32, views: &mut BTreeMap<u32, View>, bound: Option<&Bound>, r
         {
             b.engine.delete_view(id);
         }
-        rxs[&want].remote.as_ref().unwrap().set_view(id, Some((spec(&v.params), v.sink.clone())));
+        source_view(&rxs[&want], id, Some((spec(&v.params), v.sink.clone())));
         v.remote = want;
     } else {
         let v = views.get_mut(&id).unwrap();
@@ -141,7 +161,9 @@ fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
         pinned,
         label,
         marks,
-        ubersdr_receiver_id
+        ubersdr_receiver_id,
+        kiwi_receiver_id,
+        radio_receiver_id
     );
 }
 
@@ -379,10 +401,45 @@ struct Rx {
     adaptive: Option<engine::adaptive::Applied>,
     /// An UberSDR instance's receiver (not the radio's): its session (dropped with it).
     remote: Option<engine::remote::UbersdrRx>,
+    /// On a KiwiSDR (Offload) box (its slice, run through this server's receiver chain): no radio needed.
+    kiwi: Option<engine::kiwi::KiwiRx>,
+    /// On another of the station's HL2s, beside the session's radio (needs the radio: it goes with it).
+    radio_rx: Option<crate::radiorx::RadioRx>,
     /// The page uses its audio (RxHeard; until it says otherwise, it does).
     heard: bool,
     /// Diversity with a second radio, while it's on.
     div: Option<crate::diversity::DivRx>,
+}
+
+impl Rx {
+    /// Its antenna isn't the radio's (UberSDR or KiwiSDR (Offload)): it needs no radio, and stays when the radio goes.
+    fn off_radio(&self) -> bool {
+        self.remote.is_some() || self.kiwi.is_some()
+    }
+
+    /// Not on the session's radio's engine: off the radio, or on another HL2.
+    fn elsewhere(&self) -> bool {
+        self.off_radio() || self.radio_rx.is_some()
+    }
+
+    /// The radio this receiver's chain runs on, for diversity: the other HL2's, else the session's.
+    fn on_radio(&self, own: u32) -> u32 {
+        self.radio_rx.as_ref().map_or(own, |h| h.radio)
+    }
+
+    /// The audio rate an off-radio receiver sends at: the instance's for UberSDR, this server's chain's for a box.
+    fn source_rate(&self, spec: &ReceiverSpec) -> u32 {
+        if self.kiwi.is_some() { engine::receivers::effective_rate(spec) } else { remote_rate(spec) }
+    }
+
+    /// New settings for an off-radio receiver.
+    fn source_set(&self, spec: ReceiverSpec, params: &pb::ReceiverParams) {
+        if let Some(rm) = self.remote.as_ref() {
+            rm.set(spec, remote_settings(params));
+        } else if let Some(k) = self.kiwi.as_ref() {
+            k.set(spec, params.keep_during_tx.unwrap_or(false));
+        }
+    }
 }
 
 /// Tells each receiver's sink whether anyone uses its audio, for its NR: the page (it plays, decodes or transcribes
@@ -835,11 +892,80 @@ fn receiver_state(id: u32, r: &Rx, cause: u32) -> S {
         owner: String::new(),
         client_ref: r.client_ref,
         ubersdr: r.remote.as_ref().map(crate::remotes::rx_state),
+        kiwi: r.kiwi.as_ref().map(kiwi_rx_state),
+        radio_rx: r.radio_rx.as_ref().map(|h| h.state()),
     })
 }
 
 /// The rate an UberSDR receiver's audio comes at: the subscribed one, when it's a whole multiple of the instance's
 /// (12 kHz; AM and FM 24 kHz), else the instance's; I/Q as it comes (12 kHz, or 48 where it's allowed: the frames say).
+/// A KiwiSDR (Offload) receiver's connection, for its page.
+fn kiwi_rx_state(k: &engine::kiwi::KiwiRx) -> pb::KiwiRxState {
+    use engine::kiwi::Phase as P;
+    use pb::kiwi_rx_state::Phase as Q;
+    let s = k.status.lock().clone();
+    let t = &k.target;
+    pb::KiwiRxState {
+        box_id: t.box_id,
+        label: t.label.clone(),
+        phase: match s.phase {
+            P::Connecting => Q::Connecting,
+            P::Live => Q::Live,
+            P::Retrying => Q::Retrying,
+            P::Ended => Q::Ended,
+            P::Busy => Q::Busy,
+        } as i32,
+        message: s.message,
+        retry_ms: s.retry_ms,
+        slice_center_hz: s.slice_center_hz,
+        slice_rate: s.slice_rate,
+        slice_bits: s.slice_bits,
+        link_bps: s.link_bps,
+        link_max_bps: s.link_max_bps,
+        time_source: s.time_source,
+        gps_state: s.gps_state,
+        overload: s.overload,
+        receivers: s.receivers,
+        address: crate::kiwis::box_key(&t.host, t.port),
+        web_port: t.web_port as u32,
+        demod: match k.demod() {
+            engine::kiwi::Demod::Server => pb::KiwiDemod::Server,
+            engine::kiwi::Demod::Box => pb::KiwiDemod::Box,
+        } as i32,
+        box_source: s.box_source,
+        box_codec: s.box_codec,
+    }
+}
+
+fn kiwi_demod(d: i32) -> engine::kiwi::Demod {
+    if d == pb::KiwiDemod::Box as i32 { engine::kiwi::Demod::Box } else { engine::kiwi::Demod::Server }
+}
+
+/// Which box a new KiwiSDR (Offload) receiver is on: a saved one, or one by its address.
+fn kiwi_target(app: &App, k: &pb::KiwiSource) -> Result<engine::kiwi::BoxTarget, String> {
+    if k.box_id != 0 {
+        let t = app.kiwis.target(k.box_id).ok_or("that KiwiSDR (Offload) isn't saved")?;
+        return Ok(engine::kiwi::BoxTarget {
+            box_id: t.box_id,
+            label: t.label,
+            host: t.host,
+            port: t.port,
+            web_port: t.web_port,
+            cal_db: t.cal_db,
+        });
+    }
+    let a = kiwioffload::Address::parse(k.address.trim()).map_err(|e| e.to_string())?;
+    let label = k.label.trim().chars().take(60).collect::<String>();
+    Ok(engine::kiwi::BoxTarget {
+        box_id: 0,
+        label: if label.is_empty() { a.host.clone() } else { label },
+        host: a.host,
+        port: a.port,
+        web_port: a.web_port,
+        cal_db: 0.0,
+    })
+}
+
 fn remote_rate(spec: &ReceiverSpec) -> u32 {
     let theirs = match spec.mode {
         Mode::Am | Mode::Sam | Mode::Fm => 24_000,
@@ -1236,10 +1362,13 @@ impl Bound {
 
 /// A receiver's diversity as its params say: off (its tap dropped), or on: the partner chosen and taken (started in
 /// the background: `div_tick` picks it up), the slice and settings in A's spec, B's tap on the slice.
+/// `on`: the radio the receiver runs on (the session's, or another HL2 beside it), whose partner is paired.
+#[allow(clippy::too_many_arguments)]
 fn div_update(
     app: &App,
     user: &str,
     b: &Bound,
+    on: u32,
     div: &mut Option<crate::diversity::DivRx>,
     params: &pb::ReceiverParams,
     spec: &mut ReceiverSpec,
@@ -1253,7 +1382,7 @@ fn div_update(
     };
     let dv = div.get_or_insert_with(DivRx::new);
     let pairs = app.station.div_pairs();
-    let pid = crate::diversity::partner_for(&pairs, b.radio, d.partner_radio_id);
+    let pid = crate::diversity::partner_for(&pairs, on, d.partner_radio_id);
     if pid != dv.partner_id {
         dv.drop_tap();
         dv.b = None;
@@ -1267,19 +1396,45 @@ fn div_update(
     if pid.is_none() {
         dv.problem = "no second radio is paired with this one: pair one (Diversity: wiring)".into();
     } else if dv.b.is_none() && dv.starting.is_none() && dv.partner != Partner::Unavailable {
-        div_start(app, user, b.radio, dv);
+        // (a receiver on another HL2: its partner once that radio runs, the next tick)
+        let held = on == b.radio || app.station.radios().iter().any(|r| r.id == on && r.partner_of == Some(b.radio));
+        if held {
+            div_start(app, user, b, on, dv);
+        } else {
+            dv.partner = Partner::Unavailable;
+            dv.problem = "waiting for this receiver's radio to start".into();
+            dv.tried = None;
+        }
     }
     crate::diversity::apply(spec, d, dv);
     div_set_tap(dv);
 }
 
-/// Take B as A's partner, in the background (starting a radio takes a moment).
-fn div_start(app: &App, user: &str, a: u32, dv: &mut crate::diversity::DivRx) {
+/// Take B as the partner of `on` (the receiver's radio: the session's, or another HL2 beside it), in the background
+/// (starting a radio takes a moment). The session's own radio (the partner of a receiver on another HL2) runs
+/// already: its engine at once, the other HL2's receive filters following it.
+fn div_start(app: &App, user: &str, own: &Bound, on: u32, dv: &mut crate::diversity::DivRx) {
     let Some(pid) = dv.partner_id else { return };
+    if pid == own.radio {
+        if on != own.radio
+            && let Err(e) = app.station.take_partner(user, own.radio, on)
+        {
+            tracing::info!("radio {on}: as radio {}'s partner: {e}", own.radio);
+        }
+        dv.b = Some(own.engine.clone());
+        dv.starting = None;
+        dv.partner = crate::diversity::Partner::Running;
+        dv.problem.clear();
+        dv.tried = Some(Instant::now());
+        div_set_tap(dv);
+        return;
+    }
+    let a = own.radio;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let (st, u) = (app.station.clone(), user.to_string());
     tokio::task::spawn_blocking(move || {
-        let _ = tx.send(st.take_partner(&u, a, pid).map_err(|e| e.to_string()));
+        let r = if on == a { st.take_partner(&u, a, pid) } else { st.take_partner_led(&u, a, on, pid) };
+        let _ = tx.send(r.map_err(|e| e.to_string()));
     });
     dv.starting = Some(rx);
     dv.partner = crate::diversity::Partner::Starting;
@@ -1348,17 +1503,25 @@ fn div_tick(app: &App, user: &str, b: &Bound, rxs: &mut BTreeMap<u32, Rx>) -> Ve
             dv.problem = "the partner radio stopped".into();
         }
         // (tried again every 10 s while it can't be had)
+        // (the radio the receiver runs on: the session's, or another HL2 once it runs)
+        let (on, ea) = match r.radio_rx.as_ref() {
+            Some(h) => match h.engine.clone() {
+                Some(e) => (h.radio, e),
+                None => continue,
+            },
+            None => (b.radio, b.engine.clone()),
+        };
         if dv.partner == Partner::Unavailable
             && dv.tried.is_none_or(|t| now.duration_since(t) > Duration::from_secs(10))
         {
-            div_start(app, user, b.radio, dv);
+            div_start(app, user, b, on, dv);
         }
-        dv.coarse(&b.engine, now);
-        let ra = radios.iter().find(|x| x.id == b.radio);
+        dv.coarse(&ea, now);
+        let ra = radios.iter().find(|x| x.id == on);
         let rb = dv.partner_id.and_then(|p| radios.iter().find(|x| x.id == p));
         let clock = match (ra, rb, dv.b.as_ref()) {
             (Some(ra), Some(rb), Some(eb)) => {
-                let (sa, sb) = (b.engine.status().clock, eb.status().clock);
+                let (sa, sb) = (ea.status().clock, eb.status().clock);
                 let wiring = app
                     .station
                     .div_pairs()
@@ -1379,7 +1542,7 @@ fn div_tick(app: &App, user: &str, b: &Bound, rxs: &mut BTreeMap<u32, Rx>) -> Ve
         dv.link.clock_ok.store(clock.is_none(), Ordering::Relaxed);
         dv.clock_problem = clock.unwrap_or_default();
         if let (Some(ra), Some(rb), Some(eb)) = (ra, rb, dv.b.as_ref()) {
-            let (ca, cb) = (b.engine.tx.status.lock().rx_oc, eb.tx.status.lock().rx_oc);
+            let (ca, cb) = (ea.tx.status.lock().rx_oc, eb.tx.status.lock().rx_oc);
             dv.rx_oc = (ca as u32, cb as u32);
             dv.filter_problem =
                 crate::diversity::filter_problem((&ra.name, ra.filter_board, ca), (&rb.name, rb.filter_board, cb))
@@ -1400,7 +1563,7 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
             b.engine.delete_view(*id);
         }
         for (id, r) in rxs.iter_mut() {
-            if r.remote.is_none() {
+            if !r.elsewhere() {
                 b.engine.delete_receiver(*id);
             }
             if let Some(dv) = r.div.as_mut() {
@@ -1412,13 +1575,13 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
         }
     }
     for (id, v) in views.iter() {
-        if let Some(r) = rxs.get(&v.remote).and_then(|r| r.remote.as_ref()) {
-            r.set_view(*id, None);
+        if let Some(r) = rxs.get(&v.remote) {
+            source_view(r, *id, None);
         }
     }
     views.clear();
-    // (UberSDR receivers need no radio: they stay)
-    rxs.retain(|_, r| r.remote.is_some());
+    // (UberSDR and KiwiSDR (Offload) receivers need no radio: they stay; those on another HL2 go with it)
+    rxs.retain(|_, r| r.off_radio());
 }
 
 /// A page's radio gone: why, and (a steal) who took it.
@@ -1598,6 +1761,10 @@ async fn run(
     let mut ub_found = app.remotes.subscribe_found();
     let mut ub_browsing = false;
     let (ub_tx, mut ub_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<S, String>)>();
+    // KiwiSDR (Offload): the saved boxes and what's found (sent while this page looks); answers come as UberSDR's do.
+    let mut kiwi_saved = app.kiwis.subscribe_saved();
+    let mut kiwi_found = app.kiwis.subscribe_found();
+    let mut kiwi_browsing = false;
     let result = loop {
         tokio::select! {
             m = ws.recv() => {
@@ -1669,6 +1836,8 @@ async fn run(
                         ws.send(msg(0, S::NotifyHistory(history))).await?;
                         ub_saved.mark_unchanged();
                         ws.send(msg(0, S::UbersdrInstances(app.remotes.instances()))).await?;
+                        kiwi_saved.mark_unchanged();
+                        ws.send(msg(0, S::KiwiBoxes(app.kiwis.boxes()))).await?;
                         user = Some(name);
                     }
                     _ if user.is_none() => {}
@@ -2130,6 +2299,108 @@ async fn run(
                         ub_found.mark_unchanged();
                         ws.send(msg(req, S::UbersdrFound(app.remotes.found()))).await?;
                     }
+                    Some(C::KiwiResume(r)) => match rxs.get(&r.receiver_id).and_then(|x| x.kiwi.as_ref()) {
+                        Some(k) => {
+                            k.resume();
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        }
+                        None => ws.send(error(req, pb::ErrorCode::NotFound, "no such KiwiSDR (Offload) receiver")).await?,
+                    },
+                    Some(C::KiwiDemodSet(d)) => {
+                        let Some(r) = rxs.get_mut(&d.receiver_id).filter(|x| x.kiwi.is_some()) else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "no such KiwiSDR (Offload) receiver")).await?;
+                            continue;
+                        };
+                        let demod = kiwi_demod(d.demod);
+                        if r.kiwi.as_ref().unwrap().demod() != demod {
+                            // (the other way, tuned as it was: the old one goes first, so its slice or listener is free)
+                            let mut params = r.params.clone();
+                            let Ok(mut spec) = normalise(&mut params) else { continue };
+                            subscribe_spec(&mut spec, &r.sub, &params);
+                            let target = r.kiwi.take().unwrap().target.clone();
+                            tracing::info!("receiver {}: KiwiSDR (Offload) demodulated by {:?}", d.receiver_id, demod);
+                            r.kiwi = Some(engine::kiwi::KiwiRx::start(&app.kiwi_boxes, target, spec, params.keep_during_tx.unwrap_or(false), r.sink.clone(), ubctl.clone(), demod));
+                            r.revision += 1;
+                            let drew: Vec<u32> = views.iter().filter(|(_, v)| v.remote == d.receiver_id).map(|(k, _)| *k).collect();
+                            for k in drew {
+                                route_view(k, views, bound.as_ref(), rxs);
+                            }
+                        }
+                        let r = &rxs[&d.receiver_id];
+                        ws.send(msg(req, receiver_state(d.receiver_id, r, req))).await?;
+                    }
+                    Some(C::KiwiSave(_) | C::KiwiDelete(_) | C::KiwiProbe(_) | C::KiwiBrowse(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use KiwiSDR (Offload) receivers")).await?;
+                    }
+                    Some(C::KiwiSave(sv)) => {
+                        let (app2, tx) = (app.clone(), ub_tx.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let r = app2.kiwis.save(sv.r#box.unwrap_or_default()).map(|(id, note)| S::KiwiSaved(pb::KiwiSaved { id, note }));
+                            let _ = tx.send((req, r));
+                        });
+                    }
+                    Some(C::KiwiDelete(d)) => {
+                        if app.kiwis.delete(d.id) {
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        } else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "that KiwiSDR (Offload) isn't saved")).await?;
+                        }
+                    }
+                    Some(C::KiwiProbe(p)) => {
+                        let (app2, tx) = (app.clone(), ub_tx.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let r = app2.kiwis.probe_here(p.address.trim());
+                            let _ = tx.send((req, Ok(S::KiwiProbed(r))));
+                        });
+                    }
+                    Some(C::KiwiBrowse(b)) => {
+                        kiwi_browsing = true;
+                        app.kiwis.browse(b.refresh);
+                        kiwi_found.mark_unchanged();
+                        ws.send(msg(req, S::KiwiFound(app.kiwis.found()))).await?;
+                    }
+                    Some(C::ReceiverCreate(c)) if c.kiwi.is_some() => {
+                        if !full {
+                            ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use KiwiSDR (Offload) receivers")).await?;
+                            continue;
+                        }
+                        if rxs.len() >= 16 {
+                            ws.send(error(req, pb::ErrorCode::LimitExceeded, "16 receivers at most")).await?;
+                            continue;
+                        }
+                        let target = match kiwi_target(app, c.kiwi.as_ref().unwrap()) {
+                            Ok(t) => t,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::NotFound, e)).await?; continue; }
+                        };
+                        let mut params = pb::ReceiverParams::default();
+                        merge_rx(&mut params, c.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        let sub = c.audio.unwrap_or_default();
+                        subscribe_spec(&mut spec, &sub, &params);
+                        let id = loop {
+                            let id = match bound.as_ref() {
+                                Some(b) => b.engine.new_id(&NEXT_RX),
+                                None => NEXT_RX.fetch_add(1, Ordering::Relaxed) % 0xffff + 1,
+                            };
+                            if !rxs.contains_key(&id) { break id; }
+                        };
+                        let codec = codec_for(&sub, &spec, &params);
+                        let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
+                        stream.set(codec, sub.opus_bps, audio_width(&spec));
+                        let rate = engine::receivers::effective_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        let sink = AudioSink::new(notify.clone());
+                        tracing::info!("receiver {id}: KiwiSDR (Offload) at {}", target.key());
+                        let demod = kiwi_demod(c.kiwi.as_ref().unwrap().demod);
+                        let kiwi = engine::kiwi::KiwiRx::start(&app.kiwi_boxes, target, spec, params.keep_during_tx.unwrap_or(false), sink.clone(), ubctl.clone(), demod);
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: Some(kiwi), radio_rx: None, heard: true, div: None };
+                        ws.send(msg(req, receiver_state(id, &r, req))).await?;
+                        ws.send(msg(req, stream_state(id, &r, channels))).await?;
+                        rxs.insert(id, r);
+                    }
                     Some(C::ReceiverCreate(c)) if c.ubersdr.is_some() => {
                         if !full {
                             ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use UberSDR receivers")).await?;
@@ -2166,12 +2437,12 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         tracing::info!("receiver {id}: UberSDR at {}", target.url);
                         let remote = engine::remote::UbersdrRx::start(target, spec, remote_settings(&params), sink.clone(), ubctl.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), heard: true, div: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), kiwi: None, radio_rx: None, heard: true, div: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
                     }
-                    Some(C::ReceiverUpdate(u)) if rxs.get(&u.receiver_id).is_some_and(|r| r.remote.is_some()) => {
+                    Some(C::ReceiverUpdate(u)) if rxs.get(&u.receiver_id).is_some_and(Rx::off_radio) => {
                         let r = rxs.get_mut(&u.receiver_id).unwrap();
                         ubctl.touch();
                         let mut params = r.params.clone();
@@ -2184,9 +2455,9 @@ async fn run(
                         let was = r.stream.codec;
                         let codec = codec_for(&r.sub, &spec, &params);
                         r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
-                        let rate = remote_rate(&spec);
+                        let rate = r.source_rate(&spec);
                         let channels = spec.channels() as u32;
-                        r.remote.as_ref().unwrap().set(spec, remote_settings(&params));
+                        r.source_set(spec, &params);
                         r.params = params;
                         r.revision += 1;
                         ws.send(msg(req, receiver_state(u.receiver_id, r, req))).await?;
@@ -2195,24 +2466,24 @@ async fn run(
                             ws.send(msg(0, stream_state(u.receiver_id, r, channels))).await?;
                         }
                     }
-                    Some(C::AudioSubscribe(a)) if rxs.get(&a.receiver_id).is_some_and(|r| r.remote.is_some()) => {
+                    Some(C::AudioSubscribe(a)) if rxs.get(&a.receiver_id).is_some_and(Rx::off_radio) => {
                         let r = rxs.get_mut(&a.receiver_id).unwrap();
                         let mut params = r.params.clone();
                         let Ok(mut spec) = normalise(&mut params) else { continue };
                         subscribe_spec(&mut spec, &a, &params);
                         let codec = codec_for(&a, &spec, &params);
                         r.stream.set(codec, a.opus_bps, audio_width(&spec));
-                        r.rate = remote_rate(&spec);
+                        r.rate = r.source_rate(&spec);
                         let channels = spec.channels() as u32;
                         r.sub = a.clone();
-                        r.remote.as_ref().unwrap().set(spec, remote_settings(&params));
+                        r.source_set(spec, &params);
                         ws.send(msg(req, stream_state(a.receiver_id, r, channels))).await?;
                     }
-                    Some(C::ReceiverDelete(d)) if rxs.get(&d.receiver_id).is_some_and(|r| r.remote.is_some()) => {
+                    Some(C::ReceiverDelete(d)) if rxs.get(&d.receiver_id).is_some_and(Rx::off_radio) => {
                         rxs.remove(&d.receiver_id);
                         let drew: Vec<u32> = views.iter().filter(|(_, v)| v.remote == d.receiver_id).map(|(k, _)| *k).collect();
                         for k in drew {
-                            route_view(k, views, bound.as_ref(), &rxs);
+                            route_view(k, views, bound.as_ref(), rxs);
                         }
                         ws.send(msg(req, S::ReceiverRemoved(pb::ReceiverRemoved { receiver_id: d.receiver_id }))).await?;
                     }
@@ -2224,7 +2495,7 @@ async fn run(
                         }
                         let mut params = pb::ViewParams::default();
                         merge(&mut params, c.params.unwrap_or_default());
-                        if bound.is_none() && !params.ubersdr_receiver_id.is_some_and(|r| rxs.get(&r).is_some_and(|r| r.remote.is_some())) {
+                        if bound.is_none() && !rxs.get(&view_source(&params)).is_some_and(Rx::off_radio) {
                             ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
                             continue;
                         }
@@ -2247,10 +2518,10 @@ async fn run(
                             continue;
                         };
                         let old_thr = v.params.threshold_cdb;
-                        let old_src = v.params.ubersdr_receiver_id;
+                        let old_src = view_source(&v.params);
                         merge(&mut v.params, u.params.unwrap_or_default());
                         if v.params.threshold_cdb != old_thr { v.enc.force_full(); }
-                        if v.params.ubersdr_receiver_id != old_src {
+                        if view_source(&v.params) != old_src {
                             // (another source: its first line whole)
                             v.enc.force_full();
                             v.marks_sent.clear();
@@ -2261,8 +2532,8 @@ async fn run(
                     }
                     Some(C::ViewDelete(d)) => {
                         if let Some(v) = views.remove(&d.view_id) {
-                            match rxs.get(&v.remote).and_then(|r| r.remote.as_ref()) {
-                                Some(r) => r.set_view(d.view_id, None),
+                            match rxs.get(&v.remote).filter(|r| r.elsewhere()) {
+                                Some(r) => source_view(r, d.view_id, None),
                                 None => if let Some(b) = bound.as_ref() { b.engine.delete_view(d.view_id) },
                             }
                             ws.send(msg(req, S::ViewRemoved(pb::ViewRemoved { view_id: d.view_id }))).await?;
@@ -2312,6 +2583,54 @@ async fn run(
                             Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
                         }
                     }
+                    Some(C::ReceiverCreate(c)) if c.radio.is_some() => {
+                        if !full {
+                            ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use another radio as a receiver")).await?;
+                            continue;
+                        }
+                        if rxs.len() >= 16 {
+                            ws.send(error(req, pb::ErrorCode::LimitExceeded, "16 receivers at most")).await?;
+                            continue;
+                        }
+                        let b = bound.as_ref().unwrap();
+                        let radio = c.radio.as_ref().unwrap().radio_id;
+                        if radio == b.radio {
+                            ws.send(error(req, pb::ErrorCode::InvalidArgument, "that's this session's radio: add a receiver on it")).await?;
+                            continue;
+                        }
+                        if !app.station.radios().iter().any(|r| r.id == radio) {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "no such radio")).await?;
+                            continue;
+                        }
+                        let mut params = pb::ReceiverParams::default();
+                        merge_rx(&mut params, c.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        let sub = c.audio.unwrap_or_default();
+                        subscribe_spec(&mut spec, &sub, &params);
+                        let u = user.as_deref().unwrap_or_default().to_string();
+                        let mut div = None;
+                        div_update(app, &u, b, radio, &mut div, &params, &mut spec);
+                        let id = loop {
+                            let id = b.engine.new_id(&NEXT_RX);
+                            if !rxs.contains_key(&id) { break id; }
+                        };
+                        let codec = codec_for(&sub, &spec, &params);
+                        let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
+                        stream.set(codec, sub.opus_bps, audio_width(&spec));
+                        let rate = engine::receivers::effective_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        let sink = AudioSink::new(notify.clone());
+                        tracing::info!("receiver {id}: on radio {radio}, beside radio {}", b.radio);
+                        let keep = params.keep_during_tx.unwrap_or(false);
+                        let h = crate::radiorx::RadioRx::start(&app.station, &u, client, b.radio, radio, spec, sink.clone(), keep);
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, radio_rx: Some(h), heard: true, div };
+                        ws.send(msg(req, receiver_state(id, &r, req))).await?;
+                        ws.send(msg(req, stream_state(id, &r, channels))).await?;
+                        rxs.insert(id, r);
+                    }
                     Some(C::ReceiverCreate(c)) => {
                         let engine = bound.as_ref().unwrap().engine.clone();
                         if rxs.len() >= 16 {
@@ -2327,7 +2646,8 @@ async fn run(
                         let sub = c.audio.unwrap_or_default();
                         subscribe_spec(&mut spec, &sub, &params);
                         let mut div = None;
-                        div_update(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap(), &mut div, &params, &mut spec);
+                        let own = bound.as_ref().unwrap().radio;
+                        div_update(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap(), own, &mut div, &params, &mut spec);
                         let id = loop {
                             let id = bound.as_ref().unwrap().engine.new_id(&NEXT_RX);
                             if !rxs.contains_key(&id) { break id; }
@@ -2339,7 +2659,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, heard: true, div };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, radio_rx: None, heard: true, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2357,7 +2677,8 @@ async fn run(
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
                         subscribe_spec(&mut spec, &r.sub, &params);
-                        div_update(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap(), &mut r.div, &params, &mut spec);
+                        let on = r.on_radio(bound.as_ref().unwrap().radio);
+                        div_update(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap(), on, &mut r.div, &params, &mut spec);
                         let div_off = r.div.is_none();
                         // (a mode to or from I/Q can change the codec)
                         let was = r.stream.codec;
@@ -2365,7 +2686,10 @@ async fn run(
                         r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
                         let rate = engine::receivers::effective_rate(&spec);
                         let channels = spec.channels() as u32;
-                        engine.set_receiver(u.receiver_id, spec, r.sink.clone());
+                        match r.radio_rx.as_mut() {
+                            Some(h) => h.set(spec, params.keep_during_tx.unwrap_or(false)),
+                            None => engine.set_receiver(u.receiver_id, spec, r.sink.clone()),
+                        }
                         r.params = params;
                         r.revision += 1;
                         ws.send(msg(req, receiver_state(u.receiver_id, r, req))).await?;
@@ -2394,16 +2718,30 @@ async fn run(
                         r.rate = engine::receivers::effective_rate(&spec);
                         let channels = spec.channels() as u32;
                         r.sub = a.clone();
-                        engine.set_receiver(a.receiver_id, spec, r.sink.clone());
+                        match r.radio_rx.as_mut() {
+                            Some(h) => h.set(spec, params.keep_during_tx.unwrap_or(false)),
+                            None => engine.set_receiver(a.receiver_id, spec, r.sink.clone()),
+                        }
                         ws.send(msg(req, stream_state(a.receiver_id, r, channels))).await?;
                     }
                     Some(C::ReceiverDelete(d)) => {
                         let engine = bound.as_ref().unwrap().engine.clone();
                         if let Some(mut r) = rxs.remove(&d.receiver_id) {
-                            engine.delete_receiver(d.receiver_id);
+                            // (on another HL2: let go as it drops)
+                            if r.radio_rx.is_none() {
+                                engine.delete_receiver(d.receiver_id);
+                            }
                             if let Some(dv) = r.div.as_mut() {
                                 dv.drop_tap();
                                 release_unused_partners(app, user.as_deref().unwrap_or_default(), bound.as_ref().unwrap().radio, rxs.values());
+                            }
+                            let drawn = r.radio_rx.is_some();
+                            drop(r);
+                            if drawn {
+                                let drew: Vec<u32> = views.iter().filter(|(_, v)| v.remote == d.receiver_id).map(|(k, _)| *k).collect();
+                                for k in drew {
+                                    route_view(k, views, bound.as_ref(), &rxs);
+                                }
                             }
                             ws.send(msg(req, S::ReceiverRemoved(pb::ReceiverRemoved { receiver_id: d.receiver_id }))).await?;
                         }
@@ -2516,6 +2854,14 @@ async fn run(
                 ub_found.borrow_and_update();
                 ws.send(msg(0, S::UbersdrFound(app.remotes.found()))).await?;
             }
+            Ok(()) = kiwi_saved.changed(), if user.is_some() => {
+                kiwi_saved.borrow_and_update();
+                ws.send(msg(0, S::KiwiBoxes(app.kiwis.boxes()))).await?;
+            }
+            Ok(()) = kiwi_found.changed(), if kiwi_browsing => {
+                kiwi_found.borrow_and_update();
+                ws.send(msg(0, S::KiwiFound(app.kiwis.found()))).await?;
+            }
             _ = notify.notified() => {
                 let began = std::time::Instant::now();
                 let eng = bound.as_ref().map(|b| b.engine.clone());
@@ -2532,11 +2878,21 @@ async fn run(
                         }
                     }
                     let frames: Vec<engine::AudioFrame> = r.sink.frames.lock().drain(..).collect();
+                    // (a receiver on another HL2: that radio's ticks; silent while this one transmits, unless heard)
+                    let other = r.radio_rx.as_ref().and_then(|h| h.engine.clone());
+                    let silent = r.radio_rx.as_ref().is_some_and(|h| h.muted);
+                    let utc = |tick: u64| match other.as_ref() {
+                        Some(e) => e.utc_ns_of(tick),
+                        None => utc(tick),
+                    };
                     let host_err = r.host.as_ref().and_then(|h| h.tap.error.lock().clone());
                     let mut cw = String::new();
                     let mut wpm = f32::NAN;
                     let adaptive = frames.last().map(|f| f.adaptive);
-                    for f in frames {
+                    for mut f in frames {
+                        if silent {
+                            f.samples.fill(0.0);
+                        }
                         // (decoded text goes to the client even with the receiver's audio muted)
                         cw.push_str(&f.cw_text);
                         wpm = f.cw_wpm;
@@ -2718,8 +3074,15 @@ async fn run(
                 let s = host_now.borrow_and_update().clone();
                 ws.send(msg(0, S::HostStats(s))).await?;
             }
-            _ = div_ticker.tick(), if rxs.values().any(|r| r.div.is_some()) => {
+            _ = div_ticker.tick(), if rxs.values().any(|r| r.div.is_some() || r.radio_rx.is_some()) => {
                 if let (Some(b), Some(u)) = (bound.as_ref(), user.as_deref()) {
+                    // (receivers on other HL2s: started, stopped, held for diversity too; muted while this one sends)
+                    let keyed = b.engine.rx_muted();
+                    for (&id, r) in rxs.iter_mut() {
+                        if r.radio_rx.as_mut().is_some_and(|h| h.tick(keyed)) {
+                            ws.send(msg(0, receiver_state(id, r, 0))).await?;
+                        }
+                    }
                     for m in div_tick(app, u, b, rxs) {
                         ws.send(msg(0, m)).await?;
                     }
@@ -2785,6 +3148,8 @@ mod tests {
             rate: 48_000,
             adaptive: None,
             remote: None,
+            kiwi: None,
+            radio_rx: None,
             heard: true,
             div: None,
         };

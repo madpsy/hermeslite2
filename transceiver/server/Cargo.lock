@@ -803,6 +803,7 @@ dependencies = [
  "crossbeam-channel",
  "dsp",
  "hl2",
+ "kiwioffload",
  "nr",
  "num-complex",
  "parking_lot",
@@ -1425,6 +1426,23 @@ name = "jtty"
 version = "0.13.0"
 dependencies = [
  "ft",
+]
+
+[[package]]
+name = "kiwioffload"
+version = "0.13.0"
+dependencies = [
+ "crossbeam-channel",
+ "if-addrs 0.16.0",
+ "num-complex",
+ "opus",
+ "parking_lot",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tungstenite 0.28.0",
+ "ureq",
 ]
 
 [[package]]
@@ -2743,6 +2761,7 @@ dependencies = [
  "iana-time-zone",
  "image",
  "jtty",
+ "kiwioffload",
  "libc",
  "mdns-sd",
  "midir",

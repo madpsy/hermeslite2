@@ -4,6 +4,7 @@
 import type { Geometry, Levels } from './panadapter';
 import type { PeakMode } from './peakhold';
 import * as W3 from './wf3d';
+import { KiwiDemod } from '../wire/gen/control_pb';
 
 export type Show = 'both' | 'spectrum' | 'waterfall';
 
@@ -253,6 +254,73 @@ export function receiverForClick(rxs: RxAt[], selected: number | null, view: Geo
  */
 export function rxSource(id: number, remote: boolean): number {
   return remote ? id : 0;
+}
+
+/** A receiver as far as where it listens: the radio, an UberSDR instance, a KiwiSDR (Offload) box, or another of
+ * the station's HL2s beside the radio. */
+export interface RxWhere {
+  ubersdr?: unknown;
+  kiwi?: { boxId: number; label: string; address?: string; demod?: KiwiDemod };
+  radioRx?: { radioId: number; name: string };
+}
+
+export type RxKind = 'radio' | 'ubersdr' | 'kiwi' | 'hl2';
+
+export function kindOf(r: RxWhere | undefined): RxKind {
+  return r?.radioRx ? 'hl2' : r?.kiwi ? 'kiwi' : r?.ubersdr ? 'ubersdr' : 'radio';
+}
+
+/** On a KiwiSDR (Offload) box that demodulates it itself: a listener on its web server (kweb), not raw I/Q. */
+export const boxDemod = (r: RxWhere | undefined): boolean => r?.kiwi?.demod === KiwiDemod.BOX;
+
+/** The receiver's audio comes demodulated (an UberSDR instance's, or a box's demodulating it itself): the controls
+ * that act ahead of the demodulator (notches, ANF, binaural, the adaptive filter, the AGC's level) are left out or
+ * greyed, and what that demodulator has besides is in rxcaps.ts. Not a KiwiSDR (Offload) receiver taking raw I/Q:
+ * that comes through this server's receiver chain, so every control works; nor one on another HL2 (it runs there as
+ * on the radio). */
+export const demodulatedElsewhere = (r: RxWhere | undefined): boolean => !!r?.ubersdr || boxDemod(r);
+
+/** Not the radio's: it needs no radio, and stays while the connection does. (One on another HL2 needs the radio: it's
+ * held beside it, and goes with it.) */
+export const offRadio = (r: RxWhere | undefined): boolean => !!r && (!!r.ubersdr || !!r.kiwi);
+
+/** Drawn on a spectrum other than the radio's: an UberSDR instance's, a box's, or another HL2's. */
+export const ownSource = (r: RxWhere | undefined): boolean => offRadio(r) || !!r?.radioRx;
+
+const boxOf = (k: { boxId: number; label: string; address?: string }) => (k.boxId ? `#${k.boxId}` : `@${k.address || k.label}`);
+
+/** What the receivers sharing one spectrum have in common (null: its own, or the radio's): a box, another HL2. */
+export function groupOf(r: RxWhere | undefined): string | null {
+  if (r?.radioRx) return `r${r.radioRx.radioId}`;
+  if (r?.kiwi) return boxOf(r.kiwi);
+  return null;
+}
+
+/**
+ * rxSource for every kind: 0 for the radio's; an UberSDR receiver's own id; for a receiver on a KiwiSDR (Offload)
+ * box or another HL2, the first (lowest id) of this page's receivers on that box or radio, so the receivers on one
+ * are one pane's own, as the radio's are.
+ */
+export function sourceOf(id: number, receivers: Record<number, RxWhere | undefined>): number {
+  const r = receivers[id];
+  if (!r) return 0;
+  const g = groupOf(r);
+  if (g !== null) return firstOf(g, receivers, id);
+  return r.ubersdr ? id : 0;
+}
+
+/** The first (lowest id) of the receivers in group `g`, no later than `upTo` (0: none). */
+export function firstOf(g: string, receivers: Record<number, RxWhere | undefined>, upTo = Infinity): number {
+  let first = upTo;
+  for (const k of Object.keys(receivers)) if (Number(k) < first && groupOf(receivers[Number(k)]) === g) first = Number(k);
+  return Number.isFinite(first) ? first : 0;
+}
+
+/** A view's source as its parameters say it (ViewParams): the UberSDR receiver's, the box's or the other HL2's
+ * receiver id, the right one set and the others 0 (all 0: the radio's). All three are sent, so one replaces another. */
+export function viewSource(src: number, receivers: Record<number, RxWhere | undefined>): { ubersdrReceiverId: number; kiwiReceiverId: number; radioReceiverId: number } {
+  const k = src ? kindOf(receivers[src]) : 'radio';
+  return { ubersdrReceiverId: k === 'ubersdr' ? src : 0, kiwiReceiverId: k === 'kiwi' ? src : 0, radioReceiverId: k === 'hl2' ? src : 0 };
 }
 
 /**

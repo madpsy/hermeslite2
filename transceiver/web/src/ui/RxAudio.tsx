@@ -8,6 +8,8 @@ import { EqEditor } from './EqEditor';
 import type { SpecSource } from './spectra';
 import { fromWire, toWire } from './eqwire';
 import { useStore } from '../store';
+import { demodulatedElsewhere } from '../engine/panes';
+import * as C from '../engine/rxcaps';
 
 /** The AGC presets per speed, as the server's (dsp::demod::AudioAgc::set_speed): hang ms, recovery dB/s. */
 export const AGC_PRESETS: Record<number, [number, number]> = {
@@ -20,11 +22,9 @@ const MAX_GAIN_DB = 100;
 
 /** A receiver's audio: its EQ, and the AGC's settings over the speed's preset (or the manual gain). */
 /** The notches, listed: each switchable, its width, removable; add one on the carrier or at the passband's centre. */
-/** Why a control does nothing on a receiver on an UberSDR instance: it acts ahead of the demodulator, which is the
- * instance's there. */
-const REMOTE_ONLY_RADIO = 'Not on an UberSDR receiver: this acts ahead of the demodulator, and the instance demodulates';
-
-function NotchList({ id, p, remote }: { id: number; p: ReceiverParams | undefined; remote: boolean }) {
+function NotchList({ id, p, remote, caps }: { id: number; p: ReceiverParams | undefined; remote: boolean; caps: C.Caps }) {
+  // (why it does nothing on a receiver demodulated elsewhere: it acts ahead of the demodulator, which is there)
+  const notHere = C.notHere(caps);
   const s = N.fromWire(p?.notches);
   // (Offsets as heard: from the dial plus RIT.)
   const dial = vfo.rxHz(p);
@@ -33,17 +33,19 @@ function NotchList({ id, p, remote }: { id: number; p: ReceiverParams | undefine
   const lo = p?.lowHz ?? 0;
   const hi = p?.highHz ?? 0;
   return (
-    <fieldset className="notchlist" disabled={remote} title={remote ? REMOTE_ONLY_RADIO : undefined}>
+    <fieldset className="notchlist" disabled={remote} title={remote ? notHere : undefined}>
       <legend>
-        <button className={`btn ${s.on ? 'on' : ''}`} aria-pressed={s.on} disabled={remote} onClick={() => put({ on: !s.on })} title={remote ? REMOTE_ONLY_RADIO : 'The manual notches, all together'}>
+        <button className={`btn ${s.on ? 'on' : ''}`} aria-pressed={s.on} disabled={remote} onClick={() => put({ on: !s.on })} title={remote ? notHere : 'The manual notches, all together'}>
           Notches
         </button>{' '}
-        <button className={`btn ${s.anf ? 'on' : ''}`} aria-pressed={s.anf} disabled={remote} onClick={() => put({ anf: !s.anf })} title={remote ? REMOTE_ONLY_RADIO : 'Automatic notch: steady heterodynes, found by itself (voice and AM)'}>
+        <button className={`btn ${s.anf ? 'on' : ''}`} aria-pressed={s.anf} disabled={remote} onClick={() => put({ anf: !s.anf })} title={remote ? notHere : 'Automatic notch: steady heterodynes, found by itself (voice and AM)'}>
           ANF
         </button>
       </legend>
       {remote ? (
-        <p className="dim">Not on an UberSDR receiver: the instance demodulates, and notches act ahead of that.</p>
+        <p className="dim">
+          Not on {caps.on}: {caps.by} demodulates, and notches act ahead of that.
+        </p>
       ) : (
         s.list.length === 0 && <p className="dim">None. Right-click or shift-click in the passband on the spectrum, or add one here.</p>
       )}
@@ -76,8 +78,10 @@ function NotchList({ id, p, remote }: { id: number; p: ReceiverParams | undefine
 
 export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | undefined; update: (x: Partial<ReceiverParams>) => void; rate: number; id: number }) {
   const rxAudio = useStore((x) => x.rxAudio);
-  // (on an UberSDR instance: its demodulator and AGC are the instance's, so what acts ahead of them here can't)
-  const remote = useStore((x) => !!x.receivers[id]?.ubersdr);
+  // (on an UberSDR instance or a box demodulating it itself: its demodulator and AGC are there, so what acts ahead of
+  // them here can't; what they have besides, by `caps`)
+  const remote = useStore((x) => demodulatedElsewhere(x.receivers[id]));
+  const caps = C.capsOf(useStore((x) => x.receivers[id]));
   const eqp = p?.eq;
   const bands = fromWire(eqp?.bands);
   const setEq = (c: { on?: boolean; graphic?: boolean; bands?: ReturnType<typeof fromWire> }) =>
@@ -121,6 +125,8 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
   const sq = p?.squelch;
   const setSq = (x: { on?: boolean; snrDb?: number; hangMs?: number }) =>
     update({ squelch: { on: x.on ?? sq?.on ?? false, snrDb: x.snrDb ?? sq?.snrDb ?? 10, hangMs: x.hangMs ?? sq?.hangMs ?? 500 } as never });
+  // (an AGC setting not taken there)
+  const agcNot = `Not on ${caps.on}: ${caps.by} runs the AGC, and takes only its ${[caps.agcHang && 'hang', caps.agcRecovery && 'recovery', caps.agcThreshold && 'threshold'].filter(Boolean).join(' and ')}`;
   const tuned = agc?.hangMs !== undefined || agc?.recoveryDbS !== undefined || agc?.targetDb !== undefined || agc?.maxGainDb !== undefined;
   return (
     <div className="rxaudio txaudio">
@@ -136,7 +142,13 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
             step={1}
             unit="dB"
             onChange={(v) => setAgc({ gainDb: v })}
-            title={remote ? 'The fixed audio gain, over the UberSDR instance’s AGC at its slowest (it can’t be switched off there: its 16-bit audio needs it)' : 'The fixed audio gain while the AGC is off'}
+            title={
+              caps === C.KIWI_BOX
+                ? 'The KiwiSDR’s manual gain (its AGC off)'
+                : remote
+                  ? 'The fixed audio gain, over the UberSDR instance’s AGC at its slowest (it can’t be switched off there: its 16-bit audio needs it)'
+                  : 'The fixed audio gain while the AGC is off'
+            }
           />
         </fieldset>
       ) : (
@@ -147,8 +159,28 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
               Preset
             </button>
           </legend>
-          <Num label="Hang" value={agc?.hangMs ?? hang0} min={0} max={5000} step={50} unit="ms" title="How long the gain holds after a peak before it rises" onChange={(v) => setAgc({ hangMs: v })} />
-          <Num label="Recovery" value={agc?.recoveryDbS ?? rec0} min={1} max={100} step={1} unit="dB/s" title="How fast the gain rises after the hang" onChange={(v) => setAgc({ recoveryDbS: v })} />
+          <Num
+            label="Hang"
+            value={agc?.hangMs ?? hang0}
+            min={0}
+            max={5000}
+            step={50}
+            unit="ms"
+            disabled={!caps.agcHang}
+            title={caps.agcHang ? 'How long the gain holds after a peak before it rises' : agcNot}
+            onChange={(v) => setAgc({ hangMs: v })}
+          />
+          <Num
+            label="Recovery"
+            value={agc?.recoveryDbS ?? rec0}
+            min={1}
+            max={100}
+            step={1}
+            unit="dB/s"
+            disabled={!caps.agcRecovery}
+            title={caps.agcRecovery ? 'How fast the gain rises after the hang' : agcNot}
+            onChange={(v) => setAgc({ recoveryDbS: v })}
+          />
           <Num
             label="Target"
             value={agc?.targetDb ?? TARGET_DB}
@@ -156,8 +188,8 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
             max={-1}
             step={1}
             unit="dBFS"
-            disabled={remote}
-            title={remote ? 'Not on an UberSDR receiver: the instance runs the AGC, and takes only its hang and recovery' : 'The level peaks are held at'}
+            disabled={!caps.agcTarget}
+            title={caps.agcTarget ? 'The level peaks are held at' : agcNot}
             onChange={(v) => setAgc({ targetDb: v })}
           />
           <Num
@@ -167,14 +199,14 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
             max={120}
             step={1}
             unit="dB"
-            disabled={remote}
-            title={remote ? 'Not on an UberSDR receiver: the instance runs the AGC, and takes only its hang and recovery' : 'The most gain the AGC applies: lower it to keep the noise between signals quiet'}
+            disabled={!caps.agcThreshold}
+            title={caps.agcThreshold ? (caps === C.KIWI_BOX ? 'The KiwiSDR AGC’s threshold: lower it to keep the noise between signals quiet' : 'The most gain the AGC applies: lower it to keep the noise between signals quiet') : agcNot}
             onChange={(v) => setAgc({ maxGainDb: v })}
           />
         </fieldset>
       )}
-      <NotchList id={id} p={p} remote={remote} />
-      <fieldset disabled={remote} title={remote ? REMOTE_ONLY_RADIO : undefined}>
+      <NotchList id={id} p={p} remote={remote} caps={caps} />
+      <fieldset disabled={!caps.blanker} title={caps.blanker ? undefined : C.notHere(caps)}>
         <legend>Noise blanker</legend>
         <span className="seg" role="radiogroup" aria-label="Noise blanker">
           {(
@@ -184,7 +216,15 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
               [NbKind.NB_FILL, 'NB2', 'Looks ahead for the whole run of impulses (to 25 ms) and fills it: gentler on a wanted signal; adds 25 ms of delay'],
             ] as [NbKind, string, string][]
           ).map(([k, l, t]) => (
-            <button key={k} role="radio" aria-checked={(nb?.kind ?? 0) === k} className={(nb?.kind ?? 0) === k ? 'on' : ''} title={t} onClick={() => setNb({ kind: k })}>
+            <button
+              key={k}
+              role="radio"
+              aria-checked={(nb?.kind ?? 0) === k}
+              className={(nb?.kind ?? 0) === k ? 'on' : ''}
+              disabled={k === NbKind.NB_FILL && !caps.nb2}
+              title={k === NbKind.NB_FILL && !caps.nb2 ? `Not on ${caps.on}: ${caps.by} has one blanker (NB), with a level` : t}
+              onClick={() => setNb({ kind: k })}
+            >
               {l}
             </button>
           ))}
@@ -201,7 +241,7 @@ export function RxAudioPanel({ p, update, rate, id }: { p: ReceiverParams | unde
         />
         <label className="st" title="What NB2 puts where the impulses were">
           <span className="st-l">Fill</span>
-          <select value={nb?.fill ?? NbFill.ZERO} disabled={nb?.kind !== NbKind.NB_FILL} onChange={(e) => setNb({ fill: Number(e.target.value) as NbFill })}>
+          <select value={nb?.fill ?? NbFill.ZERO} disabled={nb?.kind !== NbKind.NB_FILL || !caps.nb2} onChange={(e) => setNb({ fill: Number(e.target.value) as NbFill })}>
             <option value={NbFill.ZERO}>Zero</option>
             <option value={NbFill.HOLD_BEFORE}>Hold before</option>
             <option value={NbFill.MEAN}>Mean of both sides</option>

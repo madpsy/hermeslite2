@@ -178,8 +178,10 @@ function DivBody({ r, sheet }: { r: ReceiverState; sheet: boolean }) {
   const st = d.on ? st0 : undefined;
   const wide = width >= WIDE_PX;
   const L = V.letter(ids.split(',').map(Number), rx);
-  const a = radios.find((x) => x.radioId === bound);
-  const pair = W.pairOf(pairs, radios, bound);
+  // (the receiver's radio: the one held, or another HL2 it's on beside it)
+  const own = r.radioRx?.radioId || bound;
+  const a = radios.find((x) => x.radioId === own);
+  const pair = W.pairOf(pairs, radios, own);
   const pb = radios.find((x) => x.radioId === (st?.partnerRadioId || pair?.partner));
   const names = { a: a?.name ?? 'This radio', b: st?.partnerName || pb?.name || '', wired: pair?.wiring };
   const lines = D.statusLines(st, d, names);

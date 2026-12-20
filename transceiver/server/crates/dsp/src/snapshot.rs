@@ -36,11 +36,17 @@ impl Default for SnapshotSpectrum {
 
 impl SnapshotSpectrum {
     pub fn new() -> SnapshotSpectrum {
+        Self::with_full_scale(2048.0)
+    }
+
+    /// For another ADC's snapshots of N samples: `full_scale` its full-scale sine's amplitude in its counts (a
+    /// KiwiSDR's 14 bits: 8192). The bins are its rate / N apart.
+    pub fn with_full_scale(full_scale: f64) -> SnapshotSpectrum {
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(N);
         let win = window::blackman_harris(N);
-        // A full-scale sine (amplitude 2048) gives |X| = 2048 · Σw / 2 at its bin.
+        // A full-scale sine (amplitude 2048 on the HL2) gives |X| = A · Σw / 2 at its bin.
         let sum: f64 = win.iter().map(|&w| w as f64).sum();
-        let full = 2048.0 * sum / 2.0;
+        let full = full_scale * sum / 2.0;
         let win_sum = sum;
         SnapshotSpectrum {
             input: fft.make_input_vec(),
@@ -155,6 +161,23 @@ mod tests {
         assert!((power_db(peak) - 20.0 * (2047.0f32 / 2048.0).log10()).abs() < 0.05, "{}", power_db(peak));
         // Far from the tone the window keeps leakage below −90 dBc.
         assert!(power_db(p[k + 50]) < -90.0, "{}", power_db(p[k + 50]));
+    }
+
+    #[test]
+    fn another_adcs_full_scale() {
+        // A KiwiSDR's 14 bits (full scale 8192): its full-scale sine reads 0 dBFS, a sine at a quarter -12 dBFS.
+        let k = 1747;
+        let sine = |a: f64| -> Vec<i16> {
+            (0..N)
+                .map(|i| (a * (2.0 * std::f64::consts::PI * k as f64 * i as f64 / N as f64).sin()).round() as i16)
+                .collect()
+        };
+        let mut sp = SnapshotSpectrum::with_full_scale(8192.0);
+        let mut p = vec![0.0; BINS];
+        sp.power(&sine(8191.0), &mut p);
+        assert!((power_db(p[k]) - 20.0 * (8191.0f32 / 8192.0).log10()).abs() < 0.05, "{}", power_db(p[k]));
+        sp.power(&sine(2048.0), &mut p);
+        assert!((power_db(p[k]) + 12.04).abs() < 0.05, "{}", power_db(p[k]));
     }
 
     #[test]

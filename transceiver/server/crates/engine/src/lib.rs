@@ -13,7 +13,11 @@ pub mod bands;
 mod clock;
 pub mod cw;
 pub mod estop;
+pub mod feed;
+#[cfg(test)]
+mod golden;
 pub mod ioboard;
+pub mod kiwi;
 mod narrow;
 pub mod oc;
 pub mod ps;
@@ -45,6 +49,7 @@ pub use bands::FilterBoard;
 pub use dsp::demod::{AgcSpeed, AgcTuning, Mode};
 pub use dsp::eq::{EqBand, EqKind};
 pub use dsp::tx::{TxMeters, TxMode, TxParams};
+pub use feed::{IqFeed, TimeBase};
 pub use nr::NrModel;
 /// Which RADE a transmitter sends (the `rade` crate's).
 pub use rade::Version as RadeVersion;
@@ -57,6 +62,10 @@ pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
 pub use tx::{ExtSpec, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use views::{ViewInfo, ViewSpec};
 pub use wire::spectrum::Line;
+
+/// What audio frames' ticks count a second: the HL2's ADC clock (76.8 MHz). Frames from elsewhere count at this
+/// rate too (a whole number of ticks a sample at every output rate), placed in time by their `utc_ns`.
+pub const TICK_HZ: u64 = hl2::proto::ADC_HZ as u64;
 
 /// Where a view's lines and state go: newest wins (a line not yet taken is replaced by the next one).
 pub struct ViewSink {
@@ -174,6 +183,9 @@ pub struct Engine {
     ticks: Arc<Mutex<clock::Ticks>>,
     /// The receivers muted (keyed, and the operator doesn't hear them while transmitting): UberSDR receivers too.
     rx_muted: Arc<std::sync::atomic::AtomicBool>,
+    /// Another radio of the station transmitting near this one (this one a receiver beside it): its LNA's gain held
+    /// meanwhile, as for its own (`set_nearby_tx`; whether a receiver here is heard then is its session's choice).
+    nearby: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A register write for the command thread.
@@ -299,9 +311,11 @@ impl Engine {
         let status_notify = Arc::new(Notify::new());
         let st = status.clone();
         let sn = status_notify.clone();
+        let nearby = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let rx = std::thread::Builder::new().name("hl2-rx".into()).spawn({
             let mute = mute.clone();
-            move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, ticks, rx_freqs)
+            let nearby = nearby.clone();
+            move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, nearby, ticks, rx_freqs)
         })?;
         Ok(Engine {
             cmd: ctx,
@@ -319,7 +333,14 @@ impl Engine {
             ids: Default::default(),
             ticks: ticks_e,
             rx_muted: mute,
+            nearby,
         })
+    }
+
+    /// Another radio of the station is transmitting (`keyed`) beside this one, used as a receiver: its LNA's gain is
+    /// held as for its own transmissions (its receivers' audio muted or not by their sessions).
+    pub fn set_nearby_tx(&self, keyed: bool) {
+        self.nearby.store(keyed, std::sync::atomic::Ordering::Release);
     }
 
     /// The receivers muted now: transmitting (and for a moment after), unless the operator hears them through it.
@@ -564,6 +585,7 @@ fn rx_loop(
     hls: Sender<hl2::hls1::Hls1>,
     keyed: Arc<std::sync::atomic::AtomicBool>,
     mute: Arc<std::sync::atomic::AtomicBool>,
+    nearby: Arc<std::sync::atomic::AtomicBool>,
     ticks: Arc<Mutex<clock::Ticks>>,
     rx_freqs: tx::RxFreqs,
 ) {
@@ -721,7 +743,8 @@ fn rx_loop(
             let t = t0.elapsed().as_secs_f64();
             // The ADC status from the stream's first second carries a start-up transient: not the band.
             // Frozen while transmitting (the ADC sees our own signal) and for a moment after.
-            let g = if t < 1.0 || keyed.load(Ordering::Acquire) { agc.gain } else { agc.step(&b, t) };
+            let near = nearby.load(Ordering::Acquire);
+            let g = if t < 1.0 || keyed.load(Ordering::Acquire) || near { agc.gain } else { agc.step(&b, t) };
             if g != agc.gain {
                 let _ = writes.send(proto::lna(g));
                 agc.applied(g, t);
@@ -1048,7 +1071,7 @@ mod timing {
         // the burst: at the passband's middle (CW: the receiver's frequency, heard at the pitch), a Gaussian 2 ms wide
         let off = if matches!(mode, Mode::Cwu | Mode::Cwl) { 0.0 } else { (low_hz + high_hz) / 2.0 };
         let f = freq + off - w.center_hz;
-        let (fs, centre, sigma) = (windows::RATE, at_tick as f64 / 100.0, 1536.0);
+        let (fs, centre, sigma) = (windows::DDC_RATE, at_tick as f64 / 100.0, 1536.0);
         let n = 2 * 768_000usize;
         let data: Vec<Complex32> = (0..n)
             .map(|k| {
@@ -1062,7 +1085,7 @@ mod timing {
         // the frames: each sample at its stamp's tick, its energy weighed
         let (mut sum, mut wsum) = (0.0f64, 0.0f64);
         for fr in sink.frames.lock().drain(..) {
-            let per = 76_800_000.0 / fr.rate as f64;
+            let per = TICK_HZ as f64 / fr.rate as f64;
             let ch = fr.channels as usize;
             for (j, s) in fr.samples.chunks(ch).enumerate() {
                 let e2: f64 = s.iter().map(|&v| v as f64 * v as f64).sum();

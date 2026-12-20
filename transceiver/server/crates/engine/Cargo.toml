@@ -18,6 +18,7 @@ num-complex.workspace = true
 rustfft.workspace = true
 crossbeam-channel = "0.5"
 ubersdr = { path = "../ubersdr" }
+kiwioffload = { path = "../kiwioffload" }
 parking_lot = "0.12"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = "0.1"

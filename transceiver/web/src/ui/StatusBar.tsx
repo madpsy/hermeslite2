@@ -9,7 +9,7 @@ import { DevicesButton } from './Devices';
 import { RecButton } from './Recordings';
 import { HostFigures } from './HostStats';
 
-const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback', 'UberSDR'];
+const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback', 'UberSDR', 'KiwiSDR (Offload)'];
 
 /** A value padded to `n` characters (the bar's values are monospaced, kept from collapsing: a value going from 99 to
  * 100 doesn't move what's beside it). */
@@ -36,6 +36,8 @@ export function StatusBar() {
   const saved = useStore((x) => x.savedSession);
   const savedError = useStore((x) => x.savedError);
   const view = useStore((x) => x.view);
+  // (the focused pane drawing another HL2 beside the radio: its name, as the source is that radio's)
+  const onHl2 = useStore((x) => x.receivers[x.paneSources[x.layout.focus] ?? 0]?.radioRx?.name);
   const kbps = useStore((x) => x.linkKbps);
   const latency = useStore((x) => x.latency);
   const lineRate = useStore((x) => x.lineRate);
@@ -59,7 +61,7 @@ export function StatusBar() {
       </div>
       <GainControl />
       <Item label="Source">
-        {view ? `${SOURCES[view.source] ?? '?'}${view.windows.length ? ` ${view.windows.join(',')}` : ''}` : '---'}
+        {view ? `${SOURCES[view.source] ?? '?'}${view.windows.length ? ` ${view.windows.join(',')}` : ''}${onHl2 ? ` · ${onHl2}` : ''}` : '---'}
       </Item>
       <Item label="RBW">{pad(view ? fmtHz(view.rbwHz) : '---', 11)}</Item>
       <DdcBudget />

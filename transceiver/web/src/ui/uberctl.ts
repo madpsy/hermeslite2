@@ -8,44 +8,16 @@ import * as P from '../engine/prefs';
 import * as U from '../engine/ubersdr';
 import * as V from '../engine/vfos';
 import { defaultWidth } from '../engine/rxdefaults';
-import { Mode, ReceiverParamsSchema, UbersdrRxState_Phase as Phase, type ReceiverParams, type ServerMessage } from '../wire/gen/control_pb';
+import { Mode, ReceiverParamsSchema, UbersdrRxState_Phase as Phase, type ReceiverParams } from '../wire/gen/control_pb';
+import { request } from './reqctl';
 import { codecSub, passbandFor } from './Receiver';
-
-type Msg = ServerMessage['msg'];
-type Reply = { ok: true; msg: Msg } | { ok: false; error: string };
 
 /** A receiver made from this window: selected when it comes. */
 export const NEW_REF = 5n;
 /** One brought back after a reload: not selected (the radio's own come back as they were). */
 export const BACK_REF = 6n;
 
-const pending = new Map<number, (r: Reply) => void>();
-
-function request(m: unknown, timeoutMs = 20_000): Promise<Msg> {
-  const id = useStore.getState().send(m as never);
-  return new Promise((resolve, reject) => {
-    if (typeof id !== 'number') return reject(new Error('not connected'));
-    const t = window.setTimeout(() => {
-      pending.delete(id);
-      reject(new Error('the server didn’t answer'));
-    }, timeoutMs);
-    pending.set(id, (r) => {
-      window.clearTimeout(t);
-      if (r.ok) resolve(r.msg);
-      else reject(new Error(r.error));
-    });
-  });
-}
-
-/** An answer to one of these requests (taken: true), from the socket. */
-export function reply(reqId: number, msg: Msg): boolean {
-  const f = pending.get(reqId);
-  if (!f) return false;
-  pending.delete(reqId);
-  if (msg.case === 'error') f({ ok: false, error: msg.value.message });
-  else f({ ok: true, msg });
-  return true;
-}
+export { reply } from './reqctl';
 
 /** Check an address (and a password, if given): where it answers and what it is. */
 export async function probe(address: string, password?: string) {
@@ -104,7 +76,7 @@ export function listen(row: U.Row, d?: { defaultFrequencyHz: number; defaultMode
       ubersdr: row.saved ? { instanceId: row.saved, url: '', label } : { instanceId: 0, url: row.url, label },
     },
   } as never);
-  st.set({ ubersdrOpen: false });
+  st.set({ ubersdrOpen: false, addRxOpen: false });
 }
 
 /** Connect a receiver again (after it ended, or now instead of waiting to retry). */

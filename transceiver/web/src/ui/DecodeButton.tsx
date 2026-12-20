@@ -154,10 +154,11 @@ export function PaneDecode({ view, paneKey }: { view: { center: number; span: nu
   const receivers = useStore((s) => s.receivers);
   const decoders = useStore((s) => s.decoders);
   const sel = useStore((s) => s.selectedRx);
-  // (the pane's own receivers: those on the spectrum it draws, the radio's or an UberSDR receiver's)
+  // (the pane's own receivers: those on the spectrum it draws, the radio's, an UberSDR receiver's or a KiwiSDR
+  // (Offload) box's)
   const src = useStore((s) => s.paneSources[paneKey] ?? 0);
   const ids = Object.keys(receivers).map(Number).sort((a, b) => a - b);
-  const list = ids.filter((id) => panes.rxSource(id, !!receivers[id]!.ubersdr) === src).map((id) => ({ id, freq: Number(receivers[id]!.params?.freqMhz ?? 0n) / 1000 }));
+  const list = ids.filter((id) => panes.sourceOf(id, receivers) === src).map((id) => ({ id, freq: Number(receivers[id]!.params?.freqMhz ?? 0n) / 1000 }));
   const inView = list.filter((x) => Math.abs(x.freq - view.center) <= view.span / 2).map((x) => x.id);
   if (!inView.length) return null;
   const own = panes.paneReceiver(list, sel, view);

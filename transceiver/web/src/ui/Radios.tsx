@@ -6,6 +6,10 @@ import { Gateware, STANDING } from './Gateware';
 import * as FW from '../engine/firmware';
 import { StationChip } from './Station';
 import { notify, useStore } from '../store';
+import { offRadio } from '../engine/panes';
+import { SourceMark } from './SourceLogo';
+import * as H from '../engine/hl2rx';
+import * as hl2ctl from './hl2ctl';
 import { SET_PASSWORD } from './access';
 import { PasswordField } from './PasswordField';
 import { passwordProblem } from '../engine/password';
@@ -1301,6 +1305,21 @@ function GatewareSection({ r }: { r: RadioInfo }) {
   );
 }
 
+/** Another of the station's radios: a receiver on it beside the one held (held receive only, never transmitting). */
+function ReceiveHere({ r, bound }: { r: RadioInfo; bound: number }) {
+  const s = H.stateOf(r, bound);
+  return (
+    <button
+      className="btn"
+      disabled={!s.ok}
+      title={s.ok ? `A receiver on ${H.nameOf(r)} beside your radio: held receive only (it never transmits), let go with your radio` : `A receiver on ${H.nameOf(r)}: ${s.text}`}
+      onClick={() => hl2ctl.listen(r.radioId)}
+    >
+      <SourceMark kind="hl2" size={12} /> Receiver here
+    </button>
+  );
+}
+
 function RadioRow({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
   const bound = useStore((s) => s.bound);
@@ -1371,6 +1390,7 @@ function RadioRow({ r }: { r: RadioInfo }) {
         {access === 'full' && !!r.gateware && <GatewareSection r={r} />}
       </div>
       <span className={`radio-state ${a.tone}`}>{a.text}</span>
+      {bound !== null && !mine && <ReceiveHere r={r} bound={bound} />}
       {!mine && <RemoveRadio r={r} />}
       {mine ? (
         <button className="btn" onClick={() => send({ case: 'radioRelease', value: { radioId: r.radioId } } as never)}>
@@ -1400,11 +1420,12 @@ export function RadioPicker() {
   const set = useStore((s) => s.set);
   const auth = useStore((s) => s.auth);
   const access = useStore((s) => s.access);
-  // (listening through an UberSDR receiver with no radio: the list only when asked for)
-  const remote = useStore((s) => Object.values(s.receivers).some((r) => r.ubersdr));
+  // (listening through an UberSDR receiver or a KiwiSDR (Offload) with no radio: the list only when asked for)
+  const remote = useStore((s) => Object.values(s.receivers).some((r) => offRadio(r)));
   const closable = bound !== null || remote;
   const ubOpen = useStore((s) => s.ubersdrOpen);
-  if (!connected || (closable && !open) || ubOpen) return null;
+  const kiwiOpen = useStore((s) => s.kiwiOpen);
+  if (!connected || (closable && !open) || ubOpen || kiwiOpen) return null;
   const listed = radios.filter((r) => !r.removed);
   const removed = radios.filter((r) => r.removed);
   return (
@@ -1417,6 +1438,13 @@ export function RadioPicker() {
           </button>
           <button className="btn" title="Listen through an UberSDR receiver anywhere (no radio needed; transmit on a radio as usual)" onClick={() => set({ ubersdrOpen: true, pickerOpen: false })}>
             UberSDR…
+          </button>
+          <button
+            className="btn"
+            title="Listen on a KiwiSDR running the kiwi-offload firmware (no radio needed; every receiver control works; transmit on a radio as usual)"
+            onClick={() => set({ kiwiOpen: true, pickerOpen: false })}
+          >
+            <SourceMark kind="kiwi" size={12} /> KiwiSDR (Offload)…
           </button>
           {closable && (
             <button className="btn" onClick={() => set({ pickerOpen: false })} aria-label="Close">

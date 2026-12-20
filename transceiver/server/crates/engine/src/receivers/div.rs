@@ -8,7 +8,7 @@
 //! The link also carries what the session sets as it goes (the coarse K from the two radios' clocks, whether both
 //! clocks are locked, Null, Peak and Reset pressed) and the state back to it.
 
-use super::{AudioFrame, AudioSink, Ctx, LNA_REF_DB, Receiver, ReceiverSpec, compensate, deliver, process, send};
+use super::{AudioFrame, AudioSink, Ctx, LNA_REF_DB, Plan, Receiver, ReceiverSpec, compensate, deliver, process, send};
 use dsp::diversity::{DivState, Diversity, Settings, Source};
 use dsp::fastconv::{Channel, Forward, Passband};
 use num_complex::Complex32 as C32;
@@ -17,6 +17,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The only windows diversity runs on: the HL2's at r2 = 1 (two radios on one 76.8 MHz clock, their samples dated in
+/// its ticks). Receivers asking for it on any other window receive without it.
+pub const WINDOW_RATE: f64 = crate::windows::DDC_RATE;
 /// The slice's rate, and its front end's blocks (20 ms, with 20 ms responses: 25 Hz bins, as the window's).
 pub const SLICE_RATE: f64 = 48_000.0;
 pub const SLICE_N: usize = 1_920;
@@ -26,7 +29,7 @@ pub const SLICE_PB: f64 = 23_000.0;
 /// A receiver's passband stays this far either side of the slice's centre; past it the slice moves.
 pub const SLICE_USE: f64 = 19_000.0;
 /// ADC ticks per slice sample.
-pub const TICKS_PER_SAMPLE: f64 = 76.8e6 / SLICE_RATE;
+pub const TICKS_PER_SAMPLE: f64 = hl2::proto::ADC_HZ / SLICE_RATE;
 /// The state to the session every this many blocks (5 a second).
 const STATE_EVERY: u32 = 10;
 /// Second-stage blocks after its input begins whose noise isn't taken (the step into the signal reaches its front end's
@@ -290,6 +293,7 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
     let dv = &mut *boxed;
     // A's slice: a new channel, or one moved (the window, or the slice), moves the phase between A and B.
     let soff = ds.slice_hz - center;
+    debug_assert!(f.fs == WINDOW_RATE, "diversity on a {} Hz window", f.fs);
     let dec = ((f.fs / SLICE_RATE).round() as usize).max(1);
     match dv.slice.as_mut() {
         Some(_) if (soff - dv.slice_off).abs() < 1e-9 => {}
@@ -402,7 +406,7 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
     let warming = dv.warm <= WARM_BLOCKS;
     let mut fa = None;
     dv.fwd.push(if stereo_on { &out.a } else { &out.y }, |f2| {
-        fa = process(r, f2, ds.slice_hz, choff, tick2, d2, ctx, true);
+        fa = process(r, f2, ds.slice_hz, choff, tick2, Plan { d: d2, resample: false }, ctx, true);
     });
     if warming {
         r.n0 = f32::NAN;
@@ -416,7 +420,7 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
         let (_, sh) = dv.shadow.as_mut().unwrap();
         let mut fb = None;
         dv.fwd_b.push(&out.b, |f2| {
-            fb = process(sh, f2, ds.slice_hz, choff, tick2, d2, ctx, true);
+            fb = process(sh, f2, ds.slice_hz, choff, tick2, Plan { d: d2, resample: false }, ctx, true);
         });
         if warming {
             sh.n0 = f32::NAN;
@@ -512,7 +516,7 @@ mod tests {
     }
 
     const CENTER: f64 = 900e3;
-    const FS: f64 = 768_000.0;
+    const FS: f64 = WINDOW_RATE;
 
     /// A tone (absolute Hz, amplitude) over a noise floor, `blocks` window blocks of it, noise from `seed`.
     fn input(tone: f64, amp: f32, noise: f32, blocks: usize, seed: u64) -> Vec<C32> {

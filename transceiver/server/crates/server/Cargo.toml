@@ -15,6 +15,7 @@ path = "src/main.rs"
 num-complex.workspace = true
 engine = { path = "../engine" }
 ubersdr = { path = "../ubersdr" }
+kiwioffload = { path = "../kiwioffload" }
 wire = { path = "../wire" }
 dsp = { path = "../dsp" }
 hl2 = { path = "../hl2" }

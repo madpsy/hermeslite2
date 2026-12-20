@@ -159,6 +159,7 @@ export const PANELS: Record<string, keyof Store> = {
   propagation: 'propOpen',
   nets: 'netsOpen',
   rotator: 'rotatorOpen',
+  kiwi: 'kiwiOpen',
   mqtt: 'mqttOpen',
   so2r: 'so2rOpen',
   controllers: 'ctlOpen',

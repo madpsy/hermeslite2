@@ -15,6 +15,8 @@ import type { MapLook } from './coverage';
 import * as N from './notify';
 import { cleanWatchCfg, DEFAULT_WATCH, newWanted, type WatchCfg } from './watch';
 import { cleanKept, cleanSort, type Kept as UberKept, type Sort as UberSort } from './ubersdr';
+import { cleanChoices as cleanKiwiChoices, cleanKept as cleanKiwiKept, type Choices as KiwiChoices, type Kept as KiwiKept } from './kiwi';
+import { cleanKept as cleanHl2Kept, type Kept as Hl2Kept } from './hl2rx';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
@@ -37,6 +39,9 @@ interface SttKept {
   /** The operator's own transmissions written down too. */
   tx: boolean;
 }
+
+/** Where a new receiver listens, as last chosen in the new receiver window. */
+export type AddRxKind = 'radio' | 'hl2' | 'ubersdr' | 'kiwi';
 
 type Clean<T> = (v: unknown) => T | undefined;
 
@@ -95,6 +100,15 @@ export const PREFS = {
   ubersdrRxs: p<UberKept[]>('hl2trx.ubersdrRxs', [], cleanKept, [
     { instanceId: 2, url: '', label: 'Test', hz: 7074000, mode: 1, lowHz: 100, highHz: 2800, keep: false, opus: true, margin: 15 },
   ]),
+  // KiwiSDR (Offload): the receivers on boxes, each with every setting (back after a reload)
+  kiwiRxs: p<KiwiKept[]>('hl2trx.kiwiRxs', [], cleanKiwiKept, [{ boxId: 3, address: '', label: 'Shack', params: 'CICAoKcE', demod: 'box' }]),
+  // ...and who last demodulated a new receiver on each box (saved ones by id, others by address): the box, or this server
+  kiwiDemod: p<KiwiChoices>('hl2trx.kiwiDemod', {}, cleanKiwiChoices, { '#3': 'box', '@192.168.9.41:9073': 'box' }),
+  // The new receiver window: the kind last chosen
+  addRxKind: p<AddRxKind>('hl2trx.addRxKind', 'radio', oneOf('radio', 'hl2', 'ubersdr', 'kiwi'), 'kiwi'),
+  // Other HL2s: the receivers on them beside each radio taken (by MACs), each with every setting (back when that
+  // radio is taken again)
+  hl2Rxs: p<Hl2Kept[]>('hl2trx.hl2Rxs', [], cleanHl2Kept, [{ beside: '00:1c:c0:a2:3f:15', mac: '00:1c:c0:a2:3f:16', name: 'Garden', params: 'CICAoKcE' }]),
   sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
   spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
   recTx: p('hl2trx.recTx', true, bool, false),

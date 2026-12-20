@@ -25,6 +25,7 @@ mod hostclock;
 mod hpsdr;
 mod iqrx;
 mod kenwood;
+mod kiwis;
 mod links;
 mod logbook;
 mod lotwusers;
@@ -32,6 +33,7 @@ mod mdns;
 mod mqtt;
 mod notify;
 mod qrz;
+mod radiorx;
 mod redirect;
 mod refs;
 mod remotes;
@@ -190,6 +192,10 @@ pub struct App {
     pub rotator: Arc<rotator::Rotator>,
     /// UberSDR instances: the saved list, and those found on the network and in the public list.
     pub remotes: Arc<remotes::Ubersdr>,
+    /// KiwiSDR (Offload) boxes: the saved list, and those found on the network.
+    pub kiwis: Arc<kiwis::Kiwis>,
+    /// KiwiSDR (Offload) boxes this server's receivers are on: one attachment each, shared by every session.
+    pub kiwi_boxes: Arc<engine::kiwi::Boxes>,
     /// FreeDV Reporter: each session's connection (its pages' RADE panels; the station while one is in RADE).
     pub freedv: Arc<report::freedv::Hub>,
     /// SO2R: two radios, two windows, one transmitter (and OTRSP).
@@ -396,6 +402,7 @@ async fn main() -> anyhow_free::Result {
     if !args.no_controllers {
         ctldev::io::start(ctldevs.clone(), stopping.clone());
     }
+    let kiwis = kiwis::Kiwis::new(station.db().clone());
     let app = Arc::new(App {
         station: station.clone(),
         stopping,
@@ -409,6 +416,14 @@ async fn main() -> anyhow_free::Result {
         eibi: Arc::default(),
         rotator: rotator::Rotator::start(station.db().clone()),
         remotes: remotes::Ubersdr::new(station.db().clone()),
+        kiwi_boxes: {
+            let (a, i) = (kiwis.clone(), kiwis.clone());
+            engine::kiwi::Boxes::with_hooks(
+                Arc::new(move |key, on| a.set_attached(key, on)),
+                Arc::new(move |id, key, info| i.info_refreshed(id, key, info)),
+            )
+        },
+        kiwis,
         so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)),
         mqtt: mqtt::Mqtt::new(station.db().clone()),
         notifier: notify::Notifier::new(),
