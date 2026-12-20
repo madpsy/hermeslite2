@@ -21,7 +21,7 @@ import type { Choices as KiwiChoices } from './engine/kiwi';
 import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
-import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound } from './wire/gen/control_pb';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound, UsbCheck, UsbDevice } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
@@ -39,6 +39,8 @@ export interface Store {
   /** The band panes and which has the focus (the band buttons, the status bar and the phone's one pane follow it). */
   layout: panes.Layout;
   rxGain: RxGainState | null;
+  /** The RF gain of each HL2 held beside this session's radio (receivers' radios, diversity's partner), by radio id. */
+  rxGains: Record<number, RxGainState>;
   receivers: Record<number, ReceiverState>;
   streams: Record<number, AudioStreamState>;
   signal: Record<number, number>;
@@ -176,11 +178,17 @@ export interface Store {
   kiwiFound: KiwiFound | null;
   /** Who last demodulated a new receiver on each box: the box itself, or this server (the default). */
   kiwiDemod: KiwiChoices;
+  /** The USB SDRs window open without a dock (docked, it's a panel: engine/dock.ts). */
+  usbOpen: boolean;
+  /** The SDRs on the server's USB and the saved ones, as the server last listed them (null: not heard yet), and the
+   * last checks asked for (none: not asked). */
+  usbDevices: UsbDevice[] | null;
+  usbChecks: UsbCheck[];
   /** The new receiver window open, and the kind of receiver it shows (the last chosen). */
   addRxOpen: boolean;
   addRxKind: P.AddRxKind;
   /** What each pane draws (by pane key; absent or 0: the radio's spectrum): an UberSDR receiver's instance, or a
-   * KiwiSDR (Offload) box by its first receiver here (panes.sourceOf). */
+   * KiwiSDR (Offload) box or a USB SDR by its first receiver here (panes.sourceOf). */
   paneSources: Record<number, number>;
   /** The MQTT window open. */
   mqttOpen: boolean;
@@ -246,6 +254,7 @@ export const useStore = create<Store>((set) => ({
   bandPlanOpen: false,
   layout: panes.loadLayout(),
   rxGain: null,
+  rxGains: {},
   receivers: {},
   streams: {},
   signal: {},
@@ -316,6 +325,9 @@ export const useStore = create<Store>((set) => ({
   kiwiBoxes: [],
   kiwiFound: null,
   kiwiDemod: P.get('kiwiDemod'),
+  usbOpen: false,
+  usbDevices: null,
+  usbChecks: [],
   addRxOpen: false,
   addRxKind: P.get('addRxKind'),
   paneSources: {},

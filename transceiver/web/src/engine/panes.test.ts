@@ -232,14 +232,26 @@ describe('pane sources', () => {
     expect([panes.kindOf(r), panes.offRadio(r), panes.ownSource(r), panes.demodulatedElsewhere(r)]).toEqual(['hl2', false, true, false]);
     expect([undefined, {}, { ubersdr: {} }, { kiwi: { boxId: 1, label: 'x' } }].map((x) => panes.ownSource(x))).toEqual([false, false, true, true]);
   });
-  it('a view’s source: radioReceiverId exactly when its receiver is on another HL2, the others 0', () => {
-    const rxs = { 1: {}, 3: { radioRx: { radioId: 2, name: 'Garden' } }, 7: { kiwi: { boxId: 2, label: 'Shack' } }, 8: { ubersdr: {} } };
-    expect(panes.viewSource(0, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 0 });
-    expect(panes.viewSource(3, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 3 });
-    expect(panes.viewSource(7, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 7, radioReceiverId: 0 });
-    expect(panes.viewSource(8, rxs)).toEqual({ ubersdrReceiverId: 8, kiwiReceiverId: 0, radioReceiverId: 0 });
+  it('a view’s source: radioReceiverId exactly when its receiver is on another HL2, usbReceiverId on a USB SDR, the others 0', () => {
+    const rxs = { 1: {}, 3: { radioRx: { radioId: 2, name: 'Garden' } }, 7: { kiwi: { boxId: 2, label: 'Shack' } }, 8: { ubersdr: {} }, 10: { usbRx: { key: 'airspyhf:3b52', label: 'HF+' } } };
+    const none = { ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 0, usbReceiverId: 0 };
+    expect(panes.viewSource(0, rxs)).toEqual(none);
+    expect(panes.viewSource(3, rxs)).toEqual({ ...none, radioReceiverId: 3 });
+    expect(panes.viewSource(7, rxs)).toEqual({ ...none, kiwiReceiverId: 7 });
+    expect(panes.viewSource(8, rxs)).toEqual({ ...none, ubersdrReceiverId: 8 });
+    expect(panes.viewSource(10, rxs)).toEqual({ ...none, usbReceiverId: 10 });
     // (gone: the radio's)
-    expect(panes.viewSource(9, rxs)).toEqual({ ubersdrReceiverId: 0, kiwiReceiverId: 0, radioReceiverId: 0 });
+    expect(panes.viewSource(9, rxs)).toEqual(none);
+  });
+  it('receivers on one USB SDR are one source (the first of them), each device its own; it needs no radio, every control works', () => {
+    const duo1 = { key: 'sdrplay:223408D934:1', label: 'Duo 1' };
+    const rxs = { 1: {}, 4: { usbRx: duo1 }, 6: { usbRx: { ...duo1, label: 'renamed' } }, 7: { usbRx: { key: 'sdrplay:223408D934:2', label: 'Duo 2' } }, 9: { usbRx: { key: 'airspyhf:3b52', label: 'HF+' } } };
+    expect([1, 4, 6, 7, 9].map((id) => panes.sourceOf(id, rxs))).toEqual([0, 4, 4, 7, 9]);
+    expect(panes.groupOf(rxs[4])).toBe('usdrplay:223408D934:1');
+    // (the first gone: the next on that device)
+    expect(panes.sourceOf(6, { 6: rxs[6], 7: rxs[7] })).toBe(6);
+    const r = rxs[9];
+    expect([panes.kindOf(r), panes.offRadio(r), panes.ownSource(r), panes.demodulatedElsewhere(r)]).toEqual(['usb', true, true, false]);
   });
   it('an UberSDR receiver comes demodulated, and a box’s demodulating it itself: one sending raw I/Q has every control', () => {
     expect(panes.demodulatedElsewhere({ ubersdr: {} })).toBe(true);

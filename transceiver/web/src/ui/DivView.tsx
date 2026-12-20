@@ -12,6 +12,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
 import { useStore } from '../store';
+import { GainControl } from './Gain';
 import * as D from '../engine/diversity';
 import * as H from '../engine/divhist';
 import * as W from '../engine/divpair';
@@ -183,7 +184,11 @@ function DivBody({ r, sheet }: { r: ReceiverState; sheet: boolean }) {
   const a = radios.find((x) => x.radioId === own);
   const pair = W.pairOf(pairs, radios, own);
   const pb = radios.find((x) => x.radioId === (st?.partnerRadioId || pair?.partner));
-  const names = { a: a?.name ?? 'This radio', b: st?.partnerName || pb?.name || '', wired: pair?.wiring };
+  // (an RSPduo's tuner: the other tuner is B, on its one clock; nothing to pair or wire)
+  const usb = D.usbPairable(r.usbRx?.key);
+  const names = usb
+    ? { a: r.usbRx?.label || 'This tuner', b: st?.partnerName || 'the RSPduo’s other tuner' }
+    : { a: a?.name ?? 'This radio', b: st?.partnerName || pb?.name || '', wired: pair?.wiring };
   const lines = D.statusLines(st, d, names);
   const problems = lines.filter((l) => l.tone === 'bad');
   const rest = lines.filter((l) => l.tone !== 'bad');
@@ -207,12 +212,18 @@ function DivBody({ r, sheet }: { r: ReceiverState; sheet: boolean }) {
       >
         Diversity {d.on ? 'on' : 'off'}
       </button>
-      <span className="div-pairname" title="The two radios: A (this one) and B">
+      <span className="div-pairname" title={usb ? 'The RSPduo’s two tuners: A (this one) and B' : 'The two radios: A (this one) and B'}>
         A {names.a} · B {names.b || 'none paired'}
       </span>
-      <button className="btn" disabled={!full} title={full ? 'The second radio, and how the two share a clock' : 'Pairing radios needs a signed-in page (or this computer)'} onClick={() => divctl.openWiring(rx, from)}>
-        Wiring…
-      </button>
+      {usb ? (
+        <span className="div-oneclock" title="Both tuners run from the RSPduo’s one clock, their samples numbered in one count: nothing to wire or pair">
+          One RSPduo: one clock
+        </span>
+      ) : (
+        <button className="btn" disabled={!full} title={full ? 'The second radio, and how the two share a clock' : 'Pairing radios needs a signed-in page (or this computer)'} onClick={() => divctl.openWiring(rx, from)}>
+          Wiring…
+        </button>
+      )}
       {sheet && (
         <button className="btn dec-stop" onClick={() => divctl.closeSheet()}>
           Close
@@ -237,6 +248,15 @@ function DivBody({ r, sheet }: { r: ReceiverState; sheet: boolean }) {
       </ul>
     </>
   );
+  // (each radio's RF gain, here as well as in the bar: B, diversity's partner, has no receiver of its own to select.
+  // A gain step on either is allowed for in the clock check and the weight; Manual on both keeps the null steadiest)
+  const bId = st?.partnerRadioId || 0;
+  const gains = d.on && bId ? (
+    <div className="div-row div-gains" role="group" aria-label="Each radio's RF gain">
+      <GainControl radioId={own ?? 0} label={`A ${names.a}`} />
+      <GainControl radioId={bId} label={`B ${names.b || 'the second radio'}`} />
+    </div>
+  ) : null;
   const padSize = wide ? 300 : Math.max(160, Math.min(340, inner));
   const pad = (
     <div className="div-padcol">
@@ -283,6 +303,7 @@ function DivBody({ r, sheet }: { r: ReceiverState; sheet: boolean }) {
       {header}
       <div className="divv-body" ref={bodyRef}>
         {status}
+        {gains}
         {width > 0 &&
           (wide ? (
             <>

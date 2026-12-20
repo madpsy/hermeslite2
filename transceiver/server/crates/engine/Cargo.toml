@@ -19,6 +19,9 @@ rustfft.workspace = true
 crossbeam-channel = "0.5"
 ubersdr = { path = "../ubersdr" }
 kiwioffload = { path = "../kiwioffload" }
+# (SDRs on this server's USB: usbsdr.rs)
+airspyhf = { path = "../airspyhf" }
+sdrplay = { path = "../sdrplay" }
 parking_lot = "0.12"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = "0.1"
@@ -27,3 +30,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # (an ACOM amplifier's serial port; without libudev: Linux lists ports from /sys, and cross-builds need no udev)
 serialport = { version = "4", default-features = false }
+
+[dev-dependencies]
+airspyhf = { path = "../airspyhf", features = ["fake"] }
+sdrplay = { path = "../sdrplay", features = ["fake"] }

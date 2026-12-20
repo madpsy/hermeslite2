@@ -61,6 +61,17 @@ pub struct RadioConfig {
     /// (kept on both radios of the pair).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diversity: Option<DivPairing>,
+    /// Its RF gain as last set (AGC, or held at a gain), applied whenever its engine starts: a radio held for
+    /// receivers or diversity keeps the setting it was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_gain: Option<RxGainCfg>,
+}
+
+/// A radio's RF gain as kept: its AGC on, or held at `db` (the gain it had, kept with the AGC on too).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RxGainCfg {
+    pub agc: bool,
+    pub db: i32,
 }
 
 /// A diversity pairing as kept on one of its radios: the other's MAC and the wiring (see `Config::set_div_pair`).
@@ -206,6 +217,10 @@ impl Config {
             o.ref_out = self.radios[i].clock_out;
             o.ppm = self.radios[i].freq_ppb * 1e-3;
             o.level_trim_db = self.radios[i].level_trim_db;
+            if let Some(g) = self.radios[i].rx_gain {
+                o.agc = g.agc;
+                o.lna_db = g.db.clamp(-12, 48);
+            }
         }
         o.amp = self.amp_link(mac);
         o.clock_state = self.dir().map(|d| d.join(format!("clock-{}.txt", crate::mac_string(mac).replace(':', ""))));
@@ -215,6 +230,21 @@ impl Config {
     /// A radio's clock reference (as configured).
     pub fn clock(&self, mac: &[u8; 6]) -> (hl2::clock::RefIn, hl2::clock::RefOut) {
         self.find(mac).map(|i| (self.radios[i].clock_in, self.radios[i].clock_out)).unwrap_or_default()
+    }
+
+    /// A radio's RF gain as set: kept (saved only when it changed).
+    pub fn set_rx_gain(&mut self, mac: &[u8; 6], g: RxGainCfg) {
+        let i = match self.find(mac) {
+            Some(i) => i,
+            None => {
+                self.radios.push(RadioConfig { mac: crate::mac_string(mac), ..Default::default() });
+                self.radios.len() - 1
+            }
+        };
+        if self.radios[i].rx_gain != Some(g) {
+            self.radios[i].rx_gain = Some(g);
+            self.save();
+        }
     }
 
     pub fn set_clock(&mut self, mac: &[u8; 6], ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) {
@@ -540,6 +570,32 @@ mod tests {
 
     fn open(path: &std::path::Path) -> Config {
         Config::open(Arc::new(Db::open(Some(path.to_path_buf()))), None)
+    }
+
+    /// A radio's RF gain as set is kept, read back after a restart and given to its engine when it starts (held at
+    /// a gain, or its AGC); a radio never set keeps the base options' gain.
+    #[test]
+    fn rf_gain_is_kept_and_reaches_the_engine() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-gain-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14];
+        let other = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15];
+        {
+            let mut c = open(&path);
+            c.set_rx_gain(&mac, RxGainCfg { agc: false, db: 31 });
+        }
+        let base = engine::Options { agc: true, lna_db: 20, ..Default::default() };
+        let c = open(&path);
+        let o = c.engine_opts(&mac, &base);
+        assert_eq!((o.agc, o.lna_db), (false, 31));
+        let o = c.engine_opts(&other, &base);
+        assert_eq!((o.agc, o.lna_db), (true, 20), "never set: the base's");
+        let mut c = c;
+        c.set_rx_gain(&mac, RxGainCfg { agc: true, db: 31 });
+        let o = open(&path).engine_opts(&mac, &base);
+        assert_eq!((o.agc, o.lna_db), (true, 31), "its AGC, starting from the gain it had");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Calibration is kept, read back, and reaches the engine's options; an uncalibrated radio keeps nothing for it.

@@ -18,6 +18,8 @@ export enum Source {
   Ubersdr = 6,
   /** A KiwiSDR (Offload) box's: its band snapshots, or a slice of its own when zoomed. */
   Kiwi = 7,
+  /** An SDR on the server's USB: its window, from its own samples. */
+  UsbSdr = 8,
 }
 
 export interface LineHeader {

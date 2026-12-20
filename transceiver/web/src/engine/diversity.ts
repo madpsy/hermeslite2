@@ -323,20 +323,22 @@ export function toggleStatus(d: Pick<DivSettings, 'on' | 'source'>, s: Diversity
       return { text: 'Starting', tone: 'dim', title: `Starting ${s.partnerName || 'the second radio'}` };
   }
   if (s.clockProblem) return { text: 'Clock', tone: 'bad', title: s.clockProblem };
+  // (an RSPduo's two tuners: one clock by construction)
+  const two = s.oneDevice ? 'the RSPduo’s two tuners' : 'the two radios';
   switch (s.lock) {
     case DivLock.LOCKED:
-      return { text: 'Locked', tone: 'ok', title: 'The two radios are on one clock' };
+      return { text: 'Locked', tone: 'ok', title: s.oneDevice ? 'The RSPduo’s two tuners: one clock, the phase between them holding' : 'The two radios are on one clock' };
     case DivLock.NOT_LOCKED:
       return {
         text: 'Not locked',
         tone: d.source === DivSource.DIV_COMBINED ? 'warn' : 'dim',
-        title: 'The two radios aren’t on one clock: combining is off (A, B, Highest SNR and Stereo still work)',
+        title: `The phase between ${two} turns: combining is off (A, B, Highest SNR and Stereo still work)`,
       };
     default:
       // (combining already: the radios show one clock; the phase is still being watched)
       return s.combining
-        ? { text: 'On', tone: 'ok', title: 'Combining: the radios show they share one clock (the phase between them is still being watched)' }
-        : { text: 'Checking', tone: 'dim', title: 'Checking that the two radios are on one clock' };
+        ? { text: 'On', tone: 'ok', title: s.oneDevice ? 'Combining: one RSPduo, one clock (the phase between its tuners is still being watched)' : 'Combining: the radios show they share one clock (the phase between them is still being watched)' }
+        : { text: 'Checking', tone: 'dim', title: `Checking that ${two} are on one clock` };
   }
 }
 
@@ -401,6 +403,15 @@ export function filterLine(s: Pick<DiversityState, 'filterProblem' | 'rxOcA' | '
 }
 
 /** The window's status: the partner, the clocks, the lock, the alignment, what's heard and why, each a sentence. */
+/** A USB SDR's receiver can run diversity: an RSPduo's tuner (its key "sdrplay:<serial>:1" or ":2"), the other
+ * tuner its partner. */
+export function usbPairable(key: string | undefined | null): boolean {
+  return !!key && /^sdrplay:.+:[12]$/.test(key);
+}
+
+/** The RSPduo's two tuners streaming at once: what that costs, said in the panel. */
+export const DUAL_TUNER_NOTE = 'Both tuners at once (dual-tuner mode): 2 MS/s each, 1.4 MHz across, so panes on either tuner are narrower.';
+
 export function statusLines(s: DiversityState | undefined | null, d: DivSettings, names: { a: string; b: string; wired?: string }): Line[] {
   if (!d.on) return [{ text: `Diversity is off: you hear ${names.a} alone.`, tone: 'dim' }];
   if (!s) return [{ text: 'Starting…', tone: 'dim' }];
@@ -420,8 +431,10 @@ export function statusLines(s: DiversityState | undefined | null, d: DivSettings
       out.push({ text: `Receiving on ${names.a} (A) and ${b} (B).`, tone: '' });
   }
   if (s.clockProblem) out.push({ text: `Clock: ${s.clockProblem}.`.replace(/\.\.$/, '.'), tone: 'bad' });
+  if (s.oneDevice) out.push({ text: DUAL_TUNER_NOTE, tone: 'dim' });
   if (s.partner !== DivPartnerState.DIV_PARTNER_RUNNING) return out;
-  out.push(filterLine(s));
+  // (one device's tuners: no receive filters to match)
+  if (!s.oneDevice) out.push(filterLine(s));
   const combined = d.source === DivSource.DIV_COMBINED;
   switch (s.lock) {
     case DivLock.LOCKED:
@@ -442,14 +455,20 @@ export function statusLines(s: DiversityState | undefined | null, d: DivSettings
       break;
     default:
       out.push(
-        s.combining
-          ? { text: '● One clock, as both radios show (each locked to it); the phase between them being watched…', tone: 'ok' }
-          : { text: 'Checking that the two radios are on one clock…', tone: 'dim' },
+        s.oneDevice
+          ? { text: '● One RSPduo: both tuners on its one clock; the phase between them being watched…', tone: 'ok' }
+          : s.combining
+            ? { text: '● One clock, as both radios show (each locked to it); the phase between them being watched…', tone: 'ok' }
+            : { text: 'Checking that the two radios are on one clock…', tone: 'dim' },
       );
   }
   switch (s.align) {
     case DivAlign.ALIGNED:
-      out.push({ text: `Lined up: B ${num(s.kTicks, 0)} ticks from A (residual ${num(s.residualUs, 2)} µs, scatter ±${num(s.sdUs, 2)} µs).`, tone: '' });
+      out.push(
+        s.oneDevice
+          ? { text: 'Lined up by the sample count the two tuners share (to the sample, nothing to search for).', tone: '' }
+          : { text: `Lined up: B ${num(s.kTicks, 0)} ticks from A (residual ${num(s.residualUs, 2)} µs, scatter ±${num(s.sdUs, 2)} µs).`, tone: '' },
+      );
       break;
     case DivAlign.ACQUIRING:
       out.push({ text: 'Lining A and B up…', tone: 'dim' });

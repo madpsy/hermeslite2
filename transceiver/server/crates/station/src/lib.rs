@@ -21,7 +21,7 @@ pub mod transcripts;
 pub mod upload;
 pub mod visits;
 
-pub use config::{Config, DivPairing, RadioConfig, div_wiring_ok, legacy_path};
+pub use config::{Config, DivPairing, RadioConfig, RxGainCfg, div_wiring_ok, legacy_path};
 pub use db::{Db, now_ms};
 
 use engine::Engine;
@@ -911,6 +911,13 @@ impl Station {
         drop(st);
         let _ = self.events.send(StationEvent::Changed);
         result
+    }
+
+    /// A radio's RF gain as just set (AGC, or held at `db`): kept, and given to its engine whenever it starts.
+    pub fn remember_rx_gain(&self, id: u32, agc: bool, db: i32) {
+        let mut st = self.state.lock();
+        let Some(mac) = st.records.iter().find(|r| r.id == id).map(|r| r.mac) else { return };
+        st.config.set_rx_gain(&mac, config::RxGainCfg { agc, db });
     }
 
     /// Set a radio's clock reference: saved, and applied at once if the radio is running. A CL2 change is refused

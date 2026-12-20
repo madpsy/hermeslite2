@@ -117,6 +117,8 @@ export const PANELS: PanelDef[] = [
   { id: 'diversity', title: 'Diversity', home: { w: 1040, h: 780 }, startHidden: true },
   // (receivers on KiwiSDR (Offload) boxes: found, saved, checked by address)
   { id: 'kiwi', title: 'KiwiSDR (Offload)', home: { w: 820, h: 720 }, startHidden: true },
+  // (SDRs on the server's USB: listed, checked, named, calibrated and set)
+  { id: 'usb', title: 'USB SDRs', home: { w: 780, h: 680 }, startHidden: true },
 ];
 
 export const SIDE_MIN = 240;

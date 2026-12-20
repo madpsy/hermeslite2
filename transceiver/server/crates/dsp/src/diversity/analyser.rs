@@ -1,6 +1,6 @@
 //! Cross-spectra of A and B′ (and of what is heard): for the weights, the meters, the lock check and the delay.
 
-use super::{BAD_AB, BAD_Y};
+use super::{BAD_AB, BAD_Y, STEP};
 use num_complex::{Complex32 as C32, Complex64 as C64};
 use rustfft::{Fft, FftPlanner};
 use std::f64::consts::TAU;
@@ -26,6 +26,9 @@ pub struct Analyser {
     /// The buffer's last unusable sample (A and B, and what is heard), if any.
     bad: Option<usize>,
     ybad: Option<usize>,
+    /// The buffer's last sample marked as near an RF gain step, if any; `stepped`: the last frame held one.
+    step: Option<usize>,
+    pub stepped: bool,
     /// The last frame's spectra (windowed, unnormalised).
     pub fa: Vec<C32>,
     pub fb: Vec<C32>,
@@ -86,6 +89,8 @@ impl Analyser {
             fill: 0,
             bad: None,
             ybad: None,
+            step: None,
+            stepped: false,
             fa: vec![zero; n],
             fb: vec![zero; n],
             saa: vec![0.0; n],
@@ -107,11 +112,18 @@ impl Analyser {
         }
     }
 
+    /// The phase between A and B moved by `r` (a gain step): the cross-spectra so far turned with it.
+    pub fn rotate_ab(&mut self, r: C64) {
+        self.sab.iter_mut().for_each(|x| *x *= r);
+        self.gab.iter_mut().for_each(|x| *x *= r);
+    }
+
     /// Everything afresh (a new K, a retune): the frame being gathered too.
     pub fn clear(&mut self) {
         self.fill = 0;
         self.bad = None;
         self.ybad = None;
+        self.step = None;
         self.saa.iter_mut().for_each(|x| *x = 0.0);
         self.sbb.iter_mut().for_each(|x| *x = 0.0);
         self.sab.iter_mut().for_each(|x| *x = C64::new(0.0, 0.0));
@@ -148,6 +160,9 @@ impl Analyser {
             if meta[i] & BAD_Y != 0 {
                 self.ybad = Some(j);
             }
+            if meta[i] & STEP != 0 {
+                self.step = Some(j);
+            }
             self.fill += 1;
             self.samples += 1;
             if self.fill == n {
@@ -159,6 +174,7 @@ impl Analyser {
                 self.fill = n - h;
                 self.bad = self.bad.and_then(|p| p.checked_sub(h));
                 self.ybad = self.ybad.and_then(|p| p.checked_sub(h));
+                self.step = self.step.and_then(|p| p.checked_sub(h));
                 if done {
                     return (i + 1, true);
                 }
@@ -168,6 +184,7 @@ impl Analyser {
     }
 
     fn frame(&mut self, lambda: f64) -> bool {
+        self.stepped = self.step.is_some();
         if self.bad.is_some() {
             self.y_frames = 0;
             return false;

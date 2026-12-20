@@ -1,0 +1,31 @@
+[package]
+name = "sdrplay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SDRplay RSPs as receive-only wideband I/Q sources: the SDRplay API (SDRplay's own or OpenRSP's) loaded at run time, the devices it lists, a window planned for a span, streams of Complex32 blocks with their gain, and the layers checked one by one"
+
+[features]
+# A pretend API in this process (src/fake.rs), for tests of code that drives RSPs.
+fake = []
+
+[dependencies]
+crossbeam-channel = "0.5"
+libloading = "0.8"
+num-complex.workspace = true
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_Devices_DeviceAndDriverInstallation",
+] }
+
+[dev-dependencies]
+serde_json = "1"
+rustfft.workspace = true

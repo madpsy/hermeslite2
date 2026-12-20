@@ -55,6 +55,7 @@ mod tunnel;
 mod tx;
 mod txlog;
 mod upload;
+mod usbsdrs;
 mod visitors;
 mod web;
 mod whisper;
@@ -194,6 +195,8 @@ pub struct App {
     pub remotes: Arc<remotes::Ubersdr>,
     /// KiwiSDR (Offload) boxes: the saved list, and those found on the network.
     pub kiwis: Arc<kiwis::Kiwis>,
+    /// SDRs on this server's USB (SDRplay, Airspy HF+): saved settings, and the devices open.
+    pub usb_sdrs: Arc<usbsdrs::UsbSdrs>,
     /// KiwiSDR (Offload) boxes this server's receivers are on: one attachment each, shared by every session.
     pub kiwi_boxes: Arc<engine::kiwi::Boxes>,
     /// FreeDV Reporter: each session's connection (its pages' RADE panels; the station while one is in RADE).
@@ -424,6 +427,7 @@ async fn main() -> anyhow_free::Result {
             )
         },
         kiwis,
+        usb_sdrs: usbsdrs::UsbSdrs::new(station.db().clone()),
         so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)),
         mqtt: mqtt::Mqtt::new(station.db().clone()),
         notifier: notify::Notifier::new(),

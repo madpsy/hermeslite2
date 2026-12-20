@@ -21,13 +21,36 @@ export function DiversityToggle({ r }: { r: ReceiverState }) {
   const pairs = useStore((s) => s.divPairs);
   const full = useStore((s) => s.access) === 'full';
   const st = divctl.useDiv((s) => s.states[r.receiverId]);
-  // (its radio: the one held, or another HL2 a receiver is on beside it, paired with that radio's own partner)
+  // (its radio: the one held, or another HL2 a receiver is on beside it, paired with that radio's own partner; or an
+  // RSPduo's tuner, the other tuner its partner)
   const own = r.radioRx?.radioId || bound;
-  // (shown by the receiver's controls on receivers on radios only)
-  if (bound === null || !W.toggleShown(radios, own, false)) return null;
+  const usb = D.usbPairable(r.usbRx?.key);
+  // (shown by the receiver's controls on receivers on radios, and on an RSPduo's tuners)
+  if (!usb && (bound === null || !W.toggleShown(radios, own, false))) return null;
   const rx = r.receiverId;
   const d = D.settingsOf(r.params?.diversity);
   const status = D.toggleStatus(d, st);
+  if (usb) {
+    const title = d.on
+      ? `Diversity on${status ? `: ${status.title}` : ''}. Click to turn it off`
+      : 'Diversity: combine this tuner with the RSPduo’s other tuner (one clock). Both tuners then run at 2 MS/s, 1.4 MHz across';
+    return (
+      <span className="nr div-tog">
+        <button
+          className={`btn ${d.on ? 'on' : ''} ${status?.tone === 'bad' || status?.tone === 'warn' ? 'warn' : ''}`}
+          aria-pressed={d.on}
+          title={title}
+          onClick={() => divctl.setDiv(rx, d.on ? { on: false } : { on: true, partnerRadioId: 0 })}
+        >
+          Diversity
+          {status && <span className={`div-chip div-${status.tone || 'plain'}`}>{status.text}</span>}
+        </button>
+        <button className="btn div-open" aria-label="Open the Diversity panel" title="The Diversity panel: status, the weight pad, the meters, the last minute" onClick={() => divctl.open(rx)}>
+          ↗
+        </button>
+      </span>
+    );
+  }
   const pair = W.pairOf(pairs, radios, own);
   const partner = pair ? radios.find((x) => x.radioId === pair.partner)?.name : undefined;
   const title = d.on

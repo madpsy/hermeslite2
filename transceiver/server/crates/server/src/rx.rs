@@ -59,7 +59,7 @@ struct View {
 
 /// The receiver (UberSDR or KiwiSDR (Offload)) a view asks to draw the source of (0: the radio).
 fn view_source(p: &pb::ViewParams) -> u32 {
-    [p.ubersdr_receiver_id, p.kiwi_receiver_id, p.radio_receiver_id]
+    [p.ubersdr_receiver_id, p.kiwi_receiver_id, p.radio_receiver_id, p.usb_receiver_id]
         .into_iter()
         .flatten()
         .find(|&r| r != 0)
@@ -72,6 +72,8 @@ fn source_view(r: &Rx, id: u32, v: Option<(engine::ViewSpec, Arc<ViewSink>)>) {
         rm.set_view(id, v);
     } else if let Some(k) = r.kiwi.as_ref() {
         k.set_view(id, v);
+    } else if let Some(u) = r.usb.as_ref() {
+        u.set_view(id, v);
     } else if let Some(h) = r.radio_rx.as_ref() {
         h.set_view(id, v);
     }
@@ -163,7 +165,8 @@ fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
         marks,
         ubersdr_receiver_id,
         kiwi_receiver_id,
-        radio_receiver_id
+        radio_receiver_id,
+        usb_receiver_id
     );
 }
 
@@ -229,7 +232,8 @@ fn radio_status(radio_id: u32, engine: &Engine, receive_only: bool) -> S {
     })
 }
 
-fn rx_gain(engine: &Engine) -> S {
+/// A radio's RF gain for the page: this session's own (`own`), or one held beside it.
+fn rx_gain(engine: &Engine, radio_id: u32, radio_name: &str, own: bool) -> S {
     let s = engine.status();
     use engine::agc::State as A;
     let state = match s.agc_state {
@@ -256,7 +260,33 @@ fn rx_gain(engine: &Engine) -> S {
         }),
         changed_tick: 0,
         reason: s.agc_why.clone(),
+        radio_id,
+        radio_name: radio_name.to_string(),
+        own,
     })
+}
+
+/// The HL2s this session holds besides its own, each once: receivers' radios and diversity partners (id, name,
+/// engine), for their RF gain.
+fn held_radios(own: u32, rxs: &BTreeMap<u32, Rx>) -> Vec<(u32, String, Arc<Engine>)> {
+    let mut v: Vec<(u32, String, Arc<Engine>)> = Vec::new();
+    for r in rxs.values() {
+        if let Some(h) = r.radio_rx.as_ref()
+            && let Some(e) = h.engine.clone()
+            && h.radio != own
+            && !v.iter().any(|x| x.0 == h.radio)
+        {
+            v.push((h.radio, h.name.clone(), e));
+        }
+        if let Some(d) = r.div.as_ref()
+            && let (Some(id), Some(e)) = (d.partner_id, d.b.clone())
+            && id != own
+            && !v.iter().any(|x| x.0 == id)
+        {
+            v.push((id, d.partner_name.clone(), e));
+        }
+    }
+    v
 }
 
 fn ddc_windows(engine: &Engine) -> S {
@@ -403,6 +433,8 @@ struct Rx {
     remote: Option<engine::remote::UbersdrRx>,
     /// On a KiwiSDR (Offload) box (its slice, run through this server's receiver chain): no radio needed.
     kiwi: Option<engine::kiwi::KiwiRx>,
+    /// On an SDR on this server's USB (SDRplay, Airspy HF+): through this server's receiver chain, no radio needed.
+    usb: Option<engine::usbsdr::UsbRx>,
     /// On another of the station's HL2s, beside the session's radio (needs the radio: it goes with it).
     radio_rx: Option<crate::radiorx::RadioRx>,
     /// The page uses its audio (RxHeard; until it says otherwise, it does).
@@ -412,9 +444,10 @@ struct Rx {
 }
 
 impl Rx {
-    /// Its antenna isn't the radio's (UberSDR or KiwiSDR (Offload)): it needs no radio, and stays when the radio goes.
+    /// Its antenna isn't the radio's (UberSDR, KiwiSDR (Offload), a USB SDR): it needs no radio, and stays when the
+    /// radio goes.
     fn off_radio(&self) -> bool {
-        self.remote.is_some() || self.kiwi.is_some()
+        self.remote.is_some() || self.kiwi.is_some() || self.usb.is_some()
     }
 
     /// Not on the session's radio's engine: off the radio, or on another HL2.
@@ -429,7 +462,11 @@ impl Rx {
 
     /// The audio rate an off-radio receiver sends at: the instance's for UberSDR, this server's chain's for a box.
     fn source_rate(&self, spec: &ReceiverSpec) -> u32 {
-        if self.kiwi.is_some() { engine::receivers::effective_rate(spec) } else { remote_rate(spec) }
+        if self.kiwi.is_some() || self.usb.is_some() {
+            engine::receivers::effective_rate(spec)
+        } else {
+            remote_rate(spec)
+        }
     }
 
     /// New settings for an off-radio receiver.
@@ -438,6 +475,8 @@ impl Rx {
             rm.set(spec, remote_settings(params));
         } else if let Some(k) = self.kiwi.as_ref() {
             k.set(spec, params.keep_during_tx.unwrap_or(false));
+        } else if let Some(u) = self.usb.as_ref() {
+            u.set(spec, params.keep_during_tx.unwrap_or(false));
         }
     }
 }
@@ -894,7 +933,36 @@ fn receiver_state(id: u32, r: &Rx, cause: u32) -> S {
         ubersdr: r.remote.as_ref().map(crate::remotes::rx_state),
         kiwi: r.kiwi.as_ref().map(kiwi_rx_state),
         radio_rx: r.radio_rx.as_ref().map(|h| h.state()),
+        usb_rx: r.usb.as_ref().map(usb_rx_state),
     })
+}
+
+/// A USB SDR receiver's device, for its page.
+fn usb_rx_state(u: &engine::usbsdr::UsbRx) -> pb::UsbRxState {
+    use engine::kiwi::Phase as P;
+    use pb::usb_rx_state::Phase as Q;
+    let s = u.status.lock().clone();
+    pb::UsbRxState {
+        key: u.target.key.clone(),
+        label: u.target.label.clone(),
+        phase: match s.phase {
+            P::Connecting => Q::Connecting,
+            P::Live => Q::Live,
+            P::Retrying | P::Busy => Q::Retrying,
+            P::Ended => Q::Ended,
+        } as i32,
+        message: s.message,
+        retry_ms: s.retry_ms,
+        center_hz: s.center_hz,
+        rate: s.rate,
+        lo_hz: s.lo_hz,
+        hi_hz: s.hi_hz,
+        gain_db: s.gain_db,
+        overload: s.overload,
+        dropped: s.dropped,
+        outside: s.outside,
+        receivers: s.receivers,
+    }
 }
 
 /// The rate an UberSDR receiver's audio comes at: the subscribed one, when it's a whole multiple of the instance's
@@ -1457,6 +1525,76 @@ fn div_set_tap(dv: &mut crate::diversity::DivRx) {
     }
 }
 
+/// A receiver on a USB SDR (`key`): its diversity as the page set it. B is the same RSPduo's other tuner, a tap
+/// receiver on it (started at once, set to the slice each time); none for a device without a second tuner (the
+/// receiver then runs without diversity, saying why). `spec` gets its `DivSpec`.
+fn usb_div_update(
+    app: &App,
+    key: &str,
+    div: &mut Option<crate::diversity::DivRx>,
+    params: &pb::ReceiverParams,
+    spec: &mut ReceiverSpec,
+    ctl: &Arc<engine::remote::UbersdrCtl>,
+) {
+    use crate::diversity::{DivRx, Partner};
+    let Some(d) = params.diversity.as_ref().filter(|d| d.on) else {
+        *div = None;
+        return;
+    };
+    let dv = div.get_or_insert_with(DivRx::new);
+    let Some(pk) = crate::diversity::usb_partner(key) else {
+        dv.usb_tap = None;
+        dv.usb_partner = None;
+        dv.partner = Partner::Unavailable;
+        dv.problem = "diversity on a USB SDR takes an RSPduo's two tuners: this device has one".into();
+        return;
+    };
+    if dv.usb_partner.as_deref() != Some(pk.as_str()) {
+        dv.usb_tap = None;
+        dv.usb_partner = Some(pk.clone());
+    }
+    // (one device, one clock: nothing to check)
+    dv.link.clock_ok.store(true, Ordering::Relaxed);
+    dv.clock_problem.clear();
+    crate::diversity::apply(spec, d, dv);
+    let Some(tap) = dv.tap_spec() else { return };
+    match dv.usb_tap.as_ref() {
+        Some(t) => t.set(tap, true),
+        None => match app.usb_sdrs.target(&pk) {
+            Ok(target) => {
+                dv.partner_name = target.label.clone();
+                let sink = AudioSink::new(Arc::new(Notify::new()));
+                *sink.iq_tap.lock() = Some(dv.link.clone());
+                tracing::info!("diversity: {} as B, beside {key}", target.label);
+                dv.usb_tap =
+                    Some(engine::usbsdr::UsbRx::start(&app.usb_sdrs.devices, target, tap, true, sink, ctl.clone()));
+                dv.partner = Partner::Starting;
+                dv.problem.clear();
+            }
+            Err(e) => {
+                dv.partner = Partner::Unavailable;
+                dv.problem = e;
+            }
+        },
+    }
+}
+
+/// Five times a second, each diversity receiver on a USB SDR: where its partner tuner stands, the state to the page.
+fn usb_div_tick(rxs: &mut BTreeMap<u32, Rx>) -> Vec<S> {
+    let mut out = Vec::new();
+    for (&id, r) in rxs.iter_mut() {
+        let (Some(_), Some(dv)) = (r.usb.as_ref(), r.div.as_mut()) else { continue };
+        if let Some(t) = dv.usb_tap.as_ref() {
+            (dv.partner, dv.problem) = crate::diversity::usb_partner_state(&t.status.lock());
+        }
+        let st = dv.link.take_state();
+        if st.is_some() || dv.partner != crate::diversity::Partner::Running {
+            out.push(S::DiversityState(crate::diversity::state_pb(id, dv, st)));
+        }
+    }
+    out
+}
+
 /// Partners of radio `a` none of the session's receivers uses any more: let go.
 fn release_unused_partners<'a>(app: &App, user: &str, a: u32, mut rxs: impl Iterator<Item = &'a Rx>) {
     if !rxs.any(|r| r.div.is_some()) {
@@ -1473,6 +1611,10 @@ fn div_tick(app: &App, user: &str, b: &Bound, rxs: &mut BTreeMap<u32, Rx>) -> Ve
     let radios = app.station.radios();
     let mut out = Vec::new();
     for (&id, r) in rxs.iter_mut() {
+        // (on a USB SDR: usb_div_tick's)
+        if r.usb.is_some() {
+            continue;
+        }
         let Some(dv) = r.div.as_mut() else { continue };
         if let Some(rx) = dv.starting.as_mut() {
             match rx.try_recv() {
@@ -1566,7 +1708,8 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
             if !r.elsewhere() {
                 b.engine.delete_receiver(*id);
             }
-            if let Some(dv) = r.div.as_mut() {
+            // (a USB SDR's receiver stays, its partner tuner with it)
+            if let Some(dv) = r.div.as_mut().filter(|_| r.usb.is_none()) {
                 dv.drop_tap();
             }
         }
@@ -1600,7 +1743,7 @@ fn unbound(reason: &UnbindReason, bind_epoch: u32) -> S {
 async fn send_radio_state(ws: &mut WebSocket, b: &Bound) -> Result<(), axum::Error> {
     ws.send(msg(0, radio_status(b.radio, &b.engine, b.receive_only))).await?;
     ws.send(msg(0, ddc_windows(&b.engine))).await?;
-    ws.send(msg(0, rx_gain(&b.engine))).await
+    ws.send(msg(0, rx_gain(&b.engine, b.radio, "", true))).await
 }
 
 /// The browser a user agent names, for the log ("" not known). Edge and Opera say Chrome too, and Chrome says Safari:
@@ -1763,6 +1906,7 @@ async fn run(
     let (ub_tx, mut ub_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, Result<S, String>)>();
     // KiwiSDR (Offload): the saved boxes and what's found (sent while this page looks); answers come as UberSDR's do.
     let mut kiwi_saved = app.kiwis.subscribe_saved();
+    let mut usb_saved = app.usb_sdrs.subscribe_saved();
     let mut kiwi_found = app.kiwis.subscribe_found();
     let mut kiwi_browsing = false;
     let result = loop {
@@ -1838,6 +1982,8 @@ async fn run(
                         ws.send(msg(0, S::UbersdrInstances(app.remotes.instances()))).await?;
                         kiwi_saved.mark_unchanged();
                         ws.send(msg(0, S::KiwiBoxes(app.kiwis.boxes()))).await?;
+                        usb_saved.mark_unchanged();
+                        ws.send(msg(0, S::UsbDevices(app.usb_sdrs.last()))).await?;
                         user = Some(name);
                     }
                     _ if user.is_none() => {}
@@ -2359,6 +2505,72 @@ async fn run(
                         kiwi_found.mark_unchanged();
                         ws.send(msg(req, S::KiwiFound(app.kiwis.found()))).await?;
                     }
+                    Some(C::ReceiverCreate(c)) if c.usb.is_some() => {
+                        if !full {
+                            ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use this server's USB SDRs")).await?;
+                            continue;
+                        }
+                        if rxs.len() >= 16 {
+                            ws.send(error(req, pb::ErrorCode::LimitExceeded, "16 receivers at most")).await?;
+                            continue;
+                        }
+                        let target = match app.usb_sdrs.target(c.usb.as_ref().unwrap().key.trim()) {
+                            Ok(t) => t,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::NotFound, e)).await?; continue; }
+                        };
+                        let mut params = pb::ReceiverParams::default();
+                        merge_rx(&mut params, c.params.unwrap_or_default());
+                        let mut spec = match normalise(&mut params) {
+                            Ok(s) => s,
+                            Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
+                        };
+                        let sub = c.audio.unwrap_or_default();
+                        subscribe_spec(&mut spec, &sub, &params);
+                        let id = loop {
+                            let id = match bound.as_ref() {
+                                Some(b) => b.engine.new_id(&NEXT_RX),
+                                None => NEXT_RX.fetch_add(1, Ordering::Relaxed) % 0xffff + 1,
+                            };
+                            if !rxs.contains_key(&id) { break id; }
+                        };
+                        let codec = codec_for(&sub, &spec, &params);
+                        let mut stream = audio::Stream::new(id as u16, codec, sub.opus_bps);
+                        stream.set(codec, sub.opus_bps, audio_width(&spec));
+                        let rate = engine::receivers::effective_rate(&spec);
+                        let channels = spec.channels() as u32;
+                        let sink = AudioSink::new(notify.clone());
+                        tracing::info!("receiver {id}: USB SDR {}", target.key);
+                        let mut div = None;
+                        usb_div_update(app, &target.key, &mut div, &params, &mut spec, &ubctl);
+                        let usb = engine::usbsdr::UsbRx::start(&app.usb_sdrs.devices, target, spec, params.keep_during_tx.unwrap_or(false), sink.clone(), ubctl.clone());
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: Some(usb), radio_rx: None, heard: true, div };
+                        ws.send(msg(req, receiver_state(id, &r, req))).await?;
+                        ws.send(msg(req, stream_state(id, &r, channels))).await?;
+                        rxs.insert(id, r);
+                    }
+                    Some(C::UsbList(_) | C::UsbSave(_) | C::UsbForget(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use this server's USB SDRs")).await?;
+                    }
+                    Some(C::UsbList(l)) => {
+                        let (app2, tx) = (app.clone(), ub_tx.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let _ = tx.send((req, Ok(S::UsbDevices(app2.usb_sdrs.list(l.check)))));
+                        });
+                    }
+                    Some(C::UsbSave(sv)) => {
+                        let (app2, tx) = (app.clone(), ub_tx.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let r = app2.usb_sdrs.save(sv).map(|()| S::Ack(pb::Ack {}));
+                            let _ = tx.send((req, r));
+                        });
+                    }
+                    Some(C::UsbForget(f)) => {
+                        if app.usb_sdrs.forget(f.key.trim()) {
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                        } else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "that SDR isn't saved")).await?;
+                        }
+                    }
                     Some(C::ReceiverCreate(c)) if c.kiwi.is_some() => {
                         if !full {
                             ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use KiwiSDR (Offload) receivers")).await?;
@@ -2396,7 +2608,7 @@ async fn run(
                         tracing::info!("receiver {id}: KiwiSDR (Offload) at {}", target.key());
                         let demod = kiwi_demod(c.kiwi.as_ref().unwrap().demod);
                         let kiwi = engine::kiwi::KiwiRx::start(&app.kiwi_boxes, target, spec, params.keep_during_tx.unwrap_or(false), sink.clone(), ubctl.clone(), demod);
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: Some(kiwi), radio_rx: None, heard: true, div: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: Some(kiwi), usb: None, radio_rx: None, heard: true, div: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2437,7 +2649,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         tracing::info!("receiver {id}: UberSDR at {}", target.url);
                         let remote = engine::remote::UbersdrRx::start(target, spec, remote_settings(&params), sink.clone(), ubctl.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), kiwi: None, radio_rx: None, heard: true, div: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), kiwi: None, usb: None, radio_rx: None, heard: true, div: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2452,6 +2664,9 @@ async fn run(
                             Err(e) => { ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?; continue; }
                         };
                         subscribe_spec(&mut spec, &r.sub, &params);
+                        if let Some(key) = r.usb.as_ref().map(|u| u.target.key.clone()) {
+                            usb_div_update(app, &key, &mut r.div, &params, &mut spec, &ubctl);
+                        }
                         let was = r.stream.codec;
                         let codec = codec_for(&r.sub, &spec, &params);
                         r.stream.set(codec, r.sub.opus_bps, audio_width(&spec));
@@ -2471,6 +2686,9 @@ async fn run(
                         let mut params = r.params.clone();
                         let Ok(mut spec) = normalise(&mut params) else { continue };
                         subscribe_spec(&mut spec, &a, &params);
+                        if let (Some(dv), Some(d), true) = (r.div.as_mut().filter(|dv| dv.usb_partner.is_some()), params.diversity.as_ref(), r.usb.is_some()) {
+                            crate::diversity::apply(&mut spec, d, dv);
+                        }
                         let codec = codec_for(&a, &spec, &params);
                         r.stream.set(codec, a.opus_bps, audio_width(&spec));
                         r.rate = r.source_rate(&spec);
@@ -2626,7 +2844,7 @@ async fn run(
                         tracing::info!("receiver {id}: on radio {radio}, beside radio {}", b.radio);
                         let keep = params.keep_during_tx.unwrap_or(false);
                         let h = crate::radiorx::RadioRx::start(&app.station, &u, client, b.radio, radio, spec, sink.clone(), keep);
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, radio_rx: Some(h), heard: true, div };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: None, radio_rx: Some(h), heard: true, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2659,7 +2877,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, radio_rx: None, heard: true, div };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: None, radio_rx: None, heard: true, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2767,7 +2985,17 @@ async fn run(
                         }
                     }
                     Some(C::RxGainSet(g)) => {
-                        let engine = bound.as_ref().unwrap().engine.clone();
+                        // (this session's own radio, or one it holds beside it: a receiver's or diversity's)
+                        let own = bound.as_ref().unwrap().radio;
+                        let target = if g.radio_id == 0 || g.radio_id == own {
+                            Some((own, String::new(), bound.as_ref().unwrap().engine.clone(), true))
+                        } else {
+                            held_radios(own, rxs).into_iter().find(|x| x.0 == g.radio_id).map(|(id, n, e)| (id, n, e, false))
+                        };
+                        let Some((radio, name, engine, is_own)) = target else {
+                            ws.send(error(req, pb::ErrorCode::NotFound, "this session doesn't hold that radio")).await?;
+                            continue;
+                        };
                         let agc = g.mode == pb::GainMode::Agc as i32;
                         let db = g.gain_db.filter(|d| d.is_finite()).map(|d| d.round() as i32);
                         if db.is_some_and(|d| !(-12..=48).contains(&d)) {
@@ -2775,9 +3003,13 @@ async fn run(
                             continue;
                         }
                         engine.set_gain(agc, if agc { None } else { db });
+                        // (kept with the radio: given to its engine whenever it starts again)
+                        let kept_db = db.unwrap_or(engine.status().lna_db.round() as i32);
+                        app.station.remember_rx_gain(radio, agc, kept_db);
+                        tracing::info!("RF gain on radio {radio}{}: {}", if name.is_empty() { String::new() } else { format!(" ({name})") }, if agc { "AGC".to_string() } else { format!("{kept_db} dB") });
                         ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                         tokio::time::sleep(Duration::from_millis(20)).await;
-                        ws.send(msg(0, rx_gain(&engine))).await?;
+                        ws.send(msg(0, rx_gain(&engine, radio, &name, is_own))).await?;
                     }
                     _ => {}
                 }
@@ -2854,6 +3086,10 @@ async fn run(
                 ub_found.borrow_and_update();
                 ws.send(msg(0, S::UbersdrFound(app.remotes.found()))).await?;
             }
+            Ok(()) = usb_saved.changed(), if user.is_some() => {
+                usb_saved.borrow_and_update();
+                ws.send(msg(0, S::UsbDevices(app.usb_sdrs.last()))).await?;
+            }
             Ok(()) = kiwi_saved.changed(), if user.is_some() => {
                 kiwi_saved.borrow_and_update();
                 ws.send(msg(0, S::KiwiBoxes(app.kiwis.boxes()))).await?;
@@ -2880,7 +3116,7 @@ async fn run(
                     let frames: Vec<engine::AudioFrame> = r.sink.frames.lock().drain(..).collect();
                     // (a receiver on another HL2: that radio's ticks; silent while this one transmits, unless heard)
                     let other = r.radio_rx.as_ref().and_then(|h| h.engine.clone());
-                    let silent = r.radio_rx.as_ref().is_some_and(|h| h.muted);
+                    let silent = r.radio_rx.as_ref().is_some_and(|h| h.muted) || r.usb.as_ref().is_some_and(|u| u.muted());
                     let utc = |tick: u64| match other.as_ref() {
                         Some(e) => e.utc_ns_of(tick),
                         None => utc(tick),
@@ -3087,10 +3323,18 @@ async fn run(
                         ws.send(msg(0, m)).await?;
                     }
                 }
+                // (receivers on USB SDRs need no radio)
+                for m in usb_div_tick(rxs) {
+                    ws.send(msg(0, m)).await?;
+                }
             }
             _ = status_tick.tick() => {
                 if let Some(b) = bound.as_ref() {
                     send_radio_state(ws, b).await?;
+                    // (the RF gain of each HL2 held beside it: receivers' radios, diversity's partner)
+                    for (id, name, e) in held_radios(b.radio, rxs) {
+                        ws.send(msg(0, rx_gain(&e, id, &name, false))).await?;
+                    }
                 }
                 // (a radio taken or let go since: its part in SO2R told)
                 let mine = bound.as_ref().map(|b| b.radio);
@@ -3149,6 +3393,7 @@ mod tests {
             adaptive: None,
             remote: None,
             kiwi: None,
+            usb: None,
             radio_rx: None,
             heard: true,
             div: None,

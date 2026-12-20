@@ -357,6 +357,88 @@ fn print_log(d: &mut Diversity) {
 // ---------------------------------------------------------------------------------------------------------------------
 // holding, and the lock
 
+/// One radio's RF gain hunting as an AGC does on a busy band (a dB up every 2 s, four times, then 3 dB down), each
+/// step moving its phase a little (+8° up, −32° down: each under what the check takes for a break by itself), the
+/// radio applying each about 60 ms after its engine set it. Unreported, the steps add up to a turn (0.01 Hz) and the
+/// check says they aren't on one clock; reported, the frames over each step are left out, the clock check holds
+/// locked throughout, and each step's jump is measured.
+#[test]
+fn rf_gain_steps_are_not_a_turning_phase() {
+    for report in [false, true] {
+        let rig = Rig::new(usual());
+        let mut d = diversity(&rig, 0.5e-3);
+        d.set_band(3_000.0, 5_000.0);
+        let mut f = Feeder::new();
+        let blk_s = f.blk as f64 / FS;
+        let mut gain = 40.0f32;
+        let mut pending: Option<(usize, f64)> = None; // (block it shows in, the phase step)
+        let mut applied = Vec::new();
+        let mut not_locked = false;
+        let mut locked_at = None;
+        let blocks = (40.0 / blk_s) as usize;
+        let (mut next, mut step_no) = (4.0, 0);
+        for b in 0..blocks {
+            let t = b as f64 * blk_s;
+            // every 2 s from 4 s on: four rises, then a drop
+            if t >= next {
+                next += 2.0;
+                let up = step_no % 5 != 4;
+                step_no += 1;
+                let (to, jump) = if up { (gain + 1.0, 8f64.to_radians()) } else { (gain - 4.0, -32f64.to_radians()) };
+                if report {
+                    let tick = rig.a0 + (f.i as f64 * TPS) as u64;
+                    d.gain_step('A', tick, gain, to);
+                }
+                gain = to;
+                pending = Some((b + 3, jump));
+            }
+            if let Some((at, j)) = pending
+                && b == at
+            {
+                f.a_rot += j;
+                applied.push(j.to_degrees());
+                pending = None;
+            }
+            f.step(&rig, &mut d, false);
+            let s = d.state();
+            if locked_at.is_none() && s.lock == LockState::Locked {
+                locked_at = Some(t);
+            }
+            not_locked |= s.lock == LockState::NotLocked;
+        }
+        let s = d.state();
+        let log = d.take_log();
+        let jumps: Vec<f64> = d.step_jumps.iter().copied().collect();
+        eprintln!(
+            "gain hunting, reported {report}: {} steps, lock {:?} (ever not locked: {not_locked}), turn {:+.5} Hz; jumps measured {:?}",
+            applied.len(),
+            s.lock,
+            s.turn_hz,
+            jumps.iter().map(|j| format!("{j:+.1}")).collect::<Vec<_>>()
+        );
+        assert!(applied.len() >= 15, "{} steps", applied.len());
+        if !report {
+            assert!(
+                not_locked,
+                "the steps unreported should read as a turn (this is the fault): turn {:+.5}",
+                s.turn_hz
+            );
+            continue;
+        }
+        assert!(!not_locked, "not on one clock with every gain step reported: turn {:+.5} Hz", s.turn_hz);
+        assert_eq!(s.lock, LockState::Locked);
+        assert!(s.turn_hz.abs() < 0.002, "turn {:+.5} Hz", s.turn_hz);
+        assert!(d.gain_steps as usize >= applied.len());
+        // each step's jump as applied (the last ten measured; the first ones after locking)
+        assert!(jumps.len() >= 8, "{jumps:?}");
+        let tail = &applied[applied.len() - jumps.len()..];
+        for (m, a) in jumps.iter().zip(tail) {
+            assert!((m - a).abs() < 3.0, "measured {m:+.1}° for {a:+.1}°: {jumps:?} vs {tail:?}");
+        }
+        assert!(log.iter().any(|l| l.contains("A's RF gain") && l.contains("its phase moved +8.0°")), "{log:?}");
+    }
+}
+
 /// On one clock K stays where it was found over a long run (past the rig's 21.8 s, round again), and the lock says so.
 #[test]
 fn k_holds_on_one_clock() {
@@ -518,6 +600,36 @@ fn null_holds_across_the_passband() {
         assert!(worst(&per_bin) < -40.0, "per-bin null only {:.1} dB at its worst", worst(&per_bin));
         assert!(worst(&single) > worst(&per_bin) + 10.0, "one weight did as well?");
     }
+}
+
+/// A null set once (no automatic weight) holds across an RF gain step that moves A's phase 8°: the measured jump turns
+/// the weight with it. Unreported, the same step leaves the null 8° out (no deeper than about −17 dB).
+#[test]
+fn a_null_holds_across_a_gain_step() {
+    let mut depth = Vec::new();
+    for report in [false, true] {
+        let s = Settings { auto: Auto::Off, ..Settings::default() };
+        let (rig, mut d, mut f, _) = scenario(interferer(1.0), &s, (2_800.0, 9_200.0), 9.0);
+        d.null_now();
+        run(&rig, &mut d, &mut f, 2.0);
+        if report {
+            let tick = rig.a0 + (f.i as f64 * TPS) as u64;
+            d.gain_step('A', tick, 40.0, 41.0);
+        }
+        let three = 3.0 * f.blk as f64 / FS;
+        run(&rig, &mut d, &mut f, three);
+        f.a_rot += 8f64.to_radians();
+        let outs = run(&rig, &mut d, &mut f, 4.0);
+        let (a, _, y) = joined(&outs, 13.0);
+        let mut per_bin = depth_profile(&a, &y, 2_800.0, 9_200.0);
+        per_bin.sort_by(f64::total_cmp);
+        let med = per_bin[per_bin.len() / 2];
+        eprintln!("a null across an 8° gain step, reported {report}: median depth {med:.1} dB");
+        print_log(&mut d);
+        depth.push(med);
+    }
+    assert!(depth[0] > -25.0, "unreported, the step should spoil the null: {:.1} dB", depth[0]);
+    assert!(depth[1] < -35.0, "reported, the null should hold: {:.1} dB", depth[1]);
 }
 
 /// The SNRs in a passband, measured exactly: the combiner's weights as Peak left them, run on the signal alone and on
@@ -1439,4 +1551,52 @@ fn peak_on_a_weaker_radio_is_not_turned_down() {
         assert!(out_vs_a < 6.5, "{what}: {out_vs_a:.2} dB over A");
         assert!(sy >= sa.max(sb) + 1.5, "{what}: gained only {:.2} dB", sy - sa.max(sb));
     }
+}
+
+/// K known to the sample (two radios numbering their samples in one count: an RSPduo's tuners): lined up there at
+/// once with nothing to search on (a carrier alone, which a search can't place), held, and Null as deep as anywhere;
+/// after a restart, held there again as soon as B's samples come.
+#[test]
+fn an_exact_k_lines_up_a_carrier_alone() {
+    let spec = Spec {
+        stations: vec![Station {
+            kind: Kind::Carrier,
+            f0: 4_000.0,
+            width: 0.0,
+            power: 1e-2,
+            ha: Resp::flat(1.0, 0.0),
+            hb: Resp::flat(0.6, 1.1),
+        }],
+        delta: 0.0,
+        ..Spec::default()
+    };
+    let rig = Rig::new(spec);
+    let mut d = Diversity::new(FS, TPS);
+    d.set_exact(rig.k);
+    // (one device's clock: shown so, combining starts once lined up)
+    d.set_clocks_verified(true);
+    d.set(&Settings { auto: Auto::Null, ..Default::default() });
+    d.set_band(3_000.0, 5_000.0);
+    let mut f = Feeder::new();
+    let outs = run(&rig, &mut d, &mut f, 8.0);
+    let s = d.state();
+    let log = d.take_log();
+    assert_eq!(s.align, AlignState::Aligned, "{log:#?}");
+    assert_eq!(s.k_ticks, rig.k);
+    assert!(log.iter().any(|l| l.contains("sample count they share")), "{log:#?}");
+    assert!(!log.iter().any(|l| l.contains("correlation")), "no search: {log:#?}");
+    let (a, _, y) = joined(&outs, 6.0);
+    let depth = db(band_power(&y, 3_000.0, 5_000.0)) - db(band_power(&a, 3_000.0, 5_000.0));
+    assert!(
+        depth < -40.0,
+        "Null {depth:.1} dB: {:?} combining {} out {:.1} A {:.1}\n{log:#?}",
+        s.lock,
+        s.combining,
+        s.level_out_db,
+        s.level_a_db
+    );
+    d.restart();
+    run(&rig, &mut d, &mut f, 1.0);
+    let s = d.state();
+    assert_eq!((s.align, s.k_ticks), (AlignState::Aligned, rig.k));
 }

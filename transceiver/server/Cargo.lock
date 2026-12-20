@@ -18,6 +18,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "airspyhf"
+version = "0.13.0"
+dependencies = [
+ "cc",
+ "crossbeam-channel",
+ "num-complex",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -800,6 +814,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "engine"
 version = "0.13.0"
 dependencies = [
+ "airspyhf",
  "crossbeam-channel",
  "dsp",
  "hl2",
@@ -809,6 +824,7 @@ dependencies = [
  "parking_lot",
  "rade",
  "rustfft",
+ "sdrplay",
  "serde",
  "serde_json",
  "serialport",
@@ -2641,6 +2657,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "sdrplay"
+version = "0.13.0"
+dependencies = [
+ "crossbeam-channel",
+ "libc",
+ "libloading",
+ "num-complex",
+ "parking_lot",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2743,6 +2774,7 @@ dependencies = [
 name = "server"
 version = "0.13.0"
 dependencies = [
+ "airspyhf",
  "aws-lc-rs",
  "aws-lc-sys",
  "axum",
@@ -2774,6 +2806,7 @@ dependencies = [
  "rpassword",
  "rtty",
  "rust-embed",
+ "sdrplay",
  "serde",
  "serde_json",
  "sha2",

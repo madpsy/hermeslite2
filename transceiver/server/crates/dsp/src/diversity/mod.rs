@@ -59,6 +59,12 @@ const MISSING: u32 = 1;
 const MUTED: u32 = 2;
 const PAD: u32 = 4;
 const YA: u32 = 8;
+/// Either radio's RF gain changed about here (when the engine set it, and for as long as the radio may take to
+/// apply it): the phase between A and B may step, so the clock check leaves these frames out.
+const STEP: u32 = 16;
+/// How long after the engine sets a gain the step may show in the samples (the command's way to the radio, and the
+/// samples already on their way back), s.
+const STEP_SPAN_S: f64 = 0.2;
 const BAD_AB: u32 = MISSING | MUTED | PAD;
 const BAD_Y: u32 = BAD_AB | YA;
 const EPOCH_SHIFT: u32 = 8;
@@ -308,6 +314,12 @@ pub struct Diversity {
     next_a_tick: Option<u64>,
     epoch: u32,
     an_epoch: u32,
+    /// RF gain steps to mark (A's ticks, from and to), and what each was, for the log.
+    steps: VecDeque<(u64, u64)>,
+    step_notes: Vec<(char, String)>,
+    /// Gain steps seen, and the phase jumps measured across them (degrees, the last ten).
+    pub gain_steps: u32,
+    pub step_jumps: VecDeque<f64>,
     interp: Interp,
     coarse: Option<f64>,
     /// The K B′ is taken by now (the coarse one while searching).
@@ -323,6 +335,8 @@ pub struct Diversity {
     bg: Option<Box<Acquirer>>,
     bg_hit: Option<f64>,
     far_warned: bool,
+    /// K is known to the sample (`set_exact`: a count both radios share): held there, never searched for.
+    exact: bool,
     fdc: Fdc,
     target_key: Option<(u8, u64, bool)>,
     an: Analyser,
@@ -378,6 +392,10 @@ impl Diversity {
             interp: Interp::new(),
             coarse: None,
             k_use: None,
+            steps: VecDeque::new(),
+            step_notes: Vec::new(),
+            gain_steps: 0,
+            step_jumps: VecDeque::new(),
             phase: Phase::Waiting,
             fine_tries: 0,
             measured: None,
@@ -387,6 +405,7 @@ impl Diversity {
             bg: None,
             bg_hit: None,
             far_warned: false,
+            exact: false,
             fdc: Fdc::new(Fdc::size_for(fs)),
             target_key: None,
             an: Analyser::new(AN_N),
@@ -478,6 +497,34 @@ impl Diversity {
         }
     }
 
+    /// tick_B − tick_A known to the sample: both radios' samples numbered in one count (an RSPduo's two tuners). Lined
+    /// up there as soon as B's samples come, and held: no search, a delay measured only shown (a carrier alone, which
+    /// a search can't place, lines up as well as a station), a counter started again not moving it. The lock check
+    /// still watches the phase.
+    pub fn set_exact(&mut self, k_ticks: f64) {
+        self.exact = true;
+        self.coarse = Some(k_ticks);
+        if !matches!(self.phase, Phase::Waiting) && (self.k_use != Some(k_ticks) || !matches!(self.phase, Phase::Hold))
+        {
+            self.hold_at(k_ticks);
+        }
+    }
+
+    fn hold_at(&mut self, k: f64) {
+        self.bg = None;
+        self.bg_hit = None;
+        self.moved.clear();
+        self.refine.clear();
+        self.hold_fails = 0;
+        self.fine_tries = 0;
+        self.set_k(k);
+        self.phase = Phase::Hold;
+        self.say(format!("lined A and B up by the sample count they share: K = {k:.0} ticks"));
+        if let Some(peak) = self.pending_set.take() {
+            self.set_weights(peak);
+        }
+    }
+
     /// B's samples (its tick of the first), in the order they came (from B's thread, through a queue).
     pub fn push_b(&mut self, tick: u64, iq: &[C32]) {
         if iq.is_empty() {
@@ -493,7 +540,12 @@ impl Diversity {
             }
             Pushed::Jumped { by } => {
                 self.b_gaps += 1;
-                if let Some(k) = self.k_use {
+                if self.exact {
+                    // (its ticks are the shared count's: where they jumped to is still the same instant as A's)
+                    self.say(format!(
+                        "B's ticks jumped ({by:+.0}): its stream started again; K holds (the count is shared)"
+                    ));
+                } else if let Some(k) = self.k_use {
                     self.say(format!("B's ticks jumped ({by:+.0}): its counter started again; lining up afresh"));
                     // (the samples ran on as the count jumped: the same instant's tick moved by as much)
                     let k = k + by;
@@ -533,7 +585,7 @@ impl Diversity {
             && !self.ring.is_empty()
             && let Some(k) = self.coarse
         {
-            self.start_search(k);
+            if self.exact { self.hold_at(k) } else { self.start_search(k) }
         }
         self.update_target();
         let flag = if muted { MUTED } else { 0 };
@@ -567,6 +619,9 @@ impl Diversity {
                 f |= MISSING;
                 C32::new(0.0, 0.0)
             });
+            if self.in_step(t) {
+                f |= STEP;
+            }
             self.blk_a.push(a);
             self.blk_b.push(b);
             self.blk_m.push(f);
@@ -619,6 +674,15 @@ impl Diversity {
         }
         if let Some(bg) = &mut self.bg {
             bg.break_a();
+        }
+        if self.exact {
+            // (B's count jumped with it: K holds)
+            if off < 0.0 || off > 1.5 * self.fs * self.tps() {
+                self.say(format!(
+                    "A's ticks jumped ({off:+.0}): the stream started again; K holds (the count is shared)"
+                ));
+            }
+            return;
         }
         if off < 0.0 || off > 1.5 * self.fs * self.tps() {
             self.say(format!("A's ticks jumped ({off:+.0}): its counter started again; lining up afresh"));
@@ -869,6 +933,26 @@ impl Diversity {
         let fs = self.fs;
         let was = self.lock.state;
         self.lock.frame(&self.an, fs);
+        if let Some(j) = self.lock.take_jump() {
+            let notes = std::mem::take(&mut self.step_notes);
+            let deg = j.to_degrees();
+            self.step_jumps.push_back(deg);
+            if self.step_jumps.len() > 10 {
+                self.step_jumps.pop_front();
+            }
+            // (one radio's steps: its own phase, as it moved; θ is A's against B's, so B's moved by −θ's jump)
+            let sides: Vec<char> = notes.iter().map(|n| n.0).collect();
+            let what = notes.into_iter().map(|n| n.1).collect::<Vec<_>>().join(", ");
+            let said = match sides.first() {
+                Some(&s) if sides.iter().all(|&x| x == s) => {
+                    format!("{what}: its phase moved {:+.1}°", if s == 'B' { -deg } else { deg })
+                }
+                _ if what.is_empty() => format!("RF gain changed: the phase between A and B moved {deg:+.1}°"),
+                _ => format!("{what}: the phase between A and B moved {deg:+.1}°"),
+            };
+            self.say(said);
+            self.follow_jump(j);
+        }
         if self.lock.state != was {
             let s = match self.lock.state {
                 LockState::Locked => "A and B are on one clock (their phase holds still)".to_string(),
@@ -970,6 +1054,9 @@ impl Diversity {
         self.measured = Some((d, sd));
         let within = d.abs() <= fs * 0.004;
         let Some(k) = self.k_use else { return };
+        if self.exact {
+            return;
+        }
         match self.phase {
             Phase::Fine => {
                 if within && sd <= 0.05 {
@@ -1116,6 +1203,22 @@ impl Diversity {
         }
     }
 
+    /// The phase between A and B (θ, A's against B's) jumped by `j` at a gain step: the weight turned with it, so a
+    /// null or a peak holds across the step, and the averages the automatic weight works from turned too (what came
+    /// before the step as it would read now).
+    fn follow_jump(&mut self, j: f64) {
+        let r = C64::from_polar(1.0, j);
+        self.an.rotate_ab(r);
+        // (with A the reference, w on B: w = −a/b for a null turns with θ; with B the reference, w on A turns against)
+        let r = if self.settings.reference == Ref::B { r.conj() } else { r };
+        self.w_target *= r;
+        if let Some(wk) = self.wk.as_mut() {
+            wk.iter_mut().for_each(|w| *w *= r);
+            self.wk_eff = Some(self.fdc.effective(wk));
+        }
+        self.wgen += 1;
+    }
+
     fn use_weights(&mut self, one: C64, wk: Vec<C64>) {
         self.w_target = one;
         self.wk_eff = Some(self.fdc.effective(&wk));
@@ -1146,6 +1249,35 @@ impl Diversity {
 
     /// Either radio's mixer was set again (a retune, a window moved): the phase between them changed. A weight set once
     /// becomes stale; one kept adjusted follows; K stays.
+    /// Radio `side` ('A' or 'B') changed its RF gain `from` → `to` dB at its tick `tick` (when its engine set it):
+    /// the samples from then until the radio has surely applied it are marked, so the clock check leaves them out
+    /// (a gain step can move the phase between A and B) and measures the step's jump.
+    pub fn gain_step(&mut self, side: char, tick: u64, from: f32, to: f32) {
+        // (B's ticks to A's: tick_B − tick_A is K; not lined up yet, the coarse figure; neither: nothing to mark)
+        let a_tick = if side == 'B' {
+            match self.k_use.or(self.coarse) {
+                Some(k) => (tick as i128 - k.round() as i128).max(0) as u64,
+                None => return,
+            }
+        } else {
+            tick
+        };
+        let span = (STEP_SPAN_S * self.fs * self.tps()).round() as u64;
+        self.steps.push_back((a_tick, a_tick.saturating_add(span)));
+        self.gain_steps += 1;
+        if self.step_notes.len() < 8 {
+            self.step_notes.push((side, format!("{side}'s RF gain {from:.0} → {to:.0} dB")));
+        }
+    }
+
+    /// A's tick `t` is within a gain step's marking (those already passed let go).
+    fn in_step(&mut self, t: u64) -> bool {
+        while self.steps.front().is_some_and(|&(_, end)| end < t) {
+            self.steps.pop_front();
+        }
+        self.steps.iter().any(|&(s, e)| s <= t && t <= e)
+    }
+
     pub fn retuned(&mut self) {
         self.epoch = (self.epoch + 1) & EPOCH_MASK;
         self.lock.reset();

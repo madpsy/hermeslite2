@@ -32,6 +32,8 @@ import { AddRxDialog } from './AddRx';
 import { PaneSource } from './SourceLogo';
 import { KiwiHost } from './Kiwi';
 import * as kiwictl from './kiwictl';
+import { UsbHost } from './Usb';
+import * as usbctl from './usbctl';
 import * as hl2ctl from './hl2ctl';
 import * as uberctl from './uberctl';
 import { So2rDialog } from './So2r';
@@ -138,8 +140,8 @@ interface PaneRt {
   timer: number | null;
   paused: boolean;
   views: ViewState | null;
-  /** What the view draws (panes.sourceOf): an UberSDR receiver's instance, a KiwiSDR (Offload) box or another HL2
-   * by its first receiver here, or 0: the radio's. */
+  /** What the view draws (panes.sourceOf): an UberSDR receiver's instance, a KiwiSDR (Offload) box, another HL2 or
+   * a USB SDR by its first receiver here, or 0: the radio's. */
   src: number;
   /** Its view requests so far (panes.viewRef): a view of an earlier one, when it speaks, is deleted. */
   gen: number;
@@ -789,7 +791,8 @@ export function App() {
       skimmer().setRadio(null);
       const st = useStore.getState();
       for (const rt of paneRts.values()) rt.src = 0;
-      // (receivers on UberSDR instances and KiwiSDR (Offload) boxes need no radio: they stay while the connection does)
+      // (receivers on UberSDR instances, KiwiSDR (Offload) boxes and USB SDRs need no radio: they stay while the
+      // connection does)
       const stays = (id: number) => st.connected && panes.offRadio(st.receivers[id]);
       const gone = Object.keys(st.receivers).map(Number).filter((id) => !stays(id));
       for (const id of gone) audio.remove(id);
@@ -797,7 +800,7 @@ export function App() {
       const streams = Object.fromEntries(Object.entries(st.streams).filter(([id]) => stays(Number(id))));
       const left = Object.keys(receivers).map(Number);
       const selectedRx = st.selectedRx !== null && stays(st.selectedRx) ? st.selectedRx : (left[0] ?? null);
-      set({ bound: null, view: null, status: null, windows: null, rxGain: null, receivers, streams, selectedRx });
+      set({ bound: null, view: null, status: null, windows: null, rxGain: null, rxGains: {}, receivers, streams, selectedRx });
       // (after the receivers: the station kept for the radio keeps its decoders, to come back with them)
       for (const id of Object.keys(st.decoders).map(Number)) if (!stays(id)) decwin.gone(id);
       for (const id of Object.keys(st.transcribe).map(Number)) if (!stays(id)) sttwin.gone(id);
@@ -972,11 +975,11 @@ export function App() {
       if (s.spotCfg.sig !== p.spotCfg.sig || s.bandPlan !== p.bandPlan || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers) sendMarks();
       if (s.spotCfg.sig.smart && !p.spotCfg.sig.smart) spotsctl.smartOn();
     });
-    // What each pane draws (panes.sourceOf): the radio's spectrum, one UberSDR receiver's, a KiwiSDR (Offload) box's
-    // or another HL2's beside the radio (by its first receiver here). Kept until a selection moves it
+    // What each pane draws (panes.sourceOf): the radio's spectrum, one UberSDR receiver's, a KiwiSDR (Offload) box's,
+    // a USB SDR's or another HL2's beside the radio (by its first receiver here). Kept until a selection moves it
     // (panes.placeSelection); its receiver gone, the radio's again (no radio: the selected receiver's source, or
     // any's). A pane in a window of its own: its receiver's. The overview: the radio's, or with none, an UberSDR
-    // receiver's or a box's.
+    // receiver's, a box's or a USB SDR's.
     const isRemote = (id: number | null | undefined) => id != null && panes.offRadio(useStore.getState().receivers[id]);
     const hasOwn = (id: number | null | undefined) => id != null && panes.ownSource(useStore.getState().receivers[id]);
     const srcOfRx = (id: number) => panes.sourceOf(id, useStore.getState().receivers);
@@ -1200,9 +1203,10 @@ export function App() {
             // (decoded cycles the server hasn't taken: again)
             reporting.connected();
             autoTake = true;
-            // (the receivers on UberSDR instances and KiwiSDR (Offload) boxes there were, back)
+            // (the receivers on UberSDR instances, KiwiSDR (Offload) boxes and USB SDRs there were, back)
             uberctl.restore();
             kiwictl.restore();
+            usbctl.restore();
             break;
           case 'radioBound': {
             set({ bound: msg.value.radioId, pickerOpen: false, error: null, taken: null });
@@ -1431,7 +1435,9 @@ export function App() {
             hoststats.push(msg.value);
             break;
           case 'rxGain':
-            set({ rxGain: msg.value });
+            // (this session's own radio's, or one held beside it: kept by radio)
+            if (msg.value.own || !msg.value.radioId) set({ rxGain: msg.value });
+            else set({ rxGains: { ...useStore.getState().rxGains, [msg.value.radioId]: msg.value } });
             break;
           case 'catCommand': {
             void catctl.serve(msg.value, (m) => useStore.getState().send(m as never));
@@ -1539,6 +1545,9 @@ export function App() {
           case 'kiwiSaved':
             kiwictl.take(m.reqId, msg);
             break;
+          case 'usbDevices':
+            usbctl.take(m.reqId, msg);
+            break;
           case 'skimState':
             skimmer().onState(msg.value);
             break;
@@ -1578,7 +1587,7 @@ export function App() {
         // The RBW from the source: the snapshot FFT, or a DDC's (both Blackman-Harris, ~2 bins); a zoomed-in view's
         // finer one (its level depends on the zoom) as the view's state says.
         const rbw =
-          h.source === Source.Ubersdr || h.source === Source.Kiwi
+          h.source === Source.Ubersdr || h.source === Source.Kiwi || h.source === Source.UsbSdr
             ? rt.views?.rbwHz || 1000
             : h.source === Source.DdcNarrow
               ? rt.views?.rbwHz || (768e3 / 16384) * 2
@@ -1619,6 +1628,7 @@ export function App() {
     const offUberActive = uberctl.watchActivity();
     const offUberKept = uberctl.watchKept();
     const offKiwiKept = kiwictl.watchKept();
+    const offUsbKept = usbctl.watchKept();
     const offHl2Kept = hl2ctl.watchKept();
     wide.attach((m) => sock.send(m));
     skimmer().attach((m) => sock.send(m));
@@ -1690,6 +1700,7 @@ export function App() {
       offUberActive();
       offUberKept();
       offKiwiKept();
+      offUsbKept();
       offHl2Kept();
       unsub();
       offHostOut();
@@ -2003,6 +2014,7 @@ export function App() {
         <RotatorHost />
         <UbersdrDialog />
         <KiwiHost />
+        <UsbHost />
         <AddRxDialog onRadio={createRx} />
         <So2rDialog />
         <NotifyDialog />

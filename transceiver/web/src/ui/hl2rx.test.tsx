@@ -130,10 +130,22 @@ describe('diversity on a receiver on another HL2', () => {
     seed({ bound: null });
     expect(html(<DiversityToggle r={onB()} />)).toBe('');
   });
-  it('the strip hides it only for UberSDR and KiwiSDR (Offload) receivers', () => {
+  it('the strip hides it for UberSDR, KiwiSDR (Offload) and USB SDR receivers but an RSPduo’s tuners', () => {
     const rcv = import.meta.glob<string>('./Receiver.tsx', { query: '?raw', import: 'default', eager: true })['./Receiver.tsx']!;
-    expect(rcv).toContain('{!remote && !r.kiwi && <DiversityToggle r={r} />}');
+    expect(rcv).toContain('{!remote && !r.kiwi && (!r.usbRx || usbPairable(r.usbRx.key)) && <DiversityToggle r={r} />}');
     expect(rcv).not.toMatch(/radioRx[^\n]*DiversityToggle|DiversityToggle[^\n]*radioRx/);
+  });
+});
+
+describe('diversity on an RSPduo’s tuner', () => {
+  const onTuner = (key: string) => create(ReceiverStateSchema, { receiverId: 12, usbRx: { key, label: 'SDRplay RSPduo 2234ABCD, tuner 1' } });
+  it('its switch shown with no radio held, naming the other tuner; none for a device with one tuner', () => {
+    seed({ bound: null, radios: [] });
+    const h = html(<DiversityToggle r={onTuner('sdrplay:2234ABCD:1')} />);
+    expect(h).toContain('Diversity');
+    expect(h).toContain('the RSPduo’s other tuner');
+    expect(h).toContain('2 MS/s');
+    expect(html(<DiversityToggle r={onTuner('sdrplay:1A0001:0')} />)).toBe('');
   });
 });
 

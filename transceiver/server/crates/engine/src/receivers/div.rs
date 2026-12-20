@@ -1,14 +1,21 @@
-//! Diversity reception in the engine. A receiver with a `DivSpec` (on radio A) takes a 48 kHz slice of its window
-//! around `slice_hz`; radio B's engine has a tap receiver on the same slice (an I/Q receiver whose sink's `iq_tap`
-//! is the same `DivLink`), whose blocks reach A's engine through the link. `dsp::diversity` lines B up with A and
-//! combines them; what it gives (or A and B apart, for stereo) then goes through the receiver's ordinary chain as a
-//! second stage: a 48 kHz front end of its own (20 ms blocks, 25 Hz bins, as the window's), the receiver's channel
-//! from it, and everything after the channel as any receiver has it.
+//! Diversity reception in the engine. A receiver with a `DivSpec` (on radio A) takes a slice of its window around
+//! `slice_hz` (48 kHz from an HL2's window; from another, the rate its window's whole decimation nearest above that
+//! gives: 62.5 kHz from an RSPduo's 2 MS/s); radio B's engine has a tap receiver on the same slice (an I/Q receiver
+//! whose sink's `iq_tap` is the same `DivLink`), whose blocks reach A's engine through the link. `dsp::diversity`
+//! lines B up with A and combines them; what it gives (or A and B apart, for stereo) then goes through the
+//! receiver's ordinary chain as a second stage: a front end of its own at the slice's rate (20 ms blocks, 25 Hz bins,
+//! as the window's), the receiver's channel from it, and everything after the channel as any receiver has it.
+//!
+//! Two HL2s on one clock: both dated in ADC ticks, the session giving the coarse K between them from their clocks.
+//! An RSPduo's two tuners: dated in the sample count they share, so K is 0, and both on its one clock.
 //!
 //! The link also carries what the session sets as it goes (the coarse K from the two radios' clocks, whether both
 //! clocks are locked, Null, Peak and Reset pressed) and the state back to it.
 
-use super::{AudioFrame, AudioSink, Ctx, LNA_REF_DB, Plan, Receiver, ReceiverSpec, compensate, deliver, process, send};
+use super::{
+    AudioFrame, AudioSink, Ctx, LNA_REF_DB, Plan, Receiver, ReceiverSpec, compensate, deliver, plan, process, send,
+};
+use crate::feed::SrcClock;
 use dsp::diversity::{DivState, Diversity, Settings, Source};
 use dsp::fastconv::{Channel, Forward, Passband};
 use num_complex::Complex32 as C32;
@@ -17,19 +24,17 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The only windows diversity runs on: the HL2's at r2 = 1 (two radios on one 76.8 MHz clock, their samples dated in
-/// its ticks). Receivers asking for it on any other window receive without it.
+/// The HL2's windows diversity runs on: at r2 = 1 (two radios on one 76.8 MHz clock, their samples dated in its
+/// ticks). Otherwise only a source whose tuners share a sample count (an RSPduo's two); receivers asking for it on
+/// any other window receive without it.
 pub const WINDOW_RATE: f64 = crate::windows::DDC_RATE;
-/// The slice's rate, and its front end's blocks (20 ms, with 20 ms responses: 25 Hz bins, as the window's).
+/// The slice's least rate (an HL2's window's: exactly this); its front end's blocks are the window's decimated with it
+/// (an HL2's: 20 ms, with 20 ms responses, 25 Hz bins).
 pub const SLICE_RATE: f64 = 48_000.0;
-pub const SLICE_N: usize = 1_920;
-pub const SLICE_L: usize = 960;
 /// The slice's passband, either side of its centre (the channel's edge inside the 24 kHz Nyquist).
 pub const SLICE_PB: f64 = 23_000.0;
 /// A receiver's passband stays this far either side of the slice's centre; past it the slice moves.
 pub const SLICE_USE: f64 = 19_000.0;
-/// ADC ticks per slice sample.
-pub const TICKS_PER_SAMPLE: f64 = hl2::proto::ADC_HZ / SLICE_RATE;
 /// The state to the session every this many blocks (5 a second).
 const STATE_EVERY: u32 = 10;
 /// Second-stage blocks after its input begins whose noise isn't taken (the step into the signal reaches its front end's
@@ -37,6 +42,28 @@ const STATE_EVERY: u32 = 10;
 const WARM_BLOCKS: u32 = 3;
 /// B's blocks waiting at most (2 s): more and the oldest go.
 const B_QUEUE: usize = 100;
+
+/// The window can run diversity: an HL2's (`src` None) at `WINDOW_RATE`, or a source's whose samples carry the count
+/// its tuners share.
+pub(crate) fn lines_up(f: &Forward, src: Option<&SrcClock>) -> bool {
+    match src {
+        None => f.fs == WINDOW_RATE,
+        Some(s) => s.shared_off.is_some(),
+    }
+}
+
+/// The slice's decimation from a window at `fs` in blocks of `l` (FFTs of `n`): the most that divides both and leaves
+/// at least `SLICE_RATE` (an HL2's 768 kHz: 16, so 48 kHz; an RSPduo's 2 MS/s: 32, so 62.5 kHz).
+pub fn slice_decimation(fs: f64, n: usize, l: usize) -> usize {
+    // (powers of two only: a stream and the same narrowed by 2, 4, 8 or 16 then give their slices one rate)
+    let most = ((fs / SLICE_RATE).floor() as usize).max(1);
+    (0..usize::BITS)
+        .map(|k| 1usize << k)
+        .take_while(|&d| d <= most)
+        .filter(|&d| n.is_multiple_of(d) && l.is_multiple_of(d))
+        .last()
+        .unwrap_or(1)
+}
 
 /// Where the slice goes for a receiver spanning `lo`..`hi` (absolute Hz): where it was (`prev`) while the span stays
 /// within `SLICE_USE` of it, else the span's centre to the kHz. Both radios' slices come from this, set by the
@@ -58,6 +85,13 @@ pub struct BBlock {
     pub tick: u64,
     pub slice_hz: f64,
     pub generation: u64,
+    /// B's RF gain as its engine had it for this block (a change may move the phase between A and B).
+    pub lna_db: f32,
+    /// From a source other than an HL2: its level (dB from its samples' power to dBm), to put its samples on A's
+    /// scale (an HL2's are already referred to the antenna). None: an HL2's.
+    pub level_db: Option<f32>,
+    /// The slice's rate (A's must be the same).
+    pub rate: f64,
     pub iq: Vec<C32>,
 }
 
@@ -78,6 +112,9 @@ pub struct DivLink {
     actions: Mutex<Vec<DivAction>>,
     state: Mutex<Option<DivState>>,
     log: Mutex<Vec<String>>,
+    /// A's window on a USB SDR (an RSPduo's tuner), for B's tuner to sit at to the hertz, and a count of its changes.
+    a_win: Mutex<Option<crate::usbsdr::Win>>,
+    a_win_gen: std::sync::atomic::AtomicU32,
 }
 
 impl std::fmt::Debug for DivLink {
@@ -87,6 +124,22 @@ impl std::fmt::Debug for DivLink {
 }
 
 impl DivLink {
+    /// A's window, as its device has it now (a USB SDR's).
+    pub fn set_a_win(&self, w: Option<crate::usbsdr::Win>) {
+        let mut cur = self.a_win.lock();
+        if *cur != w {
+            *cur = w;
+            self.a_win_gen.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    pub fn a_win(&self) -> Option<crate::usbsdr::Win> {
+        *self.a_win.lock()
+    }
+    /// Counts A's window's changes (for B's device to place its own again).
+    pub fn a_win_gen(&self) -> u32 {
+        self.a_win_gen.load(Ordering::Relaxed)
+    }
+
     pub fn new() -> Arc<DivLink> {
         Arc::new(DivLink {
             b: Mutex::new(VecDeque::new()),
@@ -95,6 +148,8 @@ impl DivLink {
             actions: Mutex::new(Vec::new()),
             state: Mutex::new(None),
             log: Mutex::new(Vec::new()),
+            a_win: Mutex::new(None),
+            a_win_gen: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -157,6 +212,18 @@ impl PartialEq for DivSpec {
 /// A diversity receiver's own state in the engine.
 pub(crate) struct DivRx {
     link: Arc<DivLink>,
+    /// The window it was made for (its rate and blocks), the slice's decimation from it and rate, the window's ticks a
+    /// sample and the slice's front end's blocks.
+    window: (f64, usize, usize),
+    dec: usize,
+    rate: f64,
+    tps: f64,
+    n2: usize,
+    l2: usize,
+    /// The count A's samples are dated in for the DSP: its ticks plus this (the shared count's offset; 0 for an HL2).
+    shared_off: Option<i64>,
+    /// B's blocks at another rate than A's slice: said once.
+    b_rate_said: bool,
     /// A's slice, from the window, and its offset from the window's centre as made.
     pub(super) slice: Option<Channel>,
     slice_off: f64,
@@ -167,6 +234,9 @@ pub(crate) struct DivRx {
     band: (f64, f64),
     target: Option<(f64, f64)>,
     b_gen: Option<u64>,
+    /// Each radio's RF gain as last seen (a change: a gain step for the clock check).
+    a_lna: Option<f32>,
+    b_lna: Option<f32>,
     /// The second stage's front ends: what's heard (or A, for stereo), and B for stereo's right ear.
     fwd: Forward,
     fwd_b: Forward,
@@ -230,20 +300,37 @@ impl Recorder {
 }
 
 impl DivRx {
-    fn new(link: Arc<DivLink>) -> DivRx {
+    /// For a window `f` (`per_tick`: the window's ticks a sample).
+    fn new(link: Arc<DivLink>, f: &Forward, per_tick: f64) -> DivRx {
+        let dec = slice_decimation(f.fs, f.n, f.l);
+        let rate = f.fs / dec as f64;
+        let tps = per_tick * dec as f64;
+        // (the window's blocks taken down with it: each of A's slice's blocks one of the second stage's, its bins the
+        // window's; an HL2's: 1920 and 960)
+        let (n2, l2) = (f.n / dec, f.l / dec);
         DivRx {
             link,
+            window: (f.fs, f.n, f.l),
+            dec,
+            rate,
+            tps,
+            n2,
+            l2,
+            shared_off: None,
+            b_rate_said: false,
             slice: None,
             slice_off: f64::NAN,
             lna_comp: f32::NAN,
             a: Vec::new(),
-            dsp: Diversity::new(SLICE_RATE, TICKS_PER_SAMPLE),
+            dsp: Diversity::new(rate, tps),
             settings: None,
             band: (f64::NAN, f64::NAN),
             target: None,
             b_gen: None,
-            fwd: Forward::new(SLICE_RATE, SLICE_N, SLICE_L),
-            fwd_b: Forward::new(SLICE_RATE, SLICE_N, SLICE_L),
+            a_lna: None,
+            b_lna: None,
+            fwd: Forward::new(rate, n2, l2),
+            fwd_b: Forward::new(rate, n2, l2),
             shadow: None,
             stereo: false,
             blocks: 0,
@@ -284,17 +371,26 @@ pub(crate) fn stereo(mut a: AudioFrame, b: &AudioFrame) -> AudioFrame {
 /// One block of A's window for a diversity receiver.
 pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: &Ctx) {
     let Some(ds) = r.spec.diversity.clone() else { return };
-    if r.div.as_ref().is_none_or(|d| !Arc::ptr_eq(&d.link, &ds.link)) {
-        r.div = Some(Box::new(DivRx::new(ds.link.clone())));
+    // (a window of another rate or blocks: made afresh for it)
+    let per_tick = ctx.src.map_or(hl2::proto::ADC_HZ / f.fs, |s| s.per_sample);
+    if r.div.as_ref().is_none_or(|d| !Arc::ptr_eq(&d.link, &ds.link) || d.window != (f.fs, f.n, f.l)) {
+        r.div = Some(Box::new(DivRx::new(ds.link.clone(), f, per_tick)));
         r.channel = None;
+        r.resampler = None;
         r.discontinuity = true;
     }
     let mut boxed = r.div.take().unwrap();
     let dv = &mut *boxed;
+    // A's ticks for the DSP: an RSPduo's in the count its tuners share (K is then 0: B's are too).
+    let shared_off = ctx.src.and_then(|s| s.shared_off);
+    if ctx.src.is_some() && shared_off != dv.shared_off {
+        dv.shared_off = shared_off;
+        dv.dsp.set_exact(0.0);
+    }
+    let tick = (tick as i64 + shared_off.unwrap_or(0)).max(0) as u64;
     // A's slice: a new channel, or one moved (the window, or the slice), moves the phase between A and B.
     let soff = ds.slice_hz - center;
-    debug_assert!(f.fs == WINDOW_RATE, "diversity on a {} Hz window", f.fs);
-    let dec = ((f.fs / SLICE_RATE).round() as usize).max(1);
+    let dec = dv.dec;
     match dv.slice.as_mut() {
         Some(_) if (soff - dv.slice_off).abs() < 1e-9 => {}
         Some(c) => {
@@ -310,12 +406,36 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
         }
     }
     dv.slice.as_mut().unwrap().process(f, &mut dv.a);
+    // (A's RF gain: the HL2's LNA, or the device's own; the device's samples aren't referred to the antenna, B's put
+    // on A's scale below)
+    let a_gain = ctx.src.and_then(|s| s.gain_db).unwrap_or(ctx.lna);
+    if let Some(was) = dv.a_lna.filter(|&w| w != a_gain) {
+        dv.dsp.gain_step('A', tick, was, a_gain);
+    }
+    dv.a_lna = Some(a_gain);
     compensate(&mut dv.lna_comp, &mut dv.a, 10f32.powf((LNA_REF_DB - ctx.lna) / 20.0));
     // B's blocks: those of another slice are from before a retune (one side moved first); a new generation of B's
     // channel moved its phase.
-    for b in ds.link.take_b() {
+    for mut b in ds.link.take_b() {
         if (b.slice_hz - ds.slice_hz).abs() > 1e-6 {
             continue;
+        }
+        if (b.rate - dv.rate).abs() > 1e-6 {
+            if !dv.b_rate_said {
+                dv.b_rate_said = true;
+                tracing::warn!(
+                    "diversity: B's slice is at {:.1} kHz, A's at {:.1} kHz (their windows' rates differ): B left out",
+                    b.rate / 1e3,
+                    dv.rate / 1e3
+                );
+            }
+            continue;
+        }
+        if let Some(lb) = b.level_db {
+            let k = 10f32.powf((lb - ctx.level_db) / 20.0);
+            for z in b.iq.iter_mut() {
+                *z *= k;
+            }
         }
         if dv.b_gen != Some(b.generation) {
             if dv.b_gen.is_some() {
@@ -328,6 +448,10 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
         {
             dv.rec = None;
         }
+        if let Some(was) = dv.b_lna.filter(|&w| w != b.lna_db) {
+            dv.dsp.gain_step('B', b.tick, was, b.lna_db);
+        }
+        dv.b_lna = Some(b.lna_db);
         dv.dsp.push_b(b.tick, &b.iq);
     }
     // What the page set, the passband (from the slice's centre), the band to work over.
@@ -392,10 +516,23 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
         }
         ds.link.publish(st, dv.dsp.take_log());
     }
-    // The second stage: the slice's front end, then the receiver's chain (its channel at the receiver's rate). Its
-    // first output sample is the block's first new one less the filter's delay, as the window's are.
-    let tick2 = out.tick.saturating_sub(((SLICE_N - SLICE_L) / 2) as u64 * TICKS_PER_SAMPLE as u64);
-    let d2 = ((SLICE_RATE as u32 / r.spec.rate.max(1)) as usize).max(1);
+    // The second stage: the slice's front end, then the receiver's chain (its channel at the receiver's rate, through
+    // a resampler when the slice's rate isn't a whole multiple of it). Its first output sample is the block's first
+    // new one less the filter's delay, as the window's are.
+    let tick2 = out.tick.saturating_sub(((dv.n2 - dv.l2) / 2) as u64 * dv.tps.round() as u64);
+    // (a source's: its clock for the slice, its true rate taken down with it)
+    let src2 = ctx.src.map(|s| SrcClock {
+        tick: (tick2 as i64 - shared_off.unwrap_or(0)) as f64,
+        per_sample: dv.tps,
+        tick_hz: s.tick_hz,
+        fs: s.fs / dec as f64,
+        ..s
+    });
+    let ctx2 = Ctx { lna: ctx.lna, mute: ctx.mute, level_db: ctx.level_db, src: src2 };
+    let plan2 = match src2 {
+        None => Plan { d: ((dv.rate as u32 / r.spec.rate.max(1)) as usize).max(1), resample: false },
+        Some(s) => plan(dv.rate, dv.n2, dv.l2, r.spec.rate, s.fs),
+    };
     let stereo_on = ds.settings.source == Source::Stereo && !r.spec.mode.stereo();
     if stereo_on != dv.stereo {
         dv.stereo = stereo_on;
@@ -405,8 +542,10 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
     dv.warm = if silent { 0 } else { dv.warm.saturating_add(1) };
     let warming = dv.warm <= WARM_BLOCKS;
     let mut fa = None;
+    let mut t0a = 0.0;
     dv.fwd.push(if stereo_on { &out.a } else { &out.y }, |f2| {
-        fa = process(r, f2, ds.slice_hz, choff, tick2, Plan { d: d2, resample: false }, ctx, true);
+        fa = process(r, f2, ds.slice_hz, choff, tick2, plan2, &ctx2, true);
+        t0a = r.t0;
     });
     if warming {
         r.n0 = f32::NAN;
@@ -420,7 +559,7 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
         let (_, sh) = dv.shadow.as_mut().unwrap();
         let mut fb = None;
         dv.fwd_b.push(&out.b, |f2| {
-            fb = process(sh, f2, ds.slice_hz, choff, tick2, Plan { d: d2, resample: false }, ctx, true);
+            fb = process(sh, f2, ds.slice_hz, choff, tick2, plan2, &ctx2, true);
         });
         if warming {
             sh.n0 = f32::NAN;
@@ -428,13 +567,31 @@ pub(crate) fn block(r: &mut Receiver, f: &Forward, center: f64, tick: u64, ctx: 
         r.div = Some(boxed);
         // (no NR on the pair: each ear is its own)
         if let (Some(a), Some(b)) = (fa, fb) {
-            deliver(&r.sink, stereo(a, &b));
+            for fr in framed(r, stereo(a, &b), t0a, src2) {
+                deliver(&r.sink, fr);
+            }
         }
     } else {
         dv.shadow = None;
         r.div = Some(boxed);
         if let Some(frame) = fa {
-            send(r, frame);
+            for fr in framed(r, frame, t0a, src2) {
+                send(r, fr);
+            }
+        }
+    }
+}
+
+/// The second stage's frame out: as it is from an HL2's (dated in its ticks, 20 ms already); from a source's, made
+/// 20 ms each and dated from its clock, as any of its receivers' are (`t0`: where the block's audio starts, in slice
+/// samples after the slice clock's tick).
+fn framed(r: &mut Receiver, frame: AudioFrame, t0: f64, src: Option<SrcClock>) -> Vec<AudioFrame> {
+    match src {
+        None => vec![frame],
+        Some(s) => {
+            let at = s.tick + t0 * s.per_sample;
+            let per_out = s.per_sample * s.fs / frame.rate.max(1) as f64;
+            r.framer.get_or_insert_with(Default::default).push(frame, at, per_out, &s)
         }
     }
 }
@@ -461,7 +618,15 @@ mod tests {
     fn the_link_carries_blocks_presses_and_state() {
         let l = DivLink::new();
         for i in 0..(B_QUEUE as u64 + 5) {
-            l.push_b(BBlock { tick: i, slice_hz: 909e3, generation: 1, iq: vec![] });
+            l.push_b(BBlock {
+                tick: i,
+                slice_hz: 909e3,
+                generation: 1,
+                lna_db: 20.0,
+                level_db: None,
+                rate: SLICE_RATE,
+                iq: vec![],
+            });
         }
         let b = l.take_b();
         assert_eq!(b.len(), B_QUEUE);
@@ -562,7 +727,7 @@ mod tests {
         assert!(b.len() >= 18, "{} blocks", b.len());
         for (i, w) in b.windows(2).enumerate() {
             assert_eq!(w[1].tick - w[0].tick, 960 * 1600, "block {i}");
-            assert_eq!(w[0].iq.len(), SLICE_L);
+            assert_eq!(w[0].iq.len(), 960);
             assert_eq!((w[0].slice_hz, w[0].generation), (slice, b[0].generation));
         }
         let last = &b[b.len() - 1].iq;
@@ -621,6 +786,9 @@ mod tests {
         own_noise: f32,
         seconds: f64,
         amp: f32,
+        /// B's AGC hunting: its gain a dB up every 2 s from 4 s, four times, then 4 dB down, its engine setting each
+        /// 60 ms before the radio applies it, each step also moving B's phase (+8° up, −32° down).
+        hunt_b: bool,
     }
 
     const K: u64 = 98_765_432_100;
@@ -628,6 +796,11 @@ mod tests {
 
     impl TwoRadios {
         fn run(&self, spec: ReceiverSpec, settings: Settings) -> (Vec<AudioFrame>, DivState) {
+            let (f, s, _) = self.run_logged(spec, settings);
+            (f, s)
+        }
+
+        fn run_logged(&self, spec: ReceiverSpec, settings: Settings) -> (Vec<AudioFrame>, DivState, Vec<String>) {
             let link = DivLink::new();
             *link.coarse_k.lock() = Some(K as f64 + 38_400.0); // (0.5 ms off, as the clocks place it)
             link.clock_ok.store(true, Ordering::Relaxed);
@@ -657,37 +830,56 @@ mod tests {
             };
             let pole = (-std::f64::consts::TAU * 3000.0 / FS).exp() as f32;
             let mut lps = [C32::new(0.0, 0.0); 4];
-            let (mut lp, mut hist) =
-                (C32::new(0.0, 0.0), std::collections::VecDeque::from(vec![C32::new(0.0, 0.0); D]));
+            let mut hist = std::collections::VecDeque::from(vec![C32::new(0.0, 0.0); D]);
             let blocks = (self.seconds * FS / 15_360.0) as usize;
             let mut n = 0u64;
             let (mut xa, mut xb) = (vec![C32::new(0.0, 0.0); 15_360], vec![C32::new(0.0, 0.0); 15_360]);
             let mut state = None;
-            for _ in 0..blocks {
+            let mut log = Vec::new();
+            // (B's gain as the radio has it: its scale and phase on B's samples; the step its engine set, on its way)
+            let (mut b_gain, mut next_step, mut step_no) = (C32::new(1.0, 0.0), 4.0, 0);
+            let mut on_way: Option<(usize, C32)> = None;
+            for blk in 0..blocks {
+                let t0 = blk as f64 * 15_360.0 / FS;
+                if self.hunt_b && t0 >= next_step {
+                    next_step += 2.0;
+                    let up = step_no % 5 != 4;
+                    step_no += 1;
+                    let (db, deg) = if up { (1.0f32, 8.0f32) } else { (-4.0, -32.0) };
+                    b.lna_db += db;
+                    on_way = Some((blk + 3, C32::from_polar(10f32.powf(db / 20.0), deg.to_radians())));
+                }
+                if let Some((at, g)) = on_way
+                    && blk == at
+                {
+                    b_gain *= g;
+                    on_way = None;
+                }
                 for i in 0..15_360 {
                     let mut x = C32::new(u(), u()) * self.amp;
                     for p in lps.iter_mut() {
                         *p = *p * pole + x * (1.0 - pole);
                         x = *p;
                     }
-                    lp = x;
+                    let lp = x;
                     let t = n as f64 / FS;
                     let sh = lp * C32::from_polar(1.0, (std::f64::consts::TAU * (slice * t).fract()) as f32);
                     hist.push_back(sh);
                     let late = hist.pop_front().unwrap();
                     let at = |c: f64| C32::from_polar(1.0, (-std::f64::consts::TAU * (c * t).fract()) as f32);
                     xa[i] = sh * at(CENTER) + C32::new(u(), u()) * self.own_noise;
-                    xb[i] = late * self.h * at(center_b) + C32::new(u(), u()) * self.own_noise;
+                    xb[i] = (late * self.h * at(center_b) + C32::new(u(), u()) * self.own_noise) * b_gain;
                     n += 1;
                 }
                 fb.push(&xb, |f| b.block(0, Stream::Raw(&[]), center_b, f, K + 1_000_000 + f.block * 1_536_000));
                 fa.push(&xa, |f| a.block(0, Stream::Raw(&[]), CENTER, f, 1_000_000 + f.block * 1_536_000));
-                if let Some((s, _)) = link.take_state() {
+                if let Some((s, l)) = link.take_state() {
                     state = Some(s);
+                    log.extend(l);
                 }
             }
             let frames: Vec<AudioFrame> = sink_a.frames.lock().drain(..).collect();
-            (frames, state.expect("a state"))
+            (frames, state.expect("a state"), log)
         }
     }
 
@@ -705,7 +897,7 @@ mod tests {
     /// SNR over either alone when both hear the station equally through their own noise.
     #[test]
     fn two_radios_peak_gains_three_db() {
-        let rig = TwoRadios { h: C32::from_polar(1.0, 0.9), own_noise: 4e-4, seconds: 14.0, amp: 0.06 };
+        let rig = TwoRadios { h: C32::from_polar(1.0, 0.9), own_noise: 4e-4, seconds: 14.0, amp: 0.06, hunt_b: false };
         let (frames, s) = rig.run(rx(909e3, Mode::Am, -4500.0, 4500.0, 12_000), Settings::default());
         assert_eq!(s.lock, dsp::diversity::LockState::Locked, "{s:?}");
         assert_eq!(s.align, dsp::diversity::AlignState::Aligned);
@@ -728,7 +920,7 @@ mod tests {
     /// their own noise.
     #[test]
     fn two_radios_null_what_both_hear() {
-        let rig = TwoRadios { h: C32::from_polar(0.7, -2.1), own_noise: 4e-5, seconds: 14.0, amp: 0.06 };
+        let rig = TwoRadios { h: C32::from_polar(0.7, -2.1), own_noise: 4e-5, seconds: 14.0, amp: 0.06, hunt_b: false };
         let settings = Settings { auto: dsp::diversity::Auto::Null, ..Default::default() };
         let (_, s) = rig.run(rx(909e3, Mode::Am, -4500.0, 4500.0, 12_000), settings);
         assert_eq!(s.lock, dsp::diversity::LockState::Locked);
@@ -745,7 +937,7 @@ mod tests {
     /// Stereo through the whole path: A in the left ear, B (6 dB weaker) in the right, each demodulated on its own.
     #[test]
     fn two_radios_stereo_a_left_b_right() {
-        let rig = TwoRadios { h: C32::from_polar(0.5, 0.4), own_noise: 4e-5, seconds: 12.0, amp: 0.06 };
+        let rig = TwoRadios { h: C32::from_polar(0.5, 0.4), own_noise: 4e-5, seconds: 12.0, amp: 0.06, hunt_b: false };
         let settings = Settings { source: Source::Stereo, ..Default::default() };
         let (frames, s) = rig.run(rx(909e3, Mode::Usb, 200.0, 2900.0, 12_000), settings);
         assert!(s.combining || s.lock == dsp::diversity::LockState::Locked);
@@ -780,5 +972,20 @@ mod tests {
         let s = stereo(f(vec![1.0, 2.0, 3.0]), &b);
         assert_eq!(s.samples, [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
         assert_eq!((s.channels, s.binaural, s.discontinuity), (2, false, true));
+    }
+
+    /// B's AGC hunting through the whole path (its engine's gain carried in its tap's blocks): never taken for two
+    /// radios off one clock, locked at the end, each step's phase jump measured and logged.
+    #[test]
+    fn rf_gain_steps_on_b_through_the_engines_are_not_a_lost_lock() {
+        let rig = TwoRadios { h: C32::from_polar(1.0, 0.9), own_noise: 4e-4, seconds: 24.0, amp: 0.06, hunt_b: true };
+        let settings = Settings { source: Source::A, ..Default::default() };
+        let (_, s, log) = rig.run_logged(rx(909e3, Mode::Am, -4500.0, 4500.0, 48_000), settings);
+        log.iter().for_each(|l| eprintln!("  {l}"));
+        assert!(!log.iter().any(|l| l.contains("not on one clock")), "{log:?}");
+        assert_eq!(s.lock, dsp::diversity::LockState::Locked, "turn {:+.5} Hz", s.turn_hz);
+        let jumps: Vec<&String> = log.iter().filter(|l| l.contains("B's RF gain")).collect();
+        assert!(jumps.len() >= 5, "{log:?}");
+        assert!(jumps.iter().any(|l| l.contains("20 → 21 dB") || l.contains("21 → 22 dB")), "{jumps:?}");
     }
 }

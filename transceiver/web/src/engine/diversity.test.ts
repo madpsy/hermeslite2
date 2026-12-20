@@ -283,6 +283,24 @@ describe('the words', () => {
     expect(D.toggleStatus({ ...on, source: DivSource.DIV_SELECT }, st({ lock: DivLock.NOT_LOCKED }))?.tone).toBe('dim');
   });
 
+  it('an RSPduo’s two tuners: pairable by key, one clock, no filters, lined up by their shared count, the dual-tuner cost', () => {
+    expect([D.usbPairable('sdrplay:2234ABCD:1'), D.usbPairable('sdrplay:2234ABCD:2')]).toEqual([true, true]);
+    expect([D.usbPairable('sdrplay:1A0001:0'), D.usbPairable('airspyhf:3B5A'), D.usbPairable(undefined)]).toEqual([false, false, false]);
+    const names = { a: 'RSPduo tuner 1', b: '' };
+    const lines = D.statusLines(st({ oneDevice: true, partnerKey: 'sdrplay:2234ABCD:2', partnerName: 'RSPduo tuner 2', lock: DivLock.CHECKING, kTicks: 0 }), on, names).map((l) => l.text);
+    expect(lines).toEqual([
+      'Receiving on RSPduo tuner 1 (A) and RSPduo tuner 2 (B).',
+      D.DUAL_TUNER_NOTE,
+      '● One RSPduo: both tuners on its one clock; the phase between them being watched…',
+      'Lined up by the sample count the two tuners share (to the sample, nothing to search for).',
+      'A + B: Peak kept adjusting (the best signal).',
+    ]);
+    expect(D.toggleStatus(on, st({ oneDevice: true }))?.title).toBe('The RSPduo’s two tuners: one clock, the phase between them holding');
+    // (B still starting: said, with what both tuners at once costs)
+    const starting = D.statusLines(st({ oneDevice: true, partnerName: 'RSPduo tuner 2', partner: DivPartnerState.DIV_PARTNER_STARTING }), on, names).map((l) => l.text);
+    expect(starting).toEqual(['Starting RSPduo tuner 2…', D.DUAL_TUNER_NOTE]);
+  });
+
   it('the window’s sentences', () => {
     const names = { a: 'HL2 67', b: 'HL2 70' };
     expect(D.statusLines(st(), D.DEFAULTS, names)).toEqual([{ text: 'Diversity is off: you hear HL2 67 alone.', tone: 'dim' }]);

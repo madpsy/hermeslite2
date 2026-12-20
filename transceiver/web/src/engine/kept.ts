@@ -33,7 +33,7 @@ export interface Saved {
 
 /** What a snapshot is taken of (the store's fields). */
 export interface Now {
-  receivers: Record<number, { params?: ReceiverParams; ubersdr?: unknown; kiwi?: unknown; radioRx?: unknown }>;
+  receivers: Record<number, { params?: ReceiverParams; ubersdr?: unknown; kiwi?: unknown; radioRx?: unknown; usbRx?: unknown }>;
   mix: Record<number, Strip>;
   locked: Record<number, true>;
   selectedRx: number | null;
@@ -66,9 +66,9 @@ export function snapshot(now: Now, at: number): Saved {
   const { receivers, mix, locked, selectedRx: selected, txRx: tx, track, rxGain, decoders = {}, transcribe = {} } = now;
   const ids = Object.keys(receivers)
     .map(Number)
-    // (a receiver on an UberSDR instance, a KiwiSDR (Offload) box or another HL2 isn't the radio's: kept on its own,
-    // engine/ubersdr.ts, engine/kiwi.ts and engine/hl2rx.ts)
-    .filter((id) => receivers[id]?.params && !receivers[id]?.ubersdr && !receivers[id]?.kiwi && !receivers[id]?.radioRx)
+    // (a receiver on an UberSDR instance, a KiwiSDR (Offload) box, another HL2 or a USB SDR isn't the radio's: kept
+    // on its own, engine/ubersdr.ts, engine/kiwi.ts, engine/hl2rx.ts and engine/usbsdr.ts)
+    .filter((id) => receivers[id]?.params && !receivers[id]?.ubersdr && !receivers[id]?.kiwi && !receivers[id]?.radioRx && !receivers[id]?.usbRx)
     .sort((a, b) => a - b)
     .slice(0, MAX);
   return {

@@ -120,6 +120,8 @@ export function pairNow(rx?: number | null): { partner: number; wiring: string }
 /** Diversity on: at once when the receiver's radio has a partner; else the wiring dialog first (on once it's
  * confirmed). */
 export function turnOn(rx: number, from: 'main' | 'view' = 'main'): void {
+  // (an RSPduo's tuner: the other tuner is its partner, nothing to pair)
+  if (D.usbPairable(useStore.getState().receivers[rx]?.usbRx?.key)) return setDiv(rx, { on: true, partnerRadioId: 0 });
   if (pairNow(rx)) return setDiv(rx, { on: true, partnerRadioId: 0 });
   if (!canPair()) {
     notify('Diversity needs a second radio paired with this one: sign in (or use this computer) to pair them');

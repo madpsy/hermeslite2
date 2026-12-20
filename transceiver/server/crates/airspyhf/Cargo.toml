@@ -1,0 +1,30 @@
+[package]
+name = "airspyhf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Airspy HF+ receivers (HF+ Dual Port, HF+ Discovery, Ranger) as a wideband receive-only I/Q source: libairspyhf and libusb built in, the devices listed, a stream planned and run, and a check of every layer"
+# (libusb and libairspyhf are built in, static: one copy in a program)
+links = "airspyhf"
+build = "build.rs"
+
+[features]
+# The pretend library (fake::FakeLib), for another crate's tests: an HF+ without one.
+fake = []
+
+[dependencies]
+crossbeam-channel = "0.5"
+num-complex.workspace = true
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Devices_DeviceAndDriverInstallation"] }
+
+[dev-dependencies]
+serde_json = "1"
+sha2 = "0.11"
+
+[build-dependencies]
+cc = "1"
+sha2 = "0.11"

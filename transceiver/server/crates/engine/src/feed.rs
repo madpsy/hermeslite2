@@ -31,7 +31,8 @@ impl TimeBase {
 
 /// A block's clock, from a feed to its receivers: the source's tick of the block's first output sample (at the
 /// window's rate, the forward filter's delay taken off, as an HL2 window's tick is), the ticks a window sample and a
-/// second (nominal), the window's true rate, and the ticks' time.
+/// second (nominal), the window's true rate, and the ticks' time; for a device whose tuners share a sample count (an
+/// RSPduo's), the ticks to add to give that count, and the device's gain (dB) on the samples.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SrcClock {
     pub tick: f64,
@@ -39,6 +40,8 @@ pub(crate) struct SrcClock {
     pub tick_hz: f64,
     pub fs: f64,
     pub time: Option<TimeBase>,
+    pub shared_off: Option<i64>,
+    pub gain_db: Option<f32>,
 }
 
 /// A feed receiver's frames, 20 ms each: the blocks' audio (resampled, so not a whole number of frames a block)
@@ -108,6 +111,8 @@ pub struct IqFeed {
     per_sample: f64,
     tick_hz: f64,
     time: Option<TimeBase>,
+    shared_off: Option<i64>,
+    gain_db: Option<f32>,
     fwd: Option<Forward>,
     /// The source's tick of the front end's first sample, samples in since, and the tick the next should have.
     start_tick: f64,
@@ -137,6 +142,8 @@ impl IqFeed {
             per_sample: ticks_per_sample,
             tick_hz: fs * ticks_per_sample,
             time: None,
+            shared_off: None,
+            gain_db: None,
             fwd: None,
             start_tick: 0.0,
             fed: 0,
@@ -178,6 +185,17 @@ impl IqFeed {
     /// The source's ticks in time (None: frames carry no `utc_ns`).
     pub fn set_time(&mut self, t: Option<TimeBase>) {
         self.time = t;
+    }
+
+    /// The ticks that give a sample's number in the count the device's tuners share (an RSPduo's two: diversity lines
+    /// them up by it), from the next pushed on; None: none shared.
+    pub fn set_shared_off(&mut self, off: Option<i64>) {
+        self.shared_off = off;
+    }
+
+    /// The device's gain (dB) on the samples from the next pushed on (diversity marks a change of it).
+    pub fn set_gain_db(&mut self, db: Option<f32>) {
+        self.gain_db = db;
     }
 
     /// dB added to the passband power (the samples' own units, full scale 1) to give `signal_db`: dBm at the antenna
@@ -240,6 +258,7 @@ impl IqFeed {
         let (n, l) = (self.n, self.l);
         NbChain::sync(&mut self.nb, self.rxs.blankers(0), self.fs, n, l, 0, self.fed);
         let (start, per, tick_hz, fs, time) = (self.start_tick, self.per_sample, self.tick_hz, self.fs_true, self.time);
+        let (shared_off, gain_db) = (self.shared_off, self.gain_db);
         // Output sample 0 of a block is input sample block·l, less the filter's delay.
         let clock = move |f: &Forward| SrcClock {
             tick: start + ((f.block * l as u64) as f64 - ((n - l) / 2) as f64) * per,
@@ -247,6 +266,8 @@ impl IqFeed {
             tick_hz,
             fs,
             time,
+            shared_off,
+            gain_db,
         };
         let center = self.center;
         let pending: Vec<(NbSpec, u64)> = self.nb.iter().map(|c| (c.spec, c.ready)).collect();

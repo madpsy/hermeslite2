@@ -1,0 +1,21 @@
+The C this crate builds in (build.rs), static: nothing to install. Only the files listed in src/vendor_sha256.rs,
+each checked against its SHA-256 there before it is built.
+
+airspyhf/: Airspy's libairspyhf (BSD-3-Clause, airspyhf/LICENSE.BSD)
+  https://github.com/airspy/airspyhf, master at commit eebf116c4a1dc52a6978a3a1f7968a5fa7f065f9 (1.8.1, 2026-11-24)
+  archive https://github.com/airspy/airspyhf/archive/eebf116c4a1dc52a6978a3a1f7968a5fa7f065f9.tar.gz
+  SHA-256 9b5fdbbdcc2f523fff01254430cfd34281411f9757924049f0926c6fa3f62b6e
+  Not its last tag (1.6.8, 2020), which every distribution and Homebrew package: this commit has its fixes for a heap
+  overflow reading the sample rates of firmware R6 and a use after free. Only libairspyhf/src's airspyhf.c and
+  iqbalancer.c (and their headers) are built, unchanged; its GPL-2.0 tools are not here.
+
+libusb/: libusb 1.0.30 (LGPL-2.1-or-later, libusb/COPYING)
+  through libusb-cmake's v1.0.30-0 tag, https://github.com/libusb/libusb-cmake
+  archive https://github.com/libusb/libusb-cmake/archive/refs/tags/v1.0.30-0.tar.gz
+  SHA-256 c8143ceba42b7b93d484ccd09db7be261bb9b15f61dae5fdc605a01a6913bada
+  The library's own sources (libusb-cmake's libusb/libusb), unchanged: the core, and each platform's backend this
+  crate builds (macOS: darwin_usb; Windows: WinUSB and UsbDk, events and threads; Linux: usbfs with netlink, never
+  udev; POSIX events and threads). Its config.h, which libusb-cmake makes with CMake, is written by build.rs for each
+  target instead.
+
+The same two archives, by the same hashes, as ubersdr-skimmer's CMakeLists.txt builds its Airspy HF+ support from.

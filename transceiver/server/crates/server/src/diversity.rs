@@ -3,6 +3,9 @@
 //! B's slice, and sets A's receiver's `DivSpec`; the two engines meet in the `DivLink` (see engine::receivers::div).
 //! Here: which radio is the partner, whether the two clocks are locked as they should be, the slice both sides
 //! use, the settings from the page's, and the state back to it.
+//!
+//! A receiver on an RSPduo's tuner takes the same device's other tuner as B: a tap receiver on that tuner, the two
+//! on its one clock and lined up by the sample count they share (no pairing, no wiring, no clock to check).
 
 use engine::{DivLink, DivSpec, Engine, ReceiverSpec};
 use hl2::clock::RefIn;
@@ -57,6 +60,9 @@ pub struct DivRx {
     /// The two radios' receive filters (pins as written) and why they differ (empty: they match).
     pub rx_oc: (u32, u32),
     pub filter_problem: String,
+    /// A receiver on a USB SDR: B's device key (the same RSPduo's other tuner) and the tap on it.
+    pub usb_partner: Option<String>,
+    pub usb_tap: Option<engine::usbsdr::UsbRx>,
 }
 
 impl DivRx {
@@ -77,6 +83,8 @@ impl DivRx {
             freq_hz: 0.0,
             rx_oc: (0, 0),
             filter_problem: String::new(),
+            usb_partner: None,
+            usb_tap: None,
         }
     }
 
@@ -120,6 +128,24 @@ pub fn tap_spec(slice_hz: f64) -> ReceiverSpec {
     s.low_hz = -engine::SLICE_PB;
     s.high_hz = engine::SLICE_PB;
     s
+}
+
+/// The partner for a receiver on the USB SDR `key`: the same RSPduo's other tuner ("sdrplay:<serial>:1" and ":2");
+/// None: a device with no second tuner to pair.
+pub fn usb_partner(key: &str) -> Option<String> {
+    let (serial, tuner) = engine::usbsdr::rsp::parse_key(key)?;
+    Some(engine::usbsdr::rsp::key(&serial, Some(3 - tuner?)))
+}
+
+/// Where B stands, from its tap's device: running once it streams, else starting or why not.
+pub fn usb_partner_state(st: &engine::usbsdr::UsbStatus) -> (Partner, String) {
+    use engine::kiwi::Phase;
+    match st.phase {
+        Phase::Live => (Partner::Running, String::new()),
+        Phase::Connecting => (Partner::Starting, String::new()),
+        _ if st.message.is_empty() => (Partner::Unavailable, format!("{} isn't streaming", st.device)),
+        _ => (Partner::Unavailable, format!("{}: {}", st.device, st.message)),
+    }
 }
 
 /// The partner for radio `a`: the one asked for (`want`, not 0), else the one paired with it. None: neither.
@@ -304,6 +330,8 @@ pub fn state_pb(id: u32, dv: &DivRx, st: Option<(dsp::diversity::DivState, Vec<S
         filter_problem: dv.filter_problem.clone(),
         rx_oc_a: dv.rx_oc.0,
         rx_oc_b: dv.rx_oc.1,
+        partner_key: dv.usb_partner.clone().unwrap_or_default(),
+        one_device: dv.usb_partner.is_some(),
         ..Default::default()
     };
     let Some((s, log)) = st else { return m };
@@ -570,5 +598,33 @@ mod tests {
         apply(&mut iq, &d, &mut div);
         assert_eq!(iq.rate, 48_000);
         assert_eq!((iq.low_hz, iq.high_hz), (-22_000.0, 22_000.0));
+    }
+
+    /// An RSPduo's tuner's partner is its other tuner; a device with one tuner (an RSP1A, an Airspy) has none. B's
+    /// state from its tap's device, and the page told the pair is one device's.
+    #[test]
+    fn a_usb_receivers_partner_is_the_rspduos_other_tuner() {
+        assert_eq!(usb_partner("sdrplay:2234ABCD:1").as_deref(), Some("sdrplay:2234ABCD:2"));
+        assert_eq!(usb_partner("sdrplay:2234ABCD:2").as_deref(), Some("sdrplay:2234ABCD:1"));
+        assert_eq!(usb_partner("sdrplay:1A0001:0"), None);
+        assert_eq!(usb_partner("airspyhf:3B5A1234"), None);
+        use engine::kiwi::Phase;
+        let st = |phase, message: &str| engine::usbsdr::UsbStatus {
+            phase,
+            message: message.into(),
+            device: "RSPduo 2234ABCD tuner 2".into(),
+            ..Default::default()
+        };
+        assert_eq!(usb_partner_state(&st(Phase::Live, "")), (Partner::Running, String::new()));
+        assert_eq!(usb_partner_state(&st(Phase::Connecting, "")).0, Partner::Starting);
+        let (p, why) = usb_partner_state(&st(Phase::Retrying, "in use by another program"));
+        assert_eq!(p, Partner::Unavailable);
+        assert_eq!(why, "RSPduo 2234ABCD tuner 2: in use by another program");
+        let mut div = DivRx::new();
+        div.usb_partner = Some("sdrplay:2234ABCD:2".into());
+        div.partner_name = "RSPduo 2234ABCD tuner 2".into();
+        let m = state_pb(3, &div, None);
+        assert_eq!((m.partner_key.as_str(), m.one_device, m.partner_radio_id), ("sdrplay:2234ABCD:2", true, 0));
+        assert!(!state_pb(3, &DivRx::new(), None).one_device);
     }
 }

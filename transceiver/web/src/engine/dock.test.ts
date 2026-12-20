@@ -54,7 +54,7 @@ describe('dock layout', () => {
     expect(l.sides.top.panels).toEqual(['vfo', 'mode']);
     expect(l.sides.left.panels.slice(0, 3)).toEqual(['meter', 'rxdsp', 'rxaudio']);
     expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'drive', 'profile']);
-    expect(l.floats.map((f) => f.id).sort()).toEqual(['diversity', 'kiwi', 'ps', 'rade', 'rotator', 'txaudio']);
+    expect(l.floats.map((f) => f.id).sort()).toEqual(['diversity', 'kiwi', 'ps', 'rade', 'rotator', 'txaudio', 'usb']);
     expect(visible(l, 'vfo')).toBe(true);
     expect(visible(l, 'txaudio')).toBe(false);
     expect(places(l)).toEqual(ALL);
@@ -70,6 +70,18 @@ describe('dock layout', () => {
     expect(whereIs(n, 'kiwi')).toMatchObject({ float: { w: 820, h: 720 } });
     expect(visible(n, 'kiwi')).toBe(false);
     expect(visible(show(n, 'kiwi', true), 'kiwi')).toBe(true);
+  });
+
+  it('the USB SDRs window floats, hidden until asked for; a saved layout from before gains it so', () => {
+    const l = defaults();
+    expect(title('usb')).toBe('USB SDRs');
+    expect(visible(l, 'usb')).toBe(false);
+    expect(whereIs(l, 'usb')).toMatchObject({ float: { w: 780, h: 680 } });
+    const before = { ...l, floats: l.floats.filter((f) => f.id !== 'usb'), hidden: l.hidden.filter((x) => x !== 'usb') };
+    const n = normalize(JSON.parse(JSON.stringify(before)));
+    expect(whereIs(n, 'usb')).toMatchObject({ float: { w: 780, h: 680 } });
+    expect(visible(n, 'usb')).toBe(false);
+    expect(visible(show(n, 'usb', true), 'usb')).toBe(true);
   });
 
   it('a panel new to a saved layout goes where the defaults put it: after the one it follows there', () => {

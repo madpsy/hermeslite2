@@ -1,6 +1,7 @@
 import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
 import { DiversityToggle } from './Diversity';
+import { usbPairable } from '../engine/diversity';
 import { TranscribeButton } from './TranscribeButton';
 import { codecFor } from '../engine/decoders/spec';
 import * as rxheard from '../engine/rxheard';
@@ -22,6 +23,7 @@ import { RxFilterPanel } from './RxFilter';
 import { SkimmerPanel } from './Skimmer';
 import { UbersdrBadge } from './Ubersdr';
 import { KiwiBadge } from './Kiwi';
+import { UsbBadge } from './Usb';
 import { Hl2Badge } from './Hl2Rx';
 import { AddRxButton } from './AddRx';
 import * as notch from './notchctl';
@@ -1044,7 +1046,7 @@ export function ReceiverStrip() {
   const adaptives = useStore((s) => s.adaptive);
   const ids = Object.keys(receivers).map(Number);
   const r = sel !== null ? receivers[sel] : undefined;
-  // (no radio: shown for receivers on UberSDR instances and KiwiSDR (Offload) boxes, which need none)
+  // (no radio: shown for receivers on UberSDR instances, KiwiSDR (Offload) boxes and USB SDRs, which need none)
   if (bound === null && !ids.some((id) => panes.offRadio(receivers[id]))) return null;
   // (an UberSDR instance demodulates, or a box demodulating it itself: what acts ahead of that is left out. Not a
   // box's sending raw I/Q: that comes through this server's receiver chain, so every control is there)
@@ -1072,6 +1074,7 @@ export function ReceiverStrip() {
       <FrequencyDisplay id={r.receiverId} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
       {r.ubersdr && <UbersdrBadge r={r} update={update} />}
       {r.kiwi && <KiwiBadge r={r} update={update} />}
+      {r.usbRx && <UsbBadge r={r} update={update} />}
       {r.radioRx && <Hl2Badge r={r} update={update} />}
       <OffsetControl
         label="RIT"
@@ -1176,8 +1179,8 @@ export function ReceiverStrip() {
           onChange={(e) => update({ nr: { enabled: true, strength: Number(e.target.value), model: r.params?.nr?.model ?? 0 } as never })}
         />
       </span>
-      {/* (diversity pairs two radios: not a receiver on a box; one on another HL2 pairs that radio with its own partner) */}
-      {!remote && !r.kiwi && <DiversityToggle r={r} />}
+      {/* (diversity pairs two radios: not a receiver on a box or a USB SDR; one on another HL2 pairs that radio with its own partner) */}
+      {!remote && !r.kiwi && (!r.usbRx || usbPairable(r.usbRx.key)) && <DiversityToggle r={r} />}
       <DecodeButton rx={r.receiverId} />
       <TranscribeButton rx={r.receiverId} />
     </>

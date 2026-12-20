@@ -384,6 +384,25 @@ export function lastDay(d: Pick<Dx, 'startUnix' | 'endUnix'>, now: number): bool
   return now >= d.startUnix * 1000 && now <= end && Math.floor(now / DAY_MS) === Math.floor(end / DAY_MS);
 }
 
+/** Notifications raised once only (a DXpedition's last day), by "category|coalesce key": when each was raised (ms).
+ * Kept with the session, so a reload, another page of it or the history cleared doesn't raise one again. */
+export type Raised = Record<string, number>;
+const RAISED_KEEP_MS = 2 * DAY_MS;
+const RAISED_MAX = 500;
+
+export function cleanRaised(v: unknown): Raised | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out: Raised = {};
+  for (const [k, t] of Object.entries(v as Record<string, unknown>).slice(-RAISED_MAX)) if (k && k.length <= 200 && typeof t === 'number' && Number.isFinite(t)) out[k] = t;
+  return out;
+}
+
+/** One raised at `now`: added, and those raised more than two days before let go (the newest 500 at most). */
+export function addRaised(r: Raised, key: string, now: number): Raised {
+  const kept = Object.entries(r).filter(([k, t]) => k !== key && now - t <= RAISED_KEEP_MS);
+  return Object.fromEntries([...kept.slice(-(RAISED_MAX - 1)), [key, now]]);
+}
+
 /** A spot's comment saying the station has gone QRT. */
 export const saysQrt = (comment: string): boolean => /\bQRT\b/i.test(comment);
 

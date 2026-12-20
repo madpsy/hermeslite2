@@ -130,6 +130,9 @@ message ClientMessage {
     KiwiBrowse kiwi_browse = 164;
     KiwiResume kiwi_resume = 165;
     KiwiDemodSet kiwi_demod_set = 166;
+    UsbList usb_list = 167;
+    UsbSave usb_save = 168;
+    UsbForget usb_forget = 169;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -213,6 +216,7 @@ message ServerMessage {
     KiwiProbed kiwi_probed = 157;
     KiwiFound kiwi_found = 158;
     KiwiSaved kiwi_saved = 159;
+    UsbDevices usb_devices = 160;
     PsState ps_state = 200;
   }
 }
@@ -391,6 +395,8 @@ enum SpectrumSource {
   UBERSDR = 6;        // an UberSDR instance's spectrum (ViewParams.ubersdr_receiver_id)
   KIWI = 7;           // a KiwiSDR (Offload) box's: its band snapshots, or a slice of its own when zoomed
                       // (ViewParams.kiwi_receiver_id)
+  USB_SDR = 8;        // an SDR on this server's USB (SDRplay, Airspy HF+): its window, from its own samples
+                      // (ViewParams.usb_receiver_id)
 }
 
 enum DbUnit {
@@ -420,6 +426,8 @@ message ViewParams {
   // Draw the radio this receiver on another HL2 is on (its full band and zoom, as the session's radio's); 0: the
   // session's radio.
   optional uint32 radio_receiver_id = 16;
+  // Draw the window of the SDR on this server's USB this receiver is on; 0: the radio's.
+  optional uint32 usb_receiver_id = 17;
 }
 
 // Signal markers: voice-width signals and lingering carriers (QRM) found in the view's lines and kept for a while.
@@ -1162,7 +1170,11 @@ message AgcSettings {
 }
 
 // Switch mode, or set the manual gain (-12..48 dB). Manual without a gain keeps the current one; AGC starts from it.
-message RxGainSet { GainMode mode = 1; optional float gain_db = 2; }
+message RxGainSet {
+  GainMode mode = 1;
+  optional float gain_db = 2;
+  uint32 radio_id = 3;           // which HL2 this session holds (0: its own radio; else a receiver's or diversity's)
+}
 
 message RxGainState {
   GainMode mode = 1;
@@ -1173,6 +1185,9 @@ message RxGainState {
   AgcSettings settings = 6;
   uint64 changed_tick = 7;
   string reason = 8;             // why the AGC last changed the gain
+  uint32 radio_id = 9;           // the radio it's for (this session's own, or one held beside it)
+  string radio_name = 10;
+  bool own = 11;                 // this session's own radio
 }
 
 enum Mode {
@@ -1379,6 +1394,10 @@ message DiversityState {
   uint64 b_late = 44;                   // blocks heard as A alone: B's samples late
   uint64 b_gaps = 45;
   repeated string log = 46;             // what happened since the last state
+  // A receiver on a USB SDR: B is the same device's other tuner (an RSPduo's), named by its device key (empty: B is
+  // a radio); one_device: A and B are one device's tuners, on its one clock, lined up by the sample count they share.
+  string partner_key = 52;
+  bool one_device = 53;
 }
 
 // The adaptive receive filter (USB and LSB): the passband fitted to the occupied bandwidth of the signal tuned,
@@ -1502,7 +1521,7 @@ message RxHeard { repeated uint32 receiver_ids = 1; }
 //
 // `kiwi` set: the receiver is on a KiwiSDR (Offload) box: a slice of its own from the box's kbridge, through this
 // server's receiver chain as a radio's receiver is (every control applies). No radio need be taken.
-message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; UbersdrSource ubersdr = 4; KiwiSource kiwi = 5; RadioSource radio = 6; }
+message ReceiverCreate { uint64 client_ref = 1; ReceiverParams params = 2; AudioSubscribe audio = 3; UbersdrSource ubersdr = 4; KiwiSource kiwi = 5; RadioSource radio = 6; UsbSource usb = 7; }
 message ReceiverUpdate { uint32 receiver_id = 1; ReceiverParams params = 2; uint64 if_revision = 3; }
 message ReceiverDelete { uint32 receiver_id = 1; }
 message ReceiverRemoved { uint32 receiver_id = 1; }
@@ -1527,6 +1546,7 @@ message ReceiverState {
   UbersdrRxState ubersdr = 9;  // an UberSDR receiver's connection (absent: the radio's)
   KiwiRxState kiwi = 10;       // a KiwiSDR (Offload) receiver's (absent: not on a box)
   RadioRxState radio_rx = 11;  // a receiver on another of the station's HL2s (absent: on the session's radio)
+  UsbRxState usb_rx = 12;      // a receiver on an SDR plugged into this server (absent: not on one)
 }
 
 message AudioStreamState {
@@ -2664,3 +2684,93 @@ message KiwiRxState {
                                          // a slice), as kweb names it
   string box_codec = 19;                 // demodulated by the box: the audio's codec from it ("adpcm", "opus", …)
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// SDRs plugged into this server's USB (SDRplay RSPs, Airspy HF+): receive only, any number of receivers on each (its
+// window placed to cover them). A device is named by its key: "sdrplay:<serial>:<tuner>" (an RSPduo's tuner 1 or 2,
+// else 0) or "airspyhf:<serial>".
+
+// A receiver on one (ReceiverCreate.usb).
+message UsbSource { string key = 1; }
+
+message UsbRxState {
+  enum Phase {
+    CONNECTING = 0;
+    LIVE = 1;
+    RETRYING = 2;                        // it couldn't be opened, or went: tried again (`message` why, `retry_ms` when)
+    ENDED = 3;                           // stopped (`message`)
+  }
+  string key = 1;
+  string label = 2;                      // the device as it names itself ("SDRplay RSPduo 223408D934, tuner 1")
+  Phase phase = 3;
+  string message = 4;                    // also: outside its window (the window following another receiver)
+  int64 retry_ms = 5;
+  double center_hz = 6;                  // its window: where it's tuned, its rate, the usable span
+  double rate = 7;
+  double lo_hz = 8;
+  double hi_hz = 9;
+  float gain_db = 10;                    // ahead of its ADC now
+  bool overload = 11;
+  uint64 dropped = 12;                   // samples lost since it opened
+  bool outside = 13;                     // outside the window: silent until it comes back over it
+  uint32 receivers = 14;                 // this server's receivers on the device
+}
+
+// The devices this server sees, and the saved ones (asked for; answered with UsbDevices).
+message UsbList {
+  bool check = 1;                        // also each kind's check, layer by layer (USB, library, service, a stream)
+}
+
+message UsbDevice {
+  string key = 1;
+  string kind = 2;                       // "sdrplay", "airspyhf"
+  string model = 3;                      // "RSPduo", "Airspy HF+"
+  string serial = 4;
+  uint32 tuner = 5;                      // an RSPduo's 1 or 2; 0 otherwise
+  bool present = 6;                      // plugged in now (a saved one may not be)
+  bool in_use = 7;                       // by another program
+  bool ours = 8;                         // open by this server now
+  string detail = 9;                     // firmware, what it says
+  string label = 10;                     // its name here (saved; empty: its model and serial)
+  float cal_db = 11;                     // added to its levels
+  string settings_json = 12;             // its kind's settings (gain, antenna, notches, bias-T...), as saved
+  string options_json = 13;              // what its model offers, for the controls
+  bool saved = 14;
+}
+
+message UsbCheckStep {
+  enum State {
+    OK = 0;
+    FAIL = 1;
+    SKIP = 2;
+    WARN = 3;                            // works, but not as well as it could (old firmware, a slow link)
+  }
+  string name = 1;
+  State state = 2;
+  string detail = 3;
+  string fix = 4;                        // what to do about a failure
+}
+
+message UsbCheck {
+  string kind = 1;
+  repeated UsbCheckStep steps = 2;
+  string summary = 3;
+}
+
+message UsbDevices {
+  repeated UsbDevice devices = 1;
+  repeated UsbCheck checks = 2;          // when asked for
+  int64 at_ms = 3;
+}
+
+// A device's name, calibration and settings, kept by the server (shared by every session) and applied to it at
+// once if it's open.
+message UsbSave {
+  string key = 1;
+  string label = 2;
+  float cal_db = 3;
+  string settings_json = 4;
+}
+
+message UsbForget { string key = 1; }
+

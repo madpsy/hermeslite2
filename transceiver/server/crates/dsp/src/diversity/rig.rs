@@ -304,11 +304,13 @@ pub struct Feeder {
     pub b_jump: Option<(usize, i64)>,
     /// B's phase jumps by this (rad) from sample `.0` on (a retune).
     pub b_phase: Option<(usize, f64)>,
+    /// A's phase now (rad): a radio's gain stage moving it.
+    pub a_rot: f64,
 }
 
 impl Feeder {
     pub fn new() -> Feeder {
-        Feeder { i: 0, j: 0, blk: 1024, b_lag: 0.0, skip: None, b_stop: None, b_jump: None, b_phase: None }
+        Feeder { i: 0, j: 0, blk: 1024, b_lag: 0.0, skip: None, b_stop: None, b_jump: None, b_phase: None, a_rot: 0.0 }
     }
 
     pub fn tick_b(&self, rig: &Rig, j: usize) -> u64 {
@@ -351,7 +353,8 @@ impl Feeder {
             d.push_b(self.tick_b(rig, self.j), &iq);
             self.j = end;
         }
-        let iq: Vec<C32> = (self.i..self.i + self.blk).map(|i| rig.a[i % n]).collect();
+        let rot_a = C32::from_polar(1.0, self.a_rot as f32);
+        let iq: Vec<C32> = (self.i..self.i + self.blk).map(|i| rig.a[i % n] * rot_a).collect();
         let tick = rig.a0 + (self.i as f64 * TPS) as u64;
         self.i += self.blk;
         d.process_a(tick, &iq, muted)

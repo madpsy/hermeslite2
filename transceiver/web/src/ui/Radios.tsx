@@ -1420,12 +1420,13 @@ export function RadioPicker() {
   const set = useStore((s) => s.set);
   const auth = useStore((s) => s.auth);
   const access = useStore((s) => s.access);
-  // (listening through an UberSDR receiver or a KiwiSDR (Offload) with no radio: the list only when asked for)
+  // (listening through an UberSDR receiver, a KiwiSDR (Offload) or a USB SDR with no radio: the list only when asked for)
   const remote = useStore((s) => Object.values(s.receivers).some((r) => offRadio(r)));
   const closable = bound !== null || remote;
   const ubOpen = useStore((s) => s.ubersdrOpen);
   const kiwiOpen = useStore((s) => s.kiwiOpen);
-  if (!connected || (closable && !open) || ubOpen || kiwiOpen) return null;
+  const usbOpen = useStore((s) => s.usbOpen);
+  if (!connected || (closable && !open) || ubOpen || kiwiOpen || usbOpen) return null;
   const listed = radios.filter((r) => !r.removed);
   const removed = radios.filter((r) => r.removed);
   return (
@@ -1445,6 +1446,13 @@ export function RadioPicker() {
             onClick={() => set({ kiwiOpen: true, pickerOpen: false })}
           >
             <SourceMark kind="kiwi" size={12} /> KiwiSDR (Offload)…
+          </button>
+          <button
+            className="btn"
+            title="Listen on an SDR plugged into this server’s USB: an SDRplay RSP or an Airspy HF+ (no radio needed; every receiver control works; transmit on a radio as usual)"
+            onClick={() => set({ usbOpen: true, pickerOpen: false })}
+          >
+            <SourceMark kind="usb" size={12} /> USB SDRs…
           </button>
           {closable && (
             <button className="btn" onClick={() => set({ pickerOpen: false })} aria-label="Close">

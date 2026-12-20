@@ -16,6 +16,8 @@ num-complex.workspace = true
 engine = { path = "../engine" }
 ubersdr = { path = "../ubersdr" }
 kiwioffload = { path = "../kiwioffload" }
+airspyhf = { path = "../airspyhf" }
+sdrplay = { path = "../sdrplay" }
 wire = { path = "../wire" }
 dsp = { path = "../dsp" }
 hl2 = { path = "../hl2" }
@@ -77,6 +79,8 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Performance", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+airspyhf = { path = "../airspyhf", features = ["fake"] }
+sdrplay = { path = "../sdrplay", features = ["fake"] }
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.28"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

@@ -1135,8 +1135,12 @@ fn now_ms() -> i64 {
 
 /// A pane drawing a receiver's box: inside the slice, from the slice's samples (a Hann FFT of 4096 bins, averaged to
 /// the pane's line rate, a carrier reading its power in dBm); wider, the box's whole-band rows.
-struct ViewDraw {
-    spec: Option<ViewSpec>,
+pub(crate) struct ViewDraw {
+    pub(crate) spec: Option<ViewSpec>,
+    /// What its lines say they're from (a KiwiSDR's, unless set).
+    pub(crate) source: wire::pb::SpectrumSource,
+    /// A pane wider than the samples show draws the part they do (else nothing: the box's rows draw it).
+    pub(crate) partial: bool,
     sink: Arc<ViewSink>,
     buf: Vec<Complex32>,
     acc: crate::remote::FrameAvg,
@@ -1146,17 +1150,24 @@ struct ViewDraw {
     /// Blocks gathered since the last line.
     pending: bool,
     fft: Option<Plan>,
+    /// Frames still to pass over before the next transformed (a wide stream's, spread out).
+    skip: u32,
 }
 
 const VIEW_N: usize = 4096;
+/// The most frames a view transforms a second: plenty to average for its lines (30 a second at most); a wider
+/// stream's frames between are passed over, evenly (8 MS/s is ~1950 frames a second, nearly all averaged away).
+const VIEW_FFTS_PER_S: f64 = 300.0;
 
 /// An FFT planned for a size, and its window.
 type Plan = (usize, Arc<dyn rustfft::Fft<f32>>, Vec<f32>);
 
 impl ViewDraw {
-    fn new(sink: Arc<ViewSink>) -> ViewDraw {
+    pub(crate) fn new(sink: Arc<ViewSink>) -> ViewDraw {
         ViewDraw {
             spec: None,
+            source: wire::pb::SpectrumSource::Kiwi,
+            partial: false,
             sink,
             buf: Vec::new(),
             acc: Default::default(),
@@ -1164,10 +1175,11 @@ impl ViewDraw {
             lines: 0,
             pending: false,
             fft: None,
+            skip: 0,
         }
     }
 
-    fn set(&mut self, spec: ViewSpec, sink: Arc<ViewSink>) {
+    pub(crate) fn set(&mut self, spec: ViewSpec, sink: Arc<ViewSink>) {
         self.spec = Some(spec);
         self.sink = sink;
     }
@@ -1189,21 +1201,28 @@ impl ViewDraw {
         true
     }
 
-    fn samples(&mut self, iq: &[Complex32], center: f64, fs: f64, to_dbm: f32) {
+    pub(crate) fn samples(&mut self, iq: &[Complex32], center: f64, fs: f64, to_dbm: f32) {
         let Some(spec) = self.spec.clone() else { return };
-        if (spec.center_hz - center).abs() + spec.span_hz / 2.0 > fs * 0.4 + 1.0 {
+        if !self.partial && (spec.center_hz - center).abs() + spec.span_hz / 2.0 > fs * 0.4 + 1.0 {
             self.buf.clear();
             return;
         }
         self.buf.extend_from_slice(iq);
-        while self.buf.len() >= VIEW_N {
-            let block: Vec<Complex32> = self.buf.drain(..VIEW_N).collect();
-            let db = spectrum_db(&mut self.fft, &block);
-            let bin = fs / VIEW_N as f64;
-            let db: Vec<f32> = db.iter().map(|d| d + to_dbm).collect();
-            self.acc.add(center, bin, &db, spec.peak);
-            self.pending = true;
+        let stride = ((fs / VIEW_N as f64) / VIEW_FFTS_PER_S).ceil().max(1.0) as u32;
+        let mut at = 0;
+        while self.buf.len() - at >= VIEW_N {
+            if self.skip > 0 {
+                self.skip -= 1;
+            } else {
+                self.skip = stride - 1;
+                let mut db = spectrum_db(&mut self.fft, &self.buf[at..at + VIEW_N]);
+                db.iter_mut().for_each(|d| *d += to_dbm);
+                self.acc.add(center, fs / VIEW_N as f64, &db, spec.peak);
+                self.pending = true;
+            }
+            at += VIEW_N;
         }
+        self.buf.drain(..at);
         if self.pending
             && self.due()
             && let Some((c, bin, db)) = self.acc.take()
@@ -1263,7 +1282,7 @@ impl ViewDraw {
         let (first, hzpp, px) = crate::remote::bins_to_pixels(spec, center, bin, db);
         self.lines += 1;
         let info = crate::ViewInfo {
-            source: wire::pb::SpectrumSource::Kiwi as i32,
+            source: self.source as i32,
             window: None,
             first_px_hz: first,
             hz_per_px: hzpp,
@@ -1278,7 +1297,7 @@ impl ViewDraw {
             }
         }
         *self.sink.line.lock() = Some(Arc::new(wire::spectrum::Line {
-            source: wire::pb::SpectrumSource::Kiwi as u8,
+            source: self.source as u8,
             first_px_hz: first,
             hz_per_px: hzpp,
             frames: 1,
@@ -1318,4 +1337,4 @@ fn spectrum_db(fft: &mut Option<Plan>, block: &[Complex32]) -> Vec<f32> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -13,10 +13,11 @@ import { cleanOpts, METER_DEFAULTS, TX_SHOWS, type MeterOpts, type TxShow } from
 import type { View } from './transcribe/frames';
 import type { MapLook } from './coverage';
 import * as N from './notify';
-import { cleanWatchCfg, DEFAULT_WATCH, newWanted, type WatchCfg } from './watch';
+import { cleanRaised, cleanWatchCfg, DEFAULT_WATCH, newWanted, type Raised, type WatchCfg } from './watch';
 import { cleanKept, cleanSort, type Kept as UberKept, type Sort as UberSort } from './ubersdr';
 import { cleanChoices as cleanKiwiChoices, cleanKept as cleanKiwiKept, type Choices as KiwiChoices, type Kept as KiwiKept } from './kiwi';
 import { cleanKept as cleanHl2Kept, type Kept as Hl2Kept } from './hl2rx';
+import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
@@ -41,7 +42,7 @@ interface SttKept {
 }
 
 /** Where a new receiver listens, as last chosen in the new receiver window. */
-export type AddRxKind = 'radio' | 'hl2' | 'ubersdr' | 'kiwi';
+export type AddRxKind = 'radio' | 'hl2' | 'ubersdr' | 'kiwi' | 'usb';
 
 type Clean<T> = (v: unknown) => T | undefined;
 
@@ -104,8 +105,10 @@ export const PREFS = {
   kiwiRxs: p<KiwiKept[]>('hl2trx.kiwiRxs', [], cleanKiwiKept, [{ boxId: 3, address: '', label: 'Shack', params: 'CICAoKcE', demod: 'box' }]),
   // ...and who last demodulated a new receiver on each box (saved ones by id, others by address): the box, or this server
   kiwiDemod: p<KiwiChoices>('hl2trx.kiwiDemod', {}, cleanKiwiChoices, { '#3': 'box', '@192.168.9.41:9073': 'box' }),
+  // USB SDRs (on the server's own USB): the receivers on them, each with every setting (back after a reload)
+  usbRxs: p<UsbKept[]>('hl2trx.usbRxs', [], cleanUsbKept, [{ key: 'airspyhf:3b52ab5dada12535', label: 'HF+', params: 'CICAoKcE' }]),
   // The new receiver window: the kind last chosen
-  addRxKind: p<AddRxKind>('hl2trx.addRxKind', 'radio', oneOf('radio', 'hl2', 'ubersdr', 'kiwi'), 'kiwi'),
+  addRxKind: p<AddRxKind>('hl2trx.addRxKind', 'radio', oneOf('radio', 'hl2', 'ubersdr', 'kiwi', 'usb'), 'kiwi'),
   // Other HL2s: the receivers on them beside each radio taken (by MACs), each with every setting (back when that
   // radio is taken again)
   hl2Rxs: p<Hl2Kept[]>('hl2trx.hl2Rxs', [], cleanHl2Kept, [{ beside: '00:1c:c0:a2:3f:15', mac: '00:1c:c0:a2:3f:16', name: 'Garden', params: 'CICAoKcE' }]),
@@ -314,6 +317,8 @@ export const PREFS = {
   notify: p<N.Settings>('hl2trx.notify', N.DEFAULT_SETTINGS, N.cleanSettings, { on: false, quiet: { on: true, from: '23:00', to: '06:30' }, position: 'top-left', phone: 'bottom', durationS: 10, sound: false, cats: { test: { delivery: 'system', sound: false } } }),
   /** What notifications watch for: the wanted list, the watchlist, whether spots count (engine/watch.ts). */
   watch: p<WatchCfg>('hl2trx.watch', DEFAULT_WATCH, cleanWatchCfg, { wanted: [{ ...newWanted('w1'), entities: ['Fiji', 'Bouvet'], bands: ['20m'], heardMe: 'strict', note: 'n' }], wantedSpots: true, words: ['G4ABC', 'VK9*', 'JO01'], wordSpots: false }),
+  /** The notifications raised once only (ui/watchctl.ts: a DXpedition's last day) and when. */
+  watchRaised: p<Raised>('hl2trx.watchRaised', {}, cleanRaised, { 'dxped|last:5R8IC:20807': 1_797_760_800_000 }),
   xit: p<{ on: boolean; hz: number }>(
     'hl2trx.xit',
     { on: false, hz: 0 },

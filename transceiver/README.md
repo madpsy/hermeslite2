@@ -327,6 +327,27 @@ hears through those filters (its badge says so). Its gain is held while the sess
 receivers are muted then unless set to be heard. Receivers on another HL2 are remembered with the session's radio
 and come back when it's taken again.
 
+## USB SDRs: SDRplay and Airspy HF+
+
+An SDRplay RSP or an Airspy HF+ plugged into the server's own USB can be a receiver: Add
+receiver… lists them under USB SDR. The server takes the device's I/Q and runs its own receiver on it, so every
+control works as on the radio's, and any number of receivers share one device, its window placed to cover them (one
+outside it is silent until tuned back in). No radio is needed to listen. Each device has its settings, saved by the
+server for every session: a name, a calibration, the gain (this server's loop, the device's own AGC, or a fixed gain),
+the antenna (an RSP's ports, an RSPduo's tuner 1 50 Ω or Hi-Z), an RSP's notches and bias-T, an Airspy's attenuator
+and preamp, and the most samples a second its window may take (the fastest by default; less to spare the CPU). An
+RSPduo appears as its two tuners; both can run at once, each then limited to 1.4 MHz (2 MS/s). An RSP needs
+SDRplay's API service installed (3.15 or newer). The Airspy HF+'s library is built in: on Linux it needs its udev
+rule, on Windows the WinUSB driver (Airspy's, or put on with Zadig). Check, in the USB SDRs window, tests each kind
+layer by layer (USB, its library, its service, a stream) and says what to fix.
+
+A receiver on an RSPduo's tuner can run diversity with the other tuner (its Diversity switch, as a radio's receiver
+has): the two tuners run from the RSPduo's one clock and number their samples in one count, so they're lined up to
+the sample with nothing to pair, wire or search for, and the Diversity window works as for two HL2s (Null, Peak, A,
+B, Stereo, Highest SNR). Both tuners then run at once at 2 MS/s, so panes on either are narrower. The second tuner
+takes its own saved settings (its antenna, gain and notches). A retune of either moves the phase between them, which
+Null or Peak kept adjusting follow by themselves. On air, 909 and 810 kHz nulled by 33 and 28 dB.
+
 ## Transcription
 
 Speech is recognised in the browser, by whisper.cpp in WebAssembly; no audio leaves your machines. The server fetches

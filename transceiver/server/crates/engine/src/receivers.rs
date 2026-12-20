@@ -749,7 +749,8 @@ pub fn plan(fs: f64, n: usize, l: usize, rate: u32, fs_true: f64) -> Plan {
 /// with 20 ms responses, 25 Hz bins. Any other rate: the same shape (`n` = 2`l`, so bins stay about 25 Hz and blocks
 /// about 20 ms): `l` within 16..25 ms, of 2s, 3s and 5s only (the FFTs' sizes fast, at every decimation), chosen so
 /// each output rate's decimation comes closest to leaving just that rate (least left to the resampler, smallest
-/// channel FFTs), then nearest 20 ms. A rate that makes 20 ms exactly in such a size (96 kHz: 1920) gets it, and
+/// channel FFTs), then nearest 20 ms; from 1 MS/s, the fewest 3s and 5s first (a power of two's FFT is several times
+/// faster than one of many 3s and 5s, and at those rates it is most of the CPU). A rate that makes 20 ms exactly in such a size (96 kHz: 1920) gets it, and
 /// with it whole decimations and no resampler.
 pub fn block_sizes(fs: f64) -> (usize, usize) {
     if fs == windows::DDC_RATE {
@@ -777,6 +778,19 @@ pub fn block_sizes(fs: f64) -> (usize, usize) {
             cost += fs / p.d as f64 / rate as f64 - 1.0 + 0.01;
         }
         cost += 0.1 * (l as f64 / (0.02 * fs)).ln().abs();
+        // From 1 MS/s, the front end's FFT first: it runs 2·fs points a second, and each factor of 3 or 5 in its size
+        // costs a power of two's time a point again (rustfft, measured: 327680 points 2×, 324000 5×, 262144 1×; 8 MS/s
+        // at 324000 is 22% of a core, at 262144 under 5%). Below, nothing: the decimations and 20 ms decide.
+        if fs >= 1e6 {
+            let (mut x, mut odd) = (2 * l, 0);
+            for p in [3, 5] {
+                while x.is_multiple_of(p) {
+                    x /= p;
+                    odd += 1;
+                }
+            }
+            cost += 100.0 * odd as f64;
+        }
         if cost < best.0 {
             best = (cost, l);
         }
@@ -892,18 +906,28 @@ impl Receivers {
         };
         for r in self.map.values_mut().filter(|r| r.window == Some(w) && listens(r)) {
             if r.spec.diversity.is_some() {
-                // (two HL2s on one ADC clock, their windows at its rate: nothing else lines up)
-                if src.is_none() && f.fs == div::WINDOW_RATE {
+                // (two HL2s on one ADC clock, their windows at its rate, or the two tuners of one RSPduo, their
+                // samples numbered in one count: nothing else lines up)
+                if div::lines_up(f, src) {
                     div::block(r, f, center, tick, &ctx);
                     continue;
                 }
                 if !r.div_refused {
                     tracing::warn!(
-                        "diversity needs an HL2's {} kHz window: receiving without it",
+                        "diversity needs two HL2s' {} kHz windows or an RSPduo's two tuners: receiving without it",
                         div::WINDOW_RATE / 1e3
                     );
                     r.div_refused = true;
                 }
+            }
+            // A diversity partner's tap: the slice at the rate the window's decimation gives it (the receiver it
+            // partners takes its own the same way), mixed at the nominal rate as that receiver's is (the two on one
+            // clock: their frequencies the same in samples).
+            if r.sink.iq_tap.lock().is_some() {
+                let off = r.spec.freq_hz - center;
+                let p = Plan { d: div::slice_decimation(f.fs, f.n, f.l), resample: false };
+                process(r, f, center, off, tick, p, &ctx, false);
+                continue;
             }
             let mut off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
             let fs_true = src.map_or(f.fs, |s| s.fs);
@@ -1033,11 +1057,26 @@ pub(crate) fn process(
     } else if !stage2 {
         compensate(&mut r.lna_comp, &mut r.iq, 10f32.powf((LNA_REF_DB - lna) / 20.0));
     }
-    // A diversity partner's tap: the slice, as it is, to the receiver it partners (an HL2's window's: its ticks).
-    if ctx.src.is_none()
-        && let Some(link) = r.sink.iq_tap.lock().as_ref()
-    {
-        link.push_b(BBlock { tick, slice_hz: r.spec.freq_hz, generation: r.tap_gen, iq: r.iq.clone() });
+    // A diversity partner's tap: the slice, as it is, to the receiver it partners: dated in an HL2's ADC ticks, or in
+    // the count an RSPduo's tuners share; with the device's gain and level (its samples not referred to the antenna
+    // as the HL2's are).
+    if let Some(link) = r.sink.iq_tap.lock().as_ref() {
+        let (tick, lna_db, level_db) = match ctx.src {
+            None => (tick, lna, None),
+            Some(s) => {
+                let o = s.shared_off?;
+                ((tick as i64 + o).max(0) as u64, s.gain_db.unwrap_or(0.0), Some(ctx.level_db))
+            }
+        };
+        link.push_b(BBlock {
+            tick,
+            slice_hz: r.spec.freq_hz,
+            generation: r.tap_gen,
+            lna_db,
+            level_db,
+            rate: out_rate,
+            iq: r.iq.clone(),
+        });
         return None;
     }
     // Manual notches: at their absolute frequencies, as baseband offsets; those within a width of the passband.

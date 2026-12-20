@@ -1,7 +1,7 @@
 // A new receiver: one "Add receiver…" button (the receive audio panel, and the strip) opens a window choosing where it
-// listens: this radio, another of the station's HL2s, an UberSDR instance, or a KiwiSDR (Offload) box. Each kind's
-// own list is its window's (the UberSDR and KiwiSDR windows stay, to manage what's saved); the kind last chosen is
-// the one shown next time.
+// listens: this radio, another of the station's HL2s, an UberSDR instance, a KiwiSDR (Offload) box, or an SDR on the
+// server's USB. Each kind's own list is its window's (the UberSDR, KiwiSDR and USB SDR windows stay, to manage what's
+// saved); the kind last chosen is the one shown next time.
 
 import { useEffect, useRef, type KeyboardEvent as KeyEvent } from 'react';
 import { useStore } from '../store';
@@ -10,6 +10,7 @@ import { SourceMark } from './SourceLogo';
 import { Hl2Choice } from './Hl2Rx';
 import { UbersdrBrowse } from './Ubersdr';
 import { FirmwareNote, KiwiBrowse, openKiwi } from './Kiwi';
+import { openUsb, UsbBrowse } from './Usb';
 import * as hl2ctl from './hl2ctl';
 
 export type { AddRxKind as Kind } from '../engine/prefs';
@@ -21,6 +22,7 @@ export const KINDS: [Kind, string, string][] = [
   ['hl2', 'Another HL2', 'One of your other HL2s, held receive only beside your radio'],
   ['ubersdr', 'UberSDR', 'An UberSDR receiver anywhere, its audio through this server'],
   ['kiwi', 'KiwiSDR (Offload)', 'A KiwiSDR running kiwi-offload: raw I/Q here, or demodulated on the box'],
+  ['usb', 'USB SDR', 'An SDRplay RSP or Airspy HF+ plugged into this server: every control works'],
 ];
 
 /** Why a receiver can't be added on this radio ('' when it can). */
@@ -34,7 +36,7 @@ export function radioReason(bound: number | null, count: number): string {
 export function AddRxButton() {
   const set = useStore((s) => s.set);
   return (
-    <button className="btn" aria-haspopup="dialog" title="A new receiver: on this radio, another HL2, an UberSDR receiver or a KiwiSDR (Offload)" onClick={() => set({ addRxOpen: true })}>
+    <button className="btn" aria-haspopup="dialog" title="A new receiver: on this radio, another HL2, an UberSDR receiver, a KiwiSDR (Offload) or a USB SDR on this server" onClick={() => set({ addRxOpen: true })}>
       Add receiver…
     </button>
   );
@@ -102,6 +104,7 @@ export function AddRx({ onRadio }: { onRadio: () => void }) {
             {kind === 'hl2' && <Hl2Kind />}
             {kind === 'ubersdr' && <UbersdrKind />}
             {kind === 'kiwi' && <KiwiKind />}
+            {kind === 'usb' && <UsbKind />}
           </div>
         </div>
       </section>
@@ -166,6 +169,18 @@ function KiwiKind() {
         <Manage what="KiwiSDR (Offload)" onOpen={openKiwi} />
       </div>
       <KiwiBrowse />
+    </div>
+  );
+}
+
+function UsbKind() {
+  return (
+    <div className="kw-body">
+      <div className="addrx-head">
+        <span className="dim">An SDR on this server’s own USB, run through this server’s receiver: every control works, as on your radio’s. Receivers on one device share it. No radio is needed to listen.</span>
+        <Manage what="USB SDRs" onOpen={openUsb} />
+      </div>
+      <UsbBrowse />
     </div>
   );
 }

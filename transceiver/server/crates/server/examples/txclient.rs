@@ -226,6 +226,7 @@ async fn main() {
                         ubersdr: None,
                         kiwi: None,
                         radio: None,
+                        usb: None,
                     }),
                 ))
                 .await
@@ -281,6 +282,7 @@ async fn main() {
                 ubersdr: None,
                 kiwi: None,
                 radio: None,
+                usb: None,
             }),
         ))
         .await

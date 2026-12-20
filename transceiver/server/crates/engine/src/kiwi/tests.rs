@@ -8,7 +8,7 @@ use std::f64::consts::TAU;
 const ADC: f64 = 66_666_368.2;
 const NOMINAL: f64 = 66_666_666.0;
 
-pub(super) fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
+pub(crate) fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
     let (low_hz, high_hz) = mode.default_passband();
     ReceiverSpec {
         freq_hz,

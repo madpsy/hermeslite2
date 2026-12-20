@@ -3,13 +3,13 @@ import { signOut, switchSession } from './SignIn';
 import { refsText } from '../engine/clock';
 import { fmtMs } from '../engine/latency';
 import { useStore } from '../store';
-import { GainControl, OverloadLamp } from './Gain';
+import { GainControl, OverloadLamp, gainRadioOf } from './Gain';
 import { LinkLoss } from '../engine/linkloss';
 import { DevicesButton } from './Devices';
 import { RecButton } from './Recordings';
 import { HostFigures } from './HostStats';
 
-const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback', 'UberSDR', 'KiwiSDR (Offload)'];
+const SOURCES = ['Snapshot', 'DDC', 'DDC narrow', 'Snapshot (no free DDC)', 'TX monitor', 'Loopback', 'UberSDR', 'KiwiSDR (Offload)', 'USB SDR'];
 
 /** A value padded to `n` characters (the bar's values are monospaced, kept from collapsing: a value going from 99 to
  * 100 doesn't move what's beside it). */
@@ -59,7 +59,7 @@ export function StatusBar() {
         <span className="st-v">{s ? `${pad(s.adcPeakDbfs.toFixed(1), 6)} dBFS` : pad('---', 11)}</span>
         <OverloadLamp />
       </div>
-      <GainControl />
+      <BarGain />
       <Item label="Source">
         {view ? `${SOURCES[view.source] ?? '?'}${view.windows.length ? ` ${view.windows.join(',')}` : ''}${onHl2 ? ` · ${onHl2}` : ''}` : '---'}
       </Item>
@@ -310,4 +310,10 @@ function CatSwitch() {
       {on && cat?.serving && cat.programs > 0 ? <span className="tci-n">{cat.programs}</span> : null}
     </button>
   );
+}
+
+/** The bar's RF gain: the selected receiver's radio's (another HL2 it runs on), else this session's own. */
+function BarGain() {
+  const radioId = useStore(gainRadioOf);
+  return <GainControl radioId={radioId} />;
 }

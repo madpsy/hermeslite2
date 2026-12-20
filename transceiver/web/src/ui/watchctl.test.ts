@@ -9,9 +9,11 @@ vi.hoisted(() => {
   g.window = Object.assign(globalThis, { innerWidth: 1200, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} });
 });
 
+import * as N from '../engine/notify';
 import type { NoteIn } from '../engine/notify';
+import * as P from '../engine/prefs';
 import * as Wt from '../engine/watch';
-import { CAT, ftSeen, Watcher, type Env, type Seen } from './watchctl';
+import { CAT, ftSeen, raisedHere, raiseHere, Watcher, type Env, type Seen } from './watchctl';
 
 const ENT: Record<string, { name: string; continent: string; iso2: string }> = {
   '3D2': { name: 'Fiji', continent: 'OC', iso2: 'FJ' },
@@ -26,6 +28,7 @@ function setup({ cfg: cfgIn, ...p }: Partial<Omit<Env, 'cfg'>> & { cfg?: Partial
   let keyed = false;
   const posted: NoteIn[] = [];
   const cfg: Wt.WatchCfg = { ...Wt.DEFAULT_WATCH, ...cfgIn };
+  const raised = new Set<string>();
   const env: Env = {
     now: () => now,
     me: () => 'M9PSY',
@@ -40,6 +43,8 @@ function setup({ cfg: cfgIn, ...p }: Partial<Omit<Env, 'cfg'>> & { cfg?: Partial
     keyed: () => keyed,
     dx: () => [],
     post: (n) => posted.push(n),
+    raised: (c, k) => raised.has(`${c}|${k}`),
+    raise: (c, k) => void raised.add(`${c}|${k}`),
     ...p,
   };
   const w = new Watcher(env);
@@ -187,6 +192,78 @@ describe('the watchlist and DXpeditions', () => {
     expect(posted[1]).toMatchObject({ title: '3Y0J QRT' });
     w.tick();
     expect(posted[2]).toMatchObject({ title: '3Y0J (Bouvet) ends today', body: "Bouvet isn't in your log" });
+  });
+  it("a DXpedition's last day: raised once, not by every check, the list refreshed or listed twice", () => {
+    const now = 1_000_000_000_000;
+    const d = { call: '5R8IC', prefixOnly: false, entity: 'Madagascar', startUnix: (now - 5 * day) / 1000, endUnix: (now + 3600_000) / 1000, dates: '', active: true, info: '' };
+    let list = [d, { ...d }];
+    const { w, posted, at } = setup({ dx: () => list });
+    w.tick();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ category: CAT.dx, title: '5R8IC (Madagascar) ends today', quiet: true });
+    for (let i = 0; i < 44; i++) {
+      at(30_000);
+      // (the list fetched again: new objects, the same operation)
+      list = [{ ...d }];
+      w.tick();
+    }
+    expect(posted).toHaveLength(1);
+  });
+  it("a DXpedition's last day: not raised again by a reload (a new watcher) once raised, nor while in the history", () => {
+    const now = 1_000_000_000_000;
+    const d = { call: '5R8IC', prefixOnly: false, entity: 'Madagascar', startUnix: (now - 5 * day) / 1000, endUnix: (now + 3600_000) / 1000, dates: '', active: true, info: '' };
+    const kept = new Set<string>();
+    const store = { raised: (c: string, k: string) => kept.has(`${c}|${k}`), raise: (c: string, k: string) => void kept.add(`${c}|${k}`) };
+    const a = setup({ dx: () => [d], ...store });
+    a.w.tick();
+    expect(a.posted).toHaveLength(1);
+    const b = setup({ dx: () => [d], ...store });
+    b.w.tick();
+    expect(b.posted).toEqual([]);
+    // (raised by another page: in the session's history)
+    const c = setup({ dx: () => [d], raised: (cat, k) => cat === CAT.dx && k === a.posted[0]!.coalesce });
+    c.w.tick();
+    expect(c.posted).toEqual([]);
+  });
+  it("a DXpedition's last day: marked read stays read through the checks and a reload", () => {
+    const now = 1_000_000_000_000;
+    const d = { call: '5R8IC', prefixOnly: false, entity: 'Madagascar', startUnix: (now - 5 * day) / 1000, endUnix: (now + 3600_000) / 1000, dates: '', active: true, info: '' };
+    // (the session's history as the server keeps it: a repeat coalesced into the one there)
+    let h: N.Note[] = [];
+    let seq = 0;
+    const post = (n: NoteIn) => {
+      const note = N.coalesce(h, { ...n, id: `n${++seq}`, time: now, actions: n.actions ?? [], count: 1, read: false });
+      h = N.putNote(h, note);
+    };
+    const kept = new Set<string>();
+    const env = { dx: () => [d], post, raised: (c: string, k: string) => kept.has(`${c}|${k}`) || h.some((n) => n.category === c && n.coalesce === k), raise: (c: string, k: string) => void kept.add(`${c}|${k}`) };
+    const a = setup(env);
+    a.w.tick();
+    expect(h.map((n) => [n.title, n.count, n.read])).toEqual([['5R8IC (Madagascar) ends today', 1, false]]);
+    h = N.markRead(h, [h[0]!.id], false);
+    for (let i = 0; i < 10; i++) {
+      a.at(30_000);
+      a.w.tick();
+    }
+    setup(env).w.tick();
+    expect(h.map((n) => [n.count, n.read])).toEqual([[1, true]]);
+    // (and a repeat all the same, from a page that raced this one: still read)
+    post({ category: CAT.dx, level: 'warn', title: '5R8IC (Madagascar) ends today', coalesce: h[0]!.coalesce, quiet: true });
+    expect(h.map((n) => [n.count, n.read])).toEqual([[2, true]]);
+  });
+  it("the page's record of what's been raised: the session's history, else kept in its state, for two days", () => {
+    N.useNotify.setState({ history: [] });
+    expect(raisedHere(CAT.dx, 'last:5R8IC:1')).toBe(false);
+    N.useNotify.setState({ history: [{ id: 'n1', category: CAT.dx, level: 'warn', title: 't', time: 0, actions: [], count: 1, read: true, coalesce: 'last:5R8IC:1' }] });
+    expect(raisedHere(CAT.dx, 'last:5R8IC:1')).toBe(true);
+    expect(raisedHere(CAT.watch, 'last:5R8IC:1')).toBe(false);
+    // (the history cleared, or a page that hasn't it yet: kept in the session's state, read back after a reload)
+    N.useNotify.setState({ history: [] });
+    raiseHere(CAT.dx, 'last:5R8IC:1', 1_000_000_000_000);
+    expect(P.get('watchRaised')).toEqual({ 'dxped|last:5R8IC:1': 1_000_000_000_000 });
+    expect(raisedHere(CAT.dx, 'last:5R8IC:1')).toBe(true);
+    raiseHere(CAT.dx, 'last:3Y0J:3', 1_000_000_000_000 + 3 * day);
+    expect(Object.keys(P.get('watchRaised'))).toEqual(['dxped|last:3Y0J:3']);
   });
   it("a DXpedition's last day: not when worked and not wanted", () => {
     const now = 1_000_000_000_000;

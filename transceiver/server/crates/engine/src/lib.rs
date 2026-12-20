@@ -28,6 +28,7 @@ pub mod skim;
 pub mod so2r;
 pub mod sweep;
 pub mod tx;
+pub mod usbsdr;
 mod views;
 mod windows;
 
@@ -315,7 +316,12 @@ impl Engine {
         let rx = std::thread::Builder::new().name("hl2-rx".into()).spawn({
             let mute = mute.clone();
             let nearby = nearby.clone();
-            move || rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, nearby, ticks, rx_freqs)
+            // (every line this radio's stream logs names it: the AGC's, with several radios held, says whose)
+            let span = tracing::info_span!("radio", ip = %ip);
+            move || {
+                let _in = span.entered();
+                rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, nearby, ticks, rx_freqs)
+            }
         })?;
         Ok(Engine {
             cmd: ctx,

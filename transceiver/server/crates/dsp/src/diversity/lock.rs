@@ -28,6 +28,8 @@ const NOT_LOCKED_HZ: f64 = 0.005;
 ///   row, and the bins are chosen afresh.
 /// - A sudden step (a retune, a window moved) starts a new stretch: the fit has one slope and an offset per stretch.
 /// - Frames that didn't come (B missing, A transmitting) start a new stretch too: the watch holds meanwhile.
+/// - Frames over an RF gain step (either radio's: it may move the phase) are left out, and a new stretch starts after
+///   them; the phase's jump across the step (against where the turn would have taken it) is measured for the log.
 ///
 /// Locked under 0.002 Hz with five seconds or more of it and the turn measured to better than 0.0007 Hz; not locked
 /// over 0.005 Hz (and five times its own error) three looks running; otherwise as it was.
@@ -45,6 +47,9 @@ pub struct LockWatch {
     bad_run: u32,
     not_run: u32,
     since_look: u32,
+    /// Over a gain step: the last frame before it (time, phase) and the turn then (rad/s); the jump measured after.
+    pre_step: Option<(f64, f64, f64)>,
+    jump: Option<f64>,
 }
 
 impl LockWatch {
@@ -63,6 +68,8 @@ impl LockWatch {
             bad_run: 0,
             not_run: 0,
             since_look: 0,
+            pre_step: None,
+            jump: None,
         }
     }
 
@@ -76,6 +83,22 @@ impl LockWatch {
         self.bad_run = 0;
         self.not_run = 0;
         self.since_look = 0;
+        self.pre_step = None;
+        self.jump = None;
+    }
+
+    /// The phase's jump over the last gain step, once measured (radians).
+    pub fn take_jump(&mut self) -> Option<f64> {
+        self.jump.take()
+    }
+
+    fn rate(&self) -> f64 {
+        if self.incs.is_empty() {
+            return 0.0;
+        }
+        let mut v: Vec<f64> = self.incs.iter().copied().collect();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
     }
 
     /// Everything afresh, the verdict too.
@@ -114,6 +137,21 @@ impl LockWatch {
         }
         self.bad_run = 0;
         let raw = z.arg();
+        // (over a gain step: left out, a new stretch after it, the jump measured from the frame before)
+        if an.stepped {
+            if self.pre_step.is_none()
+                && let Some((lt, lr)) = self.last
+            {
+                self.pre_step = Some((lt, lr, self.rate()));
+            }
+            self.last = None;
+            return;
+        }
+        if let Some((pt, pr, rate)) = self.pre_step.take()
+            && t - pt < 3.0
+        {
+            self.jump = Some(wrap(raw - pr - rate * (t - pt)));
+        }
         match self.last {
             Some((lt, lr)) if t - lt < 1.5 * hop => {
                 let d = wrap(raw - lr);

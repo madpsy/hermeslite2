@@ -81,7 +81,11 @@ async fn main() {
                         if let Some(g) = std::env::var("LNA").ok().and_then(|v| v.parse::<f32>().ok()) {
                             ws.send(frame(
                                 5,
-                                C::RxGainSet(pb::RxGainSet { mode: pb::GainMode::Manual as i32, gain_db: Some(g) }),
+                                C::RxGainSet(pb::RxGainSet {
+                                    mode: pb::GainMode::Manual as i32,
+                                    gain_db: Some(g),
+                                    radio_id: 0,
+                                }),
                             ))
                             .await
                             .unwrap();
@@ -150,6 +154,7 @@ async fn main() {
                                     ubersdr: None,
                                     kiwi: None,
                                     radio: None,
+                                    usb: None,
                                 }),
                             ))
                             .await

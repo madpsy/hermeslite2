@@ -77,6 +77,11 @@ export interface Env {
   keyed(): boolean;
   dx(): readonly dxped.Dxped[];
   post(n: N.NoteIn): void;
+  /** Whether a notification raised once only (its category and coalesce key) has been: in the session's history, or
+   *  kept as raised (so a reload, another page of the session or the history cleared doesn't raise it again). */
+  raised(category: string, key: string): boolean;
+  /** One raised now: kept. */
+  raise(category: string, key: string): void;
 }
 
 const FAST = new Set(['FT8', 'FT4', 'WSPR']);
@@ -312,13 +317,16 @@ export class Watcher {
     }
   }
 
-  /** Now and then: DXpeditions' last days (an entity wanted or not in the log at all). */
+  /** Now and then: DXpeditions' last days (an entity wanted or not in the log at all), each raised once a day: not
+   *  again by the next check, the list refreshed, a reload or another page of the session. */
   tick(): void {
     const env = this.env;
     const now = env.now();
     const wanted = new Set(env.cfg().wanted.filter((w) => w.on).flatMap((w) => w.entities));
     for (const d of env.dx()) {
       if (d.prefixOnly || !Wt.lastDay(d, now)) continue;
+      const key = `last:${d.call}:${day(now)}`;
+      if (env.raised(CAT.dx, key)) continue;
       // (the logbooks count by cty.dat's names: the call's entity, not the announcement's words)
       const name = env.entity(d.call)?.name ?? d.entity;
       const bands = env.workedBands(name);
@@ -330,9 +338,12 @@ export class Watcher {
         title: `${d.call} (${name}) ends today`,
         body: bands.length ? `In your log on ${bands.join(', ')}${wanted.has(name) ? ' · on your wanted list' : ''}` : `${name} isn't in your log`,
         glyph: '⏳',
-        coalesce: `last:${d.call}:${day(now)}`,
+        coalesce: key,
         expires: now + DAY_MS,
+        // (a repeat all the same, from a page racing this one: read stays read, no toast or sound)
+        quiet: true,
       });
+      env.raise(CAT.dx, key);
     }
     // (held ones that expired meanwhile: gone)
     for (const [k, n] of this.held) if (N.expired(n, now)) this.held.delete(k);
@@ -435,7 +446,18 @@ const pageEnv: Env = {
   keyed: () => !!useStore.getState().tx?.keyed,
   dx: () => dxped.feed().entries,
   post: (n) => notifyctl.post(n),
+  raised: (category, key) => raisedHere(category, key),
+  raise: (category, key) => raiseHere(category, key, Date.now()),
 };
+
+/** A notification raised once only: in the session's history (the server's, as every page of it has it), or kept as
+ *  raised in the session's state. */
+export function raisedHere(category: string, key: string): boolean {
+  return N.useNotify.getState().history.some((n) => n.category === category && n.coalesce === key) || `${category}|${key}` in P.get('watchRaised');
+}
+export function raiseHere(category: string, key: string, now: number): void {
+  P.put('watchRaised', Wt.addRaised(P.get('watchRaised'), `${category}|${key}`, now));
+}
 
 /** An FT decode as heard. */
 export function ftSeen(d: { message: string; snr: number; freq: number; dialHz: number; lowConfidence: boolean; ap?: number; periodMs: number }, mode: string, source: Wt.Source, me: string, rx?: number): { seen: Seen; toMe: boolean } | null {
