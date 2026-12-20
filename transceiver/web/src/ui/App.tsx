@@ -1512,6 +1512,11 @@ export function App() {
             for (const rt of paneRts.values()) syncMarks(rt.pan);
             break;
           }
+          case 'othrState': {
+            const { receiverId, on, delayS, sliceHz, removedDb, radars } = msg.value;
+            set({ othr: { ...useStore.getState().othr, [receiverId]: { on, delayS, sliceHz, removedDb, radars } } });
+            break;
+          }
           case 'diversityState':
             divctl.onState(msg.value);
             break;

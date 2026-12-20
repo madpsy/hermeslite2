@@ -21,6 +21,7 @@ import type { Choices as KiwiChoices } from './engine/kiwi';
 import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
+import type { OthrView } from './engine/othr';
 import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound, UsbCheck, UsbDevice } from './wire/gen/control_pb';
 
 export interface Store {
@@ -104,6 +105,8 @@ export interface Store {
   /** Each receiver's adaptive filter as the server runs it: the passband applied now (signed as the receiver's) and
    * whether a fit is in force. Absent: off. */
   adaptive: Record<number, { active: boolean; lowHz: number; highHz: number }>;
+  /** Each receiver's OTH radar canceller as the server runs it (engine/othr.ts). */
+  othr: Record<number, OthrView>;
   /** Each view's signal markers, as the server found them (engine/sigmarks.ts). */
   sigMarks: Record<number, SignalMarker[]>;
   /** The meters drawn as bars or as analog needles (a click on a meter switches; kept in this browser). */
@@ -293,6 +296,7 @@ export const useStore = create<Store>((set) => ({
   carrier: {},
   cwText: {},
   adaptive: {},
+  othr: {},
   sigMarks: {},
   meterStyle: P.get('meterStyle'),
   smeter: P.get('smeter'),

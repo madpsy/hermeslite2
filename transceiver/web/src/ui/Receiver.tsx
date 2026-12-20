@@ -5,6 +5,7 @@ import { usbPairable } from '../engine/diversity';
 import { TranscribeButton } from './TranscribeButton';
 import { codecFor } from '../engine/decoders/spec';
 import * as rxheard from '../engine/rxheard';
+import * as othr from '../engine/othr';
 import { MeterPanel, TX_TITLES } from './MeterPanel';
 import * as SM from '../engine/smeter';
 import { inLine } from '../engine/amp';
@@ -689,6 +690,43 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
   return null;
 }
 
+/** The OTH radar canceller: on or off, two passes (Best) or one (Fast: half the delay), and what it takes out. */
+export function OthrControl({ r, update }: { r: ReceiverState; update: (p: Partial<ReceiverParams>) => void }) {
+  const o = r.params?.othr;
+  const st = useStore((x) => x.othr[r.receiverId]);
+  const on = !!o?.on;
+  const fast = !!o?.fast;
+  const diversity = !!r.params?.diversity?.on;
+  const text = othr.readout(on, st);
+  return (
+    <span className="nr">
+      <button
+        className={`btn ${on ? 'on' : ''} ${on && diversity ? 'warn' : ''}`}
+        aria-pressed={on}
+        title={othr.title(on, fast, st, diversity)}
+        onClick={() => update(othr.toggled(on, fast) as never)}
+      >
+        OTHR
+      </button>
+      <select
+        value={fast ? 'fast' : 'best'}
+        disabled={!on}
+        aria-label="OTH radar canceller quality"
+        title="Best: two passes, the most taken out (about 0.6 s of delay). Fast: one pass, a little less taken out, half the delay"
+        onChange={(e) => update(othr.withQuality(on, e.target.value) as never)}
+      >
+        <option value="best">Best</option>
+        <option value="fast">Fast</option>
+      </select>
+      {text && (
+        <span className="st-l othr-read" aria-label="Radars taken out">
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** `nb2`: NB2 there too (not on a box demodulating itself: its one blanker is NB, with its strength). */
 function Blanker({ r, update, nb2 = true }: { r: ReceiverState; update: (p: Partial<ReceiverParams>) => void; nb2?: boolean }) {
   const nb = r.params?.nb;
@@ -1156,6 +1194,7 @@ export function ReceiverStrip() {
         })}
       </span>
       {caps.blanker && <Blanker r={r} update={update} nb2={caps.nb2} />}
+      <OthrControl r={r} update={update} />
       {!remote && <Notches r={r} />}
       <Squelch r={r} snr={snr} update={update} />
       <span className="nr">

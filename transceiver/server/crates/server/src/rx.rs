@@ -441,6 +441,8 @@ struct Rx {
     heard: bool,
     /// Diversity with a second radio, while it's on.
     div: Option<crate::diversity::DivRx>,
+    /// The OTH radar canceller's state last sent to the page, and when.
+    othr: Option<(pb::OthrState, std::time::Instant)>,
 }
 
 impl Rx {
@@ -490,6 +492,42 @@ fn mark_heard(rxs: &mut BTreeMap<u32, Rx>, page: Option<&[u32]>, program: impl F
             r.heard = ids.contains(&id);
         }
         r.sink.set_heard(r.heard || program(id));
+    }
+}
+
+/// The OTH radar canceller's state for the page, rounded to what it shows.
+fn othr_state(id: u32, s: &engine::OthrStatus) -> pb::OthrState {
+    let round = |v: f32, step: f32| (v / step).round() * step;
+    pb::OthrState {
+        receiver_id: id,
+        on: s.on,
+        delay_s: round(s.delay_s, 0.001),
+        slice_hz: s.slice_hz,
+        removed_db: round(s.removed_db, 0.1),
+        radars: s
+            .radars
+            .iter()
+            .map(|r| pb::OthrRadar {
+                rate_hz: round(r.rate_hz, 0.01),
+                centre_mhz: (r.centre_hz / 100.0).round() as i64 * 100_000,
+                width_hz: round(r.width_hz, 100.0),
+                score: round(r.score, 0.01),
+                locked_s: r.locked_s.floor(),
+            })
+            .collect(),
+    }
+}
+
+/// Whether the page needs the canceller's state again: what it shows changed (on, the radars: rate, place, width),
+/// or, while it runs, a second has gone (the power taken out, the scores, how long each has been locked).
+fn othr_due(last: Option<&(pb::OthrState, std::time::Instant)>, now: &pb::OthrState, at: std::time::Instant) -> bool {
+    let key = |s: &pb::OthrState| {
+        let r: Vec<(f32, i64, f32)> = s.radars.iter().map(|r| (r.rate_hz, r.centre_mhz, r.width_hz)).collect();
+        (s.on, s.delay_s, s.slice_hz, r)
+    };
+    match last {
+        None => true,
+        Some((l, t)) => key(l) != key(now) || (now.on && at.duration_since(*t) >= std::time::Duration::from_secs(1)),
     }
 }
 
@@ -599,6 +637,9 @@ fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
     }
     if p.diversity.is_some() {
         into.diversity = p.diversity;
+    }
+    if p.othr.is_some() {
+        into.othr = p.othr;
     }
     if p.adaptive.is_some() {
         into.adaptive = p.adaptive;
@@ -742,6 +783,7 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
         squelch: sq.0,
         squelch_hang_s: sq.1,
         nb: nb_spec(p),
+        othr: othr_spec(p),
         notches: notch_spec(p),
         anf: p.notches.as_ref().is_some_and(|n| n.anf),
         apf: {
@@ -851,6 +893,13 @@ fn nb_spec(p: &mut pb::ReceiverParams) -> Option<engine::NbSpec> {
         pb::NbKind::NbFill => Kind::Nb2,
     };
     Some(engine::NbSpec { kind, fill: Fill::from_index(fill as u32), level: n.level })
+}
+
+/// The OTH radar canceller as it will run (off on create).
+fn othr_spec(p: &mut pb::ReceiverParams) -> Option<engine::OthrSpec> {
+    let o = p.othr.get_or_insert(pb::OthrCanceller { on: false, fast: false });
+    let quality = if o.fast { dsp::othr::Quality::Fast } else { dsp::othr::Quality::Best };
+    o.on.then_some(engine::OthrSpec { quality })
 }
 
 /// The squelch as it will run (off on create), its values limited and written back for the client.
@@ -2543,7 +2592,7 @@ async fn run(
                         let mut div = None;
                         usb_div_update(app, &target.key, &mut div, &params, &mut spec, &ubctl);
                         let usb = engine::usbsdr::UsbRx::start(&app.usb_sdrs.devices, target, spec, params.keep_during_tx.unwrap_or(false), sink.clone(), ubctl.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: Some(usb), radio_rx: None, heard: true, div };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: Some(usb), radio_rx: None, heard: true, othr: None, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2608,7 +2657,7 @@ async fn run(
                         tracing::info!("receiver {id}: KiwiSDR (Offload) at {}", target.key());
                         let demod = kiwi_demod(c.kiwi.as_ref().unwrap().demod);
                         let kiwi = engine::kiwi::KiwiRx::start(&app.kiwi_boxes, target, spec, params.keep_during_tx.unwrap_or(false), sink.clone(), ubctl.clone(), demod);
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: Some(kiwi), usb: None, radio_rx: None, heard: true, div: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: Some(kiwi), usb: None, radio_rx: None, heard: true, othr: None, div: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2649,7 +2698,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         tracing::info!("receiver {id}: UberSDR at {}", target.url);
                         let remote = engine::remote::UbersdrRx::start(target, spec, remote_settings(&params), sink.clone(), ubctl.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), kiwi: None, usb: None, radio_rx: None, heard: true, div: None };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: Some(remote), kiwi: None, usb: None, radio_rx: None, heard: true, othr: None, div: None };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2844,7 +2893,7 @@ async fn run(
                         tracing::info!("receiver {id}: on radio {radio}, beside radio {}", b.radio);
                         let keep = params.keep_during_tx.unwrap_or(false);
                         let h = crate::radiorx::RadioRx::start(&app.station, &u, client, b.radio, radio, spec, sink.clone(), keep);
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: None, radio_rx: Some(h), heard: true, div };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: None, radio_rx: Some(h), heard: true, othr: None, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -2877,7 +2926,7 @@ async fn run(
                         let sink = AudioSink::new(notify.clone());
                         let channels = spec.channels() as u32;
                         engine.set_receiver(id, spec, sink.clone());
-                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: None, radio_rx: None, heard: true, div };
+                        let r = Rx { host: None, params, sub, client_ref: c.client_ref, sink, stream, revision: 1, signal_db: f32::NAN, nr_load: f32::NAN, snr_db: f32::NAN, open: true, carrier_hz: f32::NAN, carrier_db: f32::NAN, rate, adaptive: None, remote: None, kiwi: None, usb: None, radio_rx: None, heard: true, othr: None, div };
                         ws.send(msg(req, receiver_state(id, &r, req))).await?;
                         ws.send(msg(req, stream_state(id, &r, channels))).await?;
                         rxs.insert(id, r);
@@ -3151,6 +3200,12 @@ async fn run(
                         r.adaptive = a;
                         ws.send(msg(0, S::AdaptiveState(adaptive_state(id, a)))).await?;
                     }
+                    let st = othr_state(id, &r.sink.othr.lock());
+                    let now = std::time::Instant::now();
+                    if othr_due(r.othr.as_ref(), &st, now) {
+                        r.othr = Some((st.clone(), now));
+                        ws.send(msg(0, S::OthrState(st))).await?;
+                    }
                     if !cw.is_empty() {
                         ws.send(msg(0, S::CwDecoded(pb::CwDecoded { receiver_id: id, text: cw, wpm }))).await?;
                     }
@@ -3397,6 +3452,7 @@ mod tests {
             radio_rx: None,
             heard: true,
             div: None,
+            othr: None,
         };
         let mut rxs: BTreeMap<u32, Rx> = [(1, rx()), (2, rx()), (3, rx())].into_iter().collect();
         let heard =
@@ -3675,6 +3731,7 @@ mod tests {
                 source: pb::DivSource::DivSelect as i32,
                 ..Default::default()
             }),
+            othr: Some(pb::OthrCanceller { on: true, fast: true }),
         };
         let mut into = params();
         merge_rx(&mut into, up.clone());

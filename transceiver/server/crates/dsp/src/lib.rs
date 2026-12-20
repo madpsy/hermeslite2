@@ -17,6 +17,7 @@ pub mod hilbert;
 pub mod input_nr;
 pub mod nb;
 pub mod notch;
+pub mod othr;
 pub mod pd;
 pub mod resample;
 pub mod snapshot;

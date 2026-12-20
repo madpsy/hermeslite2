@@ -37,6 +37,7 @@ pub(crate) fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
         cw_decode: false,
         adaptive: None,
         diversity: None,
+        othr: None,
     }
 }
 

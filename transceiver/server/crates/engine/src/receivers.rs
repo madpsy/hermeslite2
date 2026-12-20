@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::Notify;
 
 pub mod div;
+pub mod othr;
 pub use div::{BBlock, DivAction, DivLink, DivSpec};
+pub use othr::{OthrRadar, OthrSpec, OthrStatus};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiverSpec {
@@ -60,6 +62,8 @@ pub struct ReceiverSpec {
     pub adaptive: Option<crate::AdaptiveSpec>,
     /// Diversity with a second radio (None: off): see `div`.
     pub diversity: Option<DivSpec>,
+    /// The OTH radar canceller (None: off): see `othr`. Not with diversity, nor on a measuring tap.
+    pub othr: Option<OthrSpec>,
 }
 
 /// The narrowest passband the channel filter makes well (its 20 ms response: about 110 Hz at best, with loss below
@@ -459,6 +463,8 @@ pub struct AudioSink {
     /// A diversity partner's tap: the receiver's channel, referred to the antenna, goes to this link (nothing after
     /// the channel runs, and no frames come).
     pub iq_tap: Mutex<Option<Arc<DivLink>>>,
+    /// The OTH radar canceller's state (`on` false while it doesn't run).
+    pub othr: Mutex<OthrStatus>,
 }
 
 /// What a sink's frames are also given to, as they're delivered (on the engine's thread: quick, never blocking).
@@ -486,6 +492,7 @@ impl AudioSink {
             tap: Mutex::new(None),
             heard: AtomicBool::new(true),
             iq_tap: Mutex::new(None),
+            othr: Mutex::new(OthrStatus::default()),
         })
     }
 
@@ -555,6 +562,8 @@ pub(crate) struct Receiver {
     t0: f64,
     /// A feed's frames, made 20 ms each whatever its blocks are.
     framer: Option<crate::feed::Framer>,
+    /// The OTH radar canceller's slice, while it runs.
+    othr: Option<Box<othr::OthrStage>>,
 }
 
 /// What a receiver spans (absolute Hz): its widest passband.
@@ -604,6 +613,7 @@ impl Receiver {
             rs_out: Vec::new(),
             t0: 0.0,
             framer: None,
+            othr: None,
         };
         r.configure();
         r
@@ -623,6 +633,7 @@ impl Receiver {
             self.window = w;
             self.starved = starved;
             self.channel = None;
+            self.othr = None;
             if let Some(d) = self.div.as_mut() {
                 d.slice = None;
             }
@@ -823,7 +834,16 @@ impl Receivers {
                 if r.spec.diversity.is_some() != spec.diversity.is_some() {
                     r.channel = None;
                     r.div = None;
+                    r.othr = None;
                     r.discontinuity = true;
+                }
+                // (the canceller off: the chain back on the stream itself; on, it starts with its first block)
+                if r.spec.othr.is_some() && spec.othr.is_none() && r.othr.is_some() {
+                    r.othr = None;
+                    othr::fresh_chain(r);
+                }
+                if spec.othr.is_none() || spec.diversity.is_some() || spec.raw {
+                    *sink.othr.lock() = OthrStatus::default();
                 }
                 r.spec = spec;
                 r.sink = sink;
@@ -859,6 +879,7 @@ impl Receivers {
     pub(crate) fn restart_window(&mut self, w: u8) {
         for r in self.map.values_mut().filter(|r| r.window == Some(w)) {
             r.channel = None;
+            r.othr = None;
             r.discontinuity = true;
             if let Some(d) = r.div.as_mut() {
                 d.slice = None;
@@ -929,6 +950,14 @@ impl Receivers {
                 process(r, f, center, off, tick, p, &ctx, false);
                 continue;
             }
+            // The OTH radar canceller: the receiver's chain on its cleaned slice (it delivers).
+            if r.spec.othr.is_some() && !r.spec.raw {
+                othr::block(r, f, center, tick, &ctx);
+                continue;
+            }
+            if r.othr.take().is_some() {
+                othr::fresh_chain(r);
+            }
             let mut off = r.spec.freq_hz + r.spec.mode.channel_offset(r.spec.cw_pitch_hz) - center;
             let fs_true = src.map_or(f.fs, |s| s.fs);
             // (a source whose true rate isn't its nominal one: the offset as its samples have it)
@@ -937,17 +966,23 @@ impl Receivers {
             }
             let p = plan(f.fs, f.n, f.l, r.spec.rate, fs_true);
             let Some(frame) = process(r, f, center, off, tick, p, &ctx, false) else { continue };
-            match src {
-                None => send(r, frame),
-                Some(s) => {
-                    // (the block's audio: where it starts in the source's ticks, and its samples' spacing)
-                    let at = s.tick + r.t0 * s.per_sample;
-                    let per_out = s.per_sample * fs_true / frame.rate.max(1) as f64;
-                    let frames = r.framer.get_or_insert_with(Default::default).push(frame, at, per_out, s);
-                    for fr in frames {
-                        send(r, fr);
-                    }
-                }
+            deliver_block(r, frame, src);
+        }
+    }
+}
+
+/// A block's frame out: as it is from an HL2's window; from another source, made into 20 ms frames dated by its
+/// clock.
+pub(crate) fn deliver_block(r: &mut Receiver, frame: AudioFrame, src: Option<&crate::feed::SrcClock>) {
+    match src {
+        None => send(r, frame),
+        Some(s) => {
+            // (the block's audio: where it starts in the source's ticks, and its samples' spacing)
+            let at = s.tick + r.t0 * s.per_sample;
+            let per_out = s.per_sample * s.fs / frame.rate.max(1) as f64;
+            let frames = r.framer.get_or_insert_with(Default::default).push(frame, at, per_out, s);
+            for fr in frames {
+                send(r, fr);
             }
         }
     }
@@ -1329,6 +1364,7 @@ mod tests {
             cw_decode: false,
             adaptive: None,
             diversity: None,
+            othr: None,
         }
     }
 

@@ -56,8 +56,8 @@ pub use nr::NrModel;
 pub use rade::Version as RadeVersion;
 pub use receivers::div::{SLICE_PB, slice_for};
 pub use receivers::{
-    AudioFrame, AudioSink, BBlock, DivAction, DivLink, DivSpec, IQ_RATES, NbSpec, NrSpec, ReceiverInfo, ReceiverSpec,
-    spec_range,
+    AudioFrame, AudioSink, BBlock, DivAction, DivLink, DivSpec, IQ_RATES, NbSpec, NrSpec, OthrRadar, OthrSpec,
+    OthrStatus, ReceiverInfo, ReceiverSpec, spec_range,
 };
 pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
 pub use tx::{ExtSpec, Jack, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
@@ -864,6 +864,7 @@ mod bench {
             cw_decode: false,
             adaptive: None,
             diversity: None,
+            othr: None,
         }
     }
 
@@ -1067,6 +1068,7 @@ mod timing {
             cw_decode: false,
             adaptive: None,
             diversity: None,
+            othr: None,
         };
         let sink = AudioSink::new(notify);
         d.rxs.set(1, spec, sink.clone());

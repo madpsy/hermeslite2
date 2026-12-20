@@ -284,6 +284,7 @@ fn ps_spec(freq_hz: f64) -> engine::ReceiverSpec {
         cw_decode: false,
         adaptive: None,
         diversity: None,
+        othr: None,
     }
 }
 

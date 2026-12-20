@@ -865,6 +865,7 @@ mod tests {
                         cw_decode: false,
                         adaptive: None,
                         diversity: None,
+                        othr: None,
                     };
                     rxs.set(id, s, AudioSink::new(notify.clone()));
                     w.place(&mut views, &mut rxs, &mut Default::default(), 0);

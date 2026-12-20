@@ -49,6 +49,7 @@ pub fn iq_spec(center: f64, rate: u32) -> engine::ReceiverSpec {
         cw_decode: false,
         adaptive: None,
         diversity: None,
+        othr: None,
     }
 }
 

@@ -677,6 +677,7 @@ mod tests {
             cw_decode: false,
             adaptive: None,
             diversity: None,
+            othr: None,
         }
     }
 

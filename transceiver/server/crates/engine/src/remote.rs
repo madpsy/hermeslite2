@@ -644,6 +644,114 @@ pub(crate) struct Chain {
     tick: u64,
     next_utc: Option<u64>,
     discontinuity: bool,
+    /// The OTH radar canceller, while it's on: see `RemoteOthr`.
+    othr: Option<RemoteOthr>,
+}
+
+/// The OTH radar canceller on audio demodulated elsewhere (`dsp::othr`): its audio mode on the demodulated audio
+/// (mono, 8–24 kHz; make-up gain on, as the instance's AGC turned the audio down for the radar), its IQ mode on I/Q.
+/// As on a receiver of this server's own, the audio comes that much later, dated as it was received: the canceller's
+/// first output (from before its input began) is dropped, and a break in the stream starts it afresh. What comes out
+/// goes on in the packets' own lengths (the Opus encoder takes only whole frames), each dated by the packet its first
+/// sample went in with.
+struct RemoteOthr {
+    othr: dsp::othr::Othr,
+    quality: dsp::othr::Quality,
+    rate: u32,
+    channels: u8,
+    skip: usize,
+    freq_hz: f64,
+    /// Cleaned samples (interleaved) not yet sent, the first of them input sample `held_at` (counted per channel from
+    /// the first that went in); and the packets that went in: where each began, its time.
+    held: Vec<f32>,
+    held_at: u64,
+    n_in: u64,
+    packets: std::collections::VecDeque<(u64, u64)>,
+}
+
+impl RemoteOthr {
+    fn new(quality: dsp::othr::Quality, rate: u32, channels: u8, freq_hz: f64) -> RemoteOthr {
+        let othr = if channels == 2 {
+            dsp::othr::Othr::iq(rate as f32, quality)
+        } else {
+            let mut o = dsp::othr::Othr::audio(rate as f32, quality);
+            o.set_makeup(true);
+            o
+        };
+        RemoteOthr {
+            skip: othr.latency(),
+            othr,
+            quality,
+            rate,
+            channels,
+            freq_hz,
+            held: Vec::new(),
+            held_at: 0,
+            n_in: 0,
+            packets: Default::default(),
+        }
+    }
+
+    /// A packet (interleaved when stereo, first sample at `utc_ns`) in: as much cleaned audio as it, with the time
+    /// its first sample was received, once that much has come out.
+    fn packet(&mut self, x: &[f32], utc_ns: u64) -> Option<(Vec<f32>, u64)> {
+        let ch = self.channels as usize;
+        self.packets.push_back((self.n_in, utc_ns));
+        self.n_in += (x.len() / ch) as u64;
+        let y = self.process(x);
+        self.held.extend_from_slice(&y);
+        if self.held.len() < x.len() || x.is_empty() {
+            return None;
+        }
+        let out: Vec<f32> = self.held.drain(..x.len()).collect();
+        let at = self.held_at;
+        self.held_at += (x.len() / ch) as u64;
+        // (the packet it went in with: the last to begin at or before it; those wholly before it forgotten)
+        while self.packets.len() > 1 && self.packets[1].0 <= at {
+            self.packets.pop_front();
+        }
+        let (start, t) = self.packets[0];
+        Some((out, t + (at - start) * 1_000_000_000 / self.rate as u64))
+    }
+
+    /// Samples (interleaved when stereo) through it: what comes out after the first `latency` (dropped).
+    fn process(&mut self, x: &[f32]) -> Vec<f32> {
+        let out = if self.channels == 2 {
+            let (i, q): (Vec<f32>, Vec<f32>) = x.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)).unzip();
+            let (mut oi, mut oq) = (vec![0f32; i.len()], vec![0f32; i.len()]);
+            self.othr.process_iq(&i, &q, &mut oi, &mut oq);
+            oi.iter().zip(&oq).flat_map(|(&a, &b)| [a, b]).collect::<Vec<f32>>()
+        } else {
+            let mut y = vec![0f32; x.len()];
+            self.othr.process_audio(x, &mut y);
+            y
+        };
+        let k = (self.skip * self.channels as usize).min(out.len());
+        self.skip -= k / self.channels as usize;
+        out[k..].to_vec()
+    }
+
+    fn status(&self, freq_hz: f64) -> crate::receivers::OthrStatus {
+        let (pin, pout) = self.othr.powers();
+        crate::receivers::OthrStatus {
+            on: true,
+            delay_s: self.othr.latency() as f32 / self.rate as f32,
+            slice_hz: if self.channels == 2 { self.rate as f32 } else { 0.0 },
+            radars: self
+                .othr
+                .radars()
+                .iter()
+                .map(|r| crate::receivers::OthrRadar {
+                    rate_hz: r.rate_hz,
+                    centre_hz: freq_hz + r.centre_hz as f64,
+                    width_hz: r.width_hz,
+                    score: r.score,
+                    locked_s: r.locked_s,
+                })
+                .collect(),
+            removed_db: if pin > 0.0 && pout > 0.0 { 10.0 * (pin / pout).log10() } else { 0.0 },
+        }
+    }
 }
 
 impl Chain {
@@ -664,6 +772,7 @@ impl Chain {
             tick: 0,
             next_utc: None,
             discontinuity: true,
+            othr: None,
         }
     }
 
@@ -672,6 +781,7 @@ impl Chain {
         self.discontinuity = true;
         self.next_utc = None;
         self.gate.reset();
+        self.othr = None;
     }
 
     fn configure(&mut self, spec: &ReceiverSpec, in_rate: u32, channels: u8) {
@@ -739,15 +849,52 @@ impl Chain {
         // A gap in the instance's time (a lost packet, a stall) is a discontinuity, as a radio's dropped block is.
         if self.next_utc.is_some_and(|n| p.utc_ns.abs_diff(n) > dur_ns / 2) {
             self.discontinuity = true;
+            self.othr = None;
         }
         self.next_utc = Some(p.utc_ns + dur_ns);
+        // The OTH radar canceller, ahead of everything here: its output dated as it was received.
+        let mut utc_ns = p.utc_ns;
+        let cleaned;
+        let fits = p.channels == 1 || (p.channels == 2 && spec.mode == Mode::Iq);
+        let input: &[f32] = match spec.othr.filter(|_| fits) {
+            Some(o) => {
+                if self
+                    .othr
+                    .as_ref()
+                    .is_none_or(|x| x.quality != o.quality || x.rate != p.rate || x.channels != p.channels)
+                {
+                    self.othr = Some(RemoteOthr::new(o.quality, p.rate, p.channels, spec.freq_hz));
+                    self.discontinuity = true;
+                }
+                let x = self.othr.as_mut().unwrap();
+                // (a retune: its trackers start again, the signal in its delay line keeping its radar's comb)
+                if x.freq_hz != spec.freq_hz {
+                    x.freq_hz = spec.freq_hz;
+                    x.othr.reset();
+                }
+                let out = x.packet(&p.samples, p.utc_ns);
+                *self.sink.othr.lock() = x.status(spec.freq_hz);
+                let Some((out, at)) = out else { return };
+                cleaned = out;
+                utc_ns = at;
+                &cleaned
+            }
+            None => {
+                if self.othr.take().is_some() {
+                    self.discontinuity = true;
+                    *self.sink.othr.lock() = Default::default();
+                }
+                &p.samples
+            }
+        };
+        let per_ch = input.len() / p.channels as usize;
         let mut audio = match self.up.as_mut() {
             Some(u) => {
-                let mut out = Vec::with_capacity(p.samples.len() * (self.rate / self.in_rate) as usize);
-                u.process(&p.samples, &mut out);
+                let mut out = Vec::with_capacity(input.len() * (self.rate / self.in_rate) as usize);
+                u.process(input, &mut out);
                 out
             }
-            None => p.samples.clone(),
+            None => input.to_vec(),
         };
         let rate = self.rate;
         for v in audio.iter_mut() {
@@ -805,7 +952,7 @@ impl Chain {
             cw_text,
             cw_wpm,
             tick: self.tick,
-            utc_ns: Some(p.utc_ns),
+            utc_ns: Some(utc_ns),
             rate,
             channels: p.channels,
             samples: audio,
@@ -833,6 +980,7 @@ impl Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
 
     fn view(center_hz: f64, span_hz: f64, width_px: u32) -> crate::ViewSpec {
         crate::ViewSpec { center_hz, span_hz, width_px, line_rate: 10, peak: false, allow_ddc: true }
@@ -959,7 +1107,78 @@ mod tests {
             cw_decode: false,
             adaptive: None,
             diversity: None,
+            othr: None,
         }
+    }
+
+    #[test]
+    fn the_radar_canceller_runs_on_audio_demodulated_elsewhere() {
+        // An instance's 12 kHz USB audio: a 40 Hz radar sweeping 300..2700 Hz over a station's tone (1013 Hz, not a
+        // multiple of the sweep rate), 20 ms packets. With the canceller: the radar locked and taken out, the audio
+        // dated as it was received (0.54 s behind, after a gap that long) in whole packets, the radar's rate reported.
+        let run = |othr: bool| {
+            let sink = AudioSink::new(Arc::new(tokio::sync::Notify::new()));
+            let mut chain = Chain::new(sink.clone());
+            let mut s = spec(Mode::Usb);
+            s.agc = AgcSpeed::Off;
+            s.othr = othr.then_some(crate::receivers::OthrSpec { quality: dsp::othr::Quality::Best });
+            let (rate, per) = (12_000u32, 240usize);
+            let t0 = 1_800_000_000_000_000_000u64;
+            let mut frames = Vec::new();
+            for k in 0..(8 * 50) {
+                let samples: Vec<f32> = (0..per)
+                    .map(|j| {
+                        let t = (k * per + j) as f64 / rate as f64;
+                        let u = (t % 0.025) / 0.025;
+                        let radar = 0.3 * (TAU * (300.0 * u * 0.025 + 0.5 * 2400.0 * u * u * 0.025) + 0.4).cos();
+                        (radar + 0.05 * (TAU * 1013.0 * t).sin()) as f32
+                    })
+                    .collect();
+                let p = ubersdr::Packet {
+                    utc_ns: t0 + (k * per) as u64 * 1_000_000_000 / rate as u64,
+                    rate,
+                    channels: 1,
+                    samples,
+                    power_dbfs: None,
+                    noise_dbfs: None,
+                };
+                chain.packet(&p, &s, true, false, Duration::ZERO);
+                frames.extend(sink.frames.lock().drain(..));
+            }
+            (frames, sink.othr.lock().clone(), t0)
+        };
+        let snr = |frames: &[AudioFrame]| {
+            let x: Vec<f32> = frames.iter().flat_map(|f| f.samples.iter().copied()).collect();
+            let x = &x[x.len() - 24_000..];
+            let (mut c, mut s) = (0f64, 0f64);
+            for (i, &v) in x.iter().enumerate() {
+                let ph = TAU * 1013.0 * i as f64 / 12_000.0;
+                c += v as f64 * ph.cos();
+                s += v as f64 * ph.sin();
+            }
+            let n = x.len() as f64;
+            let tone = 2.0 * (c * c + s * s) / (n * n);
+            let total = x.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / n;
+            10.0 * (tone / (total - tone)).log10()
+        };
+        let (off, st_off, _) = run(false);
+        let (on, st, t0) = run(true);
+        assert!(!st_off.on);
+        let (before, after) = (snr(&off), snr(&on));
+        assert!(before < -10.0 && after > before + 15.0, "{before:.1} dB → {after:.1} dB");
+        assert!(st.on && st.radars.len() == 1 && (st.radars[0].rate_hz - 40.0).abs() < 0.05, "{st:?}");
+        assert!((st.delay_s - 0.54).abs() < 0.01, "{st:?}");
+        // (the first frame's audio is the first sample that went in, 0.54 s of packets later; then on 20 ms apart)
+        let first = on[0].utc_ns.unwrap();
+        assert!(first.abs_diff(t0) < 100_000, "{}", first as i64 - t0 as i64);
+        assert!(on[1..].windows(2).all(|w| w[1].utc_ns.unwrap().abs_diff(w[0].utc_ns.unwrap() + 20_000_000) < 100_000));
+        assert!(off.len() - on.len() >= 26 && off.len() - on.len() <= 28, "{} {}", off.len(), on.len());
+        // (in the packets' own lengths: the Opus encoder takes only whole frames)
+        assert!(
+            on.iter().all(|f| f.samples.len() == 240),
+            "{:?}",
+            on.iter().map(|f| f.samples.len()).collect::<Vec<_>>()
+        );
     }
 
     #[test]

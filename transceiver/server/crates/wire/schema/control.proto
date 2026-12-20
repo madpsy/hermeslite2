@@ -217,6 +217,8 @@ message ServerMessage {
     KiwiFound kiwi_found = 158;
     KiwiSaved kiwi_saved = 159;
     UsbDevices usb_devices = 160;
+    // A receiver's OTH radar canceller: whether it runs and the radars it takes out, when they change.
+    OthrState othr_state = 161;
     PsState ps_state = 200;
   }
 }
@@ -1263,6 +1265,34 @@ message ReceiverParams {
   optional uint32 ubersdr_iq_margin_db = 25;
   // Diversity: a second radio on the same clock combined with this one (absent: unchanged on update, off on create).
   optional Diversity diversity = 26;
+  // The OTH radar canceller (absent: unchanged on update, off on create).
+  optional OthrCanceller othr = 27;
+}
+
+// The over-the-horizon radar canceller: on a 96 kHz slice round the receiver (its I/Q rate if wider), ahead of the
+// channel filter, demodulator and AGC, every radar in it (up to three: 15–100 sweeps a second, 7–29 kHz wide) found,
+// predicted from the sweeps either side and subtracted. The audio comes about 0.6 s later (0.3 s with fast), radar or
+// none. Not with diversity, nor on audio demodulated elsewhere (a KiwiSDR's own demodulator).
+message OthrCanceller {
+  bool on = 1;
+  bool fast = 2;                        // one pass: half the delay, a little less taken out
+}
+
+message OthrRadar {
+  float rate_hz = 1;                    // sweeps a second
+  int64 centre_mhz = 2;                 // where it is (millihertz, absolute)
+  float width_hz = 3;                   // 6 dB down (0: it fills the slice)
+  float score = 4;                      // how radar-like, 0..1
+  float locked_s = 5;                   // since the lock
+}
+
+message OthrState {
+  uint32 receiver_id = 1;
+  bool on = 2;                          // running on this receiver's signal
+  float delay_s = 3;                    // the delay it adds
+  float slice_hz = 4;                   // the slice it sees
+  float removed_db = 5;                 // total power taken out of the slice (about a second's)
+  repeated OthrRadar radars = 6;
 }
 
 // Diversity reception: this receiver's radio (A) and a second HL2 on the same clock (B), lined up and combined per

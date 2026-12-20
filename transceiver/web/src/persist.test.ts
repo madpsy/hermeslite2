@@ -996,6 +996,7 @@ describe('every setting is remembered', () => {
       carrier: 'runtime',
       cwText: 'runtime: decoded text',
       adaptive: 'runtime: the server says',
+      othr: 'runtime: the server says',
       sigMarks: 'runtime: the server says',
       eibiInfo: 'runtime: the server says',
       spots: 'runtime: spots heard',
