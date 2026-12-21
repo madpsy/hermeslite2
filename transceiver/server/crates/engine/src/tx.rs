@@ -81,6 +81,12 @@ const PTT_OUT_MS: u8 = 20;
 /// The gateware watchdog (×10 ms) and its key-down limit over the server's own time-out.
 const WATCHDOG_10MS: u8 = 50;
 const GATEWARE_EXTRA_S: u32 = 10;
+/// An ATU tune's reflected-power trip: this times the tune carrier's power (its last peak), so all of it reflected by
+/// a tuner searching doesn't trip; at least `TUNE_TRIP_W` (a first tune's, about 1.1 W at the default level), at
+/// most `TUNE_TRIP_MAX_W` (the setting's highest), and never under the setting.
+const TUNE_TRIP: f32 = 1.5;
+const TUNE_TRIP_W: f32 = 1.6;
+const TUNE_TRIP_MAX_W: f32 = 10.0;
 /// The LNA gain while keyed: the receivers (and a later PureSignal feedback) see the transmitter's leakage at a
 /// sane level (at the RX AGC's usual +20 dB, 0.4 W read -31.5 dBFS).
 const TX_LNA_DB: i32 = 8;
@@ -1006,6 +1012,19 @@ struct State {
     radio_ending: Option<Instant>,
     /// When this over keyed (for the log).
     keyed_at: Option<Instant>,
+    /// What the radio last reported while we transmit (its state, faults, ATU state): each change is logged, so a
+    /// radio that stops on its own says when and how.
+    radio_seen: Option<(TxState, u16, u8)>,
+    /// Its last reports while we transmit, for the log when it stops on its own (a stop the gateware only latches if
+    /// it lasts the ramp down: a glitch of the inhibit input or a temperature reading leaves no fault).
+    radio_recent: VecDeque<(Instant, Hls1)>,
+    /// The radio's reflected-power trip is raised for a tune (`limits`): a tuner searching reflects nearly all the
+    /// carrier, and over the trip the radio would stop it (without a fault: gone by its ramp's end).
+    trip_raised: bool,
+    /// The reflected-power trip last written, raw.
+    trip_raw: u16,
+    /// The forward power of the last tune carrier (W, its peak): a raised trip goes by it.
+    tune_fwd_w: Option<f32>,
     /// The radio's address (in the log, as two radios' transmitters log alike).
     radio: String,
     /// Its gateware's key-down limit goes to 4095 s (`proto::Reply::long_key`); without, 255 s.
@@ -1291,6 +1310,11 @@ pub(crate) fn start(
         last_end: None,
         radio_ending: None,
         keyed_at: None,
+        radio_seen: None,
+        radio_recent: VecDeque::new(),
+        trip_raised: false,
+        trip_raw: 0,
+        tune_fwd_w: None,
         radio,
         long_key,
         log: OverLog::default(),
@@ -1520,7 +1544,10 @@ impl State {
                 }
             }
             TxCmd::PttAuto(false) => self.unkey(),
-            TxCmd::Tune(true) => self.key(true),
+            TxCmd::Tune(true) => {
+                self.restore_trip();
+                self.key(true)
+            }
             TxCmd::Tune(false) => self.unkey(),
             TxCmd::Ppm(p) => {
                 if p != self.ppm {
@@ -1832,26 +1859,60 @@ impl State {
         let _ = w.send((0x33, proto::phase_inc(self.spec.freq_hz, self.ppm)));
         let _ = w.send((0x01, self.spec.freq_hz.round() as u32));
         let _ = w.send(proto::tx_sequencing(oc, SETTLE_MS, RF_DELAY_MS, PTT_OUT_MS));
-        // (a sweep's are its own: the band's time and a second, and its power)
-        let (max_key, max_rev) = match &self.sweep {
-            Some(x) => (
-                (sweep::limit_ms(x.req.freqs.len()) as u32).div_ceil(1_000) + 1,
-                self.cfg.max_reflected_w.min(sweep::TRIP_W),
-            ),
-            None => (self.timeout_s() + GATEWARE_EXTRA_S, self.cfg.max_reflected_w),
-        };
-        let cap = if self.long_key { proto::MAX_KEY_S } else { proto::MAX_KEY_S_8 };
-        let _ = w.send(proto::tx_limits(
-            WATCHDOG_10MS,
-            max_key.min(cap as u32) as u16,
-            power::raw_for_watts(max_rev / 10f32.powf(self.cal().meter_db / 10.0)),
-        ));
+        let l = self.limits(false);
+        let w = &self.writes;
+        let _ = w.send(l);
+        self.trip_raised = false;
         let _ = w.send(proto::tx_drive(self.drive4(), self.pa_on()));
         let _ = w.send((0x37, 15));
         let _ = w.send((0x17, 20));
         let _ = w.send(proto::tx_lna(self.tx_lna));
         self.written_spec = Some(key);
         self.status.lock().filter_oc = oc;
+    }
+
+    /// `0x36`: the watchdog, the longest key-down and the reflected-power trip; `tune`: the trip raised for a tuner's
+    /// search, to `TUNE_TRIP` times the tune carrier's power (at least `TUNE_TRIP_W`), never lowered.
+    fn limits(&mut self, tune: bool) -> (u8, u32) {
+        // (a sweep's are its own: the band's time and a second, and its power)
+        let (max_key, mut max_rev) = match &self.sweep {
+            Some(x) => (
+                (sweep::limit_ms(x.req.freqs.len()) as u32).div_ceil(1_000) + 1,
+                self.cfg.max_reflected_w.min(sweep::TRIP_W),
+            ),
+            None => (self.timeout_s() + GATEWARE_EXTRA_S, self.cfg.max_reflected_w),
+        };
+        if tune && self.sweep.is_none() {
+            let carrier = self.tune_fwd_w.map_or(TUNE_TRIP_W, |w| w * TUNE_TRIP);
+            max_rev = max_rev.max(carrier.max(TUNE_TRIP_W)).min(TUNE_TRIP_MAX_W);
+        }
+        let cap = if self.long_key { proto::MAX_KEY_S } else { proto::MAX_KEY_S_8 };
+        self.trip_raw = power::raw_for_watts(max_rev / 10f32.powf(self.cal().meter_db / 10.0));
+        proto::tx_limits(WATCHDOG_10MS, max_key.min(cap as u32) as u16, self.trip_raw)
+    }
+
+    /// The trip raised for a tune about to key (`limits`), queued ahead of its "on".
+    fn raise_trip(&mut self) {
+        let l = self.limits(true);
+        let _ = self.writes.send(l);
+        self.trip_raised = true;
+        tracing::info!("ATU: the reflected-power trip raised to {:.2} W for the tune", self.trip_w());
+    }
+
+    /// The trip back to the setting once nothing is tuning (ahead of any other key's "on").
+    fn restore_trip(&mut self) {
+        if !self.trip_raised {
+            return;
+        }
+        let l = self.limits(false);
+        let _ = self.writes.send(l);
+        self.trip_raised = false;
+        tracing::debug!("the reflected-power trip back to {:.2} W", self.trip_w());
+    }
+
+    /// The trip last written, in calibrated W.
+    fn trip_w(&self) -> f32 {
+        power::watts(self.trip_raw) * 10f32.powf(self.cal().meter_db / 10.0)
     }
 
     /// The receive pins, when what they should be changes (the receivers, the operating frequency, the config).
@@ -2086,6 +2147,7 @@ impl State {
         match how {
             AtuHow::Generic(_) => {
                 // The carrier at the tune level: the tuner tunes when it senses it.
+                self.raise_trip();
                 self.key(true);
                 matches!(self.phase, Phase::Tune(_))
             }
@@ -2100,6 +2162,7 @@ impl State {
                 self.write_spec();
                 let (a, d) = proto::tx_drive(self.drive4(), self.pa_on());
                 let _ = self.writes.send((a, d | 1 << 20));
+                self.raise_trip();
                 self.key(true);
                 if !matches!(self.phase, Phase::Tune(_)) {
                     let _ = self.writes.send((a, d));
@@ -2290,6 +2353,7 @@ impl State {
                 Some(ioboard::tuner::REQUEST_RF) if !rf => {
                     self.atu.as_mut().unwrap().rf = true;
                     self.status.lock().atu = "tuning".into();
+                    self.raise_trip();
                     self.key(true);
                     (!matches!(self.phase, Phase::Tune(_))).then(|| "the carrier was refused".into())
                 }
@@ -2461,6 +2525,10 @@ impl State {
         if self.cw_trim > 0 {
             self.cw_trim = 0;
             let _ = self.writes.send(proto::tx_drive(self.drive4(), self.pa_on()));
+        }
+        // (the trip a tune raised back first, for anything but an ATU's tune, which raised it just now)
+        if !tune {
+            self.restore_trip();
         }
         // TX allowed (and faults cleared), loopback as set; tune on with its amplitude.
         // (behind the band's writes; dropped if an unkey or a cut comes first. A new epoch for each key: the burst
@@ -4246,6 +4314,99 @@ impl State {
         // Only readings that stay bad for a second count (HLS1 comes only while TX is allowed: no stale times).
         let sensor_fault = self.temp_bad_since.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1));
         let active = !matches!(self.phase, Phase::Idle);
+        if !active {
+            self.radio_seen = None;
+            self.radio_recent.clear();
+        } else {
+            self.radio_recent.push_back((now, h));
+            if self.radio_recent.len() > 12 {
+                self.radio_recent.pop_front();
+            }
+        }
+        // The radio left the carrier with nothing here asking (a tune still on, or an over still sending its burst) and
+        // no fault to say why: it stopped on its own. The gateware latches a stop's reason only if it still holds at
+        // its ramp's end, and a reflected-power trip doesn't (the power is gone by then): ended here at once, with the
+        // reason its readings give, not left to run on without RF.
+        let seen = self.radio_seen.map(|r| r.0);
+        let unasked = match &self.phase {
+            Phase::Tune(_) => seen == Some(TxState::Tune),
+            Phase::Over(o) => !o.ending && seen == Some(TxState::Keyed) && h.burst == self.burst,
+            Phase::Idle => false,
+        };
+        if unasked && matches!(h.state, TxState::Ending | TxState::Idle) && h.faults & (STOP_FAULTS | UNDERRUN) == 0 {
+            let start = match &self.phase {
+                Phase::Tune(t) => *t,
+                Phase::Over(o) => o.start,
+                Phase::Idle => now,
+            };
+            let recent: Vec<String> = self
+                .radio_recent
+                .iter()
+                .map(|(t, r)| {
+                    format!(
+                        "{} ms {:?} fwd {} rev {} temp {} I {} in {:03b}",
+                        t.saturating_duration_since(start).as_millis(),
+                        r.state,
+                        r.fwd,
+                        r.rev,
+                        r.temp,
+                        r.current,
+                        r.inputs
+                    )
+                })
+                .collect();
+            tracing::warn!(
+                "radio: stopped transmitting on its own, no fault given; its last reports: {}",
+                recent.join(" | ")
+            );
+            let k = 10f32.powf(self.cal().meter_db / 10.0);
+            let (fw, rw) = (power::watts(h.fwd) * k, power::watts(h.rev) * k);
+            // (read on its ramp down: a reflected reading over the trip, or near the forward's, is the trip)
+            let why = if h.rev >= self.trip_raw || (h.rev > 0 && h.rev as f32 >= 0.7 * h.fwd as f32) {
+                format!(
+                    "radio: stopped on reflected power over its trip ({rw:.2} W reflected of {fw:.2} W; the trip {:.2} W)",
+                    self.trip_w()
+                )
+            } else {
+                "radio: stopped transmitting without a fault".to_string()
+            };
+            if self.atu.is_some() && matches!(self.phase, Phase::Tune(_)) {
+                self.atu_end(&why);
+            } else {
+                self.cut(&why);
+            }
+        }
+        // (the trip a tune raised back once nothing is keyed: before the key jack can key, which the radio does alone)
+        if matches!(self.phase, Phase::Idle) {
+            self.restore_trip();
+        }
+        // (the tune carrier's power, for the next tune's trip)
+        if matches!(self.phase, Phase::Tune(_)) && h.state == TxState::Tune {
+            let w = power::watts(h.fwd) * 10f32.powf(self.cal().meter_db / 10.0);
+            if w > 0.05 {
+                let first = self.radio_seen.is_some_and(|r| r.0 != TxState::Tune);
+                self.tune_fwd_w = Some(if first { w } else { self.tune_fwd_w.map_or(w, |p| p.max(w)) });
+            }
+        }
+        let active = !matches!(self.phase, Phase::Idle);
+        if active && self.radio_seen != Some((h.state, h.faults, h.atu)) {
+            let into = match &self.phase {
+                Phase::Over(o) => format!("{} ms into the over", now.duration_since(o.start).as_millis()),
+                Phase::Tune(t) => format!("{} ms into the tune", now.duration_since(*t).as_millis()),
+                Phase::Idle => String::new(),
+            };
+            let faults: Vec<&str> = h.fault_names().collect();
+            tracing::info!(
+                "radio: {:?}, faults [{}], ATU {}, burst {} (ours {}), FIFO {}; {into}",
+                h.state,
+                faults.join(", "),
+                h.atu,
+                h.burst,
+                self.burst,
+                h.fifo
+            );
+            self.radio_seen = Some((h.state, h.faults, h.atu));
+        }
         // The radio tuning while nothing here is (an "on" that overtook an "off"): off again, at most every 300 ms.
         if !active
             && h.state == TxState::Tune
@@ -4308,7 +4469,9 @@ impl State {
             if let (Some(AtuRun { how: AtuHow::Generic(g), .. }), Phase::Tune(_), TxState::Tune) =
                 (&mut self.atu, &self.phase, h.state)
             {
-                g.push(now, amp.as_ref().map_or(swr, |a| a.swr));
+                // (the amplifier's when it reads one: in line and putting out power; the radio's otherwise, through its
+                // bypass, not "none" between its reports: that broke every steady run, a match never seen)
+                g.push(now, amp_swr.or(swr));
             }
             match guard_swr {
                 // (not while a tuner is searching: it passes through high SWR on the way, at the tune level; the back-off
@@ -5289,6 +5452,9 @@ mod tests {
         gate: Arc<crate::KeyGate>,
         /// An ACOM amplifier as the transmitter sees it.
         amp: crate::amp::Shared,
+        /// It stops the carrier (a tune's or a burst's) on its own, as on a reflected-power trip that leaves no fault:
+        /// one report Ending, reflected near forward (its ramp down), then Idle.
+        stops: Arc<AtomicBool>,
     }
 
     impl Fake {
@@ -5336,6 +5502,8 @@ mod tests {
         let (d2, a2, f2, r2, l2, t2) =
             (dgrams.clone(), answering.clone(), faults.clone(), rides.clone(), load.clone(), tune.clone());
         let lg2 = linger.clone();
+        let stops = Arc::new(AtomicBool::new(false));
+        let st2 = stops.clone();
         // The radio's acknowledgement of each "on", 5 ms after the key (as the command thread would get it).
         let g2 = gate.clone();
         std::thread::spawn(move || {
@@ -5362,6 +5530,7 @@ mod tests {
             let mut level = 0f32;
             let mut next = Instant::now();
             let mut ended: Option<Instant> = None;
+            let mut stopped = false;
             loop {
                 let mut got = false;
                 if let Ok(n) = data.recv(&mut buf) {
@@ -5428,11 +5597,28 @@ mod tests {
                             (power::raw_for_watts(pf), power::raw_for_watts(pf * rho * rho) + 2)
                         }),
                     };
+                    let carrying = tuning.is_some() || (keyed && fl == 0);
+                    let (mut fwd, mut rev) = (fwd, rev);
+                    let stop_now = if st2.load(Ordering::SeqCst) && carrying {
+                        let first = !stopped;
+                        stopped = true;
+                        if first {
+                            (fwd, rev) = (power::raw_for_watts(0.25), power::raw_for_watts(0.24));
+                        } else {
+                            (fwd, rev) = (0, 2);
+                        }
+                        Some(if first { TxState::Ending } else { TxState::Idle })
+                    } else {
+                        stopped = false;
+                        None
+                    };
                     let h = Hls1 {
                         seq: 0,
                         burst,
                         fifo: 1_440,
-                        state: if tuning.is_some() {
+                        state: if let Some(s) = stop_now {
+                            s
+                        } else if tuning.is_some() {
                             TxState::Tune
                         } else if keyed && (fl == 0 || fl == UNDERRUN && r2.load(Ordering::SeqCst)) {
                             TxState::Keyed
@@ -5460,7 +5646,7 @@ mod tests {
                 }
             }
         });
-        Fake { tx, dgrams, answering, faults, rides, load, tune, linger, writes: wrx, gate, amp }
+        Fake { tx, dgrams, answering, faults, rides, load, tune, linger, writes: wrx, gate, amp, stops }
     }
 
     impl Fake {
@@ -5507,6 +5693,142 @@ mod tests {
         (took, status())
     }
 
+    /// The reflected-power trips (raw) written in `0x36`, in order, each with whether the "on" of a key came after it.
+    fn trips(f: &Fake) -> Vec<(u16, bool)> {
+        let mut v: Vec<(u16, bool)> = Vec::new();
+        for w in f.writes.try_iter() {
+            match w.0 {
+                0x36 => v.push(((w.1 >> 16 & 0xfff) as u16, false)),
+                crate::KEY_ON => {
+                    if let Some(l) = v.last_mut() {
+                        l.1 = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn an_atu_tune_raises_the_reflected_trip_and_puts_it_back() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let set = power::raw_for_watts(TxConfig::default().max_reflected_w);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = trips(&f);
+
+        // The first tune: the trip at TUNE_TRIP_W (no carrier measured yet) ahead of its "on", the setting once it's
+        // over (before the key jack could key).
+        let (_, st) = generic_tune(&f, |_| 1.2);
+        assert!(st.atu.starts_with("tuned: SWR 1.2:1"), "{:?}", st.atu);
+        let t = trips(&f);
+        assert_eq!(t.first(), Some(&(power::raw_for_watts(TUNE_TRIP_W), true)), "{t:?}");
+        assert_eq!(t.last(), Some(&(set, false)), "{t:?}");
+
+        // A setting over what the tune needs stays as it is (never lowered).
+        f.tx.cmd.send(TxCmd::Config(TxConfig { max_reflected_w: 3.0, ..TxConfig::default() })).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = trips(&f);
+        let (_, st) = generic_tune(&f, |_| 1.2);
+        assert!(st.atu.starts_with("tuned"), "{:?}", st.atu);
+        let t = trips(&f);
+        assert!(t.iter().filter(|x| x.1).all(|x| x.0 == power::raw_for_watts(3.0)), "{t:?}");
+        f.tx.cmd.send(TxCmd::Config(TxConfig::default())).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = trips(&f);
+
+        // A stronger tune carrier (the meter reading 10 dB more here: the fake's 0.3 W as 3 W): the next tune's trip
+        // 1.5 times what the last read, 4.5 W.
+        let mut cal = std::collections::BTreeMap::new();
+        cal.insert("40m".to_string(), BandCal { meter_db: 10.0, drive_db: 0.0 });
+        f.tx.cmd.send(TxCmd::Config(TxConfig { power_cal: cal, ..TxConfig::default() })).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = generic_tune(&f, |_| 1.2);
+        let _ = trips(&f);
+        let _ = generic_tune(&f, |_| 1.2);
+        let t = trips(&f);
+        let want = power::raw_for_watts(4.5 / 10.0);
+        assert!(t.iter().any(|x| x.1 && x.0.abs_diff(want) <= 2), "{t:?} {want}");
+        f.tx.cmd.send(TxCmd::Config(TxConfig::default())).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        // The Tune button and an over: the setting.
+        let _ = trips(&f);
+        f.tx.cmd.send(TxCmd::Tune(true)).unwrap();
+        f.renew_for(Duration::from_millis(300));
+        f.tx.cmd.send(TxCmd::Tune(false)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let t = trips(&f);
+        assert!(t.iter().filter(|x| x.1).all(|x| x.0 == set), "{t:?}");
+    }
+
+    #[test]
+    fn a_tune_or_over_the_radio_stops_on_its_own_ends_at_once_with_the_reason() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        // A tune the radio ramps down half a second in (a tuner switching, all of the carrier reflected), no fault: the
+        // tune ends then, failed, saying so; not 6 s later as "didn't hold steady".
+        let stops = f.stops.clone();
+        let timer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            stops.store(true, Ordering::SeqCst);
+        });
+        let (took, st) = generic_tune(&f, |_| 1.2);
+        timer.join().unwrap();
+        f.stops.store(false, Ordering::SeqCst);
+        assert!(
+            st.atu.starts_with(
+                "radio: stopped on reflected power over its trip (0.24 W reflected of 0.25 W; the trip 1.60 W)"
+            ),
+            "{:?}",
+            st.atu
+        );
+        assert!(st.atu_failed && !st.keyed && took < 1.2, "{took} {st:?}");
+
+        // Without a reflected reading to blame: said as it is.
+        let stops = f.stops.clone();
+        *f.tune.lock() = None;
+        let timer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            stops.store(true, Ordering::SeqCst);
+        });
+        f.tx.cmd.send(TxCmd::Tune(true)).unwrap();
+        *f.tune.lock() = Some((Instant::now(), |_| 1.0));
+        f.renew_for(Duration::from_millis(900));
+        timer.join().unwrap();
+        *f.tune.lock() = None;
+        f.stops.store(false, Ordering::SeqCst);
+        let st = f.tx.status.lock().clone();
+        assert!(!st.keyed, "{st:?}");
+        assert!(st.reason.as_deref().is_some_and(|r| r.starts_with("radio: stopped")), "{:?}", st.reason);
+
+        // A data transmission the radio stops mid-burst: failed at once with the reason.
+        let mut ev = events(&f);
+        *f.load.lock() = Some((5.0, 1.0));
+        f.tx.cmd.send(TxCmd::Data(data_req(1, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 1, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(300));
+        f.stops.store(true, Ordering::SeqCst);
+        let e = wait_for(&mut ev, 1, DataState::Failed, 1.0);
+        assert!(
+            e.last().unwrap().reason.starts_with("radio: stopped on reflected power over its trip"),
+            "{:?}",
+            e.last()
+        );
+        f.stops.store(false, Ordering::SeqCst);
+        // and one that ends as it should isn't taken for a stop
+        f.tx.cmd.send(TxCmd::Data(data_req(2, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
+        let e = wait_for(&mut ev, 2, DataState::Done, 3.0);
+        assert!(e.iter().all(|e| e.id != 2 || e.state != DataState::Failed), "{:?}", e.last());
+    }
+
     #[test]
     fn a_generic_tuner() {
         let _ports = FAKE_PORTS.lock();
@@ -5525,6 +5847,34 @@ mod tests {
             !st.keyed && !st.atu_busy && st.backoff_db == 0.0 && st.reason.as_deref() == Some("tune off"),
             "{st:?}"
         );
+
+        // An amplifier saying it transmits but reading no SWR (bypassed, or too little through it for one), its reports
+        // coming and going: the radio's SWR, steady at 1.2:1, is a match.
+        let amp_reports = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let feeder = {
+            let (a, run) = (f.amp.clone(), amp_reports.clone());
+            std::thread::spawn(move || {
+                let mut k = 0u32;
+                while run.load(std::sync::atomic::Ordering::Relaxed) {
+                    let st = crate::amp::Status {
+                        link: crate::amp::Link::Up,
+                        model: "ACOM 700S".into(),
+                        state: crate::amp::State::Transmitting,
+                        band: 1 << 5,
+                        fwd_w: 0.0,
+                        ..Default::default()
+                    };
+                    *a.lock() = if k % 3 == 0 { None } else { st.now(Instant::now(), true) };
+                    k += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                *a.lock() = None;
+            })
+        };
+        let (took, st) = generic_tune(&f, |_| 1.2);
+        amp_reports.store(false, std::sync::atomic::Ordering::Relaxed);
+        feeder.join().unwrap();
+        assert!(st.atu.starts_with("tuned: SWR 1.2:1") && !st.atu_failed, "{:?} {took} {st:?}", st.atu);
 
         // Steady over the maximum (1.3): on until the longest time (3 s here), then given up, saying where it settled.
         f.tx.cmd.send(TxCmd::Config(TxConfig { atu_max_s: 3.0, ..TxConfig::default() })).unwrap();

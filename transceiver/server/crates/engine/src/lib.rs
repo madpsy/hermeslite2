@@ -756,6 +756,11 @@ fn rx_loop(
         if now >= next_keepalive {
             // Keepalive from the stream socket (the transmit watchdog counts host packets).
             let _ = sender.command(keepalive.0, keepalive.1);
+            // (late while keyed, past half the gateware's watchdog: said, as the radio may have unkeyed for it)
+            let late = now.duration_since(next_keepalive);
+            if late > Duration::from_millis(150) && keyed.load(Ordering::Acquire) {
+                tracing::warn!("keepalive {} ms late while keyed (the radio's watchdog is 500 ms)", late.as_millis());
+            }
             next_keepalive = now + Duration::from_millis(100);
         }
         if now >= next_block {
