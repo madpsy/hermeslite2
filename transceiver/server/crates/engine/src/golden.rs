@@ -286,7 +286,7 @@ fn run_window() -> BTreeMap<String, String> {
     while at < total {
         let n = CHUNK.min(total - at);
         let x = ant.samples(tuned, at, n);
-        windows.iq(&e, at as u64, &x, &mut views, &mut rxs, &mut skim);
+        windows.iq(&e, at as u64, &x, &mut views, &mut rxs, &mut skim, &mut Default::default());
         at += n;
         // Things happening: a retune at 1 s, an LNA step at 1.5 s, transmitting from 2.0 to 2.3 s.
         let t = at as f64 / FS;

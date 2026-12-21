@@ -43,7 +43,7 @@ mod rx;
 mod scp;
 mod sessions;
 mod setpw;
-mod sigmarks;
+mod sigscan;
 mod so2r;
 mod solar;
 mod spots;

@@ -24,6 +24,7 @@ pub mod ps;
 pub mod radetx;
 pub mod receivers;
 pub mod remote;
+pub mod sigscan;
 pub mod skim;
 pub mod so2r;
 pub mod sweep;
@@ -59,6 +60,7 @@ pub use receivers::{
     AudioFrame, AudioSink, BBlock, DivAction, DivLink, DivSpec, IQ_RATES, NbSpec, NrSpec, OthrRadar, OthrSpec,
     OthrStatus, ReceiverInfo, ReceiverSpec, spec_range,
 };
+pub use sigscan::{Report as ScanReport, ScanSink};
 pub use skim::{BandSpec, ChanSpec, SkimBandInfo, SkimFrame, SkimSink, SkimSpec};
 pub use tx::{ExtSpec, Jack, TestSignal, TxCmd, TxConfig, TxSpec, TxStatus};
 pub use views::{ViewInfo, ViewSpec};
@@ -158,6 +160,9 @@ enum Cmd {
     SetGain(bool, Option<i32>),
     /// The skimmer: the whole of what to skim; off.
     SetSkim(SkimSpec, Arc<SkimSink>, bool),
+    /// The signal scan: a page's sink added (the scan on while there's one), or taken away.
+    ScanAdd(Arc<ScanSink>),
+    ScanRemove(Arc<ScanSink>),
     StopSkim(Arc<SkimSink>),
     StopSkimAny(Option<Arc<SkimSink>>),
     /// Frequency calibration (ppm) and the S-meter's trim (dB).
@@ -422,6 +427,15 @@ impl Engine {
         let _ = self.cmd.send(Cmd::StopSkimAny(by));
     }
 
+    /// The signal scan's reports to `sink` (about once a second while anything changes), until taken away.
+    pub fn scan_add(&self, sink: Arc<ScanSink>) {
+        let _ = self.cmd.send(Cmd::ScanAdd(sink));
+    }
+
+    pub fn scan_remove(&self, sink: Arc<ScanSink>) {
+        let _ = self.cmd.send(Cmd::ScanRemove(sink));
+    }
+
     /// The clock reference, while running (checked and fallen back from as at start).
     pub fn set_clock(&self, ref_in: hl2::clock::RefIn, ref_out: hl2::clock::RefOut) {
         let _ = self.clock.send((ref_in, ref_out));
@@ -488,6 +502,7 @@ struct Dsp {
     rxs: receivers::Receivers,
     windows: windows::Windows,
     skim: skim::Skimmer,
+    scan: sigscan::Scanner,
     last_snapshot_tick: u64,
     snapshots: u32,
     peak: u16,
@@ -525,7 +540,7 @@ fn on_this_clock(at: std::time::SystemTime) -> Instant {
     }
 }
 
-fn utc_ms() -> i64 {
+pub(crate) fn utc_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
@@ -534,7 +549,7 @@ impl Sink for Dsp {
         self.last_iq = Instant::now();
         // (dated at the antenna: the DDC's filters' delay taken off the marker's tick)
         let epoch = Epoch { tick: epoch.tick.saturating_sub(epoch.cfg.delay_ticks()), ..*epoch };
-        self.windows.iq(&epoch, first, data, &mut self.views, &mut self.rxs, &mut self.skim);
+        self.windows.iq(&epoch, first, data, &mut self.views, &mut self.rxs, &mut self.skim, &mut self.scan);
     }
     fn snapshot(&mut self, s: Snapshot) {
         self.snap.power(&s.samples[..], &mut self.snap_power);
@@ -604,6 +619,7 @@ fn rx_loop(
         rxs: receivers::Receivers::default(),
         windows: windows::Windows::new(writes.clone(), opts.ppm),
         skim: skim::Skimmer::default(),
+        scan: sigscan::Scanner::new(windows::view_parseval()),
         last_snapshot_tick: 0,
         snapshots: 0,
         peak: 0,
@@ -659,6 +675,8 @@ fn rx_loop(
                     d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
                     *rx_freqs.lock() = d.freqs();
                 }
+                Cmd::ScanAdd(sink) => d.scan.add(sink),
+                Cmd::ScanRemove(sink) => d.scan.remove(&sink),
                 Cmd::StopSkim(sink) => {
                     d.skim.stop(&sink);
                     d.windows.place(&mut d.views, &mut d.rxs, &mut d.skim, utc_ms());
@@ -759,6 +777,7 @@ fn rx_loop(
             d.rxs.lna_db = agc.gain as f32;
             d.rxs.mute = mute.load(Ordering::Acquire);
             d.windows.skim_tick(&mut d.skim, utc_ms());
+            d.scan.tick(utc_ms());
         }
         d.views.emit_due(now, d.last_snapshot_tick, &d.windows);
         if now >= next_status {
@@ -883,6 +902,7 @@ mod bench {
             rxs: receivers::Receivers::default(),
             windows: windows::Windows::new(wtx, 0.0),
             skim: skim::Skimmer::default(),
+            scan: sigscan::Scanner::new(windows::view_parseval()),
             last_snapshot_tick: 0,
             snapshots: 0,
             peak: 0,
@@ -1018,6 +1038,7 @@ mod timing {
             rxs: receivers::Receivers::default(),
             windows: windows::Windows::new(wtx, 0.0),
             skim: skim::Skimmer::default(),
+            scan: sigscan::Scanner::new(windows::view_parseval()),
             last_snapshot_tick: 0,
             snapshots: 0,
             peak: 0,

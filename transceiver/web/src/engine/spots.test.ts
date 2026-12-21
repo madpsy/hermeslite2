@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SIG_DEFAULTS } from './sigmarks';
+import { SIG_DEFAULTS } from './sigscan';
 import { Mode } from '../wire/gen/control_pb';
 import { age, argbCss, bandsIn, fromFreedv, FREEDV_TX_ARGB, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES } from './spots';
 
@@ -137,7 +137,7 @@ describe('a spot’s tooltip', () => {
 });
 
 describe('the DX cluster by default', () => {
-  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, sig: SIG_DEFAULTS };
+  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, voice: true, sig: SIG_DEFAULTS };
   const kept = new Map<string, string>();
   beforeEach(() => {
     kept.clear();

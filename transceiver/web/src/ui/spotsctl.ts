@@ -17,7 +17,7 @@ import * as catctl from './catctl';
 import * as cty from '../engine/cty';
 import * as LF from '../engine/logfields';
 import * as W from '../engine/worked';
-import * as SG from '../engine/sigmarks';
+import * as SG from '../engine/sigscan';
 
 type SpotCfg = S.SpotCfg;
 
@@ -33,7 +33,7 @@ export function setCfg(p: Partial<SpotCfg>): void {
 }
 
 export function sourceOn(c: SpotCfg, s: S.Source): boolean {
-  return s === 'cluster' ? c.cluster : s === 'signal' || s === 'qrm' ? c.sig[s === 'signal' ? 'signals' : 'qrm'] : c[s];
+  return s === 'cluster' ? c.cluster : s === 'qrm' ? c.sig.qrm : c[s];
 }
 
 /** "host:port" as a host and port (port 23 when none). */
@@ -186,8 +186,8 @@ export function smartOn(): void {
   smart.on = Date.now();
 }
 
-/** A spot's opacity under smart filtering: dimmed when it's a voice spot with no voice signal marked near it on
- * any pane. */
+/** A spot's opacity under smart filtering: dimmed when it's a voice spot with no voice found near it by the radio's
+ * signal scan. */
 export function smartAlpha(s: S.Spot): number {
   const st = useStore.getState();
   const c = st.spotCfg.sig;
@@ -197,7 +197,7 @@ export function smartAlpha(s: S.Spot): number {
     pruned = now;
     smart.prune(now);
   }
-  const voice = Object.values(st.sigMarks).flatMap((ms) => ms.filter((m) => !m.qrm).map((m) => m.hz));
+  const voice = (st.scan?.signals ?? []).filter(SG.isVoice).map((m) => m.hz);
   return smart.alpha(s, voice, c, now);
 }
 

@@ -49,10 +49,6 @@ struct View {
     sink: Arc<ViewSink>,
     enc: Encoder,
     revision: u64,
-    /// Signal markers: the history and settings while on, the noise floor (smoothed) and what the page has.
-    marks: Option<(crate::sigmarks::History, crate::sigmarks::Config)>,
-    floor: f32,
-    marks_sent: Vec<crate::sigmarks::Marker>,
     /// The UberSDR or KiwiSDR (Offload) receiver whose source it draws (0: the radio's).
     remote: u32,
 }
@@ -110,31 +106,6 @@ fn route_view(id: u32, views: &mut BTreeMap<u32, View>, bound: Option<&Bound>, r
     }
 }
 
-/// The view's markers after a line (or None: unchanged): detected while on, an empty list once when turned off.
-fn view_marks(v: &mut View, line: &wire::spectrum::Line, now_ms: i64) -> Option<Vec<crate::sigmarks::Marker>> {
-    let want = v.params.marks.as_ref().map(crate::sigmarks::Config::from_pb).filter(|c| c.on());
-    let Some(cfg) = want else {
-        v.marks = None;
-        return (!std::mem::take(&mut v.marks_sent).is_empty()).then(Vec::new);
-    };
-    let (h, c) = v.marks.get_or_insert_with(|| (crate::sigmarks::History::new(), cfg.clone()));
-    *c = cfg;
-    // (the transmitter's own signal in the line: not a signal on the band)
-    if line.flags & wire::spectrum::FLAG_TX_OVERLAP == 0 && !line.db.is_empty() {
-        let mut s = line.db.clone();
-        s.sort_by(|a, b| a.total_cmp(b));
-        let p10 = s[s.len() / 10];
-        v.floor = if v.floor.is_finite() { v.floor + 0.1 * (p10 - v.floor) } else { p10 };
-        h.line(now_ms, &line.db, line.first_px_hz, line.hz_per_px, v.floor, c);
-    }
-    let m = h.markers(now_ms, c);
-    if crate::sigmarks::same(&m, &v.marks_sent) {
-        return None;
-    }
-    v.marks_sent = m.clone();
-    Some(m)
-}
-
 fn spec(p: &pb::ViewParams) -> ViewSpec {
     ViewSpec {
         // (NaN or out of range from a client: the band's middle, and within it)
@@ -162,7 +133,6 @@ fn merge(into: &mut pb::ViewParams, p: pb::ViewParams) {
         band,
         pinned,
         label,
-        marks,
         ubersdr_receiver_id,
         kiwi_receiver_id,
         radio_receiver_id,
@@ -1416,6 +1386,8 @@ struct Bound {
     receive_only: bool,
     /// The radio's skimmer, while this page runs it.
     skim: Option<Skim>,
+    /// The radio's signal scan, while this page has it on, and the last report sent (its sequence number).
+    scan: Option<(Arc<engine::ScanSink>, u64)>,
 }
 
 /// The skimmer's frames and state on their way to the page, and each channel's frame count.
@@ -1765,6 +1737,9 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
         if let Some(s) = b.skim {
             b.engine.stop_skim(s.sink);
         }
+        if let Some((s, _)) = b.scan {
+            b.engine.scan_remove(s);
+        }
     }
     for (id, v) in views.iter() {
         if let Some(r) = rxs.get(&v.remote) {
@@ -2013,7 +1988,7 @@ async fn run(
                         ws.send(msg(0, radio_list(app, &name))).await?;
                         if let Some((radio, engine)) = app.station.attach(&name, client) {
                             bind_epoch += 1;
-                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine, skim: None };
+                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine, skim: None, scan: None };
                             ws.send(msg(0, S::RadioBound(pb::RadioBound { radio_id: radio, bind_epoch }))).await?;
                             send_radio_state(ws, &b).await?;
                             *bound = Some(b);
@@ -2335,7 +2310,7 @@ async fn run(
                         match r {
                             Ok(Ok(engine)) => {
                                 bind_epoch += 1;
-                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine, skim: None };
+                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine, skim: None, scan: None };
                                 ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id, bind_epoch }))).await?;
                                 send_radio_state(ws, &b).await?;
                                 for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
@@ -2774,7 +2749,7 @@ async fn run(
                             if !views.contains_key(&id) { break id; }
                         };
                         let sink = ViewSink::new(notify.clone());
-                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1, marks: None, floor: f32::NAN, marks_sent: Vec::new(), remote: 0 };
+                        let v = View { params, client_ref: c.client_ref, sink, enc: Encoder::new(), revision: 1, remote: 0 };
                         ws.send(msg(req, view_state(id, &v))).await?;
                         views.insert(id, v);
                         route_view(id, views, bound.as_ref(), &rxs);
@@ -2791,7 +2766,6 @@ async fn run(
                         if view_source(&v.params) != old_src {
                             // (another source: its first line whole)
                             v.enc.force_full();
-                            v.marks_sent.clear();
                         }
                         v.revision += 1;
                         route_view(u.view_id, views, bound.as_ref(), &rxs);
@@ -2812,6 +2786,26 @@ async fn run(
                     ref other if bound.is_none() => {
                         tracing::debug!("before a radio was taken: {:?}", other.as_ref().map(|m| format!("{m:?}").chars().take(60).collect::<String>()));
                         ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
+                    }
+                    Some(C::ScanSet(s)) => {
+                        let b = bound.as_mut().unwrap();
+                        let bands = crate::sigscan::bands(&s.bands);
+                        match (s.on, b.scan.take()) {
+                            (true, Some((sink, _))) => {
+                                // (other bands: the report as they have it, at once)
+                                *sink.bands.lock() = bands;
+                                b.scan = Some((sink, u64::MAX));
+                            }
+                            (true, None) => {
+                                let sink = engine::ScanSink::new(notify.clone());
+                                *sink.bands.lock() = bands;
+                                b.engine.scan_add(sink.clone());
+                                b.scan = Some((sink, 0));
+                            }
+                            (false, Some((sink, _))) => b.engine.scan_remove(sink),
+                            (false, None) => {}
+                        }
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                     }
                     Some(C::SkimSet(s)) => {
                         let b = bound.as_mut().unwrap();
@@ -3237,9 +3231,6 @@ async fn run(
                     let line = v.sink.line.lock().take();
                     let Some(line) = line else { continue };
                     if v.params.paused == Some(true) { continue; }
-                    if let Some(m) = view_marks(v, &line, crate::spots::now_ms()) {
-                        ws.send(msg(0, S::SignalMarkers(crate::sigmarks::to_pb(id, &m)))).await?;
-                    }
                     let thr = v.params.threshold_cdb.unwrap_or(200).clamp(50, 1000);
                     let kf = v.params.keyframe_ms.unwrap_or(5000).clamp(1000, 60_000);
                     let p = v.enc.encode(id as u16, &line, thr, kf);
@@ -3247,6 +3238,18 @@ async fn run(
                     match ws.send(Message::Binary(bytes.into())).await {
                         Ok(()) => v.enc.commit(p, 1000 / v.params.line_rate.unwrap_or(10).clamp(1, 30)),
                         Err(_) => { v.enc.dropped(); break; }
+                    }
+                }
+                // The signal scan's report, when there's a new one.
+                if let Some((sink, sent)) = bound.as_mut().and_then(|b| b.scan.as_mut()) {
+                    let seq = sink.seq.load(Ordering::Acquire);
+                    if seq != *sent {
+                        *sent = seq;
+                        let r = sink.report.lock().clone();
+                        if let Some(r) = r {
+                            let bands = sink.bands.lock().clone();
+                            ws.send(msg(0, S::SignalScan(crate::sigscan::to_pb(&r, &bands)))).await?;
+                        }
                     }
                 }
                 // The skimmer's last, and not at all while the link is behind with those.
@@ -3474,53 +3477,6 @@ mod tests {
         assert_eq!(heard(&rxs), [1, 4]);
         mark_heard(&mut rxs, Some(&[]), |_| false);
         assert!(heard(&rxs).is_empty());
-    }
-
-    /// A view's signal markers: none while off; a steady carrier in its lines becomes a QRM marker sent once (not
-    /// again while unchanged); lines with the transmitter in them aren't looked at; turned off, an empty list once.
-    #[test]
-    fn a_view_s_signal_markers() {
-        let mut v = View {
-            params: pb::ViewParams::default(),
-            client_ref: 1,
-            sink: ViewSink::new(Arc::new(Notify::new())),
-            enc: Encoder::new(),
-            revision: 1,
-            marks: None,
-            floor: f32::NAN,
-            marks_sent: Vec::new(),
-            remote: 0,
-        };
-        let mut db = vec![-120.0f32; 2000];
-        db[600] = -80.0;
-        let line = wire::spectrum::Line {
-            source: 0,
-            first_px_hz: 14_150_000.0,
-            hz_per_px: 50.0,
-            frames: 1,
-            tick: 0,
-            window: None,
-            windows_stitched: 0,
-            lna_db: 0,
-            rx_filter: 0,
-            flags: 0,
-            db,
-        };
-        assert_eq!(view_marks(&mut v, &line, 1000), None);
-        v.params.marks = Some(pb::SignalMarks { signals: true, qrm: true, ..Default::default() });
-        let mut sent = Vec::new();
-        for i in 0..80 {
-            if let Some(m) = view_marks(&mut v, &line, 1000 + i * 100) {
-                sent.push(m);
-            }
-        }
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert!(sent[0][0].qrm && (sent[0][0].hz - 14_180_000.0).abs() <= 100.0);
-        let tx = wire::spectrum::Line { flags: wire::spectrum::FLAG_TX_OVERLAP, ..line.clone() };
-        assert_eq!(view_marks(&mut v, &tx, 9100), None);
-        v.params.marks = None;
-        assert_eq!(view_marks(&mut v, &line, 9200).map(|m| m.len()), Some(0));
-        assert_eq!(view_marks(&mut v, &line, 9300), None);
     }
 
     /// The adaptive filter: off on create with its defaults echoed; its choices snapped to the nearest; on, the

@@ -22,7 +22,7 @@ import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
 import type { OthrView } from './engine/othr';
-import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalMarker, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound, UsbCheck, UsbDevice } from './wire/gen/control_pb';
+import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalScan, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound, UsbCheck, UsbDevice } from './wire/gen/control_pb';
 
 export interface Store {
   connected: boolean;
@@ -107,8 +107,8 @@ export interface Store {
   adaptive: Record<number, { active: boolean; lowHz: number; highHz: number }>;
   /** Each receiver's OTH radar canceller as the server runs it (engine/othr.ts). */
   othr: Record<number, OthrView>;
-  /** Each view's signal markers, as the server found them (engine/sigmarks.ts). */
-  sigMarks: Record<number, SignalMarker[]>;
+  /** The radio's signal scan, its last report (engine/sigscan.ts), while asked for. */
+  scan: SignalScan | null;
   /** The meters drawn as bars or as analog needles (a click on a meter switches; kept in this browser). */
   meterStyle: 'bar' | 'analog';
   /** The meter panel's options. */
@@ -297,7 +297,7 @@ export const useStore = create<Store>((set) => ({
   cwText: {},
   adaptive: {},
   othr: {},
-  sigMarks: {},
+  scan: null,
   meterStyle: P.get('meterStyle'),
   smeter: P.get('smeter'),
   barMeter: P.get('barMeter'),

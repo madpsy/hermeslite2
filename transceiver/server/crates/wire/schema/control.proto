@@ -133,6 +133,8 @@ message ClientMessage {
     UsbList usb_list = 167;
     UsbSave usb_save = 168;
     UsbForget usb_forget = 169;
+    // The radio's signal scan for this page: on (its reports follow, SignalScan) or off.
+    ScanSet scan_set = 170;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -187,8 +189,7 @@ message ServerMessage {
     CtlPtt ctl_ptt = 137;
     // A receiver's adaptive filter: the passband it applies, when that changes (and once when it is turned off).
     AdaptiveState adaptive_state = 138;
-    // A view's signal markers (its own page's), when they change.
-    SignalMarkers signal_markers = 139;
+    // (139: a view's signal markers, now the radio's signal scan: SignalScan)
     // The antenna rotator (the station's, through Hamlib's rotctld): to every page, as it changes.
     RotatorState rotator_state = 140;
     // MQTT station automation: the broker's connection, the topics shown, the messages (signed-in pages).
@@ -219,8 +220,12 @@ message ServerMessage {
     UsbDevices usb_devices = 160;
     // A receiver's OTH radar canceller: whether it runs and the radars it takes out, when they change.
     OthrState othr_state = 161;
+    // The radio's signal scan (voice, AM, carriers and wideband noise in what its DDCs cover), to a page that asked
+    // (ScanSet): about once a second while anything changes.
+    SignalScan signal_scan = 162;
     PsState ps_state = 200;
   }
+  reserved 139;
 }
 
 // The server computer's own figures, once a second (signed in, or on that computer). Each is as last measured: the
@@ -420,7 +425,7 @@ message ViewParams {
   optional string band = 10;
   optional bool pinned = 11;
   optional string label = 12;
-  optional SignalMarks marks = 13;    // signal markers on this view (absent: unchanged on update, off on create)
+  reserved 13;                        // (signal markers on the view: the radio's signal scan now, ScanSet)
   // Draw this UberSDR receiver's instance's spectrum instead of the radio's (no radio needed); 0: the radio's.
   optional uint32 ubersdr_receiver_id = 14;
   // Draw this KiwiSDR (Offload) receiver's box instead of the radio (no radio needed); 0: the radio's.
@@ -432,15 +437,6 @@ message ViewParams {
   optional uint32 usb_receiver_id = 17;
 }
 
-// Signal markers: voice-width signals and lingering carriers (QRM) found in the view's lines and kept for a while.
-message SignalMarks {
-  bool signals = 1;                   // voice-width signals
-  bool qrm = 2;                       // carriers and wideband signals that hold for the gate
-  uint32 lifetime_s = 3;              // how long a marker stays unseen: 15..300 (0: 60)
-  uint32 qrm_gate_s = 4;              // how long a carrier must hold to be QRM: 3..30 (0: 6)
-  repeated FreqRange voice = 5;       // the band plan's phone segments (voice-width signals only there; none: anywhere)
-  uint32 sideband = 6;                // the receiver's: 0 judged from each signal, 1 USB, 2 LSB
-}
 
 // A view's markers, when they change.
 // MQTT: connected to the broker or why not, the subscribed topics shown (their latest values), and the latest
@@ -571,19 +567,43 @@ message NotifyAct {
 }
 
 
-message SignalMarkers {
-  uint32 view_id = 1;
-  repeated SignalMarker marks = 2;
+// The radio's signal scan on (`on`) or off for this page. Its reports (SignalScan) follow while on. Voice (single
+// sideband and AM) is looked for only within `bands` (the page's band plan's amateur bands; sent again when they
+// change); none: everywhere.
+message ScanSet {
+  bool on = 1;
+  repeated FreqRange bands = 2;
 }
 
-message SignalMarker {
-  double hz = 1;                      // voice: the kHz on its carrier's side; a carrier: its peak (to 100 Hz)
-  float peak_dbm = 2;
-  bool usb = 3;
-  float width_hz = 4;
-  bool qrm = 5;
-  bool voice_on_qrm = 6;              // voice heard on a QRM marker's channel
-  string label = 7;                   // S7, S9+10, QRM7
+// What the radio's signal scan has found in what its DDCs cover: the page shows what its settings ask for (its band
+// plan's phone segments for voice, the least SNR, the QRM gate, the lifetime from last_ms).
+message SignalScan {
+  repeated ScanSignal signals = 1;
+  repeated FreqRange covered = 2;     // the ranges searched now (Hz on the air)
+  int64 now_ms = 3;                   // when (Unix ms)
+}
+
+message ScanSignal {
+  enum Kind {
+    VOICE = 0;                        // single sideband voice: hz its dial
+    AM = 1;                           // hz its carrier
+    CARRIER = 2;                      // hz the carrier (QRM)
+    WIDEBAND = 3;                     // hz its middle (QRM)
+    STEADY = 4;                       // voice-width, holding without voice's movement: hz its middle (QRM)
+  }
+  uint32 id = 1;                      // the same signal's from report to report
+  Kind kind = 2;
+  double hz = 3;                      // voice: the dial, rounded as operators set theirs; AM, carrier: to 10 Hz
+  double raw_hz = 4;                  // before rounding
+  bool usb = 5;
+  float width_hz = 6;
+  float level_dbm = 7;                // voice, AM: the speaking level; others: their power
+  float snr_db = 8;
+  int64 first_ms = 9;
+  int64 last_ms = 10;                 // last found (Unix ms)
+  uint32 held_ms = 11;                // steady: held without a break this long now (0: not now)
+  uint32 best_held_ms = 12;           // ...the longest it has
+  string label = 13;                  // its S-meter reading: S7, S9+10
 }
 
 message ViewCreate { uint64 client_ref = 1; ViewParams params = 2; }

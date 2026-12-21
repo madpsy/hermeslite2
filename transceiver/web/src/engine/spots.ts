@@ -4,10 +4,11 @@
 
 import { Mode } from '../wire/gen/control_pb';
 import { SPOT_WORKED, type SpotWorked } from './worked';
-import { cleanSig, SIG_DEFAULTS, type SigCfg } from './sigmarks';
+import { cleanSig, SIG_DEFAULTS, type SigCfg } from './sigscan';
 
-/** (signal and qrm: the server's signal markers, drawn as labels like spots; never in the list) */
-export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci' | 'eibi' | 'freedv' | 'signal' | 'qrm';
+/** (voice and qrm: the radio's signal scan, drawn as labels like spots; never in the list: the Voice scan panel lists
+ * them) */
+export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci' | 'eibi' | 'freedv' | 'voice' | 'qrm';
 export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci', 'eibi', 'freedv'];
 export const SOURCE_NAME: Record<Source, string> = {
   cluster: 'DX cluster',
@@ -17,7 +18,7 @@ export const SOURCE_NAME: Record<Source, string> = {
   tci: 'Programs (TCI)',
   eibi: 'EiBi broadcasts',
   freedv: 'FreeDV Reporter',
-  signal: 'Signal markers',
+  voice: 'Voice',
   qrm: 'QRM markers',
 };
 /** The telnet sources (the server follows them, and takes their commands). */
@@ -69,7 +70,9 @@ export interface SpotCfg {
   /** FreeDV Reporter's stations on the air (the session's connection to it kept open meanwhile; off, those
    * transmitting are still marked while a receiver is in RADE: `fromFreedv`). */
   freedv: boolean;
-  /** Signal markers and smart spot filtering (engine/sigmarks.ts). */
+  /** Voice found by the radio's signal scan, marked in the panes (engine/sigscan.ts). */
+  voice: boolean;
+  /** The scan's other settings: QRM markers, what voice is shown, smart spot filtering. */
   sig: SigCfg;
 }
 
@@ -80,7 +83,7 @@ export const RBN = 'telnet.reversebeacon.net:7000';
 export const RBN_RATE = 10;
 /** The worked colours unless others are chosen: bright red, orange, gold, dim grey. */
 export const WORKED_COLOURS: Record<SpotWorked, string> = { dxcc: '#ff3030', band: '#ff8c00', mode: '#ffd700', worked: '#606060' };
-const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, sig: SIG_DEFAULTS };
+const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, voice: true, sig: SIG_DEFAULTS };
 
 const colour = (v: unknown, def: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : def);
 const startup = (v: unknown) => (typeof v === 'string' ? v.slice(0, 2000) : '');
@@ -109,6 +112,7 @@ export function loadCfg(): SpotCfg {
       workedColours: Object.fromEntries(SPOT_WORKED.map((k) => [k, colour(wc[k], WORKED_COLOURS[k])])) as Record<SpotWorked, string>,
       eibi: !!c.eibi,
       freedv: !!c.freedv,
+      voice: c.voice !== false,
       sig: cleanSig(c.sig),
     };
   } catch {
@@ -134,7 +138,7 @@ export function saveCfg(c: SpotCfg): void {
 }
 
 /** How long a spot stays without news of it (POTA says for itself). */
-export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, signal: 60_000, qrm: 60_000 };
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, voice: 60_000, qrm: 60_000 };
 const MAX_SPOTS = 3000;
 
 /** (a broadcaster is on several frequencies at once: each is a spot of its own) */

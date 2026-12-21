@@ -91,6 +91,8 @@ export const PANELS: PanelDef[] = [
   { id: 'tuning', title: 'Tuning', home: 'left' },
   { id: 'rxfilter', title: 'RX filters', home: 'left' },
   { id: 'skimmer', title: 'Skimmer', home: 'left' },
+  // (what the radio's signal scan hears: voice in what its DDCs cover)
+  { id: 'voicescan', title: 'Voice scan', home: 'left' },
   { id: 'prop', title: 'Propagation', home: 'left' },
   { id: 'dxped', title: 'DXpeditions', home: 'left' },
   { id: 'rxtone', title: 'Receive EQ and AGC', home: 'left', startHidden: true },

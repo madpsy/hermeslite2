@@ -12,7 +12,7 @@ import * as spotsctl from './spotsctl';
 import * as tune from './tunectl';
 import * as LB from '../engine/logbook';
 import * as W from '../engine/worked';
-import * as SG from '../engine/sigmarks';
+import * as SG from '../engine/sigscan';
 import * as cty from '../engine/cty';
 import * as rot from './rotctl';
 import { WantStar } from './Watching';
@@ -275,11 +275,12 @@ function EibiRow({ full }: { full: boolean }) {
   );
 }
 
-/** Signal markers (voice signals and QRM found on each pane) and smart spot filtering, and their settings. */
+/** The radio's signal scan: Voice spots and QRM markers in the panes, what voice is shown, smart spot filtering. */
 function SignalRows() {
   const c = useStore((s) => s.spotCfg.sig);
+  const voice = useStore((s) => s.spotCfg.voice);
   const put = (p: Partial<SG.SigCfg>) => spotsctl.setCfg({ sig: { ...c, ...p } });
-  const range = (k: 'lifetimeS' | 'qrmGateS' | 'smartOpacity' | 'smartDelayS' | 'smartMatchHz', label: string, lo: number, hi: number, step: number, unit: string, title: string, off = false) => (
+  const range = (k: 'lifetimeS' | 'qrmGateS' | 'minSnrDb' | 'smartOpacity' | 'smartDelayS' | 'smartMatchHz', label: string, lo: number, hi: number, step: number, unit: string, title: string, off = false) => (
     <label className="spots-swatch" title={title}>
       {label}
       <input type="range" className="spots-range" min={lo} max={hi} step={step} value={c[k]} disabled={off} aria-label={label} onChange={(e) => put({ [k]: Number(e.target.value) })} onDoubleClick={() => put({ [k]: SG.SIG_DEFAULTS[k] })} />
@@ -291,28 +292,30 @@ function SignalRows() {
   );
   return (
     <>
-      <div className="spots-row" aria-label="Signal markers">
-        <Toggle on={c.signals} label="Signals" title="Mark the voice-width signals each pane shows (the S-meter reading of their peak): found by the server in the pane's spectrum, kept while they are heard and a while after" onChange={(v) => put({ signals: v })} />
-        <Toggle on={c.qrm} label="QRM" title="Mark carriers and wideband signals that hold without a break for the QRM gate, and voice that stays on one channel without a break for two minutes" onChange={(v) => put({ qrm: v })} />
-        <label className="spots-swatch" title="Signal markers' colour">
-          <input type="color" value={c.colours.signals} aria-label="Signal markers' colour" onChange={(e) => put({ colours: { ...c.colours, signals: e.target.value } })} />
-          Signals
+      <div className="spots-row" aria-label="Voice and QRM">
+        <Toggle on={voice} label="Voice" title="Mark the voice the radio's signal scan hears (single sideband and AM, with its S-meter reading) in the panes: within the band plan's amateur bands, in what the radio's DDCs cover (its panes and receivers). A station spotted there carries a mark on its label instead" onChange={(v) => spotsctl.setCfg({ voice: v })} />
+        <Toggle on={c.qrm} label="QRM" title="Mark carriers, wideband noise and steady signals that hold without a break for the QRM gate (narrow ones not in the digital and beacon segments, where data signals and beacons hold)" onChange={(v) => put({ qrm: v })} />
+        <label className="spots-swatch" title="Voice spots' colour">
+          <input type="color" value={c.colours.voice} aria-label="Voice spots' colour" onChange={(e) => put({ colours: { ...c.colours, voice: e.target.value } })} />
+          Voice
         </label>
         <label className="spots-swatch" title="QRM markers' colour">
           <input type="color" value={c.colours.qrm} aria-label="QRM markers' colour" onChange={(e) => put({ colours: { ...c.colours, qrm: e.target.value } })} />
           QRM
         </label>
-        <Toggle on={c.snap} label="Snap to step" title="A click on a marker tunes to the nearest tuning step" onChange={(v) => put({ snap: v })} />
+        <Toggle on={c.snap} label="Snap to step" title="A click on a Voice spot or QRM marker tunes to the nearest tuning step" onChange={(v) => put({ snap: v })} />
       </div>
-      <div className="spots-row" aria-label="Signal marker settings">
-        {range('lifetimeS', 'Lifetime', 15, 300, 5, ' s', 'How long a marker stays once the signal has gone (double-click: 60 s)')}
-        {range('qrmGateS', 'QRM gate', 3, 30, 1, ' s', 'How long a carrier or wideband signal must hold to be marked QRM (double-click: 6 s)')}
+      <div className="spots-row" aria-label="Voice and QRM settings">
+        {range('minSnrDb', 'Min SNR', 0, 30, 1, ' dB', 'Voice shown only this far over the noise, at least (double-click: 6 dB)')}
+        <Toggle on={c.phoneOnly} label="Phone only" title="Voice shown only in the band plan's phone segments (else anywhere in its amateur bands: voice is never looked for outside them)" onChange={(v) => put({ phoneOnly: v })} />
+        {range('lifetimeS', 'Lifetime', 15, 300, 5, ' s', 'How long a mark stays once the signal has gone (double-click: 60 s)')}
+        {range('qrmGateS', 'QRM gate', 3, 30, 1, ' s', 'How long a signal must hold without a break to be marked QRM (double-click: 6 s)')}
       </div>
       <div className="spots-row" aria-label="Smart spot filtering">
-        <Toggle on={c.smart} label="Smart filtering" title="Dim voice spots with no signal marked near them, so the stations on the air stand out (CW and digital spots are left as they are). Uses the signal markers (found even with them not shown)" onChange={(v) => put({ smart: v })} />
+        <Toggle on={c.smart} label="Smart filtering" title="Dim voice spots with no voice heard near them, so the stations on the air stand out (CW and digital spots are left as they are). Uses the signal scan (run even with Voice spots off), so only where the radio's DDCs are" onChange={(v) => put({ smart: v })} />
         {range('smartOpacity', 'Dim', 0, 100, 5, '%', 'How far an unconfirmed spot is dimmed: 100 hides it (double-click: 80)', !c.smart)}
-        {range('smartDelayS', 'Delay', 0, 120, 5, ' s', 'How long after turning it on before anything is dimmed, so the markers have time to fill (double-click: 30 s)', !c.smart)}
-        {range('smartMatchHz', 'Within', 100, 5000, 100, ' Hz', 'How near a signal must be to confirm a spot (double-click: 1000 Hz)', !c.smart)}
+        {range('smartDelayS', 'Delay', 0, 120, 5, ' s', 'How long after turning it on before anything is dimmed, so the scan has time to fill (double-click: 30 s)', !c.smart)}
+        {range('smartMatchHz', 'Within', 100, 5000, 100, ' Hz', 'How near voice must be to confirm a spot (double-click: 1000 Hz)', !c.smart)}
       </div>
     </>
   );

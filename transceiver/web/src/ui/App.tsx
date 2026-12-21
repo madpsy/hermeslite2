@@ -20,7 +20,8 @@ import * as XV from '../engine/xvtr';
 import * as xvtrctl from './xvtrctl';
 import * as catctl from './catctl';
 import * as spotsctl from './spotsctl';
-import * as SG from '../engine/sigmarks';
+import * as SG from '../engine/sigscan';
+import { VoiceScanPanel } from './VoiceScan';
 import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import * as recctl from './recctl';
@@ -273,12 +274,15 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     pan.onGrab = (g, hz) => grabbed(g, hz);
     wireNotches(pan);
     // Spots: labelled while labels are on; a click tunes the selected receiver to one.
-    pan.onSpot = (s) => spotsctl.tuneTo(s.source === 'signal' || s.source === 'qrm' ? { ...s, hz: SG.tuneHz(s.hz, useStore.getState().spotCfg.sig, spotsctl.stepNow()) } : s);
-    // (coloured by what the logbook has worked, when that's on; signal markers in their settings' colours)
+    pan.onSpot = (s) => (s.source === 'voice' || s.source === 'qrm' ? spotsctl.tuneSelected(SG.tuneHz(s.hz, useStore.getState().spotCfg.sig, spotsctl.stepNow()), s.mode) : spotsctl.tuneTo(s));
+    // (coloured by what the logbook has worked, when that's on; Voice spots and QRM markers in their settings' colours)
     // (a FreeDV Reporter station transmitting keeps its own colour)
     pan.spotColour = (s) => SG.markColour(s, useStore.getState().spotCfg.sig) ?? (s.source === 'eibi' || (s.source === 'freedv' && s.argb) ? null : spotsctl.workedColour(s));
-    // (smart spot filtering: voice spots with no signal marked near them dimmed)
+    // (smart spot filtering: voice spots with no voice found near them dimmed)
     pan.spotAlpha = (s) => spotsctl.smartAlpha(s);
+    // (a station's spot with voice found on it carries the voice mark, rather than a Voice spot beside it)
+    let voiced = new Set<object>();
+    pan.spotMark = (s) => (voiced.has(s) ? useStore.getState().spotCfg.sig.colours.voice : null);
     pan.offsetAt = xvtrctl.offsetAt;
     pan.spotAt = xvtrctl.spotAt;
     // The overview: the other panes' spans shaded, receivers as flags.
@@ -299,15 +303,15 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     }
     const showSpots = () => {
       const st = useStore.getState();
-      // (this pane's own signal markers with the spots)
-      const vid = ctlRef.current?.panes.get(spec.key)?.viewId;
-      const marks = vid != null ? SG.toSpots(st.sigMarks[vid] ?? [], st.spotCfg.sig, Date.now()) : [];
+      // (the radio's signal scan with the spots: Voice spots and QRM markers)
+      const marks = SG.toSpots(st.scan, st.spotCfg.voice, st.spotCfg.sig, st.bandPlan, st.spots, Date.now());
+      voiced = SG.voiceOnSpots(st.scan, st.spotCfg.voice, st.spotCfg.sig, st.bandPlan, st.spots);
       pan.spots = st.spotCfg.labels && !overview ? (marks.length ? [...st.spots, ...marks] : st.spots) : [];
       pan.invalidate();
     };
     showSpots();
     const unsubSpots = useStore.subscribe((s, prev) => {
-      if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg || s.sigMarks !== prev.sigMarks) showSpots();
+      if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg || s.scan !== prev.scan || s.bandPlan !== prev.bandPlan) showSpots();
     });
     // (the worked colours follow the logbook, and the country table once it's in)
     const offLogSpots = LB.onChange(() => pan.invalidate());
@@ -964,22 +968,26 @@ export function App() {
       panes.saveLayout(layout);
       set({ layout });
     };
-    // Signal markers: each view told the settings, the phone segments and the selected receiver's sideband, again
-    // when any of them changes.
-    const marksNow = () => {
+    // The radio's signal scan: asked for while anything uses it (Voice spots, QRM markers, smart filtering, the Voice
+    // scan panel open), again on each radio taken (the server's is that radio's); its report dropped when off.
+    // Voice is looked for only within the band plan's amateur bands (sent with it, again when they change).
+    let scanSent: { on: boolean; bound: number | null; bands: string } | null = null;
+    const sendScan = () => {
       const st = useStore.getState();
-      return SG.marksParams(st.spotCfg.sig, st.bandPlan, st.selectedRx !== null ? st.receivers[st.selectedRx]?.params?.mode : undefined);
+      const on = st.bound !== null && SG.wanted(st.spotCfg.voice, st.spotCfg.sig, !!useDock.getState().slots.voicescan || !useDock.getState().docked);
+      const bands = SG.scanBands(st.bandPlan);
+      const bk = JSON.stringify(bands);
+      if (scanSent && scanSent.on === on && scanSent.bound === st.bound && (!on || scanSent.bands === bk)) return;
+      const was = scanSent;
+      scanSent = { on, bound: st.bound, bands: bk };
+      if (st.bound !== null && (on || was?.on)) sock.send({ case: 'scanSet', value: { on, bands } } as never);
+      if (!on && st.scan) set({ scan: null });
     };
-    let marksSent = '';
-    const sendMarks = () => {
-      const m = marksNow();
-      const k = JSON.stringify(m);
-      if (k === marksSent) return;
-      marksSent = k;
-      for (const rt of paneRts.values()) if (rt.viewId !== null) sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { marks: m } } } as never);
-    };
+    const offScanDock = useDock.subscribe((s, p) => {
+      if (s.slots.voicescan !== p.slots.voicescan || s.docked !== p.docked) sendScan();
+    });
     const offMarks = useStore.subscribe((s, p) => {
-      if (s.spotCfg.sig !== p.spotCfg.sig || s.bandPlan !== p.bandPlan || s.selectedRx !== p.selectedRx || s.receivers !== p.receivers) sendMarks();
+      if (s.spotCfg !== p.spotCfg || s.bound !== p.bound || s.bandPlan !== p.bandPlan) sendScan();
       if (s.spotCfg.sig.smart && !p.spotCfg.sig.smart) spotsctl.smartOn();
     });
     // What each pane draws (panes.sourceOf): the radio's spectrum, one UberSDR receiver's, a KiwiSDR (Offload) box's,
@@ -1061,7 +1069,6 @@ export function App() {
             lineRate: st.lineRate,
             thresholdCdb: 200,
             paused,
-            marks: marksNow(),
             ...viewSrc(src),
           },
         },
@@ -1506,8 +1513,8 @@ export function App() {
             if (msg.value.source === 'rbn') set({ rbnStatus: { state: msg.value.state, text: msg.value.text } });
             else set({ clusterStatus: { state: msg.value.state, text: msg.value.text } });
             break;
-          case 'signalMarkers': {
-            set({ sigMarks: { ...useStore.getState().sigMarks, [msg.value.viewId]: msg.value.marks } });
+          case 'signalScan': {
+            if (scanSent?.on) set({ scan: msg.value });
             break;
           }
           case 'adaptiveState': {
@@ -1723,6 +1730,7 @@ export function App() {
       raderuns.setPlayer(() => {});
       for (const u of uploads.values()) u.close();
       offMarks();
+      offScanDock();
       offSources();
       window.clearInterval(meter);
       window.clearInterval(pinger);
@@ -1965,6 +1973,11 @@ export function App() {
       {!phone && (
         <InPanel id="dxped">
           <DxpedPanel />
+        </InPanel>
+      )}
+      {!phone && (
+        <InPanel id="voicescan">
+          <VoiceScanPanel />
         </InPanel>
       )}
       <div className="centre">

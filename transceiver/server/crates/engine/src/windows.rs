@@ -8,6 +8,7 @@
 
 use crate::Write;
 use crate::receivers::{LNA_REF_DB, NbSpec, Receivers, Stream};
+use crate::sigscan::Scanner;
 use crate::skim::{SkimBandInfo, Skimmer};
 use crate::views::{Src, Views};
 use crossbeam_channel::Sender;
@@ -179,6 +180,15 @@ impl NbChain {
             }
         }
     }
+}
+
+/// The views' 16k power (a carrier's power in its bin) to Parseval's (summed over the bins, the mean power): over
+/// the window's noise bandwidth in bins.
+pub(crate) fn view_parseval() -> f32 {
+    let w = dsp::window::blackman_harris(N);
+    let sum: f64 = w.iter().map(|&x| x as f64).sum();
+    let sum2: f64 = w.iter().map(|&x| (x as f64).powi(2)).sum();
+    (sum * sum / (N as f64 * sum2)) as f32
 }
 
 pub struct Windows {
@@ -593,6 +603,7 @@ impl Windows {
         views: &mut Views,
         rxs: &mut Receivers,
         skim: &mut Skimmer,
+        scan: &mut Scanner,
     ) {
         let i = epoch.ddc as usize;
         // (nor what was on its way at another rate)
@@ -605,6 +616,11 @@ impl Windows {
         let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
         let narrow = views.narrow_on(i as u8);
         let skims = skim.on(i as u8);
+        // The signal scan reads whichever spectrum the window makes anyway: antenna mW from DDC power (the LNA's gain
+        // off, the S-meter's reference on), as the views and the S-meter have it.
+        let scanning = scan.on();
+        let (scan_gain, now) =
+            if scanning { (10f32.powf((rxs.level_db - rxs.lna_db) / 10.0), crate::utc_ms()) } else { (0.0, 0) };
         if has_rx || narrow || skims {
             // (where the DDC really turns: its word's frequency, so channels from two radios' windows agree)
             let center = hl2::proto::tuned_hz(self.w[i].center, self.ppm);
@@ -633,7 +649,11 @@ impl Windows {
             let tick = |f: &Forward| tick0 + 2 * r * (start + f.block * l as u64).saturating_sub(((n - l) / 2) as u64);
             let pending: Vec<(NbSpec, u64)> = w.nb.iter().map(|c| (c.spec, c.ready)).collect();
             let lna = 10f32.powf((LNA_REF_DB - rxs.lna_db) / 20.0);
+            let mute = rxs.mute;
             fwd.push(data, |f| {
+                if scanning {
+                    scan.forward(i as u8, center, f, scan_gain, mute, now);
+                }
                 if has_rx {
                     rxs.block(i as u8, Stream::Raw(&pending), center, f, tick(f));
                 }
@@ -692,6 +712,11 @@ impl Windows {
                 self.power[j] = self.buf[(j + h) % N].norm_sqr() * self.norm;
             }
             views.add_ddc(i as u8, &self.power, tick);
+            if scanning {
+                let center = hl2::proto::tuned_hz(self.w[i].center, self.ppm);
+                let fs = DDC_RATE / self.w[i].r2 as f64;
+                scan.view(i as u8, center, fs, &self.power, HOP, scan_gain, rxs.mute, now);
+            }
             let w = &mut self.w[i];
             w.ring.drain(..HOP);
             w.first += HOP as u64;
@@ -885,7 +910,7 @@ mod tests {
                 })
                 .collect();
             for (k, c) in data.chunks(630).enumerate() {
-                w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs, &mut Default::default());
+                w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs, &mut Default::default(), &mut Default::default());
             }
             assert!(views.narrow_on(i) && !views.plain_on(i));
             assert!(w.w[i as usize].ring.is_empty(), "no 16k FFTs for a view that doesn't take them");

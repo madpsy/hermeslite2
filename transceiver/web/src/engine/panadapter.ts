@@ -275,6 +275,8 @@ export class Panadapter {
   spotColour: (s: Spot) => string | null = () => null;
   /** A spot's opacity over its age's fade (smart spot filtering dims some). */
   spotAlpha: (s: Spot) => number = () => 1;
+  /** A mark on a spot's label (a colour: a bar down its left edge), or null: voice heard on that station. */
+  spotMark: (s: Spot) => string | null = () => null;
   onSpot: (s: Spot) => void = () => {};
   private placed: Placed[] = [];
   /** The receivers' tags as last drawn on the spectrum: a click on one is that receiver. */
@@ -954,6 +956,11 @@ export class Panadapter {
       ctx.fillRect(p.x, y, p.w, SPOT_ROW - 3);
       ctx.strokeStyle = col;
       ctx.strokeRect(p.x + 0.5, y + 0.5, p.w - 1, SPOT_ROW - 4);
+      const mark = this.spotMark(this.spotOrig.get(s) ?? s);
+      if (mark) {
+        ctx.fillStyle = mark;
+        ctx.fillRect(p.x + 1, y + 1, 2, SPOT_ROW - 5);
+      }
       ctx.fillStyle = col;
       ctx.fillText(s.call, p.x + 4, y + (SPOT_ROW - 3) / 2 + 0.5);
     }

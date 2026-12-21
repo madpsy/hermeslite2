@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ScanSignal_Kind } from '../wire/gen/control_pb';
 
 // (Leaflet wants a browser to load in; the page's storage is a stand-in)
 vi.mock('leaflet', () => ({ default: { Layer: class {} } }));
@@ -79,17 +80,18 @@ describe('spots: worked colours, RBN’s rate, commands', () => {
 });
 
 describe('smart spot filtering in the page', () => {
-  it('dims a voice spot by every pane’s voice markers, not their QRM ones', () => {
+  it('dims a voice spot by the voice the signal scan hears, not its QRM', () => {
     const st = useStore.getState();
     const spot: S.Spot = { source: 'cluster', call: 'EA1XX', hz: 14_250_000, mode: 'USB', comment: '', spotter: '', timeMs: 0, expiresMs: 1, argb: 0 };
-    useStore.setState({ spotCfg: { ...st.spotCfg, sig: { ...st.spotCfg.sig, smart: false } }, sigMarks: {} });
+    useStore.setState({ spotCfg: { ...st.spotCfg, sig: { ...st.spotCfg.sig, smart: false } }, scan: null });
     expect(spotsctl.smartAlpha(spot)).toBe(1);
-    const mark = (hz: number, qrm: boolean) => ({ hz, peakDbm: -90, usb: true, widthHz: 2700, qrm, voiceOnQrm: false, label: 'S7' }) as never;
-    useStore.setState({ spotCfg: { ...st.spotCfg, sig: { ...st.spotCfg.sig, smart: true, smartDelayS: 0 } }, sigMarks: { 1: [mark(14_200_000, false)], 2: [mark(14_250_000, true)] } });
+    const sig = (hz: number, kind: ScanSignal_Kind) => ({ hz, kind, usb: true, widthHz: 2700, snrDb: 20, lastMs: 0n, label: 'S7' }) as never;
+    const scan = (...signals: never[]) => ({ signals, covered: [], nowMs: 0n }) as never;
+    useStore.setState({ spotCfg: { ...st.spotCfg, sig: { ...st.spotCfg.sig, smart: true, smartDelayS: 0 } }, scan: scan(sig(14_200_000, ScanSignal_Kind.VOICE), sig(14_250_000, ScanSignal_Kind.STEADY)) });
     spotsctl.smartOn();
     expect(spotsctl.smartAlpha(spot)).toBeCloseTo(0.2);
-    useStore.setState({ sigMarks: { 1: [mark(14_200_000, false)], 2: [mark(14_250_400, false)] } });
+    useStore.setState({ scan: scan(sig(14_200_000, ScanSignal_Kind.VOICE), sig(14_250_400, ScanSignal_Kind.AM)) });
     expect(spotsctl.smartAlpha(spot)).toBe(1);
-    useStore.setState({ spotCfg: st.spotCfg, sigMarks: {} });
+    useStore.setState({ spotCfg: st.spotCfg, scan: null });
   });
 });

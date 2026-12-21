@@ -270,7 +270,8 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
         workedColours: { dxcc: '#010203', band: '#040506', mode: '#070809', worked: '#0a0b0c' },
         eibi: !d.eibi,
         freedv: !d.freedv,
-        sig: { signals: true, qrm: true, lifetimeS: 120, qrmGateS: 10, colours: { signals: '#112233', qrm: '#445566' }, snap: true, smart: true, smartOpacity: 50, smartDelayS: 5, smartMatchHz: 2000 },
+        voice: !d.voice,
+        sig: { qrm: true, lifetimeS: 120, qrmGateS: 10, minSnrDb: 12, phoneOnly: false, colours: { voice: '#112233', qrm: '#445566' }, snap: true, smart: true, smartOpacity: 50, smartDelayS: 5, smartMatchHz: 2000 },
       };
       allDiffer(s, d, 'spot settings');
       S.saveCfg(s);
@@ -343,6 +344,7 @@ describe('every setting is remembered', () => {
     'AmpPanel.tsx:clearing': 'runtime: Clear pressed, waiting to see whether the fault stays',
     'Uploads.tsx:askDelete': 'runtime: the Delete account question open, for now',
     'Uploads.tsx:ask': 'runtime: the clear-the-changed-mark question open, for now',
+    'VoiceScan.tsx:': 'runtime: a tick every 5 s, so the ages move on between reports',
     'Dxpeditions.tsx:ctyIn': 'runtime: whether the country table is in yet',
     'Dxpeditions.tsx:now': 'runtime: the time the relative dates are counted from',
     'Dxpeditions.tsx:all': "kept: the 'Show all' switch (prefs dxpedAll)",
@@ -998,7 +1000,7 @@ describe('every setting is remembered', () => {
       cwText: 'runtime: decoded text',
       adaptive: 'runtime: the server says',
       othr: 'runtime: the server says',
-      sigMarks: 'runtime: the server says',
+      scan: 'runtime: the server says',
       eibiInfo: 'runtime: the server says',
       spots: 'runtime: spots heard',
       rbnStatus: 'runtime',
