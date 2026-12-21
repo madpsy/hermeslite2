@@ -294,6 +294,7 @@ const CORRUPT_MAX: u32 = 3;
 /// `hls1`.)
 const STOP_FAULTS: u16 = 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 11;
 const UNDERRUN: u16 = 1;
+const OVERFLOW: u16 = 1 << 1;
 /// A gap this long between the transmit loop's turns while keyed is logged (the radio's FIFO holds ~30 ms ahead).
 const STALL_LOG: Duration = Duration::from_millis(12);
 
@@ -304,6 +305,32 @@ const STALL_LOG: Duration = Duration::from_millis(12);
 fn ran_dry(due: u64, sent: u64) -> Option<u64> {
     let full = FIFO_TARGET as u64;
     (due > sent + full).then(|| due - sent - full)
+}
+
+/// The timeline's start once a burst's first datagram has gone: a datagram's time after the moment it went. The
+/// radio sequences from that datagram's arrival and keys `rf_delay` later, so the timeline counts from then, not from
+/// before the send (a stall between the two would put the rest that much early, into a FIFO with little room), and
+/// it counts the first datagram as sent ahead: at the real-time rate after it, the FIFO holds `FIFO_TARGET` when the
+/// radio keys (`rf_delay`'s 1,440 samples) instead of a datagram more, 600 samples short of full instead of 240.
+fn first_sent() -> Instant {
+    Instant::now() + Duration::from_micros(7_500)
+}
+
+/// Tests: a hold-up of the transmit loop (µs, taken once), as a busy computer's: as a burst's first datagram falls
+/// due (`STALL_DUE_US`), or between reading the clock and sending it (`STALL_SEND_US`).
+#[cfg(test)]
+static STALL_DUE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+static STALL_SEND_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+fn test_stall(us: &std::sync::atomic::AtomicU64, now: Instant) -> Instant {
+    match us.swap(0, Ordering::SeqCst) {
+        0 => now,
+        us => {
+            std::thread::sleep(Duration::from_micros(us));
+            Instant::now()
+        }
+    }
 }
 
 /// The mic audio queued (with its I/Q) that a voice over keeps in hand: what `JITTER` buffers at its start.
@@ -863,6 +890,46 @@ struct Over {
     skip: u64,
     /// A CW over: key bits in place of I/Q.
     cw: Option<CwOver>,
+    /// What's kept to send datagrams again after the radio's FIFO overflowed (`recover`).
+    rec: Recovery,
+}
+
+/// The datagrams of a burst kept, to be sent again if the radio drops some for want of room (`State::recover`).
+#[derive(Default)]
+struct Recovery {
+    /// The newest datagrams sent: (seq, sample index, the datagram), newest last; `HIST` of them.
+    hist: VecDeque<(u32, u32, Vec<u8>)>,
+    /// The newest seq the radio has surely kept: one before the newest it reported parsing with no overflow since
+    /// its faults were last cleared (one before: the report's seq and faults are copied in different clock domains,
+    /// so a report of the datagram it dropped can come just before its fault bit is set).
+    acked: Option<u32>,
+    /// To send again, in order, before anything new.
+    resend: VecDeque<Vec<u8>>,
+    /// The faults cleared, the first seq sent after: an overflow still reported until a report without it is the
+    /// one already handled, and only reports of datagrams sent after the clear say what was kept.
+    cleared: Option<u32>,
+    clear_seen: bool,
+    /// Recoveries this over.
+    count: u32,
+}
+
+/// Datagrams kept to send again: 240 ms (the radio's report of an overflow comes within a few ms).
+const HIST: usize = 32;
+/// Recoveries an over makes at most; past that, an overflow ends it as before (the radio runs dry, unkeys).
+const RECOVERIES: u32 = 8;
+
+/// `a` is `b` or before it, in seq order (they wrap).
+fn seq_le(a: u32, b: u32) -> bool {
+    b.wrapping_sub(a) < 1 << 31
+}
+
+impl Recovery {
+    fn sent(&mut self, seq: u32, index: u32, d: &[u8]) {
+        if self.hist.len() == HIST {
+            self.hist.pop_front();
+        }
+        self.hist.push_back((seq, index, d.to_vec()));
+    }
 }
 
 struct CwOver {
@@ -2446,7 +2513,17 @@ impl State {
                 next_free: 0,
             });
             let t0 = cw.as_ref().map(|_| now);
-            self.phase = Phase::Over(Over { start: now, t0, trim: 0.0, sent: 0, index: 0, ending: false, skip: 0, cw });
+            self.phase = Phase::Over(Over {
+                start: now,
+                t0,
+                trim: 0.0,
+                sent: 0,
+                index: 0,
+                ending: false,
+                skip: 0,
+                cw,
+                rec: Recovery::default(),
+            });
             self.status.lock().ptt = true;
         }
         tracing::info!(
@@ -2965,6 +3042,9 @@ impl State {
         if now < t0 || !gate_open {
             return;
         }
+        // (tests: this loop held up just as the burst's first datagram is due)
+        #[cfg(test)]
+        let now = if o.sent == 0 { test_stall(&STALL_DUE_US, now) } else { now };
         // An over keyed again just after the last ended (CW's break-in run out then a key-down, VOX, PTT): its first
         // datagram waits until the radio is idle. Sent at once, the radio holds it while it ends the last burst, then
         // sequences (relays, `rf_delay`), and the samples coming meanwhile overfill its FIFO: overflow, gap, then an
@@ -2974,11 +3054,18 @@ impl State {
         if o.sent == 0 && prev_ending {
             return;
         }
-        if o.sent == 0 && now > t0 + Duration::from_millis(20) {
-            // The radio's "on" came late: start from now, not with a rush of what's overdue (its buffer would
-            // overflow). A data transmission keeps its time: what's overdue is skipped, as a late start is.
+        if o.sent == 0 && now > t0 {
+            // The first datagram later than the burst's start, by any amount (the radio's "on" came late, or this
+            // loop was: a Pi 4 under load leaves it waiting 10 to 15 ms now and then): start from now, not with a
+            // rush of what's overdue. The radio sequences from the first datagram's arrival, so what was overdue
+            // would be in its FIFO on top of `rf_delay`'s worth when it keys; it had 5 ms of room (2,040 samples,
+            // 1,800 waiting), so a first datagram 5 ms late or more overfilled it: overflow, gap, then every later
+            // datagram past its end too, until it had been dry for 200 ms and unkeyed (underrun; seen on rpi4).
+            // A data transmission keeps its time: what's overdue is skipped, as a late start is.
             let late = now - t0;
-            tracing::debug!("TX allowed {:.0} ms after the burst's start", late.as_secs_f64() * 1e3);
+            if late > Duration::from_millis(20) {
+                tracing::debug!("TX allowed {:.0} ms after the burst's start", late.as_secs_f64() * 1e3);
+            }
             o.t0 = Some(now);
             if data {
                 drop_queued(&mut self.iq, &mut self.mic, (late.as_secs_f64() * 48_000.0) as u64);
@@ -3019,6 +3106,21 @@ impl State {
         if o.skip > 0 && (data || self.spec.test.is_some()) {
             o.skip -= drop_queued(&mut self.iq, &mut self.mic, o.skip);
         }
+        // After an overflow, what the radio may not have kept goes again first, at the timeline's pace (`recover`).
+        while o.sent + 360 <= due
+            && let Some(mut d) = o.rec.resend.pop_front()
+        {
+            d[4..8].copy_from_slice(&self.seq.to_le_bytes());
+            let _ = self.sender.data(&d);
+            let n = u16::from_le_bytes([d[20], d[21]]) as u32;
+            o.rec.sent(self.seq, o.index, &d);
+            self.seq = self.seq.wrapping_add(1);
+            o.index += n;
+            o.sent += 360;
+        }
+        if !o.rec.resend.is_empty() {
+            return;
+        }
         if o.cw.is_some() {
             let hang = self.spec.cw_cfg.hang_ms as u64 * 48;
             while o.sent + 360 <= due {
@@ -3044,9 +3146,13 @@ impl State {
                 let flags = proto::hlt1::KEY | if last { proto::hlt1::LAST } else { 0 };
                 proto::hlt1::cw(&mut self.dgram, self.seq, o.index, 0, flags, self.burst, &keys);
                 let _ = self.sender.data(&self.dgram);
+                o.rec.sent(self.seq, o.index, &self.dgram);
                 self.seq = self.seq.wrapping_add(1);
                 o.index += 360;
                 o.sent += 360;
+                if o.sent == 360 {
+                    o.t0 = Some(first_sent());
+                }
                 if last {
                     self.phase = Phase::Idle;
                     self.ended("CW over");
@@ -3122,10 +3228,19 @@ impl State {
             let last = o.ending && !finishing && self.iq.is_empty();
             let flags = proto::hlt1::KEY | if last { proto::hlt1::LAST } else { 0 };
             proto::hlt1::iq(&mut self.dgram, self.seq, o.index, 0, flags, self.burst, &self.pairs);
+            // (tests: this thread held up between its clock reading and the burst's first datagram going)
+            #[cfg(test)]
+            if o.sent == 0 {
+                test_stall(&STALL_SEND_US, now);
+            }
             let _ = self.sender.data(&self.dgram);
+            o.rec.sent(self.seq, o.index, &self.dgram);
             self.seq = self.seq.wrapping_add(1);
             o.index += self.pairs.len() as u32;
             o.sent += n as u64;
+            if o.sent == 360 {
+                o.t0 = Some(first_sent());
+            }
             if starved > 0 {
                 self.status.lock().starved += starved;
                 // (the catch-up after a hold-up can run ahead of the mic audio still on its way: what was padded is
@@ -3215,6 +3330,78 @@ impl State {
     }
 
     /// Stop transmitting now: abort the burst, TX not allowed.
+    /// The radio dropped a datagram for want of room in its FIFO (overflow): the timeline is ahead of its reader (it
+    /// keyed later than this assumed, or its reading was held up), and every later datagram would land past the
+    /// FIFO's end too, until it ran dry and unkeyed. The radio keeps its next expected sample where the dropped
+    /// datagram began, and drops as late any datagram before it (theirs are all 360 samples, so one is either before
+    /// it or at it), so: send again from the last datagram it surely kept (those it has after all are dropped as
+    /// late, and the first it lacks lands where it belongs: nothing lost, no gap), at a timeline moved to its reader
+    /// (where its report puts it: what it kept less what it holds) so the FIFO comes back to `FIFO_TARGET`. A data
+    /// transmission (and the test tone) drops as much of its source as the timeline moves, keeping its time; voice
+    /// loses nothing (only that much more delay) and CW plays later, as for a hold-up. The radio's faults are
+    /// cleared, so the next overflow is seen too.
+    fn recover(&mut self, h: &Hls1, now: Instant) {
+        let on = self.gate.on.load(Ordering::SeqCst);
+        let keep_time = self.data_keyed() || self.spec.test.is_some();
+        let Phase::Over(o) = &mut self.phase else { return };
+        let Some(t0) = o.t0 else { return };
+        if o.sent == 0 || o.rec.cleared.is_some() && !o.rec.clear_seen {
+            return;
+        }
+        if o.rec.count == RECOVERIES {
+            if o.rec.clear_seen {
+                tracing::warn!("radio: its TX FIFO overflowed again: {RECOVERIES} recoveries this over, no more");
+                o.rec.clear_seen = false;
+            }
+            return;
+        }
+        o.rec.count += 1;
+        // From the newest datagram it surely kept (none reported yet: the oldest kept here, the burst's start if
+        // it's all here).
+        let all = o.rec.hist.front().is_some_and(|f| f.1 == 0);
+        let kept_end = o
+            .rec
+            .acked
+            .and_then(|a| o.rec.hist.iter().rev().find(|e| seq_le(e.0, a)))
+            .map(|e| e.1 + u16::from_le_bytes([e.2[20], e.2[21]]) as u32);
+        let from = match kept_end {
+            Some(e) => e,
+            None if all => 0,
+            None => o.rec.hist.front().map_or(o.index, |f| f.1),
+        };
+        // What it kept ends where the first datagram it dropped begins: at or before the one this report is of (its
+        // seq is copied as each datagram arrives, before it's judged), and almost always that one.
+        let kept = o.rec.hist.iter().find(|e| e.0 == h.seq).map_or(from, |e| e.1.max(from));
+        let back = o.index - from;
+        o.rec.resend = o.rec.hist.iter().filter(|e| e.1 >= from).map(|e| e.2.clone()).collect();
+        o.rec.hist.retain(|e| e.1 < from);
+        o.index = from;
+        o.sent -= back as u64;
+        // The radio's reader: what it kept less what it holds. The timeline: what's due there is that and
+        // `FIFO_TARGET` (due = (now − t0 − trim) × 48 kHz + 360).
+        let reader = kept as f64 - h.fifo as f64;
+        let ahead = (reader + FIFO_TARGET - 360.0) / 48_000.0 + o.trim;
+        let t0_new =
+            if ahead >= 0.0 { now - Duration::from_secs_f64(ahead) } else { now + Duration::from_secs_f64(-ahead) };
+        let moved = t0_new.saturating_duration_since(t0);
+        o.t0 = Some(t0_new);
+        if keep_time {
+            o.skip += (moved.as_secs_f64() * 48_000.0) as u64;
+        }
+        let _ = self.sender.command(0x34, on);
+        o.rec.cleared = Some(self.seq);
+        o.rec.clear_seen = false;
+        tracing::warn!(
+            "radio: its TX FIFO overflowed ({:?}, holding {}): sending again from sample {from} ({} datagrams), \
+             {:.1} ms later (recovery {})",
+            h.state,
+            h.fifo,
+            o.rec.resend.len(),
+            moved.as_secs_f64() * 1e3,
+            o.rec.count
+        );
+    }
+
     fn cut(&mut self, why: &str) {
         let flags = proto::hlt1::ABORT;
         proto::hlt1::iq(&mut self.dgram, self.seq, 0, 0, flags, self.burst, &[]);
@@ -4075,6 +4262,16 @@ impl State {
                 o.trim += (h.fifo as f64 - FIFO_TARGET) / 48_000.0 * 0.02;
                 o.trim = o.trim.clamp(-0.05, 0.05);
             }
+            // What the radio has kept: every datagram up to one before the one it reports, if no overflow since its
+            // faults were cleared (and that report is of a datagram sent after the clear).
+            let r = &mut o.rec;
+            if h.burst == self.burst && h.faults & OVERFLOW == 0 && o.sent > 0 {
+                r.clear_seen = true;
+                let kept = h.seq.wrapping_sub(1);
+                if r.cleared.is_none_or(|c| seq_le(c, kept)) && r.acked.is_none_or(|a| seq_le(a, kept)) {
+                    r.acked = Some(kept);
+                }
+            }
         }
         // Temperature: trip, hold until cool; back-off in proportion above its point.
         if sensor_fault && active {
@@ -4193,9 +4390,15 @@ impl State {
                 && h.burst == self.burst
                 && matches!(self.phase, Phase::Over(_))
                 && matches!(h.state, TxState::Ending | TxState::Idle);
+            // An overflow: a datagram didn't fit in the radio's FIFO and was dropped; sent again (`recover`).
+            if h.faults & OVERFLOW != 0 && h.burst == self.burst {
+                self.recover(&h, now);
+            }
             if new != 0 {
                 let names: Vec<&str> = Hls1 { faults: new, ..h }.fault_names().collect();
                 self.cut(&format!("radio: {}", names.join(", ")));
+            } else if dropped && h.faults & OVERFLOW != 0 {
+                self.cut("radio: overflow, then underrun (its buffer overfilled: the samples came too early)");
             } else if dropped {
                 self.cut("radio: underrun (the samples came too late)");
             } else if h.faults & UNDERRUN != 0 && self.last_hls.as_ref().is_none_or(|l| l.faults & UNDERRUN == 0) {
@@ -6072,6 +6275,443 @@ mod tests {
         drop(g);
         let r = f.tx.status.lock().reason.clone().unwrap_or_default();
         assert!(!r.contains("underrun") && !r.contains("overflow"), "{r}");
+    }
+
+    /// The most a real radio's TX FIFO would hold of a burst (samples), as the gateware fills it: it keys
+    /// `rf_delay` after the first datagram arrives (the pre-fill, 20 ms, is less), then reads 48,000 a second;
+    /// each datagram's samples are in it from its arrival. (Its ring takes 2,040: a datagram past that is dropped.)
+    fn fifo_peak(b: &[&Dgram]) -> f64 {
+        let key = b[0].at + Duration::from_millis(RF_DELAY_MS as u64);
+        b.iter()
+            .map(|d| {
+                let read = d.at.saturating_duration_since(key).as_secs_f64() * 48_000.0;
+                (d.index as usize + d.iq.len().max(d.keys.len())) as f64 - read
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// A voice over whose first datagram is held up in the transmit loop by `due` (as it falls due) or `send` (after
+    /// the clock is read, before it goes): the bursts' datagrams, as the fake radio got them.
+    fn voice_over_held_up(due: Duration, send: Duration) -> Vec<Dgram> {
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mic = f.tx.cmd.clone();
+        let feeder = std::thread::spawn(move || {
+            let t = Instant::now();
+            let mut n = 0u32;
+            while t.elapsed() < Duration::from_millis(800) {
+                let _ = mic.send(TxCmd::Audio(vec![0.05; BLOCK]));
+                n += 1;
+                if let Some(w) = Duration::from_millis(20 * n as u64).checked_sub(t.elapsed()) {
+                    std::thread::sleep(w);
+                }
+            }
+        });
+        STALL_DUE_US.store(due.as_micros() as u64, Ordering::SeqCst);
+        STALL_SEND_US.store(send.as_micros() as u64, Ordering::SeqCst);
+        f.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        f.renew_for(Duration::from_millis(500));
+        f.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        f.renew_for(Duration::from_millis(200));
+        feeder.join().unwrap();
+        // (both taken: the over's first datagram met them)
+        assert_eq!(STALL_DUE_US.load(Ordering::SeqCst) + STALL_SEND_US.load(Ordering::SeqCst), 0);
+        let r = f.tx.status.lock().reason.clone().unwrap_or_default();
+        assert!(!r.contains("underrun") && !r.contains("overflow"), "{r}");
+        std::mem::take(&mut *f.dgrams.lock())
+    }
+
+    #[test]
+    fn a_first_datagram_held_up_leaves_the_radio_room_when_it_keys() {
+        let _ports = FAKE_PORTS.lock();
+        // (none: what the radio holds when it keys is `rf_delay`'s worth, the target, 600 short of its 2,040)
+        // (held up 5 to 20 ms as the first datagram fell due, or between the clock and the send: the rest of what
+        // was due came at once on top, and the radio, sequencing from the first's arrival, overflowed: rpi4)
+        for (due, send) in [(0, 0), (10, 0), (18, 0), (0, 10), (0, 18), (12, 12)] {
+            let g = voice_over_held_up(Duration::from_millis(due), Duration::from_millis(send));
+            let burst = g.iter().find(|d| d.format == 0 && d.flags & proto::hlt1::ABORT == 0).expect("a burst").burst;
+            let b: Vec<&Dgram> = g.iter().filter(|d| d.burst == burst && d.flags & proto::hlt1::ABORT == 0).collect();
+            assert!(b.len() > 40, "{} datagrams", b.len());
+            let peak = fifo_peak(&b);
+            // (a datagram's worth of the test computer's own jitter allowed)
+            assert!(peak <= FIFO_TARGET + 360.0 + 1.0, "held up {due} + {send} ms: the radio's FIFO up to {peak:.0}");
+            assert!(peak < 2_040.0 - 239.0, "held up {due} + {send} ms: {peak:.0}, too little room");
+        }
+    }
+
+    /// What the ring-model radio saw of the last burst.
+    #[derive(Default)]
+    struct RingLog {
+        /// Each datagram it kept, by sample index (kept twice at one index: a bug), and each index's samples as
+        /// they first came.
+        kept: std::collections::BTreeMap<u32, Vec<u32>>,
+        first: std::collections::BTreeMap<u32, Vec<u32>>,
+        overflows: u32,
+        gaps: u32,
+        late: u32,
+        /// Times its FIFO ran dry before the burst's end, and whether that unkeyed it (200 ms dry).
+        underruns: u32,
+        unkeyed: bool,
+        clears: u32,
+    }
+
+    struct RingRadio {
+        tx: Tx,
+        log: Arc<Mutex<RingLog>>,
+    }
+
+    impl RingRadio {
+        fn renew_for(&self, d: Duration) {
+            let end = Instant::now() + d;
+            while Instant::now() < end {
+                let _ = self.tx.cmd.send(TxCmd::Renew);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// The burst as it would play: every kept datagram in order from index 0, none missing, each as first sent.
+        fn assert_whole(&self) {
+            let g = self.log.lock();
+            assert!(g.kept.len() > 20, "{} datagrams kept", g.kept.len());
+            let mut next = 0u32;
+            for (i, v) in &g.kept {
+                assert_eq!(*i, next, "kept datagrams not contiguous at {i} (expected {next})");
+                assert_eq!(Some(v), g.first.get(i), "datagram {i} sent again with other samples");
+                next = i + v.len() as u32;
+            }
+        }
+    }
+
+    /// A radio that keeps a burst's samples as the gateware's TX ring does (`ko_txin.v`, `ko_tx.v`): 2,040 samples;
+    /// keyed `rf_delay` (30 ms) + `late_key` after the burst's first datagram, then read at 48 kHz (held still for
+    /// each of `holds` (from key-on, how long) as well); a datagram whose end would be more than 2,040 ahead of the reader
+    /// is dropped, overflow, its next expected index left where it was; one ahead of that index leaves a zero gap,
+    /// one behind is dropped as late; dry before the burst's last datagram: underrun, unkeyed after 200 ms. Faults
+    /// latch until a 0x34 write with bit 1 (or the next burst). HLS1 after each datagram, each fault change, and
+    /// every 100 ms.
+    fn ring_radio(data: UdpSocket, cmd: UdpSocket, late_key: Duration, holds: &[(Duration, Duration)]) -> RingRadio {
+        let holds = holds.to_vec();
+        let stream = hl2::io::Stream::new(Ipv4Addr::LOCALHOST).unwrap();
+        let (wtx, _wrx) = crossbeam_channel::unbounded();
+        let (htx, hrx) = crossbeam_channel::unbounded();
+        let gate: Arc<crate::KeyGate> = Default::default();
+        let (tx, _t) = start(
+            stream.sender().unwrap(),
+            wtx,
+            gate.clone(),
+            hrx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            0.0,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            "test".into(),
+            true,
+        )
+        .unwrap();
+        let g2 = gate.clone();
+        std::thread::spawn(move || {
+            let mut seen = u32::MAX;
+            loop {
+                let e = g2.epoch.load(Ordering::SeqCst);
+                if e != seen {
+                    seen = e;
+                    std::thread::sleep(Duration::from_millis(5));
+                    g2.acked.store(e.wrapping_add(1), Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                if Arc::strong_count(&g2) == 1 {
+                    return;
+                }
+            }
+        });
+        let log: Arc<Mutex<RingLog>> = Default::default();
+        let lg = log.clone();
+        data.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        cmd.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let (mut cur, mut open, mut stopped) = (None::<u16>, false, false);
+            let (mut expi, mut hw, mut rpos) = (0u32, 0u32, 0f64);
+            let (mut key_at, mut last_t, mut dry) = (None::<Instant>, Instant::now(), None::<Instant>);
+            let (mut faults, mut seq_last, mut zf, mut late) = (0u16, 0u32, 0u16, 0u16);
+            let mut last_end = None::<u32>;
+            let mut next = Instant::now();
+            loop {
+                let now = Instant::now();
+                // the reader
+                if let Some(k) = key_at.filter(|_| !stopped) {
+                    let from = last_t.max(k);
+                    if now > from {
+                        let mut dt = (now - from).as_secs_f64();
+                        for &(h0, hd) in &holds {
+                            let (a, b) = (k + h0, k + h0 + hd);
+                            let (lo, hi) = (from.max(a), now.min(b));
+                            if hi > lo {
+                                dt -= (hi - lo).as_secs_f64();
+                            }
+                        }
+                        rpos += dt * 48_000.0;
+                        if rpos >= hw as f64 {
+                            rpos = hw as f64;
+                            if last_end == Some(hw) {
+                                key_at = None;
+                                open = false;
+                            } else if dry.is_none() {
+                                dry = Some(now);
+                                faults |= UNDERRUN;
+                                lg.lock().underruns += 1;
+                            } else if dry.is_some_and(|d| now - d >= Duration::from_millis(200)) {
+                                stopped = true;
+                                key_at = None;
+                                lg.lock().unkeyed = true;
+                            }
+                        } else {
+                            dry = None;
+                        }
+                    }
+                }
+                last_t = now;
+                let before = faults;
+                let mut report = false;
+                // a fault clear
+                while let Ok(n) = cmd.recv(&mut buf) {
+                    if n >= 9 && buf[..4] == [0xef, 0xfe, 0x05, 0x7f] && buf[4] >> 1 == 0x34 {
+                        let v = u32::from_be_bytes(buf[5..9].try_into().unwrap());
+                        if v & 2 != 0 {
+                            faults = 0;
+                            lg.lock().clears += 1;
+                        }
+                    }
+                }
+                if let Ok(n) = data.recv(&mut buf) {
+                    let d = &buf[..n];
+                    if n >= 24 && &d[..4] == b"HLT1" {
+                        report = true;
+                        seq_last = u32::from_le_bytes(d[4..8].try_into().unwrap());
+                        let idx = u32::from_le_bytes(d[8..12].try_into().unwrap());
+                        let (flags, ns) = (d[18], u16::from_le_bytes([d[20], d[21]]) as u32);
+                        let burst = u16::from_le_bytes([d[22], d[23]]);
+                        let smp: Vec<u32> = (0..ns as usize)
+                            .map(|k| u32::from_le_bytes(d[24 + 4 * k..28 + 4 * k].try_into().unwrap()))
+                            .collect();
+                        let mut g = lg.lock();
+                        if flags & proto::hlt1::ABORT != 0 || flags & proto::hlt1::KEY == 0 {
+                            if Some(burst) == cur {
+                                open = false;
+                                key_at = None;
+                            }
+                        } else if idx == 0 && Some(burst) != cur {
+                            cur = Some(burst);
+                            (open, stopped, dry, faults, last_end) = (true, false, None, 0, None);
+                            (expi, hw, rpos) = (ns, ns, 0.0);
+                            key_at = Some(now + Duration::from_millis(RF_DELAY_MS as u64) + late_key);
+                            *g = RingLog::default();
+                            g.kept.insert(0, smp.clone());
+                            g.first.insert(0, smp);
+                            if flags & proto::hlt1::LAST != 0 {
+                                last_end = Some(ns);
+                            }
+                        } else if Some(burst) == cur && open && !stopped && idx >= expi {
+                            g.first.entry(idx).or_insert_with(|| smp.clone());
+                            if idx > expi {
+                                faults |= 1 << 2;
+                                zf = zf.wrapping_add((idx - expi) as u16);
+                                g.gaps += 1;
+                            }
+                            if idx as f64 - rpos.floor() > (2_040 - ns) as f64 {
+                                faults |= OVERFLOW;
+                                g.overflows += 1;
+                            } else {
+                                assert!(!g.kept.contains_key(&idx), "kept twice at {idx}");
+                                g.kept.insert(idx, smp);
+                                expi = idx + ns;
+                                hw = hw.max(idx + ns);
+                                if flags & proto::hlt1::LAST != 0 {
+                                    last_end = Some(idx + ns);
+                                }
+                            }
+                        } else {
+                            if Some(burst) == cur {
+                                g.first.entry(idx).or_insert(smp);
+                            }
+                            late = late.wrapping_add(1);
+                            faults |= 1 << 3;
+                            g.late += 1;
+                        }
+                    }
+                }
+                if report || faults != before || now >= next {
+                    next = now + Duration::from_millis(100);
+                    let state = match key_at {
+                        Some(k) if now < k => TxState::Sequencing,
+                        Some(_) => TxState::Keyed,
+                        None => TxState::Idle,
+                    };
+                    let h = Hls1 {
+                        seq: seq_last,
+                        burst: cur.unwrap_or(0),
+                        fifo: (hw as f64 - rpos.floor()) as u16,
+                        state,
+                        atu: 0,
+                        faults,
+                        tick_now: 0,
+                        key_on_tick: 0,
+                        key_off_tick: 0,
+                        fwd: 0,
+                        rev: 2,
+                        temp: 1_005,
+                        current: 0,
+                        zero_filled: zf,
+                        late,
+                        inputs: 0,
+                    };
+                    if htx.send(h).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        RingRadio { tx, log }
+    }
+
+    /// A voice over of `secs` into the ring-model radio: its microphone a block every 20 ms.
+    fn ring_voice_over(r: &RingRadio, secs: f64) {
+        let mic = r.tx.cmd.clone();
+        let feeder = std::thread::spawn(move || {
+            let t = Instant::now();
+            let mut n = 0u32;
+            while t.elapsed() < Duration::from_secs_f64(secs + 0.3) {
+                let v: Vec<f32> = (0..BLOCK).map(|i| 0.3 * ((n as usize * BLOCK + i) as f32 * 0.13).sin()).collect();
+                let _ = mic.send(TxCmd::Audio(v));
+                n += 1;
+                if let Some(w) = Duration::from_millis(20 * n as u64).checked_sub(t.elapsed()) {
+                    std::thread::sleep(w);
+                }
+            }
+        });
+        r.tx.cmd.send(TxCmd::Ptt(true)).unwrap();
+        r.renew_for(Duration::from_secs_f64(secs));
+        r.tx.cmd.send(TxCmd::Ptt(false)).unwrap();
+        r.renew_for(Duration::from_millis(400));
+        feeder.join().unwrap();
+    }
+
+    #[test]
+    fn the_ring_model_radio_keeps_a_whole_voice_over_sent_on_time() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, cmd) = fake_ports();
+        let r = ring_radio(data, cmd, Duration::ZERO, &[]);
+        ring_voice_over(&r, 0.8);
+        assert_eq!(r.tx.status.lock().reason.as_deref(), Some("PTT released"));
+        let g = r.log.lock();
+        assert_eq!((g.overflows, g.underruns, g.gaps, g.late, g.unkeyed), (0, 0, 0, 0, false));
+        drop(g);
+        r.assert_whole();
+    }
+
+    #[test]
+    fn a_radio_keying_late_overflows_and_the_over_goes_on_whole() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, cmd) = fake_ports();
+        // (keyed 15 ms later than `rf_delay`: what came meanwhile is 720 samples more than its FIFO's room)
+        let r = ring_radio(data, cmd, Duration::from_millis(15), &[]);
+        ring_voice_over(&r, 0.8);
+        assert_eq!(r.tx.status.lock().reason.as_deref(), Some("PTT released"));
+        let g = r.log.lock();
+        assert!(g.overflows >= 1 && g.clears >= 1, "overflows {} clears {}", g.overflows, g.clears);
+        assert_eq!((g.underruns, g.unkeyed), (0, false), "the FIFO ran dry");
+        drop(g);
+        r.assert_whole();
+    }
+
+    #[test]
+    fn a_reader_held_up_mid_over_overflows_and_the_over_goes_on_whole() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, cmd) = fake_ports();
+        // (its reading held 25 ms, 250 ms in, and again 600 ms in: the timeline runs 1,200 samples ahead each time;
+        // the faults cleared at the first let the second be seen)
+        let hold = Duration::from_millis(25);
+        let r = ring_radio(
+            data,
+            cmd,
+            Duration::ZERO,
+            &[(Duration::from_millis(250), hold), (Duration::from_millis(600), hold)],
+        );
+        ring_voice_over(&r, 1.0);
+        assert_eq!(r.tx.status.lock().reason.as_deref(), Some("PTT released"));
+        let g = r.log.lock();
+        assert!(g.overflows >= 2 && g.clears >= 2, "overflows {} clears {}", g.overflows, g.clears);
+        assert_eq!((g.underruns, g.unkeyed), (0, false), "the FIFO ran dry");
+        drop(g);
+        r.assert_whole();
+    }
+
+    #[test]
+    fn an_over_overflowing_past_its_recoveries_ends_saying_why() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, cmd) = fake_ports();
+        // (its reading held 25 ms every 100 ms: one more overflow than an over recovers from)
+        let holds: Vec<(Duration, Duration)> = (0..RECOVERIES as u64 + 3)
+            .map(|k| (Duration::from_millis(150 + 100 * k), Duration::from_millis(25)))
+            .collect();
+        let r = ring_radio(data, cmd, Duration::ZERO, &holds);
+        ring_voice_over(&r, 1.8);
+        assert_eq!(
+            r.tx.status.lock().reason.as_deref(),
+            Some("radio: overflow, then underrun (its buffer overfilled: the samples came too early)")
+        );
+        let g = r.log.lock();
+        assert_eq!(g.clears, RECOVERIES, "{} fault clears", g.clears);
+        assert!(g.unkeyed);
+    }
+
+    #[test]
+    fn a_data_transmission_into_a_radio_keying_late_goes_out_whole() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, cmd) = fake_ports();
+        let r = ring_radio(data, cmd, Duration::from_millis(15), &[]);
+        let (etx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+        r.tx.data_events.lock().push(etx);
+        r.tx.cmd.send(TxCmd::Data(data_req(1, tone(0.8), Instant::now() + Duration::from_millis(300)))).unwrap();
+        let e = wait_for(&mut ev, 1, DataState::Done, 3.0);
+        assert!(e.iter().all(|e| e.state != DataState::Failed), "{:?}", e.last());
+        let g = r.log.lock();
+        assert!(g.overflows >= 1, "no overflow to recover from");
+        assert_eq!((g.underruns, g.unkeyed), (0, false), "the FIFO ran dry");
+        drop(g);
+        r.assert_whole();
+    }
+
+    #[test]
+    fn a_cw_over_into_a_radio_keying_late_keeps_its_elements() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, cmd) = fake_ports();
+        let r = ring_radio(data, cmd, Duration::from_millis(15), &[]);
+        r.tx.cmd.send(TxCmd::Spec(cw_spec())).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        r.tx.cmd.send(TxCmd::CwKey { down: true, client_ms: 1_000.0 }).unwrap();
+        r.tx.cmd.send(TxCmd::CwKey { down: false, client_ms: 1_100.0 }).unwrap();
+        r.tx.cmd.send(TxCmd::CwKey { down: true, client_ms: 1_200.0 }).unwrap();
+        r.tx.cmd.send(TxCmd::CwKey { down: false, client_ms: 1_260.0 }).unwrap();
+        r.renew_for(Duration::from_millis(900));
+        let g = r.log.lock();
+        assert!(g.overflows >= 1, "no overflow to recover from");
+        assert_eq!((g.underruns, g.unkeyed), (0, false), "the FIFO ran dry");
+        // (the elements as keyed: 100 ms and 60 ms, 100 ms apart)
+        let keys: Vec<bool> = g.kept.values().flatten().map(|k| k & 1 == 1).collect();
+        let mut runs: Vec<(bool, usize)> = Vec::new();
+        for k in keys {
+            match runs.last_mut() {
+                Some((v, n)) if *v == k => *n += 1,
+                _ => runs.push((k, 1)),
+            }
+        }
+        let downs: Vec<usize> = runs.iter().filter(|r| r.0).map(|r| r.1).collect();
+        assert_eq!(downs, vec![4_800, 2_880], "{runs:?}");
+        drop(g);
+        r.assert_whole();
     }
 
     #[test]
