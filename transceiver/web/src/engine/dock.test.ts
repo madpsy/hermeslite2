@@ -7,6 +7,9 @@ import {
   collapse,
   defaults,
   dock,
+  DOCK_DWELL_MS,
+  DOCK_DWELL_SLOP_PX,
+  dragLanding,
   dropIndex,
   float,
   inWindow,
@@ -382,5 +385,52 @@ describe('the overview’s view to start with', () => {
     expect(normalize({ overview: { center: 19.2e6, span: 38.4e6 } }).overview).toMatchObject({ v: 2, center: 15e6, span: 30e6 });
     expect(normalize({ overview: { v: 2, center: 19.2e6, span: 38.4e6 } }).overview).toMatchObject({ center: 19.2e6, span: 38.4e6 });
     expect(normalize({ overview: { center: 7.1e6, span: 2e6 } }).overview).toMatchObject({ center: 7.1e6, span: 2e6 });
+  });
+});
+
+describe('dragLanding', () => {
+  const top = { side: 'top' as const, index: 1 };
+  const left = { side: 'left' as const, index: 0 };
+
+  it('docks a panel dragged out of a side wherever the pointer is, at once', () => {
+    expect(dragLanding(top, false, null, 10, 10, 0)).toEqual({ to: top, dwell: null });
+    expect(dragLanding('float', false, null, 10, 10, 0)).toEqual({ to: 'float', dwell: null });
+  });
+
+  it('keeps a floating panel floating while it is moved over a side', () => {
+    let r = dragLanding(top, true, null, 100, 50, 1000);
+    expect(r.to).toBe('float');
+    expect(r.dwell).toMatchObject({ side: 'top', x: 100, y: 50, since: 1000, armed: false });
+    // still moving: each move past the slop starts the rest again, however long it has been over the side
+    for (let t = 1100, x = 100; t <= 3000; t += 100, x += 20) {
+      r = dragLanding(top, true, r.dwell, x, 50, t);
+      expect(r.to).toBe('float');
+    }
+  });
+
+  it('docks a floating panel once the pointer has rested over a side long enough', () => {
+    let r = dragLanding(top, true, null, 100, 50, 1000);
+    r = dragLanding(top, true, r.dwell, 100 + DOCK_DWELL_SLOP_PX / 2, 50, 1000 + DOCK_DWELL_MS - 1);
+    expect(r.to).toBe('float');
+    r = dragLanding(top, true, r.dwell, 100, 50, 1000 + DOCK_DWELL_MS);
+    expect(r.to).toEqual(top);
+    expect(r.dwell?.armed).toBe(true);
+    // armed: moving within the side chooses the place, still docking
+    const other = { side: 'top' as const, index: 0 };
+    r = dragLanding(other, true, r.dwell, 400, 50, 1000 + DOCK_DWELL_MS + 50);
+    expect(r.to).toEqual(other);
+  });
+
+  it('starts again over another side, and lets go when the pointer leaves the sides', () => {
+    let r = dragLanding(top, true, null, 100, 50, 0);
+    r = dragLanding(top, true, r.dwell, 100, 50, DOCK_DWELL_MS);
+    expect(r.to).toEqual(top);
+    r = dragLanding(left, true, r.dwell, 100, 50, DOCK_DWELL_MS + 10);
+    expect(r.to).toBe('float');
+    expect(r.dwell).toMatchObject({ side: 'left', armed: false, since: DOCK_DWELL_MS + 10 });
+    r = dragLanding('float', true, r.dwell, 500, 300, DOCK_DWELL_MS * 3);
+    expect(r).toEqual({ to: 'float', dwell: null });
+    r = dragLanding(top, true, r.dwell, 100, 50, DOCK_DWELL_MS * 3 + 10);
+    expect(r.to).toBe('float');
   });
 });

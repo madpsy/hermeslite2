@@ -1446,6 +1446,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .panel-body { padding: 8px 10px; min-width: 0; }
 .panel.floating { position: absolute; z-index: 20; resize: both; overflow: hidden; border-color: var(--line-2); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.6); }
 .panel.floating > .panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.panel.floating.moving { position: fixed; z-index: 1000; }
+.panel.floating.docking { opacity: 0.45; }
 
 /* The controls inside a panel: their strip's own frame dropped, wrapping to the panel's width. */
 .panel-body > .rxstrip, .panel-body > .txpanel { padding: 0; border: 0; background: none; max-height: none; overflow: visible; box-shadow: none; }

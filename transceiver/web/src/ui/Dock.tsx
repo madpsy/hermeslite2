@@ -171,17 +171,21 @@ interface Drag {
   /** The ghost's place and size, in the workspace. */
   r: D.Rect;
   /** Where it would land. */
-  to: { side: D.Side; index: number } | 'float';
+  to: D.DragTo;
   /** The pointer moved far enough to be a drag (not a click on the title). */
   moved: boolean;
   start: { x: number; y: number };
   floating: boolean;
+  /** (a floating panel: the pointer resting over a side, to dock it there) */
+  dwell: D.Dwell | null;
+  /** The pointer, last seen (client). */
+  at: { x: number; y: number };
 }
 
 const useDrag = create<{ drag: Drag | null }>(() => ({ drag: null }));
 
 /** Where a drag at client (x, y) lands: in a side panel's stack (over it), else floating. */
-function target(id: string, x: number, y: number): Drag['to'] {
+function target(id: string, x: number, y: number): D.DragTo {
   for (const side of D.SIDES) {
     const el = document.querySelector<HTMLElement>(`.dock-side[data-side='${side}']`);
     if (!el) continue;
@@ -219,9 +223,27 @@ function startDrag(e: React.PointerEvent, id: string, frame: HTMLElement, floati
       moved: false,
       start: { x: e.clientX, y: e.clientY },
       floating,
+      dwell: null,
+      at: { x: e.clientX, y: e.clientY },
     },
   });
   if (floating) edit((l) => D.raise(l, id));
+}
+
+// (a floating panel's pointer resting over a side: looked at again when it has rested long enough, with no move to
+// do it)
+let dwellTimer = 0;
+
+/** Where the drag lands with the pointer where it was last seen. */
+function land(d: Drag): Drag {
+  const { to, dwell } = D.dragLanding(target(d.id, d.at.x, d.at.y), d.floating, d.dwell, d.at.x, d.at.y, performance.now());
+  window.clearTimeout(dwellTimer);
+  if (dwell && !dwell.armed)
+    dwellTimer = window.setTimeout(() => {
+      const cur = useDrag.getState().drag;
+      if (cur?.moved) useDrag.setState({ drag: land(cur) });
+    }, dwell.since + D.DOCK_DWELL_MS - performance.now() + 5);
+  return { ...d, to, dwell };
 }
 
 function moveDrag(e: React.PointerEvent): void {
@@ -232,12 +254,17 @@ function moveDrag(e: React.PointerEvent): void {
   if (!moved) return;
   const wb = work.getBoundingClientRect();
   const r = { ...d.r, x: e.clientX - wb.left - Math.min(d.dx, d.r.w - 40), y: e.clientY - wb.top - d.dy };
-  useDrag.setState({ drag: { ...d, moved, r, to: target(d.id, e.clientX, e.clientY) } });
+  useDrag.setState({ drag: land({ ...d, moved, r, at: { x: e.clientX, y: e.clientY } }) });
+}
+
+function stopDrag(): void {
+  window.clearTimeout(dwellTimer);
+  useDrag.setState({ drag: null });
 }
 
 function endDrag(): void {
   const d = useDrag.getState().drag;
-  useDrag.setState({ drag: null });
+  stopDrag();
   if (!d || !d.moved) return;
   const [vw, vh] = workSize();
   if (d.to === 'float') edit((l) => (d.floating ? D.placeFloat(l, d.id, d.r, vw, vh) : D.float(l, d.id, d.r, vw, vh)));
@@ -285,11 +312,15 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
       window.clearTimeout(t);
     };
   }, [floating !== undefined, id]);
-  const r = drag && floating ? drag.r : floating;
+  // A floating panel being moved: over the whole page (fixed, in the page's coordinates), not clipped by the workspace,
+  // so its title bar stays in sight over the top strip; faded once a drop would dock it.
+  const moving = drag && floating ? drag : null;
+  const wb = moving ? useDock.getState().work?.getBoundingClientRect() : undefined;
+  const r = moving ? { ...moving.r, x: moving.r.x + (wb?.left ?? 0), y: moving.r.y + (wb?.top ?? 0) } : floating;
   return (
     <section
       ref={ref}
-      className={`panel ${floating ? 'floating' : ''} ${collapsed ? 'collapsed' : ''} ${drag && !floating ? 'dragging' : ''}`}
+      className={`panel ${floating ? 'floating' : ''} ${collapsed ? 'collapsed' : ''} ${drag && !floating ? 'dragging' : ''} ${moving ? 'moving' : ''} ${moving && moving.to !== 'float' ? 'docking' : ''}`}
       data-panel={id}
       aria-label={title}
       style={r ? { left: r.x, top: r.y, width: r.w, height: r.h } : undefined}
@@ -300,9 +331,13 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
         onPointerDown={(e) => ref.current && startDrag(e, id, ref.current, !!floating)}
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
-        onPointerCancel={() => useDrag.setState({ drag: null })}
+        onPointerCancel={stopDrag}
         onDoubleClick={(e) => !(e.target as HTMLElement).closest('button') && !floating && edit((l) => D.collapse(l, id, !collapsed))}
-        title="Drag to move: to another place in a side panel, to the other side, or over the spectrum to float it"
+        title={
+          floating
+            ? 'Drag to move it; to dock it, hold it still over a side panel or the top strip for a moment (it fades: let go there)'
+            : 'Drag to move: to another place in a side panel, to the other side, or over the spectrum to float it'
+        }
       >
         {!floating && (
           <button className="panel-btn" aria-expanded={!collapsed} aria-label={collapsed ? `Expand ${title}` : `Collapse ${title}`} onClick={() => edit((l) => D.collapse(l, id, !collapsed))}>

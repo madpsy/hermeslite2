@@ -312,6 +312,38 @@ export function dropIndex(spans: { top: number; bottom: number; left?: number; r
   return spans.length;
 }
 
+/** Where a dragged panel lands: in a side panel's stack, or floating. */
+export type DragTo = { side: Side; index: number } | 'float';
+
+/** How long the pointer must rest over a side panel before a floating panel dragged there docks in it. */
+export const DOCK_DWELL_MS = 600;
+/** How far the pointer may wander and still be resting. */
+export const DOCK_DWELL_SLOP_PX = 8;
+
+/** A floating panel's pointer resting over a side: where and since when; armed once it has rested long enough (it
+ * then stays armed while the pointer stays over that side, to choose the place in it). */
+export interface Dwell {
+  side: Side;
+  x: number;
+  y: number;
+  since: number;
+  armed: boolean;
+}
+
+/** Where a panel dragged with the pointer at (x, y), over `over`, lands. A panel dragged out of a side goes wherever
+ * the pointer is, at once. A floating one is being moved: it stays floating over a side panel (moved across one, or
+ * up against the top strip, with its title bar there) unless the pointer rests there DOCK_DWELL_MS first. */
+export function dragLanding(over: DragTo, floating: boolean, dwell: Dwell | null, x: number, y: number, now: number): { to: DragTo; dwell: Dwell | null } {
+  if (over === 'float') return { to: 'float', dwell: null };
+  if (!floating) return { to: over, dwell: null };
+  let d: Dwell =
+    dwell && dwell.side === over.side && (dwell.armed || Math.hypot(x - dwell.x, y - dwell.y) <= DOCK_DWELL_SLOP_PX)
+      ? dwell
+      : { side: over.side, x, y, since: now, armed: false };
+  if (!d.armed && now - d.since >= DOCK_DWELL_MS) d = { ...d, armed: true };
+  return { to: d.armed ? over : 'float', dwell: d };
+}
+
 /** A stored layout made whole: unknown panels dropped, panels it doesn't know (new in this version) put at home,
  * each panel in one place only, sizes in range. */
 export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
