@@ -14629,7 +14629,7 @@ export enum TxProfile {
   PROFILE_CUSTOM = 0,
 
   /**
-   * wide, natural, keeps the bottom end
+   * a 3 kHz channel, natural, keeps the bottom end
    *
    * @generated from enum value: PROFILE_FULL = 1;
    */

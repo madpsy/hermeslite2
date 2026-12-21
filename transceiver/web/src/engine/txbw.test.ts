@@ -21,7 +21,8 @@ describe('common TX bandwidths', () => {
   });
 
   it('matches the profiles’ own passbands, so the button lights after a profile', () => {
-    // Full and ESSB 50–4000, rag-chew 100–2900, DX 300–2700, Contest 350–2500; Data 100–3000 (dsp/src/tx.rs).
+    // Full 50–3050, ESSB 50–4000, rag-chew 100–2900, DX 300–2700, Contest 350–2500; Data 100–3000 (dsp/src/tx.rs).
+    expect(current(TxModeKind.TX_USB, 50, 3_050, 0)?.label).toBe('3.0k');
     expect(current(TxModeKind.TX_USB, 50, 4_000, 0)?.label).toBe('4.0k');
     expect(current(TxModeKind.TX_LSB, 100, 2_900, 0)?.label).toBe('2.8k');
     expect(current(TxModeKind.TX_USB, 300, 2_700, 0)?.label).toBe('2.4k');

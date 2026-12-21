@@ -7,6 +7,7 @@ use crate::rx::{NEXT_CLIENT, error, msg, user_name};
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
+use dsp::tx::Profile;
 use engine::{Engine, TxCmd, TxMode, TxParams, TxSpec};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -772,13 +773,15 @@ fn apply_rest(spec: &mut TxSpec, s: &pb::TxSettings) {
         p.gate,
         std::mem::take(&mut p.voice_eq),
     );
+    // (a profile the mode doesn't take: the mode's own, `Profile::supports`)
+    let built_in = |b: Profile| Profile::params(b.for_mode(mode), mode);
     match profile {
-        pb::TxProfile::ProfileFull => *p = TxParams::full(mode),
-        pb::TxProfile::ProfileDx => *p = TxParams::dx(mode),
-        pb::TxProfile::ProfileData => *p = TxParams::data(mode),
-        pb::TxProfile::ProfileEssb => *p = TxParams::essb(mode),
-        pb::TxProfile::ProfileRagchew => *p = TxParams::ragchew(mode),
-        pb::TxProfile::ProfileContest => *p = TxParams::contest(mode),
+        pb::TxProfile::ProfileFull => *p = built_in(Profile::Full),
+        pb::TxProfile::ProfileDx => *p = built_in(Profile::Dx),
+        pb::TxProfile::ProfileData => *p = built_in(Profile::Data),
+        pb::TxProfile::ProfileEssb => *p = built_in(Profile::Essb),
+        pb::TxProfile::ProfileRagchew => *p = built_in(Profile::Ragchew),
+        pb::TxProfile::ProfileContest => *p = built_in(Profile::Contest),
         pb::TxProfile::ProfileCustom => {
             // Into or out of a data mode: its flat chain, or a voice profile back.
             if mode.is_data() && !p.mode.is_data() {
@@ -2034,6 +2037,13 @@ fn sidetone_delay(at_ms: f64, now_ms: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// A profile with the mode it's for (Data a data mode's, the others USB's).
+    fn with_mode(prof: super::pb::TxProfile) -> super::pb::TxSettings {
+        use super::pb;
+        let m = if prof == pb::TxProfile::ProfileData { pb::TxModeKind::TxDigu } else { pb::TxModeKind::TxUsb };
+        pb::TxSettings { profile: Some(prof as i32), mode: Some(m as i32), ..Default::default() }
+    }
+
     /// RADE from the settings: on with DIGU or DIGL (the sideband), its mic gain and Input NR kept, its passband the
     /// modem's in what the page is told; off again with the next mode that says so, and CW leaves it as it was.
     #[test]
@@ -2314,6 +2324,41 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_the_mode_doesnt_take_gives_the_modes_own() {
+        // (what makes a profile itself: the modulation's settings, the gate and the CFC stay across a change)
+        let shape =
+            |p: &TxParams| (p.mode, p.low_hz, p.high_hz, p.clip_db, p.compressor, p.eq.clone(), p.eq_on, p.enhancer);
+        let mut spec = TxSpec::default();
+        let set = |m: pb::TxModeKind, prof: pb::TxProfile| pb::TxSettings {
+            mode: Some(m as i32),
+            profile: Some(prof as i32),
+            ..Default::default()
+        };
+        for (m, prof, want) in [
+            // (taken: as it is, fitted to the mode)
+            (pb::TxModeKind::TxAm, pb::TxProfile::ProfileEssb, TxParams::essb(TxMode::Am)),
+            (pb::TxModeKind::TxFm, pb::TxProfile::ProfileDx, TxParams::dx(TxMode::Fm)),
+            (pb::TxModeKind::TxFm, pb::TxProfile::ProfileData, TxParams::data(TxMode::Fm)),
+            (pb::TxModeKind::TxLsb, pb::TxProfile::ProfileContest, TxParams::contest(TxMode::Lsb)),
+            // (not taken: the mode's own)
+            (pb::TxModeKind::TxFm, pb::TxProfile::ProfileEssb, TxParams::full(TxMode::Fm)),
+            (pb::TxModeKind::TxAm, pb::TxProfile::ProfileContest, TxParams::full(TxMode::Am)),
+            (pb::TxModeKind::TxAm, pb::TxProfile::ProfileData, TxParams::full(TxMode::Am)),
+            (pb::TxModeKind::TxUsb, pb::TxProfile::ProfileData, TxParams::full(TxMode::Usb)),
+            (pb::TxModeKind::TxDigu, pb::TxProfile::ProfileFull, TxParams::data(TxMode::DigU)),
+            (pb::TxModeKind::TxDigl, pb::TxProfile::ProfileContest, TxParams::data(TxMode::DigL)),
+        ] {
+            apply(&mut spec, &set(m, prof));
+            assert_eq!(shape(&spec.params), shape(&want), "{m:?} {prof:?}");
+        }
+        // RADE goes out as a data mode: Data, whatever was asked.
+        let mut r = set(pb::TxModeKind::TxDigu, pb::TxProfile::ProfileEssb);
+        r.rade = Some(true);
+        apply(&mut spec, &r);
+        assert!(spec.rade && shape(&spec.params) == shape(&TxParams::data(TxMode::DigU)));
+    }
+
+    #[test]
     fn the_new_profiles_and_stages_are_set_and_echoed() {
         let mut spec = TxSpec::default();
         for (prof, want) in [
@@ -2380,7 +2425,7 @@ mod tests {
             (Some(true), Some(-52.0), Some(-80.0), Some(200.0), Some(250.0), Some(20.0))
         );
         for prof in [pb::TxProfile::ProfileDx, pb::TxProfile::ProfileFull, pb::TxProfile::ProfileData] {
-            apply(&mut spec, &pb::TxSettings { profile: Some(prof as i32), ..Default::default() });
+            apply(&mut spec, &with_mode(prof));
             assert_eq!(spec.params.gate, want, "{prof:?}");
         }
         // Only the fields given change.
@@ -2429,7 +2474,7 @@ mod tests {
             pb::TxProfile::ProfileData,
             pb::TxProfile::ProfileFull,
         ] {
-            apply(&mut spec, &pb::TxSettings { profile: Some(prof as i32), ..Default::default() });
+            apply(&mut spec, &with_mode(prof));
             assert_eq!(spec.params.voice_eq, want, "{prof:?}");
         }
         apply(&mut spec, &pb::TxSettings { mode: Some(pb::TxModeKind::TxDigu as i32), ..Default::default() });
@@ -2510,7 +2555,7 @@ mod tests {
             vec![(300.0, 9.0, -24.0), (2500.0, 4.0, 2.0)]
         );
         for prof in [pb::TxProfile::ProfileDx, pb::TxProfile::ProfileFull, pb::TxProfile::ProfileData] {
-            apply(&mut spec, &pb::TxSettings { profile: Some(prof as i32), ..Default::default() });
+            apply(&mut spec, &with_mode(prof));
             assert_eq!(spec.params.cfc, c, "{prof:?}");
         }
         // It goes back out as it is.

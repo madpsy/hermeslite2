@@ -1607,7 +1607,7 @@ enum TxModeKind {
 
 enum TxProfile {
   PROFILE_CUSTOM = 0;                   // keep the current settings
-  PROFILE_FULL = 1;                     // wide, natural, keeps the bottom end
+  PROFILE_FULL = 1;                     // a 3 kHz channel, natural, keeps the bottom end
   PROFILE_DX = 2;                       // narrower, denser: talk power
   PROFILE_DATA = 3;                     // flat; everything off but the ALC
   PROFILE_ESSB = 4;                     // eSSB 50 Hz – 4 kHz, full and phat: smile EQ, bass enhancer, heavy clean compression

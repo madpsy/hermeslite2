@@ -24,7 +24,7 @@ import * as V from '../engine/vfos';
 import * as R from '../engine/repeater';
 import * as TP from '../engine/txprofiles';
 import * as BW from '../engine/txbw';
-import { family, flat, radeCallProblem, txMode } from '../engine/txmode';
+import { family, flat, profileFor, profileWhyNot, radeCallProblem, txMode } from '../engine/txmode';
 import { useRade } from '../engine/rade/runs';
 import { useStation } from '../engine/station';
 import { notify } from '../store';
@@ -79,7 +79,7 @@ import { AmpAction } from '../wire/gen/control_pb';
 import { AmpState, DataTxState_State, Mode, RadeVersion, TxModeKind, TxProfile, type PsState, type TestSignal, type TxAudio, type TxSettings, type TxStatus } from '../wire/gen/control_pb';
 
 const PROFILES: [TxProfile, string, string][] = [
-  [TxProfile.PROFILE_FULL, 'Full', 'Wide and even, a broadcast voice: 50 Hz – 4 kHz, the boom taken down and the presence up, light processing'],
+  [TxProfile.PROFILE_FULL, 'Full', 'Even, a broadcast voice in a 3 kHz channel: 50 Hz – 3.05 kHz, the boom taken down and the presence up, light processing'],
   [TxProfile.PROFILE_ESSB, 'ESSB', 'Full and phat: eSSB 50 Hz – 4 kHz, Full’s balance with the bottom end up and air on top, the broadcast rack (bass enhancer, exciter, de-esser, heavy clean compression)'],
   [TxProfile.PROFILE_RAGCHEW, 'Rag-chew', 'The everyday sound: the standard 2.9 kHz channel (100 Hz – 2.9 kHz) with Full’s balance and moderate compression'],
   [TxProfile.PROFILE_DX, 'DX', 'Narrower and denser: more talk power, less bottom end (300 Hz – 2.7 kHz)'],
@@ -444,6 +444,8 @@ function TransmitPanelInner() {
 
   // A profile from its button (or CAT's data on and off): Data is the flat chain DIGU/DIGL send with.
   function chooseProfile(p: TxProfile) {
+    // (one the mode doesn't take: its button is off, and a controller's or CAT's ask is let go)
+    if (profileWhyNot(p, rx?.params?.mode, rx?.params?.highHz) !== null) return;
     setProfile(p);
     setNamed(null);
     if (p === TxProfile.PROFILE_DATA) setData(true);
@@ -757,7 +759,10 @@ function TransmitPanelInner() {
     }
     // A different kind of mode: its own settings as they were last; none kept, its profile (an SSB chain's
     // settings don't suit AM or FM).
-    const famKept = fam !== lastFam.current ? kept?.fam[fam] : undefined;
+    // (kept with a profile the mode no longer takes: not restored, the mode's own instead; CW has no profiles)
+    const fits = (p: TxProfile) => fam === 'cw' || profileFor(p, mode) === p;
+    const famKeptAny = fam !== lastFam.current ? kept?.fam[fam] : undefined;
+    const famKept = famKeptAny && fits(famKeptAny.profile as TxProfile) ? famKeptAny : undefined;
     if (famKept) {
       Object.assign(s, strip(famKept.s));
       setProfile(famKept.profile as TxProfile);
@@ -772,9 +777,11 @@ function TransmitPanelInner() {
         setProfile(TxProfile.PROFILE_CUSTOM);
         setNamed(own.name);
       } else {
-        s.profile = flat(fam) ? TxProfile.PROFILE_DATA : profile === TxProfile.PROFILE_DATA ? TxProfile.PROFILE_FULL : profile;
-        if (named !== null) {
-          s.profile = flat(fam) ? TxProfile.PROFILE_DATA : TxProfile.PROFILE_FULL;
+        // (the profile carried on if the mode takes it, else the mode's own: ESSB from SSB into FM gives Full; Data
+        // never carried out of a data mode)
+        const carried = named !== null || (profile === TxProfile.PROFILE_DATA && !flat(fam)) ? TxProfile.PROFILE_FULL : profile;
+        s.profile = flat(fam) ? TxProfile.PROFILE_DATA : fam === 'cw' ? carried : profileFor(carried, mode);
+        if (named !== null || s.profile !== profile) {
           setProfile(s.profile);
           setNamed(null);
         }
@@ -1743,16 +1750,20 @@ function TransmitPanelInner() {
   const profilePart = (
     <>
       <div className="seg" role="group" aria-label="TX profile">
-        {PROFILES.map(([p, name, title]) => (
-          <button
-            key={p}
-            className={profile === p ? 'on' : ''}
-            title={title}
-            onClick={() => chooseProfile(p)}
-          >
-            {name}
-          </button>
-        ))}
+        {PROFILES.map(([p, name, title]) => {
+          const no = profileWhyNot(p, rx?.params?.mode, rx?.params?.highHz);
+          return (
+            <button
+              key={p}
+              className={profile === p ? 'on' : ''}
+              title={no ? `${title}. Not in this mode: ${no}` : title}
+              disabled={no !== null}
+              onClick={() => chooseProfile(p)}
+            >
+              {name}
+            </button>
+          );
+        })}
         <button className={profile === TxProfile.PROFILE_CUSTOM && named === null ? 'on' : ''} disabled title="Your own settings (any change below)">
           Custom
         </button>

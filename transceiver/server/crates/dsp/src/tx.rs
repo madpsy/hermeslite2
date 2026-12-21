@@ -427,6 +427,60 @@ pub struct TxParams {
     pub constant_envelope: bool,
 }
 
+/// The deepest clipping a voice profile has in AM and FM, dB, and FM's highest audio in one.
+pub const AMFM_CLIP_DB: f32 = 3.0;
+pub const FM_TOP_HZ: f32 = 3_000.0;
+
+/// The built-in TX profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Full,
+    Essb,
+    Ragchew,
+    Dx,
+    Contest,
+    Data,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 6] =
+        [Profile::Full, Profile::Essb, Profile::Ragchew, Profile::Dx, Profile::Contest, Profile::Data];
+
+    /// Whether it suits the mode: SSB every voice profile; AM all but Contest (its deep clipping has no CESSB
+    /// there); FM Full, Rag-chew and DX (ESSB's 4 kHz audio overfills a 12.5 kHz channel) and Data (flat, for
+    /// packet or SSTV through it); the data modes (and RADE, sent as one) Data alone.
+    pub fn supports(self, mode: TxMode) -> bool {
+        use Profile::*;
+        match mode {
+            TxMode::Usb | TxMode::Lsb => !matches!(self, Data),
+            TxMode::DigU | TxMode::DigL => self == Data,
+            TxMode::Am => matches!(self, Full | Essb | Ragchew | Dx),
+            TxMode::Fm => matches!(self, Full | Ragchew | Dx | Data),
+        }
+    }
+
+    /// The mode's own: Data in the data modes, Full otherwise.
+    pub fn default_for(mode: TxMode) -> Profile {
+        if mode.is_data() { Profile::Data } else { Profile::Full }
+    }
+
+    /// Itself if it suits the mode, else the mode's own.
+    pub fn for_mode(self, mode: TxMode) -> Profile {
+        if self.supports(mode) { self } else { Profile::default_for(mode) }
+    }
+
+    pub fn params(self, mode: TxMode) -> TxParams {
+        match self {
+            Profile::Full => TxParams::full(mode),
+            Profile::Essb => TxParams::essb(mode),
+            Profile::Ragchew => TxParams::ragchew(mode),
+            Profile::Dx => TxParams::dx(mode),
+            Profile::Contest => TxParams::contest(mode),
+            Profile::Data => TxParams::data(mode),
+        }
+    }
+}
+
 /// The broadcast balance (Full's EQ, and ESSB's under its own): fitted so standard speech (ANSI S3.5's long-term
 /// spectrum) comes out level from 160 Hz to 2.5 kHz within about 2 dB: the 200–500 Hz boom down 5–6 dB, the
 /// presence up (+9 dB at 1.6 kHz, +15 at 2.5–3 kHz), the top rolling gently off.
@@ -438,15 +492,19 @@ pub const BROADCAST_EQ: [EqBand; 4] = [
 ];
 
 impl TxParams {
-    /// Wide and even, a broadcast voice's balance: standard speech (the ANSI S3.5 long-term spectrum) comes out with
-    /// its energy level across the band, within about 2 dB from 160 Hz to 2.5 kHz, rolling gently off above (3 dB
-    /// down at 3.15 kHz): the boom of 200–500 Hz taken down, the presence brought up, a light de-esser for the "s"
-    /// sounds that brings out. A voice far from standard: the voice match (`voice_eq`) first.
+    /// Even, a broadcast voice's balance in a 3 kHz channel (50 Hz – 3.05 kHz): standard speech (the ANSI S3.5
+    /// long-term spectrum) comes out with its energy level across the band, within about 2 dB from 160 Hz to 2.5 kHz:
+    /// the boom of 200–500 Hz taken down, the presence brought up, a light de-esser for the "s" sounds that brings
+    /// out. A voice far from standard: the voice match (`voice_eq`) first.
     pub fn full(mode: TxMode) -> TxParams {
+        Self::full_as_set(mode).fitted()
+    }
+
+    fn full_as_set(mode: TxMode) -> TxParams {
         TxParams {
             mode,
             low_hz: 50.0,
-            high_hz: 4_000.0,
+            high_hz: 3_050.0,
             mic_gain_db: 0.0,
             input_nr: crate::input_nr::InputNrParams::default(),
             gate: crate::gate::GateParams::default(),
@@ -465,7 +523,7 @@ impl TxParams {
             rotator_sections: 4,
             rotator_hz: 338.0,
             prefilter_hp_hz: 35.0,
-            prefilter_lp_hz: 4_400.0,
+            prefilter_lp_hz: 3_400.0,
             prefilter_hp_order: 4,
             prefilter_lp_order: 4,
             eq_on: true,
@@ -504,6 +562,10 @@ impl TxParams {
 
     /// Talk power: narrower, less bottom end, denser.
     pub fn dx(mode: TxMode) -> TxParams {
+        Self::dx_as_set(mode).fitted()
+    }
+
+    fn dx_as_set(mode: TxMode) -> TxParams {
         TxParams {
             low_hz: 300.0,
             high_hz: 2_700.0,
@@ -549,6 +611,10 @@ impl TxParams {
     /// touch of exciter, a de-esser for the "s" sounds, and heavy but clean compression (a high-gain leveller and a
     /// 4:1 compressor; the clipper only shaving peaks).
     pub fn essb(mode: TxMode) -> TxParams {
+        Self::essb_as_set(mode).fitted()
+    }
+
+    fn essb_as_set(mode: TxMode) -> TxParams {
         TxParams {
             low_hz: 50.0,
             high_hz: 4_000.0,
@@ -599,6 +665,10 @@ impl TxParams {
     /// Rag-chew: the standard 2.9 kHz SSB channel (100 Hz – 2.9 kHz) with Full's broadcast balance (standard speech
     /// level across it) and moderate compression: the everyday sound.
     pub fn ragchew(mode: TxMode) -> TxParams {
+        Self::ragchew_as_set(mode).fitted()
+    }
+
+    fn ragchew_as_set(mode: TxMode) -> TxParams {
         TxParams {
             low_hz: 100.0,
             high_hz: 2_900.0,
@@ -625,6 +695,10 @@ impl TxParams {
     /// intelligibility band forward, hard compression and deep clipping (CESSB keeps the peaks in), the de-esser
     /// against the hiss that brings, and the exciter for bite.
     pub fn contest(mode: TxMode) -> TxParams {
+        Self::contest_as_set(mode).fitted()
+    }
+
+    fn contest_as_set(mode: TxMode) -> TxParams {
         TxParams {
             low_hz: 350.0,
             high_hz: 2_500.0,
@@ -672,6 +746,19 @@ impl TxParams {
         }
     }
 
+    /// A voice profile fitted to AM and FM (SSB as it is): there the clipper is a plain audio clipper ahead of the
+    /// modulator (no CESSB or peak leveller to keep it clean), so at most 3 dB of it; FM's audio to 3 kHz at most
+    /// (the 12.5 kHz channel, with its 2.5 kHz deviation, by Carson's rule).
+    pub fn fitted(mut self) -> TxParams {
+        if matches!(self.mode, TxMode::Am | TxMode::Fm) {
+            self.clip_db = self.clip_db.map(|c| c.min(AMFM_CLIP_DB));
+        }
+        if self.mode == TxMode::Fm {
+            self.high_hz = self.high_hz.min(FM_TOP_HZ);
+        }
+        self
+    }
+
     /// Data modes: flat, every process off; the ALC only as a safety net.
     pub fn data(mode: TxMode) -> TxParams {
         let mut p = TxParams::full(mode);
@@ -693,6 +780,23 @@ impl TxParams {
         p.cessb = false;
         p.alc_release_ms = 500.0;
         p
+    }
+
+    /// The final band-pass's edges (bp2, after the modulator, Hz from the carrier): SSB the sideband, AM ± the
+    /// audio's top; FM ± the deviation plus the audio's top (Carson's rule), its sidebands all passed: cut to the
+    /// audio's top, the outer ones went and the deviation came out over its setting (by up to 8%, depending on
+    /// where they fell on the filter's edge).
+    pub fn emission_edges(&self) -> (f32, f32) {
+        let (lo, hi) = self.clamped();
+        match self.mode {
+            TxMode::Fm => {
+                let w = hi + self.fm_deviation_hz.clamp(500.0, 5_000.0);
+                (-w, w)
+            }
+            TxMode::Am => (-hi, hi),
+            m if m.lower() => (-hi, -lo),
+            _ => (lo, hi),
+        }
     }
 
     /// The edges actually used: SSB up to 6 kHz, at least 50 Hz wide; AM/FM audio to 10 kHz.
@@ -1055,7 +1159,8 @@ impl TxChain {
         let g0 = if p.mode.is_ssb() { 2.0 } else { 1.0 };
         self.bp0.set_taps(&bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, g0));
         self.bp1.set_taps(&bandpass_taps(flo, fhi, BP1_TAPS, KAISER_70, 1.0));
-        self.bp2.set_taps(&bandpass_taps(flo, fhi, BP2_TAPS, KAISER_70, 1.0));
+        let (f2lo, f2hi) = p.emission_edges();
+        self.bp2.set_taps(&bandpass_taps(f2lo, f2hi, BP2_TAPS, KAISER_70, 1.0));
         // Phase rotator: first-order all-passes.
         let g = (PI * p.rotator_hz.clamp(50.0, 2_000.0) / RATE).tan();
         self.rot_a = (g - 1.0) / (g + 1.0);
@@ -1532,15 +1637,16 @@ fn prefilter(p: &TxParams) -> Vec<Biquad> {
 
 /// What reaches the air at each audio frequency (dB, 0 = untouched): the pre-filter's high-pass and low-pass and
 /// the passband's three band-passes, as the chain runs them (the EQ apart: it has its own curve). SSB: the audio
-/// as the sideband carries it (LSB mirrors it, the same); AM/FM: the audio's low-pass.
+/// as the sideband carries it (LSB mirrors it, the same); AM/FM: the audio's low-pass (FM's final band-pass is on
+/// the modulated signal, wider than the audio: left out).
 pub fn passband_response_db(p: &TxParams, freqs: &[f32]) -> Vec<f32> {
     let (lo, hi) = p.clamped();
     let (flo, fhi) = if p.mode.is_ssb() { (lo, hi) } else { (-hi, hi) };
-    let firs = [
-        bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, 1.0),
-        bandpass_taps(flo, fhi, BP1_TAPS, KAISER_70, 1.0),
-        bandpass_taps(flo, fhi, BP2_TAPS, KAISER_70, 1.0),
-    ];
+    let mut firs =
+        vec![bandpass_taps(flo, fhi, BP0_TAPS, KAISER_70, 1.0), bandpass_taps(flo, fhi, BP1_TAPS, KAISER_70, 1.0)];
+    if p.mode != TxMode::Fm {
+        firs.push(bandpass_taps(flo, fhi, BP2_TAPS, KAISER_70, 1.0));
+    }
     let pre = prefilter(p);
     freqs
         .iter()
@@ -1709,7 +1815,50 @@ mod tests {
 
     /// Full's balance, and the rag-chew's: standard speech (ANSI S3.5's long-term spectrum, dB/Hz) through the audio
     /// stages (pre-filter and EQ) comes out level within 2 dB from 160 Hz to 2.5 kHz (the rag-chew's to 2 kHz, its
-    /// pre-filter closing by 3.2 kHz), and Full no more than 3.5 dB down at 3.15 kHz.
+    /// pre-filter closing by 3.2 kHz), Full's closing past its 3.05 kHz edge.
+    /// Which profiles each mode takes, and each mode's own.
+    #[test]
+    fn profiles_by_mode() {
+        use Profile::*;
+        let takes = |m: TxMode| Profile::ALL.into_iter().filter(|p| p.supports(m)).collect::<Vec<_>>();
+        assert_eq!(takes(TxMode::Usb), [Full, Essb, Ragchew, Dx, Contest]);
+        assert_eq!(takes(TxMode::Lsb), takes(TxMode::Usb));
+        assert_eq!(takes(TxMode::Am), [Full, Essb, Ragchew, Dx]);
+        assert_eq!(takes(TxMode::Fm), [Full, Ragchew, Dx, Data]);
+        assert_eq!(takes(TxMode::DigU), [Data]);
+        assert_eq!(takes(TxMode::DigL), [Data]);
+        for m in [TxMode::Usb, TxMode::Lsb, TxMode::DigU, TxMode::DigL, TxMode::Am, TxMode::Fm] {
+            assert!(Profile::default_for(m).supports(m), "{m:?}");
+            for p in Profile::ALL {
+                assert!(p.for_mode(m).supports(m));
+                assert_eq!(p.for_mode(m) == p, p.supports(m));
+            }
+        }
+    }
+
+    /// In AM and FM the voice profiles clip 3 dB at most (a plain audio clipper there) and FM's audio stops at
+    /// 3 kHz; SSB keeps each as it is.
+    #[test]
+    fn voice_profiles_fitted_to_am_and_fm() {
+        for p in [Profile::Full, Profile::Essb, Profile::Ragchew, Profile::Dx, Profile::Contest] {
+            let ssb = p.params(TxMode::Usb);
+            for m in [TxMode::Am, TxMode::Fm] {
+                let q = p.params(m);
+                assert_eq!(q.clip_db, ssb.clip_db.map(|c| c.min(AMFM_CLIP_DB)), "{p:?} {m:?}");
+                let top = if m == TxMode::Fm { ssb.high_hz.min(FM_TOP_HZ) } else { ssb.high_hz };
+                assert_eq!(q.high_hz, top, "{p:?} {m:?}");
+                assert_eq!(
+                    (q.compressor, q.eq.clone()),
+                    (ssb.compressor, ssb.eq.clone()),
+                    "{p:?} {m:?}: the rest as SSB's"
+                );
+            }
+        }
+        assert_eq!(TxParams::dx(TxMode::Usb).clip_db, Some(8.0));
+        assert_eq!(TxParams::full(TxMode::Fm).high_hz, 3_000.0);
+        assert_eq!(TxParams::essb(TxMode::Am).high_hz, 4_000.0);
+    }
+
     #[test]
     fn full_makes_standard_speech_even() {
         const LTASS: [(f32, f32); 14] = [
@@ -1735,7 +1884,8 @@ mod tests {
         for (f, o) in core {
             assert!((o - mean).abs() < 2.0, "at {f} Hz {:.1} dB from the mean ({out:?})", o - mean);
         }
-        assert!(out[13].1 - mean > -3.5, "3.15 kHz {:.1}", out[13].1 - mean);
+        // (3.15 kHz is past Full's 3.05 kHz edge: the pre-filter starts taking it down)
+        assert!(out[13].1 - mean < -3.5, "3.15 kHz {:.1}", out[13].1 - mean);
         let c = tchain(TxParams::ragchew(TxMode::Usb));
         let out: Vec<(f32, f32)> = LTASS.iter().map(|&(f, l)| (f, l + c.audio_response_db(f))).collect();
         let core = &out[..12];
@@ -2127,6 +2277,28 @@ mod tests {
         assert!(r(1_000.0).abs() < 0.3, "1 kHz: {}", r(1_000.0));
         assert!((r(2_000.0) - 5.4).abs() < 1.0, "2 kHz: {}", r(2_000.0));
         assert!(r(500.0) < -3.0, "500 Hz: {}", r(500.0));
+    }
+
+    /// FM's emission filter passes its sidebands (± the deviation plus the audio's top), so a clipped tone's
+    /// deviation stays at its setting whatever the top (cut to ± the top, it came out up to 8% over), and nothing
+    /// goes out past Carson's width.
+    #[test]
+    fn fm_deviation_holds_at_any_audio_top_and_stays_in_carsons_width() {
+        for (top, dev) in
+            [(2_900.0, 2_500.0), (3_050.0, 2_500.0), (3_200.0, 2_500.0), (4_000.0, 2_500.0), (3_000.0, 5_000.0)]
+        {
+            let mut p = fm_plain();
+            p.fm_preemphasis = false;
+            (p.high_hz, p.fm_deviation_hz) = (top, dev);
+            let (z, _) = run(p, &tone(1_000.0, 0.5, BLOCK * 40));
+            let a = fm_audio(&z);
+            let peak = a[a.len() / 2..].iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!((peak / dev - 1.0).abs() < 0.03, "top {top}, deviation {dev}: peak {peak}");
+            let carrier = power_at(&z, 0.0).max(power_at(&z, 1_000.0));
+            for f in [top + dev + 1_500.0, -(top + dev + 1_500.0)] {
+                assert!(power_at(&z, f) - carrier < -60.0, "top {top}: {f} Hz {:.1} dB", power_at(&z, f) - carrier);
+            }
+        }
     }
 
     #[test]
