@@ -37,6 +37,33 @@ describe('notifications: the model', () => {
     expect(N.timeoutOf(note({ sticky: true, timeoutMs: 100 }), s)).toBeNull();
   });
 
+  it('a category’s own time: before the poster’s and the general one, until dismissed too; never shortening a warning', () => {
+    const s = { durationS: 6, cats: { test: { delivery: 'toast' as const, sound: true, stayS: 20 }, held: { delivery: 'toast' as const, sound: true, stayS: 0 } } };
+    expect(N.timeoutOf(note(), s)).toBe(20_000);
+    expect(N.timeoutOf(note({ timeoutMs: 2500 }), s)).toBe(20_000);
+    expect(N.timeoutOf(note({ category: 'held' }), s)).toBeNull();
+    // (a category without one: the poster's, else the general)
+    expect(N.timeoutOf(note({ category: 'other' }), s)).toBe(6000);
+    expect(N.timeoutOf(note({ category: 'other', timeoutMs: 2500 }), s)).toBe(2500);
+    // (warnings and alarms still stay, sticky still sticks)
+    expect(N.timeoutOf(note({ level: 'warn' }), s)).toBeNull();
+    expect(N.timeoutOf(note({ level: 'alarm' }), s)).toBeNull();
+    expect(N.timeoutOf(note({ sticky: true }), s)).toBeNull();
+  });
+
+  it('a category’s time kept only when it is one offered', () => {
+    const c = N.cleanSettings({ cats: { a: { delivery: 'toast', sound: true, stayS: 15 }, b: { delivery: 'toast', sound: true, stayS: 0 }, c: { delivery: 'toast', sound: true, stayS: 7 }, d: { delivery: 'toast', sound: true, stayS: '15' }, e: { delivery: 'toast', sound: true } } });
+    expect(c.cats).toEqual({
+      a: { delivery: 'toast', sound: true, stayS: 15 },
+      b: { delivery: 'toast', sound: true, stayS: 0 },
+      c: { delivery: 'toast', sound: true },
+      d: { delivery: 'toast', sound: true },
+      e: { delivery: 'toast', sound: true },
+    });
+    expect(N.choiceOf(c, 'a').stayS).toBe(15);
+    expect(N.choiceOf(c, 'zzz').stayS).toBeUndefined();
+  });
+
   it('at most 4 toasts on screen, the first to arrive, newest on top; the rest wait', () => {
     let t: N.Toast[] = [];
     for (let i = 1; i <= 6; i++) t = N.putToast(t, note({ id: `t${i}` }));

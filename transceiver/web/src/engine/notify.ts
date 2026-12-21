@@ -112,8 +112,19 @@ export interface Settings {
   durationS: number;
   sound: boolean;
   /** Each category's choice (missing: its registered default). */
-  cats: Record<string, { delivery: Delivery; sound: boolean }>;
+  cats: Record<string, CatChoice>;
 }
+
+/** A category's choice: its delivery, its sound, and how long its toasts stay (`stayS`: seconds, 0 until dismissed,
+ *  missing the general `durationS`). */
+export interface CatChoice {
+  delivery: Delivery;
+  sound: boolean;
+  stayS?: number;
+}
+
+/** The times a category's toasts may stay, seconds (0: until dismissed). */
+export const STAYS: readonly number[] = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 45, 60, 0];
 
 export const DEFAULT_SETTINGS: Settings = { on: true, quiet: { on: false, from: '22:00', to: '07:00' }, position: 'bottom-right', phone: 'top', durationS: 6, sound: true, cats: {} };
 
@@ -137,13 +148,13 @@ export function cleanSettings(v: unknown): Settings {
     for (const [k, c] of Object.entries(o.cats as Record<string, unknown>).slice(0, 200)) {
       const x = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
       if (!/^[A-Za-z0-9._-]{1,40}$/.test(k) || !DELIVERIES.includes(x.delivery as Delivery)) continue;
-      out.cats[k] = { delivery: x.delivery as Delivery, sound: x.sound !== false };
+      out.cats[k] = { delivery: x.delivery as Delivery, sound: x.sound !== false, ...(STAYS.includes(x.stayS as number) ? { stayS: x.stayS as number } : {}) };
     }
   return out;
 }
 
-/** A category's delivery and sound as chosen (or registered). */
-export function choiceOf(s: Settings, key: string): { delivery: Delivery; sound: boolean } {
+/** A category's delivery and sound (and its own toast time, if any) as chosen (or registered). */
+export function choiceOf(s: Settings, key: string): CatChoice {
   const c = category(key);
   return s.cats[key] ?? { delivery: c.delivery, sound: c.sound !== false };
 }
@@ -182,11 +193,16 @@ export function deliver(a: { settings: Settings; note: Pick<Note, 'category' | '
   return { toast, system, sound: a.chosen && (toast || system) && a.settings.sound && c.sound && !quiet };
 }
 
-/** How long its toast stays (ms), null: until dismissed (sticky, a warning or an alarm). */
-export function timeoutOf(n: Pick<Note, 'sticky' | 'timeoutMs' | 'level'>, s: Pick<Settings, 'durationS'>): number | null {
+/** How long its toast stays (ms), null: until dismissed (sticky, a warning or an alarm, or its category's choice).
+ *  Its category's time, where the operator chose one, before the poster's and the general one; a warning's or an
+ *  alarm's never shortened by it. */
+export function timeoutOf(n: Pick<Note, 'sticky' | 'timeoutMs' | 'level'> & { category?: string }, s: Pick<Settings, 'durationS'> & { cats?: Settings['cats'] }): number | null {
   if (n.sticky) return null;
+  const warning = n.level === 'warn' || n.level === 'alarm';
+  const own = n.category !== undefined ? s.cats?.[n.category]?.stayS : undefined;
+  if (own !== undefined && !warning) return own === 0 ? null : own * 1000;
   if (n.timeoutMs) return n.timeoutMs;
-  if (n.level === 'warn' || n.level === 'alarm') return null;
+  if (warning) return null;
   return s.durationS * 1000;
 }
 

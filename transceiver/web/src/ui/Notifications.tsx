@@ -206,7 +206,7 @@ function SettingsTab() {
       <div className="notif-row">
         <span className="notif-label">Stay for</span>
         <input type="number" min={2} max={60} value={s.durationS} aria-label="Seconds a toast stays" onChange={(e) => put({ durationS: Number(e.target.value) })} />
-        s <span className="dim">(warnings and alarms stay until dismissed)</span>
+        s <span className="dim">(a category may have its own under Categories; warnings and alarms stay until dismissed)</span>
       </div>
       <label className="notif-row">
         <input type="checkbox" checked={s.sound} onChange={(e) => put({ sound: e.target.checked })} />
@@ -235,13 +235,14 @@ function Categories() {
           <th>Category</th>
           <th>Delivery</th>
           <th>Sound</th>
+          <th title="How long its toasts stay on screen (warnings and alarms stay until dismissed whatever is chosen)">Stay for</th>
         </tr>
       </thead>
       <tbody>
         {keys.map((k) => {
           const c = N.category(k);
           const ch = N.choiceOf(s, k);
-          const put = (p: Partial<{ delivery: N.Delivery; sound: boolean }>) => ctl.setSettings({ cats: { ...s.cats, [k]: { ...ch, ...p } } });
+          const put = (p: Partial<N.CatChoice>) => ctl.setSettings({ cats: { ...s.cats, [k]: { ...ch, ...p } } });
           return (
             <tr key={k}>
               <td title={c.description}>
@@ -259,6 +260,23 @@ function Categories() {
               </td>
               <td>
                 <input type="checkbox" aria-label={`${c.name}: sound`} checked={ch.sound} onChange={(e) => put({ sound: e.target.checked })} />
+              </td>
+              <td>
+                <select
+                  aria-label={`${c.name}: stay for`}
+                  value={ch.stayS === undefined ? '' : String(ch.stayS)}
+                  onChange={(e) => {
+                    const { stayS: _, ...rest } = ch;
+                    ctl.setSettings({ cats: { ...s.cats, [k]: e.target.value === '' ? rest : { ...rest, stayS: Number(e.target.value) } } });
+                  }}
+                >
+                  <option value="">General ({s.durationS} s)</option>
+                  {N.STAYS.map((t) => (
+                    <option key={t} value={t}>
+                      {t === 0 ? 'Until dismissed' : `${t} s`}
+                    </option>
+                  ))}
+                </select>
               </td>
             </tr>
           );
