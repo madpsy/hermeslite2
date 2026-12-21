@@ -4223,7 +4223,9 @@ impl State {
         s.temp_c = temp;
         s.current_a = power::current_a(h.current);
         s.fifo = h.fifo;
-        s.keyed = matches!(h.state, TxState::Sequencing | TxState::Keyed | TxState::Ending | TxState::Tune);
+        let keyed = matches!(h.state, TxState::Sequencing | TxState::Keyed | TxState::Ending | TxState::Tune);
+        let keyed_changed = s.keyed != keyed;
+        s.keyed = keyed;
         s.backoff_db = self.backoff_db;
         s.warning =
             if temp >= cfg.temp_warn_c { Some(format!("PA temperature {temp:.0} °C")) } else { s.warning.take() };
@@ -4231,6 +4233,11 @@ impl State {
             self.radio_ending = None;
         }
         self.last_hls = Some(h);
+        // Keyed or let go: told now (CAT's programs, TCI), not at the next status publish up to 66 ms later.
+        if keyed_changed {
+            drop(s);
+            self.notify.notify_waiters();
+        }
     }
 
     fn publish(&mut self, now: Instant) {

@@ -134,6 +134,10 @@ const TABS: ['rx' | 'tx' | 'status', string][] = [
 ];
 const macKey = station.macKey;
 const PHONE = '(max-width: 720px)';
+/** CAT: the meters (S-meter, power, SWR) told the server at most this often; everything else at once. */
+const CAT_METER_MS = 100;
+/** CAT: how often to look for what the store doesn't hold (the transmitter panel's own) and a meter held back. */
+const CAT_POLL_MS = 50;
 
 /** A pane at run time: its panadapter and the server's view behind it. */
 interface PaneRt {
@@ -1734,28 +1738,34 @@ export function App() {
     for (const rt of c.panes.values()) if (rt.viewId !== null) c.sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { lineRate } } } as never);
   }, [lineRate]);
 
-  // CAT: while this browser serves it, the server hears what the radio is doing (4 times a second when it changes;
-  // again after a reconnect), and "off" once when it stops.
+  // CAT: while this browser serves it, the server hears what the radio is doing the moment it changes (a frequency,
+  // mode, split, RIT/XIT...: on the store's change, which comes with the server's own messages even in a tab in the
+  // background, where timers slow to a second or a minute), the meters, which move all the time, at most every
+  // CAT_METER_MS; again after a reconnect, and "off" once when it stops. (PTT and the TX meters the server reads from the
+  // transmitter itself, the moment the radio keys.) The timer catches what the store doesn't hold (the transmitter
+  // panel's own: data, XIT, tune) and a meter held back.
   const catOn = useStore((s) => s.catOn);
   const welcome = useStore((s) => s.welcome);
   useEffect(() => {
-    let last = '';
-    const push = () => {
-      const st = useStore.getState();
-      if (!st.connected || st.bound === null) return;
-      const s = catctl.state(true);
-      const key = JSON.stringify(s, (_, v) => (typeof v === 'bigint' ? v.toString() : Number.isNaN(v) ? 'NaN' : v));
-      if (key === last) return;
-      last = key;
-      st.send({ case: 'catState', value: s } as never);
-    };
     if (!catOn) {
       if (useStore.getState().connected) useStore.getState().send({ case: 'catState', value: { on: false } } as never);
       return;
     }
-    push();
-    const iv = window.setInterval(push, 250);
-    return () => window.clearInterval(iv);
+    const { look, soon } = catctl.pusher(
+      () => {
+        const st = useStore.getState();
+        return st.connected && st.bound !== null ? catctl.state(true) : null;
+      },
+      (s) => useStore.getState().send({ case: 'catState', value: s } as never),
+      CAT_METER_MS,
+    );
+    look();
+    const unsub = useStore.subscribe(soon);
+    const iv = window.setInterval(look, CAT_POLL_MS);
+    return () => {
+      unsub();
+      window.clearInterval(iv);
+    };
   }, [catOn, welcome]);
 
   // The receivers' audio to the chosen output.

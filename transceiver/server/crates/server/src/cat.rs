@@ -1,9 +1,11 @@
 //! CAT: a rigctld (Hamlib NET rigctl, model 2) port for WSJT-X, fldigi, loggers and the like.
 //!
 //! The radio's VFOs, split, XIT and PTT are the operator's browser's (its controls, its PTT lease and protections),
-//! so the browser serves CAT: it tells the server what the radio is doing (`CatState`, read here to answer the
-//! programs' questions at once) and carries out the changes the server relays to it (`CatCommand`, answered with a
-//! `CatResult`). The latest browser to offer CAT serves it. PTT keeps the browser's lease and protections, but the
+//! so the browser serves CAT: it tells the server what the radio is doing (`CatState`, the moment it changes, read
+//! here to answer the programs' questions at once) and carries out the changes the server relays to it (`CatCommand`,
+//! answered with a `CatResult`). Whether the radio is keyed, and the power and SWR while it is, come from its
+//! transmitter here instead (`live`): programs see it key and let go the moment the radio says, not when the browser
+//! next speaks. The latest browser to offer CAT serves it. PTT keeps the browser's lease and protections, but the
 //! lease is renewed here while a program holds PTT (the browser may be hidden behind the program, its timers slowed):
 //! the program's connection is the liveness. A program whose connection drops with PTT on has it released, and the
 //! renewals stop with it.
@@ -314,8 +316,27 @@ impl CatHub {
         }
     }
 
+    /// What CAT answers from: the serving browser's state with its radio's transmitter laid over it (`live`).
     pub fn state(&self) -> Option<pb::CatState> {
-        self.inner.lock().0.as_ref().map(|t| t.state.clone())
+        let st = self.inner.lock().0.as_ref().map(|t| t.state.clone())?;
+        Some(self.live(st))
+    }
+
+    /// `st` with the serving radio's transmitter as it is now (none: as it is).
+    pub fn live(&self, st: pb::CatState) -> pb::CatState {
+        match self.engine() {
+            Some(e) => live(st, &e.tx.status.lock()),
+            None => st,
+        }
+    }
+
+    /// Until the serving radio's transmitter changes: its keying the moment the radio reports it, its meters as they're
+    /// published (none serving: never; the state's next change comes first).
+    pub async fn tx_changed(&self) {
+        match self.engine() {
+            Some(e) => e.tx.notify.notified().await,
+            None => std::future::pending().await,
+        }
     }
 
     /// The browser's answer to a command.
@@ -443,6 +464,17 @@ fn rprt(code: i32) -> String {
 }
 
 /// A reply to a question: `values` as (extended label, value); bare, the values alone.
+/// The browser's state with the transmitter's own laid over it: PTT as the radio reports it (keyed: RF may be on, as
+/// the page's own TX status says) and the forward power and SWR read while keyed. The browser tells the server what
+/// it shows a quarter of a second apart at best, and far less often from a tab in the background; the transmitter's
+/// status is here already, so programs see the radio key and let go the moment it does.
+pub fn live(mut st: pb::CatState, tx: &engine::TxStatus) -> pb::CatState {
+    st.ptt = tx.keyed;
+    st.power_w = if tx.keyed { tx.fwd_w } else { f32::NAN };
+    st.swr = if tx.keyed { tx.swr.unwrap_or(f32::NAN) } else { f32::NAN };
+    st
+}
+
 fn values(name: &str, ext: bool, values: &[(&str, String)]) -> String {
     if ext {
         let mut s = format!("{name}:\n");
@@ -936,6 +968,30 @@ mod tests {
         assert_eq!(reply("\\chk_vfo", None), "0\n");
         assert!(reply("\\dump_state", None).ends_with("done\n"));
         assert_eq!(reply("w FA;", None), "RPRT -4\n");
+    }
+
+    #[test]
+    fn ptt_and_the_tx_meters_are_the_transmitters_own() {
+        // Keyed: PTT on whatever the browser last said, with the transmitter's power and SWR.
+        let tx = engine::TxStatus { keyed: true, fwd_w: 4.5, swr: Some(1.5), ..Default::default() };
+        let st = live(pb::CatState { ptt: false, power_w: f32::NAN, swr: f32::NAN, ..state() }, &tx);
+        assert!(st.ptt);
+        assert_eq!((st.power_w, st.swr), (4.5, 1.5));
+        assert_eq!(reply("t", Some(&st)), "1\n");
+        assert_eq!(reply("+\\get_ptt", Some(&st)), "get_ptt:\nPTT: 1\nRPRT 0\n");
+        assert_eq!(st.rx_hz, state().rx_hz, "the rest is the browser's");
+        // Keyed with no SWR read yet: none.
+        let st = live(state(), &engine::TxStatus { keyed: true, ..Default::default() });
+        assert!(st.swr.is_nan());
+        // Let go: PTT off at once, no meters, though the browser still says keyed.
+        let st = live(pb::CatState { ptt: true, power_w: 4.5, swr: 1.5, ..state() }, &tx_idle());
+        assert!(!st.ptt);
+        assert!(st.power_w.is_nan() && st.swr.is_nan());
+        assert_eq!(reply("t", Some(&st)), "0\n");
+    }
+
+    fn tx_idle() -> engine::TxStatus {
+        engine::TxStatus { keyed: false, fwd_w: 0.2, swr: Some(3.0), ..Default::default() }
     }
 
     #[test]

@@ -752,7 +752,8 @@ async fn upgrade(
 /// One program, until it goes or TCI is switched off (`on` false).
 async fn connection(mut ws: WebSocket, hub: &CatHub, mut on: watch::Receiver<bool>) {
     let mut watch = hub.watch();
-    let st = watch.borrow_and_update().clone();
+    // (the transmitter's own state laid over the browser's: PTT told the moment the radio keys)
+    let st = watch.borrow_and_update().clone().map(|s| hub.live(s));
     if ws.send(Message::Text(init_burst(st.as_ref()).into())).await.is_err() {
         return;
     }
@@ -853,7 +854,7 @@ async fn connection(mut ws: WebSocket, hub: &CatHub, mut on: watch::Receiver<boo
             }
             r = watch.changed() => {
                 if r.is_err() { break; }
-                let st = watch.borrow_and_update().clone();
+                let st = watch.borrow_and_update().clone().map(|s| hub.live(s));
                 let mut now: Vec<(&'static str, String)> = st.as_ref().map(events).unwrap_or_default();
                 claims.apply(&mut now);
                 let mut out = news(&told, &now, None);
@@ -861,6 +862,16 @@ async fn connection(mut ws: WebSocket, hub: &CatHub, mut on: watch::Receiver<boo
                 if let Some(s) = st.as_ref() {
                     out += &iq.follow(s.rx_hz, hub);
                 }
+                if !out.is_empty() && ws.send(Message::Text(out.into())).await.is_err() { break; }
+            }
+            // The transmitter changed (keyed or let go, the moment the radio says): told now, not when the browser
+            // next tells the server.
+            _ = hub.tx_changed() => {
+                let st = watch.borrow().clone().map(|s| hub.live(s));
+                let mut now: Vec<(&'static str, String)> = st.as_ref().map(events).unwrap_or_default();
+                claims.apply(&mut now);
+                let out = news(&told, &now, None);
+                told = now;
                 if !out.is_empty() && ws.send(Message::Text(out.into())).await.is_err() { break; }
             }
             a = async { audio.as_mut().unwrap().recv().await }, if audio.is_some() => {

@@ -76,9 +76,41 @@ async function txVfo(): Promise<number | null> {
   return vfoctl.splitOn() ? useStore.getState().txRx : null;
 }
 
-const key = (s: CatState) => JSON.stringify(s, (_, v) => (typeof v === 'bigint' ? v.toString() : Number.isNaN(v) ? 'NaN' : v));
+/** The state as a string, to compare. */
+export const key = (s: CatState) => JSON.stringify(s, (_, v) => (typeof v === 'bigint' ? v.toString() : Number.isNaN(v) ? 'NaN' : v));
 /** The state without its meters (they move all the time): to see a change land. */
-const settled = (s: CatState) => key({ ...s, strengthDb: 0, powerW: 0, swr: 0 } as CatState);
+export const settled = (s: CatState) => key({ ...s, strengthDb: 0, powerW: 0, swr: 0 } as CatState);
+
+/** What tells the server the CAT state while this browser serves it: at once when anything but the meters changed (a
+ * frequency, mode, split, RIT/XIT...), the meters (they move all the time) at most every `meterMs`. `look()` checks
+ * now; `soon()` once at the end of this turn (many store changes in one turn: one look). `read` gives null while
+ * there's nothing to tell (not connected, no radio). */
+export function pusher(read: () => CatState | null, send: (s: CatState) => void, meterMs: number, now = () => performance.now()) {
+  let last = '';
+  let lastSettled = '';
+  let lastAt = -Infinity;
+  let queued = false;
+  const look = () => {
+    queued = false;
+    const s = read();
+    if (!s) return;
+    const k = key(s);
+    if (k === last) return;
+    const st = settled(s);
+    const t = now();
+    if (st === lastSettled && t - lastAt < meterMs) return;
+    last = k;
+    lastSettled = st;
+    lastAt = t;
+    send(s);
+  };
+  const soon = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(look);
+  };
+  return { look, soon };
+}
 
 /** Carry out a program's change and answer it, telling the server the state it made first (programs read back what
  * they set at once): it waits up to 400 ms for the change to show (a receiver's echo, a new VFO B). */
