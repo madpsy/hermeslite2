@@ -15,6 +15,7 @@ import * as LF from '../engine/logfields';
 import { create } from '@bufbuild/protobuf';
 import { notify, useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
+import * as vfoctl from './vfoctl';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import { BEHIND_MS, lineEnd, type CwInstance, type CwLine, type CwState } from '../engine/decoders/cw';
@@ -495,12 +496,7 @@ function CwSend({
     if (sendText(msg)) setMsg('');
   };
   const stop = () => txctl.get()?.cwStop();
-  const makeTx = () => {
-    const st = useStore.getState();
-    if (st.tx?.keyed) return notify('Not while transmitting');
-    if (st.txRx !== null && st.txRx in st.receivers) st.set({ txRx: rx === st.selectedRx ? null : rx });
-    else st.set({ selectedRx: rx });
-  };
+  const makeTx = () => vfoctl.transmitOn(rx);
 
   const tL = txId !== null ? V.letter(ids, txId) : '';
   return (

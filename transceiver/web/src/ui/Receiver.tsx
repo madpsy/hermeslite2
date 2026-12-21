@@ -778,6 +778,7 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
   const track = useStore((s) => s.track);
   const receivers = useStore((s) => s.receivers);
   const layout = useStore((s) => s.layout);
+  const plan = useStore((s) => s.bandPlan);
   if (sel === null || !ids.length) return null;
   // (receivers no pane shows: the overview's flag only)
   const away = new Set(
@@ -804,12 +805,15 @@ function VfoPair({ ids, sel }: { ids: number[]; sel: number | null }) {
                 role="radio"
                 aria-checked={id === sel}
                 className={`vfo ${id === sel ? 'on' : ''} ${away.has(id) ? 'away' : ''}`}
-                title={`${L(id)}${id === tx ? ': the transmitter is on it' : ''}${side !== 'C' ? `; heard ${side === 'L' ? 'left' : 'right'}` : ''}${mix[id]?.mute ? '; muted' : ''}${away.has(id) ? '; in no pane (click: a pane goes to it)' : ''}`}
+                title={`${L(id)}${id === tx ? (id === txRx ? ': TX is locked to it' : ': the transmitter is on it') : ''}${side !== 'C' ? `; heard ${side === 'L' ? 'left' : 'right'}` : ''}${mix[id]?.mute ? '; muted' : ''}${away.has(id) ? '; in no pane (click: a pane goes to it)' : ''}`}
                 onClick={() => set({ selectedRx: id })}
               >
-                {L(id)}
-                <SourceLogo rx={id} />
-                {id === tx && o.length > 1 && <i className="vfo-tx">TX</i>}
+                <span className="vfo-l">
+                  {L(id)}
+                  <SourceLogo rx={id} />
+                </span>
+                <span className="vfo-band">{V.bandTag(plan, Number(receivers[id]?.params?.freqMhz ?? 0n) / 1000)}</span>
+                {id === tx && o.length > 1 && <i className={`vfo-tx ${id === txRx ? 'locked' : ''}`}>TX</i>}
                 {side !== 'C' && <i className="vfo-side">{side}</i>}
                 {mix[id]?.mute && <i className="vfo-mute">M</i>}
                 {locked[id] && <i className="vfo-lock">⊘</i>}

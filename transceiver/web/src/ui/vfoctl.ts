@@ -81,7 +81,30 @@ export function split(on: boolean): void {
   st.send({ case: 'receiverCreate', value: { clientRef: 3n, params: V.splitFrom(V.tuningOf(a as V.Tuning), splitUpKhz()), audio: codecSub(st.codec) } } as never);
 }
 
+/** Split: the transmitter on a receiver other than the one heard (the lock on another, split's B included). */
 export function splitOn(): boolean {
   const st = useStore.getState();
-  return st.txRx !== null && st.txRx in st.receivers;
+  return st.txRx !== null && st.txRx in st.receivers && st.txRx !== st.selectedRx;
+}
+
+/** The receiver the transmitter is locked to (whichever is selected), or null: it follows the selected one. */
+export function txLocked(): number | null {
+  const st = useStore.getState();
+  return st.txRx !== null && st.txRx in st.receivers ? st.txRx : null;
+}
+
+/** TX lock: the transmitter kept on `rx` whichever receiver is selected; null lets it follow the selected one again.
+ * Split is the same lock on the other VFO. Not while transmitting. */
+export function lockTx(rx: number | null): void {
+  const st = useStore.getState();
+  if (st.tx?.keyed) return notify('Not while transmitting');
+  st.set({ txRx: rx !== null && rx in st.receivers ? rx : null });
+}
+
+/** A decoder window's "Transmit on X": the lock moved to X while TX is locked, else X selected (TX follows it). */
+export function transmitOn(rx: number): void {
+  const st = useStore.getState();
+  if (st.tx?.keyed) return notify('Not while transmitting');
+  if (txLocked() !== null) st.set({ txRx: rx in st.receivers ? rx : null });
+  else st.set({ selectedRx: rx });
 }

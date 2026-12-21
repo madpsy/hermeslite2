@@ -233,6 +233,13 @@ export const HANDLERS: Record<string, H> = {
   },
   'cw.zero': action('cw.zero'),
   split: { on: () => vfoctl.splitOn(), setOn: (on) => vfoctl.split(on) },
+  'tx.pin': {
+    on: (c) => c.rx !== null && vfoctl.txLocked() === c.rx,
+    setOn: (on, c) => {
+      if (on) vfoctl.lockTx(c.rx);
+      else if (c.rx !== null && vfoctl.txLocked() === c.rx) vfoctl.lockTx(null);
+    },
+  },
   'tx.splitup': offered('tx.splitup'),
   'vfo.new': action('vfo.new'),
   'vfo.swap': action('vfo.swap'),

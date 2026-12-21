@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as V from './vfos';
+import * as bandplan from './bandplan';
 
 const A = { freqMhz: 14_025_000_000n, mode: 3, lowHz: 300, highHz: 800, cwPitchHz: 600, rit: { on: true, hz: 120 } };
 const B = { freqMhz: 14_030_000_000n, mode: 3, lowHz: 200, highHz: 1000, cwPitchHz: 700 };
@@ -89,5 +90,16 @@ describe('dual watch', () => {
     expect(sent.at(-1)).toBe(14_211_100);
     // Another receiver: no effect.
     expect(V.follow(t, 9, 1, 2, () => sent.push(0))).toBe(t);
+  });
+});
+
+describe('the band under a VFO letter', () => {
+  it('is its band, off any band its frequency, nothing before it is known', () => {
+    const plan = bandplan.defaultPlan(1);
+    expect(V.bandTag(plan, 14_230_000)).toBe('20 m');
+    expect(V.bandTag(plan, 1_840_000)).toBe('160 m');
+    expect(V.bandTag(plan, 7_020_000)).toBe('40 m');
+    expect(V.bandTag(plan, 9_500_000)).toBe('9.500');
+    expect(V.bandTag(plan, 0)).toBe('');
   });
 });

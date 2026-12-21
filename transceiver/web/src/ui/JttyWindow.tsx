@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { create } from '@bufbuild/protobuf';
 import { useRadioName, useStore, notify } from '../store';
 import * as V from '../engine/vfos';
+import * as vfoctl from './vfoctl';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import * as D from '../engine/decoders/spec';
@@ -513,12 +514,7 @@ function JttySend({
     return () => doc.removeEventListener('keydown', onKey);
   }, [inst, can, here, L, root, set, zoomBy]);
 
-  const makeTx = () => {
-    const s = useStore.getState();
-    if (s.tx?.keyed) return notify('Not while transmitting');
-    if (s.txRx !== null && s.txRx in s.receivers) s.set({ txRx: rx === s.selectedRx ? null : rx });
-    else s.set({ selectedRx: rx });
-  };
+  const makeTx = () => vfoctl.transmitOn(rx);
   const tL = txId !== null ? V.letter(ids, txId) : '';
   const stateLabel = lv.phase === 'idle' ? 'Rx' : lv.phase === 'ending' ? 'Tx → Rx' : lv.phase === 'starting' ? 'keying…' : lv.diddling ? 'Diddle' : 'Tx';
   const keys = cur.macros.map((m, i) => ({ ...m, key: i + 1 })).filter((m) => m.text || m.label);

@@ -697,6 +697,9 @@ span.txst-name { line-height: 20px; }
 
 /* a pane's display settings */
 .pane-tag > button.on, .pane-tag > .dec-wrap > button.on, .pane-tag > .dec-wrap > .dec-split > button.on { color: var(--accent); }
+.pane-tag > button.pane-tx { font-weight: 700; padding: 0 5px; border-radius: 2px; }
+.pane-tag > button.pane-tx.here, .pane-tag > button.pane-tx.here:hover { color: var(--tx); }
+.pane-tag > button.pane-tx.locked, .pane-tag > button.pane-tx.locked:hover { color: #fff; background: var(--tx); }
 .pane-menu { position: absolute; top: 28px; right: 6px; z-index: 3; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; padding: 8px 10px; max-width: min(760px, calc(100% - 12px));
   background: var(--bg-1); border: 1px solid var(--line-2); border-radius: 2px; box-shadow: 0 6px 18px rgb(0 0 0 / 45%); max-height: calc(100% - 36px); overflow-y: auto; }
 .pane-menu fieldset { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 8px 6px; border: 1px solid var(--line-1); border-radius: 2px; }
@@ -955,9 +958,13 @@ span.txst-name { line-height: 20px; }
 
 /* VFOs */
 .vfos { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.seg button.vfo { position: relative; min-width: 34px; padding-right: 14px; }
+.seg button.vfo { position: relative; min-width: 34px; height: 32px; padding: 0 14px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; }
+.vfo-l { display: inline-flex; align-items: center; gap: 3px; line-height: 14px; }
+.vfo-band { font: 500 9px/11px var(--mono); color: var(--text-3); white-space: nowrap; letter-spacing: 0; }
+.vfo.on .vfo-band { color: var(--text-2); }
 .vfo i { position: absolute; font: 600 8px/9px var(--mono); font-style: normal; letter-spacing: 0; }
 .vfo-tx { top: 1px; right: 2px; color: var(--tx); }
+.vfo-tx.locked { color: #fff; background: var(--tx); border-radius: 1px; padding: 0 1px; }
 .vfo-side { bottom: 1px; right: 3px; color: var(--accent); }
 .vfo-mute { bottom: 1px; left: 3px; color: var(--warn); }
 /* (a receiver no pane shows: its letter dimmed, dotted under) */

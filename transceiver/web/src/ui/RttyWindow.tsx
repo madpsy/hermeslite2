@@ -11,6 +11,7 @@ import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { create } from '@bufbuild/protobuf';
 import { notify, useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
+import * as vfoctl from './vfoctl';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import * as D from '../engine/decoders/spec';
@@ -444,12 +445,7 @@ function RttySend({
     send(`${t}\n`);
     setMsg('');
   };
-  const makeTx = () => {
-    const s = useStore.getState();
-    if (s.tx?.keyed) return notify('Not while transmitting');
-    if (s.txRx !== null && s.txRx in s.receivers) s.set({ txRx: rx === s.selectedRx ? null : rx });
-    else s.set({ selectedRx: rx });
-  };
+  const makeTx = () => vfoctl.transmitOn(rx);
 
   const tL = txId !== null ? V.letter(ids, txId) : '';
   const tones = inst?.txTones();

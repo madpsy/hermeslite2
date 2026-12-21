@@ -12,6 +12,7 @@ import * as cty from '../engine/cty';
 import * as Q from '../engine/qrz';
 import * as report from '../engine/report';
 import { PaneDecode } from './DecodeButton';
+import { PaneTx } from './PaneTx';
 import * as P from '../engine/prefs';
 import * as D from '../engine/dock';
 import * as station from '../engine/kept';
@@ -443,6 +444,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
         )}
         {/* (its band, one pane or several; off any band, its frequency only where several need telling apart) */}
         {!overview && (many || (geom.span < 30e6 && bandplan.at(plan, geom.center).band)) && <span>{paneLabel(plan, geom)}</span>}
+        {!overview && !popped && <PaneTx view={geom} paneKey={spec.key} />}
         {!overview && !popped && <PaneDecode view={geom} paneKey={spec.key} />}
         <button className={menu ? 'on' : ''} aria-expanded={menu} aria-label="Display settings" title="Views (spectrum, waterfall: 2D or 3D) and levels" onClick={() => setMenu(!menu)}>
           ◧

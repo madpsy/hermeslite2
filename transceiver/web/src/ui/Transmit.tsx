@@ -363,10 +363,10 @@ function TransmitPanelInner() {
     setBandsTick(bandsTick + 1);
   };
 
-  // The transmitter's receiver: the split VFO while split is on, else the selected one. Its dial (not RIT) and mode.
+  // The transmitter's receiver: the one TX is locked to (split's B, or a pane's TX), else the selected one. Its dial (not RIT) and mode.
   const rxIds = Object.keys(receivers).map(Number);
   const txId = V.txReceiver(rxIds, selectedRx, txRx);
-  const split = txRx !== null && txId === txRx;
+  const split = txRx !== null && txId === txRx && txRx !== selectedRx; // (locked to the one heard: not split)
   const rx = txId !== null ? receivers[txId] : undefined;
   const freqMhz = rx?.params?.freqMhz;
   const rade = rx?.params?.mode === Mode.RADE;

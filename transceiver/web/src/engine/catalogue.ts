@@ -113,6 +113,7 @@ export const FUNCTIONS: Fn[] = [
   { id: 'rx.lock', label: "Lock the receiver's dial", cat: 'Tuning', toggle: true, rx: true, words: 'tune lock' },
   { id: 'cw.zero', label: 'Zero beat: tune onto the CW signal', cat: 'Tuning', press: true, rx: true },
   { id: 'split', label: 'Split on/off', cat: 'Tuning', toggle: true },
+  { id: 'tx.pin', label: 'Lock TX to the receiver on/off', cat: 'Tuning', toggle: true, rx: true, words: 'transmit lock pin split' },
   { id: 'tx.splitup', label: 'Split offset (up)', cat: 'Tuning', param: P(-20, 20, 1, 'kHz', { fine: 0.5, dp: 1 }) },
   { id: 'vfo.new', label: 'Make VFO B', cat: 'Tuning', press: true },
   { id: 'vfo.swap', label: 'Swap A and B', cat: 'Tuning', press: true },

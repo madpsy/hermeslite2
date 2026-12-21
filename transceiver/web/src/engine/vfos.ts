@@ -1,6 +1,7 @@
 // VFO A and B: the operator's pair among the receivers (the first two, lettered by creation), and what the pair's
 // buttons do: swap, copy one to the other, stereo (A left, B right), and which one the transmitter is on.
 
+import * as bandplan from './bandplan';
 import { strip, type Mix } from './mixer';
 
 /** The tuning a VFO operation moves (each receiver keeps its own DSP: NR, NB, notches, EQ, squelch). */
@@ -73,7 +74,8 @@ export function side(mix: Mix, id: number): 'L' | 'C' | 'R' {
   return p <= -0.34 ? 'L' : p >= 0.34 ? 'R' : 'C';
 }
 
-/** The receiver the transmitter is on: the split VFO while it exists, else the selected one. */
+/** The receiver the transmitter is on: the one it's locked to (a pane's TX, split's B) while it exists, else the
+ * selected one. */
 export function txReceiver(ids: number[], sel: number | null, txRx: number | null): number | null {
   if (txRx !== null && ids.includes(txRx)) return txRx;
   return sel !== null && ids.includes(sel) ? sel : null;
@@ -113,4 +115,12 @@ export function sameAs(a: Tuning | undefined): Tuning {
 export function splitFrom(a: Tuning, upKhz: number): Tuning {
   const t = tuningOf(a);
   return { ...t, freqMhz: (t.freqMhz ?? 0n) + BigInt(Math.round(upKhz * 1e6)), rit: { on: false, hz: 0 } };
+}
+
+/** What a VFO button says under its letter: its band ("20 m"), or off any band its frequency in MHz ("5.100"); nothing
+ * before its frequency is known. */
+export function bandTag(plan: bandplan.BandPlan, hz: number): string {
+  if (!(hz > 0)) return '';
+  const b = bandplan.at(plan, hz).band;
+  return b ? `${b.name} m` : (hz / 1e6).toFixed(3);
 }
