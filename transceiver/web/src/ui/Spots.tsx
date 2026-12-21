@@ -280,7 +280,7 @@ function SignalRows() {
   const c = useStore((s) => s.spotCfg.sig);
   const voice = useStore((s) => s.spotCfg.voice);
   const put = (p: Partial<SG.SigCfg>) => spotsctl.setCfg({ sig: { ...c, ...p } });
-  const range = (k: 'lifetimeS' | 'qrmGateS' | 'minSnrDb' | 'smartOpacity' | 'smartDelayS' | 'smartMatchHz', label: string, lo: number, hi: number, step: number, unit: string, title: string, off = false) => (
+  const range = (k: 'lifetimeS' | 'voiceLifetimeS' | 'qrmGateS' | 'minSnrDb' | 'smartOpacity' | 'smartDelayS' | 'smartMatchHz', label: string, lo: number, hi: number, step: number, unit: string, title: string, off = false) => (
     <label className="spots-swatch" title={title}>
       {label}
       <input type="range" className="spots-range" min={lo} max={hi} step={step} value={c[k]} disabled={off} aria-label={label} onChange={(e) => put({ [k]: Number(e.target.value) })} onDoubleClick={() => put({ [k]: SG.SIG_DEFAULTS[k] })} />
@@ -306,9 +306,10 @@ function SignalRows() {
         <Toggle on={c.snap} label="Snap to step" title="A click on a Voice spot or QRM marker tunes to the nearest tuning step" onChange={(v) => put({ snap: v })} />
       </div>
       <div className="spots-row" aria-label="Voice and QRM settings">
-        {range('minSnrDb', 'Min SNR', 0, 30, 1, ' dB', 'Voice shown only this far over the noise, at least (double-click: 6 dB)')}
+        {range('minSnrDb', 'Min SNR', 0, 30, 1, ' dB', 'Voice shown only this far over the noise, at least, at its best in the last three minutes (double-click: 10 dB)')}
+        {range('voiceLifetimeS', 'Voice stays', 30, 300, 10, ' s', 'How long voice stays marked and listed once last heard: through the other side of a QSO, unheard (double-click: 180 s)')}
         <Toggle on={c.phoneOnly} label="Phone only" title="Voice shown only in the band plan's phone segments (else anywhere in its amateur bands: voice is never looked for outside them)" onChange={(v) => put({ phoneOnly: v })} />
-        {range('lifetimeS', 'Lifetime', 15, 300, 5, ' s', 'How long a mark stays once the signal has gone (double-click: 60 s)')}
+        {range('lifetimeS', 'QRM stays', 15, 300, 5, ' s', 'How long a QRM mark stays once the signal has gone (double-click: 60 s)', !c.qrm)}
         {range('qrmGateS', 'QRM gate', 3, 30, 1, ' s', 'How long a signal must hold without a break to be marked QRM (double-click: 6 s)')}
       </div>
       <div className="spots-row" aria-label="Smart spot filtering">

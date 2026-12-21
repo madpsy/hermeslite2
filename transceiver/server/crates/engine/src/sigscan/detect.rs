@@ -42,6 +42,12 @@ pub(crate) const VOICE_MOVE: f32 = 3.0;
 pub(crate) const VOICE_FILL: f32 = 0.7;
 const FILL_DB: f32 = 1.0;
 const VOICE_TONAL_DB: f32 = 10.0;
+/// Speech pauses: its frames' spread (90th less 10th percentile) at least its SNR less this, and at least
+/// `VOICE_SPREAD_DB` (noise lifted over a low floor, or a wideband data signal, stays up)...
+const VOICE_PAUSE_DB: f32 = 4.0;
+const VOICE_SPREAD_DB: f32 = 6.0;
+/// ...and its lower and upper halves rise and fall together (words), as noise's cells don't.
+const VOICE_TOGETHER: f32 = 0.2;
 /// A cell's neighbours, for the tonal test: from this far to twice as far either side. Only a steady cell counts
 /// (its frames within this, dB RMS): a carrier or a data tone holds, voice's harmonics come and go with its syllables.
 const TONAL_NEAR_HZ: f64 = 100.0;
@@ -124,6 +130,10 @@ pub struct Metrics {
     pub presence: f32,
     /// The lower third's excess over the upper third's, dB.
     pub tilt_db: f32,
+    /// Its lower half against its upper half: their frame powers' correlation.
+    pub together: f32,
+    /// Its frame powers' spread: the 90th less the 10th percentile, dB.
+    pub spread_db: f32,
 }
 
 pub struct Input<'a> {
@@ -320,21 +330,6 @@ impl Ctx<'_> {
             if steady {
                 out.push(Detection { kind: Kind::Carrier, hz: self.peak_hz(lo, hi), ..base });
             }
-        } else if (voice_min_hz(m.snr_db)..=ESSB_MAX_HZ).contains(&w)
-            && !self.is_voice(&m)
-            && let Some((pk, a, b)) = self.edge_carrier(lo, hi)
-            && self.is_voice(&self.metrics(a, b))
-        {
-            // (one sideband and its carrier at the edge: an AM station, its other sideband lost or weak)
-            out.push(Detection {
-                kind: Kind::Am,
-                hz: self.peak_hz(pk.saturating_sub(1), (pk + 1).min(self.avg.len() - 1)),
-                usb: true,
-                tilt_sure: true,
-                level_dbm: m.level_dbm,
-                steady: false,
-                ..base
-            });
         } else if (voice_min_hz(m.snr_db)..=ESSB_MAX_HZ).contains(&w) && self.is_voice(&m) {
             let custom = custom_usb(self.hz((lo + hi) as f64 / 2.0));
             let tilt_usb = m.tilt_db > 0.0;
@@ -374,7 +369,11 @@ impl Ctx<'_> {
     }
 
     fn is_voice(&self, m: &Metrics) -> bool {
-        m.movement >= VOICE_MOVE && m.fill >= VOICE_FILL && m.tonal_db <= VOICE_TONAL_DB
+        m.movement >= VOICE_MOVE
+            && m.fill >= VOICE_FILL
+            && m.tonal_db <= VOICE_TONAL_DB
+            && m.spread_db >= (m.snr_db - VOICE_PAUSE_DB).max(VOICE_SPREAD_DB)
+            && m.together >= VOICE_TOGETHER
     }
 
     /// The region's measures over the window.
@@ -422,6 +421,11 @@ impl Ctx<'_> {
             tonal_db,
             presence,
             tilt_db: db(lower) - db(upper),
+            together: if k >= 4 { self.together(lo..lo + k / 2, lo + k / 2..hi + 1) } else { 0.0 },
+            spread_db: {
+                let mut x = edb.clone();
+                quantile(&mut x, 0.9) - quantile(&mut x, 0.1)
+            },
         }
     }
 
@@ -546,46 +550,12 @@ impl Ctx<'_> {
         self.carrier_holds(pk, lo, hi).then(|| self.peak_hz(pk.saturating_sub(1), (pk + 1).min(n - 1)))
     }
 
-    /// A steady carrier within `CARRIER_AT_DIAL_HZ` of either edge of a region, standing over the rest as an AM
-    /// station's carrier does: it, and the rest of the region (clear of it).
-    fn edge_carrier(&self, lo: usize, hi: usize) -> Option<(usize, usize, usize)> {
-        let a = &self.avg;
-        let span = ((CARRIER_AT_DIAL_HZ / self.inp.cell_hz).round() as usize).max(1);
-        let guard = ((150.0 / self.inp.cell_hz).ceil() as usize).max(1);
-        let floor = self.inp.floor;
-        let ex = |c: usize| db((a[c] / lin(floor[c]) - 1.0).max(1e-3));
-        let mut best = None;
-        for (c0, c1) in [(lo, (lo + span).min(hi)), (hi.saturating_sub(span).max(lo), hi)] {
-            let pk = (c0..=c1).max_by(|&x, &y| a[x].total_cmp(&a[y]))?;
-            let (ra, rb) = if pk - lo < hi - pk { (pk + guard + 1, hi) } else { (lo, pk.saturating_sub(guard + 1)) };
-            if rb <= ra + 4 {
-                continue;
-            }
-            let mut rest: Vec<f32> = (ra..=rb).map(ex).collect();
-            if ex(pk) >= quantile(&mut rest, 0.5) + AM_CARRIER_DB
-                && self.carrier_holds(pk, ra, rb)
-                && best.is_none_or(|(b, _, _): (usize, usize, usize)| a[pk] > a[b])
-            {
-                best = Some((pk, ra, rb));
-            }
-        }
-        best
-    }
-
     /// How two spans' frame-by-frame powers (dB) move together: their correlation, −1..1.
     fn together(&self, a: std::ops::Range<usize>, b: std::ops::Range<usize>) -> f32 {
         let fr = self.inp.frames;
         let pa: Vec<f32> = fr.iter().map(|f| db(f[a.clone()].iter().sum::<f32>())).collect();
         let pb: Vec<f32> = fr.iter().map(|f| db(f[b.clone()].iter().sum::<f32>())).collect();
-        let n = pa.len() as f32;
-        let (ma, mb) = (pa.iter().sum::<f32>() / n, pb.iter().sum::<f32>() / n);
-        let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
-        for (x, y) in pa.iter().zip(&pb) {
-            sab += (x - ma) * (y - mb);
-            saa += (x - ma) * (x - ma);
-            sbb += (y - mb) * (y - mb);
-        }
-        if saa <= 0.0 || sbb <= 0.0 { 0.0 } else { sab / (saa * sbb).sqrt() }
+        corr(&pa, &pb)
     }
 
     fn am(&self, lo: usize, hi: usize) -> Option<Detection> {
@@ -665,23 +635,27 @@ fn sd_db(frames: &[&[f32]], c: usize, t: f32) -> f32 {
     (s2 / t - m * m).max(0.0).sqrt()
 }
 
+/// Two series' correlation, −1..1 (0 when either is flat).
+fn corr(pa: &[f32], pb: &[f32]) -> f32 {
+    let n = pa.len() as f32;
+    let (ma, mb) = (pa.iter().sum::<f32>() / n, pb.iter().sum::<f32>() / n);
+    let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+    for (x, y) in pa.iter().zip(pb) {
+        sab += (x - ma) * (y - mb);
+        saa += (x - ma) * (x - ma);
+        sbb += (y - mb) * (y - mb);
+    }
+    if saa <= 0.0 || sbb <= 0.0 { 0.0 } else { sab / (saa * sbb).sqrt() }
+}
+
 /// Where between `a` and `b` (in cells, 0..1) the level `t` falls.
 fn frac(a: f32, b: f32, t: f32) -> f64 {
     if (b - a).abs() < 1e-6 { 0.5 } else { ((t - a) / (b - a)).clamp(0.0, 1.0) as f64 }
 }
 
-/// Round a voice dial as operators set theirs: to the kHz within 150 Hz of one, to the half kHz within 100 Hz, else
-/// to 100 Hz.
+/// Round a voice dial as operators set theirs: to the kHz or the half kHz, whichever is nearer.
 pub fn round_dial(hz: f64) -> f64 {
-    let k = (hz / 1000.0).round() * 1000.0;
-    if (hz - k).abs() <= 150.0 {
-        return k;
-    }
-    let h = (hz / 500.0).round() * 500.0;
-    if (hz - h).abs() <= 100.0 {
-        return h;
-    }
-    (hz / 100.0).round() * 100.0
+    (hz / 500.0).round() * 500.0
 }
 
 #[cfg(test)]
@@ -691,12 +665,11 @@ mod tests {
     #[test]
     fn dials_round_as_operators_set_them() {
         assert_eq!(round_dial(14_200_140.0), 14_200_000.0);
-        assert_eq!(round_dial(14_199_860.0), 14_200_000.0);
-        assert_eq!(round_dial(14_200_420.0), 14_200_500.0);
-        assert_eq!(round_dial(14_200_590.0), 14_200_500.0);
-        assert_eq!(round_dial(14_200_300.0), 14_200_300.0);
-        assert_eq!(round_dial(14_200_240.0), 14_200_200.0);
-        assert_eq!(round_dial(14_200_760.0), 14_200_800.0);
+        assert_eq!(round_dial(14_199_760.0), 14_200_000.0);
+        assert_eq!(round_dial(14_200_300.0), 14_200_500.0);
+        assert_eq!(round_dial(14_200_740.0), 14_200_500.0);
+        assert_eq!(round_dial(7_118_200.0), 7_118_000.0);
+        assert_eq!(round_dial(7_154_260.0), 7_154_500.0);
     }
 
     #[test]

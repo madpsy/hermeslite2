@@ -1,6 +1,6 @@
 //! The signals found, kept from one detection to the next: each detection is matched to the nearest signal already
 //! known of its class (voice or steady), in frequency order, so which it joins never depends on the order anything is
-//! kept in. A voice signal is confirmed once heard in two windows that don't overlap; a steady one counts how long it
+//! kept in. A voice signal is confirmed once heard on and off for a while (`CONFIRM_LOOKS`); a steady one counts how long it
 //! has held without a break. Signals unheard for `FORGET_MS` are forgotten (a page shows them for less, its own
 //! lifetime).
 
@@ -28,6 +28,14 @@ fn last_overlap(a: &Track, b: &Track) -> f64 {
 }
 /// A steady signal this near a confirmed AM station's carrier is that carrier.
 const AM_CARRIER_HZ: f64 = 200.0;
+/// Voice (and AM) is confirmed, and shown, once heard in `CONFIRM_LOOKS` searches (a second apart) spread over
+/// `CONFIRM_SPAN_MS` or more within the last `CONFIRM_WITHIN_MS`: on and off as a QSO is when only one side is heard,
+/// but not a few seconds of something. Once confirmed it stays so until forgotten.
+const CONFIRM_LOOKS: usize = 8;
+const CONFIRM_SPAN_MS: i64 = 20_000;
+const CONFIRM_WITHIN_MS: i64 = 120_000;
+/// A signal's SNR and level: the best heard within this (a page's longest voice lifetime, as it shows it).
+const BEST_OF_MS: i64 = 180_000;
 /// A voice signal's dial: the median of its last few estimates.
 const RAWS: usize = 9;
 
@@ -35,8 +43,8 @@ const RAWS: usize = 9;
 pub struct Signal {
     pub id: u32,
     pub kind: Kind,
-    /// Voice: its dial, rounded as operators set theirs; AM and a carrier: the carrier to 10 Hz; others: the middle to
-    /// 100 Hz.
+    /// Voice: its dial, rounded as operators set theirs (the kHz or the half kHz); AM and a carrier: the carrier to
+    /// 10 Hz; others: the middle to 100 Hz.
     pub hz: f64,
     /// The estimate before rounding.
     pub raw_hz: f64,
@@ -46,7 +54,7 @@ pub struct Signal {
     pub snr_db: f32,
     pub first_ms: i64,
     pub last_ms: i64,
-    /// Voice: heard in two windows that don't overlap.
+    /// Voice and AM: heard on and off for a while (`CONFIRM_LOOKS` over `CONFIRM_SPAN_MS`).
     pub confirmed: bool,
     /// Steady: how long it has held without a break (0: not holding now), and the longest it has.
     pub held_ms: i64,
@@ -68,6 +76,38 @@ struct Track {
     raws_lsb: VecDeque<f64>,
     usb_votes: i32,
     steady_since: Option<i64>,
+    /// Its detections' SNR and level within `BEST_OF_MS` (when, SNR, level): it is shown at the best of them, so
+    /// a look in a pause or a fade doesn't take it under a page's least SNR (nor move its S-meter reading) while it
+    /// is still being heard.
+    snrs: VecDeque<(i64, f32, f32)>,
+    /// When it was heard, within `CONFIRM_WITHIN_MS` (till confirmed).
+    looks: VecDeque<i64>,
+}
+
+impl Track {
+    fn heard(&mut self, now: i64, snr_db: f32, level_dbm: f32) {
+        self.snrs.push_back((now, snr_db, level_dbm));
+        self.snrs.make_contiguous().sort_by_key(|s| s.0);
+        while self.snrs.front().is_some_and(|s| now - s.0 > BEST_OF_MS) {
+            self.snrs.pop_front();
+        }
+        self.sig.snr_db = self.snrs.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+        self.sig.level_dbm = self.snrs.iter().map(|s| s.2).fold(f32::MIN, f32::max);
+    }
+
+    fn looked(&mut self, now: i64) {
+        if self.sig.confirmed {
+            return;
+        }
+        self.looks.push_back(now);
+        while self.looks.front().is_some_and(|&t| now - t > CONFIRM_WITHIN_MS) {
+            self.looks.pop_front();
+        }
+        if self.looks.len() >= CONFIRM_LOOKS && now - self.looks[0] >= CONFIRM_SPAN_MS {
+            self.sig.confirmed = true;
+            self.looks.clear();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -187,10 +227,9 @@ impl Tracker {
                     t.sig.raw_hz = if raws.is_empty() { d.hz } else { median(raws) };
                     t.sig.hz = shown_hz(t.sig.kind, t.sig.raw_hz);
                     t.sig.width_hz = d.hi_hz - d.lo_hz;
-                    t.sig.level_dbm = d.level_dbm;
-                    t.sig.snr_db = d.snr_db;
-                    if d.kind.is_voice() && now - t.sig.first_ms >= WINDOW_MS {
-                        t.sig.confirmed = true;
+                    t.heard(now, d.snr_db, d.level_dbm);
+                    if d.kind.is_voice() {
+                        t.looked(now);
                     }
                     t.sig.last_ms = now;
                     if d.steady {
@@ -234,6 +273,8 @@ impl Tracker {
                         raws_lsb: if d.usb || d.kind != Kind::Voice { VecDeque::new() } else { VecDeque::from([d.hz]) },
                         usb_votes: if d.usb { 1 } else { -1 } * if d.tilt_sure { 2 } else { 1 },
                         steady_since: d.steady.then_some(now),
+                        snrs: VecDeque::from([(now, d.snr_db, d.level_dbm)]),
+                        looks: if d.kind.is_voice() { VecDeque::from([now]) } else { VecDeque::new() },
                     });
                 }
             }
@@ -277,10 +318,21 @@ impl Tracker {
                         push(&mut a.raws_lsb, r);
                     }
                     a.sig.confirmed |= b.sig.confirmed;
+                    if !a.sig.confirmed {
+                        let mut l: Vec<i64> = a.looks.drain(..).chain(b.looks).collect();
+                        l.sort();
+                        l.dedup();
+                        for t in l {
+                            a.looked(t);
+                        }
+                    }
                     if b.sig.last_ms > a.sig.last_ms {
-                        (a.sig.last_ms, a.sig.width_hz, a.sig.level_dbm, a.sig.snr_db) =
-                            (b.sig.last_ms, b.sig.width_hz, b.sig.level_dbm, b.sig.snr_db);
+                        (a.sig.last_ms, a.sig.width_hz) = (b.sig.last_ms, b.sig.width_hz);
                         (a.at, a.lo, a.hi, a.spans) = (b.at, b.lo, b.hi, b.spans);
+                    }
+                    let latest = a.sig.last_ms;
+                    for (at, snr, level) in b.snrs {
+                        a.heard(at.min(latest), snr, level);
                     }
                     let raws = if a.sig.usb { &a.raws } else { &a.raws_lsb };
                     if !raws.is_empty() {
@@ -366,23 +418,43 @@ mod tests {
 
     const COVER: [(f64, f64); 1] = [(14_100_000.0, 14_400_000.0)];
 
+    /// The same detections each second from `from` for 21 s: heard long enough to be confirmed. The time after.
+    fn heard(t: &mut Tracker, from: i64, dets: Vec<Detection>) -> i64 {
+        for k in 0..=20 {
+            t.update(from + 1000 * k, dets.clone(), &COVER);
+        }
+        from + 20_000
+    }
+
     #[test]
-    fn voice_is_confirmed_in_two_windows_that_dont_overlap() {
+    fn voice_is_confirmed_once_heard_on_and_off_for_a_while() {
+        // (a few seconds of it, however often: not yet)
         let mut t = Tracker::default();
-        t.update(1000, vec![voice(14_200_000.0, true)], &COVER);
-        assert!(t.signals().is_empty());
-        for ms in [2000, 3000, 4000] {
-            t.update(ms, vec![voice(14_200_050.0, true)], &COVER);
+        for ms in (1000..=15_000).step_by(1000) {
+            t.update(ms, vec![voice(14_200_000.0 + if ms % 2000 == 0 { 50.0 } else { -50.0 }, true)], &COVER);
             assert!(t.signals().is_empty(), "{ms}");
         }
-        t.update(5000, vec![voice(14_199_950.0, true)], &COVER);
+        // (heard over 20 s, but only 7 times: not yet; the 8th: confirmed)
+        let mut t = Tracker::default();
+        for ms in [0, 3000, 6000, 9000, 12_000, 15_000, 20_000] {
+            t.update(ms, vec![voice(14_200_000.0, true)], &COVER);
+        }
+        assert!(t.signals().is_empty());
+        // (on and off, as one side of a QSO: heard, then not for half a minute, then again)
+        t.update(50_000, vec![voice(14_200_000.0, true)], &COVER);
         let s = t.signals();
         assert_eq!(s.len(), 1);
         assert!(s[0].confirmed && s[0].hz == 14_200_000.0 && s[0].usb);
-        // Unheard, kept (a page's lifetime decides), until forgotten.
-        t.update(5000 + FORGET_MS, vec![], &COVER);
+        // Confirmed it stays, unheard, kept (a page's lifetime decides), until forgotten.
+        t.update(50_000 + FORGET_MS, vec![], &COVER);
         assert_eq!(t.signals().len(), 1);
-        t.update(5001 + FORGET_MS, vec![], &COVER);
+        t.update(50_001 + FORGET_MS, vec![], &COVER);
+        assert!(t.signals().is_empty());
+        // (looks older than two minutes don't count)
+        let mut t = Tracker::default();
+        for ms in [0, 1000, 2000, 3000, 4000, 5000, 6000, 130_000] {
+            t.update(ms, vec![voice(14_200_000.0, true)], &COVER);
+        }
         assert!(t.signals().is_empty());
     }
 
@@ -395,11 +467,11 @@ mod tests {
             t.update(0, order.iter().map(|&f| voice(f, true)).collect(), &COVER);
             let mut between = voice(14_202_400.0, true);
             (between.lo_hz, between.hi_hz) = (14_202_600.0, 14_205_000.0);
-            t.update(5000, vec![between, voice(14_199_990.0, true)], &COVER);
+            heard(&mut t, 1000, vec![between, voice(14_199_990.0, true)]);
             let s = t.signals();
             assert_eq!(s.len(), 2, "{s:?}");
             let upper = s.iter().find(|x| x.raw_hz > 14_201_000.0).unwrap();
-            assert!(upper.confirmed && (upper.raw_hz - 14_202_700.0).abs() < 1.0, "{s:?}");
+            assert!(upper.confirmed && (upper.raw_hz - 14_202_400.0).abs() < 1.0, "{s:?}");
         }
         // Tracks matched in id order on a tie: the same result from the same history, always.
     }
@@ -425,7 +497,7 @@ mod tests {
     #[test]
     fn a_station_on_the_half_kilohertz_stays_there() {
         let mut t = Tracker::default();
-        for (i, j) in [30.0, -40.0, 60.0, -20.0, 10.0, -70.0].iter().enumerate() {
+        for (i, j) in [30.0, -40.0, 60.0, -20.0, 10.0, -70.0].iter().cycle().take(12).enumerate() {
             t.update(1000 * (i as i64 + 1) * 2, vec![voice(14_250_500.0 + j, true)], &COVER);
         }
         assert_eq!(t.signals()[0].hz, 14_250_500.0);
@@ -459,14 +531,10 @@ mod tests {
         // USB at 14.200 occupies 14.2002..14.2029; one window reads it as LSB (its dial then at the top edge).
         let mut lsb = voice(14_203_100.0, false);
         lsb.tilt_sure = false;
-        for (ms, d) in [
-            (0, voice(14_200_000.0, true)),
-            (1000, lsb.clone()),
-            (2000, voice(14_200_000.0, true)),
-            (5000, lsb),
-            (6000, voice(14_200_050.0, true)),
-        ] {
-            t.update(ms, vec![d], &COVER);
+        for k in 0..25 {
+            let d =
+                if k % 3 == 1 { lsb.clone() } else { voice(14_200_000.0 + if k % 2 == 0 { 0.0 } else { 50.0 }, true) };
+            t.update(1000 * k, vec![d], &COVER);
         }
         let s = t.signals();
         assert_eq!(s.len(), 1, "{s:?}");
@@ -481,7 +549,7 @@ mod tests {
         let mut part = voice(14_201_600.0, true);
         part.lo_hz = 14_201_800.0;
         t.update(1000, vec![part], &COVER);
-        t.update(5000, vec![voice(14_200_000.0, true)], &COVER);
+        heard(&mut t, 2000, vec![voice(14_200_000.0, true)]);
         let s = t.signals();
         assert_eq!(s.len(), 1, "{s:?}");
         assert_eq!(s[0].hz, 14_200_000.0);
@@ -493,8 +561,25 @@ mod tests {
         let mut top = voice(14_201_700.0, true);
         (top.lo_hz, top.hi_hz) = (14_201_900.0, 14_202_900.0);
         t.update(0, vec![voice(14_200_000.0, true), top.clone()], &COVER);
-        t.update(5000, vec![voice(14_200_000.0, true), top], &COVER);
+        heard(&mut t, 1000, vec![voice(14_200_000.0, true), top]);
         assert_eq!(t.signals().len(), 1, "{:?}", t.signals());
+    }
+
+    #[test]
+    fn a_weak_look_in_a_pause_keeps_the_best_snr_and_level() {
+        let mut t = Tracker::default();
+        let end = heard(&mut t, 0, vec![voice(14_200_000.0, true)]);
+        let (snr, level) = (t.signals()[0].snr_db, t.signals()[0].level_dbm);
+        let mut weak = voice(14_200_000.0, true);
+        (weak.snr_db, weak.level_dbm) = (4.0, -120.0);
+        // (weak for the next three minutes: its best still within them)
+        for k in (1..=160).step_by(10) {
+            t.update(end + 1000 * k, vec![weak.clone()], &COVER);
+            assert_eq!((t.signals()[0].snr_db, t.signals()[0].level_dbm), (snr, level), "{k}");
+        }
+        // (weak for over three minutes: weak)
+        t.update(end + 181_000, vec![weak.clone()], &COVER);
+        assert_eq!((t.signals()[0].snr_db, t.signals()[0].level_dbm), (4.0, -120.0));
     }
 
     #[test]
@@ -509,7 +594,7 @@ mod tests {
         // (two stations side by side stay two)
         let mut t = Tracker::default();
         t.update(0, vec![voice(14_200_000.0, true), voice(14_203_000.0, true)], &COVER);
-        t.update(5000, vec![voice(14_200_000.0, true), voice(14_203_000.0, true)], &COVER);
+        heard(&mut t, 1000, vec![voice(14_200_000.0, true), voice(14_203_000.0, true)]);
         assert_eq!(t.signals().len(), 2);
     }
 
@@ -519,7 +604,7 @@ mod tests {
         let mut am = voice(3_995_000.0, true);
         (am.kind, am.lo_hz, am.hi_hz) = (Kind::Am, 3_991_000.0, 3_999_000.0);
         t.update(0, vec![voice(3_993_000.0, false), am.clone(), voice(3_985_000.0, false)], &COVER);
-        t.update(5000, vec![am, voice(3_985_000.0, false)], &COVER);
+        heard(&mut t, 1000, vec![am, voice(3_985_000.0, false)]);
         let s = t.signals();
         // (a voice outside it still is)
         assert_eq!(
@@ -539,7 +624,7 @@ mod tests {
         let mut usb = voice(7_340_000.0, true);
         usb.lo_hz = 7_340_100.0;
         t.update(1000, vec![usb, am.clone()], &COVER);
-        t.update(5000, vec![am], &COVER);
+        heard(&mut t, 2000, vec![am]);
         let s = t.signals();
         assert_eq!(s.iter().map(|x| x.kind).collect::<Vec<_>>(), [Kind::Am], "{s:?}");
     }
@@ -548,7 +633,7 @@ mod tests {
     fn voice_and_carriers_are_kept_apart() {
         let mut t = Tracker::default();
         t.update(0, vec![voice(14_200_000.0, true), carrier(14_200_100.0, true)], &COVER);
-        t.update(5000, vec![voice(14_200_000.0, true), carrier(14_200_100.0, true)], &COVER);
+        heard(&mut t, 1000, vec![voice(14_200_000.0, true), carrier(14_200_100.0, true)]);
         let s = t.signals();
         assert_eq!(s.len(), 2);
         assert!(s.iter().any(|x| x.kind == Kind::Voice) && s.iter().any(|x| x.kind == Kind::Carrier));
@@ -558,9 +643,9 @@ mod tests {
     fn ids_stay_with_their_signals() {
         let mut t = Tracker::default();
         t.update(0, vec![voice(14_200_000.0, true), voice(14_210_000.0, true)], &COVER);
-        t.update(5000, vec![voice(14_200_000.0, true), voice(14_210_000.0, true)], &COVER);
+        heard(&mut t, 1000, vec![voice(14_200_000.0, true), voice(14_210_000.0, true)]);
         let ids: Vec<u32> = t.signals().iter().map(|s| s.id).collect();
-        t.update(9000, vec![voice(14_210_050.0, true), voice(14_200_050.0, true)], &COVER);
+        t.update(29_000, vec![voice(14_210_050.0, true), voice(14_200_050.0, true)], &COVER);
         assert_eq!(t.signals().iter().map(|s| s.id).collect::<Vec<_>>(), ids);
     }
 }

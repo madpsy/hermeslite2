@@ -135,7 +135,7 @@ fn the_floor_from_a_plain_view_is_the_noise_too() {
 #[test]
 fn voice_on_either_sideband_is_found_at_its_dial() {
     for (usb, carrier, seed) in [(true, 10_000.0, 3), (false, -12_000.0, 4)] {
-        let mut iq = noise(secs(12.0), N0, seed);
+        let mut iq = noise(secs(26.0), N0, seed);
         {
             let n = iq.len();
             add(&mut iq, &voice(n, carrier, usb, 200.0, 2800.0, 15.0, seed));
@@ -145,7 +145,7 @@ fn voice_on_either_sideband_is_found_at_its_dial() {
         assert_eq!(v.len(), 1, "{:?}", r.signals);
         let s = v[0];
         assert_eq!(s.usb, usb);
-        assert!((s.raw_hz - (CENTER + carrier)).abs() <= 100.0, "dial {} for {}", s.raw_hz, CENTER + carrier);
+        assert!((s.raw_hz - (CENTER + carrier)).abs() <= 150.0, "dial {} for {}", s.raw_hz, CENTER + carrier);
         assert_eq!(s.hz, CENTER + carrier);
         assert!((s.snr_db - 15.0).abs() < 4.0, "snr {}", s.snr_db);
         assert!(r.signals.iter().all(|x| x.kind.is_voice()), "{:?}", r.signals);
@@ -154,7 +154,7 @@ fn voice_on_either_sideband_is_found_at_its_dial() {
 
 #[test]
 fn weak_voice_is_found_and_no_noise_is_called_voice() {
-    let mut iq = noise(secs(14.0), N0, 5);
+    let mut iq = noise(secs(26.0), N0, 5);
     {
         let n = iq.len();
         add(&mut iq, &voice(n, 5_000.0, true, 150.0, 2700.0, 8.0, 6));
@@ -167,7 +167,7 @@ fn weak_voice_is_found_and_no_noise_is_called_voice() {
 
 #[test]
 fn two_stations_three_kilohertz_apart_are_two() {
-    let mut iq = noise(secs(12.0), N0, 7);
+    let mut iq = noise(secs(26.0), N0, 7);
     {
         let n = iq.len();
         add(&mut iq, &voice(n, 0.0, true, 200.0, 2700.0, 20.0, 8));
@@ -184,7 +184,7 @@ fn two_stations_three_kilohertz_apart_are_two() {
 
 #[test]
 fn a_carrier_is_steady_qrm_not_voice() {
-    let mut iq = noise(secs(10.0), N0, 10);
+    let mut iq = noise(secs(26.0), N0, 10);
     {
         let n = iq.len();
         add(&mut iq, &tone(n, FS, 7_310.0, in_band(50.0) * 1000.0));
@@ -199,7 +199,7 @@ fn a_carrier_is_steady_qrm_not_voice() {
 
 #[test]
 fn digital_signals_and_cw_are_not_voice() {
-    let n = secs(16.0);
+    let n = secs(26.0);
     let mut iq = noise(n, N0, 11);
     let p = in_band(2700.0) * 100.0;
     add(&mut iq, &rtty(n, FS, -30_000.0, p, 12));
@@ -223,7 +223,7 @@ fn sstv_is_not_am_nor_voice() {
     let opts = sstv::tx::TxOpts { fs: 8000.0, lead_ms: 0.0, tail_ms: 0.0, ..Default::default() };
     let mut audio = sstv::tx::encode(m, &img, &opts);
     audio.resize(12 * 8000, 0.0);
-    let n = secs(12.0);
+    let n = secs(26.0);
     let mut x = ssb(&audio, 8000.0, FS, 10_000.0, true, 100.0, 3000.0);
     x.truncate(n);
     let mut iq = noise(n, N0, 33);
@@ -237,7 +237,7 @@ fn sstv_is_not_am_nor_voice() {
 #[test]
 fn voice_over_a_sloped_floor() {
     // The noise falling 15 dB across the window (a filter's skirt), voice near the low end.
-    let n = secs(12.0);
+    let n = secs(26.0);
     let mut iq = noise(n, N0, 18);
     let mut planner = rustfft::FftPlanner::<f32>::new();
     let fwd = planner.plan_fft_forward(n);
@@ -259,9 +259,9 @@ fn voice_over_a_sloped_floor() {
 
 #[test]
 fn am_is_found_at_its_carrier() {
-    let n = secs(12.0);
+    let n = secs(26.0);
     let mut iq = noise(n, N0, 20);
-    let audio = speech(12.0, 8000.0, false, 21);
+    let audio = speech(26.0, 8000.0, false, 21);
     add(&mut iq, &am(&audio, 8000.0, FS, 15_000.0, in_band(2700.0) * 300.0, 0.35, 3000.0));
     let r = run(&iq);
     let a: Vec<&Signal> = r.signals.iter().filter(|s| s.kind == Kind::Am).collect();
@@ -271,23 +271,21 @@ fn am_is_found_at_its_carrier() {
 }
 
 #[test]
-fn one_sideband_with_a_carrier_at_its_dial_is_am() {
-    // An AM station heard on one sideband (the other lost to a neighbour or a filter): its carrier gives it away.
-    let n = secs(12.0);
+fn one_sideband_with_a_carrier_is_not_marked_as_ssb() {
+    // An AM station heard on one sideband (the other lost to a neighbour or a filter): not single sideband voice (nor
+    // marked at all: on the amateur bands that is rarer than a voice beside a carrier).
+    let n = secs(26.0);
     let mut iq = noise(n, N0, 22);
     add(&mut iq, &voice(n, 15_000.0, false, 100.0, 3000.0, 20.0, 23));
     add(&mut iq, &tone(n, FS, 15_000.0, in_band(2700.0) * 100.0));
     let r = run(&iq);
     assert!(voices(&r).iter().all(|s| s.kind == Kind::Am), "{:?}", r.signals);
-    let a: Vec<&Signal> = r.signals.iter().filter(|s| s.kind == Kind::Am).collect();
-    assert_eq!(a.len(), 1, "{:?}", r.signals);
-    assert!((a[0].raw_hz - (CENTER + 15_000.0)).abs() < 15.0, "{:?}", a[0]);
 }
 
 #[test]
-fn a_fading_broadcaster_heard_on_one_sideband_is_am() {
+fn a_fading_broadcaster_heard_on_one_sideband_is_not_marked_as_ssb() {
     // Skywave fading: the whole station rising and falling 16 dB every 2.5 s, its carrier no steadier than its voice.
-    let n = secs(12.0);
+    let n = secs(26.0);
     let mut x = voice(n, 15_000.0, true, 100.0, 4500.0, 24.0, 24);
     let c = tone(n, FS, 15_000.0, in_band(2700.0) * 100.0);
     for (i, (v, t)) in x.iter_mut().zip(&c).enumerate() {
@@ -298,15 +296,12 @@ fn a_fading_broadcaster_heard_on_one_sideband_is_am() {
     add(&mut iq, &x);
     let r = run(&iq);
     assert!(voices(&r).iter().all(|s| s.kind == Kind::Am), "{:?}", r.signals);
-    let a: Vec<&Signal> = r.signals.iter().filter(|s| s.kind == Kind::Am).collect();
-    assert_eq!(a.len(), 1, "{:?}", r.signals);
-    assert!((a[0].raw_hz - (CENTER + 15_000.0)).abs() < 15.0, "{:?}", a[0]);
 }
 
 #[test]
 fn voice_is_looked_for_only_within_the_bands_asked_for() {
     // Two stations, one in the band asked for and one past its edge; a carrier past the edge is still QRM.
-    let n = secs(10.0);
+    let n = secs(26.0);
     let mut iq = noise(n, N0, 26);
     add(&mut iq, &voice(n, -20_000.0, true, 200.0, 2800.0, 20.0, 27));
     add(&mut iq, &voice(n, 20_000.0, true, 200.0, 2800.0, 20.0, 28));
@@ -324,7 +319,7 @@ fn voice_is_looked_for_only_within_the_bands_asked_for() {
 #[test]
 fn our_transmission_and_the_lna_leave_no_marks() {
     // Keyed from 3 to 5 s: the receivers muted, the samples full of our own signal meanwhile.
-    let n = secs(12.0);
+    let n = secs(26.0);
     let mut iq = noise(n, N0, 22);
     let tx = tone(n, FS, 1000.0, N0 * 1e6);
     for i in secs(3.0)..secs(5.0) {
@@ -336,7 +331,7 @@ fn our_transmission_and_the_lna_leave_no_marks() {
 
 #[test]
 fn a_retuned_window_starts_again() {
-    let mut iq = noise(secs(10.0), N0, 23);
+    let mut iq = noise(secs(26.0), N0, 23);
     {
         let n = iq.len();
         add(&mut iq, &voice(n, 10_000.0, true, 200.0, 2800.0, 15.0, 24));

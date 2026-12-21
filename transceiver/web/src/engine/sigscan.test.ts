@@ -15,9 +15,10 @@ const plan = load(1);
 describe('signal scan settings', () => {
   it('are made whole and kept in range; the old signal markers’ colour is Voice’s', () => {
     expect(cleanSig(null)).toEqual(SIG_DEFAULTS);
-    expect(cleanSig({ signals: true, lifetimeS: 9999, qrmGateS: 1, minSnrDb: 99, phoneOnly: false, colours: { signals: '#ABCDEF', qrm: 'red' }, smartOpacity: -5, smartDelayS: '20', smartMatchHz: 50, snap: 'yes' })).toEqual({
+    expect(cleanSig({ signals: true, lifetimeS: 9999, voiceLifetimeS: 5, qrmGateS: 1, minSnrDb: 99, phoneOnly: false, colours: { signals: '#ABCDEF', qrm: 'red' }, smartOpacity: -5, smartDelayS: '20', smartMatchHz: 50, snap: 'yes' })).toEqual({
       ...SIG_DEFAULTS,
       lifetimeS: 300,
+      voiceLifetimeS: 30,
       qrmGateS: 3,
       minSnrDb: 30,
       phoneOnly: false,
@@ -43,7 +44,7 @@ describe('what is shown', () => {
       sig({ id: 1 }),
       sig({ id: 2, kind: K.AM, hz: 3_750_000 }),
       sig({ id: 3, hz: 14_210_000, snrDb: 4 }),
-      sig({ id: 4, hz: 14_220_000, lastMs: BigInt(NOW - 61_000) }),
+      sig({ id: 4, hz: 14_220_000, lastMs: BigInt(NOW - 181_000) }),
       // (the CW segment: not shown; a carrier isn't voice)
       sig({ id: 5, hz: 14_030_000 }),
       sig({ id: 6, kind: K.CARRIER, hz: 14_240_000, bestHeldMs: 30_000 }),
@@ -51,7 +52,7 @@ describe('what is shown', () => {
       sig({ id: 7, hz: 8_100_000 }),
     ]);
     expect(voiceShown(r, SIG_DEFAULTS, plan).map((s) => s.id)).toEqual([1, 2]);
-    expect(voiceShown(r, { ...SIG_DEFAULTS, minSnrDb: 0, lifetimeS: 120, phoneOnly: false }, plan).map((s) => s.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(voiceShown(r, { ...SIG_DEFAULTS, minSnrDb: 0, voiceLifetimeS: 200, phoneOnly: false }, plan).map((s) => s.id)).toEqual([1, 2, 3, 4, 5]);
     expect(isVoice(r.signals[1]!) && !isVoice(r.signals[5]!)).toBe(true);
   });
 

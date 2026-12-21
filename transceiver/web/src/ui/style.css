@@ -3615,6 +3615,7 @@ img.ub-logo.src-usb { border-radius: 3px; }
 .vs-range { display: flex; align-items: center; gap: 4px; font-size: 12px; }
 .vs-range input { width: 90px; }
 .vs-note { margin: 2px 0; font-size: 12px; }
+.vs-list { height: 160px; overflow-y: auto; flex: none; }
 .vs-band { display: flex; flex-direction: column; }
 .vs-band-name { font-size: 11px; color: var(--text-3); padding: 4px 6px 2px; border-bottom: 1px solid var(--line-2); }
 .vs-row { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 8px; align-items: baseline; width: 100%; padding: 3px 6px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line-1, var(--line-2)); color: var(--text-1); cursor: pointer; font: inherit; }

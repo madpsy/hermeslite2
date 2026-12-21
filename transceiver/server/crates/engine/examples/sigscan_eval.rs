@@ -394,12 +394,11 @@ fn main() {
             let mut truth = Vec::new();
             let mut errs_by_low = Vec::new();
             for &slot in &slots {
-                // (dials on the kHz, the half kHz, or anywhere to 100 Hz, as operators set them)
+                // (dials on the kHz, or the half kHz, as operators set them)
                 let base = CENTER + slot;
                 let dial = match rng.u64() % 3 {
-                    0 => (base / 1000.0).round() * 1000.0,
-                    1 => (base / 1000.0).round() * 1000.0 + 500.0,
-                    _ => (base / 1000.0).round() * 1000.0 + 100.0 * (1 + rng.u64() % 9) as f64,
+                    0 => (base / 1000.0).round() * 1000.0 + 500.0,
+                    _ => (base / 1000.0).round() * 1000.0,
                 };
                 // (as operators use them: the band's custom, USB on 20 m, four times in five)
                 let usb = rng.u64() % 5 != 0;

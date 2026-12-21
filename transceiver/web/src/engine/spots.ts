@@ -138,7 +138,7 @@ export function saveCfg(c: SpotCfg): void {
 }
 
 /** How long a spot stays without news of it (POTA says for itself). */
-export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, voice: 60_000, qrm: 60_000 };
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, voice: 300_000, qrm: 60_000 };
 const MAX_SPOTS = 3000;
 
 /** (a broadcaster is on several frequencies at once: each is a spot of its own) */

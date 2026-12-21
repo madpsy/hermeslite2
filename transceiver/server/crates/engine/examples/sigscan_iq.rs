@@ -53,6 +53,19 @@ fn scan(path: &str, center: f64) {
         if now >= next {
             sc.tick(now);
             next += 100;
+            // TIMELINE=1: each second, the voice a page would show (confirmed, 6 dB, heard within 180 s), as
+            // t id:dial/SNR
+            if std::env::var("TIMELINE").is_ok() && (now - t0) % 1000 < 100 {
+                if let Some(r) = sink.report.lock().as_ref() {
+                    let v: Vec<String> = r
+                        .signals
+                        .iter()
+                        .filter(|s| s.kind.is_voice() && s.snr_db >= 6.0 && now - s.last_ms <= 180_000)
+                        .map(|s| format!("{}:{:.1}/{:.0}", s.id, s.hz / 1e3, s.snr_db))
+                        .collect();
+                    eprintln!("{:>4} {}", (now - t0) / 1000, v.join(" "));
+                }
+            }
         }
     }
     let r = sink.report.lock().clone();

@@ -10,11 +10,13 @@ import { ScanSignal_Kind, type ScanSignal, type SignalScan } from '../wire/gen/c
 export interface SigCfg {
   /** QRM markers: carriers, wideband noise and steady signals that hold. */
   qrm: boolean;
-  /** How long a mark stays once its signal has gone (s, 15..300), and how long QRM must hold to be marked (s,
+  /** How long a QRM mark stays once its signal has gone (s, 15..300), and how long QRM must hold to be marked (s,
    * 3..30). */
   lifetimeS: number;
+  /** How long voice stays listed and marked once last heard (s, 30..300): through the other side of a QSO unheard. */
+  voiceLifetimeS: number;
   qrmGateS: number;
-  /** Voice shown only this far over the noise, at least (dB, 0..30). */
+  /** Voice shown only this far over the noise, at least (dB, 0..30), at its best in the last three minutes. */
   minSnrDb: number;
   /** Voice shown only in the band plan's phone segments (else anywhere in the amateur bands). */
   phoneOnly: boolean;
@@ -33,8 +35,9 @@ export interface SigCfg {
 export const SIG_DEFAULTS: SigCfg = {
   qrm: false,
   lifetimeS: 60,
+  voiceLifetimeS: 180,
   qrmGateS: 6,
-  minSnrDb: 6,
+  minSnrDb: 10,
   phoneOnly: true,
   colours: { voice: '#ffc800', qrm: '#ff0000' },
   snap: false,
@@ -57,6 +60,7 @@ export function cleanSig(v: unknown): SigCfg {
   return {
     qrm: c.qrm === true,
     lifetimeS: num(c.lifetimeS, 15, 300, SIG_DEFAULTS.lifetimeS),
+    voiceLifetimeS: num(c.voiceLifetimeS, 30, 300, SIG_DEFAULTS.voiceLifetimeS),
     qrmGateS: num(c.qrmGateS, 3, 30, SIG_DEFAULTS.qrmGateS),
     minSnrDb: num(c.minSnrDb, 0, 30, SIG_DEFAULTS.minSnrDb),
     phoneOnly: c.phoneOnly !== false,
@@ -88,7 +92,7 @@ export function scanBands(plan: BandPlan): { lowHz: number; highHz: number }[] {
 export function voiceShown(r: SignalScan, c: SigCfg, plan: BandPlan): ScanSignal[] {
   const now = Number(r.nowMs);
   return r.signals.filter((s) => {
-    if (!isVoice(s) || now - Number(s.lastMs) > c.lifetimeS * 1000 || s.snrDb < c.minSnrDb) return false;
+    if (!isVoice(s) || now - Number(s.lastMs) > c.voiceLifetimeS * 1000 || s.snrDb < c.minSnrDb) return false;
     const w = at(plan, s.hz);
     return !!w.band && (!c.phoneOnly || w.segment?.kind === 'phone');
   });
@@ -142,7 +146,7 @@ export function toSpots(r: SignalScan | null, voiceOn: boolean, c: SigCfg, plan:
         comment: `${kindName(s)}${s.kind === ScanSignal_Kind.VOICE ? ` ${modeOf(s)}` : ''}, ${widthText(s.widthHz)} wide, ${Math.round(s.snrDb)} dB over the noise`,
         spotter: '',
         timeMs: now,
-        expiresMs: now + 60_000,
+        expiresMs: now + c.voiceLifetimeS * 1000,
         argb: 0,
       });
     }

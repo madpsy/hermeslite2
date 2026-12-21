@@ -59,13 +59,16 @@ export function VoiceScanPanel() {
         <Toggle on={voiceOn} label="Mark in panes" title="Voice spots in the panes for what's listed here (Spots → Voice)" onChange={(v) => spotsctl.setCfg({ voice: v })} />
       </div>
       <div className="vs-head">
-        <label className="vs-range" title="Only voice this far over the noise, at least (double-click: 6 dB)">
+        <label className="vs-range" title="Only voice this far over the noise, at least, at its best in the last three minutes (double-click: 10 dB)">
           Min SNR
           <input type="range" min={0} max={30} step={1} value={c.minSnrDb} aria-label="Min SNR" onChange={(e) => put({ minSnrDb: Number(e.target.value) })} onDoubleClick={() => put({ minSnrDb: SG.SIG_DEFAULTS.minSnrDb })} />
           <span className="dim">{c.minSnrDb} dB</span>
         </label>
         <Toggle on={c.phoneOnly} label="Phone only" title="Only the band plan's phone segments (else anywhere in its amateur bands, to their edges)" onChange={(v) => put({ phoneOnly: v })} />
       </div>
+      {/* (a fixed height, six stations and their band's name, scrolling past that: the panels below don't move as
+          stations come and go) */}
+      <div className="vs-list">
       {bound === null && <p className="dim vs-note">The scan reads the radio's receivers: take a radio.</p>}
       {bound !== null && scan && !scan.covered.length && <p className="dim vs-note">Nothing to scan: no pane or receiver on the radio is using a DDC.</p>}
       {groups.map((g) => (
@@ -74,7 +77,7 @@ export function VoiceScanPanel() {
           {g.list.map((s) => (
             <button
               key={s.id}
-              className={`vs-row ${age(s) > 15_000 ? 'quiet' : ''}`}
+              className={`vs-row ${age(s) > 30_000 ? 'quiet' : ''}`}
               title={`${SG.kindName(s)} ${SG.modeOf(s)}, ${SG.widthText(s.widthHz)} wide, ${Math.round(s.snrDb)} dB over the noise; first heard ${ago(Number(scan!.nowMs) - Number(s.firstMs))} ago. Click to tune`}
               onClick={() => spotsctl.tuneSelected(SG.tuneHz(s.hz, c, spotsctl.stepNow()), SG.modeOf(s))}
             >
@@ -92,6 +95,7 @@ export function VoiceScanPanel() {
           Not covered now: {missing.map(bandName).join(', ')}
         </p>
       )}
+      </div>
     </section>
   );
 }

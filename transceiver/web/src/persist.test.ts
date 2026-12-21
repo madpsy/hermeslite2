@@ -271,7 +271,7 @@ const MODULES: Record<string, { test: string; calls: string[] } | { roundTrip: (
         eibi: !d.eibi,
         freedv: !d.freedv,
         voice: !d.voice,
-        sig: { qrm: true, lifetimeS: 120, qrmGateS: 10, minSnrDb: 12, phoneOnly: false, colours: { voice: '#112233', qrm: '#445566' }, snap: true, smart: true, smartOpacity: 50, smartDelayS: 5, smartMatchHz: 2000 },
+        sig: { qrm: true, lifetimeS: 120, voiceLifetimeS: 240, qrmGateS: 10, minSnrDb: 12, phoneOnly: false, colours: { voice: '#112233', qrm: '#445566' }, snap: true, smart: true, smartOpacity: 50, smartDelayS: 5, smartMatchHz: 2000 },
       };
       allDiffer(s, d, 'spot settings');
       S.saveCfg(s);
