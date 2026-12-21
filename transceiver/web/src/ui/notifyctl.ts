@@ -71,12 +71,12 @@ export function present(n: N.Note, chosen: boolean, now = new Date()): N.Note {
   const d = N.deliver({ settings: s.settings, note: n, visible: visible(), chosen, permission: system().permission(), now, shown: s.toasts.some((t) => t.note.id === n.id) });
   if (d.toast) N.useNotify.setState({ toasts: N.putToast(N.useNotify.getState().toasts, n) });
   if (d.system) void system().show(n);
-  if (d.sound) chime(n.level);
+  if (d.sound) chime(N.chimeOf(n));
   return n;
 }
 
 /** The notification sound (made by the server: the page only plays it). */
-function chime(level: N.Level): void {
+function chime(level: string): void {
   try {
     const a = new Audio(`/api/notify/chime.wav?level=${level}`);
     a.volume = 0.6;

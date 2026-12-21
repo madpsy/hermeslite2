@@ -513,6 +513,7 @@ export async function logEntry(): Promise<boolean> {
       ? await api<{ qso: QsoRow; warning?: string }>(`/api/log/qsos/${d.editing.id}`, json('PUT', { book: d.editing.book, fields: r.fields, if_updated: st.editingRev }))
       : await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b!.id, fields: r.fields, uploads_off: U.sessionOff() }));
     addToIndex(out.qso);
+    if (!d.editing) logged(out.qso);
     if (!got) void qrzLater(out.qso);
     const what = `${d.editing ? 'Saved' : 'Logged'} ${out.qso.fields.CALL} ${out.qso.fields.BAND ?? ''} ${LF.modeOf(out.qso.fields)}`.trim();
     useLog.setState({ status: out.warning ? { text: `${what}: ${out.warning}`, bad: true } : { text: what, bad: false } });
@@ -530,6 +531,16 @@ function wipeAfter(d: LF.Draft) {
   const status = useLog.getState().status;
   wipe();
   useLog.setState({ status, draft: resetDraft() });
+}
+
+/** Told each new QSO logged from this page (the entry, a decoder's, the CW or RTTY window's): the QSO as kept, its
+ * logbook. (ui/qsonotify.ts posts it as a notification.) */
+let loggedHook: ((q: QsoRow, book: Book | null) => void) | null = null;
+export function onLogged(f: ((q: QsoRow, book: Book | null) => void) | null): void {
+  loggedHook = f;
+}
+function logged(q: QsoRow): void {
+  loggedHook?.(q, useLog.getState().books.find((b) => b.id === q.book) ?? null);
 }
 
 /** A QSO kept: into the index at once (the dupes and serials know it before the server's word comes back). */
@@ -651,8 +662,10 @@ export async function logQso(fields: LF.Fields): Promise<boolean> {
   try {
     const out = await api<{ qso: QsoRow; warning?: string }>('/api/log/qsos', json('POST', { book: b.id, fields, uploads_off: U.sessionOff() }));
     addToIndex(out.qso);
+    logged(out.qso);
     if (!q.got) void qrzLater(out.qso);
-    notify(`Logged ${fields.CALL} in ${b.name}${out.warning ? `: ${out.warning}` : ''}`);
+    // (the QSO itself is the "QSO logged" notification's: a warning said here)
+    if (out.warning) notify(`Logged ${fields.CALL} in ${b.name}: ${out.warning}`);
     return true;
   } catch (e) {
     notify(`Not logged ${fields.CALL ?? ''}: ${(e as Error).message}`);

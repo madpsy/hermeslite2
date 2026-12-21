@@ -22,6 +22,7 @@ import * as windows from '../engine/windows';
 import * as M from '../engine/cwmem';
 import { CabrilloPanel } from './Cabrillo';
 import { LotwMark } from './FtCells';
+import { CallFlag } from './CallFlag';
 import { RefInput } from './RefInput';
 import * as RD from '../engine/refdir';
 
@@ -806,6 +807,7 @@ function QsoList({ book, contest }: { book: LB.Book; contest: boolean }) {
               <tr key={r.id} className={r.id === editing ? 'editing' : ''} onClick={() => LB.edit(r)} title={r.fields.NOTES ? `Notes: ${r.fields.NOTES}` : 'Click to edit'}>
                 {cols.map((c) => (
                   <td key={c.key} className={c.num ? 'num' : ''}>
+                    {c.key === 'CALL' && <CallFlag call={r.fields.CALL ?? ''} />}
                     {c.value(r.fields)}
                     {c.key === 'CALL' && <LotwMark call={r.fields.CALL ?? ''} />}
                   </td>

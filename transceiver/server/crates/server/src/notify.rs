@@ -406,7 +406,7 @@ pub struct ChimeQ {
 }
 
 /// GET /api/notify/chime.wav?level=: the notification sound (made here: the page only plays it). Two notes rising;
-/// for a warning three, for an alarm a fast repeated pair.
+/// for a warning three, for an alarm a fast repeated pair; "ding" (a QSO logged) one bell-like note.
 pub async fn chime_wav(Query(q): Query<ChimeQ>) -> Response {
     ([(header::CONTENT_TYPE, "audio/wav"), (header::CACHE_CONTROL, "max-age=86400")], chime(&q.level)).into_response()
 }
@@ -416,9 +416,22 @@ pub fn chime(level: &str) -> Vec<u8> {
     let notes: &[(f32, f32)] = match level {
         "alarm" => &[(988.0, 0.09), (740.0, 0.09), (988.0, 0.09), (740.0, 0.09), (988.0, 0.09), (740.0, 0.12)],
         "warn" => &[(660.0, 0.11), (660.0, 0.11), (880.0, 0.16)],
+        "ding" => &[],
         _ => &[(784.0, 0.1), (1046.5, 0.18)],
     };
     let mut pcm: Vec<i16> = vec![];
+    if level == "ding" {
+        // (a bell: E6 with a fainter partial at 2.76 times it, ringing out over 0.7 s)
+        let (f, d) = (1318.5f32, 0.7f32);
+        let n = (d * RATE as f32) as usize;
+        for i in 0..n {
+            let t = i as f32 / RATE as f32;
+            let env = (t / 0.003).min(1.0) * (-(t / d) * 5.0).exp();
+            let tau = std::f32::consts::TAU;
+            let x = 0.8 * (tau * f * t).sin() + 0.2 * (-(t / d) * 6.0).exp() * (tau * 2.76 * f * t).sin();
+            pcm.push((0.35 * env * x * i16::MAX as f32) as i16);
+        }
+    }
     for &(f, d) in notes {
         let n = (d * RATE as f32) as usize;
         for i in 0..n {
@@ -679,7 +692,7 @@ mod tests {
 
     #[test]
     fn the_chime_is_a_wav() {
-        for l in ["", "warn", "alarm"] {
+        for l in ["", "warn", "alarm", "ding"] {
             let w = chime(l);
             assert_eq!(&w[0..4], b"RIFF");
             assert_eq!(&w[8..16], b"WAVEfmt ");

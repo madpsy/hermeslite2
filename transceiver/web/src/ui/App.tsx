@@ -41,6 +41,7 @@ import { So2rDialog } from './So2r';
 import { NotifyDialog } from './Notifications';
 import * as notifyctl from './notifyctl';
 import * as watchctl from './watchctl';
+import * as qsonotify from './qsonotify';
 import { MqttDialog, MqttDisplays } from './Mqtt';
 import * as netsctl from './netsctl';
 import { ControllersDialog } from './Controllers';
@@ -1814,6 +1815,7 @@ export function App() {
   useEffect(() => spotsctl.run(), []);
   useEffect(() => notifyctl.start(), []);
   useEffect(() => watchctl.start(), []);
+  useEffect(() => qsonotify.start(), []);
   useEffect(() => netsctl.run(), []);
   // Recording on its own when the transmitter is keyed (if chosen).
   useEffect(() => recctl.runAuto(), []);

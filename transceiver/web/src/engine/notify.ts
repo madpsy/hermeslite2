@@ -68,6 +68,8 @@ export interface Category {
   delivery: Delivery;
   /** Its sound until the operator chooses (default on). */
   sound?: boolean;
+  /** Its own sound (the server's chime.wav?level=), in place of its level's. */
+  chime?: string;
 }
 
 const cats = new Map<string, Category>();
@@ -77,6 +79,9 @@ const cats = new Map<string, Category>();
 export function registerCategory(c: Category): void {
   cats.set(c.key, c);
 }
+
+/** The sound a notification plays: its category's own, else its level's. */
+export const chimeOf = (n: Pick<Note, 'category' | 'level'>): string => cats.get(n.category)?.chime ?? n.level;
 
 export function categories(): Category[] {
   return [...cats.values()];
