@@ -3251,6 +3251,9 @@ svg.ecoder { flex: 0 1 400px; width: 400px; max-width: 100%; height: auto; user-
 .notif-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 0 8px 6px 32px; }
 .notif-cats { width: 100%; border-collapse: collapse; }
 .notif-cats th, .notif-cats td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line-1); vertical-align: top; }
+/* (Delivery as wide as its longest name, its note wrapping under it) */
+.notif-cats td:nth-child(2) { width: 1%; }
+.notif-cats td:nth-child(2) .notif-note { max-width: 170px; }
 .backup .picker-line input[type='password'] { flex: 1 1 120px; min-width: 0; }
 .backup .picker-line input[type='file'] { flex: 1 1 160px; min-width: 0; font-size: 12px; }
 .backup-go { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-1); border-radius: 6px; }

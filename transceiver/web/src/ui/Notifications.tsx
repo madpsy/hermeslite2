@@ -216,11 +216,17 @@ function SettingsTab() {
   );
 }
 
+// (the dropdown's names short, what they mean under it: an option can't wrap, so a long one widened the table past the
+// panel)
 const DELIVERY_TEXT: Record<N.Delivery, string> = {
-  auto: 'Auto (a toast in view, a system notification hidden)',
+  auto: 'Auto',
   toast: 'Toast',
   system: 'System notification',
-  off: 'Off (kept in the history only)',
+  off: 'Off',
+};
+const DELIVERY_NOTE: Partial<Record<N.Delivery, string>> = {
+  auto: 'a toast in view, a system notification hidden',
+  off: 'kept in the history only',
 };
 
 function Categories() {
@@ -250,13 +256,14 @@ function Categories() {
                 <div className="dim notif-note">{c.description}</div>
               </td>
               <td>
-                <select aria-label={`${c.name}: delivery`} value={ch.delivery} onChange={(e) => put({ delivery: e.target.value as N.Delivery })}>
+                <select className="notif-delivery" aria-label={`${c.name}: delivery`} value={ch.delivery} onChange={(e) => put({ delivery: e.target.value as N.Delivery })}>
                   {N.DELIVERIES.map((d) => (
                     <option key={d} value={d}>
                       {DELIVERY_TEXT[d]}
                     </option>
                   ))}
                 </select>
+                {DELIVERY_NOTE[ch.delivery] && <div className="dim notif-note">({DELIVERY_NOTE[ch.delivery]})</div>}
               </td>
               <td>
                 <input type="checkbox" aria-label={`${c.name}: sound`} checked={ch.sound} onChange={(e) => put({ sound: e.target.checked })} />
