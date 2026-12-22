@@ -3624,6 +3624,8 @@ img.ub-logo.src-usb { border-radius: 3px; }
 .vs-hz { font: 700 12px/16px var(--mono); }
 .vs-mode, .vs-s { font: 12px/16px var(--mono); }
 .vs-snr, .vs-age { font-size: 11px; text-align: right; min-width: 3.2em; }
+.vs-row.scan { background: var(--bg-2); box-shadow: inset 2px 0 0 var(--accent); opacity: 1; }
+.vs-row.scan .vs-hz { color: var(--accent); }
 
 /* The Spectrogram panel: the radio's last hour, docked as a preview (its height dragged at its foot), the full viewer
    floating, in a window of its own or in its dialog. */

@@ -121,6 +121,8 @@ export const PREFS = {
   recIdleS: p('hl2trx.recIdleS', 120, num(10, 3600), 300),
   /** The Spectrogram panel: its statistic, colours, the preview's band and height. */
   spectrogram: p<SgKept>('hl2trx.spectrogram', SG_KEPT_DEFAULT, cleanSgKept, { stat: 2, levels: [-130, -70], band: true, h: 420 }),
+  /** The Voice scan panel's Scan: how long it stays on each station (s). */
+  voiceScanDwell: p('hl2trx.voiceScanDwell', 8, (v) => { const n = num(5, 30)(v); return n === undefined ? undefined : Math.round(n); }, 15),
   // The QRZ.com lookup window's place (null: near the main window, the first time)
   // Its map (off: no internet for the map's tiles)
   qrzMap: p('hl2trx.qrzMap', true, bool, false),
