@@ -1,3 +1,4 @@
+/* The colours, the default theme's (the others: engine/theme.ts, which has these too). */
 :root {
   --bg-0: #0b0d0f;
   --bg-1: #121518;
@@ -13,6 +14,15 @@
   --warn: #e8a317;
   --fault-text: #14110a;
   --ok: #4cb860;
+  /* (text on a fill of it) */
+  --ok-ink: #0b2a12;
+  /* Lines and labels over a chart's ground. */
+  --grid-1: rgba(255, 255, 255, 0.08);
+  --grid-2: rgba(255, 255, 255, 0.25);
+  --grid-text: rgba(255, 255, 255, 0.45);
+  /* PureSignal's spectrum: its trace, and where a two-tone test's products fall. */
+  --ps-trace: #7fd4ff;
+  --ps-tones: rgba(255, 190, 80, 0.35);
   --wf-nodata: #15181b;
   --seg-cw: #4f8fd6;
   --seg-digi: #a66fd6;
@@ -361,7 +371,7 @@ label.btn { display: inline-flex; align-items: center; justify-content: center; 
 /* The ATU's last result: under the Keying panel's buttons. */
 .txp .txatu { flex-basis: 100%; }
 /* The ATU button just after a tune: a match, a failure (with the SWR it ended at). */
-.btn.atu-ok { color: #0d1a10; background: var(--ok); border-color: var(--ok); }
+.btn.atu-ok { color: var(--ok-ink); background: var(--ok); border-color: var(--ok); }
 .btn.atu-fail { color: #fff; background: var(--tx); border-color: var(--tx); }
 
 /* Transmit */
@@ -1479,6 +1489,18 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .panels-row:hover { background: var(--bg-3); }
 .monitors .panels-row .panel-btn { width: 20px; height: 18px; margin: 0 -4px 0 2px; padding: 0; border: 0; background: none; font-size: 12px; line-height: 18px; }
 .monitors .panels-row .panel-btn.on { color: var(--accent); }
+/* The Colours menu: its button is the waterfall's colours with the accent on them. */
+.monitors .colours-btn { display: inline-flex; align-items: center; gap: 5px; }
+.colours-strip { width: 22px; height: 12px; border-radius: 2px; box-shadow: 0 0 0 1px var(--line-2); }
+.colours-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.colours .monitors-menu { width: 292px; }
+.colours-h { padding: 4px 2px 2px; font: 500 11px/16px var(--sans); color: var(--text-3); }
+.colours-themes, .colours-pals { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.monitors .colours-themes button, .monitors .colours-pals button { display: flex; align-items: center; gap: 8px; height: 28px; text-align: left; font: 500 12px/16px var(--sans); }
+.monitors .colours-themes button.on, .monitors .colours-pals button.on { color: var(--text-1); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.colours-swatch { flex: none; display: flex; align-items: center; justify-content: center; gap: 3px; width: 28px; height: 16px; border: 1px solid; border-radius: 2px; }
+.colours-swatch i { width: 7px; height: 7px; border-radius: 50%; }
+.colours-ramp { flex: none; width: 52px; height: 12px; border-radius: 2px; }
 .panels-sep { height: 1px; margin: 4px 0; background: var(--line-1); }
 
 /* A control that can't act now: dimmed (a press says why). */
@@ -2281,7 +2303,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .wk.wk-book { color: var(--warn); border: 1px solid var(--warn); }
 .wk.wk-other { color: var(--text-3); border: 1px solid var(--line-2); }
 /* A call that uploads to LoTW: green, then amber, orange, red as its last upload ages (a week, a month, a year) */
-.wk.lotw { color: #fff; background: var(--ok, #2e9e44); }
+.wk.lotw { color: var(--ok-ink); background: var(--ok); }
 .wk.lotw.lotw-week { background: linear-gradient(to bottom, var(--ok, #2e9e44), #c9a800); }
 .wk.lotw.lotw-month { background: linear-gradient(to bottom, var(--ok, #2e9e44), #e07b00); }
 .wk.lotw.lotw-year { background: linear-gradient(to bottom, var(--ok, #2e9e44), #d42b2b); }
@@ -2352,7 +2374,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .ftq-bar .seg .btn { border-radius: 0; }
 .ftq-bar .seg .btn:first-child { border-radius: 2px 0 0 2px; }
 .ftq-bar .seg .btn:last-child { border-radius: 0 2px 2px 0; }
-.ftq-bar .seg .btn.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.ftq-bar .seg .btn.on { background: var(--accent); color: var(--bg-0); border-color: var(--accent); }
 .ftq-field { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); }
 .ftq-count { margin-left: auto; font-size: 12px; color: var(--text-3); }
 .ftq-empty { padding: 10px 12px; font-size: 12px; }
@@ -2755,11 +2777,11 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 
 /* Who hears me (PSK Reporter), on a decode's row and in the candidates. */
 .hm { display: inline-flex; align-items: center; gap: 2px; font: 700 10px/12px var(--mono); padding: 0 3px; border-radius: 2px; margin: 0 4px 0 0; vertical-align: 1px; white-space: nowrap; }
-.hm.hm-yes { color: #0b2a12; background: var(--ok); }
+.hm.hm-yes { color: var(--ok-ink); background: var(--ok); }
 .hm.hm-no { color: var(--text-3); border: 1px solid var(--line-2); }
 .dec-cand-btn { font-family: var(--mono); }
-.dec-cand-btn.ready { color: #0b2a12; background: var(--ok); border-color: var(--ok); font-weight: 700; }
-.btn.dec-cand-btn.ready.on { color: #0b2a12; background: var(--ok); box-shadow: inset 0 0 0 2px #0b2a12; }
+.dec-cand-btn.ready { color: var(--ok-ink); background: var(--ok); border-color: var(--ok); font-weight: 700; }
+.btn.dec-cand-btn.ready.on { color: var(--ok-ink); background: var(--ok); box-shadow: inset 0 0 0 2px var(--ok-ink); }
 .hm-g { font: 400 13px/12px var(--sans); }
 .dec-panes { position: relative; }
 .dec-cand { position: absolute; top: 4px; right: 4px; width: min(560px, calc(100% - 8px)); max-height: calc(100% - 8px); display: flex; flex-direction: column; background: var(--bg-1); border: 1px solid var(--line-2); border-radius: 3px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55); z-index: 6; }
@@ -2777,7 +2799,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .dec-cand tr.ign { opacity: 0.45; }
 .nw { font: 700 9px/12px var(--mono); padding: 0 3px; border-radius: 2px; }
 .nw.nw-cont { color: #0b2a12; background: #e8c547; }
-.nw.nw-dxcc { color: #0b2a12; background: var(--accent); }
+.nw.nw-dxcc { color: var(--bg-0); background: var(--accent); }
 .nw.nw-grid { color: var(--accent); border: 1px solid var(--accent); }
 .ftx-prio select { margin-left: 4px; }
 .ftx-ign { position: relative; }
@@ -2786,7 +2808,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .ftx-ign-none { color: var(--text-3); font: 500 12px/16px var(--sans); }
 .dc { display: inline-block; min-width: 3ch; text-align: center; font: 700 9px/13px var(--mono); padding: 0 3px; border-radius: 2px; color: var(--text-2); border: 1px solid var(--line-2); }
 .dc.dc-me { color: #0b2a12; background: #e8c547; border-color: #e8c547; }
-.dc.dc-cq { color: #0b2a12; background: var(--ok); border-color: var(--ok); }
+.dc.dc-cq { color: var(--ok-ink); background: var(--ok); border-color: var(--ok); }
 .dc.dc-free { color: var(--ok); border-color: var(--ok); }
 .dec-cand-none { padding: 10px; color: var(--text-3); font: 500 12px/16px var(--sans); }
 .ftx-hunt { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 6px; border: 1px solid var(--line-2); border-radius: 2px; }
@@ -2802,7 +2824,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .run-where span { color: var(--text-3); font: 500 11px/14px var(--mono); }
 .run-dec { font-family: var(--mono); }
 .run-head .btn.run-start, .run-head .btn.run-stop { min-width: 104px; height: 36px; font: 700 15px/18px var(--sans); }
-.run-head .btn.run-start { color: #0b2a12; background: var(--ok); border-color: var(--ok); }
+.run-head .btn.run-start { color: var(--ok-ink); background: var(--ok); border-color: var(--ok); }
 .run-head .btn.run-stop { color: var(--fault-text); background: var(--tx); border-color: var(--tx); }
 .run-head .btn.run-halt { height: 36px; }
 .run-state { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
@@ -2841,7 +2863,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .run-hunted { color: var(--accent); font: 600 10px/16px var(--sans); }
 .run-right { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .run-tabs { padding: 8px 10px 0; display: flex; gap: 4px; }
-.run-ready { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 8px; color: #0b2a12; background: var(--ok); font: 700 11px/16px var(--mono); }
+.run-ready { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 8px; color: var(--ok-ink); background: var(--ok); font: 700 11px/16px var(--mono); }
 .run-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin: 8px 10px 10px; border: 1px solid var(--line-2); border-radius: 3px; background: var(--bg-1); overflow: hidden; }
 .run-panebar { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-bottom: 1px solid var(--line-2); color: var(--text-3); font-size: 12px; }
 .run-panebar > span { flex: 1 1 auto; min-width: 0; }
@@ -2862,7 +2884,7 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .run-help { color: var(--text-3); font-size: 11px; line-height: 14px; }
 .run-prio { display: inline-flex; gap: 4px; }
 .dec-run-btn { font-weight: 700; }
-.dec-run-btn.running { color: #0b2a12; background: var(--ok); border-color: var(--ok); }
+.dec-run-btn.running { color: var(--ok-ink); background: var(--ok); border-color: var(--ok); }
 .ftx-runlink { flex: 1 1 100%; justify-content: flex-start; }
 @media (max-width: 820px) { .run-body { grid-template-columns: 1fr; } .run-left { border-right: 0; } .run-row { grid-template-columns: 100px 1fr; } .run-help { grid-column: 1 / -1; } }
 
@@ -3382,7 +3404,7 @@ img.ub-logo { display: inline-block; vertical-align: -2px; border-radius: 2px; m
 .watch-any { font-weight: 600; }
 .watch-pick { min-width: 180px; }
 .watch-chips .btn.small { padding: 1px 7px; font-size: 12px; }
-.watch-chips .btn.on { background: var(--accent, #2f6fdb); color: #fff; border-color: transparent; }
+.watch-chips .btn.on { background: var(--accent); color: var(--bg-0); border-color: transparent; }
 .watch-snr { width: 56px; }
 .watch-note { flex: 1; min-width: 200px; }
 .watch-words { width: 100%; box-sizing: border-box; font-family: inherit; }
@@ -3644,7 +3666,7 @@ img.ub-logo.src-usb { border-radius: 3px; }
 .sg-live { font: 600 11px/20px var(--mono); color: var(--ok); white-space: nowrap; }
 .btn.sg-back { color: var(--accent); border-color: var(--accent); }
 .sg-bands { height: 22px; background: var(--bg-2); color: var(--text-2); border: 1px solid var(--line-2); border-radius: 2px; font: 500 12px var(--sans); padding: 0 4px; }
-.sg-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--sg-time) auto; grid-template-rows: var(--sg-scale) minmax(0, 1fr); }
+.sg-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--sg-time) auto; grid-template-rows: var(--sg-scale) minmax(0, 1fr); background: var(--bg-1); }
 .sg-scale { grid-column: 1; grid-row: 1; width: 100%; height: var(--sg-scale); display: block; background: var(--bg-1); }
 .sg-corner { grid-column: 2 / span 2; grid-row: 1; align-self: end; padding: 0 0 5px 13px; font: 500 10px var(--mono); color: var(--text-3); }
 .sg-map { grid-column: 1; grid-row: 2; position: relative; min-height: 0; overflow: hidden; outline: none; touch-action: none; border-top: 1px solid var(--line-1); }
@@ -3663,3 +3685,21 @@ img.ub-logo.src-usb { border-radius: 3px; }
 .picker.sg-dialog { width: min(1600px, 95vw); height: 90vh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
 .picker.sg-dialog > header { padding: 6px 8px 6px 14px; }
 .picker.sg-dialog > .sg-viewer { flex: 1; min-height: 0; }
+
+/* The light theme (engine/theme.ts): the colours above that aren't variables, and are too pale on it. */
+:root[data-light] .smeter-tx .smeter-in, :root[data-light] .ftq-stage.ftq-ending { color: #5b46c2; }
+:root[data-light] .ftq-stage { color: #0a5ea8; }
+:root[data-light] .ftq-stage.ftq-done { color: var(--text-2); }
+:root[data-light] .lv-good, :root[data-light] .dxp-state.is-live { color: #1a7344; }
+:root[data-light] .lv-fine { color: #41741c; }
+:root[data-light] .lv-fair, :root[data-light] .want-star.on { color: #8a5a00; }
+:root[data-light] .lv-poor { color: #b0461a; }
+:root[data-light] .lv-bad { color: #c62828; }
+:root[data-light] .lv-none { color: #5c6878; }
+:root[data-light] .wk.dxp-new { color: #0b2a12; }
+:root[data-light] .wk.dxp-band { color: #1a7344; border-color: #1a7344; }
+:root[data-light] .kw-onbox { color: #0a6f9c; border-color: #0a6f9c; }
+/* (the diversity panel's figures and keys; its drawings, dark, have the colours above) */
+:root[data-light] { --div-a: #1f5fd0; --div-b: #a84a0c; --div-out: #16202e; --div-null: #0b7560; --div-w: #8a5a00; }
+/* (its twilight steps lie on one another: at the dark themes' strength the night side was near black) */
+:root[data-light] .gc-night { fill: #1a2a44; fill-opacity: 0.055; }

@@ -26,7 +26,7 @@ import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as tunectl from './tunectl';
 import { FtWfLines, PLAIN } from '../engine/ftwf';
-import { palette } from '../engine/palette';
+import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
 import { Toggle } from './controls';
 import { openLog } from './Logbook';
@@ -43,7 +43,6 @@ const khz = (hz: number) => (hz / 1e3).toFixed(2);
 const LO_HZ = 200;
 const HI_HZ = 3000;
 const WF_HEIGHT = 100;
-const LUT = palette('inferno');
 const TICKS = [500, 1000, 1500, 2000, 2500];
 /** The signal's width above tone 0: four tones 31.25 Hz apart. */
 const SIG_HZ = 4 * 31.25;
@@ -249,7 +248,7 @@ function JttySettings({ o, set }: { o: D.JttyOpts; set: (ch: Partial<D.JttyOpts>
 
 function JttyWaterfall({ inst, o, st, myCall, set, onCall }: { inst: JttyInstance | undefined; o: D.JttyOpts; st: JttyState; myCall: string; set: (ch: Partial<D.JttyOpts>) => void; onCall: (m: JttyMsg) => void }) {
   const lines = useMemo(() => () => new FtWfLines(60_000, 480, { n: 2048, loHz: LO_HZ, hiHz: HI_HZ }, PLAIN), []);
-  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, LUT);
+  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, useLut());
   const [hover, setHover] = useState<number | null>(null);
   const hzAt = (clientX: number) => {
     const b = wrapRef.current!.getBoundingClientRect();

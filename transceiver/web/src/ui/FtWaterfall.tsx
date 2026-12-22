@@ -13,14 +13,13 @@ import { useStation } from '../engine/station';
 import * as D from '../engine/decoders/spec';
 import type { FtQso } from '../engine/ftqso';
 import { FtWfLines, TOP_HZ } from '../engine/ftwf';
-import { palette } from '../engine/palette';
+import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
 
 const HEIGHT = 96;
 /** The signal's width, Hz (8 tones of 6.25 Hz; 4 of 20.8). */
 const WIDTH_HZ: Record<D.FtMode, number> = { ft8: 50, ft4: 83.3 };
 const TICKS = [500, 1000, 1500, 2000, 2500, 3000];
-const LUT = palette('inferno');
 
 type Target = 'rx' | 'tx' | 'both';
 const noSub = () => () => {};
@@ -33,7 +32,7 @@ export function useCallsShown(where: ftcalls.Where): boolean {
 
 export function FtWaterfall({ rx, inst, q, mode }: { rx: number; inst: FtInstance | undefined; q: FtQso; mode: D.FtMode }) {
   const lines = useMemo(() => () => new FtWfLines(D.PERIOD_MS[mode]), [mode]);
-  const { wrapRef, cvRef, width } = useWaterfall(inst, lines, HEIGHT, LUT);
+  const { wrapRef, cvRef, width } = useWaterfall(inst, lines, HEIGHT, useLut());
   const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noState);
   const shown = useCallsShown('wf');
   const flt = useSyncExternalStore(ftfilter.onFilter, () => ftfilter.filterOf(rx));

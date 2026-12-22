@@ -759,6 +759,7 @@ describe('every setting is remembered', () => {
     'Devices.tsx:l': 'runtime: the devices there are',
     'Devices.tsx:open': 'runtime: the dialog open',
     'Clock.tsx:now': 'runtime: the time',
+    'Colours.tsx:open': 'runtime: the Colours menu open',
     'Dock.tsx:open': 'runtime: the menu open',
     'Dock.tsx:w': 'runtime: a side’s width while dragged (kept by dock on release)',
     'Dock.tsx:peek': 'runtime: a folded side’s panels shown while the pointer is on it (folded is kept by dock)',
@@ -962,6 +963,8 @@ describe('every setting is remembered', () => {
       barMeter: 'prefs',
       barTxMeter: 'prefs',
       clock: 'prefs',
+      theme: 'prefs',
+      palette: 'prefs',
       wheel: 'prefs',
       catOn: 'prefs',
       xvtr: 'prefs',
@@ -1077,7 +1080,7 @@ describe('every setting is remembered', () => {
     for (const f of fields.filter((x) => STORE[x] === 'prefs')) expect(STORE_PREFS as readonly string[], `${f} must be in STORE_PREFS`).toContain(f);
     // and kept as it changes
     const { get } = await import('./engine/prefs');
-    useStore.getState().set({ lineRate: 25, volume: 0.35, codec: 'pcm24', meterStyle: 'analog', wheel: 'tune', catOn: true, xvtr: '2m', kiwiDemod: { '#3': 'box' }, addRxKind: 'kiwi' });
+    useStore.getState().set({ lineRate: 25, volume: 0.35, codec: 'pcm24', meterStyle: 'analog', theme: 'night', palette: 'classic', wheel: 'tune', catOn: true, xvtr: '2m', kiwiDemod: { '#3': 'box' }, addRxKind: 'kiwi' });
     for (const f of STORE_PREFS) expect(get(f), `${f} wasn't kept when it changed`).toEqual(useStore.getState()[f]);
   });
 });

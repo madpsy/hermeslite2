@@ -27,7 +27,7 @@ import { MarkCtx, Words } from './CwWindow';
 import * as LF from '../engine/logfields';
 import { CwMemories } from './CwMemories';
 import { FtWfLines, PLAIN, floorBandOf } from '../engine/ftwf';
-import { palette } from '../engine/palette';
+import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
 import { passband } from './cwpass';
 import { openQsos } from './FtQsos';
@@ -44,7 +44,6 @@ const SURE = '1';
 const LO_HZ = 300;
 const HI_HZ = 2700;
 const WF_HEIGHT = 110;
-const LUT = palette('inferno');
 const TICKS = [500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500];
 /** A line typed longer than this is broken at a space (the other end's screen, and a teleprinter's 72 columns). */
 const WRAP = 68;
@@ -228,7 +227,7 @@ function RttyWaterfall({ inst, hi, shift, set, pass, onPick }: { inst: RttyInsta
     maker.current?.setFloorBand(floorBand(pass));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [passKey]);
-  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, LUT);
+  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, useLut());
   const [hover, setHover] = useState<number | null>(null);
   const hzAt = (clientX: number) => {
     const b = wrapRef.current!.getBoundingClientRect();

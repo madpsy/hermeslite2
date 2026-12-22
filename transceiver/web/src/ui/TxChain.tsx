@@ -203,7 +203,7 @@ export function TxScope({
       g.fillRect(0, 0, w, h);
       g.fillStyle = 'rgba(80, 160, 255, 0.10)';
       g.fillRect(xf(Math.max(f0, L.lo)), 0, xf(L.hi) - xf(Math.max(f0, L.lo)), h);
-      g.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      g.strokeStyle = css('--grid-1');
       g.fillStyle = css('--text-3') || '#888';
       g.font = '10px ' + (css('--mono') || 'monospace');
       g.lineWidth = 1;

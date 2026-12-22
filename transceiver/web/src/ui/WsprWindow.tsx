@@ -25,7 +25,7 @@ import { ReportChecks } from './ReportChecks';
 import * as grids from '../engine/grids';
 import * as cty from '../engine/cty';
 import { FtWfLines, WSPR_LOOK } from '../engine/ftwf';
-import { palette } from '../engine/palette';
+import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
 import * as wsprhop from '../engine/wsprhop';
 import { fromStation, isLocator } from '../engine/maidenhead';
@@ -192,7 +192,6 @@ const LO_HZ = 1350;
 const HI_HZ = 1650;
 const WF_HEIGHT = 110;
 const TICKS = [1400, 1450, 1500, 1550, 1600];
-const LUT = palette('inferno');
 /** The signal's width: 4 tones 1.46 Hz apart. */
 const SIG_HZ = (4 * 12000) / 8192;
 
@@ -200,7 +199,7 @@ const SIG_HZ = (4 * 12000) / 8192;
  * search range shaded, the Tx frequency in red. Click or drag: the Tx frequency there (1400–1600 Hz). */
 function WsprWaterfall({ inst, tx }: { inst: WsprInstance | undefined; tx: WsprTx }) {
   const lines = useMemo(() => () => new FtWfLines(D.WSPR_PERIOD_MS, 6000, { n: 8192, loHz: LO_HZ, hiHz: HI_HZ }, WSPR_LOOK), []);
-  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, LUT);
+  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, useLut());
   const [hover, setHover] = useState<number | null>(null);
   const dragging = useRef(false);
   const hzAt = (clientX: number) => {

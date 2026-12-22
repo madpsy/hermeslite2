@@ -126,6 +126,8 @@ function Meter({ label, value, lo, hi, gr, unit = 'dB', warnAt, title }: { label
 /** The monitor's two traces: the chain's output, and the I/Q as sent (a validated pair on the dark surface). */
 /** Said when the chosen microphone can't be had and the default stands in. */
 const MIC_GONE = 'The chosen microphone isn’t there: using the default (Devices… to choose)';
+const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
 const MON_CHAIN = '#4cb860';
 /** The two-tone's second tone: 190 Hz above the first (1 kHz), as an ACOM amplifier counts the drive's frequency
  * before it amplifies and can't count two tones 200 Hz or more apart (it keys, with no output). */
@@ -159,7 +161,7 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
       g.fillStyle = 'rgba(80, 160, 255, 0.10)';
       g.fillRect(x(lo), 0, x(hi) - x(lo), h);
       // grid: every 500 Hz and 20 dB
-      g.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      g.strokeStyle = css('--grid-1');
       g.lineWidth = 1;
       g.beginPath();
       for (let f = 500; f < fmax; f += 500) {
@@ -171,7 +173,7 @@ function MonitorScope({ mon, lo, hi }: { mon: MonitorOut; lo: number; hi: number
         g.lineTo(w, y(d));
       }
       g.stroke();
-      g.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      g.fillStyle = css('--grid-text');
       g.font = `${10 * dpr}px sans-serif`;
       for (let f = 1000; f < fmax; f += 1000) g.fillText(`${f / 1000}k`, x(f) + 2, h - 3);
       // The chain's output (green), and the I/Q as sent (blue, while on the air): the same unless Level, the back-off

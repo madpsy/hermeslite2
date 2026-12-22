@@ -12,6 +12,7 @@ import * as cty from '../engine/cty';
 import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
 import * as S from '../engine/logstats';
+import { useStore } from '../store';
 import * as MH from '../engine/maidenhead';
 import * as P from '../engine/prefs';
 import { useStation } from '../engine/station';
@@ -88,6 +89,7 @@ const day = (t: number) => {
 };
 
 export function LogStats({ book }: { book: LB.Book }) {
+  useStore((s) => s.theme); // (the charts' scale goes the other way on a light page)
   const station = useStation();
   const ctyN = useBump(cty.onReady);
   const [rows, setRows] = useState<LB.QsoRow[] | null>(() => (cache.get(book.id)?.key === keyOf(book) ? cache.get(book.id)!.rows : null));
@@ -497,7 +499,7 @@ function Activity(p: TimeProps) {
       )}
       <Card
         title="Day of the week by hour"
-        note="When the QSOs were made: each weekday by the hour (UTC). Darker few, lighter many."
+        note="When the QSOs were made: each weekday by the hour (UTC). The stronger the colour against the page, the more."
         wide
         table={{ head: ['Day', ...week.cols.map((c) => `${c}Z`), 'Total'], rows: week.rows.map((r, i) => [r, ...week.cells[i]!, week.cells[i]!.reduce((a, b) => a + b, 0)]), num: Array.from({ length: 25 }, (_, i) => i + 1) }}
       >
@@ -520,7 +522,7 @@ function BandsModes({ qs }: { qs: S.Q[] }) {
     <>
       <Card
         title="Bands by hour"
-        note="When each band gave QSOs: each band by the hour (UTC). Where the light cells are is when the band was open for you."
+        note="When each band gave QSOs: each band by the hour (UTC). Where the cells stand out most is when the band was open for you."
         wide
         table={{ head: ['Band', ...bh.cols.map((c) => `${c}Z`), 'Total'], rows: bh.rows.map((r, i) => [r, ...bh.cells[i]!, bh.cells[i]!.reduce((a, b) => a + b, 0)]), num: Array.from({ length: 25 }, (_, i) => i + 1) }}
       >
@@ -627,7 +629,7 @@ function SquaresMap({ squares, qs, myGrid }: { squares: Map<string, number>; qs:
     for (const [sq, n] of squares) {
       const b = gridBounds(sq);
       if (!b) continue;
-      const c = rampOf(n, max)!;
+      const c = rampOf(n, max, false)!; // (the map is dark in every theme)
       const cs = [...(calls.get(sq) ?? [])];
       L.rectangle(b, { color: c, weight: 1, opacity: 0.9, fillColor: c, fillOpacity: 0.75 })
         .bindTooltip(`<b>${sq}</b> · ${n} QSO${n === 1 ? '' : 's'}<br>${cs.slice(0, 8).join(', ')}${cs.length > 8 ? '…' : ''}`, { sticky: true, className: 'qrz-tip' })

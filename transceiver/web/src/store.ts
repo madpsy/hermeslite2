@@ -118,6 +118,9 @@ export interface Store {
   /** ...and while transmitting. */
   barTxMeter: import('./engine/smeter').TxShow;
   clock: ClockShown;
+  /** The page's colours, and the waterfalls' (the Colours menu). */
+  theme: import('./engine/theme').ThemeName;
+  palette: import('./engine/palette').PaletteName;
   /** The spectrum's wheel: zoom (tuning over a passband), or tune the selected receiver anywhere (Ctrl zooms). */
   wheel: 'zoom' | 'tune';
   /** This browser serves CAT (the server's rigctld port): programs tune its VFOs and key its transmitter. Kept in
@@ -303,6 +306,8 @@ export const useStore = create<Store>((set) => ({
   barMeter: P.get('barMeter'),
   barTxMeter: P.get('barTxMeter'),
   clock: P.get('clock'),
+  theme: P.get('theme'),
+  palette: P.get('palette'),
   wheel: P.get('wheel'),
   catOn: P.get('catOn'),
   spots: [],
@@ -379,7 +384,7 @@ export function toggleMeterStyle(): void {
 }
 
 /** The store's fields that are settings: kept whenever they change, whoever changes them. */
-export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'smeter', 'barMeter', 'barTxMeter', 'clock', 'wheel', 'catOn', 'xvtr', 'kiwiDemod', 'addRxKind'] as const satisfies readonly (keyof Store & P.PrefName)[];
+export const STORE_PREFS = ['volume', 'hear', 'lineRate', 'codec', 'meterStyle', 'smeter', 'barMeter', 'barTxMeter', 'clock', 'theme', 'palette', 'wheel', 'catOn', 'xvtr', 'kiwiDemod', 'addRxKind'] as const satisfies readonly (keyof Store & P.PrefName)[];
 useStore.subscribe((s, prev) => {
   for (const n of STORE_PREFS) if (s[n] !== prev[n]) P.put(n, s[n] as never);
   if (s.volume !== prev.volume) vol.changed(s.volume);

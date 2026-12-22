@@ -12,6 +12,7 @@ import * as cty from '../engine/cty';
 import * as Q from '../engine/qrz';
 import * as report from '../engine/report';
 import { PaneDecode } from './DecodeButton';
+import * as themes from '../engine/theme';
 import { PaneTx } from './PaneTx';
 import * as P from '../engine/prefs';
 import * as D from '../engine/dock';
@@ -269,6 +270,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       ovRef.current,
       tipRef.current,
     );
+    pan.setPalette(useStore.getState().palette);
     pan.spec = { ...display.spec };
     pan.wfLevels = { ...display.wf };
     pan.setGeometry({ center: spec.center, span: spec.span });
@@ -1753,6 +1755,21 @@ export function App() {
     if (!c) return;
     for (const rt of c.panes.values()) if (rt.viewId !== null) c.sock.send({ case: 'viewUpdate', value: { viewId: rt.viewId, params: { lineRate } } } as never);
   }, [lineRate]);
+
+  // The Colours menu's choices: the theme into every window's page at once (before anything draws again in it), and
+  // the panes in it.
+  useEffect(
+    () =>
+      useStore.subscribe((s, prev) => {
+        if (s.theme === prev.theme && s.palette === prev.palette) return;
+        if (s.theme !== prev.theme) themes.show(s.theme, windows.documents());
+        for (const rt of ctlRef.current?.panes.values() ?? []) {
+          if (s.theme !== prev.theme) rt.pan.recolour();
+          if (s.palette !== prev.palette) rt.pan.setPalette(s.palette);
+        }
+      }),
+    [],
+  );
 
   // CAT: while this browser serves it, the server hears what the radio is doing the moment it changes (a frequency,
   // mode, split, RIT/XIT...: on the store's change, which comes with the server's own messages even in a tab in the

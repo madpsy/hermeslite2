@@ -3,6 +3,7 @@
 // Canvas, drawn at the screen's pixel ratio; colours from the page's (the series' are a validated set, three at most
 // a chart: blue, orange, aqua).
 
+import { useStore } from '../store';
 import { winOf } from './winof';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TxOver } from '../wire/gen/control_pb';
@@ -27,6 +28,7 @@ function useCanvas(draw: (g: CanvasRenderingContext2D, w: number, h: number) => 
     setSize([c.clientWidth, c.clientHeight]);
     return () => ro.disconnect();
   }, []);
+  const theme = useStore((s) => s.theme);
   useEffect(() => {
     const c = ref.current;
     const [w, h] = size;
@@ -42,7 +44,7 @@ function useCanvas(draw: (g: CanvasRenderingContext2D, w: number, h: number) => 
     g.clearRect(0, 0, w, h);
     draw(g, w, h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size, ...deps]);
+  }, [size, theme, ...deps]);
   return ref;
 }
 

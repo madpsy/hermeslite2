@@ -5,6 +5,7 @@
 // keeps it whatever is filtered; a count (heatmaps, the map, the rose) one blue ramp, dark for few to light for many;
 // a difference (reports) blue for better, red for worse, from a grey nothing. Text is always the page's text colours.
 
+import { themeNow, themeOf, varsOf } from '../engine/theme';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { toCsv } from '../engine/logstats';
 import { save as savePng, times } from './swrimage';
@@ -16,21 +17,22 @@ import { winOf } from './winof';
 /** The categorical slots, in order: never cycled; past them, "Other". */
 export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
 export const OTHER = '#6b737b';
-/** The blue ramp, few (dark, near the surface) to many (light). */
+/** The blue ramp, few (dark, near the surface) to many (light); on a light page the other way (rampOf). */
 const RAMP = ['#0e3d7e', '#0f4a96', '#1757ac', '#1b64be', '#2370cd', '#257de0', '#338ced', '#519ced', '#6aabf1', '#84b9f3', '#9dc8f7', '#b6d5f8', '#cce3fd'];
 export const BETTER = '#338ced';
 export const WORSE = '#eb6263';
 
 /** A count's colour on the ramp (0 none: null), by its share of the most (square root: a few big cells don't leave
  *  the rest all dark). */
-export function rampOf(v: number, max: number): string | null {
+export function rampOf(v: number, max: number, light = !!themeOf(themeNow()).light): string | null {
   if (!v || !max) return null;
   const f = Math.sqrt(v / max);
-  return RAMP[Math.min(RAMP.length - 1, Math.round(f * (RAMP.length - 1)))]!;
+  const i = Math.min(RAMP.length - 1, Math.round(f * (RAMP.length - 1)));
+  return RAMP[light ? RAMP.length - 1 - i : i]!;
 }
 
 /** Text that sits on a ramp colour: dark on the light end. */
-export const inkOn = (c: string | null) => (c && RAMP.indexOf(c) >= 8 ? '#0b0d0f' : 'var(--text-1)');
+export const inkOn = (c: string | null) => (c && RAMP.indexOf(c) >= 8 ? '#0b0d0f' : c ? '#e6e9ec' : 'var(--text-1)');
 
 export const fmt = (n: number) => (Number.isFinite(n) ? n.toLocaleString('en-GB') : '—');
 
@@ -98,23 +100,25 @@ export async function chartPng(box: HTMLElement, title: string, info: ExportInfo
   clone.setAttribute('x', String(PAD));
   clone.setAttribute('y', String(TOP));
   const SANS = "'IBM Plex Sans', system-ui, sans-serif";
+  // (the theme's own colours: the chart's are, written into it above)
+  const v = varsOf(themeNow());
   const out =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
-    `<rect width="${W}" height="${H}" fill="#121518"/>` +
-    `<text x="${PAD}" y="26" fill="#e6e9ec" font-family="${SANS}" font-size="16" font-weight="600">${esc(title)}</text>` +
-    `<text x="${PAD}" y="46" fill="#a7afb7" font-family="${SANS}" font-size="12">${esc(info.heading)}</text>` +
+    `<rect width="${W}" height="${H}" fill="${v['--bg-1']}"/>` +
+    `<text x="${PAD}" y="26" fill="${v['--text-1']}" font-family="${SANS}" font-size="16" font-weight="600">${esc(title)}</text>` +
+    `<text x="${PAD}" y="46" fill="${v['--text-2']}" font-family="${SANS}" font-size="12">${esc(info.heading)}</text>` +
     (() => {
       let x = PAD;
       return keys
         .map((k) => {
-          const g = `<rect x="${x}" y="57" width="10" height="10" rx="2" fill="${k.colour}"/><text x="${x + 15}" y="66" fill="#a7afb7" font-family="${SANS}" font-size="12">${esc(k.name)}</text>`;
+          const g = `<rect x="${x}" y="57" width="10" height="10" rx="2" fill="${k.colour}"/><text x="${x + 15}" y="66" fill="${v['--text-2']}" font-family="${SANS}" font-size="12">${esc(k.name)}</text>`;
           x += 28 + k.name.length * 7;
           return g;
         })
         .join('');
     })() +
     new XMLSerializer().serializeToString(clone) +
-    `<text x="${PAD}" y="${H - 10}" fill="#7d868f" font-family="${SANS}" font-size="10">hl2trx · ${esc(times(Date.now()))}</text>` +
+    `<text x="${PAD}" y="${H - 10}" fill="${v['--text-3']}" font-family="${SANS}" font-size="10">hl2trx · ${esc(times(Date.now()))}</text>` +
     `</svg>`;
   await savePng(box, `${info.base}-${slug(title)}.png`, { svg: out, w: W, h: H });
 }
@@ -601,7 +605,7 @@ function RampKey({ x, y, max }: { x: number; y: number; max: number }) {
       <text x={x} y={y + 10} className="ls-ax" textAnchor="start">
         1
       </text>
-      {RAMP.map((c, i) => (
+      {(themeOf(themeNow()).light ? [...RAMP].reverse() : RAMP).map((c, i) => (
         <rect key={c} x={x + 14 + i * 10} y={y + 2} width={10} height={9} fill={c} />
       ))}
       <text x={x + 18 + n * 10} y={y + 10} className="ls-ax">

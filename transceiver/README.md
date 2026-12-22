@@ -10,6 +10,10 @@ in.
   for the waterfall, 2D (a heat map), 3D (a perspective surface of the last seconds of lines receding into the
   distance, its depth 1–30 s and height set there, a frequency scale under its front edge; click it to tune, as on the
   heat map) or 2D+3D (the scale between them).
+- **Colours** (the colour strip in the top bar): the page's theme (the default, high contrast, blue, amber, phosphor,
+  night, violet, mono, or paper, a light one that keeps the spectrum and maps dark) and the waterfalls' palette
+  (inferno, magma, viridis, turbo, classic, ice, radar or mono), used by the panes, the spectrogram and the decoders.
+  They change at once in every window and are kept with the session.
 - **Listen:** receivers in USB, LSB, CW, AM, synchronous AM and FM, many at once, each with its passband shown and
   dragged on the spectrum, its own EQ (parametric or graphic) and AGC, and a mixer (level, pan, mute, solo). Monitoring
   layouts recall a set of panes, their receivers and the mix.

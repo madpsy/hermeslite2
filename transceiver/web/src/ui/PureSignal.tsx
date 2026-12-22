@@ -210,7 +210,7 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
     const floor = -100;
     const x = (hz: number) => ((hz + span) / (2 * span)) * w;
     const y = (db: number) => h * (Math.max(floor, Math.min(0, db)) / floor);
-    g.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    g.strokeStyle = css('--grid-1');
     g.lineWidth = 1;
     g.beginPath();
     for (let f = -span + 1000; f < span; f += 1000) {
@@ -222,12 +222,12 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
       g.lineTo(w, y(d));
     }
     g.stroke();
-    g.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    g.fillStyle = css('--grid-text');
     g.font = `${10 * dpr}px sans-serif`;
     for (let d = -20; d > floor; d -= 20) g.fillText(`${d}`, 3, y(d) - 2);
     for (let f = -span + 2000; f < span; f += 2000) g.fillText(f === 0 ? 'carrier' : `${f > 0 ? '+' : ''}${f / 1000}k`, x(f) + 3, h - 4);
     // the carrier and, with a two-tone test, the products' places
-    g.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    g.strokeStyle = css('--grid-2');
     g.setLineDash([3 * dpr, 3 * dpr]);
     g.beginPath();
     g.moveTo(x(0), 0);
@@ -236,7 +236,7 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
     if (tones) {
       const [f1, f2] = tones;
       const d = f2 - f1;
-      g.strokeStyle = 'rgba(255, 190, 80, 0.35)';
+      g.strokeStyle = css('--ps-tones');
       g.beginPath();
       for (const n of [1, 2, 3]) {
         for (const f of [f1 - n * d, f2 + n * d]) {
@@ -251,7 +251,7 @@ function Spectrum({ ps, tones }: { ps: PsState | null; tones: [number, number] |
     g.setLineDash([]);
     const s = ps?.spectrumDb ?? [];
     if (s.length > 1) {
-      g.strokeStyle = '#7fd4ff';
+      g.strokeStyle = css('--ps-trace');
       g.lineWidth = 1.2 * dpr;
       g.beginPath();
       s.forEach((v, i) => {

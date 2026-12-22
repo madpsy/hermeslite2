@@ -5,7 +5,7 @@
 import * as Scale from './scale';
 import { PeakHold, markLabel, markStep } from './peakhold';
 import { Wheel } from './tuning';
-import { palette } from './palette';
+import { palette, type PaletteName } from './palette';
 import { Waterfall } from './waterfall';
 import * as W3 from './wf3d';
 import { forget, sizeOf } from './elsize';
@@ -188,8 +188,6 @@ export interface DdcMark {
   active: boolean;
 }
 
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-
 function hexRgb(h: string): [number, number, number] {
   const n = parseInt(h.replace('#', ''), 16);
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
@@ -315,6 +313,36 @@ export class Panadapter {
   private pinch: { geom: Geometry; ids: [number, number]; xs: [number, number] } | null = null;
   private colors = { nodata: [0, 0, 0] as [number, number, number], grid: '', text: '', trace: '', fill: '', accent: '' };
 
+  /** The marks over the waterfall edged in black: on every palette but the default, whose colours they were chosen
+   * against (on another, a mark can be the colour of what's under it). */
+  private edged = false;
+
+  /** A colour variable, as the pane has it (the light theme leaves it dark). */
+  private css(name: string): string {
+    return getComputedStyle(this.wfCanvas).getPropertyValue(name).trim();
+  }
+
+  /** The page's colours read again (the theme has changed). */
+  recolour(): void {
+    const trace = this.css('--text-1');
+    this.colors = {
+      nodata: hexRgb(this.css('--wf-nodata') || '#15181b'),
+      grid: this.css('--line-1'),
+      text: this.css('--text-3'),
+      trace,
+      fill: `rgba(${hexRgb(trace).map((v) => Math.round(v * 255)).join(',')},0.07)`,
+      accent: this.css('--accent'),
+    };
+    this.invalidate();
+  }
+
+  /** The waterfall's colours: what's on the screen is redrawn in them. */
+  setPalette(name: PaletteName): void {
+    this.wf.setPalette(palette(name));
+    this.edged = name !== 'inferno';
+    this.invalidate();
+  }
+
   constructor(
     private traceCanvas: HTMLCanvasElement,
     private scaleCanvas: HTMLCanvasElement,
@@ -326,19 +354,12 @@ export class Panadapter {
   ) {
     this.win = traceCanvas.ownerDocument.defaultView ?? window;
     this.wf = new Waterfall(wfCanvas);
-    this.wf.setPalette(palette('inferno'));
+    this.setPalette('inferno');
     // (its GL context back after a loss: the picture drawn again)
     this.wf.onRestored = () => this.invalidate();
     this.trace = traceCanvas.getContext('2d')!;
     this.scale = scaleCanvas.getContext('2d')!;
-    this.colors = {
-      nodata: hexRgb(css('--wf-nodata') || '#15181b'),
-      grid: css('--line-1'),
-      text: css('--text-3'),
-      trace: css('--text-1'),
-      fill: 'rgba(230,233,236,0.07)',
-      accent: css('--accent'),
-    };
+    this.recolour();
     for (const c of [traceCanvas, wfCanvas, scaleCanvas]) {
       c.addEventListener('wheel', this.wheel, { passive: false });
       c.addEventListener('pointerdown', this.down);
@@ -851,7 +872,7 @@ export class Panadapter {
     if (pk) {
       ctx.beginPath();
       this.tracePath(ctx, pk, this.peak.f0, this.peak.hzpp, f0, hzpp, w, y);
-      ctx.strokeStyle = css('--warn') || '#f5a524';
+      ctx.strokeStyle = this.css('--warn') || '#f5a524';
       ctx.globalAlpha = 0.75;
       ctx.stroke();
       ctx.globalAlpha = 1;
@@ -881,7 +902,7 @@ export class Panadapter {
       const x1 = (t.hi - f0) / hzpp + 0.5;
       const xc = Math.round((t.freq - f0) / hzpp + 0.5) + 0.5;
       if (x1 >= 0 && x0 <= w) {
-        const col = t.keyed ? css('--tx') || '#e5484d' : t.refused ? css('--warn') || '#f5a524' : css('--text-2');
+        const col = t.keyed ? this.css('--tx') || '#e5484d' : t.refused ? this.css('--warn') || '#f5a524' : this.css('--text-2');
         this.fillFromDial(ctx, x0, x1, xc, h, col, t.keyed ? 0.22 : 0.1);
         ctx.fillStyle = col;
         ctx.fillRect(x0, 0, Math.max(2, x1 - x0), 3);
@@ -935,7 +956,7 @@ export class Panadapter {
     for (const p of this.placed) {
       const s = p.spot;
       const y = SPOT_TOP + p.row * SPOT_ROW;
-      const col = this.spotColour(this.spotOrig.get(s) ?? s) ?? argbCss(s.argb) ?? (cols[s.source] ??= css(`--spot-${s.source}`) || this.colors.accent);
+      const col = this.spotColour(this.spotOrig.get(s) ?? s) ?? argbCss(s.argb) ?? (cols[s.source] ??= this.css(`--spot-${s.source}`) || this.colors.accent);
       // (older spots fade, to a floor)
       const fade = Math.max(0.45, 1 - (now - s.timeMs) / (30 * 60_000)) * this.spotAlpha(this.spotOrig.get(s) ?? s);
       if (fade <= 0) continue;
@@ -1007,12 +1028,12 @@ export class Panadapter {
       const t = (r.label ?? '').split(' ');
       const letter = t[0]?.length === 1 ? t[0] : '';
       const mode = (letter ? t[1] : t[0]) ?? '';
-      return { x: markX(Math.round((r.freq - f0) / hzpp + 0.5) + 0.5, w), text: [letter, mhz(r.freq), mode].filter(Boolean).join(' '), col: r.selected ? accent : css('--text-2'), strong: r.selected, id: r.id };
+      return { x: markX(Math.round((r.freq - f0) / hzpp + 0.5) + 0.5, w), text: [letter, mhz(r.freq), mode].filter(Boolean).join(' '), col: r.selected ? accent : this.css('--text-2'), strong: r.selected, id: r.id };
     });
     // The transmitter too (red on air, amber where it can't): its own flag.
     if (this.tx) {
       const t = this.tx;
-      flags.push({ x: markX(Math.round((t.freq - f0) / hzpp + 0.5) + 0.5, w), text: `TX ${mhz(t.freq)}`, col: t.keyed ? css('--tx') || '#e5484d' : t.refused ? css('--warn') || '#f5a524' : css('--text-2'), strong: t.keyed });
+      flags.push({ x: markX(Math.round((t.freq - f0) / hzpp + 0.5) + 0.5, w), text: `TX ${mhz(t.freq)}`, col: t.keyed ? this.css('--tx') || '#e5484d' : t.refused ? this.css('--warn') || '#f5a524' : this.css('--text-2'), strong: t.keyed });
     }
     const shown = flags.filter((f): f is (typeof flags)[number] & { x: number } => f.x !== null).sort((a, b) => a.x - b.x);
     for (const { x, text, col, strong, id } of shown) {
@@ -1030,7 +1051,7 @@ export class Panadapter {
       ctx.lineTo(x, h);
       ctx.stroke();
       ctx.globalAlpha = 1;
-      ctx.fillStyle = css('--bg-1');
+      ctx.fillStyle = this.css('--bg-1');
       ctx.fillRect(fx, y, tw, 14);
       ctx.strokeRect(Math.round(fx) + 0.5, y + 0.5, Math.round(tw) - 1, 13);
       ctx.fillStyle = col;
@@ -1052,10 +1073,17 @@ export class Panadapter {
   /** A line down the canvas at pixel `x`: an edge's dashed, a dial's solid. */
   private upright(ctx: CanvasRenderingContext2D, x: number, h: number, width: number, dash: number[]): void {
     ctx.setLineDash(dash);
-    ctx.lineWidth = width;
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, h);
+    if (this.edged && ctx !== this.trace) {
+      const col = ctx.strokeStyle;
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = width + 2;
+      ctx.stroke();
+      ctx.strokeStyle = col;
+    }
+    ctx.lineWidth = width;
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.lineWidth = 1;
@@ -1067,7 +1095,7 @@ export class Panadapter {
     const x0 = (r.lo - f0) / hzpp + 0.5;
     const x1 = (r.hi - f0) / hzpp + 0.5;
     if (x1 < 0 || x0 > w) return;
-    const col = r.selected ? this.colors.accent : css('--text-2');
+    const col = r.selected ? this.colors.accent : this.css('--text-2');
     const xc = Math.round((r.freq - f0) / hzpp + 0.5) + 0.5;
     this.fillFromDial(ctx, x0, x1, xc, h, col, r.selected ? (trace ? 0.16 : 0.1) : trace ? 0.08 : 0.05);
     ctx.strokeStyle = col;
@@ -1087,7 +1115,7 @@ export class Panadapter {
       const tw = ctx.measureText(r.label).width + 8;
       const x = Math.min(w - tw - 1, Math.max(1, (x0 + x1) / 2 - tw / 2));
       this.tags.push({ id: r.id, x0: x, x1: x + tw, y0: h - 16, y1: h - 2 });
-      ctx.fillStyle = css('--bg-1');
+      ctx.fillStyle = this.css('--bg-1');
       ctx.globalAlpha = 0.85;
       ctx.fillRect(x, h - 16, tw, 14);
       ctx.globalAlpha = 1;
@@ -1103,14 +1131,14 @@ export class Panadapter {
    * the centre (dashed while it, or the notches as a whole, are off) and, on the trace, a tab at the top to aim at. */
   private notchMarks(ctx: CanvasRenderingContext2D, r: RxMark, f0: number, hzpp: number, h: number, trace: boolean): void {
     if (!r.notches?.length) return;
-    const amber = css('--warn');
+    const amber = this.css('--warn');
     for (const n of r.notches) {
       if (n.hz < r.lo - n.width || n.hz > r.hi + n.width) continue;
       const active = n.on && !!r.notchesOn;
       const xc = (n.hz - f0) / hzpp + 0.5;
       const wpx = Math.max(3, n.width / hzpp);
       ctx.globalAlpha = (active ? 0.5 : 0.2) * (r.selected ? 1 : 0.6);
-      ctx.fillStyle = css('--bg-0');
+      ctx.fillStyle = this.css('--bg-0');
       ctx.fillRect(xc - wpx / 2, 0, wpx, h);
       ctx.globalAlpha = r.selected ? 0.95 : 0.5;
       ctx.strokeStyle = amber;
@@ -1148,7 +1176,7 @@ export class Panadapter {
       // The frequency scale where the surface's front edge (as wide as the scale) meets the heat map, or at its foot.
       ctx.save();
       ctx.translate(0, surf);
-      ctx.fillStyle = css('--bg-1');
+      ctx.fillStyle = this.css('--bg-1');
       ctx.fillRect(0, 0, w, ruler);
       ctx.strokeStyle = this.colors.grid;
       ctx.beginPath();
@@ -1175,7 +1203,7 @@ export class Panadapter {
   private drawHeatMarks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, h: number): void {
     for (const r of this.rxs) this.passband(ctx, r, f0, hzpp, w, h, false);
     // Key-down spans (the receiver heard the transmitter then): a bar down the left edge, lines at key-on and -off.
-    ctx.fillStyle = css('--tx');
+    ctx.fillStyle = this.css('--tx');
     let run = -1;
     for (let age = 0; age <= Math.min(h, KEY_ROWS - 1); age++) {
       const k = age < Math.min(h, KEY_ROWS - 1) && this.keyRows[(this.keyHead - age + KEY_ROWS) % KEY_ROWS] === 1;
@@ -1197,10 +1225,16 @@ export class Panadapter {
       const x0 = (t.lo - f0) / hzpp + 0.5;
       const x1 = (t.hi - f0) / hzpp + 0.5;
       if (x1 >= 0 && x0 <= w) {
-        ctx.fillStyle = t.keyed ? css('--tx') : t.refused ? css('--warn') : css('--text-2');
+        ctx.fillStyle = t.keyed ? this.css('--tx') : t.refused ? this.css('--warn') : this.css('--text-2');
         ctx.globalAlpha = t.keyed ? 0.9 : 0.45;
         ctx.setLineDash([]);
         for (const x of [x0, x1]) {
+          if (this.edged) {
+            const col: string | CanvasGradient | CanvasPattern = ctx.fillStyle;
+            ctx.fillStyle = '#000';
+            for (let y = 0; y < h; y += 8) ctx.fillRect(Math.round(x) - 1.5, y, 3, 4);
+            ctx.fillStyle = col;
+          }
           for (let y = 0; y < h; y += 8) ctx.fillRect(Math.round(x) - 0.5, y, 1, 4);
         }
         ctx.globalAlpha = 1;
@@ -1258,14 +1292,14 @@ export class Panadapter {
       const u0 = unit(r.lo);
       const u1 = unit(r.hi);
       if (u1 < 0 || u0 > 1) continue;
-      const col = r.selected ? this.colors.accent : css('--text-2');
+      const col = r.selected ? this.colors.accent : this.css('--text-2');
       ground(u0, u1, col, r.selected ? 0.1 : 0.05);
       for (const u of [u0, u1]) line(u, col, r.selected ? 0.8 : 0.5, EDGE_DASH);
       line(unit(r.freq), col, r.selected ? 0.9 : 0.5, r.zero ? [2, 4] : []);
     }
     const t = this.tx;
     if (t) {
-      const col = t.keyed ? css('--tx') : t.refused ? css('--warn') : css('--text-2');
+      const col = t.keyed ? this.css('--tx') : t.refused ? this.css('--warn') : this.css('--text-2');
       for (const hz of [t.lo, t.hi]) line(unit(hz), col, t.keyed ? 0.9 : 0.45, [4, 4]);
     }
     ctx.globalAlpha = 1;
@@ -1279,7 +1313,7 @@ export class Panadapter {
     while (last < rows - 1 && when(last + 1) && now - when(last + 1) <= span) last++;
     const depth = (age: number) => (now - when(age)) / span;
     // Key-down spans: a bar along the left edge.
-    ctx.strokeStyle = css('--tx');
+    ctx.strokeStyle = this.css('--tx');
     ctx.lineWidth = 3;
     ctx.globalAlpha = 0.9;
     let run = -1;
@@ -1310,10 +1344,10 @@ export class Panadapter {
       const label = markLabel(Math.floor(newer / ms) * ms, every);
       const tw = ctx.measureText(label).width;
       ctx.globalAlpha = 0.65;
-      ctx.fillStyle = css('--bg-0') || '#000';
+      ctx.fillStyle = this.css('--bg-0') || '#000';
       ctx.fillRect(x - tw - 14, y - 12, tw + 8, 12);
       ctx.globalAlpha = 0.85;
-      ctx.fillStyle = css('--text-2') || '#aaa';
+      ctx.fillStyle = this.css('--text-2') || '#aaa';
       ctx.fillRect(x - 6, y, 8, 1);
       ctx.fillText(label, x - 10, y);
     }
@@ -1346,7 +1380,7 @@ export class Panadapter {
       }
       return v;
     };
-    const colours = { me: [css('--tx') || '#d0453a', '#fff'], cq: [css('--ok') || '#4cb860', '#08130b'], other: ['rgba(10, 14, 18, 0.72)', css('--text-1') || '#ddd'] };
+    const colours = { me: [this.css('--tx') || '#d0453a', '#fff'], cq: [this.css('--ok') || '#4cb860', '#08130b'], other: ['rgba(10, 14, 18, 0.72)', this.css('--text-1') || '#ddd'] };
     for (const group of slots.values()) {
       const span = slotRows(group[0]!.periodMs, group[0]!.periodLen, rows, at);
       if (!span) continue;
@@ -1394,10 +1428,10 @@ export class Panadapter {
       const label = markLabel(Math.floor(newer / ms) * ms, every);
       const tw = ctx.measureText(label).width;
       ctx.globalAlpha = 0.65;
-      ctx.fillStyle = css('--bg-0') || '#000';
+      ctx.fillStyle = this.css('--bg-0') || '#000';
       ctx.fillRect(w - tw - 12, yy - 12, tw + 8, 12);
       ctx.globalAlpha = 0.85;
-      ctx.fillStyle = css('--text-2') || '#aaa';
+      ctx.fillStyle = this.css('--text-2') || '#aaa';
       ctx.fillRect(w - 10, yy, 10, 1);
       ctx.fillText(label, w - 8, yy);
     }

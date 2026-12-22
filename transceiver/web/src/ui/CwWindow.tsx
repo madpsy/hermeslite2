@@ -31,7 +31,7 @@ import * as cty from '../engine/cty';
 import * as tunectl from './tunectl';
 import { meaning, wordKind } from '../engine/cwwords';
 import { FtWfLines, PLAIN, floorBandOf } from '../engine/ftwf';
-import { palette } from '../engine/palette';
+import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
 import { HI_HZ, LO_HZ, passInView, passband } from './cwpass';
 
@@ -49,7 +49,6 @@ const SURE = '5';
 const OFF_HZ = 15;
 
 const WF_HEIGHT = 90;
-const LUT = palette('inferno');
 const TICKS = [300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300];
 
 function useInstance(rx: number): CwInstance | undefined {
@@ -212,7 +211,7 @@ function CwWaterfall({
     maker.current?.setFloorBand(floorBandOf(pass, LO_HZ, HI_HZ));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [passKey]);
-  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, LUT);
+  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, useLut());
   const [hover, setHover] = useState<number | null>(null);
   const hzAt = (clientX: number) => {
     const b = wrapRef.current!.getBoundingClientRect();

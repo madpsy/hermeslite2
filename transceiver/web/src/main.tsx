@@ -15,6 +15,7 @@ import { kv, type Saved } from './engine/kv';
 import * as reset from './engine/reset';
 import { narrowOnly } from './engine/narrow';
 import { Start, type Info } from './ui/Start';
+import * as theme from './engine/theme';
 
 /** A start-up failure (no WebGL2, most often) says what went wrong, instead of a blank page. */
 class Failed extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -99,6 +100,8 @@ async function start(s: Saved, data: Record<string, string>, info: Info): Promis
   reset.apply(kv);
   const [{ App }, { useStore }] = await Promise.all([import('./ui/App'), import('./store')]);
   useStore.getState().set({ access: info.access, auth: info.auth, savedSession: s });
+  // (its colours, before anything is drawn in them)
+  theme.show(useStore.getState().theme, [document]);
   kv.onError = (e) => useStore.getState().set({ savedError: e });
   document.title = `${s.name} · hl2trx`;
   root!.render(

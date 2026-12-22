@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as PB from '../engine/txpass';
 import { NumberBox } from './controls';
 import { spectra, type SpecSource } from './spectra';
+import { themeNow } from '../engine/theme';
 
 type Line = 'lo' | 'hi' | 'hp' | 'lp';
 
@@ -43,7 +44,7 @@ function LiveAudio({ sources, width, top }: { sources: SpecSource[]; width: numb
       const dpr = win.devicePixelRatio;
       const w = l.width - PAD.l - PAD.r;
       const h = H - PAD.t - PAD.b;
-      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${l.top}|${JSON.stringify(l.sources)}`;
+      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${themeNow()}|${l.top}|${JSON.stringify(l.sources)}`;
       if (!spec.poll(l.sources) && key === was) return;
       was = key;
       if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {

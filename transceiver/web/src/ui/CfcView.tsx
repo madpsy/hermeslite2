@@ -6,6 +6,7 @@ import * as G from '../engine/cfcgain';
 import { spectra, type SpecSource } from './spectra';
 import { winOf } from './winof';
 import { forget, sizeOf } from '../engine/elsize';
+import { themeNow } from '../engine/theme';
 
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
@@ -45,7 +46,7 @@ export function CfcView({
       const l = live.current;
       const dpr = win.devicePixelRatio;
       const { w, h } = sizeOf(c);
-      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${JSON.stringify([l.points, l.preDb, l.eqDb, l.on, l.idle, l.sources])}`;
+      const key = `${w}|${h}|${dpr}|${c.ownerDocument.fonts?.status}|${themeNow()}|${JSON.stringify([l.points, l.preDb, l.eqDb, l.on, l.idle, l.sources])}`;
       if (!spec.poll(l.sources) && !l.now?.length && !shown && key === was) return;
       was = key;
       if (c.width !== Math.round(w * dpr)) c.width = Math.round(w * dpr);

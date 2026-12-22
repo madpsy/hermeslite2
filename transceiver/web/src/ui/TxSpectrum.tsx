@@ -3,6 +3,7 @@
 // the SWR back-off, PureSignal's correction), as the TX status carries them (the server's FFTs: no audio stream).
 // Not transmitting: the last traces stay, dimmed.
 
+import { themeNow } from '../engine/theme';
 import { useEffect, useRef } from 'react';
 import type { TxStatus } from '../wire/gen/control_pb';
 import { axisFor, decode, GRID_HZ, hzLabel, type SpecPoints } from '../engine/txspec';
@@ -57,7 +58,7 @@ export function TxSpectrum({ st, lo, hi }: { st: TxStatus | null | undefined; lo
       const w = c.clientWidth;
       const h = c.clientHeight;
       const dpr = win.devicePixelRatio;
-      const key = `${w}x${h}@${dpr}:${L.lo}:${L.hi}`;
+      const key = `${w}x${h}@${dpr}:${L.lo}:${L.hi}:${themeNow()}`;
       const fresh = L.out !== seen.out || L.sent !== seen.sent || L.inp !== seen.inp;
       const nowFlowing = !!L.out?.length || !!L.sent?.length || !!L.inp?.length;
       // (nothing moving and nothing new: not drawn again)
@@ -95,7 +96,7 @@ export function TxSpectrum({ st, lo, hi }: { st: TxStatus | null | undefined; lo
       g.fillStyle = 'rgba(80, 160, 255, 0.10)';
       const a = xf(Math.max(f0, L.lo));
       g.fillRect(a, 0, xf(Math.min(f1, L.hi)) - a, h);
-      g.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      g.strokeStyle = css('--grid-1');
       g.fillStyle = css('--text-3') || '#888';
       g.font = '10px ' + (css('--mono') || 'monospace');
       g.lineWidth = 1;

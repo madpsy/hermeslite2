@@ -16,6 +16,7 @@
 import { create } from 'zustand';
 import * as K from './keys';
 import { cleanWin, type WinGeom } from './panes';
+import { dress } from './theme';
 
 export interface WinDef {
   /** Its page's size when it has no place kept, and where on the screen it goes then (else near the main window's
@@ -279,6 +280,19 @@ export function onOperator(f: () => void): () => void {
   return () => void operatorFns.delete(f);
 }
 
+/** The page of each of our windows, the main one's first. */
+export function documents(): Document[] {
+  const out = [document];
+  for (const p of open_.values()) {
+    try {
+      if (!p.win.closed && p.win.document) out.push(p.win.document);
+    } catch {
+      /* (gone between the two) */
+    }
+  }
+  return out;
+}
+
 /** The window asks to be drawn into (when it has loaded, and again after a reload of it). */
 function attach(id: string, win: Window): boolean {
   const p = open_.get(id);
@@ -317,6 +331,7 @@ function attach(id: string, win: Window): boolean {
     for (const ms of [50, 300]) window.setTimeout(() => open_.get(id) === p && p.win.closed && watch(id), ms);
   });
   p.gone = false;
+  dress(win.document);
   beat(win);
   setEl(id, el);
   return true;

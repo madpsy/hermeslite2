@@ -14,12 +14,14 @@ import * as Sc from '../engine/scale';
 import * as P from '../engine/prefs';
 import { at as bandAt } from '../engine/bandplan';
 import { SgRender } from '../engine/sgrender';
-import { palette } from '../engine/palette';
+import { useLut } from './Colours';
+import { darkVar } from '../engine/theme';
 import * as sgctl from './sgctl';
 import * as spotsctl from './spotsctl';
 import { Confirm } from './Confirm';
 
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** (the drawing stays dark in the light theme) */
+const css = darkVar;
 const HOME: [number, number] = [0, 30e6];
 
 let prefs: S.Kept = P.get('spectrogram');
@@ -75,6 +77,8 @@ interface Box {
 function Viewer({ full, active, onOpen }: { full: boolean; active: boolean; onOpen?: () => void }) {
   const p = usePrefs();
   const st = useSgState();
+  const lut = useLut();
+  useStore((s) => s.theme); // (redrawn in another's colours)
   const bound = useStore((s) => s.bound);
   const plan = useStore((s) => s.bandPlan);
   const selected = useStore((s) => s.selectedRx);
@@ -153,7 +157,7 @@ function Viewer({ full, active, onOpen }: { full: boolean; active: boolean; onOp
     if (!c) return;
     try {
       const r = new SgRender(c);
-      r.setPalette(palette('inferno'));
+      r.setPalette(lut);
       render.current = r;
     } catch (e) {
       setGlError(String((e as Error).message));
@@ -163,6 +167,7 @@ function Viewer({ full, active, onOpen }: { full: boolean; active: boolean; onOp
       render.current = null;
     };
   }, []);
+  useEffect(() => render.current?.setPalette(lut), [lut]);
 
   // Redrawn on anything new from the server.
   useEffect(() => sgctl.onChange(() => setTick((n) => n + 1)), []);
@@ -315,7 +320,7 @@ function Viewer({ full, active, onOpen }: { full: boolean; active: boolean; onOp
       ctx.stroke();
     }
     if (box) {
-      ctx.fillStyle = 'rgba(92,200,224,0.12)';
+      ctx.fillStyle = `${css('--accent')}1f`;
       ctx.strokeStyle = css('--accent');
       const x = Math.min(box.x0, box.x1);
       const y = Math.min(box.y0, box.y1);
@@ -403,7 +408,7 @@ function Viewer({ full, active, onOpen }: { full: boolean; active: boolean; onOp
   function drawBar(c: HTMLCanvasElement | null, h: number, dpr: number) {
     const ctx = fit(c, 44, h, dpr);
     if (!ctx) return;
-    const pal = palette('inferno');
+    const pal = lut;
     for (let y = 0; y < h - 24; y++) {
       const i = Math.round((1 - y / (h - 24)) * 255) * 4;
       ctx.fillStyle = `rgb(${pal[i]},${pal[i + 1]},${pal[i + 2]})`;

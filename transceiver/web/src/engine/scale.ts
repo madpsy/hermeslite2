@@ -2,9 +2,11 @@
 // ticks at 1, 2 or 5 × 10^k Hz with the major ones labelled in MHz, the band plan's segments in colour along the
 // scale's foot (dimmed where this radio may not transmit), band names where they fit, and UTC ticks for time.
 
+import { darkVar } from './theme';
 import type { Band, Segment } from './bandplan';
 
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** (the scales go with the spectrum and the spectrogram: dark in the light theme too) */
+const css = darkVar;
 
 /** 1, 2 or 5 × 10^k: the smallest such step at least `min`. */
 export function niceStep(min: number): number {

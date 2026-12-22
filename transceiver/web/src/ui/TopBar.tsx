@@ -13,6 +13,7 @@ import { RotatorButton } from './Rotator';
 import { So2rButton } from './So2r';
 import { NotifyButton } from './Notifications';
 import { MqttButton } from './Mqtt';
+import { ColoursMenu } from './Colours';
 import type { Geometry } from '../engine/panadapter';
 import { BAND_HI, BAND_LO } from '../engine/panadapter';
 import { useStore } from '../store';
@@ -120,6 +121,7 @@ export function TopBar({
       <So2rButton />
       <RotatorButton />
       <MqttButton />
+      <ColoursMenu />
       <button className="btn" title="MIDI and HID controllers: a tuning knob, buttons, faders" aria-label="Controllers" onClick={() => set({ ctlOpen: true })}>
         ⎈
       </button>

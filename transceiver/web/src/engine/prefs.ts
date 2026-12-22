@@ -19,6 +19,8 @@ import { cleanChoices as cleanKiwiChoices, cleanKept as cleanKiwiKept, type Choi
 import { cleanKept as cleanHl2Kept, type Kept as Hl2Kept } from './hl2rx';
 import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
+import { THEME_IDS, type ThemeName } from './theme';
+import { PALETTE_IDS, type PaletteName } from './palette';
 import { cleanKept as cleanSgKept, KEPT_DEFAULT as SG_KEPT_DEFAULT, type Kept as SgKept } from './spectrogram';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
@@ -86,6 +88,9 @@ export const PREFS = {
   barTxMeter: p<TxShow>('hl2trx.barTxMeter', 'pwr', oneOf(...TX_SHOWS), 'alc'),
   // The top bar's clock: UTC, the server's time, the browser's, or two of them (a click on it steps on)
   clock: p<ClockShown>('hl2trx.clock', 'utc', oneOf(...CLOCKS), 'server+browser'),
+  /** The page's colours (engine/theme.ts), and the waterfalls' (engine/palette.ts). */
+  theme: p<ThemeName>('hl2trx.theme', 'default', oneOf(...THEME_IDS), 'amber'),
+  palette: p<PaletteName>('hl2trx.palette', 'inferno', oneOf(...PALETTE_IDS), 'turbo'),
   meterStyle: p('hl2trx.meters', 'bar' as 'bar' | 'analog', oneOf('bar', 'analog'), 'analog'),
   // The meter panel's needle meter: peak hold, speed, face, what it reads on transmit, the VFO's bar kept
   smeter: p<MeterOpts>('hl2trx.smeter', METER_DEFAULTS, cleanOpts, { peak: false, speed: 'slow', face: 'lamp', tx: 'swr', vfoBar: false }),
