@@ -266,13 +266,7 @@ mod tests {
         for (r, c) in [(1, ""), (1, "GB"), (2, "US"), (3, "")] {
             let cfg = cfg(r, c);
             for (b, lo, hi) in BANDS {
-                let f = match plan(&cfg, b, 31) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        assert!(*b == "11m" && r != 1, "{b} in region {r}: {e}");
-                        continue;
-                    }
-                };
+                let f = plan(&cfg, b, 31).unwrap_or_else(|e| panic!("{b} in region {r}: {e}"));
                 assert!(f.len() >= 20 && f.len() <= 60, "{b}: {}", f.len());
                 assert!(f.windows(2).all(|w| w[0] < w[1]), "{b}: {f:?}");
                 for x in &f {
@@ -294,7 +288,11 @@ mod tests {
             assert!(uk.iter().any(|f| f > a && f < b), "{a}–{b}: {uk:?}");
         }
         assert!(plan(&cfg(1, ""), "4m", 31).is_err());
-        assert!(plan(&cfg(2, ""), "11m", 31).unwrap_err().contains("isn't allowed"));
+        // 11 m: the 40 channels alone outside Region 1 (not the UK's).
+        for r in [2, 3] {
+            let cb = plan(&cfg(r, ""), "11m", 31).unwrap();
+            assert_eq!((cb[0], *cb.last().unwrap()), (26.9605e6, 27.4095e6), "region {r}");
+        }
         // (a silly number of points is put in range)
         assert_eq!(plan(&cfg(1, ""), "40m", 0).unwrap().len(), 2);
         assert_eq!(plan(&cfg(1, ""), "40m", 100_000).unwrap().len(), MAX_POINTS);

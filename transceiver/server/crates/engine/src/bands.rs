@@ -1,8 +1,9 @@
 //! Where a radio may transmit, and which low-pass filter covers a frequency.
 
-/// Where TX is allowed (Hz), per IARU region, up to the HL2's 38.4 MHz: the amateur HF bands, and in Region 1 the
-/// EU (CEPT, 26.965–27.405 MHz) and UK (27/81, 27.60125–27.99125 MHz) CB bands, each to its channels' edges
-/// (±5 kHz of the outer channels). 60 m is the WRC-15 band (Region 2 and 3 administrations differ).
+/// Where TX is allowed (Hz), per IARU region, up to the HL2's 38.4 MHz: the amateur HF bands and the CB bands, the
+/// latter to their channels' edges (±5 kHz of the outer channels): the 40 channels of the EU (CEPT), the USA and
+/// Australia (26.965–27.405 MHz) in every region, and the UK's (27/81, 27.60125–27.99125 MHz) in Region 1. 60 m is
+/// the WRC-15 band (Region 2 and 3 administrations differ).
 pub fn bands(region: u8) -> &'static [(f64, f64)] {
     const R1: &[(f64, f64)] = &[
         (1.810e6, 2.000e6),
@@ -28,6 +29,7 @@ pub fn bands(region: u8) -> &'static [(f64, f64)] {
         (18.068e6, 18.168e6),
         (21.000e6, 21.450e6),
         (24.890e6, 24.990e6),
+        (26.960e6, 27.410e6),
         (28.000e6, 29.700e6),
     ];
     const R3: &[(f64, f64)] = &[
@@ -40,6 +42,7 @@ pub fn bands(region: u8) -> &'static [(f64, f64)] {
         (18.068e6, 18.168e6),
         (21.000e6, 21.450e6),
         (24.890e6, 24.990e6),
+        (26.960e6, 27.410e6),
         (28.000e6, 29.700e6),
     ];
     match region {
@@ -120,7 +123,14 @@ mod tests {
         assert!(band_of(1, 27.180e6, 27.190e6).is_some());
         assert!(band_of(1, 27.59625e6, 27.60625e6).is_some());
         assert!(band_of(1, 27.45e6, 27.46e6).is_none());
-        assert!(band_of(2, 27.180e6, 27.190e6).is_none());
+        // Regions 2 and 3: the 40 channels (1 and 40 to their edges), not the UK's.
+        for r in [2, 3] {
+            assert!(band_of(r, 26.960e6, 26.970e6).is_some());
+            assert!(band_of(r, 27.400e6, 27.410e6).is_some());
+            assert!(band_of(r, 26.955e6, 26.965e6).is_none());
+            assert!(band_of(r, 27.405e6, 27.415e6).is_none());
+            assert!(band_of(r, 27.59625e6, 27.60625e6).is_none());
+        }
         assert_eq!(tx_filter(FilterBoard::N2adr, 27.185e6), Some(0x20));
         assert_eq!(tx_filter(FilterBoard::N2adr, 14.2e6), Some(0x08));
         assert_eq!(tx_filter(FilterBoard::N2adr, 31.0e6), None);
