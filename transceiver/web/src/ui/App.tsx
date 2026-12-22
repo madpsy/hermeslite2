@@ -1,4 +1,6 @@
 import { serverClock } from './Clock';
+import { PHONE, STATUS } from '../engine/phone';
+import { PhonePanel, PhoneTabs } from './Phone';
 import { DockSide, edit as dockEdit, FloatLayer, InPanel, PanelWindows, useDock, Workspace } from './Dock';
 import { InWindow } from './InWindow';
 import * as windows from '../engine/windows';
@@ -131,13 +133,7 @@ import * as rxheard from '../engine/rxheard';
 import * as rxtap from '../engine/rxtap';
 import * as reporting from '../engine/reporting';
 
-const TABS: ['rx' | 'tx' | 'status', string][] = [
-  ['rx', 'Receiver'],
-  ['tx', 'Transmit'],
-  ['status', 'Status'],
-];
 const macKey = station.macKey;
-const PHONE = '(max-width: 720px)';
 /** CAT: the meters (S-meter, power, SWR) told the server at most this often; everything else at once. */
 const CAT_METER_MS = 100;
 /** CAT: how often to look for what the store doesn't hold (the transmitter panel's own) and a meter held back. */
@@ -221,12 +217,28 @@ function paneLabel(plan: bandplan.BandPlan, g: Geometry): string {
 const OVERVIEW = 0;
 let ovSaveT: number | null = null;
 
+/** Between the corner's box and the first row of labels, px. */
+const MARK_GAP = 3;
+
 function Pane({ spec, focused, many, overview = false, popped = false }: { spec: panes.PaneSpec; focused: boolean; many: boolean; overview?: boolean; popped?: boolean }) {
   const traceRef = useRef<HTMLCanvasElement>(null);
   const scaleRef = useRef<HTMLCanvasElement>(null);
   const wfRef = useRef<HTMLCanvasElement>(null);
   const ovRef = useRef<HTMLCanvasElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
+  const tagRef = useRef<HTMLDivElement>(null);
+  const panRef = useRef<Panadapter | null>(null);
+  // The labels over the spectrum start under the corner's box, however tall it is (a finger's size on a phone).
+  useEffect(() => {
+    const tag = tagRef.current;
+    if (!tag) return;
+    const seen = new ResizeObserver(() => {
+      const pan = panRef.current;
+      if (pan && tag.offsetHeight) pan.setMarkTop(tag.offsetTop + tag.offsetHeight + MARK_GAP);
+    });
+    seen.observe(tag);
+    return () => seen.disconnect();
+  }, []);
   const plan = useStore((s) => s.bandPlan);
   const [menu, setMenu] = useState(false);
   const display = spec.display ?? panes.DEFAULT_DISPLAY;
@@ -270,6 +282,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       ovRef.current,
       tipRef.current,
     );
+    panRef.current = pan;
     pan.setPalette(useStore.getState().palette);
     pan.spec = { ...display.spec };
     pan.wfLevels = { ...display.wf };
@@ -446,7 +459,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       <canvas ref={wfRef} className="pan-wf" />
       <canvas ref={ovRef} className="pan-ov" aria-hidden />
       <div ref={tipRef} className="pan-tip" aria-hidden hidden />
-      <div className="pane-tag">
+      <div className="pane-tag" ref={tagRef}>
         {overview && <FilterTag />}
         <PaneSource paneKey={spec.key} />
         {overview && <span>Overview{geom.span < 30e6 ? ` · ${paneLabel(plan, geom)}` : ''}</span>}
@@ -761,8 +774,6 @@ export function App() {
   const layout = useStore((s) => s.layout);
   const plan = useStore((s) => s.bandPlan);
   const set = useStore((s) => s.set);
-  // The phone layout's bottom sheet: which part shows (the PTT stays on every tab). On larger screens all show.
-  const [tab, setTab] = useState<'rx' | 'tx' | 'status'>(() => P.get('sheetTab'));
   const [phone, setPhone] = useState(() => matchMedia(PHONE).matches);
   // The overview over the panes (desktop): its settings, and its height while its edge is dragged.
   const ov = useDock((s) => s.layout.overview);
@@ -1982,7 +1993,7 @@ export function App() {
 
   return (
     <div className={`app ${phone ? '' : 'docked'}`}>
-      <TopBar onView={view} onAdd={addPane} onBand={goBand} onRecall={recall} />
+      <TopBar phone={phone} onView={view} onAdd={addPane} onBand={goBand} onRecall={recall} />
       <UpdateBar />
       <HttpsBar />
       <Shortcuts ctx={actionCtx.current} />
@@ -1990,26 +2001,18 @@ export function App() {
       <Workspace docked={!phone}>
       {!phone && <DockSide side="left" />}
       {/* (here, not with the receiver's panels: it needs no radio) */}
-      {!phone && (
-        <InPanel id="prop">
-          <PropagationPanel />
-        </InPanel>
-      )}
-      {!phone && (
-        <InPanel id="dxped">
-          <DxpedPanel />
-        </InPanel>
-      )}
-      {!phone && (
-        <InPanel id="voicescan">
-          <VoiceScanPanel />
-        </InPanel>
-      )}
-      {!phone && (
-        <InPanel id="spectrogram">
-          <SpectrogramPanel />
-        </InPanel>
-      )}
+      <InPanel id="prop">
+        <PropagationPanel />
+      </InPanel>
+      <InPanel id="dxped">
+        <DxpedPanel />
+      </InPanel>
+      <InPanel id="voicescan">
+        <VoiceScanPanel />
+      </InPanel>
+      <InPanel id="spectrogram">
+        <SpectrogramPanel />
+      </InPanel>
       <div className="centre">
       <AudioStart
         onStart={() => void ctlRef.current?.audio.start().then(() => useStore.getState().set({ audioOn: true }), (e: Error) => notify(audioProblem(e)))}
@@ -2092,28 +2095,20 @@ export function App() {
       {!phone && <DockSide side="right" />}
       {!phone && <FloatLayer />}
       </Workspace>
-      <div className="sheet" data-tab={tab}>
-        <nav className="sheet-tabs" role="tablist" aria-label="Controls">
-          {TABS.map(([t, n]) => (
-            <button
-              key={t}
-              role="tab"
-              aria-selected={tab === t}
-              className={`${tab === t ? 'on' : ''} ${t === 'tx' && keyed ? 'keyed' : ''}`}
-              onClick={() => {
-                setTab(t);
-                P.put('sheetTab', t);
-              }}
-            >
-              {n}
-            </button>
-          ))}
-        </nav>
+      <div className="sheet">
+        {phone && <PhonePanel />}
         <div className="sheet-body">
           <ReceiverStrip />
           <TransmitPanel />
-          {(phone || bottomOn) && <StatusBar />}
+          {phone ? (
+            <InPanel id={STATUS}>
+              <StatusBar />
+            </InPanel>
+          ) : (
+            bottomOn && <StatusBar />
+          )}
         </div>
+        {phone && <PhoneTabs keyed={keyed} />}
       </div>
       <Toast />
       <Readout />

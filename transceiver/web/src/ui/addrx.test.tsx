@@ -73,7 +73,7 @@ const src = import.meta.glob<string>(['./*.tsx'], { query: '?raw', import: 'defa
 const f = (n: string) => src[`./${n}`]!;
 
 describe('one button for a new receiver', () => {
-  it('"Add receiver…" in place of "Add receiver", "UberSDR…", "KiwiSDR (Offload)…" and "HL2…", in the strip and the docked audio panel', () => {
+  it('"Add receiver…" in place of "Add receiver", "UberSDR…", "KiwiSDR (Offload)…" and "HL2…", in the audio panel, and on a phone’s pad when there’s none', () => {
     expect(f('Receiver.tsx').match(/<AddRxButton \/>/g)).toHaveLength(2);
     for (const [n, s] of Object.entries(src)) expect(s, n).not.toMatch(/<(UbersdrAdd|KiwiAdd|Hl2Add)\b|function (UbersdrAdd|KiwiAdd|Hl2Add)\b/);
     expect(f('Receiver.tsx')).not.toMatch(/>\s*Add receiver\s*</);

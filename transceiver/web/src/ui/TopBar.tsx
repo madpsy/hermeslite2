@@ -5,7 +5,7 @@ import { PanelsMenu } from './Dock';
 import { RadioChip } from './Radios';
 import { useTopFit } from './topfit';
 import { useStation } from '../engine/station';
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SpotsButton } from './Spots';
 import { PropagationButton } from './Propagation';
 import { NetsButton } from './Nets';
@@ -30,12 +30,63 @@ function focusedGeom(): Geometry {
   return { center: p.center, span: p.span };
 }
 
+/** A phone's bar: the log and the notifications in it, the rest in a menu (hidden, not gone, when it's closed: they keep
+ * up with what they show). It closes on a choice, but not on one in a menu inside it (Layouts, Colours). */
+function PhoneTools({ onRecall }: { onRecall: (m: Monitor) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const set = useStore((s) => s.set);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('pointerdown', off);
+    window.addEventListener('keydown', esc);
+    return () => {
+      window.removeEventListener('pointerdown', off);
+      window.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  return (
+    <>
+      <LogButton />
+      <SpotsButton />
+      <NotifyButton />
+      <div className="top-more" ref={ref}>
+        <button className={`btn ${open ? 'on' : ''}`} aria-label="More" aria-expanded={open} title="Layouts, lookup, spots, propagation, nets, rotator, colours and more" onClick={() => setOpen(!open)}>
+          ☰
+        </button>
+        <div className={`top-tools ${open ? 'open' : ''}`} onClick={(e) => !(e.target as Element).closest('.monitors') && (e.target as Element).closest('button') && setOpen(false)}>
+          <SpotsButton />
+          <LookupButton />
+          <PropagationButton />
+          <NetsButton />
+          <So2rButton />
+          <RotatorButton />
+          <MqttButton />
+          <ControllersButton onClick={() => set({ ctlOpen: true })} />
+          <Monitors onRecall={onRecall} />
+          <ColoursMenu />
+        </div>
+      </div>
+    </>
+  );
+}
+
+const ControllersButton = ({ onClick }: { onClick: () => void }) => (
+  <button className="btn" title="MIDI and HID controllers: a tuning knob, buttons, faders" aria-label="Controllers" onClick={onClick}>
+    ⎈
+  </button>
+);
+
 export function TopBar({
+  phone,
   onView,
   onAdd,
   onBand,
   onRecall,
 }: {
+  phone: boolean;
   onView: (g: Geometry, add?: boolean) => void;
   onAdd: (g: Geometry) => void;
   onBand: (b: Band, add?: boolean, xvtr?: string) => void;
@@ -67,7 +118,7 @@ export function TopBar({
   const receiveOnly = useStore((s) => !!s.status?.receiveOnly);
   const clock = useStore((s) => s.clock);
   const st = useStation();
-  useTopFit(bar, [radio?.name, radio?.antenna, receiveOnly, clock, st.call, st.locator, ...plan.bands.map((b) => b.name), ...xvtrs.map((x) => x.name)].join('\n'));
+  useTopFit(bar, [radio?.name, radio?.antenna, receiveOnly, clock, st.call, st.locator, ...plan.bands.map((b) => b.name), ...xvtrs.map((x) => x.name)].join('\n'), phone);
   return (
     <header className="top" ref={bar}>
       <a className="top-logo" href="https://hl2trx.com" target="_blank" rel="noopener noreferrer" title="hl2trx.com (a new tab)">
@@ -110,24 +161,28 @@ export function TopBar({
           ⋯
         </button>
       </nav>
-      <PanelsMenu />
-      <Monitors onRecall={onRecall} />
-      <LookupButton />
-      <LogButton />
-      <SpotsButton />
-      <PropagationButton />
-      <NetsButton />
-      <NotifyButton />
-      <So2rButton />
-      <RotatorButton />
-      <MqttButton />
-      <ColoursMenu />
-      <button className="btn" title="MIDI and HID controllers: a tuning knob, buttons, faders" aria-label="Controllers" onClick={() => set({ ctlOpen: true })}>
-        ⎈
-      </button>
-      <button className="btn keys-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick={() => set({ keysOpen: true })}>
-        ⌨
-      </button>
+      {phone ? (
+        <PhoneTools onRecall={onRecall} />
+      ) : (
+        <>
+          <PanelsMenu />
+          <Monitors onRecall={onRecall} />
+          <LookupButton />
+          <LogButton />
+          <SpotsButton />
+          <PropagationButton />
+          <NetsButton />
+          <NotifyButton />
+          <So2rButton />
+          <RotatorButton />
+          <MqttButton />
+          <ColoursMenu />
+          <ControllersButton onClick={() => set({ ctlOpen: true })} />
+          <button className="btn keys-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick={() => set({ keysOpen: true })}>
+            ⌨
+          </button>
+        </>
+      )}
     </header>
   );
 }

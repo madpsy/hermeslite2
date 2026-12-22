@@ -1,3 +1,4 @@
+import { PHONE } from '../engine/phone';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import * as N from '../engine/notify';
 import { useUpdate } from '../engine/update';
@@ -26,7 +27,7 @@ export function Toast({ own }: { own?: HTMLElement }) {
   if (!shown.length) return null;
   const rects = (sel: string) => [...doc.querySelectorAll(sel)].map((e) => e.getBoundingClientRect());
   const clear = own ? { top: 0, bottom: 0 } : N.clearOf(rects('header.top, .update-bar, .net-banner'), rects('footer.status, .txptt, .sheet-tabs'), win.innerHeight);
-  const phone = win.matchMedia('(max-width: 720px)').matches;
+  const phone = win.matchMedia(PHONE).matches;
   const p = N.placement(settings, phone, clear);
   const style: CSSProperties = { top: p.top, bottom: p.bottom, left: p.centre ? '50%' : p.left, right: p.right, transform: p.centre ? 'translateX(-50%)' : undefined };
   // (newest nearest the edge: on top at the top, at the bottom at the bottom)

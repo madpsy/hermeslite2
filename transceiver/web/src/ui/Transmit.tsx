@@ -1,3 +1,5 @@
+import { range } from '../engine/pad';
+import { Opener, Turn } from './Pad';
 import { SET_PASSWORD } from './access';
 import { winOf } from './winof';
 import * as datatx from '../engine/datatx';
@@ -10,6 +12,7 @@ import * as watchctl from './watchctl';
 import { TxSummary } from './TxLog';
 import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
+import { PAD } from '../engine/phone';
 import { InPanel, useDock, usePanel, useSlot } from './Dock';
 import * as txctl from './txctl';
 import * as fnreg from './fnreg';
@@ -279,7 +282,6 @@ function TransmitPanelInner() {
   // A recording on the air (the recordings window's player, through engine/airplay).
   const [airKeyed, setAirKeyed] = useState(false);
   const vkCtl = useRef<KeyerCtl | null>(null);
-  const [vkSlot, setVkSlot] = useState<HTMLDivElement | null>(null);
   const [voxKeyed, setVoxKeyed] = useState(false);
   const voxRef = useRef(new Vox());
   const voxCfg = useRef(vox);
@@ -323,6 +325,7 @@ function TransmitPanelInner() {
   };
   const [psOpen, setPsOpen] = usePanel('ps');
   const docked = useDock((s) => s.docked);
+  const phonePanel = useDock((s) => s.phone);
   const vkPanel = useSlot('vk');
   const [psOn, setPsOn] = useState(() => P.get('psOn'));
   const [psCorrect, setPsCorrect] = useState(() => P.get('psCorrect'));
@@ -1366,6 +1369,13 @@ function TransmitPanelInner() {
 
   if (bound === null) return null;
   // The panel's parts: placed in their own panels when docked, else one after another as they always were.
+  // (the microphone's level and device: in the PTT's row; on a phone in the Keying panel, the row kept short)
+  const micPart = (
+    <>
+      <Meter label="Mic" value={micOn ? micLevel : -120} lo={-60} hi={0} warnAt={-1} />
+      <DeviceSelect kind="input" label="In" />
+    </>
+  );
   const pttRow = (
     <>
       <div className="txrow txptt">
@@ -1528,18 +1538,22 @@ function TransmitPanelInner() {
             >
               VOX
             </button>
-            <button className={`btn voxset ${voxOpen ? 'on' : ''}`} aria-pressed={voxOpen} title="VOX settings: threshold, hang, lead, anti-VOX" onClick={() => setVoxOpen(!voxOpen)}>
-              VOX…
-            </button>
-            <button className={`btn ${vkOpen ? 'on' : ''}`} aria-pressed={vkOpen} title="Voice keyer: record or import messages, send them (once or repeating)" onClick={() => setVkOpen(!vkOpen)}>
-              Voice…
-            </button>
+            {docked && (
+              <>
+                <button className={`btn voxset ${voxOpen ? 'on' : ''}`} aria-pressed={voxOpen} title="VOX settings: threshold, hang, lead, anti-VOX" onClick={() => setVoxOpen(!voxOpen)}>
+                  VOX…
+                </button>
+                <button className={`btn ${vkOpen ? 'on' : ''}`} aria-pressed={vkOpen} title="Voice keyer: record or import messages, send them (once or repeating)" onClick={() => setVkOpen(!vkOpen)}>
+                  Voice…
+                </button>
+              </>
+            )}
             <VoiceKeyer
               mic={() => tx.current?.mic}
               micOn={micOn}
               can={can && !refused && !tune && !tones && !rehearse}
               open={vkOpen}
-              panelEl={docked ? vkPanel : vkSlot}
+              panelEl={vkPanel}
               onKey={setVkKeyed}
               ctl={vkCtl}
             />
@@ -1548,12 +1562,11 @@ function TransmitPanelInner() {
         <button className={`btn micbtn ${micOn ? 'on' : ''}`} aria-pressed={micOn} onClick={() => void toggleMic()} title="Microphone (the browser's echo cancellation, noise suppression and AGC are off). It comes on with the page unless you turn it off here">
           Mic {micOn ? 'on' : 'off'}
         </button>
-        <Meter label="Mic" value={micOn ? micLevel : -120} lo={-60} hi={0} warnAt={-1} />
-        <DeviceSelect kind="input" label="In" />
+        {docked && micPart}
       </div>
     </>
   );
-  const keyPart = (
+  const tuneButtons = (
     <>
       <Toggle on={tune} label="Tune" title="A carrier, at the tune level (Drive panel)" blocked={startBlock('tune')} onChange={(v) => setTune(v && !startBlock('tune'))} />
       {atuKind !== 'none' && (
@@ -1567,6 +1580,11 @@ function TransmitPanelInner() {
           }}
         />
       )}
+    </>
+  );
+  const keyPart = (
+    <>
+      {tuneButtons}
       <Toggle
         on={tones || rehTone}
         label={test?.f2Hz ? 'Two-tone' : 'Tone'}
@@ -1583,14 +1601,17 @@ function TransmitPanelInner() {
       {atuKind !== 'none' && st?.atu && <span className={`txatu ${atuBusy ? '' : 'dim'}`} role="status">ATU: {st.atu}</span>}
     </>
   );
+  const splitButton = (
+    <Toggle
+      on={split}
+      label="Split"
+      title="Listen on A, transmit on B: B is made the set offset up if there isn't one (drag it on the spectrum to your slot)"
+      onChange={(v) => !keyed && setSplitOn(v)}
+    />
+  );
   const freqPart = (
     <>
-      <Toggle
-        on={split}
-        label="Split"
-        title="Listen on A, transmit on B: B is made the set offset up if there isn't one (drag it on the spectrum to your slot)"
-        onChange={(v) => !keyed && setSplitOn(v)}
-      />
+      {splitButton}
       {split ? (
         <>
           <span className="st-v txfreq" title="The transmit frequency">
@@ -1810,9 +1831,10 @@ function TransmitPanelInner() {
       )}
     </>
   );
+  const driveNum = <Num label="Drive" value={settings?.drive4 ?? 15} min={0} max={15} step={1} unit="" onChange={(v) => setDrive({ drive4: v })} />;
   const drivePart = (
     <>
-      <Num label="Drive" value={settings?.drive4 ?? 15} min={0} max={15} step={1} unit="" onChange={(v) => setDrive({ drive4: v })} />
+      {driveNum}
       <Num label="Level" value={settings?.driveDb ?? 0} min={-40} max={0} step={0.5} unit="dB" onChange={(v) => setDrive({ driveDb: v })} />
       {psOn && psCorrect && (
         <span
@@ -1913,20 +1935,6 @@ function TransmitPanelInner() {
         <option value="pcm">PCM 48k</option>
       </select>
     </>
-  );
-  const mainRow = (
-    <div className="txrow txmain">
-      {keyPart}
-      <span className="txsep" />
-      {freqPart}
-      <span className="txsep" />
-      {profilePart}
-      {drivePart}
-      <span className="txsep" />
-      {testPart}
-      <span className="txsep" />
-      {optsPart}
-    </div>
   );
   const voxSec = (
     <>
@@ -2775,79 +2783,81 @@ function TransmitPanelInner() {
       )}
     </>
   );
-  if (docked)
-    return (
-      <>
-        <InPanel id="key">
-          <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="Keying">
-            {pttRow}
-            <div className="txrow">{keyPart}</div>
-          </section>
-        </InPanel>
-        <InPanel id="drive">
-          <section className="txpanel txp" aria-label="Drive">
-            <div className="txrow">{drivePart}</div>
-            <div className="txrow txtest">{testPart}</div>
-          </section>
-        </InPanel>
-        <InPanel id="profile">
-          <section className="txpanel txp" aria-label="TX profile">
-            <div className="txrow">{profilePart}</div>
-          </section>
-        </InPanel>
-        <InPanel id="txfreq">
-          <section className="txpanel txp" aria-label="TX frequency">
-            <div className="txrow">{freqPart}</div>
-          </section>
-        </InPanel>
-        <InPanel id="txopts">
-          <section className="txpanel txp" aria-label="TX options">
-            <div className="txrow">{optsPart}</div>
-            {monSec}
-          </section>
-        </InPanel>
-        <InPanel id="txspec">
-          <TxSpectrum st={status} lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50} hi={settings?.highHz ?? 3000} />
-        </InPanel>
-        <InPanel id="txstatus">
-          <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX status">
-            {stateRow}
-          </section>
-        </InPanel>
-        <InPanel id="acom">{ampSec && <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="Amplifier">{ampSec}</section>}</InPanel>
-        <InPanel id="txmeters">
-          <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX meters">
-            {metersSec}
-          </section>
-        </InPanel>
-        <InPanel id="txlog">
-          <TxSummary st={status} keyed={keyed} />
-        </InPanel>
-        <InPanel id="cw">{cw && <section className="txpanel txp" aria-label="CW">{cwRow}{cwMem}</section>}</InPanel>
-        <InPanel id="vox">
-          {voxOpen && (cw ? <span className="st-l">VOX is for voice: not in CW</span> : <section className="txpanel txp">{voxSec}</section>)}
-        </InPanel>
-        <InPanel id="txaudio">{open && audio && <section className="txpanel txp">{audioSec}</section>}</InPanel>
-        <InPanel id="ps">{psOpen && <section className="txpanel txp">{psSec}</section>}</InPanel>
-      </>
-    );
+  // (each goes where the dock, or a phone's sheet, is showing it)
   return (
-    <section className={`txpanel ${keyed ? 'keyed' : ''}`} aria-label="Transmit">
-      {pttRow}
-      {mainRow}
-      <div ref={setVkSlot} />
-      {voxSec}
-      {metersSec}
-      {ampSec}
-      {psSec}
-      {monSec}
-      {cwRow}
-      {cwMem}
-      {stateRow}
-      {audioSec}
-    </section>
+    <>
+      <InPanel id="key">
+        <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="Keying">
+          {docked && pttRow}
+          <div className="txrow">{keyPart}</div>
+          {!docked && <div className="txrow">{micPart}</div>}
+        </section>
+      </InPanel>
+      <InPanel id="drive">
+        <section className="txpanel txp" aria-label="Drive">
+          <div className="txrow">{drivePart}</div>
+          <div className="txrow txtest">{testPart}</div>
+        </section>
+      </InPanel>
+      <InPanel id="profile">
+        <section className="txpanel txp" aria-label="TX profile">
+          <div className="txrow">{profilePart}</div>
+        </section>
+      </InPanel>
+      <InPanel id="txfreq">
+        <section className="txpanel txp" aria-label="TX frequency">
+          <div className="txrow">{freqPart}</div>
+        </section>
+      </InPanel>
+      <InPanel id="txopts">
+        <section className="txpanel txp" aria-label="TX options">
+          <div className="txrow">{optsPart}</div>
+          {monSec}
+        </section>
+      </InPanel>
+      <InPanel id="txspec">
+        <TxSpectrum st={status} lo={fam === 'am' || fm ? 0 : settings?.lowHz ?? 50} hi={settings?.highHz ?? 3000} />
+      </InPanel>
+      <InPanel id="txstatus">
+        <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX status">
+          {stateRow}
+        </section>
+      </InPanel>
+      <InPanel id="acom">{ampSec && <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="Amplifier">{ampSec}</section>}</InPanel>
+      <InPanel id="txmeters">
+        <section className={`txpanel txp ${keyed ? 'keyed' : ''}`} aria-label="TX meters">
+          {metersSec}
+        </section>
+      </InPanel>
+      <InPanel id="txlog">
+        <TxSummary st={status} keyed={keyed} />
+      </InPanel>
+      <InPanel id="cw">{cw && <section className="txpanel txp" aria-label="CW">{cwRow}{cwMem}</section>}</InPanel>
+      <InPanel id="vox">
+        {voxOpen && (cw ? <span className="st-l">VOX is for voice: not in CW</span> : <section className="txpanel txp">{voxSec}</section>)}
+      </InPanel>
+      <InPanel id="txaudio">{open && audio && <section className="txpanel txp">{audioSec}</section>}</InPanel>
+      <InPanel id="ps">{psOpen && <section className="txpanel txp">{psSec}</section>}</InPanel>
+      {/* a phone: the PTT's row always under the sheet's panel, with the meters while transmitting; and the pad's */}
+      {!docked && (
+        <section className={`txpanel ${keyed ? 'keyed' : ''}`} aria-label="Transmit">
+          {keyed && phonePanel !== PAD && phonePanel !== 'txmeters' && metersSec}
+          {pttRow}
+        </section>
+      )}
+      <InPanel id="pad-tx">
+        <Opener id="drive" name="Drive" value={String(settings?.drive4 ?? 15)} />
+        {tuneButtons}
+        {splitButton}
+      </InPanel>
+      <InPanel id="pad-drive">
+        <Turn name="Drive" list={DRIVES} value={settings?.drive4 ?? 15} text={String} notch={36} apply={(v) => setDrive({ drive4: v })} />
+      </InPanel>
+    </>
   );
 }
+
+const DRIVES = range(0, 15, 1);
 
 /** The ATU button: lit while tuning; when a tune ends, green (a match) or red (a failure) with the SWR it ended at, for
  * a few seconds. */

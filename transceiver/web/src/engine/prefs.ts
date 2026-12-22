@@ -21,6 +21,7 @@ import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
 import { THEME_IDS, type ThemeName } from './theme';
 import { PALETTE_IDS, type PaletteName } from './palette';
+import { cleanPanel, PAD } from './phone';
 import { cleanKept as cleanSgKept, KEPT_DEFAULT as SG_KEPT_DEFAULT, type Kept as SgKept } from './spectrogram';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
@@ -118,7 +119,12 @@ export const PREFS = {
   // Other HL2s: the receivers on them beside each radio taken (by MACs), each with every setting (back when that
   // radio is taken again)
   hl2Rxs: p<Hl2Kept[]>('hl2trx.hl2Rxs', [], cleanHl2Kept, [{ beside: '00:1c:c0:a2:3f:15', mac: '00:1c:c0:a2:3f:16', name: 'Garden', params: 'CICAoKcE' }]),
-  sheetTab: p('hl2trx.sheetTab', 'rx' as 'rx' | 'tx' | 'status', oneOf('rx', 'tx', 'status'), 'tx'),
+  /** A phone's panel under the spectrum (the pad, or one of the dock's). */
+  phonePanel: p('hl2trx.phonePanel', PAD, cleanPanel, 'rxdsp'),
+  /** ...the page of the pad's buttons it's swiped to (0 to 2). */
+  padPage: p('hl2trx.padPage', 0, (v) => (v === 0 || v === 1 || v === 2 ? v : undefined), 1),
+  /** ...and whether a panel there is tall (most of the page, for a long one). */
+  phoneTall: p('hl2trx.phoneTall', false, bool, true),
   spotScope: p('hl2trx.spotScope', 'band' as 'band' | 'all', oneOf('band', 'all'), 'all'),
   recTx: p('hl2trx.recTx', true, bool, false),
   /** Recording on its own: started as the transmitter is keyed, stopped after `recIdleS` with nothing keyed. */

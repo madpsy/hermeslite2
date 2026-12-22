@@ -27,6 +27,13 @@ in.
 - **Key it your way:** a push-to-talk button (always in reach on a phone) or the space bar; a lock that latches it
   for a set time, with a countdown, a tap to release; VOX with threshold, hang time, a pre-trigger lead (the first
   syllable isn't clipped) and anti-VOX (the speaker's audio doesn't key it); CW from a key, the space bar or text.
+- **Made for a phone too:** under the spectrum, a small pad with what's used most: the frequency (tap it to type one),
+  signal (power and SWR on transmit), mode, step, and a tuning drum to turn with a thumb, with the spots marked on it
+  and a button at each end for the next one. Under that, one row of buttons to swipe between: Listen (zoom, filter,
+  volume, squelch, noise reduction, noise blanker), Transmit (drive, tune, ATU, split) and VFO (A and B, lock, notch).
+  Zoom, filter, volume, squelch and drive each open a barrel of their own in that row. PTT is always there. Every other
+  panel is a tap or two away, under Receive, Transmit, Activity and Station; tap a panel's name to make it taller. On
+  its side, the controls go beside the spectrum.
 - **Hardware controllers** (Controllers… in the top bar): MIDI controllers (knobs, faders, buttons, a DJ controller's
   jog wheel), a ShuttleXpress, ShuttlePRO or PowerMate, and the Expert Electronics E-Coder panel, bound to what they do
   from one searchable list. Plug them into the computer with the browser (Web MIDI; WebHID for the knobs and the

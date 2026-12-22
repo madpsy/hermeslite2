@@ -1,13 +1,15 @@
 // The desktop layout's frame: the side panels either side of the spectrum, the panels in them and floating over it,
 // dragging (a title bar to another place in a side, to the other side, or over the spectrum to float), resizing,
-// and the Panels menu; and the panels in windows of their own (engine/windows.ts). Components put their controls into a panel with <InPanel id>: on a phone (no dock) the
-// controls render where they are, in the bottom sheet.
+// and the Panels menu; and the panels in windows of their own (engine/windows.ts). Components put their controls into a panel with <InPanel id>: on a phone (no dock) into
+// the one panel its sheet shows (Phone.tsx).
 
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { notify } from '../store';
 import * as D from '../engine/dock';
+import { PAD } from '../engine/phone';
+import * as P from '../engine/prefs';
 import * as windows from '../engine/windows';
 import { InWindow } from './InWindow';
 import * as txctl from './txctl';
@@ -23,6 +25,8 @@ interface DockStore {
   slots: Record<string, HTMLElement | undefined>;
   /** The workspace (between the top bar and the status bar): floats are placed in it. */
   work: HTMLElement | null;
+  /** Without a dock (a phone): the panel shown (engine/phone.ts). */
+  phone: string;
 }
 
 function workSize(): [number, number] {
@@ -35,7 +39,14 @@ export const useDock = create<DockStore>(() => ({
   layout: D.load(localStorage, window.innerWidth, window.innerHeight - 100),
   slots: {},
   work: null,
+  phone: P.get('phonePanel'),
 }));
+
+/** A phone's panel chosen (and kept). */
+export function setPhonePanel(id: string): void {
+  useDock.setState({ phone: id });
+  P.put('phonePanel', id);
+}
 
 /** Change the layout (and keep it). */
 export function edit(f: (l: D.DockLayout) => D.DockLayout): void {
@@ -47,8 +58,8 @@ export function edit(f: (l: D.DockLayout) => D.DockLayout): void {
 /** A panel's visibility, as a [shown, set] pair (for the buttons that open a panel: Audio…, VOX…). In a window of its
  * own, it's brought forward either way: the window may be behind others, and its own close puts it away. */
 export function usePanel(id: string): [boolean, (on: boolean) => void] {
-  const on = useDock((s) => D.visible(s.layout, id));
-  return [on, (v: boolean) => void (windows.focus(winId(id)) || edit((l) => D.show(l, id, v)))];
+  const on = useDock((s) => (s.docked ? D.visible(s.layout, id) : s.phone === id));
+  return [on, (v: boolean) => (useDock.getState().docked ? void (windows.focus(winId(id)) || edit((l) => D.show(l, id, v))) : setPhonePanel(v ? id : PAD))];
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -141,23 +152,27 @@ function WindowedPanel({ id }: { id: string }) {
   );
 }
 
-/** Where a panel's controls go: into the panel (docked; nowhere while it's hidden), or here (no dock). */
+/** Where a panel's controls go: into the panel (nowhere while it's not shown). */
 export function InPanel({ id, children }: { id: string; children: ReactNode }) {
-  const docked = useDock((s) => s.docked);
   const slot = useDock((s) => s.slots[id]);
-  if (!docked) return <>{children}</>;
   return slot ? createPortal(children, slot) : null;
 }
 
-/** The element a panel's controls go into (null: not shown, or no dock). */
+/** The element a panel's controls go into (null: not shown). */
 export function useSlot(id: string): HTMLElement | null {
-  return useDock((s) => (s.docked ? s.slots[id] ?? null : null));
+  return useDock((s) => s.slots[id] ?? null);
 }
 
 function setSlot(id: string, el: HTMLElement | null): void {
   const cur = useDock.getState().slots[id];
   if ((el ?? undefined) === cur) return;
   useDock.setState((s) => ({ slots: { ...s.slots, [id]: el ?? undefined } }));
+}
+
+/** A place for a panel's controls (a phone's). */
+export function Slot({ id, className }: { id: string; className: string }) {
+  const ref = useCallback((el: HTMLDivElement | null) => setSlot(id, el), [id]);
+  return <div className={className} ref={ref} />;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

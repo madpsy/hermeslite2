@@ -27,6 +27,8 @@ import { KiwiBadge } from './Kiwi';
 import { UsbBadge } from './Usb';
 import { Hl2Badge } from './Hl2Rx';
 import { AddRxButton } from './AddRx';
+import { Opener, Pages, PadSignal, Pick, Turn, useSpan, useTurn, ZoomTurn } from './Pad';
+import * as Pad from '../engine/pad';
 import * as notch from './notchctl';
 import { fromWire as notchState } from '../engine/notches';
 import * as vfo from '../engine/vfo';
@@ -39,7 +41,8 @@ import * as tune from './tunectl';
 import * as T from '../engine/tuning';
 import * as cal from '../engine/calib';
 import * as xvtrctl from './xvtrctl';
-import { InPanel, useDock, usePanel } from './Dock';
+import { InPanel, Slot, useDock, usePanel } from './Dock';
+import { Drum } from './Drum';
 import * as XV from '../engine/xvtr';
 import { CTCSS_TONES } from '../engine/repeater';
 import { SourceLogo } from './SourceLogo';
@@ -196,23 +199,28 @@ export function FrequencyDisplay({ id, hz }: { id: number; hz: number }) {
   const groups = [s.slice(0, digits - 6), s.slice(digits - 6, digits - 3), s.slice(digits - 3)];
   const lead = s.search(/[1-9]/);
   if (edit !== null) {
+    const done = () => {
+      const v = parseFloat(edit.replace(/,/g, ''));
+      // Values under 100 are MHz, else kHz; MHz too where a transverter's RF is (144.3: 2 m).
+      const mhz = v < 100 || XV.toIf(xvtrctl.list(), '', v * 1e6).xvtr !== '';
+      if (Number.isFinite(v) && v > 0) tune.jump(id, xvtrctl.toIf(mhz ? v * 1e6 : v * 1e3));
+      setEdit(null);
+    };
+    // (a phone's number pad has no Enter: put away, the frequency is taken, if it was changed)
+    const phone = !useDock.getState().docked;
     return (
       <input
         className="freq-edit"
         autoFocus
+        inputMode={phone ? 'decimal' : undefined}
+        onFocus={(e) => phone && e.target.select()}
         value={edit}
         aria-label="Frequency, kHz"
         onChange={(e) => setEdit(e.target.value)}
-        onBlur={() => setEdit(null)}
+        onBlur={() => (phone && edit !== (rf / 1e3).toFixed(3) ? done() : setEdit(null))}
         onKeyDown={(e) => {
           if (e.key === 'Escape') setEdit(null);
-          if (e.key === 'Enter') {
-            const v = parseFloat(edit.replace(/,/g, ''));
-            // Values under 100 are MHz, else kHz; MHz too where a transverter's RF is (144.3: 2 m).
-            const mhz = v < 100 || XV.toIf(xvtrctl.list(), '', v * 1e6).xvtr !== '';
-            if (Number.isFinite(v) && v > 0) tune.jump(id, xvtrctl.toIf(mhz ? v * 1e6 : v * 1e3));
-            setEdit(null);
-          }
+          if (e.key === 'Enter') done();
         }}
       />
     );
@@ -280,6 +288,45 @@ function StepPicker({ mode }: { mode: number | undefined }) {
     </label>
   );
 }
+
+/** The same on a phone's pad, as small as its text. */
+function PadStep({ mode }: { mode: number | undefined }) {
+  const steps = useStore((s) => s.steps);
+  const set = useStore((s) => s.set);
+  const step = T.stepFor(steps, mode);
+  return (
+    <Pick
+      label="Tuning step"
+      text={T.fmtStep(step)}
+      value={step}
+      options={T.STEPS.map((x) => ({ v: x, text: T.fmtStep(x) }))}
+      onChange={(v) => {
+        const next = T.withStep(steps, mode, Number(v));
+        T.saveSteps(next);
+        set({ steps: next });
+      }}
+    />
+  );
+}
+
+/** The receiver the pad is for, by its letter: a tap goes to the next. */
+function PadAB({ ids, sel }: { ids: number[]; sel: number }) {
+  const txRx = useStore((s) => s.txRx);
+  const set = useStore((s) => s.set);
+  const o = V.order(ids);
+  const next = o[(o.indexOf(sel) + 1) % o.length]!;
+  const tx = V.txReceiver(ids, sel, txRx) === sel;
+  return (
+    <button type="button" className="btn pad-ab" aria-label={`Receiver ${V.letter(ids, sel)}${tx ? ', transmits' : ''}. Go to ${V.letter(ids, next)}`} onClick={() => set({ selectedRx: next })}>
+      {V.letter(ids, sel)}
+      {tx && <i>TX</i>}
+    </button>
+  );
+}
+
+const fmtWidth = (w: number) => (w >= 1000 ? `${+(w / 1000).toFixed(2)} k` : `${Math.round(w)}`);
+const VOLS = Pad.range(0, 100, 5);
+const SQLS = Pad.range(-10, 40, 1);
 
 /** The spectrum's wheel: zoom (and tune over a passband), or tune the selected receiver anywhere (Ctrl zooms). */
 function WheelSwitch() {
@@ -1086,6 +1133,9 @@ export function ReceiverStrip() {
   const snrs = useStore((s) => s.snr);
   const snr = sel !== null ? snrs[sel] : undefined;
   const adaptives = useStore((s) => s.adaptive);
+  const turn = useTurn();
+  const canTx = SM.useTxNow((x) => !!x.st?.canTransmit);
+  const span = useSpan();
   const ids = Object.keys(receivers).map(Number);
   const r = sel !== null ? receivers[sel] : undefined;
   // (no radio: shown for receivers on UberSDR instances, KiwiSDR (Offload) boxes and USB SDRs, which need none)
@@ -1129,6 +1179,28 @@ export function ReceiverStrip() {
   ) : (
     <span className="st-l">Click the spectrum to tune a receiver</span>
   );
+  const filterPart = (
+    <label className={`st ${fitted ? 'adf-fitted' : ''}`} title={fitted ? 'The adaptive filter’s passband, fitted to the signal now (choosing a width sets your own and turns AUTO off)' : undefined}>
+      <span className="st-l">Filter</span>
+      <select
+        value={widths(mode, caps.maxWidthHz).includes(awidth) ? awidth : ''}
+        onChange={(e) => {
+          const [l, h] = passbandFor(mode, Number(e.target.value));
+          update({ lowHz: l, highHz: h });
+        }}
+      >
+        {!widths(mode, caps.maxWidthHz).includes(awidth) && <option value="">{(awidth / 1000).toFixed(2)} k</option>}
+        {widths(mode, caps.maxWidthHz).map((w) => (
+          <option key={w} value={w}>
+            {w >= 1000 ? `${w / 1000} k` : w}
+          </option>
+        ))}
+      </select>
+      <span className="st-v dim">
+        {alo}…{ahi} Hz
+      </span>
+    </label>
+  );
   const modePart = r ? (
     <>
       <span className="seg" role="radiogroup" aria-label="Mode">
@@ -1146,26 +1218,7 @@ export function ReceiverStrip() {
           </button>
         ))}
       </span>
-      <label className={`st ${fitted ? 'adf-fitted' : ''}`} title={fitted ? 'The adaptive filter’s passband, fitted to the signal now (choosing a width sets your own and turns AUTO off)' : undefined}>
-        <span className="st-l">Filter</span>
-        <select
-          value={widths(mode, caps.maxWidthHz).includes(awidth) ? awidth : ''}
-          onChange={(e) => {
-            const [l, h] = passbandFor(mode, Number(e.target.value));
-            update({ lowHz: l, highHz: h });
-          }}
-        >
-          {!widths(mode, caps.maxWidthHz).includes(awidth) && <option value="">{(awidth / 1000).toFixed(2)} k</option>}
-          {widths(mode, caps.maxWidthHz).map((w) => (
-            <option key={w} value={w}>
-              {w >= 1000 ? `${w / 1000} k` : w}
-            </option>
-          ))}
-        </select>
-        <span className="st-v dim">
-          {alo}…{ahi} Hz
-        </span>
-      </label>
+      {filterPart}
       <StepPicker mode={mode} />
       <ModeExtras r={r} mode={mode} update={update} />
     </>
@@ -1176,6 +1229,16 @@ export function ReceiverStrip() {
       <Memories r={r} update={update} />
     </>
   ) : null;
+  const nrButton = r && (
+    <button
+      className={`btn ${r.params?.nr?.enabled ? 'on' : ''} ${nrStood ? 'warn' : ''}`}
+      aria-pressed={!!r.params?.nr?.enabled}
+      title={rxheard.nrTitle(!!r.params?.nr?.enabled, nrLoad)}
+      onClick={() => update({ nr: { enabled: !r.params?.nr?.enabled, strength: r.params?.nr?.strength ?? 1, model: r.params?.nr?.model ?? 0 } as never })}
+    >
+      {nrStood ? 'NR ⚠' : 'NR'}
+    </button>
+  );
   const dspPart = r ? (
     <>
       <span className="seg" role="radiogroup" aria-label="AGC">
@@ -1202,14 +1265,7 @@ export function ReceiverStrip() {
       {!remote && <Notches r={r} />}
       <Squelch r={r} snr={snr} update={update} />
       <span className="nr">
-        <button
-          className={`btn ${r.params?.nr?.enabled ? 'on' : ''} ${nrStood ? 'warn' : ''}`}
-          aria-pressed={!!r.params?.nr?.enabled}
-          title={rxheard.nrTitle(!!r.params?.nr?.enabled, nrLoad)}
-          onClick={() => update({ nr: { enabled: !r.params?.nr?.enabled, strength: r.params?.nr?.strength ?? 1, model: r.params?.nr?.model ?? 0 } as never })}
-        >
-          {nrStood ? 'NR ⚠' : 'NR'}
-        </button>
+        {nrButton}
         <input
           type="range"
           min={0}
@@ -1228,6 +1284,23 @@ export function ReceiverStrip() {
       <TranscribeButton rx={r.receiverId} />
     </>
   ) : null;
+  const volPart = (
+    <>
+      <label className="st vol">
+        <span className="st-l">Vol</span>
+        <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Volume" />
+      </label>
+      <button
+        type="button"
+        className={`btn rx-mute ${volume === 0 ? 'on' : ''}`}
+        aria-pressed={volume === 0}
+        title={volume === 0 ? 'Muted (the volume at 0): click to bring the volume back' : 'Mute the receive audio (click again: the volume back)'}
+        onClick={() => set({ volume: vol.toggled(volume) })}
+      >
+        {volume === 0 ? 'Muted' : 'Mute'}
+      </button>
+    </>
+  );
   const audioPart = r ? (
     <>
       <button className={`btn ${audioPanel ? 'on' : ''}`} aria-expanded={audioPanel} title="EQ, AGC settings, manual gain" onClick={() => setAudioPanel(!audioPanel)}>
@@ -1258,19 +1331,7 @@ export function ReceiverStrip() {
           </span>
         )}
       </label>
-      <label className="st vol">
-        <span className="st-l">Vol</span>
-        <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => set({ volume: Number(e.target.value) })} aria-label="Volume" />
-      </label>
-      <button
-        type="button"
-        className={`btn rx-mute ${volume === 0 ? 'on' : ''}`}
-        aria-pressed={volume === 0}
-        title={volume === 0 ? 'Muted (the volume at 0): click to bring the volume back' : 'Mute the receive audio (click again: the volume back)'}
-        onClick={() => set({ volume: vol.toggled(volume) })}
-      >
-        {volume === 0 ? 'Muted' : 'Mute'}
-      </button>
+      {volPart}
     </>
   ) : null;
   const tone = r && audioPanel && <RxAudioPanel p={r.params} update={update} rate={st?.sampleRate || 48000} id={r.receiverId} />;
@@ -1280,84 +1341,149 @@ export function ReceiverStrip() {
       Remove {V.letter(ids, r.receiverId)}
     </button>
   );
-  if (docked)
-    return (
-      <>
-        <InPanel id="meter">
-          <MeterPanel />
-        </InPanel>
-        <InPanel id="vfo">
-          <section className="rxstrip rxp rxp-vfo" aria-label="VFO">
-            <VfoPair ids={ids} sel={sel} />
-            {dialPart}
-          </section>
-        </InPanel>
-        <InPanel id="mode">
-          {modePart && (
-            <section className="rxstrip rxp" aria-label="Mode">
-              {modePart}
-              {cwDec}
-            </section>
-          )}
-        </InPanel>
-        <InPanel id="tuning">
-          {r && (
-            <section className="rxstrip rxp" aria-label="Tuning">
-              {tunePart}
-            </section>
-          )}
-        </InPanel>
-        <InPanel id="rxfilter">
-          <RxFilterPanel />
-        </InPanel>
-        <InPanel id="skimmer">
-          <SkimmerPanel />
-        </InPanel>
-        <InPanel id="rxdsp">
-          {dspPart && (
-            <section className="rxstrip rxp" aria-label="Receiver DSP">
-              {dspPart}
-            </section>
-          )}
-        </InPanel>
-        <InPanel id="rxaudio">
-          <section className="rxstrip rxp" aria-label="Receive audio">
-            {audioPart}
-            <Mixer />
-            {/* (the receivers: another, anywhere, or the active one gone) */}
-            <div className="rxp-foot">
-              {remove}
-              <AddRxButton />
-            </div>
-          </section>
-        </InPanel>
-        <InPanel id="rade">
-          <RadePanel />
-        </InPanel>
-        <InPanel id="rxtone">
-          {tone && (
-            <section className="rxstrip rxp" aria-label="Receive EQ and AGC">
-              {tone}
-            </section>
-          )}
-        </InPanel>
-      </>
-    );
+  // (the pad's barrel that's out, over its buttons)
+  const sq = r?.params?.squelch;
+  const setSql = (x: { on?: boolean; snrDb?: number }) => update({ squelch: { on: x.on ?? !!sq?.on, snrDb: x.snrDb ?? sq?.snrDb ?? 10, hangMs: sq?.hangMs ?? 500 } as never });
+  const turnPart =
+    !r || turn === null ? null : turn === 'zoom' ? (
+      <ZoomTurn key="zoom" rx={r.receiverId} />
+    ) : turn === 'filter' ? (
+      <Turn
+        key="filter"
+        name="Filter"
+        list={widths(mode, caps.maxWidthHz)}
+        value={awidth}
+        text={fmtWidth}
+        apply={(w) => {
+          const [l, h] = passbandFor(mode, w);
+          update({ lowHz: l, highHz: h });
+        }}
+      />
+    ) : turn === 'vol' ? (
+      <Turn key="vol" name="Vol" list={VOLS} value={Math.round(volume * 100)} text={String} every={2} notch={30} apply={(v) => set({ volume: v / 100 })}>
+        <button type="button" className={`btn ${volume === 0 ? 'on' : ''}`} aria-pressed={volume === 0} onClick={() => set({ volume: vol.toggled(volume) })}>
+          Mute
+        </button>
+      </Turn>
+    ) : turn === 'sql' && mode !== Mode.RADE ? (
+      <Turn key="sql" name="SQL" list={SQLS} value={sq?.snrDb ?? 10} text={(v) => `${v} dB`} every={5} notch={14} off={sq?.on ? undefined : 'Off'} apply={(v) => setSql({ on: true, snrDb: v })}>
+        <button type="button" className={`btn ${sq?.on ? 'on' : ''}`} aria-pressed={!!sq?.on} onClick={() => setSql({ on: !sq?.on })}>
+          {sq?.on ? 'On' : 'Off'}
+        </button>
+      </Turn>
+    ) : turn === 'drive' && canTx ? (
+      <Slot id="pad-drive" className="pad-tx" />
+    ) : null;
+  // (each goes where the dock, or a phone's sheet, is showing it)
   return (
-    <section className="rxstrip" aria-label="Receiver">
-      <VfoPair ids={ids} sel={sel} />
-      {dialPart}
-      {modePart}
-      {tunePart}
-      {dspPart}
-      {audioPart}
-      {remove}
-      <span className="grow" />
-      <AddRxButton />
-      <Mixer />
-      {tone}
-      {cwDec}
-      {mode === Mode.RADE && <RadePanel />}
-    </section>
+    <>
+      <InPanel id="meter">
+        <MeterPanel />
+      </InPanel>
+      <InPanel id="vfo">
+        <section className="rxstrip rxp rxp-vfo" aria-label="VFO">
+          <VfoPair ids={ids} sel={sel} />
+          {dialPart}
+        </section>
+      </InPanel>
+      <InPanel id="mode">
+        {modePart && (
+          <section className="rxstrip rxp" aria-label="Mode">
+            {modePart}
+            {cwDec}
+          </section>
+        )}
+      </InPanel>
+      <InPanel id="tuning">
+        {r && (
+          <section className="rxstrip rxp" aria-label="Tuning">
+            {tunePart}
+          </section>
+        )}
+      </InPanel>
+      <InPanel id="rxfilter">
+        <RxFilterPanel />
+      </InPanel>
+      <InPanel id="skimmer">
+        <SkimmerPanel />
+      </InPanel>
+      <InPanel id="rxdsp">
+        {dspPart && (
+          <section className="rxstrip rxp" aria-label="Receiver DSP">
+            {dspPart}
+          </section>
+        )}
+      </InPanel>
+      <InPanel id="rxaudio">
+        <section className="rxstrip rxp" aria-label="Receive audio">
+          {audioPart}
+          <Mixer />
+          {/* (the receivers: another, anywhere, or the active one gone) */}
+          <div className="rxp-foot">
+            {remove}
+            <AddRxButton />
+          </div>
+        </section>
+      </InPanel>
+      <InPanel id="rade">
+        <RadePanel />
+      </InPanel>
+      <InPanel id="rxtone">
+        {tone && (
+          <section className="rxstrip rxp" aria-label="Receive EQ and AGC">
+            {tone}
+          </section>
+        )}
+      </InPanel>
+      {/* (a phone's pad: what's used while listening, and for getting on the air. Its last places are the transmitter's:
+          Transmit.tsx) */}
+      <InPanel id="pad">
+        {r && (
+          <section className="rxstrip pad" aria-label="Pad">
+            <div className="pad-head">
+              {ids.length > 1 && <PadAB ids={ids} sel={r.receiverId} />}
+              <FrequencyDisplay id={r.receiverId} hz={Number(r.params?.freqMhz ?? 0n) / 1000} />
+              <PadSignal id={r.receiverId} hz={vfo.rxHz(r.params)} remote={remote} />
+              <Pick
+                label="Mode"
+                text={MODES.find(([m]) => m === mode)?.[1] ?? ''}
+                value={mode}
+                options={MODES.map(([m, n]) => ({ v: m, text: n, off: !C.hasMode(caps, m) }))}
+                onChange={(v) => update(modeParams(Number(v) as Mode, width, caps.maxWidthHz))}
+              />
+              <PadStep mode={mode} />
+            </div>
+            <Drum id={r.receiverId} />
+            {mode === Mode.RADE && <RadeReadout rx={r.receiverId} />}
+            {cwDec}
+            {turnPart ?? (
+              <Pages names={['Listen', 'Transmit', 'VFO']}>
+                {[
+                  <>
+                    <Opener id="zoom" name="Zoom" value={Pad.spanText(span)} />
+                    <Opener id="filter" name="Filter" value={fmtWidth(awidth)} on={fitted} />
+                    <Opener id="vol" name="Vol" value={volume === 0 ? 'Mute' : `${Math.round(volume * 100)}`} />
+                    {mode === Mode.RADE ? <Squelch r={r} snr={snr} update={update} /> : <Opener id="sql" name="SQL" value={sq?.on ? `${sq.snrDb} dB` : 'Off'} on={!!sq?.on} />}
+                    {nrButton}
+                    {caps.blanker && <Blanker r={r} update={update} nb2={caps.nb2} />}
+                  </>,
+                  <Slot id="pad-tx" className="pad-tx" />,
+                  <>
+                    <VfoPair ids={ids} sel={sel} />
+                    {!remote && <Notches r={r} />}
+                  </>,
+                ]}
+              </Pages>
+            )}
+          </section>
+        )}
+        {!r && (
+          <section className="rxstrip pad pad-none" aria-label="Pad">
+            <span className="st-v">No receiver here</span>
+            <AddRxButton />
+          </section>
+        )}
+      </InPanel>
+    </>
   );
 }

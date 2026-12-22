@@ -13,6 +13,7 @@
 // It also answers for all of them whether the operator can see any (alive): transmit is kept up only while one is
 // showing and drawing, whichever it is.
 
+import { PHONE } from './phone';
 import { create } from 'zustand';
 import * as K from './keys';
 import { cleanWin, type WinGeom } from './panes';
@@ -99,7 +100,7 @@ export function screenNow(): Screen {
 
 /** Whether windows of our own can be used here (a desktop browser). */
 export function available(): boolean {
-  return typeof window !== 'undefined' && !matchMedia('(max-width: 720px)').matches; // (App's PHONE: no windows)
+  return typeof window !== 'undefined' && !matchMedia(PHONE).matches; // (a phone: no windows)
 }
 
 function setEl(id: string, el: HTMLElement | null | undefined): void {

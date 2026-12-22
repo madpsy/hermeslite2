@@ -202,8 +202,8 @@ export function markX(x: number, w: number): number | null {
 
 export { formatHz } from './scale';
 
-/** Spot labels: the first row's top and the rows' pitch (px). */
-const SPOT_TOP = 18;
+/** Spot labels: the rows' pitch, and what's kept clear over them when their number is worked out (px). */
+const SPOT_OVER = 18;
 const SPOT_ROW = 16;
 
 export class Panadapter {
@@ -255,6 +255,9 @@ export class Panadapter {
   /** FT decodes to label on the waterfall, in their slots' rows, and a click on one (answer it). */
   ftCalls: FtCall[] = [];
   onFtCall: (c: FtCall) => void = () => {};
+  /** Where the first row of labels over the spectrum starts (spots; the overview's flags), px: under the pane's box of
+   * buttons in the corner, which would cover them (App measures it). */
+  private markTop = 27;
   private ftPlaced: FtPlaced[] = [];
   private ftWidths = new Map<string, number>();
   /** Spots to label along the spectrum's top (newest first where they crowd), and a click on one. */
@@ -337,6 +340,12 @@ export class Panadapter {
   }
 
   /** The waterfall's colours: what's on the screen is redrawn in them. */
+  setMarkTop(px: number): void {
+    if (px === this.markTop) return;
+    this.markTop = px;
+    this.invalidate();
+  }
+
   setPalette(name: PaletteName): void {
     this.wf.setPalette(palette(name));
     this.edged = name !== 'inferno';
@@ -612,7 +621,7 @@ export class Panadapter {
     }
     // A spot's label: tune to it.
     if (e.target === this.traceCanvas && this.placed.length && this.pointers.size === 0) {
-      const s = hit(this.placed, e.offsetX, e.offsetY, SPOT_TOP, SPOT_ROW);
+      const s = hit(this.placed, e.offsetX, e.offsetY, this.markTop, SPOT_ROW);
       if (s) {
         this.onSpot(this.spotOrig.get(s) ?? s);
         return;
@@ -802,7 +811,7 @@ export class Panadapter {
   private spotUnder(): Spot | null {
     const c = this.cursorOn;
     if (this.cursorX === null || c?.el !== this.traceCanvas || !this.placed.length) return null;
-    return hit(this.placed, this.cursorX, c.y, SPOT_TOP, SPOT_ROW);
+    return hit(this.placed, this.cursorX, c.y, this.markTop, SPOT_ROW);
   }
 
   /** The tooltip at the pointer. Drawn with every frame the view is (each new line, each pan or zoom), so its level
@@ -939,7 +948,7 @@ export class Panadapter {
       return;
     }
     ctx.font = `600 10px "IBM Plex Mono", ui-monospace, monospace`;
-    const rows = Math.max(1, Math.floor((h / 3 - SPOT_TOP) / SPOT_ROW));
+    const rows = Math.max(1, Math.floor((h / 3 - SPOT_OVER) / SPOT_ROW));
     const here: Spot[] = [];
     this.spotOrig.clear();
     for (const s of this.spots) {
@@ -955,7 +964,7 @@ export class Panadapter {
     const cols: Record<string, string> = {};
     for (const p of this.placed) {
       const s = p.spot;
-      const y = SPOT_TOP + p.row * SPOT_ROW;
+      const y = this.markTop + p.row * SPOT_ROW;
       const col = this.spotColour(this.spotOrig.get(s) ?? s) ?? argbCss(s.argb) ?? (cols[s.source] ??= this.css(`--spot-${s.source}`) || this.colors.accent);
       // (older spots fade, to a floor)
       const fade = Math.max(0.45, 1 - (now - s.timeMs) / (30 * 60_000)) * this.spotAlpha(this.spotOrig.get(s) ?? s);
@@ -1042,7 +1051,7 @@ export class Panadapter {
       let row = rows.findIndex((end) => end < fx);
       if (row < 0) row = rows.length;
       rows[row] = fx + tw + 2;
-      const y = 18 + row * 15;
+      const y = this.markTop + row * 15;
       if (id !== undefined) this.tags.push({ id, x0: fx, x1: fx + tw, y0: y, y1: y + 14 });
       ctx.strokeStyle = col;
       ctx.globalAlpha = strong ? 1 : 0.7;

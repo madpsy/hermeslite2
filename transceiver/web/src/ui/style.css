@@ -561,64 +561,231 @@ span.txst-name { line-height: 20px; }
 .rxaudio .st select { min-width: 0; flex: 0 1 auto; }
 .eqcurve { width: 240px; height: 64px; background: var(--bg-0); border: 1px solid var(--line-1); margin-bottom: 4px; }
 
-/* The controls' sheet: on larger screens it isn't there (its parts sit in the app's grid); on a phone it is a
-   bottom sheet with a tab per part, the PTT always showing. */
+/* The controls' sheet: on larger screens it isn't there (its parts sit in the app's grid). */
 .sheet, .sheet-body { display: contents; }
 .sheet-tabs { display: none; }
 
-@media (max-width: 720px) {
-  .app { grid-template-rows: auto minmax(140px, 1fr) auto; }
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
+  .app { height: 100dvh; grid-template-rows: auto minmax(140px, 1fr) auto; }
+  /* (the desktop's top strip, empty here: it took the panes' row, a gap above them) */
+  .dock-top { display: none; }
+  .app > .top { grid-row: 1; position: relative; }
+  .app .panes { grid-area: 2 / 1; }
+  .app > .sheet { grid-row: 3; }
+  /* (over the spectrum, not the bar's buttons) */
+  .app .audio-start { grid-area: 2 / 1; place-self: center; position: relative; top: auto; right: auto; }
   .top { gap: 8px; padding: 0 8px; }
+  .top[data-tight='6'] { padding-top: calc(4px + env(safe-area-inset-top)); }
+  /* The bar's first row: the radio (its name cut short if need be), the log, the notifications, and the rest in a menu. */
+  .top[data-tight='6'] > .radio-group { flex: 0 1 auto; max-width: calc(100% - 188px); margin-right: 0; }
+  /* (the buttons take the width left; Spots there too where there's room, else only in the menu) */
+  .top > .log-btn, .top > .spots-btn, .top > .bell-btn, .top > .top-more { flex: 1 1 auto; }
+  .top-more > .btn { width: 100%; }
+  .top-tools { display: none; position: absolute; left: 8px; right: 8px; top: calc(100% + 2px); z-index: 30; padding: 8px; background: var(--bg-1); border: 1px solid var(--line-2); border-radius: 2px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+  .top-tools.open { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .top-tools .btn, .top-tools > .monitors > button { width: 100%; height: 34px; display: flex; align-items: center; justify-content: center; gap: 8px; font: 500 13px/16px var(--sans); }
+  /* (its icons named: a phone has no tooltips) */
+  .top-tools > .btn[aria-label]:not(.spots-btn, .so2r-btn, .lookup-btn)::after, .top-tools .colours-btn::after { content: attr(aria-label); }
+  .top-tools > .spots-btn { display: none; }
+  /* (the menus in it open under it, as wide) */
+  .top-tools > .monitors { position: static; }
+  .top-tools .monitors-menu { left: 0; right: 0 !important; top: calc(100% + 4px); width: auto; max-width: none; max-height: calc(100dvh - 300px); }
   .top-meta { display: none; }
   .bands { overflow-x: auto; scrollbar-width: none; flex-wrap: nowrap; min-width: 0; }
   .bands::-webkit-scrollbar { display: none; }
   .bands button { flex: none; height: 28px; }
 
-  .sheet { display: flex; flex-direction: column; min-height: 0; max-height: 58vh; background: var(--bg-1); border-top: 1px solid var(--line-1); }
-  .sheet-tabs { display: flex; gap: 1px; padding: 4px 8px 0; }
-  .sheet-tabs button {
-    flex: 1; height: 32px; font: 500 12px/16px var(--sans); color: var(--text-2); background: var(--bg-2);
-    border: 1px solid var(--line-2); border-bottom: none; border-radius: 2px 2px 0 0; cursor: pointer;
-  }
-  .sheet-tabs button.on { color: var(--accent); background: var(--bg-1); }
-  .sheet-tabs button.keyed { color: #fff; background: var(--tx); }
-  .sheet-body { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  .sheet-body > * { border-top: none; }
-  .txpanel { max-height: none; overflow: visible; }
+  /* The sheet under the spectrum (Phone.tsx): the pad or a panel, the PTT's row, the row of groups. */
+  .sheet { display: flex; flex-direction: column; position: relative; min-height: 0; max-height: calc(100dvh - 222px); background: var(--bg-1); border-top: 1px solid var(--line-1); padding-bottom: env(safe-area-inset-bottom); }
+  .phone-panel { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .phone-slot { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 4px 8px; }
+  /* (a panel no taller than it needs, to a quarter of the page: its name makes it taller) */
+  .phone-panel.other > .phone-slot { max-height: clamp(150px, 25dvh, 340px); padding: 8px 12px 10px; }
+  .phone-panel.tall > .phone-slot { height: 100dvh; max-height: none; }
+  .phone-slot:empty::after { content: 'Nothing to show here now'; display: block; padding: 32px 0; text-align: center; color: var(--text-3); }
+  .phone-head { flex: none; display: flex; align-items: center; height: 40px; border-bottom: 1px solid var(--line-1); }
+  .phone-head b { font: 600 15px/20px var(--sans); color: var(--text-1); }
+  .phone-head > button { width: 52px; height: 40px; border: 0; background: none; color: var(--text-2); font: 400 16px/1 var(--sans); cursor: pointer; }
+  .phone-head > .phone-title { flex: 1; display: flex; align-items: center; gap: 12px; padding: 0 12px; text-align: left; }
+  /* (tapped, the panel grows; again, back) */
+  .phone-title > i { width: 7px; height: 7px; margin-top: 4px; border: solid var(--text-3); border-width: 2px 0 0 2px; transform: rotate(45deg); }
+  .tall .phone-title > i { margin-top: -4px; transform: rotate(-135deg); }
+  .phone-head > button:focus-visible, .sheet-tabs button:focus-visible, .phone-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-  /* one part at a time; the transmit panel's first row stays for its PTT */
-  .sheet[data-tab='rx'] .status, .sheet[data-tab='status'] .rxstrip, .sheet[data-tab='tx'] .rxstrip, .sheet[data-tab='tx'] .status { display: none; }
-  .sheet:not([data-tab='tx']) .txpanel > :not(.txptt):not(.txmeters) { display: none; }
-  /* the meters show on every tab while transmitting */
-  .sheet:not([data-tab='tx']) .txpanel:not(.keyed) > .txmeters { display: none; }
-  .sheet:not([data-tab='tx']) .txptt > :not(.ptt):not(.paddles):not(.lockbtn):not(.locktime):not(.voxbtn):not(.micbtn) { display: none; }
-  .sheet:not([data-tab='tx']) .txpanel { order: 9; padding-top: 4px; }
-  /* the PTT always in reach: pinned to the foot of the sheet (on the TX tab its row goes last, the meters above it) */
-  .sheet:not([data-tab='tx']) .txpanel { position: sticky; bottom: 0; z-index: 3; border-top: 1px solid var(--line-1); }
-  .sheet[data-tab='tx'] .txmeters { order: 98; }
-  .sheet[data-tab='tx'] .txptt {
-    order: 99; position: sticky; bottom: 0; z-index: 3; background: var(--bg-1);
-    margin: 0 -8px; padding: 6px 8px 2px; border-top: 1px solid var(--line-1);
+  .sheet-body { display: block; flex: none; }
+  .phone-foot { flex: none; position: relative; }
+  .sheet-tabs { display: flex; border-top: 1px solid var(--line-1); }
+  .sheet-tabs button {
+    flex: 1 1 auto; height: 40px; padding: 0 2px; font: 500 13px/18px var(--sans); color: var(--text-2); background: none; border: 0;
+    box-shadow: inset 0 2px 0 transparent; cursor: pointer;
   }
-  .txptt { gap: 6px; }
-  .txpanel > .txptt { top: auto; box-shadow: none; margin-top: 0; padding: 0; }
-  .txptt .btn { white-space: nowrap; }
-  .txptt > .txm { flex: 1 1 100%; }
-  .txptt > .txm .txm-bar { flex: 1; }
-  .txptt .btn, .txptt select { flex: 1 1 0; min-width: 0; }
+  .sheet-tabs button.on { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
+  .sheet-tabs button.open { color: var(--text-1); background: var(--bg-3); }
+  .sheet-tabs button.keyed { color: #fff; background: var(--tx); }
+  /* (a group's panels: over the sheet, up from their button) */
+  .phone-scrim { position: fixed; inset: 0; z-index: 28; background: rgb(0 0 0 / 0.45); }
+  .phone-foot { z-index: 29; background: var(--bg-1); }
+  .phone-list {
+    position: absolute; left: 0; right: 0; bottom: 100%; max-height: calc(100dvh - 120px); overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px 8px;
+    background: var(--bg-1); border-top: 1px solid var(--line-2);
+  }
+  .phone-list button { min-height: 44px; padding: 0 12px; text-align: left; font: 500 14px/18px var(--sans); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 3px; cursor: pointer; }
+  .phone-list button.on { color: var(--accent); border-color: var(--accent); }
+
+  /* the PTT's row: always under the panel, the PTT most of it */
+  .sheet-body > .txpanel { max-height: none; overflow: visible; padding: 4px 8px; border-top: 1px solid var(--line-1); }
+  .sheet .txpanel > .txptt { position: static; flex-wrap: nowrap; gap: 6px; margin: 0; padding: 0; box-shadow: none; }
+  .sheet .txpanel > .txptt > :is(.ptt, .paddles) { flex: 3 1 0; min-width: 0; }
+  .sheet .txpanel > .txptt > .btn { flex: 1 1 0; min-width: 0; height: 48px; padding: 0 2px; font-size: 13px; white-space: nowrap; }
+  .sheet .txpanel > .txptt > .locktime { flex: 1 1 0; min-width: 0; height: 48px; }
+  .sheet .ptt { height: 48px; min-height: 48px; }
+  .sheet .txpanel > .txptt > .cwhint { display: none; }
   .voxmeter { width: 100%; flex: 1 1 100%; }
 
-  .rxstrip, .txpanel, .status { gap: 8px; padding: 6px 8px; }
+  /* The pad: what's used most, in four short rows with the PTT's: the dial, its drum, and one row of buttons in pages,
+     where a barrel comes out over them for what has a value. The rest of the page is the spectrum's. */
+  .pad { flex-wrap: nowrap; flex-direction: column; align-items: stretch; gap: 4px; }
+  .pad-none { flex-direction: row; align-items: center; justify-content: center; gap: 12px; min-height: 120px; }
+  .pad-head { display: flex; align-items: center; gap: 5px; height: 36px; }
+  .pad-head > .freq, .pad-head > .freq-edit { flex: 1 1 auto; min-width: 0; font-size: clamp(18px, 6.2vw, 26px); line-height: 36px; white-space: nowrap; }
+  .pad-head > .freq { cursor: pointer; }
+  .pad-head > .btn { flex: none; width: 34px; height: 36px; min-height: 36px; padding: 0; position: relative; font: 600 15px/1 var(--sans); }
+  .pad-ab > i { position: absolute; top: 2px; right: 2px; font: 600 8px/1 var(--sans); color: var(--tx); }
+  /* (the phone's own picker, over a label as small as its text) */
+  .pad-pick { position: relative; flex: none; display: flex; align-items: center; justify-content: center; height: 36px; padding: 0 8px; font: 500 13px/1 var(--sans); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 3px; white-space: nowrap; }
+  .pad-pick > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+  .pad-pick:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .pad-sig { flex: none; width: 58px; height: 36px; padding: 0; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; background: none; border: 0; color: var(--text-2); font: 500 11px/1 var(--mono); white-space: nowrap; }
+  .pad-sig > b { font: 600 13px/1 var(--mono); color: var(--text-1); }
+  .pad-sig.tx > b { color: var(--tx); }
+  .pad-sig.warn > span { color: var(--warn); }
+  .pad-sig.alarm > span { color: var(--tx); }
+
+  /* its buttons: three pages, a swipe apart */
+  .pad-pages { display: flex; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  .pad-pages::-webkit-scrollbar { display: none; }
+  .pad-page { flex: 0 0 100%; min-width: 0; display: flex; gap: 5px; scroll-snap-align: start; scroll-snap-stop: always; }
+  .pad-page > *, .pad-tx > *, .pad .vfos > .btn { flex: 1 1 0; min-width: 0; }
+  .pad-page .btn, .pad-turn > .btn { height: 40px; min-height: 40px; padding: 0 2px; font-size: 13px; white-space: nowrap; overflow: hidden; }
+  .pad-page > :is(.nr, .sql, .notches) > .btn { width: 100%; }
+  /* (their levels, and the other notches, in Receiver DSP) */
+  .pad-page > .nr > input, .pad-page > .sql > :not(.btn), .pad-page > .notches > :not(:first-child), .pad .vfos > .seg, .pad-tx > .txatu { display: none; }
+  .pad-tx { flex: 1 1 100%; min-width: 0; display: flex; gap: 5px; }
+  .pad-tx:empty::after { content: 'Receive only'; flex: 1; align-self: center; text-align: center; color: var(--text-3); }
+  .pad .vfos { flex: 5 1 0; min-width: 0; display: flex; flex-wrap: nowrap; gap: 5px; }
+  .pad-open { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+  .pad-open > span { font: 500 10px/1 var(--sans); color: var(--text-3); }
+  .pad-open > b { font: 600 13px/1 var(--mono); }
+  .pad-dots { display: flex; justify-content: center; gap: 4px; margin: -3px 0 -5px; }
+  .pad-dots > button { height: 16px; padding: 0 10px; font: 500 10px/16px var(--sans); color: var(--text-3); background: none; border: 0; cursor: pointer; }
+  .pad-dots > button.on { color: var(--accent); }
+
+  /* A button's barrel, over the row (as tall as the buttons and their dots: nothing moves). */
+  .pad-turn { display: flex; align-items: center; gap: 5px; height: 56px; }
+  .pad-turn > .btn { flex: 0 0 58px; }
+  .pad-turn > .drum { flex: 1 1 0; min-width: 0; }
+
+  /* The barrels: a scale turned under a line. */
+  .drum { position: relative; height: 46px; overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; background: linear-gradient(90deg, var(--bg-0), var(--bg-2) 30% 70%, var(--bg-0)); border: 1px solid var(--line-2); border-radius: 4px; }
+  .drum:active { cursor: grabbing; }
+  .drum:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .drum-row { display: flex; gap: 4px; }
+  .drum-row > .drum { flex: 1 1 0; min-width: 0; }
+  .drum-end { flex: 0 0 44px; min-width: 0; height: 46px; padding: 0 1px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 4px; color: var(--text-1); overflow: hidden; }
+  .drum-end > i { font: 500 18px/12px var(--sans); }
+  .drum-end > span { max-width: 100%; font: 500 9px/10px var(--cond); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drum-end:disabled { color: var(--text-3); opacity: 0.5; }
+  .drum-end:disabled > span { display: none; }
+  .drum-glow { position: absolute; inset: 0; transform-origin: left; transition: transform 90ms linear; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 38%, transparent), color-mix(in srgb, var(--accent) 22%, transparent) 70%, transparent); }
+  .drum-glow.tx { background: linear-gradient(90deg, color-mix(in srgb, var(--tx) 45%, transparent), color-mix(in srgb, var(--tx) 26%, transparent) 70%, transparent); }
+  .drum-strip { position: absolute; left: 50%; top: 0; bottom: 0; width: 0; will-change: transform; }
+  .drum-strip > span { position: absolute; left: 0; bottom: 0; width: 0; height: 100%; }
+  .drum-strip > span::after { content: ''; position: absolute; left: -0.5px; bottom: 0; width: 1px; height: 8px; background: var(--text-3); }
+  .drum-strip > span.major::after { height: 13px; background: var(--text-2); }
+  .drum-strip b { position: absolute; top: 3px; transform: translateX(-50%); font: 500 12px/14px var(--mono); color: var(--text-2); white-space: nowrap; }
+  .drum-strip > em { position: absolute; top: 17px; transform: translateX(-50%); height: 14px; padding: 0 3px; font: 600 10px/12px var(--mono); color: var(--mark, var(--warn)); background: var(--bg-0); border: 1px solid; border-radius: 2px; white-space: nowrap; }
+  .drum-line { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+
+  /* (a pane's own few buttons, over its spectrum: a thin box, each button taking taps a little past it, but not over the first row of spots below) */
+  .pane-tag > button, .pane-tag > .dec-wrap > button, .pane-tag > .dec-wrap > .dec-split > button { position: relative; height: 18px; min-height: 18px; }
+  .pane-tag > button { min-width: 28px; }
+  .pane-tag > button::after, .pane-tag > .dec-wrap > button::after, .pane-tag > .dec-wrap > .dec-split > button::after { content: ''; position: absolute; inset: -6px 0 -5px; }
+
+  /* a panel's controls: a finger's size, the rows filling the width */
+  .phone-panel.other :is(.rxstrip, .txrow) > .btn, .phone-panel.other :is(.rxstrip, .txrow) > * > .btn, .phone-panel.other :is(.rxstrip, .txrow) select { min-height: 40px; font-size: 13px; }
+  .phone-panel.other :is(.rxstrip, .txrow) > .btn { flex: 1 1 auto; }
+  .phone-panel.other :is(.rxstrip, .txrow) > .seg { flex: 1 1 100%; }
+  .phone-panel.other :is(.rxstrip, .txrow) > .seg button { flex: 1 1 auto; min-height: 40px; font-size: 13px; }
+  .phone-panel.other :is(.rxstrip, .txrow) > :is(.txn, .vol, .nr, .sql) { flex: 1 1 100%; display: flex; }
+  .phone-panel.other :is(.rxstrip, .txrow) > .txn > .st-l, .phone-panel.other .rxstrip > .vol > .st-l { min-width: 6ch; }
+  .phone-panel.other :is(.rxstrip, .txrow) > :is(.txn, .vol, .nr) > input[type='range'], .phone-panel.other .sql-slider { flex: 1 1 0; width: auto; min-width: 0; height: 36px; }
+  .phone-panel.other .sql-slider > input { width: 100%; height: 36px; margin: 0; }
+  .phone-panel.other .st.st { white-space: normal; flex-wrap: wrap; align-items: center; }
+  .phone-panel.other .txrow > .seg[aria-label='TX profile'] { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .phone-panel.other .txmeters { grid-template-columns: 1fr; gap: 10px; }
+  .phone-panel.other .mtr { grid-template-columns: 5ch 1fr 8ch; }
+  .phone-panel.other .mtr-v { font-size: 15px; }
+  .phone-panel.other .mtr-track { height: 14px; top: 0; }
+  .phone-panel.other .rxstrip > .seg[aria-label='Mode'] { display: grid; grid-template-columns: repeat(5, 1fr); }
+  .status { padding: 0; border: 0; gap: 12px; }
+  .status .seg { flex: none; flex-wrap: nowrap; }
+  .status .gain { flex: 1 1 100%; flex-wrap: wrap; }
+  .status .gain input[type='range'] { flex: 1 1 100px; width: 0; min-width: 100px; }
+  /* (iOS zooms the page into any smaller field) */
+  .sheet :is(select, input:not([type='range'], [type='checkbox'])) { font-size: 16px; }
+  .phone-panel.other :is(.rxstrip, .txpanel) input:is(:not([type]), [type='text'], [type='number']) { min-height: 40px; }
+
   .seg { flex-wrap: wrap; }
   .freq, .freq-edit { font-size: 24px; line-height: 28px; }
   .smeter-bar { width: 80px; }
-  .ptt { flex: 1 1 100%; height: 52px; font-size: 18px; touch-action: none; }
-  .paddles { flex: 1 1 100%; }
+  .ptt { height: 52px; font-size: 18px; touch-action: none; }
+  .paddles { display: flex; }
   .paddles .ptt { flex: 1 1 0; }
   .txaudio fieldset { flex: 1 1 100%; }
   .txn input { flex: 1; }
   .eqcurve { width: 100%; }
   .picker { width: calc(100vw - 16px); }
+}
+
+@media (max-width: 720px) and (min-width: 440px) {
+  .top[data-tight='6'] > .radio-group { max-width: calc(100% - 298px); }
+}
+@media (max-width: 439.9px) {
+  .top > .spots-btn { display: none; }
+  .top-tools > .spots-btn { display: flex; }
+}
+
+/* A short phone: the rows a little closer, for the spectrum's sake. */
+@media (max-width: 720px) and (max-height: 700px) {
+  .pad-head, .pad-pick, .pad-sig, .pad-head > .btn { height: 32px; min-height: 32px; }
+  .pad-head > .freq, .pad-head > .freq-edit { line-height: 32px; }
+  .drum, .drum-end { height: 42px; }
+  .pad-page .btn, .pad-turn > .btn { height: 38px; min-height: 38px; }
+  .pad-turn { height: 54px; }
+  .sheet .txpanel > .txptt > :is(.btn, .ptt, .locktime), .sheet .txpanel > .txptt .ptt { height: 44px; min-height: 44px; }
+  .sheet-tabs button { height: 36px; }
+}
+
+/* A phone on its side: the controls beside the spectrum, the top bar in one row. (Wide too: one held upright with
+   its keyboard up is as short, in the browsers that shrink the page for it.) */
+@media (max-height: 500px) and (min-width: 560px) and (pointer: coarse) {
+  .app { grid-template-columns: minmax(0, 1fr) minmax(340px, 44%); grid-template-rows: auto minmax(0, 1fr); padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .app > .top { grid-column: 1 / -1; }
+  .app > .sheet { grid-area: 2 / 2; max-height: none; border-top: 0; border-left: 1px solid var(--line-1); }
+  .phone-panel { flex: 1 1 auto; }
+  .phone-panel.other > .phone-slot { height: auto; max-height: none; flex: 1 1 auto; }
+  .top[data-tight='6'] { flex-wrap: nowrap; }
+  .top[data-tight='6'] > .radio-group { max-width: 34%; }
+  .top[data-tight='6'] > .bands { order: 0; flex: 1 1 0; }
+  .top > .log-btn, .top > .bell-btn, .top > .top-more { flex: none; }
+  .top > .spots-btn { display: none; }
+  .top-tools > .spots-btn { display: flex; }
+  .top-tools { left: auto; width: min(420px, calc(100vw - 16px)); max-height: calc(100dvh - 60px); overflow-y: auto; }
+  .top-tools > .monitors { position: relative; }
+  .phone-list { max-height: calc(100dvh - 60px); }
+  .sheet .pad-head > :is(.freq, .freq-edit) { font-size: 20px; }
+  .sheet .txpanel > .txptt > :is(.btn, .ptt, .locktime), .sheet .txpanel > .txptt .ptt { height: 44px; min-height: 44px; }
+  .sheet-tabs button { height: 38px; }
 }
 
 /* touch screens of any size: bigger targets */
@@ -642,7 +809,7 @@ span.txst-name { line-height: 20px; }
 .bp-table .btn { height: 26px; padding: 0 8px; }
 .bandplan footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line-1); }
 .bandplan footer label.btn { display: inline-flex; align-items: center; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .bp-table { grid-template-columns: 5ch 9ch 9ch auto; }
   .bp-table input[aria-label='Segments'] { grid-column: 1 / 4; }
   .bp-table > .st-l:nth-child(4), .bp-table > span:nth-child(5) { display: none; }
@@ -672,7 +839,7 @@ span.txst-name { line-height: 20px; }
 .mtr-ticks b { font: 500 8px/8px var(--mono); color: var(--text-3); }
 .mtr-ticks > span:first-child { transform: none; align-items: flex-start; }
 .mtr-ticks > span:last-child { transform: translateX(-100%); align-items: flex-end; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .txmeters { grid-template-columns: 1fr 1fr; gap: 0 12px; }
   .mtr { grid-template-columns: 4ch minmax(40px, 1fr) 6.5ch; gap: 6px; }
   .mtr-v { font-size: 12px; }
@@ -696,7 +863,7 @@ span.txst-name { line-height: 20px; }
 .pane-tag > button, .pane-tag > .dec-wrap > button, .pane-tag > .dec-wrap > .dec-split > button { background: none; border: none; color: var(--text-3); cursor: pointer; font: inherit; font-size: 11px; height: auto; line-height: 16px; padding: 0 4px; }
 .pane-tag > button:hover, .pane-tag > .dec-wrap > button:hover, .pane-tag > .dec-wrap > .dec-split > button:hover { color: var(--text-1); }
 .pane-switch { display: none; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .panes { grid-template-rows: auto minmax(0, 1fr); grid-auto-rows: 0; }
   .pane:not(.focus) { display: none; }
   .pane-switch { display: flex; gap: 1px; overflow-x: auto; scrollbar-width: none; grid-row: 1; background: var(--bg-1); padding: 2px 4px; }
@@ -740,7 +907,7 @@ span.txst-name { line-height: 20px; }
 .eqtable .eqadd { grid-column: 1 / -1; justify-self: start; }
 .txaudio fieldset.txeq { flex: 1 1 520px; max-width: 900px; }
 .rxaudio .eqed { max-width: 900px; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .eqplot { height: 150px; }
   .eqfaders input { height: 90px; }
   .eqtable { grid-template-columns: 2ch minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 28px; justify-content: stretch; }
@@ -778,7 +945,7 @@ span.txst-name { line-height: 20px; }
 .mix .btn { height: 24px; min-width: 26px; padding: 0; font-weight: 600; }
 .mix .mix-m.on { background: var(--warn, #c9a227); color: var(--bg-0); border-color: transparent; }
 .mix .mix-s.on { background: var(--accent); color: var(--bg-0); border-color: transparent; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .mix { grid-template-columns: minmax(0, 1fr) 70px 46px 3.5ch 30px 30px; width: 100%; }
 }
 
@@ -943,7 +1110,7 @@ span.txst-name { line-height: 20px; }
 .notchrow .chk { display: inline-flex; align-items: center; gap: 6px; min-width: 11ch; }
 .notchrow .txn { flex: 1 1 135px; min-width: 0; }
 .notchbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .notchrow .txn { flex: 1 1 60%; }
 }
 @media (pointer: coarse) {
@@ -1233,7 +1400,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .host-cores > i.warn > i { background: var(--warn); }
 .host-cores > i.crit > i { background: var(--tx); }
 .host-foot { display: flex; justify-content: space-between; gap: 12px; color: var(--text-3); font: 400 11px/14px var(--sans); }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .host-btn { gap: 8px; padding: 0; }
   .host-net:not(.warn, .crit), .host-load:not(.warn, .crit) { display: none; }
   .host-pop { position: fixed; left: 8px !important; right: 8px !important; bottom: 8px; width: auto; max-width: none; max-height: calc(100dvh - 16px); overflow-y: auto; }
@@ -1396,7 +1563,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .overview > .pane { flex: 1; min-width: 0; }
 .ov-split { flex: none; height: 5px; cursor: row-resize; touch-action: none; background: var(--line-1); }
 .ov-split:hover, .ov-split:focus-visible { background: var(--accent); outline: none; }
-@media (max-width: 720px) { .work, .centre { display: contents; } }
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) { .work, .centre { display: contents; } }
 
 .dock-side { flex: none; position: relative; display: flex; min-height: 0; background: var(--bg-0, #0d0f11); }
 .dock-side[data-side='left'] { border-right: 1px solid var(--line-1); }
@@ -3535,7 +3702,7 @@ img.ub-logo { display: inline-block; vertical-align: -2px; border-radius: 2px; m
 .div-alert { padding: 8px 10px; border: 1px solid var(--line-2); border-left: 3px solid var(--accent); background: var(--bg-0); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .div-alert.warn { border-left-color: var(--warn); color: var(--text-1); }
 .div-alert ul { margin: 0; padding-left: 18px; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .divw-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .div-sheet-wrap { padding: 0; }
   .div-sheet { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; }

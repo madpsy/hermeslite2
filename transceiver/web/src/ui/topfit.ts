@@ -25,11 +25,16 @@ function tight(bar: HTMLElement, n: number): boolean {
   return n < 5 && !!bands && bands.scrollWidth > bands.clientWidth + 1;
 }
 
-/** Keep the bar fitted: looked at again as it or anything in it changes size, or `what` it shows changes. */
-export function useTopFit(ref: RefObject<HTMLElement | null>, what: string): void {
+/** Keep the bar fitted: looked at again as it or anything in it changes size, or `what` it shows changes. On a phone
+ * always the last step: the radio and a few buttons, and the bands on a row of their own. */
+export function useTopFit(ref: RefObject<HTMLElement | null>, what: string, phone = false): void {
   useLayoutEffect(() => {
     const bar = ref.current;
     if (!bar) return;
+    if (phone) {
+      bar.dataset.tight = String(LAST);
+      return;
+    }
     const look = () => {
       const n = steps((k) => {
         bar.dataset.tight = String(k);
@@ -41,5 +46,5 @@ export function useTopFit(ref: RefObject<HTMLElement | null>, what: string): voi
     const seen = new ResizeObserver(look);
     for (const e of [bar, ...bar.children, ...bar.querySelectorAll('.radio-chip > .top-name')]) seen.observe(e);
     return () => seen.disconnect();
-  }, [ref, what]);
+  }, [ref, what, phone]);
 }
