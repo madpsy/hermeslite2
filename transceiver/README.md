@@ -269,7 +269,7 @@ and its tuner as a generic one that tunes through it. These settings work with i
 | | On a band change | Instant |
 | | While the tuner tunes | Through it, at the tune level |
 | Radios → Transmit limits | Power | 5 W |
-| | Reflected | 1 W |
+| | Reflected | 2 W |
 | | SWR back-off, trip, grace | 2:1, 3:1, 2 s |
 | | Time-outs: transmit, tune | 180 s, 60 s |
 | Drive panel | Drive | 13 |

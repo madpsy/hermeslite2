@@ -100,6 +100,8 @@ pub struct TxConfig {
     /// ISO country code for national additions (GB: the UK's 60 m segments).
     pub country: String,
     pub max_power_w: f32,
+    /// The gateware's reflected-power trip (W): over it on two readings in a row (4 to 8 ms), the over ends. 2 W
+    /// by default: an amplifier's input or a tuner switching under power hops past 1 W for a few ms at full drive.
     pub max_reflected_w: f32,
     pub swr_backoff: f32,
     pub swr_trip: f32,
@@ -225,7 +227,7 @@ impl Default for TxConfig {
             region: 1,
             country: String::new(),
             max_power_w: 5.0,
-            max_reflected_w: 1.0,
+            max_reflected_w: 2.0,
             swr_backoff: 2.0,
             swr_trip: 3.0,
             swr_grace_s: 2.0,
@@ -5715,7 +5717,11 @@ mod tests {
         let _ports = FAKE_PORTS.lock();
         let (data, _cmd) = fake_ports();
         let f = fake(data);
-        let set = power::raw_for_watts(TxConfig::default().max_reflected_w);
+        // (a setting under what a tune needs: the default, 2 W, is over TUNE_TRIP_W and stays as it is)
+        assert!(TxConfig::default().max_reflected_w >= TUNE_TRIP_W);
+        let base = TxConfig { max_reflected_w: 1.0, ..TxConfig::default() };
+        f.tx.cmd.send(TxCmd::Config(base.clone())).unwrap();
+        let set = power::raw_for_watts(base.max_reflected_w);
         f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let _ = trips(&f);
@@ -5729,14 +5735,14 @@ mod tests {
         assert_eq!(t.last(), Some(&(set, false)), "{t:?}");
 
         // A setting over what the tune needs stays as it is (never lowered).
-        f.tx.cmd.send(TxCmd::Config(TxConfig { max_reflected_w: 3.0, ..TxConfig::default() })).unwrap();
+        f.tx.cmd.send(TxCmd::Config(TxConfig { max_reflected_w: 3.0, ..base.clone() })).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let _ = trips(&f);
         let (_, st) = generic_tune(&f, |_| 1.2);
         assert!(st.atu.starts_with("tuned"), "{:?}", st.atu);
         let t = trips(&f);
         assert!(t.iter().filter(|x| x.1).all(|x| x.0 == power::raw_for_watts(3.0)), "{t:?}");
-        f.tx.cmd.send(TxCmd::Config(TxConfig::default())).unwrap();
+        f.tx.cmd.send(TxCmd::Config(base.clone())).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let _ = trips(&f);
 
@@ -5744,7 +5750,7 @@ mod tests {
         // 1.5 times what the last read, 4.5 W.
         let mut cal = std::collections::BTreeMap::new();
         cal.insert("40m".to_string(), BandCal { meter_db: 10.0, drive_db: 0.0 });
-        f.tx.cmd.send(TxCmd::Config(TxConfig { power_cal: cal, ..TxConfig::default() })).unwrap();
+        f.tx.cmd.send(TxCmd::Config(TxConfig { power_cal: cal, ..base.clone() })).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let _ = generic_tune(&f, |_| 1.2);
         let _ = trips(&f);
@@ -5752,7 +5758,7 @@ mod tests {
         let t = trips(&f);
         let want = power::raw_for_watts(4.5 / 10.0);
         assert!(t.iter().any(|x| x.1 && x.0.abs_diff(want) <= 2), "{t:?} {want}");
-        f.tx.cmd.send(TxCmd::Config(TxConfig::default())).unwrap();
+        f.tx.cmd.send(TxCmd::Config(base.clone())).unwrap();
         std::thread::sleep(Duration::from_millis(100));
 
         // The Tune button and an over: the setting.
@@ -5770,6 +5776,8 @@ mod tests {
         let _ports = FAKE_PORTS.lock();
         let (data, _cmd) = fake_ports();
         let f = fake(data);
+        // (a 1 W setting: the tune raises it to TUNE_TRIP_W, said in the reason)
+        f.tx.cmd.send(TxCmd::Config(TxConfig { max_reflected_w: 1.0, ..TxConfig::default() })).unwrap();
         f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
         std::thread::sleep(Duration::from_millis(200));
 
