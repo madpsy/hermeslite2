@@ -75,7 +75,7 @@ export function RxFilterPanel() {
       </section>
     );
 
-  const mode = r.ocRxFilter || 'auto';
+  const mode = r.ocRxFilter || 'manual';
   const manual = mode === 'manual' || mode === 'off';
   // What's switched in now: by hand, as set; else as the server worked it out.
   const hpf = manual ? mode !== 'off' && r.ocRxHpf : !!(code & oc.N2ADR_HPF);

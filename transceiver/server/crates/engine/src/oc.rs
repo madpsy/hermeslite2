@@ -11,14 +11,15 @@ use std::collections::BTreeMap;
 pub enum RxFilter {
     /// Fit every receiver: the high-pass unless one is below 3 MHz, and the lowest low-pass that passes the
     /// highest (the best protection that loses no receiver).
-    #[default]
     Auto,
     /// The operating band's own: its low-pass, and the high-pass above 160 m (the sharpest; other bands' receivers
     /// are cut).
     Band,
     /// No filter switched in for receive.
     Off,
-    /// As chosen: the high-pass or not, and one low-pass or none (`OcConfig::rx_hpf`, `rx_lpf`).
+    /// As chosen: the high-pass or not, and one low-pass or none (`OcConfig::rx_hpf`, `rx_lpf`). The default, with
+    /// neither: nothing filters receive until the operator picks a filter or Auto or Band.
+    #[default]
     Manual,
 }
 
@@ -246,7 +247,11 @@ mod tests {
     #[test]
     fn receive_filters() {
         let b = FilterBoard::N2adr;
-        let auto = OcConfig::default();
+        // By default: by hand, with nothing chosen: no filter on receive, wherever the receivers are.
+        let def = OcConfig::default();
+        assert_eq!((def.rx_filter, def.rx_hpf, def.rx_lpf), (RxFilter::Manual, false, 0));
+        assert_eq!(rx_code(b, &def, 14.074e6, &[1.84e6, 14.074e6], None), 0);
+        let auto = OcConfig { rx_filter: RxFilter::Auto, ..Default::default() };
         // One receiver on 20 m: the 20/30 m low-pass and the high-pass.
         assert_eq!(rx_code(b, &auto, 14.074e6, &[14.074e6], None), 0x48);
         // 40 m and 15 m: the 15 m low-pass passes both.
@@ -324,7 +329,7 @@ mod tests {
 
     #[test]
     fn band_settings() {
-        let mut cfg = OcConfig::default();
+        let mut cfg = OcConfig { rx_filter: RxFilter::Auto, ..Default::default() };
         cfg.bands.insert("20m".into(), BandOc { rx: Some(0x01), tx: None, ..Default::default() });
         cfg.bands.insert("40m".into(), BandOc { rx: None, tx: Some(0x24), ..Default::default() });
         // The N2ADR board drives every pin: a band's setting changes none of them, receive or transmit (its

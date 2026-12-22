@@ -46,7 +46,7 @@ export function SkimmerPanel() {
   const [over, setOver] = useState<string | null>(null);
   const [drag, setDrag] = useState<string | null>(null);
   const n2adr = radio?.filterBoard === 'n2adr';
-  const auto = (radio?.ocRxFilter || 'auto') === 'auto';
+  const auto = (radio?.ocRxFilter || 'manual') === 'auto';
   const on = v.state === 'running';
   const ticked = s.bands.filter((b) => b.modes.length > 0);
   const own = ticked.filter((b) => v.bands[b.band]?.ddc && !v.bands[b.band]!.shared).length;

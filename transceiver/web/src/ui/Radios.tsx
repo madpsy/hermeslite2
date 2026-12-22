@@ -310,7 +310,7 @@ function OcPins({ r }: { r: RadioInfo }) {
   const send = useStore((s) => s.send);
   const now = useStore((s) => s.ocNow);
   const board = r.filterBoard || 'none';
-  const rxFilter = r.ocRxFilter || 'auto';
+  const rxFilter = r.ocRxFilter || 'manual';
   const list: oc.BandSetting[] = (r.ocBands ?? []).map((b) => ({ band: b.band, rx: b.rx, tx: b.tx, antRx: b.antRx, antTx: b.antTx }));
   const io = now?.io ?? null;
   const put = (b: string, f: string, bands: oc.BandSetting[]) =>
@@ -440,7 +440,7 @@ function Transverters({ r }: { r: RadioInfo }) {
       value: {
         radioId: r.radioId,
         filterBoard: r.filterBoard || 'none',
-        rxFilter: r.ocRxFilter || 'auto',
+        rxFilter: r.ocRxFilter || 'manual',
         rxHpf: r.ocRxHpf,
         rxLpf: r.ocRxLpf,
         bands: r.ocBands ?? [],

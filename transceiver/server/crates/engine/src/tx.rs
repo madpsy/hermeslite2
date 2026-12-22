@@ -8320,7 +8320,12 @@ mod tests {
         let f = fake(data);
         let (etx, mut ev) = tokio::sync::mpsc::unbounded_channel();
         f.tx.sweeps.lock().push(etx);
-        let cfg = TxConfig { filter_board: FilterBoard::N2adr, ..TxConfig::default() };
+        // (the receive filters worked out, so the sweep's hold and release of them shows)
+        let cfg = TxConfig {
+            filter_board: FilterBoard::N2adr,
+            oc: OcConfig { rx_filter: oc::RxFilter::Auto, ..Default::default() },
+            ..TxConfig::default()
+        };
         let session = TxSpec { freq_hz: 14.2e6, drive_db: 0.0, drive4: 12, ptt_out: true, ..TxSpec::default() };
         f.tx.cmd.send(TxCmd::Config(cfg.clone())).unwrap();
         f.tx.cmd.send(TxCmd::Spec(session.clone())).unwrap();

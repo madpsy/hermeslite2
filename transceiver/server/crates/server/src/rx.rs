@@ -1255,10 +1255,10 @@ fn rx_filter_key(f: engine::oc::RxFilter) -> &'static str {
 /// The receive filters as the wire names them.
 fn rx_filter_from(f: &str, hpf: bool, lpf: u32) -> Result<(engine::oc::RxFilter, bool, u8), String> {
     let mode = match f {
-        "auto" | "" => engine::oc::RxFilter::Auto,
+        "auto" => engine::oc::RxFilter::Auto,
         "band" => engine::oc::RxFilter::Band,
         "off" => engine::oc::RxFilter::Off,
-        "manual" => engine::oc::RxFilter::Manual,
+        "manual" | "" => engine::oc::RxFilter::Manual,
         f => return Err(format!("receive filters: auto, band, off or manual, not \"{f}\"")),
     };
     if lpf > 0x7f {
