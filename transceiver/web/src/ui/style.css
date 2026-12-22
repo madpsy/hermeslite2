@@ -779,6 +779,11 @@ span.txst-name { line-height: 20px; }
   .ftp-row.picked { box-shadow: inset 4px 0 0 var(--accent); background: var(--bg-3); }
   .ftp-none, .ftp-note { margin: 0; padding: 24px 16px; text-align: center; color: var(--text-3); font: 400 13px/18px var(--sans); }
   .ftp-note { padding: 6px 10px; text-align: left; font-size: 12px; }
+  .ftp-hears { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .ftp-hears > .btn { flex: none; height: 34px; min-height: 34px; padding: 0 14px; }
+  .ftp-who > .ftp-ev { color: var(--text-1); }
+  .ftp-who > .ftp-ev.yes { color: var(--ok); }
+  .ftp-ago { flex: none; font: 400 12px/1 var(--sans); color: var(--text-3); }
   .ftp-newest { position: absolute; right: 10px; top: 28px; z-index: 2; border-color: var(--accent); }
   .ftp-station { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 10px; background: var(--bg-2); border-top: 1px solid var(--accent); }
   .ftp-who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; }

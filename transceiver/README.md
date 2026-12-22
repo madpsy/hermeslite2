@@ -34,11 +34,12 @@ in.
   Zoom, filter, volume, squelch and drive each open a barrel of their own in that row. PTT is always there. Every other
   panel is a tap or two away, under Receive, Transmit, Activity and Station; tap a panel's name to make it taller. On
   its side, the controls go beside the spectrum.
-- **Digital modes on a phone:** a Digital tab, made for fingers and with no pop-ups (phones block them): pick FT8, FT4,
-  WSPR, CW, RTTY, JTTY or SSTV and a band. In FT8 and FT4, tap a station, then Answer; CQ, Enable Tx and Halt are
-  always under the thumb, and the decodes can be all, the CQs, the QSO or who's free to work. The screen stays on
-  while a decoder is shown. The log, lookups, maps, run and transcriptions open as screens over the page, and the
-  phone's Back closes them. On its side, what's heard and what's sent are side by side.
+- **Digital modes on a phone:** a Digital tab, made for fingers and with no pop-ups (phones block them): pick FT8,
+  FT4, WSPR, CW, RTTY, JTTY or SSTV and a band. In FT8 and FT4, tap a station, then Answer; CQ, Enable Tx and Halt are
+  always under the thumb, and the list can be all the decodes, the CQs (with any station calling you, in red), the
+  QSO, who's free to work, or who hears you (PSK Reporter). The screen stays on while a decoder is shown. The log,
+  lookups, maps, run and transcriptions open as screens over the page, and the phone's Back closes them. On its side,
+  what's heard and what's sent are side by side.
 - **Quiet digital modes:** a receiver is muted while it decodes (but not CW), and its sound comes back when the decoder
   is stopped, unless it was muted before. Its Mute button brings it back sooner; the decoder hears it all the same.
 - **Hardware controllers** (Controllers… in the top bar): MIDI controllers (knobs, faders, buttons, a DJ controller's

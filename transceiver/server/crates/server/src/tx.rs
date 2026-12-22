@@ -1202,27 +1202,29 @@ fn monitors(b: &Bound) -> Monitors<'_> {
     (&b.engine.tx.monitor, &b.engine.tx.monitor_sent)
 }
 
-/// The TX monitor's streams as the page asked (`m`) on a transmitter's monitors: each opened (a channel of its own)
-/// when wanted and not open, closed when open and not wanted.
-fn mon_set((chain, sent): Monitors, m: &pb::TxMonitor, mon: &mut Option<MonRx>, mon_s: &mut Option<MonRx>) {
-    if m.audio && mon.is_none() {
+/// One monitor stream of this page's, open or not as wanted.
+fn mon_one(m: &engine::tx::Monitor, want: bool, mon: &mut Option<MonRx>) {
+    if want == mon.is_some() {
+        return;
+    }
+    *mon = None;
+    let mut to = m.lock();
+    // (this page's, just closed, and any whose page has gone)
+    to.retain(|t| !t.is_closed());
+    if want {
         let (tx, rx) = tokio::sync::mpsc::channel(25);
-        *chain.lock() = Some(tx);
+        to.push(tx);
         *mon = Some(rx);
-    } else if !m.audio && mon.is_some() {
-        *chain.lock() = None;
-        *mon = None;
     }
+}
+
+/// The TX monitor's streams as the page asked (`m`) on a transmitter's monitors: each opened (a channel of its own)
+/// when wanted and not open, closed when open and not wanted. Another page's on the same transmitter are left alone:
+/// a computer and a phone both show what's sent.
+fn mon_set((chain, sent): Monitors, m: &pb::TxMonitor, mon: &mut Option<MonRx>, mon_s: &mut Option<MonRx>) {
+    mon_one(chain, m.audio, mon);
     // (and the I/Q as sent, its own stream)
-    let want = m.audio && m.as_sent;
-    if want && mon_s.is_none() {
-        let (tx, rx) = tokio::sync::mpsc::channel(25);
-        *sent.lock() = Some(tx);
-        *mon_s = Some(rx);
-    } else if !want && mon_s.is_some() {
-        *sent.lock() = None;
-        *mon_s = None;
-    }
+    mon_one(sent, m.audio && m.as_sent, mon_s);
 }
 
 /// The TX monitor across a binding (a hello, or the radio taken, lost or changed on /ws/rx): off on the transmitter
@@ -1238,12 +1240,8 @@ fn mon_follow(
     mon_s: &mut Option<MonRx>,
 ) {
     if let Some((chain, sent)) = old {
-        if mon.is_some() {
-            *chain.lock() = None;
-        }
-        if mon_s.is_some() {
-            *sent.lock() = None;
-        }
+        mon_one(chain, false, mon);
+        mon_one(sent, false, mon_s);
     }
     *mon = None;
     *mon_s = None;
@@ -2153,8 +2151,9 @@ mod tests {
         let radio = || (M::default(), M::default());
         // (a block through a transmitter's monitor reaches the page's stream)
         let flows = |m: &M, rx: &mut Option<MonRx>| {
-            let Some(tx) = m.lock().clone() else { return false };
-            tx.try_send(vec![0.5; 960]).is_ok()
+            let to = m.lock().clone();
+            !to.is_empty()
+                && to.iter().all(|t| t.try_send(vec![0.5; 960]).is_ok())
                 && rx.as_mut().is_some_and(|r| r.try_recv().is_ok_and(|b| b.len() == 960))
         };
         let (mut mon, mut mon_s): (Option<MonRx>, Option<MonRx>) = (None, None);
@@ -2165,17 +2164,17 @@ mod tests {
         let a = radio();
         mon_follow(None, Some((&a.0, &a.1)), Some(&want), &mut mon, &mut mon_s);
         assert!(flows(&a.0, &mut mon), "the chain's output, on the radio bound after it was asked for");
-        assert!(a.1.lock().is_none() && mon_s.is_none(), "the I/Q as sent, not asked for");
+        assert!(a.1.lock().is_empty() && mon_s.is_none(), "the I/Q as sent, not asked for");
 
         // Another radio bound (or the same one after its restart, a new transmitter): off on the old, on the new.
         let b = radio();
         mon_follow(Some((&a.0, &a.1)), Some((&b.0, &b.1)), Some(&want), &mut mon, &mut mon_s);
-        assert!(a.0.lock().is_none(), "left on the radio no longer bound");
+        assert!(a.0.lock().is_empty(), "left on the radio no longer bound");
         assert!(flows(&b.0, &mut mon), "on the radio bound now");
 
         // The radio lost: off, and nothing open; taken again: on.
         mon_follow(Some((&b.0, &b.1)), None, Some(&want), &mut mon, &mut mon_s);
-        assert!(b.0.lock().is_none() && mon.is_none());
+        assert!(b.0.lock().is_empty() && mon.is_none());
         mon_follow(None, Some((&b.0, &b.1)), Some(&want), &mut mon, &mut mon_s);
         assert!(flows(&b.0, &mut mon));
 
@@ -2183,12 +2182,42 @@ mod tests {
         mon_set((&b.0, &b.1), &pb::TxMonitor { as_sent: true, ..want }, &mut mon, &mut mon_s);
         assert!(flows(&b.0, &mut mon) && flows(&b.1, &mut mon_s));
         mon_set((&b.0, &b.1), &pb::TxMonitor { audio: false, rehearse: false, as_sent: true }, &mut mon, &mut mon_s);
-        assert!(b.0.lock().is_none() && b.1.lock().is_none() && mon.is_none() && mon_s.is_none());
+        assert!(b.0.lock().is_empty() && b.1.lock().is_empty() && mon.is_none() && mon_s.is_none());
 
         // Never asked for: a binding opens nothing.
         let c = radio();
         mon_follow(Some((&b.0, &b.1)), Some((&c.0, &c.1)), None, &mut mon, &mut mon_s);
-        assert!(c.0.lock().is_none() && c.1.lock().is_none() && mon.is_none() && mon_s.is_none());
+        assert!(c.0.lock().is_empty() && c.1.lock().is_empty() && mon.is_none() && mon_s.is_none());
+    }
+
+    #[test]
+    fn two_pages_on_a_transmitter_both_get_its_monitor() {
+        use super::{MonRx, mon_follow, mon_set, pb};
+        let r = (engine::tx::Monitor::default(), engine::tx::Monitor::default());
+        let send = || r.0.lock().iter().for_each(|t| drop(t.try_send(vec![0.5; 960])));
+        let got = |m: &mut Option<MonRx>| m.as_mut().is_some_and(|m| m.try_recv().is_ok());
+        let on = pb::TxMonitor { audio: true, rehearse: false, as_sent: false };
+        let off = pb::TxMonitor { audio: false, ..on };
+        let (mut pc, mut phone, mut none): (Option<MonRx>, Option<MonRx>, Option<MonRx>) = (None, None, None);
+        mon_set((&r.0, &r.1), &on, &mut pc, &mut none);
+        mon_set((&r.0, &r.1), &on, &mut phone, &mut none);
+        send();
+        assert!(got(&mut pc) && got(&mut phone), "the second to ask doesn't take it from the first");
+        // (asked again, still one stream)
+        mon_set((&r.0, &r.1), &on, &mut phone, &mut none);
+        assert_eq!(r.0.lock().len(), 2);
+        // One turns it off, or lets the radio go: the other's goes on.
+        mon_set((&r.0, &r.1), &off, &mut phone, &mut none);
+        send();
+        assert!(got(&mut pc) && phone.is_none() && r.0.lock().len() == 1);
+        mon_set((&r.0, &r.1), &on, &mut phone, &mut none);
+        mon_follow(Some((&r.0, &r.1)), None, Some(&on), &mut pc, &mut none);
+        send();
+        assert!(got(&mut phone) && pc.is_none() && r.0.lock().len() == 1);
+        // A page gone without a word: off the list when the next asks.
+        drop(phone);
+        mon_set((&r.0, &r.1), &on, &mut pc, &mut none);
+        assert_eq!(r.0.lock().len(), 1);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 // The FT decoder window's filters: text (in the message), CQ only, countries and continents (the sender's, from
 // cty.dat), all together. The decode list and the calls on the waterfalls follow the same ones (a call to this
-// station shown on the waterfalls whatever they are). Kept by receiver while the page runs.
+// station shown on the waterfalls whatever they are, and in the list with CQ only). Kept by receiver while the page runs.
 
 import * as cty from './cty';
 import type { Entity } from './cty';
 import type { FtCall } from './ftcalls';
+import { senderOf } from './ftseq';
 
 export interface DecFilter {
   text: string;
@@ -17,10 +18,15 @@ export interface DecFilter {
 
 export const NONE: DecFilter = { text: '', cqOnly: false, countries: [], continents: [] };
 
+/** Whether a message is another station's to `me` ('' none). */
+export function toMe(message: string, me: string): boolean {
+  return !!me && message.split(/\s+/).some((w) => w.replace(/[<>]/g, '') === me) && senderOf(message).call !== me;
+}
+
 /** Whether a decode's message passes (`sender`: its sender's entity, asked for only when countries or continents
- * are chosen; unknown fails then). */
-export function passes(f: DecFilter, message: string, sender: () => Entity | null): boolean {
-  if (f.cqOnly && !/^CQ\b/.test(message)) return false;
+ * are chosen; unknown fails then). CQ only lets by what's sent to `me` too: a station calling isn't missed. */
+export function passes(f: DecFilter, message: string, sender: () => Entity | null, me = ''): boolean {
+  if (f.cqOnly && !/^CQ\b/.test(message) && !toMe(message, me)) return false;
   const t = f.text.trim().toUpperCase();
   if (t && !message.toUpperCase().includes(t)) return false;
   return !(f.countries.length || f.continents.length) || placePasses(f, sender());

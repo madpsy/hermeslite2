@@ -2,7 +2,8 @@
 // for a finger (ui/Digital.tsx, ui/FtPhone.tsx).
 
 import * as D from './decoders/spec';
-import { senderOf } from './ftseq';
+import { toMe } from './ftfilter';
+import { baseCallsign, senderOf } from './ftseq';
 
 /** The receiver shown, of those decoding (`ids`): the one chosen, else the active one, else the first; null for none. */
 export function current(ids: readonly number[], chosen: number | null, active: number | null): number | null {
@@ -42,9 +43,10 @@ export function slot(mode: D.AnyMode, nowMs: number): { frac: number; left: numb
   return { frac: into / p, left: Math.ceil((p - into) / 1000) };
 }
 
-/** What an FT list shows: every decode, only the CQs, or the QSO's (on my Rx frequency, to me, or with the DX). */
-export type FtList = 'all' | 'cq' | 'qso' | 'who';
-export const FT_LISTS: FtList[] = ['all', 'cq', 'qso', 'who'];
+/** What an FT list shows: every decode, only the CQs (and what's sent to me), the QSO's (on my Rx frequency, to me, or with the DX), who's free
+ * to work, or who hears me. */
+export type FtList = 'all' | 'cq' | 'qso' | 'who' | 'hears';
+export const FT_LISTS: FtList[] = ['all', 'cq', 'qso', 'who', 'hears'];
 
 export interface Heard {
   id: number;
@@ -63,9 +65,9 @@ export interface Cycle<T extends Heard, S extends Sent> {
 }
 
 /** The decodes by cycle, the newest first, at most `max` rows of them; `sent` in their cycles (not older than the oldest
- * decode shown, when there is one). In the CQ list what was sent is left out. */
-export function cycles<T extends Heard, S extends Sent>(heard: readonly T[], sent: readonly S[], list: FtList, mine: ReadonlySet<number>, max: number): Cycle<T, S>[] {
-  const rows = heard.filter((d) => (list === 'cq' ? /^CQ\b/.test(d.message) : list === 'qso' ? mine.has(d.id) : true)).slice(-max);
+ * decode shown, when there is one). In the CQ list what was sent is left out, and what others send to `me` isn't. */
+export function cycles<T extends Heard, S extends Sent>(heard: readonly T[], sent: readonly S[], list: FtList, mine: ReadonlySet<number>, max: number, me = ''): Cycle<T, S>[] {
+  const rows = heard.filter((d) => (list === 'cq' ? /^CQ\b/.test(d.message) || toMe(d.message, me) : list === 'qso' ? mine.has(d.id) : true)).slice(-max);
   const from = rows.length ? rows[0]!.periodMs : -Infinity;
   const by = new Map<number, Cycle<T, S>>();
   const at = (ms: number) => {
@@ -78,13 +80,35 @@ export function cycles<T extends Heard, S extends Sent>(heard: readonly T[], sen
   return [...by.values()].sort((a, b) => b.periodMs - a.periodMs);
 }
 
+/** Each station's newest decode since `sinceMs`, by its call without a /P or the like (`rows`: oldest first). */
+export function latestBy<T extends Heard>(rows: readonly T[], sinceMs: number): Map<string, T> {
+  const out = new Map<string, T>();
+  for (let i = rows.length - 1; i >= 0 && rows[i]!.periodMs >= sinceMs; i--) {
+    const c = senderOf(rows[i]!.message).call;
+    const base = c && baseCallsign(c);
+    if (base && !out.has(base)) out.set(base, rows[i]!);
+  }
+  return out;
+}
+
 /** How a decode is marked: to me, with the station I'm working, a CQ, or none of them. */
 export function kindOf(message: string, me: string, dx: string): 'me' | 'dx' | 'cq' | '' {
   const words = message.split(/\s+/).map((w) => w.replace(/[<>]/g, ''));
-  const from = senderOf(message).call;
-  if (me && words.includes(me) && from !== me) return 'me';
+  if (toMe(message, me)) return 'me';
   if (dx && words.includes(dx)) return 'dx';
   return words[0] === 'CQ' ? 'cq' : '';
+}
+
+/** A notice about what the decoder shown (`rx`, in `mode`, its dial at `hz`) has in its own list. For the modes with a
+ * dial everyone uses, by the dial and mode it would tune to: another page of the session's (a computer beside the phone)
+ * says the same of its own receiver. Else by the decoder it opens (`rx` in its window's id, "d3"). */
+export function noticeOf(actions: readonly { run?: string; args?: unknown }[], shown: { rx: number; mode: string; hz: number }): boolean {
+  const args = (run: string) => actions.find((a) => a.run === run)?.args as { id?: unknown; hz?: unknown; mode?: unknown } | undefined;
+  if (['FT8', 'FT4', 'WSPR'].includes(shown.mode)) {
+    const t = args('tune');
+    return t?.mode === shown.mode && typeof t.hz === 'number' && Math.abs(t.hz - shown.hz) < 50;
+  }
+  return args('window.focus')?.id === `d${shown.rx}`;
 }
 
 /** The on-screen keyboard is up: the part of the page to be seen (`seen` px high) is much less than the page (`page`).

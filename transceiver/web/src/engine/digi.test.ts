@@ -58,6 +58,10 @@ describe('the decodes as a phone lists them', () => {
     expect(ids(G.cycles(heard, sent, 'cq', new Set(), 100))).toEqual([[30, 0, [4]], [0, 0, [1]]]);
     expect(ids(G.cycles(heard, sent, 'qso', new Set([2]), 100))).toEqual([[15, 1, []], [0, 0, [2]], [-15, 1, []]]);
   });
+  it('has a station calling me among the CQs', () => {
+    const to = [...heard, { id: 5, periodMs: 30, message: 'N0CALL K1ABC FN42' }, { id: 6, periodMs: 30, message: 'W9XYZ K1ABC FN42' }];
+    expect(ids(G.cycles(to, sent, 'cq', new Set(), 100, 'N0CALL'))).toEqual([[30, 0, [4, 5]], [0, 0, [1, 2]]]);
+  });
   it('keeps the newest when there are too many', () => {
     expect(ids(G.cycles(heard, sent, 'all', new Set(), 2))).toEqual([[30, 0, [4]], [15, 1, [3]]]);
     expect(G.cycles([], [], 'all', new Set(), 2)).toEqual([]);
@@ -69,6 +73,41 @@ describe('the decodes as a phone lists them', () => {
     expect(G.kindOf('CQ DX JA1ABC PM95', 'N0CALL', '')).toBe('cq');
     expect(G.kindOf('K1ABC G4ABC 73', 'N0CALL', '')).toBe('');
     expect(G.kindOf('K1ABC G4ABC 73', '', '')).toBe('');
+  });
+});
+
+describe('each station’s newest decode', () => {
+  it('is found by its plain call, and only those heard lately', () => {
+    const rows = [
+      { id: 1, periodMs: 1000, message: 'CQ DL1ABC JO31' },
+      { id: 2, periodMs: 5000, message: 'CQ W9XYZ EN37' },
+      { id: 3, periodMs: 9000, message: 'K1ABC W9XYZ -10' },
+      { id: 4, periodMs: 9000, message: 'CQ G4ABC/P IO91' },
+    ];
+    const m = G.latestBy(rows, 5000);
+    expect(m.get('W9XYZ')?.id).toBe(3);
+    expect(m.get('G4ABC')?.id).toBe(4);
+    expect(m.has('DL1ABC')).toBe(false);
+  });
+});
+
+describe('a notice about what the decoder shown has already', () => {
+  const of = (hz: number, mode: string, id: string) => [
+    { run: 'tune', args: { hz, mode } },
+    { run: 'window.focus', args: { id } },
+  ];
+  it('is known by its dial and mode in FT8, whichever page’s receiver it names', () => {
+    const shown = { rx: 1, mode: 'FT8', hz: 14_074_000 };
+    expect(G.noticeOf(of(14_074_000, 'FT8', 'd1'), shown)).toBe(true);
+    expect(G.noticeOf(of(14_074_000, 'FT8', 'd7'), shown)).toBe(true);
+    expect(G.noticeOf(of(7_074_000, 'FT8', 'd1'), shown)).toBe(false);
+    expect(G.noticeOf(of(14_074_000, 'FT4', 'd1'), shown)).toBe(false);
+    expect(G.noticeOf([], shown)).toBe(false);
+  });
+  it('is known by its decoder in CW, each signal on its own frequency', () => {
+    const shown = { rx: 1, mode: 'CW', hz: 14_020_000 };
+    expect(G.noticeOf(of(14_020_300, 'CW', 'd1'), shown)).toBe(true);
+    expect(G.noticeOf(of(14_020_300, 'CW', 'd2'), shown)).toBe(false);
   });
 });
 

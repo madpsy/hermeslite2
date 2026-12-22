@@ -810,7 +810,7 @@ pub struct Tx {
     pub cmd: Sender<TxCmd>,
     pub status: Arc<Mutex<TxStatus>>,
     pub notify: Arc<Notify>,
-    /// Where the processed TX audio goes (48 kHz mono, 20 ms blocks), if anyone listens: the TX monitor.
+    /// Where the processed TX audio goes (48 kHz mono, 20 ms blocks): the TX monitor, for every page listening.
     pub monitor: Monitor,
     /// Where data transmissions' changes go: every session listening (each keeps those it asked for).
     pub data_events: DataEvents,
@@ -830,7 +830,15 @@ pub struct Tx {
     pub jack: JackEvents,
 }
 
-pub type Monitor = Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<f32>>>>>;
+/// A monitor's listeners, each its own stream (two pages on one radio both hear it). One that's gone (its receiver
+/// dropped) goes from the list at the next block.
+pub type Monitor = Arc<Mutex<Vec<tokio::sync::mpsc::Sender<Vec<f32>>>>>;
+
+/// A block to all of a monitor's listeners, never waiting for one (one that's behind misses it).
+fn to_monitor(to: &mut Vec<tokio::sync::mpsc::Sender<Vec<f32>>>, a: &[f32]) {
+    use tokio::sync::mpsc::error::TrySendError;
+    to.retain(|t| !matches!(t.try_send(a.to_vec()), Err(TrySendError::Closed(_))));
+}
 
 /// The radio's key jack as it is now (`HLS1` byte 46: tip and ring, debounced by the gateware), with whether the
 /// transmitter is in CW: sent when either changes (the first: where they are). The server keys from it: CW, the key
@@ -1248,12 +1256,12 @@ pub(crate) fn start(
         ..Default::default()
     }));
     let notify = Arc::new(Notify::new());
-    let monitor: Monitor = Arc::new(Mutex::new(None));
+    let monitor = Monitor::default();
     let data_events: DataEvents = Arc::new(Mutex::new(Vec::new()));
     let overs: OverEvents = Arc::new(Mutex::new(Vec::new()));
     let sweeps: SweepEvents = Arc::new(Mutex::new(Vec::new()));
     let config = Arc::new(Mutex::new(TxConfig::default()));
-    let monitor_sent: Monitor = Arc::new(Mutex::new(None));
+    let monitor_sent = Monitor::default();
     let pd = Arc::new(Pd::default());
     let (jack_tx, jack_rx) = tokio::sync::mpsc::unbounded_channel();
     let jack: JackEvents = Arc::new(Mutex::new(Some(jack_rx)));
@@ -2897,13 +2905,7 @@ impl State {
                 *d = s;
             }
         }
-        let mut mon = self.monitor.lock();
-        if let Some(tx) = mon.as_ref()
-            && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
-        {
-            *mon = None;
-        }
-        drop(mon);
+        to_monitor(&mut self.monitor.lock(), &a);
         self.iq.extend(out.iter().map(|z| z.conj()));
     }
 
@@ -3287,11 +3289,7 @@ impl State {
                 let block: Vec<Complex32> = self.mon_sent.drain(..BLOCK).collect();
                 let a = self.mon_s.run(self.chain.params(), &block);
                 self.aspec_sent.feed(&a, Instant::now());
-                if let Some(tx) = mon.as_ref()
-                    && let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(a)
-                {
-                    *mon = None;
-                }
+                to_monitor(&mut mon, &a);
             }
             drop(mon);
             self.sent_now.clear();
@@ -6491,7 +6489,7 @@ mod tests {
             .unwrap();
         // (the monitor listening: it hears the speech the encoder took, the tones, not the modem)
         let (mtx, mut mrx) = tokio::sync::mpsc::channel(1_000);
-        *f.tx.monitor.lock() = Some(mtx);
+        f.tx.monitor.lock().push(mtx);
         for round in 0..2 {
             let before = f.dgrams.lock().len();
             let t0 = Instant::now();
@@ -6536,7 +6534,7 @@ mod tests {
                 assert!(tone > 1_000.0 * at(f), "round {round}: the monitor at 1 kHz {tone} against {f} Hz {}", at(f));
             }
         }
-        *f.tx.monitor.lock() = None;
+        f.tx.monitor.lock().clear();
         crate::radetx::SLOW_US.store(0, Ordering::Relaxed);
     }
 
@@ -7177,7 +7175,7 @@ mod tests {
         // Rehearsing a 1 kHz test tone: the monitor hears it (demodulated, at 1 kHz) and nothing goes to the radio.
         let sent = f.dgrams.lock().len();
         let (mtx, mut mrx) = tokio::sync::mpsc::channel(100);
-        *f.tx.monitor.lock() = Some(mtx);
+        f.tx.monitor.lock().push(mtx);
         let test = TestSignal { f1: 1_000.0, f2: None, level_db: -6.0, processed: false };
         f.tx.cmd.send(TxCmd::Spec(TxSpec { test: Some(test), ..TxSpec::default() })).unwrap();
         f.tx.cmd.send(TxCmd::Rehearse(true)).unwrap();
@@ -7214,7 +7212,7 @@ mod tests {
             (re * re + im * im).sqrt() / tail.len() as f32
         };
         assert!(at(1_000.0) > 0.05 && at(1_000.0) > 100.0 * at(1_500.0), "{} {}", at(1_000.0), at(1_500.0));
-        *f.tx.monitor.lock() = None;
+        f.tx.monitor.lock().clear();
         // (and none once the audio stops)
         std::thread::sleep(Duration::from_millis(400));
         assert!(status().audio_spectrum.is_empty() && status().audio_in_spectrum.is_empty());
@@ -7406,10 +7404,10 @@ mod tests {
         f.tx.overs.lock().push(otx);
         // (and the monitor hearing it as sent)
         let (mtx, mut mon) = tokio::sync::mpsc::channel(500);
-        *f.tx.monitor_sent.lock() = Some(mtx);
+        f.tx.monitor_sent.lock().push(mtx);
         f.tx.cmd.send(TxCmd::Data(data_req(2, tone(0.5), Instant::now() + Duration::from_millis(300)))).unwrap();
         wait_for(&mut ev, 2, DataState::Done, 3.0);
-        *f.tx.monitor_sent.lock() = None;
+        f.tx.monitor_sent.lock().clear();
         let mut chunks = Vec::new();
         while let Ok(a) = mon.try_recv() {
             chunks.push(a);

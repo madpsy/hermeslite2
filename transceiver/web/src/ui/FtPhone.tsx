@@ -10,9 +10,11 @@ import type { FtDecode, FtState } from '../engine/decoders/ft';
 import * as G from '../engine/digi';
 import * as ftfilter from '../engine/ftfilter';
 import type { FtQso, TxLine } from '../engine/ftqso';
-import { senderOf } from '../engine/ftseq';
+import { baseCallsign, senderOf } from '../engine/ftseq';
 import * as grids from '../engine/grids';
+import * as H from '../engine/hearing';
 import * as LF from '../engine/logfields';
+import { fromStation } from '../engine/maidenhead';
 import { NO_PACE, paceText } from '../engine/pace';
 import * as P from '../engine/prefs';
 import { useStation } from '../engine/station';
@@ -20,11 +22,12 @@ import * as vfo from '../engine/vfo';
 import { useStore } from '../store';
 import { Mode } from '../wire/gen/control_pb';
 import type * as cand from '../engine/candidates';
+import { LIST_MS } from '../engine/candidates';
 import { useCandidates } from './Candidates';
 import { hhmmss, useInstance } from './DecoderWindow';
 import * as decwin from './decwin';
 import { DigiHead, Drawer } from './Digital';
-import { FtMark, HearsMark, LotwMark, RowHears } from './FtCells';
+import { agoText, FtMark, HearsMark, LotwMark, RowHears } from './FtCells';
 import { openQsos } from './FtQsos';
 import { FtTx, LogDialog, PROGRESS, useDataReady } from './FtTx';
 import { FtWaterfall } from './FtWaterfall';
@@ -40,7 +43,9 @@ const noGet = () => NONE;
 /** At most this many decodes in the list (the newest). */
 const ROWS = 200;
 
-const LISTS: Record<G.FtList, string> = { all: 'All', cq: 'CQ', qso: 'QSO', who: 'Who’s free' };
+const LISTS: Record<G.FtList, string> = { all: 'All', cq: 'CQ', qso: 'QSO', who: 'Who’s free', hears: 'Hears me' };
+/** Who hears me: over this long (receivers send PSK Reporter what they heard every few minutes). */
+const HEARS_MS = 30 * 60_000;
 
 export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
   const mode = spec.opts.mode;
@@ -77,12 +82,19 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
         ftfilter.passes(flt, d.message, () => {
           const c = senderOf(d.message).call;
           return c ? cty.lookup(c) : null;
-        }),
+        }, me),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [st.decodes, flt, ctyIn],
+    [st.decodes, flt, ctyIn, me],
   );
   const cands = useCandidates(st.decodes, band, name, me, q, now, (call) => ftfilter.placePasses(flt, cty.lookup(call)));
+  // Who hears me on this band, by PSK Reporter (my own reports left out), the newest first.
+  const spots = H.useHearing((s) => s.spots);
+  const myCall = H.useHearing((s) => s.call);
+  const hearers = useMemo(
+    () => H.hearers(spots, { band, modes: 'ft', sinceMs: now - HEARS_MS, ok: (call) => !H.isMine(call, myCall) }),
+    [spots, band, now, myCall],
+  );
   const show = (l: G.FtList) => {
     setList(l);
     P.put('digiList', l);
@@ -133,11 +145,26 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
           <button key={l} type="button" role="tab" aria-selected={l === list} className={l === list ? 'on' : ''} onClick={() => show(l)}>
             {LISTS[l]}
             {l === 'who' && cands.ready > 0 && <i>{cands.ready}</i>}
+            {l === 'hears' && hearers.length > 0 && <i>{hearers.length}</i>}
           </button>
         ))}
       </div>
       {list === 'who' ? (
         <WhoList c={cands} at={at} picked={picked} onPick={setPicked} />
+      ) : list === 'hears' ? (
+        <HearsList
+          list={hearers}
+          band={band}
+          now={now}
+          feed={cands.feed}
+          heard={G.latestBy(st.decodes, now - LIST_MS)}
+          picked={picked}
+          onPick={setPicked}
+          onMap={() => {
+            P.put('ftQsoView', 'hearing');
+            openQsos(rx);
+          }}
+        />
       ) : (
         <Decodes rows={rows} sent={q?.txLines ?? []} list={list} mine={q?.rxIds ?? new Set()} st={st} me={me} dx={dx} at={at} evFor={cands.evFor} picked={picked} onPick={setPicked} filtered={rows.length < st.decodes.length} />
       )}
@@ -243,7 +270,7 @@ function Decodes({
   onPick: (d: FtDecode | null) => void;
   filtered: boolean;
 }) {
-  const cycles = G.cycles(rows, sent, list, mine, ROWS);
+  const cycles = G.cycles(rows, sent, list, mine, ROWS, me);
   const box = useRef<HTMLDivElement>(null);
   const height = useRef(0);
   const [follow, setFollow] = useState(true);
@@ -347,6 +374,69 @@ function WhoList({ c, at, picked, onPick }: { c: ReturnType<typeof useCandidates
   );
 }
 
+/** Who hears me: those I hear too marked, and a tap on one shows it with Answer; on any other, looks it up. */
+function HearsList({
+  list,
+  band,
+  now,
+  feed,
+  heard,
+  picked,
+  onPick,
+  onMap,
+}: {
+  list: H.Hearer[];
+  band: string;
+  now: number;
+  feed: H.Status;
+  heard: Map<string, FtDecode>;
+  picked: FtDecode | null;
+  onPick: (d: FtDecode | null) => void;
+  onMap: () => void;
+}) {
+  return (
+    <div className="ftp-listbox">
+      <div className="ftp-list">
+        <div className="ftp-note ftp-hears">
+          <span>
+            {feed === 'off'
+              ? 'Set your callsign to see who hears you.'
+              : `Hearing you on ${band || 'this band'} in the last ${HEARS_MS / 60_000} min, by PSK Reporter${feed === 'live' ? '' : ' (connecting…)'}`}
+          </span>
+          <button type="button" className="btn" onClick={onMap}>
+            Map
+          </button>
+        </div>
+        {list.map((h) => {
+          const d = heard.get(baseCallsign(h.call));
+          const e = cty.lookup(h.call);
+          const p = h.grid ? fromStation(h.grid) : null;
+          return (
+            <button
+              key={h.call}
+              type="button"
+              className={`ftp-row ${d ? 'cq' : ''} ${d && picked?.id === d.id ? 'picked' : ''}`}
+              aria-label={`${h.call} heard you${h.last === null ? '' : ` at ${h.last} dB`}, ${agoText(Math.max(0, now - h.lastMs))} ago${d ? '; you hear it too' : ''}`}
+              onClick={() => (d ? onPick(picked?.id === d.id ? null : d) : openLookup(h.call))}
+            >
+              <span className="ftp-db">{h.last ?? ''}</span>
+              <span className="ftp-msg">
+                {h.call} <em>{d ? 'you hear it too' : ''}</em>
+              </span>
+              <span className="ftp-ago">{agoText(Math.max(0, now - h.lastMs))}</span>
+              <span className="ftp-far">
+                {p && <i>{Math.round(p.km).toLocaleString('en')}</i>}
+                {e && (cty.flag(e.iso2) || e.prefix)}
+              </span>
+            </button>
+          );
+        })}
+        {!list.length && feed !== 'off' && <p className="ftp-none">Nobody has reported you yet. Reports come a few minutes after you transmit.</p>}
+      </div>
+    </div>
+  );
+}
+
 /** The station tapped: who and where it is, and Answer. */
 function Station({ d, at, ev, q, onClose }: { d: FtDecode; at: At; ev: cand.Evidence; q: FtQso | null; onClose: () => void }) {
   const call = senderOf(d.message).call;
@@ -361,6 +451,9 @@ function Station({ d, at, ev, q, onClose }: { d: FtDecode; at: At; ev: cand.Evid
         <span>
           {[e?.name, p && `${Math.round(p.km).toLocaleString('en')} km, ${Math.round(p.deg) % 360}°`, `${Math.round(d.freq)} Hz`].filter(Boolean).join(' · ')}
         </span>
+        {/* (the marks in words: a phone has no tooltips) */}
+        {ev.kind === 'hears' && <span className="ftp-ev yes">⇄ Heard you {agoText(ev.ageMs)} ago{ev.snr === null ? '' : ` at ${ev.snr} dB`}</span>}
+        {ev.kind === 'not' && <span className="ftp-ev">✗ Probably can’t hear you: hasn’t reported your last {ev.overs} overs</span>}
       </div>
       {call && (
         <button type="button" className="btn" onClick={() => openLookup(call)}>

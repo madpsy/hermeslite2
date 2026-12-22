@@ -1,8 +1,12 @@
 import { PHONE } from '../engine/phone';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import * as D from '../engine/decoders/spec';
+import { noticeOf } from '../engine/digi';
 import * as N from '../engine/notify';
 import { useUpdate } from '../engine/update';
-import { decoderOf, useShown } from './digictl';
+import * as vfo from '../engine/vfo';
+import { useStore } from '../store';
+import { useShown } from './digictl';
 import * as ctl from './notifyctl';
 
 const BRIEF_MS = 5000;
@@ -26,6 +30,9 @@ export function Toast({ own }: { own?: HTMLElement }) {
   }, [win]);
   void size;
   const looking = useShown();
+  const spec = useStore((s) => (looking === null ? undefined : s.decoders[looking]));
+  const hz = useStore((s) => (looking === null ? 0 : vfo.rxHz(s.receivers[looking]?.params)));
+  const seen = looking !== null && spec ? { rx: looking, mode: D.label(spec), hz } : null;
   if (own && !focused) return null;
   const { shown, waiting } = N.onScreen(toasts);
   if (!shown.length) return null;
@@ -40,7 +47,7 @@ export function Toast({ own }: { own?: HTMLElement }) {
     <div className={`toasts ${p.full ? 'full' : ''} ${p.grow}`} style={style}>
       {p.grow === 'up' && waiting > 0 && <div className="toast-more">+{waiting} more</div>}
       {list.map((t) => (
-        <One key={t.note.id} t={t} brief={phone && looking !== null && t.note.actions.some((a) => decoderOf((a.args as { id?: unknown } | undefined)?.id) === looking)} />
+        <One key={t.note.id} t={t} brief={phone && seen !== null && noticeOf(t.note.actions, seen)} />
       ))}
       {p.grow === 'down' && waiting > 0 && <div className="toast-more">+{waiting} more</div>}
     </div>

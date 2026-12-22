@@ -141,10 +141,10 @@ function FtWindow({ rx }: { rx: number }) {
       ftfilter.passes(flt, d.message, () => {
         const c = senderOf(d.message).call;
         return c ? cty.lookup(c) : null;
-      }),
+      }, me),
     );
     return out.length > ROWS ? out.slice(out.length - ROWS) : out;
-  }, [st.decodes, flt, ctyIn]);
+  }, [st.decodes, flt, ctyIn, me]);
 
   // Who hears me (PSK Reporter, followed while a decoder runs): each row's badge, and the candidates.
   const band = LF.bandOf(dial);
@@ -266,7 +266,7 @@ function FtWindow({ rx }: { rx: number }) {
       {q && <FtWaterfall rx={rx} inst={inst} q={q} mode={mode} />}
       <div className="dec-tools">
         <input type="search" placeholder="Filter (call, grid…)" aria-label="Filter" value={flt.text} onChange={(e) => setFlt({ text: e.target.value })} />
-        <label className="dec-check">
+        <label className="dec-check" title="Only the CQs, and any station calling me (in red)">
           <input type="checkbox" checked={flt.cqOnly} onChange={(e) => setFlt({ cqOnly: e.target.checked })} />
           CQ only
         </label>

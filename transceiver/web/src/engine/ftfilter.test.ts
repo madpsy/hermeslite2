@@ -37,6 +37,17 @@ describe('the decode filters', () => {
     expect(placePasses({ countries: [], continents: ['EU'] }, null)).toBe(false);
   });
 
+  it('keeps a station calling me with CQ only, but not my own or a call that only looks like mine', () => {
+    const cq = F({ cqOnly: true });
+    expect(passes(cq, 'M0AAA K1ABC FN42', () => W, 'M0AAA')).toBe(true);
+    expect(passes(cq, '<M0AAA> K1ABC -10', () => W, 'M0AAA')).toBe(true);
+    expect(passes(cq, 'M0AAAX K1ABC FN42', () => W, 'M0AAA')).toBe(false);
+    expect(passes(cq, 'K1ABC M0AAA IO91', () => W, 'M0AAA')).toBe(false);
+    expect(passes(cq, 'M0AAA K1ABC FN42', () => W, '')).toBe(false);
+    // the other filters still hold
+    expect(passes(F({ cqOnly: true, countries: ['Japan'] }), 'M0AAA K1ABC FN42', () => W, 'M0AAA')).toBe(false);
+  });
+
   it('narrows the countries by continent, and drops chosen ones outside', () => {
     const of = (n: string) => ({ England: ['EU'], Japan: ['AS'], 'United States': ['NA'] })[n] ?? [];
     expect(countriesIn([G, JA, W], [], of)).toEqual([G, JA, W]);
