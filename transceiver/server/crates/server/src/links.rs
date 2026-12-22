@@ -3,7 +3,7 @@
 //! once, each radio's programs follow their own.
 //!
 //! Ports are numbered by the radio's slot: the first radio has the server's (`--cat`, `--cat-kenwood`, `--tci`,
-//! 4532, 4533 and 40001 unless set), each further radio the same plus 10 a slot (the second 4542, 4543, 40011). A
+//! 4532, 4531 and 40001 unless set), each further radio the same plus 10 a slot (the second 4542, 4541, 40011). A
 //! radio's slot is given the first time a session takes it and kept (the database), so its ports never change. The
 //! ports open as before: CAT while a browser serves the radio's CAT, TCI while it is switched on (each radio's own
 //! switch).
@@ -79,7 +79,7 @@ impl Links {
     fn quiet(db: Arc<station::Db>) -> Arc<Links> {
         let b = Bases {
             rigctld: Some("127.0.0.1:4532".parse().unwrap()),
-            kenwood: Some("127.0.0.1:4533".parse().unwrap()),
+            kenwood: Some("127.0.0.1:4531".parse().unwrap()),
             tci: Some("127.0.0.1:40001".parse().unwrap()),
         };
         Arc::new(Links {
@@ -243,8 +243,8 @@ mod tests {
         // Slots: the first radio the server's ports, the next +10, kept.
         let a = links.bind(1, Some(("aa", None))).unwrap();
         let b = links.bind(2, Some(("bb", None))).unwrap();
-        assert_eq!((a.slot, a.rigctld.unwrap().port(), a.kenwood.unwrap().port()), (0, 4532, 4533));
-        assert_eq!((b.slot, b.rigctld.unwrap().port(), b.kenwood.unwrap().port()), (1, 4542, 4543));
+        assert_eq!((a.slot, a.rigctld.unwrap().port(), a.kenwood.unwrap().port()), (0, 4532, 4531));
+        assert_eq!((b.slot, b.rigctld.unwrap().port(), b.kenwood.unwrap().port()), (1, 4542, 4541));
         assert_eq!(Links::quiet(db.clone()).radio("bb").slot, 1, "kept");
         assert_eq!(Links::quiet(db.clone()).radio("cc").slot, 2);
         // Each browser serves its own radio's CAT; neither takes the other's.

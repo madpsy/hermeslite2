@@ -145,7 +145,8 @@ struct Args {
     #[arg(long, default_value = "0.0.0.0:4532")]
     cat: String,
     /// The same in the Kenwood TS-2000 dialect (with the ZZ extensions), for loggers; "off" for none.
-    #[arg(long, default_value = "0.0.0.0:4533")]
+    /// (Not 4533: rotctld's own port, so a rotator's on this computer would have it.)
+    #[arg(long, default_value = "0.0.0.0:4531")]
     cat_kenwood: String,
     /// The TCI (ExpertSDR3) WebSocket port: CAT with the receiver's audio and the program's own TX audio, for
     /// programs that speak it; "off" for none (the pages then can't switch it on). On the network too, with no sign-in
@@ -931,5 +932,27 @@ async fn shutdown_signal() {
             _ = close.recv() => {}
             _ = down.recv() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ports given to CAT and TCI for a station's first radios, and a rotator's rotctld on the same computer.
+    #[test]
+    fn the_programs_ports_are_apart_from_each_other_and_from_rotctlds() {
+        let a = Args::parse_from(["hl2trx"]);
+        let port = |s: &str| s.parse::<std::net::SocketAddr>().unwrap().port();
+        let mut all: Vec<u16> = [&a.cat, &a.cat_kenwood, &a.tci]
+            .iter()
+            .flat_map(|s| (0..10).map(move |slot| port(s) + 10 * slot))
+            .collect();
+        all.push(rotator::DEFAULT_PORT);
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
+        assert_eq!((port(&a.cat), port(&a.cat_kenwood)), (4532, 4531));
     }
 }

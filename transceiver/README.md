@@ -490,7 +490,7 @@ latest turned on serves). Its VFOs, mode and transmitter are theirs to change, w
 virtual audio cable) as the transmit audio.
 
 - **CAT:** rigctld (Hamlib "NET rigctl", port 4532) for WSJT-X, fldigi and loggers, and the Kenwood TS-2000
-  dialect (port 4533). The ports listen only while a browser serves CAT: with CAT off in every browser they
+  dialect (port 4531). The ports listen only while a browser serves CAT: with CAT off in every browser they
   close and the programs on them are disconnected. A page reloading keeps them open for 10 s.
 - **TCI** (`ws://SERVER:40001`): CAT with the receiver's audio, and the program's own audio when it transmits, for
   JTDX, MSHV, SDC, CW Skimmer and loggers. Also I/Q at 48, 96, 192 or 384 kHz round the DDS, from a receiver of the
@@ -499,7 +499,7 @@ virtual audio cable) as the transmit audio.
   disconnects the programs); signed-in operators only.
 
 `--cat`, `--cat-kenwood` and `--tci` set the addresses, or `off`: none has a sign-in, so on a network that isn't
-yours keep them to the server's computer (`--cat 127.0.0.1:4532 --cat-kenwood 127.0.0.1:4533 --tci 127.0.0.1:40001`).
+yours keep them to the server's computer (`--cat 127.0.0.1:4532 --cat-kenwood 127.0.0.1:4531 --tci 127.0.0.1:40001`).
 HPSDR (`--hpsdr`, port 1024) is the same.
 
 ## Build
