@@ -17,6 +17,8 @@ pub const SNAP_CHUNKS: u16 = 547;
 const SNAP_TAG: u32 = 15;
 const KOD1_HDR: usize = 12;
 const KOW2_HDR: usize = 24;
+/// Pairs in a group of 16-bit mantissas (`GROUP_SAMPLES`' entry for them).
+const GROUP_SAMPLES_16: usize = 15;
 
 /// A DDC's run of samples between two markers: its configuration and the ADC tick at its release.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,8 +42,9 @@ pub enum Event {
     Lost(u32),
     /// A datagram failed validation and was dropped.
     Corrupt(&'static str),
-    /// Groups missing in one DDC at a SYNC, replaced by zeros.
-    GroupsMissing { ddc: u8, groups: u32 },
+    /// Groups missing in one DDC at a SYNC, replaced by zeros: `samples` of them from sample `first` of its epoch
+    /// (told before the samples they're in).
+    GroupsMissing { ddc: u8, groups: u32, first: u64, samples: u32 },
     /// A DDC's SYNC didn't match its marker: its samples are dropped until the next marker.
     Desync { ddc: u8 },
     /// A new marker: the DDC starts a new epoch.
@@ -109,6 +112,15 @@ fn rd32(d: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
 }
 
+/// Group `k`'s 64 bytes of a datagram.
+fn group(d: &[u8], k: usize) -> &[u8; 64] {
+    d[KOD1_HDR + KOW2_HDR + 64 * k..].first_chunk().expect("a whole group: the length was checked")
+}
+
+fn words(g: &[u8; 64]) -> [u32; 16] {
+    std::array::from_fn(|j| u32::from_le_bytes([g[4 * j], g[4 * j + 1], g[4 * j + 2], g[4 * j + 3]]))
+}
+
 /// The marker's fields: `{tag, F, epoch, cfg[23:8]}, {cfg[7:0], 7'0, cfg[24], tick[47:32]}, tick[31:0]`.
 fn marker_fields(g: &[u32]) -> (u8, u32, u64) {
     let epoch = ((g[0] >> 16) & 0xff) as u8;
@@ -125,16 +137,12 @@ pub fn decode_group(g: &[u32], code: usize, out: &mut Vec<Complex32>) {
     let s = GROUP_SAMPLES[code];
     let scale = (1u32 << e) as f32 / 32_768.0;
     if m == 16 {
-        // Fields are big-endian halfwords at byte offset 1 + 2k of the group's big-endian bytes.
-        let mut b = [0u8; 64];
-        for (i, w) in g.iter().enumerate() {
-            b[4 * i..4 * i + 4].copy_from_slice(&w.to_be_bytes());
-        }
-        for k in 0..s {
-            let im = i16::from_be_bytes([b[1 + 4 * k], b[2 + 4 * k]]);
-            let re = i16::from_be_bytes([b[3 + 4 * k], b[4 + 4 * k]]);
-            out.push(Complex32::new(re as f32 * scale, im as f32 * scale));
-        }
+        // A pair is the 32 bits from bit 8 of its word on: imaginary, then real.
+        let pairs: [Complex32; GROUP_SAMPLES_16] = std::array::from_fn(|k| {
+            let v = (g[k] << 8) | (g[k + 1] >> 24);
+            Complex32::new(v as i16 as f32 * scale, (v >> 16) as i16 as f32 * scale)
+        });
+        out.extend_from_slice(&pairs);
         return;
     }
     let field = |n: usize| -> i32 {
@@ -203,11 +211,8 @@ impl Decoder {
             *c = self.ddc[i].epoch.map(|e| mantissa_index(e.cfg.bits));
         }
         let mut snap_open = self.snap.as_ref().map(|s| s.next);
-        let mut g = [0u32; 16];
         for k in 0..nw / 16 {
-            for (j, w) in g.iter_mut().enumerate() {
-                *w = rd32(d, 36 + 4 * (16 * k + j));
-            }
+            let g = words(group(d, k));
             let tag = (g[0] >> 28) as usize;
             let e = (g[0] >> 24) & 15;
             if tag as u32 == SNAP_TAG {
@@ -318,11 +323,8 @@ impl Decoder {
         let st = rd32(d, 24);
         sink.adc_status(rd32(d, 20), (st & 0x7ff) as u16, (st >> 16) as u16);
 
-        let mut g = [0u32; 16];
         for k in 0..nw as usize / 16 {
-            for (j, w) in g.iter_mut().enumerate() {
-                *w = rd32(d, 36 + 4 * (16 * k + j));
-            }
+            let g = words(group(d, k));
             let tag = (g[0] >> 28) as usize;
             let e = (g[0] >> 24) & 15;
             if tag as u32 == SNAP_TAG {
@@ -401,11 +403,13 @@ impl Decoder {
             }
             let s = GROUP_SAMPLES[mantissa_index(ep.cfg.bits)];
             let at = dd.loss_at.unwrap_or(dd.stage.len());
-            let zeros = std::iter::repeat_n(Complex32::new(0.0, 0.0), missing as usize * s);
+            let samples = missing * s as u32;
+            let zeros = std::iter::repeat_n(Complex32::new(0.0, 0.0), samples as usize);
             dd.stage.splice(at..at, zeros);
             dd.groups += missing;
             self.stats.groups_missing += missing as u64;
-            sink.event(Event::GroupsMissing { ddc: ddc as u8, groups: missing });
+            let first = dd.committed + at as u64;
+            sink.event(Event::GroupsMissing { ddc: ddc as u8, groups: missing, first, samples });
         }
         if !dd.stage.is_empty() {
             sink.iq(&ep, dd.committed, &dd.stage);
@@ -580,9 +584,40 @@ mod tests {
         dec.datagram(&d3, &mut c);
         assert_eq!(c.iq, vec![(2, 0, 5 * 15)]);
         assert!(c.events.contains(&Event::Lost(1)));
-        assert!(c.events.contains(&Event::GroupsMissing { ddc: 2, groups: 2 }));
+        assert!(c.events.contains(&Event::GroupsMissing { ddc: 2, groups: 2, first: 2 * 15, samples: 2 * 15 }));
         let v: Vec<f32> = c.samples.iter().step_by(15).map(|x| x.re * 32768.0).collect();
         assert_eq!(v, vec![1.0, 2.0, 0.0, 0.0, 5.0]);
+    }
+
+    /// Where the zeros are is told in the epoch's samples, whatever was committed before, and before they come.
+    #[test]
+    fn lost_samples_are_placed_in_their_epoch() {
+        struct Placed(Vec<(u64, u32)>, Vec<(u64, usize)>);
+        impl Sink for Placed {
+            fn iq(&mut self, _: &Epoch, first: u64, data: &[Complex32]) {
+                for (k, z) in data.iter().enumerate().filter(|(_, z)| z.norm_sqr() == 0.0) {
+                    let n = first + k as u64;
+                    assert!(self.0.iter().any(|h| (h.0..h.0 + h.1 as u64).contains(&n)), "{n} {z}");
+                }
+                self.1.push((first, data.len()));
+            }
+            fn snapshot(&mut self, _: Snapshot) {}
+            fn adc_status(&mut self, _: u32, _: u16, _: u16) {}
+            fn event(&mut self, ev: Event) {
+                if let Event::GroupsMissing { first, samples, .. } = ev {
+                    self.0.push((first, samples));
+                }
+            }
+        }
+        let cfg = DdcCfg { r2: 1, bits: 16, enable: true };
+        let data = |k: i32| encode_group(2, 0, 4, &[(k, k); 15]);
+        let mut dec = Decoder::new();
+        let mut p = Placed(vec![], vec![]);
+        dec.datagram(&datagram(1, 0, &[marker(2, 7, cfg.word(), 0), data(1), data(2), sync(2, 7, 2), data(3)]), &mut p);
+        // (datagram 2, three groups, is lost)
+        dec.datagram(&datagram(3, 128, &[data(7), sync(2, 7, 7)]), &mut p);
+        assert_eq!(p.0, vec![(3 * 15, 3 * 15)]);
+        assert_eq!(p.1, vec![(0, 2 * 15), (2 * 15, 5 * 15)]);
     }
 
     #[test]
@@ -628,5 +663,54 @@ mod tests {
         }
         assert_eq!(dec.stats.corrupt, 0, "{:?}", c.events);
         assert_eq!(c.snaps, 1);
+    }
+
+    /// What unpacking costs: a second of three DDCs at the full rate, 16 bits (`cargo test --release -p hl2 cost --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn cost() {
+        struct Count(usize);
+        impl Sink for Count {
+            fn iq(&mut self, _: &Epoch, _: u64, data: &[Complex32]) {
+                self.0 += data.len();
+            }
+            fn snapshot(&mut self, _: Snapshot) {}
+            fn adc_status(&mut self, _: u32, _: u16, _: u16) {}
+            fn event(&mut self, _: Event) {}
+        }
+        let cfg = DdcCfg { r2: 1, bits: 16, enable: true };
+        let pairs: Vec<(i32, i32)> = (0..15).map(|k| (k * 100 - 700, 900 - k * 77)).collect();
+        let mut n = Count(0);
+        let mut dec = Decoder::new();
+        let w = cfg.word();
+        let first: Vec<[u32; 16]> = (0..3)
+            .map(|t| {
+                let mut g = [0u32; 16];
+                g[0] = (t << 28) | (15 << 24) | (1 << 16) | ((w >> 8) & 0xffff);
+                g[1] = ((w & 0xff) << 24) | (((w >> 24) & 1) << 16);
+                g
+            })
+            .collect();
+        dec.datagram(&datagram(0, 0, &first), &mut n);
+        // 42 groups a datagram, 14 of each DDC (the last its SYNC): 195 samples of each.
+        let (mut index, mut took) = (48u32, std::time::Duration::ZERO);
+        const DATAGRAMS: u32 = 768_000 / 195;
+        for k in 0..DATAGRAMS {
+            let mut groups = Vec::new();
+            for t in 0..3u32 {
+                groups.extend((0..13).map(|_| encode_group(t, 0, 0, &pairs)));
+                let mut g = [0u32; 16];
+                g[0] = (t << 28) | (14 << 24) | (1 << 16) | ((13 * (k + 1)) & 0xffff);
+                groups.push(g);
+            }
+            let d = datagram(k + 1, index, &groups);
+            index = index.wrapping_add(16 * 42);
+            let t0 = std::time::Instant::now();
+            dec.datagram(&d, &mut n);
+            took += t0.elapsed();
+        }
+        println!("a second of three DDCs: {:.2} ms, {} samples", took.as_secs_f64() * 1e3, n.0);
+        assert_eq!(n.0, 3 * 195 * DATAGRAMS as usize, "{:?}", dec.stats);
     }
 }

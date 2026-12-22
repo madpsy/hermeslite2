@@ -87,6 +87,8 @@ pub struct Views {
     pub(crate) level_trim_db: f32,
     /// Set when the gain changed: the next line of each view carries FLAG_GAIN_CHANGED.
     pub(crate) gain_changed: bool,
+    /// No view has a line due before this (None: look).
+    next_due: Option<Instant>,
 }
 
 fn bins_for(src: Src) -> usize {
@@ -97,8 +99,28 @@ fn bins_for(src: Src) -> usize {
 }
 
 impl Views {
+    /// The views on DDC `w`, out to be worked on elsewhere (`bank.rs`), and back.
+    pub(crate) fn take_window(&mut self, w: u8) -> Views {
+        let map = self.map.extract_if(.., |_, v| v.src == Src::Ddc(w)).collect();
+        Views { map, lna_db: self.lna_db, level_trim_db: self.level_trim_db, gain_changed: false, next_due: None }
+    }
+
+    pub(crate) fn put_window(&mut self, mut v: Views) {
+        self.map.append(&mut v.map);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Whether `emit_due` may have a line to make (it knows without the views at hand).
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        self.next_due.is_none_or(|d| now >= d)
+    }
+
     pub(crate) fn set(&mut self, id: u32, spec: ViewSpec, sink: Arc<ViewSink>) {
         let period = Duration::from_secs_f64(1.0 / spec.line_rate.clamp(1, 30) as f64);
+        self.next_due = None;
         match self.map.get_mut(&id) {
             Some(v) => {
                 if v.spec.peak != spec.peak {
@@ -320,5 +342,8 @@ impl Views {
         if any {
             self.gain_changed = false;
         }
+        // (none: looked at again before long, and as soon as one is set)
+        let next = self.map.values().map(|v| v.due).min();
+        self.next_due = Some(next.unwrap_or(now + Duration::from_secs(1)));
     }
 }

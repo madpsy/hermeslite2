@@ -84,17 +84,37 @@ pub const RX_L: usize = 15_360;
 const QUIET: Duration = Duration::from_secs(2);
 /// A desync retunes the window at once, but at most this often (the watchdog covers the rest).
 const RESYNC_EVERY: Duration = Duration::from_secs(1);
+/// The signal scan isn't given a spectrum with more than this share of its samples missing (zeros): one would pull its
+/// noise floor down for seconds, and everything would then stand over it. (A datagram or two in a block doesn't show.)
+const SCAN_HOLES: f64 = 0.01;
+
+/// How many of samples `a..b` are missing.
+fn missing_in(holes: &[(u64, u64)], a: u64, b: u64) -> u64 {
+    holes.iter().map(|&(x, y)| y.min(b).saturating_sub(x.max(a))).sum()
+}
 
 struct Win {
     center: f64,
     /// Its decimation from 768 kHz: 1, or more on the skimmer's own.
     r2: u16,
     state: State,
+    users: Vec<User>,
+    /// When it was last programmed, and when its marker or samples last came (or it was programmed).
+    tuned_at: Option<Instant>,
+    heard: Option<Instant>,
+    front: Box<Front>,
+}
+
+/// A window's samples and what's made of them, apart from where it's tuned and who is on it: what goes to the thread
+/// that works on it (`bank.rs`).
+#[derive(Default)]
+pub(crate) struct Front {
     ring: Vec<Complex32>,
     /// Sample index (in the DDC's epoch) of ring[0].
     first: u64,
     epoch: Option<Epoch>,
-    users: Vec<User>,
+    /// Samples of the epoch that were lost and are zeros (from, to), those a spectrum to come may still have in it.
+    holes: Vec<(u64, u64)>,
     /// The front end, while the window has receivers or views zoomed in on it (narrow.rs: their finer spectra are
     /// channels of the same blocks); and the epoch sample its first block starts at.
     fwd: Option<Forward>,
@@ -102,9 +122,73 @@ struct Win {
     fwd_next: u64,
     /// The blanked front ends, one per blanker setting the window's receivers use.
     nb: Vec<NbChain>,
-    /// When it was last programmed, and when its marker or samples last came (or it was programmed).
-    tuned_at: Option<Instant>,
-    heard: Option<Instant>,
+}
+
+impl Front {
+    /// Tuned (or let go): nothing of what it had belongs with what comes.
+    fn clear(&mut self) {
+        self.ring.clear();
+        self.epoch = None;
+        self.fwd = None;
+        self.nb.clear();
+    }
+
+    /// Where its 20 ms blocks count from (None: no front end running), and whether blankers run (whose blocks end
+    /// their delay after the window's).
+    pub(crate) fn blocks(&self) -> (Option<u64>, bool) {
+        (self.fwd.as_ref().map(|_| self.fwd_start), !self.nb.is_empty())
+    }
+
+    /// Samples of its DDC lost, zeros in their place (told before `iq` brings them).
+    pub(crate) fn missing(&mut self, first: u64, samples: u32) {
+        self.holes.retain(|h| h.1 + RX_N.max(N) as u64 > first);
+        self.holes.push((first, first + samples as u64));
+    }
+}
+
+/// A window as its samples are worked on: which, where the DDC really turns (its word's frequency), its decimation,
+/// and whether receivers are on it.
+#[derive(Clone, Copy)]
+pub(crate) struct Tuning {
+    pub(crate) index: u8,
+    pub(crate) center: f64,
+    pub(crate) r2: u16,
+    pub(crate) has_rx: bool,
+}
+
+/// The plain views' 16k transform and its scratch: one for each thread that works on windows.
+pub(crate) struct Kit {
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    buf: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+    power: Vec<f32>,
+    norm: f32,
+}
+
+impl Kit {
+    pub(crate) fn new() -> Kit {
+        let fft = FftPlanner::new().plan_fft_forward(N);
+        let window = dsp::window::blackman_harris(N);
+        let sum: f64 = window.iter().map(|&x| x as f64).sum();
+        Kit {
+            scratch: vec![Complex32::new(0.0, 0.0); fft.get_inplace_scratch_len()],
+            fft,
+            window,
+            buf: vec![Complex32::new(0.0, 0.0); N],
+            power: vec![0.0; N],
+            norm: (1.0 / (sum * sum)) as f32,
+        }
+    }
+}
+
+/// What a window's samples feed: its receivers, the views and the skimmer's bands on it, the scan. All there are, or
+/// only the window's own (`bank.rs`).
+pub(crate) struct Fed<'a> {
+    pub(crate) views: &'a mut Views,
+    pub(crate) rxs: &'a mut Receivers,
+    pub(crate) skim: &'a mut Skimmer,
+    pub(crate) scan: &'a mut Scanner,
 }
 
 /// A noise blanker on the window's I/Q, and its own forward FFT: block for block in step with the window's (same
@@ -195,12 +279,7 @@ pub struct Windows {
     w: Vec<Win>,
     writes: Sender<Write>,
     ppm: f64,
-    fft: Arc<dyn Fft<f32>>,
-    window: Vec<f32>,
-    buf: Vec<Complex32>,
-    scratch: Vec<Complex32>,
-    power: Vec<f32>,
-    norm: f32,
+    kit: Kit,
     /// The windows the skimmer is on, its most important band's first.
     held: Vec<u8>,
     /// Its bands by window, for `info`.
@@ -209,35 +288,21 @@ pub struct Windows {
 
 impl Windows {
     pub fn new(writes: Sender<Write>, ppm: f64) -> Windows {
-        let fft = FftPlanner::new().plan_fft_forward(N);
-        let window = dsp::window::blackman_harris(N);
-        let sum: f64 = window.iter().map(|&x| x as f64).sum();
         Windows {
             w: (0..COUNT)
                 .map(|_| Win {
                     center: 0.0,
                     r2: 1,
                     state: State::Free,
-                    ring: Vec::new(),
-                    first: 0,
-                    epoch: None,
                     users: vec![],
-                    fwd: None,
-                    fwd_start: 0,
-                    fwd_next: 0,
-                    nb: Vec::new(),
                     tuned_at: None,
                     heard: None,
+                    front: Box::default(),
                 })
                 .collect(),
             writes,
             ppm,
-            scratch: vec![Complex32::new(0.0, 0.0); fft.get_inplace_scratch_len()],
-            fft,
-            window,
-            buf: vec![Complex32::new(0.0, 0.0); N],
-            power: vec![0.0; N],
-            norm: (1.0 / (sum * sum)) as f32,
+            kit: Kit::new(),
             held: Vec::new(),
             skims: Vec::new(),
         }
@@ -293,10 +358,7 @@ impl Windows {
         w.center = center;
         w.r2 = r2;
         w.state = State::Tuning;
-        w.ring.clear();
-        w.epoch = None;
-        w.fwd = None;
-        w.nb.clear();
+        w.front.clear();
         let now = Instant::now();
         w.tuned_at = Some(now);
         w.heard = Some(now);
@@ -326,6 +388,13 @@ impl Windows {
                 self.retune(i);
             }
         }
+    }
+
+    /// Whether `watch` would do more than note that nothing is expected.
+    pub(crate) fn any_quiet(&self, now: Instant) -> bool {
+        self.w
+            .iter()
+            .any(|w| w.state != State::Free && w.heard.is_some_and(|h| now.saturating_duration_since(h) > QUIET))
     }
 
     /// A DDC's samples stopped matching its marker (the decoder drops them until the next one): retune its window,
@@ -366,10 +435,7 @@ impl Windows {
         let w = &mut self.w[i];
         w.state = State::Free;
         w.r2 = 1;
-        w.ring.clear();
-        w.epoch = None;
-        w.fwd = None;
-        w.nb.clear();
+        w.front.clear();
         w.tuned_at = None;
         w.heard = None;
     }
@@ -574,10 +640,10 @@ impl Windows {
         for i in 0..COUNT {
             let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
             if !has_rx {
-                self.w[i].nb.clear();
+                self.w[i].front.nb.clear();
                 // (kept for the finer spectra zoomed in on it, which read the same blocks)
                 if !views.narrow_on(i as u8) && !skim.on(i as u8) {
-                    self.w[i].fwd = None;
+                    self.w[i].front.fwd = None;
                 }
             }
         }
@@ -585,59 +651,100 @@ impl Windows {
 
     pub(crate) fn marker(&mut self, ddc: u8, views: &mut Views) {
         let Some(w) = self.w.get_mut(ddc as usize) else { return };
+        // (samples are counted from it)
+        w.front.holes.clear();
         if w.state == State::Tuning {
             w.state = State::Active;
             w.heard = Some(Instant::now());
-            w.ring.clear();
+            w.front.ring.clear();
             // (the front end starts again on the new tuning's samples, the receivers' and finer spectra's with it)
-            w.fwd = None;
+            w.front.fwd = None;
             views.reset_window(ddc);
         }
     }
 
+    /// Samples of DDC `ddc` lost, zeros in their place (told before `iq` brings them).
+    pub(crate) fn missing(&mut self, ddc: u8, first: u64, samples: u32) {
+        if let Some(w) = self.w.get_mut(ddc as usize) {
+            w.front.missing(first, samples);
+        }
+    }
+
+    /// Whether window `i`'s samples are being taken.
+    pub(crate) fn active(&self, i: u8) -> bool {
+        self.w.get(i as usize).is_some_and(|w| w.state == State::Active)
+    }
+
+    /// The window `epoch`'s samples are for, if they're to be taken (tuned, and not what was on its way at another
+    /// rate): it has heard something now.
+    pub(crate) fn takes(&mut self, epoch: &Epoch) -> Option<Tuning> {
+        let w = self.w.get_mut(epoch.ddc as usize)?;
+        if w.state != State::Active || w.r2 != epoch.cfg.r2 {
+            return None;
+        }
+        w.heard = Some(Instant::now());
+        Some(self.tuning(epoch.ddc))
+    }
+
+    pub(crate) fn tuning(&self, i: u8) -> Tuning {
+        let w = &self.w[i as usize];
+        let has_rx = w.users.iter().any(|u| matches!(u, User::Rx(_)));
+        Tuning { index: i, center: hl2::proto::tuned_hz(w.center, self.ppm), r2: w.r2, has_rx }
+    }
+
+    /// Window `i`'s samples and front end, out to be worked on elsewhere, and back.
+    pub(crate) fn take_front(&mut self, i: u8) -> Box<Front> {
+        std::mem::take(&mut self.w[i as usize].front)
+    }
+
+    pub(crate) fn put_front(&mut self, i: u8, f: Box<Front>) {
+        self.w[i as usize].front = f;
+    }
+
+    /// A DDC's samples, worked on here and now.
+    pub(crate) fn iq(&mut self, epoch: &Epoch, first: u64, data: &[Complex32], fed: &mut Fed) {
+        if let Some(t) = self.takes(epoch) {
+            self.w[t.index as usize].front.iq(&mut self.kit, &t, epoch, first, data, fed);
+        }
+    }
+}
+
+impl Front {
+    /// Receivers, and views zoomed in on the window: one forward FFT per 20 ms block for the window, then each
+    /// receiver's channel and each finer spectrum's. Then the plain views' spectra.
     pub(crate) fn iq(
         &mut self,
+        kit: &mut Kit,
+        t: &Tuning,
         epoch: &Epoch,
         first: u64,
         data: &[Complex32],
-        views: &mut Views,
-        rxs: &mut Receivers,
-        skim: &mut Skimmer,
-        scan: &mut Scanner,
+        fed: &mut Fed,
     ) {
-        let i = epoch.ddc as usize;
-        // (nor what was on its way at another rate)
-        if i >= COUNT || self.w[i].state != State::Active || self.w[i].r2 != epoch.cfg.r2 {
-            return;
-        }
-        self.w[i].heard = Some(Instant::now());
-        // Receivers, and views zoomed in on the window: one forward FFT per 20 ms block for the window, then each
-        // receiver's channel and each finer spectrum's.
-        let has_rx = self.w[i].users.iter().any(|u| matches!(u, User::Rx(_)));
-        let narrow = views.narrow_on(i as u8);
-        let skims = skim.on(i as u8);
+        let Fed { views, rxs, skim, scan } = fed;
+        let (i, center, has_rx, w) = (t.index, t.center, t.has_rx, self);
+        let narrow = views.narrow_on(i);
+        let skims = skim.on(i);
         // The signal scan reads whichever spectrum the window makes anyway: antenna mW from DDC power (the LNA's gain
         // off, the S-meter's reference on), as the views and the S-meter have it.
         let scanning = scan.on();
         let (scan_gain, now) =
             if scanning { (10f32.powf((rxs.level_db - rxs.lna_db) / 10.0), crate::utc_ms()) } else { (0.0, 0) };
         if has_rx || narrow || skims {
-            // (where the DDC really turns: its word's frequency, so channels from two radios' windows agree)
-            let center = hl2::proto::tuned_hz(self.w[i].center, self.ppm);
+            // (`center`: where the DDC really turns, so channels from two radios' windows agree)
             // (the same 20 ms blocks at any rate)
-            let (n, l) = (RX_N / self.w[i].r2 as usize, RX_L / self.w[i].r2 as usize);
-            let w = &mut self.w[i];
+            let (n, l) = (RX_N / t.r2 as usize, RX_L / t.r2 as usize);
             if w.fwd.is_none() || w.fwd_next != first {
                 // New, or samples went missing (the decoder zero-fills losses, so this is a new epoch): restart.
-                w.fwd = Some(Forward::new(DDC_RATE / w.r2 as f64, n, l));
+                w.fwd = Some(Forward::new(DDC_RATE / t.r2 as f64, n, l));
                 w.fwd_start = first;
                 w.nb.clear();
-                rxs.restart_window(i as u8);
-                skim.restart_window(i as u8);
-                views.narrow_restart(i as u8);
+                rxs.restart_window(i);
+                skim.restart_window(i);
+                views.narrow_restart(i);
             }
             // The blankers: one per setting in use; a changed setting takes over an unused chain of its kind.
-            let want = rxs.blankers(i as u8);
+            let want = rxs.blankers(i);
             NbChain::sync(&mut w.nb, want, DDC_RATE, RX_N, RX_L, w.fwd_start, first);
             w.fwd_next = first + data.len() as u64;
             let start = w.fwd_start;
@@ -650,18 +757,27 @@ impl Windows {
             let pending: Vec<(NbSpec, u64)> = w.nb.iter().map(|c| (c.spec, c.ready)).collect();
             let lna = 10f32.powf((LNA_REF_DB - rxs.lna_db) / 20.0);
             let mute = rxs.mute;
+            let holes = &w.holes;
+            // (a block's spectrum is of its l new samples and the n − l before them: zeros too before the front end's
+            // first)
+            let whole = |f: &Forward| {
+                let end = start + (f.block + 1) * l as u64;
+                let from = end.saturating_sub(n as u64).max(start);
+                let gone = n as u64 - (end - from) + missing_in(holes, from, end);
+                gone as f64 <= SCAN_HOLES * n as f64
+            };
             fwd.push(data, |f| {
-                if scanning {
-                    scan.forward(i as u8, center, f, scan_gain, mute, now);
+                if scanning && whole(f) {
+                    scan.forward(i, center, f, scan_gain, mute, now);
                 }
                 if has_rx {
-                    rxs.block(i as u8, Stream::Raw(&pending), center, f, tick(f));
+                    rxs.block(i, Stream::Raw(&pending), center, f, tick(f));
                 }
                 if skims {
-                    skim.block(i as u8, center, f, tick(f), lna, rxs.mute);
+                    skim.block(i, center, f, tick(f), lna, rxs.mute);
                 }
                 if narrow {
-                    views.narrow_block(i as u8, f, center, tick0 + 2 * r * (start + f.block * RX_L as u64));
+                    views.narrow_block(i, f, center, tick0 + 2 * r * (start + f.block * RX_L as u64));
                 }
             });
             // (While transmitting the blankers hold: their mean stays at the receive level.)
@@ -673,51 +789,44 @@ impl Windows {
                 let (spec, ready) = (c.spec, c.ready);
                 c.fwd.push(&c.out[k..], |f| {
                     if f.block >= ready {
-                        rxs.block(i as u8, Stream::Blanked(spec), center, f, tick(f))
+                        rxs.block(i, Stream::Blanked(spec), center, f, tick(f))
                     }
                 });
             }
         } else {
-            self.w[i].fwd = None;
-            self.w[i].nb.clear();
+            w.fwd = None;
+            w.nb.clear();
         }
         // Views: overlapping 16k FFTs, only while a view takes them (not one zoomed in: it has its finer spectrum).
-        if !views.plain_on(i as u8) {
-            self.w[i].ring.clear();
+        if !views.plain_on(i) {
+            w.ring.clear();
             return;
         }
-        {
-            let w = &mut self.w[i];
-            if w.epoch.map(|e| e.epoch) != Some(epoch.epoch) || w.first + w.ring.len() as u64 != first {
-                w.ring.clear();
-                w.first = first;
-                w.epoch = Some(*epoch);
-            }
-            w.ring.extend_from_slice(data);
+        if w.epoch.map(|e| e.epoch) != Some(epoch.epoch) || w.first + w.ring.len() as u64 != first {
+            w.ring.clear();
+            w.first = first;
+            w.epoch = Some(*epoch);
         }
-        while self.w[i].ring.len() >= N {
-            let (tick, ring) = {
-                let w = &self.w[i];
-                // Sample n of an epoch: tick = marker + 2R·n (R = 50·r2); the FFT's centre sample.
-                let r = 50 * epoch.cfg.r2 as u64;
-                (epoch.tick + 2 * r * (w.first + N as u64 / 2), &w.ring[..N])
-            };
-            for ((b, &x), &k) in self.buf.iter_mut().zip(ring).zip(&self.window) {
+        w.ring.extend_from_slice(data);
+        while w.ring.len() >= N {
+            // Sample n of an epoch: tick = marker + 2R·n (R = 50·r2); the FFT's centre sample.
+            let r = 50 * epoch.cfg.r2 as u64;
+            let tick = epoch.tick + 2 * r * (w.first + N as u64 / 2);
+            for ((b, &x), &k) in kit.buf.iter_mut().zip(&w.ring[..N]).zip(&kit.window) {
                 *b = x * k;
             }
-            self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
+            kit.fft.process_with_scratch(&mut kit.buf, &mut kit.scratch);
             // fftshift: power[0] is −fs/2.
             let h = N / 2;
             for j in 0..N {
-                self.power[j] = self.buf[(j + h) % N].norm_sqr() * self.norm;
+                kit.power[j] = kit.buf[(j + h) % N].norm_sqr() * kit.norm;
             }
-            views.add_ddc(i as u8, &self.power, tick);
-            if scanning {
-                let center = hl2::proto::tuned_hz(self.w[i].center, self.ppm);
-                let fs = DDC_RATE / self.w[i].r2 as f64;
-                scan.view(i as u8, center, fs, &self.power, HOP, scan_gain, rxs.mute, now);
+            views.add_ddc(i, &kit.power, tick);
+            let gone = missing_in(&w.holes, w.first, w.first + N as u64);
+            if scanning && gone as f64 <= SCAN_HOLES * N as f64 {
+                let fs = DDC_RATE / t.r2 as f64;
+                scan.view(i, center, fs, &kit.power, HOP, scan_gain, rxs.mute, now);
             }
-            let w = &mut self.w[i];
             w.ring.drain(..HOP);
             w.first += HOP as u64;
         }
@@ -910,15 +1019,16 @@ mod tests {
                 })
                 .collect();
             for (k, c) in data.chunks(630).enumerate() {
-                w.iq(&e, (k * 630) as u64, c, &mut views, &mut rxs, &mut Default::default(), &mut Default::default());
+                let (skim, scan) = (&mut Default::default(), &mut Default::default());
+                w.iq(&e, (k * 630) as u64, c, &mut Fed { views: &mut views, rxs: &mut rxs, skim, scan });
             }
             assert!(views.narrow_on(i) && !views.plain_on(i));
-            assert!(w.w[i as usize].ring.is_empty(), "no 16k FFTs for a view that doesn't take them");
+            assert!(w.w[i as usize].front.ring.is_empty(), "no 16k FFTs for a view that doesn't take them");
             if with_rx {
                 rxs.remove(2);
                 rxs.remove(3);
                 w.place(&mut views, &mut rxs, &mut Default::default(), 0);
-                assert!(w.w[i as usize].fwd.is_some(), "kept for the finer spectrum");
+                assert!(w.w[i as usize].front.fwd.is_some(), "kept for the finer spectrum");
             }
             views.emit_due(Instant::now() + Duration::from_secs(5), 0, &w);
             let l = sink.line.lock().take().expect("a line");

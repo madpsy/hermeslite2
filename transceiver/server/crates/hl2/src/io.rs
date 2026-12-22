@@ -150,11 +150,54 @@ pub struct Stream {
     timeout: Option<Duration>,
 }
 
+/// Datagrams read together (`Stream::recv_batch`), with their arrival times.
+pub struct Batch {
+    buf: Box<[u8]>,
+    /// The radio's: which slot of `buf`, how long, when it arrived.
+    got: Vec<(usize, usize, SystemTime)>,
+}
+
+/// The most read at once, and the room for each.
+const BATCH: usize = 64;
+const SLOT: usize = 2048;
+
+impl Default for Batch {
+    fn default() -> Batch {
+        Batch { buf: vec![0; BATCH * SLOT].into(), got: Vec::with_capacity(BATCH) }
+    }
+}
+
+impl Batch {
+    /// In the order they came.
+    pub fn iter(&self) -> impl Iterator<Item = (Packet<'_>, SystemTime)> {
+        self.got.iter().map(|&(i, n, at)| (Packet::of(&self.buf[i * SLOT..i * SLOT + n]), at))
+    }
+}
+
+impl<'a> Packet<'a> {
+    fn of(d: &'a [u8]) -> Packet<'a> {
+        if d.starts_with(b"KOD1") {
+            Packet::Stream(d)
+        } else if d.starts_with(b"HLS1") {
+            Packet::Status(d)
+        } else if d.starts_with(&[0xef, 0xfe]) {
+            Packet::Reply
+        } else {
+            Packet::Other
+        }
+    }
+}
+
 impl Stream {
     pub fn new(radio: Ipv4Addr) -> io::Result<Stream> {
         let sock = udp(8 << 20)?;
         stamps::enable(&sock);
         Ok(Stream { sock, radio, buf: Box::new([0u8; 2048]), timeout: None })
+    }
+
+    /// The port it listens on.
+    pub fn port(&self) -> u16 {
+        self.sock.local_addr().map_or(0, |a| a.port())
     }
 
     /// A second handle on the same socket, for the thread that sends keepalives.
@@ -182,19 +225,39 @@ impl Stream {
         if *from.ip() != self.radio {
             return Ok(Some((Packet::Other, at)));
         }
-        let d = &self.buf[..n];
-        Ok(Some((
-            if d.starts_with(b"KOD1") {
-                Packet::Stream(d)
-            } else if d.starts_with(b"HLS1") {
-                Packet::Status(d)
-            } else if d.starts_with(&[0xef, 0xfe]) {
-                Packet::Reply
-            } else {
-                Packet::Other
-            },
-            at,
-        )))
+        Ok(Some((Packet::of(&self.buf[..n]), at)))
+    }
+
+    /// What has arrived, up to a batch of it, in one system call where there is one for that (Linux; elsewhere one
+    /// datagram a call): waits for the first at most `timeout`. The radio sends thousands a second, so reading them
+    /// one by one is a good part of what they cost.
+    pub fn recv_batch(&mut self, timeout: Duration, b: &mut Batch) -> io::Result<()> {
+        b.got.clear();
+        #[cfg(target_os = "linux")]
+        {
+            if self.timeout != Some(timeout) {
+                self.sock.set_read_timeout(Some(timeout))?;
+                self.timeout = Some(timeout);
+            }
+            let (radio, got) = (self.radio, &mut b.got);
+            let r = stamps::recv_many(&self.sock, &mut b.buf, |i, n, from, at| {
+                if matches!(from, SocketAddr::V4(a) if *a.ip() == radio) {
+                    got.push((i, n, at.unwrap_or_else(SystemTime::now)));
+                }
+            });
+            match r {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(()),
+                r => r,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Some((Packet::Stream(d) | Packet::Status(d), at)) = self.recv_at(timeout)? {
+                b.buf[..d.len()].copy_from_slice(d);
+                b.got.push((0, d.len(), at));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -251,9 +314,65 @@ mod stamps {
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: as recvmsg filled it in, its buffers still here.
+        let (from, at) = unsafe { said(&addr, &msg) };
+        Ok((n as usize, from, at))
+    }
+
+    /// The first datagram (waited for as the socket's timeout says) and those behind it already, one to each `SLOT`
+    /// of `buf`: `f` has each one's slot, length, sender and arrival.
+    #[cfg(target_os = "linux")]
+    pub fn recv_many(
+        sock: &UdpSocket,
+        buf: &mut [u8],
+        mut f: impl FnMut(usize, usize, SocketAddr, Option<SystemTime>),
+    ) -> io::Result<()> {
+        use super::{BATCH, SLOT};
+        assert!(buf.len() >= BATCH * SLOT);
+        // SAFETY: plain C structs, zero is a valid value of each.
+        let mut addrs: [libc::sockaddr_storage; BATCH] = unsafe { std::mem::zeroed() };
+        let mut iovs: [libc::iovec; BATCH] = unsafe { std::mem::zeroed() };
+        let mut msgs: [libc::mmsghdr; BATCH] = unsafe { std::mem::zeroed() };
+        let mut control = [[0u64; 8]; BATCH];
+        for (i, b) in buf.chunks_exact_mut(SLOT).take(BATCH).enumerate() {
+            iovs[i] = libc::iovec { iov_base: b.as_mut_ptr().cast(), iov_len: SLOT };
+            let m = &mut msgs[i].msg_hdr;
+            m.msg_name = (&raw mut addrs[i]).cast();
+            m.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            m.msg_iov = &raw mut iovs[i];
+            m.msg_iovlen = 1;
+            m.msg_control = control[i].as_mut_ptr().cast();
+            m.msg_controllen = size_of_val(&control[i]) as _;
+        }
+        // SAFETY: every message points at its own buffers above, which outlive the call.
+        let n = unsafe {
+            libc::recvmmsg(
+                sock.as_raw_fd(),
+                msgs.as_mut_ptr(),
+                BATCH as libc::c_uint,
+                libc::MSG_WAITFORONE as _,
+                std::ptr::null_mut(),
+            )
+        };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for i in 0..n as usize {
+            // SAFETY: as recvmmsg filled it in, its buffers still here.
+            let (from, at) = unsafe { said(&addrs[i], &msgs[i].msg_hdr) };
+            f(i, msgs[i].msg_len as usize, from, at);
+        }
+        Ok(())
+    }
+
+    /// Who sent a message and when it arrived.
+    ///
+    /// # Safety
+    /// `msg` is as recvmsg filled it in, the buffers it points at still there.
+    unsafe fn said(addr: &libc::sockaddr_storage, msg: &libc::msghdr) -> (SocketAddr, Option<SystemTime>) {
         let from = if addr.ss_family as libc::c_int == libc::AF_INET {
             // SAFETY: an AF_INET address is a sockaddr_in.
-            let a = unsafe { &*(&raw const addr).cast::<libc::sockaddr_in>() };
+            let a = unsafe { &*(&raw const *addr).cast::<libc::sockaddr_in>() };
             SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)), u16::from_be(a.sin_port)))
         } else {
             SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
@@ -261,7 +380,7 @@ mod stamps {
         let mut at = None;
         // SAFETY: walking the control messages recvmsg filled in, within msg_controllen.
         unsafe {
-            let mut c = libc::CMSG_FIRSTHDR(&raw const msg);
+            let mut c = libc::CMSG_FIRSTHDR(msg);
             while !c.is_null() {
                 if (*c).cmsg_level == libc::SOL_SOCKET {
                     #[cfg(target_os = "linux")]
@@ -275,10 +394,10 @@ mod stamps {
                         at = since_epoch(t.tv_sec as i64, t.tv_usec as u32 * 1000);
                     }
                 }
-                c = libc::CMSG_NXTHDR(&raw const msg, c);
+                c = libc::CMSG_NXTHDR(msg, c);
             }
         }
-        Ok((n as usize, from, at))
+        (from, at)
     }
 
     fn since_epoch(s: i64, ns: u32) -> Option<SystemTime> {
@@ -483,6 +602,27 @@ mod stamp_tests {
         );
         let late = at.duration_since(before).unwrap_or_default();
         assert!(late < Duration::from_millis(20), "arrival {late:?} after it was sent");
+        // Many at once: in order, each with its own arrival, another sender's left out.
+        for k in 0..100u8 {
+            tx.send_to(&[b"KOD1", &[k; 5][..]].concat(), ("127.0.0.1", port)).unwrap();
+            if k == 49 {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let (mut b, mut got) = (Batch::default(), Vec::new());
+        while got.len() < 100 {
+            st.recv_batch(Duration::from_secs(1), &mut b).unwrap();
+            assert!(b.iter().count() > 0, "{} of 100 came", got.len());
+            got.extend(b.iter().map(|(p, at)| match p {
+                Packet::Stream(d) => (d.len(), d[4], at),
+                _ => panic!("not the stream's"),
+            }));
+        }
+        assert!(got.iter().enumerate().all(|(k, g)| g.0 == 9 && g.1 == k as u8), "in order, whole");
+        assert!(got.windows(2).all(|w| w[1].2 >= w[0].2));
+        assert!(got[50].2.duration_since(got[49].2).unwrap() >= Duration::from_millis(29), "each its own arrival");
+        st.recv_batch(Duration::from_millis(20), &mut b).unwrap();
+        assert_eq!(b.iter().count(), 0, "a timeout is none, not an error");
         // (a timeout is no datagram, not an error)
         assert!(st.recv_at(Duration::from_millis(20)).unwrap().is_none());
     }

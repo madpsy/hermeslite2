@@ -1,12 +1,11 @@
-//! The HL2's receive path, pinned: deterministic DDC windows (768 kS/s) through `Windows::iq` and the receivers, in
+//! The HL2's receive path, pinned: deterministic DDC windows (768 kS/s) through the bank and the receivers, in
 //! every mode at every output rate with the chain's options, each receiver's frames hashed bit for bit (audio, levels,
 //! SNR, carrier, squelch, ticks). The hashes in `golden.txt` were made by the receive path as it was before windows
 //! could run at other rates; any change to what an HL2 receiver puts out fails this. `GOLDEN_WRITE=1` writes the file
 //! afresh (only ever on purpose: a change to the HL2 path that is meant).
 
+use crate::bank::{Bank, State};
 use crate::receivers::{AudioFrame, AudioSink, DivLink, DivSpec, NbSpec, ReceiverSpec, Receivers, Stream};
-use crate::skim::Skimmer;
-use crate::views::Views;
 use crate::windows::Windows;
 use dsp::demod::{AgcSpeed, Mode};
 use dsp::fastconv::Forward;
@@ -31,7 +30,7 @@ fn fnv(h: &mut u64, b: &[u8]) {
 }
 
 /// A frame into the hash: everything a receiver says.
-fn hash_frame(h: &mut u64, f: &AudioFrame) {
+pub(crate) fn hash_frame(h: &mut u64, f: &AudioFrame) {
     fnv(h, &f.tick.to_le_bytes());
     fnv(h, &f.utc_ns.unwrap_or(u64::MAX).to_le_bytes());
     fnv(h, &f.rate.to_le_bytes());
@@ -50,7 +49,7 @@ fn hash_frame(h: &mut u64, f: &AudioFrame) {
     }
 }
 
-fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
+pub(crate) fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
     let (low_hz, high_hz) = mode.default_passband();
     ReceiverSpec {
         freq_hz,
@@ -253,13 +252,19 @@ impl Antenna {
 }
 
 /// Every receiver through one window as the HL2's DDC delivers it (630-sample datagrams), with a retune, an LNA step
-/// and a stretch of transmitting on the way: each receiver's hash, frame count and last frame's levels.
-fn run_window() -> BTreeMap<String, String> {
+/// and a stretch of transmitting on the way: each receiver's hash, frame count and last frame's levels. `workers`: the
+/// threads the window's work is given to (0: none).
+fn run_window(workers: usize) -> BTreeMap<String, String> {
     let (wtx, _wrx) = crossbeam_channel::unbounded();
-    let mut windows = Windows::new(wtx, 0.0);
-    let mut views = Views::default();
-    let mut skim = Skimmer::default();
-    let mut rxs = Receivers::default();
+    let state = State {
+        windows: Windows::new(wtx, 0.0),
+        views: Default::default(),
+        rxs: Default::default(),
+        skim: Default::default(),
+        scan: Default::default(),
+    };
+    let mut bank = Bank::with_workers(state, workers);
+    let rxs = &mut bank.home().rxs;
     rxs.lna_db = 20.0;
     rxs.level_db = crate::receivers::LEVEL_DBM_REF;
     let notify = Arc::new(tokio::sync::Notify::new());
@@ -268,12 +273,12 @@ fn run_window() -> BTreeMap<String, String> {
     for (i, ((_, s), k)) in list.iter().zip(&sinks).enumerate() {
         rxs.set(i as u32 + 1, s.clone(), k.clone());
     }
-    windows.place(&mut views, &mut rxs, &mut skim, 0);
-    let info = windows.info();
+    bank.home().place(0);
+    let info = bank.info();
     let w: Vec<_> = info.iter().filter(|w| w.tuning).collect();
     assert_eq!(w.len(), 1, "one window for every receiver: {info:?}");
     let (index, center) = (w[0].index, w[0].center_hz);
-    windows.marker(index, &mut views);
+    bank.marker(index);
     let tuned = hl2::proto::tuned_hz(center, 0.0);
     let e = Epoch { ddc: index, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: MARKER };
     let mut ant = Antenna::new();
@@ -286,7 +291,7 @@ fn run_window() -> BTreeMap<String, String> {
     while at < total {
         let n = CHUNK.min(total - at);
         let x = ant.samples(tuned, at, n);
-        windows.iq(&e, at as u64, &x, &mut views, &mut rxs, &mut skim, &mut Default::default());
+        bank.iq(&e, at as u64, &x);
         at += n;
         // Things happening: a retune at 1 s, an LNA step at 1.5 s, transmitting from 2.0 to 2.3 s.
         let t = at as f64 / FS;
@@ -294,17 +299,20 @@ fn run_window() -> BTreeMap<String, String> {
         if was < 1.0 && t >= 1.0 {
             let mut s = list[0].1.clone();
             s.freq_hz += 300.0;
-            rxs.set(1, s, sinks[0].clone());
-            windows.place(&mut views, &mut rxs, &mut skim, 0);
+            bank.home().rxs.set(1, s, sinks[0].clone());
+            bank.home().place(0);
         }
         if was < 1.5 && t >= 1.5 {
-            rxs.lna_db = 26.0;
+            bank.home().rxs.lna_db = 26.0;
         }
         if was < 2.0 && t >= 2.0 {
-            rxs.mute = true;
+            bank.home().rxs.mute = true;
         }
         if was < 2.3 && t >= 2.3 {
-            rxs.mute = false;
+            bank.home().rxs.mute = false;
+        }
+        if at == total {
+            bank.home();
         }
         for (i, k) in sinks.iter().enumerate() {
             for f in k.frames.lock().drain(..) {
@@ -405,7 +413,8 @@ fn run_diversity() -> BTreeMap<String, String> {
 #[test]
 fn the_hl2_receive_path_is_unchanged() {
     dsp::flush_denormals();
-    let mut got = run_window();
+    let mut got = run_window(0);
+    assert_eq!(got, run_window(3), "the same on worker threads as in line");
     got.extend(run_diversity());
     let text: String = got.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/golden.txt");

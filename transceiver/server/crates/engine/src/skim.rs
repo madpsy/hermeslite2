@@ -331,6 +331,28 @@ impl Skimmer {
         self.bands.iter().any(|b| b.window == Some(w))
     }
 
+    /// The bands on window `w`, out to be worked on elsewhere (`bank.rs`): their places in the list, and a skimmer of
+    /// them alone. A band that's out leaves an empty one in its place.
+    pub(crate) fn take_window(&mut self, w: u8) -> (Vec<usize>, Skimmer) {
+        let at: Vec<usize> = (0..self.bands.len()).filter(|&i| self.bands[i].window == Some(w)).collect();
+        let empty = || Band {
+            spec: BandSpec { key: String::new(), chans: Vec::new() },
+            r2: 1,
+            lo: 0.0,
+            hi: 0.0,
+            window: Some(w),
+            chans: Vec::new(),
+        };
+        let bands = at.iter().map(|&i| std::mem::replace(&mut self.bands[i], empty())).collect();
+        (at, Skimmer { bands, sink: self.sink.clone(), ..Skimmer::default() })
+    }
+
+    pub(crate) fn put_window(&mut self, at: Vec<usize>, s: Skimmer) {
+        for (i, b) in at.into_iter().zip(s.bands) {
+            self.bands[i] = b;
+        }
+    }
+
     /// The windows in use, the most important band's first.
     pub(crate) fn held(&self) -> Vec<u8> {
         self.bands.iter().filter_map(|b| b.window).collect()

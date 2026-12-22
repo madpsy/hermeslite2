@@ -9,7 +9,8 @@
 //! (50 Hz, or the 16k's bins) are summed into frames of 80 ms, antenna-referred (the LNA's gain taken off, the
 //! S-meter's reference added); each cell's floor is followed by minimum statistics and then taken across ±10 kHz;
 //! once a second the last 4 s of frames are searched (`detect`) and the results kept (`track`), then given to every
-//! page that asked. The page decides what to show: its band plan's phone segments, the least SNR, the QRM gate and
+//! page that asked. The radio's receive thread only sums the spectra into frames; the rest is done on a thread of its
+//! own (`Scanner::threaded`), so a search never holds up the radio's datagrams. The page decides what to show: its band plan's phone segments, the least SNR, the QRM gate and
 //! the lifetime.
 
 pub mod detect;
@@ -45,6 +46,8 @@ const AFTER_TX_MS: i64 = 400;
 const STALE_MS: i64 = 1500;
 /// A range is searched once it has this much of a window.
 const MIN_SPAN_MS: i64 = 2500;
+/// The search's frames waiting at most (three windows' for 5 s or so).
+const BACKLOG: usize = 200;
 /// The flat part of a window: this share of its rate either side of its centre.
 const FLAT: f64 = 0.4;
 
@@ -94,7 +97,9 @@ fn floor_bias(src: Src) -> f32 {
     }
 }
 
-struct Range {
+/// A window's cells, as one tuning of it has them. `id`: a new one each time they start again.
+struct Cells {
+    id: u64,
     w: u8,
     center: f64,
     fs: f64,
@@ -103,6 +108,12 @@ struct Range {
     /// Cell 0's middle, Hz on the air.
     f0: f64,
     ncell: usize,
+    started_ms: i64,
+}
+
+/// The receive thread's share of a window: its spectra summed into frames.
+struct Sum {
+    cells: Arc<Cells>,
     /// Forward: the signed bin cell 0 starts at (two bins a cell); View: the index into the power (one).
     first: i64,
     /// Power to antenna-referred mW: the transform's own scale (Parseval: summed over the bins, the mean power).
@@ -111,18 +122,13 @@ struct Range {
     acc_obs: u32,
     acc_samples: usize,
     frame_samples: usize,
-    frames: VecDeque<(i64, Vec<f32>)>,
-    ps: Vec<f32>,
-    cur_min: Vec<f32>,
-    mins: VecDeque<Vec<f32>>,
-    sub_frames: usize,
-    started_ms: i64,
     last_ms: i64,
     skip_until: i64,
 }
 
-impl Range {
-    fn new(w: u8, center: f64, fs: f64, src: Src, n: usize, now: i64, view_norm: f32) -> Range {
+impl Sum {
+    #[allow(clippy::too_many_arguments)]
+    fn new(id: u64, w: u8, center: f64, fs: f64, src: Src, n: usize, now: i64, view_norm: f32) -> Sum {
         let bin = fs / n as f64;
         let (cell_hz, first, ncell, scale) = match src {
             Src::Forward => {
@@ -139,69 +145,109 @@ impl Range {
             Src::Forward => (first as f64 + 0.5) * bin,
             Src::View => (first - n as i64 / 2) as f64 * bin,
         };
-        Range {
-            w,
-            center,
-            fs,
-            src,
-            cell_hz,
-            f0: center + off0,
-            ncell,
+        Sum {
+            cells: Arc::new(Cells { id, w, center, fs, src, cell_hz, f0: center + off0, ncell, started_ms: now }),
             first,
             scale,
             acc: vec![0.0; ncell],
             acc_obs: 0,
             acc_samples: 0,
             frame_samples: (FRAME_S * fs).round() as usize,
-            frames: VecDeque::new(),
-            ps: vec![0.0; ncell],
-            cur_min: vec![f32::INFINITY; ncell],
-            mins: VecDeque::new(),
-            sub_frames: 0,
-            started_ms: now,
             last_ms: now,
             skip_until: now,
         }
     }
 
     fn same(&self, center: f64, fs: f64, src: Src) -> bool {
-        self.center == center && self.fs == fs && self.src == src
+        self.cells.center == center && self.cells.fs == fs && self.cells.src == src
     }
 
-    fn covered(&self) -> (f64, f64) {
-        (self.f0 - self.cell_hz / 2.0, self.f0 + (self.ncell as f64 - 0.5) * self.cell_hz)
-    }
-
-    /// One block's power added. `gain`: to antenna-referred mW. `samples`: the input it covers.
-    fn add(&mut self, now: i64, gain: f32, samples: usize, mut power_of: impl FnMut(usize) -> f32) {
+    /// One block's power added: a frame, when that fills one. `gain`: to antenna-referred mW. `samples`: the input it
+    /// covers.
+    fn add(&mut self, now: i64, gain: f32, samples: usize, mut power_of: impl FnMut(usize) -> f32) -> Option<Msg> {
         self.last_ms = now;
         if now < self.skip_until {
-            return;
+            return Some(Msg::Alive { id: self.cells.id, now });
         }
         let g = gain * self.scale;
-        for c in 0..self.ncell {
-            self.acc[c] += power_of(c) * g;
+        for (c, a) in self.acc.iter_mut().enumerate() {
+            *a += power_of(c) * g;
         }
         self.acc_obs += 1;
         self.acc_samples += samples;
-        if self.acc_samples >= self.frame_samples {
-            self.frame(now);
+        if self.acc_samples < self.frame_samples {
+            return None;
+        }
+        let inv = 1.0 / self.acc_obs as f32;
+        let power = self.acc.iter().map(|a| a * inv).collect();
+        self.clear();
+        Some(Msg::Frame { cells: self.cells.clone(), now, power })
+    }
+
+    /// Our transmission: what's half added is dropped, and nothing taken until a while after.
+    fn mute(&mut self, now: i64) -> Msg {
+        self.clear();
+        self.skip_until = now + AFTER_TX_MS;
+        self.last_ms = now;
+        Msg::Alive { id: self.cells.id, now }
+    }
+
+    fn clear(&mut self) {
+        self.acc.iter_mut().for_each(|a| *a = 0.0);
+        self.acc_obs = 0;
+        self.acc_samples = 0;
+    }
+}
+
+/// From the receive thread to the search.
+enum Msg {
+    /// A window's frame: each cell's mean power, antenna-referred mW.
+    Frame { cells: Arc<Cells>, now: i64, power: Vec<f32> },
+    /// A window still covered, though nothing is taken from it now (transmitting).
+    Alive { id: u64, now: i64 },
+    /// The pages that ask now.
+    Sinks(Vec<Arc<ScanSink>>),
+    /// A search, if one is due.
+    Tick(i64),
+}
+
+/// The search's share of a window: its last frames, and its floor.
+struct Range {
+    cells: Arc<Cells>,
+    frames: VecDeque<(i64, Vec<f32>)>,
+    ps: Vec<f32>,
+    cur_min: Vec<f32>,
+    mins: VecDeque<Vec<f32>>,
+    sub_frames: usize,
+    last_ms: i64,
+}
+
+impl Range {
+    fn new(cells: Arc<Cells>, now: i64) -> Range {
+        let n = cells.ncell;
+        Range {
+            cells,
+            frames: VecDeque::new(),
+            ps: vec![0.0; n],
+            cur_min: vec![f32::INFINITY; n],
+            mins: VecDeque::new(),
+            sub_frames: 0,
+            last_ms: now,
         }
     }
 
-    fn frame(&mut self, now: i64) {
-        let inv = 1.0 / self.acc_obs.max(1) as f32;
-        let mut f = vec![0f32; self.ncell];
-        for c in 0..self.ncell {
-            let p = self.acc[c] * inv;
-            f[c] = p;
+    fn covered(&self) -> (f64, f64) {
+        let c = &self.cells;
+        (c.f0 - c.cell_hz / 2.0, c.f0 + (c.ncell as f64 - 0.5) * c.cell_hz)
+    }
+
+    fn frame(&mut self, now: i64, f: Vec<f32>) {
+        self.last_ms = now;
+        let new = self.sub_frames == 0 && self.mins.is_empty() && self.frames.is_empty();
+        for ((ps, min), &p) in self.ps.iter_mut().zip(&mut self.cur_min).zip(&f) {
             // (minimum statistics on the smoothed power)
-            self.ps[c] = if self.sub_frames == 0 && self.mins.is_empty() && self.frames.is_empty() {
-                p
-            } else {
-                SMOOTH * self.ps[c] + (1.0 - SMOOTH) * p
-            };
-            self.cur_min[c] = self.cur_min[c].min(self.ps[c]);
+            *ps = if new { p } else { SMOOTH * *ps + (1.0 - SMOOTH) * p };
+            *min = min.min(*ps);
         }
         self.sub_frames += 1;
         if self.sub_frames >= SUB_FRAMES {
@@ -211,44 +257,33 @@ impl Range {
             }
             self.sub_frames = 0;
         }
-        self.acc.iter_mut().for_each(|a| *a = 0.0);
-        self.acc_obs = 0;
-        self.acc_samples = 0;
         self.frames.push_back((now, f));
         while self.frames.front().is_some_and(|(t, _)| now - t > WINDOW_MS) {
             self.frames.pop_front();
         }
     }
 
-    /// Our transmission: what's half added is dropped, and nothing taken until a while after.
-    fn mute(&mut self, now: i64) {
-        self.acc.iter_mut().for_each(|a| *a = 0.0);
-        self.acc_obs = 0;
-        self.acc_samples = 0;
-        self.skip_until = now + AFTER_TX_MS;
-        self.last_ms = now;
-    }
-
     /// The floor per cell, dBm: each cell's minimum statistic, then across frequency.
     fn floor(&self) -> Vec<f32> {
-        let bias = floor_bias(self.src);
-        let raw: Vec<f32> = (0..self.ncell)
+        let bias = floor_bias(self.cells.src);
+        let raw: Vec<f32> = (0..self.cells.ncell)
             .map(|c| {
                 let m = self.mins.iter().map(|v| v[c]).fold(self.cur_min[c], f32::min);
                 detect::db(m * bias)
             })
             .collect();
-        across(&raw, self.cell_hz)
+        across(&raw, self.cells.cell_hz)
     }
 
     fn search(&self, now: i64) -> Option<Vec<Detection>> {
+        let c = &self.cells;
         let first = self.frames.front()?.0;
-        if now - self.started_ms < MIN_SPAN_MS || self.frames.len() < 12 || now - first < MIN_SPAN_MS - 500 {
+        if now - c.started_ms < MIN_SPAN_MS || self.frames.len() < 12 || now - first < MIN_SPAN_MS - 500 {
             return None;
         }
         let floor = self.floor();
         let frames: Vec<&[f32]> = self.frames.iter().map(|(_, f)| f.as_slice()).collect();
-        Some(detect::detect(&detect::Input { frames: &frames, floor: &floor, f0: self.f0, cell_hz: self.cell_hz }))
+        Some(detect::detect(&detect::Input { frames: &frames, floor: &floor, f0: c.f0, cell_hz: c.cell_hz }))
     }
 }
 
@@ -320,21 +355,82 @@ fn fit(v: &[f32], keep: &[bool]) -> Option<(f64, f64)> {
     Some(((sy - b * sx) / n, b))
 }
 
-/// The radio's scan: on while any page asks.
+/// The frames searched, on a thread of its own (`Scanner::threaded`): the floors, the detections, the signals kept and
+/// the reports.
 #[derive(Default)]
-pub struct Scanner {
+struct Search {
     sinks: Vec<Arc<ScanSink>>,
     ranges: Vec<Range>,
     tracker: track::Tracker,
     next_search: i64,
     last: Option<Arc<Report>>,
+}
+
+/// Where the search runs.
+enum Back {
+    /// Within each call (tests, the examples: a report is there as soon as its tick returns).
+    Here(Box<Search>),
+    Thread(crossbeam_channel::Sender<Msg>),
+}
+
+/// The receive thread's end of the scan. It only adds the spectra up: a search takes as long as what's on the air
+/// makes it, and the radio's datagrams, read by that thread, wait for nothing.
+pub struct Scanner {
+    sinks: Vec<Arc<ScanSink>>,
+    sums: Vec<Sum>,
+    /// The next cells' id (its parts' too).
+    next_id: Arc<AtomicU64>,
     /// The views' 16k transform: its power to Parseval's (a carrier's power over its window's noise bandwidth).
     view_norm: f32,
+    back: Back,
+}
+
+impl Default for Scanner {
+    fn default() -> Scanner {
+        Scanner::new(0.0)
+    }
 }
 
 impl Scanner {
+    /// One that searches within `tick`.
     pub fn new(view_norm: f32) -> Scanner {
-        Scanner { view_norm, ..Default::default() }
+        Scanner {
+            sinks: Vec::new(),
+            sums: Vec::new(),
+            next_id: Arc::default(),
+            view_norm,
+            back: Back::Here(Box::default()),
+        }
+    }
+
+    /// One that searches on a thread of its own (it ends with the scanner).
+    pub fn threaded(view_norm: f32) -> Scanner {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let worker = std::thread::Builder::new().name("sigscan".into()).spawn(move || {
+            dsp::flush_denormals();
+            Search::default().run(rx)
+        });
+        if let Err(e) = worker {
+            // (its messages go nowhere: no signals are found, the radio is received as ever)
+            tracing::warn!("signal scan: no thread for it ({e}): off");
+        }
+        Scanner { back: Back::Thread(tx), ..Scanner::new(view_norm) }
+    }
+
+    /// Window `w`'s sums, out to be added to elsewhere (`bank.rs`), and back: only with a search on its own thread,
+    /// which every part tells directly (else a scanner that's off).
+    pub(crate) fn take_window(&mut self, w: u8) -> Scanner {
+        let mut part = Scanner { next_id: self.next_id.clone(), ..Scanner::new(self.view_norm) };
+        if let Back::Thread(tx) = &self.back {
+            part.back = Back::Thread(tx.clone());
+            part.sinks = self.sinks.clone();
+            part.sums = self.sums.extract_if(.., |s| s.cells.w == w).collect();
+        }
+        part
+    }
+
+    pub(crate) fn put_window(&mut self, mut part: Scanner) {
+        self.sums.append(&mut part.sums);
     }
 
     pub fn on(&self) -> bool {
@@ -343,37 +439,41 @@ impl Scanner {
 
     pub fn add(&mut self, sink: Arc<ScanSink>) {
         if !self.sinks.iter().any(|s| Arc::ptr_eq(s, &sink)) {
-            if let Some(r) = &self.last {
-                *sink.report.lock() = Some(r.clone());
-                sink.seq.fetch_add(1, Ordering::AcqRel);
-                sink.notify.notify_one();
-            }
             self.sinks.push(sink);
+            self.send(Msg::Sinks(self.sinks.clone()));
         }
     }
 
     pub fn remove(&mut self, sink: &Arc<ScanSink>) {
         self.sinks.retain(|s| !Arc::ptr_eq(s, sink));
         if self.sinks.is_empty() {
-            self.ranges.clear();
-            self.tracker.clear();
-            self.last = None;
+            self.sums.clear();
+        }
+        self.send(Msg::Sinks(self.sinks.clone()));
+    }
+
+    fn send(&mut self, m: Msg) {
+        match &mut self.back {
+            Back::Here(s) => s.take(m),
+            // (frames left out if the search can't keep up at all, so they never pile up)
+            Back::Thread(tx) if matches!(m, Msg::Frame { .. }) && tx.len() >= BACKLOG => {}
+            Back::Thread(tx) => {
+                let _ = tx.send(m);
+            }
         }
     }
 
-    fn range(&mut self, w: u8, center: f64, fs: f64, src: Src, n: usize, now: i64) -> &mut Range {
-        let i = match self.ranges.iter().position(|r| r.w == w) {
-            Some(i) if self.ranges[i].same(center, fs, src) => i,
-            Some(i) => {
-                self.ranges[i] = Range::new(w, center, fs, src, n, now, self.view_norm);
-                i
-            }
-            None => {
-                self.ranges.push(Range::new(w, center, fs, src, n, now, self.view_norm));
-                self.ranges.len() - 1
-            }
-        };
-        &mut self.ranges[i]
+    /// Which of `sums` is window `w`'s, started again if it's tuned elsewhere.
+    fn sum(&mut self, w: u8, center: f64, fs: f64, src: Src, n: usize, now: i64) -> &mut Sum {
+        let i = self.sums.iter().position(|s| s.cells.w == w);
+        if let Some(i) = i.filter(|&i| self.sums[i].same(center, fs, src)) {
+            return &mut self.sums[i];
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let new = Sum::new(id, w, center, fs, src, n, now, self.view_norm);
+        self.sums.retain(|s| s.cells.w != w);
+        self.sums.push(new);
+        self.sums.last_mut().unwrap()
     }
 
     /// A window's forward block (its spectrum, `center` where the window really turns). `gain`: DDC power to
@@ -382,16 +482,16 @@ impl Scanner {
         if !self.on() || f.block % 2 == 1 {
             return;
         }
-        let r = self.range(w, center, f.fs, Src::Forward, f.n, now);
+        let r = self.sum(w, center, f.fs, Src::Forward, f.n, now);
         if mute {
-            r.mute(now);
-            return;
+            let m = r.mute(now);
+            return self.send(m);
         }
         let n = f.n as i64;
         let x = &f.spectrum;
         let at = |b: i64| x[b.rem_euclid(n) as usize];
         let first = r.first;
-        r.add(now, gain, f.n, |c| {
+        let m = r.add(now, gain, f.n, |c| {
             let b = first + 2 * c as i64;
             let mut p = 0.0;
             for k in b..b + 2 {
@@ -400,6 +500,9 @@ impl Scanner {
             }
             p
         });
+        if let Some(m) = m {
+            self.send(m);
+        }
     }
 
     /// A window's plain 16k transform (power, fftshifted), when it has no forward transform running: `hop` samples
@@ -409,17 +512,19 @@ impl Scanner {
             return;
         }
         // (a forward transform on the window, lately: that's the one read)
-        if self.ranges.iter().any(|r| r.w == w && r.src == Src::Forward && r.center == center && now - r.last_ms < 300)
-        {
+        let forward = |s: &Sum| s.cells.w == w && s.cells.src == Src::Forward && s.cells.center == center;
+        if self.sums.iter().any(|s| forward(s) && now - s.last_ms < 300) {
             return;
         }
-        let r = self.range(w, center, fs, Src::View, power.len(), now);
+        let r = self.sum(w, center, fs, Src::View, power.len(), now);
         if mute {
-            r.mute(now);
-            return;
+            let m = r.mute(now);
+            return self.send(m);
         }
         let first = r.first as usize;
-        r.add(now, gain, hop, |c| power[first + c]);
+        if let Some(m) = r.add(now, gain, hop, |c| power[first + c]) {
+            self.send(m);
+        }
     }
 
     /// Every 100 ms or so: once a second, a search over every range that has enough, the results kept and told.
@@ -427,6 +532,75 @@ impl Scanner {
         if !self.on() {
             return;
         }
+        self.sums.retain(|s| now - s.last_ms <= STALE_MS);
+        self.send(Msg::Tick(now));
+    }
+
+    /// The search, when it's done here.
+    #[cfg(test)]
+    fn here(&self) -> &Search {
+        match &self.back {
+            Back::Here(s) => s,
+            Back::Thread(_) => panic!("searched on its own thread"),
+        }
+    }
+}
+
+impl Search {
+    /// Everything waiting is taken before a search, so one that took long is followed by one on what's now.
+    fn run(mut self, rx: crossbeam_channel::Receiver<Msg>) {
+        while let Ok(m) = rx.recv() {
+            let mut tick = None;
+            for m in std::iter::once(m).chain(rx.try_iter()) {
+                match m {
+                    Msg::Tick(now) => tick = Some(now),
+                    m => self.take(m),
+                }
+            }
+            if let Some(now) = tick {
+                self.tick(now);
+            }
+        }
+    }
+
+    fn take(&mut self, m: Msg) {
+        match m {
+            Msg::Tick(now) => self.tick(now),
+            Msg::Sinks(sinks) => self.set_sinks(sinks),
+            Msg::Alive { id, now } => {
+                if let Some(r) = self.ranges.iter_mut().find(|r| r.cells.id == id) {
+                    r.last_ms = now;
+                }
+            }
+            Msg::Frame { cells, now, power } => {
+                let i = self.ranges.iter().position(|r| r.cells.id == cells.id).unwrap_or_else(|| {
+                    self.ranges.retain(|r| r.cells.w != cells.w);
+                    self.ranges.push(Range::new(cells, now));
+                    self.ranges.len() - 1
+                });
+                self.ranges[i].frame(now, power);
+            }
+        }
+    }
+
+    /// The pages that ask now: a new one is given the last report at once; with none, all is forgotten.
+    fn set_sinks(&mut self, sinks: Vec<Arc<ScanSink>>) {
+        if let Some(r) = &self.last {
+            for s in sinks.iter().filter(|s| !self.sinks.iter().any(|t| Arc::ptr_eq(s, t))) {
+                *s.report.lock() = Some(r.clone());
+                s.seq.fetch_add(1, Ordering::AcqRel);
+                s.notify.notify_one();
+            }
+        }
+        self.sinks = sinks;
+        if self.sinks.is_empty() {
+            self.ranges.clear();
+            self.tracker.clear();
+            self.last = None;
+        }
+    }
+
+    fn tick(&mut self, now: i64) {
         self.ranges.retain(|r| now - r.last_ms <= STALE_MS);
         if now < self.next_search {
             return;
@@ -435,7 +609,7 @@ impl Scanner {
         let mut dets = Vec::new();
         let mut covered = Vec::new();
         // (in window order: two windows over the same signal agree, and the tracker takes the nearer)
-        self.ranges.sort_by_key(|r| r.w);
+        self.ranges.sort_by_key(|r| r.cells.w);
         // (voice only where some page wants it: their bands together; a page with none, everywhere)
         let mut bands = Some(Vec::new());
         for sink in &self.sinks {

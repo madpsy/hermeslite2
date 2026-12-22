@@ -437,9 +437,16 @@ impl Ctx<'_> {
         }
         let ex = &self.excess;
         let (mut best, mut depth) = (None, SPLIT_DB);
+        // (the most to the right of each cell found once, and to its left as it goes: a region may be the whole
+        // window, 12,288 cells, and looking both ways from every cell of that took the Pi 4 over 100 ms)
+        let mut right = vec![f32::MIN; hi - lo + 2];
+        for c in (lo..=hi).rev() {
+            right[c - lo] = right[c - lo + 1].max(ex[c]);
+        }
+        let mut l = ex[lo..lo + m - 1].iter().copied().fold(f32::MIN, f32::max);
         for v in lo + m..=hi - m {
-            let l = ex[lo..v].iter().cloned().fold(f32::MIN, f32::max);
-            let r = ex[v + 1..=hi].iter().cloned().fold(f32::MIN, f32::max);
+            l = l.max(ex[v - 1]);
+            let r = right[v + 1 - lo];
             let d = l.min(r) - ex[v];
             if d >= depth && ex[v] <= SPLIT_FLOOR_DB {
                 (best, depth) = (Some(v), d);
@@ -677,6 +684,43 @@ mod tests {
         assert!(!custom_usb(3_750_000.0) && !custom_usb(7_150_000.0) && !custom_usb(1_900_000.0));
         assert!(custom_usb(5_357_000.0) && custom_usb(5_403_500.0) && custom_usb(5_260_000.0));
         assert!(custom_usb(14_200_000.0) && custom_usb(28_500_000.0) && custom_usb(10_000_000.0));
+    }
+
+    /// The valley as it's defined (the most either side of each cell, looked for from it), against the one pass.
+    #[test]
+    fn the_valley_is_the_deepest() {
+        let frames: [&[f32]; 0] = [];
+        let floor: [f32; 0] = [];
+        let mut rng = super::super::synth::Rng::new(9);
+        let mut split = 0;
+        for n in [40usize, 59, 60, 61, 62, 100, 400, 1500] {
+            for _ in 0..40 {
+                // (hills of cells, dB over the floor)
+                let mut x = 10.0;
+                let excess: Vec<f32> = (0..n)
+                    .map(|_| {
+                        x = (x + rng.range(-3.0, 3.0)).clamp(0.0, 30.0);
+                        x as f32
+                    })
+                    .collect();
+                let inp = Input { frames: &frames, floor: &floor, f0: 0.0, cell_hz: 50.0 };
+                let cx = Ctx { inp: &inp, avg: vec![], excess, sigma_cell: 0.1 };
+                for (lo, hi) in [(0, n - 1), (3, n - 5)] {
+                    let m = 30;
+                    let (mut want, mut depth) = (None, SPLIT_DB);
+                    for v in (lo + m)..(hi + 1).saturating_sub(m) {
+                        let most = |r: &[f32]| r.iter().copied().fold(f32::MIN, f32::max);
+                        let d = most(&cx.excess[lo..v]).min(most(&cx.excess[v + 1..=hi])) - cx.excess[v];
+                        if d >= depth && cx.excess[v] <= SPLIT_FLOOR_DB {
+                            (want, depth) = (Some(v), d);
+                        }
+                    }
+                    assert_eq!(cx.valley(lo, hi), want, "{n} cells, {lo}..{hi}");
+                    split += want.is_some() as u32;
+                }
+            }
+        }
+        assert!(split > 100, "{split} split");
     }
 
     #[test]

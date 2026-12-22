@@ -87,9 +87,9 @@ fn the_floor_is_the_noise() {
     let iq = noise(secs(8.0), N0, 1);
     let (sc, r) = run_with(&iq, CENTER, &|_| false, &|_| 0.0);
     assert!(r.signals.is_empty(), "{:?}", r.signals);
-    let range = &sc.ranges[0];
+    let range = &sc.here().ranges[0];
     let floor = range.floor();
-    let truth = detect::db(N0 * (range.cell_hz / FS) as f32);
+    let truth = detect::db(N0 * (range.cells.cell_hz / FS) as f32);
     let mut f = floor.clone();
     let med = quantile(&mut f, 0.5);
     assert!((med - truth).abs() < 0.7, "floor {med} dB, noise {truth} dB");
@@ -125,10 +125,10 @@ fn the_floor_from_a_plain_view_is_the_noise_too() {
             sc.tick(now);
         }
     }
-    let range = &sc.ranges[0];
+    let range = &sc.here().ranges[0];
     let mut f = range.floor();
     let med = quantile(&mut f, 0.5);
-    let truth = detect::db(N0 * (range.cell_hz / FS) as f32);
+    let truth = detect::db(N0 * (range.cells.cell_hz / FS) as f32);
     assert!((med - truth).abs() < 0.7, "floor {med} dB, noise {truth} dB");
 }
 
@@ -350,9 +350,9 @@ fn a_retuned_window_starts_again() {
         fwd.push(&c, |f| sc.forward(0, center, f, 1.0, false, now));
         sc.tick(now);
     }
-    assert_eq!(sc.ranges.len(), 1);
-    assert_eq!(sc.ranges[0].center, CENTER + 1000.0);
-    let v: Vec<Signal> = sc.tracker.signals().into_iter().filter(|s| s.kind.is_voice()).collect();
+    assert_eq!(sc.here().ranges.len(), 1);
+    assert_eq!(sc.here().ranges[0].cells.center, CENTER + 1000.0);
+    let v: Vec<Signal> = sc.here().tracker.signals().into_iter().filter(|s| s.kind.is_voice()).collect();
     assert_eq!(v.len(), 1, "{v:?}");
     assert_eq!(v[0].hz, CENTER + 10_000.0);
 }
@@ -386,11 +386,149 @@ fn nothing_runs_until_asked() {
     let mut fwd = Forward::new(FS, N, L);
     let iq = noise(secs(1.0), N0, 25);
     fwd.push(&iq, |f| sc.forward(0, CENTER, f, 1.0, false, T0));
-    assert!(sc.ranges.is_empty());
+    assert!(sc.here().ranges.is_empty());
     let s = ScanSink::new(Arc::new(Notify::new()));
     sc.add(s.clone());
     fwd.push(&iq, |f| sc.forward(0, CENTER, f, 1.0, false, T0));
-    assert_eq!(sc.ranges.len(), 1);
+    assert_eq!(sc.here().ranges.len(), 1);
     sc.remove(&s);
-    assert!(sc.ranges.is_empty() && !sc.on());
+    assert!(sc.here().ranges.is_empty() && !sc.on());
+}
+
+/// The floor's median after 8 s of noise through a DDC window, 300 ms of each second from 3 s on lost (zeros) if
+/// `lossy`, the window told where if `told`: with a view zoomed in (`span` narrow: the forward transform) or not (the
+/// 16k one).
+fn floor_through_a_window(span: f64, lossy: bool, told: bool) -> f32 {
+    use crate::windows::{Fed, Windows};
+    use crate::{ViewSink, ViewSpec, views::Views};
+    use hl2::{proto::DdcCfg, stream::Epoch};
+    let (wtx, _wrx) = crossbeam_channel::unbounded();
+    let (mut views, mut rxs, mut skim) = (Views::default(), Default::default(), Default::default());
+    let mut w = Windows::new(wtx, 0.0);
+    let spec =
+        ViewSpec { center_hz: 14.2e6, span_hz: span, width_px: 1000, line_rate: 25, peak: false, allow_ddc: true };
+    views.set(1, spec, ViewSink::new(Arc::new(Notify::new())));
+    w.place(&mut views, &mut rxs, &mut skim, 0);
+    let ddc = w.info().iter().find(|x| x.tuning).expect("a window").index;
+    w.marker(ddc, &mut views);
+    let mut sc = Scanner::new(crate::windows::view_parseval());
+    sc.add(ScanSink::new(Arc::new(Notify::new())));
+    let e = Epoch { ddc, epoch: 1, cfg: DdcCfg { r2: 1, bits: 16, enable: true }, tick: 0 };
+    // (a SYNC's worth at a time, 10 ms)
+    const C: usize = 7680;
+    let clean = noise(100 * C, N0, 40);
+    let zeros = vec![Complex32::new(0.0, 0.0); C];
+    for k in 0..800 {
+        let first = (k * C) as u64;
+        let lost = lossy && k >= 300 && k % 100 < 30;
+        if lost && told {
+            w.missing(ddc, first, C as u32);
+        }
+        let data = if lost { &zeros[..] } else { &clean[k % 100 * C..(k % 100 + 1) * C] };
+        w.iq(&e, first, data, &mut Fed { views: &mut views, rxs: &mut rxs, skim: &mut skim, scan: &mut sc });
+    }
+    let r = &sc.here().ranges[0];
+    assert!(r.frames.len() >= 40, "{} frames", r.frames.len());
+    quantile(&mut r.floor(), 0.5)
+}
+
+#[test]
+fn lost_samples_leave_the_floor_where_it_was() {
+    for span in [24e3, 500e3] {
+        let clean = floor_through_a_window(span, false, false);
+        let lossy = floor_through_a_window(span, true, true);
+        assert!((lossy - clean).abs() < 0.5, "{span}: the floor {clean} dB, {lossy} dB with losses");
+        // (what the zeros do when they're taken for the band)
+        let fooled = floor_through_a_window(span, true, false);
+        assert!(fooled < clean - 3.0, "{span}: the floor {clean} dB, {fooled} dB with zeros in it");
+    }
+}
+
+#[test]
+fn searched_on_its_own_thread_it_finds_the_same() {
+    let n = secs(26.0);
+    let mut iq = noise(n, N0, 41);
+    add(&mut iq, &voice(n, 10_000.0, true, 200.0, 2800.0, 15.0, 42));
+    add(&mut iq, &tone(n, FS, -7_310.0, in_band(50.0) * 1000.0));
+    let here = run(&iq);
+    assert_eq!(here.signals.len(), 2, "{:?}", here.signals);
+    let notify = Arc::new(Notify::new());
+    let sink = ScanSink::new(notify);
+    let mut sc = Scanner::threaded(1.0);
+    sc.add(sink.clone());
+    let mut fwd = Forward::new(FS, N, L);
+    let mut next_tick = T0;
+    let done = |sc: &Scanner| matches!(&sc.back, Back::Thread(tx) if tx.is_empty());
+    for (k, chunk) in iq.chunks(L).enumerate() {
+        let now = T0 + ((k * L) as f64 * 1000.0 / FS) as i64;
+        fwd.push(chunk, |f| sc.forward(0, CENTER, f, 1.0, false, now));
+        if now >= next_tick {
+            sc.tick(now);
+            next_tick += 100;
+            // (fed far faster than on the air: each search let start before the next)
+            while !done(&sc) {
+                std::thread::yield_now();
+            }
+        }
+    }
+    let t = std::time::Instant::now();
+    loop {
+        let r = sink.report.lock().clone().unwrap_or_default();
+        let at = |r: &Report| r.signals.iter().map(|s| (s.kind, s.hz)).collect::<Vec<_>>();
+        if at(&r) == at(&here) {
+            break;
+        }
+        assert!(t.elapsed().as_secs() < 5, "{:?} for {:?}", r.signals, here.signals);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A search that takes long: what waits is taken together, followed by one search on the newest, and frames past the
+/// backlog are left out.
+#[test]
+fn a_slow_search_never_holds_the_receive_thread_nor_piles_up() {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut sc = Scanner { back: Back::Thread(tx), ..Scanner::new(1.0) };
+    let sink = ScanSink::new(Arc::new(Notify::new()));
+    sc.add(sink.clone());
+    let mut fwd = Forward::new(FS, N, L);
+    let iq = noise(secs(1.0), N0, 43);
+    // (nobody takes anything: 40 s of the stream)
+    for k in 0..40 {
+        let now = T0 + k * 1000;
+        fwd.push(&iq, |f| sc.forward(0, CENTER, f, 1.0, false, now + (f.block % 50) as i64 * 20));
+        sc.tick(now + 999);
+    }
+    let frames = rx.try_iter().filter(|m| matches!(m, Msg::Frame { .. })).count();
+    assert!((100..=BACKLOG).contains(&frames), "{frames} frames waiting");
+    // Many ticks waiting: one search.
+    sc.tick(T0 + 50_000);
+    sc.tick(T0 + 60_000);
+    let seq = sink.seq.load(Ordering::Acquire);
+    let (tx, _) = crossbeam_channel::unbounded();
+    let Back::Thread(old) = std::mem::replace(&mut sc.back, Back::Thread(tx)) else { panic!() };
+    old.send(Msg::Sinks(vec![sink.clone()])).unwrap();
+    drop(old);
+    Search::default().run(rx);
+    assert_eq!(sink.seq.load(Ordering::Acquire), seq + 1);
+    assert_eq!(sink.report.lock().as_ref().unwrap().now_ms, T0 + 60_000);
+}
+
+/// The search's time with the whole window over the floor (what losses made of it, and a wideband signal can):
+/// `cargo test --release -p engine sigscan::tests::cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn cost() {
+    let cells = 12_288;
+    let mut rng = Rng::new(44);
+    let frames: Vec<Vec<f32>> = (0..50).map(|_| (0..cells).map(|_| 1.0 + rng.f() as f32).collect()).collect();
+    for (name, floor) in [("noise", 1.8f32), ("all of it over the floor", -4.0)] {
+        let f: Vec<&[f32]> = frames.iter().map(|f| f.as_slice()).collect();
+        let floor = vec![floor; cells];
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            detect::detect(&detect::Input { frames: &f, floor: &floor, f0: 14e6, cell_hz: 50.0 });
+        }
+        println!("{name}: {:.2} ms a window", t.elapsed().as_secs_f64() * 50.0);
+    }
 }

@@ -812,6 +812,16 @@ pub fn block_sizes(fs: f64) -> (usize, usize) {
 
 impl Receivers {
     /// Every receiver's frequency.
+    /// The receivers on window `w`, out to be worked on elsewhere (`bank.rs`), and back.
+    pub(crate) fn take_window(&mut self, w: u8) -> Receivers {
+        let map = self.map.extract_if(.., |_, r| r.window == Some(w)).collect();
+        Receivers { map, lna_db: self.lna_db, level_db: self.level_db, mute: self.mute }
+    }
+
+    pub(crate) fn put_window(&mut self, mut r: Receivers) {
+        self.map.append(&mut r.map);
+    }
+
     pub(crate) fn freqs(&self) -> Vec<f64> {
         self.map.values().map(|r| r.spec.freq_hz).collect()
     }
