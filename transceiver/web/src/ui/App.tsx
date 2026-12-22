@@ -22,6 +22,8 @@ import * as catctl from './catctl';
 import * as spotsctl from './spotsctl';
 import * as SG from '../engine/sigscan';
 import { VoiceScanPanel } from './VoiceScan';
+import { SpectrogramPanel } from './Spectrogram';
+import * as sgctl from './sgctl';
 import * as spotsE from '../engine/spots';
 import { SpotsDialog } from './Spots';
 import * as recctl from './recctl';
@@ -1513,6 +1515,12 @@ export function App() {
             if (msg.value.source === 'rbn') set({ rbnStatus: { state: msg.value.state, text: msg.value.text } });
             else set({ clusterStatus: { state: msg.value.state, text: msg.value.text } });
             break;
+          case 'spectrogramImage':
+            sgctl.onImage(msg.value);
+            break;
+          case 'spectrogramState':
+            sgctl.onState(msg.value);
+            break;
           case 'signalScan': {
             if (scanSent?.on) set({ scan: msg.value });
             break;
@@ -1978,6 +1986,11 @@ export function App() {
       {!phone && (
         <InPanel id="voicescan">
           <VoiceScanPanel />
+        </InPanel>
+      )}
+      {!phone && (
+        <InPanel id="spectrogram">
+          <SpectrogramPanel />
         </InPanel>
       )}
       <div className="centre">

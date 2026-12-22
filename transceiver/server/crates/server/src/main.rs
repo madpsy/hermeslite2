@@ -46,6 +46,7 @@ mod setpw;
 mod sigscan;
 mod so2r;
 mod solar;
+mod spectrogram;
 mod spots;
 mod sweep;
 mod tci;
@@ -106,6 +107,10 @@ struct Args {
     /// A fixed receive LNA gain, dB (−12..48), instead of the AGC.
     #[arg(long, allow_negative_numbers = true)]
     gain: Option<i32>,
+    /// Keep no spectrogram (the last hour of each held radio's full-band spectrum, a row a second, about 71 MB of
+    /// memory a radio and a little of a core): the Spectrogram panel then shows nothing.
+    #[arg(long)]
+    no_spectrogram: bool,
     /// The password remote clients sign in with, in place of the one set in Radios → Remote access (also from
     /// the HL2TRX_TOKEN environment variable, which keeps it out of the process list). Localhost needs none. Without
     /// one, a private network's clients may only listen, and the internet's get nothing.
@@ -245,7 +250,12 @@ async fn main() -> anyhow_free::Result {
         engine::estop::stop_all();
         default_hook(info);
     }));
-    let opts = engine::Options { lna_db: args.gain.unwrap_or(20), agc: args.gain.is_none(), ..Default::default() };
+    let opts = engine::Options {
+        lna_db: args.gain.unwrap_or(20),
+        agc: args.gain.is_none(),
+        spectrogram: !args.no_spectrogram,
+        ..Default::default()
+    };
     // (a password given on the command line refused before anything is opened)
     if let Some(e) = args.set_password.as_deref().and_then(|h| setpw::how(h).err()) {
         eprintln!("{e}");

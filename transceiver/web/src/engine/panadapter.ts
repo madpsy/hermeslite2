@@ -2,6 +2,7 @@
 // up to 30/s; React only owns the chrome around it). Pan and zoom act on the local geometry at once and tell the
 // server, whose lines then follow.
 
+import * as Scale from './scale';
 import { PeakHold, markLabel, markStep } from './peakhold';
 import { Wheel } from './tuning';
 import { palette } from './palette';
@@ -194,13 +195,6 @@ function hexRgb(h: string): [number, number, number] {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
-/** 1, 2 or 5 × 10^k: the smallest such step at least `min`. */
-function niceStep(min: number): number {
-  const p = 10 ** Math.floor(Math.log10(min));
-  for (const m of [1, 2, 5, 10]) if (m * p >= min) return m * p;
-  return 10 * p;
-}
-
 /** Where a mark at `x` goes on a canvas `w` wide: kept inside it (a receiver on the range's very edge, 38.4 MHz,
  * rounds a pixel or two past it, and must still show); null if it is really off the canvas. */
 export function markX(x: number, w: number): number | null {
@@ -208,11 +202,7 @@ export function markX(x: number, w: number): number | null {
   return Math.min(w - 0.5, Math.max(0.5, x));
 }
 
-export function formatHz(hz: number, step: number): string {
-  const mhz = hz / 1e6;
-  const decimals = Math.max(0, Math.min(6, Math.ceil(-Math.log10(step / 1e6) - 1e-9)));
-  return mhz.toFixed(decimals);
-}
+export { formatHz } from './scale';
 
 /** Spot labels: the first row's top and the rows' pitch (px). */
 const SPOT_TOP = 18;
@@ -1419,26 +1409,9 @@ export class Panadapter {
   /** The scale's ticks and frequencies across `w`, down from the top (the pane's scale, and the one on the 3D waterfall);
    * its first and last frequency. */
   private scaleTicks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number): { first: number; last: number } {
-    const step = niceStep(hzpp * 90);
-    const minor = step / (String(step).startsWith('2') ? 4 : 5);
     const first = f0 - hzpp / 2;
-    const last = first + w * hzpp;
-    ctx.strokeStyle = this.colors.grid;
-    ctx.fillStyle = css('--text-2');
-    ctx.font = `500 11px "IBM Plex Mono", ui-monospace, monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    for (let f = Math.ceil(first / minor) * minor; f <= last; f += minor) {
-      const x = Math.round((f - first) / hzpp) + 0.5;
-      const major = Math.abs(f / step - Math.round(f / step)) < 1e-6;
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, major ? 6 : 3);
-      ctx.stroke();
-      if (major) ctx.fillText(formatHz(f + this.offsetAt(f), step), x, 8);
-    }
-    ctx.textBaseline = 'alphabetic';
-    return { first, last };
+    Scale.drawFreqTicks(ctx, first, hzpp, w, this.colors.grid, this.offsetAt);
+    return { first, last: first + w * hzpp };
   }
 
   private drawScale(f0: number, hzpp: number, w: number): void {
@@ -1451,35 +1424,8 @@ export class Panadapter {
     ctx.lineTo(w, h - 0.5);
     ctx.stroke();
     // The band plan: each segment's kind in colour, dimmed where this radio may not transmit.
-    const sx = (f: number) => (f - first) / hzpp;
     // (not under a transverter's RF: the IF's band plan isn't the RF's)
     const xv = this.offsetAt((first + last) / 2) !== 0;
-    for (const s of xv ? [] : this.segments) {
-      if (s.hi < first || s.lo > last) continue;
-      const a = Math.max(0, sx(s.lo));
-      const b = Math.min(w, sx(s.hi));
-      ctx.fillStyle = css(`--seg-${s.kind}`);
-      ctx.fillRect(a, h - 4, Math.max(1, b - a), 3);
-      if (this.txBands.length) {
-        // Cut out the parts no TX band covers.
-        let x = s.lo;
-        for (const [lo, hi] of this.txBands) {
-          if (hi <= x || lo >= s.hi) continue;
-          if (lo > x) this.dim(ctx, sx(x), sx(lo), h, w);
-          x = Math.max(x, hi);
-        }
-        if (x < s.hi) this.dim(ctx, sx(x), sx(s.hi), h, w);
-      }
-    }
-  }
-
-  private dim(ctx: CanvasRenderingContext2D, a: number, b: number, h: number, w: number): void {
-    const l = Math.max(0, a);
-    const r = Math.min(w, b);
-    if (r <= l) return;
-    ctx.fillStyle = css('--bg-1');
-    ctx.globalAlpha = 0.65;
-    ctx.fillRect(l, h - 4, r - l, 3);
-    ctx.globalAlpha = 1;
+    Scale.drawStrip(ctx, Scale.segmentStrip(xv ? [] : this.segments, this.txBands, first, hzpp, w), h - 1);
   }
 }

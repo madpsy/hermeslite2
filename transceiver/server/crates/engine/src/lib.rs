@@ -27,6 +27,7 @@ pub mod remote;
 pub mod sigscan;
 pub mod skim;
 pub mod so2r;
+pub mod spectrogram;
 pub mod sweep;
 pub mod tx;
 pub mod usbsdr;
@@ -133,6 +134,8 @@ pub struct Options {
     pub clock_state: Option<std::path::PathBuf>,
     /// A linear amplifier with a link on a serial port (its band follows the transmit frequency), if one is set.
     pub amp: Option<amp::Config>,
+    /// The spectrogram's hour kept (spectrogram.rs): its rows added while this engine runs.
+    pub spectrogram: bool,
 }
 
 impl Default for Options {
@@ -147,6 +150,7 @@ impl Default for Options {
             ref_out: Default::default(),
             clock_state: None,
             amp: None,
+            spectrogram: true,
         }
     }
 }
@@ -192,6 +196,8 @@ pub struct Engine {
     /// Another radio of the station transmitting near this one (this one a receiver beside it): its LNA's gain held
     /// meanwhile, as for its own (`set_nearby_tx`; whether a receiver here is heard then is its session's choice).
     nearby: Arc<std::sync::atomic::AtomicBool>,
+    /// The radio's spectrogram (None: not kept, `Options::spectrogram` off).
+    pub spectrogram: Option<Arc<spectrogram::Ring>>,
 }
 
 /// A register write for the command thread.
@@ -318,6 +324,9 @@ impl Engine {
         let st = status.clone();
         let sn = status_notify.clone();
         let nearby = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        spectrogram::sweep(utc_ms() / 1000);
+        let spec_ring = opts.spectrogram.then(|| spectrogram::ring(radio.mac));
+        let spec = spec_ring.clone();
         let rx = std::thread::Builder::new().name("hl2-rx".into()).spawn({
             let mute = mute.clone();
             let nearby = nearby.clone();
@@ -325,7 +334,9 @@ impl Engine {
             let span = tracing::info_span!("radio", ip = %ip);
             move || {
                 let _in = span.entered();
-                rx_loop(stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, nearby, ticks, rx_freqs)
+                rx_loop(
+                    stream, sender, crx, wtx, snap, st, sn, opts, hls_tx, keyed, mute, nearby, ticks, rx_freqs, spec,
+                )
             }
         })?;
         Ok(Engine {
@@ -345,6 +356,7 @@ impl Engine {
             ticks: ticks_e,
             rx_muted: mute,
             nearby,
+            spectrogram: spec_ring,
         })
     }
 
@@ -362,14 +374,7 @@ impl Engine {
     /// A tick's time, ns since the Unix epoch (the host's clock): what receive audio is stamped with. None while the
     /// radio's ticks can't be placed (no snapshots).
     pub fn utc_ns_of(&self, tick: u64) -> Option<i64> {
-        let at = self.ticks.lock().instant_of(tick)?;
-        let now = Instant::now();
-        let sys = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
-        Some(if at <= now {
-            sys - now.duration_since(at).as_nanos() as i64
-        } else {
-            sys + at.duration_since(now).as_nanos() as i64
-        })
+        utc_ns_at(self.ticks.lock().instant_of(tick)?)
     }
 
     /// The radio's tick at a moment by this computer's clock (fractional; None while the stream isn't placed).
@@ -518,6 +523,9 @@ struct Dsp {
     /// When the datagram being decoded arrived (the kernel's time of it, on this clock): what places the radio's
     /// ticks in time.
     arrived: Instant,
+    /// The spectrogram's seconds (None: not kept), and what to flag on its next snapshot (keyed, clipped).
+    spec: Option<spectrogram::Accum>,
+    spec_flags: u8,
 }
 
 impl Dsp {
@@ -540,6 +548,17 @@ fn on_this_clock(at: std::time::SystemTime) -> Instant {
     }
 }
 
+/// A moment on the monotonic clock, ns since the Unix epoch by the system clock.
+fn utc_ns_at(at: Instant) -> Option<i64> {
+    let now = Instant::now();
+    let sys = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64;
+    Some(if at <= now {
+        sys - now.duration_since(at).as_nanos() as i64
+    } else {
+        sys + at.duration_since(now).as_nanos() as i64
+    })
+}
+
 pub(crate) fn utc_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -558,6 +577,15 @@ impl Sink for Dsp {
         // (complete once its last chunk is in, which can't have left before SNAP_LAST ticks after its first sample)
         self.ticks.lock().add_from(self.arrived, s.tick + clock::SNAP_LAST, clock::Source::Snapshot);
         self.snapshots += 1;
+        if let Some(a) = &mut self.spec {
+            // (placed by its middle sample; not until the ticks can be)
+            let at = self.ticks.lock().instant_of(s.tick + spectrogram::SNAP_MID_TICKS);
+            if let Some(utc) = at.and_then(utc_ns_at) {
+                let to_dbm = self.views.level_trim_db + receivers::ADC_FS_DBM - self.views.lna_db as f32;
+                a.add(&self.snap_power, utc, to_dbm, self.views.lna_db, self.spec_flags);
+                self.spec_flags &= spectrogram::FLAG_KEYED;
+            }
+        }
         self.recycle = Some(s.samples);
     }
     fn adc_status(&mut self, window: u32, peak: u16, clips_total: u16) {
@@ -580,6 +608,7 @@ impl Sink for Dsp {
                 self.clips_total += d as u64;
                 self.block.clip_samples += d;
                 self.block.clip_windows += 1;
+                self.spec_flags |= spectrogram::FLAG_CLIPPED;
             }
         }
         self.last_clip_total = Some(clips_total);
@@ -609,6 +638,7 @@ fn rx_loop(
     nearby: Arc<std::sync::atomic::AtomicBool>,
     ticks: Arc<Mutex<clock::Ticks>>,
     rx_freqs: tx::RxFreqs,
+    spec: Option<Arc<spectrogram::Ring>>,
 ) {
     dsp::flush_denormals();
     let mut dec = Decoder::new();
@@ -632,6 +662,10 @@ fn rx_loop(
         ticks: ticks.clone(),
         last_iq: Instant::now(),
         arrived: Instant::now(),
+        spec: spec.and_then(|r| {
+            spectrogram::Accum::new(r).map_err(|e| tracing::warn!("spectrogram: no worker thread ({e}): not kept")).ok()
+        }),
+        spec_flags: 0,
     };
     d.rxs.level_db = receivers::LEVEL_DBM_REF + opts.level_trim_db;
     d.views.level_trim_db = opts.level_trim_db;
@@ -783,6 +817,12 @@ fn rx_loop(
             d.rxs.mute = mute.load(Ordering::Acquire);
             d.windows.skim_tick(&mut d.skim, utc_ms());
             d.scan.tick(utc_ms());
+            // (keyed: its own signal in the ADC, whichever radio of the station sends it)
+            let tx_on = keyed.load(Ordering::Acquire) || near;
+            d.spec_flags = (d.spec_flags & !spectrogram::FLAG_KEYED) | if tx_on { spectrogram::FLAG_KEYED } else { 0 };
+            if let Some(a) = &mut d.spec {
+                a.tick(utc_ms() * 1_000_000);
+            }
         }
         d.views.emit_due(now, d.last_snapshot_tick, &d.windows);
         if now >= next_status {
@@ -817,6 +857,10 @@ fn rx_loop(
             d.snapshots = 0;
             bytes = 0;
             next_status = now + Duration::from_secs(1);
+            // (the spectrograms of radios nobody holds, an hour on, let go of: about once a minute)
+            if (utc_ms() / 1000) % 60 == 0 {
+                spectrogram::sweep(utc_ms() / 1000);
+            }
         }
         match stream.recv_at(Duration::from_millis(5)) {
             Ok(Some((Packet::Status(p), at))) => {
@@ -920,6 +964,9 @@ mod bench {
             ticks: Default::default(),
             last_iq: Instant::now(),
             arrived: Instant::now(),
+            // (its share of the receive thread measured too)
+            spec: Some(spectrogram::Accum::new(Arc::new(spectrogram::Ring::new())).unwrap()),
+            spec_flags: 0,
         };
         d.rxs.level_db = receivers::LEVEL_DBM_REF;
         let notify = Arc::new(Notify::new());
@@ -1056,6 +1103,8 @@ mod timing {
             ticks: Default::default(),
             last_iq: Instant::now(),
             arrived: Instant::now(),
+            spec: None,
+            spec_flags: 0,
         }
     }
 

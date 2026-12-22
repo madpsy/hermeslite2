@@ -19,6 +19,7 @@ import { cleanChoices as cleanKiwiChoices, cleanKept as cleanKiwiKept, type Choi
 import { cleanKept as cleanHl2Kept, type Kept as Hl2Kept } from './hl2rx';
 import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
+import { cleanKept as cleanSgKept, KEPT_DEFAULT as SG_KEPT_DEFAULT, type Kept as SgKept } from './spectrogram';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
 interface SttKept {
@@ -118,6 +119,8 @@ export const PREFS = {
   /** Recording on its own: started as the transmitter is keyed, stopped after `recIdleS` with nothing keyed. */
   recAuto: p('hl2trx.recAuto', false, bool, true),
   recIdleS: p('hl2trx.recIdleS', 120, num(10, 3600), 300),
+  /** The Spectrogram panel: its statistic, colours, the preview's band and height. */
+  spectrogram: p<SgKept>('hl2trx.spectrogram', SG_KEPT_DEFAULT, cleanSgKept, { stat: 2, levels: [-130, -70], band: true, h: 420 }),
   // The QRZ.com lookup window's place (null: near the main window, the first time)
   // Its map (off: no internet for the map's tiles)
   qrzMap: p('hl2trx.qrzMap', true, bool, false),

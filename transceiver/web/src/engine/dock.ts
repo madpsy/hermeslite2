@@ -93,6 +93,8 @@ export const PANELS: PanelDef[] = [
   { id: 'skimmer', title: 'Skimmer', home: 'left' },
   // (what the radio's signal scan hears: voice in what its DDCs cover)
   { id: 'voicescan', title: 'Voice scan', home: 'left' },
+  // (the radio's last hour of the full band, a row a second; large in a dialog or floating)
+  { id: 'spectrogram', title: 'Spectrogram', home: 'left' },
   { id: 'prop', title: 'Propagation', home: 'left' },
   { id: 'dxped', title: 'DXpeditions', home: 'left' },
   { id: 'rxtone', title: 'Receive EQ and AGC', home: 'left', startHidden: true },

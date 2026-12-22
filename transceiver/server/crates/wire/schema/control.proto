@@ -135,6 +135,11 @@ message ClientMessage {
     UsbForget usb_forget = 169;
     // The radio's signal scan for this page: on (its reports follow, SignalScan) or off.
     ScanSet scan_set = 170;
+    // The radio's spectrogram (its last hour, one row a second): a view of it, binned to the page's pixels
+    // (SpectrogramImage with the request's seq); its new rows as they come, binned so (live), or not; emptied.
+    SpectrogramGet spectrogram_get = 171;
+    SpectrogramLive spectrogram_live = 172;
+    SpectrogramClear spectrogram_clear = 173;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -223,6 +228,9 @@ message ServerMessage {
     // The radio's signal scan (voice, AM, carriers and wideband noise in what its DDCs cover), to a page that asked
     // (ScanSet): about once a second while anything changes.
     SignalScan signal_scan = 162;
+    // The radio's spectrogram: a view asked for, or a new row (live); what it holds, sent at a clear and when asked.
+    SpectrogramImage spectrogram_image = 163;
+    SpectrogramState spectrogram_state = 164;
     PsState ps_state = 200;
   }
   reserved 139;
@@ -2825,3 +2833,76 @@ message UsbSave {
 
 message UsbForget { string key = 1; }
 
+// The spectrogram: the radio's full-band snapshots over the last hour, a row each UTC second, each bin (4,687.5 Hz,
+// 0 to 30.72 MHz) kept as three statistics of the second's snapshots, in dBm at the antenna.
+enum SpectrogramStat {
+  // The average power.
+  SPECTROGRAM_MEAN = 0;
+  // The strongest snapshot (a burst one snapshot caught).
+  SPECTROGRAM_PEAK = 1;
+  // The 20th percentile (impulses and what's on for less than about four fifths of the second left out).
+  SPECTROGRAM_FLOOR = 2;
+}
+
+// Seconds t0..t1 (UTC, t1 not included; t1 0: up to the newest held), f0_hz..f1_hz, in at most width columns and
+// height rows (never finer than a second or a bin: the page stretches it). Columns of several bins their strongest,
+// or their mean (fmean).
+message SpectrogramGet {
+  uint32 seq = 1;
+  int64 t0 = 2;
+  int64 t1 = 3;
+  double f0_hz = 4;
+  double f1_hz = 5;
+  uint32 width = 6;
+  uint32 height = 7;
+  SpectrogramStat stat = 8;
+  bool fmean = 9;
+}
+
+// Each new row as it's written (SpectrogramImage, live), binned to f0_hz..f1_hz in at most width columns; from the
+// second after `after` (rows already written since then are sent at once: a page catching up), else from the next.
+message SpectrogramLive {
+  bool on = 1;
+  double f0_hz = 2;
+  double f1_hz = 3;
+  uint32 width = 4;
+  SpectrogramStat stat = 5;
+  bool fmean = 6;
+  int64 after = 7;
+}
+
+// Empty the radio's hour: it starts again from now (a page that may operate the radio only).
+message SpectrogramClear {}
+
+// What the radio's spectrogram holds: kept at all (off in the server's settings, or no radio), counted up at each
+// clear, the oldest and newest seconds held (0: none).
+message SpectrogramState {
+  bool kept = 1;
+  uint64 generation = 2;
+  int64 oldest = 3;
+  int64 newest = 4;
+}
+
+// Rows of codes, oldest first: row r is seconds t0 + r * secs_per_row up to the next row's; column c is bins
+// first_bin + c * bins_per_col up to the next column's (bin k centred on k * bin_hz). A code c is dBm
+// db_min + (c - 1) * db_step; 0: no data. `data` is deflated (raw, no header) after coding each byte as its difference
+// (mod 256) from the one above it (the first row: from the one to its left, the first byte as it is).
+message SpectrogramImage {
+  uint32 seq = 1;
+  bool live = 2;
+  SpectrogramState state = 3;
+  SpectrogramStat stat = 4;
+  int64 t0 = 5;
+  uint32 secs_per_row = 6;
+  uint32 rows = 7;
+  uint32 first_bin = 8;
+  uint32 bins_per_col = 9;
+  uint32 cols = 10;
+  double bin_hz = 11;
+  float db_min = 12;
+  float db_step = 13;
+  bytes data = 14;
+  // Each row's snapshots a second (0: nothing held) and flags (1 keyed, 2 the ADC clipped, 4 the gain changed).
+  bytes counts = 15;
+  bytes flags = 16;
+}

@@ -1322,6 +1322,11 @@ pub(crate) fn error(req: u32, code: pb::ErrorCode, message: impl Into<String>) -
     msg(req, S::Error(pb::Error { code: code as i32, message: message.into(), object_id: 0, detail: vec![] }))
 }
 
+/// Now, whole seconds since the Unix epoch.
+fn now_utc_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 pub(crate) static NEXT_CLIENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Each page open: where from, and its browser (for the log).
 static PAGES: parking_lot::Mutex<BTreeMap<u64, String>> = parking_lot::Mutex::new(BTreeMap::new());
@@ -1388,6 +1393,8 @@ struct Bound {
     skim: Option<Skim>,
     /// The radio's signal scan, while this page has it on, and the last report sent (its sequence number).
     scan: Option<(Arc<engine::ScanSink>, u64)>,
+    /// The spectrogram's new rows, while this page has them on, and what the ring wakes for them.
+    spec: Option<(crate::spectrogram::Live, Arc<Notify>)>,
 }
 
 /// The skimmer's frames and state on their way to the page, and each channel's frame count.
@@ -1740,6 +1747,9 @@ fn unbind(bound: &mut Option<Bound>, views: &mut BTreeMap<u32, View>, rxs: &mut 
         if let Some((s, _)) = b.scan {
             b.engine.scan_remove(s);
         }
+        if let (Some((_, n)), Some(ring)) = (b.spec, b.engine.spectrogram.as_ref()) {
+            ring.unsubscribe(&n);
+        }
     }
     for (id, v) in views.iter() {
         if let Some(r) = rxs.get(&v.remote) {
@@ -1988,7 +1998,7 @@ async fn run(
                         ws.send(msg(0, radio_list(app, &name))).await?;
                         if let Some((radio, engine)) = app.station.attach(&name, client) {
                             bind_epoch += 1;
-                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine, skim: None, scan: None };
+                            let b = Bound { radio, receive_only: Bound::receive_only(app, radio), engine, skim: None, scan: None, spec: None };
                             ws.send(msg(0, S::RadioBound(pb::RadioBound { radio_id: radio, bind_epoch }))).await?;
                             send_radio_state(ws, &b).await?;
                             *bound = Some(b);
@@ -2310,7 +2320,7 @@ async fn run(
                         match r {
                             Ok(Ok(engine)) => {
                                 bind_epoch += 1;
-                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine, skim: None, scan: None };
+                                let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine, skim: None, scan: None, spec: None };
                                 ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id, bind_epoch }))).await?;
                                 send_radio_state(ws, &b).await?;
                                 for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
@@ -2807,6 +2817,54 @@ async fn run(
                         }
                         ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
                     }
+                    Some(C::SpectrogramGet(g)) => {
+                        let ring = bound.as_ref().unwrap().engine.spectrogram.clone();
+                        let Some(ring) = ring else {
+                            ws.send(msg(req, S::SpectrogramState(crate::spectrogram::state(None)))).await?;
+                            continue;
+                        };
+                        // (an hour of the full band is tens of milliseconds on a small computer: not on this task)
+                        let seq = g.seq;
+                        let made = tokio::task::spawn_blocking(move || {
+                            let q = crate::spectrogram::query_of(&g, ring.held());
+                            crate::spectrogram::to_pb(seq, false, &ring, q.stat, &ring.query(&q))
+                        })
+                        .await;
+                        match made {
+                            Ok(p) => ws.send(msg(req, S::SpectrogramImage(p))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::Internal, format!("spectrogram: {e}"))).await?,
+                        }
+                    }
+                    Some(C::SpectrogramLive(l)) => {
+                        let b = bound.as_mut().unwrap();
+                        if let (Some((_, n)), Some(ring)) = (b.spec.take(), b.engine.spectrogram.as_ref()) {
+                            ring.unsubscribe(&n);
+                        }
+                        let Some(ring) = b.engine.spectrogram.clone().filter(|_| l.on) else {
+                            let st = crate::spectrogram::state(b.engine.spectrogram.as_deref());
+                            ws.send(msg(req, S::SpectrogramState(st))).await?;
+                            continue;
+                        };
+                        ring.subscribe(&notify);
+                        let mut live = crate::spectrogram::Live::new(&l, &ring);
+                        ws.send(msg(req, S::SpectrogramState(crate::spectrogram::state(Some(&ring))))).await?;
+                        // (a page catching up: what it missed, at once)
+                        if let Some(m) = live.due(&ring) {
+                            ws.send(msg(0, m)).await?;
+                        }
+                        b.spec = Some((live, notify.clone()));
+                    }
+                    Some(C::SpectrogramClear(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "only an operator can clear the spectrogram")).await?;
+                    }
+                    Some(C::SpectrogramClear(_)) => {
+                        let b = bound.as_ref().unwrap();
+                        if let Some(ring) = b.engine.spectrogram.as_ref() {
+                            tracing::info!("spectrogram of radio {}: cleared by page {client}", b.radio);
+                            ring.clear(now_utc_s());
+                        }
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                    }
                     Some(C::SkimSet(s)) => {
                         let b = bound.as_mut().unwrap();
                         tracing::info!(
@@ -3250,6 +3308,14 @@ async fn run(
                             let bands = sink.bands.lock().clone();
                             ws.send(msg(0, S::SignalScan(crate::sigscan::to_pb(&r, &bands)))).await?;
                         }
+                    }
+                }
+                // The spectrogram's new rows (or a clear), binned as the page asked.
+                if let Some(b) = bound.as_mut()
+                    && let (Some((live, _)), Some(ring)) = (b.spec.as_mut(), b.engine.spectrogram.as_ref())
+                {
+                    while let Some(m) = live.due(ring) {
+                        ws.send(msg(0, m)).await?;
                     }
                 }
                 // The skimmer's last, and not at all while the link is behind with those.
