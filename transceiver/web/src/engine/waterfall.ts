@@ -26,9 +26,12 @@ in vec2 p;
 out vec2 v;
 void main() { v = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`;
 
+// (sampler2D's precision too, in every shader: its default is lowp, which a phone's GPU takes at its word. A row's Hz
+// overflows then, and every row is "no data"; a desktop's GPU reads it in full whatever is asked.)
 const FS = `#version 300 es
 precision highp float;
 precision highp int;
+precision highp sampler2D;
 in vec2 v;
 out vec4 o;
 uniform sampler2D lines;   // R16F, width x ROWS: dB
@@ -86,6 +89,7 @@ void main() {
 const SVS = `#version 300 es
 precision highp float;
 precision highp int;
+precision highp sampler2D;
 uniform sampler2D lines;
 uniform sampler2D geom;
 uniform sampler2D pal;

@@ -14,6 +14,7 @@ void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
 const FS = `#version 300 es
 precision highp float;
 precision highp int;
+precision highp sampler2D;
 uniform sampler2D tex;
 uniform sampler2D pal;
 uniform vec2 size;
