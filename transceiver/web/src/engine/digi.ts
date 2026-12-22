@@ -1,0 +1,102 @@
+// A phone's Digital view: which receiver's decoder it shows, the modes and bands it offers, and the FT decodes as rows
+// for a finger (ui/Digital.tsx, ui/FtPhone.tsx).
+
+import * as D from './decoders/spec';
+import { senderOf } from './ftseq';
+
+/** The receiver shown, of those decoding (`ids`): the one chosen, else the active one, else the first; null for none. */
+export function current(ids: readonly number[], chosen: number | null, active: number | null): number | null {
+  if (chosen !== null && ids.includes(chosen)) return chosen;
+  if (active !== null && ids.includes(active)) return active;
+  return ids[0] ?? null;
+}
+
+export const MODES: { id: D.AnyMode; name: string; about: string }[] = [
+  { id: 'ft8', name: 'FT8', about: 'Weak signals' },
+  { id: 'ft4', name: 'FT4', about: 'FT8, twice as fast' },
+  { id: 'wspr', name: 'WSPR', about: 'Beacons' },
+  { id: 'cw', name: 'CW', about: 'Morse, read' },
+  { id: 'rtty', name: 'RTTY', about: 'Keyboard' },
+  { id: 'jtty', name: 'JTTY', about: 'Keyboard' },
+  { id: 'sstv', name: 'SSTV', about: 'Pictures' },
+];
+export const isMode = (v: unknown): v is D.AnyMode => MODES.some((m) => m.id === v);
+
+const trim = (hz: number, digits: number) => (hz / 1e6).toFixed(digits).replace(/0+$/, '').replace(/\.$/, '.0');
+
+/** A mode's usual frequencies, Hz, each with its band and its MHz; none for a mode that has no fixed place. */
+export function dials(mode: D.AnyMode): { hz: number; band: string; mhz: string }[] {
+  const list = mode === 'ft8' || mode === 'ft4' ? D.DIALS[mode] : mode === 'wspr' ? D.WSPR_DIALS : mode === 'jtty' ? D.JTTY_DIALS : mode === 'sstv' ? D.SSTV_DIALS.map((d) => d.hz) : [];
+  const band = (hz: number) => (hz >= 144e6 ? '2 m' : hz >= 50e6 ? '6 m' : D.bandOf(hz));
+  return list.map((hz) => ({ hz, band: band(hz), mhz: trim(hz, 4) }));
+}
+
+/** The dial a receiver is on for a mode (within 500 Hz), if it's one of the mode's. */
+export const onDial = (mode: D.AnyMode, hz: number): number | null => dials(mode).find((d) => Math.abs(d.hz - hz) <= 500)?.hz ?? null;
+
+/** The slot now, for a mode with slots: how far through (0 to 1) and the whole seconds left; null without. */
+export function slot(mode: D.AnyMode, nowMs: number): { frac: number; left: number } | null {
+  const p = mode === 'ft8' || mode === 'ft4' ? D.PERIOD_MS[mode] : mode === 'wspr' ? D.WSPR_PERIOD_MS : 0;
+  if (!p) return null;
+  const into = ((nowMs % p) + p) % p;
+  return { frac: into / p, left: Math.ceil((p - into) / 1000) };
+}
+
+/** What an FT list shows: every decode, only the CQs, or the QSO's (on my Rx frequency, to me, or with the DX). */
+export type FtList = 'all' | 'cq' | 'qso' | 'who';
+export const FT_LISTS: FtList[] = ['all', 'cq', 'qso', 'who'];
+
+export interface Heard {
+  id: number;
+  periodMs: number;
+  message: string;
+}
+export interface Sent {
+  periodMs: number;
+  message: string;
+}
+/** A cycle: when it began, what this station sent in it, what was heard. */
+export interface Cycle<T extends Heard, S extends Sent> {
+  periodMs: number;
+  sent: S[];
+  heard: T[];
+}
+
+/** The decodes by cycle, the newest first, at most `max` rows of them; `sent` in their cycles (not older than the oldest
+ * decode shown, when there is one). In the CQ list what was sent is left out. */
+export function cycles<T extends Heard, S extends Sent>(heard: readonly T[], sent: readonly S[], list: FtList, mine: ReadonlySet<number>, max: number): Cycle<T, S>[] {
+  const rows = heard.filter((d) => (list === 'cq' ? /^CQ\b/.test(d.message) : list === 'qso' ? mine.has(d.id) : true)).slice(-max);
+  const from = rows.length ? rows[0]!.periodMs : -Infinity;
+  const by = new Map<number, Cycle<T, S>>();
+  const at = (ms: number) => {
+    let c = by.get(ms);
+    if (!c) by.set(ms, (c = { periodMs: ms, sent: [], heard: [] }));
+    return c;
+  };
+  for (const d of rows) at(d.periodMs).heard.push(d);
+  if (list !== 'cq') for (const t of sent) if (list === 'qso' || t.periodMs >= from) at(t.periodMs).sent.push(t);
+  return [...by.values()].sort((a, b) => b.periodMs - a.periodMs);
+}
+
+/** How a decode is marked: to me, with the station I'm working, a CQ, or none of them. */
+export function kindOf(message: string, me: string, dx: string): 'me' | 'dx' | 'cq' | '' {
+  const words = message.split(/\s+/).map((w) => w.replace(/[<>]/g, ''));
+  const from = senderOf(message).call;
+  if (me && words.includes(me) && from !== me) return 'me';
+  if (dx && words.includes(dx)) return 'dx';
+  return words[0] === 'CQ' ? 'cq' : '';
+}
+
+/** The on-screen keyboard is up: the part of the page to be seen (`seen` px high) is much less than the page (`page`).
+ * Not by a pinch (`scale`), nor a browser bar coming or going. */
+export function keyboardUp(seen: number, page: number, scale = 1): boolean {
+  return Math.abs(scale - 1) < 0.05 && page - seen > 140;
+}
+
+/** A finger down on the FT waterfall at `x` px: the marker it has hold of (the nearer, within a finger's reach), if any. */
+export function grabbed(x: number, rx: number, tx: number, reach = 24): 'rx' | 'tx' | null {
+  const r = Math.abs(x - rx);
+  const t = Math.abs(x - tx);
+  if (Math.min(r, t) > reach) return null;
+  return r <= t ? 'rx' : 'tx';
+}

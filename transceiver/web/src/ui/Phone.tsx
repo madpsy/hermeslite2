@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import * as G from '../engine/phone';
 import * as P from '../engine/prefs';
 import { useStore } from '../store';
+import * as digi from './digictl';
 import * as divctl from './divctl';
 import { setPhonePanel, Slot, useDock } from './Dock';
 import { openKiwi } from './Kiwi';
@@ -26,6 +27,7 @@ const OVER: Record<string, () => void> = {
 export function PhonePanel() {
   const id = useDock((s) => s.phone);
   const [tall, setTall] = useState(() => P.get('phoneTall'));
+  if (id === G.DIGITAL) return null;
   if (id === G.PAD)
     return (
       <div className="phone-panel">
@@ -61,6 +63,7 @@ export function PhonePanel() {
 export function PhoneTabs({ keyed }: { keyed: boolean }) {
   const id = useDock((s) => s.phone);
   const [menu, setMenu] = useState<string | null>(null);
+  const running = useStore((s) => digi.tabOf(s.decoders));
   const here = G.groupOf(id);
   const list = G.GROUPS.find((g) => g.id === menu);
   useEffect(() => {
@@ -104,6 +107,19 @@ export function PhoneTabs({ keyed }: { keyed: boolean }) {
             }}
           >
             Pad
+          </button>
+          {/* (named for what's decoding, while something is) */}
+          <button
+            type="button"
+            className={`${id === G.DIGITAL ? 'on' : ''} ${running ? 'running' : ''}`}
+            aria-current={id === G.DIGITAL ? 'true' : undefined}
+            aria-label={running ? `Digital modes: ${running} running` : 'Digital modes'}
+            onClick={() => {
+              setMenu(null);
+              setPhonePanel(G.DIGITAL);
+            }}
+          >
+            {running || 'Digital'}
           </button>
           {G.GROUPS.map((g) => (
             <button

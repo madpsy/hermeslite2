@@ -28,6 +28,8 @@ interface Common {
   /** This decoder's spots not to PSK Reporter / WSPRnet (WSPR), though the session reports: kept only when set. */
   noPsk?: true;
   noWsprnet?: true;
+  /** It muted its receiver (engine/decmute.ts): the sound comes back when it stops. */
+  muted?: true;
 }
 
 export type FtSpec = Common & { kind: 'ft'; opts: FtOpts };
@@ -262,6 +264,7 @@ export function clean(v: unknown): DecoderSpec | null {
     lossless: s.lossless !== false,
     ...(win ? { win } : {}),
     ...(s.shown === true ? { shown: true } : {}),
+    ...(s.muted === true ? { muted: true as const } : {}),
     ...(s.noPsk === true && (s.kind === 'ft' || s.kind === 'wspr' || s.kind === 'jtty') ? { noPsk: true as const } : {}),
     ...(s.noWsprnet === true && s.kind === 'wspr' ? { noWsprnet: true as const } : {}),
   };

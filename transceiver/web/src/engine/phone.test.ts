@@ -14,6 +14,7 @@ describe('a phone’s groups', () => {
   });
   it('keep only a panel that exists', () => {
     expect(cleanPanel('pad')).toBe('pad');
+    expect(cleanPanel('digital')).toBe('digital');
     expect(cleanPanel('rxdsp')).toBe('rxdsp');
     for (const v of ['gone', '', 3, null, { not: 'one' }]) expect(cleanPanel(v)).toBeUndefined();
   });

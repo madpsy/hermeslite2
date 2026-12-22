@@ -128,7 +128,7 @@ export function QrzWindow() {
           aria-label="Call to look up"
           spellCheck={false}
           autoCapitalize="characters"
-          autoFocus
+          autoFocus={windows.available() || !current}
           onChange={(ev) => setTyped(ev.target.value.toUpperCase().replace(/[^A-Z0-9/]/g, ''))}
         />
         <button className="btn primary" type="submit" disabled={!typed.trim()}>

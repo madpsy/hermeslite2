@@ -6,6 +6,7 @@
 // Band Hopping with its schedule. The transmissions are chosen in the main window (wsprtx.ts), so they go on with
 // this window closed.
 
+import { entitle } from '../engine/windows';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { NO_PACE, paceText } from '../engine/pace';
 import { useRadioName, useStore } from '../store';
@@ -68,7 +69,7 @@ export function WsprWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `WSPR · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`;
+    entitle(doc, `WSPR · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`);
   }, [L, dial, radio]);
 
   // The transmitting (in the main window: it goes on with this window closed).

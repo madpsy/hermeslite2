@@ -7,7 +7,10 @@ import * as wsprtx from '../engine/wsprtx';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
 import * as windows from '../engine/windows';
+import * as decmute from '../engine/decmute';
+import { strip } from '../engine/mixer';
 import * as tune from './tunectl';
+import { showDigital } from './digictl';
 import * as D from '../engine/decoders/spec';
 import { codecSub } from './Receiver';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
@@ -71,6 +74,13 @@ function put(rx: number, spec: D.DecoderSpec | null): void {
   useStore.getState().set({ decoders });
 }
 
+const muteOf = (rx: number): boolean => strip(useStore.getState().mix, rx).mute;
+/** The receiver's own mute (its strip in the mix). */
+function setMute(rx: number, mute: boolean): void {
+  const { mix, set } = useStore.getState();
+  if (strip(mix, rx).mute !== mute) set({ mix: { ...mix, [rx]: { ...strip(mix, rx), mute } } });
+}
+
 /** Changes a receiver's decoder (its options, lossless, its window's place). */
 export function update(rx: number, f: (s: D.DecoderSpec) => D.DecoderSpec): void {
   const s = useStore.getState().decoders[rx];
@@ -129,7 +139,9 @@ export function attach(rx: number, mode: D.AnyMode, dialHz?: number): void {
     if (D.modeOf(had) !== mode) stopTx(rx);
   }
   const spec = D.specFor(mode);
-  put(rx, { ...spec, ...(had?.win ? { win: had.win } : {}) });
+  const q = decmute.started(mode, had, muteOf(rx));
+  setMute(rx, q.mute);
+  put(rx, { ...spec, ...(had?.win ? { win: had.win } : {}), ...(q.muted ? { muted: true as const } : {}) });
   resubscribe(rx);
   if (dialHz !== undefined && mode === 'sstv') tuneToSstv(rx, dialHz);
   else if (dialHz !== undefined) tuneToDial(rx, dialHz);
@@ -192,14 +204,21 @@ export function ftQsoOf(rx: number): ftqso.FtQso | null {
 export function detach(rx: number): void {
   stopTx(rx);
   windows.close(winId(rx));
+  setMute(rx, decmute.stopped(useStore.getState().decoders[rx], muteOf(rx)));
   put(rx, null);
   resubscribe(rx);
 }
 
-/** The decoder's window, opened (or brought forward). False when the browser refused it. */
-export function show(rx: number): boolean {
+/** The decoder's window, opened (or brought forward). False when the browser refused it. On a phone it's the Digital
+ * view, turned to it (`back`: it's only being restored, so what the operator is looking at stays). */
+export function show(rx: number, back = false): boolean {
   const spec = useStore.getState().decoders[rx];
-  if (!spec || !windows.available()) return false;
+  if (!spec) return false;
+  if (!windows.available()) {
+    if (!spec.shown) update(rx, (s) => ({ ...s, shown: true }));
+    if (!back) showDigital(rx);
+    return true;
+  }
   const id = winId(rx);
   if (windows.focus(id)) return true;
   // (first opened tall, the decodes need the room, up to the screen's height; after, as it was left; either way

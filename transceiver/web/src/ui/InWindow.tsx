@@ -3,20 +3,21 @@
 
 import { useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useWindows } from '../engine/windows';
+import { entitle, useWindows } from '../engine/windows';
 import { Toast } from './Toast';
 
 /** `title`: the window's (without one, what's drawn sets its own). */
 export function InWindow({ id, title, children }: { id: string; title?: string; children: ReactNode }) {
   const el = useWindows((s) => s.els[id]);
   useEffect(() => {
-    if (el && title) el.ownerDocument.title = title;
+    if (title) entitle(el?.ownerDocument, title);
   }, [el, title]);
   if (!el) return null;
   return createPortal(
     <>
       {children}
-      <Toast own={el} />
+      {/* (a phone's screen is in the main window: its messages show over it) */}
+      {el.ownerDocument !== document && <Toast own={el} />}
     </>,
     el,
     id,

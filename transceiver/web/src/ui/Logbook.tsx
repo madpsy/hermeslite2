@@ -107,6 +107,9 @@ export function LogWindow() {
   const problems = LB.useLog((s) => LB.uploadProblems(s).map(U.problemText).join(' · '));
   const mismatch = LB.callMismatch(st);
   const [others, setOthers] = useState(false);
+  // (on a phone the QSOs are what's shown, the entry when it's asked for or has something in it)
+  const phone = !windows.available();
+  const [adding, setAdding] = useState(false);
   const [freqText, setFreqText] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [view, setView] = useState(() => P.get('logView'));
@@ -136,7 +139,9 @@ export function LogWindow() {
   const bookName = (id: number) => st.books.find((b) => b.id === id)?.name ?? '?';
 
   // the cursor: the call, or once there is one, the first empty field after it
+  const entering = !phone || adding || !!d.editing || !!call;
   focusField = () => {
+    if (!entering) return;
     const order = fields.map((f) => f.adif);
     const first = !call ? 'CALL' : contest && !(d.f.SRX_STRING ?? '').trim() ? 'SRX_STRING' : (order.find((k) => k !== 'CALL' && !(d.f[k] ?? '').trim()) ?? 'CALL');
     const el = refs.current[first];
@@ -162,6 +167,7 @@ export function LogWindow() {
   };
   const log = async () => {
     if (await LB.logEntry()) {
+      if (phone) return setAdding(false);
       setTimeout(() => refs.current.CALL?.focus(), 0);
     }
   };
@@ -277,7 +283,7 @@ export function LogWindow() {
   const where = path ?? pathCty;
 
   return (
-    <div className="logwin" ref={rootRef}>
+    <div className={`logwin ${phone ? (entering ? 'entering' : 'listing') : ''}`} ref={rootRef}>
       <header className="log-head">
         <label className="log-book">
           <span className="st-l">Logbook</span>
@@ -346,6 +352,11 @@ export function LogWindow() {
         <LogStats key={book.id} book={book} />
       ) : (
         <>
+      {phone && !entering && (
+        <button type="button" className="btn primary log-add" disabled={!book} onClick={() => setAdding(true)}>
+          + New QSO
+        </button>
+      )}
       <section className={`log-entry ${d.editing ? 'editing' : ''}`} aria-label="QSO entry">
         {d.editing && (
           <div className="log-editing">
@@ -452,8 +463,8 @@ export function LogWindow() {
           <button className="btn primary" onClick={() => void log()} title="Enter">
             {d.editing ? 'Save' : 'Log'}
           </button>
-          <button className="btn" onClick={() => (LB.wipe(), refs.current.CALL?.focus())} title="Esc, Alt+W">
-            {d.editing ? 'Cancel' : 'Wipe'}
+          <button className="btn" onClick={() => (LB.wipe(), phone ? setAdding(false) : refs.current.CALL?.focus())} title="Esc, Alt+W">
+            {d.editing || phone ? 'Cancel' : 'Wipe'}
           </button>
           {d.editing && <DeleteQso id={d.editing.id} call={d.f.CALL ?? ''} />}
           <button

@@ -7,6 +7,7 @@
 // list or on the map, answers it as a double-click in its decoder's window does.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BoardButton, BoardClose, useBoard } from './MapBoard';
 import L from 'leaflet';
 import * as cty from '../engine/cty';
 import * as Q from '../engine/qrz';
@@ -69,6 +70,7 @@ export function WorkedMap({
   const me = useStation();
   const fitted = useRef('');
   const [fitNow, setFitNow] = useState(0);
+  const [boardOn, putBoardOn] = useBoard('workedBoard');
   // (the station last answered, flashed: n restarts it)
   const [answered, setAnswered] = useState<{ call: string; n: number } | null>(null);
   // (the station clicked, in the list or on the map: its pin targeted and labelled, its row outlined)
@@ -229,9 +231,15 @@ export function WorkedMap({
   return (
     <div className="ftq-mapwrap">
       <div ref={box} className="qrz-map ftq-map wk-map" aria-label="A map of the squares worked, and the stations heard that would be new" />
-      <div className="wk-board">
+      <BoardButton on={boardOn} put={putBoardOn} />
+      <div className="wk-board" hidden={!boardOn}>
         <div className="wk-head">
-          <span className="wk-title">Worked</span>
+          <span className="wk-title hr-title">
+            Worked
+            <span className="hr-tools">
+              <BoardClose put={putBoardOn} />
+            </span>
+          </span>
           <span className="wk-sub">
             {band || 'All bands'} · {modesText(modes)} · {book || 'no logbook'}
             {cqOnly ? ' · CQ only' : ''}

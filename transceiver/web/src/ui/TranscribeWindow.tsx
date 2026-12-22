@@ -3,6 +3,7 @@
 // another, the one being spoken rewritten as it's heard. The layout and the wording follow the receiver project's speech-to-text.
 // The recogniser runs in the main window (engine/transcribe/), so it goes on with this window closed.
 
+import { entitle } from '../engine/windows';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
@@ -65,7 +66,7 @@ export function TranscribeWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `Transcription · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`;
+    entitle(doc, `Transcription · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`);
   }, [L, dial, radio]);
 
   const lines = useMemo(() => visibleSegments(st.transcript, o.view, o.limit), [st.transcript, o.view, o.limit]);

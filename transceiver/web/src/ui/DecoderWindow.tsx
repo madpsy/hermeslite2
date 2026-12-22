@@ -2,6 +2,7 @@
 // should be set to, the quick-tune dials, the period's progress, and the decodes. Its keys go to the main window
 // (Space is the PTT there too). Closing it leaves the decoder running; Stop takes it off the receiver.
 
+import { entitle } from '../engine/windows';
 import * as qrz from '../engine/qrz';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { NO_PACE, paceText } from '../engine/pace';
@@ -51,13 +52,13 @@ const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: nu
 const noSub = () => () => {};
 const noGet = () => NONE;
 
-function useInstance(rx: number): FtInstance | undefined {
+export function useInstance(rx: number): FtInstance | undefined {
   const [, tick] = useState(0);
   useEffect(() => host.onChange(() => tick((n) => n + 1)), []);
   return host.instance(rx);
 }
 
-const hhmmss = (ms: number) => new Date(ms).toISOString().slice(11, 19).replace(/:/g, '');
+export const hhmmss = (ms: number) => new Date(ms).toISOString().slice(11, 19).replace(/:/g, '');
 /** At most this many rows drawn (the newest). */
 const ROWS = 1000;
 
@@ -105,7 +106,7 @@ function FtWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `${name} · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`;
+    entitle(doc, `${name} · ${L} ${(dial / 1e3).toFixed(1)} kHz · ${radio}`);
   }, [name, L, dial, radio]);
 
   const me = useStation().call;

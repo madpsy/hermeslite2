@@ -8,6 +8,7 @@
 // as its own lines as it goes out, so the window reads as the conversation. The reader runs in the main window
 // (engine/decoders/cw.ts), so it goes on with this window closed.
 
+import { entitle } from '../engine/windows';
 import * as qrz from '../engine/qrz';
 import { createContext, Fragment, type ReactElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as LB from '../engine/logbook';
@@ -85,7 +86,7 @@ export function CwWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `CW · ${L} ${khz(dial)} kHz · ${radio}`;
+    entitle(doc, `CW · ${L} ${khz(dial)} kHz · ${radio}`);
   }, [L, dial, radio]);
 
   if (!spec) return <div className="decwin" ref={rootRef} />;

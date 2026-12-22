@@ -11,6 +11,7 @@ import * as P from '../engine/prefs';
 import { browserNotify, type SysNotify } from '../engine/sysnotify';
 import * as W from '../engine/windows';
 import { useStore, type Store } from '../store';
+import { decoderOf, showDigital } from './digictl';
 import { tuneSelected } from './spotsctl';
 
 let sys: SysNotify | null = null;
@@ -186,6 +187,9 @@ export function registerBuiltins(): void {
   N.registerAction('window.focus', (args) => {
     const a = obj(args);
     if (typeof a.id === 'string' && W.focus(a.id)) return;
+    // (on a phone a decoder is in the Digital view)
+    const rx = decoderOf(a.id);
+    if (rx !== null && !W.available() && useStore.getState().decoders[rx]) return showDigital(rx);
     if (typeof a.panel === 'string') return openPanel(a.panel);
     window.focus();
   });

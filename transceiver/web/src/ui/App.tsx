@@ -1,6 +1,8 @@
 import { serverClock } from './Clock';
 import { PHONE, STATUS } from '../engine/phone';
 import { PhonePanel, PhoneTabs } from './Phone';
+import { PhoneDigital } from './Digital';
+import { PhoneScreens } from './PhoneScreens';
 import { DockSide, edit as dockEdit, FloatLayer, InPanel, PanelWindows, useDock, Workspace } from './Dock';
 import { InWindow } from './InWindow';
 import * as windows from '../engine/windows';
@@ -1328,7 +1330,7 @@ export function App() {
                 ...(back.stt ? { transcribe: { ...cur.transcribe, [msg.value.receiverId]: back.stt } } : {}),
               });
               // Its decoder runs again at once; its window, if it was open and the browser allows a window now.
-              if (back.decoder?.shown && !decwin.show(msg.value.receiverId)) {
+              if (back.decoder?.shown && !decwin.show(msg.value.receiverId, true)) {
                 decwin.update(msg.value.receiverId, (d) => ({ ...d, shown: false }));
                 notify(`${DS.label(back.decoder)} is decoding again; its window opens from its button (the browser opens windows only on a click)`);
               }
@@ -2095,6 +2097,7 @@ export function App() {
       {!phone && <DockSide side="right" />}
       {!phone && <FloatLayer />}
       </Workspace>
+      {phone && <PhoneDigital />}
       <div className="sheet">
         {phone && <PhonePanel />}
         <div className="sheet-body">
@@ -2110,6 +2113,7 @@ export function App() {
         </div>
         {phone && <PhoneTabs keyed={keyed} />}
       </div>
+      <PhoneScreens />
       <Toast />
       <Readout />
       <StationRequired />

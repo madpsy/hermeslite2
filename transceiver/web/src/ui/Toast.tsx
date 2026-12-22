@@ -2,7 +2,10 @@ import { PHONE } from '../engine/phone';
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import * as N from '../engine/notify';
 import { useUpdate } from '../engine/update';
+import { decoderOf, useShown } from './digictl';
 import * as ctl from './notifyctl';
+
+const BRIEF_MS = 5000;
 
 /** The toasts: stacked where the notifications' settings put them (clear of the top bar, the update bar and the status
  *  bar), newest nearest the edge, at most 4 (the rest wait: "+N"); a hover or the keyboard's focus holds the
@@ -22,11 +25,12 @@ export function Toast({ own }: { own?: HTMLElement }) {
     return () => win.removeEventListener('resize', f);
   }, [win]);
   void size;
+  const looking = useShown();
   if (own && !focused) return null;
   const { shown, waiting } = N.onScreen(toasts);
   if (!shown.length) return null;
   const rects = (sel: string) => [...doc.querySelectorAll(sel)].map((e) => e.getBoundingClientRect());
-  const clear = own ? { top: 0, bottom: 0 } : N.clearOf(rects('header.top, .update-bar, .net-banner'), rects('footer.status, .txptt, .sheet-tabs'), win.innerHeight);
+  const clear = own ? { top: 0, bottom: 0 } : N.clearOf(rects('header.top, .digi-head, .update-bar, .net-banner'), rects('footer.status, .txptt, .sheet-tabs'), win.innerHeight);
   const phone = win.matchMedia(PHONE).matches;
   const p = N.placement(settings, phone, clear);
   const style: CSSProperties = { top: p.top, bottom: p.bottom, left: p.centre ? '50%' : p.left, right: p.right, transform: p.centre ? 'translateX(-50%)' : undefined };
@@ -36,7 +40,7 @@ export function Toast({ own }: { own?: HTMLElement }) {
     <div className={`toasts ${p.full ? 'full' : ''} ${p.grow}`} style={style}>
       {p.grow === 'up' && waiting > 0 && <div className="toast-more">+{waiting} more</div>}
       {list.map((t) => (
-        <One key={t.note.id} t={t} />
+        <One key={t.note.id} t={t} brief={phone && looking !== null && t.note.actions.some((a) => decoderOf((a.args as { id?: unknown } | undefined)?.id) === looking)} />
       ))}
       {p.grow === 'down' && waiting > 0 && <div className="toast-more">+{waiting} more</div>}
     </div>
@@ -56,10 +60,11 @@ function useFocused(w: Window | null): boolean {
   );
 }
 
-function One({ t }: { t: N.Toast }) {
+/** `brief`: of the decoder a phone is showing, which has it in its list: its line only, and not for long. */
+function One({ t, brief = false }: { t: N.Toast; brief?: boolean }) {
   const n = t.note;
   const settings = N.useNotify((s) => s.settings);
-  const ms = N.timeoutOf(n, settings);
+  const ms = brief ? Math.min(N.timeoutOf(n, settings) ?? BRIEF_MS, BRIEF_MS) : N.timeoutOf(n, settings);
   const [held, setHeld] = useState(0);
   const left = useRef<number | null>(ms);
   const [now, setNow] = useState(() => Date.now());
@@ -120,8 +125,8 @@ function One({ t }: { t: N.Toast }) {
           {n.title}
           {n.count > 1 && <span className="toast-count"> ×{n.count}</span>}
         </div>
-        {n.body && <div className="toast-body">{n.body}</div>}
-        {n.actions.length > 0 && (
+        {n.body && !brief && <div className="toast-body">{n.body}</div>}
+        {n.actions.length > 0 && !brief && (
           <div className="toast-actions">
             {n.actions.map((a, i) => (
               <button key={i} type="button" className="btn" disabled={gone} title={gone ? 'Too late: this has expired' : a.confirm ? `${a.label} (asks first)` : undefined} onClick={() => void ctl.click(n, a)}>

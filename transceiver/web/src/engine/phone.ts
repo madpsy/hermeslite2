@@ -8,6 +8,8 @@ import { PANELS } from './dock';
 export const PHONE = '(max-width: 720px), (max-height: 500px) and (pointer: coarse)';
 
 export const PAD = 'pad';
+/** The digital modes: over the whole page, but for the row of groups (ui/Digital.tsx). */
+export const DIGITAL = 'digital';
 /** The radio's status: a bar on a larger screen, a panel here. */
 export const STATUS = 'status';
 
@@ -33,8 +35,12 @@ export const GROUPS: Group[] = [
 export const groupOf = (panel: string): Group | undefined => GROUPS.find((g) => g.panels.includes(panel));
 
 export function titleOf(panel: string): string {
-  return panel === STATUS ? 'Radio and link' : PANELS.find((p) => p.id === panel)?.title ?? panel;
+  return panel === DIGITAL ? 'Digital modes' : panel === STATUS ? 'Radio and link' : PANELS.find((p) => p.id === panel)?.title ?? panel;
 }
 
 /** A kept panel, if there's (still) one of that name. */
-export const cleanPanel = (v: unknown): string | undefined => (typeof v === 'string' && (v === PAD || groupOf(v)) ? v : undefined);
+export const cleanPanel = (v: unknown): string | undefined => (typeof v === 'string' && (v === PAD || v === DIGITAL || groupOf(v)) ? v : undefined);
+
+/** What a window's screen is headed on a phone (ui/PhoneScreens.tsx), by the window's id. */
+const SCREENS: Record<string, string> = { log: 'Log', qrz: 'Lookup', ftqsos: 'QSOs and map', ftrun: 'Run', skimmap: 'Skimmer map', wsprmap: 'WSPR map' };
+export const screenTitle = (id: string): string => SCREENS[id] ?? (/^s\d+$/.test(id) ? 'Transcription' : id);

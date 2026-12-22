@@ -21,7 +21,7 @@ const SPECOPS: [SpecOp, string][] = [
   ['ARRL_DIGI', 'ARRL Digi contest'],
 ];
 
-const PROGRESS: Record<string, string> = {
+export const PROGRESS: Record<string, string> = {
   CALLING: 'calling CQ',
   REPLYING: 'calling',
   REPORT: 'sending the report',
@@ -30,11 +30,12 @@ const PROGRESS: Record<string, string> = {
   SIGNOFF: 'signing off',
 };
 
-function useDataReady(): boolean {
+export function useDataReady(): boolean {
   return useSyncExternalStore(datatx.onChange, datatx.ready);
 }
 
-export function FtTx({ q }: { q: FtQso }) {
+/** `log`: it asks what to log here (else its owner does). */
+export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
   useSyncExternalStore(q.subscribe, q.getVersion);
   const ready = useDataReady();
   const [opts, setOpts] = useState(false);
@@ -203,7 +204,7 @@ export function FtTx({ q }: { q: FtQso }) {
         {q.note && <span className="dec-err">{q.note}</span>}
         <LogLink />
       </div>
-      {q.logAsk && <LogDialog q={q} />}
+      {log && q.logAsk && <LogDialog q={q} />}
     </div>
   );
 }
@@ -319,7 +320,7 @@ function Options({ q }: { q: FtQso }) {
   );
 }
 
-function LogDialog({ q }: { q: FtQso }) {
+export function LogDialog({ q }: { q: FtQso }) {
   const ask = q.logAsk!;
   const [v, setV] = useState(ask);
   useEffect(() => setV(ask), [ask]);

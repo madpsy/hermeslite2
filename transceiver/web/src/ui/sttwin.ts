@@ -50,8 +50,6 @@ export const env = (rx: number): Omit<TranscriberEnv, 'duck'> => ({
 
 /** The receiver's transcription: started, and its window opened. */
 export function attach(rx: number): void {
-  // (a phone has no windows of its own for the page, and the text is the point)
-  if (!windows.available()) return notify('Transcription opens in a window of its own: use a wider screen');
   put(rx, { on: true, lang: settings.get().lang });
   if (!show(rx)) notify('Transcribing; the browser didn’t open its window (allow pop-ups for this page, or click its button again)');
 }
@@ -59,7 +57,7 @@ export function attach(rx: number): void {
 /** Its window, opened (or brought forward). False when the browser refused it. */
 export function show(rx: number): boolean {
   const spec = useStore.getState().transcribe[rx];
-  if (!spec || !windows.available()) return false;
+  if (!spec) return false;
   const id = winId(rx);
   if (windows.focus(id)) return true;
   const ok = windows.open(id, {

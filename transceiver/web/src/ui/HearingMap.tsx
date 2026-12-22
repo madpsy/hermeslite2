@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import * as cty from '../engine/cty';
 import * as P from '../engine/prefs';
+import { BoardButton, BoardClose, useBoard } from './MapBoard';
 import * as Q from '../engine/qrz';
 import * as H from '../engine/hearing';
 import { between, toLatLon, type LatLon } from '../engine/maidenhead';
@@ -146,8 +147,7 @@ export function HearingMap({
     P.put('hearPanels', v);
     setPanelList(v);
   };
-  const [boardOn, setBoardOn] = useState(() => P.get('hearBoard'));
-  const putBoardOn = (v: boolean) => (P.put('hearBoard', v), setBoardOn(v));
+  const [boardOn, putBoardOn] = useBoard('hearBoard');
   const [choosing, setChoosing] = useState(false);
   const now = Date.now();
   const here = me.locator ? toLatLon(me.locator) : null;
@@ -361,11 +361,8 @@ export function HearingMap({
   return (
     <div className="ftq-mapwrap">
       <div ref={box} className="qrz-map ftq-map hr-map" aria-label={`A map of the stations hearing ${me.call || 'me'}`} />
-      {!boardOn ? (
-        <button type="button" className="btn hr-board-show" title="Show the board: the figures, the receivers" onClick={() => putBoardOn(true)}>
-          Board
-        </button>
-      ) : (
+      <BoardButton on={boardOn} put={putBoardOn} />
+      {boardOn && (
         <div className="wk-board hr-board">
           <div className="wk-head">
             <span className="wk-title hr-title">
@@ -386,9 +383,7 @@ export function HearingMap({
                 <button type="button" className={`hr-tool ${choosing ? 'on' : ''}`} title="What the board shows" aria-expanded={choosing} onClick={() => setChoosing((c) => !c)}>
                   ⚙
                 </button>
-                <button type="button" className="hr-tool" title="Hide the board (the map alone)" onClick={() => putBoardOn(false)}>
-                  ✕
-                </button>
+                <BoardClose put={putBoardOn} />
               </span>
             </span>
             <span className="wk-sub">

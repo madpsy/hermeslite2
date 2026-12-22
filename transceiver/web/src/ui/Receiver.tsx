@@ -1119,6 +1119,7 @@ export function ReceiverStrip() {
   const send = useStore((s) => s.send);
   const set = useStore((s) => s.set);
   const volume = useStore((s) => s.volume);
+  const mix = useStore((s) => s.mix);
   const codec = useStore((s) => s.codec);
   const audioOn = useStore((s) => s.audioOn);
   const bound = useStore((s) => s.bound);
@@ -1284,6 +1285,14 @@ export function ReceiverStrip() {
       <TranscribeButton rx={r.receiverId} />
     </>
   ) : null;
+  // (silent: the volume at 0, or this receiver's own mute, as a decoder of a digital mode sets it; the button undoes
+  // either)
+  const rxMuted = !!r && !!mix[r.receiverId]?.mute;
+  const silent = volume === 0 || rxMuted;
+  const muteTap = () => {
+    if (!r || !rxMuted) return set({ volume: vol.toggled(volume) });
+    set({ mix: { ...mix, [r.receiverId]: { ...mix[r.receiverId]!, mute: false } }, ...(volume === 0 ? { volume: vol.toggled(volume) } : {}) });
+  };
   const volPart = (
     <>
       <label className="st vol">
@@ -1292,12 +1301,12 @@ export function ReceiverStrip() {
       </label>
       <button
         type="button"
-        className={`btn rx-mute ${volume === 0 ? 'on' : ''}`}
-        aria-pressed={volume === 0}
-        title={volume === 0 ? 'Muted (the volume at 0): click to bring the volume back' : 'Mute the receive audio (click again: the volume back)'}
-        onClick={() => set({ volume: vol.toggled(volume) })}
+        className={`btn rx-mute ${silent ? 'on' : ''}`}
+        aria-pressed={silent}
+        title={rxMuted ? 'This receiver is muted (a digital mode’s decoder mutes it while it runs): click to hear it' : volume === 0 ? 'Muted (the volume at 0): click to bring the volume back' : 'Mute the receive audio (click again: the volume back)'}
+        onClick={muteTap}
       >
-        {volume === 0 ? 'Muted' : 'Mute'}
+        {silent ? 'Muted' : 'Mute'}
       </button>
     </>
   );
@@ -1361,7 +1370,7 @@ export function ReceiverStrip() {
       />
     ) : turn === 'vol' ? (
       <Turn key="vol" name="Vol" list={VOLS} value={Math.round(volume * 100)} text={String} every={2} notch={30} apply={(v) => set({ volume: v / 100 })}>
-        <button type="button" className={`btn ${volume === 0 ? 'on' : ''}`} aria-pressed={volume === 0} onClick={() => set({ volume: vol.toggled(volume) })}>
+        <button type="button" className={`btn ${silent ? 'on' : ''}`} aria-pressed={silent} onClick={muteTap}>
           Mute
         </button>
       </Turn>
@@ -1462,7 +1471,7 @@ export function ReceiverStrip() {
                   <>
                     <Opener id="zoom" name="Zoom" value={Pad.spanText(span)} />
                     <Opener id="filter" name="Filter" value={fmtWidth(awidth)} on={fitted} />
-                    <Opener id="vol" name="Vol" value={volume === 0 ? 'Mute' : `${Math.round(volume * 100)}`} />
+                    <Opener id="vol" name="Vol" value={silent ? 'Mute' : `${Math.round(volume * 100)}`} />
                     {mode === Mode.RADE ? <Squelch r={r} snr={snr} update={update} /> : <Opener id="sql" name="SQL" value={sq?.on ? `${sq.snrDb} dB` : 'Off'} on={!!sq?.on} />}
                     {nrButton}
                     {caps.blanker && <Blanker r={r} update={update} nb2={caps.nb2} />}

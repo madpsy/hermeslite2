@@ -10,6 +10,9 @@
 // a pane's key ("3"), "p-<panel>", "d<receiver id>" (a decoder), "s<receiver id>" (a transcription), "qrz", "log",
 // "ftqsos", "wsprmap".
 //
+// On a phone there are no windows (its browser blocks them, or makes each a tab that hides the page): each is a screen
+// over the page instead (`screens`, drawn by ui/PhoneScreens.tsx), one on another, closed with its ✕ or the phone's Back.
+//
 // It also answers for all of them whether the operator can see any (alive): transmit is kept up only while one is
 // showing and drawing, whichever it is.
 
@@ -62,7 +65,7 @@ interface Win {
 }
 
 /** Each window open now: the element to draw into (null while it loads or reloads); none: not open. */
-export const useWindows = create<{ els: Record<string, HTMLElement | null> }>(() => ({ els: {} }));
+export const useWindows = create<{ els: Record<string, HTMLElement | null>; /** A phone's: open ones, the front one last. */ screens: string[] }>(() => ({ els: {}, screens: [] }));
 
 const open_ = new Map<string, Win>();
 /** The main window is going (a reload, or closed): its windows close with it, but stay "out" for the restore. */
@@ -98,9 +101,35 @@ export function screenNow(): Screen {
   return { availLeft: s?.availLeft ?? 0, availTop: s?.availTop ?? 0, availWidth: s?.availWidth ?? s?.width ?? 0, availHeight: s?.availHeight ?? s?.height ?? 0 };
 }
 
-/** Whether windows of our own can be used here (a desktop browser). */
+/** Whether windows of our own can be used here (a desktop browser): for a pane or a panel, which has its place in the
+ * page as well. (What's only ever in a window opens on a phone too, as a screen over the page.) */
 export function available(): boolean {
-  return typeof window !== 'undefined' && !matchMedia(PHONE).matches; // (a phone: no windows)
+  return typeof window !== 'undefined' && !(typeof matchMedia === 'function' && matchMedia(PHONE).matches); // (a phone: no windows)
+}
+
+/** A phone's: `id` as a screen over the page. */
+function screenOf(id: string): InPage {
+  const put = (f: (s: string[]) => string[]) => useWindows.setState((s) => ({ screens: f(s.screens.filter((x) => x !== id)) }));
+  put((s) => [...s, id]);
+  return { win: window, remove: () => put((s) => s), raise: () => put((s) => [...s, id]) };
+}
+
+/** Where a screen is drawn (its place in the page is there, or gone). */
+export function screenAt(id: string, el: HTMLElement | null): void {
+  if (open_.has(id) && useWindows.getState().els[id] !== el) setEl(id, el);
+}
+
+/** The operator puts a screen away: as closing a window does. */
+export function dismiss(id: string): void {
+  const p = open_.get(id);
+  if (!p) return;
+  close(id);
+  p.def.onClosed?.();
+}
+
+/** A window's title: nothing for a page drawn in the main window itself (a phone's screens), whose title is its own. */
+export function entitle(doc: Document | null | undefined, title: string): void {
+  if (doc && doc !== document) doc.title = title;
 }
 
 function setEl(id: string, el: HTMLElement | null | undefined): void {
@@ -118,6 +147,11 @@ export const isOpen = (id: string): boolean => useWindows.getState().els[id] !==
 export function open(id: string, def: WinDef): boolean {
   if (focus(id)) return true;
   if (open_.has(id)) close(id); // (closed, not noticed yet)
+  if (!available()) {
+    open_.set(id, { win: window, frame: screenOf(id), at: '', gone: false, timer: 0, def });
+    setEl(id, null);
+    return true;
+  }
   const g = def.at;
   const step = 80 + 28 * (open_.size % 8);
   const { x, y, w, h } = fitToScreen({ x: g?.x ?? def.near?.x ?? window.screenX + step, y: g?.y ?? def.near?.y ?? window.screenY + step, w: g?.w ?? def.size.w, h: g?.h ?? def.size.h }, screenNow());
@@ -286,7 +320,7 @@ export function documents(): Document[] {
   const out = [document];
   for (const p of open_.values()) {
     try {
-      if (!p.win.closed && p.win.document) out.push(p.win.document);
+      if (!p.win.closed && p.win.document && p.win !== window) out.push(p.win.document);
     } catch {
       /* (gone between the two) */
     }
@@ -357,7 +391,7 @@ export function start(): () => void {
     going();
     for (const p of open_.values()) window.clearInterval(p.timer);
     open_.clear();
-    useWindows.setState({ els: {} });
+    useWindows.setState({ els: {}, screens: [] });
     delete w.hl2trxPopout;
   };
 }

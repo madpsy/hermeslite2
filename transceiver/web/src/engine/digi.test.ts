@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import * as G from './digi';
+import * as D from './decoders/spec';
+
+describe('the Digital view’s receiver', () => {
+  it('is the one chosen, else the active one, else the first decoding; none without a decoder', () => {
+    expect(G.current([1, 2, 3], 2, 3)).toBe(2);
+    expect(G.current([1, 3], 2, 3)).toBe(3);
+    expect(G.current([1, 3], null, 7)).toBe(1);
+    expect(G.current([], 2, 3)).toBeNull();
+  });
+});
+
+describe('its modes and bands', () => {
+  it('offers every decoder there is', () => {
+    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'ft4', 'ft8', 'jtty', 'rtty', 'sstv', 'wspr']);
+    for (const m of G.MODES) expect(D.modeOf(D.specFor(m.id))).toBe(m.id);
+    expect(G.isMode('ft8')).toBe(true);
+    expect(G.isMode('gone')).toBe(false);
+  });
+  it('names each frequency by its band and MHz', () => {
+    expect(G.dials('ft8').find((d) => d.hz === 14.074e6)).toEqual({ hz: 14.074e6, band: '20 m', mhz: '14.074' });
+    expect(G.dials('ft8').find((d) => d.hz === 18.1e6)?.mhz).toBe('18.1');
+    expect(G.dials('wspr').find((d) => d.band === '20 m')?.mhz).toBe('14.0956');
+    expect(G.dials('jtty').at(-1)?.band).toBe('2 m');
+    expect(G.dials('cw')).toEqual([]);
+    for (const m of G.MODES) for (const d of G.dials(m.id)) expect(d.band, `${m.id} ${d.hz}`).toMatch(/^\d+ m$/);
+  });
+  it('knows when a receiver is on one', () => {
+    expect(G.onDial('ft8', 14.0742e6)).toBe(14.074e6);
+    expect(G.onDial('ft8', 14.2e6)).toBeNull();
+    expect(G.onDial('rtty', 14.08e6)).toBeNull();
+  });
+  it('counts the slot down', () => {
+    expect(G.slot('ft8', 15_000 * 100 + 5_000)).toEqual({ frac: 1 / 3, left: 10 });
+    expect(G.slot('ft4', 7_500 * 9)?.left).toBe(8);
+    expect(G.slot('wspr', 120_000 * 3 + 60_000)).toEqual({ frac: 0.5, left: 60 });
+    expect(G.slot('cw', 1)).toBeNull();
+  });
+});
+
+describe('the decodes as a phone lists them', () => {
+  const heard = [
+    { id: 1, periodMs: 0, message: 'CQ K1ABC FN42' },
+    { id: 2, periodMs: 0, message: 'N0CALL W9XYZ EN37' },
+    { id: 3, periodMs: 15, message: 'K1ABC G4ABC IO91' },
+    { id: 4, periodMs: 30, message: 'CQ DX JA1ABC PM95' },
+  ];
+  const sent = [
+    { periodMs: -15, message: 'CQ N0CALL JJ00' },
+    { periodMs: 15, message: 'W9XYZ N0CALL -10' },
+  ];
+  const ids = (c: G.Cycle<(typeof heard)[0], (typeof sent)[0]>[]) => c.map((x) => [x.periodMs, x.sent.length, x.heard.map((d) => d.id)]);
+  it('has the newest cycle first, each with what was sent in it', () => {
+    expect(ids(G.cycles(heard, sent, 'all', new Set(), 100))).toEqual([[30, 0, [4]], [15, 1, [3]], [0, 0, [1, 2]]]);
+  });
+  it('can be only the CQs, or only the QSO (all that was sent with it)', () => {
+    expect(ids(G.cycles(heard, sent, 'cq', new Set(), 100))).toEqual([[30, 0, [4]], [0, 0, [1]]]);
+    expect(ids(G.cycles(heard, sent, 'qso', new Set([2]), 100))).toEqual([[15, 1, []], [0, 0, [2]], [-15, 1, []]]);
+  });
+  it('keeps the newest when there are too many', () => {
+    expect(ids(G.cycles(heard, sent, 'all', new Set(), 2))).toEqual([[30, 0, [4]], [15, 1, [3]]]);
+    expect(G.cycles([], [], 'all', new Set(), 2)).toEqual([]);
+  });
+  it('marks what is to me, with the station worked, or a CQ', () => {
+    expect(G.kindOf('N0CALL W9XYZ EN37', 'N0CALL', '')).toBe('me');
+    expect(G.kindOf('<N0CALL> W9XYZ EN37', 'N0CALL', 'W9XYZ')).toBe('me');
+    expect(G.kindOf('K1ABC W9XYZ R-09', 'N0CALL', 'W9XYZ')).toBe('dx');
+    expect(G.kindOf('CQ DX JA1ABC PM95', 'N0CALL', '')).toBe('cq');
+    expect(G.kindOf('K1ABC G4ABC 73', 'N0CALL', '')).toBe('');
+    expect(G.kindOf('K1ABC G4ABC 73', '', '')).toBe('');
+  });
+});
+
+describe('the on-screen keyboard', () => {
+  it('is told from a browser bar and a pinch', () => {
+    expect(G.keyboardUp(420, 750)).toBe(true);
+    expect(G.keyboardUp(694, 750)).toBe(false);
+    expect(G.keyboardUp(375, 750, 2)).toBe(false);
+  });
+});
+
+describe('a finger on the waterfall', () => {
+  it('takes hold of the nearer marker within reach', () => {
+    expect(G.grabbed(100, 110, 300)).toBe('rx');
+    expect(G.grabbed(290, 110, 300)).toBe('tx');
+    expect(G.grabbed(200, 110, 300)).toBeNull();
+  });
+});

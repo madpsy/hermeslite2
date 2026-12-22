@@ -313,3 +313,70 @@ describe('every window goes through here, and what may be in one goes by its own
     }
   });
 });
+
+describe('on a phone: screens over the page', () => {
+  const page = { visibilityState: 'visible', title: 'hl2trx' };
+  const opened = vi.fn();
+  beforeEach(() => {
+    opened.mockClear();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { open: opened, closed: false, document: page, setInterval, clearInterval }));
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  });
+  afterEach(() => {
+    for (const id of [...W.useWindows.getState().screens]) W.close(id);
+    vi.unstubAllGlobals();
+  });
+  const { size } = { size: { w: 900, h: 700 } };
+  const els = () => W.useWindows.getState().els;
+  const screens = () => W.useWindows.getState().screens;
+
+  it('nothing is popped up: the newest is in front, one asked for again comes forward', () => {
+    expect(W.available()).toBe(false);
+    expect(W.open('log', { size })).toBe(true);
+    expect(W.open('qrz', { size })).toBe(true);
+    expect(opened).not.toHaveBeenCalled();
+    expect(screens()).toEqual(['log', 'qrz']);
+    expect(W.open('log', { size })).toBe(true);
+    expect(screens()).toEqual(['qrz', 'log']);
+    expect(W.focus('qrz')).toBe(true);
+    expect(screens()).toEqual(['log', 'qrz']);
+    expect(W.isOpen('log')).toBe(true);
+  });
+
+  it('is drawn where the page puts it, and only while it’s open', () => {
+    const el = {} as HTMLElement;
+    W.screenAt('log', el);
+    expect(els().log).toBeUndefined();
+    W.open('log', { size });
+    expect(els().log).toBeNull();
+    W.screenAt('log', el);
+    expect(els().log).toBe(el);
+    W.close('log');
+    W.screenAt('log', null);
+    expect('log' in els()).toBe(false);
+  });
+
+  it('put away by the operator, its owner is told; closed from here, not', () => {
+    const onClosed = vi.fn();
+    W.open('log', { size, onClosed });
+    W.dismiss('log');
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(screens()).toEqual([]);
+    W.dismiss('log');
+    W.open('log', { size, onClosed });
+    W.close('log');
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(W.isOpen('log')).toBe(false);
+  });
+
+  it('doesn’t count as another page, nor give the page its title', () => {
+    W.open('log', { size });
+    expect(W.documents()).toEqual([page]);
+    W.entitle(page as unknown as Document, 'Log');
+    expect(page.title).toBe('hl2trx');
+    const other = { title: '' } as Document;
+    W.entitle(other, 'Log');
+    expect(other.title).toBe('Log');
+  });
+});

@@ -7,6 +7,7 @@
 // (their keys), End (the rest, then off), Halt (Esc), Hold (keep sending diddles until End), the level. The receiver runs in
 // the main window (engine/decoders/rtty.ts), so it goes on with this window closed.
 
+import { entitle } from '../engine/windows';
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { create } from '@bufbuild/protobuf';
 import { notify, useRadioName, useStore } from '../store';
@@ -79,7 +80,7 @@ export function RttyWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `RTTY · ${L} ${khz(dial)} kHz · ${radio}`;
+    entitle(doc, `RTTY · ${L} ${khz(dial)} kHz · ${radio}`);
   }, [L, dial, radio]);
 
   if (!spec) return <div className="decwin" ref={rootRef} />;

@@ -2,16 +2,16 @@
 // furthest; the best and median signal, how many calling CQ; the continents, the bands, and the countries (the most
 // and the fewest). A click on a country shows its furthest station.
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import * as cty from '../engine/cty';
 import * as grids from '../engine/grids';
 import * as LF from '../engine/logfields';
 import * as MS from '../engine/mapstats';
-import * as P from '../engine/prefs';
 import { between, type LatLon } from '../engine/maidenhead';
 import { WAC } from '../engine/worked';
 import type { Heard } from '../engine/ftqsos';
 import { CountryRanks } from './CountryRanks';
+import { BoardButton, BoardClose, useBoard } from './MapBoard';
 
 interface Placed {
   h: Heard;
@@ -23,8 +23,7 @@ const db = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : ''}${v}`
 const bandText = (b: string) => b.replace(/(c?m)$/, ' $1');
 
 export function HeardBoard({ heard, here, placeOf, show }: { heard: Heard[]; here: LatLon | null; placeOf: (call: string, grid: string) => { at: LatLon; exact: boolean } | null; show: (call: string) => void }) {
-  const [on, setOn] = useState(() => P.get('heardBoard'));
-  const putOn = (v: boolean) => (P.put('heardBoard', v), setOn(v));
+  const [on, putOn] = useBoard('heardBoard');
   const placed = useMemo<Placed[]>(
     () =>
       heard.map((h) => {
@@ -34,12 +33,7 @@ export function HeardBoard({ heard, here, placeOf, show }: { heard: Heard[]; her
     [heard, here, placeOf],
   );
   const ranked = useMemo(() => MS.rankCountries(placed, { entity: (p) => p.e, best: (p) => p.h.best, km: (p) => p.km }), [placed]);
-  if (!on)
-    return (
-      <button type="button" className="btn hr-board-show" title="Show the board: the figures, the countries" onClick={() => putOn(true)}>
-        Board
-      </button>
-    );
+  if (!on) return <BoardButton on={on} put={putOn} />;
   const far = placed.reduce<Placed | null>((a, p) => (p.km !== null && (!a || p.km > a.km!) ? p : a), null);
   const best = placed.reduce<Placed | null>((a, p) => (!a || p.h.best > a.h.best ? p : a), null);
   const med = MS.median(placed.map((p) => p.h.best));
@@ -52,14 +46,14 @@ export function HeardBoard({ heard, here, placeOf, show }: { heard: Heard[]; her
     if (b) bands.set(b, (bands.get(b) ?? 0) + 1);
   }
   return (
+    <>
+    <BoardButton on={on} put={putOn} />
     <div className="wk-board hr-board hd-board">
       <div className="wk-head">
         <span className="wk-title hr-title">
           Heard here
           <span className="hr-tools">
-            <button type="button" className="hr-tool" title="Hide the board (the map alone)" onClick={() => putOn(false)}>
-              ✕
-            </button>
+            <BoardClose put={putOn} />
           </span>
         </span>
         <span className="wk-sub">Decoded here, in the time chosen</span>
@@ -116,5 +110,6 @@ export function HeardBoard({ heard, here, placeOf, show }: { heard: Heard[]; her
       )}
       <CountryRanks title="Countries" ranked={ranked} unit="stations" extra={(c) => db(c.best)} extraTip="the best report" onPick={(c) => show(c.pick.h.call)} pickTip={(c) => `Click: ${c.pick.h.call}${c.pick.km !== null ? `, ${c.pick.km.toLocaleString('en-GB')} km` : ''}`} />
     </div>
+    </>
   );
 }

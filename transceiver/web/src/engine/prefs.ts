@@ -5,6 +5,8 @@
 //
 // (Settings that are larger structures keep their own module and tests: see persist.test.ts's list.)
 
+import { FT_LISTS, isMode, type FtList } from './digi';
+import type { AnyMode } from './decoders/spec';
 import { CLOCKS, type ClockShown } from './clock';
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
@@ -121,6 +123,9 @@ export const PREFS = {
   hl2Rxs: p<Hl2Kept[]>('hl2trx.hl2Rxs', [], cleanHl2Kept, [{ beside: '00:1c:c0:a2:3f:15', mac: '00:1c:c0:a2:3f:16', name: 'Garden', params: 'CICAoKcE' }]),
   /** A phone's panel under the spectrum (the pad, or one of the dock's). */
   phonePanel: p('hl2trx.phonePanel', PAD, cleanPanel, 'rxdsp'),
+  /** ...the Digital view: the mode its list of bands is for, and what its FT8 list shows. */
+  digiMode: p<AnyMode>('hl2trx.digiMode', 'ft8', (v) => (isMode(v) ? v : undefined), 'wspr'),
+  digiList: p<FtList>('hl2trx.digiList', 'all', oneOf(...FT_LISTS), 'cq'),
   /** ...the page of the pad's buttons it's swiped to (0 to 2). */
   padPage: p('hl2trx.padPage', 0, (v) => (v === 0 || v === 1 || v === 2 ? v : undefined), 1),
   /** ...and whether a panel there is tall (most of the page, for a long one). */
@@ -195,6 +200,9 @@ export const PREFS = {
   /** The Hearing board's panels shown (HearingMap.tsx PANELS), and the board itself. */
   hearPanels: p('hl2trx.hearPanels', 'summary,continents,countries,directions,distance,signals,bands,list', str, 'summary,list'),
   hearBoard: p('hl2trx.hearBoard', true, bool, false),
+  /** The Worked map's board shown; and on a phone, any map's. */
+  workedBoard: p('hl2trx.workedBoard', true, bool, false),
+  phoneBoard: p('hl2trx.phoneBoard', false, bool, true),
   /** The Heard map's board shown. */
   heardBoard: p('hl2trx.heardBoard', true, bool, false),
   /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */

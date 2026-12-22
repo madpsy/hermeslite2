@@ -41,7 +41,8 @@ export function Monitors({ onRecall }: { onRecall: (m: mon.Monitor) => void }) {
       mode: r.params?.mode ?? 0,
       lowHz: r.params?.lowHz ?? 0,
       highHz: r.params?.highHz ?? 0,
-      strip: mixer.strip(st.mix, r.receiverId),
+      // (muted only by its decoder, which the layout doesn't have: heard)
+      strip: { ...mixer.strip(st.mix, r.receiverId), ...(st.decoders[r.receiverId]?.muted ? { mute: false } : {}) },
     }));
     const m = mon.cleanMonitor({ name: n, layout: st.layout, receivers });
     if (!m) return;

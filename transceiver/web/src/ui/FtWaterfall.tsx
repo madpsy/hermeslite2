@@ -11,6 +11,7 @@ import * as ftfilter from '../engine/ftfilter';
 import { modsOf } from '../engine/ftseq';
 import { useStation } from '../engine/station';
 import * as D from '../engine/decoders/spec';
+import { grabbed } from '../engine/digi';
 import type { FtQso } from '../engine/ftqso';
 import { FtWfLines, TOP_HZ } from '../engine/ftwf';
 import { useLut } from './Colours';
@@ -30,11 +31,11 @@ export function useCallsShown(where: ftcalls.Where): boolean {
   return useSyncExternalStore(ftcalls.onShown, () => ftcalls.shownOn(where));
 }
 
-export function FtWaterfall({ rx, inst, q, mode }: { rx: number; inst: FtInstance | undefined; q: FtQso; mode: D.FtMode }) {
+export function FtWaterfall({ rx, inst, q, mode, tap }: { rx: number; inst: FtInstance | undefined; q: FtQso; mode: D.FtMode; /** For a finger: what a tap sets (a drag from by a marker moves that one), and no calls over it (too small to touch). */ tap?: 'rx' | 'tx' }) {
   const lines = useMemo(() => () => new FtWfLines(D.PERIOD_MS[mode]), [mode]);
   const { wrapRef, cvRef, width } = useWaterfall(inst, lines, HEIGHT, useLut());
   const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noState);
-  const shown = useCallsShown('wf');
+  const shown = useCallsShown('wf') && !tap;
   const flt = useSyncExternalStore(ftfilter.onFilter, () => ftfilter.filterOf(rx));
   const me = useStation().call;
   // (the last cycle's: laid out again only when a cycle is decoded, or the width changes)
@@ -46,6 +47,7 @@ export function FtWaterfall({ rx, inst, q, mode }: { rx: number; inst: FtInstanc
   }, [shown, flt, st?.decodes, st?.last?.periodMs, width, rx, me]);
   const [hover, setHover] = useState<number | null>(null);
   const drag = useRef<{ target: Target; grab: number } | null>(null);
+  const touch = useRef<{ x: number; on: 'rx' | 'tx' | null; moved: boolean } | null>(null);
 
   const s = q.seq;
   const bw = WIDTH_HZ[mode];
@@ -71,6 +73,13 @@ export function FtWaterfall({ rx, inst, q, mode }: { rx: number; inst: FtInstanc
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         const hz = hzAt(e.clientX);
+        if (tap) {
+          const w = wrapRef.current!.getBoundingClientRect();
+          const px = (f: number) => ((f + bw / 2) / TOP_HZ) * w.width;
+          touch.current = { x: e.clientX, on: grabbed(e.clientX - w.left, px(s.rxFreq), px(s.txFreq)), moved: false };
+          e.currentTarget.setPointerCapture(e.pointerId);
+          return;
+        }
         let target: Target;
         let grab = 0;
         if (e.ctrlKey || e.metaKey) target = 'both';
@@ -89,12 +98,22 @@ export function FtWaterfall({ rx, inst, q, mode }: { rx: number; inst: FtInstanc
       }}
       onPointerMove={(e) => {
         const hz = hzAt(e.clientX);
-        setHover(Math.round(hz));
+        const t = touch.current;
+        if (t && !t.moved && Math.abs(e.clientX - t.x) > 6) {
+          t.moved = true;
+          const target = t.on ?? tap!;
+          drag.current = { target, grab: t.on ? hzAt(t.x) - (t.on === 'tx' ? s.txFreq : s.rxFreq) : bw / 2 };
+        }
+        if (!tap || t?.moved) setHover(Math.round(hz));
         const d = drag.current;
         if (d) setTo(d.target, hz - d.grab);
       }}
-      onPointerUp={() => (drag.current = null)}
-      onPointerCancel={() => (drag.current = null)}
+      onPointerUp={(e) => {
+        if (tap && touch.current && !touch.current.moved) setTo(tap, hzAt(e.clientX) - bw / 2);
+        drag.current = touch.current = null;
+        if (tap) setHover(null);
+      }}
+      onPointerCancel={() => (drag.current = touch.current = null)}
       onPointerLeave={() => setHover(null)}
     >
       <div className="ftwf-scale">

@@ -9,6 +9,7 @@
 // signal to noise, the Report template and its mode. The receiver runs in the main window (engine/decoders/sstv.ts), so it goes on
 // with this window closed.
 
+import { entitle } from '../engine/windows';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { notify, useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
@@ -85,7 +86,7 @@ export function SstvWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `SSTV · ${L} ${khz(dial)} kHz · ${radio}`;
+    entitle(doc, `SSTV · ${L} ${khz(dial)} kHz · ${radio}`);
   }, [L, dial, radio]);
   // (a picture starting: back to the one coming in)
   useEffect(() => {

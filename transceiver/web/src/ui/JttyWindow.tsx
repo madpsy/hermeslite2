@@ -8,6 +8,7 @@
 // frames, the QSO fields, the serial, the level. The receiver runs in the main window (engine/decoders/jtty.ts), so
 // it and an over go on with this window closed.
 
+import { entitle } from '../engine/windows';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { create } from '@bufbuild/protobuf';
 import { useRadioName, useStore, notify } from '../store';
@@ -85,7 +86,7 @@ export function JttyWindow({ rx }: { rx: number }) {
   const radio = useRadioName();
   useEffect(() => {
     const doc = rootRef.current?.ownerDocument;
-    if (doc) doc.title = `JTTY · ${L} ${khz(dial)} kHz · ${radio}`;
+    entitle(doc, `JTTY · ${L} ${khz(dial)} kHz · ${radio}`);
   }, [L, dial, radio]);
 
   if (!spec) return <div className="decwin" ref={rootRef} />;
