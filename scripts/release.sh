@@ -50,6 +50,8 @@ TAG=v$VERSION
 [ -z "$NOTES" ] || [ -f "$NOTES" ] || die "no such notes file: $NOTES"
 
 cd "$(git rev-parse --show-toplevel)"
+# (rustup's cargo, when the shell that runs this hasn't it in its PATH)
+if ! command -v cargo >/dev/null && [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; export PATH; fi
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 # ---------------------------------------------------------------------------------------------------- checks
@@ -104,6 +106,11 @@ PY
 [ "$(uname -s)" = Darwin ] || die "the macOS binaries are built natively: run this on a Mac"
 if [ -z "$LINUX_HOST" ]; then command -v docker >/dev/null || die "no local Docker: give --linux-host HOST"; fi
 [ -n "$LINUX_HOST" ] || die "the transceiver's Linux and Windows builds need an x86_64 Linux host: give --linux-host HOST"
+# HOST publishes: its Docker and its gh login are checked now, not once everything is built and the tag pushed
+REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+ssh -o ConnectTimeout=15 "$LINUX_HOST" "docker info >/dev/null 2>&1" || die "no SSH to $LINUX_HOST, or no Docker there"
+[ "$(ssh "$LINUX_HOST" "gh api repos/$REPO -q .permissions.push" 2>/dev/null)" = true ] ||
+    die "gh on $LINUX_HOST can't publish to $REPO (there: gh auth login -h github.com)"
 for c in cargo npm zip; do command -v $c >/dev/null || die "$c not found (the transceiver's build)"; done
 TRX_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' transceiver/server/Cargo.toml | head -1)
 [ "$TRX_VERSION" = "$VERSION" ] || die "the transceiver is $TRX_VERSION (transceiver/server/Cargo.toml): make it $VERSION"
@@ -255,7 +262,6 @@ fi
 # ---------------------------------------------------------------------------------------------------- publish
 git tag -a "$TAG" -m "hermeslite2 $TAG"
 git push -q origin "refs/tags/$TAG"
-REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 scp -q "$WORK/notes.md" "$LINUX_HOST:$RA.notes.md"
 remote "cd $RA && gh release create $TAG * --repo $REPO --verify-tag --latest --title 'hermeslite2 $TAG' --notes-file ../$RA.notes.md" ||
     die "publishing $TAG from $LINUX_HOST failed"
