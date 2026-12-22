@@ -253,6 +253,33 @@ The server keeps them, with the sessions, in one SQLite database, `hl2trx.db` in
 isn't edited by hand. A `config.toml` from before is imported into a new database once, and renamed
 `config.toml.imported`.
 
+### A Xiegu XPA125B with xpa125b-lite
+
+[xpa125b-lite](https://github.com/madpsy/xpa125b-lite) keys a Xiegu XPA125B and sets its band from the radio: PTT from
+the HL2's TX line (EXTTR), the band from the HL2's UART or, in its rigctl and hybrid modes, from this server's CAT port
+(4532; a page must have **CAT** on in the status bar). There's no link to the amplifier here, so it's set up as a gain,
+and its tuner as a generic one that tunes through it. These settings work with it:
+
+| Where | Setting | Value |
+|---|---|---|
+| Radios → Linear amplifier | Gain only | 13 dB |
+| Radios → Antenna tuner | Type | Generic |
+| | Maximum SWR | 1.6:1 |
+| | Longest | 6 s |
+| | On a band change | Instant |
+| | While the tuner tunes | Through it, at the tune level |
+| Radios → Transmit limits | Power | 5 W |
+| | Reflected | 1 W |
+| | SWR back-off, trip, grace | 2:1, 3:1, 2 s |
+| | Time-outs: transmit, tune | 180 s, 60 s |
+| Drive panel | Drive | 13 |
+| | Tune level | −12 dB |
+
+With these, a tune (the ATU button, a band change, or Tune) is about 0.2 W from the radio and about 4 W from the
+amplifier, the amplifier keyed as for any transmission. The tuner's SWR is the radio's own reading, since nothing reads
+the amplifier's. Drive and the tune level are kept per radio in the session; the rest is the radio's, in the Radios
+window.
+
 ## UberSDR receivers
 
 A receiver can be an UberSDR instance instead of the radio: no radio is needed to listen, and with one you transmit on
