@@ -50,10 +50,8 @@ pub fn discover_many(targets: &[Ipv4Addr], wait: Duration) -> io::Result<Vec<Fou
         s.set_read_timeout(Some(left))?;
         match s.recv_from(&mut buf) {
             Ok((n, SocketAddr::V4(a))) => {
-                if let Some(reply) = Reply::parse(&buf[..n])
-                    && !found.iter().any(|f| f.reply.mac == reply.mac)
-                {
-                    found.push(Found { ip: *a.ip(), reply });
+                if let Some(reply) = Reply::parse(&buf[..n]) {
+                    merge(&mut found, *a.ip(), reply);
                 }
             }
             Ok(_) => {}
@@ -62,6 +60,19 @@ pub fn discover_many(targets: &[Ipv4Addr], wait: Duration) -> io::Result<Vec<Fou
         }
     }
     Ok(found)
+}
+
+/// A discovery reply into the radios found: one entry a MAC (the first to answer), noting another radio that
+/// answers with the same.
+fn merge(found: &mut Vec<Found>, ip: Ipv4Addr, reply: Reply) {
+    match found.iter_mut().find(|f| f.reply.mac == reply.mac) {
+        Some(f) => {
+            if f.is_twin(ip, &reply) {
+                f.twin = Some(ip);
+            }
+        }
+        None => found.push(Found { ip, reply, twin: None }),
+    }
 }
 
 /// The command channel. Replies carry no command identity, so exactly one command is in flight.

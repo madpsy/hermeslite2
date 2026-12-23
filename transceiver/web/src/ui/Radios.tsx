@@ -3,6 +3,8 @@ import { TopClock } from './Clock';
 import { QrzAccount } from './Qrz';
 import { BackupRestore } from './Backup';
 import { Gateware, STANDING } from './Gateware';
+import { MacAddress } from './MacAddress';
+import { isShipped } from '../engine/radiomac';
 import * as FW from '../engine/firmware';
 import { StationChip } from './Station';
 import { notify, useStore } from '../store';
@@ -1305,6 +1307,30 @@ function GatewareSection({ r }: { r: RadioInfo }) {
   );
 }
 
+function MacSection({ r }: { r: RadioInfo }) {
+  const changing = /MAC address is being changed/.test(r.engineReason);
+  const [open, setOpen] = useState(changing || !!r.macTwin);
+  useEffect(() => {
+    if (changing || r.macTwin) setOpen(true);
+  }, [changing, r.macTwin]);
+  return (
+    <details className="radio-cal" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>
+        MAC address{' '}
+        {r.macTwin ? (
+          <span className="fw-need">· another radio has the same one: change it here</span>
+        ) : (
+          <span className="dim">
+            · {mac(r.mac)}
+            {changing ? ' · being changed' : isShipped(mac(r.mac)) ? ' · as shipped' : ''}
+          </span>
+        )}
+      </summary>
+      <MacAddress r={r} open={open} />
+    </details>
+  );
+}
+
 /** Another of the station's radios: a receiver on it beside the one held (held receive only, never transmitting). */
 function ReceiveHere({ r, bound }: { r: RadioInfo; bound: number }) {
   const s = H.stateOf(r, bound);
@@ -1388,6 +1414,7 @@ function RadioRow({ r }: { r: RadioInfo }) {
           </details>
         )}
         {access === 'full' && !!r.gateware && <GatewareSection r={r} />}
+        {access === 'full' && !!r.gateware && <MacSection r={r} />}
       </div>
       <span className={`radio-state ${a.tone}`}>{a.text}</span>
       {bound !== null && !mine && <ReceiveHere r={r} bound={bound} />}

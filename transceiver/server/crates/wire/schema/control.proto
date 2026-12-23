@@ -780,6 +780,10 @@ message RadioInfo {
   // Its antenna as described (free text, "" none): PSK Reporter shows it with the spots heard on it.
   string antenna = 36;
   uint32 diversity_with = 44;   // held as the diversity partner of this radio (0: not)
+  // Another radio answers with the same MAC address, from this address ("" none): as shipped, they often share one,
+  // and neither can be used safely until one is changed.
+  string mac_twin = 45;
+  bool has_settings = 46;       // something is kept for it (a name, a marking, ...), used yet or not
 }
 
 // A radio's antenna, as RadioInfo gives it (kept; "" clears it). Up to 100 characters.

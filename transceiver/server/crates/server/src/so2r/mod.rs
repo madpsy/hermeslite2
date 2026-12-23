@@ -227,6 +227,21 @@ impl So2r {
         self.publish();
     }
 
+    /// A radio's MAC address changed: its place in the pair kept.
+    pub fn mac_moved(&self, from: &str, to: &str) {
+        let mut c = self.config();
+        let mut any = false;
+        for r in [&mut c.radio1, &mut c.radio2] {
+            if r == from {
+                *r = to.to_string();
+                any = true;
+            }
+        }
+        if any {
+            self.set_config(c);
+        }
+    }
+
     /// The radios taken now: each engine told which of the pair it is (or none), the names and the transmitter
     /// read; the pages told of any change.
     pub fn look(&self, station: &station::Station) {

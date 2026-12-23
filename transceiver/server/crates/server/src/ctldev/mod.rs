@@ -729,6 +729,17 @@ impl CtlDevs {
         }
     }
 
+    /// A radio's MAC address changed: its devices stay its own.
+    pub fn mac_moved(&self, from: &str, to: &str) {
+        let mut i = self.inner.lock();
+        for m in i.assign.values_mut().filter(|m| *m == from) {
+            *m = to.to_string();
+        }
+        self.keep(&i);
+        drop(i);
+        self.bump();
+    }
+
     /// Take a device for the page's radio (on) or let it go. Signed-in pages only.
     pub fn assign(&self, client: u64, id: &str, on: bool) -> Result<(), String> {
         let now = self.now_ms();

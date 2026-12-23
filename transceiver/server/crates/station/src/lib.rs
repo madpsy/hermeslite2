@@ -133,6 +133,10 @@ pub struct RadioEntry {
     pub power_cal: std::collections::BTreeMap<String, engine::tx::BandCal>,
     /// The whole TX config (its limits: power, SWR, time-outs, temperatures).
     pub tx: engine::TxConfig,
+    /// Another radio answers with the same MAC address, from here.
+    pub twin: Option<Ipv4Addr>,
+    /// Something is kept for it (a name, a marking, ...), used yet or not (`saved`: used).
+    pub has_settings: bool,
     /// Removed: listed while it answers, to add back.
     pub removed: bool,
 }
@@ -336,8 +340,11 @@ struct Record<E = Engine> {
     removed: bool,
     lease: Option<Lease<E>>,
     starting: bool,
-    /// Its gateware is being updated: not taken, not scanned.
+    /// Its gateware is being updated, or its MAC address changed (`readdressing`): not taken, not scanned.
     flashing: bool,
+    readdressing: bool,
+    /// Another radio answered the last scan with the same MAC address, from here.
+    twin: Option<Ipv4Addr>,
 }
 
 impl<E> Record<E> {
@@ -375,7 +382,9 @@ impl<E> Record<E> {
     }
 
     fn availability(&self) -> Availability {
-        if self.flashing {
+        if self.readdressing {
+            Availability::Unsuitable("its MAC address is being changed".into())
+        } else if self.flashing {
             Availability::Unsuitable("its gateware is being updated".into())
         } else if self.starting {
             Availability::Starting
@@ -434,6 +443,8 @@ impl<E> Record<E> {
             power_cal: Default::default(),
             tx: Default::default(),
             removed: self.removed,
+            twin: self.twin,
+            has_settings: self.saved,
         }
     }
 }
@@ -529,7 +540,11 @@ pub struct Station {
     /// Addresses given on the command line: probed by unicast at every scan.
     configured: Vec<Ipv4Addr>,
     db: Arc<Db>,
+    /// Told of a radio's new MAC address (from, to): what else holds it in memory.
+    on_move: Mutex<Option<MacMoved>>,
 }
+
+type MacMoved = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 impl Station {
     /// `db`: where the station's settings are kept (`legacy`: an old config file, imported into a new one).
@@ -562,10 +577,12 @@ impl Station {
                 lease: None,
                 starting: false,
                 flashing: false,
+                readdressing: false,
+                twin: None,
             });
         }
         let (events, _) = broadcast::channel(64);
-        Arc::new(Station { state: Mutex::new(st), events, engine_opts, configured, db })
+        Arc::new(Station { state: Mutex::new(st), events, engine_opts, configured, db, on_move: Mutex::new(None) })
     }
 
     /// The server's database (the saved sessions are kept there too).
@@ -593,6 +610,7 @@ impl Station {
             .iter()
             .map(|r| {
                 let mut e = r.entry();
+                e.has_settings |= st.config.knows(&r.mac);
                 (e.clock_in, e.clock_out) = st.config.clock(&r.mac);
                 (e.freq_ppb, e.level_trim_db) = st.config.calibration(&r.mac);
                 (e.amp_on, e.amp_gain_db, e.amp_rated_w) = st.config.amp(&r.mac);
@@ -645,10 +663,12 @@ impl Station {
             tracing::warn!("discovery: {e}");
             Vec::new()
         });
+        self.settle_moves(&found);
         let mut st = self.state.lock();
         st.scanning = false;
         let now = SystemTime::now();
         for r in st.records.iter_mut() {
+            r.twin = None;
             // A radio of ours that is streaming may not answer discovery: it is answering for our purposes.
             if r.lease.is_none() {
                 r.answering = false;
@@ -677,6 +697,8 @@ impl Station {
                         lease: None,
                         starting: false,
                         flashing: false,
+                        readdressing: false,
+                        twin: None,
                     });
                     tracing::info!("found radio {} at {}", mac_string(&f.reply.mac), f.ip);
                     st.records.len() - 1
@@ -692,6 +714,10 @@ impl Station {
             }
             r.answering = true;
             r.last_seen = Some(now);
+            r.twin = f.twin;
+            if let Some(t) = f.twin {
+                tracing::warn!("two radios answer as {}: at {} and {t}", mac_string(&r.mac), f.ip);
+            }
         }
         // A removed radio is listed only while it answers.
         st.records.retain(|r| !(r.removed && !r.answering));
@@ -978,6 +1004,7 @@ impl Station {
             return Err(format!("{addr}: not a radio's address"));
         }
         let found = hl2::io::discover_many(&[addr], SCAN_WAIT).map_err(|e| format!("asking {addr}: {e}"))?;
+        self.settle_moves(&found);
         let f = found.into_iter().find(|f| f.ip == addr).ok_or_else(|| format!("no Hermes-Lite answered at {addr}"))?;
         if f.reply.is_server() {
             return Err(format!("{addr} is an HPSDR server (a program answering for a radio), not a radio"));
@@ -1003,6 +1030,8 @@ impl Station {
                         lease: None,
                         starting: false,
                         flashing: false,
+                        readdressing: false,
+                        twin: None,
                     });
                     st.records.len() - 1
                 }
@@ -1040,7 +1069,7 @@ impl Station {
                 return Err("the radio is starting or stopping".into());
             }
             if r.flashing {
-                return Err("its gateware is being updated".into());
+                return Err("its gateware is being updated, or its MAC address changed".into());
             }
             let mac = r.mac;
             st.config.remove(&mac);
@@ -1669,12 +1698,17 @@ impl Station {
     /// address, MAC, the board its last reply gave, and the radios whose clock comes from its CL2 (they lose it while
     /// it restarts).
     pub fn begin_flash(&self, id: u32) -> Result<FlashTarget, String> {
+        self.hold(id, false)
+    }
+
+    /// `begin_flash`'s work, and `begin_mac`'s (`readdressing`).
+    fn hold(&self, id: u32, readdressing: bool) -> Result<FlashTarget, String> {
         use hl2::clock::{RefIn, RefOut};
         let (target, release) = {
             let mut st = self.state.lock();
             if let Some(r) = st.records.iter().find(|r| r.flashing) {
                 return Err(format!(
-                    "{} is being flashed: one radio at a time",
+                    "{} is being updated: one radio at a time",
                     r.name.clone().unwrap_or_else(|| format!("radio {}", r.id))
                 ));
             }
@@ -1708,13 +1742,13 @@ impl Station {
                 Vec::new()
             };
             let board = r.reply.as_ref().map(|p| p.board_id);
-            st.records[i].flashing = true;
+            (st.records[i].flashing, st.records[i].readdressing) = (true, readdressing);
             (FlashTarget { ip, mac, board, clock_dependents: dependents }, release)
         };
         if release {
             self.release_inner(id, UnbindReason::Released);
         }
-        tracing::info!("radio {id} ({}): gateware update starting", mac_string(&target.mac));
+        tracing::info!("radio {id} ({}): update starting", mac_string(&target.mac));
         let _ = self.events.send(StationEvent::Changed);
         Ok(target)
     }
@@ -1743,6 +1777,97 @@ impl Station {
         }
         tracing::info!("radio {id}: gateware update over");
         let _ = self.events.send(StationEvent::Changed);
+    }
+
+    /// Start changing a radio's MAC address to `to`: held as for a gateware update (`begin_flash`), until `end_mac`.
+    /// `move_settings`: what's kept for the radio goes with it, once it's seen with the new address; otherwise it
+    /// stays for another radio with the old one. Refused for an address another radio has, and while two radios
+    /// answer with this one's (which would be changed can't be told).
+    pub fn begin_mac(&self, id: u32, to: &Mac, move_settings: bool) -> Result<FlashTarget, String> {
+        {
+            let st = self.state.lock();
+            let r = st.records.iter().find(|r| r.id == id).ok_or("no such radio")?;
+            if r.removed {
+                return Err("it was removed: add it back first".into());
+            }
+            if r.mac == *to {
+                return Err(format!("its address is {} already", mac_string(to)));
+            }
+            if let Some(o) = st.records.iter().find(|o| o.mac == *to) {
+                return Err(format!("{} is {}'s address: choose another", mac_string(to), o.entry().name));
+            }
+            if r.twin.is_some() {
+                return Err(format!(
+                    "two radios are answering as {}: switch off the one you aren't changing, then scan",
+                    mac_string(&r.mac)
+                ));
+            }
+        }
+        let target = self.hold(id, true)?;
+        // (kept before anything is written: a radio marked receive only mustn't come back as one never seen)
+        self.state.lock().config.set_mac_move(&target.mac, to, move_settings);
+        Ok(target)
+    }
+
+    /// A MAC address change over: `back`, the radio as it came back with its new address; None: it hasn't been seen
+    /// with it (`stored`: it may yet come back with it, and its settings wait for that). The caller then scans.
+    pub fn end_mac(&self, id: u32, from: &Mac, to: &Mac, stored: bool, back: Option<(Ipv4Addr, Reply)>) {
+        {
+            let mut st = self.state.lock();
+            if !stored && back.is_none() {
+                st.config.set_mac_move(from, to, false);
+            }
+            if let Some(r) = st.records.iter_mut().find(|r| r.id == id) {
+                (r.flashing, r.readdressing, r.answering) = (false, false, false);
+            }
+        }
+        if let Some((ip, reply)) = back {
+            self.settle_moves(&[hl2::proto::Found { ip, reply: reply.clone(), twin: None }]);
+            let mut st = self.state.lock();
+            if let Some(i) = st.records.iter().position(|r| r.mac == *to) {
+                let r = &mut st.records[i];
+                (r.address, r.reply, r.answering, r.last_seen) = (Some(ip), Some(reply), true, Some(SystemTime::now()));
+                if r.saved {
+                    let name = r.name.clone();
+                    st.config.remember(to, name, Some(ip));
+                }
+            }
+        }
+        tracing::info!("radio {id}: MAC address change over");
+        let _ = self.events.send(StationEvent::Changed);
+    }
+
+    /// What else to tell of a radio's new MAC address (from, to), before the radio can be taken with it.
+    pub fn on_mac_moved(&self, f: impl Fn(&str, &str) + Send + Sync + 'static) {
+        *self.on_move.lock() = Some(Box::new(f));
+    }
+
+    /// Radios answering with an address one of ours was changed to: that radio, with all that's kept for it.
+    fn settle_moves(&self, found: &[hl2::proto::Found]) {
+        let moves = self.state.lock().config.mac_moves();
+        for (f, t) in moves {
+            let (Some(from), Some(to)) = (parse_mac(&f), parse_mac(&t)) else { continue };
+            if !found.iter().any(|x| x.reply.mac == to) {
+                continue;
+            }
+            let mut st = self.state.lock();
+            // (in use: another radio with the old address; the next scan looks again)
+            if st.records.iter().any(|r| (r.mac == from || r.mac == to) && (r.lease.is_some() || r.starting)) {
+                continue;
+            }
+            st.config.move_mac(&from, &to);
+            st.config.set_mac_move(&from, &to, false);
+            if st.records.iter().any(|r| r.mac == from) {
+                st.records.retain(|r| r.mac != to);
+            }
+            for r in st.records.iter_mut().filter(|r| r.mac == from) {
+                (r.mac, r.twin) = (to, None);
+            }
+            if let Some(f2) = self.on_move.lock().as_ref() {
+                f2(&f, &t);
+            }
+            tracing::info!("radio {f} is now {t}: its settings are kept under its new address");
+        }
     }
 
     /// Stop every radio (server shutdown).
@@ -1845,6 +1970,127 @@ mod tests {
         let r = st.radios().into_iter().find(|r| r.id == id).unwrap();
         assert_eq!((r.address, r.gateware), (Some(Ipv4Addr::new(192, 168, 9, 80)), Some((74, 201))));
         assert!(matches!(r.availability, Availability::Available));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn found(mac: Mac, ip: [u8; 4]) -> hl2::proto::Found {
+        let mut b = [0u8; 60];
+        b[..3].copy_from_slice(&[0xef, 0xfe, 2]);
+        b[3..9].copy_from_slice(&mac);
+        (b[0x09], b[0x0a], b[0x13], b[0x14], b[0x15], b[0x16]) = (74, 6, 10, 5, 204, 1);
+        hl2::proto::Found { ip: ip.into(), reply: Reply::parse(&b).unwrap(), twin: None }
+    }
+
+    const SHIPPED: Mac = [0, 0x1c, 0xc0, 0xa2, 0x13, 0xdd];
+    const OWN: Mac = [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x16];
+
+    /// A station with a saved radio, "Bench" (receive only, as shipped, answering), and one with an address of its own.
+    fn mac_station(what: &str) -> (Arc<Station>, PathBuf, u32) {
+        let dir = std::env::temp_dir().join(format!("hl2trx-station-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Config::open(Arc::new(Db::open(Some(dir.join("hl2trx.db")))), None);
+        c.remember(&SHIPPED, Some("Bench".into()), Some(Ipv4Addr::new(192, 0, 2, 67)));
+        c.set_receive_only(&SHIPPED, true);
+        c.set_name(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14], Some("Other".into()));
+        let st = mac_reopen(&dir);
+        let id = st.radios().iter().find(|r| r.mac == SHIPPED).unwrap().id;
+        st.state.lock().records.iter_mut().find(|r| r.id == id).unwrap().answering = true;
+        (st, dir, id)
+    }
+
+    fn mac_reopen(dir: &std::path::Path) -> Arc<Station> {
+        let db = Arc::new(Db::open(Some(dir.join("hl2trx.db"))));
+        Station::new(db, None, vec![], engine::Options::default())
+    }
+
+    /// A radio given its own MAC address keeps its place in the list, its name and its marking, and what holds its
+    /// address in memory is told; the old address is nobody's.
+    #[test]
+    fn a_changed_mac_keeps_its_radio() {
+        let (st, dir, id) = mac_station("mac");
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        st.on_mac_moved(move |a, b| t.lock().push((a.to_string(), b.to_string())));
+        let target = st.begin_mac(id, &OWN, true).unwrap();
+        assert_eq!(target.mac, SHIPPED);
+        let r = st.radios().into_iter().find(|r| r.id == id).unwrap();
+        assert!(matches!(r.availability, Availability::Unsuitable(w) if w.contains("MAC address is being changed")));
+        assert!(st.take("u", 1, id).is_err() && st.remove(id).is_err());
+        let f = found(OWN, [192, 0, 2, 80]);
+        st.end_mac(id, &SHIPPED, &OWN, true, Some((f.ip, f.reply)));
+        let r = st.radios().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!((r.mac, r.name.as_str(), r.address), (OWN, "Bench", Some(Ipv4Addr::new(192, 0, 2, 80))));
+        assert!(r.marked_receive_only && !r.can_transmit && matches!(r.availability, Availability::Available));
+        assert!(!st.radios().iter().any(|r| r.mac == SHIPPED));
+        assert_eq!(*told.lock(), [(mac_string(&SHIPPED), mac_string(&OWN))]);
+        drop(st);
+        let r = mac_reopen(&dir).radios().into_iter().find(|r| r.mac == OWN).unwrap();
+        assert!(r.name == "Bench" && r.marked_receive_only && r.address == Some(Ipv4Addr::new(192, 0, 2, 80)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stored, but it only restarts later, after the server has too: found then with the new address, it's still
+    /// the same radio, receive only (never one unknown, free to transmit).
+    #[test]
+    fn a_radio_restarted_later_is_still_itself() {
+        let (st, dir, id) = mac_station("maclater");
+        st.begin_mac(id, &OWN, true).unwrap();
+        st.end_mac(id, &SHIPPED, &OWN, true, None);
+        assert_eq!(st.radios().iter().find(|r| r.id == id).unwrap().mac, SHIPPED, "not seen with it yet");
+        drop(st);
+        let st = mac_reopen(&dir);
+        st.settle_moves(&[found(SHIPPED, [192, 0, 2, 67])]);
+        assert!(st.radios().iter().any(|r| r.mac == SHIPPED), "still on its old address: nothing moves");
+        st.settle_moves(&[found(OWN, [192, 0, 2, 80])]);
+        let r = st.radios().into_iter().find(|r| r.mac == OWN).unwrap();
+        assert!(r.name == "Bench" && r.marked_receive_only);
+        assert!(st.state.lock().config.mac_moves().is_empty(), "once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second radio as shipped, changed: the first one's settings stay with the address it still has.
+    #[test]
+    fn another_radio_with_the_same_mac_leaves_the_settings() {
+        let (st, dir, id) = mac_station("macother");
+        st.begin_mac(id, &OWN, false).unwrap();
+        let f = found(OWN, [192, 0, 2, 80]);
+        st.end_mac(id, &SHIPPED, &OWN, true, Some((f.ip, f.reply)));
+        let r = st.radios().into_iter().find(|r| r.id == id).unwrap();
+        assert!(r.mac == SHIPPED && r.name == "Bench" && r.marked_receive_only);
+        assert!(matches!(r.availability, Availability::Offline));
+        assert!(st.state.lock().config.mac_moves().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Named or marked but never used is known all the same: which radio it is must be asked.
+    #[test]
+    fn a_radio_marked_and_never_used_has_settings() {
+        let (st, dir, id) = mac_station("macknown");
+        st.state.lock().records.iter_mut().for_each(|r| r.saved = false);
+        let e = || st.radios().into_iter().find(|r| r.id == id).unwrap();
+        assert!(e().has_settings && !e().saved);
+        st.state.lock().config.radios.clear();
+        assert!(!e().has_settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mac_change_is_refused_or_undone() {
+        let (st, dir, id) = mac_station("macno");
+        let why = |to: &Mac| st.begin_mac(id, to, true).unwrap_err();
+        assert!(why(&SHIPPED).contains("already"));
+        assert!(why(&[0, 0x1c, 0xc0, 0xa2, 0x3f, 0x14]).contains("Other's address"));
+        st.state.lock().records.iter_mut().find(|r| r.id == id).unwrap().twin = Some(Ipv4Addr::new(192, 0, 2, 68));
+        assert!(why(&OWN).contains("two radios are answering"));
+        st.state.lock().records.iter_mut().for_each(|r| r.twin = None);
+        assert!(st.state.lock().config.mac_moves().is_empty(), "refused: nothing expected");
+        // Refused by the radio itself, nothing written: as it was.
+        st.begin_mac(id, &OWN, true).unwrap();
+        assert!(st.begin_mac(id, &OWN, true).unwrap_err().contains("one radio at a time"));
+        st.end_mac(id, &SHIPPED, &OWN, false, None);
+        assert!(st.state.lock().config.mac_moves().is_empty());
+        assert_eq!(st.radios().iter().find(|r| r.id == id).unwrap().mac, SHIPPED);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2099,6 +2345,8 @@ mod tests {
             lease,
             starting: false,
             flashing: false,
+            readdressing: false,
+            twin: None,
         }
     }
 

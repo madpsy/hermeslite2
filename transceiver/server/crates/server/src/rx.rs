@@ -1166,6 +1166,8 @@ fn radio_list(app: &App, user: &str) -> S {
                 amp_guard: r.amp_link.as_ref().is_none_or(|c| c.guard),
                 antenna: r.antenna.clone(),
                 diversity_with: r.partner_of.unwrap_or(0),
+                has_settings: r.has_settings,
+                mac_twin: r.twin.map(|a| a.to_string()).unwrap_or_default(),
                 filter_board: board_key(r.filter_board).into(),
                 oc_rx_filter: rx_filter_key(r.oc.rx_filter).into(),
                 oc_rx_hpf: r.oc.rx_hpf,

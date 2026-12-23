@@ -1439,6 +1439,10 @@ span.txst-name { line-height: 20px; }
 .fw-done { color: var(--ok, var(--accent)); font-weight: 500; }
 .fw-error { color: var(--tx); }
 .fw-warn { color: var(--warn); }
+.mac-new { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mac-new label { display: inline-flex; align-items: center; gap: 6px; }
+.mac-new input { width: 9ch; height: 26px; padding: 0 6px; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; }
+.mac-fixed { font: 500 12px/16px var(--mono); color: var(--text-2); margin-right: -4px; }
 .radio-cal summary { cursor: pointer; font: 500 12px/18px var(--sans); color: var(--text-2); }
 .calib { display: grid; gap: 6px; padding: 6px 0 2px; }
 .calib-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font: 400 12px/18px var(--sans); color: var(--text-1); }

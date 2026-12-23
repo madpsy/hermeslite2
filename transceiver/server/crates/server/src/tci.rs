@@ -575,7 +575,7 @@ pub struct Tci {
     status: watch::Sender<pb::TciStatus>,
     db: Arc<station::Db>,
     /// Where its on/off is kept (each radio's own).
-    setting: String,
+    setting: parking_lot::Mutex<String>,
 }
 
 /// Before TCI was each radio's: one switch for all, the default for a radio's own.
@@ -598,7 +598,13 @@ impl Tci {
             address: addr.map(|a| format!("ws://{a}")).unwrap_or_default(),
             ..Default::default()
         };
-        let t = Arc::new(Tci { addr, on: watch::channel(on).0, status: watch::channel(status).0, db, setting });
+        let t = Arc::new(Tci {
+            addr,
+            on: watch::channel(on).0,
+            status: watch::channel(status).0,
+            db,
+            setting: setting.into(),
+        });
         if let Some(a) = addr {
             tokio::spawn(supervise(t.clone(), a, hub, stopping));
         }
@@ -617,8 +623,13 @@ impl Tci {
             on: watch::channel(false).0,
             status: watch::channel(status).0,
             db,
-            setting: String::new(),
+            setting: Default::default(),
         })
+    }
+
+    /// Its radio's MAC address changed: its on/off is kept there from now on.
+    pub fn kept_as(&self, setting: String) {
+        *self.setting.lock() = setting;
     }
 
     /// Switch it on or off (and keep that).
@@ -626,7 +637,7 @@ impl Tci {
         if self.addr.is_none() {
             return Err("the server was started without TCI (--tci off)");
         }
-        self.db.set_setting(&self.setting, Some(if on { "1" } else { "0" }));
+        self.db.set_setting(&self.setting.lock().clone(), Some(if on { "1" } else { "0" }));
         if *self.on.borrow() != on {
             tracing::info!(
                 "TCI on {} switched {} from a page",

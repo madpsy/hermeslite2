@@ -29,6 +29,7 @@ mod kiwis;
 mod links;
 mod logbook;
 mod lotwusers;
+mod macs;
 mod mdns;
 mod mqtt;
 mod notify;
@@ -219,6 +220,7 @@ pub struct App {
     pub uploads: Arc<upload::Uploads>,
     /// Gateware updates (one at a time).
     pub firmware: firmware::Firmware,
+    pub macs: macs::Macs,
     /// The server computer's own audio devices in use (receivers played on them, a microphone taken from one).
     pub host_audio: Arc<hostaudio::HostAudio>,
     /// Spots to PSK Reporter and WSPRnet, from the pages' decoders.
@@ -446,6 +448,7 @@ async fn main() -> anyhow_free::Result {
         log,
         uploads: Arc::default(),
         firmware: Default::default(),
+        macs: Default::default(),
         host_audio: Arc::default(),
         reporting,
         whisper,
@@ -455,6 +458,7 @@ async fn main() -> anyhow_free::Result {
         trying: Default::default(),
         freedv: Arc::default(),
     });
+    macs::follow(&app);
     scp::start(app.clone());
     lotwusers::start(app.clone());
     refs::start(app.clone());
@@ -496,6 +500,7 @@ async fn main() -> anyhow_free::Result {
         .route("/api/firmware", get(firmware::api::get))
         .route("/api/firmware/job", get(firmware::api::job))
         .route("/api/firmware/flash", post(firmware::api::flash))
+        .route("/api/radio-mac", get(macs::api::job).post(macs::api::change))
         .route(
             "/api/firmware/flash-file",
             post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)),

@@ -144,6 +144,22 @@ impl Links {
         l
     }
 
+    /// A radio's MAC address changed (no browser holds it): its ports, open already, are its own still.
+    pub fn mac_moved(&self, from: &str, to: &str) {
+        let mut m = self.links.lock();
+        let Some(l) = m.remove(from) else { return };
+        l.tci.kept_as(format!("tci.on:{to}"));
+        let l = Link {
+            mac: to.to_string(),
+            slot: l.slot,
+            hub: l.hub.clone(),
+            tci: l.tci.clone(),
+            rigctld: l.rigctld,
+            kenwood: l.kenwood,
+        };
+        m.insert(to.to_string(), Arc::new(l));
+    }
+
     /// `mac`'s link if it has one (never made here).
     pub fn existing(&self, mac: &str) -> Option<Arc<Link>> {
         self.links.lock().get(mac).cloned()
@@ -265,6 +281,22 @@ mod tests {
         assert!(b.hub.info().borrow().serving.is_none());
         let st = Links::status(&a, *a.hub.info().borrow(), 1);
         assert_eq!((st.rigctld.as_str(), st.serving, st.served), ("127.0.0.1:4532", false, false));
+    }
+
+    /// A radio's MAC address changed: the same ports and the same hub, under the new address.
+    #[test]
+    fn a_changed_mac_keeps_its_ports() {
+        let db = Arc::new(station::Db::memory());
+        let links = Links::quiet(db.clone());
+        links.radio("00:1c:c0:a2:3f:15");
+        let a = links.radio("00:1c:c0:a2:13:dd");
+        db.move_mac("00:1c:c0:a2:13:dd", "00:1c:c0:a2:3f:16", &[]);
+        links.mac_moved("00:1c:c0:a2:13:dd", "00:1c:c0:a2:3f:16");
+        let b = links.radio("00:1c:c0:a2:3f:16");
+        assert!(Arc::ptr_eq(&a.hub, &b.hub) && a.slot == 1 && b.slot == 1 && b.mac == "00:1c:c0:a2:3f:16");
+        assert!(links.existing("00:1c:c0:a2:13:dd").is_none());
+        assert_eq!(Links::quiet(db.clone()).radio("00:1c:c0:a2:3f:16").slot, 1, "kept");
+        assert_eq!(links.radio("00:1c:c0:a2:13:dd").slot, 2, "another radio as shipped is a new one");
     }
 
     #[test]

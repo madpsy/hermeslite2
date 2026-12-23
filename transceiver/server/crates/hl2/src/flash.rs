@@ -57,6 +57,8 @@ pub struct Heard {
     pub board_id: u8,
     pub receivers: u8,
     pub caps: u8,
+    /// A command reply's data word (what an I2C read gave).
+    pub response: u32,
 }
 
 /// hl2tool's `parse_reply`: types 2, 3 and 4 only.
@@ -81,6 +83,7 @@ pub fn parse(b: &[u8], from: SocketAddrV4) -> Option<Heard> {
         board_id: b[0x14] & 0x3f,
         gateware_minor: b[0x15],
         caps: b[0x16],
+        response: u32::from_be_bytes([b[0x17], b[0x18], b[0x19], b[0x1a]]),
     })
 }
 

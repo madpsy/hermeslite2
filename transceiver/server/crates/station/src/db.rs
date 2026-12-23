@@ -325,6 +325,38 @@ impl Db {
         Self::report("saving a PureSignal correction", r);
     }
 
+    /// A radio's MAC address changed: everything kept under the old one goes under the new (its corrections, its
+    /// overs in the TX log and its sweeps, the server's settings that name it, and what each session keeps for it).
+    /// The radios' own settings are `Config`'s to move. `not`: settings left alone.
+    pub fn move_mac(&self, from: &str, to: &str, not: &[&str]) {
+        let mut c = self.c.lock();
+        let r = (|| {
+            let t = c.transaction()?;
+            let p = params![from, to];
+            t.execute("DELETE FROM ps_corrections WHERE mac = ?2 AND ?1 <> ?2", p)?;
+            t.execute("UPDATE ps_corrections SET mac = ?2 WHERE mac = ?1", p)?;
+            t.execute("UPDATE OR IGNORE tx_log SET mac = ?2 WHERE mac = ?1", p)?;
+            t.execute("UPDATE swr_sweeps SET mac = ?2 WHERE mac = ?1", p)?;
+            let keys: Vec<String> = t
+                .prepare("SELECT key FROM settings WHERE instr(key, ?1) OR instr(value, ?1)")?
+                .query_map([from], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for k in keys.iter().filter(|k| !not.contains(&k.as_str())) {
+                t.execute(
+                    "UPDATE OR REPLACE settings SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2) WHERE key = ?3",
+                    params![from, to, k],
+                )?;
+            }
+            t.execute(
+                "UPDATE OR REPLACE session_kv SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2)
+                 WHERE instr(key, ?1) OR instr(value, ?1)",
+                p,
+            )?;
+            t.commit()
+        })();
+        Self::report("moving a radio's settings to its new MAC address", r);
+    }
+
     // Saved sessions.
 
     pub fn sessions(&self) -> Vec<SessionInfo> {

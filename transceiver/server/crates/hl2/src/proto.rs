@@ -107,6 +107,24 @@ impl Reply {
 pub struct Found {
     pub ip: Ipv4Addr,
     pub reply: Reply,
+    /// Another radio answered with the same MAC address, from here (as shipped, Hermes-Lites often share one).
+    pub twin: Option<Ipv4Addr>,
+}
+
+impl Found {
+    /// Another reply with this one's MAC: whether it's another radio's. The same radio answers several times (once
+    /// for each way it was asked), always from one address with one gateware; one still waiting for its address
+    /// answers from 0.0.0.0.
+    pub fn is_twin(&self, ip: Ipv4Addr, r: &Reply) -> bool {
+        let same = |a: &Reply, b: &Reply| {
+            (a.gateware_major, a.gateware_minor, a.board_id, a.receivers)
+                == (b.gateware_major, b.gateware_minor, b.board_id, b.receivers)
+        };
+        r.mac == self.reply.mac
+            && !ip.is_unspecified()
+            && !self.ip.is_unspecified()
+            && (ip != self.ip || !same(r, &self.reply))
+    }
 }
 
 /// NCO phase increment for a frequency, relative to the ADC clock (with a ppm correction of that clock).
@@ -212,6 +230,25 @@ mod tests {
     }
 
     use super::*;
+
+    /// The same radio answering twice isn't two; another with its MAC address is, wherever it answers from.
+    #[test]
+    fn two_radios_with_one_mac_are_told_apart() {
+        let reply = |minor: u8, last: u8| {
+            let mut b = [0u8; PACKET_LEN];
+            b[..9].copy_from_slice(&[0xef, 0xfe, 2, 0, 0x1c, 0xc0, 0xa2, 0x13, last]);
+            (b[0x09], b[0x15]) = (74, minor);
+            Reply::parse(&b).unwrap()
+        };
+        let ip = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let f = Found { ip: ip(67), reply: reply(204, 0xdd), twin: None };
+        assert!(!f.is_twin(ip(67), &reply(204, 0xdd)));
+        assert!(!f.is_twin(ip(67), &Reply { running: true, response: 7, ..reply(204, 0xdd) }));
+        assert!(!f.is_twin(ip(68), &reply(204, 0x16)), "another address altogether");
+        assert!(!f.is_twin(Ipv4Addr::UNSPECIFIED, &reply(204, 0xdd)), "waiting for its address");
+        assert!(f.is_twin(ip(68), &reply(204, 0xdd)));
+        assert!(f.is_twin(ip(67), &reply(2, 0xdd)), "given one IP address by the router, but other gateware");
+    }
 
     #[test]
     fn command_layout() {

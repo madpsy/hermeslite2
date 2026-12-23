@@ -130,6 +130,8 @@ pub fn legacy_path() -> Option<PathBuf> {
 
 pub(crate) const TOKEN: &str = "access.token";
 const REMOVED: &str = "radios.removed";
+/// MAC address changes stored in a radio and not yet seen in use ([[from, to], ...]).
+const MOVES: &str = "radios.mac_moves";
 
 impl Config {
     /// The settings kept in `db`; a new database first takes in the old config file at `legacy` (if there is one).
@@ -200,6 +202,11 @@ impl Config {
 
     fn find(&self, mac: &[u8; 6]) -> Option<usize> {
         self.radios.iter().position(|r| crate::parse_mac(&r.mac).as_ref() == Some(mac))
+    }
+
+    /// Whether anything is kept for this radio (a name, a marking, a calibration, ...), used yet or not.
+    pub fn knows(&self, mac: &[u8; 6]) -> bool {
+        self.find(mac).is_some()
     }
 
     pub fn tx_config(&self, mac: &[u8; 6]) -> engine::TxConfig {
@@ -442,6 +449,61 @@ impl Config {
         self.save();
     }
 
+    /// The MAC address changes a radio has been told of and hasn't been seen with yet: (from, to). Kept, so a radio
+    /// that only restarts later (or while the server is down) still finds its settings.
+    pub fn mac_moves(&self) -> Vec<(String, String)> {
+        let kept = self.db.as_ref().and_then(|d| d.setting(MOVES));
+        kept.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+    }
+
+    /// Forget the changes that name either address; then, if `keep`, expect this one.
+    pub fn set_mac_move(&self, from: &[u8; 6], to: &[u8; 6], keep: bool) {
+        let Some(db) = &self.db else { return };
+        let (f, t) = (crate::mac_string(from), crate::mac_string(to));
+        let mut v = self.mac_moves();
+        v.retain(|(a, b)| ![a, b].iter().any(|m| **m == f || **m == t));
+        if keep {
+            v.push((f, t));
+        }
+        let j = (!v.is_empty()).then(|| serde_json::to_string(&v).unwrap_or_default());
+        db.set_setting(MOVES, j.as_deref());
+    }
+
+    /// A radio's MAC address is now `to`: its settings with it, its diversity pairing (its partner's and the
+    /// wiring), all else the database keeps for it, and its files beside it.
+    pub fn move_mac(&mut self, from: &[u8; 6], to: &[u8; 6]) {
+        let (f, t) = (crate::mac_string(from), crate::mac_string(to));
+        let is = |m: &str, mac: &[u8; 6]| crate::parse_mac(m).as_ref() == Some(mac);
+        self.radios.retain(|r| !is(&r.mac, to));
+        self.removed.retain(|m| !is(m, to));
+        for r in &mut self.radios {
+            if is(&r.mac, from) {
+                r.mac = t.clone();
+            }
+            let Some(d) = &mut r.diversity else { continue };
+            if is(&d.partner, from) {
+                d.partner = t.clone();
+            }
+            if let Some((how, m)) = d.wiring.split_once(':')
+                && is(m, from)
+            {
+                d.wiring = format!("{how}:{t}");
+            }
+        }
+        self.save();
+        if let Some(db) = &self.db {
+            db.move_mac(&f, &t, &[MOVES, REMOVED, TOKEN]);
+        }
+        if let Some(dir) = self.dir() {
+            for (what, ext) in [("clock", "txt"), ("ps", "json")] {
+                let at = |m: &str| dir.join(format!("{what}-{}.{ext}", m.replace(':', "")));
+                if at(&f).exists() {
+                    let _ = std::fs::rename(at(&f), at(&t));
+                }
+            }
+        }
+    }
+
     pub fn is_removed(&self, mac: &[u8; 6]) -> bool {
         self.removed.iter().any(|m| crate::parse_mac(m).as_ref() == Some(mac))
     }
@@ -672,6 +734,69 @@ mod tests {
         assert!(!c.receive_only(&other));
         c.set_receive_only(&mac, false);
         assert!(!open(&path).receive_only(&mac));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A radio's MAC address changed: all that was kept under the old one is under the new, on disk too, and nothing
+    /// of another radio's moves.
+    #[test]
+    fn everything_follows_a_changed_mac() {
+        let dir = std::env::temp_dir().join(format!("hl2trx-movemac-{}", std::process::id()));
+        let path = dir.join("hl2trx.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, new) =
+            ([0, 0x1c, 0xc0, 0xa2, 0x13, 0xdd], [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x15], [0, 0x1c, 0xc0, 0xa2, 0x3f, 0x16]);
+        let (sa, sb, sn) = (crate::mac_string(&a), crate::mac_string(&b), crate::mac_string(&new));
+        let sess;
+        {
+            let db = Arc::new(Db::open(Some(path.clone())));
+            let mut c = Config::open(db.clone(), None);
+            c.set_name(&a, Some("Bench".into()));
+            c.set_receive_only(&a, true);
+            c.set_calibration(&a, 120.0, 1.5);
+            c.set_name(&b, Some("Other".into()));
+            c.set_div_pair(&a, &b, Some(&format!("gpsdo:{sa}"))).unwrap();
+            c.remove(&new);
+            c.set_token(Some(format!("a password with {sa} in it")));
+            db.put_ps_correction(&sn, "stale", Some("0"));
+            db.put_ps_correction(&sa, "20m", Some("1"));
+            db.put_ps_correction(&sb, "20m", Some("2"));
+            db.set_setting("cat.slots", Some(&format!("{{\"{sa}\":0,\"{sb}\":1}}")));
+            db.set_setting(&format!("tci.on:{sa}"), Some("0"));
+            let kv = [
+                (format!("hl2trx.rxs.{sa}"), "mine".to_string()),
+                (format!("hl2trx.rxs.{sb}"), "theirs".to_string()),
+                ("hl2trx.lastRadio".to_string(), sa.clone()),
+                ("hl2trx.x".to_string(), "left".to_string()),
+            ];
+            sess = db.create_session("Anna", &kv.into_iter().collect()).unwrap().id;
+            std::fs::write(dir.join("clock-001cc0a213dd.txt"), "x").unwrap();
+            c.set_mac_move(&a, &new, true);
+            assert_eq!(c.mac_moves(), [(sa.clone(), sn.clone())]);
+            c.move_mac(&a, &new);
+            assert_eq!(c.mac_moves(), [(sa.clone(), sn.clone())], "left for the station to forget");
+            c.set_mac_move(&a, &new, false);
+            assert!(c.mac_moves().is_empty());
+        }
+        let db = Arc::new(Db::open(Some(path)));
+        let c = Config::open(db.clone(), None);
+        assert_eq!(c.radios.len(), 2);
+        assert!(c.receive_only(&new) && !c.receive_only(&a) && !c.is_removed(&new));
+        assert_eq!((c.calibration(&new), c.calibration(&a)), ((120.0, 1.5), (0.0, 0.0)));
+        assert_eq!(c.div_pairs(), [(sb.clone(), sn.clone(), format!("gpsdo:{sn}"))]);
+        assert_eq!(c.access.token, Some(format!("a password with {sa} in it")), "the password isn't touched");
+        assert_eq!(db.ps_corrections(&sn), [("20m".to_string(), "1".to_string())]);
+        assert_eq!(db.ps_corrections(&sb), [("20m".to_string(), "2".to_string())]);
+        assert!(db.ps_corrections(&sa).is_empty());
+        assert_eq!(db.setting("cat.slots"), Some(format!("{{\"{sn}\":0,\"{sb}\":1}}")));
+        assert_eq!(db.setting(&format!("tci.on:{sn}")).as_deref(), Some("0"));
+        assert_eq!(db.setting(&format!("tci.on:{sa}")), None);
+        let kv = db.session_data(&sess).unwrap();
+        assert_eq!(kv.get(&format!("hl2trx.rxs.{sn}")).map(String::as_str), Some("mine"));
+        assert_eq!(kv.get(&format!("hl2trx.rxs.{sb}")).map(String::as_str), Some("theirs"));
+        assert_eq!((kv.get("hl2trx.lastRadio"), kv.len()), (Some(&sn), 4));
+        assert!(dir.join("clock-001cc0a23f16.txt").exists() && !dir.join("clock-001cc0a213dd.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

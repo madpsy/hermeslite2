@@ -94,6 +94,17 @@ impl Hpsdr {
         Ok(())
     }
 
+    /// A radio's MAC address changed: served still, if it was.
+    pub fn mac_moved(&self, from: &str, to: &str) {
+        self.radio.send_if_modified(|s| match s {
+            Some(s) if s.mac == from => {
+                s.mac = to.to_string();
+                true
+            }
+            _ => false,
+        });
+    }
+
     /// The status as it concerns a session's radio (its MAC; None: it holds none).
     pub fn status(&self, mac: Option<&str>) -> pb::HpsdrStatus {
         let Some(addr) = self.addr else { return pb::HpsdrStatus::default() };

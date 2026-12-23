@@ -129,6 +129,8 @@ import { AudioStart } from './AudioStart';
 import { DecoderWindow } from './DecoderWindow';
 import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
+import * as radiomac from '../engine/radiomac';
+import { kv } from '../engine/kv';
 import * as steal from '../engine/steal';
 import * as hostaudio from '../engine/hostaudio';
 import * as rxheard from '../engine/rxheard';
@@ -804,6 +806,8 @@ export function App() {
     const set = useStore.getState().set;
     let db = new Float32Array(0);
     let autoTake = false;
+    /** Each radio's MAC address as last listed on this connection: one changed takes what's kept for it along. */
+    const macs = new Map<number, string>();
     /** A receiver this client asked for: select it when it arrives. */
     let selectNew = false;
     const paneRts = new Map<number, PaneRt>();
@@ -1234,6 +1238,7 @@ export function App() {
             // (decoded cycles the server hasn't taken: again)
             reporting.connected();
             autoTake = true;
+            macs.clear();
             // (the receivers on UberSDR instances, KiwiSDR (Offload) boxes and USB SDRs there were, back)
             uberctl.restore();
             kiwictl.restore();
@@ -1435,6 +1440,7 @@ export function App() {
           }
           case 'radioList': {
             const radios = msg.value.radios;
+            for (const [from, to] of radiomac.changed(macs, radios)) radiomac.follow(kv, kv.all(), from, to);
             set({ radios, scanning: msg.value.scanning, divPairs: msg.value.divPairs });
             // Once per connection: take back the radio this browser used last, if it is free.
             if (autoTake && useStore.getState().bound === null) {

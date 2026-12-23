@@ -42,6 +42,14 @@ in.
   what's heard and what's sent are side by side.
 - **Quiet digital modes:** a receiver is muted while it decodes (but not CW), and its sound comes back when the decoder
   is stopped, unless it was muted before. Its Mute button brings it back sooner; the decoder hears it all the same.
+- **A radio's MAC address** (Radios window, MAC address): Hermes-Lite 2s often ship from the factory with the same one,
+  00:1c:c0:a2:13:dd. One radio on its own is fine; two on one network clash (the router gives both the same IP
+  address, and nothing can tell them apart), so give one its own before using both. Have only that radio switched on,
+  type the last two bytes (the first four never change) or take the one suggested, and hl2trx stores them in the
+  radio, reads them back, restarts it and finds it again, on every system hl2trx runs on. Its settings go with it, or
+  stay with the first radio when this is another with the same address. Two radios answering with one address are
+  pointed out, and neither is changed until the other is off. Its IP address may change: if the router reserves one,
+  enter the new MAC address there. (`hl2tool mac set XX:YY --reboot` does the same from a command line.)
 - **Hardware controllers** (Controllers… in the top bar): MIDI controllers (knobs, faders, buttons, a DJ controller's
   jog wheel), a ShuttleXpress, ShuttlePRO or PowerMate, and the Expert Electronics E-Coder panel, bound to what they do
   from one searchable list. Plug them into the computer with the browser (Web MIDI; WebHID for the knobs and the
@@ -263,7 +271,7 @@ to the server).
 ## Settings
 
 Every setting is made in the page. The station's own are in the Radios window: each radio's name, receive only,
-clock reference, calibration, OC pins and filter board, power calibration, transverters and transmit limits (region,
+clock reference, MAC address, calibration, OC pins and filter board, power calibration, transverters and transmit limits (region,
 power, SWR, time-outs, temperatures, the antenna tuner); adding a radio by address (one discovery doesn't reach) and removing one; and
 the remote-access password.
 
