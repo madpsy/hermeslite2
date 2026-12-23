@@ -165,13 +165,11 @@ const W = (k: 'ctlOpen' | 'spotsOpen' | 'propOpen' | 'recOpen' | 'stationOpen' |
   setOn: (on) => st().set({ [k]: on } as never),
 });
 
-/** A side panel folded to its rail (on), or expanded (off: opened too, if the Panels menu had closed it). */
+/** A side panel folded to its rail (on), or expanded (off: opened too, if the Panels menu had closed it); widgets: none
+ * of them open, or those that were. */
 const Side = (side: 'left' | 'right'): H => ({
-  on: () => {
-    const s = useDock.getState().layout.sides[side];
-    return s.open && s.folded;
-  },
-  setOn: (on) => edit((l) => D.sideFolded(l, side, on)),
+  on: () => D.sideAway(useDock.getState().layout, side),
+  setOn: (on) => edit((l) => D.putAway(l, side, on)),
 });
 
 export const HANDLERS: Record<string, H> = {

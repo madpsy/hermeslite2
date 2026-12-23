@@ -14,6 +14,7 @@ import { DeviceSelect } from './Devices';
 import * as P from '../engine/prefs';
 import { PAD } from '../engine/phone';
 import { InPanel, useDock, usePanel, useSlot } from './Dock';
+import { useOnScreen } from './Widgets';
 import * as txctl from './txctl';
 import * as fnreg from './fnreg';
 import * as windows from '../engine/windows';
@@ -273,11 +274,12 @@ function TransmitPanelInner() {
   const [latchUntil, setLatchUntil] = useState(0);
   const [nowMs, setNowMs] = useState(0);
   const [vox, setVoxS] = useState<VoxSettings>(() => ({ ...P.get('vox'), on: false }));
-  const [voxOpen, setVoxOpen] = usePanel('vox');
+  const [voxOpen, setVoxOpen, voxUp] = usePanel('vox');
+  const voxSeen = useOnScreen('vox');
   // The noise gate as the page's detector sees the mic (for the meter while the chain isn't running): level, open.
   const [gateLocal, setGateLocal] = useState<{ level: number; open: boolean } | null>(null);
   // The voice keyer: its panel, whether it wants the transmitter on, and its stop.
-  const [vkOpen, setVkOpen] = usePanel('vk');
+  const [vkOpen, setVkOpen, vkUp] = usePanel('vk');
   const [vkKeyed, setVkKeyed] = useState(false);
   // A recording on the air (the recordings window's player, through engine/airplay).
   const [airKeyed, setAirKeyed] = useState(false);
@@ -291,7 +293,9 @@ function TransmitPanelInner() {
   const [hold, setHold] = useState(false);
   const [tune, setTune] = useState(false);
   const [tones, setTones] = useState(false);
-  const [open, setOpen] = usePanel('txaudio');
+  const [open, setOpen, up] = usePanel('txaudio');
+  // (its audio and its meters asked for only while it's on the screen: a closed widget isn't)
+  const seen = useOnScreen('txaudio') && open;
   const [cwDown, setCwDown] = useState(false);
   const cwDownRef = useRef(false);
   cwDownRef.current = cwDown;
@@ -323,7 +327,7 @@ function TransmitPanelInner() {
     setShiftState(s);
     R.save(s);
   };
-  const [psOpen, setPsOpen] = usePanel('ps');
+  const [psOpen, setPsOpen, psUp] = usePanel('ps');
   const docked = useDock((s) => s.docked);
   const phonePanel = useDock((s) => s.phone);
   const vkPanel = useSlot('vk');
@@ -877,9 +881,9 @@ function TransmitPanelInner() {
     // window's waterfall shows its own transmissions: heard only with Monitor.)
     t.mon.playing = monOn;
     // (with the I/Q as sent beside the chain's output, for the monitor and the graphs: on the air, it's what's heard)
-    const audio = monOn || open || tapWanted || heardWanted;
-    t.sock.send({ case: 'txMonitor', value: { audio, rehearse, asSent: monOn || open || heardWanted } } as never);
-  }, [monOn, rehearse, connected, open, tapWanted, heardWanted]);
+    const audio = monOn || seen || tapWanted || heardWanted;
+    t.sock.send({ case: 'txMonitor', value: { audio, rehearse, asSent: monOn || seen || heardWanted } } as never);
+  }, [monOn, rehearse, connected, seen, tapWanted, heardWanted]);
   useEffect(() => {
     if (tx.current) tx.current.mon.volume = monDb <= -60 ? 0 : 10 ** (monDb / 20);
   }, [monDb]);
@@ -1027,9 +1031,9 @@ function TransmitPanelInner() {
   const gateOn = !!ga?.gateOn && !flat(fam) && fam !== 'cw';
   const nrOn = (ga?.inputNrOn ?? true) && fam !== 'data' && fam !== 'cw';
   const gateThr = ga?.gateThresholdDbfs ?? GATE_DEFAULTS.thresholdDb;
-  const serverVox = voxThroughServer({ micOn, cw, gateOn, nrOn, armed: voxOk, panel: voxOpen });
+  const serverVox = voxThroughServer({ micOn, cw, gateOn, nrOn, armed: voxOk, panel: voxOpen && voxSeen });
   // (and for the gate's meter, read by the server too, while the Transmit audio window shows it)
-  const serverGate = gateThroughServer({ micOn, voice: !flat(fam) && fam !== 'cw', window: open });
+  const serverGate = gateThroughServer({ micOn, voice: !flat(fam) && fam !== 'cw', window: seen });
   useEffect(() => {
     if (!tx.current) return;
     tx.current.mic.serverVox = serverVox;
@@ -1540,10 +1544,10 @@ function TransmitPanelInner() {
             </button>
             {docked && (
               <>
-                <button className={`btn voxset ${voxOpen ? 'on' : ''}`} aria-pressed={voxOpen} title="VOX settings: threshold, hang, lead, anti-VOX" onClick={() => setVoxOpen(!voxOpen)}>
+                <button className={`btn voxset ${voxUp ? 'on' : ''}`} aria-pressed={voxUp} title="VOX settings: threshold, hang, lead, anti-VOX" onClick={() => setVoxOpen(!voxUp)}>
                   VOX…
                 </button>
-                <button className={`btn ${vkOpen ? 'on' : ''}`} aria-pressed={vkOpen} title="Voice keyer: record or import messages, send them (once or repeating)" onClick={() => setVkOpen(!vkOpen)}>
+                <button className={`btn ${vkUp ? 'on' : ''}`} aria-pressed={vkUp} title="Voice keyer: record or import messages, send them (once or repeating)" onClick={() => setVkOpen(!vkUp)}>
                   Voice…
                 </button>
               </>
@@ -1898,10 +1902,10 @@ function TransmitPanelInner() {
         title="The radio's PTT output (an external amplifier's key) follows transmit. Off: held off, for running barefoot with an amplifier connected"
         onChange={(v) => send({ pttOut: v })}
       />
-      <button className={`btn ${open ? 'on' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className={`btn ${up ? 'on' : ''}`} aria-expanded={up} onClick={() => setOpen(!up)}>
         Audio…
       </button>
-      <Toggle on={psOpen} label="PureSignal…" title="What leaves the radio: its spectrum and two-tone IMD, measured during transmit" onChange={setPsOpen} />
+      <Toggle on={psUp} label="PureSignal…" title="What leaves the radio: its spectrum and two-tone IMD, measured during transmit" onChange={setPsOpen} />
       <button className={`btn ${sweeping ? 'on' : ''}`} onClick={() => swr.useSwr.setState({ open: true })} title="Measure the antenna's SWR across whole bands, at about 50 mW, and chart it">
         VSWR sweep…
       </button>

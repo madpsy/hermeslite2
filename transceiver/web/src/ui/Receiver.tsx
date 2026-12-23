@@ -1124,9 +1124,9 @@ export function ReceiverStrip() {
   const audioOn = useStore((s) => s.audioOn);
   const bound = useStore((s) => s.bound);
   const buffered = useStore((s) => s.buffered);
-  const [audioPanel, setAudioPanel] = usePanel('rxtone');
+  const [audioPanel, setAudioPanel, audioUp] = usePanel('rxtone');
   const docked = useDock((s) => s.docked);
-  const [meterOn] = usePanel('meter');
+  const [, , meterOn] = usePanel('meter');
   const vfoBar = useStore((s) => s.smeter.vfoBar);
   const nrLoads = useStore((s) => s.nrLoad);
   const nrLoad = sel !== null ? nrLoads[sel] : undefined;
@@ -1312,7 +1312,7 @@ export function ReceiverStrip() {
   );
   const audioPart = r ? (
     <>
-      <button className={`btn ${audioPanel ? 'on' : ''}`} aria-expanded={audioPanel} title="EQ, AGC settings, manual gain" onClick={() => setAudioPanel(!audioPanel)}>
+      <button className={`btn ${audioUp ? 'on' : ''}`} aria-expanded={audioUp} title="EQ, AGC settings, manual gain" onClick={() => setAudioPanel(!audioUp)}>
         Tone…
       </button>
       <DeviceSelect kind="output" label="Out" rx={r.receiverId} />

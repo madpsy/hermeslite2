@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   bottomShown,
+  openWidget,
   overviewSet,
+  putAway,
+  railOf,
+  sideAway,
+  sideStyle,
+  sizeWidget,
+  up,
+  widgetHover,
+  widgetOpen,
   OVERVIEW_H,
   clampRect,
   collapse,
@@ -432,5 +441,84 @@ describe('dragLanding', () => {
     expect(r).toEqual({ to: 'float', dwell: null });
     r = dragLanding(top, true, r.dwell, 100, 50, DOCK_DWELL_MS * 3 + 10);
     expect(r.to).toBe('float');
+  });
+});
+
+describe('a side as widgets', () => {
+  const w = () => sideStyle(defaults(), 'left', 'widgets');
+
+  it('is chosen side by side, kept, and changes nothing else', () => {
+    expect(defaults().sides.left.style).toBe('panels');
+    const l = w();
+    expect(l.sides.left.style).toBe('widgets');
+    expect(l.sides.right.style).toBe('panels');
+    expect(sideStyle(l, 'left', 'panels')).toEqual(defaults());
+    // (the top strip has none; a folded or closed side comes out open)
+    expect(sideStyle(l, 'top', 'widgets')).toBe(l);
+    expect(sideStyle(sideFolded(sideOpen(defaults(), 'left', false), 'left', true), 'left', 'widgets').sides.left).toMatchObject({ open: true, folded: false });
+    const s = new Mem();
+    const kept = widgetHover(sizeWidget(openWidget(l, 'meter', true), 'meter', { w: 400 }), false);
+    save(s, kept);
+    expect(load(s)).toEqual(kept);
+  });
+
+  it('a layout from before there were any, or a damaged one, reads as panels', () => {
+    const old = JSON.parse(JSON.stringify(defaults()));
+    delete old.widgets;
+    for (const x of ['top', 'left', 'right']) delete old.sides[x].style;
+    expect(normalize(old)).toEqual(defaults());
+    const l = normalize({ ...w(), sides: { ...w().sides, top: { ...w().sides.top, style: 'widgets' }, right: { ...w().sides.right, style: 7 } }, widgets: { open: ['meter', 'nope', 'meter', 3], sizes: { meter: { w: 10, h: 'x' }, nope: { w: 300 }, drive: null }, away: 'x', hover: 'x' } });
+    expect([l.sides.top.style, l.sides.left.style, l.sides.right.style]).toEqual(['panels', 'widgets', 'panels']);
+    expect(l.widgets).toEqual({ open: ['meter'], sizes: { meter: { w: 240 } }, away: [], hover: true });
+  });
+
+  it('shown means its icon; open means its panel: a button asking for it opens it, closing leaves the icon', () => {
+    let l = w();
+    expect(railOf(l, 'meter')).toBe('left');
+    expect(up(l, 'meter')).toBe(false);
+    expect(up(l, 'drive')).toBe(true); // (the right is panels)
+    l = show(l, 'meter', true);
+    expect(widgetOpen(l, 'meter') && up(l, 'meter')).toBe(true);
+    l = openWidget(l, 'meter', false);
+    expect([visible(l, 'meter'), up(l, 'meter')]).toEqual([true, false]);
+    // hidden: no icon, and shut; asked for: both
+    l = show(openWidget(l, 'meter', true), 'meter', false);
+    expect([railOf(l, 'meter'), l.widgets.open]).toEqual([null, []]);
+    expect(up(show(l, 'rxtone', true), 'rxtone')).toBe(true);
+    // (in a window of its own: not on the rail, and up)
+    const out = setWindow(w(), 'meter', true);
+    expect([railOf(out, 'meter'), up(out, 'meter')]).toEqual([null, true]);
+  });
+
+  it('dragged: from a rail to panels an open one is open there; floated it leaves the rail; dropped on a rail it’s an icon', () => {
+    const l = collapse(openWidget(w(), 'meter', true), 'meter', true);
+    const r = dock(l, 'meter', 'right', 0);
+    expect(r.sides.right.panels[0]).toBe('meter');
+    expect([r.widgets.open, r.collapsed]).toEqual([[], []]);
+    const f = float(l, 'meter', { x: 10, y: 10, w: 300, h: 200 }, 1600, 1000);
+    expect([railOf(f, 'meter'), f.widgets.open, up(f, 'meter')]).toEqual([null, [], true]);
+    expect(widgetOpen(dock(l, 'drive', 'left', 2), 'drive')).toBe(false);
+    expect(railOf(dock(l, 'drive', 'left', 2), 'drive')).toBe('left');
+    // moved along its rail: open still
+    expect(widgetOpen(dock(l, 'meter', 'left', 4), 'meter')).toBe(true);
+    expect(places(dock(l, 'meter', 'left', 4))).toEqual(ALL);
+  });
+
+  it('put away and back: the open ones closed, then those opened again; with panels, folded', () => {
+    const l = openWidget(openWidget(w(), 'meter', true), 'tuning', true);
+    expect(sideAway(l, 'left')).toBe(false);
+    const a = putAway(l, 'left', true);
+    expect([sideAway(a, 'left'), a.widgets.open]).toEqual([true, []]);
+    expect(putAway(a, 'left', true)).toBe(a); // (nothing open: what was is still remembered)
+    expect(putAway(a, 'left', false).widgets).toMatchObject({ open: ['meter', 'tuning'], away: [] });
+    expect(putAway(l, 'right', true).sides.right.folded).toBe(true);
+    expect(sideAway(putAway(l, 'right', true), 'right')).toBe(true);
+  });
+
+  it('a panel new in this version comes as an icon, not open', () => {
+    const old = JSON.parse(JSON.stringify(w()));
+    old.sides.left.panels = old.sides.left.panels.filter((x: string) => x !== 'voicescan');
+    const l = normalize(old);
+    expect([railOf(l, 'voicescan'), l.widgets.open]).toEqual(['left', []]);
   });
 });

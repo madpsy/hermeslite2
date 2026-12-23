@@ -190,7 +190,7 @@ export function RadeReadout({ rx }: { rx: number }) {
   const pool = R.useRade((x) => x.pool);
   const version = R.useRade((x) => x.version);
   const both = R.useRade((x) => x.both);
-  const [open, setOpen] = usePanel('rade');
+  const [, setOpen, open] = usePanel('rade');
   const sync = !!s?.sync;
   return (
     <span className={`rade-x mode-x ${sync ? 'sync' : ''}`}>

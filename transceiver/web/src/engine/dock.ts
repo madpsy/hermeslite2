@@ -2,12 +2,15 @@
 // side), a side panel either side (stacks of panels), and panels floated over the spectrum. Each panel is docked in
 // one of the three (in an order) or floats (at a rectangle); any may be hidden, and a docked one collapsed to its
 // title. A panel may also be in a window of its own (engine/windows.ts): its place here is kept as it was, and it
-// comes back to it when the window closes. Kept with the session.
+// comes back to it when the window closes. The left and right sides may each be widgets instead: a rail of its panels'
+// icons, each opening its panel over the spectrum (engine/widgets.ts). Kept with the session.
 
+import { cleanSize, type WidgetSize } from './widgets';
 import { cleanWin, type WinGeom } from './panes';
 
 export type Side = 'top' | 'left' | 'right';
 export const SIDES: Side[] = ['top', 'left', 'right'];
+export type SideStyle = 'panels' | 'widgets';
 
 export interface Rect {
   x: number;
@@ -18,8 +21,9 @@ export interface Rect {
 
 export interface DockLayout {
   /** pinned: the side's first panel stays at its top as the rest scrolls (the default). folded: a side panel (left,
-   *  right) down to a rail at the edge, its panels shown over the view while the pointer is on it. */
-  sides: Record<Side, { w: number; open: boolean; panels: string[]; pinned: boolean; folded: boolean }>;
+   *  right) down to a rail at the edge, its panels shown over the view while the pointer is on it. style: a side
+   *  panel (left, right) as panels, or as widgets (then folded says nothing). */
+  sides: Record<Side, { w: number; open: boolean; panels: string[]; pinned: boolean; folded: boolean; style: SideStyle }>;
   /** Floating panels, front last. */
   floats: { id: string; r: Rect }[];
   hidden: string[];
@@ -27,6 +31,9 @@ export interface DockLayout {
   /** The panels that are, or have been, in windows of their own: in one now, where it is or was, and whether the panel
    * was hidden when it went (it's hidden again when the window closes). */
   windows: Record<string, { out: boolean; at?: WinGeom; hid?: true }>;
+  /** The widgets open (in the order they were opened; a side's kept while it's panels), the sizes they were dragged to,
+   * those last put away a side at a time, and whether the pointer resting on an icon opens its panel. */
+  widgets: { open: string[]; sizes: Record<string, WidgetSize>; away: string[]; hover: boolean };
   /** The overview over the panes: shown, its height (px), its view, and its display (a pane's, kept as given). */
   overview: Overview;
   /** The bottom strip (the status bar) shown. */
@@ -138,14 +145,15 @@ export function title(id: string): string {
 export function defaults(vw = 1600, vh = 1000): DockLayout {
   const l: DockLayout = {
     sides: {
-      top: { w: SIDE_MIN, open: true, panels: [], pinned: true, folded: false },
-      left: { w: 340, open: true, panels: [], pinned: true, folded: false },
-      right: { w: 360, open: true, panels: [], pinned: true, folded: false },
+      top: { w: SIDE_MIN, open: true, panels: [], pinned: true, folded: false, style: 'panels' },
+      left: { w: 340, open: true, panels: [], pinned: true, folded: false, style: 'panels' },
+      right: { w: 360, open: true, panels: [], pinned: true, folded: false, style: 'panels' },
     },
     floats: [],
     hidden: [],
     collapsed: [],
     windows: {},
+    widgets: { open: [], sizes: {}, away: [], hover: true },
     overview: cleanOverview(undefined),
     bottom: true,
   };
@@ -176,6 +184,7 @@ function without(l: DockLayout, id: string): DockLayout {
       right: { ...l.sides.right, panels: l.sides.right.panels.filter((x) => x !== id) },
     },
     floats: l.floats.filter((x) => x.id !== id),
+    widgets: { ...l.widgets, open: l.widgets.open.filter((x) => x !== id) },
   };
 }
 
@@ -187,7 +196,11 @@ export function dock(l: DockLayout, id: string, side: Side, index: number): Dock
   const m = without(l, id);
   const panels = [...m.sides[side].panels];
   panels.splice(Math.max(0, Math.min(panels.length, at)), 0, id);
-  return { ...show(m, id, true), sides: { ...m.sides, [side]: { ...m.sides[side], panels, open: true, folded: false } } };
+  // (an open widget is open where it goes: on another rail, or as a panel)
+  const up = widgetOpen(l, id);
+  const widgets = up && m.sides[side].style === 'widgets' ? { ...l.widgets } : m.widgets;
+  const collapsed = up ? m.collapsed.filter((x) => x !== id) : m.collapsed;
+  return { ...show(m, id, true), widgets, collapsed, sides: { ...m.sides, [side]: { ...m.sides[side], panels, open: true, folded: false } } };
 }
 
 /** Floated at `r` (in front), shown. */
@@ -216,6 +229,7 @@ export function raise(l: DockLayout, id: string): DockLayout {
   return { ...l, floats: [...l.floats.filter((x) => x.id !== id), f] };
 }
 
+/** Shown (on a side that's widgets: opened too, from its icon), or hidden (its icon too). */
 export function show(l: DockLayout, id: string, on: boolean): DockLayout {
   const hidden = l.hidden.filter((x) => x !== id);
   if (!on) hidden.push(id);
@@ -231,9 +245,76 @@ export function show(l: DockLayout, id: string, on: boolean): DockLayout {
   }
   // (shown in a closed or folded side panel: the side opens)
   const w = whereIs(out, id);
+  if (!on || (w && 'side' in w && out.sides[w.side].style === 'widgets' && !inWindow(out, id))) out = openWidget(out, id, on);
   if (on && w && 'side' in w && !inWindow(out, id) && (!out.sides[w.side].open || out.sides[w.side].folded))
     out = { ...out, sides: { ...out.sides, [w.side]: { ...out.sides[w.side], open: true, folded: false } } };
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Widgets
+
+/** The side whose rail has a panel's icon (not while it's in a window of its own, or hidden), or null. */
+export function railOf(l: DockLayout, id: string): 'left' | 'right' | null {
+  if (l.hidden.includes(id) || inWindow(l, id)) return null;
+  for (const s of ['left', 'right'] as const) if (l.sides[s].open && l.sides[s].style === 'widgets' && l.sides[s].panels.includes(id)) return s;
+  return null;
+}
+
+/** An open widget now. */
+export function widgetOpen(l: DockLayout, id: string): boolean {
+  return railOf(l, id) !== null && l.widgets.open.includes(id);
+}
+
+/** On the screen to stay: shown, and if its side is widgets, open. */
+export function up(l: DockLayout, id: string): boolean {
+  return visible(l, id) && (railOf(l, id) === null || l.widgets.open.includes(id));
+}
+
+/** A widget opened (last, so in front) or closed; its icon stays. */
+export function openWidget(l: DockLayout, id: string, on: boolean): DockLayout {
+  if (l.widgets.open.includes(id) === on) return l;
+  const open = l.widgets.open.filter((x) => x !== id);
+  return { ...l, widgets: { ...l.widgets, open: on ? [...open, id] : open } };
+}
+
+/** The size a widget was dragged to (null: automatic again). */
+export function sizeWidget(l: DockLayout, id: string, size: WidgetSize | null): DockLayout {
+  const { [id]: _, ...sizes } = l.widgets.sizes;
+  const s = cleanSize(size);
+  return { ...l, widgets: { ...l.widgets, sizes: s ? { ...sizes, [id]: s } : sizes } };
+}
+
+export function widgetHover(l: DockLayout, hover: boolean): DockLayout {
+  return { ...l, widgets: { ...l.widgets, hover } };
+}
+
+/** A side panel (left, right) as panels or as widgets, open. Its panels, their order and what's collapsed are as they
+ * were on the way back. */
+export function sideStyle(l: DockLayout, side: Side, style: SideStyle): DockLayout {
+  if (side === 'top') return l;
+  return { ...l, sides: { ...l.sides, [side]: { ...l.sides[side], style, open: true, folded: false } } };
+}
+
+/** A side out of the way: folded, or (widgets) none of its panels open. */
+export function sideAway(l: DockLayout, side: 'left' | 'right'): boolean {
+  const s = l.sides[side];
+  if (!s.open) return false;
+  return s.style === 'widgets' ? !s.panels.some((id) => widgetOpen(l, id)) : s.folded;
+}
+
+/** A side put out of the way, or back: folded and expanded; or its open widgets closed, and those opened again. */
+export function putAway(l: DockLayout, side: 'left' | 'right', away: boolean): DockLayout {
+  const s = l.sides[side];
+  if (s.style !== 'widgets') return sideFolded(l, side, away);
+  const mine = (id: string) => s.panels.includes(id);
+  const { open, away: was } = l.widgets;
+  if (away) {
+    if (!open.some(mine)) return l;
+    return { ...l, widgets: { ...l.widgets, open: open.filter((id) => !mine(id)), away: [...was.filter((id) => !mine(id)), ...open.filter(mine)] } };
+  }
+  const back = was.filter((id) => mine(id) && !open.includes(id) && !l.hidden.includes(id));
+  return { ...sideOpen(l, side, true), widgets: { ...l.widgets, open: [...open, ...back], away: was.filter((id) => !mine(id)) } };
 }
 
 /** Into a window of its own, or back as it was (hidden, if it was hidden); where the window is, if that changed. */
@@ -366,6 +447,7 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
       panels: Array.isArray(o?.panels) ? o.panels.filter(take) : [],
       pinned: typeof o?.pinned === 'boolean' ? o.pinned : true,
       folded: s !== 'top' && o?.folded === true,
+      style: s !== 'top' && o?.style === 'widgets' ? ('widgets' as const) : ('panels' as const),
     };
   };
   const sides = { top: side('top'), left: side('left'), right: side('right') };
@@ -384,11 +466,13 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     hidden: (Array.isArray(x.hidden) ? x.hidden : []).filter((id): id is string => typeof id === 'string' && known.has(id)),
     collapsed: (Array.isArray(x.collapsed) ? x.collapsed : []).filter((id): id is string => typeof id === 'string' && known.has(id)),
     windows: cleanWindows(x.windows, known),
+    widgets: cleanWidgets(x.widgets, known),
     overview: cleanOverview(x.overview),
     bottom: typeof x.bottom === 'boolean' ? x.bottom : true,
   };
   // New panels: where the defaults put them (after the panel they follow there, if it is on that side; first if
   // they're first there; else last).
+  const { widgets } = l;
   for (const p of PANELS) {
     if (seen.has(p.id)) continue;
     const w = whereIs(d, p.id)!;
@@ -400,6 +484,7 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     l = show(l, p.id, !p.startHidden);
     l = {
       ...l,
+      widgets, // (its icon only)
       sides: {
         top: { ...l.sides.top, open: sides.top.open, folded: sides.top.folded },
         left: { ...l.sides.left, open: sides.left.open, folded: sides.left.folded },
@@ -408,6 +493,17 @@ export function normalize(v: unknown, vw = 1600, vh = 1000): DockLayout {
     };
   }
   return l;
+}
+
+function cleanWidgets(v: unknown, known: Set<string>): DockLayout['widgets'] {
+  const x = (v && typeof v === 'object' ? v : {}) as Partial<Record<keyof DockLayout['widgets'], unknown>>;
+  const ids = (a: unknown) => [...new Set((Array.isArray(a) ? a : []).filter((id): id is string => typeof id === 'string' && known.has(id)))];
+  const sizes: Record<string, WidgetSize> = {};
+  for (const [id, g] of Object.entries(x.sizes && typeof x.sizes === 'object' ? x.sizes : {})) {
+    const s = known.has(id) ? cleanSize(g) : null;
+    if (s) sizes[id] = s;
+  }
+  return { open: ids(x.open), sizes, away: ids(x.away), hover: x.hover !== false };
 }
 
 function cleanWindows(v: unknown, known: Set<string>): DockLayout['windows'] {

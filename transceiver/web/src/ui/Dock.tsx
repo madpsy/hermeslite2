@@ -1,13 +1,14 @@
 // The desktop layout's frame: the side panels either side of the spectrum, the panels in them and floating over it,
 // dragging (a title bar to another place in a side, to the other side, or over the spectrum to float), resizing,
-// and the Panels menu; and the panels in windows of their own (engine/windows.ts). Components put their controls into a panel with <InPanel id>: on a phone (no dock) into
+// and the Panels menu; a side as widgets, its panels opened from a rail of icons (Widgets.tsx); and the panels in windows of their own (engine/windows.ts). Components put their controls into a panel with <InPanel id>: on a phone (no dock) into
 // the one panel its sheet shows (Phone.tsx).
 
 import { createPortal } from 'react-dom';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { notify } from '../store';
 import * as D from '../engine/dock';
+import { peek } from '../engine/peek';
 import { PAD } from '../engine/phone';
 import * as P from '../engine/prefs';
 import * as windows from '../engine/windows';
@@ -16,6 +17,9 @@ import * as txctl from './txctl';
 import { SkimMark } from './Skimmer';
 import { useTxNow } from '../engine/smeter';
 import { typingIn } from '../engine/keys';
+import { widgetSize } from '../engine/widgets';
+import { PanelIcon } from './panelicons';
+import { closeWidget, pinWidget, SizeGrip, usePeek, useWidgets, WidgetPlaces, WidgetRail } from './Widgets';
 
 interface DockStore {
   /** The dock is in use (a screen wider than a phone's). */
@@ -55,11 +59,18 @@ export function edit(f: (l: D.DockLayout) => D.DockLayout): void {
   D.save(localStorage, l);
 }
 
-/** A panel's visibility, as a [shown, set] pair (for the buttons that open a panel: Audio…, VOX…). In a window of its
- * own, it's brought forward either way: the window may be behind others, and its own close puts it away. */
-export function usePanel(id: string): [boolean, (on: boolean) => void] {
+/** A panel for the buttons that open one (Audio…, VOX…): [there, set, up]. there: shown somewhere, so it has contents;
+ * up: on the screen to stay, which is what a button shows and changes. They differ for a widget: closed, it's there (its
+ * icon), and `set` opens and closes it, leaving the icon. In a window of its own, it's brought forward either way: the
+ * window may be behind others, and its own close puts it away. */
+export function usePanel(id: string): [boolean, (on: boolean) => void, boolean] {
   const on = useDock((s) => (s.docked ? D.visible(s.layout, id) : s.phone === id));
-  return [on, (v: boolean) => (useDock.getState().docked ? void (windows.focus(winId(id)) || edit((l) => D.show(l, id, v))) : setPhonePanel(v ? id : PAD))];
+  const up = useDock((s) => (s.docked ? D.up(s.layout, id) : s.phone === id));
+  const set = (v: boolean) => {
+    if (!useDock.getState().docked) return setPhonePanel(v ? id : PAD);
+    if (!windows.focus(winId(id))) edit((l) => (!v && D.railOf(l, id) ? D.openWidget(l, id, false) : D.show(l, id, v)));
+  };
+  return [on, set, up];
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -140,6 +151,7 @@ function WindowedPanel({ id }: { id: string }) {
     <div className="popout">
       <section className="panel windowed" data-panel={id} aria-label={title}>
         <header className="panel-head">
+          <PanelIcon id={id} />
           <span className="panel-title">{title}</span>
           {id === 'skimmer' && <SkimMark />}
           <button className="btn popbar-dock" title="Back into the main window, where it was" onClick={() => (dockPanel(id), edit((l) => D.show(l, id, true)))}>
@@ -206,7 +218,8 @@ function target(id: string, x: number, y: number): D.DragTo {
     if (!el) continue;
     const b = el.getBoundingClientRect();
     if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) {
-      const frames = [...el.querySelectorAll<HTMLElement>(':scope > .dock-scroll > .panel')].filter((f) => f.dataset.panel !== id && f.offsetHeight > 0);
+      // (a side that's widgets: among its icons)
+    const frames = [...el.querySelectorAll<HTMLElement>(el.classList.contains('widgets') ? '.wrail-btn' : ':scope > .dock-scroll > .panel')].filter((f) => f.dataset.panel !== id && f.offsetHeight > 0);
       const spans = frames.map((f) => f.getBoundingClientRect());
       const i = side === 'top' ? D.dropIndex(spans, y, x) : D.dropIndex(spans, y);
       // (the index among all the side's panels, the hidden ones included)
@@ -220,10 +233,22 @@ function target(id: string, x: number, y: number): D.DragTo {
 
 function startDrag(e: React.PointerEvent, id: string, frame: HTMLElement, floating: boolean): void {
   if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+  beginDrag(e, id, frame.getBoundingClientRect(), floating);
+}
+
+/** An icon taken hold of: its panel comes away under the pointer, at the size it opens at. */
+function startIcon(e: React.PointerEvent, id: string): void {
+  if (e.button !== 0) return;
+  const l = useDock.getState().layout;
+  const side = D.railOf(l, id);
+  const { w, h } = widgetSize(D.PANELS.find((p) => p.id === id)?.home, side ? l.sides[side].w : D.SIDE_MIN, l.widgets.sizes[id]);
+  beginDrag(e, id, { left: e.clientX - 40, top: e.clientY - 13, width: w, height: h ?? 360 }, false);
+}
+
+function beginDrag(e: React.PointerEvent, id: string, fb: { left: number; top: number; width: number; height: number }, floating: boolean): void {
   const work = useDock.getState().work;
   if (!work) return;
   const wb = work.getBoundingClientRect();
-  const fb = frame.getBoundingClientRect();
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   const fl = useDock.getState().layout.floats.find((f) => f.id === id);
   const w = fl?.r.w ?? Math.min(Math.max(fb.width, 300), 480);
@@ -277,27 +302,30 @@ function stopDrag(): void {
   useDrag.setState({ drag: null });
 }
 
-function endDrag(): void {
+/** True if it was a drag, not a click. */
+function endDrag(): boolean {
   const d = useDrag.getState().drag;
   stopDrag();
-  if (!d || !d.moved) return;
+  if (!d || !d.moved) return false;
+  peek.drop();
   const [vw, vh] = workSize();
   if (d.to === 'float') edit((l) => (d.floating ? D.placeFloat(l, d.id, d.r, vw, vh) : D.float(l, d.id, d.r, vw, vh)));
   else {
     const t = d.to;
     edit((l) => D.dock(l, d.id, t.side, t.index));
   }
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The frames
 
-function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
+function Panel({ id, floating, widget }: { id: string; floating?: D.Rect; widget?: 'left' | 'right' }) {
   const ref = useRef<HTMLElement>(null);
-  const collapsed = useDock((s) => !floating && s.layout.collapsed.includes(id));
+  const collapsed = useDock((s) => !floating && !widget && s.layout.collapsed.includes(id));
   // The side it's in (left or right: the top strip doesn't scroll), and whether that side pins its first panel.
   const pinSide = useDock((s) => {
-    if (floating) return null;
+    if (floating || widget) return null;
     const w = D.whereIs(s.layout, id);
     return w && 'side' in w && w.side !== 'top' ? w.side : null;
   });
@@ -331,15 +359,16 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
   // so its title bar stays in sight over the top strip; faded once a drop would dock it.
   const moving = drag && floating ? drag : null;
   const wb = moving ? useDock.getState().work?.getBoundingClientRect() : undefined;
+  const { style: place, cls, kept } = useWidget(id, widget);
   const r = moving ? { ...moving.r, x: moving.r.x + (wb?.left ?? 0), y: moving.r.y + (wb?.top ?? 0) } : floating;
   return (
     <section
       ref={ref}
-      className={`panel ${floating ? 'floating' : ''} ${collapsed ? 'collapsed' : ''} ${drag && !floating ? 'dragging' : ''} ${moving ? 'moving' : ''} ${moving && moving.to !== 'float' ? 'docking' : ''}`}
+      className={`panel ${floating ? 'floating' : ''} ${collapsed ? 'collapsed' : ''} ${drag && !floating ? 'dragging' : ''} ${moving ? 'moving' : ''} ${moving && moving.to !== 'float' ? 'docking' : ''} ${cls}`}
       data-panel={id}
       aria-label={title}
-      style={r ? { left: r.x, top: r.y, width: r.w, height: r.h } : undefined}
-      onPointerDown={floating ? () => edit((l) => D.raise(l, id)) : undefined}
+      style={r ? { left: r.x, top: r.y, width: r.w, height: r.h } : place}
+      onPointerDown={floating ? () => (useWidgets.setState({ front: false }), edit((l) => D.raise(l, id))) : undefined}
     >
       <header
         className="panel-head"
@@ -347,21 +376,35 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
         onPointerCancel={stopDrag}
-        onDoubleClick={(e) => !(e.target as HTMLElement).closest('button') && !floating && edit((l) => D.collapse(l, id, !collapsed))}
+        onDoubleClick={(e) => !(e.target as HTMLElement).closest('button') && !floating && !widget && edit((l) => D.collapse(l, id, !collapsed))}
         title={
           floating
             ? 'Drag to move it; to dock it, hold it still over a side panel or the top strip for a moment (it fades: let go there)'
-            : 'Drag to move: to another place in a side panel, to the other side, or over the spectrum to float it'
+            : widget
+              ? 'Drag to float it over the spectrum, or to another place among the icons or panels at either side'
+              : 'Drag to move: to another place in a side panel, to the other side, or over the spectrum to float it'
         }
       >
-        {!floating && (
+        {!floating && !widget && (
           <button className="panel-btn" aria-expanded={!collapsed} aria-label={collapsed ? `Expand ${title}` : `Collapse ${title}`} onClick={() => edit((l) => D.collapse(l, id, !collapsed))}>
             {collapsed ? '▸' : '▾'}
           </button>
         )}
         <span className="panel-grip" aria-hidden="true" title={title} />
+        <PanelIcon id={id} />
         <span className="panel-title">{title}</span>
           {id === 'skimmer' && <SkimMark />}
+        {widget && (
+          <button
+            className={`panel-btn widget-pin ${kept ? 'on' : ''}`}
+            aria-pressed={kept}
+            aria-label={`Keep ${title} open`}
+            title={kept ? 'Kept open. Click to have it close when the pointer leaves it' : 'Keep it open (as a click on its icon does)'}
+            onClick={() => pinWidget(id, !kept)}
+          >
+            <Pin />
+          </button>
+        )}
         {pinSide && (
           // (shown on the side's first panel only: see DockSide)
           <button
@@ -375,9 +418,7 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
             }
             onClick={() => edit((l) => D.sidePinned(l, pinSide, !pinned))}
           >
-            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-              <path d="M10.5 1.5 14.5 5.5 12.6 6.2 9.8 9 10 12.2 8.9 13.3 6.1 10.5 2.5 14.1 1.9 13.5 5.5 9.9 2.7 7.1 3.8 6 7 6.2 9.8 3.4Z" fill="currentColor" />
-            </svg>
+            <Pin />
           </button>
         )}
         <button
@@ -393,6 +434,8 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
               const def = D.PANELS.find((p) => p.id === id)?.home;
               const w = typeof def === 'object' ? def.w : Math.max(360, b.width);
               const h = typeof def === 'object' ? def.h : Math.min(Math.max(b.height, 160), vh - 40);
+              // (a widget: where and as it is)
+              if (widget) return edit((l) => D.float(l, id, { x: b.left - wb.left, y: b.top - wb.top, w: b.width, h: b.height }, vw, vh));
               edit((l) => D.float(l, id, { x: (vw - w) / 2, y: Math.max(20, b.top - wb.top), w, h }, vw, vh));
             }
           }}
@@ -409,13 +452,44 @@ function Panel({ id, floating }: { id: string; floating?: D.Rect }) {
             ↗
           </button>
         )}
-        <button className="panel-btn" aria-label={`Close ${title}`} title="Close (the Panels menu brings it back)" onClick={() => edit((l) => D.show(l, id, false))}>
+        <button
+          className="panel-btn"
+          aria-label={`Close ${title}`}
+          title={widget ? 'Close (its icon opens it again)' : 'Close (the Panels menu brings it back)'}
+          onClick={() => (widget ? closeWidget(id) : edit((l) => D.show(l, id, false)))}
+        >
           ✕
         </button>
       </header>
       <div className="panel-body" ref={body} />
+      {widget && <SizeGrip id={id} side={widget} />}
     </section>
   );
+}
+
+const Pin = () => (
+  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+    <path d="M10.5 1.5 14.5 5.5 12.6 6.2 9.8 9 10 12.2 8.9 13.3 6.1 10.5 2.5 14.1 1.9 13.5 5.5 9.9 2.7 7.1 3.8 6 7 6.2 9.8 3.4Z" fill="currentColor" />
+  </svg>
+);
+
+/** A panel on a side that's widgets: shut (in the page still, as on a folded side), or open: kept so, or pointed at. */
+function useWidget(id: string, side: 'left' | 'right' | undefined): { style?: CSSProperties; cls: string; kept: boolean } {
+  const kept = useDock((s) => !!side && s.layout.widgets.open.includes(id));
+  const pointed = usePeek() === id && !!side;
+  const w = useDock((s) => (side ? s.layout.sides[side].w : 0));
+  const size = useDock((s) => (side ? s.layout.widgets.sizes[id] : undefined));
+  const at = useWidgets((s) => (side ? s.at[id] : undefined));
+  const z = useWidgets((s) => (!side ? 0 : s.front && s.stack[s.stack.length - 1] === id ? 21 : 8 + Math.min(11, Math.max(0, s.stack.indexOf(id) - s.stack.length + 12))));
+  if (!side) return { cls: '', kept };
+  if (!kept && !pointed) return { cls: 'widget shut', kept };
+  const s = widgetSize(D.PANELS.find((p) => p.id === id)?.home, w, size);
+  return {
+    cls: `widget ${kept ? '' : 'pointed'}`,
+    kept,
+    // (measured at this size, then put in its place, before it's painted: WidgetPlaces)
+    style: { width: `min(${s.w}px, 100% - 88px)`, ...(s.h !== null ? { height: `min(${s.h}px, 100% - 8px)` } : {}), zIndex: z, ...(at ? { left: at.x, top: at.y } : { left: 0, top: 0, visibility: 'hidden' }) },
+  };
 }
 
 /** A folded side panel's rail: what expands it again (a click), its panels' names (the pointer on one scrolls the
@@ -468,11 +542,12 @@ export function DockSide({ side }: { side: D.Side }) {
   const resize = useRef<{ x: number; w: number } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const top = side === 'top';
+  const widgets = side !== 'top' && s.style === 'widgets' ? side : undefined;
   // The first panel showing (a panel with nothing to show hides itself) is marked: it carries the pin, and sticks
   // at the top while pinned, unless it's taller than two-thirds of the side (it would hide the rest).
   useLayoutEffect(() => {
     const el = scroll.current;
-    if (!el || top) return;
+    if (!el || top || widgets) return;
     let raf = 0;
     const mark = () => {
       raf = 0;
@@ -499,7 +574,7 @@ export function DockSide({ side }: { side: D.Side }) {
       mo.disconnect();
       cancelAnimationFrame(raf);
     };
-  }, [top, s.open]);
+  }, [top, s.open, widgets]);
   // (a folded side's panels: gone once the pointer has left them, unless a list or a field there has the keyboard; then
   // when it loses it)
   const settle = () => {
@@ -511,7 +586,7 @@ export function DockSide({ side }: { side: D.Side }) {
     }, PEEK_LINGER_MS);
   };
   useEffect(() => () => window.clearTimeout(linger.current), []);
-  const rail = side !== 'top' && s.folded;
+  const rail = side !== 'top' && s.folded && !widgets;
   useEffect(() => {
     if (!rail) setPeek(false);
   }, [rail]);
@@ -568,7 +643,7 @@ export function DockSide({ side }: { side: D.Side }) {
   const [filled, setFilled] = useState<string[]>([]);
   useEffect(() => {
     const el = scroll.current;
-    if (!rail || !el) return;
+    if ((!rail && !widgets) || !el) return;
     const read = () => {
       const ids = [...el.querySelectorAll<HTMLElement>(':scope > .panel')].filter((p) => p.querySelector(':scope > .panel-body')?.hasChildNodes()).map((p) => p.dataset.panel ?? '');
       setFilled((was) => (was.length === ids.length && was.every((x, i) => x === ids[i]) ? was : ids));
@@ -585,7 +660,7 @@ export function DockSide({ side }: { side: D.Side }) {
     watch();
     read();
     return () => mo.disconnect();
-  }, [rail]);
+  }, [rail, widgets, s.open]);
   if (!s.open) return null;
   const shown = s.panels.filter((p) => !hidden.includes(p) && !wins[p]?.out);
   // The drop line goes before the panel at that index (among all the side's panels, less the one dragged).
@@ -594,9 +669,9 @@ export function DockSide({ side }: { side: D.Side }) {
   return (
     <aside
       ref={aside}
-      className={`dock-side ${rail ? 'folded' : ''} ${rail && peek ? 'peek' : ''}`}
+      className={`dock-side ${widgets ? 'widgets' : ''} ${rail ? 'folded' : ''} ${rail && peek ? 'peek' : ''}`}
       data-side={side}
-      style={top || rail ? undefined : { width: w ?? s.w }}
+      style={top || rail || widgets ? undefined : { width: w ?? s.w }}
       aria-label={top ? 'Top strip' : `${side === 'left' ? 'Left' : 'Right'} side panel`}
     >
       {rail && (
@@ -610,14 +685,22 @@ export function DockSide({ side }: { side: D.Side }) {
           onName={reveal}
         />
       )}
-      <div className="dock-scroll" ref={scroll} data-pinned={!top && s.pinned ? '' : undefined} style={rail ? { width: s.w } : undefined}>
+      {widgets && (
+        <WidgetRail
+          side={widgets}
+          ids={shown.filter((id) => filled.includes(id))}
+          line={lineBefore === undefined ? undefined : (all.slice(dragTo ?? 0).find((id) => shown.includes(id) && filled.includes(id)) ?? null)}
+          drag={{ start: startIcon, move: moveDrag, end: endDrag, cancel: stopDrag }}
+        />
+      )}
+      <div className="dock-scroll" ref={scroll} data-pinned={!top && !widgets && s.pinned ? '' : undefined} style={rail ? { width: s.w } : undefined}>
         {shown.map((id) => (
-          <PanelSlot key={id} id={id} line={lineBefore === id} />
+          <PanelSlot key={id} id={id} line={!widgets && lineBefore === id} widget={widgets} />
         ))}
-        {lineBefore === null && <div className="dock-line" />}
-        {shown.length === 0 && <div className="dock-empty">Drag panels here</div>}
+        {!widgets && lineBefore === null && <div className="dock-line" />}
+        {!widgets && shown.length === 0 && <div className="dock-empty">Drag panels here</div>}
       </div>
-      {!top && !rail && (
+      {!top && !rail && !widgets && (
         <button
           className="dock-fold"
           aria-label={`Fold the ${side} side panel`}
@@ -627,7 +710,7 @@ export function DockSide({ side }: { side: D.Side }) {
           {side === 'left' ? '«' : '»'}
         </button>
       )}
-      {!top && !rail && (
+      {!top && !rail && !widgets && (
       <div
         className="dock-edge"
         role="separator"
@@ -662,11 +745,11 @@ export function DockSide({ side }: { side: D.Side }) {
   );
 }
 
-function PanelSlot({ id, line }: { id: string; line: boolean }) {
+function PanelSlot({ id, line, widget }: { id: string; line: boolean; widget?: 'left' | 'right' }) {
   return (
     <>
       {line && <div className="dock-line" />}
-      <Panel id={id} />
+      <Panel id={id} widget={widget} />
     </>
   );
 }
@@ -691,6 +774,7 @@ export function FloatLayer() {
   }, []);
   return (
     <>
+      <WidgetPlaces />
       {floats
         .filter((f) => !hidden.includes(f.id) && !wins[f.id]?.out)
         .map((f) => (
@@ -748,9 +832,34 @@ export function PanelsMenu() {
           {D.SIDES.map((s) => (
             <label key={s} className="panels-row" role="menuitemcheckbox" aria-checked={layout.sides[s].open}>
               <input type="checkbox" checked={layout.sides[s].open} onChange={(e) => edit((l) => D.sideOpen(l, s, e.target.checked))} />
-              {s === 'top' ? 'Top strip' : s === 'left' ? 'Left side panel' : 'Right side panel'}
+              {s === 'top' ? 'Top strip' : s === 'left' ? 'Left side' : 'Right side'}
+              {s !== 'top' && (
+                <span className="seg panels-style" role="group" aria-label={`The ${s} side as`}>
+                  {(['panels', 'widgets'] as const).map((v) => (
+                    <button
+                      key={v}
+                      className={layout.sides[s].style === v ? 'on' : ''}
+                      aria-pressed={layout.sides[s].style === v}
+                      title={
+                        v === 'panels'
+                          ? 'Its panels stacked beside the spectrum'
+                          : 'A slim rail of icons, the spectrum having the room: rest the pointer on one to see its panel over the spectrum, click it to keep the panel open, click again to close it'
+                      }
+                      onClick={() => edit((l) => D.sideStyle(l, s, v))}
+                    >
+                      {v === 'panels' ? 'Panels' : 'Widgets'}
+                    </button>
+                  ))}
+                </span>
+              )}
             </label>
           ))}
+          {(layout.sides.left.style === 'widgets' || layout.sides.right.style === 'widgets') && (
+            <label className="panels-row" role="menuitemcheckbox" aria-checked={layout.widgets.hover} title="Off: only a click on its icon opens a widget">
+              <input type="checkbox" checked={layout.widgets.hover} onChange={(e) => edit((l) => D.widgetHover(l, e.target.checked))} />
+              Widgets open when pointed at
+            </label>
+          )}
           <label className="panels-row" role="menuitemcheckbox" aria-checked={layout.bottom} title="The bar along the bottom: the levels, RF gain, CAT, TCI and HPSDR, Devices, recordings, the links and the session">
             <input type="checkbox" checked={layout.bottom} onChange={(e) => edit((l) => D.bottomShown(l, e.target.checked))} />
             Bottom strip
@@ -767,6 +876,7 @@ export function PanelsMenu() {
             return (
               <label key={p.id} className="panels-row" role="menuitemcheckbox" aria-checked={on}>
                 <input type="checkbox" checked={on} onChange={(e) => (e.target.checked || dockPanel(p.id), edit((l) => D.show(l, p.id, e.target.checked)))} />
+                <PanelIcon id={p.id} />
                 {p.title}
                 <span className="st-l">{out ? 'window' : w && 'float' in w ? 'floating' : w ? w.side : ''}</span>
                 {windows.available() && (

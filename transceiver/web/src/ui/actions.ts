@@ -39,8 +39,8 @@ export function run(id: ActionId, ctx: ActionContext): boolean {
   if (id === 'side.left' || id === 'side.right') {
     const side = id === 'side.left' ? 'left' : 'right';
     if (!useDock.getState().docked) return false;
-    // (expanded: folds; folded, or closed in the Panels menu: expands)
-    edit((l) => D.sideFolded(l, side, l.sides[side].open && !l.sides[side].folded));
+    // (expanded: folds; folded, or closed in the Panels menu: expands. Widgets: the open ones closed, or opened again)
+    edit((l) => D.putAway(l, side, l.sides[side].open && !D.sideAway(l, side)));
     return true;
   }
   const ids = Object.keys(st.receivers).map(Number);
