@@ -12,7 +12,9 @@
 #      containers (glibc 2.31, libstdc++ linked in, so the binaries run on most distributions). The containers run on
 #      HOST over SSH when --linux-host is given (any machine with Docker that can run both architectures, natively or
 #      with QEMU), else in the local Docker (emulated where the architecture differs: slower); the transceiver with
-#      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine);
+#      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine). The
+#      macOS programs are signed with the Developer ID and notarised by Apple (scripts/macos-sign.sh), always: without
+#      that macOS won't run a downloaded copy, so a release that can't be notarised isn't made;
 #   3. tags HEAD vVERSION, pushes the tag and creates the release "vVERSION" with the assets, marked latest (the
 #      assets are gathered on HOST and uploaded from there: what HOST built never comes back, and only what this
 #      Mac built goes there, once);
@@ -23,9 +25,10 @@
 # --notes FILE: text to put at the top of the release notes (the assets, checksums and the commits since the last
 # release follow). --dry-run: build and package only; print what would be published, change nothing.
 #
-# Needs: git, cmake, a C++17 compiler, gh (logged in, here and on HOST), Docker (locally or on HOST), shasum or sha256sum; for the
-# transceiver Rust (with the aarch64-apple-darwin, x86_64-apple-darwin and wasm32-unknown-unknown targets), Node 20+,
-# zip, and --linux-host. The transceiver's version (transceiver/server/Cargo.toml) must be VERSION.
+# Needs: git, cmake, a C++17 compiler, a Developer ID certificate and an Apple sign-in (scripts/macos-sign.sh), gh
+# (logged in, here and on HOST), Docker (locally or on HOST), shasum or sha256sum; for the transceiver Rust (with the
+# aarch64-apple-darwin, x86_64-apple-darwin and wasm32-unknown-unknown targets), Node 20+, zip, and --linux-host. The
+# transceiver's version (transceiver/server/Cargo.toml) must be VERSION.
 #
 # Copyright (c) 2026 madpsy. GPL v3 or later.
 set -euo pipefail
@@ -39,7 +42,7 @@ while [ $# -gt 0 ]; do
         --linux-host) LINUX_HOST=${2:?--linux-host needs a host}; shift 2 ;;
         --notes) NOTES=${2:?--notes needs a file}; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown option $1" ;;
         *) [ -z "$VERSION" ] || die "one version only"; VERSION=${1#v}; shift ;;
     esac
@@ -104,6 +107,7 @@ for b in bad:
 sys.exit(1 if bad else 0)
 PY
 [ "$(uname -s)" = Darwin ] || die "the macOS binaries are built natively: run this on a Mac"
+scripts/macos-sign.sh --check >&2 || die "the macOS programs couldn't be signed and notarised (above)"
 if [ -z "$LINUX_HOST" ]; then command -v docker >/dev/null || die "no local Docker: give --linux-host HOST"; fi
 [ -n "$LINUX_HOST" ] || die "the transceiver's Linux and Windows builds need an x86_64 Linux host: give --linux-host HOST"
 # HOST publishes: its Docker and its gh login are checked now, not once everything is built and the tag pushed
@@ -143,6 +147,8 @@ for p in hl2tool hl2relay; do
     [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || die "$p is not universal: $archs"
     [ "$("$WORK/mac/$p" --version)" = "$p $VERSION" ] || die "$p reports the wrong version"
 done
+say "macOS: signing and notarising hl2tool and hl2relay"
+scripts/macos-sign.sh "$WORK/mac/hl2tool" "$WORK/mac/hl2relay" >&2 || die "hl2tool and hl2relay couldn't be notarised"
 package "$WORK/mac" macos-universal
 
 # ---------------------------------------------------------------------------------------------------- Linux
@@ -185,7 +191,7 @@ cp "$WORK/linux-arm64/hl2tool" "$OUT/hl2tool_arm64"
 # ---------------------------------------------------------------------------------------------------- transceiver
 # (package.sh builds the web client, then the server with the client inside it; archives in its package/out)
 say "transceiver: macOS here, Linux and Windows on $LINUX_HOST"
-(cd "$WORK/src/transceiver" && BUILD_HOST=$LINUX_HOST PACKAGE_KEEP_REMOTE=1 sh package/package.sh macos linux windows) >&2 ||
+(cd "$WORK/src/transceiver" && BUILD_HOST=$LINUX_HOST PACKAGE_KEEP_REMOTE=1 PACKAGE_MACOS_SIGN=1 sh package/package.sh macos linux windows) >&2 ||
     die "the transceiver's build failed"
 TRX=$WORK/src/transceiver/package/out
 archs=$(lipo -archs "$TRX/hl2trx-$VERSION-macos-universal/hl2trx")
@@ -204,6 +210,13 @@ remote "rm -rf $RA && mkdir $RA && cp $RT-linux-x86_64.tar.gz $RA/hl2trx-linux-x
     cp $RT-linux-arm64.tar.gz $RA/hl2trx-linux-arm64.tar.gz && cp $RT-windows-x86_64.zip $RA/hl2trx-windows-x86_64.zip" ||
     die "couldn't gather the assets on $LINUX_HOST"
 cp "$TRX/hl2trx-$VERSION-macos-universal.zip" "$OUT/hl2trx-macos-universal.zip"
+# What will be published, unpacked as a user would: signed, and notarised as Apple says
+mkdir -p "$WORK/check"
+unzip -q "$OUT/hl2trx-macos-universal.zip" -d "$WORK/check" && tar -xzf "$OUT/hermeslite2-macos-universal.tar.gz" -C "$WORK/check" ||
+    die "a macOS archive doesn't unpack"
+scripts/macos-sign.sh --verify "$WORK/check/hl2trx-$VERSION-macos-universal/hl2trx" \
+    "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2tool" "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2relay" >&2 ||
+    die "a macOS program in the archives isn't notarised"
 
 # ---------------------------------------------------------------------------------------------------- gateware
 cp firmware/*.rbf firmware/gateware.json "$OUT/"

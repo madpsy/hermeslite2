@@ -2,7 +2,8 @@
 # Release packages of the transceiver: the web client built, then the server with the client inside it, one archive
 # per platform in transceiver/package/out/.
 #
-#   ./package.sh macos            macOS universal (arm64 + x86_64), on a Mac
+#   ./package.sh macos            macOS universal (arm64 + x86_64), on a Mac; with PACKAGE_MACOS_SIGN=1, as a release
+#                                 does, signed and notarised (scripts/macos-sign.sh)
 #   ./package.sh linux windows    Linux x86_64 and arm64, Windows x86_64: in Docker on an x86_64 Linux host,
 #                                 here or over SSH (BUILD_HOST=host, default arecibo)
 set -eu
@@ -37,6 +38,8 @@ macos() {
     lipo -create -output "$d/hl2trx" \
         "$top/server/target/aarch64-apple-darwin/release/hl2trx" \
         "$top/server/target/x86_64-apple-darwin/release/hl2trx"
+    # (before it's zipped: the signature is in the file. set -e doesn't hold in a function called in a condition)
+    if [ -n "${PACKAGE_MACOS_SIGN:-}" ]; then "$top/../scripts/macos-sign.sh" "$d/hl2trx" || exit 1; fi
     docs "$d"
     (cd "$out" && rm -f "$(basename "$d").zip" && zip -qr "$(basename "$d").zip" "$(basename "$d")")
     lipo -info "$d/hl2trx"
