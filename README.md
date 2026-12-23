@@ -7,6 +7,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 | [`hl2tool`](#hl2tool) | flashes HL2 gateware over the network and sets the radio's MAC address and fixed IP |
 | [`gateware/`](gateware/README.md) | a receive-only gateware variant: 15 independent DDCs or the raw 76.8 MS/s ADC stream, in [kiwi-offload](#kiwi-offload-gateware-and-hl2relay)'s stream format |
 | [`gateware/tx/`](gateware/tx/README.md) | the same with a transmitter: 10 DDCs, full-band snapshots, scheduled I/Q and CW, PureSignal and VNA, with its own protocol |
+| [`gateware/PROTOCOL.md`](gateware/PROTOCOL.md) | **the protocol, for writing your own client**: receive and transmit, with example code |
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
 | [`transceiver/`](transceiver/README.md) | `hl2trx`, a transceiver for one or more radios running the transmit gateware: a server with its web client built in (SSB, AM, FM, CW, FT8/FT4, WSPR, RTTY; PureSignal) |
 | [`radiod/`](radiod/README.md) | a [ka9q-radio](https://github.com/ka9q/ka9q-radio) front end driver: `radiod` (and so UberSDR) uses the radio's wideband stream directly, as it does an RX888 |

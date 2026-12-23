@@ -2,9 +2,10 @@
 
 A variant of the receive-only kiwi-offload gateware ([`../README.md`](../README.md)) that adds a transmitter. It
 keeps the receive protocol, with 10 receivers instead of 15, and adds a transmit protocol of its own. It is not
-HPSDR-compatible and doesn't try to be; a client has to speak [`protocol.md`](protocol.md).
+HPSDR-compatible and doesn't try to be. To write a client, see [`../PROTOCOL.md`](../PROTOCOL.md); [`protocol.md`](protocol.md)
+has more on how the transmitter works inside.
 
-Board ID 5 (Cyclone IV EP4CE22), gateware 74.202 (the minor version rises with every release of this image). Discovery reports 10 receivers and sets capability bits 0
+Board ID 5 (Cyclone IV EP4CE22), gateware 74.204 (the minor version rises with every release of this image). Discovery reports 10 receivers and sets capability bits 0
 (transmit) and 1 (a key-down limit of up to 4095 s, past the 255 s an 8-bit limit allowed), which `hl2tool info` shows as "kiwi-offload, receive and transmit". The image is
 `firmware/hl2b5up_kotx.rbf`:
 
@@ -36,7 +37,7 @@ Transmit:
 - **`HLS1` status**, about 133 a second while streaming:
   - state, faults, key-on/key-off ticks, buffer level;
   - forward and reflected power, PA current, temperature;
-  - the ATU's state, the key and PTT inputs.
+  - the key and PTT inputs.
 
 Everything around the transmitter that the stock build does:
 
@@ -51,7 +52,7 @@ Protection doesn't depend on the host:
 
 - TX is off at power-up;
 - a watchdog ramps down if the host goes quiet;
-- reflected power, over-temperature, the TX inhibit input, a key-down limit (set by the host, up to 4095 s), an ATU fail and an underrun lasting
+- reflected power, over-temperature, the TX inhibit input, a key-down limit (set by the host, up to 4095 s), the ADC/DAC clock losing lock and an underrun lasting
   200 ms all ramp down and latch a fault. A shorter underrun (the host held up for a moment, as a busy computer
   can be) fades the signal out and back in without unkeying.
 

@@ -1,5 +1,8 @@
 # Receive-only kiwi-offload gateware for the Hermes-Lite 2
 
+**Writing a client?** [`PROTOCOL.md`](PROTOCOL.md) is the full protocol for this build and the one with a transmitter:
+discovery, commands, the streams, transmit, with example code.
+
 Gateware for the HL2 (board ID 5, Cyclone IV EP4CE22) that turns it into a 15-receiver or full-band receiver
 that sends **kiwi-offload stream data** instead of the HPSDR protocol. It is receive-only, like the stock `cicrx`
 variant, and keeps the HL2's discovery, network flashing (`hl2tool`) and EEPROM MAC/IP settings.
@@ -8,7 +11,7 @@ Two modes, switched at run time:
 
 | Mode | Output | Rate on the wire |
 |---|---|---|
-| **DDC** | 15 independent receivers, each 768 kHz / R2 (R2 = 1..20: 768 kHz down to 38.4 kHz), 8/10/12/14/16-bit block floating point, in kiwi-offload's group format | up to ~400 Mbit/s (all 15 at 768 kHz, 16 bits) |
+| **DDC** | 15 independent receivers, each 768 kHz / R2 (R2 = 1..20: 768 kHz down to 38.4 kHz), 8/10/12/14/16-bit block floating point, in kiwi-offload's group format | up to 425 Mbit/s (all 15 at 768 kHz, 16 bits) |
 | **Wideband** | the ADC's own samples: 76.8 MS/s real, 0–38.4 MHz with no digital filter, 8/10/11/12 bits | 12 bits (the ADC's full resolution): ~946 Mbit/s of UDP payload, ~991 Mbit/s on the wire; 11 bits: ~866 Mbit/s |
 
 Every DDC is the same: any of them can run at any rate. Every datagram also carries the ADC's status: its peak and
@@ -73,6 +76,8 @@ The DDC filter is flat (0.15 dB ripple) over the inner 80 % of each output band,
 usable range is set only by the HL2's analogue anti-alias filter.
 
 ## Control
+
+(In short; [`PROTOCOL.md`](PROTOCOL.md) has all of it.)
 
 The HL2's command path is unchanged: commands can go in HPSDR EP2 frames or, simpler, as port-1025 packets
 `EF FE 05 7F <addr << 1> d3 d2 d1 d0`. `EF FE 04 01` to port 1024 starts streaming (`EF FE 04 81` also turns

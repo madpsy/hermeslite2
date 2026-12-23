@@ -3,10 +3,12 @@
 Status: built and simulated; tested on a radio into a dummy load (I/Q bursts, scheduled starts, CW bursts, the
 PureSignal pair, VNA, loopback). This file is the contract between the gateware and its clients.
 
+**Writing a client?** Start with [`../PROTOCOL.md`](../PROTOCOL.md): receive and transmit from the beginning, with example code.
+
 The receive side is the existing protocol (`../README.md`: Control, Stream format), unchanged, except that:
 
 - the DDC count is a build parameter (10 here), reported in discovery;
-- the continuous wideband mode (`0x32`, `HLW1`) is left out: `0x32` does nothing;
+- the continuous wideband mode (`0x32`, `HLW1`) is left out: don't write `0x32` (with [0] clear it restarts every DDC);
 - full-band snapshots (below) are added to the same stream, in kiwi-offload's snapshot format.
 
 Nothing here is HPSDR-compatible, nor meant to be.
@@ -48,8 +50,8 @@ Stock commands that keep their stock meaning:
 | `0x00` | [23:17] OC pins 1–7 (the RX code); [13] GP7, RX antenna; [11] band volts instead of the fan | While keyed, a change is held until key-off. |
 | `0x01` | TX frequency in Hz | Drives the serial `FA` output and band volts only. Not the NCO. |
 | `0x09` | [31:28] drive; [23] VNA (below); [20] ATU tune; [19] PA enable; [18] T/R disable; [17] keep 0 | From 74.203 the drive (the AD9866's TX gain, over its SPI) is never lost: one that comes while the SPI is busy is written when it is free (stock dropped it, and having taken it, never wrote it). The TX gain is written in the AD9866's start-up sequence too, at 0 (the lowest) until a drive comes, or the drive in force if the sequence runs again. |
-| `0x0a` | LNA gain, receive | Ignored while keyed. |
-| `0x0e` | TX-time LNA gain ([15] keeps it in CW, as stock) | Applied at key-on, removed at key-off. |
+| `0x0a` | LNA gain, receive | Written while keyed: waits for key-off if `0x0e` [15] is set, else acts at once. |
+| `0x0e` | TX-time LNA gain: [15] use it, [14] 1, [13:8] dB + 12 | Applied at key-on, removed at key-off. |
 | `0x10` | the key jack's CW hang, ms: [31:24] = hang >> 2, [17:16] = hang & 3 (stock) | 0 |
 | `0x17` | [6:0] pre-fill ms (immediate bursts) | |
 | `0x3c`/`0x3d` | I2C, as stock | |
@@ -152,7 +154,7 @@ every state change, fault or input change, and every 100 ms while TX is allowed.
 | 8 | 2 | u16 current burst number |
 | 10 | 2 | u16 FIFO level, samples |
 | 12 | 1 | u8 state: 0 TX not allowed; 1 idle; 2 waiting (pre-fill or start tick); 3 sequencing (relays, `rf_delay`); 4 keyed; 5 ending (hold, `ptt_out_delay`); 6 tune; 7 key jack (CW or its hang, PTT) |
-| 13 | 1 | u8 ATU: 0 idle; 1 delay; 2 try; 3 hang; 4 RF window; 5 success; 6 pass; 7 fail (`exttuner`'s states) |
+| 13 | 1 | u8 meant for the ATU's state (`exttuner`); not connected up to 74.204: always 0 |
 | 14 | 2 | u16 faults, latched until `0x34` [1]: bit 0 underrun; 1 overflow; 2 gap; 3 late; 4 watchdog; 5 TX inhibit input; 6 over-temperature; 7 reflected power; 8 not settled; 9 key-down limit; 10 abort; 11 clock (74.204 on: the AD9866 PLL lost lock) |
 | 16 | 6 | u48 tick now |
 | 22 | 6 | u48 key-on tick (RF on) of the latest keying: I/Q, its first nonzero sample's FIR take + 30,000; CW, the envelope's first nonzero clock |
@@ -223,14 +225,15 @@ Relays never switch with RF present; an RX-code change while keyed waits for key
 
 ## Safety (gateware, not configurable off)
 
-- TX not allowed at power-up; watchdog (`0x36`): no packet from the host (keepalive or `HLT1`) for that long →
+- TX not allowed at power-up; watchdog (`0x36`): no packet from the host (a command or `HLT1`) for that long →
   TX not allowed, ramped unkey.
 - Abort, maximum key-down, over-temperature (also with band volts), reflected power over the trip, the TX
-  inhibit input, an ATU fail, the AD9866 PLL losing lock (the ADC and DAC clock), an underrun lasting 200 ms: ramped unkey, fault latched. A shorter underrun fades out
+  inhibit input, the AD9866 PLL losing lock (the ADC and DAC clock), an underrun lasting 200 ms: ramped unkey, fault latched. A shorter underrun fades out
   and back in, keyed (see `HLT1`'s rules), fault latched. A stop while a burst waits or sequences (before RF)
   drops it and latches its reason too; TX stays allowed, so a host must watch the faults, not only `0x34` [0].
 - Reflected power trips on two slow-ADC sweeps in a row over `0x36`'s trip (4 to 8 ms). A sweep is used only if the
   MAX11613 acknowledged it, its channels aren't all near full scale, and its temperature is one a working board can
   have (under ~150 °C): corrupt sweeps (seen at key-on: 266 °C, near full-scale power and current) are dropped and
   the last good one stands, so they neither trip the protections nor reach the HLS1 readings.
-- `exttuner` inhibits TX outside its RF window, as stock.
+- `exttuner` inhibits the AD9866's TX outside its RF window, as stock, and after a fail until `0x09` [20] is clear. That holds the
+  RF off without unkeying, and latches no fault.
