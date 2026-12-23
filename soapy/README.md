@@ -24,9 +24,20 @@ With Homebrew's SoapySDR, add `-DCMAKE_INSTALL_PREFIX=$(brew --prefix)` to the f
 
 ## Use
 
-    SoapySDRUtil --find="driver=hermeslite2"                            # the radios on this network
-    SoapySDRUtil --probe="driver=hermeslite2,address=192.168.1.50"      # what one can do
-    SoapySDRUtil --args="driver=hermeslite2" --rate=768000 --direction=RX   # receive, and show the rate
+Find the radios on this network, and see what one can do:
+
+    SoapySDRUtil --find="driver=hermeslite2"
+    SoapySDRUtil --probe="driver=hermeslite2,address=192.168.1.50"
+
+**Receive the whole of 0–38.4 MHz at once** (`ko` gateware, gigabit network), showing the rate as it runs:
+
+    SoapySDRUtil --args="driver=hermeslite2,wide_bits=12" --rate=38.4e6 --channels=0 --direction=RX
+
+Or one 768 kHz receiver, with either gateware:
+
+    SoapySDRUtil --args="driver=hermeslite2" --rate=768e3 --channels=0 --direction=RX
+
+In a program, the whole band is receiver 0 at a rate of 38.4 MHz; its centre is always 19.2 MHz.
 
 In other programs, choose the radio from the SoapySDR devices or give `driver=hermeslite2` as the device string, with
 any of these after it, separated by commas:
