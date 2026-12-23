@@ -72,7 +72,8 @@ impl Hls1 {
             return None;
         }
         let faults = u16le(d, 14);
-        if faults > 0x7ff {
+        // (only the bits that have a name: the rest are always 0)
+        if faults >> FAULT_NAMES.len() != 0 {
             return None;
         }
         let state = match d[12] {
@@ -133,5 +134,18 @@ mod tests {
         assert!((h.temperature_c() - 40.0).abs() < 0.1);
         d[47] = 1;
         assert!(Hls1::parse(&d).is_none());
+    }
+
+    #[test]
+    fn every_fault_is_taken_and_named() {
+        let mut d = [0u8; LEN];
+        d[..4].copy_from_slice(b"HLS1");
+        for bit in 0..16 {
+            d[14..16].copy_from_slice(&(1u16 << bit).to_le_bytes());
+            let got = Hls1::parse(&d).map(|h| h.fault_names().collect::<Vec<_>>());
+            assert_eq!(got, FAULT_NAMES.get(bit).map(|n| vec![*n]), "bit {bit}");
+        }
+        d[14..16].copy_from_slice(&0x0fffu16.to_le_bytes());
+        assert_eq!(Hls1::parse(&d).unwrap().fault_names().count(), 12);
     }
 }

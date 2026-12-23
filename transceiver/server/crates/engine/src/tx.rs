@@ -7373,6 +7373,22 @@ mod tests {
     }
 
     #[test]
+    fn a_transmission_the_radios_clock_stops_ends_with_its_reason() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 14.118e6, ..TxSpec::default() })).unwrap();
+        f.tx.cmd.send(TxCmd::Data(data_req(1, tone(5.0), Instant::now() + Duration::from_millis(300)))).unwrap();
+        wait_for(&mut ev, 1, DataState::OnAir, 1.5);
+        std::thread::sleep(Duration::from_millis(300));
+        f.faults.store(1 << 11, Ordering::SeqCst);
+        let e = wait_for(&mut ev, 1, DataState::Failed, 1.0);
+        assert_eq!(e.last().unwrap().reason, "radio: clock");
+        assert!(!f.tx.status.lock().ptt);
+    }
+
+    #[test]
     fn a_transmission_the_radio_drops_ends_with_its_reason() {
         // (the gateware's own trips leave TX allowed: only the fault bit and its state say the burst has gone)
         let _ports = FAKE_PORTS.lock();
