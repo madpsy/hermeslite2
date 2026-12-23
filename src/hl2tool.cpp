@@ -18,9 +18,18 @@
 // They are read and written with I2C commands on UDP port 1025 (unicast only).
 //
 // `flash --latest` downloads a gateware image from this repository's newest GitHub release
-// with the system's curl (no TLS library linked in), and checks it against the release's
+// with the system's curl (macOS, Linux and Windows 10 on have one: no TLS library linked in), and checks it against the release's
 // SHA256SUMS before flashing it.
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <io.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -28,6 +37,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <array>
 #include <cctype>
@@ -42,15 +52,82 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
 extern char** environ;
+#endif
 
 namespace {
+
+// ------------------------------------------------------------------------ Windows and the rest
+#ifdef _WIN32
+using Socket = SOCKET;
+constexpr Socket kNoSocket = INVALID_SOCKET;
+constexpr const char* kNullDevice = "NUL";
+constexpr const char* kSeparator = "\\";
+
+std::string win_error(DWORD e) {
+  char s[512];
+  DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, e, 0, s, sizeof s, nullptr);
+  while (n > 0 && (s[n - 1] == '\r' || s[n - 1] == '\n' || s[n - 1] == ' ')) --n;
+  return n ? std::string(s, n) : "Windows error " + std::to_string(e);
+}
+int net_errno() { return WSAGetLastError(); }
+std::string net_error(int e) { return win_error(DWORD(e)); }
+bool interrupted(int) { return false; }
+void close_socket(Socket s) { ::closesocket(s); }
+int poll_socket(pollfd* p, int ms) { return ::WSAPoll(p, 1, ms); }
+bool stdin_is_terminal() { return _isatty(_fileno(stdin)) != 0; }
+
+struct NetStart {
+  NetStart() {
+    WSADATA d;
+    if (int e = WSAStartup(MAKEWORD(2, 2), &d)) throw std::runtime_error("Can't start Windows networking: " + win_error(DWORD(e)));
+  }
+  ~NetStart() { WSACleanup(); }
+};
+
+// The indexes of the network interfaces that are up and have an IPv4 address (not loopback).
+std::vector<DWORD> interfaces() {
+  constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+  std::vector<uint64_t> buf(4096);  // (aligned)
+  std::vector<DWORD> out;
+  for (int i = 0; i < 4; ++i) {
+    ULONG size = ULONG(buf.size() * sizeof buf[0]);
+    auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+    const ULONG e = GetAdaptersAddresses(AF_INET, flags, nullptr, a, &size);
+    if (e == ERROR_BUFFER_OVERFLOW) {
+      buf.resize(size / sizeof buf[0] + 512);
+      continue;
+    }
+    if (e != NO_ERROR) break;
+    for (; a; a = a->Next)
+      if (a->OperStatus == IfOperStatusUp && a->IfType != IF_TYPE_SOFTWARE_LOOPBACK && a->IfIndex && a->FirstUnicastAddress)
+        out.push_back(a->IfIndex);
+    break;
+  }
+  return out;
+}
+#else
+using Socket = int;
+constexpr Socket kNoSocket = -1;
+constexpr const char* kNullDevice = "/dev/null";
+constexpr const char* kSeparator = "/";
+
+int net_errno() { return errno; }
+std::string net_error(int e) { return std::strerror(e); }
+bool interrupted(int e) { return e == EINTR; }
+void close_socket(Socket s) { ::close(s); }
+int poll_socket(pollfd* p, int ms) { return ::poll(p, 1, ms); }
+bool stdin_is_terminal() { return isatty(STDIN_FILENO); }
+struct NetStart {};
+#endif
 
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
@@ -172,19 +249,26 @@ class Udp {
  public:
   Udp() {
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd_ < 0) throw std::runtime_error(std::string("socket: ") + std::strerror(errno));
+    if (fd_ == kNoSocket) throw std::runtime_error("socket: " + net_error(net_errno()));
     int one = 1;
-    ::setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+    ::setsockopt(fd_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof one);
+#ifdef _WIN32
+    // Otherwise a host that answers "port unreachable" (the radio's address given to another, say) makes the next
+    // receives fail.
+    BOOL off = FALSE;
+    DWORD got = 0;
+    ::WSAIoctl(fd_, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &got, nullptr, nullptr);
+#endif
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     if (::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) < 0) {
-      const int e = errno;
-      ::close(fd_);
-      throw std::runtime_error(std::string("bind: ") + std::strerror(e));
+      const int e = net_errno();
+      close_socket(fd_);
+      throw std::runtime_error("bind: " + net_error(e));
     }
   }
-  ~Udp() { ::close(fd_); }
+  ~Udp() { close_socket(fd_); }
   Udp(const Udp&) = delete;
   Udp& operator=(const Udp&) = delete;
 
@@ -193,10 +277,33 @@ class Udp {
     a.sin_family = AF_INET;
     a.sin_addr = ip;
     a.sin_port = htons(port);
-    ssize_t n = ::sendto(fd_, pkt.data(), pkt.size(), 0, reinterpret_cast<sockaddr*>(&a), sizeof a);
-    if (n != static_cast<ssize_t>(pkt.size()))
-      throw std::runtime_error("sendto " + fmt_ip(ip) + ":" + std::to_string(port) + ": " +
-                               std::strerror(errno));
+    const auto n = ::sendto(fd_, reinterpret_cast<const char*>(pkt.data()), pkt.size(), 0, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    if (n < 0 || size_t(n) != pkt.size())
+      throw std::runtime_error("sendto " + fmt_ip(ip) + ":" + std::to_string(port) + ": " + net_error(net_errno()));
+  }
+
+  // Send to a broadcast address. Windows sends 255.255.255.255 to one network only, the one it likes best (with a
+  // virtual machine's or a VPN's adapter, often not the radio's): it goes to each in turn there.
+  void broadcast(in_addr ip, uint16_t port, const std::vector<uint8_t>& pkt) {
+#ifdef _WIN32
+    if (ip.s_addr == htonl(INADDR_BROADCAST)) {
+      constexpr int kIpUnicastIf = 31;  // IP_UNICAST_IF: the interface's index, in network byte order
+      bool sent = false;
+      for (const DWORD i : interfaces()) {
+        const DWORD n = htonl(i);
+        if (::setsockopt(fd_, IPPROTO_IP, kIpUnicastIf, reinterpret_cast<const char*>(&n), sizeof n) != 0) continue;
+        try {
+          send(ip, port, pkt);
+          sent = true;
+        } catch (const std::exception&) {
+        }
+      }
+      const DWORD any = 0;
+      ::setsockopt(fd_, IPPROTO_IP, kIpUnicastIf, reinterpret_cast<const char*>(&any), sizeof any);
+      if (sent) return;
+    }
+#endif
+    send(ip, port, pkt);
   }
 
   // Wait for a valid HL2 reply. `from` restricts the source IP, `port` (if nonzero) the
@@ -209,12 +316,12 @@ class Udp {
       auto left = std::chrono::duration_cast<milliseconds>(deadline - Clock::now()).count();
       if (left < 0) return std::nullopt;
       pollfd p{fd_, POLLIN, 0};
-      int pr = ::poll(&p, 1, static_cast<int>(left));
-      if (pr < 0 && errno == EINTR) continue;
+      int pr = poll_socket(&p, static_cast<int>(left));
+      if (pr < 0 && interrupted(net_errno())) continue;
       if (pr <= 0) return std::nullopt;
       sockaddr_in src{};
       socklen_t sl = sizeof src;
-      ssize_t n = ::recvfrom(fd_, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&src), &sl);
+      const auto n = ::recvfrom(fd_, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&src), &sl);
       if (n < 0) continue;
       Reply r;
       if (!parse_reply(buf, static_cast<size_t>(n), r)) continue;
@@ -230,12 +337,14 @@ class Udp {
   // Discard anything already queued (stale or duplicate replies).
   void drain() {
     uint8_t buf[2048];
-    while (::recv(fd_, buf, sizeof buf, MSG_DONTWAIT) >= 0) {
+    for (;;) {
+      pollfd p{fd_, POLLIN, 0};
+      if (poll_socket(&p, 0) <= 0 || ::recv(fd_, reinterpret_cast<char*>(buf), sizeof buf, 0) < 0) return;
     }
   }
 
  private:
-  int fd_ = -1;
+  Socket fd_ = kNoSocket;
 };
 
 std::vector<uint8_t> discovery_packet() {
@@ -345,7 +454,7 @@ class Radio {
       udp_.drain();
       try {
         udp_.send(ip_, kPortMain, discovery_packet());
-        if (down) udp_.send(bcast, kPortMain, discovery_packet());
+        if (down) udp_.broadcast(bcast, kPortMain, discovery_packet());
       } catch (const std::exception&) {
         // Expected while the radio is off the network (e.g. "host is down").
       }
@@ -404,7 +513,7 @@ void print_info(const Reply& r) {
 
 bool confirm(const Options& o, const std::string& question) {
   if (o.yes) return true;
-  if (!isatty(STDIN_FILENO)) {
+  if (!stdin_is_terminal()) {
     std::fflush(stdout);
     std::fprintf(stderr, "Not a terminal; pass --yes to confirm.\n");
     return false;
@@ -416,10 +525,14 @@ bool confirm(const Options& o, const std::string& question) {
   return !line.empty() && (line[0] == 'y' || line[0] == 'Y');
 }
 
+// File names are UTF-8 here, on Windows too (its manifest asks for that); left to itself std::filesystem takes them for
+// something else there.
+std::filesystem::path fs_path(const std::string& s) { return std::filesystem::u8path(s); }
+
 // Check that a file name such as hl2b5up_cicrx.rbf or hl2b3to4_main.rbf suits the board.
 // Returns an error message, or an empty string if it is fine.
 std::string check_board(const std::string& path, uint8_t board_id) {
-  const std::string base = std::filesystem::path(path).filename().string();
+  const std::string base = fs_path(path).filename().u8string();
   size_t pos = base.find("hl2b");
   if (pos == std::string::npos || pos + 4 >= base.size() || !std::isdigit(static_cast<unsigned char>(base[pos + 4])))
     return "Can't tell from the file name (" + base + ") which HL2 board it is for.";
@@ -442,13 +555,13 @@ std::string check_board(const std::string& path, uint8_t board_id) {
 
 std::vector<uint8_t> read_rbf(const std::string& path) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(path, ec)) throw std::runtime_error(path + " is not a regular file.");
-  const auto size = std::filesystem::file_size(path, ec);
+  if (!std::filesystem::is_regular_file(fs_path(path), ec)) throw std::runtime_error(path + " is not a regular file.");
+  const auto size = std::filesystem::file_size(fs_path(path), ec);
   if (ec) throw std::runtime_error("Can't read the size of " + path + ": " + ec.message());
   if (size > kMaxImageSize)
     throw std::runtime_error(path + " is " + std::to_string(size) + " bytes; the update area holds at most " +
                              std::to_string(kMaxImageSize) + ".");
-  std::ifstream f(path, std::ios::binary);
+  std::ifstream f(fs_path(path), std::ios::binary);
   if (!f) throw std::runtime_error("Can't open " + path);
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   if (f.bad() || data.size() != size) throw std::runtime_error("Error reading " + path);
@@ -479,7 +592,7 @@ int cmd_discover(const std::string& bcast_str) {
   in_addr bcast{};
   if (inet_pton(AF_INET, bcast_str.c_str(), &bcast) != 1) throw std::runtime_error("Bad broadcast address " + bcast_str);
   Udp udp;
-  udp.send(bcast, kPortMain, discovery_packet());
+  udp.broadcast(bcast, kPortMain, discovery_packet());
   int found = 0;
   const auto deadline = Clock::now() + milliseconds(1500);
   while (Clock::now() < deadline) {
@@ -898,6 +1011,68 @@ std::string sha256_hex(const std::vector<uint8_t>& data) {
 
 // Run a program (no shell, so nothing in the arguments is interpreted) and return its exit
 // status; its standard output is collected in *out when out is given.
+#ifdef _WIN32
+// One argument as Windows programs split a command line (CommandLineToArgvW's rules).
+std::string quoted(const std::string& a) {
+  std::string q = "\"";
+  size_t slashes = 0;
+  for (char c : a) {
+    if (c == '\\') {
+      ++slashes;
+      continue;
+    }
+    q.append(c == '"' ? 2 * slashes + 1 : slashes, '\\');
+    slashes = 0;
+    q += c;
+  }
+  q.append(2 * slashes, '\\');
+  return q + '"';
+}
+
+int run(const std::vector<std::string>& argv, std::string* out = nullptr) {
+  // Windows' own copy (Windows 10 1803 on), by its full path: never one that lies in the current folder.
+  char sys[MAX_PATH];
+  const UINT sn = GetSystemDirectoryA(sys, sizeof sys);
+  if (sn == 0 || sn >= sizeof sys) throw std::runtime_error("Can't find the Windows system folder.");
+  const std::string exe = std::string(sys, sn) + "\\" + argv[0] + ".exe";
+  std::string line;
+  for (const auto& a : argv) line += (line.empty() ? "" : " ") + quoted(a);
+
+  HANDLE rd = nullptr, wr = nullptr;
+  STARTUPINFOA si{};
+  si.cb = sizeof si;
+  if (out) {
+    SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    if (!CreatePipe(&rd, &wr, &sa, 0)) throw std::runtime_error("CreatePipe: " + win_error(GetLastError()));
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = wr;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  }
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessA(exe.c_str(), line.data(), nullptr, nullptr, out != nullptr, 0, nullptr, nullptr, &si, &pi);
+  const DWORD err = ok ? 0 : GetLastError();
+  if (wr) CloseHandle(wr);
+  if (!ok) {
+    if (rd) CloseHandle(rd);
+    if (err == ERROR_FILE_NOT_FOUND) throw std::runtime_error(exe + " not found: it is needed to download from GitHub (Windows 10 or later has it).");
+    throw std::runtime_error("Can't run " + exe + ": " + win_error(err));
+  }
+  if (out) {
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n > 0) out->append(buf, n);
+    CloseHandle(rd);
+  }
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD status = 128;
+  GetExitCodeProcess(pi.hProcess, &status);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return int(status);
+}
+#else
 int run(const std::vector<std::string>& argv, std::string* out = nullptr) {
   std::vector<char*> args;
   for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -932,18 +1107,33 @@ int run(const std::vector<std::string>& argv, std::string* out = nullptr) {
   }
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 }
+#endif
 
 // A temporary directory, removed with everything in it when this goes out of scope.
 struct TempDir {
   std::string path;
   TempDir() {
+#ifdef _WIN32
+    // (the user's own temporary folder: no other user can get into it)
+    std::random_device rnd;
+    for (int i = 0; i < 16; ++i) {
+      char name[32];
+      std::snprintf(name, sizeof name, "hl2tool.%08x%08x", unsigned(rnd()), unsigned(rnd()));
+      const auto p = std::filesystem::temp_directory_path() / name;
+      if (!std::filesystem::create_directory(p)) continue;  // there already
+      path = p.u8string();
+      return;
+    }
+    throw std::runtime_error("Can't create a temporary folder.");
+#else
     std::string tmpl = (std::filesystem::temp_directory_path() / "hl2tool.XXXXXX").string();
     if (!mkdtemp(tmpl.data())) throw std::runtime_error("Can't create a temporary directory: " + std::string(std::strerror(errno)));
     path = tmpl;
+#endif
   }
   ~TempDir() {
     std::error_code ec;
-    std::filesystem::remove_all(path, ec);
+    std::filesystem::remove_all(fs_path(path), ec);
   }
   TempDir(const TempDir&) = delete;
   TempDir& operator=(const TempDir&) = delete;
@@ -969,7 +1159,7 @@ std::string download_latest(const std::string& image, const TempDir& dir) {
   // come from one release and it can be named. If it can't be resolved, the moving "latest"
   // release has the same files.
   std::string tag = "latest", redirect;
-  if (run({"curl", "-sS", "--proto", "=https", "--max-time", "30", "-o", "/dev/null", "-w", "%{redirect_url}",
+  if (run({"curl", "-sS", "--proto", "=https", "--max-time", "30", "-o", kNullDevice, "-w", "%{redirect_url}",
            base + "/latest"},
           &redirect) == 0) {
     const auto at = redirect.rfind("/tag/");
@@ -981,7 +1171,7 @@ std::string download_latest(const std::string& image, const TempDir& dir) {
   std::fflush(stdout);
 
   auto fetch = [&](const std::string& name) {
-    const std::string to = dir.path + "/" + name;
+    const std::string to = dir.path + kSeparator + name;
     if (run({"curl", "-fsSL", "--proto", "=https", "--retry", "2", "--max-time", "300", "-o", to,
              base + "/download/" + tag + "/" + name}) != 0)
       throw std::runtime_error("Couldn't download " + name + " from " + base + "/tag/" + tag +
@@ -992,7 +1182,7 @@ std::string download_latest(const std::string& image, const TempDir& dir) {
   const std::string path = fetch(image);
 
   std::string want;
-  std::ifstream sums(sums_path);
+  std::ifstream sums(fs_path(sums_path));
   for (std::string line; std::getline(sums, line);) {
     // "<64 hex>  <name>" (sha256sum / shasum; a '*' marks binary mode)
     if (line.size() < 66) continue;
@@ -1002,7 +1192,7 @@ std::string download_latest(const std::string& image, const TempDir& dir) {
     if (name == image) want = line.substr(0, 64);
   }
   if (want.empty()) throw std::runtime_error("The release's SHA256SUMS has no entry for " + image + ": not flashing it.");
-  std::ifstream f(path, std::ios::binary);
+  std::ifstream f(fs_path(path), std::ios::binary);
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   const std::string got = sha256_hex(data);
   if (got != want)
@@ -1091,6 +1281,7 @@ int main(int argc, char** argv) {
   if (args.empty()) args.push_back("info");
 
   try {
+    [[maybe_unused]] const NetStart net;
     const std::string& cmd = args[0];
     const size_t n = args.size();
     if (cmd == "discover" && n <= 2) return cmd_discover(n == 2 ? args[1] : "255.255.255.255");

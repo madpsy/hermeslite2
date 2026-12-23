@@ -13,6 +13,18 @@ endif()
 add_executable(hl2tool src/hl2tool.cpp)
 target_compile_options(hl2tool PRIVATE -Wall -Wextra -Wpedantic)
 
+# Windows (MinGW-w64; scripts/build-windows.sh): hl2tool only, with nothing to install beside it.
+if(WIN32)
+  enable_language(RC)
+  target_sources(hl2tool PRIVATE src/hl2tool.rc)
+  set_source_files_properties(src/hl2tool.rc PROPERTIES COMPILE_DEFINITIONS "HL2_RC_VERSION=${HL2_VERSION}"
+    OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/src/hl2tool.manifest)
+  target_compile_definitions(hl2tool PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(hl2tool PRIVATE ws2_32 iphlpapi)
+  target_link_options(hl2tool PRIVATE -static -s)
+  return()
+endif()
+
 find_package(Threads REQUIRED)
 add_executable(hl2relay
   src/hl2relay/main.cpp src/hl2relay/relay.cpp src/hl2relay/radio.cpp src/hl2relay/agc.cpp

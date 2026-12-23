@@ -1,0 +1,26 @@
+// hl2tool.exe's version, and its manifest: UTF-8 for file names and arguments, long paths.
+#include <winver.h>
+
+#define STR2(x) #x
+#define STR(x) STR2(x)
+
+1 24 "hl2tool.manifest"
+
+1 VERSIONINFO
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Hermes-Lite 2 gateware flasher"
+      VALUE "ProductName", "hl2tool"
+      VALUE "ProductVersion", STR(HL2_RC_VERSION)
+      VALUE "OriginalFilename", "hl2tool.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

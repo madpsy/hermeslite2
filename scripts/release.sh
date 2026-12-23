@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds and publishes a GitHub release of this repository: hl2tool and hl2relay for macOS (universal) and Linux
-# (x86_64 and arm64), hl2tool on its own for Linux (hl2tool_amd64, hl2tool_arm64: what UberSDR's installer fetches),
+# (x86_64 and arm64), hl2tool on its own for Windows (hl2tool.exe), macOS (hl2tool_macos) and Linux (hl2tool_amd64,
+# hl2tool_arm64: what UberSDR's installer fetches),
 # the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, the gateware
 # images in firmware/, and SHA256SUMS.
 #
@@ -11,7 +12,8 @@
 #   2. builds from a clean export of HEAD: macOS natively (arm64 + x86_64), Linux x86_64 and arm64 in Ubuntu 20.04
 #      containers (glibc 2.31, libstdc++ linked in, so the binaries run on most distributions). The containers run on
 #      HOST over SSH when --linux-host is given (any machine with Docker that can run both architectures, natively or
-#      with QEMU), else in the local Docker (emulated where the architecture differs: slower); the transceiver with
+#      with QEMU), else in the local Docker (emulated where the architecture differs: slower); hl2tool for Windows with
+#      scripts/build-windows.sh, there too; the transceiver with
 #      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine). The
 #      macOS programs are signed with the Developer ID and notarised by Apple (scripts/macos-sign.sh), always: without
 #      that macOS won't run a downloaded copy, so a release that can't be notarised isn't made;
@@ -150,6 +152,7 @@ done
 say "macOS: signing and notarising hl2tool and hl2relay"
 scripts/macos-sign.sh "$WORK/mac/hl2tool" "$WORK/mac/hl2relay" >&2 || die "hl2tool and hl2relay couldn't be notarised"
 package "$WORK/mac" macos-universal
+cp "$WORK/mac/hl2tool" "$OUT/hl2tool_macos"     # (on its own: the signed one)
 
 # ---------------------------------------------------------------------------------------------------- Linux
 # (the build's log goes to stderr; stdout carries only the tar of the two binaries)
@@ -188,6 +191,11 @@ linux_build linux/arm64 arm64 aarch64
 cp "$WORK/linux-x86_64/hl2tool" "$OUT/hl2tool_amd64"
 cp "$WORK/linux-arm64/hl2tool" "$OUT/hl2tool_arm64"
 
+# ---------------------------------------------------------------------------------------------------- Windows
+say "Windows: hl2tool${LINUX_HOST:+ on $LINUX_HOST}"
+"$WORK/src/scripts/build-windows.sh" ${LINUX_HOST:+--host "$LINUX_HOST"} --version "$VERSION" -o "$OUT/hl2tool.exe" ||
+    die "hl2tool for Windows couldn't be built"
+
 # ---------------------------------------------------------------------------------------------------- transceiver
 # (package.sh builds the web client, then the server with the client inside it; archives in its package/out)
 say "transceiver: macOS here, Linux and Windows on $LINUX_HOST"
@@ -215,8 +223,8 @@ mkdir -p "$WORK/check"
 unzip -q "$OUT/hl2trx-macos-universal.zip" -d "$WORK/check" && tar -xzf "$OUT/hermeslite2-macos-universal.tar.gz" -C "$WORK/check" ||
     die "a macOS archive doesn't unpack"
 scripts/macos-sign.sh --verify "$WORK/check/hl2trx-$VERSION-macos-universal/hl2trx" \
-    "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2tool" "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2relay" >&2 ||
-    die "a macOS program in the archives isn't notarised"
+    "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2tool" "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2relay" \
+    "$OUT/hl2tool_macos" >&2 || die "a macOS program to be published isn't notarised"
 
 # ---------------------------------------------------------------------------------------------------- gateware
 cp firmware/*.rbf firmware/gateware.json "$OUT/"
@@ -236,6 +244,8 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hermeslite2-macos-universal.tar.gz\` | \`hl2tool\` and \`hl2relay\` for macOS 11+ (Apple silicon and Intel) |"
     echo "| \`hermeslite2-linux-x86_64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux x86_64 (glibc 2.31+) |"
     echo "| \`hermeslite2-linux-arm64.tar.gz\` | \`hl2tool\` and \`hl2relay\` for Linux arm64, e.g. a Raspberry Pi or RK3588 (glibc 2.31+) |"
+    echo "| \`hl2tool.exe\` | \`hl2tool\` alone for Windows x86_64 (10 or later) |"
+    echo "| \`hl2tool_macos\` | \`hl2tool\` alone for macOS 11+ (Apple silicon and Intel) |"
     echo "| \`hl2tool_amd64\`, \`hl2tool_arm64\` | \`hl2tool\` alone for Linux x86_64 and arm64 (UberSDR's installer puts it in ~/ubersdr) |"
     echo "| \`hl2trx-macos-universal.zip\` | the transceiver, \`hl2trx\` (server and web client in one program), for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
     echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"

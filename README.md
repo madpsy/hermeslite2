@@ -18,10 +18,14 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 
 ## Download
 
-Each [release](https://github.com/madpsy/hermeslite2/releases) has `hl2tool` and `hl2relay` for macOS (universal)
-and Linux (x86_64, arm64), the transceiver `hl2trx` for macOS, Linux and Windows, the gateware images and
-`SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
+Each [release](https://github.com/madpsy/hermeslite2/releases) has `hl2tool` and `hl2relay` for macOS (universal) and
+Linux (x86_64, arm64), `hl2tool` on its own for Windows, macOS and Linux, the transceiver `hl2trx` for macOS, Linux
+and Windows, the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
 
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool.exe
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool_macos
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool_amd64
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool_arm64
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-macos-universal.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-linux-x86_64.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-macos-universal.zip
@@ -38,12 +42,15 @@ downloads and flashes the newest gateware itself.
     cmake -S . -B build && cmake --build build
 
 This builds `build/hl2tool` and `build/hl2relay`. It needs a C++17 compiler and CMake 3.16 or later, and builds on
-macOS and Linux. The gateware is built separately, with Quartus: see [`gateware-build/`](gateware-build/README.md).
+macOS and Linux. For Windows, `scripts/build-windows.sh` builds `build/hl2tool.exe` with MinGW-w64 in Docker, here or
+on another machine (`--host`); `hl2relay` doesn't run on Windows. The gateware is built separately, with Quartus: see
+[`gateware-build/`](gateware-build/README.md).
 
 ## hl2tool
 
-A command-line tool that flashes HL2 gateware and sets the radio's MAC address and fixed IP over the network. It
-uses the same UDP protocol as SparkSDR, Quisk and `hermeslite.py`.
+A command-line tool for Windows (10 or later), macOS and Linux that flashes HL2 gateware and sets the radio's MAC
+address and fixed IP over the network. On Windows, write `.\hl2tool` for `build/hl2tool` below. It uses the same UDP
+protocol as SparkSDR, Quisk and `hermeslite.py`.
 
     build/hl2tool info                                   # radio details (default IP 192.168.9.67)
     build/hl2tool discover                               # find all HL2s by broadcast
