@@ -25,6 +25,7 @@ bool parse_reply(const uint8_t *d, size_t n, Reply &r) {
     r.board = d[10];
     r.receivers = d[0x13];
     r.gw_minor = d[0x15];
+    r.caps = d[0x16];
     r.response = uint32_t(d[0x17]) << 24 | uint32_t(d[0x18]) << 16 | uint32_t(d[0x19]) << 8 | d[0x1a];
     r.resp_control = d[0x1b];
     unsigned t = unsigned(d[0x1c]) << 8 | d[0x1d];
@@ -122,9 +123,9 @@ bool Radio::exchange(const uint8_t *pkt, size_t n, int port, Reply *r, int timeo
     return false;
 }
 
-bool Radio::discover(Reply &r, int timeout_ms) {
+bool Radio::discover(Reply &r, int timeout_ms, int port) {
     uint8_t pkt[63] = {0xef, 0xfe, 0x02};
-    return exchange(pkt, sizeof pkt, 1024, &r, timeout_ms);
+    return exchange(pkt, sizeof pkt, port, &r, timeout_ms);
 }
 
 bool Radio::cmd(uint8_t addr, uint32_t data, Reply *r) {
@@ -135,11 +136,19 @@ bool Radio::cmd(uint8_t addr, uint32_t data, Reply *r) {
     return ok;
 }
 
-bool Radio::run(bool on) {
-    uint8_t pkt[64] = {0xef, 0xfe, 0x04, uint8_t(on ? 0x81 : 0x00)};     // bit 7: no watchdog (the relay stops it)
+bool Radio::run(bool on, bool watchdog) {
+    uint8_t pkt[64] = {0xef, 0xfe, 0x04, uint8_t(!on ? 0x00 : watchdog ? 0x01 : 0x81)};   // bit 7: no watchdog
     sockaddr_in dst = addr_;
     dst.sin_port = htons(1024);
     return sendto(data_fd_, pkt, sizeof pkt, 0, (sockaddr *) &dst, sizeof dst) == ssize_t(sizeof pkt);
+}
+
+// the start of a host data (EP2) frame: all the radio's watchdog looks for
+void Radio::keepalive() {
+    uint8_t pkt[8] = {0xef, 0xfe, 0x01, 0x02};
+    sockaddr_in dst = addr_;
+    dst.sin_port = htons(1024);
+    sendto(data_fd_, pkt, sizeof pkt, 0, (sockaddr *) &dst, sizeof dst);
 }
 
 bool Radio::lna(int db) {
@@ -148,17 +157,20 @@ bool Radio::lna(int db) {
     return cmd(0x0a, 0x40u | uint32_t(db + 12));
 }
 
+bool Radio::tune(int n, double hz) {
+    const double adc = ADC_HZ * (1 + ppm_ * 1e-6);
+    return cmd(uint8_t(0x20 + n), uint32_t(int64_t(std::llround(hz / adc * 4294967296.0)) & 0xffffffff));
+}
+
 bool Radio::ddc(int n, double hz, int r2, int bits, bool enable) {
     if (n < 0 || n >= NDDC) return false;
     if (r2 < 1) r2 = 1;
     if (r2 > R2_MAX) r2 = R2_MAX;
-    const double adc = ADC_HZ * (1 + ppm_ * 1e-6);
-    const uint32_t phase = uint32_t(int64_t(std::llround(hz / adc * 4294967296.0)) & 0xffffffff);
     const uint32_t shift = r2 > 1 ? uint32_t(std::ceil(4 * std::log2(double(r2)) - 1e-9)) : 0;   // unity gain
     const uint32_t R = uint32_t(R1 * r2);
     const uint32_t cfg = (R & 0x1ff) | ((R >> 9) & 1) << 24 | (enable ? 1u << 22 : 0) |
                          uint32_t(wire::bits_code(bits)) << 19;
-    return cmd(uint8_t(0x20 + n), phase) && cmd(0x31, uint32_t(n) << 28 | shift << 8 | uint32_t(r2)) &&
+    return tune(n, hz) && cmd(0x31, uint32_t(n) << 28 | shift << 8 | uint32_t(r2)) &&
            cmd(0x30, uint32_t(n) << 28 | cfg);
 }
 

@@ -10,6 +10,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
 | [`transceiver/`](transceiver/README.md) | `hl2trx`, a transceiver for one or more radios running the transmit gateware: a server with its web client built in (SSB, AM, FM, CW, FT8/FT4, WSPR, RTTY; PureSignal) |
 | [`radiod/`](radiod/README.md) | a [ka9q-radio](https://github.com/ka9q/ka9q-radio) front end driver: `radiod` (and so UberSDR) uses the radio's wideband stream directly, as it does an RX888 |
+| [`soapy/`](soapy/README.md) | a [SoapySDR](https://github.com/pothosware/SoapySDR) driver: the radio's 10 or 15 receivers, or its whole 0–38.4 MHz, in any program that uses SoapySDR (receive only), with nothing else running |
 | [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
 | `firmware/` | gateware images: the stock 74.2 `cicrx` variant and the two kiwi-offload builds |
 | [`scripts/release.sh`](#making-a-release) | builds and publishes a GitHub release with all of the above |

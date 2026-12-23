@@ -6,9 +6,16 @@
 namespace util {
 
 int verbose = 0;
+void (*log_sink)(int level, const char *msg) = nullptr;
 static std::mutex log_mu;
 
 void vlog(int level, const char *f, va_list ap) {
+    if (log_sink) {
+        char m[1024];
+        vsnprintf(m, sizeof m, f, ap);
+        log_sink(level, m);
+        return;
+    }
     if (level > verbose) return;
     timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
