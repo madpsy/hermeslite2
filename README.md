@@ -1,5 +1,9 @@
 # hermeslite2
 
+**Website: [hl2trx.com](https://hl2trx.com/)** has more about the `hl2trx` transceiver, with screenshots, diagrams,
+downloads and how to install it. Its [RX only page](https://hl2trx.com/rx-only) covers the receive-only gateware: what
+it does, how to flash it and the programs it works with.
+
 Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Hermes-Lite2) (HL2):
 
 | | |
