@@ -71,6 +71,9 @@
 #include <string>
 std::string js8_wisdom_made;
 #endif
+#ifndef JS8_PLANS  // HL2TRX: how plans are made; measured where the module's wisdom is (build.sh)
+#define JS8_PLANS FFTW_ESTIMATE_PATIENT
+#endif
 
 namespace skimmer::js8 {
 
@@ -2948,7 +2951,9 @@ namespace
                 {
                     ph[fill++] = phi;
                     if (fill == BLOCK) flush();
-                    phi = std::fmod(phi + dphi, TAU);
+                    // HL2TRX: std::fmod(phi + dphi, TAU), the same without a call: exact between TAU and twice it.
+                    phi += dphi;
+                    if (!(phi >= 0.0f && phi < TAU)) phi = phi >= TAU && phi < 2 * TAU ? phi - TAU : std::fmod(phi, TAU);
                 }
             }
 
@@ -3207,7 +3212,7 @@ namespace
                                               reinterpret_cast<fftwf_complex *>(filter.data()),
                                               reinterpret_cast<fftwf_complex *>(filter.data()),
                                               FFTW_FORWARD,
-                                              FFTW_ESTIMATE_PATIENT);
+                                              JS8_PLANS);
                                                 
                 if (!fftw_plan)
                 {
@@ -3241,35 +3246,35 @@ namespace
                                                 reinterpret_cast<fftwf_complex *>(cd0.data()),
                                                 reinterpret_cast<fftwf_complex *>(cd0.data()),
                                                 FFTW_BACKWARD,
-                                                FFTW_ESTIMATE_PATIENT);
+                                                JS8_PLANS);
 
             plans[Plan::BB] = fftwf_plan_dft_r2c_1d(Mode::NDFFT1,
                                                     reinterpret_cast<float         *>(ds_cx.data()),
                                                     reinterpret_cast<fftwf_complex *>(ds_cx.data()),
-                                                    FFTW_ESTIMATE_PATIENT);
+                                                    JS8_PLANS);
 
             plans[Plan::CF] = fftwf_plan_dft_1d(Mode::NMAX,
                                                 reinterpret_cast<fftwf_complex *>(cfilt.data()),
                                                 reinterpret_cast<fftwf_complex *>(cfilt.data()),
                                                 FFTW_FORWARD,
-                                                FFTW_ESTIMATE_PATIENT);
+                                                JS8_PLANS);
 
             plans[Plan::CB] = fftwf_plan_dft_1d(Mode::NMAX,
                                                 reinterpret_cast<fftwf_complex *>(cfilt.data()),
                                                 reinterpret_cast<fftwf_complex *>(cfilt.data()),
                                                 FFTW_BACKWARD,
-                                                FFTW_ESTIMATE_PATIENT);
+                                                JS8_PLANS);
 
             plans[Plan::SD] = fftwf_plan_dft_r2c_1d(Mode::NFFT1,
                                                     reinterpret_cast<float         *>(sd.data()),
                                                     reinterpret_cast<fftwf_complex *>(sd.data()),
-                                                    FFTW_ESTIMATE_PATIENT);
+                                                    JS8_PLANS);
                 
             plans[Plan::CS] = fftwf_plan_dft_1d(Mode::NDOWNSPS,
                                                 reinterpret_cast<fftwf_complex *>(csymb.data()),
                                                 reinterpret_cast<fftwf_complex *>(csymb.data()),
                                                 FFTW_FORWARD,
-                                                FFTW_ESTIMATE_PATIENT);
+                                                JS8_PLANS);
 
             for (auto plan : plans)
             {

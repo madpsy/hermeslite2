@@ -27,7 +27,7 @@ if [ ! -f "$fftw/lib/libfftw3f.a" ]; then
 fi
 
 # (no fused multiply-adds, as the decoders are built everywhere: they'd change the results' last digits)
-flags=(-std=c++17 -O3 -ffp-contract=off -fwasm-exceptions -DNDEBUG -Isrc -I"$fftw/include" -ffile-prefix-map="$here/"=)
+flags=(-std=c++17 -O3 -msimd128 -ffp-contract=off -fwasm-exceptions -DNDEBUG -Isrc -I"$fftw/include" -ffile-prefix-map="$here/"=)
 em++ "${flags[@]}" ${FST4_FLAGS:-} src/*.cpp hl2fst4.cpp "$fftw/lib/libfftw3f.a" -o "$work/fst4.mjs" \
   -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createFst4 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH \
   -sSTACK_SIZE=4MB -sFILESYSTEM=0 -sEXPORTED_RUNTIME_METHODS=HEAPF32,HEAPU8 \

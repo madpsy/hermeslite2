@@ -134,7 +134,7 @@ for (const [dir, files] of Object.entries({
   },
   js8: {
     'js8.mjs': '914a3164d040924cabed7d732368ef66f8cbd9ebcb9583c9cd790b573f8faadf',
-    'js8.wasm': '781f467d889633711f8bd5ff4d363dd3a143ed5d2584311fd08bd66b73825dbe',
+    'js8.wasm': '9a69df18de1c0774dc131575f6728282b4c19fcce45a9986d412b7ab902dc7dd',
   },
 })) {
   const sha = (b) => createHash('sha256').update(b).digest('hex');

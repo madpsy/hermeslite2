@@ -52,7 +52,7 @@ export const ENDS_MS = [3000, 4250, 5500, 3625, 4875, 6125] as const;
 const EXTRA = 3;
 /** Fast: the last window took no longer than this. (Six of them are then under half the time there is, and the
  *  answering window hardly waits.) */
-export const FAST_MS = 250;
+export const FAST_MS = 160;
 /** The signal, s. */
 const LENGTH_MS = 2520;
 /** The same message this near in frequency and time is the same transmission. */

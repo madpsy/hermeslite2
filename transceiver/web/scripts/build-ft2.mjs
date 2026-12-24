@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const SHA256 = {
   'ft2.mjs': '2c12083402bec95aad00c43df0dc8717103f40f3351a9b8372f006f28c820633',
-  'ft2.wasm': '55a903995e3478cabf9583b32deecd4d89ae2688c88b441f8aebd52994a851f1',
+  'ft2.wasm': '145d8baecfe5d27ba94e0a449d568e2c499d87e1f18b73b3378920257fab318a',
 };
 
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');

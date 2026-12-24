@@ -175,6 +175,39 @@ fn tone(x: &[f32], from: i64, hz: f32) -> f32 {
     s.norm_sqr()
 }
 
+/// `tone` of four (from, hz) at once: the same sums, in lanes the compiler can put in a vector.
+fn four_tones(x: &[f32], at: [(i64, f32); 4]) -> [f32; 4] {
+    if at.iter().any(|&(from, _)| from < 0 || from + SPS as i64 > x.len() as i64) {
+        return at.map(|(from, hz)| tone(x, from, hz));
+    }
+    let v: [&[f32; SPS]; 4] = at.map(|(from, _)| x[from as usize..][..SPS].as_array().unwrap());
+    let step = at.map(|(_, hz)| Complex32::from_polar(1.0, -TAU * hz / RATE as f32));
+    let (step_re, step_im) = (step.map(|s| s.re), step.map(|s| s.im));
+    let (mut re, mut im, mut sum_re, mut sum_im) = ([1.0f32; 4], [0.0f32; 4], [0.0f32; 4], [0.0f32; 4]);
+    for i in 0..SPS {
+        let now = [v[0][i], v[1][i], v[2][i], v[3][i]];
+        for l in 0..4 {
+            sum_re[l] += re[l] * now[l];
+            sum_im[l] += im[l] * now[l];
+            (re[l], im[l]) = (re[l] * step_re[l] - im[l] * step_im[l], re[l] * step_im[l] + im[l] * step_re[l]);
+        }
+    }
+    std::array::from_fn(|l| sum_re[l] * sum_re[l] + sum_im[l] * sum_im[l])
+}
+
+/// `tone` of each, in order.
+fn each_tone<const N: usize>(x: &[f32], at: [(i64, f32); N]) -> [f32; N] {
+    let mut out = [0.0; N];
+    let (fours, rest) = at.as_chunks::<4>();
+    for (o, &a) in out.as_chunks_mut::<4>().0.iter_mut().zip(fours) {
+        *o = four_tones(x, a);
+    }
+    for (o, &(from, hz)) in out[N - rest.len()..].iter_mut().zip(rest) {
+        *o = tone(x, from, hz);
+    }
+    out
+}
+
 struct Sent {
     hz: f32,
     start: i64,
@@ -184,7 +217,12 @@ struct Sent {
 /// Its place more finely, and what it sent; None: not an FT8 signal after all.
 fn refine(x: &[f32], f: Found) -> Option<Sent> {
     let sync = |hz: f32, start: i64| -> f32 {
-        sync_symbols().map(|(s, t)| tone(x, start + (s * SPS) as i64, hz + t as f32 * TONE_HZ)).sum()
+        let mut symbols = sync_symbols();
+        let at: [(i64, f32); 21] = std::array::from_fn(|_| {
+            let (s, t) = symbols.next().unwrap();
+            (start + (s * SPS) as i64, hz + t as f32 * TONE_HZ)
+        });
+        each_tone(x, at).into_iter().sum()
     };
     let (mut hz, mut start) = (f.hz, f.start);
     let (mut dh, mut ds) = (1.0, HOP as i64 / 2);
@@ -196,7 +234,7 @@ fn refine(x: &[f32], f: Found) -> Option<Sent> {
     }
     let mut tones = [0u8; SYMBOLS];
     for (s, out) in tones.iter_mut().enumerate() {
-        let p: [f32; 8] = std::array::from_fn(|t| tone(x, start + (s * SPS) as i64, hz + t as f32 * TONE_HZ));
+        let p: [f32; 8] = each_tone(x, std::array::from_fn(|t| (start + (s * SPS) as i64, hz + t as f32 * TONE_HZ)));
         *out = (0..8).max_by(|&a, &b| p[a].total_cmp(&p[b]))? as u8;
     }
     let right = sync_symbols().filter(|&(s, t)| tones[s] as usize == t).count();
@@ -254,5 +292,24 @@ fn take_off(x: &mut [f32], start: i64, wave: &[Complex32]) {
         .collect();
     for (n, v) in taken.into_iter().flatten() {
         x[n] -= v;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_at_once_are_the_same_sums() {
+        let mut seed = 1u32;
+        let x: Vec<f32> = (0..20_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 256.0 - 32_768.0
+            })
+            .collect();
+        // (some of them over the ends)
+        let at: [(i64, f32); 23] = std::array::from_fn(|i| (i as i64 * 977 - 1200, 600.0 + 71.3 * i as f32));
+        assert_eq!(each_tone(&x, at).map(f32::to_bits), at.map(|(from, hz)| tone(&x, from, hz).to_bits()));
     }
 }

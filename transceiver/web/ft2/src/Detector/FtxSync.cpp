@@ -13,6 +13,7 @@
 #endif
 #if defined(__EMSCRIPTEN__) // hl2trx: WebAssembly SIMD has SSE2's operations: the x86-64 release's path here too
 #include <emmintrin.h>
+#include <wasm_simd128.h>
 #define DECODIUM_FT2_FT4_SYNC_SSE2 1
 #endif
 
@@ -168,6 +169,133 @@ float sync4_metric_templates (Complex const* cd0, int np, int i0, Sync4Templates
 
   return p1 + p2 + p3 + p4 - pmin;
 }
+
+#if defined(__EMSCRIPTEN__) // hl2trx: ftx_sync2d_scan_c's lanes
+constexpr int kScanMax = 8192;
+
+// The samples with the real and imaginary parts apart, and those `step` (1 or 4) from each other side by side: four
+// starts' samples are then one load.
+struct ScanSamples
+{
+  int len;                                 // of each part (step 4: one for every start's remainder)
+  alignas(16) float re[kScanMax + 64], im[kScanMax + 64];
+};
+
+ScanSamples const& scan_samples (Complex const* cd0, int np, int step)
+{
+  static ScanSamples x;
+  float const* p = reinterpret_cast<float const*> (cd0);
+  if (step == 1)
+    {
+      x.len = np;
+      int i = 0;
+      for (; i + 4 <= np; i += 4)
+        {
+          v128_t const a = wasm_v128_load (p + 2 * i), b = wasm_v128_load (p + 2 * i + 4);
+          wasm_v128_store (x.re + i, wasm_i32x4_shuffle (a, b, 0, 2, 4, 6));
+          wasm_v128_store (x.im + i, wasm_i32x4_shuffle (a, b, 1, 3, 5, 7));
+        }
+      for (; i < np; ++i) { x.re[i] = p[2 * i]; x.im[i] = p[2 * i + 1]; }
+      return x;
+    }
+  x.len = np / 4 + 4;
+  int i = 0;
+  for (; i + 16 <= np; i += 16)
+    {
+      v128_t r[4], m[4];
+      for (int k = 0; k < 4; ++k)
+        {
+          v128_t const a = wasm_v128_load (p + 2 * i + 8 * k), b = wasm_v128_load (p + 2 * i + 8 * k + 4);
+          r[k] = wasm_i32x4_shuffle (a, b, 0, 2, 4, 6);
+          m[k] = wasm_i32x4_shuffle (a, b, 1, 3, 5, 7);
+        }
+      auto across = [&] (v128_t const* v, float* to) {
+        v128_t const a = wasm_i32x4_shuffle (v[0], v[1], 0, 4, 1, 5), b = wasm_i32x4_shuffle (v[2], v[3], 0, 4, 1, 5);
+        v128_t const c = wasm_i32x4_shuffle (v[0], v[1], 2, 6, 3, 7), d = wasm_i32x4_shuffle (v[2], v[3], 2, 6, 3, 7);
+        wasm_v128_store (to, wasm_i64x2_shuffle (a, b, 0, 2));
+        wasm_v128_store (to + x.len, wasm_i64x2_shuffle (a, b, 1, 3));
+        wasm_v128_store (to + 2 * x.len, wasm_i64x2_shuffle (c, d, 0, 2));
+        wasm_v128_store (to + 3 * x.len, wasm_i64x2_shuffle (c, d, 1, 3));
+      };
+      across (r, x.re + i / 4);
+      across (m, x.im + i / 4);
+    }
+  for (; i < np; ++i)
+    {
+      int const at = (i & 3) * x.len + (i >> 2);
+      x.re[at] = p[2 * i];
+      x.im[at] = p[2 * i + 1];
+    }
+  return x;
+}
+
+// sync4_metric_templates for the starts i0 + 0..3 * step, each lane adding up what it does in its order. False: values
+// that aren't finite, or so large or small that std::abs would scale them.
+bool sync4_metric_lanes (ScanSamples const& x, Complex const* cd0, int np, int i0, int step,
+                         Sync4Templates const& tpl, float* out)
+{
+  v128_t power[4];
+  int full[4], count = 0;
+  for (int k = 0; k < 4; ++k)
+    {
+      int const start = i0 + k * 33 * 32;
+      if (start >= 0 && start + 3 * step + 127 <= np - 1) { full[count++] = k; continue; }
+      alignas(16) float v[4];
+      for (int j = 0; j < 4; ++j)
+        v[j] = sync4_power (cd0, np, start + j * step, *tpl.ref[k], k == 0, k == 3);
+      power[k] = wasm_v128_load (v);
+    }
+  // Two groups at once: sums side by side don't wait for each other.
+  for (int c = 0; c < count; c += 2)
+    {
+      int const k0 = full[c], k1 = full[c + 1 < count ? c + 1 : c];
+      int const s0 = i0 + k0 * 33 * 32, s1 = i0 + k1 * 33 * 32;
+      Complex const* t0 = tpl.ref[k0]->data ();
+      Complex const* t1 = tpl.ref[k1]->data ();
+      // 2 samples on is half a step on: the even and the odd terms are from two places, each going on by one
+      int const div = step == 4 ? 4 : 1;
+      auto at = [&] (int p) { return div == 4 ? (p & 3) * x.len + (p >> 2) : p; };
+      int const a0 = at (s0), a1 = at (s1), b0 = at (s0 + 2), b1 = at (s1 + 2), go = div == 4 ? 1 : 4;
+      v128_t r0 = wasm_f32x4_const_splat (0.0f), m0 = r0, r1 = r0, m1 = r0;
+      auto term = [] (v128_t& re, v128_t& im, float const* xr, float const* xi, Complex const& t) {
+        v128_t const ar = wasm_v128_load (xr), ai = wasm_v128_load (xi);
+        v128_t const br = wasm_v128_load32_splat (reinterpret_cast<float const*> (&t));
+        v128_t const bi = wasm_v128_load32_splat (reinterpret_cast<float const*> (&t) + 1);
+        // (times the conjugate; a - b * -c is a + b * c, to the bit)
+        re = wasm_f32x4_add (re, wasm_f32x4_add (wasm_f32x4_mul (ar, br), wasm_f32x4_mul (ai, bi)));
+        im = wasm_f32x4_add (im, wasm_f32x4_sub (wasm_f32x4_mul (ai, br), wasm_f32x4_mul (ar, bi)));
+      };
+      for (int i = 0, n = 0; i < 64; i += 2, n += go)
+        {
+          term (r0, m0, x.re + a0 + n, x.im + a0 + n, t0[i]);
+          term (r1, m1, x.re + a1 + n, x.im + a1 + n, t1[i]);
+          term (r0, m0, x.re + b0 + n, x.im + b0 + n, t0[i + 1]);
+          term (r1, m1, x.re + b1 + n, x.im + b1 + n, t1[i + 1]);
+        }
+      // std::abs, as the C library has it for these: the root of the squares' sum, added as doubles, as a float
+      auto magnitude = [] (v128_t re, v128_t im, v128_t& p) {
+        v128_t const big = wasm_f32x4_max (wasm_f32x4_abs (re), wasm_f32x4_abs (im));
+        v128_t const ok = wasm_v128_and (wasm_f32x4_lt (big, wasm_f32x4_const_splat (0x1p59f)),
+                                         wasm_f32x4_gt (big, wasm_f32x4_const_splat (0x1p-34f)));
+        if (!wasm_i32x4_all_true (ok)) return false;
+        auto sq = [] (v128_t a, v128_t b) {
+          v128_t const da = wasm_f64x2_promote_low_f32x4 (a), db = wasm_f64x2_promote_low_f32x4 (b);
+          return wasm_f32x4_demote_f64x2_zero (wasm_f64x2_add (wasm_f64x2_mul (da, da), wasm_f64x2_mul (db, db)));
+        };
+        v128_t const lo = sq (re, im);
+        v128_t const hi = sq (wasm_i64x2_shuffle (re, re, 1, 0), wasm_i64x2_shuffle (im, im, 1, 0));
+        p = wasm_f32x4_mul (wasm_f32x4_sqrt (wasm_i64x2_shuffle (lo, hi, 0, 2)), wasm_f32x4_const_splat (1.0f / 64.0f));
+        return true;
+      };
+      if (!magnitude (r0, m0, power[k0]) || !magnitude (r1, m1, power[k1])) return false;
+    }
+  // std::min (a, b): b < a ? b : a
+  v128_t const least = wasm_f32x4_pmin (wasm_f32x4_pmin (power[0], power[1]), wasm_f32x4_pmin (power[2], power[3]));
+  wasm_v128_store (out, wasm_f32x4_sub (wasm_f32x4_add (wasm_f32x4_add (wasm_f32x4_add (power[0], power[1]), power[2]),
+                                                        power[3]), least));
+  return true;
+}
+#endif
 
 float sync4_metric (Complex const* cd0, int np, int i0, Complex const* ctwk, bool itwk)
 {
@@ -755,7 +883,20 @@ extern "C" void ftx_sync2d_scan_c (Complex const* cd0, int np, int ibmin, int ib
   float best = -1.0e30f;
   int best_i = -1;
   int i0 = ibmin;
-#if defined(DECODIUM_FT2_FT4_SYNC_SSE2)
+#if defined(__EMSCRIPTEN__) // hl2trx: the scan below with fewer loads, and the edges' starts in lanes too: the same sums
+  if ((ibstp == 1 || ibstp == 4) && np >= 3296 && np <= kScanMax && ibmin >= -10000 && ibmax <= kScanMax)
+    {
+      ScanSamples const& x = scan_samples (cd0, np, ibstp);
+      for (; i0 + 3 * ibstp <= ibmax; i0 += 4 * ibstp)
+        {
+          alignas(16) float sums[4];
+          if (!sync4_metric_lanes (x, cd0, np, i0, ibstp, tpl, sums))
+            for (int j = 0; j < 4; ++j) sums[j] = sync4_metric_templates (cd0, np, i0 + j * ibstp, tpl);
+          for (int j = 0; j < 4; ++j)
+            if (sums[j] > best) { best = sums[j]; best_i = i0 + j * ibstp; }
+        }
+    }
+#elif defined(DECODIUM_FT2_FT4_SYNC_SSE2)
   // Four independent start offsets share each template. Each SIMD lane keeps
   // the original accumulation order; unusual/nonfinite values use scalar.
   auto fourPowers = [&] (int start, std::array<Complex, 64> const& pattern, float* output) {

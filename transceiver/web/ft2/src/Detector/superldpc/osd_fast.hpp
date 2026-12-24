@@ -66,6 +66,9 @@
 #elif defined(SUPERLDPC_SSE2_KERNEL) && (defined(__SSE2__) || defined(_M_X64))
 #include <emmintrin.h>
 #define SUPERLDPC_OSD_CRC_BLOCK16_SSE2 1
+#if defined(__wasm_simd128__) // hl2trx: eliminate's
+#include <wasm_simd128.h>
+#endif
 #endif
 
 // Profilo delle fasi: -DOSD_PROFILE lo accende, altrimenti costo zero.
@@ -399,8 +402,8 @@ public:
             pick_tau (M, tau);
             const int Kp = (pair_span > 0 && pair_span < K) ? pair_span : K;
             const int nstart = std::min (K, span2_ > 0 ? span2_ : K);
-            build_pairs (Kp, tau, nstart);
             const uint32_t baseKey = key_of (d0, tau);
+            build_pairs (Kp, tau, nstart, baseKey);
 
             // 1) dal candidato base, 2) da ciascun singolo flip: sono i punti
             //    di partenza da cui la coppia deve completare la correzione.
@@ -507,6 +510,16 @@ private:
             const auto mask = _mm256_cmpeq_epi64(_mm256_and_si256(word, bit), bit);
             _mm256_store_si256(row, _mm256_xor_si256(_mm256_load_si256(row),
                                                      _mm256_and_si256(v, mask)));
+        }
+#elif defined(__wasm_simd128__) // hl2trx: the AVX2 loop in two halves
+        static_assert(RW == 4, "two registers a row");
+        const auto lo = wasm_v128_load(pv.w), hi = wasm_v128_load(pv.w + 2);
+        const auto bit = wasm_i64x2_splat(static_cast<long long>(1ull << sh)), none = wasm_i64x2_const_splat(0);
+        for (int m = 0; m < count; ++m) {
+            uint64_t* const w = rows_[m].w;
+            const auto off = wasm_i64x2_eq(wasm_v128_and(wasm_v128_load64_splat(w + wd), bit), none);
+            wasm_v128_store(w, wasm_v128_xor(wasm_v128_load(w), wasm_v128_andnot(lo, off)));
+            wasm_v128_store(w + 2, wasm_v128_xor(wasm_v128_load(w + 2), wasm_v128_andnot(hi, off)));
         }
 #else
         for (int m = 0; m < count; ++m) {
@@ -623,7 +636,7 @@ private:
     // letture fuori dalla cache di primo livello costano piu' delle scritture
     // sequenziali. Misurato: 71.8 us contro 67.3 a K pieno, 46.2 contro 40.9 a
     // K=48.
-    void build_pairs (int K, int tau, int nstart) {
+    void build_pairs (int K, int tau, int nstart, uint32_t baseKey) {
         const size_t nbox = (size_t) 1 << tau;
         if (box_head_.size () != nbox) { box_head_.assign (nbox, -1); box_gen_.assign (nbox, 0); }
         ++box_generation_;
@@ -638,16 +651,24 @@ private:
                 key |= uint32_t((rows_[tau_idx_[j]].w[wd] >> sh) & 1ull) << j;
             pkey_[t] = key;
         }
+        // hl2trx: only the pairs whose key decode looks for (its `want`, some 65 of the 2^tau) are put in, in the same
+        // order: one with another key was never read.
+        if (wanted_.size () != nbox) wanted_.assign (nbox, 0);
+        wanted_[baseKey] = 1;
+        for (int st = 0; st < nstart; ++st) wanted_[baseKey ^ pkey_[st]] = 1;
         int cnt = 0;
         for (int i1 = 0; i1 < K; ++i1)
             for (int i2 = i1 + 1; i2 < K; ++i2) {
                 const uint32_t pat = pkey_[(size_t) i1] ^ pkey_[(size_t) i2];
+                if (!wanted_[pat]) continue;
                 if (box_gen_[pat] != box_generation_) { box_gen_[pat] = box_generation_; box_head_[pat] = -1; }
                 box_i1_[(size_t) cnt] = i1; box_i2_[(size_t) cnt] = i2;
                 box_next_[(size_t) cnt] = box_head_[pat];
                 box_head_[pat] = cnt;
                 ++cnt;
             }
+        wanted_[baseKey] = 0;
+        for (int st = 0; st < nstart; ++st) wanted_[baseKey ^ pkey_[st]] = 0;
     }
 
     // Somma dei pesi dei pivot smentiti, interrotta appena supera `cap`.
@@ -836,8 +857,8 @@ private:
             pick_tau (M, tau);
             const int Kp = (pair_span > 0 && pair_span < K) ? pair_span : K;
             const int nstart = std::min (K, span2_ > 0 ? span2_ : K);
-            build_pairs (Kp, tau, nstart);
             const uint32_t baseKey = key_of (d0, tau);
+            build_pairs (Kp, tau, nstart, baseKey);
             for (int st = -1; st < nstart; ++st) {
                 long lb0 = 0;
                 if (st >= 0) {
@@ -1016,6 +1037,7 @@ private:
     std::vector<int> tau_idx_;
     std::vector<int> box_head_, box_next_, box_i1_, box_i2_;
     std::vector<uint32_t> box_gen_;
+    std::vector<uint8_t> wanted_;
     uint32_t box_generation_ = 0;
     Row acc_[14] = {};
     // ricerca su (174,77): vedi crc_in_base

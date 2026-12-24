@@ -26,6 +26,9 @@
 #elif defined(__aarch64__) && defined(__ARM_NEON)
 #define FST4W_NEON 1
 #include <arm_neon.h>
+#elif defined(__wasm_simd128__)  // hl2trx: WebAssembly's lanes
+#define FST4W_WASM 1
+#include <wasm_simd128.h>
 #endif
 
 #if defined(__GLIBC__) && \
@@ -159,6 +162,44 @@ inline float32x4_t abs4(float32x4_t x, float32x4_t y) {
     const float64x2_t sl = vsqrtq_f64(vaddq_f64(vmulq_f64(xl, xl), vmulq_f64(yl, yl)));
     const float64x2_t sh = vsqrtq_f64(vaddq_f64(vmulq_f64(xh, xh), vmulq_f64(yh, yh)));
     return vcvt_high_f32_f64(vcvt_f32_f64(sl), sh);
+}
+inline V8 abs_exact(V8 x, V8 y) { return {abs4(x.lo, y.lo), abs4(x.hi, y.hi)}; }
+#elif defined(FST4W_WASM)
+// hl2trx: two WebAssembly registers, the plain array's operations below lane for lane (no fused multiply-add there).
+struct V8 {
+    v128_t lo, hi;
+};
+inline V8 zero() { return {wasm_f32x4_const_splat(0.0f), wasm_f32x4_const_splat(0.0f)}; }
+inline V8 set1(float x) { return {wasm_f32x4_splat(x), wasm_f32x4_splat(x)}; }
+inline V8 load(const float* p) { return {wasm_v128_load(p), wasm_v128_load(p + 4)}; }
+inline void store(float* p, V8 x) {
+    wasm_v128_store(p, x.lo);
+    wasm_v128_store(p + 4, x.hi);
+}
+inline V8 add(V8 a, V8 b) { return {wasm_f32x4_add(a.lo, b.lo), wasm_f32x4_add(a.hi, b.hi)}; }
+inline V8 sub(V8 a, V8 b) { return {wasm_f32x4_sub(a.lo, b.lo), wasm_f32x4_sub(a.hi, b.hi)}; }
+inline V8 mul(V8 a, V8 b) { return {wasm_f32x4_mul(a.lo, b.lo), wasm_f32x4_mul(a.hi, b.hi)}; }
+inline V8 div(V8 a, V8 b) { return {wasm_f32x4_div(a.lo, b.lo), wasm_f32x4_div(a.hi, b.hi)}; }
+inline V8 max(V8 a, V8 b) { return {wasm_f32x4_pmax(b.lo, a.lo), wasm_f32x4_pmax(b.hi, a.hi)}; }  // a > b ? a : b
+inline V8 fma_loose(V8 a, V8 b, V8 c) { return add(mul(a, b), c); }
+inline V8 and_mask(V8 x, const uint32_t* m) {
+    return {wasm_v128_and(x.lo, wasm_v128_load(m)), wasm_v128_and(x.hi, wasm_v128_load(m + 4))};
+}
+inline V8 add_masked_byte(V8 acc, const float* p, unsigned byte, const uint32_t* lut) {
+    return add(acc, and_mask(load(p), lut + 8 * byte));
+}
+inline float hsum(V8 x) {
+    v128_t v = wasm_f32x4_add(x.lo, x.hi);
+    v = wasm_f32x4_add(v, wasm_i64x2_shuffle(v, v, 1, 0));
+    return wasm_f32x4_extract_lane(v, 0) + wasm_f32x4_extract_lane(v, 1);
+}
+inline v128_t abs4(v128_t x, v128_t y) {
+    const v128_t xl = wasm_f64x2_promote_low_f32x4(x), yl = wasm_f64x2_promote_low_f32x4(y);
+    const v128_t xh = wasm_f64x2_promote_low_f32x4(wasm_i64x2_shuffle(x, x, 1, 0));
+    const v128_t yh = wasm_f64x2_promote_low_f32x4(wasm_i64x2_shuffle(y, y, 1, 0));
+    const v128_t sl = wasm_f64x2_sqrt(wasm_f64x2_add(wasm_f64x2_mul(xl, xl), wasm_f64x2_mul(yl, yl)));
+    const v128_t sh = wasm_f64x2_sqrt(wasm_f64x2_add(wasm_f64x2_mul(xh, xh), wasm_f64x2_mul(yh, yh)));
+    return wasm_i64x2_shuffle(wasm_f32x4_demote_f64x2_zero(sl), wasm_f32x4_demote_f64x2_zero(sh), 0, 2);
 }
 inline V8 abs_exact(V8 x, V8 y) { return {abs4(x.lo, y.lo), abs4(x.hi, y.hi)}; }
 #else

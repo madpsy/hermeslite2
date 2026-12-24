@@ -25,6 +25,8 @@ cp "$K"/orig/src/{js8_oracle.h,js8_oracle.cpp,js8_decode.cpp} "$K/cli/"
 # ---- built ----
 cp js8.wasm "$K/kept.wasm"
 ./build.sh >"$K/build.log" 2>&1; JS8_SAFE=1 ./build.sh >>"$K/build.log" 2>&1
+# (and with plain FFTs, whose bits are the original's: the last build, for its wisdom to be the one that's used below)
+JS8_PLAIN=1 ./build.sh >>"$K/build.log" 2>&1
 cmp -s js8.wasm "$K/kept.wasm" && echo "js8.wasm: built again, the same bytes" || echo "js8.wasm: DIFF, built again it isn't the one that was here"
 if [ ! -f "$K/fftw/lib/libfftw3f.a" ]; then # (FFTW with its SIMD, as the release has it, and without, as here)
   for v in simd plain; do
@@ -70,6 +72,8 @@ for f in js8_oracle js8_decode; do em++ $F -c ../cli/$f.cpp -o x_$f.o & done
 em++ $F -I../cli -c "$HERE/check_seq.cpp" -o x_seq.o & em++ $F -c "$HERE/check_rx.cpp" -o y_check.o & em++ $F -I"$B" -DHL2JS8_WISDOM -c "$HERE/hl2js8_rx.cpp" -o y_glue.o & wait
 m="$(ls $B/o/*.o | grep -v 'js8_decoder_w\|wisdom.o\|hl2js8_rx') $B/fftw/lib/libfftw3f.a"
 L="-O3 -fwasm-exceptions -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=4MB -sNODERAWFS -sENVIRONMENT=node -sEXIT_RUNTIME --pre-js pre.js"
+# (kept: with the FFTs of the module kept here, a last bit away: only what it decodes is compared)
+em++ ${m/$B\/fftw\//$B/fftw-simd/} x_js8_oracle.o x_js8_decode.o $L -o kept-decode.cjs
 for v in w safe; do
   s=; [ $v = w ] || s="-sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=2 -sASSERTIONS=2"
   em++ $m x_js8_oracle.o x_js8_decode.o $L $s -o $v-decode.cjs; em++ $m x_js8_oracle.o x_seq.o $L $s -o $v-seq.cjs; em++ $m y_check.o y_glue.o $L $s -o $v-rx.cjs
@@ -89,7 +93,7 @@ same() { cmp -s "$1" "$2" && echo same || echo DIFF; }; export -f same
 wavs=orig/tests/data/js8
 # 1. the receiver project's recordings and its assembly scenarios, against its own golden outputs
 python3 -c "import wave; w = wave.open('silence.wav', 'wb'); w.setparams((1, 2, 12000, 0, 'NONE', None)); w.writeframes(bytes(1800000))"
-for p in ./orig-release ./orig-same ./c-decode ./s-decode "node w/w-decode.cjs" "node w/safe-decode.cjs"; do
+for p in ./orig-release ./orig-same ./c-decode ./s-decode "node w/w-decode.cjs" "node w/safe-decode.cjs" "node w/kept-decode.cjs"; do
   ok=0; bad=
   t() { local want=$1; shift; if $p "$@" 2>run/err | cmp -s - "$want"; then ok=$((ok + 1)); else bad="$bad ${want##*/}"; fi; }
   for w in $wavs/*.wav; do
@@ -131,8 +135,11 @@ one() {
     ./js8air "$1" "$2" "$3" "$4" $(($(echo "$1$2$3" | cksum | cut -d' ' -f1) % 1000000 + 7)) $n; fi
   ./orig-release $u $n.wav > $n.release 2>/dev/null
   r() { t=$1; shift; JS8_TRACE=$n.$t.t "$@" $u $n.wav > $n.$t.o 2>$n.$t.e; }
-  r orig ./orig-same; r copy ./c-decode; r wasm node w/w-decode.cjs; r safe node w/safe-decode.cjs; UBSAN_OPTIONS=halt_on_error=1 r checked ./s-decode
+  r orig ./orig-same; r copy ./c-decode; r wasm node w/w-decode.cjs; r safe node w/safe-decode.cjs; r kept node w/kept-decode.cjs; UBSAN_OPTIONS=halt_on_error=1 r checked ./s-decode
   for t in copy wasm safe checked; do o="$o, $t $(same $n.orig.o $n.$t.o) $(same $n.orig.t $n.$t.t)"; done
+  # (its last bits are SIMD's, as the release's own are: one or the other of the original's)
+  k=$(same $n.orig.o $n.kept.o); [ $k = same ] || k=$(same $n.release $n.kept.o)
+  o="$o, kept $k"
   s=; [ "$1" = wav ] || s=": $(./js8air score $n.txt $n.release $n.wasm.o)"
   out "$1 $2 $3 ($(wc -l < $n.orig.t) stages)$o$s"
   rm -f $n.*

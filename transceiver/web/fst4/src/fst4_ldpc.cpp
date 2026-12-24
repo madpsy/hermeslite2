@@ -232,6 +232,23 @@ void Ldpc::osd240_101(const float llr[240], const int8_t apmask[240], int8_t mes
         return s;
     };
 
+    // base + sum(x, from), or, once it's sure not to be under `limit`, whatever it has got to (the values added are not
+    // negative and each step rounds the same way, so neither a sum nor base plus it ever gets less).
+    auto sum_under = [&](float base, const Bits& x, int from, float limit) {
+        if (!finite) return base + sum(x, from);
+        float s = 0.0f;
+        int w = (from - 1) >> 6;
+        uint64_t b = x[w] & (~uint64_t(0) << ((from - 1) & 63));
+        for (;;) {
+            for (; b; b &= b - 1) {
+                s = s + absrx[(w << 6) + __builtin_ctzll(b) + 1];
+                if (!(base + s < limit)) return base + s;
+            }
+            if (++w == static_cast<int>(x.size())) return base + s;
+            b = x[w];
+        }
+    };
+
     // The columns in order of decreasing reliability, |llr|.
     int indx[N + 1], indices[N + 1];
     for (int i = 1; i <= N; ++i) {
@@ -242,9 +259,13 @@ void Ldpc::osd240_101(const float llr[240], const int8_t apmask[240], int8_t mes
     for (int i = 1; i <= N; ++i) indices[i] = indx[N + 1 - i];
     Bits g[KEFF + 1];  // g2's columns, genmrb's rows
     for (int r = 1; r <= k; ++r) {
-        g[r] = {};
-        for (int i = 1; i <= N; ++i)
-            if (get(gen_[r - 1], indices[i])) flip(g[r], i);
+        // (no branches here or in the elimination: on bits as good as random they'd be guessed wrong half the time)
+        const Bits& from = gen_[r - 1];
+        for (int w = 0, i = 1; i <= N; ++w) {
+            uint64_t b = 0;
+            for (int at = 0; at < 64 && i <= N; ++at, ++i) b |= uint64_t(get(from, indices[i])) << at;
+            g[r][w] = b;
+        }
     }
     // Gaussian elimination: the most reliable received bits in positions 1:k, in order of decreasing reliability
     // (more or less).
@@ -252,15 +273,19 @@ void Ldpc::osd240_101(const float llr[240], const int8_t apmask[240], int8_t mes
         for (int icol = id; icol <= k + 20; ++icol) {
             if (!get(g[id], icol)) continue;
             if (icol != id) {  // reorder column
-                for (int r = 1; r <= k; ++r)
-                    if (get(g[r], id) != get(g[r], icol)) {
-                        flip(g[r], id);
-                        flip(g[r], icol);
-                    }
+                for (int r = 1; r <= k; ++r) {
+                    const uint64_t differ = get(g[r], id) != get(g[r], icol);
+                    g[r][(id - 1) >> 6] ^= differ << ((id - 1) & 63);
+                    g[r][(icol - 1) >> 6] ^= differ << ((icol - 1) & 63);
+                }
                 std::swap(indices[id], indices[icol]);
             }
-            for (int r = 1; r <= k; ++r)
-                if (r != id && get(g[r], id)) g[r] = g[r] ^ g[id];
+            const Bits pivot = g[id];
+            for (int r = 1; r <= k; ++r) {
+                const uint64_t on = uint64_t(0) - uint64_t(get(g[r], id));
+                for (int w = 0; w < 4; ++w) g[r][w] ^= pivot[w] & on;
+            }
+            g[id] = pivot;
             break;
         }
     }
@@ -297,12 +322,12 @@ void Ldpc::osd240_101(const float llr[240], const int8_t apmask[240], int8_t mes
             for (int i = 1; i <= k; ++i) s = s + static_cast<float>(get(mi, i)) * absrx[i];
             return s;
         }();
-        if (__builtin_popcountll(bits_at(e2sub, k + 1, nt)) + 1 <= ntheta) better(d1 + sum(e2sub, k + 1), ce0);
+        if (__builtin_popcountll(bits_at(e2sub, k + 1, nt)) + 1 <= ntheta) better(sum_under(d1, e2sub, k + 1, dmin), ce0);
         for (int n1 = i0 - 1; n1 >= 1; --n1) {
             if (get(fixed, n1)) continue;
             const Bits e2 = e2sub ^ g[n1];
             if (__builtin_popcountll(bits_at(e2, k + 1, nt)) + 2 > ntheta) continue;
-            better(d1 + static_cast<float>(get(e2, n1)) * absrx[n1] + sum(e2, k + 1), ce0 ^ g[n1]);
+            better(sum_under(d1 + static_cast<float>(get(e2, n1)) * absrx[n1], e2, k + 1, dmin), ce0 ^ g[n1]);
         }
     }
 
@@ -342,7 +367,7 @@ void Ldpc::osd240_101(const float llr[240], const int8_t apmask[240], int8_t mes
                 const int in1 = i1_[at], in2 = i2_[at];
                 if (in1 == i0 || in2 == i0 || get(fixed, i0) || get(fixed, in1) || get(fixed, in2)) break;
                 const Bits ce = ce0 ^ g[in1] ^ g[in2];
-                better(sum(ce ^ hdec, 1), ce);
+                better(sum_under(0.0f, ce ^ hdec, 1, dmin), ce);
             }
         }
     }

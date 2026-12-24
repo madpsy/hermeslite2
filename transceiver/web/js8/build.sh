@@ -21,17 +21,23 @@ if ! command -v emcc >/dev/null; then
   command -v docker >/dev/null || { echo "Emscripten or Docker is needed" >&2; exit 1; }
   [ "$WORDS" = "$B/words.txt" ] || cp "$WORDS" "$B/words.txt"
   exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e EM_CACHE="$B/cache" -e JS8_WORDS="$B/words.txt" \
-    -e JS8_BUILD="$B" -e JS8_SAFE="${JS8_SAFE:-}" -v "$HERE:$HERE" -v "$B:$B" -w "$HERE" "$IMAGE" bash "$HERE/build.sh"
+    -e JS8_BUILD="$B" -e JS8_SAFE="${JS8_SAFE:-}" -e JS8_PLAIN="${JS8_PLAIN:-}" -e JS8_MEASURE="${JS8_MEASURE:-}" -v "$HERE:$HERE" -v "$B:$B" -w "$HERE" "$IMAGE" bash "$HERE/build.sh"
 fi
 
-FFTW="$B/fftw"
+# Its FFTs in WebAssembly's SIMD, by plans measured once (port/plans.wisdom; JS8_MEASURE=1 makes wisdom.cjs to measure
+# them again): a last bit from the original's. Or plain ones, planned as the original does, for check.sh to compare
+# every bit (JS8_PLAIN=1).
+FFTW="$B/fftw-simd" FFTW_OPT=--enable-generic-simd128 FFTW_C="-O3 -msimd128"
+if [ -n "${JS8_PLAIN:-}" ]; then FFTW="$B/fftw" FFTW_OPT= FFTW_C=-O3; fi
+if [ -n "${JS8_MEASURE:-}" ]; then FFTW="$B/fftw-measure"; fi
 if [ ! -f "$FFTW/lib/libfftw3f.a" ]; then
   T="$B/fftw-3.3.10.tar.gz"
   [ -f "$T" ] || curl -sSfL -o "$T" https://www.fftw.org/fftw-3.3.10.tar.gz
   [ "$(openssl dgst -sha256 "$T" | awk '{print $NF}')" = 56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467 ]
   rm -rf "$B/fftw-src" && mkdir "$B/fftw-src" && tar -xzf "$T" -C "$B/fftw-src" --strip-components 1
+  [ -z "${JS8_MEASURE:-}" ] || cp port/ticks.h "$B/fftw-src/kernel/cycle.h"
   (cd "$B/fftw-src" && emconfigure ./configure -q --prefix="$FFTW" --enable-float --disable-shared --enable-static \
-    --disable-fortran --disable-doc --disable-threads CFLAGS=-O3 >/dev/null && emmake make -j8 >/dev/null && emmake make install >/dev/null
+    --disable-fortran --disable-doc --disable-threads $FFTW_OPT CFLAGS="$FFTW_C" >/dev/null && emmake make -j8 >/dev/null && emmake make install >/dev/null
     # its twiddle factors from port/twiddle.cpp's sin and cos
     emcc -O3 -DHAVE_CONFIG_H -I. -Dsin=hl2js8_sin -Dcos=hl2js8_cos -c kernel/trig.c -o trig.o && emar r "$FFTW/lib/libfftw3f.a" trig.o)
   rm -rf "$B/fftw-src"
@@ -59,25 +65,32 @@ pids=
 em++ $FLAGS -fno-builtin -c port/libm.cpp -o "$O/libm.o" & pids="$pids $!"
 em++ $FLAGS -c port/twiddle.cpp -o "$O/twiddle.o" & pids="$pids $!"
 for f in js8_decoder js8_bp js8_simd js8_stream js8_text js8_assembler ft8_maths ft8_ldpc; do
-  simd=; case $f in js8_bp|js8_simd) simd=-msimd128;; js8_decoder) simd="$SSE2";; esac
+  simd=; case $f in js8_bp|js8_simd|ft8_maths) simd=-msimd128;; js8_decoder) simd="$SSE2";; esac
   em++ $FLAGS $simd -c "src/$f.cpp" -o "$O/$f.o" & pids="$pids $!"
   objs="$objs $O/$f.o"
 done
-em++ $FLAGS $SSE2 -DHL2JS8_MAKE_WISDOM -c src/js8_decoder.cpp -o "$O/js8_decoder_w.o" & pids="$pids $!"
+em++ $FLAGS $SSE2 -DHL2JS8_MAKE_WISDOM ${JS8_MEASURE:+-DJS8_PLANS=FFTW_PATIENT} -c src/js8_decoder.cpp -o "$O/js8_decoder_w.o" & pids="$pids $!"
 em++ $FLAGS -c wisdom.cpp -o "$O/wisdom.o" & pids="$pids $!"
 for p in $pids; do wait "$p"; done
-if [ ! -f "$B/js8_wisdom.h" ] || [ -z "${JS8_SAFE:-}" ]; then
-  em++ ${objs/js8_decoder.o/js8_decoder_w.o} "$O/wisdom.o" "$FFTW/lib/libfftw3f.a" $LINK -sENVIRONMENT=node -o "$B/wisdom.cjs"
-  node "$B/wisdom.cjs" > "$B/js8_wisdom.h"
+W="$HERE/port/plans.wisdom"
+if [ -n "${JS8_PLAIN:-}${JS8_MEASURE:-}" ]; then
+  em++ ${objs/js8_decoder.o/js8_decoder_w.o} "$O/wisdom.o" "$FFTW/lib/libfftw3f.a" $LINK -sENVIRONMENT=node -sNODERAWFS -o "$B/wisdom.cjs"
+  if [ -n "${JS8_MEASURE:-}" ]; then
+    echo "On a computer doing nothing else: for s in 1 2 4 8 16; do node --no-liftoff $B/wisdom.cjs \$s > \$s.w; done"
+    echo "node $B/wisdom.cjs merge 1.w 2.w 4.w 8.w 16.w > $W"
+    exit 0
+  fi
+  W="$B/plain.wisdom"; node "$B/wisdom.cjs" > "$W"
 fi
+{ echo 'static const char JS8_WISDOM[] = R"wisdom('; cat "$W"; echo ')wisdom";'; } > "$B/js8_wisdom.h"
 em++ $FLAGS -DHL2JS8_WISDOM -I"$B" -c hl2js8_rx.cpp -o "$O/hl2js8_rx.o"
 F=_hl2js8_
-out="$B/js8"; [ -z "${JS8_SAFE:-}" ] || out="$B/safe/js8"; mkdir -p "$(dirname "$out")"
+out="$B/js8"; [ -z "${JS8_PLAIN:-}" ] || out="$B/plain/js8"; [ -z "${JS8_SAFE:-}" ] || out="$B/safe/js8"; mkdir -p "$(dirname "$out")"
 em++ $objs "$O/hl2js8_rx.o" "$FFTW/lib/libfftw3f.a" $LINK -o "$out.mjs" \
   -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createJs8 -sENVIRONMENT=web,worker,node -sFILESYSTEM=0 \
   -sEXPORTED_FUNCTIONS="${F}prepare,${F}open,${F}close,${F}listen,${F}station,${F}in,${F}push,${F}take,${F}encode" \
   -sEXPORTED_RUNTIME_METHODS=HEAP16,HEAPU8,UTF8ToString,ccall
-[ -z "${JS8_SAFE:-}" ] || exit 0
+[ -z "${JS8_SAFE:-}${JS8_PLAIN:-}" ] || exit 0
 cp "$out.mjs" "$out.wasm" .
 chmod 644 js8.mjs js8.wasm
 ls -l js8.mjs js8.wasm

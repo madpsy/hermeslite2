@@ -707,9 +707,9 @@ void Ldpc::fastosd240_74(const float llr[240], int k, const int8_t apmask[240], 
             for (int i = k - nswap + 1; i <= k; ++i) std::swap(indices[i], indices[i + nswap]);
         // genmrb(r, i) = gen(r, indices(i))
         for (int r = 1; r <= k; ++r) {
+            // hl2trx: no branches, here and below (on bits as good as random they'd be guessed wrong half the time)
             rows[r] = B240();
-            for (int i = 1; i <= N; ++i)
-                if (genbit(r, indices[i])) rows[r].set(i);
+            for (int i = 1; i <= N; ++i) rows[r].w[(i - 1) >> 6] |= genbit(r, indices[i]) << ((i - 1) & 63);
         }
         // Gaussian elimination, as the reference does it (its swaps and all).
         int icol = 1, nskipped = 0;
@@ -733,16 +733,19 @@ void Ldpc::fastosd240_74(const float llr[240], int k, const int8_t apmask[240], 
                 }
             }
             indices2[id] = icol;
-            for (int j = 1; j <= k; ++j)
-                if (id != j && rows[j].get(icol)) rows[j] ^= rows[id];
+            const B240 pivot = rows[id];
+            for (int j = 1; j <= k; ++j) {
+                const uint64_t on = uint64_t(0) - uint64_t(rows[j].get(icol));
+                for (int q = 0; q < 4; ++q) rows[j].w[q] ^= pivot.w[q] & on;
+            }
+            rows[id] = pivot;
             ++icol;
         }
         for (int i = k + nskipped + 1; i <= N; ++i) indices2[i] = i;
         // genmrb(1:k,:) = genmrb(1:k,indices2); indices = indices(indices2)
         for (int r = 1; r <= k; ++r) {
             B240 t;
-            for (int c = 1; c <= N; ++c)
-                if (rows[r].get(indices2[c])) t.set(c);
+            for (int c = 1; c <= N; ++c) t.w[(c - 1) >> 6] |= uint64_t(rows[r].get(indices2[c])) << ((c - 1) & 63);
             rows[r] = t;
         }
         {

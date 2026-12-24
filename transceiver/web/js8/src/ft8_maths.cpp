@@ -19,6 +19,10 @@
 #include <cstdint>
 #include <cstring>
 
+#ifdef __wasm_simd128__  // HL2TRX: sincosf_n_glibc's
+#include <wasm_simd128.h>
+#endif
+
 #if defined(__AVX2__) && (defined(__x86_64__) || defined(_M_X64))
 #include <immintrin.h>
 #define FT8_MATHS_AVX2 1
@@ -397,8 +401,64 @@ void sincosf_glibc(float y, float* sinp, float* cosp) {
     }
 }
 
+#ifdef __wasm_simd128__
+// HL2TRX: WebAssembly has no fused multiply-add, and doing one in software took half the decoder's time. Two at a time
+// here without: the reduction has the fused one's very result (n * hpi in two parts, each exact, as is the first
+// difference: n is at most 77), and the polynomials, plainly rounded, are within 7 units of 2^-53 of the fused ones;
+// so where both ends of twice that and more round to one float, that float is sincosf_glibc's. False where they don't
+// (once in some millions), or for |x| < 2^-12 or >= 120: sincosf_glibc does those.
+static inline bool sincosf_2(v128_t y, v128_t* s_out, v128_t* c_out) {
+    const v128_t ay = wasm_f32x4_abs(y);
+    if (!wasm_i32x4_all_true(wasm_v128_and(wasm_f32x4_ge(ay, wasm_f32x4_const_splat(0x1p-12f)),
+                                           wasm_f32x4_lt(ay, wasm_f32x4_const_splat(120.0f))))) return false;
+    const sincos_t* p = &sincosf_table[0];
+    const v128_t x = wasm_f64x2_promote_low_f32x4(y);
+    const v128_t nq = wasm_i32x4_shr(
+        wasm_i32x4_add(wasm_i32x4_trunc_sat_f64x2_zero(wasm_f64x2_mul(x, wasm_f64x2_splat(p->hpi_inv))),
+                       wasm_i32x4_const_splat(0x800000)), 24);
+    const v128_t nd = wasm_f64x2_convert_low_i32x4(nq), n = wasm_i64x2_extend_low_i32x4(nq);
+    constexpr double HI = 0x1.921FB54440000p0, LO = 0x1.921FB54442D18p0 - HI;
+    const v128_t xr = wasm_f64x2_sub(wasm_f64x2_sub(x, wasm_f64x2_mul(nd, wasm_f64x2_const_splat(HI))),
+                                     wasm_f64x2_mul(nd, wasm_f64x2_const_splat(LO)));
+    // the sign bit set for n & 3 = 1, 2 (the sine's), and for n & 2 (the cosine's); swapped for n & 1
+    const v128_t two = wasm_i64x2_const_splat(2);
+    const v128_t sneg = wasm_i64x2_shl(wasm_v128_and(wasm_i64x2_add(n, wasm_i64x2_const_splat(1)), two), 62);
+    const v128_t cneg = wasm_i64x2_shl(wasm_v128_and(n, two), 62);
+    const v128_t odd = wasm_i64x2_neg(wasm_v128_and(n, wasm_i64x2_const_splat(1)));
+    const v128_t xs = wasm_v128_xor(xr, sneg), x2 = wasm_f64x2_mul(xr, xr);
+    const v128_t x4 = wasm_f64x2_mul(x2, x2), x3 = wasm_f64x2_mul(x2, xs);
+    auto ma = [](v128_t a, v128_t b, v128_t c) { return wasm_f64x2_add(wasm_f64x2_mul(a, b), c); };
+    auto k = [](double v) { return wasm_f64x2_splat(v); };
+    const v128_t c2 = ma(x2, k(p->c4), k(p->c3)), s1 = ma(x2, k(p->s3), k(p->s2)), c1 = ma(x2, k(p->c1), k(p->c0));
+    const v128_t sv = ma(wasm_f64x2_mul(x3, x2), s1, ma(x3, k(p->s1), xs));
+    const v128_t cv = wasm_v128_xor(ma(wasm_f64x2_mul(x4, x2), c2, ma(x4, k(p->c2), c1)), cneg);
+    const v128_t lo = wasm_f64x2_const_splat(1 - 0x1p-49), hi = wasm_f64x2_const_splat(1 + 0x1p-49);
+    const v128_t s = wasm_f32x4_demote_f64x2_zero(wasm_f64x2_mul(sv, lo)), c = wasm_f32x4_demote_f64x2_zero(wasm_f64x2_mul(cv, lo));
+    const v128_t same = wasm_v128_and(wasm_i32x4_eq(s, wasm_f32x4_demote_f64x2_zero(wasm_f64x2_mul(sv, hi))),
+                                      wasm_i32x4_eq(c, wasm_f32x4_demote_f64x2_zero(wasm_f64x2_mul(cv, hi))));
+    if (!wasm_i32x4_all_true(same)) return false;
+    const v128_t odd4 = wasm_i32x4_shuffle(odd, odd, 0, 2, 0, 2);
+    *s_out = wasm_v128_bitselect(c, s, odd4);
+    *c_out = wasm_v128_bitselect(s, c, odd4);
+    return true;
+}
+#endif
+
 void sincosf_n_glibc(const float* x, float* sinp, float* cosp, int n) {
     int i = 0;
+#ifdef __wasm_simd128__
+    for (; i + 2 <= n; i += 2) {
+        v128_t s, c;
+        const v128_t y = wasm_v128_load64_zero(x + i);
+        if (!sincosf_2(wasm_i64x2_shuffle(y, y, 0, 0), &s, &c)) {
+            sincosf_glibc(x[i], sinp + i, cosp + i);
+            sincosf_glibc(x[i + 1], sinp + i + 1, cosp + i + 1);
+            continue;
+        }
+        wasm_v128_store64_lane(sinp + i, s, 0);
+        wasm_v128_store64_lane(cosp + i, c, 0);
+    }
+#endif
 #if defined(FT8_MATHS_AVX2) && defined(__FMA__)
     // Four at a time in double lanes when every |x| is below 120 (by the
     // top 12 bits, as sincosf_glibc tests it): its reduce_fast path with

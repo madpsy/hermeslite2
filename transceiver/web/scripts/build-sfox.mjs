@@ -32,7 +32,8 @@ if (!c) {
 execFileSync(c, ['build', '--release', '--target', 'wasm32-unknown-unknown', '-p', 'sfox'], {
   cwd: server,
   stdio: ['ignore', 'inherit', 'inherit'],
-  env: { ...process.env, CARGO_PROFILE_RELEASE_DEBUG: 'false', CARGO_PROFILE_RELEASE_STRIP: 'symbols' },
+  // (with WebAssembly's SIMD, as the other decoders are: the same sums, less of the computer)
+  env: { ...process.env, CARGO_PROFILE_RELEASE_DEBUG: 'false', CARGO_PROFILE_RELEASE_STRIP: 'symbols', RUSTFLAGS: '-Ctarget-feature=+simd128' },
 });
 if (!existsSync(built)) {
   console.error(`build-sfox: no ${built}`);

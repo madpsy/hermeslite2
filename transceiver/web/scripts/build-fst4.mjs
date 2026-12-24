@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const FILES = {
   'fst4.mjs': '65069bba9a22454ed78a72f0aac303900845bfa2d5001719fbc33451371ede62',
-  'fst4.wasm': 'a0f4b8993a24a62675fbdf12f49b246578c8b04d2010b0bbf588f6bf5c142cf3',
+  'fst4.wasm': '083f7eb3ec842a766c4fd6aaaa86cb352ae348dcbb2357a23ab5a5f10e61103e',
   LICENSE: '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986',
 };
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
