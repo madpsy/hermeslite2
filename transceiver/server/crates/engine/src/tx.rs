@@ -580,6 +580,14 @@ pub enum TxCmd {
     /// Diversity: use this radio's receive filters (its transmitter's status and its filter board), or one's own.
     FollowRx(Option<(Arc<Mutex<TxStatus>>, bands::FilterBoard)>),
     Spec(TxSpec),
+    /// `Spec` from one of several clients (`by`, not 0): each has its own, and the transmitter one, the last sent. So a
+    /// client sends its own again before each thing that keys (`keying`), or it would go out on another's frequency, in
+    /// its mode: then it's taken only if the transmitter has another's, and not from under what that one has on the air.
+    Own {
+        by: u64,
+        spec: TxSpec,
+        keying: bool,
+    },
     /// The operator's PTT (the button, the space bar, the voice keyer, a recording played on the air): it wins
     /// over a data or a program's transmission (stopping it).
     Ptt(bool),
@@ -756,6 +764,10 @@ pub struct TxStatus {
     pub reason: Option<String>,
     /// Why PTT would be refused now (band plan, filter, protection latch, temperature).
     pub refused: Option<String>,
+    /// ...because of the frequency or the mode it's set to, by the client `spec_by` (0: none said): not a reason for
+    /// another client, whose own aren't there until it keys (`TxCmd::Own`).
+    pub refused_by_spec: bool,
+    pub spec_by: u64,
     pub warning: Option<String>,
     pub fwd_w: f32,
     /// The config's limits, for the meters' scales: the power ceiling, the SWR where power backs off and where TX cuts.
@@ -975,6 +987,8 @@ struct State {
     ppm: f64,
     cfg: TxConfig,
     spec: TxSpec,
+    /// The client whose spec it is (`TxCmd::Own`).
+    spec_by: u64,
     chain: TxChain,
     phase: Phase,
     mic: VecDeque<f32>,
@@ -1284,6 +1298,7 @@ pub(crate) fn start(
         ptt_release: None,
         resume: None,
         spec,
+        spec_by: 0,
         phase: Phase::Idle,
         mic: VecDeque::new(),
         iq: VecDeque::new(),
@@ -1438,7 +1453,26 @@ impl State {
         let _ = self.sender.command(0x34, proto::tx_control(false, false, false, false, 0).1);
     }
 
+    /// A client's own spec (`TxCmd::Own`).
+    fn own(&mut self, by: u64, spec: TxSpec, keying: bool) {
+        if keying {
+            let idle = matches!(self.phase, Phase::Idle) && self.atu.is_none();
+            // (a program's, a data transmission's and a sweep's carriers are their own: a spec is what they go back to)
+            let own_carrier = self.ext.is_some() || self.data_keyed() || self.sweep.is_some();
+            if by == self.spec_by || !(idle || own_carrier) {
+                return;
+            }
+        }
+        self.spec_by = by;
+        self.status.lock().spec_by = by;
+        self.command(TxCmd::Spec(spec));
+    }
+
     fn command(&mut self, c: TxCmd) {
+        let c = match c {
+            TxCmd::Own { by, spec, keying } => return self.own(by, spec, keying),
+            c => c,
+        };
         let Some(c) = self.sweep_command(c) else { return };
         // A Pre-PTT tune's transmission let go of before the tune ended: neither goes on.
         if self.atu_then.is_some()
@@ -1517,6 +1551,8 @@ impl State {
                 self.set_spec(live);
             }
             TxCmd::Spec(s) => self.set_spec(s),
+            // (done above)
+            TxCmd::Own { .. } => {}
             TxCmd::Data(r) => self.data_req(r),
             TxCmd::DataCancel { id, now } => self.data_cancel(id, now, "cancelled"),
             // (CW: the key starts an over)
@@ -1701,6 +1737,11 @@ impl State {
 
     /// Why TX can't happen now, if it can't.
     fn refusal(&self) -> Option<String> {
+        self.held().or_else(|| self.spec_refusal()).or_else(|| self.board_refusal())
+    }
+
+    /// ...whatever it's set to: a protection latch, SO2R, the temperature.
+    fn held(&self) -> Option<String> {
         if let Some(l) = &self.latched {
             return Some(format!("{l}: acknowledge to transmit again"));
         }
@@ -1711,6 +1752,11 @@ impl State {
         if self.temp_hold {
             return Some(format!("too hot: TX resumes below {:.0} °C", self.cfg.temp_resume_c));
         }
+        None
+    }
+
+    /// ...because of its frequency and mode (`self.spec`).
+    fn spec_refusal(&self) -> Option<String> {
         // A transverter chosen but the frequency off its IF: never the bare HF path (full drive, the PA) into it.
         if let Some(x) = self.spec.xvtr.as_ref().and_then(|n| self.cfg.transverters.iter().find(|x| &x.name == n))
             && xvtr(&self.cfg, &self.spec).is_none()
@@ -1739,6 +1785,10 @@ impl State {
         {
             return Some(r);
         }
+        None
+    }
+
+    fn board_refusal(&self) -> Option<String> {
         if let Some(f) = self.io.lock().map(|s| s.fault).filter(|&f| f != 0) {
             return Some(format!("the I/O board reports fault {f}"));
         }
@@ -2624,6 +2674,9 @@ impl State {
     /// A CW over, started if needed: false if TX was refused.
     fn cw_over(&mut self) -> bool {
         if !self.spec.cw {
+            tracing::info!("the key ignored: the transmitter isn't in CW");
+            self.status.lock().reason = Some("The key does nothing: the transmitter isn't in CW".into());
+            self.notify.notify_waiters();
             return false;
         }
         match &self.phase {
@@ -4608,6 +4661,7 @@ impl State {
 
     fn publish(&mut self, now: Instant) {
         let refused = if self.sweep.is_some() { Some("an SWR sweep is running".into()) } else { self.refusal() };
+        let refused_by_spec = self.sweep.is_none() && self.held().is_none() && self.spec_refusal().is_some();
         let io = *self.io.lock();
         let xv = xvtr(&self.cfg, &self.spec).map(|x| x.name.clone()).unwrap_or_default();
         let live = self.spectrum.take_live();
@@ -4633,6 +4687,7 @@ impl State {
             }
         }
         s.refused = refused;
+        s.refused_by_spec = refused_by_spec;
         s.freq_hz = self.spec.freq_hz;
         s.sweep = self.sweep.is_some();
         s.io = io;
@@ -6540,6 +6595,45 @@ mod tests {
 
     fn cw_spec() -> TxSpec {
         TxSpec { cw: true, cw_cfg: CwSpec { wpm: 20.0, hang_ms: 300, lead_ms: 60 }, ..TxSpec::default() }
+    }
+
+    #[test]
+    fn each_window_on_a_radio_keys_with_its_own_settings() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let first = || TxSpec { freq_hz: 7.0358e6, ..cw_spec() };
+        let second = || TxSpec { freq_hz: 14.2e6, ..TxSpec::default() };
+        let own = |by: u64, spec: TxSpec, keying: bool| f.tx.cmd.send(TxCmd::Own { by, spec, keying }).unwrap();
+        let dit = |at: f64| {
+            f.tx.cmd.send(TxCmd::CwKey { down: true, client_ms: at }).unwrap();
+            f.tx.cmd.send(TxCmd::CwKey { down: false, client_ms: at + 60.0 }).unwrap();
+        };
+        // The first window's, in CW; then a second one's on the same radio, in USB on another band, which goes away.
+        own(1, first(), false);
+        own(2, second(), false);
+        until(&f, "the second window's settings", |s| s.spec_by == 2 && s.freq_hz == 14.2e6);
+        // (as it was: the first one's key did nothing at all; it says why now)
+        dit(1_000.0);
+        until(&f, "the reason", |s| s.reason.as_deref().unwrap_or("").contains("isn't in CW"));
+        assert!(!f.tx.status.lock().ptt);
+        // Its own settings go with its key: on the air at once, in CW, on its frequency.
+        own(1, first(), true);
+        dit(2_000.0);
+        until(&f, "the first window's over", |s| s.ptt && s.spec_by == 1 && s.freq_hz == 7.0358e6);
+        // The second one keying meanwhile changes nothing of what's on the air.
+        own(2, second(), true);
+        std::thread::sleep(Duration::from_millis(50));
+        let s = f.tx.status.lock().clone();
+        assert!(s.spec_by == 1 && s.freq_hz == 7.0358e6);
+        f.renew_for(Duration::from_millis(700));
+        until(&f, "the over's end", |s| !s.ptt);
+        // Free: the second one's.
+        own(2, second(), true);
+        until(&f, "the second window's again", |s| s.spec_by == 2 && s.freq_hz == 14.2e6);
+        // Another's bad frequency isn't this one's refusal.
+        own(2, TxSpec { freq_hz: 6.0e6, ..TxSpec::default() }, false);
+        until(&f, "refused for its frequency", |s| s.refused.is_some() && s.refused_by_spec && s.spec_by == 2);
     }
 
     #[test]

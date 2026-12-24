@@ -1079,7 +1079,13 @@ fn same_when_idle(last: &pb::TxStatus, now: &pb::TxStatus) -> bool {
     quiet(last) == quiet(now)
 }
 
-fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: bool) -> S {
+/// Before anything this client keys: the transmitter set as this client has it (another window or page on the radio may
+/// have set it since, or have been closed).
+fn own(b: &Bound, client: u64, spec: &TxSpec) {
+    let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: true });
+}
+
+fn status_msg(client: u64, bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: bool) -> S {
     let Some(b) = bound else {
         return S::TxStatus(pb::TxStatus {
             refused: "take a radio first".into(),
@@ -1095,7 +1101,8 @@ fn status_msg(bound: &Option<Bound>, spec: &TxSpec, mic_rx_dbfs: f32, monitor: b
         s.clone()
     };
     let refused = match (b.can_transmit, b.marked) {
-        (true, _) => t.refused.clone(),
+        // (not for what another client has it set to: this one's own goes in as it keys)
+        (true, _) => t.refused.clone().filter(|_| !(t.refused_by_spec && t.spec_by != client)),
         (false, true) => Some("this radio is marked receive only (in its settings, under Radios)".to_string()),
         (false, false) => Some("this radio is receive only".to_string()),
     };
@@ -1581,7 +1588,7 @@ async fn run_inner(
                             spec.call = crate::sessions::station_of(app, &crate::txlog::key(app, &u)).0;
                         }
                         if let Some(b) = bound.as_ref() {
-                            let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                            let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                             data.listen(&b.engine);
                             sweeps.listen(&b.engine);
                             overs = Some(listen_overs(&b.engine));
@@ -1590,7 +1597,7 @@ async fn run_inner(
                             }
                         }
                         user = Some(u);
-                        ws.send(msg(req, status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
+                        ws.send(msg(req, status_msg(client, bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
                     }
                     Some(C::Ping(_)) => {}
                     Some(C::TxHostMic(m)) => {
@@ -1620,9 +1627,9 @@ async fn run_inner(
                     Some(C::TxSettings(s)) => {
                         apply(&mut spec, &s);
                         if let Some(b) = bound.as_ref() {
-                            let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                            let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                         }
-                        ws.send(msg(req, status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
+                        ws.send(msg(req, status_msg(client, bound, &spec, mic_rx_dbfs, mon.is_some()))).await?;
                     }
                     Some(C::Ptt(p)) => {
                         let Some(b) = bound.as_ref() else {
@@ -1639,6 +1646,9 @@ async fn run_inner(
                             (true, false, true) => TxCmd::PttAuto(true),
                             (false, _, _) => TxCmd::Ptt(false),
                         };
+                        if p.on {
+                            own(b, client, &spec);
+                        }
                         let _ = b.engine.tx.cmd.send(c);
                         if !p.on {
                             let _ = b.engine.tx.cmd.send(TxCmd::Tune(false));
@@ -1646,6 +1656,9 @@ async fn run_inner(
                     }
                     Some(C::CwKey(k)) => {
                         if let Some(b) = bound.as_ref().filter(|b| b.can_transmit) {
+                            if k.down {
+                                own(b, client, &spec);
+                            }
                             let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down: k.down, client_ms: k.client_ms });
                         }
                     }
@@ -1663,7 +1676,7 @@ async fn run_inner(
                         if spec.call != station.call && !station.call.is_empty() {
                             spec.call = station.call.clone();
                             if let Some(b) = bound.as_ref() {
-                                let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                                let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                             }
                         }
                     }
@@ -1705,6 +1718,9 @@ async fn run_inner(
                     Some(C::CwText(t)) => {
                         if let Some(b) = bound.as_ref().filter(|b| b.can_transmit) {
                             let c = if t.stop { TxCmd::CwStop } else { TxCmd::CwText(t.text.chars().take(1_000).collect(), if t.wpm.is_finite() { t.wpm } else { 0.0 }) };
+                            if !t.stop {
+                                own(b, client, &spec);
+                            }
                             let _ = b.engine.tx.cmd.send(c);
                         }
                     }
@@ -1721,6 +1737,9 @@ async fn run_inner(
                         if a.on && !b.can_transmit {
                             ws.send(error(req, pb::ErrorCode::PermissionDenied, "this radio is receive only")).await?;
                             continue;
+                        }
+                        if a.on {
+                            own(b, client, &spec);
                         }
                         let _ = b.engine.tx.cmd.send(TxCmd::Atu(a.on));
                     }
@@ -1775,6 +1794,7 @@ async fn run_inner(
                             ws.send(msg(req, S::DataTxState(pb::DataTxState { id: m.id, state: pb::data_tx_state::State::Refused as i32, reason: "take a radio first".into(), ..Default::default() }))).await?;
                             continue;
                         };
+                        own(b, client, &spec);
                         if let Some(r) = data.start(&b.engine, b.can_transmit, m) {
                             ws.send(msg(req, S::DataTxState(r))).await?;
                         }
@@ -1873,6 +1893,9 @@ async fn run_inner(
                     // (each edge keyed also to this page, for its sidetone: the page's own keying plays one)
                     crate::ctldev::DevKey::Cw { down, at_ms } => {
                         if !down || (spec.cw && b.can_transmit) {
+                            if down {
+                                own(b, client, &spec);
+                            }
                             let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down, client_ms: at_ms });
                             let delay_ms = sidetone_delay(at_ms, app.ctldevs.now_ms());
                             ws.send(msg(0, S::CtlSidetone(pb::CtlSidetone { down, delay_ms }))).await?;
@@ -1880,6 +1903,9 @@ async fn run_inner(
                     }
                     crate::ctldev::DevKey::Ptt { on, toggle } if spec.cw => {
                         if !toggle && (!on || b.can_transmit) {
+                            if on {
+                                own(b, client, &spec);
+                            }
                             let _ = b.engine.tx.cmd.send(TxCmd::CwKey { down: on, client_ms: app.ctldevs.now_ms() });
                             ws.send(msg(0, S::CtlSidetone(pb::CtlSidetone { down: on, delay_ms: 0.0 }))).await?;
                         }
@@ -1949,7 +1975,7 @@ async fn run_inner(
                 }
                 mic_rx_dbfs = if mic_peak > 0.0 { 20.0 * mic_peak.log10() } else { -120.0 };
                 mic_peak = 0.0;
-                let S::TxStatus(st) = status_msg(bound, &spec, mic_rx_dbfs, mon.is_some()) else { unreachable!() };
+                let S::TxStatus(st) = status_msg(client, bound, &spec, mic_rx_dbfs, mon.is_some()) else { unreachable!() };
                 // Every tick while anything is happening; once a second when idle and unchanged.
                 let busy = st.ptt || st.tune || st.keyed;
                 let same = last_sent.as_ref().is_some_and(|l| same_when_idle(l, &st));
@@ -2003,7 +2029,7 @@ async fn run_inner(
                         overs = None;
                         mon_follow(was.as_ref().map(monitors), bound.as_ref().map(monitors), mon_want.as_ref(), &mut mon, &mut mon_s);
                         if let Some(b) = bound.as_ref() {
-                            let _ = b.engine.tx.cmd.send(TxCmd::Spec(spec.clone()));
+                            let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                             data.listen(&b.engine);
                             sweeps.listen(&b.engine);
                             overs = Some(listen_overs(&b.engine));
