@@ -235,7 +235,6 @@ remote "rm -rf $RA && mkdir $RA && cp $RT-linux-x86_64.tar.gz $RA/hl2trx-linux-x
     cp $RT-linux-arm64.tar.gz $RA/hl2trx-linux-arm64.tar.gz && cp $RT-windows-x86_64.zip $RA/hl2trx-windows-x86_64.zip" ||
     die "couldn't gather the assets on $LINUX_HOST"
 cp "$TRX/hl2trx-$VERSION-macos-universal.zip" "$OUT/hl2trx-macos-universal.zip"
-# What will be published, unpacked as a user would: signed, and notarised as Apple says
 if [ $CLIENT_CHANGED = 1 ]; then
     say "desktop app $CLIENT_VERSION: macOS here, Linux and Windows on $LINUX_HOST"
     CLIENT=$WORK/src/transceiver/desktop
@@ -256,6 +255,7 @@ else
         rm sums SHA256SUMS && mv * ../$RA/ && cd .. && rmdir $RA.client" ||
         die "couldn't get the desktop app of $PREV_TAG on $LINUX_HOST"
 fi
+# What will be published, unpacked as a user would: signed, and notarised as Apple says
 mkdir -p "$WORK/check"
 unzip -q "$OUT/hl2trx-macos-universal.zip" -d "$WORK/check" && tar -xzf "$OUT/hermeslite2-macos-universal.tar.gz" -C "$WORK/check" ||
     die "a macOS archive doesn't unpack"
