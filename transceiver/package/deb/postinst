@@ -67,8 +67,9 @@ if [ "$1" = configure ]; then
     fi
     if [ -z "$2" ]; then
         port=$(sed -n 's/^HL2TRX_ARGS=.*--https[ =][^ ]*:\([0-9]*\).*/\1/p' $envfile | head -n 1)
+        here=$(sed -n 's/^HL2TRX_ARGS=.*--listen[ =][^ ]*:\([0-9]*\).*/\1/p' $envfile | head -n 1)
         echo "hl2trx runs as a service, and starts with this computer. Its page:"
-        echo "  on this computer:    http://127.0.0.1:8073/"
+        echo "  on this computer:    http://127.0.0.1:${here:-8073}/"
         [ -z "$port" ] || echo "  on other computers:  https://$(hostname -I 2>/dev/null | cut -d' ' -f1):$port/ (or https://hl2trx.local:$port/)"
         echo "The password other computers sign in with:"
         echo "  sudo -u hl2trx hl2trx --db $data/hl2trx.db --show-password"
