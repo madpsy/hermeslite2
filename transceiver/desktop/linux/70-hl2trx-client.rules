@@ -1,0 +1,13 @@
+# The USB controllers hl2trx's pages use themselves, for whoever is logged in at this computer. The .deb puts this in
+# /usr/lib/udev/rules.d. By hand (the AppImage): copy it to /etc/udev/rules.d, run "sudo udevadm control --reload" and
+# plug the controller in again.
+# Contour ShuttleXpress, ShuttlePro
+KERNEL=="hidraw*", ATTRS{idVendor}=="0b33", TAG+="uaccess"
+# Griffin PowerMate
+KERNEL=="hidraw*", ATTRS{idVendor}=="077d", ATTRS{idProduct}=="0410", TAG+="uaccess"
+# Expert Electronics E-Coder
+KERNEL=="hidraw*", ATTRS{idVendor}=="1fc9", ATTRS{idProduct}=="0003", TAG+="uaccess"
+# Icom RC-28
+KERNEL=="hidraw*", ATTRS{idVendor}=="0c26", ATTRS{idProduct}=="001e", TAG+="uaccess"
+# TM-2
+KERNEL=="hidraw*", ATTRS{idVendor}=="1721", ATTRS{idProduct}=="0614", TAG+="uaccess"

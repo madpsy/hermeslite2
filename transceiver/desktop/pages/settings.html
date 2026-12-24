@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'" />
+    <title>Settings</title>
+    <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <section>
+      <h2>Push to talk from any program</h2>
+      <label class="check"><input type="checkbox" id="on" /><span>Transmit with a key, whichever program is in front</span></label>
+      <div id="ptt">
+        <label>Key <select id="key"></select></label>
+        <span id="light">not pressed</span>
+        <label class="check"><input type="radio" name="how" id="hold" /><span>Transmit while it’s held</span></label>
+        <label class="check"><input type="radio" name="how" id="toggle" /><span>Press once to transmit, again to stop</span></label>
+      </div>
+      <p id="why" class="warn" hidden></p>
+      <p class="dim">It works as the space bar does in hl2trx, on the server window you used last. That window can be behind others, but not minimised. The other program gets the key too, so choose one it doesn’t use. While this window is open the key only lights the word beside it.</p>
+    </section>
+    <section>
+      <h2>While a server is open</h2>
+      <label class="check"><input type="checkbox" id="awake" /><span>Keep the computer from sleeping</span></label>
+      <label class="check"><input type="checkbox" id="screen" /><span>Keep the screen on too</span></label>
+    </section>
+    <section>
+      <h2>This app</h2>
+      <label class="check"><input type="checkbox" id="updates" /><span>Look for a newer version once a day (asks GitHub)</span></label>
+    </section>
+    <script src="settings.js"></script>
+  </body>
+</html>

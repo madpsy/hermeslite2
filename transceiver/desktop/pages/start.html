@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'" />
+    <title>hl2trx client</title>
+    <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="start.css" />
+  </head>
+  <body>
+    <header>
+      <img src="../assets/icon.svg" width="40" height="40" alt="" />
+      <h1>hl2trx client</h1>
+      <span id="version" class="dim"></span>
+    </header>
+    <button id="update" class="main" hidden></button>
+    <main id="lists">
+      <section id="saved-box" hidden>
+        <h2>Your servers</h2>
+        <ul id="saved"></ul>
+      </section>
+      <section>
+        <h2>On this network</h2>
+        <ul id="found"></ul>
+        <p id="none" class="dim"></p>
+      </section>
+      <form id="typed">
+        <label for="address"><h2>Another server</h2></label>
+        <div>
+          <input id="address" placeholder="Its address: hl2trx.local, 192.168.1.20…" spellcheck="false" autocomplete="off" />
+          <button class="main" type="submit">Connect</button>
+        </div>
+      </form>
+      <p id="error" class="bad" role="alert" hidden></p>
+    </main>
+    <main id="ask" hidden></main>
+    <script src="start.js"></script>
+  </body>
+</html>

@@ -14,6 +14,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 | [`gateware/PROTOCOL.md`](gateware/PROTOCOL.md) | **the protocol, for writing your own client**: receive and transmit, with example code |
 | [`hl2relay`](src/hl2relay/README.md) | serves a radio running that gateware to kiwi-offload hosts such as krec, with an LNA AGC, UTC timestamps and the external clock reference |
 | [`transceiver/`](transceiver/README.md) | `hl2trx`, a transceiver for one or more radios running the transmit gateware: a server with its web client built in (SSB, AM, FM, CW, FT8/FT4, WSPR, RTTY; PureSignal) |
+| [`transceiver/desktop/`](transceiver/desktop/README.md) | "hl2trx client", the transceiver's pages in windows of their own on macOS, Windows and Linux |
 | [`radiod/`](radiod/README.md) | a [ka9q-radio](https://github.com/ka9q/ka9q-radio) front end driver: `radiod` (and so UberSDR) uses the radio's wideband stream directly, as it does an RX888 |
 | [`soapy/`](soapy/README.md) | a [SoapySDR](https://github.com/pothosware/SoapySDR) driver: the radio's 10 or 15 receivers, or its whole 0–38.4 MHz, in any program that uses SoapySDR (receive only), with nothing else running |
 | [`gateware-build/`](gateware-build/README.md) | a Docker build environment for Quartus Prime Lite 20.1.1 that reproduces the official `.rbf` files byte for byte |
@@ -24,7 +25,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 
 Each [release](https://github.com/madpsy/hermeslite2/releases) has `hl2tool` and `hl2relay` for macOS (universal) and
 Linux (x86_64, arm64), `hl2tool` on its own for Windows, macOS and Linux, the transceiver `hl2trx` for macOS, Linux
-and Windows, the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
+and Windows, its desktop app (`hl2trx-client-*`), the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
 
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool.exe
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool_macos
@@ -35,6 +36,9 @@ and Windows, the gateware images and `SHA256SUMS`. The release `latest` always h
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-macos-universal.zip
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-linux-x86_64.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-windows-x86_64.zip
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-client-macos-arm64.dmg
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-client-windows-x86_64.exe
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-client-linux-x86_64.deb
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_ko.rbf
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2b5up_kotx.rbf
 
@@ -171,6 +175,12 @@ The script runs on a Mac with a clean `main` that matches `origin/main`. It buil
 natively for macOS, and in an Ubuntu 20.04 container for Linux, on `HOST` over SSH or in the local Docker. It then
 tags `v0.2.0`, publishes the release with the binaries, `firmware/*.rbf` and checksums, and moves `latest` to it.
 `--dry-run` builds and shows the release notes without publishing anything.
+
+The transceiver (`transceiver/package/package.sh`) and its desktop app (`transceiver/desktop/package.sh`) are part of
+every release; the script runs both. What's for macOS is signed and notarised, the desktop app's disk images too, and a
+release stops if anything isn't. The desktop app has a version of its own, in `transceiver/desktop/package.json` and
+`package-lock.json`, to be raised whenever that folder changes (the script checks); unchanged, the last release's files
+are used again.
 
 ## Licence
 

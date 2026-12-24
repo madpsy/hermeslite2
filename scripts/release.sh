@@ -2,7 +2,8 @@
 # Builds and publishes a GitHub release of this repository: hl2tool and hl2relay for macOS (universal) and Linux
 # (x86_64 and arm64), hl2tool on its own for Windows (hl2tool.exe), macOS (hl2tool_macos) and Linux (hl2tool_amd64,
 # hl2tool_arm64: what UberSDR's installer fetches),
-# the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, the gateware
+# the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, its desktop
+# app (hl2trx client: disk images for macOS, an installer for Windows, .deb and AppImage for Linux), the gateware
 # images in firmware/, and SHA256SUMS.
 #
 #   scripts/release.sh VERSION [--linux-host HOST] [--notes FILE] [--dry-run]
@@ -17,6 +18,10 @@
 #      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine). The
 #      macOS programs are signed with the Developer ID and notarised by Apple (scripts/macos-sign.sh), always: without
 #      that macOS won't run a downloaded copy, so a release that can't be notarised isn't made;
+#      the desktop app with transceiver/desktop/package.sh, likewise: macOS here (each app, and the disk image it's
+#      in, signed, notarised and checked), Linux and Windows in Docker on HOST. It has its own version, in
+#      transceiver/desktop/package.json, which must be raised when that folder has changed since the last release; when
+#      it hasn't, the last release's files are published again;
 #   3. tags HEAD vVERSION, pushes the tag and creates the release "vVERSION" with the assets, marked latest (the
 #      assets are gathered on HOST and uploaded from there: what HOST built never comes back, and only what this
 #      Mac built goes there, once);
@@ -121,6 +126,18 @@ for c in cargo npm zip; do command -v $c >/dev/null || die "$c not found (the tr
 TRX_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' transceiver/server/Cargo.toml | head -1)
 [ "$TRX_VERSION" = "$VERSION" ] || die "the transceiver is $TRX_VERSION (transceiver/server/Cargo.toml): make it $VERSION"
 
+# The desktop app has a version of its own, raised only when it changes: people who have it are told of a newer one. One
+# that hasn't changed since the last release is published again, the same files.
+client_version() { sed -n 's/^  "version": "\(.*\)".*/\1/p' | head -1; }
+CLIENT_VERSION=$(client_version < transceiver/desktop/package.json)
+CLIENT_PREV=$([ -z "$PREV_TAG" ] || git show "$PREV_TAG:transceiver/desktop/package.json" 2>/dev/null | client_version || true)
+[[ "$CLIENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "transceiver/desktop/package.json: no version"
+[ "$(client_version < transceiver/desktop/package-lock.json)" = "$CLIENT_VERSION" ] || die "transceiver/desktop: package.json and package-lock.json have different versions"
+CLIENT_CHANGED=1
+if [ -n "$CLIENT_PREV" ] && git diff --quiet "$PREV_TAG" HEAD -- transceiver/desktop; then CLIENT_CHANGED=0; fi
+[ $CLIENT_CHANGED = 0 ] || [ "$CLIENT_VERSION" != "$CLIENT_PREV" ] ||
+    die "transceiver/desktop changed since $PREV_TAG, but its version is still $CLIENT_VERSION: raise it in package.json and package-lock.json"
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hl2release.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 OUT=$WORK/assets
@@ -219,6 +236,26 @@ remote "rm -rf $RA && mkdir $RA && cp $RT-linux-x86_64.tar.gz $RA/hl2trx-linux-x
     die "couldn't gather the assets on $LINUX_HOST"
 cp "$TRX/hl2trx-$VERSION-macos-universal.zip" "$OUT/hl2trx-macos-universal.zip"
 # What will be published, unpacked as a user would: signed, and notarised as Apple says
+if [ $CLIENT_CHANGED = 1 ]; then
+    say "desktop app $CLIENT_VERSION: macOS here, Linux and Windows on $LINUX_HOST"
+    CLIENT=$WORK/src/transceiver/desktop
+    BUILD_HOST=$LINUX_HOST KEEP_REMOTE=1 "$CLIENT/package.sh" linux windows > "$WORK/client-linux.log" 2>&1 & client_job=$!
+    "$CLIENT/package.sh" macos > "$WORK/client-macos.log" 2>&1 || { tail -30 "$WORK/client-macos.log" >&2; die "the desktop app for macOS couldn't be built"; }
+    wait $client_job || { tail -30 "$WORK/client-linux.log" >&2; die "the desktop app for Linux and Windows couldn't be built"; }
+    cp "$CLIENT"/dist/out/hl2trx-client-macos-{arm64,x86_64}.dmg "$OUT/"
+    "$CLIENT/package.sh" --verify "$OUT"/hl2trx-client-macos-*.dmg >&2 || die "a macOS disk image to be published isn't notarised"
+    printf '{"version": "%s"}\n' "$CLIENT_VERSION" > "$OUT/desktop.json"
+    remote "cp hl2trx-client-build/dist/out/hl2trx-client-linux-{x86_64,arm64}.{AppImage,deb} \
+        hl2trx-client-build/dist/out/hl2trx-client-windows-x86_64.exe $RA/ && rm -rf hl2trx-client-build" ||
+        die "couldn't gather the desktop app on $LINUX_HOST"
+else
+    say "desktop app $CLIENT_VERSION: unchanged since $PREV_TAG, whose files are used again"
+    remote "rm -rf $RA.client && mkdir $RA.client && cd $RA.client &&
+        gh release download $PREV_TAG --repo $REPO -p 'hl2trx-client-*' -p desktop.json -p SHA256SUMS &&
+        grep -E ' (hl2trx-client-.*|desktop\.json)\$' SHA256SUMS > sums && [ \$(wc -l < sums) = 8 ] && sha256sum -c --quiet sums &&
+        rm sums SHA256SUMS && mv * ../$RA/ && cd .. && rmdir $RA.client" ||
+        die "couldn't get the desktop app of $PREV_TAG on $LINUX_HOST"
+fi
 mkdir -p "$WORK/check"
 unzip -q "$OUT/hl2trx-macos-universal.zip" -d "$WORK/check" && tar -xzf "$OUT/hermeslite2-macos-universal.tar.gz" -C "$WORK/check" ||
     die "a macOS archive doesn't unpack"
@@ -250,6 +287,10 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hl2trx-macos-universal.zip\` | the transceiver, \`hl2trx\` (server and web client in one program), for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
     echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
     echo "| \`hl2trx-windows-x86_64.zip\` | the transceiver for Windows x86_64 (10 or later) |"
+    echo "| \`hl2trx-client-macos-arm64.dmg\`, \`hl2trx-client-macos-x86_64.dmg\` | \"hl2trx client\" $CLIENT_VERSION, the transceiver's pages in windows of their own, for macOS 13+ on Apple silicon and Intel; see [transceiver/desktop/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/desktop/README.md) |"
+    echo "| \`hl2trx-client-windows-x86_64.exe\` | hl2trx client for Windows x86_64 (10 or later): its installer |"
+    echo "| \`hl2trx-client-linux-x86_64.deb\`, \`hl2trx-client-linux-arm64.deb\` | hl2trx client for Debian, Ubuntu and Raspberry Pi OS (64-bit) |"
+    echo "| \`hl2trx-client-linux-x86_64.AppImage\`, \`hl2trx-client-linux-arm64.AppImage\` | hl2trx client for other Linux systems |"
     for f in firmware/*.rbf; do
         b=$(basename "$f")
         case "$b" in
@@ -261,6 +302,7 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
         echo "| \`$b\` | $d |"
     done
     echo "| \`gateware.json\` | the gateware images' versions, for hosts (hl2trx) to tell whether a radio is up to date |"
+    echo "| \`desktop.json\` | hl2trx client's version, for it to tell whether there's a newer one |"
     echo "| \`SHA256SUMS\` | checksums of the above |"
     echo
     echo "The same files are always at the release \`latest\`: \`releases/download/latest/<file>\`."

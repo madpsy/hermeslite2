@@ -1,0 +1,21 @@
+:root { color-scheme: dark; --bg-0: #0b0d0f; --bg-1: #121518; --bg-2: #1a1e22; --bg-3: #23282d; --line-1: #23282d; --line-2: #333a41; --text-1: #e6e9ec; --text-2: #a3abb3; --accent: #5cc8e0; --warn: #f2a65a; --bad: #f2555a; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg-0); color: var(--text-1); font: 14px/20px system-ui, 'Segoe UI', Roboto, sans-serif; -webkit-user-select: none; user-select: none; }
+h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+h2 { margin: 0 0 8px; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text-2); }
+p { margin: 0; }
+.dim { color: var(--text-2); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+button, input, select { font: inherit; color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 4px; height: 34px; padding: 0 14px; }
+button { cursor: pointer; }
+button:hover:not(:disabled) { background: var(--bg-3); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.main { border-color: var(--accent); color: var(--accent); }
+input[type='checkbox'], input[type='radio'] { height: 16px; width: 16px; margin: 0; padding: 0; accent-color: var(--accent); flex: none; }
+:is(button, input, select, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+label.check { display: flex; gap: 10px; align-items: flex-start; }
+label.check input { margin-top: 2px; }
+code { font: 12px/18px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+[hidden] { display: none !important; }
