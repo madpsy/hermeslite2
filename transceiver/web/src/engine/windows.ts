@@ -136,7 +136,11 @@ export function dismiss(id: string): void {
 
 /** A window's title: nothing for a page drawn in the main window itself (a phone's screens), whose title is its own. */
 export function entitle(doc: Document | null | undefined, title: string): void {
-  if (doc && doc !== document) doc.title = title;
+  if (!doc || doc === document) return;
+  doc.title = title;
+  // (shown inside the page: on its bar too)
+  const name = doc.defaultView?.frameElement?.previousElementSibling?.querySelector('span');
+  if (name) name.textContent = title;
 }
 
 function setEl(id: string, el: HTMLElement | null | undefined): void {

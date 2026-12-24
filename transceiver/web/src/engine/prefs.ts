@@ -23,6 +23,7 @@ import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
 import { cleanMemories as cleanJs8Memories, MEMORIES as JS8_MEMORIES, type Memory as Js8Memory } from './js8';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
 import { cleanCfg, DEFAULT_CFG, type NeededCfg } from './needed';
+import { WORKED_MODES, type WorkedModes } from './worked';
 import { THEME_IDS, type ThemeName } from './theme';
 import { PALETTE_IDS, type PaletteName } from './palette';
 import { cleanPanel, PAD } from './phone';
@@ -257,8 +258,8 @@ export const PREFS = {
   phoneBoard: p('hl2trx.phoneBoard', false, bool, true),
   /** The Heard map's board shown. */
   heardBoard: p('hl2trx.heardBoard', true, bool, false),
-  /** The Worked map: which of the logbook's QSOs count (FT8, FT4 and FST4, or any mode). */
-  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'jtty' | 'rtty' | 'psk' | 'any', oneOf('ft', 'jtty', 'rtty', 'psk', 'any'), 'any'),
+  /** The Worked map: which of the logbook's QSOs count (worked.ts). */
+  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as WorkedModes, oneOf(...WORKED_MODES), 'any'),
   /** The Worked map: only the stations calling CQ. */
   ftWorkedCq: p('hl2trx.ftWorkedCq', false, bool, true),
   /** The Worked and Hearing maps: their markers animated (rings pulsing, needed squares blinking, paths marching), or still. */

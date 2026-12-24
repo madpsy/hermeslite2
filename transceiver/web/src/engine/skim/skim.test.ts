@@ -13,7 +13,7 @@ import { HeardList, MAX } from './heard';
 import { BANDS, chanId, dialOf, MODE, MODES, modesOn, ofChan, type SkimMode } from './modes';
 import { SkimPool, type PoolChan, type Port } from './pool';
 import * as S from './settings';
-import { Skimmer } from './skimmer';
+import { onSkimCycle, Skimmer } from './skimmer';
 import * as F from './stats';
 import { fixes, Timing } from './timing';
 import type * as reporting from '../reporting';
@@ -39,14 +39,14 @@ describe('modes and bands', () => {
   it('each band has only the modes it has', () => {
     expect(BANDS.filter((b) => !modesOn(b).includes('ft4'))).toEqual(['160']);
     expect(BANDS.every((b) => modesOn(b).includes('ft8') && modesOn(b).includes('wspr'))).toBe(true);
-    expect(BANDS.reduce((n, b) => n + modesOn(b).length, 0)).toBe(29);
+    expect(BANDS.reduce((n, b) => n + modesOn(b).length, 0)).toBe(48);
     expect(dialOf('20', 'ft8')).toBe(14.074e6);
     expect(dialOf('60', 'ft4')).toBe(5.357e6);
     expect(dialOf('160', 'ft4')).toBeNull();
   });
   it('channel numbers are one each, and read back', () => {
     const ids = BANDS.flatMap((b) => modesOn(b).map((m) => ({ b, m, id: chanId(b, m) })));
-    expect(new Set(ids.map((x) => x.id)).size).toBe(29);
+    expect(new Set(ids.map((x) => x.id)).size).toBe(48);
     for (const x of ids) expect(ofChan(x.id)).toEqual({ band: x.b, mode: x.m });
     expect(ofChan(0)).toBeNull();
     expect(ofChan(1000)).toBeNull();
@@ -65,7 +65,7 @@ describe('settings', () => {
     const s: S.SkimSettings = {
       on: true,
       bands: [...d.bands].reverse().map((b) => ({ band: b.band, modes: ['wspr'] as SkimMode[] })),
-      depth: { ft8: 3, ft4: 1, wspr: 2 },
+      depth: { ft8: 3, ft4: 1, ft2: 2, js8: 0, wspr: 2 },
       psk: false,
       wsprnet: false,
       openFilters: false,
@@ -76,16 +76,29 @@ describe('settings', () => {
     expect(S.load()).toEqual(s);
   });
   it('reporting is on at first', () => {
-    expect(S.load()).toMatchObject({ on: false, psk: true, wsprnet: true, depth: { ft8: 2, ft4: 3, wspr: 3 } });
+    expect(S.load()).toMatchObject({ on: false, psk: true, wsprnet: true, depth: { ft8: 2, ft4: 3, ft2: 3, js8: 0, wspr: 3 } });
   });
   it('made sane', () => {
-    const s = S.clean({ on: 'yes', bands: [{ band: '20', modes: ['ft4', 'js8', 'ft8'] }, { band: '20', modes: [] }, { band: '160', modes: ['ft4'] }, { band: '6' }, null], depth: { ft8: 9 }, threads: 99 });
+    const s = S.clean({ on: 'yes', bands: [{ band: '20', modes: ['ft4', 'cw', 'ft8'] }, { band: '20', modes: [] }, { band: '160', modes: ['ft4'] }, { band: '6' }, null], depth: { ft8: 9 }, threads: 99 });
     expect(s.on).toBe(false);
-    expect(s.bands.slice(0, 2)).toEqual([{ band: '20', modes: ['ft8', 'ft4'] }, { band: '160', modes: [] }]);
+    expect(s.bands.slice(0, 2)).toEqual([{ band: '20', modes: ['ft8', 'ft4', 'ft2', 'js8'] }, { band: '160', modes: [] }]);
     expect(new Set(s.bands.map((b) => b.band)).size).toBe(10);
     expect(s.depth.ft8).toBe(3);
     expect(s.threads).toBe(S.MAX_THREADS);
     expect(S.clean(null)).toEqual(S.defaults());
+  });
+  it('JS8 on 40 and 20 m at first, FT2 on 20, 15 and 10 m', () => {
+    const on = (m: SkimMode) => S.defaults().bands.flatMap((b) => (b.modes.includes(m) ? [b.band] : []));
+    expect(on('js8')).toEqual(['40', '20']);
+    expect(on('ft2')).toEqual(['20', '15', '10']);
+    for (const m of ['ft8', 'ft4', 'wspr'] as const) expect(on(m)).toEqual(['40', '30', '20', '17', '15', '10']);
+  });
+  it('kept before there was FT2 or JS8: they come in on their bands, where the band is in use; unticked since, they stay so', () => {
+    const old = { bands: [{ band: '20', modes: ['ft8'] }, { band: '40', modes: [] }, { band: '15', modes: ['wspr'] }], depth: { ft8: 2, ft4: 3, wspr: 3 } };
+    const s = S.clean(old);
+    expect(s.bands.slice(0, 3)).toEqual([{ band: '20', modes: ['ft8', 'ft2', 'js8'] }, { band: '40', modes: [] }, { band: '15', modes: ['ft2', 'wspr'] }]);
+    const off = S.tick(S.tick(s, '20', 'js8', false), '20', 'ft2', false);
+    expect(S.clean(JSON.parse(JSON.stringify(off))).bands[0]).toEqual({ band: '20', modes: ['ft8'] });
   });
   it('bands ticked and moved', () => {
     let s = S.tick(S.defaults(), '12', 'wspr', true);
@@ -312,8 +325,10 @@ describe('falling behind', () => {
     expect(f.map((x) => x.text)).toEqual(['6 threads', 'FT8 at depth 1', 'no FT8 on 10 m']);
     expect(f[0]!.to.threads).toBe(6);
     expect(f[1]!.to.depth).toEqual({ ...s.depth, ft8: 1 });
-    expect(f[2]!.to.bands.find((b) => b.band === '10')!.modes).toEqual(['ft4', 'wspr']);
+    expect(f[2]!.to.bands.find((b) => b.band === '10')!.modes).toEqual(['ft4', 'ft2', 'wspr']);
     expect(fixes({ ...s, depth: { ...s.depth, ft8: 1 } }, 'ft8', 7, 8).map((x) => x.text)).toEqual(['no FT8 on 10 m']);
+    // (JS8 has no depth)
+    expect(fixes(s, 'js8', 7, 8).map((x) => x.text)).toEqual(['no JS8 on 20 m']);
   });
 });
 
@@ -383,7 +398,9 @@ describe('the skimmer', () => {
     s.set({ ...s.settings, on: true });
     expect(sent.at(-1)!.take).toBe(true);
     expect(sent.at(-1)!.bands.map((b) => b.key)).toEqual(['40', '30', '20', '17', '15', '10']);
-    expect(sent.at(-1)!.bands[2]!.chans.map((c) => c.centerHz)).toEqual([14_075_650, 14_081_650, 14_097_100]);
+    expect(sent.at(-1)!.bands[2]!.chans.map((c) => c.centerHz)).toEqual([14_075_650, 14_081_650, 14_085_650, 14_079_650, 14_097_100]);
+    // (FT2 and JS8 run on: no period for the server to keep whole)
+    expect((sent.at(-1)!.bands[2]!.chans as unknown as { periodMs: number }[]).map((c) => c.periodMs)).toEqual([15_000, 7500, 0, 0, 120_000]);
     expect(live()).toBe(5);
     expect(s.get().state).toBe('running');
     // the connection lost, and back: carries on, not taken from another page
@@ -489,6 +506,43 @@ describe('the skimmer', () => {
     expect(reports[1]).toMatchObject({ mode: 'WSPR', wspr: ['line', 'line'], psk: true, wsprnet: true });
     expect(s.heard.all().map((h) => h.call)).toEqual(['K1ABC', 'G4ABC']);
     expect(s.wsprDecodes()).toHaveLength(2);
+  });
+
+  it('FT2: each decode in its own period, in the figures, the lists and the reports', () => {
+    const { s, reports, say } = setup();
+    s.set({ ...s.settings, on: true });
+    s.setRadio(1);
+    const seen: string[] = [];
+    const off = onSkimCycle((c) => seen.push(`${c.mode} ${c.periodMs - T0} ${c.ft.length}`));
+    say({ type: 'cycle', id: chanId('20', 'ft2'), periodMs: T0, at: 0, done: 100, ms: 100, fill: 1, found: { ft: [{ ...ft('CQ K1ABC FN42', -5), periodMs: T0 }, { ...ft('CQ G4ABC IO91', -9), periodMs: T0 - 3750 }] } });
+    say({ type: 'cycle', id: chanId('20', 'ft2'), periodMs: T0 + 3750, at: 0, done: 100, ms: 100, fill: 1, found: { ft: [] } });
+    off();
+    expect(seen).toEqual(['FT2 0 1', 'FT2 -3750 1', 'FT2 3750 0']);
+    expect(s.ftDecodes().map((d) => [d.mode, d.periodMs - T0, d.dialHz])).toEqual([['ft2', 0, 14.084e6], ['ft2', -3750, 14.084e6]]);
+    expect(F.cell(s.get().figures, '20', 'ft2')).toMatchObject({ last: 0, total: 2, cycles: 2, best: 2 });
+    expect(reports.filter((r) => r.ft.length).map((r) => [r.mode, r.periodMs - T0, r.ft[0]!.message, r.skimmer])).toEqual([['FT2', 0, 'CQ K1ABC FN42', true], ['FT2', -3750, 'CQ G4ABC IO91', true]]);
+    expect(s.heard.all().map((h) => [h.call, h.mode])).toEqual([['K1ABC', 'ft2'], ['G4ABC', 'ft2']]);
+  });
+
+  it('JS8: its frames in the figures, who was heard, its messages to the QSOs window, its spots reported', () => {
+    const { s, reports, say } = setup();
+    s.set({ ...s.settings, on: true });
+    s.setRadio(1);
+    const msgs: string[] = [];
+    const off = onSkimCycle((c) => msgs.push(...(c.js8 ?? []).map((m) => `${m.from}>${m.to} ${m.cmd} ${m.num}`)));
+    const at = { utc: T0, submode: 0, snr: -12, freq: 1200 };
+    const frame = { ...at, dt: 0, kind: 3, quality: 1, unsure: false, frame: 'x', from: 'K1ABC', to: 'G4ABC', text: 'K1ABC: G4ABC SNR -07' };
+    const message = { ...at, heard: T0 + 13_000, from: 'K1ABC', to: 'G4ABC', cmd: 'SNR', num: '-07', grid: '', text: '', relay: '', toMe: false, sum: true };
+    const news = { frames: [frame, { ...frame, snr: -3, utc: T0 + 5000 }], messages: [message], rows: [], gone: [], runs: [], calls: [{ ...at, call: 'K1ABC', grid: 'FN42', cq: 0 }, { ...at, call: '<....>', grid: '', cq: 0 }], spots: [{ ...at, call: 'K1ABC', grid: 'FN42' }] };
+    say({ type: 'cycle', id: chanId('40', 'js8'), periodMs: T0, at: 0, done: 100, ms: 100, fill: 1, found: { js8: news } });
+    off();
+    expect(F.cell(s.get().figures, '40', 'js8')).toMatchObject({ last: 2, total: 2, lo: -12, hi: -3 });
+    expect(s.heard.all().map((h) => [h.call, h.mode, h.grid, h.hz])).toEqual([['K1ABC', 'js8', 'FN42', 7_079_200]]);
+    expect(msgs).toEqual(['K1ABC>G4ABC SNR -07']);
+    expect(s.ftDecodes().map((d) => [d.js8, d.message, d.shown])).toEqual([[true, 'G4ABC K1ABC -07', 'K1ABC: G4ABC SNR -07']]);
+    expect(reports).toHaveLength(2);
+    expect(reports[1]).toMatchObject({ mode: 'JS8', dialHz: 7.078e6, psk: false, skimmer: true, ft: [{ message: 'K1ABC: G4ABC SNR -07', snr: -12 }] });
+    expect(reports[0]).toMatchObject({ mode: 'JS8', dialHz: 7.078e6, periodMs: T0, psk: true, wsprnet: false, skimmer: true, ft: [{ message: 'K1ABC: FN42', snr: -12, freq: 1200 }] });
   });
 
   it('behind: told once, and seen before a decode that never ends is over', () => {

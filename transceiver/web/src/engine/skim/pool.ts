@@ -26,7 +26,7 @@ interface W {
 }
 
 /** Decoding times before any is measured, ms. */
-const GUESS: Record<SkimMode, number> = { ft8: 300, ft4: 100, wspr: 300 };
+const GUESS: Record<SkimMode, number> = { ft8: 300, ft4: 100, ft2: 100, js8: 300, wspr: 300 };
 /** The busiest worker is to lose this much of its load for a move to be worth it. */
 const GAIN = 0.2;
 
@@ -139,7 +139,7 @@ export class SkimPool {
   }
 
   /** A channel's decode is in, its next period not begun: on the least busy worker from now, if this is the busiest
-   * and that's a good deal better. */
+   * and that's a good deal better. (A continuous mode's always has: it stays where it is, others go.) */
   private balance(w: W, id: number, periodMs: number): void {
     const c = w.chans.get(id)!;
     if (this.ws.length < 2 || this.now() >= periodMs + MODE[c.mode].periodMs - 50) return;

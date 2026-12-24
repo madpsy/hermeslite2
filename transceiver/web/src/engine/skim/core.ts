@@ -1,6 +1,7 @@
 // What a skimmer worker does (worker.ts is its shell, and loads the decoders): the channels it has, each one's I/Q cut
 // into its periods (decoders/periods.ts), and their decodes, one at a time, the one due soonest first. A period still
-// waiting when a newer one of its channel comes is dropped and said so: late work is never queued up.
+// waiting when a newer one of its channel comes is dropped and said so: late work is never queued up. (A continuous
+// mode's audio, modes.ts, is made without a seam between one period and the next.)
 //
 //   in:  {type: 'open', id, mode, dial, opts}  {type: 'opts', id, opts}  {type: 'close', id}
 //        {type: 'iq', buf, at}     a frame off the wire, and when it came (the page's clock, ms)
@@ -13,13 +14,16 @@
 import { Cutter, MIN_FILL } from '../decoders/periods';
 import type { FtRaw } from '../decoders/ftpool';
 import type { WsprRaw } from '../decoders/wsprpool';
-import { parse, toAudio } from './iq';
+import type { News } from '../js8';
+import { parse, Seamless, toAudio } from './iq';
 import { MODE, type SkimMode } from './modes';
 
-export type Found = { ft: FtRaw[] } | { wspr: WsprRaw[] };
+/** What a period gave. (`periodMs`: an FT2 decode's own period, the one it was in or one next to it.) */
+export type Found = { ft: (FtRaw & { periodMs?: number })[] } | { wspr: WsprRaw[] } | { js8: News };
 /** A channel's decoder: kept from period to period (it carries what it has heard). */
 export interface ChanDecoder {
-  decode(audio: Float32Array, periodMs: number, opts: object): Found;
+  /** `utcMs`: the audio's first sample's time (the period's start, but for a continuous mode's). */
+  decode(audio: Float32Array, periodMs: number, opts: object, utcMs: number): Found;
   close(): void;
 }
 export type Opener = (mode: SkimMode, dial: number) => Promise<ChanDecoder>;
@@ -42,6 +46,7 @@ interface Chan {
   dial: number;
   opts: object;
   cutter: Cutter;
+  seamless: Seamless | null;
   dec: ChanDecoder | null;
   /** When the frame being cut came. */
   at: number;
@@ -71,7 +76,7 @@ export class Core {
     if (m.type === 'open') {
       this.close(m.id);
       const i = MODE[m.mode];
-      const c: Chan = { id: m.id, mode: m.mode, dial: m.dial, opts: m.opts, dec: null, at: 0, cutter: null as never };
+      const c: Chan = { id: m.id, mode: m.mode, dial: m.dial, opts: m.opts, dec: null, at: 0, cutter: null as never, seamless: i.continuous && new Seamless(i.rate, i.offset, i.half) };
       const use = (i.decodeAt * i.rate) / 12000;
       c.cutter = new Cutter(i.periodMs, i.rate, (p) => this.cut(c, p.startMs, p.samples, p.fill), use, 2, 0);
       this.chans.set(m.id, c);
@@ -84,7 +89,9 @@ export class Core {
       const c = f && this.chans.get(f.id);
       if (!c || f.rate !== MODE[c.mode].rate) return;
       c.at = m.at;
-      c.cutter.push(f.iq, f.utcMs, f.gap, m.at);
+      // (a cutter's periods start on UTC: given the time earlier by how late a mode's are cut, they're cut then)
+      const late = MODE[c.mode].continuous?.late ?? 0;
+      c.cutter.push(f.iq, f.utcMs - late, f.gap, m.at - late);
     }
   }
 
@@ -98,7 +105,8 @@ export class Core {
   }
 
   private cut(c: Chan, periodMs: number, iq: Float32Array, fill: number): void {
-    if (fill < MIN_FILL) {
+    // (a continuous mode's: whatever came is worth having, as what comes next goes on from it)
+    if (fill < MIN_FILL && !MODE[c.mode].continuous) {
       this.post({ type: 'short', id: c.id, periodMs, fill });
       return;
     }
@@ -112,13 +120,14 @@ export class Core {
     void this.run();
   }
 
-  /** The waiting one whose next period is cut soonest. */
+  /** The waiting one whose next period begins soonest (a continuous mode's has begun already: is cut soonest). */
   private next(): Job | undefined {
     let best = -1;
     let due = Infinity;
-    this.queue.forEach((j, i) => {
-      const d = j.periodMs + MODE[j.c.mode].periodMs;
-      if (d < due) [best, due] = [i, d];
+    this.queue.forEach((j, at) => {
+      const i = MODE[j.c.mode];
+      const d = j.periodMs + i.periodMs * (i.continuous ? 2 : 1) + (i.continuous?.late ?? 0);
+      if (d < due) [best, due] = [at, d];
     });
     return best < 0 ? undefined : this.queue.splice(best, 1)[0];
   }
@@ -150,7 +159,8 @@ export class Core {
         c.dec = d;
       }
       const t = this.now();
-      const found = c.dec.decode(toAudio(j.iq, i.rate, i.offset, i.half), j.periodMs, c.opts);
+      const a = c.seamless ? c.seamless.push(j.iq, j.periodMs + (i.continuous?.late ?? 0)) : { x: toAudio(j.iq, i.rate, i.offset, i.half), utcMs: j.periodMs };
+      const found = c.dec.decode(a.x, j.periodMs, c.opts, a.utcMs);
       const done = this.now();
       this.post({ type: 'cycle', id: c.id, periodMs: j.periodMs, at: j.at, done, ms: done - t, fill: j.fill, found });
     } catch (e) {

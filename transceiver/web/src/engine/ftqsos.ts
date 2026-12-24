@@ -5,7 +5,7 @@
 
 import type { FtDecode } from './decoders/ft';
 import type { WsprDecode } from './decoders/wspr';
-import { PERIOD_MS, recentMs, type FtMode } from './decoders/spec';
+import { MODE_NAME, PERIOD_MS, recentMs, type FtMode } from './decoders/spec';
 import { extractCallsignLocator, stepsOf, type Kind } from './ftmsg';
 
 export type Stage = 'calling' | 'report' | 'roger' | 'ending' | 'done';
@@ -38,7 +38,7 @@ export interface Qso {
   gridB?: string;
   /** One of one's own: in hand now (the sequencer's), or earlier (logged). */
   mine?: 'now' | 'before';
-  /** Its mode as logged (FT8, FT4, FST4), for one's own logged. */
+  /** Its mode (FT8, JS8 …): its newest message's, or as logged for one's own logged. */
   mode?: string;
 }
 
@@ -60,6 +60,9 @@ export interface Heard {
   dbm?: number;
   drift?: number;
 }
+
+/** A message's mode, by name. */
+const modeOf = (d: FtDecode) => (d.js8 ? 'JS8' : d.jtty ? 'JTTY' : d.rtty ? 'RTTY' : d.psk ? 'PSK' : MODE_NAME[d.mode]);
 
 const bandKey = (dialHz: number) => Math.round(dialHz / 100_000);
 
@@ -103,6 +106,7 @@ export function track(decodes: readonly FtDecode[], nowMs: number, spanMs: numbe
       const st = STAGE_OF[s.kind];
       if (st && STAGES.indexOf(st) > STAGES.indexOf(q.stage)) q.stage = st;
       q.lastMs = t;
+      q.mode = modeOf(d);
       q.last = d.shown ?? d.message;
       q.freq = d.freq;
       q.snr = d.snr;

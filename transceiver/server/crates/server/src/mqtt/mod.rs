@@ -293,6 +293,12 @@ pub fn tx_json(id: u32, name: &str, tx: &engine::TxStatus) -> serde_json::Value 
     o
 }
 
+/// Whether a cycle's decodes are published: all but JS8's spots ("CALL: GRID"), as its messages come whole (with
+/// `no_psk`) and say the same stations.
+pub fn published(mode: &str, no_psk: bool) -> bool {
+    mode != "JS8" || no_psk
+}
+
 /// One decode as published ({prefix}/decode).
 pub fn decode_json(c: &crate::report::Cycle, skimmer: bool) -> Vec<serde_json::Value> {
     let mut out: Vec<serde_json::Value> = c

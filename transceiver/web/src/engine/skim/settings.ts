@@ -1,7 +1,7 @@
 // What the skimmer is set to: kept with the session, on or off too (a reload carries on). On or off is each radio's
 // own (by its MAC: a receive-only radio's isn't the transmitting one's); the bands, modes and depths are shared.
 
-import { BANDS, MODES, modesOn, type SkimMode } from './modes';
+import { BANDS, MODE, MODES, modesOn, type SkimMode } from './modes';
 
 export interface SkimBandSet {
   band: string;
@@ -12,6 +12,7 @@ export interface SkimSettings {
   on: boolean;
   /** Every band, in order of priority (the last give up their DDCs first), with the modes ticked. */
   bands: SkimBandSet[];
+  /** Each mode's decoding depth (0: a mode without one; kept, as it says the settings know of the mode). */
   depth: Record<SkimMode, number>;
   psk: boolean;
   wsprnet: boolean;
@@ -24,15 +25,20 @@ export interface SkimSettings {
 export const KEY = 'hl2trx.skimmer';
 /** On or off, by radio (MAC → true while on). */
 export const ON_KEY = 'hl2trx.skimmer.on';
-/** More threads than this do nothing for it (28 channels at most). */
+/** More threads than this do nothing for it. */
 export const MAX_THREADS = 12;
 
+/** The modes it didn't have at first. */
+const LATER: SkimMode[] = ['ft2', 'js8'];
+
+/** The modes ticked on a band at first. */
+const firstOn = (band: string) => modesOn(band).filter((m) => MODE[m].first.includes(band));
+
 export function defaults(): SkimSettings {
-  const first = ['40', '30', '20', '17', '15', '10'];
   return {
     on: false,
-    bands: BANDS.map((band) => ({ band, modes: first.includes(band) ? modesOn(band) : [] })),
-    depth: Object.fromEntries(MODES.map((m) => [m.id, m.depth])) as Record<SkimMode, number>,
+    bands: BANDS.map((band) => ({ band, modes: firstOn(band) })),
+    depth: Object.fromEntries(MODES.map((m) => [m.id, m.depth ?? 0])) as Record<SkimMode, number>,
     psk: true,
     wsprnet: true,
     openFilters: true,
@@ -45,18 +51,21 @@ export function clean(v: unknown): SkimSettings {
   const d = defaults();
   const o = (v && typeof v === 'object' ? v : {}) as Partial<Record<keyof SkimSettings, unknown>>;
   const given = (Array.isArray(o.bands) ? o.bands : []) as { band?: unknown; modes?: unknown }[];
+  const od = (o.depth && typeof o.depth === 'object' ? o.depth : {}) as Record<string, unknown>;
+  // (kept before the skimmer had them: as at first, on the bands in use)
+  const added = LATER.filter((m) => od[m] === undefined);
   const bands: SkimBandSet[] = [];
   for (const g of given) {
     const band = String(g?.band);
     if (!BANDS.includes(band) || bands.some((b) => b.band === band)) continue;
     const m = Array.isArray(g.modes) ? g.modes : [];
-    bands.push({ band, modes: modesOn(band).filter((x) => m.includes(x)) });
+    const its = modesOn(band).filter((x) => m.includes(x));
+    bands.push({ band, modes: its.length ? modesOn(band).filter((x) => its.includes(x) || (added.includes(x) && MODE[x].first.includes(band))) : its });
   }
   // (a band it doesn't name, as from before there was one: there, with nothing ticked; nothing kept: the first ones)
   for (const b of d.bands) if (!bands.some((x) => x.band === b.band)) bands.push(given.length ? { ...b, modes: [] } : b);
   const depth = { ...d.depth };
-  const od = (o.depth && typeof o.depth === 'object' ? o.depth : {}) as Record<string, unknown>;
-  for (const m of MODES) if (Number.isInteger(od[m.id])) depth[m.id] = Math.max(1, Math.min(3, od[m.id] as number));
+  for (const m of MODES) if (m.depth !== null && Number.isInteger(od[m.id])) depth[m.id] = Math.max(1, Math.min(3, od[m.id] as number));
   const bool = (x: unknown, dflt: boolean) => (typeof x === 'boolean' ? x : dflt);
   return {
     on: bool(o.on, d.on),

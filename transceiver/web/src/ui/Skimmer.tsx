@@ -131,19 +131,24 @@ export function SkimmerPanel() {
                   <button className="skim-name" title={every ? `No ${m.name} on any band` : `${m.name} on every band that has it`} onClick={() => put(all.reduce((x, b) => tick(x, b.band, m.id, !every), s))}>
                     {m.name}
                   </button>
-                  <select
-                    className="skim-depth"
-                    value={s.depth[m.id]}
-                    aria-label={`${m.name} decoding depth`}
-                    title={`${m.name}’s decoding depth, on every band: 1 fast, 2 normal, 3 deep (more of the weak ones; several times the work on a busy band)`}
-                    onChange={(e) => put({ ...s, depth: { ...s.depth, [m.id]: Number(e.target.value) } })}
-                  >
-                    {[1, 2, 3].map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
+                  {m.depth === null ? (
+                    // (none to choose: as tall as the others' all the same, so that the names are in line)
+                    <select className="skim-depth none" aria-hidden disabled tabIndex={-1} />
+                  ) : (
+                    <select
+                      className="skim-depth"
+                      value={s.depth[m.id]}
+                      aria-label={`${m.name} decoding depth`}
+                      title={`${m.name}’s decoding depth, on every band: 1 fast, 2 normal, 3 deep (more of the weak ones; several times the work on a busy band)`}
+                      onChange={(e) => put({ ...s, depth: { ...s.depth, [m.id]: Number(e.target.value) } })}
+                    >
+                      {[1, 2, 3].map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {on && (
                     <div title={t.ms === null ? `No ${m.name} cycle decoded yet` : `The last cycle’s decoding took ${secs(t.ms)} s of the ${m.periodMs / 1000} s there are, from its last sample to the last band being done`}>
                       <div className={`skim-bar ${t.level}`}>
@@ -251,7 +256,7 @@ export function SkimmerPanel() {
         <button className="btn" title="The stations the skimmer has heard, on a map or as a table: its own window" onClick={openSkimMap}>
           Map
         </button>
-        <button className="btn" title="The QSOs it hears going on (FT8 and FT4), as a table or on a map: their own window" onClick={() => openQsos('skim')}>
+        <button className="btn" title="The QSOs it hears going on (FT8, FT4, FT2 and JS8), as a table or on a map: their own window" onClick={() => openQsos('skim')}>
           QSOs
         </button>
         <button className="btn" title="The WSPR stations it hears, as a table or on a map by SNR: their own window" onClick={() => openWsprMap('skimmer')}>

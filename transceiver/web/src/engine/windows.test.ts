@@ -392,5 +392,9 @@ describe('on a phone: screens over the page', () => {
     const other = { title: '' } as Document;
     W.entitle(other, 'Log');
     expect(other.title).toBe('Log');
+    // shown inside the page (pop-ups blocked): its bar says it too
+    const bar = { textContent: 'log' };
+    W.entitle({ title: '', defaultView: { frameElement: { previousElementSibling: { querySelector: () => bar } } } } as unknown as Document, 'Logbook');
+    expect(bar.textContent).toBe('Logbook');
   });
 });

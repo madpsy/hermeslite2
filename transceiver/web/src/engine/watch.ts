@@ -620,5 +620,5 @@ export function coverage(w: Pick<Wanted, 'modes' | 'trigger' | 'on'>, run: Runni
   if (want.some((m) => run.modes.has(m))) return null;
   if (want.length === 1 && want[0] === 'SSB') return wantedSpots ? 'SSB is heard only in spots: switch a spot source on (cluster, RBN, POTA)' : 'SSB is heard only in spots: let spots count, below';
   const decodable = want.filter((m) => m !== 'SSB');
-  return `Nothing running hears ${w.modes.length ? orList(decodable) : 'anything'} now: start the skimmer${decodable.some((m) => m === 'CW' || m === 'RTTY' || m === 'PSK' || m === 'JS8') ? ' or a decoder' : ' or an FT decoder'}${wantedSpots ? '' : ', or let spots count'}`;
+  return `Nothing running hears ${w.modes.length ? orList(decodable) : 'anything'} now: start the skimmer${decodable.some((m) => m === 'CW' || m === 'RTTY' || m === 'PSK') ? ' or a decoder' : ' or an FT decoder'}${wantedSpots ? '' : ', or let spots count'}`;
 }

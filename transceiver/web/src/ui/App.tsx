@@ -2222,7 +2222,7 @@ export function App() {
       <InWindow id={LB.WIN} title="Log · hl2trx">
         <LogWindow />
       </InWindow>
-      <InWindow id={QSO_WIN} title="FT QSOs · hl2trx">
+      <InWindow id={QSO_WIN} title="QSOs heard · hl2trx">
         <QsoWindow />
       </InWindow>
       <InWindow id={RUN_WIN} title="FT Run · hl2trx">

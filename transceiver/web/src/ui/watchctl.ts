@@ -19,7 +19,7 @@ import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
 import * as N from '../engine/notify';
 import * as P from '../engine/prefs';
-import { onSkimCycle } from '../engine/skim/skimmer';
+import { onSkimCycle, type SkimCycle } from '../engine/skim/skimmer';
 import * as runs from '../engine/transcribe/runs';
 import * as Wt from '../engine/watch';
 import * as W from '../engine/worked';
@@ -538,12 +538,27 @@ export function pskLines(w: Watcher, rx: number, inst: PskInstance): void {
   for (const s of signals) if (s.text) textLines(w, rx, PSK_NAME[s.mode], [{ freqHz: dial, atMs: s.textMs, text: s.text, id: s.id }]);
 }
 
-/** A JS8 message: a CQ or a heartbeat heard, or one to me. */
-function js8Message(w: Watcher, rx: number, m: J8.Msg): void {
+/** A skimmer's cycle. */
+function skimCycle(w: Watcher, c: SkimCycle): void {
+  if (c.mode === 'WSPR') wsprCycle(w, c.wspr, 'skimmer');
+  else if (c.mode === 'JS8') {
+    const band = LF.bandOf(c.dialHz);
+    w.cycle(band, c.dialHz, c.periodMs);
+    for (const m of c.js8 ?? []) {
+      const ent = m.unsure || !J8.isCall(m.from) ? null : cty.lookup(m.from);
+      if (ent) w.openings.add(band, ent.continent, m.from, m.atMs, m.snr);
+      js8Message(w, undefined, m);
+    }
+    w.checkOpenings();
+  } else ftCycle(w, c.ft, c.mode, 'skimmer', c.dialHz, c.periodMs);
+}
+
+/** A JS8 message (receiver `rx`'s decoder's; none: the skimmer's): a CQ or a heartbeat heard, or one to me. */
+function js8Message(w: Watcher, rx: number | undefined, m: J8.Msg): void {
   if (m.unsure || !J8.isCall(m.from)) return;
-  const x: Seen = { call: m.from, band: LF.bandOf(m.dialHz), mode: 'JS8', hz: m.dialHz + m.freq, tuneHz: m.dialHz, snr: m.snr, at: m.atMs, source: 'decoder', rx, cq: J8.isCq(m), cqTo: '', grid: m.grid, text: J8.says(m).slice(0, 200) };
+  const x: Seen = { call: m.from, band: LF.bandOf(m.dialHz), mode: 'JS8', hz: m.dialHz + m.freq, tuneHz: m.dialHz, snr: m.snr, at: m.atMs, source: rx === undefined ? 'skimmer' : 'decoder', ...(rx === undefined ? {} : { rx }), cq: J8.isCq(m), cqTo: '', grid: m.grid, text: J8.says(m).slice(0, 200) };
   // (in the window the operator is in, it's there to see: the notice would only cover the box he types in)
-  if (m.toMe) w.calledMe(x, lookingAt(rx));
+  if (m.toMe) w.calledMe(x, rx !== undefined && lookingAt(rx));
   else w.heard(x);
 }
 
@@ -569,7 +584,7 @@ export function start(): () => void {
   const offs: (() => void)[] = [];
 
   // the skimmer
-  offs.push(onSkimCycle((c) => (c.mode === 'WSPR' ? wsprCycle(w, c.wspr, 'skimmer') : ftCycle(w, c.ft, c.mode, 'skimmer', c.dialHz, c.periodMs))));
+  offs.push(onSkimCycle((c) => skimCycle(w, c)));
 
   // the decoder windows
   const hooked = new Map<object, () => void>();

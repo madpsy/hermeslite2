@@ -99,7 +99,7 @@ export function oversWith(
       id: same ? was.id : (had.at(-1)?.id ?? -1) + 1,
       periodMs: same ? was.periodMs : Math.round(now),
       mode: 'ft8',
-      rtty: true,
+      psk: true,
       snr: s.snrDb,
       dt: 0,
       freq: Math.round(s.hz),

@@ -64,7 +64,7 @@ describe('the overs heard, for the QSO window', () => {
     expect(take(1, 'CQ CQ de M0ABC M0A', 1200)).toBe(one);
     take(1, 'CQ CQ de M0ABC M0ABC pse k\n', 2000);
     expect(d).toHaveLength(1);
-    expect(d[0]).toMatchObject({ id: 0, periodMs: 1000, freq: 1001, dialHz: 14.07e6, rtty: true, shown: 'CQ CQ de M0ABC M0ABC pse k' });
+    expect(d[0]).toMatchObject({ id: 0, periodMs: 1000, freq: 1001, dialHz: 14.07e6, psk: true, shown: 'CQ CQ de M0ABC M0ABC pse k' });
     // another signal answers him; he comes back
     take(2, 'M0ABC de K1ABC K1ABC k\n', 9000);
     take(1, 'CQ CQ de M0ABC M0ABC pse k\nK1ABC de M0ABC ur 599 599\n', 15000);

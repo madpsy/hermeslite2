@@ -1,4 +1,4 @@
-// The skimmer: FT8, FT4 and WSPR on several bands at once, decoded here (pool.ts) from slices of I/Q the server sends
+// The skimmer: FT8, FT4, FT2, JS8 and WSPR on several bands at once, decoded here (pool.ts) from slices of I/Q the server sends
 // (SkimSet: each band on one DDC, the lowest priority there is). This brings it together: what's asked for, the
 // frames to their workers, the decodes to the figures, the list of who's been heard, the QSOs window and the reports.
 // One for the page, whatever windows are open.
@@ -7,13 +7,16 @@ import { create } from '@bufbuild/protobuf';
 import { SkimBandSchema, SkimChanSchema, SkimSetSchema, type SkimBandState, type SkimSet, type SkimState } from '../../wire/gen/control_pb';
 import { newId, type FtDecode } from '../decoders/ft';
 import { depthOpts, newId as newWsprId, type WsprDecode } from '../decoders/wspr';
-import { SEARCH } from '../decoders/spec';
+import { FT2_SEARCH, JS8_DEFAULT, SEARCH } from '../decoders/spec';
+import { Inbox, isCall, setOf, type Msg, type News } from '../js8';
+import { asFt, SpotPeriods } from '../js8qsos';
 import { senderOf } from '../ftseq';
 import * as grids from '../grids';
 import * as reporting from '../reporting';
 import { loadStation } from '../station';
-import type { FromCore } from './core';
+import type { Found, FromCore } from './core';
 import { HeardList } from './heard';
+import type { Js8ChanOpts } from './js8chan';
 import { channelOf } from './iq';
 import { chanId, dialOf, MODE, MODES, ofChan, type SkimMode } from './modes';
 import { SkimPool, type MakePort, type PoolChan } from './pool';
@@ -38,6 +41,8 @@ export interface View {
   error: string | null;
 }
 
+type Ft = 'ft8' | 'ft4' | 'ft2';
+
 /** The raw FT decodes kept for the QSOs window; WSPR's for its map. */
 const RAW_MAX = 20_000;
 const RAW_MS = 60 * 60_000;
@@ -59,6 +64,8 @@ export class Skimmer {
   readonly heard = new HeardList();
   private ft: FtDecode[] = [];
   private wspr: WsprDecode[] = [];
+  /** JS8's by band: its messages made whole, and the periods already spotted. */
+  private js8 = new Map<string, { inbox: Inbox; spots: SpotPeriods }>();
   private timing = new Timing();
   private figures: F.Figures;
   private pool: SkimPool;
@@ -190,7 +197,9 @@ export class Skimmer {
         const dial = dialOf(b.band, mode);
         if (dial === null) return [];
         const depth = this.settings.depth[mode];
-        const opts = MODE[mode].decoder === 'wspr' ? depthOpts(depth) : { depth, freqLow: SEARCH[0], freqHigh: SEARCH[1], ...(me.call ? { myCall: me.call } : {}) };
+        const search = (r: [number, number]) => ({ depth, freqLow: r[0], freqHigh: r[1], ...(me.call ? { myCall: me.call } : {}) });
+        const js8 = (): Js8ChanOpts => ({ set: setOf(JS8_DEFAULT.listen), me: { call: me.call, grid: me.locator } });
+        const opts = { ft: () => search(SEARCH), ft2: () => search(FT2_SEARCH), js8, wspr: () => depthOpts(depth) }[MODE[mode].decoder]();
         return [{ id: chanId(b.band, mode), mode, dial, opts, band: b.band }];
       }),
     );
@@ -212,7 +221,7 @@ export class Skimmer {
               .filter((c) => c.band === b.band)
               .map((c) => {
                 const m = MODE[c.mode];
-                return create(SkimChanSchema, { id: c.id, centerHz: c.dial + m.offset, halfHz: m.half, rate: m.rate, periodMs: m.periodMs, busyMs: m.decodeMs });
+                return create(SkimChanSchema, { id: c.id, centerHz: c.dial + m.offset, halfHz: m.half, rate: m.rate, ...(m.continuous ? {} : { periodMs: m.periodMs, busyMs: m.decodeMs }) });
               }),
           }),
         );
@@ -318,7 +327,8 @@ export class Skimmer {
     if (m.type === 'cycle') {
       this.timing.took(mode, m.periodMs, m.done - m.at);
       const dialHz = dialOf(band, mode)!;
-      const snrs = 'ft' in m.found ? this.ftCycle(band, mode as 'ft8' | 'ft4', dialHz, m.periodMs, m.found.ft) : this.wsprCycle(band, dialHz, m.periodMs, m.found.wspr);
+      const { found } = m;
+      const snrs = 'ft' in found ? this.ftCycle(band, mode as Ft, dialHz, m.periodMs, found.ft) : 'js8' in found ? this.js8Cycle(band, dialHz, m.periodMs, found.js8) : this.wsprCycle(band, dialHz, m.periodMs, found.wspr);
       this.figures = F.decoded(this.figures, band, mode, m.periodMs, snrs);
       this.version++;
       for (const f of this.decodeSubs) f();
@@ -326,10 +336,17 @@ export class Skimmer {
     this.changed();
   }
 
-  private ftCycle(band: string, mode: 'ft8' | 'ft4', dialHz: number, periodMs: number, raw: Extract<Extract<FromCore, { type: 'cycle' }>['found'], { ft: unknown }>['ft']): number[] {
+  /** (FT2's by the period each decode was in: this one, or one next to it.) */
+  private ftCycle(band: string, mode: Ft, dialHz: number, periodMs: number, raw: Extract<Found, { ft: unknown }>['ft']): number[] {
+    for (const p of new Set([periodMs, ...raw.flatMap((d) => d.periodMs ?? [])])) this.ftPeriod(band, mode, dialHz, p, raw.filter((d) => (d.periodMs ?? periodMs) === p));
+    this.trim(this.ft);
+    return raw.map((d) => Math.round(d.snr));
+  }
+
+  private ftPeriod(band: string, mode: Ft, dialHz: number, periodMs: number, raw: Extract<Found, { ft: unknown }>['ft']): void {
     const found: FtDecode[] = [];
     for (const d of raw) {
-      const x0: FtDecode = { id: newId(), periodMs, mode, dialHz, ...d };
+      const x0: FtDecode = { id: newId(), mode, dialHz, ...d, periodMs };
       this.ft.push(x0);
       found.push(x0);
       const x = senderOf(d.message);
@@ -338,10 +355,9 @@ export class Skimmer {
       if (x.call && x.call !== '...' && !d.lowConfidence)
         this.heard.add({ call: x.call, band, mode, grid: x.grid || grids.gridOf(x.call), hz: dialHz + d.freq, snr: Math.round(d.snr), at: periodMs });
     }
-    this.trim(this.ft);
-    toldCycle({ band, mode: MODE[mode].name as 'FT8' | 'FT4', dialHz, periodMs, ft: found, wspr: [] });
+    toldCycle({ band, mode: MODE[mode].name as 'FT8' | 'FT4' | 'FT2', dialHz, periodMs, ft: found, wspr: [] });
     this.env.report({
-      mode: MODE[mode].name as 'FT8' | 'FT4',
+      mode: MODE[mode].name as 'FT8' | 'FT4' | 'FT2',
       receiverId: 0,
       dialHz,
       periodMs,
@@ -351,10 +367,28 @@ export class Skimmer {
       wsprnet: false,
       skimmer: true,
     });
-    return raw.map((d) => Math.round(d.snr));
   }
 
-  private wsprCycle(band: string, dialHz: number, periodMs: number, raw: Extract<Extract<FromCore, { type: 'cycle' }>['found'], { wspr: unknown }>['wspr']): number[] {
+  /** JS8's: each frame a decode; who's heard, from their calls; and the messages from one to another, once whole. */
+  private js8Cycle(band: string, dialHz: number, periodMs: number, news: News): number[] {
+    let b = this.js8.get(band);
+    if (!b) this.js8.set(band, (b = { inbox: new Inbox(), spots: new SpotPeriods() }));
+    const me = loadStation().call.toUpperCase();
+    // (our own signal: we aren't a station heard)
+    const calls = news.calls.filter((c) => isCall(c.call) && c.call !== me);
+    for (const c of calls) {
+      if (c.grid) grids.learn(c.call, c.grid);
+      this.heard.add({ call: c.call, band, mode: 'js8', grid: c.grid || grids.gridOf(c.call), hz: dialHz + c.freq, snr: c.snr, at: c.utc });
+    }
+    const msgs = [...b.inbox.take({ ...news, calls }, dialHz), ...b.inbox.tick(periodMs + MODE.js8.periodMs, me, dialHz)].filter((m) => m.from !== me);
+    this.ft.push(...asFt(msgs, newId));
+    this.trim(this.ft);
+    toldCycle({ band, mode: 'JS8', dialHz, periodMs, ft: [], wspr: [], js8: msgs });
+    for (const c of b.spots.cycles(news.spots.filter((s) => s.call !== me), msgs, this.settings.psk)) this.env.report({ mode: 'JS8', receiverId: 0, dialHz, ...c, wspr: [], wsprnet: false, skimmer: true });
+    return news.frames.map((f) => f.snr);
+  }
+
+  private wsprCycle(band: string, dialHz: number, periodMs: number, raw: Extract<Found, { wspr: unknown }>['wspr']): number[] {
     const found: WsprDecode[] = [];
     for (const d of raw) {
       const x0: WsprDecode = { id: newWsprId(), periodMs, snr: Math.round(d.snr), dt: d.dt, freqMhz: d.freq, drift: d.drift, dialHz, message: d.message, call: d.callsign, grid: d.grid, dbm: d.power, line: d.allWsprLine };
@@ -432,21 +466,22 @@ const makeWorker: MakePort = (on, fail) => {
   w.addEventListener('message', (e: MessageEvent) => on(e.data as FromCore));
   w.addEventListener('error', (e) => fail(e.message || 'the worker failed'));
   const at = (d: string) => new URL(`${import.meta.env.BASE_URL}${d}/`, location.href).href;
-  w.postMessage({ type: 'init', ft: at('ft'), wspr: at('wspr') });
+  w.postMessage({ type: 'init', ft: at('ft'), ft2: at('ft2'), js8: at('js8'), wspr: at('wspr') });
   return { post: (m, t) => w.postMessage(m, t ?? []), close: () => w.terminate() };
 };
 
 let one: Skimmer | null = null;
 let notice: (text: string) => void = () => {};
 
-/** A skimmer's decode cycle: its band, mode ('FT8', 'FT4', 'WSPR'), dial, period and what it found. */
+/** A skimmer's decode cycle: its band, mode, dial, period and what it found (JS8's: the messages that came whole). */
 export interface SkimCycle {
   band: string;
-  mode: 'FT8' | 'FT4' | 'WSPR';
+  mode: 'FT8' | 'FT4' | 'FT2' | 'JS8' | 'WSPR';
   dialHz: number;
   periodMs: number;
   ft: readonly FtDecode[];
   wspr: readonly WsprDecode[];
+  js8?: readonly Msg[];
 }
 const cycleSubs = new Set<(c: SkimCycle) => void>();
 /** Told each decode cycle of any skimmer of the page's (none made by asking). */

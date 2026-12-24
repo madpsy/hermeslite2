@@ -114,7 +114,9 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
         crate::ftfiles::cycle(app, id, &c, &call);
     }
     // (and to MQTT, if it publishes decodes)
-    app.mqtt.decodes(&c, d.skimmer);
+    if crate::mqtt::published(&c.mode, d.no_psk) {
+        app.mqtt.decodes(&c, d.skimmer);
+    }
     if call.is_empty() || !(psk || wsprnet) {
         return;
     }

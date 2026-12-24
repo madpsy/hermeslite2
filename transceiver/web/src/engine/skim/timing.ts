@@ -2,7 +2,7 @@
 
 import { Pace, NO_PACE, type Level, type PaceState } from '../pace';
 import { MODE, MODES, type SkimMode } from './modes';
-import type { SkimSettings } from './settings';
+import { MAX_THREADS, type SkimSettings } from './settings';
 
 export type { Level, PaceState as ModeTiming };
 
@@ -51,7 +51,7 @@ export function fixes(s: SkimSettings, mode: SkimMode, threads: number, cores: n
   const on = s.bands.filter((b) => b.modes.includes(mode));
   const chans = s.bands.reduce((n, b) => n + b.modes.length, 0);
   // (no more than one a channel, and one left for the page)
-  if (threads < Math.min(chans, 12, cores - 1)) out.push({ text: `${threads + 1} threads`, to: { ...s, threads: threads + 1 } });
+  if (threads < Math.min(chans, MAX_THREADS, cores - 1)) out.push({ text: `${threads + 1} threads`, to: { ...s, threads: threads + 1 } });
   if (s.depth[mode] > 1) out.push({ text: `${MODE[mode].name} at depth ${s.depth[mode] - 1}`, to: { ...s, depth: { ...s.depth, [mode]: s.depth[mode] - 1 } } });
   const last = on[on.length - 1];
   if (on.length > 1 && last)

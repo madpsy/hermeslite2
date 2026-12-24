@@ -29,6 +29,7 @@ import * as tunectl from './tunectl';
 import { FtWfLines, PLAIN } from '../engine/ftwf';
 import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
+import { placeLabels, roomOf } from './wflabels';
 import { Toggle } from './controls';
 import { openLog } from './Logbook';
 import { openQsos } from './FtQsos';
@@ -258,7 +259,8 @@ function JttyWaterfall({ inst, o, st, myCall, set, onCall }: { inst: JttyInstanc
   const pct = (hz: number) => `${((hz - LO_HZ) / (HI_HZ - LO_HZ)) * 100}%`;
   const width = (hz: number) => `${(hz / (HI_HZ - LO_HZ)) * 100}%`;
   // (a label on each message still coming in: its sender at its frequency)
-  const labels = st.msgs.filter((m) => m.state === 'growing').slice(-12);
+  const from = st.msgs.filter((m) => m.state === 'growing').slice(-12).map((m) => ({ m, c: senderOf(m.text, myCall) })).filter((x) => x.c);
+  const labels = placeLabels(from.reverse(), ({ m }) => (m.freq - LO_HZ) / (HI_HZ - LO_HZ), ({ c }) => c!, ...roomOf(wrapRef.current));
   return (
     <div
       className="ftwf jttywf"
@@ -289,15 +291,11 @@ function JttyWaterfall({ inst, o, st, myCall, set, onCall }: { inst: JttyInstanc
         <div className="jttywf-tol" style={{ left: pct(o.rxHz - o.ftol), width: width(2 * o.ftol + SIG_HZ) }} />
         <div className="ftwf-mark jttywf-rx" style={{ left: pct(o.rxHz), width: width(SIG_HZ) }} title={`Rx ${o.rxHz} Hz ± ${o.ftol}`} />
         <div className="ftwf-mark jttywf-tx" style={{ left: pct(o.txHz), width: width(SIG_HZ) }} title={`Tx ${o.txHz} Hz`} />
-        {labels.map((m, i) => {
-          const c = senderOf(m.text, myCall);
-          if (!c) return null;
-          return (
-            <button key={m.key} className="jttywf-label" style={{ left: pct(m.freq), top: 4 + (i % 4) * 18 }} title={`${c} at ${Math.round(m.freq)} Hz: Rx there, ${c} the DX call`} onClick={() => onCall(m)}>
-              {c}
-            </button>
-          );
-        })}
+        {labels.map(({ item: { m, c }, left, top }) => (
+          <button key={m.key} className="jttywf-label" style={{ left, top }} title={`${c} at ${Math.round(m.freq)} Hz: Rx there, ${c} the DX call`} onClick={() => onCall(m)}>
+            {c}
+          </button>
+        ))}
       </div>
     </div>
   );

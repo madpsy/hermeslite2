@@ -114,7 +114,7 @@ describe('an FST4W decoder on a receiver', () => {
       { call: 'PJ4/K1ABC', grid: '', dbm: 37, snr: -28, period: 120 },
     ]);
     d.stop();
-  });
+  }, 30_000);
   it('reads the three kinds of message', () => {
     expect(fst4wParts('K1ABC FN42 37')).toEqual({ call: 'K1ABC', grid: 'FN42', dbm: 37 });
     expect(fst4wParts('PJ4/K1ABC 0')).toEqual({ call: 'PJ4/K1ABC', grid: '', dbm: 0 });

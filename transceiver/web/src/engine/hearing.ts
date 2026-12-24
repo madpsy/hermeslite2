@@ -7,6 +7,7 @@
 
 import { create } from 'zustand';
 import * as LF from './logfields';
+import type { WorkedModes } from './worked';
 
 export interface Spot {
   /** The receiver. */
@@ -307,9 +308,9 @@ function close(): void {
 // ---------------------------------------------------------------------------------------------------------------
 // What the map shows.
 
-export type Modes = 'ft' | 'jtty' | 'rtty' | 'psk' | 'any';
+export type Modes = WorkedModes;
 const FT = new Set(['FT8', 'FT4', 'FT2', 'FST4']);
-export const modeIn = (mode: string, modes: Modes) => modes === 'any' || (modes === 'jtty' ? mode === 'JTTY' : modes === 'rtty' ? mode === 'RTTY' : modes === 'psk' ? /^Q?PSK\d*$/.test(mode) : FT.has(mode));
+export const modeIn = (mode: string, modes: Modes) => modes === 'any' || (modes === 'js8' ? mode === 'JS8' : modes === 'jtty' ? mode === 'JTTY' : modes === 'rtty' ? mode === 'RTTY' : modes === 'psk' ? /^Q?PSK\d*$/.test(mode) : FT.has(mode));
 
 /** A receiver hearing me, over the spots chosen. */
 export interface Hearer {

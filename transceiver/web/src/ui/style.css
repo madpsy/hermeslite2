@@ -2303,10 +2303,18 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .skim-grid tfoot td { border-top: 1px solid var(--line-2); color: var(--text-2); }
 .skim-grid th { white-space: nowrap; }
 .skim-depth.skim-depth { display: block; width: 38px; min-width: 0; height: 20px; margin-top: 2px; padding: 0 2px; }
+.skim-depth.none { visibility: hidden; }
 .skim-total, .skim-last { overflow: visible; white-space: nowrap; }
 /* (a narrow side panel: the totals under their boxes, all of it closer) */
 .skim-wrap { container-type: inline-size; }
-@container (max-width: 265px) {
+@container (max-width: 345px) {
+  .skim-grid .skim-c-band { width: 40px; }
+  .skim-grid .skim-c-ddc { width: 46px; }
+  .skim-depth.skim-depth { width: 34px; }
+  .skim-grid .skim-time { font-size: 10px; letter-spacing: -0.3px; }
+  .skim-cell { grid-template-columns: 13px 1fr; column-gap: 2px; }
+}
+@container (max-width: 300px) {
   .skim-grid .skim-c-band { width: 36px; }
   .skim-grid .skim-c-ddc { width: 46px; }
   .skim-grip { display: none; }
@@ -2315,7 +2323,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
   .skim-cell .skim-last { font-size: 11px; letter-spacing: -0.3px; }
   .skim-depth.skim-depth { width: 34px; }
   .skim-name { font-size: 11px; }
-  .skim-time { font-size: 10px; }
+  .skim-grid .skim-time { font-size: 10px; }
   .skim-ddc { font-size: 10px; }
 }
 .skim-bar { height: 3px; margin-top: 3px; background: var(--bg-3); }
@@ -2475,7 +2483,7 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .jttywf-tol { position: absolute; top: 0; bottom: 0; background: rgba(79, 214, 120, 0.08); border-left: 1px dashed rgba(79, 214, 120, 0.5); border-right: 1px dashed rgba(79, 214, 120, 0.5); pointer-events: none; }
 .jttywf-rx { background: rgba(79, 214, 120, 0.35); }
 .jttywf-tx { background: rgba(230, 70, 70, 0.35); top: auto; height: 6px; bottom: 0; }
-.jttywf-label { position: absolute; transform: translateX(-2px); padding: 0 4px; font: 600 11px/16px var(--mono); color: #fff; background: rgba(0, 0, 0, 0.6); border: 1px solid rgba(255, 255, 255, 0.4); border-radius: 2px; cursor: pointer; white-space: nowrap; }
+.jttywf-label { position: absolute; padding: 0 4px; font: 600 11px/16px var(--mono); color: #fff; background: rgba(0, 0, 0, 0.6); border: 1px solid rgba(255, 255, 255, 0.4); border-radius: 2px; cursor: pointer; white-space: nowrap; }
 .jttywf-label:hover { border-color: var(--accent); }
 .jtty-panes { flex: 1 1 auto; min-height: 120px; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line-2); overflow: hidden; }
 .jtty-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-0); }

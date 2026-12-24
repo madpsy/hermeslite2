@@ -23,10 +23,12 @@ import { fromStation } from '../engine/maidenhead';
 import { RxTuning } from './PopoutBar';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
+import { openQsos } from './FtQsos';
 import * as tunectl from './tunectl';
 import { FtWfLines, PLAIN } from '../engine/ftwf';
 import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
+import { placeLabels, roomOf } from './wflabels';
 import { Toggle } from './controls';
 import { agoText } from './FtCells';
 
@@ -132,6 +134,9 @@ export function Js8Window({ rx }: { rx: number }) {
             </option>
           ))}
         </select>
+        <button className="btn" title="The contacts heard going on (a table or a map), the stations heard and who hears me (on a map): their own window, as FT8's" onClick={() => openQsos(rx)}>
+          QSOs &amp; map
+        </button>
         <label className="dec-check" title="The receiver's audio uncompressed (PCM, 12 kHz, ~190 kb/s) while it decodes: Opus loses weak signals">
           <input type="checkbox" checked={spec.lossless} onChange={(e) => decwin.update(rx, (s) => ({ ...s, lossless: e.target.checked }))} />
           Lossless
@@ -296,8 +301,9 @@ function Waterfall({ inst, o, st, now, locked, onTx, onCall }: { inst: Js8Instan
     return Math.round(LO_HZ + Math.max(0, Math.min(1, (clientX - b.left) / b.width)) * (HI_HZ - LO_HZ));
   };
   const pct = (hz: number) => `${((hz - LO_HZ) / (HI_HZ - LO_HZ)) * 100}%`;
-  // (those heard in the last two minutes, the newest first: its label over an older one's at the same place)
-  const labels = st.stations.filter((s) => now - s.lastMs < 120_000).slice(0, 12);
+  // (those heard in the last two minutes, the newest first)
+  const heard = st.stations.filter((s) => now - s.lastMs < 120_000).slice(0, 12);
+  const labels = placeLabels(heard, (s) => (s.freq - LO_HZ) / (HI_HZ - LO_HZ), (s) => s.call, ...roomOf(wrapRef.current));
   return (
     <div
       className="ftwf js8wf"
@@ -328,8 +334,8 @@ function Waterfall({ inst, o, st, now, locked, onTx, onCall }: { inst: Js8Instan
         <div className="ftwf-mark js8wf-tx" style={{ left: pct(o.txHz), width: `${(width / (HI_HZ - LO_HZ)) * 100}%` }}>
           <span>You</span>
         </div>
-        {labels.map((s, i) => (
-          <button key={s.call} className="jttywf-label" style={{ left: pct(s.freq), top: 4 + (i % 4) * 18 }} title={`${s.call}, ${s.snr} dB: talk to it`} onClick={() => onCall(s.call)}>
+        {labels.map(({ item: s, left, top }) => (
+          <button key={s.call} className="jttywf-label" style={{ left, top }} title={`${s.call}, ${s.snr} dB: talk to it`} onClick={() => onCall(s.call)}>
             {s.call}
           </button>
         ))}

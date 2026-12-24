@@ -10,6 +10,7 @@ import { serverNow } from '../clock';
 import * as datatx from '../datatx';
 import * as reporting from '../reporting';
 import * as J from '../js8';
+import { SpotPeriods } from '../js8qsos';
 import { Js8Tx, type Line, type Plan } from '../js8tx';
 import { Js8Auto, type AutoState } from '../js8auto';
 import type { Js8Opts, Js8Spec } from './spec';
@@ -106,7 +107,7 @@ export class Js8Instance {
   readonly auto: Js8Auto;
   /** Each line's message, by the line's id. */
   private readonly lineMsg = new Map<number, number>();
-  private spotted = new Set<number>();
+  private readonly spotted = new SpotPeriods();
   private st: Js8State;
 
   constructor(
@@ -184,26 +185,13 @@ export class Js8Instance {
     const others = <T extends { call: string }>(l: T[]) => l.filter((c) => c.call !== me);
     const got = this.inbox.take({ ...m.news, calls: others(m.news.calls) }, m.dial);
     const spots = others(m.news.spots);
-    if (this.psk() && spots.length) this.spots(spots, m.dial);
+    for (const c of this.spotted.cycles(spots, got, this.psk())) reporting.cycle({ mode: 'JS8', receiverId: this.rx, dialHz: m.dial, ...c, wspr: [], wsprnet: false });
     // (first: whether somebody's sending where we do goes by the rows)
     this.relist();
     for (const x of got) {
       this.auto.message(x);
       for (const f of this.told) f(x);
     }
-  }
-
-  /** Spots to the server. It takes a period once, and here one's come in several decodes and at several speeds: each
-   * lot goes as its period and some ms, never the same twice. */
-  private spots(l: J.News['spots'], dialHz: number): void {
-    for (const utc of new Set(l.map((s) => s.utc))) {
-      let periodMs = utc;
-      while (this.spotted.has(periodMs)) periodMs++;
-      this.spotted.add(periodMs);
-      const ft = l.filter((s) => s.utc === utc).map((s) => ({ snr: s.snr, dt: 0, freq: s.freq, message: `${s.call}:${s.grid ? ` ${s.grid}` : ''}`, lowConfidence: false }));
-      reporting.cycle({ mode: 'JS8', receiverId: this.rx, dialHz, periodMs, ft, wspr: [], psk: true, wsprnet: false });
-    }
-    if (this.spotted.size > 2000) this.spotted = new Set([...this.spotted].slice(-1000));
   }
 
   private relist(): void {

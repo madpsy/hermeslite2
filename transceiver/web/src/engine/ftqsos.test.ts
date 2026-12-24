@@ -64,6 +64,11 @@ describe('the QSOs heard', () => {
     expect(track([], T, 60_000)).toEqual({ qsos: [], heard: [] });
   });
 
+  it('names each QSO’s mode: FT’s own, and those put in its shape', () => {
+    const d = [{ mode: 'ft2' as const }, { js8: true as const }, { jtty: true as const }, { rtty: true as const }, { psk: true as const }].map((m, i) => ({ ...dec(0, `G4XYZ OK${i}ABC -05`), ...m }));
+    expect(track(d, T, 60_000).qsos.map((q) => `${q.a} ${q.mode}`).sort()).toEqual(['OK0ABC FT2', 'OK1ABC JS8', 'OK2ABC JTTY', 'OK3ABC RTTY', 'OK4ABC PSK']);
+  });
+
   it('lists the WSPR stations heard: the newest spot of each, the best SNR, no unknown hashes', () => {
     const w = (s: number, call: string, grid: string, snr: number, dbm = 37): WsprDecode => ({ id: ++id, periodMs: T + s * 1000, snr, dt: 0.5, freqMhz: 14.0971, drift: 0, dialHz: 14_095_600, message: `${call} ${grid} ${dbm}`, call, grid, dbm });
     const h = heardWspr([w(0, 'G4XYZ', 'IO91', -20), w(120, 'K1ABC', 'FN42', -25, 23), w(240, 'G4XYZ', 'IO91', -14), w(240, '<...>', '', -10), w(240, '<PJ4/K1ABC>', '', -18)], T + 300_000, 30 * 60_000);

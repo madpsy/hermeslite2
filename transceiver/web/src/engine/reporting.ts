@@ -68,7 +68,8 @@ export function useSettings(): Settings {
 /** A decoder's cycle, as the server takes it (DigiSpots). */
 export interface Cycle {
   /** JTTY: a cycle is one message ended complete, its start the cycle's (WSJT-X spots no other). JS8: the stations a
-   *  decode gave ("CALL: GRID"), its period's start and some ms (a period is decoded several times). */
+   *  decode gave ("CALL: GRID"), its period's start and some ms (a period is decoded several times); and, with `psk`
+   *  false, the messages whole ("CALL: TO TEXT"). */
   mode: 'FT8' | 'FT4' | 'FT2' | 'FST4' | `FST4W-${Fst4wPeriod}` | 'WSPR' | 'JTTY' | 'JS8';
   receiverId: number;
   /** The dial it was decoded on, Hz. */

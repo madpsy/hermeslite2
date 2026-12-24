@@ -1,11 +1,13 @@
-// What the skimmer can listen for: one entry a mode, and nothing outside this table knows a mode by name. An entry
-// says where the mode is on each band, the slice of I/Q it needs, when its decoder works, and which decoder it is
-// (skim/worker.ts). A mode that isn't slotted (CW in a segment) would be another kind of timing here and another
-// decoder there; the grid, the DDCs, the pool and the figures go by this.
+// What the skimmer can listen for: one entry a mode. An entry says where the mode is on each band, the slice of I/Q it
+// needs, when its decoder works, and which decoder it is (skim/worker.ts); the grid, the DDCs, the pool and the figures
+// go by this. FT8, FT4 and WSPR are decoded a period at a time, each period by itself. FT2's stations keep only roughly
+// to theirs, and JS8's speeds have each their own: their audio is one piece after another without a seam
+// (`continuous`), a period here only how much of it is decoded at a time.
 
-import { bandOf, DECODE_AT, DIALS, PERIOD_MS, WSPR_DECODE_AT, WSPR_DIALS, WSPR_PERIOD_MS } from '../decoders/spec';
+import { bandOf, DECODE_AT, DIALS, JS8_DIALS, PERIOD_MS, WSPR_DECODE_AT, WSPR_DIALS, WSPR_PERIOD_MS } from '../decoders/spec';
+import { CUT_MS } from './ft2chan';
 
-export type SkimMode = 'ft8' | 'ft4' | 'wspr';
+export type SkimMode = 'ft8' | 'ft4' | 'ft2' | 'js8' | 'wspr';
 
 export interface ModeInfo {
   id: SkimMode;
@@ -21,12 +23,18 @@ export interface ModeInfo {
   periodMs: number;
   decodeMs: number;
   decodeAt: number;
+  /** Its audio runs on from period to period; each is cut this long after it ends, ms (null: not continuous). */
+  continuous: { late: number } | null;
   /** The decoder it is, for the worker. */
-  decoder: 'ft' | 'wspr';
-  /** The depth chosen at first (1–3). */
-  depth: number;
+  decoder: 'ft' | 'ft2' | 'js8' | 'wspr';
+  /** The depth chosen at first (1–3); null: it has none to choose. */
+  depth: number | null;
+  /** The bands it's ticked on at first. */
+  first: string[];
   wsprnet: boolean;
 }
+
+const FIRST = ['40', '30', '20', '17', '15', '10'];
 
 const ft = (id: 'ft8' | 'ft4', name: string, depth: number): ModeInfo => ({
   id,
@@ -39,14 +47,49 @@ const ft = (id: 'ft8' | 'ft4', name: string, depth: number): ModeInfo => ({
   periodMs: PERIOD_MS[id],
   decodeMs: Math.ceil(DECODE_AT[id] / 12),
   decodeAt: DECODE_AT[id],
+  continuous: null,
   decoder: 'ft',
   depth,
+  first: FIRST,
   wsprnet: false,
 });
 
 export const MODES: ModeInfo[] = [
   ft('ft8', 'FT8', 2),
   ft('ft4', 'FT4', 3),
+  {
+    id: 'ft2',
+    name: 'FT2',
+    dials: DIALS.ft2,
+    // (200–3200 Hz)
+    offset: 1650,
+    half: 1700,
+    rate: 4000,
+    periodMs: PERIOD_MS.ft2,
+    decodeMs: PERIOD_MS.ft2,
+    decodeAt: PERIOD_MS.ft2 * 12,
+    continuous: { late: CUT_MS },
+    decoder: 'ft2',
+    depth: 3,
+    first: ['20', '15', '10'],
+    wsprnet: false,
+  },
+  {
+    id: 'js8',
+    name: 'JS8',
+    dials: JS8_DIALS,
+    offset: 1650,
+    half: 1700,
+    rate: 4000,
+    periodMs: 15_000,
+    decodeMs: 15_000,
+    decodeAt: 15_000 * 12,
+    continuous: { late: 0 },
+    decoder: 'js8',
+    depth: null,
+    first: ['40', '20'],
+    wsprnet: false,
+  },
   {
     id: 'wspr',
     name: 'WSPR',
@@ -58,8 +101,10 @@ export const MODES: ModeInfo[] = [
     periodMs: WSPR_PERIOD_MS,
     decodeMs: Math.ceil(WSPR_DECODE_AT / 12),
     decodeAt: WSPR_DECODE_AT,
+    continuous: null,
     decoder: 'wspr',
     depth: 3,
+    first: FIRST,
     wsprnet: true,
   },
 ];

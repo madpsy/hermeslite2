@@ -120,6 +120,9 @@ fn state_and_decodes_as_published() {
         decode_json(&c, false)[0],
         serde_json::json!({ "mode": "FT8", "dial_hz": 14074000u64, "time_ms": 1000, "snr": -10, "dt": 0.1, "freq_hz": 1234, "message": "CQ G4ABC IO91", "skimmer": false })
     );
+    // JS8: what was said, not who said it once more; everything of the other modes
+    assert!(published("JS8", true) && !published("JS8", false));
+    assert!(published("FT8", true) && published("FT8", false) && published("WSPR", false));
 }
 
 /// A broker stand-in: takes the CONNECT (sent back to the test), answers CONNACK `code`, then the test's bytes go

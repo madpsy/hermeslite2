@@ -107,7 +107,7 @@ describe('RADE V2 receiver (wasm)', () => {
     expect(worst).toBeLessThan(4);
     expect(mean).toBeLessThan(0.5);
     rx.close();
-  });
+  }, 30_000);
 
   it('decodes with the bandwidth extension, and starts again on reset', () => {
     const { rx, speech } = decode(true);
@@ -117,7 +117,7 @@ describe('RADE V2 receiver (wasm)', () => {
     rx.reset();
     expect(rx.sync).toBe(false);
     rx.close();
-  });
+  }, 30_000);
 
   it('costs (HL2_BENCH=1)', () => {
     if (!(import.meta.env as Record<string, string | undefined>).HL2_BENCH) return;

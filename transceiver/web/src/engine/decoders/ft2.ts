@@ -13,24 +13,18 @@
 import { Decimate4, mono } from './decimate';
 import { Cutter, type Period } from './periods';
 import { newId, KEEP, type FtDecode, type FtInstance, type FtState } from './ft';
-import { FT2_SEARCH, FT2_START_MS, PERIOD_MS, type FtMode, type FtSpec } from './spec';
+import { ENDS_MS, type Ft2Raw } from './ft2ends';
+import { Ft2Told } from './ft2told';
+import { FT2_SEARCH, PERIOD_MS, type FtMode, type FtSpec } from './spec';
 import { loadStation } from '../station';
 import * as grids from '../grids';
 import { senderOf, stdCall } from '../ftseq';
 import { NO_PACE, Pace } from '../pace';
 
+export { ENDS_MS, type Ft2Raw };
+
 /** What FtInstance is to the rest of the page: an Ft2Instance is one too. */
 export type FtLike = Pick<FtInstance, keyof FtInstance>;
-
-export interface Ft2Raw {
-  snr: number;
-  /** The signal's start in the window, s, less 0.5. */
-  dt: number;
-  freq: number;
-  message: string;
-  lowConfidence: boolean;
-  ap: number;
-}
 
 export interface Ft2State extends FtState {
   /** The depth it decodes at now: less than chosen when that took too long (null: as chosen). */
@@ -46,25 +40,16 @@ export interface Working {
 }
 
 const P = PERIOD_MS.ft2;
-/** Where in a period the windows end, ms: the one an answer waits for, then the rest (in the next period); from EXTRA
- *  on, those only a fast computer decodes. */
-export const ENDS_MS = [3000, 4250, 5500, 3625, 4875, 6125] as const;
+/** From this one on, the windows (ENDS_MS) only a fast computer decodes. */
 const EXTRA = 3;
 /** Fast: the last window took no longer than this. (Six of them are then under half the time there is, and the
  *  answering window hardly waits.) */
 export const FAST_MS = 160;
-/** The signal, s. */
-const LENGTH_MS = 2520;
-/** The same message this near in frequency and time is the same transmission. */
-const SAME_HZ = 10;
-const SAME_MS = 600;
 /** The first window's decodes later than this are too late to answer in the next period: a lower depth, after so
  *  many of them running; the depth chosen tried again after a while. */
 export const SLOW_MS = 900;
 const SLOW_RUN = 3;
 export const RETRY_MS = 600_000;
-/** The compound and special calls heard that are kept, the newest first. */
-const HASHED = 20;
 
 interface Job {
   kind: number;
@@ -96,10 +81,7 @@ export class Ft2Instance implements FtLike {
   /** The window at the decoder, and one waiting for it. */
   private busy: (Job & { id: number }) | null = null;
   private waiting: { job: Job; samples: Float32Array } | null = null;
-  /** Compound and special calls (PJ4/K1ABC) heard: most messages have only their hash, and the decoder has to know
-   *  whose it is. */
-  private hashed: string[] = [];
-  private recent: { message: string; freq: number; startMs: number }[] = [];
+  private told = new Ft2Told();
   private pace = new Pace(P);
   private slow = 0;
   /** What the last window took, ms. */
@@ -129,7 +111,7 @@ export class Ft2Instance implements FtLike {
       this.dial = d;
       for (const c of this.cutters) c.reset();
       this.waiting = null;
-      this.recent = [];
+      this.told.retuned();
       this.w.postMessage({ type: 'reset' });
     }
     if (discontinuity) this.dec.reset();
@@ -233,7 +215,7 @@ export class Ft2Instance implements FtLike {
     if (job.kind === 0) this.put({ decoding: job.endMs - ENDS_MS[0] });
     const w = this.working;
     // (his is sent as a hash too when it's mine that's a special one)
-    const hashCalls = w && !(stdCall(w.hisCall) && stdCall(me.call)) ? [w.hisCall, ...this.hashed] : this.hashed;
+    const hashCalls = w && !(stdCall(w.hisCall) && stdCall(me.call)) ? [w.hisCall, ...this.told.hashed] : this.told.hashed;
     const opts = {
       time: job.endMs,
       depth: job.depth,
@@ -268,31 +250,13 @@ export class Ft2Instance implements FtLike {
   }
 
   private done(job: Job, raw: Ft2Raw[], ms: number): void {
-    const windowMs = job.endMs - P;
     this.lastMs = ms;
-    if (job.dial === this.dial) this.recent = this.recent.filter((r) => r.startMs > windowMs - 2 * P);
     const by = new Map<number, FtDecode[]>();
     const main = job.endMs - ENDS_MS[0];
     if (job.kind === 0) by.set(main, []);
-    for (const r of raw) {
-      const startMs = windowMs + (r.dt + 0.5) * 1000;
-      if (this.recent.some((x) => x.message === r.message && Math.abs(x.freq - r.freq) <= SAME_HZ && Math.abs(x.startMs - startMs) <= SAME_MS)) continue;
-      if (job.dial === this.dial) this.recent.push({ message: r.message, freq: r.freq, startMs });
-      const periodMs = Math.floor((startMs + LENGTH_MS / 2) / P) * P;
-      const d: FtDecode = {
-        id: newId(),
-        periodMs,
-        mode: 'ft2',
-        dialHz: job.dial,
-        snr: r.snr,
-        // (from where a signal starts by the clock, as FT8's and FT4's)
-        dt: Math.round((startMs - periodMs - FT2_START_MS) / 10) / 100,
-        freq: r.freq,
-        message: r.message,
-        lowConfidence: r.lowConfidence,
-        ap: r.ap,
-      };
-      by.set(periodMs, [...(by.get(periodMs) ?? []), d]);
+    for (const r of (job.dial === this.dial ? this.told : new Ft2Told()).take(raw, job.endMs)) {
+      const d: FtDecode = { id: newId(), periodMs: r.periodMs, mode: 'ft2', dialHz: job.dial, snr: r.snr, dt: r.dt, freq: r.freq, message: r.message, lowConfidence: r.lowConfidence, ap: r.ap };
+      by.set(r.periodMs, [...(by.get(r.periodMs) ?? []), d]);
     }
     const got = [...by.values()].flat();
     const all = got.length ? this.st.decodes.concat(got) : this.st.decodes;
@@ -312,7 +276,6 @@ export class Ft2Instance implements FtLike {
     for (const d of got) {
       const x = senderOf(d.message);
       if (x.grid) grids.learn(x.call, x.grid);
-      if (x.call.length > 2 && x.call !== '...' && !d.lowConfidence && !stdCall(x.call)) this.hashed = [x.call, ...this.hashed.filter((c) => c !== x.call)].slice(0, HASHED);
     }
     for (const [periodMs, ds] of [...by].sort((a, b) => a[0] - b[0])) for (const f of this.heard) f(ds, periodMs, periodMs !== main || job.kind !== 0);
   }

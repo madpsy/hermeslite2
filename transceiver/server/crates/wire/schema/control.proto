@@ -791,7 +791,7 @@ message RadioAntennaSet { uint32 radio_id = 1; string antenna = 2; }
 // FST4, WSPR, FST4W) and WSPRnet (WSPR, FST4W) for the session's station, and sends them to its WSJT-X UDP listener, if the session's
 // settings say so. Acked.
 message DigiSpots {
-  string mode = 1;              // "FT8", "FT4", "FT2", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s), "JTTY" (a cycle: one message ended complete, period_ms its start) or "JS8" (its frames that say who sent them)
+  string mode = 1;              // "FT8", "FT4", "FT2", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s), "JTTY" (a cycle: one message ended complete, period_ms its start) or "JS8" (its frames that say who sent them, "CALL: GRID"; with no_psk, its messages whole, "CALL: TO TEXT")
   double dial_hz = 2;           // the dial it was heard on
   int64 period_ms = 3;          // the cycle's start, ms since 1970 (UTC)
   repeated FtHeard ft = 4;      // FT8, FT4, FST4 and FST4W: each decode

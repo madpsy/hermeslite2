@@ -3553,7 +3553,7 @@ export const RadioAntennaSetSchema: GenMessage<RadioAntennaSet> = /*@__PURE__*/
  */
 export type DigiSpots = Message<"hl2trx.v1.DigiSpots"> & {
   /**
-   * "FT8", "FT4", "FT2", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s), "JTTY" (a cycle: one message ended complete, period_ms its start) or "JS8" (its frames that say who sent them)
+   * "FT8", "FT4", "FT2", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s), "JTTY" (a cycle: one message ended complete, period_ms its start) or "JS8" (its frames that say who sent them, "CALL: GRID"; with no_psk, its messages whole, "CALL: TO TEXT")
    *
    * @generated from field: string mode = 1;
    */

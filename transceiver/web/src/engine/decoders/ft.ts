@@ -29,6 +29,10 @@ export interface FtDecode {
   jtty?: true;
   /** An RTTY over in FT's shape (engine/rttyqsos.ts), the same way. */
   rtty?: true;
+  /** A PSK over in FT's shape (engine/pskband.ts), the same way. */
+  psk?: true;
+  /** A JS8 message in FT's shape (engine/js8qsos.ts), the same way. */
+  js8?: true;
   shown?: string;
 }
 

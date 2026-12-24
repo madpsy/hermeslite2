@@ -1,7 +1,7 @@
 // One's own FT QSOs, for the QSO window: the one in hand now (each FT decoder's sequencer: a call being called or
-// worked), with what was heard of it in the decodes; and those logged earlier (the active logbook's FT8 and FT4
-// QSOs). Both as the tracker's QSOs (ftqsos.ts), so the window's table and map show them as they show the others:
-// one's own station first, the other second.
+// worked), with what was heard of it in the decodes; and those logged earlier (the active logbook's FT, JS8,
+// JTTY, RTTY and PSK QSOs). Both as the tracker's QSOs (ftqsos.ts), so the window's table and map show them as they
+// show the others: one's own station first, the other second.
 
 import type { FtDecode } from './decoders/ft';
 import type { Progress } from './ftseq';
@@ -61,9 +61,9 @@ export function current(h: InHand, myCall: string, myGrid: string, decodes: FtDe
   };
 }
 
-const FT = /^(FT8|FT4|FT2|FST4|JTTY|RTTY|Q?PSK\d+)$/;
+const FT = /^(FT8|FT4|FT2|FST4|JS8|JTTY|RTTY|Q?PSK\d+)$/;
 
-/** The logged FT8, FT4, FST4, JTTY, RTTY and PSK QSOs (newest first) begun in the last `spanMs`, as QSOs: their SNR the report sent. */
+/** The logged FT8, FT4, FT2, FST4, JS8, JTTY, RTTY and PSK QSOs (newest first) begun in the last `spanMs`, as QSOs: their SNR the report sent. */
 export function logged(rows: { id: number; fields: LF.Fields }[], myCall: string, myGrid: string, nowMs: number, spanMs: number): Qso[] {
   const out: Qso[] = [];
   for (const r of rows) {

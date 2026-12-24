@@ -87,6 +87,9 @@ in.
 - **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY, JS8 and SSTV, decoded in the browser (WebAssembly),
   each in its own window from the Decode menu; FT8/FT4/FT2/FST4, WSPR and FST4W sent on their schedules (WSPR with band hopping), CW and
   RTTY typed as you go or from memories.
+- **Skimmer:** FT8, FT4, FT2, JS8 and WSPR on several bands at once, beside whatever the receivers are doing, decoded in the
+  browser from the DDCs nothing else needs. Its panel ticks the modes by band (JS8 on 40 and 20 m at first, FT2 on 20, 15 and 10 m)
+  and shows what each has heard; the stations go on its map, the contacts in the QSOs window, and the spots to PSK Reporter and WSPRnet.
 - **FT2:** FT4 at twice the speed, compatible with Decodium: 3.75 s periods, a QSO in about 20 s, 167 Hz wide, down to about
   -14 dB. Its decoder and signal are Decodium's (GPL v3), in a module of its own. Stations that start their overs up to 0.7 s
   into a period, as Decodium's do, are heard and answered; its own go out on the period, whole even when an answer comes a little
@@ -175,7 +178,7 @@ in.
 - **MQTT** (⇄ in the top bar, signed-in pages): the server connects to an MQTT broker (3.1.1, TLS if asked; the
   password is kept by the server and never sent to a page; reconnecting by itself from 5 s up to a minute apart).
   It publishes `hl2trx/radio/state`, `hl2trx/tx/state` (both off to begin with) and `hl2trx/decode` (every FT8,
-  FT4 and WSPR decode the server is given, once), subscribes to your topics (each shown over the panadapter if
+  FT4, FT2, FST4, FST4W, WSPR, JTTY and JS8 decode the server is given, once; JS8's as whole messages), subscribes to your topics (each shown over the panadapter if
   ticked; a log in the window), publishes up to 12 buttons, and takes `hl2trx/antenna/name/<radio>` and
   `hl2trx/antenna/names` (antenna names) and, only if switched on, `hl2trx/cw/transmit` (CW sent through the page
   serving the radio's CAT, with that page's checks; the answer on `hl2trx/cw/result`).
