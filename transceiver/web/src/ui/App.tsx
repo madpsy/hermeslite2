@@ -75,6 +75,7 @@ import { applied, dragEdge } from '../engine/passband';
 import { RxSocket, saveSession } from '../wire/socket';
 import * as mixer from '../engine/mixer';
 import * as so2r from '../engine/so2r';
+import * as desktop from '../engine/desktop';
 import type { Monitor } from '../engine/monitors';
 import { Panadapter, type Geometry, type Grab, type Region } from '../engine/panadapter';
 import { AudioOut } from '../engine/audio';
@@ -1461,6 +1462,7 @@ export function App() {
             break;
           case 'so2rState':
             set({ so2r: msg.value });
+            desktop.bridge()?.turn(desktop.turn(msg.value));
             applyMix();
             break;
           case 'notifyHistory':

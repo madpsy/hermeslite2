@@ -9,6 +9,7 @@ import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
 import { address, browser, tooMany, where, type Connected } from '../engine/visitors';
 import { AccessLog } from './AccessLog';
+import { InstallButton } from './InstallHelp';
 import { Internet } from './Internet';
 import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
@@ -19,6 +20,8 @@ export interface Info {
   auth: 'local' | 'token' | 'listen' | 'closed';
   /** What it may do now. */
   access: 'full' | 'listen' | 'none';
+  /** The fingerprint of the server's certificate authority, when this page's certificate comes from it. */
+  ca?: string | null;
 }
 
 interface Listed {
@@ -123,7 +126,7 @@ export function Start({ onStart }: { onStart: (s: Saved, data: Record<string, st
     );
   if (!info) return null;
   if (info.access === 'none' && info.auth === 'closed') return <Closed />;
-  if (info.access === 'none') return <SignIn onIn={() => void ask()} />;
+  if (info.access === 'none') return <SignIn ca={info.ca ?? null} onIn={() => void ask()} />;
   return <Sessions full={info.access === 'full'} onStart={(s, d) => onStart(s, d, info)} />;
 }
 
@@ -142,7 +145,7 @@ function Closed() {
   );
 }
 
-function SignIn({ onIn }: { onIn: () => void }) {
+function SignIn({ ca, onIn }: { ca: string | null; onIn: () => void }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -173,6 +176,7 @@ function SignIn({ onIn }: { onIn: () => void }) {
         <button className="btn on" type="submit" disabled={busy || !token}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
+        <InstallButton ca={ca} />
       </form>
     </div>
   );

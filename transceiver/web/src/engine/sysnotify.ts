@@ -4,6 +4,7 @@
 // show its actions; else a plain Notification, a click on it focusing the page. Either way a click comes back as
 // (id, action), action -1 for the notification itself.
 
+import { bridge } from './desktop';
 import type { Note, Permission } from './notify';
 
 export interface SysNotify {
@@ -26,7 +27,9 @@ export function browserNotify(): SysNotify {
   const has = typeof Notification !== 'undefined';
   let click: (id: string, action: number) => void = () => {};
   let reg: Promise<ServiceWorkerRegistration | null> | null = null;
-  const sw = typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? navigator.serviceWorker : null;
+  // (the desktop app shows no service worker's notifications: plain ones, and it brings its window forward)
+  const app = bridge();
+  const sw = !app && typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? navigator.serviceWorker : null;
   if (sw) {
     sw.addEventListener('message', (e: MessageEvent) => {
       const d = e.data as { type?: string; token?: string; id?: string; action?: number } | null;
@@ -63,7 +66,7 @@ export function browserNotify(): SysNotify {
       }
       const x = new Notification(n.title, opts);
       x.onclick = () => {
-        window.focus();
+        app ? app.focus() : window.focus();
         x.close();
         click(n.id, -1);
       };

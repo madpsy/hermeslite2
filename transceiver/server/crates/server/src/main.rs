@@ -133,6 +133,10 @@ struct Args {
     /// hl2trx (HL2TRX_MDNS=off in its options for none).
     #[arg(long, env = "HL2TRX_MDNS", value_name = "NAME", default_value = "off")]
     mdns: String,
+    /// Don't say on the network that this server is here. By default, when its pages can be had from other computers,
+    /// it does (multicast DNS), so that the desktop app and other programs that look find it.
+    #[arg(long)]
+    no_announce: bool,
     /// Trust nobody as the operator, this computer included: everyone signs in. For a reverse proxy on this computer
     /// that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make every visitor look local.
     /// The password is then given with --token or HL2TRX_TOKEN (it's set from a page on this computer otherwise).
@@ -660,21 +664,18 @@ async fn main() -> anyhow_free::Result {
         Some(addr) => {
             let certs = tls::Certs::open(&app.station.db().dir().unwrap_or_else(std::env::temp_dir).join("tls"))?;
             tracing::info!("serving https://{addr} (the certificate authority, SHA-256: {})", certs.fingerprint());
-            let pem = certs.ca_pem().to_string();
+            let _ = CA.set((certs.ca_pem().to_string(), certs.fingerprint()));
             let listener = tls::Https::bind(addr, certs).await?;
             // Who asks, as the handlers know it, and that it's over https.
-            let router = router
-                .clone()
-                .route("/ca.crt", get(move || async move { ([(header::CONTENT_TYPE, tls::CA_TYPE)], pem) }))
-                .layer(axum::middleware::from_fn(
-                    |ConnectInfo(p): ConnectInfo<tls::Peer>,
-                     mut r: axum::extract::Request,
-                     next: axum::middleware::Next| {
-                        r.extensions_mut().insert(ConnectInfo(p.0));
-                        r.extensions_mut().insert(access::Secure);
-                        next.run(r)
-                    },
-                ));
+            let router = router.clone().route("/ca.crt", get(ca_crt)).layer(axum::middleware::from_fn(
+                |ConnectInfo(p): ConnectInfo<tls::Peer>,
+                 mut r: axum::extract::Request,
+                 next: axum::middleware::Next| {
+                    r.extensions_mut().insert(ConnectInfo(p.0));
+                    r.extensions_mut().insert(access::Secure);
+                    next.run(r)
+                },
+            ));
             let mut stop = app.stopping.clone();
             Some(tokio::spawn(async move {
                 axum::serve(listener, router.into_make_service_with_connect_info::<tls::Peer>())
@@ -688,9 +689,14 @@ async fn main() -> anyhow_free::Result {
     };
     // (kept until the server ends; it says goodbye on the network then)
     let mdns = mdns_name.as_deref().and_then(|n| mdns::start(n, Some(args.listen), https));
+    let announced = (!args.no_announce)
+        .then(|| mdns::announce(tls::host().as_deref(), Some(args.listen), https, CA.get().map(|c| c.1.as_str())))
+        .flatten();
     if !args.no_open && std::env::var_os(backup::RESTARTED_ENV).is_none() {
         browser::open(args.listen);
     }
+    // (the authority's certificate over plain http too: a device has to have it before it trusts https)
+    let router = if CA.get().is_some() { router.route("/ca.crt", get(ca_crt)) } else { router };
     // (over plain http, another computer's browser is sent to https, where it's reachable: see redirect.rs)
     let router = match https.filter(|a| !a.ip().is_loopback()) {
         Some(a) => router.layer(axum::middleware::from_fn(move |c, r, n| redirect::layer(a.port(), c, r, n))),
@@ -714,7 +720,7 @@ async fn main() -> anyhow_free::Result {
         let _ = s.await;
     }
     tracing::info!("stopping");
-    if let Some(m) = mdns {
+    for m in mdns.into_iter().chain(announced) {
         let _ = m.shutdown();
     }
     app.reporting.stop();
@@ -820,6 +826,14 @@ async fn serial_test(
 /// The port it serves https on (none: --https off).
 static HTTPS_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
+/// The certificate authority https is served with: its certificate (PEM) and SHA-256 fingerprint (none: --https off).
+static CA: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// The authority's certificate, for a device to trust.
+async fn ca_crt() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, tls::CA_TYPE)], CA.get().map_or("", |c| c.0.as_str()))
+}
+
 async fn info(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -844,6 +858,9 @@ async fn info(
         // The https port, when it serves one (a page over http says to come back on it: browsers give http pages no
         // audio).
         "httpsPort": HTTPS_PORT.get(),
+        // The authority's fingerprint, when the page's certificate is the server's own (null: plain http, or a proxy
+        // or the tunnel in front with its own): installing the page as an app needs it trusted first.
+        "ca": CA.get().filter(|_| secure.is_some() && !access::proxied(&h)).map(|c| &c.1),
         // Whether this page came through the Cloudflare tunnel.
         "tunnel": access::through_tunnel(&h),
     }))

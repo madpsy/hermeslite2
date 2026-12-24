@@ -69,7 +69,7 @@ fn names(host: Option<&str>, addrs: impl IntoIterator<Item = IpAddr>) -> Vec<Str
     v
 }
 
-fn host() -> Option<String> {
+pub fn host() -> Option<String> {
     sysinfo::System::host_name().ok()
 }
 

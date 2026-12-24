@@ -196,6 +196,10 @@ Then open `https://` and the computer's address with `:8443` (As a service on Li
 `hl2trx-linux-*.tar.gz` from the [latest release](https://github.com/madpsy/hermeslite2/releases/latest), unpack it,
 and run `hl2trx` in it (below).
 
+**The desktop app, "hl2trx client"** (optional), opens the server's pages in windows of their own instead of a browser,
+on macOS, Windows or Linux: see [`desktop/`](desktop/README.md). It finds the servers on the network, needs no
+certificate installed, remembers the password, and has a push-to-talk key that works from other programs.
+
 ## Run it
 
 ```sh
@@ -209,7 +213,7 @@ gesture).
 
 Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
-page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--show-password` (print the one in use, then end), `--mdns NAME` (answer for NAME.local on the network, below; `HL2TRX_MDNS` too), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
+page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--show-password` (print the one in use, then end), `--mdns NAME` (answer for NAME.local on the network, below; `HL2TRX_MDNS` too), `--no-announce` (don't tell the network there's a server here, below), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
 
 ### As a service on Linux
 
@@ -251,6 +255,9 @@ installs ALSA's library if it's missing.
   there), so the page is at `https://hl2trx.local:8443/` from any computer on the same network, whatever this one is
   called; the certificate has the name too. `HL2TRX_MDNS=` in `/etc/default/hl2trx`: another name, or `off`. If another
   computer on the network has the name already, this one takes `hl2trx-2.local` (its log says so).
+- **Found on the network:** a server whose pages can be opened from other computers also announces itself (DNS-SD, the
+  service `_hl2trx._tcp`), on every system and whatever its name, so that the desktop app lists it, and any others,
+  by themselves. `--no-announce` turns that off.
 
 Options (after `sh -s --` when piped): `--version v0.6.1` (a release, not the latest), `--from FILE` (a release archive,
 its folder or the program, instead of downloading), `--user NAME` and `--data DIR` (another user, or an install's data
@@ -430,7 +437,8 @@ trusts the authority.
 
 The page installs as an app, with its own window and icon: in Chrome or Edge, Install in the address bar's menu; on an
 iPhone or iPad, Share → Add to Home Screen; on Android, Add to home screen. Browsers offer it on `https://` (or
-localhost), not plain http.
+localhost), not plain http, and only once they trust the certificate: with the server's own, install its authority on
+the device first (above). **How to install as an app** on the sign-in page has the download and each device's steps.
 
 Localhost is open: that is the operator at the radio (reached by a loopback name, `localhost` or `127.0.0.1`, with no
 proxy saying it forwards someone else). Anyone else signs in with the password set in Radios → Remote access (from the

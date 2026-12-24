@@ -12,6 +12,7 @@ import '@fontsource/ibm-plex-mono/500.css';
 import 'leaflet/dist/leaflet.css';
 import './ui/style.css';
 import { kv, type Saved } from './engine/kv';
+import * as desktop from './engine/desktop';
 import * as reset from './engine/reset';
 import { narrowOnly } from './engine/narrow';
 import { Start, type Info } from './ui/Start';
@@ -86,6 +87,9 @@ function popoutPage(key: string): void {
     host.append(d);
   }
 }
+
+// (in the desktop app: whether each window can be seen is the app's to say)
+desktop.follow();
 
 const popout = new URLSearchParams(location.search).get('popout');
 const root = popout === null ? createRoot(document.getElementById('root')!) : null;

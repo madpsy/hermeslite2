@@ -10,6 +10,8 @@
 
 import { useStore } from '../store';
 import * as C from '../engine/controllers';
+import * as desktop from '../engine/desktop';
+import * as windows from '../engine/windows';
 import * as M from '../engine/midi';
 import * as E from '../engine/ecoder';
 import * as V from '../engine/vfos';
@@ -413,6 +415,8 @@ export const addEcoder = () => ask([ECODER_FILTER], 'E-Coder');
 export const addRc28 = () => ask([RC28_FILTER], 'RC-28');
 export const addTm2 = () => ask([TM2_FILTER], 'TM-2');
 
+const DESKTOP_KEY = 'desktop:ptt';
+
 /** Open what this page may use already (MIDI if it was on, knobs allowed before); returns the stop. */
 export function start(): () => void {
   if (useStore.getState().ctl.midi) void setMidi(true);
@@ -431,6 +435,12 @@ export function start(): () => void {
   }
   const stops = [ecoderctl.start(), rc28ctl.start(), tm2ctl.start()];
   outTimer = setInterval(refreshOut, 100);
+  // The desktop app's push-to-talk key, as a control's PTT button.
+  desktop.key(desktop.bridge(), {
+    press: (toggle) => ctltargets.button({ fn: 'tx.ptt', map: { m: toggle ? 'toggle' : 'hold' } }, true, DESKTOP_KEY),
+    release: () => ctltargets.release(DESKTOP_KEY),
+    may: windows.showing,
+  });
   // The page hid: what controls hold is let go (a hidden page's lease stops too).
   const vis = () => document.visibilityState === 'hidden' && releaseAll();
   document.addEventListener('visibilitychange', vis);
@@ -441,6 +451,7 @@ export function start(): () => void {
   return () => {
     if (midi) for (const i of midi.inputs.values()) i.onmidimessage = null;
     for (const s of stops) s();
+    desktop.bridge()?.onPtt(() => {});
     for (const d of hids) d.oninputreport = null;
     if (outTimer) clearInterval(outTimer);
     outTimer = null;

@@ -1,6 +1,9 @@
 // The button that starts the receivers' audio: a browser plays nothing until its page has been clicked, so it stands
-// over the spectrum, where it can't be missed, until there's sound (a click on the spectrum starts it too).
+// over the spectrum, where it can't be missed, until there's sound (a click on the spectrum starts it too). The
+// desktop app has no such rule: there it starts by itself, and the button is only for where that fails.
 
+import { useEffect, useRef, useState } from 'react';
+import { bridge } from '../engine/desktop';
 import * as H from '../engine/hostaudio';
 import * as V from '../engine/vfos';
 import { useStore } from '../store';
@@ -17,7 +20,24 @@ export function AudioStart({ onStart }: { onStart: () => void }) {
   const bound = useStore((s) => s.bound !== null || Object.values(s.receivers).some((r) => offRadio(r)));
   const receivers = useStore((s) => s.receivers);
   const out = H.useHost((s) => s.out);
-  if (!audioWaits(on, bound, Object.keys(receivers).map(Number), out)) return null;
+  const waits = audioWaits(on, bound, Object.keys(receivers).map(Number), out);
+  const app = bridge() !== null;
+  const tried = useRef(false);
+  const start = useRef(onStart);
+  start.current = onStart;
+  useEffect(() => {
+    if (!app || !waits || tried.current) return;
+    tried.current = true;
+    start.current();
+  }, [app, waits]);
+  // (a moment for it to start, before the button would show)
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!app || !waits) return setLate(false);
+    const t = window.setTimeout(() => setLate(true), 3000);
+    return () => window.clearTimeout(t);
+  }, [app, waits]);
+  if (!waits || (app && !late)) return null;
   return (
     <button className="audio-start" onClick={onStart}>
       <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">

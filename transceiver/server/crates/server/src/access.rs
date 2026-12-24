@@ -290,7 +290,12 @@ fn loopback_peer(peer: SocketAddr, h: &HeaderMap) -> bool {
         std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(std::net::IpAddr::V6(v6)),
         ip => ip,
     };
-    ip.is_loopback() && ![TUNNEL, "forwarded", "x-forwarded-for", "x-real-ip"].iter().any(|k| h.contains_key(*k))
+    ip.is_loopback() && !proxied(h)
+}
+
+/// A proxy (the tunnel's, or another) passed this on: the browser sees that one's certificate, not ours.
+pub fn proxied(h: &HeaderMap) -> bool {
+    [TUNNEL, "forwarded", "x-forwarded-for", "x-real-ip"].iter().any(|k| h.contains_key(*k))
 }
 
 /// No `Origin` (not a browser), or the page's origin is this server (its host and port).
@@ -349,6 +354,14 @@ mod tests {
     }
     const LOCAL: &str = "127.0.0.1:50000";
     const REMOTE: &str = "192.168.9.20:50000";
+
+    #[test]
+    fn a_proxy_is_told_by_its_headers() {
+        assert!(!proxied(&hm(&[("host", "hl2trx.local")])));
+        for k in [TUNNEL, "forwarded", "x-forwarded-for", "x-real-ip"] {
+            assert!(proxied(&hm(&[(k, "203.0.113.9")])), "{k}");
+        }
+    }
 
     #[test]
     fn localhost_is_open_unless_proxied() {
