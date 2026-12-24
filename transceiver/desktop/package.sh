@@ -78,9 +78,10 @@ macos() {
         APPLE_APP_SPECIFIC_PASSWORD=$(tr -d '\r\n' < "$pwf")
         export APPLE_TEAM_ID APPLE_ID APPLE_APP_SPECIFIC_PASSWORD
     fi
-    local work pids=() cpu name failed=0
+    local pids=() cpu name failed=0
+    # (work isn't local: the trap runs when the script ends, outside this function, where a local one is unset)
     work=$(mktemp -d "${TMPDIR:-/tmp}/hl2trx-client.XXXXXX")
-    trap 'rm -rf "${work:-}"' EXIT
+    trap 'rm -rf "${work:?}"' EXIT
     for cpu in arm64 x64; do
         copy "$work/$cpu"
         # (the disk's name says which: both open side by side otherwise look the same)
