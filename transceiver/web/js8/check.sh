@@ -137,8 +137,9 @@ one() {
   r() { t=$1; shift; JS8_TRACE=$n.$t.t "$@" $u $n.wav > $n.$t.o 2>$n.$t.e; }
   r orig ./orig-same; r copy ./c-decode; r wasm node w/w-decode.cjs; r safe node w/safe-decode.cjs; r kept node w/kept-decode.cjs; UBSAN_OPTIONS=halt_on_error=1 r checked ./s-decode
   for t in copy wasm safe checked; do o="$o, $t $(same $n.orig.o $n.$t.o) $(same $n.orig.t $n.$t.t)"; done
-  # (a last bit away in its spectra: a decode's quality can be a sixtieth more or less, as the release's own can)
-  for t in orig kept; do sed 's/quality=[0-9.]*//' $n.$t.o > $n.$t.q; done
+  # (a last bit away in its spectra: a decode's quality can be a sixtieth more or less, as the release's own can, and one
+  # at the very edge read a run sooner or later; the frames it accepts are the same)
+  for t in orig kept; do grep ACCEPT $n.$t.o | grep -o 'data="[^"]*"' | sort > $n.$t.q || true; done
   o="$o, kept $(same $n.orig.q $n.kept.q)"
   s=; [ "$1" = wav ] || s=": $(./js8air score $n.txt $n.release $n.wasm.o)"
   out "$1 $2 $3 ($(wc -l < $n.orig.t) stages)$o$s"

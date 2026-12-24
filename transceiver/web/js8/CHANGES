@@ -44,7 +44,8 @@ Beside src/, not of the original:
 The original's program is built without FMA contraction, with FFTW 3.3.10 and Eigen 3.4.0, for x86-64: build.sh keeps
 each. The module kept here has FFTW's generic SIMD, by plans measured in WebAssembly (port/plans.wisdom), for less than
 half the work: its spectra are a last bit from the original's, as the original's own are from one build of FFTW to
-another. What it decodes was the same in every comparison made. Built with JS8_PLAIN=1 it has FFTW's plain C code and the
+another. The frames it accepts were the same in every comparison made: twice in some ten thousand one was read a run
+later, and a decode's quality is now and then a sixtieth more or less. Built with JS8_PLAIN=1 it has FFTW's plain C code and the
 original's plans, and every bit is that of the original with FFTW built --disable-sse2 (check.sh compares).
 C++ leaves the order of equal elements in a sort to the library, and Emscripten's isn't GNU's; nothing here needs a
 change for it. src/ has two: the candidates are sorted by distance and then frequency, which no two share (each one
