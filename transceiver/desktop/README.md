@@ -27,7 +27,7 @@ From the [latest release](https://github.com/madpsy/hermeslite2/releases/latest)
 | | |
 |---|---|
 | macOS, Apple silicon | `hl2trx-client-macos-arm64.dmg`: open it and drag the app to Applications |
-| macOS, Intel | `hl2trx-client-macos-x86_64.dmg` |
+| macOS, Intel | `hl2trx-client-macos-x86_64.dmg`. It also runs on Apple silicon, but slowly: the app then says so |
 | Windows | `hl2trx-client-windows-x86_64.exe`: installs for you alone, and starts. It isn't signed, so Windows may say it protected your PC: More info, Run anyway |
 | Debian, Ubuntu, Raspberry Pi OS (64-bit) | `sudo apt install ./hl2trx-client-linux-x86_64.deb` (or `-arm64`) |
 | Other Linux | `hl2trx-client-linux-x86_64.AppImage` (or `-arm64`): make it executable and run it |
@@ -80,7 +80,7 @@ sandboxed, with no other access to the computer.
 
 `HL2TRX_DESKTOP_DATA=FOLDER` keeps everything in another folder.
 
-    ./package.sh macos            # on a Mac: signed and notarised (UNSIGNED=1: neither)
+    ./package.sh macos            # on a Mac: signed and notarised (UNSIGNED=1: neither, and only the Intel one then runs)
     ./package.sh linux windows    # in Docker on an x86_64 Linux host (BUILD_HOST=host)
     ./package.sh --verify X.dmg   # whether a disk image, and the app in it, are signed and notarised
 

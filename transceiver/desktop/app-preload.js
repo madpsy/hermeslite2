@@ -2,7 +2,7 @@
 // For the app's own pages (pages/): what they ask of it, by name, and what it tells them.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const ASK = ['start:state', 'start:connect', 'start:remove', 'start:cancel', 'settings:get', 'settings:set', 'settings:key', 'pick:list', 'pick:choose', 'open:update'];
+const ASK = ['start:state', 'start:connect', 'start:remove', 'start:cancel', 'settings:get', 'settings:set', 'settings:key', 'pick:list', 'pick:choose', 'open:update', 'open:right'];
 const TOLD = ['start:state', 'pick:list', 'settings:error'];
 
 contextBridge.exposeInMainWorld('app', {

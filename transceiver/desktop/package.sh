@@ -83,7 +83,9 @@ macos() {
     trap 'rm -rf "${work:-}"' EXIT
     for cpu in arm64 x64; do
         copy "$work/$cpu"
-        (cd "$work/$cpu" && pack darwin $cpu --mac dmg) > "$work/$cpu.log" 2>&1 &
+        # (the disk's name says which: both open side by side otherwise look the same)
+        name="hl2trx client"; [ $cpu = arm64 ] || name="hl2trx client (Intel)"
+        (cd "$work/$cpu" && export CLIENT_DISK="$name" && pack darwin $cpu --mac dmg) > "$work/$cpu.log" 2>&1 &
         pids+=($!)
     done
     for p in "${pids[@]}"; do wait "$p" || failed=1; done
