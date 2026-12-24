@@ -16,27 +16,25 @@ function newer(a, b) {
 
 /** The file for this computer, as installed here (`deb`: from the package). */
 function asset(platform = process.platform, arch = process.arch, deb = false) {
-  if (platform === 'darwin') return `hl2trx-client-macos-${arch === 'arm64' ? 'arm64' : 'x86_64'}.dmg`;
+  if (platform === 'darwin') return 'hl2trx-client-macos-arm64.dmg';
   if (platform === 'win32') return 'hl2trx-client-windows-x86_64.exe';
   if (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) return `hl2trx-client-linux-${arch === 'arm64' ? 'arm64' : 'x86_64'}.${deb ? 'deb' : 'AppImage'}`;
   return null;
 }
 
 /** { version, url } when there's a newer one, else null; null too when it can't be found out (asked again later). */
-async function check(current, fetch, deb = false, arch = process.arch) {
+async function check(current, fetch, deb = false) {
   try {
     const r = await fetch(`${BASE}/desktop.json`, { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
     if (!r.ok) return null;
     const v = (await r.json())?.version;
     if (!newer(v, current)) return null;
-    const a = asset(process.platform, arch, deb);
+    const a = asset(process.platform, process.arch, deb);
     return { version: String(v).replace(/^v/, ''), url: a ? `${BASE}/${a}` : PAGE };
   } catch {
     return null;
   }
 }
 
-/** The Intel version on a Mac with Apple silicon runs translated, several times slower: where the right one is, else null. */
-const translated = (yes) => (yes ? { url: `${BASE}/${asset('darwin', 'arm64')}` } : null);
 
-module.exports = { newer, asset, check, translated, BASE, PAGE };
+module.exports = { newer, asset, check, BASE, PAGE };

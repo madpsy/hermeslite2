@@ -52,7 +52,6 @@ function row(s, what) {
 function draw() {
   const held = document.activeElement?.closest?.('li') ? [...document.querySelectorAll('li button')].indexOf(document.activeElement) : -1;
   $('version').textContent = state.version ? `version ${state.version}` : '';
-  $('slow').hidden = !state.slow || !!state.update;
   $('update').hidden = !state.update;
   if (state.update) $('update').textContent = `Version ${state.update.version} is out: download it`;
   $('saved-box').hidden = state.saved.length === 0;
@@ -159,7 +158,6 @@ $('typed').addEventListener('submit', (e) => {
   e.preventDefault();
   void connect({ typed: $('address').value });
 });
-$('slow').addEventListener('click', () => void window.app.ask('open:right'));
 $('update').addEventListener('click', () => void window.app.ask('open:update'));
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('ask').hidden && !busy) (lists(), draw());

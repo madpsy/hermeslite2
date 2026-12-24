@@ -1,7 +1,7 @@
 #!/bin/bash
 # The desktop app's downloads, in dist/out/:
 #
-#   ./package.sh macos            hl2trx-client-macos-{arm64,x86_64}.dmg, on a Mac, signed and notarised (the certificate
+#   ./package.sh macos            hl2trx-client-macos-arm64.dmg, on a Mac, signed and notarised (the certificate
 #                                 and the Apple ID as in scripts/macos-sign.sh); with UNSIGNED=1, neither, to try out
 #   ./package.sh linux windows    hl2trx-client-linux-{x86_64,arm64}.{AppImage,deb}, hl2trx-client-windows-x86_64.exe:
 #                                 in Docker on an x86_64 Linux host, here or over SSH (BUILD_HOST=host, default arecibo);
@@ -78,33 +78,19 @@ macos() {
         APPLE_APP_SPECIFIC_PASSWORD=$(tr -d '\r\n' < "$pwf")
         export APPLE_TEAM_ID APPLE_ID APPLE_APP_SPECIFIC_PASSWORD
     fi
-    local pids=() cpu name failed=0
+    local app dmg=$out/hl2trx-client-macos-arm64.dmg
     # (work isn't local: the trap runs when the script ends, outside this function, where a local one is unset)
     work=$(mktemp -d "${TMPDIR:-/tmp}/hl2trx-client.XXXXXX")
     trap 'rm -rf "${work:?}"' EXIT
-    for cpu in arm64 x64; do
-        copy "$work/$cpu"
-        # (the disk's name says which: both open side by side otherwise look the same)
-        name="hl2trx client"; [ $cpu = arm64 ] || name="hl2trx client (Intel)"
-        (cd "$work/$cpu" && export CLIENT_DISK="$name" && pack darwin $cpu --mac dmg) > "$work/$cpu.log" 2>&1 &
-        pids+=($!)
-    done
-    for p in "${pids[@]}"; do wait "$p" || failed=1; done
-    [ $failed = 0 ] || { tail -25 "$work"/*.log | sed -E "s/${APPLE_ID:-none}/(the Apple ID)/g" >&2; die "the macOS build failed"; }
-    for cpu in arm64 x64; do
-        name=$cpu; [ $cpu = arm64 ] || name=x86_64
-        local app
-        app=$(echo "$work/$cpu"/dist/mac*/*.app)
-        lipo -archs "$app/Contents/MacOS/hl2trx client" | grep -qx "$name" || die "the $name app isn't for $name"
-        cp "$work/$cpu"/dist/*.dmg "$out/hl2trx-client-macos-$name.dmg"
-    done
+    copy "$work/arm64"
+    (cd "$work/arm64" && pack darwin arm64 --mac dmg) > "$work/arm64.log" 2>&1 ||
+        { tail -25 "$work/arm64.log" | sed -E "s/${APPLE_ID:-none}/(the Apple ID)/g" >&2; die "the macOS build failed"; }
+    app=$(echo "$work"/arm64/dist/mac*/*.app)
+    lipo -archs "$app/Contents/MacOS/hl2trx client" | grep -qx arm64 || die "the app isn't for Apple silicon"
+    cp "$work"/arm64/dist/*.dmg "$dmg"
     [ -z "${UNSIGNED:-}" ] || return 0
-    pids=()
-    for name in arm64 x86_64; do
-        seal "$id" "$out/hl2trx-client-macos-$name.dmg" & pids+=($!)
-    done
-    for p in "${pids[@]}"; do wait "$p" || die "a disk image couldn't be notarised"; done
-    for name in arm64 x86_64; do verify "$out/hl2trx-client-macos-$name.dmg"; done
+    seal "$id" "$dmg"
+    verify "$dmg"
 }
 
 in_docker() { # on the Linux host, in this folder: each in a container of its own, together

@@ -46,7 +46,7 @@ module.exports = {
       NSBonjourServices: ['_hl2trx._tcp'],
     },
   },
-  dmg: { title: process.env.CLIENT_DISK || 'hl2trx client' },
+  dmg: { title: 'hl2trx client' },
   win: { icon: 'assets/icon.png', target: 'nsis' },
   nsis: { include: 'windows/installer.nsh', oneClick: true, perMachine: false, shortcutName: 'hl2trx client', uninstallDisplayName: 'hl2trx client' },
   linux: {

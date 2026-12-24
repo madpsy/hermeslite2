@@ -19,7 +19,7 @@
 #      transceiver/package/package.sh: macOS here, Linux and Windows in Docker on HOST (an x86_64 Linux machine). The
 #      macOS programs are signed with the Developer ID and notarised by Apple (scripts/macos-sign.sh), always: without
 #      that macOS won't run a downloaded copy, so a release that can't be notarised isn't made;
-#      the desktop app with transceiver/desktop/package.sh, likewise: macOS here (each app, and the disk image it's
+#      the desktop app with transceiver/desktop/package.sh, likewise: macOS here (the app, and the disk image it's
 #      in, signed, notarised and checked), Linux and Windows in Docker on HOST. It has its own version, in
 #      transceiver/desktop/package.json, which must be raised when that folder has changed since the last release; when
 #      it hasn't, the last release's files are published again;
@@ -253,7 +253,7 @@ if [ $CLIENT_CHANGED = 1 ]; then
     BUILD_HOST=$LINUX_HOST KEEP_REMOTE=1 "$CLIENT/package.sh" linux windows > "$WORK/client-linux.log" 2>&1 & client_job=$!
     "$CLIENT/package.sh" macos > "$WORK/client-macos.log" 2>&1 || { tail -30 "$WORK/client-macos.log" >&2; die "the desktop app for macOS couldn't be built"; }
     wait $client_job || { tail -30 "$WORK/client-linux.log" >&2; die "the desktop app for Linux and Windows couldn't be built"; }
-    cp "$CLIENT"/dist/out/hl2trx-client-macos-{arm64,x86_64}.dmg "$OUT/"
+    cp "$CLIENT"/dist/out/hl2trx-client-macos-arm64.dmg "$OUT/"
     "$CLIENT/package.sh" --verify "$OUT"/hl2trx-client-macos-*.dmg >&2 || die "a macOS disk image to be published isn't notarised"
     printf '{"version": "%s"}\n' "$CLIENT_VERSION" > "$OUT/desktop.json"
     remote "cp hl2trx-client-build/dist/out/hl2trx-client-linux-{x86_64,arm64}.{AppImage,deb} \
@@ -263,7 +263,7 @@ else
     say "desktop app $CLIENT_VERSION: unchanged since $PREV_TAG, whose files are used again"
     remote "rm -rf $RA.client && mkdir $RA.client && cd $RA.client &&
         gh release download $PREV_TAG --repo $REPO -p 'hl2trx-client-*' -p desktop.json -p SHA256SUMS &&
-        grep -E ' (hl2trx-client-.*|desktop\.json)\$' SHA256SUMS > sums && [ \$(wc -l < sums) = 8 ] && sha256sum -c --quiet sums &&
+        grep -E ' (hl2trx-client-.*|desktop\.json)\$' SHA256SUMS > sums && [ \$(wc -l < sums) = 7 ] && sha256sum -c --quiet sums &&
         rm sums SHA256SUMS && mv * ../$RA/ && cd .. && rmdir $RA.client" ||
         die "couldn't get the desktop app of $PREV_TAG on $LINUX_HOST"
 fi
@@ -302,7 +302,7 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hl2trx-macos-universal.zip\` | the transceiver's program on its own, for macOS 11+ |"
     echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the program on its own for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
     echo "| \`hl2trx-windows-x86_64.zip\` | the program on its own for Windows x86_64 (10 or later) |"
-    echo "| \`hl2trx-client-macos-arm64.dmg\`, \`hl2trx-client-macos-x86_64.dmg\` | \"hl2trx client\" $CLIENT_VERSION, the transceiver's pages in windows of their own, for macOS 13+ on Apple silicon and Intel; see [transceiver/desktop/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/desktop/README.md) |"
+    echo "| \`hl2trx-client-macos-arm64.dmg\` | \"hl2trx client\" $CLIENT_VERSION, the transceiver's pages in windows of their own, for macOS 13+ on Apple silicon; see [transceiver/desktop/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/desktop/README.md) |"
     echo "| \`hl2trx-client-windows-x86_64.exe\` | hl2trx client for Windows x86_64 (10 or later): its installer |"
     echo "| \`hl2trx-client-linux-x86_64.deb\`, \`hl2trx-client-linux-arm64.deb\` | hl2trx client for Debian, Ubuntu and Raspberry Pi OS (64-bit) |"
     echo "| \`hl2trx-client-linux-x86_64.AppImage\`, \`hl2trx-client-linux-arm64.AppImage\` | hl2trx client for other Linux systems |"

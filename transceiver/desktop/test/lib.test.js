@@ -8,7 +8,7 @@ const path = require('node:path');
 const { candidates, isLoopback } = require('../lib/address');
 const { Store } = require('../lib/store');
 const { place } = require('../lib/bounds');
-const { newer, asset, check, translated } = require('../lib/updates');
+const { newer, asset, check } = require('../lib/updates');
 const hid = require('../lib/hid');
 
 test('an address as typed: what’s tried, https first', () => {
@@ -83,17 +83,13 @@ test('a newer version', async () => {
   assert.ok(newer('1.10.0', '1.9.9') && newer('v2.0.0', '1.9.9') && newer('1.0.1', '1.0.0'));
   for (const [a, b] of [['1.0.0', '1.0.0'], ['0.9.9', '1.0.0'], ['', '1.0.0'], ['x', '1.0.0'], [null, '1.0.0'], ['1.0', '0.9.0']]) assert.ok(!newer(a, b), `${a} ${b}`);
   assert.equal(asset('darwin', 'arm64'), 'hl2trx-client-macos-arm64.dmg');
-  assert.equal(asset('darwin', 'x64'), 'hl2trx-client-macos-x86_64.dmg');
   assert.equal(asset('win32', 'x64'), 'hl2trx-client-windows-x86_64.exe');
   assert.equal(asset('linux', 'arm64', true), 'hl2trx-client-linux-arm64.deb');
   assert.equal(asset('linux', 'x64'), 'hl2trx-client-linux-x86_64.AppImage');
   assert.equal(asset('freebsd', 'x64'), null);
   const say = (v, ok = true) => async () => ({ ok, json: async () => ({ version: v }) });
   assert.equal((await check('1.0.0', say('1.0.1'))).version, '1.0.1');
-  // the Intel version translated on Apple silicon: told of the right one, for an update too
-  assert.equal(translated(false), null);
-  assert.match(translated(true).url, /\/hl2trx-client-macos-arm64\.dmg$/);
-  if (process.platform === 'darwin') assert.match((await check('1.0.0', say('1.0.1'), false, 'arm64')).url, /-macos-arm64\.dmg$/);
+  if (process.platform === 'darwin') assert.match((await check('1.0.0', say('1.0.1'))).url, /-macos-arm64\.dmg$/);
   assert.equal(await check('1.0.1', say('1.0.1')), null);
   assert.equal(await check('1.0.0', say('9.9.9', false)), null);
   assert.equal(await check('1.0.0', async () => { throw new Error('offline'); }), null);

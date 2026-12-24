@@ -40,8 +40,6 @@ let connector;
 let found = [];
 let here = null;
 let update = null;
-/** The Intel version, on a Mac with Apple silicon. */
-const slow = MAC ? updates.translated(app.runningUnderARM64Translation) : null;
 let startWin = null;
 let settingsWin = null;
 /** The windows with a server's page: { server, n (its place among that server's), win, kids: Set of its page's own
@@ -99,7 +97,6 @@ function startState() {
     saved,
     found: [...(here ? [here] : []), ...found].filter((f) => !known(f)).map((f) => ({ name: f.name, url: f.url, id: f.id, version: f.version, host: new URL(f.url).host })),
     update,
-    slow: slow !== null,
     question,
     version: app.getVersion(),
   };
@@ -556,7 +553,7 @@ function menu() {
     },
   };
   const servers = { label: 'Servers…', accelerator: 'CmdOrCtrl+Shift+O', click: showStart };
-  const newer = update ? [{ label: `Get Version ${update.version}…`, click: () => outside(update.url) }] : slow ? [{ label: 'Get the Apple Silicon Version…', click: () => outside(slow.url) }] : [];
+  const newer = update ? [{ label: `Get Version ${update.version}…`, click: () => outside(update.url) }] : [];
   const entryOf = (w) => [...open].find((e) => e.win === w || e.kids.has(w));
   const reload = {
     label: 'Reload',
@@ -579,7 +576,7 @@ function menu() {
 
 async function lookForUpdate() {
   if (!store.settings.updates || !app.isPackaged) return;
-  update = await updates.check(app.getVersion(), (u, o) => net.fetch(u, o), process.platform === 'linux' && !process.env.APPIMAGE, slow ? 'arm64' : process.arch);
+  update = await updates.check(app.getVersion(), (u, o) => net.fetch(u, o), process.platform === 'linux' && !process.env.APPIMAGE);
   menu();
   sayStart();
 }
@@ -607,7 +604,6 @@ function asks() {
     await session.fromPartition(`persist:server-${key}`).clearStorageData().catch(() => {});
     return startState();
   });
-  handle('open:right', start, () => slow && outside(slow.url));
   handle('open:update', start, () => update && outside(update.url));
   const set = () => settingsWin;
   const now = () => ({ ...store.settings, keys: keystate.keys(), unavailable: keystate.unavailable(), error: pttError });
