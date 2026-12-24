@@ -69,7 +69,9 @@ command -v gh >/dev/null || die "gh (GitHub CLI) not found"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in (gh auth login)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit or stash them first"
 [ "$(git branch --show-current)" = main ] || die "not on main"
-git fetch -q origin main --tags
+# ("latest" moves with every release, and git won't move a tag it has: forced, that one only)
+git fetch -q origin '+refs/tags/latest:refs/tags/latest' 2>/dev/null || true
+git fetch -q origin main --tags || die "couldn't fetch origin's main and tags (git fetch origin main --tags says why)"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "HEAD is not origin/main: push or pull first"
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG exists already"
 git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1 && die "tag $TAG exists on origin already"
