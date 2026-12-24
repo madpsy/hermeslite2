@@ -165,7 +165,6 @@ message ServerMessage {
     RadioList radio_list = 21;
     RadioBound radio_bound = 22;
     RadioUnbound radio_unbound = 23;
-    CwDecoded cw_decoded = 24;
     CatCommand cat_command = 25;
     Spot spot = 26;
     ClusterStatus cluster_status = 27;
@@ -233,7 +232,7 @@ message ServerMessage {
     SpectrogramState spectrogram_state = 164;
     PsState ps_state = 200;
   }
-  reserved 139;
+  reserved 24, 139;
 }
 
 // The server computer's own figures, once a second (signed in, or on that computer). Each is as last measured: the
@@ -318,13 +317,6 @@ message TxHostMicState {
   string name = 2;
   bool instead = 3;
   string error = 4;    // "": taking its frames
-}
-
-// CW decoded on a receiver since the last such message (text in order, word spaces included), and the speed it reads.
-message CwDecoded {
-  uint32 receiver_id = 1;
-  string text = 2;
-  float wpm = 3;
 }
 
 message Hello {
@@ -1285,7 +1277,7 @@ message ReceiverParams {
   optional SamSideband sam_sideband = 18;
   optional bool binaural = 19;          // SSB and CW: the audio in one ear, its quadrature in the other
   optional float ctcss_hz = 20;         // FM: the tone that opens the audio (one of the standard 50; 0: off)
-  optional bool cw_decode = 21;           // CW: decode the signal at the pitch (CwDecoded messages)
+  reserved 21;                          // (a CW decoder in the server: the page's own reads CW now)
   optional AdaptiveFilter adaptive = 22;  // SSB: the passband fitted to the signal (absent: unchanged on update, off on create)
   // An UberSDR receiver: heard while transmitting (your own signal from afar), back after the instance's delay
   // once TX ends; off: muted while transmitting like the radio's receivers.

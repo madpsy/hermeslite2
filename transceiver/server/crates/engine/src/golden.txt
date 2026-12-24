@@ -4,9 +4,9 @@ am24_anf c241e6da4d345c34 frames 160 rate 24000 signal -50.2270 snr 45.3908 carr
 am48 168a2f51422c3419 frames 160 rate 48000 signal -50.2270 snr 46.6713 carrier 1000.00
 cwl24 46af28b8ad7f6141 frames 160 rate 24000 signal -79.7936 snr 30.2984 carrier -4.51
 cwl48_binaural 25a1012034e32985 frames 160 rate 48000 signal -79.8572 snr 32.5317 carrier -4.51
-cwu12 95b23aee35946619 frames 160 rate 12000 signal -79.6677 snr 28.5594 carrier -4.51
-cwu24_narrow 97733604263ea2ad frames 160 rate 24000 signal -78.6269 snr 35.9566 carrier -4.51
-cwu48_apf 3db7875eed0f2d91 frames 160 rate 48000 signal -79.8572 snr 32.7604 carrier -4.51
+cwu12 e56bf67dcdf83abf frames 160 rate 12000 signal -79.6677 snr 28.5594 carrier -4.51
+cwu24_narrow 3c6cdc9de25003b3 frames 160 rate 24000 signal -78.6269 snr 35.9566 carrier -4.51
+cwu48_apf acc9c6a526250cfd frames 160 rate 48000 signal -79.8572 snr 32.7604 carrier -4.51
 cwu48_squelch cc2b2ea4fc36bad5 frames 160 rate 48000 signal -79.8572 snr 32.7604 carrier -4.51
 div_a_cwu fdcec7f529064203 frames 120
 div_stereo_am bb56e05ab335ef37 frames 120

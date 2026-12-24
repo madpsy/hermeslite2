@@ -38,10 +38,10 @@ pub(crate) fn hash_frame(h: &mut u64, f: &AudioFrame) {
     for s in &f.samples {
         fnv(h, &s.to_bits().to_le_bytes());
     }
-    for v in [f.signal_db, f.snr_db, f.carrier_hz, f.carrier_db, f.cw_wpm, f.nr_load] {
+    // (the NaN: where the speed of a CW decoder that was here went)
+    for v in [f.signal_db, f.snr_db, f.carrier_hz, f.carrier_db, f32::NAN, f.nr_load] {
         fnv(h, &v.to_bits().to_le_bytes());
     }
-    fnv(h, f.cw_text.as_bytes());
     if let Some(a) = f.adaptive {
         fnv(h, &a.low_hz.to_le_bytes());
         fnv(h, &a.high_hz.to_le_bytes());
@@ -75,7 +75,6 @@ pub(crate) fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
         sam_sideband: 0,
         binaural: false,
         ctcss_hz: 0.0,
-        cw_decode: false,
         adaptive: None,
         diversity: None,
         othr: None,
@@ -142,12 +141,9 @@ fn receivers() -> Vec<(&'static str, ReceiverSpec)> {
     v.push(("usb48_raw", ReceiverSpec { raw: true, agc: AgcSpeed::Off, ..spec(usb, Mode::Usb, 48_000) }));
     v.push(("lsb48", spec(lsb, Mode::Lsb, 48_000)));
     v.push(("lsb12", spec(lsb, Mode::Lsb, 12_000)));
-    v.push(("cwu12", ReceiverSpec { cw_decode: true, ..spec(cw, Mode::Cwu, 12_000) }));
-    v.push(("cwu48_apf", ReceiverSpec { apf: Some((100.0, 20.0)), cw_decode: true, ..spec(cw, Mode::Cwu, 48_000) }));
-    v.push((
-        "cwu24_narrow",
-        ReceiverSpec { low_hz: -25.0, high_hz: 25.0, cw_decode: true, ..spec(cw, Mode::Cwu, 24_000) },
-    ));
+    v.push(("cwu12", ReceiverSpec { ..spec(cw, Mode::Cwu, 12_000) }));
+    v.push(("cwu48_apf", ReceiverSpec { apf: Some((100.0, 20.0)), ..spec(cw, Mode::Cwu, 48_000) }));
+    v.push(("cwu24_narrow", ReceiverSpec { low_hz: -25.0, high_hz: 25.0, ..spec(cw, Mode::Cwu, 24_000) }));
     v.push(("cwl24", spec(cw, Mode::Cwl, 24_000)));
     v.push((
         "cwu48_squelch",
@@ -172,6 +168,17 @@ fn receivers() -> Vec<(&'static str, ReceiverSpec)> {
     v
 }
 
+fn code_of(c: char) -> &'static str {
+    match c {
+        'C' => "-.-.",
+        'Q' => "--.-",
+        'T' => "-",
+        'E' => ".",
+        'S' => "...",
+        _ => unreachable!(),
+    }
+}
+
 /// The CW keying: "CQ TEST " at 25 wpm, over and over, raised-cosine edges 5 ms wide.
 fn keying() -> Vec<(f64, f64)> {
     let dit = 1.2 / 25.0;
@@ -183,7 +190,7 @@ fn keying() -> Vec<(f64, f64)> {
                 if ci > 0 {
                     t += 3.0 * dit;
                 }
-                for (i, e) in dsp::cwdecode::code_of(c).unwrap().chars().enumerate() {
+                for (i, e) in code_of(c).chars().enumerate() {
                     if i > 0 {
                         t += dit;
                     }

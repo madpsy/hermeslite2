@@ -54,7 +54,6 @@ pub(crate) struct Framer {
     /// The next frame's `tick` (`TICK_HZ`): None, placed afresh from the source's ticks.
     next: Option<u64>,
     discontinuity: bool,
-    text: String,
     rate: u32,
     channels: u8,
 }
@@ -74,7 +73,6 @@ impl Framer {
         self.discontinuity |= f.discontinuity;
         self.head = at - (self.buf.len() / ch) as f64 * per_out;
         self.buf.append(&mut f.samples);
-        self.text.push_str(&std::mem::take(&mut f.cw_text));
         let len = (f.rate / 50).max(1) as usize;
         let per_tick = crate::TICK_HZ / f.rate.max(1) as u64;
         let mut out = Vec::new();
@@ -87,7 +85,6 @@ impl Framer {
                 utc_ns: s.time.map(|t| t.utc_ns(head).max(0) as u64),
                 samples: self.buf.drain(..len * ch).collect(),
                 discontinuity: std::mem::take(&mut self.discontinuity),
-                cw_text: std::mem::take(&mut self.text),
                 ..f.clone()
             });
             self.next = Some(tick + len as u64 * per_tick);
@@ -331,7 +328,6 @@ mod tests {
             sam_sideband: 0,
             binaural: false,
             ctcss_hz: 0.0,
-            cw_decode: false,
             adaptive: None,
             diversity: None,
             othr: None,

@@ -59,7 +59,6 @@ import { TxHistoryWindow } from './TxLog';
 import * as ctlctl from './ctlctl';
 import type { PeakMode } from '../engine/peakhold';
 import * as W3 from '../engine/wf3d';
-import * as cwtext from '../engine/cwtext';
 import * as zb from './zbctl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as popouts from './popouts';
@@ -1565,12 +1564,6 @@ export function App() {
           case 'diversityState':
             divctl.onState(msg.value);
             break;
-          case 'cwDecoded': {
-            const { receiverId, text, wpm } = msg.value;
-            const cur = useStore.getState().cwText;
-            set({ cwText: { ...cur, [receiverId]: { text: cwtext.append(cur[receiverId]?.text ?? '', text), wpm } } });
-            break;
-          }
           case 'ddcWindows':
             set({ windows: msg.value });
             for (const rt of paneRts.values()) syncMarks(rt.pan);

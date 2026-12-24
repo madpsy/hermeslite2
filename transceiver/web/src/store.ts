@@ -100,8 +100,6 @@ export interface Store {
   /** Each receiver's strongest steady carrier in its passband (absolute Hz) and how far it stands over the noise
    * (dB): what "notch it" aims at. Absent: none. */
   carrier: Record<number, { hz: number; db: number }>;
-  /** CW decoded on each receiver (with its decoder on): the latest text and the speed it reads. */
-  cwText: Record<number, { text: string; wpm: number }>;
   /** Each receiver's adaptive filter as the server runs it: the passband applied now (signed as the receiver's) and
    * whether a fit is in force. Absent: off. */
   adaptive: Record<number, { active: boolean; lowHz: number; highHz: number }>;
@@ -297,7 +295,6 @@ export const useStore = create<Store>((set) => ({
   locked: {},
   track: null,
   carrier: {},
-  cwText: {},
   adaptive: {},
   othr: {},
   scan: null,

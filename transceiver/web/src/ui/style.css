@@ -1498,9 +1498,6 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .zb.on .zb-v { color: var(--ok, #4caf50); }
 .zb-v { min-width: 7ch; }
 .zb.none .zb-v { color: var(--text-3, #888); }
-.cwdec { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; background: var(--bg-2); border: 1px solid var(--line-1); border-radius: 2px; }
-.cwdec-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; direction: rtl; text-align: left; font: 500 14px/20px var(--mono); color: var(--text-1); }
-.cwdec-wpm { min-width: 7ch; text-align: right; }
 /* Analog meters */
 .smeter.opens, .mtr-cn { cursor: pointer; }
 .smeter.opens:focus-visible, .mtr-cn:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }

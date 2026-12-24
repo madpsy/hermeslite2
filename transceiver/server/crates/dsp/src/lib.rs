@@ -5,7 +5,6 @@ pub mod apf;
 pub mod bin;
 pub mod cfc;
 pub mod ctcss;
-pub mod cwdecode;
 pub mod db;
 pub mod demod;
 pub mod diversity;

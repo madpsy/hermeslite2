@@ -1,5 +1,6 @@
 import { DeviceSelect } from './Devices';
 import { DecodeButton } from './DecodeButton';
+import { CwDecode } from './CwDecode';
 import { DiversityToggle } from './Diversity';
 import { usbPairable } from '../engine/diversity';
 import { TranscribeButton } from './TranscribeButton';
@@ -490,27 +491,6 @@ function ZeroBeat({ r }: { r: ReceiverState }) {
   );
 }
 
-/** The decoded CW line: the newest text at the right, the speed, and a clear. */
-function CwDecoded({ r }: { r: ReceiverState }) {
-  const id = r.receiverId;
-  const d = useStore((x) => x.cwText[id]);
-  const set = useStore((x) => x.set);
-  return (
-    <div className="cwdec" role="log" aria-label="Decoded CW" aria-live="off">
-      {/* (right-to-left outside so the newest text shows when it overflows; left-to-right inside, so "AGN?" stays) */}
-      <span className="cwdec-text">
-        <bdi dir="ltr">{d?.text || 'Listening…'}</bdi>
-      </span>
-      <span className="st-v cwdec-wpm" title="The speed it reads">
-        {d && Number.isFinite(d.wpm) ? `${Math.round(d.wpm)} wpm` : ''}
-      </span>
-      <button className="btn" title="Clear the decoded text" onClick={() => set({ cwText: { ...useStore.getState().cwText, [id]: { text: '', wpm: d?.wpm ?? NaN } } })}>
-        Clear
-      </button>
-    </div>
-  );
-}
-
 const ADF_LEVELS: Record<'minSnr' | 'response' | 'splatter', [string, string[]]> = {
   minSnr: ['SNR', ['Sensitive', 'Normal', 'Strong']],
   response: ['Speed', ['Fast', 'Normal', 'Slow']],
@@ -648,14 +628,7 @@ function ModeExtras({ r, mode, update }: { r: ReceiverState; mode: Mode; update:
           />
         </label>
         <ZeroBeat r={r} />
-        <button
-          className={`btn ${p?.cwDecode ? 'on' : ''}`}
-          aria-pressed={!!p?.cwDecode}
-          title="CW decoder: the signal at the pitch as text (zero-beat it first)"
-          onClick={() => update({ cwDecode: !p?.cwDecode })}
-        >
-          DEC
-        </button>
+        <CwDecode rx={r.receiverId} />
         <button
           className={`btn ${apf?.on ? 'on' : ''}`}
           aria-pressed={!!apf?.on}
@@ -1344,7 +1317,6 @@ export function ReceiverStrip() {
     </>
   ) : null;
   const tone = r && audioPanel && <RxAudioPanel p={r.params} update={update} rate={st?.sampleRate || 48000} id={r.receiverId} />;
-  const cwDec = r && r.params?.cwDecode && (mode === Mode.CWU || mode === Mode.CWL) && <CwDecoded r={r} />;
   const remove = r && (
     <button className="btn" onClick={() => send({ case: 'receiverDelete', value: { receiverId: r.receiverId } } as never)} title={`Remove receiver ${V.letter(ids, r.receiverId)} (the active one)`}>
       Remove {V.letter(ids, r.receiverId)}
@@ -1399,7 +1371,6 @@ export function ReceiverStrip() {
         {modePart && (
           <section className="rxstrip rxp" aria-label="Mode">
             {modePart}
-            {cwDec}
           </section>
         )}
       </InPanel>
@@ -1464,7 +1435,6 @@ export function ReceiverStrip() {
             </div>
             <Drum id={r.receiverId} />
             {mode === Mode.RADE && <RadeReadout rx={r.receiverId} />}
-            {cwDec}
             {turnPart ?? (
               <Pages names={['Listen', 'Transmit', 'VFO']}>
                 {[

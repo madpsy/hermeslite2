@@ -57,7 +57,6 @@ pub struct ReceiverSpec {
     /// FM: the CTCSS tone that opens the audio (Hz; 0: none).
     pub ctcss_hz: f32,
     /// CW: decode the signal at the pitch to text.
-    pub cw_decode: bool,
     /// SSB: the passband fitted to the signal (None: off); `low_hz`/`high_hz` stay the operator's.
     pub adaptive: Option<crate::AdaptiveSpec>,
     /// Diversity with a second radio (None: off): see `div`.
@@ -413,9 +412,6 @@ pub(crate) fn deliver(sink: &AudioSink, mut frame: AudioFrame) {
 pub struct AudioFrame {
     /// Mono audio to be made binaural on its way out (after NR).
     pub binaural: bool,
-    /// CW decoded since the last frame, and the speed (wpm; NaN: the decoder is off).
-    pub cw_text: String,
-    pub cw_wpm: f32,
     /// The first sample's time in `TICK_HZ` ticks: the HL2's ADC ticks; for audio from elsewhere, a count at that
     /// rate, continuous while the audio is (`utc_ns` then places it).
     pub tick: u64,
@@ -542,7 +538,6 @@ pub(crate) struct Receiver {
     ctcss: Option<dsp::ctcss::Ctcss>,
     ctcss_rate: u32,
     /// (with the rate it was made for)
-    cwdec: Option<(dsp::cwdecode::CwDecoder, u32)>,
     /// The adaptive filter, its clock (ns, the blocks' time) and spectrum scratch.
     adapt: Option<crate::adaptive::Adaptive>,
     adapt_ns: i64,
@@ -601,7 +596,6 @@ impl Receiver {
             narrow: None,
             ctcss: None,
             ctcss_rate: 0,
-            cwdec: None,
             carrier: (f64::NAN, 0, f32::NAN),
             adapt: None,
             adapt_ns: 0,
@@ -1215,20 +1209,6 @@ pub(crate) fn process(
         }
         None => r.narrow = None,
     }
-    // The CW decoder: on the demodulated audio, before the AGC (its own thresholds follow the level).
-    let (cw_text, cw_wpm) = if r.spec.cw_decode && matches!(r.spec.mode, Mode::Cwu | Mode::Cwl) && !r.spec.raw {
-        let rate = r.spec.rate;
-        if r.cwdec.as_ref().is_none_or(|(_, fs)| *fs != rate) {
-            r.cwdec = Some((dsp::cwdecode::CwDecoder::new(rate as f32, r.spec.cw_pitch_hz as f32), rate));
-        }
-        let (d, _) = r.cwdec.as_mut().unwrap();
-        d.set_pitch(r.spec.cw_pitch_hz as f32);
-        d.process(&r.audio);
-        (d.take(), d.wpm())
-    } else {
-        r.cwdec = None;
-        (String::new(), f32::NAN)
-    };
     if let Some(a) = r.anf.as_mut() {
         a.process(&mut r.audio);
     }
@@ -1255,8 +1235,6 @@ pub(crate) fn process(
             carrier_db,
             open: true,
             binaural: false,
-            cw_text,
-            cw_wpm,
             adaptive: None,
         });
     }
@@ -1293,8 +1271,6 @@ pub(crate) fn process(
         carrier_db,
         open,
         binaural: r.spec.binaural_on(),
-        cw_text,
-        cw_wpm,
         adaptive: r.adapt.as_ref().and_then(|a| a.applied()),
     })
 }
@@ -1371,7 +1347,6 @@ mod tests {
             sam_sideband: 0,
             binaural: false,
             ctcss_hz: 0.0,
-            cw_decode: false,
             adaptive: None,
             diversity: None,
             othr: None,
@@ -1572,90 +1547,6 @@ mod tests {
     }
 
     #[test]
-    fn cw_is_decoded_through_the_receiver() {
-        let center = 14.2e6;
-        let fs = 768_000.0;
-        let dial = 14.2031e6;
-        let mut s = spec(dial, Mode::Cwu, vec![]);
-        s.raw = false;
-        s.cw_decode = true;
-        let mut rxs = Receivers::default();
-        let sink = AudioSink::new(std::sync::Arc::new(tokio::sync::Notify::new()));
-        rxs.set(1, s.clone(), sink.clone());
-        rxs.set_window(1, Some(0));
-        let mut fwd = Forward::new(fs, 30_720, 15_360);
-        // "CQ PARIS" at 30 wpm, a carrier at the dial (on frequency) keyed with 5 ms edges centred on the key times.
-        let dit = 1.2 / 30.0;
-        let mut runs: Vec<(bool, f64)> = vec![(false, 0.3)];
-        for w in ["CQ", "PARIS"] {
-            for (ci, c) in w.chars().enumerate() {
-                if ci > 0 {
-                    runs.push((false, 3.0 * dit));
-                }
-                for (i, e) in dsp::cwdecode::code_of(c).unwrap().chars().enumerate() {
-                    if i > 0 {
-                        runs.push((false, dit));
-                    }
-                    runs.push((true, if e == '.' { dit } else { 3.0 * dit }));
-                }
-            }
-            runs.push((false, 7.0 * dit));
-        }
-        runs.push((false, 0.4));
-        let mut edges = Vec::new();
-        let mut t = 0.0;
-        for (down, d) in runs {
-            if down {
-                edges.push((t, t + d));
-            }
-            t += d;
-        }
-        let env = |t: f64| {
-            edges
-                .iter()
-                .map(|&(a, b)| {
-                    let rise = ((t - a) / 0.005 + 0.5).clamp(0.0, 1.0);
-                    let fall = ((b - t) / 0.005 + 0.5).clamp(0.0, 1.0);
-                    let r = 0.5 - 0.5 * (std::f64::consts::PI * rise).cos();
-                    let f = 0.5 - 0.5 * (std::f64::consts::PI * fall).cos();
-                    r.min(f)
-                })
-                .fold(0.0, f64::max)
-        };
-        let n = ((t * fs) as usize / 15_360 + 1) * 15_360;
-        let mut seed = 5u64;
-        let mut u = move || {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            ((seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5
-        };
-        let x: Vec<Complex32> = (0..n)
-            .map(|i| {
-                let t = i as f64 / fs;
-                Complex32::from_polar(
-                    0.01 * env(t) as f32,
-                    (std::f64::consts::TAU * ((dial - center) * t).fract()) as f32,
-                ) + Complex32::new(u(), u()) * 3.5e-4
-            })
-            .collect();
-        // (in pieces, the frames taken as they come: the sink holds a second)
-        let mut q: Vec<AudioFrame> = Vec::new();
-        for c in x.chunks(15_360 * 10) {
-            fwd.push(c, |f| rxs.block(0, Stream::Raw(&[]), center, f, 0));
-            q.extend(sink.frames.lock().drain(..));
-        }
-        let text: String = q.iter().map(|f| f.cw_text.as_str()).collect();
-        let wpm = q.last().unwrap().cw_wpm;
-        assert_eq!(text.trim(), "CQ PARIS", "decoded {text:?} at {wpm:.1} wpm");
-        assert!((wpm - 30.0).abs() < 2.0, "{wpm}");
-        // Off: no text, no speed.
-        s.cw_decode = false;
-        rxs.set(1, s, sink.clone());
-        fwd.push(&x[..15_360 * 20], |f| rxs.block(0, Stream::Raw(&[]), center, f, 0));
-        let q: Vec<AudioFrame> = sink.frames.lock().drain(..).collect();
-        assert!(q.iter().all(|f| f.cw_text.is_empty() && f.cw_wpm.is_nan()));
-    }
-
-    #[test]
     fn the_automatic_notch_takes_a_heterodyne_but_not_a_cw_signal() {
         let with = |mode, anf| {
             let mut s = spec(14.205e6, mode, vec![]);
@@ -1754,8 +1645,6 @@ mod tests {
                     carrier_db: f32::NAN,
                     open: true,
                     binaural: true,
-                    cw_text: String::new(),
-                    cw_wpm: f32::NAN,
                     adaptive: None,
                 },
             );
@@ -1784,8 +1673,6 @@ mod tests {
                 carrier_db: f32::NAN,
                 open: true,
                 binaural: false,
-                cw_text: String::new(),
-                cw_wpm: f32::NAN,
                 adaptive: None,
             },
         );
@@ -1809,8 +1696,6 @@ mod tests {
             carrier_db: f32::NAN,
             open,
             binaural: false,
-            cw_text: String::new(),
-            cw_wpm: f32::NAN,
             adaptive: None,
         };
         deliver(&sink, frame(true));
@@ -1853,8 +1738,6 @@ mod tests {
             carrier_db: f32::NAN,
             open: true,
             binaural: false,
-            cw_text: String::new(),
-            cw_wpm: f32::NAN,
             adaptive: None,
         }
     }

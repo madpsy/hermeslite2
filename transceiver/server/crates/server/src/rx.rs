@@ -656,9 +656,6 @@ fn merge_rx(into: &mut pb::ReceiverParams, p: pb::ReceiverParams) {
     if p.binaural.is_some() {
         into.binaural = p.binaural;
     }
-    if p.cw_decode.is_some() {
-        into.cw_decode = p.cw_decode;
-    }
     if p.ctcss_hz.is_some() {
         into.ctcss_hz = p.ctcss_hz;
     }
@@ -773,7 +770,6 @@ fn normalise(p: &mut pb::ReceiverParams) -> Result<ReceiverSpec, String> {
             }
         },
         binaural: *p.binaural.get_or_insert(false),
-        cw_decode: *p.cw_decode.get_or_insert(false),
         adaptive: adaptive_spec(p),
         // (the session adds it: see div_update)
         diversity: None,
@@ -3225,16 +3221,11 @@ async fn run(
                         None => utc(tick),
                     };
                     let host_err = r.host.as_ref().and_then(|h| h.tap.error.lock().clone());
-                    let mut cw = String::new();
-                    let mut wpm = f32::NAN;
                     let adaptive = frames.last().map(|f| f.adaptive);
                     for mut f in frames {
                         if silent {
                             f.samples.fill(0.0);
                         }
-                        // (decoded text goes to the client even with the receiver's audio muted)
-                        cw.push_str(&f.cw_text);
-                        wpm = f.cw_wpm;
                         r.signal_db = f.signal_db;
                         r.nr_load = f.nr_load;
                         r.snr_db = f.snr_db;
@@ -3259,9 +3250,6 @@ async fn run(
                     if othr_due(r.othr.as_ref(), &st, now) {
                         r.othr = Some((st.clone(), now));
                         ws.send(msg(0, S::OthrState(st))).await?;
-                    }
-                    if !cw.is_empty() {
-                        ws.send(msg(0, S::CwDecoded(pb::CwDecoded { receiver_id: id, text: cw, wpm }))).await?;
                     }
                     // (the device stopped, unplugged most likely: the same choice opened again, which is the default now
                     // if it's gone; the page told which)
@@ -3744,7 +3732,6 @@ mod tests {
             sam_sideband: Some(pb::SamSideband::SamUpper as i32),
             binaural: Some(true),
             ctcss_hz: Some(88.5),
-            cw_decode: Some(true),
             adaptive: Some(pb::AdaptiveFilter { on: true, ..Default::default() }),
             keep_during_tx: None,
             ubersdr_opus: None,

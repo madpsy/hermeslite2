@@ -1038,7 +1038,6 @@ describe('every setting is remembered', () => {
       notice: 'runtime: the last passing message (shown as a toast by engine/notify.ts)',
       keysOpen: 'runtime',
       carrier: 'runtime',
-      cwText: 'runtime: decoded text',
       adaptive: 'runtime: the server says',
       othr: 'runtime: the server says',
       scan: 'runtime: the server says',

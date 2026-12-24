@@ -282,7 +282,6 @@ fn ps_spec(freq_hz: f64) -> engine::ReceiverSpec {
         sam_sideband: 0,
         binaural: false,
         ctcss_hz: 0.0,
-        cw_decode: false,
         adaptive: None,
         diversity: None,
         othr: None,
@@ -1801,7 +1800,7 @@ async fn run_inner(
             a = async { mon.as_mut().unwrap().recv().await }, if mon.is_some() => {
                 let Some(a) = a else { mon = None; continue };
                 let n = a.len() as u64;
-                let f = engine::AudioFrame { tick: mon_tick, utc_ns: None, rate: 48_000, channels: 1, samples: a, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: f32::NAN, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None };
+                let f = engine::AudioFrame { tick: mon_tick, utc_ns: None, rate: 48_000, channels: 1, samples: a, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: f32::NAN, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, adaptive: None };
                 mon_tick += n * 1_600;
                 if let Some(mut m) = mon_enc.encode(&f, &|_| None) {
                     m[0] = wire::meters::audio::TYPE_TX_MONITOR;
@@ -1811,7 +1810,7 @@ async fn run_inner(
             a = async { mon_s.as_mut().unwrap().recv().await }, if mon_s.is_some() => {
                 let Some(a) = a else { mon_s = None; continue };
                 let n = a.len() as u64;
-                let f = engine::AudioFrame { tick: mon_s_tick, utc_ns: None, rate: 48_000, channels: 1, samples: a, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: f32::NAN, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, cw_text: String::new(), cw_wpm: f32::NAN, adaptive: None };
+                let f = engine::AudioFrame { tick: mon_s_tick, utc_ns: None, rate: 48_000, channels: 1, samples: a, discontinuity: false, signal_db: 0.0, nr_load: f32::NAN, snr_db: f32::NAN, carrier_hz: f32::NAN, carrier_db: f32::NAN, open: true, binaural: false, adaptive: None };
                 mon_s_tick += n * 1_600;
                 if let Some(mut m) = mon_s_enc.encode(&f, &|_| None) {
                     m[0] = wire::meters::audio::TYPE_TX_MONITOR;

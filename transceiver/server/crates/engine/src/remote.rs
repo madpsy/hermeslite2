@@ -635,7 +635,6 @@ pub(crate) struct Chain {
     up: Option<nr::Resampler>,
     eq: ParamEq,
     apf: Option<dsp::apf::Apf>,
-    cwdec: Option<dsp::cwdecode::CwDecoder>,
     gate: dsp::squelch::Gate,
     nr: Option<NrWorker>,
     /// The mute's fade (1 heard, 0 muted), and when the audio may come back after transmitting.
@@ -764,7 +763,6 @@ impl Chain {
             up: None,
             eq: ParamEq::new(12_000.0, 1),
             apf: None,
-            cwdec: None,
             gate: Default::default(),
             nr: None,
             level: 1.0,
@@ -795,7 +793,6 @@ impl Chain {
             self.channels = channels;
             self.eq = ParamEq::new(rate as f64, channels as usize);
             self.apf = None;
-            self.cwdec = None;
             self.nr = None;
             self.discontinuity = true;
         }
@@ -810,9 +807,6 @@ impl Chain {
             (true, false) => self.apf = Some(dsp::apf::Apf::new(rate as f32)),
             (false, true) => self.apf = None,
             _ => {}
-        }
-        if !(cw && spec.cw_decode) {
-            self.cwdec = None;
         }
         // NR: on mono audio, a new worker for a new model or rate; the strength just updates.
         let want = if channels == 1 { nr_model(spec) } else { None };
@@ -911,15 +905,6 @@ impl Chain {
         let dt = per_ch as f32 / p.rate as f32;
         let open =
             if spec.mode == Mode::Iq { true } else { self.gate.update(snr_db, spec.squelch, spec.squelch_hang_s, dt) };
-        let (cw_text, cw_wpm) = if spec.cw_decode && matches!(spec.mode, Mode::Cwu | Mode::Cwl) && p.channels == 1 {
-            let d =
-                self.cwdec.get_or_insert_with(|| dsp::cwdecode::CwDecoder::new(rate as f32, spec.cw_pitch_hz as f32));
-            d.set_pitch(spec.cw_pitch_hz as f32);
-            d.process(&audio);
-            (d.take(), d.wpm())
-        } else {
-            (String::new(), f32::NAN)
-        };
         if spec.mode != Mode::Iq {
             self.eq.process(&mut audio);
             if spec.agc == AgcSpeed::Off {
@@ -949,8 +934,6 @@ impl Chain {
         }
         let frame = AudioFrame {
             binaural: false,
-            cw_text,
-            cw_wpm,
             tick: self.tick,
             utc_ns: Some(utc_ns),
             rate,
@@ -1104,7 +1087,6 @@ mod tests {
             sam_sideband: 0,
             binaural: false,
             ctcss_hz: 0.0,
-            cw_decode: false,
             adaptive: None,
             diversity: None,
             othr: None,

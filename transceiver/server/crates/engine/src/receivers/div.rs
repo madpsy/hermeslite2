@@ -342,15 +342,7 @@ impl DivRx {
 
 /// The right ear's receiver for stereo: the receiver's own settings without what only one ear should do.
 fn shadow_spec(s: &ReceiverSpec) -> ReceiverSpec {
-    ReceiverSpec {
-        nr: None,
-        adaptive: None,
-        cw_decode: false,
-        binaural: false,
-        diversity: None,
-        squelch: None,
-        ..s.clone()
-    }
+    ReceiverSpec { nr: None, adaptive: None, binaural: false, diversity: None, squelch: None, ..s.clone() }
 }
 
 /// The two ears into one frame: A's left, B's right (each mono; the same length).
@@ -674,7 +666,6 @@ mod tests {
             sam_sideband: 0,
             binaural: false,
             ctcss_hz: 0.0,
-            cw_decode: false,
             adaptive: None,
             diversity: None,
             othr: None,
@@ -952,8 +943,6 @@ mod tests {
     fn stereo_puts_a_left_and_b_right() {
         let f = |v: Vec<f32>| AudioFrame {
             binaural: true,
-            cw_text: String::new(),
-            cw_wpm: f32::NAN,
             tick: 0,
             utc_ns: None,
             rate: 12_000,

@@ -316,7 +316,6 @@ mod tests {
             sam_sideband: 0,
             binaural: false,
             ctcss_hz: 0.0,
-            cw_decode: false,
             adaptive: None,
             diversity: None,
             othr: othr.map(|quality| OthrSpec { quality }),
