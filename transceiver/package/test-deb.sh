@@ -17,7 +17,9 @@ FROM $BASE
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv udev curl procps >/dev/null
 # (Docker's images forbid packages to start services)
 RUN rm -f /usr/sbin/policy-rc.d
-# (privileged, as systemd needs, it could change the host's own kernel settings: they are read-only to it)
+# (privileged, as systemd needs, it could change the host's own kernel settings: they are read-only to it, and its
+# systemd stays away from the kernel's list of other machines' programs, which it would empty: no arm64 on the host then)
+RUN systemctl mask systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount systemd-sysctl.service
 CMD mount --bind /proc/sys /proc/sys && mount -o remount,ro,bind /proc/sys && mount -o remount,ro /sys && exec /sbin/init
 D
 cat > "$work/inside.sh" <<'T'
