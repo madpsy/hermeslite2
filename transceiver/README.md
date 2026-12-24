@@ -183,18 +183,30 @@ in.
 
 ## Install
 
-**Linux** (x86_64 or arm64; a Raspberry Pi 4 or 5 on a 64-bit system): one line installs it as a service that starts
-with the computer, and the same line updates it later:
+From the [latest release](https://github.com/madpsy/hermeslite2/releases/latest); a newer one installed over it updates
+it, and the settings and logbooks stay:
+
+| | | |
+|---|---|---|
+| macOS 11+ | [`hl2trx-server-macos-universal.dmg`](https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-macos-universal.dmg) | drag **hl2trx server** into Applications, and open it |
+| Windows 10+ | [`hl2trx-server-windows-x86_64.exe`](https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-windows-x86_64.exe) | run it; then **hl2trx server** in the Start menu |
+| Debian 12+, Ubuntu 22.04+ | [`hl2trx-server-linux-x86_64.deb`](https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-linux-x86_64.deb) | `sudo apt install ./hl2trx-server-linux-x86_64.deb` |
+| Raspberry Pi OS (64-bit) | [`hl2trx-server-linux-arm64.deb`](https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-linux-arm64.deb) | `sudo apt install ./hl2trx-server-linux-arm64.deb` |
+
+On macOS and Windows it's an icon in the menu bar or by the clock (In the menu bar or by the clock, below); on Linux a
+service that starts with the computer (As a service on Linux, below).
+
+**Any other Linux with systemd** (or those, without the package): one line installs the same service, and the same line
+updates it later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/madpsy/hermeslite2/main/transceiver/package/install-linux.sh | sudo sh
 ```
 
-Then open `https://` and the computer's address with `:8443` (As a service on Linux, below, says what it set up).
+Then open `https://` and the computer's address with `:8443`.
 
-**macOS, Windows, or Linux by hand:** download `hl2trx-macos-universal.zip`, `hl2trx-windows-x86_64.zip` or
-`hl2trx-linux-*.tar.gz` from the [latest release](https://github.com/madpsy/hermeslite2/releases/latest), unpack it,
-and run `hl2trx` in it (below).
+**The program on its own**, to run from a terminal with nothing installed: `hl2trx-macos-universal.zip`,
+`hl2trx-windows-x86_64.zip` or `hl2trx-linux-*.tar.gz`. Unpack it and run `hl2trx` in it (Run it, below).
 
 **The desktop app, "hl2trx client"** (optional), opens the server's pages in windows of their own instead of a browser,
 on macOS, Windows or Linux: see [`desktop/`](desktop/README.md). It finds the servers on the network, needs no
@@ -213,9 +225,40 @@ gesture).
 
 Options: `--listen ADDR:PORT` (default `127.0.0.1:8073`), `--https ADDR:PORT` (for other computers: Remote access, below), `--db FILE` (the database, below), `--gain DB` (a fixed
 receive LNA gain instead of its AGC), `--token TOKEN` (the remote-access password, in place of the one set in the
-page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--show-password` (print the one in use, then end), `--mdns NAME` (answer for NAME.local on the network, below; `HL2TRX_MDNS` too), `--no-announce` (don't tell the network there's a server here, below), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development).
+page), `--set-password` or `--set-password auto` (set it from the command line, then end: Remote access, below), `--show-password` (print the one in use, then end), `--mdns NAME` (answer for NAME.local on the network, below; `HL2TRX_MDNS` too), `--no-announce` (don't tell the network there's a server here, below), `--no-local-trust` (nobody is trusted as the operator, this computer included: Remote access, below), `--no-open` (don't open the browser), `--tunnel` (the internet link, below), `--web DIR` (serve the client from a directory, for development), `--stop-with-stdin` (stop when standard input closes: for a program that starts it).
+
+### In the menu bar or by the clock
+
+**hl2trx server** on macOS and Windows runs the server without a terminal. Opened, it starts the server and opens its
+page in the browser; opened again, it opens the page. Its icon is in the menu bar (macOS) or by the clock (Windows,
+perhaps behind the arrow there: a click opens the page, a right-click the menu). In its menu:
+
+- **Open in browser**, and whether the server is running.
+- **Let other computers use it:** serves the page on `https://` port 8443 too (Remote access, below), making a password
+  if there's none, and shows the address and the password (**Address and password…** shows them again).
+- **Start when I sign in:** without opening the page.
+- **Options…:** a text file with the server's options (those in Run it, above). **Restart** starts it again with them.
+- **Log…**, and **Quit hl2trx server**, which lets the radio go and stops the server.
+
+If the server fails, a message says why. Its options and log are beside the database (Settings, below), which is the one
+the program run from a terminal uses, so run one or the other. On Windows, setup asks whether to let it through the
+firewall on private networks. On a network that Windows calls public it asks, the first time other computers are let in:
+choose Allow, or they can't connect.
 
 ### As a service on Linux
+
+**The `.deb`** installs the service `hl2trx`, enables and starts it, and restarts it on an update. It's the same service
+as the script's (next), with the same user, data in `/var/lib/hl2trx`, options in `/etc/default/hl2trx` and udev rule;
+the program is `/usr/bin/hl2trx`. On a desktop, **hl2trx** in the applications menu opens its page. It makes a password
+for other computers if there's none, which this shows:
+
+```sh
+sudo -u hl2trx hl2trx --db /var/lib/hl2trx/hl2trx.db --show-password
+```
+
+On a computer set up by the script it takes over, with the data, options and password as they were (not from one set up
+with the script's `--user` or `--data`: it says so and changes nothing). `sudo apt remove hl2trx` takes it away;
+`apt purge` its options too. The data, with the logbooks, always stays.
 
 `package/install-linux.sh` (the one line in Install, above) installs it as a systemd service that starts with the
 computer, and updates it: run it again at any time (it changes only what isn't as it should be, and restarts the
@@ -532,11 +575,15 @@ Tests: `cargo test --workspace` in `server`, `npx vitest run` in `web`.
 
 ## Packages
 
-`package/package.sh` builds the release archives into `package/out`:
+`package/package.sh` builds the release archives and the installers into `package/out`:
 
 ```sh
-package/package.sh macos            # macOS universal (arm64 + x86_64), on a Mac
-package/package.sh linux windows    # Linux x86_64 and arm64, Windows x86_64, in Docker on an x86_64 Linux host
+package/package.sh macos            # macOS universal (arm64 + x86_64): .zip and .dmg, on a Mac
+package/package.sh linux windows    # Linux x86_64 and arm64: .tar.gz and .deb; Windows x86_64: .zip and setup,
+                                    # in Docker on an x86_64 Linux host
 ```
+
+The installers' parts: `package/macos-app.sh`, `package/build-deb.sh` (tried on Debian and Ubuntu by
+`package/test-deb.sh`), `package/windows-server.nsi`, and `server/crates/tray`, the menu bar and tray program.
 
 From a Mac the Linux and Windows builds run over SSH on `BUILD_HOST` (the source is copied there).

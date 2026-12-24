@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    [ ! -d /run/systemd/system ] || systemctl --system daemon-reload || true
+fi
+if [ "$1" = purge ]; then
+    if [ -x /usr/bin/deb-systemd-helper ]; then
+        deb-systemd-helper purge hl2trx.service >/dev/null || true
+        deb-systemd-helper unmask hl2trx.service >/dev/null || true
+    fi
+    rm -f /etc/default/hl2trx
+    # (the logbook among it: never taken away unasked)
+    [ ! -d /var/lib/hl2trx ] || echo "hl2trx: its data, the logbooks among it, is kept in /var/lib/hl2trx: delete that folder if you don't want it."
+fi
+exit 0

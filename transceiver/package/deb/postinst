@@ -1,0 +1,78 @@
+#!/bin/sh
+set -e
+name=hl2trx
+data=/var/lib/hl2trx
+envfile=/etc/default/hl2trx
+service=hl2trx.service
+old=/etc/systemd/system/hl2trx.service
+
+if [ "$1" = configure ]; then
+    booted=0
+    [ ! -d /run/systemd/system ] || booted=1
+
+    # An earlier install by install-linux.sh: its service file would go before the package's, and its program be the
+    # one that runs. (preinst let only the usual kind through.)
+    if [ -f "$old" ] && [ ! -L "$old" ] && grep -q '^# Made by install-linux.sh' "$old"; then
+        bin=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$old")
+        [ $booted = 0 ] || systemctl stop $service || true
+        rm -f "$old" /etc/systemd/system/multi-user.target.wants/$service /etc/udev/rules.d/70-hl2trx-controllers.rules
+        case "$bin" in
+            /usr/bin/hl2trx | "") ;;
+            /*/hl2trx) rm -f "$bin" "$bin.prev" "$bin.new"; rmdir "${bin%/*}" 2>/dev/null || true ;;
+        esac
+        echo "hl2trx: taken over from install-linux.sh; the data, options and password are as they were."
+    fi
+
+    if ! getent passwd $name >/dev/null; then
+        useradd --system --user-group --home-dir $data --no-create-home --shell /usr/sbin/nologin $name
+    fi
+    [ -d $data ] || install -d -m 750 -o $name -g $name $data
+    if [ ! -f $envfile ]; then
+        install -m 600 /usr/share/hl2trx/options $envfile
+    fi
+
+    # The remote-access password: one made if there's none (in the options or the database). Never shown here: what a
+    # package says goes in the package manager's log.
+    pw() {
+        (
+            HL2TRX_ARGS=""
+            set -a
+            . $envfile
+            set +a
+            # shellcheck disable=SC2086
+            runuser -u $name -- env HOME=$data RUST_LOG=error /usr/bin/hl2trx --db $data/hl2trx.db $HL2TRX_ARGS --show-password >/dev/null 2>&1
+        )
+    }
+    if pw; then rc=0; else rc=$?; fi
+    if [ $rc = 3 ]; then
+        [ $booted = 0 ] || systemctl stop $service 2>/dev/null || true
+        runuser -u $name -- env HOME=$data RUST_LOG=error /usr/bin/hl2trx --db $data/hl2trx.db --set-password auto >/dev/null ||
+            echo "hl2trx: a password for other computers couldn't be made; set one in its page: Radios, Remote access." >&2
+    fi
+
+    if [ $booted = 1 ] && command -v udevadm >/dev/null; then
+        udevadm control --reload || true
+        udevadm trigger --action=change --subsystem-match=hidraw || true
+    fi
+    deb-systemd-helper unmask $service >/dev/null || true
+    # (enabled the first time; after that, as the operator left it)
+    if deb-systemd-helper --quiet was-enabled $service; then
+        deb-systemd-helper enable $service >/dev/null || true
+    else
+        deb-systemd-helper update-state $service >/dev/null || true
+    fi
+    if [ $booted = 1 ]; then
+        systemctl --system daemon-reload || true
+        deb-systemd-invoke restart $service >/dev/null || true
+    fi
+    if [ -z "$2" ]; then
+        port=$(sed -n 's/^HL2TRX_ARGS=.*--https[ =][^ ]*:\([0-9]*\).*/\1/p' $envfile | head -n 1)
+        echo "hl2trx runs as a service, and starts with this computer. Its page:"
+        echo "  on this computer:    http://127.0.0.1:8073/"
+        [ -z "$port" ] || echo "  on other computers:  https://$(hostname -I 2>/dev/null | cut -d' ' -f1):$port/ (or https://hl2trx.local:$port/)"
+        echo "The password other computers sign in with:"
+        echo "  sudo -u hl2trx hl2trx --db $data/hl2trx.db --show-password"
+        echo "Options: $envfile. Log: journalctl -u hl2trx"
+    fi
+fi
+exit 0

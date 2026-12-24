@@ -212,6 +212,9 @@ fn ask_restart() {
 /// Set in a restarted server's environment: no browser opened again.
 pub const RESTARTED_ENV: &str = "HL2TRX_RESTARTED";
 
+/// The exit code that asks whatever started the server (`--stop-with-stdin`) to start it again.
+pub const RESTART_CODE: i32 = 75;
+
 /// The server started again, as it was started (stopped first: its ports, radios and amplifiers let go). On Unix the
 /// process becomes the new one (the same id: a service manager sees no change); elsewhere the new one is started and
 /// this one ends.

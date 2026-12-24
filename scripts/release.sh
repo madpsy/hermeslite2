@@ -2,7 +2,8 @@
 # Builds and publishes a GitHub release of this repository: hl2tool and hl2relay for macOS (universal) and Linux
 # (x86_64 and arm64), hl2tool on its own for Windows (hl2tool.exe), macOS (hl2tool_macos) and Linux (hl2tool_amd64,
 # hl2tool_arm64: what UberSDR's installer fetches),
-# the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, its desktop
+# the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, as archives and
+# as installers (hl2trx server: a disk image for macOS, a setup program for Windows, .deb for Linux), its desktop
 # app (hl2trx client: disk images for macOS, an installer for Windows, .deb and AppImage for Linux), the gateware
 # images in firmware/, and SHA256SUMS.
 #
@@ -232,11 +233,20 @@ remote "file $RT-linux-x86_64/hl2trx" | grep -q "ELF 64-bit.*x86-64" || die "hl2
 remote "file $RT-linux-arm64/hl2trx" | grep -q "ELF 64-bit.*aarch64" || die "hl2trx for Linux arm64 is not one"
 remote "file $RT-windows-x86_64/hl2trx.exe" | grep -q "PE32+ executable.*x86-64" ||
     die "hl2trx.exe is not a Windows x86_64 executable"
+RS=hl2trx-build/package/out/hl2trx-server-$VERSION
+remote "file $RS-windows-x86_64.exe" | grep -q "PE32 executable.*Nullsoft" || die "the Windows setup program is not one"
+for a in x86_64:amd64 arm64:arm64; do
+    [ "$(remote "dpkg-deb -f $RS-linux-${a%:*}.deb Version Architecture" | tr '\n' ' ')" = "Version: $VERSION Architecture: ${a#*:} " ] ||
+        die "the .deb for ${a%:*} is not one of $VERSION"
+done
 # (no version in the asset names, as the others)
-remote "rm -rf $RA && mkdir $RA && cp $RT-linux-x86_64.tar.gz $RA/hl2trx-linux-x86_64.tar.gz &&
+remote "rm -rf $RA && mkdir $RA && cp $RS-linux-x86_64.deb $RA/hl2trx-server-linux-x86_64.deb &&
+    cp $RS-linux-arm64.deb $RA/hl2trx-server-linux-arm64.deb && cp $RS-windows-x86_64.exe $RA/hl2trx-server-windows-x86_64.exe && cp $RT-linux-x86_64.tar.gz $RA/hl2trx-linux-x86_64.tar.gz &&
     cp $RT-linux-arm64.tar.gz $RA/hl2trx-linux-arm64.tar.gz && cp $RT-windows-x86_64.zip $RA/hl2trx-windows-x86_64.zip" ||
     die "couldn't gather the assets on $LINUX_HOST"
 cp "$TRX/hl2trx-$VERSION-macos-universal.zip" "$OUT/hl2trx-macos-universal.zip"
+cp "$TRX/hl2trx-server-$VERSION-macos-universal.dmg" "$OUT/hl2trx-server-macos-universal.dmg"
+scripts/macos-sign.sh --verify-image "$OUT/hl2trx-server-macos-universal.dmg" >&2 || die "the server's disk image isn't notarised"
 if [ $CLIENT_CHANGED = 1 ]; then
     say "desktop app $CLIENT_VERSION: macOS here, Linux and Windows on $LINUX_HOST"
     CLIENT=$WORK/src/transceiver/desktop
@@ -286,9 +296,12 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hl2tool.exe\` | \`hl2tool\` alone for Windows x86_64 (10 or later) |"
     echo "| \`hl2tool_macos\` | \`hl2tool\` alone for macOS 11+ (Apple silicon and Intel) |"
     echo "| \`hl2tool_amd64\`, \`hl2tool_arm64\` | \`hl2tool\` alone for Linux x86_64 and arm64 (UberSDR's installer puts it in ~/ubersdr) |"
-    echo "| \`hl2trx-macos-universal.zip\` | the transceiver, \`hl2trx\` (server and web client in one program), for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
-    echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the transceiver for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
-    echo "| \`hl2trx-windows-x86_64.zip\` | the transceiver for Windows x86_64 (10 or later) |"
+    echo "| \`hl2trx-server-macos-universal.dmg\` | the transceiver, \`hl2trx\` (server and web client in one), as an app in the menu bar, for macOS 11+ (Apple silicon and Intel); see [transceiver/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/README.md) |"
+    echo "| \`hl2trx-server-windows-x86_64.exe\` | the transceiver's installer for Windows x86_64 (10 or later): an icon by the clock |"
+    echo "| \`hl2trx-server-linux-x86_64.deb\`, \`hl2trx-server-linux-arm64.deb\` | the transceiver as a service for Debian 12, Ubuntu 22.04 and Raspberry Pi OS (64-bit), or later |"
+    echo "| \`hl2trx-macos-universal.zip\` | the transceiver's program on its own, for macOS 11+ |"
+    echo "| \`hl2trx-linux-x86_64.tar.gz\`, \`hl2trx-linux-arm64.tar.gz\` | the program on its own for Linux x86_64 and arm64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
+    echo "| \`hl2trx-windows-x86_64.zip\` | the program on its own for Windows x86_64 (10 or later) |"
     echo "| \`hl2trx-client-macos-arm64.dmg\`, \`hl2trx-client-macos-x86_64.dmg\` | \"hl2trx client\" $CLIENT_VERSION, the transceiver's pages in windows of their own, for macOS 13+ on Apple silicon and Intel; see [transceiver/desktop/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/transceiver/desktop/README.md) |"
     echo "| \`hl2trx-client-windows-x86_64.exe\` | hl2trx client for Windows x86_64 (10 or later): its installer |"
     echo "| \`hl2trx-client-linux-x86_64.deb\`, \`hl2trx-client-linux-arm64.deb\` | hl2trx client for Debian, Ubuntu and Raspberry Pi OS (64-bit) |"

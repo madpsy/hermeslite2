@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=hl2trx
+Comment=Transceiver for the Hermes-Lite 2: its page, in the browser
+Exec=xdg-open http://127.0.0.1:8073/
+Icon=hl2trx
+Categories=Network;HamRadio;
+Keywords=radio;sdr;ham;

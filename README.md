@@ -25,7 +25,7 @@ Tools and gateware for the [Hermes-Lite 2](https://github.com/softerhardware/Her
 
 Each [release](https://github.com/madpsy/hermeslite2/releases) has `hl2tool` and `hl2relay` for macOS (universal) and
 Linux (x86_64, arm64), `hl2tool` on its own for Windows, macOS and Linux, the transceiver `hl2trx` for macOS, Linux
-and Windows, its desktop app (`hl2trx-client-*`), the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
+and Windows (installers: `hl2trx-server-*`; the program alone: the archives), its desktop app (`hl2trx-client-*`), the gateware images and `SHA256SUMS`. The release `latest` always has the newest files, at fixed URLs:
 
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool.exe
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool_macos
@@ -33,6 +33,10 @@ and Windows, its desktop app (`hl2trx-client-*`), the gateware images and `SHA25
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2tool_arm64
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-macos-universal.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hermeslite2-linux-x86_64.tar.gz
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-macos-universal.dmg
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-windows-x86_64.exe
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-linux-x86_64.deb
+    https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-server-linux-arm64.deb
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-macos-universal.zip
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-linux-x86_64.tar.gz
     https://github.com/madpsy/hermeslite2/releases/download/latest/hl2trx-windows-x86_64.zip

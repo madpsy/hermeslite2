@@ -1,6 +1,7 @@
 #!/bin/sh
 # Release packages of the transceiver: the web client built, then the server with the client inside it, one archive
-# per platform in transceiver/package/out/.
+# per platform in transceiver/package/out/, and one installer, hl2trx-server-VERSION-PLATFORM: macOS's disk image
+# (macos-app.sh), Linux's .deb (build-deb.sh) and Windows' setup program (windows-server.nsi).
 #
 #   ./package.sh macos            macOS universal (arm64 + x86_64), on a Mac; with PACKAGE_MACOS_SIGN=1, as a release
 #                                 does, signed and notarised (scripts/macos-sign.sh)
@@ -31,18 +32,24 @@ macos() {
     (cd "$top/server" &&
         export MACOSX_DEPLOYMENT_TARGET=11.0 &&
         export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols &&
-        cargo build --release -p server --bin hl2trx --target aarch64-apple-darwin &&
-        cargo build --release -p server --bin hl2trx --target x86_64-apple-darwin)
+        cargo build --release -p server -p tray --bin hl2trx --bin hl2trx-server --target aarch64-apple-darwin &&
+        cargo build --release -p server -p tray --bin hl2trx --bin hl2trx-server --target x86_64-apple-darwin)
     d="$out/hl2trx-$version-macos-universal"
     rm -rf "$d" && mkdir -p "$d"
-    lipo -create -output "$d/hl2trx" \
-        "$top/server/target/aarch64-apple-darwin/release/hl2trx" \
-        "$top/server/target/x86_64-apple-darwin/release/hl2trx"
+    a="$out/hl2trx-server-$version-macos-universal"
+    rm -rf "$a" && mkdir -p "$a"
+    for p in hl2trx hl2trx-server; do
+        lipo -create -output "$a/$p" \
+            "$top/server/target/aarch64-apple-darwin/release/$p" "$top/server/target/x86_64-apple-darwin/release/$p" || exit 1
+    done
+    cp "$a/hl2trx" "$d/"
     # (before it's zipped: the signature is in the file. set -e doesn't hold in a function called in a condition)
     if [ -n "${PACKAGE_MACOS_SIGN:-}" ]; then "$top/../scripts/macos-sign.sh" "$d/hl2trx" || exit 1; fi
     docs "$d"
     (cd "$out" && rm -f "$(basename "$d").zip" && zip -qr "$(basename "$d").zip" "$(basename "$d")")
     lipo -info "$d/hl2trx"
+    "$here/macos-app.sh" "$a" "$version" "$a.dmg" || exit 1
+    rm -rf "$a"
     # (the build left behind: tens of GB in time, and it rebuilds in minutes)
     rm -rf "$top/server/target/aarch64-apple-darwin" "$top/server/target/x86_64-apple-darwin"
 }
@@ -66,6 +73,7 @@ docker_builds() { # $@: linux, windows; runs where Docker is (this machine or $h
         [ -z "${PACKAGE_KEEP_REMOTE:-}" ] || return 0
         # (only this version's archives, unpacked here: the host's out/ holds every build, unpacked too)
         mkdir -p "$out"
+        rsync -a --include "hl2trx-server-$version-*.deb" --include "hl2trx-server-$version-*.exe" --exclude '*' "$host:hl2trx-build/package/out/" "$out/"
         rsync -a "$host:hl2trx-build/package/out/hl2trx-$version-*.tar.gz" "$host:hl2trx-build/package/out/hl2trx-$version-*.zip" "$out/"
         for t in $targets; do
             case $t in
@@ -87,7 +95,7 @@ docker_builds() { # $@: linux, windows; runs where Docker is (this machine or $h
 in_docker() { # on the Linux host: build the image, then each target in it (crates downloaded kept in package/.cache)
     docker build -q -t hl2trx-package "$here" >/dev/null
     # (earlier versions' packages go: they are in the releases, and they'd only pile up here)
-    find "$out" -maxdepth 1 -name 'hl2trx-*' ! -name "hl2trx-$version-*" -exec rm -rf {} +
+    find "$out" -maxdepth 1 -name 'hl2trx-*' ! -name "hl2trx-$version-*" ! -name "hl2trx-server-$version-*" -exec rm -rf {} +
     mkdir -p "$here/.cache/cargo" "$here/.cache/target"
     for t in "$@"; do
         echo "== $t"
@@ -100,14 +108,25 @@ in_docker() { # on the Linux host: build the image, then each target in it (crat
             -e CARGO_PROFILE_RELEASE_DEBUG=false -e CARGO_PROFILE_RELEASE_STRIP=symbols \
             -v "$top:/src" -v "$here/.cache:/cache" \
             hl2trx-package cargo build --release -p server --bin hl2trx --target "$t"
+        s="hl2trx-server-$version-$name"
         d="$out/hl2trx-$version-$name"
         rm -rf "$d" && mkdir -p "$d"
         cp "$here/.cache/target/$t/release/$exe" "$d/"
         docs "$d"
         if [ "$name" = windows-x86_64 ]; then
             (cd "$out" && rm -f "$(basename "$d").zip" && zip -qr "$(basename "$d").zip" "$(basename "$d")")
+            tray=/src/server/crates/tray/assets/hl2trx.ico
+            docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
+                -e CARGO_PROFILE_RELEASE_DEBUG=false -e CARGO_PROFILE_RELEASE_STRIP=symbols \
+                -v "$top:/src" -v "$here/.cache:/cache" \
+                hl2trx-package sh -ec "cargo build --release -p tray --target $t
+                    makensis -V2 -DVERSION=$version -DFROM=/cache/target/$t/release -DICON=$tray -DREADME=/src/README.md \
+                        -DOUT=/src/package/out/$s.exe /src/package/windows-server.nsi"
         else
             (cd "$out" && tar -czf "$(basename "$d").tar.gz" "$(basename "$d")")
+            docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$top:/src" hl2trx-package \
+                sh /src/package/build-deb.sh "/src/package/out/$(basename "$d")/$exe" \
+                "$([ "$name" = linux-arm64 ] && echo arm64 || echo amd64)" "$version" "/src/package/out/$s.deb"
         fi
         file "$d/$exe" 2>/dev/null || true
     done

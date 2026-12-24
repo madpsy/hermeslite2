@@ -137,6 +137,11 @@ struct Args {
     /// it does (multicast DNS), so that the desktop app and other programs that look find it.
     #[arg(long)]
     no_announce: bool,
+    /// Stop, as at Ctrl-C, when standard input is closed, and on a restart asked for from a page (a restore) end with
+    /// exit code 75 where the process can't replace itself (Windows): for a program that starts the server and looks
+    /// after it, as the menu bar and tray app does.
+    #[arg(long)]
+    stop_with_stdin: bool,
     /// Trust nobody as the operator, this computer included: everyone signs in. For a reverse proxy on this computer
     /// that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make every visitor look local.
     /// The password is then given with --token or HL2TRX_TOKEN (it's set from a page on this computer otherwise).
@@ -695,6 +700,7 @@ async fn main() -> anyhow_free::Result {
     if !args.no_open && std::env::var_os(backup::RESTARTED_ENV).is_none() {
         browser::open(args.listen);
     }
+    let stop_with_stdin = args.stop_with_stdin;
     // (the authority's certificate over plain http too: a device has to have it before it trusts https)
     let router = if CA.get().is_some() { router.route("/ca.crt", get(ca_crt)) } else { router };
     // (over plain http, another computer's browser is sent to https, where it's reachable: see redirect.rs)
@@ -707,6 +713,7 @@ async fn main() -> anyhow_free::Result {
             // (or a restore staged: stopped the same way, then started again)
             tokio::select! {
                 _ = shutdown_signal() => {}
+                _ = stdin_closed(stop_with_stdin) => {}
                 _ = backup::restart_wait() => {}
             }
             let _ = stop_tx.send(true);
@@ -727,6 +734,9 @@ async fn main() -> anyhow_free::Result {
     station.stop_all();
     engine::estop::stop_all();
     if backup::restart_asked() {
+        if stop_with_stdin && !cfg!(unix) {
+            std::process::exit(backup::RESTART_CODE);
+        }
         backup::restart_process();
     }
     Ok(())
@@ -927,6 +937,20 @@ async fn logout(
 /// Errors as boxed std errors, without a dependency for it.
 mod anyhow_free {
     pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+}
+
+/// Resolves when standard input ends (`--stop-with-stdin`; never without it).
+async fn stdin_closed(watched: bool) {
+    if !watched {
+        return std::future::pending().await;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // (a thread of its own: a read of standard input can't be cancelled, and the runtime would wait for its own)
+    let _ = std::thread::Builder::new().name("stdin".into()).spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
 }
 
 async fn shutdown_signal() {

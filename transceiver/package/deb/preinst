@@ -1,0 +1,21 @@
+#!/bin/sh
+# An hl2trx put here by install-linux.sh is taken over (postinst), when it's as that script sets it up by itself: its
+# data, options and password stay. One for another user, or with its data elsewhere, is the operator's to move.
+set -e
+old=/etc/systemd/system/hl2trx.service
+case "$1" in
+    install | upgrade)
+        if [ -f "$old" ] && [ ! -L "$old" ] && grep -q '^# Made by install-linux.sh' "$old"; then
+            user=$(sed -n 's/^User=//p' "$old")
+            db=$(sed -n 's/^ExecStart=.* --db \([^ ]*\) .*/\1/p' "$old")
+            if [ "$user" != hl2trx ] || [ "$db" != /var/lib/hl2trx/hl2trx.db ]; then
+                echo "hl2trx: install-linux.sh set it up here for the user $user, with its database at $db. This" >&2
+                echo "  package runs it as the user hl2trx with its database in /var/lib/hl2trx. Keep updating it with" >&2
+                echo "  install-linux.sh, or take that away first (sudo sh install-linux.sh --uninstall: the data stays," >&2
+                echo "  but this package won't use it)." >&2
+                exit 1
+            fi
+        fi
+        ;;
+esac
+exit 0

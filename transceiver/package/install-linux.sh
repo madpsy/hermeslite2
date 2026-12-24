@@ -32,6 +32,7 @@ version=latest
 from=
 start=1
 uninstall=0
+package=
 unit=/etc/systemd/system/$NAME.service
 envfile=/etc/default/$NAME
 udevrule=/etc/udev/rules.d/70-$NAME-controllers.rules
@@ -48,14 +49,112 @@ while [ $# -gt 0 ]; do
         --prefix) prefix=${2:?--prefix needs a folder}; shift 2 ;;
         --no-start) start=0; shift ;;
         --uninstall) uninstall=1; shift ;;
+        --package) package=${2:?--package needs a folder}; shift 2 ;; # (build-deb.sh: only write the files there)
         -h | --help) sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option: $1 (--help lists them)" ;;
     esac
 done
 
+# --- the files it writes (the .deb has the same: build-deb.sh takes them from here, with --package) ---------------
+udev_text() {
+    cat <<EOF
+# hl2trx: the Expert Electronics E-Coder panel, the Icom RC-28 and the ELAD TM-2, for the service's user (install-linux.sh writes this)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1fc9", ATTRS{idProduct}=="0003", MODE="0660", GROUP="$group"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0c26", ATTRS{idProduct}=="001e", MODE="0660", GROUP="$group"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1721", ATTRS{idProduct}=="0614", MODE="0660", GROUP="$group"
+EOF
+}
+options_text() {
+    cat <<'EOF'
+# hl2trx's options (see its README, or `hl2trx --help`); the database is given by the service (--db).
+# After a change: sudo systemctl restart hl2trx
+#
+# --https 0.0.0.0:8443   the page for other computers (https://this-computer:8443); any port, 443 too
+# --listen 127.0.0.1:8073  plain http (no microphone in browsers but on this computer); 0.0.0.0:80 for the network
+# --radio 192.168.1.67   a radio discovery doesn't reach (repeat for several)
+# --no-local-trust       nobody is trusted as the operator, this computer included: everyone signs in. For a reverse
+#                        proxy here that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make
+#                        every visitor look local. The password then goes in HL2TRX_TOKEN, below.
+HL2TRX_ARGS="--https 0.0.0.0:8443"
+#
+# The remote-access password, instead of the one kept in the database (this file is root's alone):
+# HL2TRX_TOKEN=
+#
+# The name it answers for on the network, as NAME.local (https://hl2trx.local:8443); off for none:
+# HL2TRX_MDNS=hl2trx
+EOF
+}
+unit_text() { # unit_text COMMENT
+    # (home folders hidden from it, unless its data is in one or it is a login user's, with their sound server)
+    protect_home=true
+    case $data in /home/* | /root/*) protect_home=false ;; esac
+    [ "$desktop" = 0 ] || protect_home=false
+    sound=""
+    if [ "$desktop" = 1 ]; then
+        sound="# (sound through $user's own sound server, whose socket is in their runtime folder)
+Environment=XDG_RUNTIME_DIR=/run/user/$uid
+"
+    fi
+    after_user=""
+    [ "$desktop" = 0 ] || after_user=" user@$uid.service"
+    groups_line=""
+    [ -z "$groups" ] || groups_line="# (serial ports: amplifiers, tuners; the computer's sound devices)
+SupplementaryGroups=$groups
+"
+    cat <<EOF
+$1
+[Unit]
+Description=hl2trx, the Hermes-Lite 2 transceiver server
+Documentation=https://github.com/$REPO
+Wants=network-online.target$after_user
+After=network-online.target$after_user
+
+[Service]
+Type=simple
+User=$user
+Group=$group
+${groups_line}WorkingDirectory=$data
+Environment=HOME=$env_home NO_COLOR=1
+# (the name it answers for on the network, hl2trx.local: HL2TRX_MDNS in $envfile changes it, or off)
+Environment=HL2TRX_MDNS=hl2trx
+${sound}EnvironmentFile=-$envfile
+ExecStart=$bin --db $data/hl2trx.db --no-open \$HL2TRX_ARGS
+Restart=on-failure
+RestartSec=5
+# (it lets the radio and an amplifier go as it stops)
+KillSignal=SIGTERM
+TimeoutStopSec=20
+# (ports below 1024 too, such as --https 0.0.0.0:443, without root; nothing else)
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=$protect_home
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+if [ -n "$package" ]; then
+    # (as the package installs it: the service's own user, on Debian and its kind)
+    bin=/usr/bin/$NAME group=$user uid=0 env_home=$data desktop=0 groups="dialout audio"
+    udev_text | sed 's/ (install-linux.sh writes this)//' > "$package/udev"
+    options_text > "$package/options"
+    unit_text "# From the hl2trx package. Options go in $envfile; changes to this file: sudo systemctl edit $NAME" > "$package/unit"
+    exit 0
+fi
+
 [ "$(id -u)" = 0 ] || die "run it as root (sudo sh $0 ...)"
 command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || die "this needs systemd, and it isn't running here"
 bin=$prefix/$NAME
+
+if [ "$(dpkg-query -W -f '${Status}' $NAME 2>/dev/null || true)" = "install ok installed" ]; then
+    [ "$uninstall" = 0 ] || die "hl2trx was installed from its .deb package: sudo apt remove $NAME"
+    die "hl2trx is installed from its .deb package: to update it, install the newer hl2trx-server-linux-*.deb the same way"
+fi
 
 if [ "$uninstall" = 1 ]; then
     systemctl disable --now "$NAME" 2>/dev/null || true
@@ -158,10 +257,7 @@ groups=${groups# }
 # ELAD TM-2 (1721:0614) read and written by the service's user through /dev/hidraw*, which is root's alone otherwise:
 # a udev rule gives its group their devices (written only when it differs, then applied to those plugged in now).
 # MIDI controllers need only the audio group (above).
-rule="# hl2trx: the Expert Electronics E-Coder panel, the Icom RC-28 and the ELAD TM-2, for the service's user (install-linux.sh writes this)
-SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1fc9\", ATTRS{idProduct}==\"0003\", MODE=\"0660\", GROUP=\"$group\"
-SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"0c26\", ATTRS{idProduct}==\"001e\", MODE=\"0660\", GROUP=\"$group\"
-SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1721\", ATTRS{idProduct}==\"0614\", MODE=\"0660\", GROUP=\"$group\""
+rule=$(udev_text)
 if [ "$(cat "$udevrule" 2>/dev/null || true)" != "$rule" ]; then
     printf '%s\n' "$rule" > "$udevrule"
     if command -v udevadm >/dev/null 2>&1; then
@@ -236,24 +332,7 @@ fi
 # --- its options (made once: yours from then on) ------------------------------------------------------------------
 if [ ! -f "$envfile" ]; then
     install -d -m 755 "$(dirname "$envfile")"
-    cat > "$envfile" <<'EOF'
-# hl2trx's options (see its README, or `hl2trx --help`); the database is given by the service (--db).
-# After a change: sudo systemctl restart hl2trx
-#
-# --https 0.0.0.0:8443   the page for other computers (https://this-computer:8443); any port, 443 too
-# --listen 127.0.0.1:8073  plain http (no microphone in browsers but on this computer); 0.0.0.0:80 for the network
-# --radio 192.168.1.67   a radio discovery doesn't reach (repeat for several)
-# --no-local-trust       nobody is trusted as the operator, this computer included: everyone signs in. For a reverse
-#                        proxy here that doesn't pass X-Forwarded-For (nginx's own settings don't), which would make
-#                        every visitor look local. The password then goes in HL2TRX_TOKEN, below.
-HL2TRX_ARGS="--https 0.0.0.0:8443"
-#
-# The remote-access password, instead of the one kept in the database (this file is root's alone):
-# HL2TRX_TOKEN=
-#
-# The name it answers for on the network, as NAME.local (https://hl2trx.local:8443); off for none:
-# HL2TRX_MDNS=hl2trx
-EOF
+    options_text > "$envfile"
     changed=1
     say "Made $envfile (the server's options)."
 fi
@@ -322,57 +401,7 @@ pw_in_options() {
 }
 
 # --- the service --------------------------------------------------------------------------------------------------
-# (home folders hidden from it, unless its data is in one or it is a login user's, with their sound server)
-protect_home=true
-case $data in /home/* | /root/*) protect_home=false ;; esac
-[ "$desktop" = 0 ] || protect_home=false
-sound=""
-if [ "$desktop" = 1 ]; then
-    sound="# (sound through $user's own sound server, whose socket is in their runtime folder)
-Environment=XDG_RUNTIME_DIR=/run/user/$uid
-"
-fi
-after_user=""
-[ "$desktop" = 0 ] || after_user=" user@$uid.service"
-groups_line=""
-[ -z "$groups" ] || groups_line="# (serial ports: amplifiers, tuners; the computer's sound devices)
-SupplementaryGroups=$groups
-"
-cat > "$tmp/unit" <<EOF
-# Made by install-linux.sh, which writes it again when it runs: options go in $envfile.
-[Unit]
-Description=hl2trx, the Hermes-Lite 2 transceiver server
-Documentation=https://github.com/$REPO
-Wants=network-online.target$after_user
-After=network-online.target$after_user
-
-[Service]
-Type=simple
-User=$user
-Group=$group
-${groups_line}WorkingDirectory=$data
-Environment=HOME=$env_home NO_COLOR=1
-# (the name it answers for on the network, hl2trx.local: HL2TRX_MDNS in $envfile changes it, or off)
-Environment=HL2TRX_MDNS=hl2trx
-${sound}EnvironmentFile=-$envfile
-ExecStart=$bin --db $data/hl2trx.db --no-open \$HL2TRX_ARGS
-Restart=on-failure
-RestartSec=5
-# (it lets the radio and an amplifier go as it stops)
-KillSignal=SIGTERM
-TimeoutStopSec=20
-# (ports below 1024 too, such as --https 0.0.0.0:443, without root; nothing else)
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=full
-ProtectHome=$protect_home
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
+unit_text "# Made by install-linux.sh, which writes it again when it runs: options go in $envfile." > "$tmp/unit"
 if ! cmp -s "$tmp/unit" "$unit" 2>/dev/null; then
     install -m 644 "$tmp/unit" "$unit"
     systemctl daemon-reload

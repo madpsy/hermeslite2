@@ -1,10 +1,10 @@
 # The Linux (x86_64, arm64) and Windows (x86_64) builds of the transceiver server, from an x86_64 Linux host.
 FROM rust:1-bookworm
-# (ALSA's headers and library for the server computer's audio devices: x86_64's and, by multiarch, arm64's.)
+# (NSIS: Windows' installer. ALSA's headers and library for the server computer's audio devices: x86_64's and, by multiarch, arm64's.)
 RUN dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends \
         cmake gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
         gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 zip \
-        pkg-config libasound2-dev libasound2-dev:arm64 \
+        pkg-config libasound2-dev libasound2-dev:arm64 nsis \
     && rm -rf /var/lib/apt/lists/*
 # The source's rust-toolchain.toml asks for "stable": install that one, with the cross targets.
 RUN rustup toolchain install stable --profile minimal -c rustfmt -c clippy \

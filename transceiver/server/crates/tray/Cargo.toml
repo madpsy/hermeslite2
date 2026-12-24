@@ -1,0 +1,27 @@
+[package]
+name = "tray"
+description = "The hl2trx server in the macOS menu bar or the Windows notification area: started, opened, stopped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "hl2trx-server"
+path = "src/main.rs"
+
+# (Linux has the systemd service: there the program only says so)
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+arboard = { version = "3", default-features = false }
+dirs = "7"
+png = "0.18"
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+tao = { version = "0.38", default-features = false }
+tray-icon = { version = "0.29", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
+
+[build-dependencies]
+winresource = "0.1"
