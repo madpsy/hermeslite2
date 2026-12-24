@@ -119,6 +119,13 @@ export function screenAt(id: string, el: HTMLElement | null): void {
   if (open_.has(id) && useWindows.getState().els[id] !== el) setEl(id, el);
 }
 
+/** Whether the operator is in this window now (a phone's screen: it's the one shown). */
+export function inFront(id: string): boolean {
+  const { els, screens } = useWindows.getState();
+  const doc = els[id]?.ownerDocument;
+  return !!doc?.hasFocus() && (doc !== document || screens.at(-1) === id);
+}
+
 /** The operator puts a screen away: as closing a window does. */
 export function dismiss(id: string): void {
   const p = open_.get(id);

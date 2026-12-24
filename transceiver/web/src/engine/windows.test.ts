@@ -357,6 +357,20 @@ describe('on a phone: screens over the page', () => {
     expect('log' in els()).toBe(false);
   });
 
+  it('in front: the screen shown, while the page has the keyboard; a window of its own, while it has', () => {
+    const doc = (focused: boolean, d: object = {}) => ({ ownerDocument: Object.assign(d, { hasFocus: () => focused }) }) as unknown as HTMLElement;
+    W.open('log', { size });
+    W.open('qrz', { size });
+    expect(W.inFront('qrz')).toBe(false); // (not drawn yet)
+    W.screenAt('log', doc(true, page));
+    W.screenAt('qrz', doc(true, page));
+    expect([W.inFront('qrz'), W.inFront('log'), W.inFront('none')]).toEqual([true, false, false]);
+    W.screenAt('log', doc(true));
+    expect(W.inFront('log')).toBe(true);
+    W.screenAt('log', doc(false));
+    expect(W.inFront('log')).toBe(false);
+  });
+
   it('put away by the operator, its owner is told; closed from here, not', () => {
     const onClosed = vi.fn();
     W.open('log', { size, onClosed });

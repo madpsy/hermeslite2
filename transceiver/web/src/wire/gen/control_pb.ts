@@ -3553,7 +3553,7 @@ export const RadioAntennaSetSchema: GenMessage<RadioAntennaSet> = /*@__PURE__*/
  */
 export type DigiSpots = Message<"hl2trx.v1.DigiSpots"> & {
   /**
-   * "FT8", "FT4", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s) or "JTTY" (a JTTY cycle: one message ended complete, period_ms its start)
+   * "FT8", "FT4", "FT2", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s), "JTTY" (a cycle: one message ended complete, period_ms its start) or "JS8" (its frames that say who sent them)
    *
    * @generated from field: string mode = 1;
    */
@@ -9004,7 +9004,7 @@ export type DataTx = Message<"hl2trx.v1.DataTx"> & {
   } | { case: undefined; value?: undefined };
 
   /**
-   * slotted: the whole message; streamed: the first of it
+   * slotted: the whole message (JS8: one frame of it, as DataTxCheck split it); streamed: the first of it
    *
    * @generated from field: string text = 8;
    */
@@ -9213,7 +9213,7 @@ export type DataTxChecked = Message<"hl2trx.v1.DataTxChecked"> & {
   ok: boolean;
 
   /**
-   * the text as it would go (FT: what the receiving end decodes)
+   * the text as it would go (FT: what the receiving end decodes; JS8: its frames, a JSON list of {frame, kind, text})
    *
    * @generated from field: string sent = 3;
    */

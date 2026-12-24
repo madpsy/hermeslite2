@@ -1,0 +1,42 @@
+src/ is the JS8 receiver of the receiver project: JS8Call's decoder (JS8.cpp), its decode schedule, its text and its
+message assembly (mainwindow.cpp), without Qt. Copied, not rewritten, from
+commit d0f9499cfaea93739eda39cba7dc775decfb3583
+and these are all the differences; `changes.sh TREE` makes them again from that commit, and fails if there is another.
+diff 143c11bf1aaf8352c47bc096986e12306104d4857af64cc188c8894d70004ecd
+
+js8_bp, js8_simd, js8_text, js8_assembler (.h and .cpp), js8_qstr.h, ft8_maths (.h and .cpp): none.
+
+js8_decoder.h, js8_decoder.cpp
+  1. The constructor takes the submodes to make, and make() adds more; the original makes all five, some seconds of
+     planning and 54 MB, where a browser needs only those listened to. A submode not made is left out of a run. All
+     five, in the original's order, unless told.
+  2. It takes FFTW wisdom of its own plans, made at the build by this same code (wisdom.cpp), so that they needn't be
+     worked out in the browser. Without it they're planned as the original plans them. The plans are the same ones: the
+     flag stays FFTW_ESTIMATE_PATIENT, the buffers 64-byte aligned.
+  3. With HL2JS8_MAKE_WISDOM, that wisdom is kept for wisdom.cpp to print (the build only).
+  4. The sum in syncjs8d is port/reduce.h's, not std::transform_reduce: the standard leaves its order to the library,
+     and Emscripten's adds in another order than GNU's, which the original is built with. The same sum on Linux.
+
+js8_stream.h, js8_stream.cpp
+  5. StreamConfig::ultra: Ultra ("JS8 60" in JS8Call 3) scheduled after the others, as JS8Call 3 does. Off, the
+     schedule is the original's.
+
+ft8_ldpc.h, ft8_ldpc.cpp
+  6. FT8's LDPC decoder is left out: JS8 takes only glibc's tanhf and expm1f from the file, which are as they were. Their
+     lanes for x86's and ARM's vectors are left out: one at a time here, the same function.
+
+Beside src/, not of the original:
+  port/fft.h, port/sysinfo.h   what it takes of two of that project's other headers: the planner's lock, a thread's name
+  port/reduce.h                see 4
+  port/libm.cpp                logf, log10f, powf, sinf, cosf, tanhf and atanhf are the glibc 2.39 ones the original
+                               carries, where it calls them by their C names too (Emscripten's differ in the last bit)
+  port/twiddle.cpp             glibc 2.39's sin and cos of doubles (its table: port/sincostab.h), for FFTW's twiddle
+                               factors: Emscripten's reached a float of a spectrum once in some hundred million
+  port/wasm/mmintrin.h         empty: a header Eigen asks for and WebAssembly has no use for
+The original's program is built without FMA contraction, with FFTW 3.3.10 and Eigen 3.4.0, for x86-64: build.sh keeps
+each. FFTW has no SIMD code for WebAssembly, so it is the plain C one: the same as that program with FFTW built
+--disable-sse2, a last bit away from it with (check.sh compares both).
+C++ leaves the order of equal elements in a sort to the library, and Emscripten's isn't GNU's; nothing here needs a
+change for it. src/ has two: the candidates are sorted by distance and then frequency, which no two share (each one
+taken removes all within a few Hz), and of nth_element only the value is used. The index by sync power, where ties do
+matter, is the original's own tree, not the library's.

@@ -37,7 +37,8 @@ export function Toast({ own }: { own?: HTMLElement }) {
   const { shown, waiting } = N.onScreen(toasts);
   if (!shown.length) return null;
   const rects = (sel: string) => [...doc.querySelectorAll(sel)].map((e) => e.getBoundingClientRect());
-  const clear = own ? { top: 0, bottom: 0 } : N.clearOf(rects('header.top, .digi-head, .update-bar, .net-banner'), rects('footer.status, .txptt, .sheet-tabs'), win.innerHeight);
+  // (in a decoder's window its sending row: Halt is never covered)
+  const clear = own ? N.clearOf([], rects('.cw-send'), win.innerHeight) : N.clearOf(rects('header.top, .digi-head, .update-bar, .net-banner'), rects('footer.status, .txptt, .sheet-tabs'), win.innerHeight);
   const phone = win.matchMedia(PHONE).matches;
   const p = N.placement(settings, phone, clear);
   const style: CSSProperties = { top: p.top, bottom: p.bottom, left: p.centre ? '50%' : p.left, right: p.right, transform: p.centre ? 'translateX(-50%)' : undefined };

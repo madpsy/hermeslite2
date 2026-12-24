@@ -65,7 +65,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
           </button>
         </span>
       ) : (
-        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY, SSTV`} onClick={() => setMenu(!menu)}>
+        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY, JS8, SSTV`} onClick={() => setMenu(!menu)}>
           Decode{letter ? ` ${letter}` : ''}
         </button>
       )}
@@ -143,6 +143,16 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
             {D.JTTY_DIALS.map((hz) => (
               <button key={hz} className="btn dec-band" role="menuitem" title={`JTTY on ${(hz / 1e6).toFixed(3)} MHz, USB`} onClick={() => go('jtty', hz)}>
                 {D.jttyDialName(hz)}
+              </button>
+            ))}
+          </div>
+          <div className="dec-menu-row">
+            <button className={on('js8')} role="menuitem" title="Read and send JS8 (JS8Call's weak-signal chat) where this receiver is" onClick={() => go('js8')}>
+              JS8 here
+            </button>
+            {D.JS8_DIALS.map((hz) => (
+              <button key={hz} className="btn dec-band" role="menuitem" title={`JS8 on ${(hz / 1e6).toFixed(4).replace(/0$/, '')} MHz, USB`} onClick={() => go('js8', hz)}>
+                {hz >= 144e6 ? '2' : hz >= 50e6 ? '6' : D.bandOf(hz).replace(' m', '')}
               </button>
             ))}
           </div>

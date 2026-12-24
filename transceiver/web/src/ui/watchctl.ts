@@ -1,7 +1,7 @@
 // Notifications from what the station hears and does (engine/watch.ts's and engine/health.ts's rules): the wanted
 // list, called me, the watchlist, DXpeditions, band openings, the station's health, new confirmations. `Watcher` makes
 // the decisions (tests give it an environment of their own); `start` joins it to the page: the skimmer's cycles, the
-// decoder windows (FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK), transcripts, the spots, the transmitter, the logbook. Nothing here
+// decoder windows (FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK, JS8), transcripts, the spots, the transmitter, the logbook. Nothing here
 // transmits: a notification's buttons tune, open a window, snooze, or dismiss.
 
 import * as cty from '../engine/cty';
@@ -14,6 +14,7 @@ import * as ftqso from '../engine/ftqso';
 import * as Hx from '../engine/health';
 import * as H from '../engine/hearing';
 import * as hearrun from '../engine/hearrun';
+import * as J8 from '../engine/js8';
 import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
 import * as N from '../engine/notify';
@@ -26,6 +27,7 @@ import { useStore } from '../store';
 import type { TxOver, TxStatus } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as needctl from './needctl';
+import { lookingAt } from './digictl';
 import * as notifyctl from './notifyctl';
 import { workedTable } from './spotsctl';
 import * as sttwin from './sttwin';
@@ -45,7 +47,7 @@ export const CAT = {
 export function registerCategories(): void {
   N.registerCategory({ key: CAT.cq, name: 'Wanted: calling CQ', description: 'An entity on your wanted list calling CQ (Notifications → Watching)', delivery: 'auto', sound: true });
   N.registerCategory({ key: CAT.heard, name: 'Wanted: heard', description: 'An entity on your wanted list heard, not calling CQ (entries set to "heard at all")', delivery: 'toast', sound: false });
-  N.registerCategory({ key: CAT.me, name: 'Called me', description: 'A station sending your call: an FT message to you, “YOURCALL DE …” in CW, RTTY or PSK, your call said in a transcript', delivery: 'auto', sound: true });
+  N.registerCategory({ key: CAT.me, name: 'Called me', description: 'A station sending your call: an FT or JS8 message to you, “YOURCALL DE …” in CW, RTTY or PSK, your call said in a transcript', delivery: 'auto', sound: true });
   N.registerCategory({ key: CAT.watch, name: 'Watchlist', description: 'A call, prefix or grid square on your watchlist heard or spotted', delivery: 'toast', sound: true });
   N.registerCategory({ key: CAT.dx, name: 'DXpeditions', description: 'An announced DXpedition heard or spotted (each band and mode once a day), its last day, QRT', delivery: 'toast', sound: true });
   N.registerCategory({ key: CAT.health, name: 'Station health', description: 'TX stopped by a trip or fault, SWR rising, an amplifier fault, PA temperature, the ATU finding no match, the reference clock lost', delivery: 'auto', sound: true });
@@ -252,13 +254,14 @@ export class Watcher {
     }
   }
 
-  /** A station sending my call (an FT message to me; "MYCALL DE CALL" in CW or RTTY). */
-  calledMe(h: Seen): void {
+  /** A station sending my call (an FT message to me; "MYCALL DE CALL" in CW or RTTY). `seen`: it's in front of the
+   *  operator already, so nothing's said. */
+  calledMe(h: Seen, seen = false): void {
     const env = this.env;
     const now = env.now();
     this.sentMe.set(Wt.coreOf(h.call), now);
     env.seen?.(h, true);
-    if (this.isSnoozed(`c:${h.call}`) || env.inQso(h.call)) return;
+    if (seen || this.isSnoozed(`c:${h.call}`) || env.inQso(h.call)) return;
     if (FAST.has(h.mode)) {
       // (an FT sequencer transmitting for itself answers on its own)
       if (env.ftAuto(h.source === 'decoder' ? h.rx : undefined)) return;
@@ -535,6 +538,15 @@ export function pskLines(w: Watcher, rx: number, inst: PskInstance): void {
   for (const s of signals) if (s.text) textLines(w, rx, PSK_NAME[s.mode], [{ freqHz: dial, atMs: s.textMs, text: s.text, id: s.id }]);
 }
 
+/** A JS8 message: a CQ or a heartbeat heard, or one to me. */
+function js8Message(w: Watcher, rx: number, m: J8.Msg): void {
+  if (m.unsure || !J8.isCall(m.from)) return;
+  const x: Seen = { call: m.from, band: LF.bandOf(m.dialHz), mode: 'JS8', hz: m.dialHz + m.freq, tuneHz: m.dialHz, snr: m.snr, at: m.atMs, source: 'decoder', rx, cq: J8.isCq(m), cqTo: '', grid: m.grid, text: J8.says(m).slice(0, 200) };
+  // (in the window the operator is in, it's there to see: the notice would only cover the box he types in)
+  if (m.toMe) w.calledMe(x, lookingAt(rx));
+  else w.heard(x);
+}
+
 const SPOT_SOURCES = new Set(['cluster', 'rbn', 'pota', 'sota', 'wwff']);
 const SPOT_NAME: Record<string, string> = { cluster: 'cluster', rbn: 'RBN', pota: 'POTA', sota: 'SOTA', wwff: 'WWFF' };
 const spotMode = (m: string) => (['USB', 'LSB', 'SSB', 'PHONE', 'AM', 'FM'].includes(m.toUpperCase()) ? 'SSB' : m.toUpperCase());
@@ -583,6 +595,10 @@ export function start(): () => void {
     for (const [rx, inst] of host.pskInstances()) {
       now.add(inst);
       if (!hooked.has(inst)) hooked.set(inst, inst.subscribe(() => pskLines(w, rx, inst)));
+    }
+    for (const [rx, inst] of host.js8Instances()) {
+      now.add(inst);
+      if (!hooked.has(inst)) hooked.set(inst, inst.onMessage((m) => js8Message(w, rx, m)));
     }
     for (const [inst, off] of hooked)
       if (!now.has(inst)) {

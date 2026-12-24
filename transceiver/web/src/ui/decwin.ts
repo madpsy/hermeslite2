@@ -72,6 +72,35 @@ host.setJttyEnv((rx) => ({
   },
 }));
 
+/** When the operator last clicked or typed in any of the page's windows (loading it counts). */
+let operatorAt = Date.now();
+let operatorWatched = false;
+
+// What a JS8 decoder sends as: "JS8 on B", at the level its window sets; what its automatic answers say, and how long
+// they may go on with nobody here: FT8's Tx watchdog's minutes (turned off there: its usual six).
+host.setJs8Env((rx) => {
+  if (!operatorWatched) {
+    operatorWatched = true;
+    windows.onOperator(() => (operatorAt = Date.now()));
+  }
+  return {
+    source: () => `JS8 on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`,
+    levelDb: () => P.get('js8Level'),
+    me: () => {
+      const s = LB.myStation(loadStation());
+      return { call: s.call.toUpperCase(), grid: s.locator };
+    },
+    info: () => P.get('js8Info').trim(),
+    status: () => P.get('js8Status').trim(),
+    problem: () => {
+      if (!LB.myStation(loadStation()).call) return 'Set your callsign first';
+      return useStore.getState().receivers[rx]?.params?.mode === Mode.USB ? '' : 'The receiver isn’t in USB: JS8 is sent on USB';
+    },
+    awayMs: () => Date.now() - operatorAt,
+    awayMaxMs: () => (ftqso.loadSettings().seq.watchdogMin || 6) * 60_000,
+  };
+});
+
 /** The JTTY macro set in use (the first, Run, if the one named has gone). */
 export function jttySet(): MacroSet {
   const sets = P.get('jttyMacroSets');

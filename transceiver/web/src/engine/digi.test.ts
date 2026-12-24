@@ -13,7 +13,7 @@ describe('the Digital view’s receiver', () => {
 
 describe('its modes and bands', () => {
   it('offers every decoder there is', () => {
-    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'fst4', 'fst4w', 'ft2', 'ft4', 'ft8', 'jtty', 'psk', 'rtty', 'sstv', 'wspr']);
+    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'fst4', 'fst4w', 'ft2', 'ft4', 'ft8', 'js8', 'jtty', 'psk', 'rtty', 'sstv', 'wspr']);
     for (const m of G.MODES) expect(D.modeOf(D.specFor(m.id))).toBe(m.id);
     expect(G.isMode('ft8')).toBe(true);
     expect(G.isMode('gone')).toBe(false);
@@ -41,6 +41,8 @@ describe('its modes and bands', () => {
     expect(slot('wspr', 120_000 * 3 + 60_000)).toEqual({ frac: 0.5, left: 60 });
     expect(slot('fst4', 300_000 * 7 + 60_000)).toEqual({ frac: 0.2, left: 240 });
     expect(slot('fst4w', 1_800_000 * 2 + 900_000)).toEqual({ frac: 0.5, left: 900 });
+    expect(slot('js8', 33_000)).toEqual({ frac: 0.2, left: 12 });
+    expect(G.slot({ ...D.js8Spec(), opts: { ...D.JS8_DEFAULT, speed: 'slow' } }, 33_000)?.left).toBe(27);
     expect(slot('cw', 1)).toBeNull();
   });
 });

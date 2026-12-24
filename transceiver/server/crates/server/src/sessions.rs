@@ -105,8 +105,8 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     };
     // (every decode to the session's WSJT-X UDP listener, if it has one: no station needed)
     // (but not the skimmer's, on bands the radio isn't on)
-    // (nor JTTY's: WSJT-X sends JTTY's messages to no UDP listener)
-    if !d.skimmer && c.mode != "JTTY" {
+    // (nor JTTY's: WSJT-X sends JTTY's messages to no UDP listener; nor JS8's, which it has none of)
+    if !d.skimmer && c.mode != "JTTY" && c.mode != "JS8" {
         app.reporting.udp.cycle(id, receiver, &c, &call, &locator);
     }
     // (and to the session's ALL.TXT, if it keeps one)

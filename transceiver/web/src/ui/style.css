@@ -897,6 +897,21 @@ span.txst-name { line-height: 20px; }
   .digi-win.more .jtty-qso > .ftx-field { flex-basis: 28%; }
   .digi-win:not(.more) :is(.jtty-qso > .ftx-field:nth-child(n + 4), .jtty-send > .jtty-row:first-of-type > .btn:nth-child(n + 4)) { display: none; }
 
+  .digi-win .js8-st { min-height: 46px; }
+  .digi-win .js8-row { min-height: 40px; padding: 6px 0 6px 8px; }
+  .digi-win .js8-quick { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .digi-win .js8-quick > .btn { flex: 1 0 auto; height: 44px; }
+  .digi-win .js8-who > .btn { height: 44px; }
+  .digi-win .js8-note { flex-wrap: wrap; }
+  .digi-win .js8-note > span:first-child { flex: 1 1 100%; min-height: 18px; }
+  .digi-win .js8-note > .btn { min-height: 44px; }
+  .digi-win .js8-setup input:not([type='range']) { height: 40px; font-size: 16px; }
+  .digi-win .js8-setup .btn { min-height: 44px; }
+  .digi-win .js8wf .jttywf-label { padding: 3px 6px; }
+  /* (over the waterfall and the talk, not what sends) */
+  .digi-win .ftx-log.js8-log { position: fixed; inset: 46px 0 auto; z-index: 9; max-height: calc(100% - 100px); overflow-y: auto; gap: 10px; padding: 14px 12px; }
+  .digi.typing .js8-main:not(.talk) > .js8-heard, .digi.typing .js8-quick { display: none; }
+
   .digi-win.sstv .sstv-main { flex-direction: column; }
   .digi-win .sstv-view { min-height: 0; flex: 1 1 0; }
   .digi-win .sstv-gallery { width: auto; display: flex; overflow: auto hidden; scrollbar-width: none; }
@@ -2495,6 +2510,66 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .jtty-mlabel { width: 10ch; flex: none; }
 .jtty-mtext { flex: 1 1 auto; min-width: 0; font-family: var(--mono); }
 .jtty-mlabel, .jtty-mtext { height: 24px; box-sizing: border-box; color: var(--text-1); background: var(--bg-1); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; font-size: 12px; }
+/* JS8's window: the stations heard beside the band's lines or one's conversation, the box to send from under them */
+.js8-opts .txn { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 12px; }
+.js8-opts input[type='number'] { width: 8ch; height: 26px; box-sizing: border-box; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; }
+.js8-listen { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-2); font-size: 12px; }
+.js8-opts > .btn { margin-left: auto; }
+.js8-setup { flex: none; max-height: 60vh; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; padding: 8px; background: var(--bg-1); border-bottom: 1px solid var(--line-2); font: 400 12px/18px var(--sans); color: var(--text-2); }
+.js8-setup > label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.js8-setup > label:first-child { grid-column: 1 / -1; }
+.js8-setup > label:first-child > span { display: flex; align-items: center; gap: 8px; font-family: var(--mono); }
+.js8-setup input:not([type='range']) { box-sizing: border-box; height: 28px; min-width: 0; padding: 0 6px; font: 500 12px/18px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; }
+.js8-setup input::placeholder { color: var(--text-3); font: 400 12px/18px var(--sans); }
+.js8-mems { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.js8-mem { display: grid; grid-template-columns: 12ch 1fr auto; gap: 6px; width: 100%; }
+.js8-setup-done { justify-self: start; }
+.js8wf { cursor: crosshair; }
+.js8wf-tx { color: var(--tx); background: rgba(242, 85, 90, 0.18); }
+.js8wf-tx > span { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); padding: 0 4px; font: 600 11px/15px var(--mono); color: #fff; background: rgba(0, 0, 0, 0.7); }
+.js8-main { flex: 1 1 auto; min-height: 120px; display: grid; grid-template-columns: minmax(190px, 34%) 1fr; gap: 1px; background: var(--line-2); overflow: hidden; }
+.js8-heard, .js8-band, .js8-talk { background: var(--bg-0); overflow-y: auto; min-height: 0; }
+.js8-side { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-0); }
+.js8-band, .js8-talk { flex: 1 1 auto; padding: 4px 8px; }
+.js8-st { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; width: 100%; padding: 5px 8px; text-align: left; color: var(--text-1); background: none; border: 0; border-left: 3px solid transparent; border-bottom: 1px solid var(--line-1); cursor: pointer; }
+.js8-st:hover { background: var(--bg-2); }
+.js8-st.on { background: var(--bg-2); border-left-color: var(--accent); }
+.js8-st > b { font: 600 13px/18px var(--mono); }
+.js8-st > span { grid-column: 1 / -1; font: 400 11px/16px var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.js8-st.stale > :is(b, span) { color: var(--text-3); }
+.js8-badge, .js8-new { align-self: center; padding: 0 5px; font: 600 10px/15px var(--sans); border: 1px solid var(--line-2); border-radius: 2px; color: var(--text-2); }
+.js8-badge.cq { color: var(--ok); border-color: var(--ok); }
+.js8-new { color: var(--bg-0); background: var(--accent); border-color: var(--accent); }
+.js8-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 3px 0 3px 8px; text-align: left; font: 500 13px/20px var(--mono); color: var(--text-2); background: none; border: 0; border-bottom: 1px solid var(--line-1); cursor: pointer; }
+.js8-row:hover { background: var(--bg-2); }
+.js8-row.growing .jtty-text { color: var(--text-1); }
+.js8-row.me { box-shadow: inset 3px 0 var(--accent); }
+.js8-more { font-style: normal; color: var(--accent); }
+.js8-who { flex: none; }
+.js8-who > .dec-count { flex: 1 1 auto; min-width: 0; }
+.js8-msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 85%; margin: 6px 0; padding: 5px 9px; background: var(--bg-2); border-left: 3px solid var(--line-2); border-radius: 2px; }
+.js8-msg.me { border-left-color: var(--accent); }
+.js8-msg.tx { margin-left: auto; border-left: 0; border-right: 3px solid var(--tx); }
+.js8-msg.growing { border-left-style: dashed; }
+.js8-said { font: 500 13px/20px var(--mono); color: var(--text-1); overflow-wrap: anywhere; white-space: pre-wrap; }
+.js8-to { font: 400 11px/16px var(--sans); color: var(--text-3); }
+.js8-when { font: 400 11px/16px var(--sans); color: var(--text-3); }
+.js8-when.bad { color: var(--warn); }
+.js8-newest { position: absolute; right: 16px; bottom: 8px; }
+.js8-send { position: relative; }
+.js8-quick { flex-wrap: wrap; }
+.js8-membtn { font-family: var(--sans); }
+.js8-note { min-height: 28px; }
+.js8-note > span:first-child { flex: 1 1 auto; min-width: 0; }
+.js8-note > .btn { flex: none; }
+.js8-auto { color: var(--ok); white-space: nowrap; }
+.ftx-log.js8-log { bottom: auto; top: 34px; }
+@media (max-width: 620px) {
+  .js8-main { grid-template: minmax(0, 0.8fr) minmax(0, 1fr) / minmax(0, 1fr); }
+  .js8-main.talk { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+  .js8-main.talk > .js8-heard { display: none; }
+  .js8-setup { grid-template-columns: 1fr; }
+}
 /* SSTV's window: the picture coming in beside the gallery, sending under them */
 .sstv-status { box-sizing: border-box; min-height: 30px; }
 .sstv-state { flex: none; font: 600 11px/20px var(--mono); padding: 0 6px; border-radius: 2px; color: var(--text-3); border: 1px solid var(--line-2); }

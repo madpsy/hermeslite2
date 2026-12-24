@@ -155,6 +155,16 @@ describe('called me', () => {
     w.calledMe(cq({ mode: 'CW', cq: false, text: 'M9PSY DE 3D2AG K' }));
     expect(posted).toHaveLength(1);
   });
+  it('JS8: not what the operator is looking at, though it counts as evidence', () => {
+    const { w, posted, at } = setup({ cfg: { wanted: [fiji({ heardMe: 'strict' })] } });
+    w.calledMe(cq({ mode: 'JS8', cq: false, text: 'SNR?' }), true);
+    expect(posted).toEqual([]);
+    at(20 * 60_000);
+    w.heard(cq());
+    expect(posted[0]!.body).toContain('sent your call 20 min ago');
+    w.calledMe(cq({ mode: 'JS8', cq: false, text: 'SNR?' }));
+    expect(posted.at(-1)).toMatchObject({ category: CAT.me, title: '3D2AG is calling you' });
+  });
   it('my call said in a transcript', () => {
     const { w, posted } = setup();
     w.saidMyCall(1, 14_205_000, 'SSB', 'mike nine papa sierra yankee you are five nine');

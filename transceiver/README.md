@@ -35,7 +35,7 @@ in.
   panel is a tap or two away, under Receive, Transmit, Activity and Station; tap a panel's name to make it taller. On
   its side, the controls go beside the spectrum.
 - **Digital modes on a phone:** a Digital tab, made for fingers and with no pop-ups (phones block them): pick FT8,
-  FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY or SSTV and a band. In FT8, FT4, FT2 and FST4, tap a station, then Answer; CQ, Enable Tx and Halt are
+  FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY, JS8 or SSTV and a band. In FT8, FT4, FT2 and FST4, tap a station, then Answer; CQ, Enable Tx and Halt are
   always under the thumb, and the list can be all the decodes, the CQs (with any station calling you, in red), the
   QSO, who's free to work, or who hears you (PSK Reporter). The screen stays on while a decoder is shown. The log,
   lookups, maps, run and transcriptions open as screens over the page, and the phone's Back closes them. On its side,
@@ -84,7 +84,7 @@ in.
   and a Display test) are drawn in the window too; both are driven as open-source programs drive them but haven't been
   tried on real units here, and the TM-2's transmit segments (TX, DRV, W, MW, XIT) have never been seen lit. On the
   server computer their PTT, and MIDI controls bound to PTT, key in the server.
-- **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY and SSTV, decoded in the browser (WebAssembly),
+- **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY, JS8 and SSTV, decoded in the browser (WebAssembly),
   each in its own window from the Decode menu; FT8/FT4/FT2/FST4, WSPR and FST4W sent on their schedules (WSPR with band hopping), CW and
   RTTY typed as you go or from memories.
 - **FT2:** FT4 at twice the speed, compatible with Decodium: 3.75 s periods, a QSO in about 20 s, 167 Hz wide, down to about
@@ -112,6 +112,15 @@ in.
   you click). The messages are your RTTY memories. Nothing is sent until one of the two is pressed, and it stops at Stop,
   Esc, when you send something yourself or retune, or after ten CQs without an answer. A QSO the other station never
   confirmed isn't logged unless you say so.
+- **JS8:** conversations in plain text, down to about −20 dB (Slow −22, Fast −16, JS8 40 −13). Decode, then a band beside
+  JS8, and the window lists who's heard and shows what everybody is sending as it comes in, all speeds at once. Click a
+  station, type and press Enter: how long it will take is shown before it goes, and Halt (or Esc) stops it at once. CQ, Heartbeat,
+  SNR?, a report, Grid? and the like are a button each, and so are your own messages. Parts of a message that weren't
+  heard are marked, and checksums checked. Answer by itself (off, and off again each time the page is opened) answers
+  heartbeats and questions on your own frequency, 20 times an hour at most, for an hour, while you're there. Contacts are
+  logged as MFSK, submode JS8. JS8 60 can be listened to and sent, but only JS8Call from version 3 has it, as an
+  experiment. The receiver is [JS8Call](https://github.com/js8call/js8call)'s own (GPL-3.0) as WebAssembly, checked
+  stage by stage against it; the encoder is ours, checked against JS8Call's.
 - **PSK31, PSK63 and QPSK31** (Decode menu, PSK31): every signal in the passband is listed with its text, callsigns
   and CQs marked; click one, there or on the waterfall, to read and answer it on its frequency. Keys 1 to 8 send the
   usual messages. Keep the level low enough that the transmitter does not cut the peaks: the window says so if it

@@ -131,6 +131,7 @@ it('a click tunes to it: an FT station’s dial, anybody else’s own frequency'
   expect(needctl.tuneHzOf({ hz: 14_090_000, mode: 'FT8' })).toBe(14_090_000);
   expect(needctl.tuneHzOf({ hz: 475_300, mode: 'FST4' })).toBe(474_200);
   expect(needctl.tuneHzOf({ hz: 14_075_500, mode: 'CW' })).toBe(14_075_500);
+  expect(needctl.tuneHzOf({ hz: 14_079_500, mode: 'JS8' })).toBe(14_078_000);
   const go = vi.spyOn(spotsctl, 'tuneTo').mockImplementation(() => undefined as never);
   needctl.tuneTo({ call: 'JA1ABC', hz: 14_075_500, tuneHz: 14_075_500, mode: 'FT8' } as N.Station, 5);
   expect(go.mock.calls[0]![0]).toMatchObject({ call: 'JA1ABC', hz: 14_074_000, mode: 'FT8' });

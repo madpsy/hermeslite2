@@ -6,6 +6,7 @@ import * as D from '../engine/decoders/spec';
 import { DIGITAL } from '../engine/phone';
 import { setPhonePanel, useDock } from './Dock';
 import { current } from '../engine/digi';
+import * as windows from '../engine/windows';
 import { useStore } from '../store';
 
 export const useDigi = create<{ rx: number | null; pick: boolean }>(() => ({ rx: null, pick: false }));
@@ -35,4 +36,12 @@ export function useShown(): number | null {
   const sel = useStore((s) => s.selectedRx);
   const decoders = useStore((s) => s.decoders);
   return open && !pick ? current(Object.keys(decoders).map(Number), rx, sel) : null;
+}
+
+/** Whether the operator is looking at receiver `rx`'s decoder: in its window, or on a phone in this view. */
+export function lookingAt(rx: number): boolean {
+  if (windows.available()) return windows.inFront(`d${rx}`);
+  const { decoders, selectedRx } = useStore.getState();
+  const { rx: own, pick } = useDigi.getState();
+  return document.hasFocus() && !pick && useDock.getState().phone === DIGITAL && current(Object.keys(decoders).map(Number), own, selectedRx) === rx;
 }

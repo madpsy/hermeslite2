@@ -636,7 +636,8 @@ impl DataSession {
         if !m.image.is_empty() {
             return Some(refused(id, format!("{} takes no picture", m.encoder)));
         }
-        if let Some(o) = m.options.keys().next() {
+        let js8 = crate::encoders::is_js8(&m.encoder);
+        if let Some(o) = m.options.keys().next().filter(|_| !js8) {
             return Some(refused(id, format!("{} takes no option {o:?}", m.encoder)));
         }
         if let Some(h) = &self.held
@@ -654,7 +655,13 @@ impl DataSession {
         {
             return Some(refused(id, why));
         }
-        let (r, stream) = match self.render(&m.encoder, &m.text, m.audio_hz) {
+        let made = if js8 {
+            let o = m.options.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            crate::encoders::render_js8(&m.encoder, &m.text, o, m.audio_hz).map(|r| (r, None))
+        } else {
+            self.render(&m.encoder, &m.text, m.audio_hz)
+        };
+        let (r, stream) = match made {
             Ok(r) => r,
             Err(e) => return Some(refused(id, e)),
         };
@@ -749,6 +756,9 @@ impl DataSession {
         if h.encoder == "sstv" {
             return Some(refused(u.id, "a picture can't be changed once sent (cancel it and send another)"));
         }
+        if crate::encoders::is_js8(&h.encoder) {
+            return Some(refused(u.id, "a JS8 frame can't be changed once sent (cancel it and send another)"));
+        }
         if !u.append.is_empty() || u.end {
             return Some(refused(u.id, format!("{} is slotted: send a new message instead", h.encoder)));
         }
@@ -806,6 +816,8 @@ impl DataSession {
                 Ok(p) => crate::encoders::jtty_check(&c.text, p, true),
                 Err(e) => pb::DataTxChecked { error: e, ..Default::default() },
             }
+        } else if crate::encoders::is_js8(&c.encoder) {
+            crate::encoders::js8_check(&c.encoder, &c.text, c.options.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         } else if c.options.is_empty() || c.encoder == "rtty" || c.encoder == "psk" {
             self.enc.check(&c.encoder, &c.text)
         } else {

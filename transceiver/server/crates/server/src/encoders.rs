@@ -1,7 +1,7 @@
 //! The server's encoders: text in, the transmitter's waveform out (`plans/transceiver-decoders.md` section 4). The
 //! browser sends a message and a time; the signal is made here, on the radio's clock, never from the browser's audio.
 //!
-//! Slotted encoders (FT8, FT4, FT2, WSPR, FST4, FST4W) make one whole message for a UTC slot. Streamed ones (RTTY, PSK, JTTY) are fed text as
+//! Slotted encoders (FT8, FT4, FT2, WSPR, FST4, FST4W, JS8) make one whole message (JS8: one frame of it) for a UTC slot. Streamed ones (RTTY, PSK, JTTY) are fed text as
 //! it's typed and make the waveform as it goes (`data.rs`).
 //!
 //! Each declares its signal's envelope (`Envelope`): a constant one goes out at the radio's full power, a moving
@@ -24,7 +24,132 @@ pub fn infos() -> Vec<pb::EncoderInfo> {
     v.push(psk_info());
     v.extend(crate::fst4tx::infos());
     v.push(ft2_info());
+    v.extend(js8::Speed::ALL.map(js8_info));
     v
+}
+
+/// JS8 (JS8Call's keyboard mode), an encoder for each speed ("js8-slow", "js8-normal", "js8-fast", "js8-turbo",
+/// "js8-ultra"): slotted, one frame a transmission, `audio_hz` its lowest tone. A line of text is as many frames as it
+/// needs: `DataTxCheck` (options: call, grid, to, identify) splits it, and the page asks for each in its own slot, its
+/// `text` the frame's 12 characters and its option `kind` the type bits, so that what goes out is what was shown.
+pub fn js8_info(s: js8::Speed) -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: format!("js8-{}", s.id()),
+        name: format!("JS8 {}", s.id()),
+        shape: pb::encoder_info::Shape::Slotted as i32,
+        period_ms: s.period_s() * 1000,
+        start_ms: s.start_ms(),
+        length_ms: (s.duration_s() * 1e3).round() as u32,
+        // (begun later, its first Costas array is gone, and most of the time the frame with it)
+        late_ms: s.period_s() * 100,
+        audio_lo_hz: JS8_LO_HZ,
+        audio_hi_hz: JS8_HI_HZ,
+        bandwidth_hz: 8.0 * s.tone_spacing() as f32,
+        max_chars: JS8_MAX_CHARS as u32,
+        options: ["call", "grid", "to", "identify", "kind"].map(String::from).to_vec(),
+    }
+}
+
+/// Where JS8's lowest tone may be: inside what every speed's receivers search.
+pub const JS8_LO_HZ: f32 = 300.0;
+pub const JS8_HI_HZ: f32 = 2_800.0;
+/// The longest line taken, characters: some ten minutes at Normal.
+pub const JS8_MAX_CHARS: usize = 1_000;
+
+fn js8_speed(id: &str) -> Option<js8::Speed> {
+    js8::Speed::from_id(id.strip_prefix("js8-")?)
+}
+
+/// Whether `id` is one of JS8's encoders.
+pub fn is_js8(id: &str) -> bool {
+    js8_speed(id).is_some()
+}
+
+/// A line of text split into JS8 frames: `sent` a JSON list of them ({frame, kind, text as read}), `kind` how many. Our
+/// own call must be one JS8 can carry; what it has no code for goes as "#", and is said.
+pub fn js8_check<'a>(
+    encoder: &str,
+    text: &str,
+    options: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> pb::DataTxChecked {
+    let bad = |e: String| pb::DataTxChecked { error: e, ..Default::default() };
+    let Some(speed) = js8_speed(encoder) else { return bad(format!("no encoder {encoder:?}")) };
+    let (mut call, mut grid, mut to, mut identify) = (String::new(), String::new(), String::new(), false);
+    for (k, v) in options {
+        match k {
+            "call" => call = v.trim().to_ascii_uppercase(),
+            "grid" => grid = v.trim().chars().take(4).collect::<String>().to_ascii_uppercase(),
+            "to" => to = v.trim().to_ascii_uppercase(),
+            "identify" => identify = v == "1",
+            k => return bad(format!("JS8 takes no option {k:?}")),
+        }
+    }
+    if js8::pack::valid_call(&call).is_none() || call.starts_with('@') {
+        return bad(if call.is_empty() {
+            "no callsign: set yours in the station's settings".into()
+        } else {
+            format!("JS8 can't carry the callsign {call}")
+        });
+    }
+    if !to.is_empty() && js8::pack::valid_call(&to).is_none() {
+        return bad(format!("JS8 can't carry the callsign {to}"));
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return bad("nothing to send".into());
+    }
+    let n = text.chars().count();
+    if n > JS8_MAX_CHARS {
+        return bad(format!("too long: {n} characters (at most {JS8_MAX_CHARS})"));
+    }
+    let (text, replaced) = js8::pack::sendable(text);
+    let me = js8::pack::Me { call: &call, grid: &grid };
+    let frames = js8::pack::build(me, &to, &text, identify, speed == js8::Speed::Normal);
+    let list: Vec<serde_json::Value> = frames
+        .iter()
+        .map(|f| serde_json::json!({ "frame": f.text, "kind": f.kind, "text": js8::pack::read(&f.text, f.kind).text }))
+        .collect();
+    let (n, s) = (frames.len(), if frames.len() == 1 { "" } else { "s" });
+    pb::DataTxChecked {
+        ok: true,
+        sent: serde_json::Value::from(list).to_string(),
+        kind: format!("{n} frame{s}{}", if replaced { ", characters replaced" } else { "" }),
+        ..Default::default()
+    }
+}
+
+/// One JS8 frame's waveform: `text` its 12 characters, option `kind` its type bits, `audio_hz` its lowest tone.
+pub fn render_js8<'a>(
+    encoder: &str,
+    text: &str,
+    options: impl IntoIterator<Item = (&'a str, &'a str)>,
+    audio_hz: f32,
+) -> Result<Rendered, String> {
+    let speed = js8_speed(encoder).ok_or_else(|| format!("no encoder {encoder:?}"))?;
+    let mut kind = 0;
+    for (k, v) in options {
+        match k {
+            "kind" => kind = v.parse::<u8>().ok().filter(|k| *k < 8).ok_or("a frame's kind is 0 to 7")?,
+            k => return Err(format!("a JS8 frame takes no option {k:?}")),
+        }
+    }
+    let info = js8_info(speed);
+    if !(JS8_LO_HZ..=JS8_HI_HZ).contains(&audio_hz) {
+        return Err(format!("{audio_hz:.0} Hz is outside {JS8_LO_HZ:.0}–{JS8_HI_HZ:.0} Hz"));
+    }
+    let tones = js8::code::tones(text, kind, speed).ok_or("not a JS8 frame (12 characters)")?;
+    Ok(Rendered {
+        audio: js8::wave(&tones, speed, audio_hz, RATE),
+        sent: js8::pack::read(text, kind).text.trim_end().to_string(),
+        period_ms: info.period_ms,
+        start_ms: info.start_ms,
+        late_ms: info.late_ms,
+        whole: false,
+        low_hz: (audio_hz - EDGE_HZ).max(50.0),
+        high_hz: audio_hz + info.bandwidth_hz + EDGE_HZ,
+        // (GFSK, continuous phase: a constant envelope, its ramps only at the ends)
+        envelope: Envelope::Constant,
+    })
 }
 
 /// JTTY (WSJT-X 3.3.0-beta13's keyboard mode): streamed, `audio_hz` its lowest tone (WSJT-X's Tx frequency), its
@@ -533,8 +658,11 @@ mod tests {
             ["ft8", "ft4", "wspr", "rtty", "sstv", "jtty", "psk"]
         );
         assert_eq!(i[6].shape, pb::encoder_info::Shape::Streamed as i32);
-        assert!(i[7..i.len() - 1].iter().all(|e| crate::fst4tx::mode(&e.id).is_some()));
-        assert_eq!(i.last().unwrap().id, "ft2");
+        assert!(i[7..i.len() - 6].iter().all(|e| crate::fst4tx::mode(&e.id).is_some()));
+        assert_eq!(
+            i[i.len() - 6..].iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["ft2", "js8-slow", "js8-normal", "js8-fast", "js8-turbo", "js8-ultra"]
+        );
         assert_eq!(i[5].shape, pb::encoder_info::Shape::Streamed as i32);
         assert_eq!(i[4].shape, pb::encoder_info::Shape::Whole as i32);
         assert_eq!(i[3].shape, pb::encoder_info::Shape::Streamed as i32);
@@ -574,6 +702,65 @@ mod tests {
         let c = jtty_check("599 5 é", jtty::Profile::RttyRoundup, true);
         assert_eq!((c.sent.as_str(), c.kind.as_str()), ("599 005 #", "2 frames, characters replaced"));
         assert!(!jtty_check("  ", jtty::Profile::Unknown, true).ok);
+    }
+
+    #[test]
+    fn js8s_speeds_have_their_own_timing_and_end_before_their_periods_do() {
+        let i: Vec<_> = js8::Speed::ALL.map(js8_info).into();
+        let t: Vec<_> = i.iter().map(|e| (e.period_ms, e.start_ms, e.length_ms)).collect();
+        let want = [
+            (30_000, 500, 25_280),
+            (15_000, 500, 12_640),
+            (10_000, 200, 7_900),
+            (6_000, 100, 3_950),
+            (4_000, 100, 2_528),
+        ];
+        assert_eq!(t, want);
+        // (time for the page to ask for the next frame once one is done)
+        assert!(i.iter().all(|e| e.start_ms + e.length_ms + 1_200 < e.period_ms));
+    }
+
+    #[test]
+    fn js8_text_is_split_and_each_frame_renders_as_shown() {
+        let o = [("call", "m0abc"), ("grid", "IO91wm"), ("to", "K1ABC")];
+        let c = js8_check("js8-normal", "name is john, nice to meet you", o);
+        assert!(c.ok, "{c:?}");
+        let list: Vec<serde_json::Value> = serde_json::from_str(&c.sent).unwrap();
+        assert_eq!(c.kind, format!("{} frames", list.len()));
+        let text: String = list.iter().map(|f| f["text"].as_str().unwrap()).collect();
+        assert_eq!(text, "M0ABC: K1ABC  NAME IS JOHN, NICE TO MEET YOU");
+        assert_eq!((list[0]["kind"].as_u64(), list.last().unwrap()["kind"].as_u64()), (Some(1), Some(2)));
+        let f = |i: usize| (list[i]["frame"].as_str().unwrap(), list[i]["kind"].to_string());
+        let (frame, kind) = f(0);
+        let r = render_js8("js8-normal", frame, [("kind", kind.as_str())], 1_500.0).unwrap();
+        assert_eq!((r.sent.as_str(), r.audio.len(), r.period_ms), ("M0ABC: K1ABC", 79 * 7_680, 15_000));
+        let r = render_js8("js8-turbo", frame, [("kind", kind.as_str())], 1_500.0).unwrap();
+        assert_eq!((r.audio.len(), r.period_ms, r.start_ms), (79 * 2_400, 6_000, 100));
+        // what can't go is said, not dropped
+        let c = js8_check("js8-fast", "\u{65e5} ok", o);
+        // (and not as "?", which would ask K1ABC for an SNR)
+        assert!(c.ok && c.kind == "2 frames, characters replaced" && c.sent.contains("# OK"), "{c:?}");
+        assert!(!c.sent.contains("SNR"), "{c:?}");
+    }
+
+    #[test]
+    fn js8_refuses_for_good_reasons() {
+        let e = |t: &str, o: &[(&'static str, &'static str)]| js8_check("js8-normal", t, o.iter().copied()).error;
+        assert!(e("HI", &[]).contains("no callsign"));
+        assert!(e("HI", &[("call", "@ALLCALL")]).contains("can't carry"));
+        assert!(e("HI", &[("call", "NOT A CALL")]).contains("can't carry"));
+        assert!(e("HI", &[("call", "M0ABC"), ("to", "!!")]).contains("can't carry"));
+        assert!(e("  ", &[("call", "M0ABC")]).contains("nothing to send"));
+        assert!(e(&"A".repeat(1_001), &[("call", "M0ABC")]).contains("too long"));
+        assert!(e("HI", &[("baud", "50")]).contains("no option"));
+        assert!(js8_check("js8-warp", "HI", [("call", "M0ABC")]).error.contains("no encoder"));
+        let r = |t: &str, k: &str, hz: f32| render_js8("js8-normal", t, [("kind", k)], hz).err().unwrap();
+        assert!(r("HELLO", "0", 1_500.0).contains("not a JS8 frame"));
+        assert!(r("0123456789AB", "8", 1_500.0).contains("kind"));
+        assert!(
+            r("0123456789AB", "0", 100.0).contains("outside") && r("0123456789AB", "0", 3_000.0).contains("outside")
+        );
+        assert!(render_js8("js8-normal", "0123456789AB", [("call", "X")], 1_500.0).is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Spots to PSK Reporter (FT8, FT4, FST4, WSPR, FST4W) and WSPRnet (WSPR, FST4W), and decodes to the session's WSJT-X UDP listener: the
+// Spots to PSK Reporter (FT8, FT4, FT2, FST4, WSPR, FST4W, JTTY, JS8) and WSPRnet (WSPR, FST4W), and decodes to the session's WSJT-X UDP listener: the
 // server sends them, for the session's station, as the session's settings say. The decoders run here, so the page hands the server each cycle it decoded (every
 // decode, as decoded: the server chooses what is reported, and never the station's own calls) and keeps it until the
 // server has taken it: a cycle not taken (the connection dropped) is sent again when the page is back. The server
@@ -67,8 +67,9 @@ export function useSettings(): Settings {
 
 /** A decoder's cycle, as the server takes it (DigiSpots). */
 export interface Cycle {
-  /** JTTY: a cycle is one message ended complete, its start the cycle's (WSJT-X spots no other). */
-  mode: 'FT8' | 'FT4' | 'FT2' | 'FST4' | `FST4W-${Fst4wPeriod}` | 'WSPR' | 'JTTY';
+  /** JTTY: a cycle is one message ended complete, its start the cycle's (WSJT-X spots no other). JS8: the stations a
+   *  decode gave ("CALL: GRID"), its period's start and some ms (a period is decoded several times). */
+  mode: 'FT8' | 'FT4' | 'FT2' | 'FST4' | `FST4W-${Fst4wPeriod}` | 'WSPR' | 'JTTY' | 'JS8';
   receiverId: number;
   /** The dial it was decoded on, Hz. */
   dialHz: number;

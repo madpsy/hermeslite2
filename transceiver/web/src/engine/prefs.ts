@@ -20,6 +20,7 @@ import { cleanKept, cleanSort, type Kept as UberKept, type Sort as UberSort } fr
 import { cleanChoices as cleanKiwiChoices, cleanKept as cleanKiwiKept, type Choices as KiwiChoices, type Kept as KiwiKept } from './kiwi';
 import { cleanKept as cleanHl2Kept, type Kept as Hl2Kept } from './hl2rx';
 import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
+import { cleanMemories as cleanJs8Memories, MEMORIES as JS8_MEMORIES, type Memory as Js8Memory } from './js8';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
 import { cleanCfg, DEFAULT_CFG, type NeededCfg } from './needed';
 import { THEME_IDS, type ThemeName } from './theme';
@@ -319,6 +320,11 @@ export const PREFS = {
   jttyRttyExch: p('hl2trx.jttyRttyExch', '', str, 'MA'),
   jttySerial: p('hl2trx.jttySerial', 1, num(1, 9999), 42),
   jttyZoom: p('hl2trx.jttyZoom', 0, num(-6, 20), 2),
+  // JS8's window: the level, dB from the drive; what INFO? and STATUS? are answered with; the messages kept
+  js8Level: p('hl2trx.js8Level', 0, num(-30, 0), -6),
+  js8Info: p('hl2trx.js8Info', '', str, 'HL2 5W DIPOLE'),
+  js8Status: p('hl2trx.js8Status', '', str, 'IN THE SHACK'),
+  js8Memories: p<Js8Memory[]>('hl2trx.js8Memories', JS8_MEMORIES, cleanJs8Memories, [{ label: 'Hi', text: 'HI {CALL}' }]),
   // (structures: the sample sets every field away from its default, so each one is tested)
   // (VOX's settings are kept, never that it's on: it's turned on by hand each time)
   vox: p<VoxKept>('hl2trx.vox', voxKept(VOX_DEFAULTS), (v) => (v && typeof v === 'object' ? voxKept(cleanVox(v)) : undefined), {

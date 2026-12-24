@@ -47,6 +47,7 @@ import { RttyWindow } from './RttyWindow';
 import { PskWindow } from './PskWindow';
 import { SstvWindow } from './SstvWindow';
 import { JttyWindow } from './JttyWindow';
+import { Js8Window } from './Js8Window';
 
 
 /** A key as WSJT-X names it ("Alt+H", "F4", "Escape"), from the key's position (Alt changes the character on a Mac). */
@@ -72,7 +73,7 @@ const ROWS = 1000;
 
 export function DecoderWindow({ rx }: { rx: number }) {
   const kind = useStore((s) => s.decoders[rx]?.kind);
-  return kind === 'wspr' ? <WsprWindow rx={rx} /> : kind === 'fst4w' ? <Fst4wWindow rx={rx} /> : kind === 'cw' ? <CwWindow rx={rx} /> : kind === 'rtty' ? <RttyWindow rx={rx} /> : kind === 'sstv' ? <SstvWindow rx={rx} /> : kind === 'jtty' ? <JttyWindow rx={rx} /> : kind === 'psk' ? <PskWindow rx={rx} /> : <FtWindow rx={rx} />;
+  return kind === 'wspr' ? <WsprWindow rx={rx} /> : kind === 'fst4w' ? <Fst4wWindow rx={rx} /> : kind === 'cw' ? <CwWindow rx={rx} /> : kind === 'rtty' ? <RttyWindow rx={rx} /> : kind === 'sstv' ? <SstvWindow rx={rx} /> : kind === 'jtty' ? <JttyWindow rx={rx} /> : kind === 'psk' ? <PskWindow rx={rx} /> : kind === 'js8' ? <Js8Window rx={rx} /> : <FtWindow rx={rx} />;
 }
 
 function FtWindow({ rx }: { rx: number }) {

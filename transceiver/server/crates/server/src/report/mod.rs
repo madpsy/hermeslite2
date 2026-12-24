@@ -310,6 +310,10 @@ impl Reporting {
                     self.to_psk(st, &key, reports);
                 }
             }
+            "JS8" if st.psk => {
+                let reports = js8_reports(st, c);
+                self.to_psk(st, &key, reports);
+            }
             m => {
                 if let Some(period_s) = fst4w::period(m) {
                     self.beacons(st, &key, c, fst4w::spots(c, period_s), "FST4W", period_s);
@@ -564,9 +568,73 @@ fn jtty_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
     out
 }
 
+/// JS8's spots, as JS8Call makes them: each frame that says who sent it (the page sends no others: a heartbeat, a CQ, a
+/// directed one, a call in full), read "CALL: ..." with the sender's grid square the last word if it gave one; at the
+/// dial plus its audio frequency. Not the station's own, nor one the decoder was unsure of.
+fn js8_reports(st: &Station, c: &Cycle) -> Vec<psk::Report> {
+    let dial = c.dial_hz.round() as i64;
+    let mut out: Vec<psk::Report> = Vec::new();
+    for h in c.ft.iter().filter(|h| !h.low_confidence) {
+        let Some((call, rest)) = h.message.split_once(':') else { continue };
+        let call = call.trim().to_ascii_uppercase();
+        // (a group, or "<....>": the call wasn't in the frame)
+        if call.starts_with(['@', '<']) || js8::pack::valid_call(&call).is_none() || st.own.has(&call) {
+            continue;
+        }
+        let last = rest.split_whitespace().next_back().unwrap_or("");
+        let locator = if is_decoded_grid(last) { last.to_string() } else { String::new() };
+        let freq = dial + (h.freq as f64).round() as i64;
+        match out.iter_mut().find(|r| r.call == call) {
+            Some(r) if r.locator.is_empty() => r.locator = locator,
+            Some(_) => {}
+            None if freq > 0 => out.push(psk::Report {
+                call,
+                locator,
+                snr: h.snr,
+                freq_hz: freq as u64,
+                at: c.period_ms.div_euclid(1000),
+                mode: c.mode.clone(),
+            }),
+            None => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js8_spots_who_sent_each_frame_once() {
+        let dir = spool("js8");
+        let r = Reporting::new(dir.0.clone(), None);
+        let mut c = ft(now_cycle(15_000), &[]);
+        c.mode = "JS8".into();
+        c.dial_hz = 14_078_000.0;
+        for (m, low) in [
+            ("K1ABC: @HB HEARTBEAT FN42", false),
+            ("K1ABC: M9PSY SNR +05", false),
+            ("G4ABC: K1ABC HELLO", false),
+            ("G4ABC: @ALLCALL CQ CQ CQ IO91", false),
+            ("F/G4ABC: JN18", false),
+            ("M9PSY: @HB HEARTBEAT IO86", false),
+            ("<....>: K1ABC SNR", false),
+            ("@HB: X", false),
+            ("DL1ABC: @HB HEARTBEAT JO62", true),
+            ("HELLO", false),
+        ] {
+            c.ft.push(FtHeard { snr: -9, dt: 0.0, freq: 1200.4, message: m.into(), low_confidence: low, ap: 0 });
+        }
+        r.submit(&station(false, true), &c);
+        assert!(sent(&r).is_empty(), "not asked to");
+        r.submit(&station(true, false), &c);
+        r.submit(&station(true, false), &c);
+        let s = sent(&r);
+        let got: Vec<_> = s.iter().map(|r| (r.call.as_str(), r.locator.as_str(), r.freq_hz, r.mode.as_str())).collect();
+        let want = [("K1ABC", "FN42"), ("G4ABC", "IO91"), ("F/G4ABC", "JN18")].map(|(c, g)| (c, g, 14_079_200, "JS8"));
+        assert_eq!(got, want);
+    }
 
     fn station(psk: bool, wsprnet: bool) -> Station {
         Station {

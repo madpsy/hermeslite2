@@ -28,6 +28,11 @@ describe('decoder specs', () => {
     expect(clean({ kind: 'sstv', opts: { force: 'pd120', nr: false, txMode: 'r36', tpl: 'k1' } })?.opts).toEqual({ force: 'pd120', nr: false, txMode: 'r36', tpl: 'k1' });
     expect(clean({ kind: 'sstv', opts: { force: 'drm', nr: 1, txMode: 'x' } })?.opts).toEqual(SSTV_DEFAULT);
     expect(label(specFor('sstv'))).toBe('SSTV');
+    // JS8: what's sent at is always listened to; the place to send kept where the encoder goes
+    expect(clean({ kind: 'js8', noPsk: true })).toEqual({ kind: 'js8', opts: D.JS8_DEFAULT, lossless: true, noPsk: true });
+    expect(clean({ kind: 'js8', opts: { speed: 'ultra', listen: ['fast', 'x'], txHz: 9000 } })?.opts).toEqual({ speed: 'ultra', listen: ['fast', 'ultra'], txHz: 2800 });
+    expect(clean({ kind: 'js8', opts: { speed: 'toString', listen: 'all', txHz: Number.NaN } })?.opts).toEqual(D.JS8_DEFAULT);
+    expect(label(specFor('js8'))).toBe('JS8');
     expect(clean('x')).toBeNull();
   });
 

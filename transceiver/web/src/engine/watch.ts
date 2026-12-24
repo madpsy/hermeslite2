@@ -21,7 +21,7 @@ export interface Heard {
   call: string;
   /** The ADIF band ('20m'), '' unknown. */
   band: string;
-  /** FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK (any of them), SSB (any phone), or a spot's own. */
+  /** FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK (any of them), JS8, SSB (any phone), or a spot's own. */
   mode: string;
   /** On the air, Hz. */
   hz: number;
@@ -163,7 +163,7 @@ export function saysCall(text: string, me: string): boolean {
 export type Trigger = 'cq' | 'heard';
 export type HeardMe = 'off' | 'strict' | 'nearby';
 export type WhileNeeded = 'always' | 'worked' | 'confirmed';
-export const MODE_CHOICES = ['FT8', 'FT4', 'FT2', 'FST4', 'CW', 'RTTY', 'PSK', 'WSPR', 'FST4W', 'SSB'] as const;
+export const MODE_CHOICES = ['FT8', 'FT4', 'FT2', 'FST4', 'CW', 'RTTY', 'PSK', 'JS8', 'WSPR', 'FST4W', 'SSB'] as const;
 /** The beacons, which call nobody. */
 const BEACONS = ['WSPR', 'FST4W'];
 
@@ -620,5 +620,5 @@ export function coverage(w: Pick<Wanted, 'modes' | 'trigger' | 'on'>, run: Runni
   if (want.some((m) => run.modes.has(m))) return null;
   if (want.length === 1 && want[0] === 'SSB') return wantedSpots ? 'SSB is heard only in spots: switch a spot source on (cluster, RBN, POTA)' : 'SSB is heard only in spots: let spots count, below';
   const decodable = want.filter((m) => m !== 'SSB');
-  return `Nothing running hears ${w.modes.length ? orList(decodable) : 'anything'} now: start the skimmer${decodable.some((m) => m === 'CW' || m === 'RTTY' || m === 'PSK') ? ' or a decoder' : ' or an FT decoder'}${wantedSpots ? '' : ', or let spots count'}`;
+  return `Nothing running hears ${w.modes.length ? orList(decodable) : 'anything'} now: start the skimmer${decodable.some((m) => m === 'CW' || m === 'RTTY' || m === 'PSK' || m === 'JS8') ? ' or a decoder' : ' or an FT decoder'}${wantedSpots ? '' : ', or let spots count'}`;
 }

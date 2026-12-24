@@ -35,6 +35,7 @@ function useRunning(): Wt.Running {
     if (host.fst4wInstances().length) modes.add('FST4W');
     for (const [rx, i] of host.textInstances()) modes.add(host.cwInstance(rx) === i ? 'CW' : 'RTTY');
     if (host.pskInstances().length) modes.add('PSK');
+    if (host.js8Instances().length) modes.add('JS8');
     return { modes, spots: !!(spotCfg.cluster || spotCfg.rbn || spotCfg.pota || spotsctl.sourceOn(spotCfg, 'sota') || spotCfg.wwff) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick, spotCfg]);
@@ -63,7 +64,7 @@ export function Watching() {
           </button>
         </div>
         <p className="dim notif-note">
-          Told when a station from an entity you want is decoded here (the skimmer, an FT8, FT4, FT2, FST4, WSPR, FST4W, CW, RTTY or PSK decoder) calling CQ. Hearing now: {heardNow.length ? `${heardNow.join(', ')}${run.spots ? ', and spots' : ''}` : run.spots ? 'spots only' : 'nothing'}. Nothing is sent: the notification tunes, or opens the decoder.
+          Told when a station from an entity you want is decoded here (the skimmer, an FT8, FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK or JS8 decoder) calling CQ. Hearing now: {heardNow.length ? `${heardNow.join(', ')}${run.spots ? ', and spots' : ''}` : run.spots ? 'spots only' : 'nothing'}. Nothing is sent: the notification tunes, or opens the decoder.
         </p>
         {c.wanted.length === 0 && <p className="picker-empty">Nothing wanted yet: add entities, or “any I still need”; or ★ a spot or a DXpedition.</p>}
         {c.wanted.map((w) => (

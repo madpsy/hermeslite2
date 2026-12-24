@@ -1,0 +1,11 @@
+[package]
+name = "js8"
+description = "JS8: the messages (callsigns, directed commands, compressed text, checksums), the frames' code and tones, and the waveform (the server's encoder)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ft = { path = "../ft" }

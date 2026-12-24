@@ -11,6 +11,7 @@ import { minutes } from '../engine/fst4wtx';
 import { DIGITAL } from '../engine/phone';
 import * as P from '../engine/prefs';
 import { serverNow } from '../engine/clock';
+import type { Speed } from '../engine/js8';
 import * as vfo from '../engine/vfo';
 import * as V from '../engine/vfos';
 import { useStore } from '../store';

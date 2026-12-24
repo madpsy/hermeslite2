@@ -13,6 +13,7 @@ import { PskInstance } from './psk';
 import type { TextEnv } from './keyboard';
 import { SstvInstance, type SstvEnv } from './sstv';
 import { JttyInstance, type JttyEnv } from './jtty';
+import { Js8Instance, type Js8Env } from './js8';
 import { isFst4, MODE_NAME, type DecoderSpec } from './spec';
 import * as reporting from '../reporting';
 import * as ftfiles from '../ftfiles';
@@ -44,7 +45,7 @@ const engineOf = (s: DecoderSpec): string => (s.kind !== 'ft' ? s.kind : isFst4(
 
 interface Live {
   spec: DecoderSpec;
-  inst: FtLike | Fst4wInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance | PskInstance;
+  inst: FtLike | Fst4wInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance | PskInstance | Js8Instance;
   off: () => void;
 }
 
@@ -148,6 +149,25 @@ export function setJttyEnv(f: (rx: number) => JttyEnv): void {
   jttyEnv = f;
 }
 
+/** Every JS8 decoder, by receiver. */
+export function js8Instances(): [number, Js8Instance][] {
+  const out: [number, Js8Instance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof Js8Instance) out.push([rx, l.inst]);
+  return out;
+}
+
+/** The receiver's JS8 decoder, if it has one. */
+export function js8Instance(rx: number): Js8Instance | undefined {
+  const i = live.get(rx)?.inst;
+  return i instanceof Js8Instance ? i : undefined;
+}
+
+/** What a JS8 decoder sends as, and what it answers with: the page's, given by App. */
+let js8Env: ((rx: number) => Js8Env) | null = null;
+export function setJs8Env(f: (rx: number) => Js8Env): void {
+  js8Env = f;
+}
+
 /** The receiver's SSTV decoder, if it has one. */
 export function sstvInstance(rx: number): SstvInstance | undefined {
   const i = live.get(rx)?.inst;
@@ -208,6 +228,7 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
         else if (l.inst instanceof SstvInstance && spec.kind === 'sstv') l.inst.setSpec(spec);
         else if (l.inst instanceof JttyInstance && spec.kind === 'jtty') l.inst.setSpec(spec);
         else if (l.inst instanceof PskInstance && spec.kind === 'psk') l.inst.setSpec(spec);
+        else if (l.inst instanceof Js8Instance && spec.kind === 'js8') l.inst.setSpec(spec);
         l.spec = spec;
       }
       continue;
@@ -225,6 +246,8 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
                 ? new JttyInstance(rx, spec, () => dial(rx), jttyEnv!(rx), () => choice(rx).psk)
                 : spec.kind === 'psk'
                   ? new PskInstance(rx, spec, () => dial(rx), pskEnv(rx))
+                  : spec.kind === 'js8'
+                  ? new Js8Instance(rx, spec, () => dial(rx), js8Env!(rx), () => choice(rx).psk)
                   : spec.kind === 'fst4w'
                     ? new Fst4wInstance(rx, spec, () => dial(rx))
                     : engineOf(spec) === 'fst4'
@@ -240,6 +263,14 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
         if (level === 'behind' && was !== 'behind')
           notice(`The ${isFt(inst) ? MODE_NAME[inst.mode] : inst instanceof WsprInstance ? 'WSPR' : 'FST4W'} decoder isn't keeping up: some cycles may go undecoded. Try a lower depth.`);
         was = level;
+      });
+    }
+    if (inst instanceof Js8Instance) {
+      let was = false;
+      inst.subscribe(() => {
+        const { behind } = inst.get();
+        if (behind && !was) notice('The JS8 decoder isn’t keeping up: some of what’s sent goes unread. Listen to fewer speeds.');
+        was = behind;
       });
     }
     const offTap = rxtap.listen(rx, (data, channels, _rate, disc, utc) => inst.feed(data, channels, utc, disc));

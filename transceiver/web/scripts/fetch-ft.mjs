@@ -4,7 +4,7 @@
 // CW neural network's reader (WebAssembly) and its model, from the receiver project's tree at a pinned commit (its static/v2/cwnn/,
 // from its skimmer), each file checked, into public/cwnn/; and, from the same tree (its static/v2/whisper/), the
 // speech recogniser, whisper.cpp in the receiver project's session, into public/whisper/, with our build of it on several threads
-// (web/whisper/) beside it; and the RADE receiver, ours (web/rade/), into public/rade/. All git-ignored; the build carries them into dist/, and the server's binary carries dist/:
+// (web/whisper/) beside it; and the RADE and JS8 receivers, ours (web/rade/, web/js8/), into public/rade/ and public/js8/. All git-ignored; the build carries them into dist/, and the server's binary carries dist/:
 // nothing is fetched from elsewhere when it runs. Run before a build (npm's prebuild does); does nothing for what's
 // already there at its pinned version.
 import { createHash } from 'node:crypto';
@@ -123,21 +123,26 @@ for (const set of [CW, WHISPER]) {
   copyFileSync(join(dirname(fileURLToPath(import.meta.url)), set.licence), join(out, 'LICENSE'));
 }
 
-// The RADE receivers, V1's and V2's: ours, kept in web/rade/ (its build.sh made them, from the pins the server's transmitter has),
-// with its licences.
-{
-  const sha = (b) => createHash('sha256').update(b).digest('hex');
-  const from = join(dirname(fileURLToPath(import.meta.url)), '..', 'rade');
-  const out = join(pub, 'rade');
-  const files = {
+// The RADE receivers, V1's and V2's, and the JS8 one: ours, kept in web/rade/ and web/js8/ (their build.sh made them),
+// with their licences.
+for (const [dir, files] of Object.entries({
+  rade: {
     'rade.mjs': '1c3c067022d332c8f877aa1d729768f6b571f9553b75676b75344c2753b4b6c1',
     'rade.wasm': '962290d44c4521d548c7336b7d122aa603a52230b0edb3481342f77e5a33ec06',
     'rade2.mjs': '29b145fff23eddd2a2f98d9b0e92f09158d0577d8dca71b3547feb74d5f78076',
     'rade2.wasm': '22a5207720db5c25f4e0470488780d3e7113fb5c74439f3158ef4fac8261a35c',
-  };
+  },
+  js8: {
+    'js8.mjs': '914a3164d040924cabed7d732368ef66f8cbd9ebcb9583c9cd790b573f8faadf',
+    'js8.wasm': '781f467d889633711f8bd5ff4d363dd3a143ed5d2584311fd08bd66b73825dbe',
+  },
+})) {
+  const sha = (b) => createHash('sha256').update(b).digest('hex');
+  const from = join(dirname(fileURLToPath(import.meta.url)), '..', dir);
+  const out = join(pub, dir);
   mkdirSync(out, { recursive: true });
   for (const [f, sum] of Object.entries(files)) {
-    if (sha(readFileSync(join(from, f))) !== sum) throw new Error(`${f} isn't the one pinned here (web/rade/build.sh)`);
+    if (sha(readFileSync(join(from, f))) !== sum) throw new Error(`${f} isn't the one pinned here (web/${dir}/build.sh)`);
     copyFileSync(join(from, f), join(out, f));
   }
   copyFileSync(join(from, 'LICENSE'), join(out, 'LICENSE'));

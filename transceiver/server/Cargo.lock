@@ -2057,6 +2057,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "js8"
+version = "0.19.0"
+dependencies = [
+ "ft",
+]
+
+[[package]]
 name = "jtty"
 version = "0.19.0"
 dependencies = [
@@ -3687,6 +3694,7 @@ dependencies = [
  "hl2",
  "iana-time-zone",
  "image",
+ "js8",
  "jtty",
  "kiwioffload",
  "libc",

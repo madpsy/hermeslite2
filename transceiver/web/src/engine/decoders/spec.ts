@@ -5,6 +5,7 @@
 // UTC time for FT8 / FT4; live audio for keyboard modes) can be added without changing what's kept.
 
 import { cleanWin, type WinGeom } from '../panes';
+import { isSpeed, SPEED_IDS, type Speed } from '../js8';
 
 /** FST4's periods here, seconds (WSJT-X has 900 and 1800 too: a QSO of hours). */
 export const FST4_PERIODS = [15, 30, 60, 120, 300] as const;
@@ -125,7 +126,17 @@ export function pskDialName(hz: number): string {
   const band = (h: number) => (h >= 50e6 ? '6' : bandOf(h).replace(' m', ''));
   return PSK_DIALS.find((h) => band(h) === band(hz)) === hz ? band(hz) : (hz / 1e6).toFixed(2);
 }
-export type DecoderSpec = FtSpec | WsprSpec | Fst4wSpec | CwSpec | RttySpec | SstvSpec | JttySpec | PskSpec;
+/** JS8: what its window sets for this receiver. */
+export interface Js8Opts {
+  /** The speed sent at. */
+  speed: Speed;
+  /** The speeds listened to. */
+  listen: Speed[];
+  /** Where it sends: the lowest tone, Hz in the audio. */
+  txHz: number;
+}
+export type Js8Spec = Common & { kind: 'js8'; opts: Js8Opts };
+export type DecoderSpec = FtSpec | WsprSpec | Fst4wSpec | CwSpec | RttySpec | SstvSpec | JttySpec | PskSpec | Js8Spec;
 
 export interface KindInfo {
   name: string;
@@ -144,6 +155,7 @@ export const KINDS: Record<DecoderSpec['kind'], KindInfo> = {
   sstv: { name: 'SSTV', rate: 12000, tx: { slots: false, live: false } },
   jtty: { name: 'JTTY', rate: 12000, tx: { slots: false, live: true } },
   psk: { name: 'PSK31', rate: 12000, tx: { slots: false, live: true } },
+  js8: { name: 'JS8', rate: 12000, tx: { slots: true, live: false } },
 };
 
 /** The modes (ids) SSTV may be sent or forced in: the analog ones the sstv crate has. */
@@ -179,6 +191,12 @@ export function jttyDialName(hz: number): string {
   const first = JTTY_DIALS.find((h) => band(h) === band(hz));
   return first === undefined || first === hz ? band(hz) : (hz / 1e6).toFixed(3);
 }
+
+export const JS8_DEFAULT: Js8Opts = { speed: 'normal', listen: ['slow', 'normal', 'fast', 'turbo'], txHz: 1500 };
+/** Where it may send, the lowest tone, Hz: the encoder's range. */
+export const JS8_HZ: [number, number] = [300, 2800];
+/** The usual JS8 dials, Hz (USB): JS8Call's defaults, 160 m to 2 m. (None on 60 m: its own have not settled.) */
+export const JS8_DIALS = [1.8435e6, 3.578e6, 7.078e6, 10.13e6, 14.078e6, 18.104e6, 21.078e6, 24.922e6, 28.078e6, 50.318e6, 144.178e6];
 
 export const RTTY_DEFAULT: RttyOpts = { baud: 45.45, shift: 170, markHz: 1585, polarity: 'auto', usos: true, afc: true };
 
@@ -349,8 +367,22 @@ export function cleanPsk(v: unknown): PskOpts {
   };
 }
 
+export function js8Spec(): Js8Spec {
+  return { kind: 'js8', opts: { ...JS8_DEFAULT, listen: [...JS8_DEFAULT.listen] }, lossless: true };
+}
+
+/** JS8 options as kept, made sane: what's sent at is listened to as well. */
+export function cleanJs8(v: unknown): Js8Opts {
+  const o = (v ?? {}) as Partial<Js8Opts>;
+  const d = JS8_DEFAULT;
+  const speed = isSpeed(o.speed) ? o.speed : d.speed;
+  const listen = Array.isArray(o.listen) ? o.listen : d.listen;
+  const hz = typeof o.txHz === 'number' && Number.isFinite(o.txHz) ? Math.min(JS8_HZ[1], Math.max(JS8_HZ[0], Math.round(o.txHz))) : d.txHz;
+  return { speed, listen: SPEED_IDS.filter((s) => s === speed || listen.includes(s)), txHz: hz };
+}
+
 /** A decoder's mode as the menus name it (which of FST4's periods, or of PSK's modes, is its own window's choice). */
-export type AnyMode = 'ft8' | 'ft4' | 'ft2' | 'fst4' | 'fst4w' | 'wspr' | 'cw' | 'rtty' | 'sstv' | 'jtty' | 'psk';
+export type AnyMode = 'ft8' | 'ft4' | 'ft2' | 'fst4' | 'fst4w' | 'wspr' | 'cw' | 'rtty' | 'sstv' | 'jtty' | 'psk' | 'js8';
 
 export function modeOf(s: DecoderSpec): AnyMode {
   return s.kind !== 'ft' ? s.kind : isFst4(s.opts.mode) ? 'fst4' : s.opts.mode;
@@ -360,17 +392,17 @@ export function modeOf(s: DecoderSpec): AnyMode {
 export function specFor(m: AnyMode, periods: { fst4: Fst4Period; fst4w: Fst4wPeriod } = { fst4: 60, fst4w: 120 }): DecoderSpec {
   if (m === 'fst4') return ftSpec(`fst4-${periods.fst4}`);
   if (m === 'fst4w') return fst4wSpec(periods.fst4w);
-  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : m === 'sstv' ? sstvSpec() : m === 'jtty' ? jttySpec() : m === 'psk' ? pskSpec() : ftSpec(m);
+  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : m === 'sstv' ? sstvSpec() : m === 'jtty' ? jttySpec() : m === 'psk' ? pskSpec() : m === 'js8' ? js8Spec() : ftSpec(m);
 }
 
-/** What a decoder's name is on a button: FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, SSTV, JTTY, PSK31 (PSK63, QPSK31). */
+/** What a decoder's name is on a button: FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, SSTV, JTTY, PSK31 (PSK63, QPSK31), JS8. */
 export function label(s: DecoderSpec): string {
-  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'fst4w' ? 'FST4W' : s.kind === 'rtty' ? 'RTTY' : s.kind === 'sstv' ? 'SSTV' : s.kind === 'jtty' ? 'JTTY' : s.kind === 'psk' ? PSK_NAME[s.opts.mode] : 'CW';
+  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'fst4w' ? 'FST4W' : s.kind === 'rtty' ? 'RTTY' : s.kind === 'sstv' ? 'SSTV' : s.kind === 'jtty' ? 'JTTY' : s.kind === 'psk' ? PSK_NAME[s.opts.mode] : s.kind === 'js8' ? 'JS8' : 'CW';
 }
 
 export function clean(v: unknown): DecoderSpec | null {
   const s = v as Partial<Common & { kind: string; opts: unknown }> | null;
-  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'fst4w' && s.kind !== 'cw' && s.kind !== 'rtty' && s.kind !== 'sstv' && s.kind !== 'jtty' && s.kind !== 'psk')) return null;
+  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'fst4w' && s.kind !== 'cw' && s.kind !== 'rtty' && s.kind !== 'sstv' && s.kind !== 'jtty' && s.kind !== 'psk' && s.kind !== 'js8')) return null;
   const o = (s.opts ?? {}) as Partial<FtOpts>;
   const depth = Number.isInteger(o.depth) ? Math.max(1, Math.min(3, o.depth as number)) : 3;
   const win = cleanWin(s.win);
@@ -379,7 +411,7 @@ export function clean(v: unknown): DecoderSpec | null {
     ...(win ? { win } : {}),
     ...(s.shown === true ? { shown: true } : {}),
     ...(s.muted === true ? { muted: true as const } : {}),
-    ...(s.noPsk === true && (s.kind === 'ft' || s.kind === 'wspr' || s.kind === 'fst4w' || s.kind === 'jtty') ? { noPsk: true as const } : {}),
+    ...(s.noPsk === true && (s.kind === 'ft' || s.kind === 'wspr' || s.kind === 'fst4w' || s.kind === 'jtty' || s.kind === 'js8') ? { noPsk: true as const } : {}),
     ...(s.noWsprnet === true && (s.kind === 'wspr' || s.kind === 'fst4w') ? { noWsprnet: true as const } : {}),
   };
   if (s.kind === 'wspr') return { kind: 'wspr', opts: { depth }, ...rest };
@@ -392,6 +424,7 @@ export function clean(v: unknown): DecoderSpec | null {
   if (s.kind === 'sstv') return { kind: 'sstv', opts: cleanSstv(s.opts), ...rest };
   if (s.kind === 'jtty') return { kind: 'jtty', opts: cleanJtty(s.opts), ...rest };
   if (s.kind === 'psk') return { kind: 'psk', opts: cleanPsk(s.opts), ...rest };
+  if (s.kind === 'js8') return { kind: 'js8', opts: cleanJs8(s.opts), ...rest };
   const mode: FtMode = o.mode === 'ft4' || o.mode === 'ft2' || isFst4(String(o.mode)) ? (o.mode as FtMode) : 'ft8';
   return { kind: 'ft', opts: { mode, depth }, ...rest };
 }

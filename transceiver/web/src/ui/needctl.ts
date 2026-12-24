@@ -3,7 +3,7 @@
 // (`markOf`).
 
 import * as cty from '../engine/cty';
-import { DIALS, type FtMode } from '../engine/decoders/spec';
+import { DIALS, JS8_DIALS, type FtMode } from '../engine/decoders/spec';
 import * as dxped from '../engine/dxped';
 import * as grids from '../engine/grids';
 import * as H from '../engine/hearing';
@@ -83,12 +83,12 @@ export function markOf(s: { call: string; hz: number; mode: string }): ReturnTyp
   return N.markOf(tableNow(cfg.what), cfg, s.call, s.hz, s.mode, L);
 }
 
-/** Where to tune for a station: an FT one's dial, when it's within one's audio. */
+/** Where to tune for a station: an FT or JS8 one's dial, when it's within one's audio. */
 export function tuneHzOf(s: { hz: number; mode: string }): number {
   const m = s.mode.toLowerCase();
   const k: FtMode | null = m === 'ft8' || m === 'ft4' || m === 'ft2' ? m : m === 'fst4' ? 'fst4-60' : null;
-  if (!k) return s.hz;
-  return DIALS[k].find((d) => s.hz >= d && s.hz < d + 3000) ?? s.hz;
+  const dials = k ? DIALS[k] : m === 'js8' ? JS8_DIALS : [];
+  return dials.find((d) => s.hz >= d && s.hz < d + 3000) ?? s.hz;
 }
 
 /** The receiver to a station, as a click on its spot does. */
