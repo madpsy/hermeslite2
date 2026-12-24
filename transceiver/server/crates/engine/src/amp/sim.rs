@@ -713,7 +713,7 @@ fn a_kpa1500_is_woken_read_followed_and_commanded_never_keyed() {
     until(&r, "operate", |s| s.state == State::Operate);
     r.sim.lock().fwd_w = 1200;
     let st = until(&r, "transmitting", |s| {
-        s.state == State::Transmitting && s.swr > 1.0 && s.drive_w > 0.0 && s.drain_a > 0.0
+        s.state == State::Transmitting && s.swr > 1.0 && s.rev_w > 0.0 && s.drive_w > 0.0 && s.drain_a > 0.0
     });
     assert_eq!(
         (st.fwd_w, st.rev_w, st.swr, st.drive_w, st.supply_v, st.drain_a),
