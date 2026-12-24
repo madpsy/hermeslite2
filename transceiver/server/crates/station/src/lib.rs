@@ -7,13 +7,18 @@
 //! A user may steal a radio another holds: the holder's transmitter is taken off the air and its engine stopped, its
 //! clients are told who took it, and the radio starts again for the thief.
 
+pub mod activation;
 pub mod adif;
 pub mod backup;
+pub mod bookmarks;
 pub mod cabrillo;
 mod config;
 pub mod confirm;
+pub mod cty;
 pub mod db;
 pub mod logbook;
+pub mod logedit;
+pub mod logfilter;
 pub mod lotw;
 pub mod refdir;
 pub mod sweeps;

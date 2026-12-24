@@ -110,10 +110,10 @@ class Kv {
 
 export const kv = new Kv();
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   // Closing or reloading: what's left goes now.
   window.addEventListener('pagehide', () => void kv.flush(true));
-  document.addEventListener('visibilitychange', () => {
+  window.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void kv.flush(true);
   });
 }

@@ -13,7 +13,7 @@ export function passphraseProblem(p: string, again: string): string | null {
 /** What a backup holds, as the server read it. */
 export interface Inside {
   meta: { created_ms: number; version: string; host: string };
-  summary: { logbooks: number; qsos: number; sessions: number; radios: number; bytes: number };
+  summary: { logbooks: number; qsos: number; sessions: number; radios: number; bookmarks?: number; bytes: number };
   files: number;
   restarting: boolean;
 }
@@ -25,7 +25,7 @@ export function describe(i: Inside): string {
   const when = new Date(i.meta.created_ms).toISOString().slice(0, 16).replace('T', ' ');
   return (
     `Made ${when} UTC${i.meta.host ? ` on ${i.meta.host}` : ''} by hl2trx ${i.meta.version || '?'}: ` +
-    `${n(s.logbooks, 'logbook')}, ${n(s.qsos, 'QSO')}, ${n(s.sessions, 'session')}, ${n(s.radios, 'radio')}, ${n(i.files, 'other file')}.`
+    `${n(s.logbooks, 'logbook')}, ${n(s.qsos, 'QSO')}, ${n(s.sessions, 'session')}, ${n(s.radios, 'radio')}, ${s.bookmarks ? `${n(s.bookmarks, 'bookmark')}, ` : ''}${n(i.files, 'other file')}.`
   );
 }
 

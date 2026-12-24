@@ -10,7 +10,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { notify, useStore } from '../store';
 import * as LB from '../engine/logbook';
-import { UploadsDialog, UpMarks } from './Uploads';
+import { UploadsDialog } from './Uploads';
+import { ADIF_NAMES } from './adifnames';
+import { WhyNot } from './LogAwards';
+import { LogCopies } from './LogCopies';
+import { LogDone, QsoList } from './LogList';
+import { ActChip, ActDialog, ActStrip, useActTitle } from './Activation';
+import * as Act from '../engine/activation';
+import { useAct } from './actctl';
 import { LogStats } from './LogStats';
 import * as U from '../engine/uploads';
 import * as LF from '../engine/logfields';
@@ -18,13 +25,18 @@ import * as P from '../engine/prefs';
 import * as Q from '../engine/qrz';
 import * as cty from '../engine/cty';
 import * as MH from '../engine/maidenhead';
+import { useStation } from '../engine/station';
 import * as windows from '../engine/windows';
 import * as M from '../engine/cwmem';
 import { CabrilloPanel } from './Cabrillo';
 import { LotwMark } from './FtCells';
 import { CallFlag } from './CallFlag';
 import { RefInput } from './RefInput';
+import { CalendarDialog, HistoryDialog, ScoreChip, ScoreHost, setEditHook, VerdictText } from './Contest';
+import * as C from '../engine/contest';
+import * as CN from '../engine/contestnow';
 import * as RD from '../engine/refdir';
+import { openFor } from './openctl';
 
 /** The log window opened, or brought forward; its call field to type in. */
 export function openLog(): void {
@@ -32,6 +44,19 @@ export function openLog(): void {
   setTimeout(() => focusField?.(), 50);
 }
 LB.setOpenHook(openLog);
+/** A QSO to put right, from the contest score: in the entry, to edit. */
+setEditHook((id) => {
+  const { lookup } = LB.useLog.getState();
+  const i = lookup.idx.id.indexOf(id);
+  if (i < 0) return;
+  void LB.qsos(lookup.idx.book[i]!, lookup.idx.call[i]!).then((rows) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r) return notify('That QSO isn’t in the logbook any more');
+    P.put('logView', 'entry');
+    LB.edit(r);
+    openLog();
+  }, (e: Error) => notify(e.message));
+});
 
 /** Set by the window while it's open: puts the cursor in the next field to type (the call, or the first empty one
  * after it once there's a call). */
@@ -41,17 +66,20 @@ export function LogButton() {
   const denied = LB.useLog((s) => s.denied);
   const book = LB.useLog((s) => LB.activeBook(s));
   const problems = LB.useLog((s) => LB.uploadProblems(s).map(U.problemText).join('\n'));
+  const act = useActTitle();
   return (
     <button
       className={`btn log-btn ${denied ? 'dim' : ''} ${problems ? 'log-btn-alert' : ''}`}
       title={
         denied
           ? `The logbook: ${denied}`
-          : `The logbook${book ? ` (${book.name}${book.station_call ? `, ${book.station_call}` : ''}: ${book.count} QSOs)` : ''}: log a QSO, look calls up as they're typed, the logbooks${problems ? `\n\nUploads: ${problems}` : ''}`
+          : `The logbook${book ? ` (${book.name}${book.station_call ? `, ${book.station_call}` : ''}: ${book.count} QSOs)` : ''}: log a QSO, look calls up as they're typed, the logbooks${act ? `\n\n${act}` : ''}${problems ? `\n\nUploads: ${problems}` : ''}`
       }
       onClick={openLog}
     >
-      Log{problems && <span className="log-btn-bang">!</span>}
+      Log
+      <ActChip />
+      {problems && <span className="log-btn-bang">!</span>}
     </button>
   );
 }
@@ -74,6 +102,7 @@ const CONTEST_IDS = [
   'ARRL-10',
   'ARRL-160',
   'ARRL-RTTY',
+  'ARRL-DIGI',
   'ARRL-VHF-JAN',
   'IARU-HF',
   'WW-DIGI',
@@ -102,8 +131,12 @@ export function LogWindow() {
   const contest = LB.isContest(book);
   const rule = LB.dupeRule(book);
   const refs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
-  const [booksOpen, setBooksOpen] = useState(false);
+  const [booksOpen, setBooksOpen] = useState<{ make?: LB.BookIn } | null>(null);
+  // (a file dropped on the window, or null to choose one)
+  const [histOpen, setHistOpen] = useState<{ file: File | null } | null>(null);
+  const [calOpen, setCalOpen] = useState(false);
   const [uploadsOpen, setUploadsOpen] = useState(false);
+  const [actOpen, setActOpen] = useState(false);
   const problems = LB.useLog((s) => LB.uploadProblems(s).map(U.problemText).join(' · '));
   const mismatch = LB.callMismatch(st);
   const [others, setOthers] = useState(false);
@@ -133,7 +166,10 @@ export function LogWindow() {
   const hz = d.freqHz || (d.editing ? 0 : radioHz);
   const band = hz ? LF.bandOf(hz) : (d.f.BAND ?? '');
   const worked = useMemo(() => LF.workedOf(st.lookup, call), [st.lookup, call]);
-  const dupe = book ? LF.dupeOf(worked, d.editing?.book ?? book.id, band, mode, rule, d.editing?.id ?? null) : null;
+  // (activating: the programme's rule, against this activation's QSOs)
+  const act = useAct((s) => s.a);
+  const actDupe = act.on && !d.editing;
+  const dupe = !book ? null : actDupe ? (call ? Act.dupe(worked, book.id, act, band, mode, nowMs, d.f.POTA_REF) : null) : LF.dupeOf(worked, d.editing?.book ?? book.id, band, mode, rule, d.editing?.id ?? null);
   const check = useMemo(() => LF.partialBoth(st.lookup.calls, st.scp, call), [st.lookup, st.scp, call]);
   const n1 = useMemo(() => LF.nPlusOneBoth(st.lookup.calls, st.scp, call), [st.lookup, st.scp, call]);
   const bookName = (id: number) => st.books.find((b) => b.id === id)?.name ?? '?';
@@ -146,11 +182,26 @@ export function LogWindow() {
     const first = !call ? 'CALL' : contest && !(d.f.SRX_STRING ?? '').trim() ? 'SRX_STRING' : (order.find((k) => k !== 'CALL' && !(d.f[k] ?? '').trim()) ?? 'CALL');
     const el = refs.current[first];
     el?.focus();
-    if (el instanceof HTMLInputElement) el.select();
+    if (el?.tagName === 'INPUT') (el as HTMLInputElement).select();
   };
   useEffect(() => () => void (focusField = null), []);
+  /** Back to typing the next QSO. */
+  const toLog = () => void setTimeout(() => focusField?.(), 0);
   // (a call put in the entry from elsewhere, a spot or a decode clicked, brings the entry back from the analytics)
   const lastCall = useRef(call);
+  // (in a contest: what working it would be, and what it's expected to send, to be taken with ↓ in the exchange)
+  const live = CN.useContest();
+  CN.useHist((s) => s.h);
+  const known = call.length >= 3 && !!live && !d.editing;
+  const theirs = d.f.SRX_STRING ?? '';
+  const verdict = known && !dupe ? CN.verdictOf(book, call, band, mode, theirs, d.f.GRIDSQUARE ?? '') : null;
+  const expects = known && !dupe && !theirs.trim() ? CN.expectedOf(book, call) : null;
+  const takeExpected = () => {
+    if (!expects) return;
+    LB.setField('SRX_STRING', expects.text);
+    const el = refs.current.SRX_STRING;
+    el?.focus();
+  };
   useEffect(() => {
     if (call && call !== lastCall.current && view === 'stats') putView('entry');
     lastCall.current = call;
@@ -172,15 +223,15 @@ export function LogWindow() {
     }
   };
 
-  // The CW or RTTY window's memories, sent from here (as a contest logger's F-keys): the one for the entry's mode.
-  const keyerBook = mode === 'CW' ? M.CW_BOOK : mode === 'RTTY' ? M.RTTY_BOOK : null;
+  // The CW, RTTY or PSK window's memories, sent from here (as a contest logger's F-keys): the one for the entry's mode.
+  const keyerBook = mode === 'CW' ? M.CW_BOOK : mode === 'RTTY' ? M.RTTY_BOOK : /^Q?PSK\d+$/.test(mode) ? M.PSK_BOOK : null;
   const keyer = keyerBook ? M.keyerFor(keyerBook.key) : undefined;
   const esm = P.get('logEsm');
   const fkey = (i: number): boolean => {
     if (!keyerBook) {
       LB.useLog.setState({
         status: {
-          text: 'F1–F8 send the CW or RTTY memories: in CW or RTTY',
+          text: 'F1–F8 send the CW, RTTY or PSK memories: in CW, RTTY or PSK',
           bad: true,
         },
       });
@@ -238,11 +289,14 @@ export function LogWindow() {
   const go = (k: string) => {
     const el = refs.current[k];
     el?.focus();
-    if (el instanceof HTMLInputElement) el.select();
+    if (el?.tagName === 'INPUT') (el as HTMLInputElement).select();
   };
   const keys = (e: React.KeyboardEvent, k: string, spaces: boolean) => {
-    const area = e.currentTarget instanceof HTMLTextAreaElement;
-    if (e.key === 'Tab' && cycle.includes(k)) {
+    const area = e.currentTarget.tagName === 'TEXTAREA';
+    if (e.key === 'ArrowDown' && k === 'SRX_STRING' && expects) {
+      e.preventDefault();
+      takeExpected();
+    } else if (e.key === 'Tab' && cycle.includes(k)) {
       e.preventDefault();
       if (k === 'CALL') callDone(call);
       const i = cycle.indexOf(k);
@@ -283,7 +337,19 @@ export function LogWindow() {
   const where = path ?? pathCty;
 
   return (
-    <div className={`logwin ${phone ? (entering ? 'entering' : 'listing') : ''}`} ref={rootRef}>
+    <div
+      className={`logwin ${phone ? (entering ? 'entering' : 'listing') : ''}`}
+      ref={rootRef}
+      onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+      onDrop={(e) => {
+        const f = e.dataTransfer.files[0];
+        if (!f) return;
+        e.preventDefault();
+        if (/\.(adi|adif|adx)$/i.test(f.name)) notify('An ADIF file goes in from Logbooks… → Import…');
+        else if (!contest) notify('A call history file is for a contest’s logbook: choose or make one first (Contests…)');
+        else setHistOpen({ file: f });
+      }}
+    >
       <header className="log-head">
         <label className="log-book">
           <span className="st-l">Logbook</span>
@@ -314,12 +380,25 @@ export function LogWindow() {
             Analytics
           </button>
         </div>
-        <button className="btn" onClick={() => setBooksOpen(true)}>
+        <button className="btn" onClick={() => setBooksOpen({})}>
           Logbooks…
         </button>
-        <button className="btn" disabled={!book} onClick={() => setUploadsOpen(true)} title="Uploading this logbook to QRZ.com, Club Log, eQSL and LoTW">
+        <button className="btn" onClick={() => setCalOpen(true)} title="The contests on now and this week, and a logbook set up for one">
+          Contests…
+        </button>
+        <button className="btn" disabled={!book} onClick={() => setUploadsOpen(true)} title="Uploading this logbook to QRZ.com, Club Log, eQSL and LoTW, and to your other loggers">
           Uploads…
         </button>
+        {contest && (
+          <button className="btn" onClick={() => setHistOpen({ file: null })} title="What stations have sent before, so their exchange can be suggested: a call history file (or drop one on this window)">
+            Call history…
+          </button>
+        )}
+        {!act.on && (
+          <button className="btn" disabled={!book} onClick={() => setActOpen(true)} title="Activating a park, summit or nature area (POTA, SOTA, WWFF): your reference on every QSO, counted towards a valid activation">
+            Activate…
+          </button>
+        )}
         {book && (
           <span className="st-v">
             {book.count} QSO{book.count === 1 ? '' : 's'}
@@ -329,12 +408,14 @@ export function LogWindow() {
           </span>
         )}
         {st.denied && <span className="log-bad">{st.denied}</span>}
+        <ScoreChip at="log" />
         {book && book.count > 0 && <Glance idx={st.lookup.idx} book={book.id} now={nowMs} />}
       </header>
+      <ActStrip book={book} onChange={() => setActOpen(true)} onDone={toLog} />
       {mismatch && (
         <div className="log-up-alert" role="alert">
           <span>{mismatch}</span>
-          <button className="btn" onClick={() => setBooksOpen(true)}>
+          <button className="btn" onClick={() => setBooksOpen({})}>
             Logbooks…
           </button>
         </div>
@@ -348,8 +429,17 @@ export function LogWindow() {
         </div>
       )}
 
+      {st.copiesError && (
+        <div className="log-up-alert" role="alert">
+          <span>The ADIF copies aren’t being written: {st.copiesError}</span>
+          <button className="btn" onClick={() => setBooksOpen({})}>
+            Logbooks…
+          </button>
+        </div>
+      )}
+
       {view === 'stats' && book ? (
-        <LogStats key={book.id} book={book} />
+        <LogStats key={book.id} book={book} onUploads={() => setUploadsOpen(true)} />
       ) : (
         <>
       {phone && !entering && (
@@ -374,7 +464,7 @@ export function LogWindow() {
                 size={f.width}
                 spellCheck={false}
                 autoComplete="off"
-                placeholder={f.adif === 'RST_SENT' ? LF.reportSent(mode, heard) : f.adif === 'RST_RCVD' ? LF.defaultRst(mode) : undefined}
+                placeholder={f.adif === 'RST_SENT' ? LF.reportSent(mode, heard) : f.adif === 'RST_RCVD' ? LF.defaultRst(mode) : f.adif === 'SRX_STRING' && expects ? `${expects.text}?` : undefined}
                 onChange={(e) => LB.setField(f.adif, f.upper ? e.target.value.toUpperCase() : e.target.value)}
                 onKeyDown={(e) => keys(e, f.adif, !!f.spaces)}
                 onBlur={() => f.adif === 'CALL' && callDone(call)}
@@ -466,14 +556,17 @@ export function LogWindow() {
           <button className="btn" onClick={() => (LB.wipe(), phone ? setAdding(false) : refs.current.CALL?.focus())} title="Esc, Alt+W">
             {d.editing || phone ? 'Cancel' : 'Wipe'}
           </button>
-          {d.editing && <DeleteQso id={d.editing.id} call={d.f.CALL ?? ''} />}
+          {d.editing && <DeleteQso id={d.editing.id} />}
           <button
             className="btn"
             disabled={!qrzOk || !LF.lookupable(d.f.CALL ?? '')}
             onClick={() => void LB.qrzIntoDraft().then((m) => m && notify(m))}
-            title={qrzOk ? "QRZ.com's name, QTH, grid, country and zones into the fields still empty (a QSO logged without them too: Save keeps them)" : 'No QRZ.com account (Settings → QRZ.com)'}
+            title={qrzOk ? 'Look the call up: its name, QTH, grid, country and zones into the fields still empty (a QSO logged without them too: Save keeps them)' : 'No lookup account (Radios → Callsign lookup)'}
           >
-            QRZ.com
+            Look up
+          </button>
+          <button className="btn" disabled={!LF.lookupable(d.f.CALL ?? '')} title="Which bands are open to them now, and when the others open" onClick={() => openFor(d.f.CALL ?? '', d.f.GRIDSQUARE)}>
+            When?
           </button>
           <button className={`btn ${others ? 'on' : ''}`} onClick={() => setOthers(!others)} title="Every other ADIF field of this QSO">
             Other fields{countOthers(d.f, shownAll)}
@@ -500,20 +593,28 @@ export function LogWindow() {
           </div>
         )}
         <div className="log-status">
+          {expects && (
+            <button type="button" className="btn log-expects" title={`${call} is expected to send ${expects.text} (${expects.from}). Into the exchange received: ↓ there does it too. Nothing is logged that you haven’t taken or typed`} onClick={takeExpected}>
+              ↓ Use {expects.text} <span className="dim">{expects.from}</span>
+            </button>
+          )}
           {dupe ? (
             <span className="log-dupe">
               DUPE: {call} on {dupe.band || 'this band'} {dupe.mode} at {fmtDate(dupe.at)}
+              {actDupe ? ', on this activation' : ''}
             </span>
           ) : worked.length ? (
             <span className="log-worked">
               {call} worked {worked.length}×, last {fmtDate(worked[0]!.at)} {worked[0]!.band} {worked[0]!.mode} ({bookName(worked[0]!.book)})
             </span>
-          ) : call.length >= 3 ? (
+          ) : call.length >= 3 && !verdict ? (
             <span className="log-new">{call}: new</span>
           ) : null}
+          {verdict && <VerdictText v={verdict} />}
           {call.length >= 3 && <LotwMark call={call} />}
           {st.status && <span className={st.status.bad ? 'log-bad' : 'log-ok'}>{st.status.text}</span>}
         </div>
+        {st.editingRow && d.editing?.id === st.editingRow.id && <WhyNot row={st.editingRow} onUploads={() => setUploadsOpen(true)} />}
         {entity && (
           <div className="log-info">
             {cty.flag(entity.iso2)} {entity.name} · {entity.continent} · CQ {entity.cq} · ITU {entity.itu}
@@ -548,7 +649,18 @@ export function LogWindow() {
       {book && <QsoList book={book} contest={contest} />}
         </>
       )}
-      {booksOpen && <Books onClose={() => setBooksOpen(false)} />}
+      <LogDone />
+      <ScoreHost at="log" />
+      {booksOpen && <Books make={booksOpen.make ?? null} onClose={() => setBooksOpen(null)} />}
+      {histOpen && book && contest && <HistoryDialog book={book} given={histOpen.file} onClose={() => setHistOpen(null)} />}
+      {calOpen && <CalendarDialog onSetUp={(b) => (setCalOpen(false), setBooksOpen({ make: b }))} onClose={() => setCalOpen(false)} />}
+      {actOpen && <ActDialog
+          book={book}
+          onClose={() => {
+            setActOpen(false);
+            toLog();
+          }}
+        />}
       {uploadsOpen && book && <UploadsDialog book={book} onClose={() => setUploadsOpen(false)} />}
     </div>
   );
@@ -691,152 +803,11 @@ function OtherFields({ d, shown, onEnter }: { d: LF.Draft; shown: LF.FieldDef[];
   );
 }
 
-/** Field names offered when adding one (any other can be typed). */
-const ADIF_NAMES = [
-  'ADDRESS',
-  'AGE',
-  'ANT_AZ',
-  'ARRL_SECT',
-  'CHECK',
-  'CLASS',
-  'CNTY',
-  'CONT',
-  'CONTEST_ID',
-  'COUNTRY',
-  'CQZ',
-  'DXCC',
-  'EMAIL',
-  'EQSL_QSL_RCVD',
-  'EQSL_QSL_SENT',
-  'IOTA',
-  'ITUZ',
-  'LOTW_QSL_RCVD',
-  'LOTW_QSL_SENT',
-  'MY_ANTENNA',
-  'MY_RIG',
-  'MY_SIG',
-  'MY_SIG_INFO',
-  'MY_SOTA_REF',
-  'MY_POTA_REF',
-  'MY_WWFF_REF',
-  'MY_IOTA',
-  'OPERATOR',
-  'PFX',
-  'POTA_REF',
-  'PRECEDENCE',
-  'PROP_MODE',
-  'QSL_RCVD',
-  'QSL_SENT',
-  'QSL_VIA',
-  'RIG',
-  'RX_PWR',
-  'SAT_NAME',
-  'SIG',
-  'SIG_INFO',
-  'SOTA_REF',
-  'STATE',
-  'STATION_CALLSIGN',
-  'TX_PWR',
-  'VE_PROV',
-  'WEB',
-  'WWFF_REF',
-];
-
-function DeleteQso({ id, call }: { id: number; call: string }) {
-  const [sure, setSure] = useState(false);
-  if (!sure)
-    return (
-      <button className="btn danger" onClick={() => setSure(true)}>
-        Delete…
-      </button>
-    );
+function DeleteQso({ id }: { id: number }) {
   return (
-    <>
-      <button className="btn danger" onClick={() => void LB.removeQso(id).catch((e: Error) => LB.useLog.setState({ status: { text: e.message, bad: true } }))}>
-        Delete {call} for good
-      </button>
-      <button className="btn" onClick={() => setSure(false)}>
-        Keep
-      </button>
-    </>
-  );
-}
-
-/** The logbook's QSOs, latest first: searched as typed (a call, or any field: a name, a note), a page at a time; a
- * click to edit one. Read again at each change (any page's). */
-function QsoList({ book, contest }: { book: LB.Book; contest: boolean }) {
-  const [search, setSearch] = useState('');
-  const [rows, setRows] = useState<LB.QsoRow[]>([]);
-  const [more, setMore] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const editing = LB.useLog((s) => s.draft.editing?.id ?? null);
-  const PAGE = 200;
-  const asked = useRef(0);
-  const load = async (append: boolean) => {
-    const n = ++asked.current;
-    try {
-      const last = append ? rows[rows.length - 1] : undefined;
-      const at = last ? LF.fromAdif(last.fields.QSO_DATE ?? '', last.fields.TIME_ON ?? '') : NaN;
-      const r = await LB.qsos(book.id, search, PAGE, last && Number.isFinite(at) ? { at, id: last.id } : undefined);
-      if (n !== asked.current) return;
-      setRows(append ? [...rows, ...r] : r);
-      setMore(r.length === PAGE);
-      setErr(null);
-    } catch (e) {
-      if (n === asked.current) setErr((e as Error).message);
-    }
-  };
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  useEffect(() => {
-    const t = setTimeout(() => void loadRef.current(false), search ? 200 : 0);
-    return () => clearTimeout(t);
-  }, [book.id, search]);
-  useEffect(() => LB.onChange(() => void loadRef.current(false)), []);
-  const cols = LF.COLUMNS.filter((c) => contest || !c.contest);
-  return (
-    <section className="log-list">
-      <div className="log-list-head">
-        <input className="log-search" value={search} placeholder="Search this logbook (a call, a name, a note…)" onChange={(e) => setSearch(e.target.value)} aria-label="Search the logbook" />
-        <span className="st-v">{search ? `${rows.length}${more ? '+' : ''} found` : `${book.count} QSOs`}</span>
-        {err && <span className="log-bad">{err}</span>}
-      </div>
-      <div className="log-table-wrap">
-        <table className="log-table">
-          <thead>
-            <tr>
-              {cols.map((c) => (
-                <th key={c.key} className={c.num ? 'num' : ''}>
-                  {c.label}
-                </th>
-              ))}
-              <th title="Uploads: Q QRZ.com, C Club Log, E eQSL, L LoTW (green sent, grey waiting, red failed, amber changed since sent)">Up</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id} className={r.id === editing ? 'editing' : ''} onClick={() => LB.edit(r)} title={r.fields.NOTES ? `Notes: ${r.fields.NOTES}` : 'Click to edit'}>
-                {cols.map((c) => (
-                  <td key={c.key} className={c.num ? 'num' : ''}>
-                    {c.key === 'CALL' && <CallFlag call={r.fields.CALL ?? ''} />}
-                    {c.value(r.fields)}
-                    {c.key === 'CALL' && <LotwMark call={r.fields.CALL ?? ''} />}
-                  </td>
-                ))}
-                <td>
-                  <UpMarks row={r} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {more && (
-          <button className="btn log-more" onClick={() => void load(true)}>
-            More
-          </button>
-        )}
-      </div>
-    </section>
+    <button className="btn danger" title="Delete this QSO (kept for 30 days: Undo, or Changes… → Recently deleted, brings it back)" onClick={() => void LB.removeQso(id).catch((e: Error) => LB.useLog.setState({ status: { text: e.message, bad: true } }))}>
+      Delete
+    </button>
   );
 }
 
@@ -898,12 +869,13 @@ const EMPTY_BOOK: LB.BookIn = {
   settings: {},
 };
 
-/** The logbooks: which one to log into, made, changed, imported into, exported, deleted (by typing its name). */
-function Books({ onClose }: { onClose: () => void }) {
+/** The logbooks: which one to log into, made, changed, imported into, exported, deleted (by typing its name). `make`: a
+ * new one to make, its form filled. */
+function Books({ make, onClose }: { make: LB.BookIn | null; onClose: () => void }) {
   const books = LB.useLog((s) => s.books);
   const active = LB.useLog((s) => LB.activeBook(s));
   const sessionCall = LB.useLog((s) => s.call);
-  const [form, setForm] = useState<{ id: number | null; b: LB.BookIn } | null>(null);
+  const [form, setForm] = useState<{ id: number | null; b: LB.BookIn } | null>(make ? { id: null, b: make } : null);
   const [deleting, setDeleting] = useState<LB.Book | null>(null);
   const [cabrillo, setCabrillo] = useState<LB.Book | null>(null);
   const [typed, setTyped] = useState('');
@@ -1091,6 +1063,8 @@ function Books({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
+        <LogCopies />
+
         <Scp run={run} busy={busy} />
 
         {form && (
@@ -1129,7 +1103,7 @@ function Books({ onClose }: { onClose: () => void }) {
               </label>
               <label className="log-f" title="When a call is a dupe (in contests, mode means CW, phone or data)">
                 <span className="st-l">Dupes</span>
-                <select value={(s.dupe as LF.DupeRule) ?? (form.b.contest ? 'band-mode' : 'none')} onChange={(e) => setS({ dupe: e.target.value as LF.DupeRule })}>
+                <select value={LB.dupeRule(form.b)} onChange={(e) => setS({ dupe: e.target.value as LF.DupeRule })}>
                   {LF.DUPE_RULES.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.label}
@@ -1142,6 +1116,7 @@ function Books({ onClose }: { onClose: () => void }) {
                 <input value={(s.exch as string) ?? ''} size={12} placeholder="# (serial), 14, …" onChange={(e) => setS({ exch: e.target.value.toUpperCase() })} />
               </label>
             </div>
+            <ContestHint b={form.b} use={(exch) => setS({ exch })} />
             <div className="log-fields" title="An activation's logbook: the references this station is at, put on each QSO logged into it">
               {LF.MY_REF_FIELDS.map((r) => {
                 const refs = (s.my_refs as Record<string, string> | undefined) ?? {};
@@ -1225,5 +1200,26 @@ function Books({ onClose }: { onClose: () => void }) {
         )}
       </section>
     </div>
+  );
+}
+
+/** What a contest's rules here say to send, by the station (a click puts it in), and whether its score is counted. */
+function ContestHint({ b, use }: { b: LB.BookIn; use: (exch: string) => void }) {
+  const session = useStation();
+  if (!b.contest) return null;
+  const r = C.rulesOf(b.contest);
+  if (!r) return <p className="dim log-hint">{b.contest}: its rules aren’t in this program, so its QSOs are counted but its score isn’t.</p>;
+  const call = b.station_call || session.call;
+  const s = r.sends(C.meOf(call, b.my_grid || session.locator, '', cty.lookup));
+  const now = ((b.settings.exch as string | undefined) ?? '').trim();
+  return (
+    <p className="dim log-hint">
+      {r.name}: scored as you log. {s.hint && `Send ${s.hint}. `}
+      {call && s.exch && s.exch !== now && (
+        <button type="button" className="btn" onClick={() => use(s.exch)}>
+          Use {s.exch}
+        </button>
+      )}
+    </p>
   );
 }

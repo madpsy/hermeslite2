@@ -8,6 +8,7 @@ import { Decimate4, mono } from './decimate';
 import * as pool from './cwpool';
 import * as sent from '../cwsent';
 import { CwSpeed } from './cwspeed';
+import { CwOver } from '../cwturn';
 import type { CwSpec } from './spec';
 
 export interface CwLine {
@@ -83,10 +84,14 @@ export class CwInstance {
   private audio = new Set<(x: Float32Array, utcMs: number) => void>();
   private speed = new CwSpeed(12000);
   private readAt = 0;
+  /** Whose turn it is, from what's read (the window's lamp asks it). */
+  readonly over: CwOver;
   private offPool: () => void;
   private offSent: () => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  /** When all we've been given to send will have gone. */
+  private ownEnd = 0;
 
   constructor(
     readonly rx: number,
@@ -96,6 +101,7 @@ export class CwInstance {
   ) {
     this.spec = spec;
     this.dial = dialNow();
+    this.over = new CwOver(now);
     this.st.lines = [{ freqHz: this.dial, atMs: this.now(), text: '', sure: '', gen: 0 }];
     pool.open(this.key, (m) => this.take(m));
     this.offSent = sent.on((e) => this.sentEvent(e));
@@ -118,6 +124,7 @@ export class CwInstance {
     const x = this.dec.process(mono(data, channels));
     pool.audio(this.key, this.gen, 12000, x);
     this.speed.push(x, this.st.pitch);
+    this.over.keying(this.speed.quietMs(), this.speed.ditMs());
     for (const f of this.audio) f(x, Number.isFinite(utcMs) ? utcMs : Date.now());
   }
 
@@ -125,6 +132,7 @@ export class CwInstance {
     this.dial = d;
     this.gen++;
     this.speed.reset();
+    this.over.reset();
     this.readAt = 0;
     const lines = this.st.lines.filter((l) => l.text !== '').slice(-(MAX_LINES - 1));
     lines.push({ freqHz: d, atMs: this.now(), text: '', sure: '', gen: this.gen });
@@ -151,6 +159,7 @@ export class CwInstance {
         if (at >= 0) this.put({ lines });
         return;
       }
+      this.over.take(m.settled, m.sure, m.pending, m.pendingSure);
       if (m.settled.trim() || m.pending.trim()) this.readAt = this.now();
       this.put({ lines, pending: m.pending, pendingSure: m.pendingSure, reading: this.reading() });
       return;
@@ -182,6 +191,8 @@ export class CwInstance {
   private sentEvent(e: sent.SentEvent): void {
     if (this.stopped) return;
     if (e.type === 'stop') {
+      this.over.stopped();
+      this.ownEnd = 0;
       this.advance();
       const lines = this.st.lines.map((l) =>
         l.tx && !l.tx.stopped && l.tx.sent < l.text.length
@@ -192,6 +203,11 @@ export class CwInstance {
       return;
     }
     const s = e.sent;
+    // (with a split the transmitter is on another receiver: our over all the same)
+    if (s.text) {
+      this.ownEnd = Math.max(s.atMs + SEND_LEAD_MS, this.ownEnd) + (sent.charEnds(s.text, s.wpm).at(-1) ?? 0);
+      this.over.sent(s.text, this.ownEnd);
+    }
     if (s.rx !== this.rx || !s.text) return;
     const lines = this.st.lines.slice();
     const last = lines[lines.length - 1]!;
@@ -241,6 +257,7 @@ export class CwInstance {
 
   /** Clear the text (the line being read starts empty). */
   clear(): void {
+    this.over.reset();
     this.put({ lines: [{ freqHz: this.dial, atMs: this.now(), text: '', sure: '', gen: this.gen }], pending: '', pendingSure: '' });
   }
 

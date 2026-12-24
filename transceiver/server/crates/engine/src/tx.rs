@@ -499,6 +499,15 @@ pub struct DataReq {
     pub envelope: Envelope,
 }
 
+/// The chain for a data transmission: the data settings with its passband, as near full scale as its envelope allows
+/// (see `Envelope`). One that moves goes as a data mode (DigU, the same sideband): in USB the chain takes it for voice,
+/// and its peak leveller brings it back up to the ALC whatever level it was sent at.
+fn data_params(req: &DataReq) -> TxParams {
+    let constant = req.envelope == Envelope::Constant;
+    let mode = if constant { dsp::tx::TxMode::Usb } else { dsp::tx::TxMode::DigU };
+    TxParams { low_hz: req.low_hz, high_hz: req.high_hz, constant_envelope: constant, ..TxParams::data(mode) }
+}
+
 /// A data signal's envelope. Every encoder declares its own (no default), since it decides how near full scale the
 /// signal goes out: the chain keeps 1.5 dB of headroom under full scale for signals whose peaks overshoot, which a
 /// constant envelope doesn't need.
@@ -784,7 +793,7 @@ pub struct TxStatus {
     /// The meters have been read (a status went out): the next block starts them again.
     pub meters_read: bool,
     pub keyed_s: f32,
-    /// The time-out of the current over (tune's or the normal one), s.
+    /// The time-out of the current over (tune's or the normal one), s; between overs, the next one's.
     pub timeout_s: u32,
     pub fifo: u16,
     /// Mic audio that didn't arrive in time (silence sent), samples, this over.
@@ -4131,11 +4140,7 @@ impl State {
         // after it.
         let at = d.req.at;
         let saved = self.spec.clone();
-        let mut params = TxParams::data(dsp::tx::TxMode::Usb);
-        params.low_hz = d.req.low_hz;
-        params.high_hz = d.req.high_hz;
-        // (as near full scale as its envelope allows: see `Envelope`)
-        params.constant_envelope = d.req.envelope == Envelope::Constant;
+        let params = data_params(&d.req);
         let spec = TxSpec { freq_hz: d.req.freq_hz, params, cw: false, test: None, rade: false, ..saved.clone() };
         d.saved = Some(saved);
         self.spec = spec;
@@ -4692,6 +4697,10 @@ impl State {
         s.sweep = self.sweep.is_some();
         s.io = io;
         s.transverter = xv;
+        // (between overs the next one's, so that a page can say beforehand what's too long for it; not a tune's)
+        if matches!(self.phase, Phase::Idle) {
+            s.timeout_s = self.timeout_s();
+        }
         s.keyed_s = match &self.phase {
             Phase::Over(o) => now.duration_since(o.start).as_secs_f32(),
             Phase::Tune(t) => now.duration_since(*t).as_secs_f32(),
@@ -5778,6 +5787,10 @@ mod tests {
         f.tx.cmd.send(TxCmd::Spec(TxSpec { freq_hz: 7.1e6, ..TxSpec::default() })).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let _ = trips(&f);
+        // (the time-out is told before anything is sent: a page can say what's too long for it)
+        let timeout = || f.tx.status.lock().timeout_s;
+        let over = timeout();
+        assert!(over >= 245, "{over}");
 
         // The first tune: the trip at TUNE_TRIP_W (no carrier measured yet) ahead of its "on", the setting once it's
         // over (before the key jack could key).
@@ -5818,8 +5831,10 @@ mod tests {
         let _ = trips(&f);
         f.tx.cmd.send(TxCmd::Tune(true)).unwrap();
         f.renew_for(Duration::from_millis(300));
+        assert_eq!(timeout(), base.tune_timeout_s);
         f.tx.cmd.send(TxCmd::Tune(false)).unwrap();
         std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(timeout(), over, "the next over's, not the tune's");
         let t = trips(&f);
         assert!(t.iter().filter(|x| x.1).all(|x| x.0 == set), "{t:?}");
     }
@@ -7401,6 +7416,31 @@ mod tests {
         g.iter()
             .filter(|d| d.burst == b)
             .find_map(|d| d.loud.iter().position(|&l| l).map(|k| d.at + Duration::from_secs_f64(k as f64 / 48_000.0)))
+    }
+
+    /// What moves in amplitude goes out as it was made, at the level it was sent: nothing brings it up to the ALC.
+    #[test]
+    fn a_varying_envelope_goes_out_at_its_level() {
+        let peak = |envelope: Envelope, level_db: f32| {
+            let req = DataReq { envelope, level_db, ..data_req(1, tone(1.0), Instant::now()) };
+            let p = data_params(&req);
+            assert_eq!((p.low_hz, p.high_hz), (100.0, 3_000.0));
+            let mut c = TxChain::new(p);
+            let (mut z, mut alc) = (Vec::new(), 0f32);
+            let amp = 10f32.powf((level_db - 6.0) / 20.0);
+            for b in req.audio.chunks_exact(dsp::tx::BLOCK) {
+                let x: Vec<f32> = b.iter().map(|v| v * amp).collect();
+                alc = alc.min(c.process(&x, &mut z).alc_db);
+            }
+            let pk = z[z.len() / 2..].iter().map(|v| v.norm()).fold(0f32, f32::max);
+            (20.0 * pk.log10(), alc)
+        };
+        for (level, out) in [(0.0, -1.5), (-3.0, -4.5), (-10.0, -11.5)] {
+            let (pk, alc) = peak(Envelope::Varying, level);
+            assert!((pk - out).abs() < 0.15 && alc > -0.02, "{level} dB: {pk:.2} dBFS, ALC {alc:.2}");
+        }
+        let (pk, _) = peak(Envelope::Constant, 0.0);
+        assert!((pk + 0.5).abs() < 0.2, "{pk:.2} dBFS");
     }
 
     #[test]

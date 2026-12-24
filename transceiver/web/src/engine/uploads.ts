@@ -1,13 +1,17 @@
-// A logbook's uploads to QRZ.com's logbook, Club Log, eQSL and LoTW: the server sends them (server/src/upload), from
-// work it keeps with the QSOs; this is the page's side: the settings (which the server never gives back the secrets
+// A logbook's uploads to QRZ.com's logbook, Club Log, eQSL and LoTW, and to the operator's other loggers (Cloudlog,
+// N3FJP, DXKeeper...): the server sends them (server/src/upload), from work it keeps with the QSOs; this is the page's side: the settings (which the server never gives back the secrets
 // of: only whether each is set), what's been sent, what failed, and the session's own switches (its QSOs not sent
 // to a service it has switched off, whatever the logbook says).
 
 import * as P from './prefs';
 
-export type Svc = 'qrz' | 'clublog' | 'eqsl' | 'lotw';
+/** The logbook services, each with accounts of its own. */
+export type BookSvc = 'qrz' | 'clublog' | 'eqsl' | 'lotw';
+/** The operator's other loggers. */
+export type LoggerSvc = 'cloudlog' | 'wavelog' | 'hrdlog' | 'n1mm' | 'n3fjp' | 'dxkeeper' | 'adif';
+export type Svc = BookSvc | LoggerSvc;
 
-export const SERVICES: { key: Svc; name: string; secrets: { key: string; label: string }[] }[] = [
+export const SERVICES: { key: BookSvc; name: string; secrets: { key: string; label: string }[] }[] = [
   { key: 'qrz', name: 'QRZ.com logbook', secrets: [{ key: 'api_key', label: 'API key' }] },
   {
     key: 'clublog',
@@ -25,8 +29,92 @@ export const SERVICES: { key: Svc; name: string; secrets: { key: string; label: 
   },
 ];
 
-export const SHORT: Record<string, string> = { qrz: 'Q', clublog: 'C', eqsl: 'E', lotw: 'L' };
-export const NAME: Record<string, string> = Object.fromEntries(SERVICES.map((s) => [s.key, s.name]));
+export interface LoggerField {
+  key: string;
+  label: string;
+  hint?: string;
+  /** Kept by the server, never sent back. */
+  secret?: boolean;
+  /** A few to choose from, not typed. */
+  options?: [string, string][];
+  /** What it is until changed ('here': the computer this page is on). */
+  start?: string;
+  num?: boolean;
+}
+
+const HOST: LoggerField = { key: 'host', label: 'Computer', hint: 'address or name', start: 'here' };
+const port = (start: string, label = 'Port'): LoggerField => ({ key: 'port', label, start, num: true });
+const CLOUD: LoggerField[] = [
+  { key: 'url', label: 'Address', hint: 'https://log.example.org' },
+  { key: 'api_key', label: 'API key', secret: true },
+];
+
+/** The other loggers: what each is, and what it needs, no more. */
+export const LOGGERS: { key: LoggerSvc; name: string; web: boolean; about: string; fields: LoggerField[] }[] = [
+  { key: 'cloudlog', name: 'Cloudlog', web: true, about: 'Make the key in Cloudlog, under API Keys in your account’s menu: one that can read and write.', fields: CLOUD },
+  { key: 'wavelog', name: 'Wavelog', web: true, about: 'Make the key in Wavelog, under API Keys in your account’s menu: one that can read and write.', fields: CLOUD },
+  {
+    key: 'hrdlog',
+    name: 'HRDLog.net',
+    web: true,
+    about: 'The upload code is in your profile on HRDLog.net. That site can’t take today’s encryption, so the code goes to it unencrypted.',
+    fields: [
+      { key: 'callsign', label: 'Callsign' },
+      { key: 'code', label: 'Upload code', secret: true },
+    ],
+  },
+  { key: 'n3fjp', name: 'N3FJP', web: false, about: 'In N3FJP: Settings, Application Program Interface, tick TCP API Enabled. It needs a version of May 2022 or later.', fields: [HOST, port('1100')] },
+  { key: 'dxkeeper', name: 'DXKeeper', web: false, about: 'The base port is in DXKeeper’s Configuration, on the Defaults tab, under Network Service.', fields: [HOST, port('52000', 'Base port')] },
+  {
+    key: 'n1mm',
+    name: 'N1MM+ broadcast',
+    web: false,
+    about: 'Each QSO as N1MM+ announces its own, for the maps, score boards and loggers that listen for that. (N1MM+ itself doesn’t listen.)',
+    fields: [HOST, port('12060')],
+  },
+  {
+    key: 'adif',
+    name: 'ADIF over the network',
+    web: false,
+    about: 'For any program that takes ADIF records on a network port.',
+    fields: [
+      HOST,
+      port('2333'),
+      {
+        key: 'proto',
+        label: 'By',
+        start: 'udp',
+        options: [
+          ['udp', 'UDP'],
+          ['tcp', 'TCP'],
+        ],
+      },
+    ],
+  },
+];
+
+/** Whether a logger never says it has logged a QSO: then "sent" is all that can be said. */
+export const oneWay = (service: string): boolean => LOGGERS.some((l) => l.key === service && !l.web);
+
+/** Every one a QSO can go to, in the order its marks are shown. */
+export const ALL: { key: Svc; name: string }[] = [...SERVICES, ...LOGGERS];
+export const SHORT: Record<string, string> = {
+  ...{ qrz: 'Q', clublog: 'C', eqsl: 'E', lotw: 'L' },
+  ...{ cloudlog: 'Cl', wavelog: 'W', hrdlog: 'H', n1mm: 'N1', n3fjp: 'N3', dxkeeper: 'DX', adif: 'A' },
+};
+export const NAME: Record<string, string> = Object.fromEntries(ALL.map((s) => [s.key, s.name]));
+
+/** A new logger's settings before anything is typed. `here`: this page's computer, as the server sees it. */
+export function starting(l: (typeof LOGGERS)[number], here: string, call: string): Record<string, string> {
+  return Object.fromEntries(l.fields.map((f) => [f.key, f.key === 'callsign' ? call : f.start === 'here' ? here || '127.0.0.1' : (f.start ?? '')]));
+}
+
+/** Where a logger is, in a few words: for a line about it. */
+export function whereTo(service: string, config: Record<string, string>, callsign = ''): string {
+  if (config.url) return config.url.replace(/^https?:\/\//, '');
+  if (!config.host) return callsign;
+  return `${config.host} port ${config.port ?? ''}${service === 'adif' ? ` (${(config.proto || 'udp').toUpperCase()})` : ''}`;
+}
 
 export interface Counts {
   sent: number;
@@ -44,6 +132,8 @@ export interface Failed {
   start_ms: number;
   band: string;
   error: string;
+  /** It may be there already: only sent again when that one's asked for. */
+  unsure?: boolean;
 }
 
 /** A logbook's settings for a service: on or off, the account it uses, how long QSOs wait. */
@@ -119,7 +209,7 @@ export interface Account {
 }
 
 /** An account's own settings a page may see (the rest are secrets). */
-export const ACCOUNT_FIELDS: Record<Svc, { key: string; label: string; hint?: string }[]> = {
+export const ACCOUNT_FIELDS: Record<BookSvc, { key: string; label: string; hint?: string }[]> = {
   qrz: [],
   clublog: [{ key: 'email', label: 'Email' }],
   eqsl: [
@@ -142,6 +232,8 @@ export function fits(a: Account, bookCall: string): boolean {
 export interface View {
   services: Record<Svc, ServiceView>;
   accounts: Account[];
+  /** This page's computer, as the server sees it ('': not on its network). */
+  here?: string;
 }
 
 /** A service switched on that's stopped, or has given up on QSOs (every page is told, with the logbooks). */
@@ -171,7 +263,7 @@ export function problemText(p: Problem): string {
 
 /** A QSO's upload to one service, as the list shows it. */
 export interface Up {
-  state: 'sent' | 'changed' | 'pending' | 'stopped' | 'failed';
+  state: 'sent' | 'changed' | 'pending' | 'stopped' | 'unsure' | 'failed';
   at?: number;
   error?: string;
 }
@@ -195,8 +287,15 @@ export const save = (book: number, service: Svc, config: Partial<BookConfig>) =>
 export const createAccount = (body: Record<string, unknown>) => call<Account>('/api/log/accounts', 'POST', body);
 export const updateAccount = (id: number, body: Record<string, unknown>) => call<Account>(`/api/log/accounts/${id}`, 'PUT', body);
 export const deleteAccount = (id: number) => call<{ unlinked: number }>(`/api/log/accounts/${id}`, 'DELETE');
+/** A Cloudlog or Wavelog station location: which of its stations a QSO is logged for. */
+export interface Location {
+  id: string;
+  name: string;
+  call: string;
+}
+
 /** An account's settings as typed tried with the service (an account kept: `id`; else a new one, `body.service`). */
-export const testAccount = (id: number | null, body: Record<string, unknown>) => call<{ ok: boolean; message: string }>(`/api/log/accounts/test${id === null ? '' : `?${q({ id })}`}`, 'POST', body);
+export const testAccount = (id: number | null, body: Record<string, unknown>) => call<{ ok: boolean; message: string; locations?: Location[] }>(`/api/log/accounts/test${id === null ? '' : `?${q({ id })}`}`, 'POST', body);
 export const retry = (book: number, service: Svc, job?: number) => call<{ retried: number }>(`/api/log/uploads/retry?${q(job === undefined ? { book, service } : { book, service, job })}`, 'POST');
 export const queue = (book: number, service: Svc) => call<{ queued: number }>(`/api/log/uploads/queue?${q({ book, service })}`, 'POST');
 export const drop = (book: number, service: Svc, job: number) => call<{ ok: boolean }>(`/api/log/uploads/drop?${q({ book, service, job })}`, 'POST');
@@ -240,7 +339,7 @@ export const downloadNow = (service: Svc, account: number, since?: string) =>
   call<{ started: boolean }>(`/api/log/confirm/${service}?${q(since ? { account, since } : { account })}`, 'POST');
 
 /** What each service's download is, said once in its section. */
-export const DOWNLOAD_NOTE: Record<Svc, string> = {
+export const DOWNLOAD_NOTE: Record<BookSvc, string> = {
   lotw: 'QSOs confirmed on LoTW are downloaded every hour with the website login, and marked in every logbook (LoTW says which callsign each was made as).',
   eqsl: "eQSLs received are downloaded from the account's inbox every 6 hours and marked in the logbooks that use this account.",
   clublog: 'Club Log matches (QSOs both stations uploaded) are downloaded every day and marked in the logbooks that use this account.',
@@ -248,7 +347,7 @@ export const DOWNLOAD_NOTE: Record<Svc, string> = {
 };
 
 /** What a service's download needs that an account hasn't, said for the page. */
-export const DOWNLOAD_NEEDS: Record<Svc, string> = {
+export const DOWNLOAD_NEEDS: Record<BookSvc, string> = {
   lotw: 'give this account its LoTW website user and password to download confirmations',
   eqsl: 'give this account its eQSL user and password to download eQSLs received',
   clublog: "give this account its Club Log email, password and API key to download matches",
@@ -281,13 +380,16 @@ export function upTitle(service: string, u: Up): string {
   const name = NAME[service] ?? service;
   switch (u.state) {
     case 'sent':
-      return `${name}: sent${when}`;
+      if (oneWay(service)) return `${name}: sent${when} (it never says whether it logged it)`;
+      return `${name}: ${LOGGERS.some((l) => l.key === service) ? 'accepted' : 'sent'}${when}`;
     case 'changed':
       return `${name}: sent${when}, and changed since (it can't be sent again: put it right there, then click this to clear the mark)`;
     case 'pending':
       return `${name}: waiting to go${u.error ? ` (last try: ${u.error})` : ''}`;
     case 'stopped':
       return `${name}: waiting, but uploads to it are stopped: ${heldText(service, u.error ?? '')} (Uploads… to put it right)`;
+    case 'unsure':
+      return `${name}: may not have arrived: ${u.error ?? ''} (Uploads… once you have looked)`;
     case 'failed':
       return `${name}: failed: ${u.error ?? ''} (Uploads… to retry)`;
   }

@@ -112,6 +112,7 @@ fn state_and_decodes_as_published() {
             freq: 1234.4,
             message: "CQ G4ABC IO91".into(),
             low_confidence: false,
+            ap: 0,
         }],
         wspr: vec![],
     };
@@ -256,6 +257,7 @@ async fn talks_to_a_broker() {
             freq: 1500.0,
             message: "CQ K1ABC FN42".into(),
             low_confidence: false,
+            ap: 0,
         }],
         wspr: vec![],
     };

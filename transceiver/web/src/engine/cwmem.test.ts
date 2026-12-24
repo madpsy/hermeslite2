@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claim, clamp, cleanRst, empty, expand, getCall, save, setCall, setKey, slotForKey, SLOTS, subscribe, subscribeCall, typesText, CW_BOOK, RTTY_BOOK } from './cwmem';
+import { claim, clamp, cleanRst, empty, expand, getCall, save, setCall, setKey, slotForKey, SLOTS, subscribe, subscribeCall, typesText, CW_BOOK, PSK_BOOK, RTTY_BOOK } from './cwmem';
 import { cleanCall, cleanLocator } from './station';
 
 const ctx = { myCall: 'M9PSY', call: 'G4ABC', rst: '599', nr: 7, cut: false };
@@ -131,5 +131,34 @@ describe('RTTY contest messages', () => {
     expect(at(2)).toEqual({ text: 'TU M9PSY TEST\n', inc: true, missing: [] });
     expect(at(4).text).toBe('G4ABC TU 599 009 009 M9PSY\n');
     expect(d.list.map((m) => m.key)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
+  });
+});
+
+describe('PSK messages', () => {
+  const about = { name: 'Ann', qth: 'Leeds', rig: 'HL2, 5 W' };
+  const d = empty(PSK_BOOK);
+  const at = (i: number, ch = {}) => expand(d.list[i]!.text, { myCall: 'M9ZZZ', myLoc: 'IO93', call: 'K1ABC', rst: '599', nr: 1, cut: false, lines: true, name: 'Bob', about, ...ch });
+  it('a chat’s overs, in small letters, its lines kept, ending with an end', () => {
+    expect(at(0).text).toBe('CQ CQ CQ de M9ZZZ M9ZZZ M9ZZZ\nCQ CQ CQ de M9ZZZ M9ZZZ M9ZZZ pse k\n');
+    expect(at(1).text).toBe('K1ABC K1ABC de M9ZZZ M9ZZZ M9ZZZ pse k\n');
+    expect(at(2).text).toBe('K1ABC de M9ZZZ\nTnx for the call Bob. Ur RST 599 599. My name is Ann Ann, QTH Leeds, loc IO93. How copy?\nK1ABC de M9ZZZ k\n');
+    expect(at(5).text).toMatch(/73 es gd dx\.\nK1ABC de M9ZZZ sk\n$/);
+    expect(d.list.every((_, i) => at(i).missing.length === 0)).toBe(true);
+  });
+  it('his name not known: said without, no gap left', () => {
+    expect(at(2, { name: '' }).text).toContain('Tnx for the call. Ur RST');
+    expect(at(5, { name: '' }).text).toContain('Tnx for a nice QSO, 73');
+  });
+  it('what’s ours and isn’t set is asked for, never sent as a gap', () => {
+    expect(at(2, { about: { name: '', qth: '', rig: '' } }).missing).toEqual(['MYNAME', 'MYNAME', 'MYQTH']);
+    expect(at(3, { about: { ...about, rig: '' } }).missing).toEqual(['MYRIG']);
+    expect(at(0, { myCall: '' }).missing[0]).toBe('MYCALL');
+    // (the other books have none of it)
+    expect(expand('{NAME} {MYNAME}', { myCall: 'M9ZZZ', call: '', rst: '599', nr: 1, cut: false }).missing).toEqual(['NAME', 'MYNAME']);
+  });
+  it('ours is kept with them, and only with them', () => {
+    expect(clamp({ ...d, about: { name: 'Ann', qth: 5, rig: 'x'.repeat(900) } }, PSK_BOOK).about).toEqual({ name: 'Ann', qth: '', rig: 'x'.repeat(200) });
+    expect(clamp({}, PSK_BOOK).about).toEqual({ name: '', qth: '', rig: '' });
+    expect('about' in clamp({ about }, CW_BOOK)).toBe(false);
   });
 });

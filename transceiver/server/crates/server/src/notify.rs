@@ -273,6 +273,11 @@ impl Notifier {
         (rx, pb::NotifyHistory { notes })
     }
 
+    /// The way to a page attached (for what else of its session's is sent to it).
+    pub fn sender(&self, page: u64) -> Option<mpsc::UnboundedSender<S>> {
+        self.inner.lock().pages.get(&page).map(|p| p.tx.clone())
+    }
+
     pub fn detach(&self, page: u64) {
         self.inner.lock().pages.remove(&page);
     }

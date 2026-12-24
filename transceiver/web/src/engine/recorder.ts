@@ -11,6 +11,33 @@ export interface Rec {
   /** Where it was: "14.074 MHz USB" (the selected receiver at the start). */
   label: string;
   size: number;
+  /** The QSOs logged from this page while it ran (or just after). */
+  qsos?: RecQso[];
+}
+
+export interface RecQso {
+  call: string;
+  /** Its time in the logbook, and when it was logged. */
+  qsoMs: number;
+  atMs: number;
+}
+
+/** A QSO logged this long after a recording ended is still its. */
+export const LATE_MS = 5 * 60_000;
+/** Played from this long before the QSO was logged (or from its start in the logbook, if that's earlier). */
+const LEAD_MS = 90_000;
+
+/** The recording a logged QSO is in, and where in it to start (s); null, none. */
+export function forQso(recs: readonly Rec[], q: { call: string; atMs: number }): { rec: Rec; fromS: number } | null {
+  for (const r of recs) {
+    const m = r.qsos?.find((x) => x.call === q.call && Math.abs(x.qsoMs - q.atMs) < 60_000);
+    if (!m) continue;
+    const from = Math.min(m.atMs - LEAD_MS, m.qsoMs) - r.startedMs;
+    // (a QSO logged with an old time: the start)
+    const latest = Math.max(0, r.durationMs - 10_000);
+    return { rec: r, fromS: Math.max(0, Math.min(latest, from)) / 1000 };
+  }
+  return null;
 }
 
 /** The first container the browser records in: Opus in WebM or Ogg, else AAC in MP4 (Safari). */
@@ -126,8 +153,9 @@ async function bringOld(): Promise<void> {
 
 let brought: Promise<void> | null = null;
 
-export async function save(r: Omit<Rec, 'id'>, blob: Blob): Promise<number> {
-  const id = Date.now();
+/** Kept as a new recording, or over the one of `was`. */
+export async function save(r: Omit<Rec, 'id'>, blob: Blob, was?: number): Promise<number> {
+  const id = was ?? Date.now();
   await B.put('recordings', String(id), { ...r, id } satisfies Rec, blob);
   return id;
 }

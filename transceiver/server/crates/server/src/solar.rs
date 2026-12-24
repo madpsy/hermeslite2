@@ -1,7 +1,7 @@
 //! Space weather for the propagation window: NOAA SWPC's bulletins (the WWV broadcast's K and A indices and solar flux,
 //! the 3-day forecast, the daily solar indices, the GOES X-ray flux) and N0NBH's band conditions, fetched here (a page
-//! can't always reach other origins) at most every 30 minutes while pages ask, nothing about the station sent. A
-//! source that fails keeps what it said last.
+//! can't always reach other origins) at most every 30 minutes while pages ask or are open (each QSO logged has the
+//! figures of its time: `figures`), nothing about the station sent. A source that fails keeps what it said last.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -78,6 +78,44 @@ pub struct Solar {
 #[derive(Default)]
 pub struct Cache {
     last: tokio::sync::Mutex<Option<(Instant, Arc<String>, Solar)>>,
+    /// WWV's bulletin with when it was issued (Unix ms): the one a QSO logged now is given.
+    wwv: std::sync::Mutex<Option<(i64, Wwv)>>,
+}
+
+/// How far from its bulletin's issue a QSO may start to be given its figures: they are issued every three hours, for the
+/// three before; one old by twice that has been missed.
+const BEFORE_MS: i64 = 3 * 3_600_000;
+const AFTER_MS: i64 = 6 * 3_600_000;
+
+impl Cache {
+    /// The figures for a QSO started at `start_ms`, as ADIF has them (SFI, A_INDEX, K_INDEX: whole numbers): none
+    /// when those known aren't of its time.
+    pub fn figures(&self, start_ms: i64) -> Option<[(&'static str, String); 3]> {
+        let known = self.wwv.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, w) = known.as_ref()?;
+        let fits = (at - BEFORE_MS..=at + AFTER_MS).contains(&start_ms);
+        let sane = (0..=400).contains(&w.a) && (0.0..=9.0).contains(&w.k) && (1..=300).contains(&w.sfi);
+        (fits && sane).then(|| {
+            [("SFI", w.sfi.to_string()), ("A_INDEX", w.a.to_string()), ("K_INDEX", format!("{:.0}", w.k.round()))]
+        })
+    }
+}
+
+/// When a bulletin was issued (":Issued: 2026 Dec 16 1205 UTC"), Unix ms.
+pub fn parse_issued(text: &str) -> Option<i64> {
+    let m = re(r"(?m)^:Issued:\s+(\d{4})\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})\s+UTC").captures(text)?;
+    const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    let month = MONTHS.find(&m[2]).filter(|i| i % 3 == 0)? / 3 + 1;
+    station::adif::when(&format!("{}{month:02}{:0>2}", &m[1], &m[3]), &m[4])
+}
+
+impl Cache {
+    /// The 10.7 cm flux as last fetched, if a page has asked (not waited for).
+    pub fn flux(&self) -> Option<f64> {
+        let last = self.last.try_lock().ok()?;
+        let s = &last.as_ref()?.2;
+        s.flux.or(s.wwv.as_ref().map(|w| w.sfi)).map(f64::from)
+    }
 }
 
 fn re(s: &str) -> Regex {
@@ -197,7 +235,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<String, String> {
 }
 
 /// Everything fetched again (in parallel), each source that fails keeping `old`'s.
-fn fetch(old: &Solar) -> Solar {
+fn fetch(old: &Solar) -> (Solar, Option<(i64, Wwv)>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
@@ -224,6 +262,7 @@ fn fetch(old: &Solar) -> Solar {
         }
     };
     let (wwv, forecast, indices, bands, xray) = (text(0), text(1), text(2), text(3), text(4));
+    let issued = wwv.as_deref().and_then(|t| Some((parse_issued(t)?, parse_wwv(t)?)));
     out.wwv = wwv.as_deref().and_then(parse_wwv).or_else(|| old.wwv.clone());
     out.forecast = forecast.as_deref().and_then(parse_forecast).or_else(|| old.forecast.clone());
     match indices.as_deref().and_then(parse_indices) {
@@ -232,24 +271,24 @@ fn fetch(old: &Solar) -> Solar {
     }
     out.bands = bands.as_deref().map(parse_bands).or_else(|| old.bands.clone());
     out.xray = xray.as_deref().and_then(parse_xray).or_else(|| old.xray.clone());
-    out
+    (out, issued)
 }
 
-/// GET /api/solar: what's known, fetched again when it's 30 minutes old.
-pub async fn solar(State(app): State<Arc<App>>) -> Response {
+/// What's known, as JSON, fetched again when it's 30 minutes old.
+async fn known(app: &App) -> Result<Arc<String>, String> {
     let mut last = app.solar.last.lock().await;
     if let Some((at, body, _)) = last.as_ref()
         && at.elapsed() < EVERY
     {
-        return json(body.as_str().to_owned());
+        return Ok(body.clone());
     }
     let old = last.as_ref().map(|l| l.2.clone()).unwrap_or_default();
-    let new = match tokio::task::spawn_blocking(move || fetch(&old)).await {
-        Ok(s) => s,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
+    let (new, issued) = tokio::task::spawn_blocking(move || fetch(&old)).await.map_err(|e| e.to_string())?;
     for e in &new.errors {
         tracing::info!("space weather: {e}");
+    }
+    if issued.is_some() {
+        *app.solar.wwv.lock().unwrap_or_else(|e| e.into_inner()) = issued;
     }
     let body = Arc::new(serde_json::to_string(&new).unwrap_or_else(|_| "{}".into()));
     // (nothing at all: asked again sooner, in 2 minutes)
@@ -259,7 +298,31 @@ pub async fn solar(State(app): State<Arc<App>>) -> Response {
         Instant::now()
     };
     *last = Some((at, body.clone(), new));
-    json(body.as_str().to_owned())
+    Ok(body)
+}
+
+/// GET /api/solar
+pub async fn solar(State(app): State<Arc<App>>) -> Response {
+    match known(&app).await {
+        Ok(body) => json(body.as_str().to_owned()),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+/// Kept current while any page is open, for the QSOs they log.
+pub fn start(app: Arc<App>) {
+    tokio::spawn(async move {
+        let mut stopping = app.stopping.clone();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                r = stopping.changed() => if r.is_err() || *stopping.borrow() { break },
+            }
+            if app.log.watched() {
+                let _ = known(&app).await;
+            }
+        }
+    });
 }
 
 fn json(body: String) -> Response {
@@ -323,6 +386,38 @@ over the next three days.
         // (all three or nothing)
         assert_eq!(parse_wwv("Solar flux 152 and estimated planetary A-index 8."), None);
         assert_eq!(parse_wwv(&WWV_TXT.replace("2.33.", "3.")).unwrap().k, 3.0);
+    }
+
+    #[test]
+    fn a_qso_gets_the_figures_of_its_time_only() {
+        let at = parse_issued(WWV_TXT).unwrap();
+        assert_eq!(station::adif::date_time(at), ("20261216".into(), "120500".into()));
+        for bad in [
+            "",
+            ":Issued: today",
+            ":Issued: 2026 Xyz 16 1205 UTC",
+            ":Issued: 2026 anF 16 1205 UTC",
+            ":Issued: 2026 Dec 46 1205 UTC",
+        ] {
+            assert_eq!(parse_issued(bad), None, "{bad}");
+        }
+        let c = Cache::default();
+        assert_eq!(c.figures(at), None, "none known yet");
+        let set = |w: Wwv| *c.wwv.lock().unwrap() = Some((at, w));
+        set(parse_wwv(WWV_TXT).unwrap());
+        let h = 3_600_000;
+        let want = [("SFI", "152".to_string()), ("A_INDEX", "8".into()), ("K_INDEX", "2".into())];
+        for t in [at, at + 6 * h, at - 3 * h] {
+            assert_eq!(c.figures(t), Some(want.clone()));
+        }
+        assert_eq!(c.figures(at + 6 * h + 1), None, "stale");
+        assert_eq!(c.figures(at - 3 * h - 1), None, "a QSO from before them, entered late");
+        set(Wwv { k: 4.67, a: 40, sfi: 210 });
+        assert_eq!(c.figures(at).unwrap()[2].1, "5");
+        for w in [Wwv { k: 12.0, a: 8, sfi: 150 }, Wwv { k: 2.0, a: -1, sfi: 150 }, Wwv { k: 2.0, a: 8, sfi: 900 }] {
+            set(w);
+            assert_eq!(c.figures(at), None, "not what ADIF's fields hold");
+        }
     }
 
     #[test]

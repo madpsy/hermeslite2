@@ -57,9 +57,12 @@ function Dialog() {
   const output = useStore((s) => s.devices.output);
   const [list, setList] = useState<R.Rec[] | null>(null);
   const [err, setErr] = useState('');
-  const [playing, setPlaying] = useState<{ id: number; url: string; rec: R.Rec } | null>(null);
+  const [playing, setPlaying] = useState<{ id: number; url: string; rec: R.Rec; fromS: number } | null>(null);
   const [withTx, setWithTx] = useState(() => P.get('recTx'));
   const [auto, setAuto] = useState(() => P.get('recAuto'));
+  const [qsoOnly, setQsoOnly] = useState(() => P.get('recQsoOnly'));
+  const [find, setFind] = useState('');
+  const ask = useStore((s) => s.recPlay);
   const [idle, setIdle] = useState(() => P.get('recIdleS'));
   // Playing transmits (off each time the window opens: the transmitter isn't keyed by surprise).
   const [air, setAir] = useState(false);
@@ -79,10 +82,18 @@ function Dialog() {
     },
     [playing],
   );
-  const play = async (r: R.Rec) => {
+  // (asked for from the log: played as soon as the list is in)
+  useEffect(() => {
+    if (!ask || !list) return;
+    set({ recPlay: null });
+    const r = list.find((x) => x.id === ask.id);
+    if (r) void play(r, ask.fromS);
+    else setErr('That recording has been deleted');
+  }, [ask, list]);
+  const play = async (r: R.Rec, fromS = 0) => {
     const b = await R.audio(r.id).catch((e: Error) => (setErr(e.message), null));
     if (!b) return setErr('That recording’s audio is missing');
-    setPlaying({ id: r.id, url: URL.createObjectURL(b), rec: r });
+    setPlaying({ id: r.id, url: URL.createObjectURL(b), rec: r, fromS });
   };
   const download = async (r: R.Rec) => {
     const b = await R.audio(r.id).catch((e: Error) => (setErr(e.message), null));
@@ -98,6 +109,8 @@ function Dialog() {
     await R.remove(r.id).catch((e: Error) => setErr(e.message));
     useStore.setState({ recListVersion: useStore.getState().recListVersion + 1 });
   };
+  const wanted = find.trim().toUpperCase();
+  const shown = (list ?? []).filter((r) => !wanted || r.label.toUpperCase().includes(wanted) || r.qsos?.some((q) => q.call.includes(wanted)));
   const total = (list ?? []).reduce((a, r) => a + r.size, 0);
 
   return (
@@ -134,6 +147,19 @@ function Dialog() {
             >
               Record when I transmit
             </button>
+            {auto && (
+              <button
+                className={`btn ${qsoOnly ? 'on' : ''}`}
+                aria-pressed={qsoOnly}
+                title={`Keep a recording that started on its own only if a QSO was logged in it (or within ${R.LATE_MS / 60_000} minutes of its end)`}
+                onClick={() => {
+                  P.put('recQsoOnly', !qsoOnly);
+                  setQsoOnly(!qsoOnly);
+                }}
+              >
+                Keep only QSOs
+              </button>
+            )}
             <label className="recs-idle" title="A recording stops this long after the last over ends (10 s to an hour), whether started by hand or by transmitting">
               Stop after
               <input
@@ -168,16 +194,27 @@ function Dialog() {
             </span>
           </div>
           {err && <p className="devs-note warn-text">{err}</p>}
-          {playing && <Player key={`${playing.id}${air ? ':air' : ''}`} url={playing.url} rec={playing.rec} output={output} air={air} onClose={() => setPlaying(null)} />}
+          {playing && <Player key={`${playing.id}${air ? ':air' : ''}`} url={playing.url} rec={playing.rec} fromS={playing.fromS} output={output} air={air} onClose={() => setPlaying(null)} />}
           {list && list.length === 0 ? (
             <p className="picker-empty">No recordings yet: Rec (status bar) starts one.</p>
           ) : (
+            <>
+            {list && (list.length > 8 || find) && (
+              <input className="recs-find" value={find} placeholder="Find a call, a frequency" aria-label="Find a recording" spellCheck={false} onChange={(e) => setFind(e.target.value)} />
+            )}
+            {wanted && shown.length === 0 && <p className="picker-empty">No recording with “{find.trim()}”.</p>}
             <ul className="ctls-list" aria-label="Recordings, newest first">
-              {(list ?? []).map((r) => (
+              {shown.map((r) => (
                 <li key={r.id} className={`ctls-row ${playing?.id === r.id ? 'playing' : ''}`}>
                   <span className="ctls-name">
                     {new Date(r.startedMs).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
                     {r.label ? ` · ${r.label}` : ''}
+                    {/* (a call: from where its QSO is) */}
+                    {r.qsos?.map((q, i) => (
+                      <button key={i} className="btn recs-call" title={`Play the QSO with ${q.call}`} onClick={() => void play(r, R.forQso([r], { call: q.call, atMs: q.qsoMs })?.fromS)}>
+                        {q.call}
+                      </button>
+                    ))}
                   </span>
                   <span className="dim">{R.duration(r.durationMs)}</span>
                   <span className="dim">{R.size(r.size)}</span>
@@ -193,6 +230,7 @@ function Dialog() {
                 </li>
               ))}
             </ul>
+            </>
           )}
         </div>
       </section>
@@ -206,11 +244,11 @@ function Dialog() {
  * On the air (`air`): its audio goes to the transmitter in place of the mic (engine/airplay: the transmit panel keys
  * for it, refusing while anything else transmits) and not to the speaker. Playing keys; pausing, the end, stop and
  * closing the window let go, as does anything else keying (the panel stops it). */
-function Player({ url, rec, output, air, onClose }: { url: string; rec: R.Rec; output: string; air: boolean; onClose: () => void }) {
+function Player({ url, rec, fromS, output, air, onClose }: { url: string; rec: R.Rec; fromS: number; output: string; air: boolean; onClose: () => void }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [paused, setPaused] = useState(true);
   const [onAir, setOnAir] = useState(false);
-  const [at, setAt] = useState(0);
+  const [at, setAt] = useState(fromS);
   const [len, setLen] = useState(rec.durationMs / 1000);
   // (dragging: the bar follows the hand, not the audio)
   const dragging = useRef(false);
@@ -338,6 +376,9 @@ function Player({ url, rec, output, air, onClose }: { url: string; rec: R.Rec; o
           setAt(0);
         }}
         onTimeUpdate={(e) => !dragging.current && setAt(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          if (fromS > 0) e.currentTarget.currentTime = fromS;
+        }}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setLen(d);

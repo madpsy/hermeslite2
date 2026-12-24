@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import { callProblem, cleanCall, cleanLocator, saveStation, useStation } from '../engine/station';
+import { callProblem, cleanCall, cleanLocator, keptStation, movedTo, saveStation, useStation } from '../engine/station';
 import * as reporting from '../engine/reporting';
 import { kv } from '../engine/kv';
-import { UDP_DEFAULT, loadUdp, sameUdp, saveUdp, type UdpConfig, type UdpStatus } from '../engine/wsjtxudp';
+import { UDP_DEFAULT, loadUdp, sameUdp, saveUdp, udpLine, type UdpConfig, type UdpStatus } from '../engine/wsjtxudp';
 import { ReportingFields, UdpFields } from './SessionFields';
 
 /** The station (call and locator) in the top bar beside the radio: part of the session, used by everything that
@@ -58,8 +58,8 @@ export function StationChip() {
  *  without them can't be used until they're set). */
 export function StationEditor({ onDone, required = false }: { onDone: () => void; required?: boolean }) {
   const st = useStation();
-  const [call, setCall] = useState(st.call);
-  const [loc, setLoc] = useState(st.locator);
+  const [call, setCall] = useState(() => keptStation().call);
+  const [loc, setLoc] = useState(() => keptStation().locator);
   const rep = reporting.useSettings();
   const [psk, setPsk] = useState(rep.psk);
   const [wsprnet, setWsprnet] = useState(rep.wsprnet);
@@ -84,8 +84,11 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
         setUdpStatus(r.status);
       })
       .catch(() => {});
+    // (which programs talk to it: kept up while this is open)
+    const t = window.setInterval(() => void loadUdp(id).then((r) => live && setUdpStatus(r.status), () => {}), 3000);
     return () => {
       live = false;
+      window.clearInterval(t);
     };
   }, []);
   const ok = call.length >= 3 && locOk && !saving;
@@ -125,7 +128,8 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
         <span className="st-l">Locator</span>
         <input value={loc} spellCheck={false} aria-label="Locator" placeholder="IO91wm" className={locOk || loc === '' ? '' : 'bad'} onChange={(e) => setLoc(e.target.value.trim().slice(0, 8))} />
       </label>
-      {problem && <div className="st-l warn-text">{problem}: FT8 and FT4 may not be able to send it in full</div>}
+      {problem && <div className="st-l warn-text">{problem}: FT8, FT4 and FT2 may not be able to send it in full</div>}
+      {movedTo() && <div className="st-l">Now {movedTo()}, given by the program on WSJT-X UDP: this one again when it stops, or when you change it</div>}
       {!locOk && loc !== '' && <div className="st-l warn-text">A locator is 4, 6 or 8 characters: IO91, IO91wm</div>}
       <ReportingFields psk={psk} wsprnet={wsprnet} freedv={freedv} onPsk={setPsk} onWsprnet={setWsprnet} onFreedv={setFreedv} />
       {udpWas && (
@@ -138,7 +142,12 @@ export function StationEditor({ onDone, required = false }: { onDone: () => void
         />
       )}
       {udpError && <div className="st-l warn-text">{udpError}</div>}
-      {!required && <ReportingStatus udp={udpWas?.on ? udpStatus : null} />}
+      {udpWas?.on && udpStatus && (
+        <div className="st-l station-udp-line" role="status">
+          {udpLine(udpWas, udpStatus, Date.now())}
+        </div>
+      )}
+      {!required && <ReportingStatus />}
       <div className="st-l">Kept with this session: every page on it is this station. The decoders send them, CW memories and the DX cluster use the call.</div>
       <div className="station-btns">
         <button type="submit" className="on" disabled={!ok}>
@@ -160,7 +169,7 @@ interface Status {
 }
 
 /** How the session's reporting is going (the server's counts since it started), read as the editor opens. */
-function ReportingStatus({ udp }: { udp: UdpStatus | null }) {
+function ReportingStatus() {
   const [st, setSt] = useState<Status | null>(null);
   useEffect(() => {
     const id = kv.session?.id;
@@ -186,7 +195,6 @@ function ReportingStatus({ udp }: { udp: UdpStatus | null }) {
   return (
     <div className="st-l station-report-status" title={w.last_reply ? `WSPRnet said: ${w.last_reply}` : undefined}>
       PSK Reporter: {psk} · WSPRnet: {wn}
-      {udp && ` · UDP: ${udp.sent} sent${udp.to ? ` to ${udp.to}` : ''}${udp.last_error ? ` (${udp.last_error})` : ''}`}
     </div>
   );
 }

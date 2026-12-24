@@ -1,13 +1,14 @@
 // Notifications from what the station hears and does (engine/watch.ts's and engine/health.ts's rules): the wanted
 // list, called me, the watchlist, DXpeditions, band openings, the station's health, new confirmations. `Watcher` makes
 // the decisions (tests give it an environment of their own); `start` joins it to the page: the skimmer's cycles, the
-// decoder windows (FT8, FT4, WSPR, CW, RTTY), transcripts, the spots, the transmitter, the logbook. Nothing here
+// decoder windows (FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK), transcripts, the spots, the transmitter, the logbook. Nothing here
 // transmits: a notification's buttons tune, open a window, snooze, or dismiss.
 
 import * as cty from '../engine/cty';
 import * as candidates from '../engine/candidates';
 import * as host from '../engine/decoders/host';
-import { MODE_NAME } from '../engine/decoders/spec';
+import type { PskInstance, PskSignal } from '../engine/decoders/psk';
+import { MODE_NAME, PSK_NAME } from '../engine/decoders/spec';
 import * as dxped from '../engine/dxped';
 import * as ftqso from '../engine/ftqso';
 import * as Hx from '../engine/health';
@@ -24,6 +25,7 @@ import * as W from '../engine/worked';
 import { useStore } from '../store';
 import type { TxOver, TxStatus } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
+import * as needctl from './needctl';
 import * as notifyctl from './notifyctl';
 import { workedTable } from './spotsctl';
 import * as sttwin from './sttwin';
@@ -43,7 +45,7 @@ export const CAT = {
 export function registerCategories(): void {
   N.registerCategory({ key: CAT.cq, name: 'Wanted: calling CQ', description: 'An entity on your wanted list calling CQ (Notifications → Watching)', delivery: 'auto', sound: true });
   N.registerCategory({ key: CAT.heard, name: 'Wanted: heard', description: 'An entity on your wanted list heard, not calling CQ (entries set to "heard at all")', delivery: 'toast', sound: false });
-  N.registerCategory({ key: CAT.me, name: 'Called me', description: 'A station sending your call: an FT message to you, “YOURCALL DE …” in CW or RTTY, your call said in a transcript', delivery: 'auto', sound: true });
+  N.registerCategory({ key: CAT.me, name: 'Called me', description: 'A station sending your call: an FT message to you, “YOURCALL DE …” in CW, RTTY or PSK, your call said in a transcript', delivery: 'auto', sound: true });
   N.registerCategory({ key: CAT.watch, name: 'Watchlist', description: 'A call, prefix or grid square on your watchlist heard or spotted', delivery: 'toast', sound: true });
   N.registerCategory({ key: CAT.dx, name: 'DXpeditions', description: 'An announced DXpedition heard or spotted (each band and mode once a day), its last day, QRT', delivery: 'toast', sound: true });
   N.registerCategory({ key: CAT.health, name: 'Station health', description: 'TX stopped by a trip or fault, SWR rising, an amplifier fault, PA temperature, the ATU finding no match, the reference clock lost', delivery: 'auto', sound: true });
@@ -82,11 +84,13 @@ export interface Env {
   raised(category: string, key: string): boolean;
   /** One raised now: kept. */
   raise(category: string, key: string): void;
+  /** Told every station heard or spotted, before anything's decided of it (the Needed panel's list). */
+  seen?(h: Seen, toMe: boolean): void;
 }
 
-const FAST = new Set(['FT8', 'FT4', 'WSPR']);
+const FAST = new Set(['FT8', 'FT4', 'FT2', 'WSPR', 'FST4', 'FST4W']);
 /** A series' gap: heard again within this, it's the same alert (freshened); later, a new one. */
-const gapOf = (mode: string) => (FAST.has(mode) ? 2 * 60_000 : 10 * 60_000);
+const gapOf = (mode: string) => (FAST.has(mode) && !mode.startsWith('FST4') ? 2 * 60_000 : 10 * 60_000);
 const CALLED_QUIET_MS = 3 * 60_000;
 const SENT_MS = 3600_000;
 const DAY_MS = 86_400_000;
@@ -169,6 +173,7 @@ export class Watcher {
     const env = this.env;
     const me = env.me();
     if (!h.call || (me && Wt.sameStation(h.call, me))) return;
+    env.seen?.(h, false);
     const now = env.now();
     const cfg = env.cfg();
     const ent = env.entity(h.call);
@@ -252,6 +257,7 @@ export class Watcher {
     const env = this.env;
     const now = env.now();
     this.sentMe.set(Wt.coreOf(h.call), now);
+    env.seen?.(h, true);
     if (this.isSnoozed(`c:${h.call}`) || env.inQso(h.call)) return;
     if (FAST.has(h.mode)) {
       // (an FT sequencer transmitting for itself answers on its own)
@@ -430,6 +436,7 @@ function loggedRecently(call: string, band: string, mode: string, hz: number, no
 }
 
 const pageEnv: Env = {
+  seen: needctl.heard,
   now: () => Date.now(),
   me: () => hearrun.ftCall(),
   cfg: () => cfgNow,
@@ -483,22 +490,23 @@ function ftCycle(w: Watcher, decodes: readonly { message: string; snr: number; f
   w.checkOpenings();
 }
 
-function wsprCycle(w: Watcher, decodes: readonly { call: string; grid: string; snr: number; freqMhz: number; dialHz: number; message: string; periodMs: number }[], source: Wt.Source, rx?: number): void {
+function wsprCycle(w: Watcher, decodes: readonly { call: string; grid: string; snr: number; freqMhz: number; dialHz: number; message: string; periodMs: number }[], source: Wt.Source, rx?: number, mode = 'WSPR'): void {
   for (const d of decodes) {
     const call = d.call.replace(/[<>]/g, '');
     if (!call || call.includes('.')) continue;
     const hz = d.freqMhz * 1e6;
-    w.heard({ call, band: LF.bandOf(hz), mode: 'WSPR', hz, tuneHz: d.dialHz, snr: d.snr, at: d.periodMs, source, cq: false, cqTo: '', grid: d.grid, text: d.message, ...(rx !== undefined ? { rx } : {}) });
+    w.heard({ call, band: LF.bandOf(hz), mode, hz, tuneHz: d.dialHz, snr: d.snr, at: d.periodMs, source, cq: false, cqTo: '', grid: d.grid, text: d.message, ...(rx !== undefined ? { rx } : {}) });
   }
 }
 
-/** CW and RTTY copy: each line's CQs and calls to me, once each. */
+/** CW, RTTY and PSK copy: each line's CQs and calls to me, once each. */
 const textSeen = new Map<string, Set<string>>();
-function textLines(w: Watcher, rx: number, mode: 'CW' | 'RTTY', lines: readonly { freqHz: number; atMs: number; text: string; tx?: unknown; gen?: number }[]): void {
+function textLines(w: Watcher, rx: number, mode: string, lines: readonly { freqHz: number; atMs: number; text: string; tx?: unknown; gen?: number; id?: number }[]): void {
   const me = pageEnv.me();
-  for (const l of lines.slice(-6)) {
+  // (the last overs; a PSK passband's signals, each its own)
+  for (const l of lines[0]?.id ? lines : lines.slice(-6)) {
     if (l.tx || !l.text) continue;
-    const k = `${rx}|${l.atMs}|${l.gen ?? 0}`;
+    const k = l.id ? `${rx}|signal ${l.id}` : `${rx}|${l.atMs}|${l.gen ?? 0}`;
     let done = textSeen.get(k);
     if (!done) textSeen.set(k, (done = new Set()));
     const band = LF.bandOf(l.freqHz);
@@ -517,8 +525,18 @@ function textLines(w: Watcher, rx: number, mode: 'CW' | 'RTTY', lines: readonly 
   if (textSeen.size > 400) for (const k of [...textSeen.keys()].slice(0, 200)) textSeen.delete(k);
 }
 
-const SPOT_SOURCES = new Set(['cluster', 'rbn', 'pota']);
-const SPOT_NAME: Record<string, string> = { cluster: 'cluster', rbn: 'RBN', pota: 'POTA' };
+/** A PSK decoder's passband: every signal's copy (the one being worked is one of them), in its mode. */
+const pskTold = new WeakMap<object, readonly PskSignal[]>();
+export function pskLines(w: Watcher, rx: number, inst: PskInstance): void {
+  const { signals } = inst.get();
+  if (pskTold.get(inst) === signals) return;
+  pskTold.set(inst, signals);
+  const dial = tune.dialOf(rx);
+  for (const s of signals) if (s.text) textLines(w, rx, PSK_NAME[s.mode], [{ freqHz: dial, atMs: s.textMs, text: s.text, id: s.id }]);
+}
+
+const SPOT_SOURCES = new Set(['cluster', 'rbn', 'pota', 'sota', 'wwff']);
+const SPOT_NAME: Record<string, string> = { cluster: 'cluster', rbn: 'RBN', pota: 'POTA', sota: 'SOTA', wwff: 'WWFF' };
 const spotMode = (m: string) => (['USB', 'LSB', 'SSB', 'PHONE', 'AM', 'FM'].includes(m.toUpperCase()) ? 'SSB' : m.toUpperCase());
 
 /** Start: from now on, until the function given is called. */
@@ -553,10 +571,18 @@ export function start(): () => void {
       now.add(inst);
       if (!hooked.has(inst)) hooked.set(inst, inst.onDecodes((d) => wsprCycle(w, d, 'decoder', rx)));
     }
+    for (const [rx, inst] of host.fst4wInstances()) {
+      now.add(inst);
+      if (!hooked.has(inst)) hooked.set(inst, inst.onDecodes((d) => wsprCycle(w, d.map((x) => ({ ...x, freqMhz: (x.dialHz + x.freq) / 1e6 })), 'decoder', rx, 'FST4W')));
+    }
     for (const [rx, inst] of host.textInstances()) {
       now.add(inst);
       const mode = host.cwInstance(rx) === inst ? 'CW' : 'RTTY';
       if (!hooked.has(inst)) hooked.set(inst, inst.subscribe(() => textLines(w, rx, mode, inst.get().lines)));
+    }
+    for (const [rx, inst] of host.pskInstances()) {
+      now.add(inst);
+      if (!hooked.has(inst)) hooked.set(inst, inst.subscribe(() => pskLines(w, rx, inst)));
     }
     for (const [inst, off] of hooked)
       if (!now.has(inst)) {
@@ -600,7 +626,7 @@ export function start(): () => void {
       const k = `${s.source}|${s.call}|${s.timeMs}|${Math.round(s.hz / 100)}`;
       if (spotSeen.has(k)) continue;
       spotSeen.add(k);
-      w.heard({ call: s.call.toUpperCase(), band: LF.bandOf(s.hz), mode: spotMode(s.mode), hz: s.hz, tuneHz: s.hz, snr: s.snr ?? null, at: s.timeMs, source: 'spot', cq: true, cqTo: s.source === 'pota' ? 'POTA' : '', grid: '', text: s.comment, spotSource: SPOT_NAME[s.source] ?? s.source, spotter: s.spotter });
+      w.heard({ call: s.call.toUpperCase(), band: LF.bandOf(s.hz), mode: spotMode(s.mode), hz: s.hz, tuneHz: s.hz, snr: s.snr ?? null, at: s.timeMs, source: 'spot', cq: true, cqTo: s.source === 'pota' || s.source === 'sota' || s.source === 'wwff' ? SPOT_NAME[s.source]! : '', grid: '', text: s.comment, spotSource: SPOT_NAME[s.source] ?? s.source, spotter: s.spotter });
     }
     if (spotSeen.size > 20_000) spotSeen.clear();
   };

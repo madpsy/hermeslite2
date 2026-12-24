@@ -8,7 +8,7 @@
 //! - `POST /api/sessions` `{name, data?, copy?}`: a new one (`data`: its state to start with; `copy`: another's).
 //! - `GET /api/sessions/{id}`: `{id, name, data}`. `PATCH` `{set, del}`: changes. `DELETE`: removed.
 //! - `PUT /api/sessions/{id}/name` `{name}`: renamed. `PUT …/station` `{call, locator}`: its station changed.
-//! - `GET|PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id}`: its WSJT-X UDP broadcasting (`PUT`: only a page
+//! - `GET|PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id, accept, transmit}`: its WSJT-X UDP messages (`PUT`: only a page
 //!   that may transmit; the id no other session's).
 //!
 //! Every session is a station: its callsign and locator (`station` in the list) are kept in its state under
@@ -42,8 +42,16 @@ fn bad(status: StatusCode, e: impl Into<String>) -> Response {
 /// The session state's key for the station (the page's `engine/station.ts`): `{"call", "locator"}`.
 const STATION_KEY: &str = "hl2trx.station";
 
-/// A session's station, as kept: (call, locator), "" where unset.
+/// A session's station: (call, locator), "" where unset; the locator the one its WSJT-X UDP program gave it, if it
+/// did (a station on the move).
 pub(crate) fn station_of(app: &App, id: &str) -> (String, String) {
+    let (call, own) = station_kept(app, id);
+    let locator = app.reporting.udp.locator(id, &own).unwrap_or(own);
+    (call, locator)
+}
+
+/// A session's station as kept.
+fn station_kept(app: &App, id: &str) -> (String, String) {
     let v: serde_json::Value =
         app.station.db().session_value(id, STATION_KEY).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -76,6 +84,7 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     let (psk, wsprnet) =
         crate::report::settings(app.station.db().session_value(id, crate::report::SETTINGS_KEY).as_deref());
     let (psk, wsprnet) = (psk && !d.no_psk, wsprnet && !d.no_wsprnet);
+    let receiver = d.receiver_id;
     let c = crate::report::Cycle {
         mode: d.mode,
         dial_hz: d.dial_hz,
@@ -89,6 +98,7 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
                 freq: h.freq,
                 message: h.message,
                 low_confidence: h.low_confidence,
+                ap: h.ap.min(9) as u8,
             })
             .collect(),
         wspr: d.wspr,
@@ -97,7 +107,11 @@ pub(crate) fn report_cycle(app: &App, id: &str, antenna: String, d: wire::pb::Di
     // (but not the skimmer's, on bands the radio isn't on)
     // (nor JTTY's: WSJT-X sends JTTY's messages to no UDP listener)
     if !d.skimmer && c.mode != "JTTY" {
-        app.reporting.udp.cycle(id, &c, &call, &locator);
+        app.reporting.udp.cycle(id, receiver, &c, &call, &locator);
+    }
+    // (and to the session's ALL.TXT, if it keeps one)
+    if !d.skimmer {
+        crate::ftfiles::cycle(app, id, &c, &call);
     }
     // (and to MQTT, if it publishes decodes)
     app.mqtt.decodes(&c, d.skimmer);
@@ -148,9 +162,30 @@ pub struct UdpSet {
     /// "": one made from the session's name.
     #[serde(default)]
     id: String,
+    /// Requests taken from that program; and they may transmit.
+    #[serde(default)]
+    accept: bool,
+    #[serde(default)]
+    transmit: bool,
 }
 
-/// `GET /api/sessions/{id}/wsjtx-udp`: `{config: {on, host, port, id}, status: {to, sent, errors, last_error} | null}`.
+/// What the WSJT-X UDP requests need of the server: a session's over cut (the radio its user holds), its own locator.
+pub(crate) fn hook_udp(app: &Arc<App>) {
+    let (a, b) = (Arc::downgrade(app), Arc::downgrade(app));
+    app.reporting.udp.hook(wsjtx::Hooks {
+        halt: Box::new(move |id, now| {
+            let Some(app) = a.upgrade() else { return };
+            let Some(s) = app.station.db().session(id) else { return };
+            for h in app.station.held().into_iter().filter(|h| h.user == s.name) {
+                let _ = h.engine.tx.cmd.send(engine::tx::TxCmd::DataCancel { id: 0, now });
+            }
+        }),
+        locator: Box::new(move |id| b.upgrade().map(|app| station_kept(&app, id).1).unwrap_or_default()),
+    });
+}
+
+/// `GET /api/sessions/{id}/wsjtx-udp`: `{config: {on, host, port, id, accept, transmit}, status: {to, sent,
+/// errors, last_error, hears, taken, refused, last_refused} | null}`.
 pub async fn get_udp(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -167,7 +202,7 @@ pub async fn get_udp(
         .into_response()
 }
 
-/// `PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id}`: the session's WSJT-X UDP broadcasting (only a page that
+/// `PUT /api/sessions/{id}/wsjtx-udp` `{on, host, port, id, accept, transmit}`: the session's WSJT-X UDP messages (only a page that
 /// may transmit: it has the server send to any address). Its id must be no other session's (case aside); none given,
 /// one is made. Answers with the setting as kept.
 pub async fn set_udp(
@@ -206,7 +241,7 @@ pub async fn set_udp(
             }
             want.to_string()
         };
-        let cfg = wsjtx::Config { on: u.on, host, port, id: uid };
+        let cfg = wsjtx::Config { on: u.on, host, port, id: uid, accept: u.accept, transmit: u.accept && u.transmit };
         let set = BTreeMap::from([(wsjtx::SETTINGS_KEY.to_string(), cfg.json().to_string())]);
         match app.station.db().patch_session(&id, &set, &[]) {
             Ok(()) => cfg,
@@ -335,6 +370,8 @@ pub async fn create(
         let mut u = wsjtx::Config::parse(data.get(wsjtx::SETTINGS_KEY).map(String::as_str));
         let taken: Vec<String> = udp_ids_but(&app, "").into_iter().map(|(i, _)| i).collect();
         u.id = wsjtx::make_id(c.name.trim(), &taken);
+        // (requests, and their transmitting, allowed anew: not by copying)
+        (u.accept, u.transmit) = (false, false);
         data.insert(wsjtx::SETTINGS_KEY.into(), u.json().to_string());
     }
     let made = db.create_session(&c.name, &data);
@@ -449,6 +486,7 @@ pub async fn delete(
     match db.delete_session(&id) {
         Ok(()) => {
             tracing::info!("session {} removed", s.name);
+            app.ftfiles.forget(crate::ftfiles::Who { id: &id, name: &s.name });
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => bad(StatusCode::NOT_FOUND, e),

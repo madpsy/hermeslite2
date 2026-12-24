@@ -1,7 +1,7 @@
 // Watching what the station hears, for notifications: the rules, pure (ui/watchctl.ts joins them to the decoders,
 // the skimmer, the spots, the logbook and the notification system).
 //
-// Everything heard comes in as a `Heard`: a decode from the skimmer or a decoder window (FT8, FT4, WSPR; CW and RTTY
+// Everything heard comes in as a `Heard`: a decode from the skimmer or a decoder window (FT8, FT4, WSPR; CW, RTTY and PSK
 // as text, read for CQs here), or a spot. Then:
 //   the wanted list     DXCC entities wanted (bands, modes, calling CQ or heard at all, while still needed, heard me);
 //   called me           a message to my call: an FT message to me, "MYCALL DE CALL" in CW or RTTY, my call said in a
@@ -21,7 +21,7 @@ export interface Heard {
   call: string;
   /** The ADIF band ('20m'), '' unknown. */
   band: string;
-  /** FT8, FT4, WSPR, CW, RTTY, SSB (any phone), or a spot's own. */
+  /** FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK (any of them), SSB (any phone), or a spot's own. */
   mode: string;
   /** On the air, Hz. */
   hz: number;
@@ -81,7 +81,7 @@ export function fromFt(message: string, me: string): { call: string; grid: strin
 // ---------------------------------------------------------------------------------------------------------------
 // CW and RTTY text
 
-const ACTIVITY = new Set(['DX', 'TEST', 'POTA', 'SOTA', 'WWFF', 'IOTA', 'FD', 'NA', 'EU', 'SA', 'AS', 'AF', 'OC', 'AN', 'JA', 'VK', 'ZL', 'W', 'US', 'BOTA', 'LH', 'RTTY', 'CW', 'QRP']);
+const ACTIVITY = new Set(['DX', 'TEST', 'POTA', 'SOTA', 'WWFF', 'IOTA', 'FD', 'NA', 'EU', 'SA', 'AS', 'AF', 'OC', 'AN', 'JA', 'VK', 'ZL', 'W', 'US', 'BOTA', 'LH', 'RTTY', 'CW', 'PSK', 'PSK31', 'QRP']);
 
 /** The CQs in CW or RTTY copy: "CQ [DIRECTION] [DE] CALL CALL", the call sent at least twice within the CQ (one
  * reading of noisy copy is too easily wrong). The caller and the direction ('' none); each call once. */
@@ -163,7 +163,9 @@ export function saysCall(text: string, me: string): boolean {
 export type Trigger = 'cq' | 'heard';
 export type HeardMe = 'off' | 'strict' | 'nearby';
 export type WhileNeeded = 'always' | 'worked' | 'confirmed';
-export const MODE_CHOICES = ['FT8', 'FT4', 'CW', 'RTTY', 'WSPR', 'SSB'] as const;
+export const MODE_CHOICES = ['FT8', 'FT4', 'FT2', 'FST4', 'CW', 'RTTY', 'PSK', 'WSPR', 'FST4W', 'SSB'] as const;
+/** The beacons, which call nobody. */
+const BEACONS = ['WSPR', 'FST4W'];
 
 export interface Wanted {
   id: string;
@@ -266,7 +268,7 @@ export function matchWanted(h: Heard, list: readonly Wanted[], ctx: WantedCtx): 
     if (!e.on) continue;
     if (!e.any && !e.entities.includes(ctx.entity.name)) continue;
     if (e.bands.length && !e.bands.includes(h.band)) continue;
-    if (e.modes.length && !e.modes.includes(h.mode)) continue;
+    if (e.modes.length && !e.modes.includes(/^Q?PSK\d+$/.test(h.mode) ? 'PSK' : h.mode)) continue;
     if (e.trigger === 'cq' && !h.cq) continue;
     if (h.cq && !e.directed && cqExcludesMe(h.cqTo, ctx.entity.continent, ctx.myContinent)) continue;
     if (e.minSnr !== null && h.snr !== null && h.snr < e.minSnr) continue;
@@ -600,7 +602,7 @@ export function cleanWatchCfg(v: unknown): WatchCfg {
   return { wanted: cleanWanted(o.wanted), wantedSpots: o.wantedSpots === true, words: cleanWatch(o.words), wordSpots: o.wordSpots !== false };
 }
 
-/** What hears now: the modes decoded here (the skimmer's, the decoder windows': FT8, FT4, WSPR, CW, RTTY), and whether a
+/** What hears now: the modes decoded here (the skimmer's, the decoder windows': FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, PSK), and whether a
  * spot source (cluster, RBN, POTA) is on. */
 export interface Running {
   modes: ReadonlySet<string>;
@@ -612,11 +614,11 @@ const orList = (xs: readonly string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${x
 /** Why nothing running could match an entry now (null: something can). */
 export function coverage(w: Pick<Wanted, 'modes' | 'trigger' | 'on'>, run: Running, wantedSpots: boolean): string | null {
   if (!w.on) return null;
-  if (w.trigger === 'cq' && w.modes.length && w.modes.every((m) => m === 'WSPR')) return "WSPR stations don't call CQ: set it to “heard at all”";
+  if (w.trigger === 'cq' && w.modes.length && w.modes.every((m) => BEACONS.includes(m))) return `${orList(w.modes)} stations don't call CQ: set it to “heard at all”`;
   if (wantedSpots && run.spots) return null;
-  const want = w.modes.length ? w.modes.filter((m) => !(w.trigger === 'cq' && m === 'WSPR')) : [...MODE_CHOICES];
+  const want = w.modes.length ? w.modes.filter((m) => !(w.trigger === 'cq' && BEACONS.includes(m))) : [...MODE_CHOICES];
   if (want.some((m) => run.modes.has(m))) return null;
   if (want.length === 1 && want[0] === 'SSB') return wantedSpots ? 'SSB is heard only in spots: switch a spot source on (cluster, RBN, POTA)' : 'SSB is heard only in spots: let spots count, below';
   const decodable = want.filter((m) => m !== 'SSB');
-  return `Nothing running hears ${w.modes.length ? orList(decodable) : 'anything'} now: start the skimmer${decodable.some((m) => m === 'CW' || m === 'RTTY') ? ' or a decoder' : ' or an FT decoder'}${wantedSpots ? '' : ', or let spots count'}`;
+  return `Nothing running hears ${w.modes.length ? orList(decodable) : 'anything'} now: start the skimmer${decodable.some((m) => m === 'CW' || m === 'RTTY' || m === 'PSK') ? ' or a decoder' : ' or an FT decoder'}${wantedSpots ? '' : ', or let spots count'}`;
 }

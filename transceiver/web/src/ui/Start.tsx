@@ -407,7 +407,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
                     <span className="sessions-tools">
                       <button
                         className="btn"
-                        title="Its name, station (callsign and locator), spot reporting and UDP decodes"
+                        title="Its name, station (callsign and locator), spot reporting and WSJT-X UDP"
                         onClick={() =>
                           setRenaming({
                             id: s.id,

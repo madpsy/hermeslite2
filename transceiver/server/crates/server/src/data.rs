@@ -4,13 +4,14 @@
 //!
 //! The server's rules, whatever the client does: one transmission per session at a time; a slotted one is a single
 //! message (the client asks again for the next); a start later than the encoder allows is refused; the socket going
-//! stops it. A streamed one (RTTY, JTTY) starts at once and takes text as it's typed (`DataTxUpdate.append`) until its
+//! stops it. A streamed one (RTTY, PSK, JTTY) starts at once and takes text as it's typed (`DataTxUpdate.append`) until its
 //! `end`; idle too long, it ends itself (the encoder's limit); what has gone out is reported as it goes (`pending`,
 //! `sent_chars`), so the page can show the text as it's sent. JTTY's appends are WSJT-X's requests (each encoded at
 //! once, `final` ending its message, one refused said in `rejected` without stopping the over), and what's queued
 //! (`queued_samples`) and the frames gone are reported too, for its window's live typing and filler.
 
 use crate::encoders::{Encoders, RATE};
+use crate::fst4tx;
 use engine::Engine;
 use engine::tx::{DATA_LEAD, DataReq, DataState, DataStatus, DataStream, Envelope, Stream, TxCmd};
 use parking_lot::Mutex;
@@ -45,11 +46,51 @@ pub fn utc_of(t: Instant) -> i64 {
     if t >= now { now_ns + (t - now).as_nanos() as i64 } else { now_ns - (now - t).as_nanos() as i64 }
 }
 
-/// An RTTY transmission's encoder, as the transmitter pulls its waveform, and the text it has taken (as it goes:
-/// what Baudot can send).
-pub struct RttyStream(pub rtty::Tx, pub String);
+/// An encoder fed plain text as it's typed (RTTY's, PSK's): what it takes, and where it is.
+pub trait TextEncoder: Send {
+    /// More text; what of it will go out.
+    fn push(&mut self, text: &str) -> String;
+    /// Finish: what's queued goes, then the stream ends.
+    fn end(&mut self);
+    /// Characters taken, and those on the air already.
+    fn accepted(&self) -> u32;
+    fn sent(&self) -> u32;
+    fn set_lag(&mut self, samples: u64);
+    fn fill(&mut self, out: &mut [f32]) -> usize;
+}
 
-impl DataStream for RttyStream {
+macro_rules! text_encoder {
+    ($t:ty) => {
+        impl TextEncoder for $t {
+            fn push(&mut self, text: &str) -> String {
+                self.push(text)
+            }
+            fn end(&mut self) {
+                self.end();
+            }
+            fn accepted(&self) -> u32 {
+                self.accepted()
+            }
+            fn sent(&self) -> u32 {
+                self.sent()
+            }
+            fn set_lag(&mut self, samples: u64) {
+                self.set_lag(samples);
+            }
+            fn fill(&mut self, out: &mut [f32]) -> usize {
+                self.fill(out)
+            }
+        }
+    };
+}
+text_encoder!(rtty::Tx);
+text_encoder!(psk::Tx);
+
+/// A text transmission's encoder, as the transmitter pulls its waveform, and the text it has taken (as it goes: what
+/// the mode can send).
+pub struct TextStream(pub Box<dyn TextEncoder>, pub String);
+
+impl DataStream for TextStream {
     fn fill(&mut self, out: &mut [f32]) -> usize {
         self.0.fill(out)
     }
@@ -59,6 +100,50 @@ impl DataStream for RttyStream {
     fn text(&self) -> String {
         self.1.chars().take(self.0.sent() as usize).collect()
     }
+}
+
+/// What a text transmission needs: its encoder, the passband, how its envelope moves, its mode (the TX log's), and
+/// its settings in words.
+struct TextPlan {
+    tx: Box<dyn TextEncoder>,
+    low_hz: f32,
+    high_hz: f32,
+    envelope: Envelope,
+    mode: &'static str,
+    said: String,
+}
+
+fn text_plan(m: &pb::DataTx) -> Result<TextPlan, String> {
+    let options = m.options.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    if m.encoder == "psk" {
+        let (s, low_hz, high_hz) = crate::encoders::psk_plan(options, m.audio_hz)?;
+        return Ok(TextPlan {
+            tx: Box::new(psk::Tx::new(s, m.audio_hz as f64, RATE)),
+            low_hz,
+            high_hz,
+            // (its amplitude dips to nothing at each reversal and must go out linearly, or it splatters: its peaks kept
+            // clear of the ALC)
+            envelope: Envelope::Varying,
+            mode: s.mode.name(),
+            said: format!("{}{}, {:.0} Hz", s.mode.name(), if s.reverse { ", reversed" } else { "" }, m.audio_hz),
+        });
+    }
+    let (s, low_hz, high_hz) = crate::encoders::rtty_plan(options, m.audio_hz)?;
+    Ok(TextPlan {
+        tx: Box::new(rtty::Tx::new(s, m.audio_hz as f64, RATE)),
+        low_hz,
+        high_hz,
+        // (RTTY: FSK, continuous phase, its shifts shaped: a constant envelope)
+        envelope: Envelope::Constant,
+        mode: "RTTY",
+        said: format!(
+            "{} Bd, {} Hz shift{}, mark {:.0} Hz",
+            s.baud,
+            s.shift,
+            if s.reverse { ", reversed" } else { "" },
+            m.audio_hz
+        ),
+    })
 }
 
 /// A JTTY transmission's transmitter, as the transmitter pulls its waveform.
@@ -79,7 +164,7 @@ impl DataStream for JttyStream {
 /// A streamed transmission's encoder.
 #[derive(Clone)]
 enum Streamed {
-    Rtty(Arc<Mutex<RttyStream>>),
+    Text(Arc<Mutex<TextStream>>),
     Jtty(Arc<Mutex<JttyStream>>),
 }
 
@@ -104,7 +189,7 @@ impl Progress {
 impl Streamed {
     fn progress(&self) -> Progress {
         match self {
-            Streamed::Rtty(st) => {
+            Streamed::Text(st) => {
                 let t = st.lock();
                 Progress { accepted: t.0.accepted(), sent: t.0.sent(), ..Default::default() }
             }
@@ -177,6 +262,22 @@ fn state_pb(s: DataState) -> pb::data_tx_state::State {
 /// A refusal before the transmitter saw it.
 fn refused(id: u32, why: impl Into<String>) -> pb::DataTxState {
     pb::DataTxState { id, state: pb::data_tx_state::State::Refused as i32, reason: why.into(), ..Default::default() }
+}
+
+/// Why a transmission of `secs` can't go: longer than the time-out in force (the radio's, inside what its gateware's
+/// key-down limit allows).
+fn too_long(engine: &Engine, secs: u32) -> Option<String> {
+    let set = engine.tx.config.lock().timeout_s;
+    let limit = engine::tx::effective_timeout_s(set, engine.radio.long_key());
+    if secs <= limit {
+        None
+    } else if limit < set {
+        Some(format!(
+            "that takes {secs} s, longer than this radio's gateware stays keyed ({limit} s; newer gateware: an hour)"
+        ))
+    } else {
+        Some(format!("that takes {secs} s, longer than the transmit time-out ({limit} s; Radios → Transmit limits)"))
+    }
 }
 
 /// What every session sees of the data transmission in hand (`TxStatus.data`): the transmitter's ids, not a client's.
@@ -273,8 +374,22 @@ impl DataSession {
         out
     }
 
-    fn render(&mut self, encoder: &str, text: &str, audio_hz: f32) -> Result<crate::encoders::Rendered, String> {
-        self.enc.render(encoder, text, audio_hz)
+    /// A slotted message's waveform, or (FST4W) the stream that makes it as it goes.
+    fn render(
+        &mut self,
+        encoder: &str,
+        text: &str,
+        audio_hz: f32,
+    ) -> Result<(crate::encoders::Rendered, Option<Stream>), String> {
+        let Some(m) = fst4tx::mode(encoder) else {
+            return Ok((self.enc.render(encoder, text, audio_hz)?, None));
+        };
+        let (r, wave) = fst4tx::render(&mut self.enc.fst4, m, text, audio_hz)?;
+        let stream = wave.map(|wave| {
+            let s: Arc<Mutex<dyn DataStream>> = Arc::new(Mutex::new(fst4tx::Beacon { wave, sent: r.sent.clone() }));
+            Stream(s)
+        });
+        Ok((r, stream))
     }
 
     /// A streamed transmission's progress, when it has moved (the session's tick asks).
@@ -292,33 +407,24 @@ impl DataSession {
         out
     }
 
-    /// `DataTx` for RTTY: its encoder made, fed the first of the text, on the air as soon as the transmitter keys.
+    /// `DataTx` for RTTY or PSK: its encoder made, fed the first of the text, on the air as soon as the transmitter keys.
     fn start_streamed(&mut self, engine: &Engine, m: pb::DataTx) -> Option<pb::DataTxState> {
         let id = m.id;
-        let (settings, low_hz, high_hz) =
-            match crate::encoders::rtty_plan(m.options.iter().map(|(k, v)| (k.as_str(), v.as_str())), m.audio_hz) {
-                Ok(p) => p,
-                Err(e) => return Some(refused(id, e)),
-            };
+        let TextPlan { mut tx, low_hz, high_hz, envelope, mode, said } = match text_plan(&m) {
+            Ok(p) => p,
+            Err(e) => return Some(refused(id, e)),
+        };
         if let Some(h) = &self.held
             && h.client_id != id
         {
             return Some(refused(id, "this session already has a data transmission (cancel it first)"));
         }
-        let mut tx = rtty::Tx::new(settings, m.audio_hz as f64, RATE);
         let sent = tx.push(&m.text);
-        let stream = Arc::new(Mutex::new(RttyStream(tx, sent.clone())));
+        let stream = Arc::new(Mutex::new(TextStream(tx, sent.clone())));
         let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let label = if m.source.is_empty() { "RTTY".to_string() } else { m.source.chars().take(40).collect() };
-        tracing::info!(
-            "{label}: {} Bd, {} Hz shift{}, mark {:.0} Hz at {:.3} kHz",
-            settings.baud,
-            settings.shift,
-            if settings.reverse { ", reversed" } else { "" },
-            m.audio_hz,
-            m.dial_mhz as f64 / 1e6
-        );
+        let label = if m.source.is_empty() { mode.to_string() } else { m.source.chars().take(40).collect() };
+        tracing::info!("{label}: {said} at {:.3} kHz", m.dial_mhz as f64 / 1e6);
         let level_db = m.level_db.clamp(-40.0, 0.0);
         let dyn_stream: Arc<Mutex<dyn DataStream>> = stream.clone();
         let _ = engine.tx.cmd.send(TxCmd::Data(DataReq {
@@ -330,11 +436,10 @@ impl DataSession {
             high_hz,
             level_db,
             label: label.clone(),
-            mode: "RTTY".into(),
+            mode: mode.into(),
             text: String::new(),
             stream: Some(Stream(dyn_stream)),
-            // (RTTY: FSK, continuous phase, its shifts shaped: a constant envelope)
-            envelope: Envelope::Constant,
+            envelope,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -350,7 +455,7 @@ impl DataSession {
             late_ms: 0,
             slot_ns: 0,
             state: DataState::Queued,
-            stream: Some(Streamed::Rtty(stream)),
+            stream: Some(Streamed::Text(stream)),
             told: Progress::default(),
             rejected: String::new(),
         });
@@ -454,22 +559,8 @@ impl DataSession {
             Err(e) => return Some(refused(id, e)),
         };
         let secs = (r.audio.len() as f64 / RATE as f64 + DATA_LEAD.as_secs_f64()).ceil() as u32;
-        // (the time-out in force: the radio's, inside what its gateware's key-down limit allows)
-        let set = engine.tx.config.lock().timeout_s;
-        let limit = engine::tx::effective_timeout_s(set, engine.radio.long_key());
-        if secs > limit && limit < set {
-            return Some(refused(
-                id,
-                format!(
-                    "that takes {secs} s, longer than this radio's gateware stays keyed ({limit} s; newer gateware: an hour)"
-                ),
-            ));
-        }
-        if secs > limit {
-            return Some(refused(
-                id,
-                format!("that takes {secs} s, longer than the transmit time-out ({limit} s; Radios → Transmit limits)"),
-            ));
+        if let Some(why) = too_long(engine, secs) {
+            return Some(refused(id, why));
         }
         let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -533,7 +624,7 @@ impl DataSession {
         if m.dial_mhz <= 0 {
             return Some(refused(id, "no dial frequency"));
         }
-        if m.encoder == "rtty" {
+        if m.encoder == "rtty" || m.encoder == "psk" {
             return self.start_streamed(engine, m);
         }
         if m.encoder == "sstv" {
@@ -557,7 +648,13 @@ impl DataSession {
                 "this session already has a data transmission (cancel it, or replace a queued one)",
             ));
         }
-        let r = match self.render(&m.encoder, &m.text, m.audio_hz) {
+        let fst4 = fst4tx::mode(&m.encoder);
+        if let Some((_, p)) = fst4
+            && let Some(why) = too_long(engine, (p.duration() + DATA_LEAD.as_secs_f64()).ceil() as u32)
+        {
+            return Some(refused(id, why));
+        }
+        let (r, stream) = match self.render(&m.encoder, &m.text, m.audio_hz) {
             Ok(r) => r,
             Err(e) => return Some(refused(id, e)),
         };
@@ -583,7 +680,7 @@ impl DataSession {
         {
             let _ = engine.tx.cmd.send(TxCmd::DataCancel { id: h.engine_id, now: false });
         }
-        let at = instant_of(slot_ns + r.start_ms as i64 * 1_000_000);
+        let at = signal_at(instant_of(slot_ns + r.start_ms as i64 * 1_000_000), Instant::now(), r.whole);
         let engine_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let label = if m.source.is_empty() { m.encoder.to_uppercase() } else { m.source.chars().take(40).collect() };
         tracing::info!("{label}: {:?} at {:.3} kHz + {:.0} Hz", r.sent, m.dial_mhz as f64 / 1e6, m.audio_hz);
@@ -597,9 +694,9 @@ impl DataSession {
             high_hz: r.high_hz,
             level_db,
             label: label.clone(),
-            mode: m.encoder.to_uppercase(),
+            mode: mode_name(&m.encoder),
             text: r.sent.clone(),
-            stream: None,
+            stream,
             envelope: r.envelope,
         }));
         self.held = Some(Held {
@@ -632,8 +729,8 @@ impl DataSession {
         if matches!(h.stream, Some(Streamed::Jtty(_))) {
             return self.update_jtty(&u);
         }
-        if let Some(Streamed::Rtty(st)) = &h.stream {
-            // Streamed: more text (as it will go: what Baudot can't send is dropped), or the end.
+        if let Some(Streamed::Text(st)) = &h.stream {
+            // Streamed: more text (as it will go: what the mode can't send is dropped), or the end.
             let mut t = st.lock();
             if u.audio_hz != 0.0 && u.audio_hz != h.audio_hz {
                 drop(t);
@@ -658,6 +755,9 @@ impl DataSession {
         if u.text.is_empty() && u.audio_hz == 0.0 {
             return None;
         }
+        if matches!(fst4tx::mode(&h.encoder), Some((true, _))) {
+            return Some(refused(u.id, "a beacon can't be changed once sent (cancel it and send another)"));
+        }
         if utc_now_ns() - h.slot_ns > h.late_ms as i64 * 1_000_000 {
             return Some(refused(u.id, "too late to change it in this slot"));
         }
@@ -665,7 +765,7 @@ impl DataSession {
         let text = if u.text.is_empty() { None } else { Some(u.text) };
         // (no new text: the same message at a new frequency; its text as sent last)
         let text = text.unwrap_or_else(|| h.sent.clone());
-        let r = match self.render(&encoder, &text, audio_hz) {
+        let (r, _) = match self.render(&encoder, &text, audio_hz) {
             Ok(r) => r,
             Err(e) => return Some(refused(u.id, e)),
         };
@@ -680,7 +780,7 @@ impl DataSession {
             high_hz: r.high_hz,
             level_db: h.level_db,
             label: h.label.clone(),
-            mode: h.encoder.to_uppercase(),
+            mode: mode_name(&h.encoder),
             text: r.sent.clone(),
             stream: None,
             envelope: r.envelope,
@@ -706,7 +806,7 @@ impl DataSession {
                 Ok(p) => crate::encoders::jtty_check(&c.text, p, true),
                 Err(e) => pb::DataTxChecked { error: e, ..Default::default() },
             }
-        } else if c.options.is_empty() || c.encoder == "rtty" {
+        } else if c.options.is_empty() || c.encoder == "rtty" || c.encoder == "psk" {
             self.enc.check(&c.encoder, &c.text)
         } else {
             pb::DataTxChecked { error: format!("{} takes no options", c.encoder), ..Default::default() }
@@ -721,6 +821,12 @@ impl DataSession {
             let _ = engine.tx.cmd.send(TxCmd::DataCancel { id: h.engine_id, now: true });
         }
     }
+}
+
+/// When a slotted signal starts: at its place in the slot, though that has passed (the transmitter then starts part way
+/// in), or, one that must go out whole, as soon as the transmitter can have it on the air if that's later.
+fn signal_at(due: Instant, now: Instant, whole: bool) -> Instant {
+    if whole { due.max(now + engine::tx::DATA_LEAD) } else { due }
 }
 
 /// What an SSTV mode and callsign would go out as (the picture aside): its mode's name and size, and how long.
@@ -743,12 +849,28 @@ fn sstv_check(c: &pb::DataTxCheck) -> pb::DataTxChecked {
     pb::DataTxChecked { ok: true, sent, kind: format!("{:.0} s", m.duration_s()), ..Default::default() }
 }
 
+/// An encoder's mode as the TX log has it: "FT8", "FST4".
+fn mode_name(encoder: &str) -> String {
+    fst4tx::mode(encoder).map_or_else(|| encoder.to_uppercase(), |(wspr, _)| fst4tx::name(wspr).into())
+}
+
 /// The encoders' rate is the transmitter's.
 const _: () = assert!(RATE == 48_000);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_signal_starts_part_way_in_or_goes_whole() {
+        let (now, ms) = (Instant::now() + Duration::from_secs(5), Duration::from_millis);
+        for whole in [false, true] {
+            assert_eq!(signal_at(now + ms(300), now, whole), now + ms(300), "on time");
+        }
+        assert_eq!(signal_at(now - ms(100), now, false), now - ms(100));
+        assert_eq!(signal_at(now - ms(100), now, true), now + ms(250));
+        assert_eq!(signal_at(now + ms(100), now, true), now + ms(250));
+    }
 
     /// At an over's end its last frame is still within the transmitter's lag: Done counts it sent all the same.
     #[test]
@@ -765,6 +887,61 @@ mod tests {
         assert!(p.sent < p.accepted, "the lag holds the last frame back: {p:?}");
         let p = p.all_sent();
         assert_eq!((p.sent, p.accepted, p.queued, p.frames_sent, p.frames), (6, 6, 0, 1, 1));
+    }
+
+    fn text_tx(encoder: &str, options: &[(&str, &str)]) -> pb::DataTx {
+        pb::DataTx {
+            id: 1,
+            encoder: encoder.into(),
+            dial_mhz: 14_070_000_000,
+            audio_hz: 1_500.0,
+            options: options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_text_transmission_is_planned_by_its_encoder() {
+        let r = text_plan(&text_tx("rtty", &[])).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (r.mode, r.envelope, r.said.as_str()),
+            ("RTTY", Envelope::Constant, "45.45 Bd, 170 Hz shift, mark 1500 Hz")
+        );
+        for (id, name) in [("psk31", "PSK31"), ("psk63", "PSK63"), ("qpsk31", "QPSK31")] {
+            let p = text_plan(&text_tx("psk", &[("mode", id)])).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!((p.mode, p.envelope), (name, Envelope::Varying), "its peaks clear of the ALC");
+        }
+        assert!(text_plan(&text_tx("psk", &[("mode", "psk1000")])).is_err());
+        assert!(text_plan(&text_tx("psk", &[("baud", "31")])).is_err());
+        assert!(text_plan(&pb::DataTx { audio_hz: 5_000.0, ..text_tx("psk", &[]) }).is_err());
+    }
+
+    /// PSK's text as it's typed: what can't go is left out, the count and the TX log's text are what has gone.
+    #[test]
+    fn a_psk_over_counts_and_ends() {
+        let p = text_plan(&text_tx("psk", &[("mode", "psk63")])).unwrap_or_else(|e| panic!("{e}"));
+        let mut st = TextStream(p.tx, String::new());
+        for (t, went) in [("Köln ", "Köln "), ("日本", ""), ("73", "73")] {
+            let more = st.0.push(t);
+            assert_eq!(more, went);
+            st.1.push_str(&more);
+        }
+        let mut buf = vec![0.0; 4_800];
+        for _ in 0..15 {
+            assert_eq!(st.fill(&mut buf), buf.len());
+        }
+        let part = st.text();
+        assert!("Köln 73".starts_with(&part) && !part.is_empty() && part.len() < 8, "{part:?}");
+        st.0.end();
+        assert_eq!(st.0.push("late"), "");
+        let mut n = 0;
+        while st.fill(&mut buf) == buf.len() {
+            n += 1;
+            assert!(n < 100, "it ends");
+        }
+        assert_eq!(st.text(), "Köln 73");
+        let p = Streamed::Text(Arc::new(Mutex::new(st))).progress();
+        assert_eq!((p.accepted, p.sent), (7, 7));
     }
 
     /// A refused request is said once, in the reply to it; the next tick's state and the next request's reply don't

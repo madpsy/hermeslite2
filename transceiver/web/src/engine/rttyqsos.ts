@@ -58,7 +58,7 @@ export function rttyShape(text: string, complete: boolean): { shape: string; at:
 }
 
 /** The over's text from its `at`th word (as `rttyShape` counts them), on one line and no longer than SHOWN_CHARS. */
-function shownFrom(text: string, at: number): string {
+export function shownFrom(text: string, at: number): string {
   const f = text.trim().split(/\s+/);
   // (a word sent twice running was one: count them the same way)
   let k = 0;

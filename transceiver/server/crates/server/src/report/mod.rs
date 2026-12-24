@@ -1,4 +1,4 @@
-//! Spots to PSK Reporter (FT8, FT4 and WSPR) and WSPRnet (WSPR), as the skimmer reports them, by the server.
+//! Spots to PSK Reporter (FT8, FT4, FST4, WSPR and FST4W) and WSPRnet (WSPR and FST4W), as the skimmer reports them, by the server.
 //!
 //! The decoders run in the pages; each page hands every cycle it decoded to the server as it was decoded
 //! (`DigiSpots`: its raw decodes, none too), and the server does the rest: which session's station it is for (its
@@ -12,10 +12,12 @@
 pub mod calls;
 pub mod cty;
 pub mod freedv;
+pub mod fst4w;
 pub mod psk;
 #[cfg(test)]
 mod psk_golden;
 pub mod wsjtx;
+pub mod wsjtxin;
 pub mod wspr;
 pub mod wsprnet;
 
@@ -70,12 +72,12 @@ pub fn settings(json: Option<&str>) -> (bool, bool) {
 /// One decoder's cycle, as a page gives it.
 #[derive(Clone, Debug)]
 pub struct Cycle {
-    /// "FT8", "FT4" or "WSPR".
+    /// "FT8", "FT4", "FT2", "FST4", "WSPR", "FST4W-120" (its period, s) or "JTTY".
     pub mode: String,
     pub dial_hz: f64,
     /// Its start, ms since 1970.
     pub period_ms: i64,
-    /// FT8 and FT4: each decode.
+    /// FT8, FT4, FST4 and FST4W: each decode.
     pub ft: Vec<FtHeard>,
     /// WSPR: each decode's ALL_WSPR.TXT line.
     pub wspr: Vec<String>,
@@ -92,6 +94,8 @@ pub struct FtHeard {
     pub message: String,
     /// The decoder unsure of it (jt9's "?").
     pub low_confidence: bool,
+    /// Its a-priori type (0: none).
+    pub ap: u8,
 }
 
 /// A cycle as one, whichever page gives it: the reporter, the mode, the dial (to the Hz) and its start.
@@ -132,14 +136,23 @@ pub struct Reporting {
     pub udp: wsjtx::Udp,
     inner: Arc<Mutex<Inner>>,
     uploader: Arc<wsprnet::Uploader>,
-    cty: Option<Arc<CtyDat>>,
+    cty: Mutex<Option<Arc<CtyDat>>>,
     stop: Arc<AtomicBool>,
     /// (tests: spots given to PSK Reporter instead of sending them)
     #[cfg(test)]
     psk_sink: Mutex<Vec<(String, psk::Report)>>,
 }
 
+fn table(text: &str) -> Option<Arc<CtyDat>> {
+    Some(CtyDat::parse(text)).filter(|c| c.entities() > 0).map(Arc::new)
+}
+
 impl Reporting {
+    /// Another cty.dat, used from now on.
+    pub fn set_cty(&self, text: &str) {
+        *self.cty.lock().unwrap() = table(text);
+    }
+
     /// The reporters, their WSPRnet spool in `spool`, and cty.dat's text (None: no WSPR spot is reportable, as the
     /// skimmer's without one).
     pub fn new(spool: PathBuf, cty: Option<&str>) -> Reporting {
@@ -158,7 +171,7 @@ impl Reporting {
         }));
         let busy = inner.clone();
         o.decoders_busy = Some(Box::new(move || busy.lock().unwrap().gather.values().filter(|g| g.open).count()));
-        let cty = cty.map(CtyDat::parse).filter(|c| c.entities() > 0).map(Arc::new);
+        let cty = cty.and_then(table);
         if cty.is_none() {
             tracing::warn!("reporting: no cty.dat: no WSPR spot can be reported (only calls it knows are)");
         }
@@ -166,7 +179,7 @@ impl Reporting {
             udp: wsjtx::Udp::default(),
             inner,
             uploader: Arc::new(wsprnet::Uploader::new(o)),
-            cty,
+            cty: Mutex::new(cty),
             stop: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             psk_sink: Mutex::default(),
@@ -200,16 +213,20 @@ impl Reporting {
                 me.housekeep(Instant::now());
             }
         });
-        // (the WSJT-X UDP broadcasters' heartbeats, every 15 s to the second)
+        // (the WSJT-X UDP broadcasters' heartbeats, every 15 s to the second; and the requests that come back, looked
+        // for more often while a session takes them: a halt mustn't wait)
         let me = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("wsjtx-udp".into()).spawn(move || {
+            const POLL: Duration = Duration::from_millis(50);
+            let mut quick = false;
             loop {
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(if quick { POLL } else { Duration::from_millis(500) });
                 let Some(me) = me.upgrade() else { return };
                 if me.stop.load(Ordering::SeqCst) {
                     return;
                 }
                 me.udp.tick();
+                quick = me.udp.poll();
             }
         });
         tracing::info!("reporting: WSPRnet's spool in {}", self.uploader.spool().display());
@@ -277,20 +294,27 @@ impl Reporting {
             period_ms: c.period_ms,
         };
         match c.mode.as_str() {
-            "FT8" | "FT4" => {
+            "FT8" | "FT4" | "FT2" | "FST4" => {
                 if st.psk {
                     let reports = ft_reports(st, c);
                     self.to_psk(st, &key, reports);
                 }
             }
-            "WSPR" => self.wspr(st, &key, c),
+            "WSPR" => {
+                let spots = c.wspr.iter().filter_map(|l| wspr::parse_all_wspr(l)).collect();
+                self.beacons(st, &key, c, spots, "WSPR", 120);
+            }
             "JTTY" => {
                 if st.psk {
                     let reports = jtty_reports(st, c);
                     self.to_psk(st, &key, reports);
                 }
             }
-            _ => {}
+            m => {
+                if let Some(period_s) = fst4w::period(m) {
+                    self.beacons(st, &key, c, fst4w::spots(c, period_s), "FST4W", period_s);
+                }
+            }
         }
     }
 
@@ -325,12 +349,12 @@ impl Reporting {
         }
     }
 
-    fn wspr(&self, st: &Station, key: &CycleKey, c: &Cycle) {
-        // Every decode read as the skimmer reads its wsprd's; the station's own call (it heard itself transmit):
-        // nowhere.
-        let spots: Vec<Spot> =
-            c.wspr.iter().filter_map(|l| wspr::parse_all_wspr(l)).filter(|s| !st.own.has(&s.call)).collect();
-        let cty = self.cty.as_deref();
+    /// WSPR's and FST4W's cycles.
+    fn beacons(&self, st: &Station, key: &CycleKey, c: &Cycle, spots: Vec<Spot>, mode: &str, period_s: u32) {
+        // The station's own call (it heard itself transmit): nowhere.
+        let spots: Vec<Spot> = spots.into_iter().filter(|s| !st.own.has(&s.call)).collect();
+        let cty = self.cty.lock().unwrap().clone();
+        let cty = cty.as_deref();
         if st.wsprnet {
             let band = station::adif::band_of(c.dial_hz);
             let band = if band.is_empty() { format!("{}", key.dial_hz / 1000) } else { band.to_string() };
@@ -338,7 +362,7 @@ impl Reporting {
             let g = inner.gather.entry(key.clone()).or_insert_with(|| Gather {
                 call: st.call.clone(),
                 grid: st.locator.clone(),
-                band: format!("{band}_120"),
+                band: format!("{band}_{period_s}"),
                 period_ms: c.period_ms,
                 spots: vec![],
                 open: true,
@@ -362,7 +386,7 @@ impl Reporting {
                     snr: s.snr,
                     freq_hz: (s.freq_mhz * 1e6).round() as u64,
                     at,
-                    mode: "WSPR".into(),
+                    mode: mode.into(),
                 })
                 .collect();
             self.to_psk(st, key, reports);
@@ -372,6 +396,7 @@ impl Reporting {
     /// Gathered WSPR cycles spooled (each band's file as the skimmer writes it: one a call, cty.dat's calls with a
     /// power; a page later still adds a file of the calls not spooled yet); idle reporters closed; old memories gone.
     fn housekeep(&self, now: Instant) {
+        let cty = self.cty.lock().unwrap().clone();
         let mut closed = vec![];
         {
             let mut inner = self.inner.lock().unwrap();
@@ -380,7 +405,7 @@ impl Reporting {
                     continue;
                 }
                 g.open = false;
-                let spots: Vec<Spot> = wspr::for_wsprnet(&g.spots, self.cty.as_deref())
+                let spots: Vec<Spot> = wspr::for_wsprnet(&g.spots, cty.as_deref())
                     .into_iter()
                     .filter(|s| !g.written.contains(&s.call))
                     .collect();
@@ -582,7 +607,14 @@ mod tests {
             period_ms,
             ft: decodes
                 .iter()
-                .map(|(s, f, m)| FtHeard { snr: *s, dt: 0.0, freq: *f, message: m.to_string(), low_confidence: false })
+                .map(|(s, f, m)| FtHeard {
+                    snr: *s,
+                    dt: 0.0,
+                    freq: *f,
+                    message: m.to_string(),
+                    low_confidence: false,
+                    ap: 0,
+                })
                 .collect(),
             wspr: vec![],
         }
@@ -620,7 +652,14 @@ mod tests {
                 mode: "JTTY".into(),
                 dial_hz: 14_078_000.0,
                 period_ms: 1_000_000,
-                ft: vec![FtHeard { snr: -3, dt: 0.0, freq: 1501.4, message: text.into(), low_confidence: false }],
+                ft: vec![FtHeard {
+                    snr: -3,
+                    dt: 0.0,
+                    freq: 1501.4,
+                    message: text.into(),
+                    low_confidence: false,
+                    ap: 0,
+                }],
                 wspr: vec![],
             };
             let r = jtty_reports(&st, &c);
@@ -653,6 +692,24 @@ mod tests {
         ] {
             assert_eq!(is_decoded_grid(w), ok, "{w}");
         }
+    }
+
+    #[test]
+    fn ft2_goes_to_psk_reporter_as_ft4_does() {
+        let d = spool("ft2");
+        let r = Reporting::new(d.0.clone(), Some(&cty()));
+        let mut c = ft(now_cycle(3_750), &[(-9, 1_234.4, "CQ K1ABC FN42"), (-3, 800.0, "K1ABC W9XYZ -05")]);
+        (c.mode, c.dial_hz) = ("FT2".into(), 14_084_000.0);
+        r.submit(&station(false, true), &c);
+        assert!(sent(&r).is_empty(), "reporting off: nothing goes");
+        r.submit(&station(true, false), &c);
+        let s = sent(&r);
+        let got: Vec<_> = s.iter().map(|x| (x.call.as_str(), x.mode.as_str(), x.freq_hz, x.snr)).collect();
+        assert_eq!(got, [("K1ABC", "FT2", 14_085_234, -9), ("W9XYZ", "FT2", 14_084_800, -3)]);
+        // (another mode name: nobody's)
+        c.mode = "FT1".into();
+        r.submit(&station(true, false), &c);
+        assert_eq!(sent(&r).len(), 2);
     }
 
     #[test]
@@ -812,5 +869,57 @@ mod tests {
         let r3 = Reporting::new(spool("nocty").0.clone(), None);
         r3.submit(&station(true, true), &page_b);
         assert!(sent(&r3).is_empty());
+        // One given later is used from then on.
+        let r4 = Reporting::new(spool("latecty").0.clone(), None);
+        r4.set_cty(&cty());
+        r4.submit(&station(true, true), &page_b);
+        assert!(!sent(&r4).is_empty());
+        r4.set_cty("");
+        assert!(r4.cty.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn fst4_and_fst4w_go_where_wsjtx_sends_them() {
+        let d = spool("fst4w");
+        let r = Reporting::new(d.0.clone(), Some(&cty()));
+        let p = now_cycle(1_800_000);
+        // (the page's, half an hour after it began)
+        let heard = |mode: &str, dial_hz: f64, messages: &[(i32, f32, &str)]| Cycle {
+            mode: mode.into(),
+            dial_hz,
+            ..ft(p, messages)
+        };
+        let fst4w = |mode: &str| {
+            heard(
+                mode,
+                136_000.0,
+                &[
+                    (-41, 1_500.2, "K1ABC FN42 37"),
+                    (-38, 1_510.0, "PJ4/K1ABC 23"),      // no locator: WSPRnet's alone
+                    (-39, 1_520.0, "<KH6/W1AW> BL11AA"), // no power: PSK Reporter's alone
+                    (-20, 1_530.0, "M9PSY IO86 23"),     // ourselves: nowhere
+                ],
+            )
+        };
+        r.submit(&station(true, true), &fst4w("FST4W-1800"));
+        r.submit(&station(true, true), &fst4w("FST4W-1800")); // (another page's, the same)
+        r.submit(&station(true, true), &fst4w("FST4W-60")); // (no such period)
+        let psk: Vec<_> = sent(&r).into_iter().map(|x| (x.call, x.locator, x.snr, x.freq_hz, x.mode)).collect();
+        let k1abc = ("K1ABC".into(), "FN42".into(), -41, 137_500, "FST4W".into());
+        assert_eq!(psk, [k1abc, ("KH6/W1AW".into(), "BL11AA".into(), -39, 137_520, "FST4W".into())]);
+        r.housekeep(Instant::now() + GATHER + Duration::from_secs(1));
+        let f = d.0.join("M9PSY_IO86ha").join(format!("{}_2190m_1800_spots.txt", wspr::period_name(p)));
+        let text = std::fs::read_to_string(f).unwrap();
+        let lines: Vec<Vec<&str>> = text.lines().map(wspr::words).collect();
+        assert_eq!(
+            lines.iter().map(|w| (w[6], *w.last().unwrap())).collect::<Vec<_>>(),
+            [("K1ABC", "30"), ("PJ4/K1ABC", "30")]
+        );
+        // FST4: PSK Reporter alone, as FT8.
+        let r = Reporting::new(spool("fst4").0.clone(), Some(&cty()));
+        r.submit(&station(true, true), &heard("FST4", 474_200.0, &[(-20, 1_000.0, "CQ DL1ABC JO62")]));
+        assert_eq!(sent(&r).iter().map(|x| (x.freq_hz, x.mode.as_str())).collect::<Vec<_>>(), [(475_200, "FST4")]);
+        r.housekeep(Instant::now() + GATHER * 2);
+        assert_eq!(r.uploader.status().waiting_files, 0);
     }
 }

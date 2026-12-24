@@ -7,6 +7,9 @@
 // Cut numbers (an option): 0 sent as T and 9 as N in the report and serial (599 → 5NN, 001 → TT1).
 // Prosigns as for typed text: <AR>, <SK>, <BT>, <BK>.
 // RTTY's messages (RTTY_BOOK) are the same, kept apart, with {NL} a new line (CR LF on the air) and no prosigns.
+// PSK's (PSK_BOOK) too, in small letters as well as capitals, for a chat rather than a contest:
+//   {NAME}    the other operator's name, when the log entry has it (else nothing)
+//   {MYNAME} {MYQTH} {MYRIG}  ours, set in the messages' editor
 
 import { normalise, RESERVED } from './keys';
 
@@ -23,7 +26,16 @@ export interface CwMemories {
   nr: number;
   rst: string;
   cut: boolean;
+  /** PSK's: {MYNAME}, {MYQTH}, {MYRIG}. */
+  about?: About;
 }
+
+export interface About {
+  name: string;
+  qth: string;
+  rig: string;
+}
+const NO_ABOUT: About = { name: '', qth: '', rig: '' };
 
 export const SLOTS = 8;
 
@@ -57,20 +69,38 @@ export const RTTY_MEMORIES: Memory[] = [
   { label: 'QRL?', text: 'QRL?{NL}' },
 ].map((m, i) => ({ ...m, key: k(i) }));
 
+// PSK's: a chat's overs, as they're sent on PSK31: who to whom at both ends, the report twice, short.
+export const PSK_MEMORIES: Memory[] = [
+  { label: 'CQ', text: 'CQ CQ CQ de {MYCALL} {MYCALL} {MYCALL}{NL}CQ CQ CQ de {MYCALL} {MYCALL} {MYCALL} pse k{NL}' },
+  { label: 'Answer', text: '{CALL} {CALL} de {MYCALL} {MYCALL} {MYCALL} pse k{NL}' },
+  { label: 'Report', text: '{CALL} de {MYCALL}{NL}Tnx for the call {NAME}. Ur RST {RST} {RST}. My name is {MYNAME} {MYNAME}, QTH {MYQTH}, loc {MYLOC}. How copy?{NL}{CALL} de {MYCALL} k{NL}' },
+  { label: 'Station', text: '{CALL} de {MYCALL}{NL}FB {NAME}. My station: {MYRIG}.{NL}BTU {CALL} de {MYCALL} k{NL}' },
+  { label: 'BTU', text: 'BTU {NAME}. {CALL} de {MYCALL} k{NL}' },
+  { label: '73', text: '{CALL} de {MYCALL}{NL}Tnx for a nice QSO {NAME}, 73 es gd dx.{NL}{CALL} de {MYCALL} sk{NL}' },
+  { label: 'Repeat?', text: '{CALL} de {MYCALL}{NL}Sri {NAME}, some lost. Pse rpt? k{NL}' },
+  { label: 'QRZ?', text: 'QRZ? de {MYCALL} {MYCALL} k{NL}' },
+].map((m, i) => ({ ...m, key: k(i) }));
+
 /** A set of memories: where they're kept and what they start as. */
 export interface Book {
   key: string;
   defaults: Memory[];
-  /** {NL} is a new line (RTTY). */
+  /** Its mode, as it's said and logged. */
+  mode: string;
+  /** {NL} is a new line (RTTY, PSK). */
   lines: boolean;
   /** Cut numbers to start with (CW's contest messages: 5NN). */
   cut: boolean;
+  /** Small letters too, and {NAME} and what's said of oneself (PSK). */
+  chat?: true;
 }
-export const CW_BOOK: Book = { key: 'hl2trx.cwMemories', defaults: DEFAULT_MEMORIES, lines: false, cut: true };
-export const RTTY_BOOK: Book = { key: 'hl2trx.rttyMemories', defaults: RTTY_MEMORIES, lines: true, cut: false };
+export const CW_BOOK: Book = { key: 'hl2trx.cwMemories', mode: 'CW', defaults: DEFAULT_MEMORIES, lines: false, cut: true };
+export const RTTY_BOOK: Book = { key: 'hl2trx.rttyMemories', mode: 'RTTY', defaults: RTTY_MEMORIES, lines: true, cut: false };
+export const PSK_BOOK: Book = { key: 'hl2trx.pskMemories', mode: 'PSK31', defaults: PSK_MEMORIES, lines: true, cut: false, chat: true };
+export const BOOKS: readonly Book[] = [CW_BOOK, RTTY_BOOK, PSK_BOOK];
 
 export function empty(book: Book = CW_BOOK): CwMemories {
-  return { list: book.defaults.map((m) => ({ ...m })), nr: 1, rst: '599', cut: book.cut };
+  return { list: book.defaults.map((m) => ({ ...m })), nr: 1, rst: '599', cut: book.cut, ...(book.chat ? { about: NO_ABOUT } : {}) };
 }
 
 export interface Expanded {
@@ -87,10 +117,11 @@ function cut(s: string): string {
 
 export function expand(
   text: string,
-  ctx: { myCall: string; myLoc?: string; call: string; rst: string; nr: number; cut: boolean; lines?: boolean; heardRst?: string },
+  ctx: { myCall: string; myLoc?: string; call: string; rst: string; nr: number; cut: boolean; lines?: boolean; heardRst?: string; name?: string; about?: About },
 ): Expanded {
   const missing: string[] = [];
   let inc = false;
+  let noName = false;
   const out = text.replace(/\{([A-Za-z]+)\}/g, (_, name: string) => {
     const n = name.toUpperCase();
     const need = (v: string) => {
@@ -117,20 +148,29 @@ export function expand(
       case 'INC':
         inc = true;
         return '';
+      case 'NAME':
+        if (!ctx.about) break;
+        if (!ctx.name) noName = true;
+        return ctx.name ?? '';
+      case 'MYNAME':
+      case 'MYQTH':
+      case 'MYRIG':
+        if (!ctx.about) break;
+        return need(n === 'MYNAME' ? ctx.about.name : n === 'MYQTH' ? ctx.about.qth : ctx.about.rig);
       case 'NL':
         if (ctx.lines) return '\n';
-        missing.push(n);
-        return '';
-      default:
-        missing.push(n);
-        return '';
+        break;
     }
+    missing.push(n);
+    return '';
   });
   if (ctx.lines) {
     // (lines kept: spaces within each tidied; a message ending in {NL} ends its line)
     const t = out
       .split('\n')
       .map((l) => l.replace(/\s+/g, ' ').trim())
+      // (no name: "for the call ." closed up)
+      .map((l) => (noName ? l.replace(/ ([.,!?])/g, '$1') : l))
       .join('\n')
       .replace(/^\n+/, '');
     return { text: t, inc, missing };
@@ -141,6 +181,12 @@ export function expand(
 /** A report as it can be sent: digits and the cut-number letters, at most 3 (RST) or 4 characters. */
 export function cleanRst(s: string): string {
   return s.toUpperCase().replace(/[^0-9TN]/g, '').slice(0, 4);
+}
+
+function aboutOf(v: unknown): About {
+  const o = (v ?? {}) as Partial<About>;
+  const s = (x: unknown, n: number) => (typeof x === 'string' ? x.slice(0, n) : '');
+  return { name: s(o.name, 30), qth: s(o.qth, 60), rig: s(o.rig, 200) };
 }
 
 export function clamp(j: unknown, book: Book = CW_BOOK): CwMemories {
@@ -166,6 +212,7 @@ export function clamp(j: unknown, book: Book = CW_BOOK): CwMemories {
     // (may be empty while being typed: a message needing it then says so)
     rst: typeof o.rst === 'string' ? cleanRst(o.rst) : d.rst,
     cut: typeof o.cut === 'boolean' ? o.cut : d.cut,
+    ...(book.chat ? { about: aboutOf(o.about) } : {}),
   };
 }
 
@@ -241,7 +288,7 @@ export function subscribeCall(f: () => void): () => void {
   return () => callSubs.delete(f);
 }
 
-/** A CW or RTTY window's sender, offered to the log window (F1–F8 send its memories, Esc stops, ESM). */
+/** A CW, RTTY or PSK window's sender, offered to the log window (F1–F8 send its memories, Esc stops, ESM). */
 export interface Keyer {
   /** Memory i sent: false if it couldn't be (not transmitting here, a macro without a value: said why). */
   send(i: number): boolean;

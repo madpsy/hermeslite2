@@ -1,0 +1,8 @@
+[package]
+name = "fst4"
+description = "FST4 and FST4W: WSJT-X's messages, (240,101) and (240,74) LDPC codes and 4-GFSK waveforms, to send"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true

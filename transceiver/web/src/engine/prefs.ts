@@ -6,7 +6,7 @@
 // (Settings that are larger structures keep their own module and tests: see persist.test.ts's list.)
 
 import { FT_LISTS, isMode, type FtList } from './digi';
-import type { AnyMode } from './decoders/spec';
+import { FST4_PERIODS, FST4W_PERIODS, type AnyMode, type Fst4Period, type Fst4wPeriod } from './decoders/spec';
 import { CLOCKS, type ClockShown } from './clock';
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
@@ -21,9 +21,13 @@ import { cleanChoices as cleanKiwiChoices, cleanKept as cleanKiwiKept, type Choi
 import { cleanKept as cleanHl2Kept, type Kept as Hl2Kept } from './hl2rx';
 import { cleanKept as cleanUsbKept, type Kept as UsbKept } from './usbsdr';
 import { cleanMacroSets, defaultMacroSets, type MacroSet, type Profile as JttyProfile } from './jtty';
+import { cleanCfg, DEFAULT_CFG, type NeededCfg } from './needed';
 import { THEME_IDS, type ThemeName } from './theme';
 import { PALETTE_IDS, type PaletteName } from './palette';
 import { cleanPanel, PAD } from './phone';
+import { ANTENNAS, type AntennaId, type OpMode } from './openings';
+import { cleanLayers, type LayerId } from './propmap';
+import { cleanSaved, type Saved } from './logfilter';
 import { cleanKept as cleanSgKept, KEPT_DEFAULT as SG_KEPT_DEFAULT, type Kept as SgKept } from './spectrogram';
 
 /** Transcriptions: the language last chosen (a new one's), the model, and how they're shown and read out. */
@@ -50,6 +54,9 @@ interface SttKept {
 /** Where a new receiver listens, as last chosen in the new receiver window. */
 export type AddRxKind = 'radio' | 'hl2' | 'ubersdr' | 'kiwi' | 'usb';
 
+/** Where a QSO can be sent (engine/uploads.ts). */
+const UPLOAD_SERVICES = ['qrz', 'clublog', 'eqsl', 'lotw', 'cloudlog', 'wavelog', 'hrdlog', 'n1mm', 'n3fjp', 'dxkeeper', 'adif'];
+
 type Clean<T> = (v: unknown) => T | undefined;
 
 interface Pref<T> {
@@ -75,6 +82,14 @@ const str: Clean<string> = (v) => (typeof v === 'string' ? v : undefined);
 
 const p = <T>(key: string, def: T, clean: Clean<T>, sample: T): Pref<T> => ({ key, def, clean, sample });
 
+/** FT decodes kept in files on the server (engine/ftfiles.ts; the server reads it as it's kept here): ALL.TXT, the
+ *  periods' audio, and how much of that at most, MB. */
+export interface FtFilesKept {
+  all: boolean;
+  wav: 'off' | 'decodes' | 'all';
+  mb: number;
+}
+
 export const PREFS = {
   // The page
   lineRate: p('hl2trx.lineRate', 10, num(1, 30), 25),
@@ -86,6 +101,10 @@ export const PREFS = {
   wheel: p('hl2trx.wheel', 'zoom' as 'zoom' | 'tune', oneOf('zoom', 'tune'), 'tune'),
   // What the VFO's bar meter reads (a click on it steps on): S-units, dBFS at the ADC, or SNR
   rxFilterView: p('hl2trx.rxFilterView', 'wide' as 'wide' | 'band', oneOf('wide', 'band'), 'band'),
+  // The bookmarks' markers over the spectrum: shown, and the groups left out ('': those in none); the panel's order
+  bmShow: p('hl2trx.bmShow', true, bool, false),
+  bmHidden: p('hl2trx.bmHidden', [] as string[], (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 200) : undefined), ['Nets', '']),
+  bmSort: p('hl2trx.bmSort', 'freq' as 'freq' | 'name' | 'recent', oneOf('freq', 'name', 'recent'), 'recent'),
   barMeter: p('hl2trx.barMeter', 's' as 's' | 'dbfs' | 'snr', oneOf('s', 'dbfs', 'snr'), 'snr'),
   // ...and while transmitting (its own, not the meter panel's): power, SWR, ALC, compression or the mic
   barTxMeter: p<TxShow>('hl2trx.barTxMeter', 'pwr', oneOf(...TX_SHOWS), 'alc'),
@@ -125,6 +144,9 @@ export const PREFS = {
   phonePanel: p('hl2trx.phonePanel', PAD, cleanPanel, 'rxdsp'),
   /** ...the Digital view: the mode its list of bands is for, and what its FT8 list shows. */
   digiMode: p<AnyMode>('hl2trx.digiMode', 'ft8', (v) => (isMode(v) ? v : undefined), 'wspr'),
+  /** FST4's and FST4W's periods, s, as last chosen (a new decoder's). */
+  fst4Period: p<Fst4Period>('hl2trx.fst4Period', 60, (v) => FST4_PERIODS.find((x) => x === v), 120),
+  fst4wPeriod: p<Fst4wPeriod>('hl2trx.fst4wPeriod', 120, (v) => FST4W_PERIODS.find((x) => x === v), 900),
   digiList: p<FtList>('hl2trx.digiList', 'all', oneOf(...FT_LISTS), 'cq'),
   /** ...the page of the pad's buttons it's swiped to (0 to 2). */
   padPage: p('hl2trx.padPage', 0, (v) => (v === 0 || v === 1 || v === 2 ? v : undefined), 1),
@@ -134,6 +156,8 @@ export const PREFS = {
   recTx: p('hl2trx.recTx', true, bool, false),
   /** Recording on its own: started as the transmitter is keyed, stopped after `recIdleS` with nothing keyed. */
   recAuto: p('hl2trx.recAuto', false, bool, true),
+  /** Of the recordings started on their own, only those a QSO was logged in are kept. */
+  recQsoOnly: p('hl2trx.recQsoOnly', false, bool, true),
   recIdleS: p('hl2trx.recIdleS', 120, num(10, 3600), 300),
   /** The Spectrogram panel: its statistic, colours, the preview's band and height. */
   spectrogram: p<SgKept>('hl2trx.spectrogram', SG_KEPT_DEFAULT, cleanSgKept, { stat: 2, levels: [-130, -70], band: true, h: 420 }),
@@ -144,6 +168,13 @@ export const PREFS = {
   qrzMap: p('hl2trx.qrzMap', true, bool, false),
   /** The maps: the night side shaded (the day/night terminator). */
   mapNight: p('hl2trx.mapNight', true, bool, false),
+  // The openings window: its tab, the mode asked about ('': the receiver's), the power (W; 0: this radio's), the
+  // antenna, and what's laid over its map
+  openTab: p('hl2trx.openTab', 'path' as 'path' | 'reach' | 'beacons', oneOf('path', 'reach', 'beacons'), 'beacons'),
+  openMode: p('hl2trx.openMode', '' as OpMode | '', oneOf('', 'ft8', 'cw', 'ssb'), 'cw'),
+  openWatts: p('hl2trx.openWatts', 0, num(0, 5000), 400),
+  openAntenna: p('hl2trx.openAntenna', 'wire10' as AntennaId, oneOf(...ANTENNAS.map((a) => a[0])), 'beam20'),
+  openLayers: p<LayerId[]>('hl2trx.openLayers', [], cleanLayers, ['muf']),
   qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
   logEsm: p('hl2trx.logEsm', false, bool, true),
   /** The log entry: a park's, summit's or area's name and locator into QTH and Grid as its reference is entered. */
@@ -159,10 +190,16 @@ export const PREFS = {
   statsStep: p('hl2trx.statsStep', 'auto', str, 'month'),
   statsSplit: p('hl2trx.statsSplit', 'group' as 'group' | 'band' | 'new' | 'none', oneOf('group', 'band', 'new', 'none'), 'band'),
   keyerLogDirect: p('hl2trx.keyerLogDirect', false, bool, true),
+  /** The log list's filters kept by name (engine/logfilter.ts). */
+  logFilters: p<Saved[]>('hl2trx.logFilters', [], cleanSaved, [{ name: 'Europe on 20 m', conds: [{ field: 'cont', op: 'is', value: 'EU' }, { field: 'band', op: 'is', value: '20m' }] }]),
+  /** How many minutes apart two QSOs with one call, band and mode may be duplicates. */
+  logDupeMin: p('hl2trx.logDupeMin', 5, (v) => (typeof v === 'number' && [1, 2, 5, 10, 30, 60].includes(v) ? v : undefined), 10),
+  /** The analytics' What to confirm next: for one award ('' every one). */
+  awardNext: p('hl2trx.awardNext', '', str, 'dxcc'),
   logUploadsOff: p(
     'hl2trx.logUploadsOff',
     [] as string[],
-    (v) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && ['qrz', 'clublog', 'eqsl', 'lotw'].includes(s)) : undefined),
+    (v) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && UPLOAD_SERVICES.includes(s)) : undefined),
     ['qrz'],
   ),
   logBook: p('hl2trx.logBook', null as number | null, (v) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null), 3),
@@ -186,10 +223,24 @@ export const PREFS = {
   psAuto: p('hl2trx.psAuto', true, bool, false),
   /** CW: text sent at the speed heard (the decoder's), not the set speed. */
   cwMatch: p('hl2trx.cwMatch', false, bool, true),
+  /** CW: the lamp that says whose turn it is, from what the decoder reads. */
+  cwTurn: p('hl2trx.cwTurn', true, bool, false),
   /** The FT QSO window: its place, what it shows (the QSOs as a table or a map, or the stations heard on a map), over
    * how many minutes, whether finished QSOs show, whether the calls are labelled on the map, and whose QSOs (everyone's
    * heard, or one's own: the one in hand, those logged earlier, or both). */
   ftRunWin: p('hl2trx.ftRunWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 160, y: 100, w: 1040, h: 720 }),
+  /** The Needed panel: what's looked for (engine/needed.ts). */
+  needed: p<NeededCfg>('hl2trx.needed', DEFAULT_CFG, cleanCfg, { what: 'state', per: 'slot', until: 'confirmed', modes: ['CW'] }),
+  ftFiles: p<FtFilesKept>(
+    'hl2trx.ftFiles',
+    { all: false, wav: 'off', mb: 1000 },
+    (v) => {
+      if (!v || typeof v !== 'object') return undefined;
+      const o = v as Record<string, unknown>;
+      return { all: o.all === true, wav: oneOf('off', 'decodes', 'all')(o.wav) ?? 'off', mb: num(50, 100_000)(o.mb) ?? 1000 };
+    },
+    { all: true, wav: 'decodes', mb: 5000 },
+  ),
   ftQsoWin: p('hl2trx.ftQsoWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 140, y: 90, w: 900, h: 640 }),
   ftQsoView: p('hl2trx.ftQsoView', 'table' as 'table' | 'map' | 'heard' | 'worked' | 'hearing', oneOf('table', 'map', 'heard', 'worked', 'hearing'), 'heard'),
   /** The Hearing map's band: the one I'm on ('now'), every band ('all'), or one ("20m"). */
@@ -205,8 +256,8 @@ export const PREFS = {
   phoneBoard: p('hl2trx.phoneBoard', false, bool, true),
   /** The Heard map's board shown. */
   heardBoard: p('hl2trx.heardBoard', true, bool, false),
-  /** The Worked map: which of the logbook's QSOs count (FT8 and FT4, or any mode). */
-  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'jtty' | 'rtty' | 'any', oneOf('ft', 'jtty', 'rtty', 'any'), 'any'),
+  /** The Worked map: which of the logbook's QSOs count (FT8, FT4 and FST4, or any mode). */
+  ftWorkedModes: p('hl2trx.ftWorkedModes', 'ft' as 'ft' | 'jtty' | 'rtty' | 'psk' | 'any', oneOf('ft', 'jtty', 'rtty', 'psk', 'any'), 'any'),
   /** The Worked map: only the stations calling CQ. */
   ftWorkedCq: p('hl2trx.ftWorkedCq', false, bool, true),
   /** The Worked and Hearing maps: their markers animated (rings pulsing, needed squares blinking, paths marching), or still. */
@@ -246,7 +297,11 @@ export const PREFS = {
   /** SSTV's level, dB from the drive (−30..0). */
   sstvLevel: p('hl2trx.sstvLevel', 0, num(-30, 0), -6),
   /** RTTY: keep transmitting (diddles) when what was typed has gone, until End. */
+  /** RTTY, a QSO worked by itself: CQ again after each one. */
+  rttyKeepOn: p('hl2trx.rttyKeepOn', true, bool, false),
   rttyHold: p('hl2trx.rttyHold', false, bool, true),
+  pskLevel: p('hl2trx.pskLevel', -3, num(-30, 0), -9),
+  pskHold: p('hl2trx.pskHold', false, bool, true),
   // JTTY's window (WSJT-X's settings, with its defaults): the level; the macro sets and the one in use; Enter Sends
   // Message; the Chat set's MyCall: prefix; the exchange profile (WSJT-X's special operating activity) and its
   // exchanges; the serial number; the text's size (Ctrl +/−/0)

@@ -893,8 +893,37 @@ impl Db {
                  held TEXT NOT NULL DEFAULT '', held_for TEXT NOT NULL DEFAULT '',
                  PRIMARY KEY (service, login));",
         )?;
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS log_unmatched (
+                 service TEXT NOT NULL, call TEXT NOT NULL, station TEXT NOT NULL, band TEXT NOT NULL, mode TEXT NOT NULL,
+                 time_s INTEGER NOT NULL, seen_ms INTEGER NOT NULL,
+                 PRIMARY KEY (service, call, station, band, mode, time_s)) WITHOUT ROWID;",
+        )?;
         Self::lotw_schema(c)?;
         Self::refdir_schema(c)
+    }
+
+    /// The confirmations that came for a call in the log and fitted none of its QSOs, latest first: what a QSO that
+    /// isn't confirmed is held against, to say what differs.
+    pub fn log_unmatched(&self) -> Vec<Unmatched> {
+        let c = self.c.lock();
+        let r = (|| {
+            let mut s = c.prepare(
+                "SELECT service, call, station, band, mode, time_s FROM log_unmatched ORDER BY time_s DESC LIMIT 20000",
+            )?;
+            s.query_map([], |r| {
+                Ok(Unmatched {
+                    service: r.get(0)?,
+                    call: r.get(1)?,
+                    station: r.get(2)?,
+                    band: r.get(3)?,
+                    mode: r.get(4)?,
+                    time_s: r.get(5)?,
+                })
+            })?
+            .collect()
+        })();
+        Self::report("reading the unmatched confirmations", r).unwrap_or_default()
     }
 
     pub fn download_state(&self, service: &str, login: &str) -> DownloadState {
@@ -1030,6 +1059,23 @@ impl Db {
         let matches = match_lotw(&confs, &logged);
         sum.found = matches.len();
         sum.not_matched = sum.confirmations - sum.found;
+        let all: Vec<(Unmatched, bool)> = confs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let c = c.as_ref().filter(|c| c.qsl_rcvd == "Y")?;
+                let u = Unmatched {
+                    service: "lotw".into(),
+                    call: c.call.clone(),
+                    station: c.station.clone(),
+                    band: c.band.clone(),
+                    mode: c.mode.clone(),
+                    time_s: c.time_s,
+                };
+                Some((u, matches.contains_key(&i)))
+            })
+            .collect();
+        keep_unmatched(&t, &all, &logged).map_err(|e| e.to_string())?;
         let now = now_ms();
         let mut order: Vec<(&usize, &i64)> = matches.iter().collect();
         order.sort();
@@ -1048,7 +1094,8 @@ impl Db {
             sum.counties += a.county as usize;
             let mut sync: Map<String, Value> = serde_json::from_str(sync).unwrap_or_default();
             let when = now.max(updated + 1);
-            upload::on_update(&t, *book, *id, old, &mut f, &mut sync, when, false).map_err(|e| e.to_string())?;
+            let services = upload::services_in(&t, *book).map_err(|e| e.to_string())?;
+            upload::on_update(&t, &services, *id, old, &mut f, &mut sync, when, false).map_err(|e| e.to_string())?;
             t.execute(
                 "UPDATE qso_log SET fields = ?2, sync = ?3, updated_ms = ?4 WHERE id = ?1",
                 params![id, serde_json::to_string(&f).unwrap_or_default(), Value::Object(sync).to_string(), when],
@@ -1199,6 +1246,43 @@ pub fn eqsl_match(c: &EqslConfirmation, logged: &[Logged], station: &str) -> Opt
         .min()
 }
 
+/// A confirmation that fitted no QSO of the log, though its call is in it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Unmatched {
+    pub service: String,
+    pub call: String,
+    /// The callsign it was made with.
+    pub station: String,
+    pub band: String,
+    pub mode: String,
+    pub time_s: i64,
+}
+
+/// Those of a download kept (`matched`: whether each has its QSO, which takes it off the list): only ones for a call
+/// worked within two days of them, as `station`.
+fn keep_unmatched(t: &rusqlite::Transaction, all: &[(Unmatched, bool)], logged: &[Logged]) -> rusqlite::Result<()> {
+    let now = now_ms();
+    let mut worked: HashMap<&str, Vec<&Logged>> = HashMap::new();
+    for q in logged {
+        worked.entry(&q.call).or_default().push(q);
+    }
+    for (u, matched) in all {
+        let near = worked
+            .get(u.call.as_str())
+            .is_some_and(|v| v.iter().any(|q| q.station == u.station && (q.time_s - u.time_s).abs() <= 2 * 86_400));
+        if *matched {
+            t.prepare_cached(
+                "DELETE FROM log_unmatched WHERE service = ?1 AND call = ?2 AND station = ?3 AND band = ?4 AND mode = ?5 AND time_s = ?6",
+            )?
+            .execute(params![u.service, u.call, u.station, u.band, u.mode, u.time_s])?;
+        } else if near {
+            t.prepare_cached("INSERT OR REPLACE INTO log_unmatched VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+                .execute(params![u.service, u.call, u.station, u.band, u.mode, u.time_s, now])?;
+        }
+    }
+    Ok(())
+}
+
 /// How a download from one of the other services went.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Tally {
@@ -1271,12 +1355,23 @@ impl Db {
             .collect();
         let date = today();
         let mut touched = Vec::new();
+        let mut all = Vec::new();
         for c in &confs {
             let Some(c) = c else {
                 tally.not_found += 1;
                 continue;
             };
-            let Some(id) = eqsl_match(c, &logged, station) else {
+            let found = eqsl_match(c, &logged, station);
+            let u = Unmatched {
+                service: "eqsl".into(),
+                call: c.call.clone(),
+                station: station.trim().to_ascii_uppercase(),
+                band: c.band.clone(),
+                mode: c.mode.clone(),
+                time_s: c.time_s,
+            };
+            all.push((u, found.is_some()));
+            let Some(id) = found else {
                 tally.not_found += 1;
                 continue;
             };
@@ -1295,6 +1390,7 @@ impl Db {
         let writes: Vec<(i64, &Fields, i64)> =
             rows.iter().filter(|r| touched.contains(&r.id)).map(|r| (r.id, &r.fields, r.updated_ms)).collect();
         write_rows(&t, &writes)?;
+        keep_unmatched(&t, &all, &logged).map_err(|e| e.to_string())?;
         t.commit().map_err(|e| e.to_string())?;
         tally.changed = touched;
         tally.line = format!(
@@ -1839,6 +1935,22 @@ mod tests {
             "Found: 3 QSOs, Updated: 0 QSOs, Already confirmed: 3 QSOs, Gridsquares updated: 0, Counties updated: 0, Not matched: 2"
         );
 
+        // What fitted none is kept, for the QSOs of its call: once, and not one made as a callsign not logged here
+        let un = d.log_unmatched();
+        assert_eq!(
+            un.iter()
+                .map(|u| (u.service.as_str(), u.call.as_str(), u.band.as_str(), u.mode.as_str()))
+                .collect::<Vec<_>>(),
+            [("lotw", "K1ABC", "20m", "CW")]
+        );
+        assert_eq!((un[0].station.as_str(), un[0].time_s), ("M9PSY", adif::when("20261210", "121600").unwrap() / 1000));
+        // ... until the QSO is put right and it comes again
+        let mut right = d.qso(cw).unwrap().fields;
+        right.insert("TIME_ON".into(), "121400".into());
+        d.qso_update(cw, None, &right, None).unwrap();
+        assert_eq!(d.lotw_confirm(&recs).unwrap().updated, 1);
+        assert_eq!(d.log_unmatched(), []);
+
         // Where the next starts
         assert_eq!(d.lotw_last_qsl_date(&["M9PSY".into()]), "2026-12-15");
         assert_eq!(d.lotw_last_qsl_date(&["G0XXX".into()]), "1970-01-01");
@@ -1974,6 +2086,8 @@ mod tests {
         assert_eq!((r["EQSL_QSL_RCVD"].as_str(), r["EQSL_QSLRDATE"].as_str()), ("Y", today().as_str()));
         assert!(!d.qso(other).unwrap().fields.contains_key("EQSL_QSL_RCVD"), "another logbook's");
         assert_eq!(d.log_jobs_due(i64::MAX, 10).len(), 0, "nothing sent again");
+        let un: Vec<_> = d.log_unmatched().into_iter().map(|u| (u.service, u.call, u.mode)).collect();
+        assert_eq!(un, [("eqsl".to_string(), "K1ABC".to_string(), "SSB".to_string())]);
         let t = d.eqsl_confirm(&recs, &[b], "M9PSY").unwrap();
         assert_eq!((t.updated, t.duplicates), (0, 1));
         assert_eq!(d.eqsl_last_qsl_date(&[b]), today());

@@ -11,8 +11,9 @@ import * as vfo from '../engine/vfo';
 import { cleanCall, useStation } from '../engine/station';
 import { notify, useStore } from '../store';
 import { NumberBox, Toggle } from './controls';
+import { openFor } from './openctl';
 
-/** CW (or RTTY) memories: the other station's call, the report and serial, the message buttons (each with its key:
+/** CW (or RTTY, or PSK) memories: the other station's call, the report and serial, the message buttons (each with its key:
  * 1–8 to start with, any key can be set),
  * and an editor for the messages ({MYCALL} and {MYLOC} are the session's station). Keys are heard in `win` (a pop-out's
  * own); where two are shown in one window (the Transmit panel's, the CW window's), a key sends once. They show the same
@@ -23,20 +24,26 @@ export function CwMemories({
   onSend,
   onStop,
   book = M.CW_BOOK,
+  logAs = book.mode,
   win,
   call: callIn,
   setCall: setCallIn,
+  cue,
 }: {
   active: boolean;
   can: boolean;
   onSend: (text: string) => void;
   onStop: () => void;
   book?: M.Book;
+  /** The mode a QSO is logged as (PSK's: which of them). */
+  logAs?: string;
   win?: Window | null;
   /** The call box, held by the caller (a click on a call fills it); else the book's own (M.getCall: the CW
    * decoder's clicked calls fill it). */
   call?: string;
   setCall?: (c: string) => void;
+  /** The memory the turn lamp marks (CwTurn.tsx): for now, or perhaps. */
+  cue?: { i: number; how: 'now' | 'maybe' } | null;
 }) {
   const [mem, setMem] = useState<M.CwMemories>(() => M.load(book));
   const station = useStation();
@@ -77,27 +84,28 @@ export function CwMemories({
     const b = LB.activeBook(s);
     return b && (LB.settingsOf(b).exch ?? '').includes('#') ? LF.nextSerial(s.lookup.idx, b.id) : 0;
   });
+  /** The other operator's name, as the log entry has it (typed, or looked up). */
+  const name = LB.useLog((s) => (call && (s.draft.f.CALL ?? '').trim().toUpperCase() === call ? (s.draft.f.NAME ?? '').trim().split(/\s+/)[0]! : ''));
   /** The serial last sent ({NR} in a message): the one a QSO is logged with, though {INC} has moved it on since. */
   const sentNr = useRef<number | null>(null);
   const nr = bookSerial || mem.nr;
-  const ctx = { myCall: me.call, myLoc: me.locator, heardRst: heard?.rst ?? '', call, rst: mem.rst, nr, cut: mem.cut, lines: book.lines };
+  const ctx = { myCall: me.call, myLoc: me.locator, heardRst: heard?.rst ?? '', call, rst: mem.rst, nr, cut: mem.cut, lines: book.lines, name, about: mem.about };
 
   const send = (i: number): boolean => {
     const m = mem.list[i];
     if (!m || !m.text.trim()) return false;
     const e = M.expand(m.text, ctx);
     if (e.missing.length) {
-      const what = e.missing.map((x) =>
-        x === 'CALL'
-          ? 'their call'
-          : x === 'MYCALL'
-            ? 'your call (Edit…)'
-            : x === 'MYLOC'
-              ? 'your locator (Edit…)'
-              : x === 'AUTORST'
-                ? `a report (nothing heard on the transmitting receiver in the last ${report.HOLD_MS / 1000} s)`
-                : `{${x}}`,
-      );
+      const names: Record<string, string> = {
+        CALL: 'their call',
+        MYCALL: 'your call (Edit…)',
+        MYLOC: 'your locator (Edit…)',
+        MYNAME: 'your name (Edit…)',
+        MYQTH: 'your QTH (Edit…)',
+        MYRIG: 'your station (Edit…)',
+        AUTORST: `a report (nothing heard on the transmitting receiver in the last ${report.HOLD_MS / 1000} s)`,
+      };
+      const what = e.missing.map((x) => names[x] ?? `{${x}}`);
       notify(`${m.label}: nothing for ${what.join(', ')}`);
       return false;
     }
@@ -111,7 +119,7 @@ export function CwMemories({
   /** Logged here, straight into the logbook: then the call and what was received cleared for the next. */
   const logHere = async () => {
     if (!call) return;
-    const ok = await LB.logFromKeyer({ call, mode: book.lines ? 'RTTY' : 'CW', rstSent: mem.rst, rstRcvd: rcv, srx, serial: sentNr.current });
+    const ok = await LB.logFromKeyer({ call, mode: logAs, rstSent: mem.rst, rstRcvd: rcv, srx, serial: sentNr.current });
     if (ok) {
       setCall('');
       setRcv('');
@@ -193,8 +201,11 @@ export function CwMemories({
           autoCapitalize="characters"
           onChange={(e) => setCall(cleanCall(e.target.value))}
         />
-        <button className="btn" disabled={!call} title={call ? `Look up ${call} on QRZ.com` : 'Look up their call on QRZ.com'} onClick={() => openLookup(call)}>
-          QRZ
+        <button className="btn" disabled={!call} title={call ? `Look up ${call}` : 'Look up their call'} onClick={() => openLookup(call)}>
+          Look up
+        </button>
+        <button className="btn" disabled={!call} title={call ? `Which bands are open to ${call}, and when` : 'Which bands are open to them, and when'} onClick={() => openFor(call)}>
+          When?
         </button>
         {direct && (
           <>
@@ -227,10 +238,10 @@ export function CwMemories({
             !call
               ? 'Log the QSO (their call first)'
               : direct
-                ? `Log ${call} into ${bookName} now (the reports, the exchange, ${book.lines ? 'RTTY' : 'CW'}, the frequency, the time)`
-                : `Log ${call}: into the log window's entry (the report and serial sent, ${book.lines ? 'RTTY' : 'CW'}, the frequency), to finish there and log with Enter`
+                ? `Log ${call} into ${bookName} now (the reports, the exchange, ${logAs}, the frequency, the time)`
+                : `Log ${call}: into the log window's entry (the report and serial sent, ${logAs}, the frequency), to finish there and log with Enter`
           }
-          onClick={() => (direct ? void logHere() : LB.fromKeyer({ call, mode: book.lines ? 'RTTY' : 'CW', rstSent: mem.rst, serial: sentNr.current }))}
+          onClick={() => (direct ? void logHere() : LB.fromKeyer({ call, mode: logAs, rstSent: mem.rst, serial: sentNr.current }))}
         >
           Log
         </button>
@@ -257,13 +268,13 @@ export function CwMemories({
             <NumberBox className="numin" min={1} max={99999} value={mem.nr} label="Serial number" onChange={(v) => update({ nr: v })} />
           )}
         </label>
-        <Toggle on={mem.cut} label="Cut" title="Cut numbers: 0 sent as T, 9 as N (5NN), in the report and serial" onChange={(v) => update({ cut: v })} />
-        <div className="cwmem-btns" role="group" aria-label={book.lines ? 'RTTY memories' : 'CW memories'}>
+        {!book.chat && <Toggle on={mem.cut} label="Cut" title="Cut numbers: 0 sent as T, 9 as N (5NN), in the report and serial" onChange={(v) => update({ cut: v })} />}
+        <div className="cwmem-btns" role="group" aria-label={`${book.mode} memories`}>
           {mem.list.map((m, i) =>
             m.text.trim() ? (
               <button
                 key={i}
-                className="btn"
+                className={`btn ${cue?.i === i ? `cwcue-${cue.how}` : ''}`}
                 disabled={!can}
                 title={`${m.key ? `${K.label(m.key)}: ` : ''}${M.expand(m.text, ctx).text || m.text}`}
                 onClick={() => send(i)}
@@ -285,9 +296,25 @@ export function CwMemories({
               My call {station.call || '(not set)'}, locator {station.locator || '(not set)'}
             </button>
             <span className="st-v">
-              {book.lines ? <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {NR} {INC} {NL}'} (a new line)</> : <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {NR} {INC}'}; prosigns {'<AR> <SK> <BT> <BK>'}</>}
+              {book.chat ? <>Macros: {'{MYCALL} {MYLOC} {MYNAME} {MYQTH} {MYRIG} {CALL} {NAME} {RST} {AUTORST} {NR} {INC} {NL}'} (a new line)</> : book.lines ? <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {NR} {INC} {NL}'} (a new line)</> : <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {NR} {INC}'}; prosigns {'<AR> <SK> <BT> <BK>'}</>}
             </span>
           </div>
+          {mem.about && (
+            <div className="txrow cwmem-about">
+              {(
+                [
+                  ['name', 'My name', 'Ann'],
+                  ['qth', 'My QTH', 'Leeds'],
+                  ['rig', 'My station', 'HL2, 5 W to a dipole'],
+                ] as const
+              ).map(([k, label, eg]) => (
+                <label key={k} className="txn">
+                  <span className="st-l">{label}</span>
+                  <input className={`cwmem-${k}`} value={mem.about![k]} placeholder={`e.g. ${eg}`} spellCheck={false} onChange={(e) => update({ about: { ...mem.about!, [k]: e.target.value } })} />
+                </label>
+              ))}
+            </div>
+          )}
           {mem.list.map((m, i) => (
             <div className="cwmem-row" key={i}>
               <button
@@ -305,7 +332,7 @@ export function CwMemories({
                 maxLength={book.lines ? 400 : 200}
                 spellCheck={false}
                 aria-label={`Memory ${i + 1} text`}
-                onChange={(e) => update({ list: mem.list.map((x, j) => (j === i ? { ...x, text: e.target.value.toUpperCase() } : x)) })}
+                onChange={(e) => update({ list: mem.list.map((x, j) => (j === i ? { ...x, text: book.chat ? e.target.value : e.target.value.toUpperCase() } : x)) })}
               />
             </div>
           ))}

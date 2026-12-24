@@ -4,8 +4,10 @@
 // at all when there's no gap. Not while answering someone (WSJT-X's rule: the Tx frequency moves to theirs, unless
 // Hold Tx Freq). While calling, my cycle is my own transmission, unheard: the frequency stays.
 
-/** A signal's width, Hz (8 tones of 6.25 Hz; 4 of 20.8). */
-export const SIGNAL_HZ = { ft8: 50, ft4: 83.3 } as const;
+import type { FtMode } from './decoders/spec';
+
+/** A signal's width, Hz (8 tones of 6.25 Hz; 4 of 20.8; 4 of 41.7; FST4's 4, from 16.7 Hz apart to 0.56). */
+export const SIGNAL_HZ: Record<FtMode, number> = { ft8: 50, ft4: 83.3, ft2: 166.7, 'fst4-15': 66.7, 'fst4-30': 28.6, 'fst4-60': 12.3, 'fst4-120': 5.9, 'fst4-300': 2.2 };
 
 /** The audio a CQ goes in, Hz (away from the passband's edges). */
 export const LO_HZ = 300;
@@ -45,10 +47,10 @@ export function clearTxFreq(heard: readonly number[], width: number, cur: number
 /** From my cycle's periods heard (newest first): `cur` while the newest leaves it clear; else the widest gap clear
  *  of all of them (a station heard in one and not the other kept clear of too), or of the newest alone; `cur` if
  *  neither has one (no move without somewhere free to go). */
-export function pickTxFreq(cycles: readonly (readonly number[])[], width: number, cur: number): number {
+export function pickTxFreq(cycles: readonly (readonly number[])[], width: number, cur: number, lo = LO_HZ, hi = HI_HZ): number {
   const newest = cycles[0];
-  if (!newest || isClear(newest, width, cur)) return cur;
-  return widestGap(cycles.flat(), width) ?? widestGap(newest, width) ?? cur;
+  if (!newest || isClear(newest, width, cur, lo, hi)) return cur;
+  return widestGap(cycles.flat(), width, lo, hi) ?? widestGap(newest, width, lo, hi) ?? cur;
 }
 
 /** A signal heard: its lowest tone, Hz, and its SNR, dB. */

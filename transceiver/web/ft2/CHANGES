@@ -1,0 +1,189 @@
+The FT2 decoder in src/ is Decodium 4's (https://github.com/iu8lmc/Decodium-4.0-Core-Shannon, by IU8LMC and 9H1SR, with
+its contributors; from the WSJT-X family of programs, originally led by Joe Taylor, K1JT), copied from release v1.0.1053
+(commit dff682c7decb98882f2eac1846067a2c54b3099a), each file at its own path in that repository. License: GNU GPL v3
+(src/COPYING). The LDPC decoder's code tables were checked there against ft8_lib's (Copyright (c) 2018 Kārlis Goba,
+YL3JG, MIT license); lib/superfox/qpc/nhash2.c has Bob Jenkins's hash (public domain).
+
+Only what FT2's asynchronous decoder needs is here. It's compiled as it is, but for the places below, marked "hl2trx" in
+them (compare.sh fetches the original and makes the difference below again). Two choose what the program's x86-64 build
+runs:
+
+  Detector/superldpc/decodium_dispatch.cpp   The LDPC decoder is chosen by the CPU's features. WebAssembly has none of the
+                                             names it asks about, and would get the slow general one, under a time limit.
+                                             Its SIMD has SSE2's operations: the SSE2 backend, which is integer
+                                             arithmetic and gives the same bits as the AVX2 one a PC runs.
+  Detector/FtxSync.cpp                       The same for the sync search: its SSE2 path sums in another order than its
+                                             plain one, and is the one a PC runs.
+
+four keep the order it sorts in:
+
+  Detector/superldpc/osd_fast.hpp            Where the keys sorted by have ties and the order is used, C++ leaves the order
+  Detector/superldpc/ft2_decoder.hpp         of equal elements to its library, and Emscripten's isn't GNU's, which the
+  Detector/FtxLdpc.cpp                       program is built with: now and then a message at the edge of what can be
+  Detector/FtxCandidates.cpp                 decoded was lost here and not there. These sorts are compat/gnu_order.hpp's.
+
+and one adds to it, and does nothing unless it's asked for (the comparisons with the original are without it):
+
+  Detector/FtxFt2Stage7.cpp                  Calls known already (the option hashCalls). Compound and special calls go as a
+                                             hash in most messages, and a message with a hash the decoder doesn't know is
+                                             thrown away: from one window to the next it knows only my call, so the report
+                                             in a QSO with such a station ("W9XYZ <PJ4/K1ABC> -08") was never decoded, and
+                                             the QSO couldn't be finished. The page gives it those heard and the one being
+                                             worked.
+
+Around it, in place of what the program links to:
+
+  compat/ft2_qt.hpp and its headers          The few of Qt's text and list classes the sources use.
+  compat/boost/crc.hpp                       The one function of Boost's that lib/crc14.cpp uses.
+  compat/gnu_order.hpp                       std::sort and std::partial_sort, equal elements in GNU's order.
+  compat/wsjtx_config.h                      A type the program's build generates.
+  ft2_wasm.cpp                               The page's way in, and the clock (the audio's, not the machine's).
+
+The program's settings are its defaults, as it has them with none changed: its extra searches that are off in it (F3, F4,
+narrow async, the hash cache) are off here. It makes a decode every 100 ms of the last 3.75 s; the page makes three a
+period, six on a fast computer (engine/decoders/ft2.ts), which have every start of a signal the decoder can.
+
+==== the difference (compare.sh) ====
+--- a/Detector/FtxCandidates.cpp
++++ b/Detector/FtxCandidates.cpp
+@@ -1,3 +1,4 @@
++#include "gnu_order.hpp" // hl2trx: equal elements in the order the x86-64 program has them
+ #include <algorithm>
+ #include <cstdlib>
+ #include <cmath>
+@@ -217,7 +218,7 @@
+       group.push_back ({candidate[i * 2], candidate[i * 2 + 1]});
+     }
+ 
+-  std::sort (group.begin (), group.end (), [](Candidate const& left, Candidate const& right) {
++  gnu_order::sort (group.data (), group.data () + group.size (), [](Candidate const& left, Candidate const& right) {
+     return left.strength > right.strength;
+   });
+ 
+@@ -695,7 +696,7 @@
+           idx.push_back (b);
+         }
+     }
+-  std::sort (idx.begin (), idx.end (), [&best] (int a, int b) {
++  gnu_order::sort (idx.data (), idx.data () + idx.size (), [&best] (int a, int b) {
+     return best[static_cast<size_t> (a)] > best[static_cast<size_t> (b)];
+   });
+   std::vector<int> chosen;
+--- a/Detector/FtxFt2Stage7.cpp
++++ b/Detector/FtxFt2Stage7.cpp
+@@ -705,12 +705,19 @@
+   return true;
+ }
+ 
++std::vector<QString> g_hl2trx_hash_calls;  // hl2trx
++
+ decodium::txmsg::Decode77Context make_decode77_context (QString const& mycall,
+                                                         QString const& hiscall)
+ {
+   decodium::txmsg::Decode77Context context;
+   context.setMyCall (mycall);
+   context.setDxCall (hiscall);
++  // hl2trx: calls known already, to name them where a message has only their hash (the page's; none: as it was)
++  for (QString const& call : g_hl2trx_hash_calls)
++    {
++      context.saveHashCall (call);
++    }
+   return context;
+ }
+ 
+@@ -5802,4 +5809,14 @@
+   ftx_ft2_async_decode_stage7_c (iwave, nqsoprogress, nfqso, nfa, nfb, ndepth, ncontest,
+                                  mycall, hiscall, snrs, dts, freqs, naps, quals,
+                                  bits77, decodeds, nout);
++}
++
++// hl2trx: the calls of g_hl2trx_hash_calls
++void hl2trx_set_hash_calls (std::vector<std::string> const& calls)
++{
++  g_hl2trx_hash_calls.clear ();
++  for (std::string const& call : calls)
++    {
++      g_hl2trx_hash_calls.push_back (QString::fromLatin1 (call.data (), static_cast<int> (call.size ())));
++    }
+ }
+--- a/Detector/FtxLdpc.cpp
++++ b/Detector/FtxLdpc.cpp
+@@ -1,3 +1,4 @@
++#include "gnu_order.hpp" // hl2trx: equal elements in the order the x86-64 program has them
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
+@@ -606,7 +607,7 @@
+     {
+       indices[static_cast<size_t> (i)] = i;
+     }
+-  std::sort (indices.begin (), indices.end (), [&absrx] (int lhs, int rhs) {
++  gnu_order::sort (indices.data (), indices.data () + indices.size (), [&absrx] (int lhs, int rhs) {
+     return absrx[static_cast<size_t> (lhs)] > absrx[static_cast<size_t> (rhs)];
+   });
+ 
+--- a/Detector/FtxSync.cpp
++++ b/Detector/FtxSync.cpp
+@@ -11,6 +11,10 @@
+ #define DECODIUM_FT2_FT4_SYNC_SSE2 1
+ #define DECODIUM_FT8_SYNC_SSE2 1
+ #endif
++#if defined(__EMSCRIPTEN__) // hl2trx: WebAssembly SIMD has SSE2's operations: the x86-64 release's path here too
++#include <emmintrin.h>
++#define DECODIUM_FT2_FT4_SYNC_SSE2 1
++#endif
+ 
+ namespace
+ {
+--- a/Detector/superldpc/decodium_dispatch.cpp
++++ b/Detector/superldpc/decodium_dispatch.cpp
+@@ -332,6 +332,11 @@
+         result.avx2 = (leaf7.ebx & (1u << 5)) != 0;
+ #else
+     result.model = nonX86Model ();
++#if defined(__EMSCRIPTEN__) // hl2trx: WebAssembly SIMD runs the SSE2 backend, whose results are the AVX2 one's
++    result.model = "WebAssembly";
++    result.x86 = true;
++    result.sse2 = true;
++#endif
+ #if DECODIUM_SUPERLDPC_ARM64
+     result.arm64 = true;
+     result.neon = detectArmNeon ();
+--- a/Detector/superldpc/ft2_decoder.hpp
++++ b/Detector/superldpc/ft2_decoder.hpp
+@@ -18,6 +18,7 @@
+ // (vedi README). A parita' di false decodifiche `sensibile` vale circa +0,7 dB
+ // rispetto alla configurazione OSD-2/span32 da cui il progetto era partito.
+ #pragma once
++#include "gnu_order.hpp" // hl2trx: equal elements in the order the x86-64 program has them
+ #include "minsum_avx2.hpp"
+ #include "osd_fast.hpp"
+ #include "gate.hpp"
+@@ -423,7 +424,7 @@
+         // ordinamento per |LLR|: "top" = meta' piu' affidabile
+         auto& idx = feature_order_;
+         for (int v = 0; v < N; ++v) idx[v] = v;
+-        std::sort(idx.begin(), idx.end(), [&](int a, int c) {
++        gnu_order::sort(idx.data(), idx.data() + idx.size(), [&](int a, int c) {
+             const float x = w[a] < 0 ? -w[a] : w[a], y = w[c] < 0 ? -w[c] : w[c]; return x > y; });
+         int nhard = 0, nhard_top = 0;
+         for (int r = 0; r < N; ++r) {
+--- a/Detector/superldpc/osd_fast.hpp
++++ b/Detector/superldpc/osd_fast.hpp
+@@ -52,6 +52,7 @@
+ // rende usabile l'ordine alto: senza, a 0,5 dB l'OSD-3 produce 3542 false
+ // decodifiche su 20000. Vedi README.
+ #pragma once
++#include "gnu_order.hpp" // hl2trx: equal elements in the order the x86-64 program has them
+ #include "decoder.hpp"
+ #include "bits.hpp"
+ #include "plausible.hpp"
+@@ -595,7 +596,7 @@
+     void pick_tau (int M, int tau) {
+         tau_idx_.resize (M);
+         for (int r = 0; r < M; ++r) tau_idx_[r] = r;
+-        std::partial_sort (tau_idx_.begin (), tau_idx_.begin () + tau, tau_idx_.begin () + M,
++        gnu_order::partial_sort (tau_idx_.data (), tau_idx_.data () + tau, tau_idx_.data () + M,
+                            [&] (int a, int b) { return w_[a] > w_[b]; });
+         tau_idx_.resize (tau);
+     }

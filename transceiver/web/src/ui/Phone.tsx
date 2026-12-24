@@ -9,12 +9,14 @@ import * as digi from './digictl';
 import * as divctl from './divctl';
 import { setPhonePanel, Slot, useDock } from './Dock';
 import { openKiwi } from './Kiwi';
+import { openOpenings } from './openctl';
 import { openRotator } from './Rotator';
 import { openUsb } from './Usb';
 
 /** The panels that open over the page here: they need its whole height. */
 const OVER: Record<string, () => void> = {
   rotator: openRotator,
+  openings: () => openOpenings(),
   kiwi: openKiwi,
   usb: openUsb,
   diversity: () => {

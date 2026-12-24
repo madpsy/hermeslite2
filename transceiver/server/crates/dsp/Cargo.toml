@@ -15,6 +15,7 @@ rustfft.workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false }
+psk = { path = "../psk" }
 
 [[bench]]
 name = "spectrum"

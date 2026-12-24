@@ -4,13 +4,18 @@
 
 import * as rxtap from '../rxtap';
 import { FtInstance } from './ft';
+import { Fst4Instance, Fst4wInstance } from './fst4';
+import { Ft2Instance } from './ft2';
 import { WsprInstance } from './wspr';
 import { CwInstance } from './cw';
 import { RttyInstance } from './rtty';
+import { PskInstance } from './psk';
+import type { TextEnv } from './keyboard';
 import { SstvInstance, type SstvEnv } from './sstv';
 import { JttyInstance, type JttyEnv } from './jtty';
-import { MODE_NAME, type DecoderSpec } from './spec';
+import { isFst4, MODE_NAME, type DecoderSpec } from './spec';
 import * as reporting from '../reporting';
+import * as ftfiles from '../ftfiles';
 
 let notice: (text: string) => void = () => {};
 /** Where a decoder that's falling behind is said (the page's notices). */
@@ -18,26 +23,58 @@ export function onNotice(f: (text: string) => void): void {
   notice = f;
 }
 
+/** Receivers whose FT cycles aren't spotted for now (a Hound's: it isn't watching the band). */
+const quiet = new Set<number>();
+export function setNoSpots(rx: number, on: boolean): void {
+  if (on) quiet.add(rx);
+  else quiet.delete(rx);
+}
+
+let dxInHand: (rx: number) => { call: string; grid: string } = () => ({ call: '', grid: '' });
+/** Whom a receiver's FT decoder is working, for its audio files' description (the QSO driver says). */
+export function setDxInHand(f: typeof dxInHand): void {
+  dxInHand = f;
+}
+
+/** An FT window's decoder: FT8 and FT4's, FT2's or FST4's. */
+export type FtLike = FtInstance | Ft2Instance | Fst4Instance;
+const isFt = (i: unknown): i is FtLike => i instanceof FtInstance || i instanceof Ft2Instance || i instanceof Fst4Instance;
+/** Which decoder a spec has: a change of it is a new instance. */
+const engineOf = (s: DecoderSpec): string => (s.kind !== 'ft' ? s.kind : isFst4(s.opts.mode) ? 'fst4' : s.opts.mode === 'ft2' ? 'ft2' : 'ft');
+
 interface Live {
   spec: DecoderSpec;
-  inst: FtInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance;
+  inst: FtLike | Fst4wInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance | PskInstance;
   off: () => void;
 }
 
 const live = new Map<number, Live>();
 const watchers = new Set<() => void>();
 
-/** The receiver's FT decoder, if it has one. */
-export function instance(rx: number): FtInstance | undefined {
+/** The receiver's FT decoder (FT8, FT4, FT2 or FST4), if it has one. */
+export function instance(rx: number): FtLike | undefined {
   const i = live.get(rx)?.inst;
-  return i instanceof FtInstance ? i : undefined;
+  return isFt(i) ? i : undefined;
 }
 
 /** Every FT decoder, by receiver. */
-export function ftInstances(): [number, FtInstance][] {
-  const out: [number, FtInstance][] = [];
-  for (const [rx, l] of live) if (l.inst instanceof FtInstance) out.push([rx, l.inst]);
+export function ftInstances(): [number, FtLike][] {
+  const out: [number, FtLike][] = [];
+  for (const [rx, l] of live) if (isFt(l.inst)) out.push([rx, l.inst]);
   return out;
+}
+
+/** Every FST4W decoder, by receiver. */
+export function fst4wInstances(): [number, Fst4wInstance][] {
+  const out: [number, Fst4wInstance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof Fst4wInstance) out.push([rx, l.inst]);
+  return out;
+}
+
+/** The receiver's FST4W decoder, if it has one. */
+export function fst4wInstance(rx: number): Fst4wInstance | undefined {
+  const i = live.get(rx)?.inst;
+  return i instanceof Fst4wInstance ? i : undefined;
 }
 
 /** Every WSPR decoder, by receiver. */
@@ -59,12 +96,24 @@ export function cwInstance(rx: number): CwInstance | undefined {
   return i instanceof CwInstance ? i : undefined;
 }
 
-/** The receiver's RTTY decoder, if it has one. */
 /** The CW and RTTY decoders, by receiver. */
 export function textInstances(): [number, CwInstance | RttyInstance][] {
   const out: [number, CwInstance | RttyInstance][] = [];
   for (const [rx, l] of live) if (l.inst instanceof CwInstance || l.inst instanceof RttyInstance) out.push([rx, l.inst]);
   return out;
+}
+
+/** Every PSK decoder, by receiver. */
+export function pskInstances(): [number, PskInstance][] {
+  const out: [number, PskInstance][] = [];
+  for (const [rx, l] of live) if (l.inst instanceof PskInstance) out.push([rx, l.inst]);
+  return out;
+}
+
+/** The receiver's PSK decoder, if it has one. */
+export function pskInstance(rx: number): PskInstance | undefined {
+  const i = live.get(rx)?.inst;
+  return i instanceof PskInstance ? i : undefined;
 }
 
 /** Every RTTY decoder, by receiver. */
@@ -74,6 +123,7 @@ export function rttyInstances(): [number, RttyInstance][] {
   return out;
 }
 
+/** The receiver's RTTY decoder, if it has one. */
 export function rttyInstance(rx: number): RttyInstance | undefined {
   const i = live.get(rx)?.inst;
   return i instanceof RttyInstance ? i : undefined;
@@ -111,9 +161,15 @@ export function setSstvEnv(f: typeof sstvEnv): void {
 }
 
 /** What an RTTY decoder sends as (its source, its level): the page's, given by App. */
-let rttyEnv: (rx: number) => { source: () => string; levelDb: () => number } = () => ({ source: () => 'RTTY', levelDb: () => 0 });
+let rttyEnv: (rx: number) => TextEnv = () => ({ source: () => 'RTTY', levelDb: () => 0 });
 export function setRttyEnv(f: typeof rttyEnv): void {
   rttyEnv = f;
+}
+
+/** What a PSK decoder sends as: the page's, given by App. */
+let pskEnv: (rx: number) => TextEnv = () => ({ source: () => 'PSK', levelDb: () => 0 });
+export function setPskEnv(f: typeof pskEnv): void {
+  pskEnv = f;
 }
 
 /** Instances came or went. */
@@ -123,7 +179,7 @@ export function onChange(fn: () => void): () => void {
 }
 
 /** A decoder's own choice of where its spots go (its spec as it is now). */
-function choice(rx: number): { psk: boolean; wsprnet: boolean } {
+export function choice(rx: number): { psk: boolean; wsprnet: boolean } {
   const s = live.get(rx)?.spec;
   return { psk: !s?.noPsk, wsprnet: !s?.noWsprnet };
 }
@@ -133,7 +189,7 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
   let changed = false;
   for (const [rx, l] of live) {
     const s = specs[rx];
-    if (s && s.kind === l.spec.kind) continue;
+    if (s && engineOf(s) === engineOf(l.spec)) continue;
     l.off();
     l.inst.stop();
     live.delete(rx);
@@ -144,12 +200,14 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
     const l = live.get(rx);
     if (l) {
       if (l.spec !== spec) {
-        if (l.inst instanceof FtInstance && spec.kind === 'ft') l.inst.setSpec(spec);
+        if (isFt(l.inst) && spec.kind === 'ft') l.inst.setSpec(spec);
+        else if (l.inst instanceof Fst4wInstance && spec.kind === 'fst4w') l.inst.setSpec(spec);
         else if (l.inst instanceof WsprInstance && spec.kind === 'wspr') l.inst.setSpec(spec);
         else if (l.inst instanceof CwInstance && spec.kind === 'cw') l.inst.setSpec(spec);
         else if (l.inst instanceof RttyInstance && spec.kind === 'rtty') l.inst.setSpec(spec);
         else if (l.inst instanceof SstvInstance && spec.kind === 'sstv') l.inst.setSpec(spec);
         else if (l.inst instanceof JttyInstance && spec.kind === 'jtty') l.inst.setSpec(spec);
+        else if (l.inst instanceof PskInstance && spec.kind === 'psk') l.inst.setSpec(spec);
         l.spec = spec;
       }
       continue;
@@ -165,32 +223,41 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
               ? new SstvInstance(rx, spec, () => dial(rx), sstvEnv(rx))
               : spec.kind === 'jtty'
                 ? new JttyInstance(rx, spec, () => dial(rx), jttyEnv!(rx), () => choice(rx).psk)
-                : new FtInstance(rx, spec, () => dial(rx));
-    if (inst instanceof FtInstance || inst instanceof WsprInstance) {
+                : spec.kind === 'psk'
+                  ? new PskInstance(rx, spec, () => dial(rx), pskEnv(rx))
+                  : spec.kind === 'fst4w'
+                    ? new Fst4wInstance(rx, spec, () => dial(rx))
+                    : engineOf(spec) === 'fst4'
+                      ? new Fst4Instance(rx, spec, () => dial(rx))
+                      : engineOf(spec) === 'ft2'
+                        ? new Ft2Instance(rx, spec, () => dial(rx))
+                        : new FtInstance(rx, spec, () => dial(rx));
+    if (isFt(inst) || inst instanceof WsprInstance || inst instanceof Fst4wInstance) {
       // (said once each time it starts falling behind: its window may be closed or covered)
       let was = 'ok';
       inst.subscribe(() => {
         const { level } = inst.get().pace;
         if (level === 'behind' && was !== 'behind')
-          notice(`The ${inst instanceof FtInstance ? MODE_NAME[inst.mode] : 'WSPR'} decoder isn't keeping up: some cycles may go undecoded. Try a lower depth.`);
+          notice(`The ${isFt(inst) ? MODE_NAME[inst.mode] : inst instanceof WsprInstance ? 'WSPR' : 'FST4W'} decoder isn't keeping up: some cycles may go undecoded. Try a lower depth.`);
         was = level;
       });
     }
     const offTap = rxtap.listen(rx, (data, channels, _rate, disc, utc) => inst.feed(data, channels, utc, disc));
     // (each cycle decoded, to the server for PSK Reporter and WSPRnet)
     const offSpots =
-      inst instanceof FtInstance
+      isFt(inst)
         ? inst.onDecodes((d, periodMs) => {
             const first = d[0];
             if (!first) return;
             reporting.cycle({
-              mode: MODE_NAME[first.mode] as 'FT8' | 'FT4',
+              mode: MODE_NAME[first.mode] as 'FT8' | 'FT4' | 'FT2' | 'FST4',
               receiverId: rx,
               dialHz: first.dialHz,
               periodMs,
-              ft: d.map((x) => ({ snr: Math.round(x.snr), dt: x.dt, freq: x.freq, message: x.message, lowConfidence: x.lowConfidence })), // (an int32 on the wire, as jt9 prints it)
+              ft: d.map((x) => ({ snr: Math.round(x.snr), dt: x.dt, freq: x.freq, message: x.message, lowConfidence: x.lowConfidence, ap: x.ap })), // (an int32 on the wire, as jt9 prints it)
               wspr: [],
               ...choice(rx),
+              ...(quiet.has(rx) ? { psk: false } : {}),
             });
           })
         : inst instanceof WsprInstance
@@ -200,9 +267,26 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
               if (!first || lines.length === 0) return;
               reporting.cycle({ mode: 'WSPR', receiverId: rx, dialHz: first.dialHz, periodMs, ft: [], wspr: lines, ...choice(rx) });
             })
-          : () => {};
+          : inst instanceof Fst4wInstance
+            ? inst.onDecodes((d, periodMs) => {
+                const first = d[0];
+                if (!first) return;
+                reporting.cycle({
+                  mode: `FST4W-${first.period}`,
+                  receiverId: rx,
+                  dialHz: first.dialHz,
+                  periodMs,
+                  ft: d.map((x) => ({ snr: x.snr, dt: x.dt, freq: x.freq, message: x.message, lowConfidence: false })),
+                  wspr: [],
+                  ...choice(rx),
+                });
+              })
+            : () => {};
+    // (its periods' audio to the server, if they're kept in files)
+    const offFiles = isFt(inst) ? ftfiles.follow(inst, () => dial(rx), () => dxInHand(rx)) : () => {};
     const off = () => {
       offTap();
+      offFiles();
       offSpots();
     };
     live.set(rx, { spec, inst, off });

@@ -38,6 +38,7 @@ import * as C from '../engine/rxcaps';
 import { OffsetControl } from './Offset';
 import * as V from '../engine/vfos';
 import * as vfoctl from './vfoctl';
+import * as bmctl from './bmctl';
 import * as tune from './tunectl';
 import * as T from '../engine/tuning';
 import * as cal from '../engine/calib';
@@ -921,7 +922,7 @@ function Notches({ r }: { r: ReceiverState }) {
         title={
           s.list.length
             ? `Manual notches: ${s.list.length}${off ? ` (${off} switched off)` : ''}, ${s.on ? 'on' : 'off'}. Drag one on the spectrum to move it, the wheel over it for its width, double-click to remove`
-            : 'Manual notches: none yet (＋ notches the carrier, or right-click / shift-click on the spectrum)'
+            : 'Manual notches: none yet (＋ notches the carrier, or on the spectrum shift-click, or right-click and Notch here)'
         }
         onClick={() => notch.sendNotches(id, { ...s, on: !s.on })}
       >
@@ -999,6 +1000,13 @@ function Squelch({ r, snr, update }: { r: ReceiverState; snr: { db: number; open
     </span>
   );
 }
+
+/** The receiver as it is, among the bookmarks (every page's, marked on the spectrum: Bookmarks.tsx). */
+const BookmarkThis = () => (
+  <button className="btn" title="Bookmark this frequency, with the mode and filter (Shift+B): marked on the spectrum, listed in the Bookmarks panel" onClick={() => void bmctl.addHere()}>
+    Bookmark
+  </button>
+);
 
 /** Memories: recall tunes the selected receiver (frequency, mode, passband); save takes it as it is. */
 function Memories({ r, update }: { r: ReceiverState; update: (p: Partial<ReceiverParams>) => void }) {
@@ -1201,6 +1209,7 @@ export function ReceiverStrip() {
     <>
       <WheelSwitch />
       <Memories r={r} update={update} />
+      <BookmarkThis />
     </>
   ) : null;
   const nrButton = r && (

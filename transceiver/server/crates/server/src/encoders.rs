@@ -1,7 +1,7 @@
 //! The server's encoders: text in, the transmitter's waveform out (`plans/transceiver-decoders.md` section 4). The
 //! browser sends a message and a time; the signal is made here, on the radio's clock, never from the browser's audio.
 //!
-//! Slotted encoders (FT8, FT4, WSPR) make one whole message for a UTC slot. Streamed ones (RTTY, JTTY) are fed text as
+//! Slotted encoders (FT8, FT4, FT2, WSPR, FST4, FST4W) make one whole message for a UTC slot. Streamed ones (RTTY, PSK, JTTY) are fed text as
 //! it's typed and make the waveform as it goes (`data.rs`).
 //!
 //! Each declares its signal's envelope (`Envelope`): a constant one goes out at the radio's full power, a moving
@@ -21,6 +21,9 @@ pub fn infos() -> Vec<pb::EncoderInfo> {
     v.push(rtty_info());
     v.push(sstv_info());
     v.push(jtty_info());
+    v.push(psk_info());
+    v.extend(crate::fst4tx::infos());
+    v.push(ft2_info());
     v
 }
 
@@ -201,6 +204,7 @@ pub fn render_sstv(bytes: &[u8], mode: &str, call: &str, lsb: bool) -> Result<(R
         period_ms: 0,
         start_ms: 0,
         late_ms: 0,
+        whole: false,
         low_hz: SSTV_LO_HZ - EDGE_HZ,
         high_hz: SSTV_HI_HZ + EDGE_HZ,
         // (FM, continuous phase: a constant envelope, its ramps only at the ends)
@@ -240,6 +244,38 @@ pub fn rtty_plan<'a>(
         return Err(format!("its tones ({lo:.0} and {hi:.0} Hz) must be within {RTTY_LO_HZ:.0}–{RTTY_HI_HZ:.0} Hz"));
     }
     Ok((s, (lo - EDGE_HZ).max(50.0), hi + EDGE_HZ))
+}
+
+/// PSK31, PSK63 and QPSK31: streamed; `audio_hz` is the signal's middle. Options: mode (psk31, psk63, qpsk31), reverse
+/// (1: QPSK's phases the other way round, for a station on the other sideband).
+pub fn psk_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "psk".into(),
+        name: "PSK".into(),
+        shape: pb::encoder_info::Shape::Streamed as i32,
+        audio_lo_hz: PSK_LO_HZ,
+        audio_hi_hz: PSK_HI_HZ,
+        bandwidth_hz: 62.5,
+        options: vec!["mode".into(), "reverse".into()],
+        ..Default::default()
+    }
+}
+
+/// Where a PSK signal's middle may be, Hz in the passband.
+pub const PSK_LO_HZ: f32 = 200.0;
+pub const PSK_HI_HZ: f32 = 3_000.0;
+
+/// A PSK transmission's settings and the passband it needs, or why not.
+pub fn psk_plan<'a>(
+    options: impl IntoIterator<Item = (&'a str, &'a str)>,
+    audio_hz: f32,
+) -> Result<(psk::Settings, f32, f32), String> {
+    let s = psk::Settings::from_options(options)?;
+    if !(PSK_LO_HZ..=PSK_HI_HZ).contains(&audio_hz) {
+        return Err(format!("{audio_hz:.0} Hz is outside {PSK_LO_HZ:.0}–{PSK_HI_HZ:.0} Hz"));
+    }
+    let half = s.mode.baud() as f32;
+    Ok((s, (audio_hz - half - EDGE_HZ).max(50.0), audio_hz + half + EDGE_HZ))
 }
 
 /// WSPR (WSJT-X's): two-minute periods in even minutes, the signal 1 s in; the Tx frequency is the middle of its
@@ -304,8 +340,33 @@ fn ft_info(m: ft::Mode) -> pb::EncoderInfo {
     }
 }
 
+/// FT2 (Decodium's): a 2.52 s signal 0.3 s into a 3.75 s slot. One asked for late goes out whole, a little later than
+/// that (`Rendered::whole`): there is no time to lose any of it, and the other end hears it wherever it starts.
+fn ft2_info() -> pb::EncoderInfo {
+    pb::EncoderInfo {
+        id: "ft2".into(),
+        name: "FT2".into(),
+        shape: pb::encoder_info::Shape::Slotted as i32,
+        period_ms: (ft2::PERIOD * 1e3).round() as u32,
+        start_ms: (ft2::START * 1e3).round() as u32,
+        length_ms: (ft2::DURATION * 1e3).round() as u32,
+        late_ms: FT2_LATE_MS,
+        audio_lo_hz: 100.0,
+        audio_hi_hz: 3_000.0,
+        bandwidth_hz: 4.0 * ft2::TONE_SPACING,
+        max_chars: 37,
+        options: vec![],
+    }
+}
+
+/// The latest an FT2 message can be asked for, or changed, ms into its slot. With the 250 ms the transmitter keys
+/// ahead, its signal starts by 0.67 s, the latest Decodium starts one (0.68 s), and has ended by 3.19 s: over half a
+/// second for the other end to decode and answer in its own slot. And a change then comes in the first sync tones of one that
+/// started on time, which are the same in every message.
+const FT2_LATE_MS: u32 = 420;
+
 /// The data passband either side of the signal's tones.
-const EDGE_HZ: f32 = 250.0;
+pub(crate) const EDGE_HZ: f32 = 250.0;
 
 /// A rendered message: its waveform (48 kHz, peak 1) and where it goes.
 pub struct Rendered {
@@ -316,6 +377,8 @@ pub struct Rendered {
     pub period_ms: u32,
     pub start_ms: u32,
     pub late_ms: u32,
+    /// Asked for too late to start on time: sent whole all the same, from when it can (else from part way in).
+    pub whole: bool,
     /// The audio passband it needs, Hz above the carrier.
     pub low_hz: f32,
     pub high_hz: f32,
@@ -328,6 +391,8 @@ pub struct Rendered {
 #[derive(Default)]
 pub struct Encoders {
     packer: ft::Packer,
+    /// FST4's and FST4W's own.
+    pub(crate) fst4: fst4::Packer,
 }
 
 impl Encoders {
@@ -341,11 +406,28 @@ impl Encoders {
                 ..Default::default()
             };
         }
+        if encoder == "psk" {
+            return pb::DataTxChecked {
+                ok: true,
+                sent: psk::text::sendable(text),
+                kind: "Varicode".into(),
+                ..Default::default()
+            };
+        }
+        if let Some((wspr, _)) = crate::fst4tx::mode(encoder) {
+            return crate::fst4tx::check(&self.fst4, wspr, text);
+        }
         if encoder == "wspr" {
             return match wspr::pack(text) {
                 Ok(p) => {
                     pb::DataTxChecked { ok: true, sent: p.sent, kind: format!("type {}", p.kind), ..Default::default() }
                 }
+                Err(e) => pb::DataTxChecked { error: e.to_string(), ..Default::default() },
+            };
+        }
+        if encoder == "ft2" {
+            return match ft2::pack(&mut self.packer.clone(), text) {
+                Ok(p) => pb::DataTxChecked { ok: true, kind: p.kind().into(), sent: p.sent, ..Default::default() },
                 Err(e) => pb::DataTxChecked { error: e.to_string(), ..Default::default() },
             };
         }
@@ -363,6 +445,9 @@ impl Encoders {
         if encoder == "wspr" {
             return render_wspr(text, audio_hz);
         }
+        if encoder == "ft2" {
+            return self.render_ft2(text, audio_hz);
+        }
         let m = ft_mode(encoder).ok_or_else(|| format!("no encoder {encoder:?}"))?;
         let info = ft_info(m);
         if !(info.audio_lo_hz..=info.audio_hi_hz).contains(&audio_hz) {
@@ -379,11 +464,35 @@ impl Encoders {
             period_ms: info.period_ms,
             start_ms: info.start_ms,
             late_ms: info.late_ms,
+            whole: false,
             // (the chain's filter flat over the signal: its skirts are some 200 Hz wide, and a tone on one would come
             // out weaker than the rest, the GFSK's envelope rippling; 250 Hz either side keeps it within 0.01 dB)
             low_hz: (audio_hz - EDGE_HZ).max(50.0),
             high_hz: audio_hz + info.bandwidth_hz + EDGE_HZ,
             // (GFSK, continuous phase: a constant envelope, its ramps only at the ends)
+            envelope: Envelope::Constant,
+        })
+    }
+
+    fn render_ft2(&mut self, text: &str, audio_hz: f32) -> Result<Rendered, String> {
+        let info = ft2_info();
+        if !(info.audio_lo_hz..=info.audio_hi_hz).contains(&audio_hz) {
+            return Err(format!("{audio_hz:.0} Hz is outside {}–{} Hz", info.audio_lo_hz, info.audio_hi_hz));
+        }
+        if text.trim().is_empty() {
+            return Err("no message".into());
+        }
+        let p = ft2::pack(&mut self.packer, text).map_err(|e| e.to_string())?;
+        Ok(Rendered {
+            audio: ft2::wave(&ft2::tones(&p.bits), audio_hz, RATE),
+            sent: p.sent,
+            period_ms: info.period_ms,
+            start_ms: info.start_ms,
+            late_ms: info.late_ms,
+            whole: true,
+            low_hz: (audio_hz - EDGE_HZ).max(50.0),
+            high_hz: audio_hz + info.bandwidth_hz + EDGE_HZ,
+            // (GFSK, as FT4)
             envelope: Envelope::Constant,
         })
     }
@@ -404,6 +513,7 @@ fn render_wspr(text: &str, audio_hz: f32) -> Result<Rendered, String> {
         period_ms: info.period_ms,
         start_ms: info.start_ms,
         late_ms: info.late_ms,
+        whole: false,
         low_hz: audio_hz - half - EDGE_HZ,
         high_hz: audio_hz + half + EDGE_HZ,
         // (4-FSK, continuous phase: a constant envelope)
@@ -418,13 +528,39 @@ mod tests {
     #[test]
     fn ft8_and_ft4_are_offered_with_wsjtx_timing() {
         let i = infos();
-        assert_eq!(i.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["ft8", "ft4", "wspr", "rtty", "sstv", "jtty"]);
+        assert_eq!(
+            i[..7].iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["ft8", "ft4", "wspr", "rtty", "sstv", "jtty", "psk"]
+        );
+        assert_eq!(i[6].shape, pb::encoder_info::Shape::Streamed as i32);
+        assert!(i[7..i.len() - 1].iter().all(|e| crate::fst4tx::mode(&e.id).is_some()));
+        assert_eq!(i.last().unwrap().id, "ft2");
         assert_eq!(i[5].shape, pb::encoder_info::Shape::Streamed as i32);
         assert_eq!(i[4].shape, pb::encoder_info::Shape::Whole as i32);
         assert_eq!(i[3].shape, pb::encoder_info::Shape::Streamed as i32);
         assert_eq!((i[2].period_ms, i[2].start_ms, i[2].length_ms), (120_000, 1_000, 110_592));
         assert_eq!((i[0].period_ms, i[0].start_ms, i[0].length_ms, i[0].late_ms), (15_000, 500, 12_640, 11_250));
         assert_eq!((i[1].period_ms, i[1].start_ms, i[1].length_ms, i[1].late_ms), (7_500, 300, 5_040, 5_625));
+    }
+
+    #[test]
+    fn ft2_goes_out_whole_in_its_short_slot() {
+        let i = infos().into_iter().find(|e| e.id == "ft2").unwrap();
+        assert_eq!((i.period_ms, i.start_ms, i.length_ms, i.late_ms), (3_750, 300, 2_520, 420));
+        assert_eq!((i.shape, i.max_chars), (pb::encoder_info::Shape::Slotted as i32, 37));
+        // (asked for at the last moment, it has ended half a second before the slot does)
+        assert!(i.late_ms + 250 <= 680 && i.late_ms + 250 + i.length_ms + 500 < i.period_ms);
+        let mut e = Encoders::default();
+        let r = e.render("ft2", " cq  k1abc fn42 ", 1_500.0).unwrap();
+        assert_eq!((r.sent.as_str(), r.audio.len(), r.whole), ("CQ K1ABC FN42", 105 * 1_152, true));
+        assert_eq!((r.low_hz, r.high_hz.round()), (1_250.0, 1_917.0));
+        assert!(!e.render("ft4", "CQ K1ABC FN42", 1_500.0).unwrap().whole);
+        assert!(e.render("ft2", "CQ K1ABC FN42", 3_001.0).is_err() && e.render("ft2", "  ", 1_500.0).is_err());
+        assert!(e.render("ft2", "HELLO@WORLD", 1_500.0).is_err());
+        // Checked without learning the calls in it; sent, they're learnt.
+        assert_eq!(e.check("ft2", "<PJ4/K1ABC> W9XYZ").kind, e.check("ft4", "<PJ4/K1ABC> W9XYZ").kind);
+        let c = e.check("ft2", "TNX BOB 73 GL");
+        assert!(c.ok && c.kind == "free text" && !e.check("ft2", "A@B").ok, "{c:?}");
     }
 
     #[test]
@@ -465,6 +601,15 @@ mod tests {
         assert!(rtty_plan([("shift", "850")], 1_000.0).is_err());
         assert!(rtty_plan([("reverse", "1")], 1_585.0).is_ok());
         assert!(rtty_plan([("baud", "110")], 1_585.0).is_err());
+        let r = e.check("psk", "Grüße “de” M0ABC 😀");
+        assert!(r.ok && r.sent == "Grüße \"de\" M0ABC ", "{r:?}");
+        let (s, lo, hi) = psk_plan([("mode", "psk63")], 1_000.0).unwrap();
+        assert_eq!((s.mode, s.reverse, lo, hi), (psk::Mode::Psk63, false, 687.5, 1_312.5));
+        assert!(psk_plan([("reverse", "1"), ("mode", "qpsk31")], 1_000.0).unwrap().0.reverse);
+        for hz in [0.0, 199.0, 3_001.0, -5.0, f32::NAN, f32::INFINITY] {
+            assert!(psk_plan([], hz).is_err(), "{hz}");
+        }
+        assert!(psk_plan([("mode", "bpsk")], 1_000.0).is_err() && psk_plan([("shift", "170")], 1_000.0).is_err());
         let c = e.check("ft8", "CQ K1ABC FN42");
         assert!(c.ok && c.sent == "CQ K1ABC FN42" && c.kind == "standard", "{c:?}");
     }

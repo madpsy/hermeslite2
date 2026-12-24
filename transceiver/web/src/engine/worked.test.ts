@@ -62,6 +62,9 @@ describe('worked on a band', () => {
 
   it('any mode, any band; another logbook’s QSOs never count', () => {
     expect(workedOn(IDX, 1, '20m', 'any', placeOf, () => '').grids.has('IO92')).toBe(true);
+    // (PSK: all of its modes, no other's)
+    const psk = index([[1, 1, 'G4ABC', 1, '20m', 'PSK31', ''], [2, 1, 'F6ARS', 2, '20m', 'QPSK31', ''], [3, 1, 'K1ABC', 3, '20m', 'RTTY', '']]);
+    expect(workedOn(psk, 1, '20m', 'psk', placeOf, () => '').qsos).toBe(2);
     const all = workedOn(IDX, 1, '', 'ft', placeOf, () => '');
     expect([...all.continents].sort()).toEqual(['EU', 'NA']);
     expect(all.countries.has('Japan')).toBe(false);

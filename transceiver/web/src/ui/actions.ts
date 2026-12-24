@@ -13,6 +13,7 @@ import * as tune from './tunectl';
 import * as vfoctl from './vfoctl';
 import * as notch from './notchctl';
 import * as zb from './zbctl';
+import * as bm from './bmctl';
 import * as D from '../engine/dock';
 import { edit, useDock } from './Dock';
 
@@ -34,6 +35,15 @@ export function run(id: ActionId, ctx: ActionContext): boolean {
   const st = useStore.getState();
   if (id === 'help') {
     st.set({ keysOpen: !st.keysOpen });
+    return true;
+  }
+  if (id === 'bm.open') {
+    bm.useBm.setState({ managing: true });
+    return true;
+  }
+  if (id === 'bm.next' || id === 'bm.prev') return bm.step(id === 'bm.next' ? 1 : -1);
+  if (id === 'bm.add') {
+    void bm.addHere();
     return true;
   }
   if (id === 'side.left' || id === 'side.right') {

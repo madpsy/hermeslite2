@@ -1,0 +1,43 @@
+The FST4 and FST4W decoders' source: where it's from, and what is changed in it.
+
+Copied, byte for byte, from src/ of the project whose release scripts/fetch-ft.mjs has the FT8 and WSPR decoders from, at
+commit 88e8f6a562f0e0264bb6a759491adb484184aec6:
+
+  src/carrier_iq.cpp
+  src/carrier_iq.h
+  src/fft.cpp
+  src/fft.h
+  src/fft_wisdom.cpp
+  src/fst4w.cpp
+  src/fst4w.h
+  src/fst4w_frontend.cpp
+  src/fst4w_frontend.h
+  src/fst4w_ldpc.cpp
+  src/fst4w_ldpc.h
+  src/fst4w_ldpc_tables.inc
+  src/fst4w_simd.h
+  src/fst4w_unpack.cpp
+  src/fst4w_unpack.h
+  src/packjt77.cpp
+  src/packjt77.h
+  src/wsprd_osd.cpp
+  src/wsprd_osd.h
+
+Changed in them: nothing. (check-source.sh makes the comparison again from a checkout of it.)
+
+fst4w* are WSJT-X's FST4W decoder (lib/fst4_decode.f90 with iwspr=1 and what it calls, at WSJT-X's commit 567ad29ce)
+translated to C++, packjt77* its 77-bit messages (lib/77bit/packjt77*.f90), wsprd_osd* its lib/indexx.f90 (and wsprd's
+OSD, unused here), fft* FFTW's planning as jt9 does it, carrier_iq* a measurement unused here.
+
+Ours, FST4's part, from the same commit of WSJT-X, on the front end FST4W's has:
+
+  src/fst4.h src/fst4.cpp             lib/fst4_decode.f90 with iwspr=0; get_fst4_tones_from_bits (lib/fst4/genfst4.f90)
+  src/fst4_ldpc.h src/fst4_ldpc.cpp   lib/fst4/decode240_101.f90, osd240_101.f90, encode240_101.f90
+  src/fst4_ldpc_tables.inc            lib/fst4/ldpc_240_101_parity.f90, ldpc_240_101_generator.f90 (tools/ldpc-tables.py)
+
+What it leaves out of the original: dopspread (a signal's spread, which jt9 measures only on request: plotspec), the
+files jt9 writes (fst4_decodes.dat's figures are in each result instead), and osd240_101's depths other than 3, the one
+fst4_decode asks for. Its osd240_101 works on bit sets rather than arrays of bytes; the results are the same.
+
+And ours: hl2fst4.cpp, which calls both for the page; build.sh; tools/, which makes the tables and checks the decoders
+against WSJT-X's jt9.

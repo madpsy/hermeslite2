@@ -4,11 +4,11 @@
 
 import type { Index } from './logfields';
 
-/** Which QSOs count: FT8 and FT4 only, JTTY only, RTTY only, or any mode. */
-export type WorkedModes = 'ft' | 'jtty' | 'rtty' | 'any';
+/** Which QSOs count: FT8, FT4, FT2 and FST4 only, JTTY only, RTTY only, PSK only, or any mode. */
+export type WorkedModes = 'ft' | 'jtty' | 'rtty' | 'psk' | 'any';
 
-/** The modes counted, as said ("FT8 + FT4", "JTTY", "RTTY", "any mode"). */
-export const modesText = (m: WorkedModes) => (m === 'ft' ? 'FT8 + FT4' : m === 'jtty' ? 'JTTY' : m === 'rtty' ? 'RTTY' : 'any mode');
+/** The modes counted, as said ("FT8, FT4, FT2, FST4", "JTTY", "RTTY", "any mode"). */
+export const modesText = (m: WorkedModes) => (m === 'ft' ? 'FT8, FT4, FT2, FST4' : m === 'jtty' ? 'JTTY' : m === 'rtty' ? 'RTTY' : m === 'psk' ? 'PSK' : 'any mode');
 
 /** A call's place, as cty.dat has it (null: unknown). */
 export type PlaceOf = (call: string) => { name: string; continent: string; iso2: string } | null;
@@ -56,7 +56,8 @@ export function gridBounds(g: string): [[number, number], [number, number]] | nu
   ];
 }
 
-const isFt = (mode: string) => mode === 'FT8' || mode === 'FT4';
+const isFt = (mode: string) => mode === 'FT8' || mode === 'FT4' || mode === 'FT2' || mode === 'FST4';
+const isPsk = (mode: string) => /^Q?PSK\d*$/.test(mode);
 
 /** What logbook `book` has worked on `band` ('' any band), in `modes`: `gridOf` a call's locator heard ('' none), for
  * a QSO logged without one. */
@@ -68,7 +69,7 @@ export function workedOn(idx: Index, book: number, band: string, modes: WorkedMo
     if (idx.book[i] !== book) continue;
     if (band && idx.band[i] !== band) continue;
     const mode = (idx.mode[i] ?? '').toUpperCase();
-    if ((modes === 'ft' && !isFt(mode)) || (modes === 'jtty' && mode !== 'JTTY') || (modes === 'rtty' && mode !== 'RTTY')) continue;
+    if ((modes === 'ft' && !isFt(mode)) || (modes === 'jtty' && mode !== 'JTTY') || (modes === 'rtty' && mode !== 'RTTY') || (modes === 'psk' && !isPsk(mode))) continue;
     const call = (idx.call[i] ?? '').toUpperCase();
     if (!call) continue;
     w.qsos += 1;
@@ -151,8 +152,8 @@ export type SpotWorked = 'dxcc' | 'band' | 'mode' | 'worked';
 export const SPOT_WORKED: SpotWorked[] = ['dxcc', 'band', 'mode', 'worked'];
 export const SPOT_WORKED_NAME: Record<SpotWorked, string> = { dxcc: 'New DXCC', band: 'New band', mode: 'New mode', worked: 'Worked' };
 
-const LOG_DATA = new Set(['FT8', 'FT4', 'RTTY', 'PSK31', 'PSK63', 'WSPR', 'JT65', 'JT9', 'JS8', 'MFSK', 'OLIVIA', 'CONTESTIA', 'SSTV', 'PACKET', 'HELL', 'ATV']);
-const SUB_DATA = new Set(['FT8', 'FT4', 'JS8', 'JT65', 'JT9', 'WSPR', 'PSK31', 'PSK63', 'RTTY']);
+const LOG_DATA = new Set(['FT8', 'FT4', 'FT2', 'RTTY', 'PSK31', 'PSK63', 'QPSK31', 'WSPR', 'JT65', 'JT9', 'JS8', 'MFSK', 'OLIVIA', 'CONTESTIA', 'SSTV', 'PACKET', 'HELL', 'ATV']);
+const SUB_DATA = new Set(['FT8', 'FT4', 'FT2', 'FST4', 'FST4W', 'JS8', 'JT65', 'JT9', 'WSPR', 'PSK31', 'PSK63', 'QPSK31', 'RTTY']);
 
 /** A logged QSO's mode group, from its mode and submode: any other mode named is data, none is phone. */
 export function logModeGroup(mode: string, submode = ''): ModeGroup {

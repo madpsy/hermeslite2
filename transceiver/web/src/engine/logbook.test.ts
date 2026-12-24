@@ -135,3 +135,21 @@ describe("a QSO logged from elsewhere (the FT sequencing) with the entry's refer
     expect(LB.withRefs({ CALL: 'G4ABC' }, null, spots, 1000)).toEqual({ CALL: 'G4ABC' });
   });
 });
+
+describe('the one call', () => {
+  it('a keyer window’s call goes into the entry, the entry’s into every one of theirs', async () => {
+    const M = await import('./cwmem');
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 500 }));
+    LB.wipe();
+    LB.start();
+    M.setCall('K1ABC', M.PSK_BOOK);
+    expect(LB.useLog.getState().draft.f.CALL).toBe('K1ABC');
+    LB.setField('CALL', 'W2XYZ');
+    expect(M.BOOKS.map((b) => M.getCall(b))).toEqual(['W2XYZ', 'W2XYZ', 'W2XYZ']);
+    M.setCall('DL1ABC', M.CW_BOOK);
+    expect(LB.useLog.getState().draft.f.CALL).toBe('DL1ABC');
+    LB.wipe();
+    expect(M.BOOKS.map((b) => M.getCall(b))).toEqual(['', '', '']);
+    vi.unstubAllGlobals();
+  });
+});

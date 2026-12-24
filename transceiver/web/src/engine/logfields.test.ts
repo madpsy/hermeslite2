@@ -242,3 +242,13 @@ describe('QRZ.com into a QSO', () => {
     expect(['G4', 'G4A1', 'ABC', '', 'G'].map(LF.lookupable)).toEqual([false, false, false, false, false]);
   });
 });
+
+describe('PSK in the log', () => {
+  it('ADIF’s MODE PSK, the submode which of them', () => {
+    for (const m of ['PSK31', 'PSK63', 'QPSK31']) {
+      expect(LF.modeFields(m)).toEqual({ MODE: 'PSK', SUBMODE: m });
+      expect(LF.modeOf(LF.modeFields(m))).toBe(m);
+      expect(LF.MODES).toContain(m);
+    }
+  });
+});

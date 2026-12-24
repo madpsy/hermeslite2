@@ -1,5 +1,5 @@
-// A digital decoder's own say in where its spots go (its window's bar): PSK Reporter (FT8, FT4, WSPR) and WSPRnet
-// (WSPR), each on unless unticked, where the session reports at all. Where it doesn't (or has no station yet), the
+// A digital decoder's own say in where its spots go (its window's bar): PSK Reporter (FT8, FT4, FST4, WSPR, FST4W) and WSPRnet
+// (WSPR, FST4W), each on unless unticked, where the session reports at all. Where it doesn't (or has no station yet), the
 // box is greyed out, saying how to turn it on.
 
 import * as D from '../engine/decoders/spec';
@@ -17,7 +17,7 @@ function set(s: D.DecoderSpec, key: 'noPsk' | 'noWsprnet', on: boolean): D.Decod
   return n;
 }
 
-export function ReportChecks({ rx, spec }: { rx: number; spec: D.FtSpec | D.WsprSpec }) {
+export function ReportChecks({ rx, spec }: { rx: number; spec: D.FtSpec | D.WsprSpec | D.Fst4wSpec }) {
   const session = reporting.useSettings();
   const station = useStation();
   const noStation = !station.call || !station.locator;
@@ -43,7 +43,7 @@ export function ReportChecks({ rx, spec }: { rx: number; spec: D.FtSpec | D.Wspr
   return (
     <>
       {box('noPsk', 'PSK Reporter', session.psk, "This decoder's stations heard")}
-      {spec.kind === 'wspr' && box('noWsprnet', 'WSPRnet', session.wsprnet, "This decoder's stations heard")}
+      {(spec.kind === 'wspr' || spec.kind === 'fst4w') && box('noWsprnet', 'WSPRnet', session.wsprnet, "This decoder's stations heard")}
     </>
   );
 }

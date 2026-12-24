@@ -8,23 +8,37 @@
 // has; a decode that changes the message later changes the rest of the transmission (WSJT-X's restart). Enable Tx
 // can start a transmission part way into my slot, but only while it can still be decoded (`LATE_MS`: WSJT-X goes up
 // to 75% in, which sends what no one can decode); later, it waits for my next slot.
+//
+// FT2 has under a second between one station's over and the next's. A period's decodes come some 0.2 s after they can;
+// an over asked for up to `LATE_MS` into the slot goes out whole, a little late, as Decodium's do, and from then on it's
+// left as it is (a later decode changes the next one). Decodes of the same period may come in a second and third lot.
 
-import { inMyCycle, interference, myCycle, pickTxFreq, quietestTxFreq, SIGNAL_HZ, type Heard } from './ftclear';
-import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, type Decode, type Mod, type Progress, type SeqSettings, type SeqState } from './ftseq';
+import { HI_HZ, inMyCycle, interference, LO_HZ, myCycle, pickTxFreq, quietestTxFreq, SIGNAL_HZ, type Heard } from './ftclear';
+import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, SIGNOFF, type Decode, type Mod, type Progress, type SeqSettings, type SeqState } from './ftseq';
 import * as datatx from './datatx';
 import { DataState } from './datatx';
+import * as ftfiles from './ftfiles';
 import * as host from './decoders/host';
-import type { FtDecode, FtInstance } from './decoders/ft';
-import { MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
+import type { FtDecode } from './decoders/ft';
+import { Fst4Instance } from './decoders/fst4';
+import { SfoxDecoder, type FoxDecode } from './decoders/sfox';
+import { fst4Period, isFst4, MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
 import { bandOf } from './logfields';
 import { HARD_CAP, RunMemory } from './ftrun';
+import { CALL_LIMIT_MS, FOX_TOP_HZ } from './fthound';
 import * as cty from './cty';
 import { path as gridPath } from './maidenhead';
 import * as Q from './qrz';
 
 /** How far into my slot a transmission may still start (ms from the slot's start; the message nominally starts 0.5 s
- *  in): about 2 s of FT8's 12.6 s, 1 s of FT4's 5 s, lost from its start, and it still decodes. */
-export const LATE_MS: Record<FtMode, number> = { ft8: 2500, ft4: 1500 };
+ *  in): about 2 s of FT8's 12.6 s, 1 s of FT4's 5 s, lost from its start, and it still decodes. FST4: a sixth of its period, as FT8.
+ *  FT2's goes whole: the latest that has it start by 0.65 s, with time for the other end to answer in its slot. */
+export const LATE_MS: Record<FtMode, number> = { ft8: 2500, ft4: 1500, ft2: 350, 'fst4-15': 2500, 'fst4-30': 5000, 'fst4-60': 10_000, 'fst4-120': 20_000, 'fst4-300': 50_000 };
+/** The weakest CQ the hunt answers, dB: 3 over what a mode decodes (it has to hear me too). */
+const HUNT_SNR: Record<FtMode, number> = { ft8: -18, ft4: -18, ft2: -11, 'fst4-15': -17, 'fst4-30': -21, 'fst4-60': -25, 'fst4-120': -28, 'fst4-300': -32 };
+/** Where FST4 goes when it's put on a clear frequency, Hz: WSJT-X's F Low and F High for it. Under WSPR's and FST4W's
+ *  1400–1600, and inside 2200 m's 2.1 kHz. */
+const FST4_HZ: [number, number] = [600, 1400];
 
 /** Calls to a station unanswered after which the Tx moves to the quietest spot for the rest (Clear Tx on). */
 export const MOVE_AFTER_CALLS = 2;
@@ -35,6 +49,7 @@ import { serverNow } from './clock';
 import { loadStation as sessionStation, onStation } from './station';
 import * as LB from './logbook';
 import * as cand from './candidates';
+import * as never from './never';
 import * as gridfill from './gridfill';
 import * as RS from './runstats';
 
@@ -49,9 +64,12 @@ import * as ticker from './ticker';
 
 /** What's kept of a decoder's TX (WSJT-X keeps the same): the flow options and the panel's controls. */
 export interface FtTxSettings {
-  seq: Omit<SeqSettings, 'mode' | 'txFirstFrozen'>;
+  seq: Omit<SeqSettings, 'mode' | 'trS' | 'txFirstFrozen'>;
   txFreq: number;
   rxFreq: number;
+  /** FST4's own (its place in the band is another). */
+  fst4Tx: number;
+  fst4Rx: number;
   txFirst: boolean;
   /** The data's level, dB (≤ 0) under the transmitter's drive. */
   levelDb: number;
@@ -74,6 +92,8 @@ export const IGNORE_AFTER = [0, 2, 3, 4, 5, 8];
 export const OPERATOR_MIN = [10, 15, 20, 30, 45, 60, 120, 240, 720, 1440];
 /** The operator timeout tripped in a QSO: finished first, for at most this long. */
 export const RUN_GRACE_MS = 3 * 60_000;
+/** ...or a QSO's six periods, in the slower modes. */
+const graceMs = (m: FtMode) => Math.max(RUN_GRACE_MS, isFst4(m) ? 6 * PERIOD_MS[m] : 0);
 /** `ignoreWithinMin`'s choices. */
 export const IGNORE_WITHIN_MIN = [30, 60, 180, 720, 1440, 10080];
 /** `ignoreForMin`'s choices (0: until taken off). */
@@ -84,7 +104,7 @@ export const HUNT_CALLS = [1, 2, 3, 4, 5];
 export const HUNT_AGAIN_MIN = [2, 5, 10, 20, 30, 60];
 /** Further than this, or on another continent: DX (`dxCalls`). */
 const DX_KM = 3000;
-export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, txFirst: false, levelDb: 0, clearTx: false };
+export const DEFAULTS: FtTxSettings = { seq: SEQ_DEFAULTS, txFreq: 1500, rxFreq: 1500, fst4Tx: 1000, fst4Rx: 1000, txFirst: false, levelDb: 0, clearTx: false };
 
 const KEY = 'hl2trx.ftTx';
 
@@ -101,7 +121,7 @@ function cleanSeq(v: unknown): FtTxSettings['seq'] {
   if (typeof o.serial === 'number' && Number.isFinite(o.serial)) out.serial = Math.max(1, Math.round(o.serial));
   const s = out as FtTxSettings['seq'];
   if (!['CQ: None', 'CQ: First', 'CQ: Max Dist', 'CQ: Max dB', 'CQ: Min dB'].includes(s.respondCQ)) s.respondCQ = 'CQ: None';
-  if (!['NONE', 'NA_VHF', 'EU_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(s.specOp)) s.specOp = 'NONE';
+  if (!['NONE', 'NA_VHF', 'EU_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI', 'HOUND'].includes(s.specOp)) s.specOp = 'NONE';
   s.watchdogMin = Math.max(0, Math.min(99, Math.round(s.watchdogMin)));
   s.maxCalls = MAX_CALLS.includes(s.maxCalls) ? s.maxCalls : DEFAULT_SETTINGS.maxCalls;
   s.dxCalls = MAX_CALLS.includes(s.dxCalls) ? s.dxCalls : DEFAULT_SETTINGS.dxCalls;
@@ -134,6 +154,8 @@ export function loadSettings(): FtTxSettings {
       seq: cleanSeq(o.seq),
       txFreq: hz(o.txFreq, DEFAULTS.txFreq),
       rxFreq: hz(o.rxFreq, DEFAULTS.rxFreq),
+      fst4Tx: hz(o.fst4Tx, DEFAULTS.fst4Tx),
+      fst4Rx: hz(o.fst4Rx, DEFAULTS.fst4Rx),
       txFirst: o.txFirst === true,
       levelDb: typeof o.levelDb === 'number' && Number.isFinite(o.levelDb) ? Math.max(-30, Math.min(0, o.levelDb)) : 0,
       clearTx: o.clearTx === true,
@@ -186,7 +208,7 @@ const MOVE_MS = 250;
  * then, the server keying 250 ms before the signal (0.5 s into an FT8 slot, 0.3 s into FT4's) and never late. The
  * period before's decodes, coming in after it, change it where it waits, or on the air while it's still in its first
  * sync tones (the same in every message: nothing lost). */
-export const ASK_MS: Record<FtMode, number> = { ft8: 1500, ft4: 1000 };
+export const ASK_MS: Record<FtMode, number> = { ft8: 1500, ft4: 1000, ft2: 400, 'fst4-15': 1500, 'fst4-30': 1500, 'fst4-60': 1500, 'fst4-120': 1500, 'fst4-300': 1500 };
 /** CQ: First takes one caller in this long. */
 const LATCH_MS = 6000;
 
@@ -222,6 +244,13 @@ export class FtQso {
    * (Enable Tx turned on, a double-click), higher first. */
   prio = 0;
   private wasAuto = false;
+  /** The Tx watchdog stopped it, and the operator hasn't been back. */
+  private doggedAt: number | null = null;
+  get dogged(): boolean {
+    return this.doggedAt !== null && !this.seq.auto && this.seq.touchedAt <= this.doggedAt;
+  }
+  /** The Rx Frequency pane cleared: this station's lines from before then not shown in it. */
+  rxFrom = -Infinity;
   /** QSOs waiting for the log dialog's answer, oldest first: one finished while another waits joins the queue
    * (never replaces it: in a run they come faster than they're answered). */
   logAsks: LogAsk[] = [];
@@ -260,7 +289,9 @@ export class FtQso {
   private lastDx = '';
   private stopTick: () => void;
   private offInst: (() => void) | null = null;
-  private inst: FtInstance | undefined;
+  private inst: host.FtLike | undefined;
+  /** Hound: the SuperFox decoder beside the FT8 one (made when Hound is first on; its decodes stay when it's off). */
+  fox: SfoxDecoder | null = null;
   private offHost: () => void;
   private offStation: () => void;
   private subs = new Set<() => void>();
@@ -309,12 +340,52 @@ export class FtQso {
     return { call: s.dxCall, grid: s.dxGrid, progress: s.progress, dialHz: this.env.dialHz(), txFreq: s.txFreq, startMs: this.qsoStart, rptSent: s.rptSent, rptRcvd: s.rptRcvd };
   }
 
+  /** Working a Fox as a hound. */
+  get hound(): boolean {
+    return this.seq.hound;
+  }
+
+  /** When a hound's calling stops (Enable Tx off, unless it's set again), ms; null: not calling. */
+  get houndUntil(): number | null {
+    const s = this.seq;
+    return s.hound && s.auto && s.ntx !== 3 ? s.autoSetAt + CALL_LIMIT_MS : null;
+  }
+
+  /** Whether a decode is of interest: a hound's are the Fox's part of the passband (Rx all: every one). */
+  shows(d: { freq: number }): boolean {
+    return !this.hound || this.seq.s.houndRxAll || d.freq <= FOX_TOP_HZ;
+  }
+
+  /** The SuperFox decoder on while a hound listens. */
+  private followFox(): void {
+    const on = this.hound && !!this.inst;
+    if (on)
+      this.fox ??= new SfoxDecoder(this.rx, {
+        dialHz: () => this.env.dialHz(),
+        calls: () => [this.seq.myCall, this.seq.dxCall],
+        heard: (d, p) => this.heardFox(d, p),
+        changed: () => this.changed(),
+      });
+    this.fox?.listen(on);
+  }
+
+  /** An FST4 or FT2 decoder told where the QSO is, how far and with whom: what it tries first and a priori. */
+  private aim(): void {
+    const { rxFreq: rxHz, qsoProgress: progress, dxCall } = this.seq;
+    if (this.inst instanceof Fst4Instance) this.inst.aim({ rxHz, progress, dxCall });
+    else if (this.inst && 'setWorking' in this.inst) this.inst.setWorking(this.inHand ? { hisCall: dxCall, progress, rxFreq: rxHz } : null);
+  }
+
   private changed(): void {
+    host.setNoSpots(this.rx, this.hound);
+    this.followFox();
+    this.aim();
     // (what WSJT-X saves, saved as it changes)
-    const { mode: _mm, txFirstFrozen: _f, ...seq } = this.seq.s;
-    if (this.mode === 'ft8') seq.sendRR73 = this.seq.sendRR73;
+    const { mode: _mm, trS: _t, txFirstFrozen: _f, ...seq } = this.seq.s;
+    if (this.mode !== 'ft4' && this.mode !== 'ft2') seq.sendRR73 = this.seq.sendRR73;
     else seq.sendRR73 = this.settings.seq.sendRR73;
-    this.settings = { seq, txFreq: this.seq.txFreq, rxFreq: this.seq.rxFreq, txFirst: this.seq.txFirst, levelDb: this.settings.levelDb, clearTx: this.settings.clearTx };
+    const at = isFst4(this.mode) ? { fst4Tx: this.seq.txFreq, fst4Rx: this.seq.rxFreq } : { txFreq: this.seq.txFreq, rxFreq: this.seq.rxFreq };
+    this.settings = { ...this.settings, seq, ...at, txFirst: this.seq.txFirst };
     saveSettings(this.settings);
     if (this.seq.dxCall !== this.lastDx) {
       this.lastDx = this.seq.dxCall;
@@ -350,6 +421,11 @@ export class FtQso {
   /** The Run window's Start: Auto Seq on, callers answered (CQ: Max dB if it was None), CQ unless a QSO is in hand,
    *  Enable Tx on. An operator's action, as the buttons are. */
   startRun(): void {
+    if (this.hound) {
+      this.note = 'Hound is on: no run. Double-click the Fox to call it';
+      this.changed();
+      return;
+    }
     this.act((s) => {
       s.s.autoSeq = true;
       if (s.s.respondCQ === 'CQ: None') s.s.respondCQ = 'CQ: Max dB';
@@ -422,12 +498,95 @@ export class FtQso {
 
   /** A double-click on a decode (with its modifier keys). */
   async doubleClick(d: FtDecode, mods: Mod[]): Promise<void> {
-    const dec = await this.decodeOf(d);
+    const fox = 'sfox' in d ? (d as FoxDecode) : null;
+    if (fox && /^<\.\.\.>$/.test(fox.fox)) {
+      this.note = 'The Fox’s call isn’t known yet: wait for its CQ, or type it in DX Call';
+      this.changed();
+      return;
+    }
+    const dec = await this.lineOf(d);
     this.prio = ++turnedTo;
+    let r: string | null = null;
     this.act((s) => {
-      s.doubleClick(dec, mods);
+      r = s.doubleClick(dec, mods);
     });
+    if (r === 'notFox') {
+      this.note = 'Hound: a Fox sends in the even periods (:00 and :30), this one is in the other';
+      this.changed();
+    }
     this.tick();
+  }
+
+  // What a program listening to the session's WSJT-X UDP messages asks (digilink.ts). None of it is the operator's
+  // presence: the watchdog starts again, as in WSJT-X, but not the operator timeout. `may`: it may transmit.
+
+  /** A decode answered. Allowed to transmit: as a double-click, which turns Enable Tx on (if that's set) for a CQ, a
+   *  QRZ, a station signing off, or with Hold Tx Freq on; any other message only sets the QSO up. Not allowed: the QSO
+   *  set up, Enable Tx left off; nothing at all while it's on. */
+  async remoteReply(d: FtDecode, mods: Mod[], may: boolean): Promise<void> {
+    // (a SuperFox's line comes back from it as any other)
+    const dec = await this.lineOf(this.fox?.get().decodes.find((x) => x.periodMs === d.periodMs && x.message === d.message) ?? d);
+    const s = this.seq;
+    const who = d.message.trim();
+    if (!may && (s.auto || this.cur)) {
+      this.note = `Another program asked to answer ${who}: not while Enable Tx is on (it isn’t allowed to transmit)`;
+      return this.changed();
+    }
+    const w = words(d.message);
+    const off = /^(73|RR73)$/.test(w.at(-1) ?? '');
+    // (their sign-off, while my 73 to them is going out: that QSO is done)
+    if (off && s.dxCall && w.includes(s.dxCall) && this.cur?.state === 'on' && / (RR)?73$/.test(this.cur.sent || this.cur.text)) return;
+    s.idleMinutes = 0;
+    const quick = s.s.quickCall;
+    s.s.quickCall = quick && may && (/^(CQ|QRZ)$/.test(w[0] ?? '') || off || s.s.holdTxFreq);
+    const r = s.doubleClick(dec, mods);
+    s.s.quickCall = quick;
+    this.prio = ++turnedTo;
+    if (r === 'notFox') this.note = 'Hound: a Fox sends in the even periods (:00 and :30), this one is in the other';
+    else if (s.dxCall && w.includes(s.dxCall)) this.note = `${s.dxCall} chosen in another program${s.auto ? '' : ': press Enable Tx to call'}`;
+    this.after();
+    this.tick();
+  }
+
+  /** Transmitting stopped: at once (`now`), or Enable Tx off with the over on the air finished. */
+  remoteHalt(now: boolean): void {
+    const s = this.seq;
+    if (!s.auto && !this.cur) return;
+    this.wr = null;
+    this.note = now ? 'Transmitting stopped by another program (Enable Tx is off)' : 'Enable Tx is off: another program asked';
+    if (now) s.haltTx();
+    else {
+      s.autoTxMode(false);
+      if (this.cur?.state === 'queued' && serverNow() < this.cur.slotMs) this.stop(false);
+    }
+    this.after();
+  }
+
+  /** The free text (Tx 5) set, and chosen as the next message (`send`), as WSJT-X does: Enable Tx isn't touched. Not
+   *  allowed to transmit: only set, and not while it's the message going out. */
+  remoteText(text: string, send: boolean, may: boolean): void {
+    const s = this.seq;
+    const t = text.trim().toUpperCase();
+    if (!may && s.ntx === 5 && (s.auto || this.cur)) {
+      this.note = 'Another program sent a free text: not while Tx 5 is being sent (it isn’t allowed to transmit)';
+      return this.changed();
+    }
+    s.idleMinutes = 0;
+    if (t || !send) s.tx[5] = t;
+    if (send && may && s.tx[5]!.trim()) {
+      s.setTxMsg(5);
+      s.qsoProgress = SIGNOFF;
+      if (s.transmitting) s.restart = true;
+      this.prio = ++turnedTo;
+    } else if (send && !may) this.note = `Free text from another program in Tx 5: choose it to send it`;
+    this.after();
+  }
+
+  /** The Rx Frequency pane emptied. */
+  clearRx(): void {
+    this.rxIds.clear();
+    this.rxFrom = serverNow();
+    this.changed();
   }
 
   /** A double-click on one of this station's own lines. */
@@ -479,7 +638,9 @@ export class FtQso {
   dispose(): void {
     this.stop(true);
     this.stopTick();
+    host.setNoSpots(this.rx, false);
     this.offInst?.();
+    this.fox?.listen(false);
     this.offHost();
     this.offStation();
     this.subs.clear();
@@ -491,11 +652,12 @@ export class FtQso {
     const me = loadStation();
     const set = this.settings;
     const seq = new FtSeq(
-      { ...set.seq, mode: mode === 'ft8' ? 'FT8' : 'FT4' },
-      { myCall: me.call || 'NOCALL', myGrid: me.locator.slice(0, 4), txFreq: set.txFreq, rxFreq: set.rxFreq, txFirst: set.txFirst, ...st },
+      { ...set.seq, ...(isFst4(mode) ? { mode: 'FST4', trS: fst4Period(mode) } : { mode: MODE_NAME[mode] as SeqSettings['mode'] }) },
+      { myCall: me.call || 'NOCALL', myGrid: me.locator.slice(0, 4), txFreq: isFst4(mode) ? set.fst4Tx : set.txFreq, rxFreq: isFst4(mode) ? set.fst4Rx : set.rxFreq, txFirst: set.txFirst, ...st },
     );
     seq.myLocator = me.locator;
     seq.gridOf = grids.gridOf;
+    seq.never = never.isNever;
     seq.genStdMsgs(String(seq.rpt));
     seq.onLog = (q) => this.logged(q.how);
     return seq;
@@ -520,7 +682,10 @@ export class FtQso {
     if (inst === this.inst) return;
     this.offInst?.();
     this.inst = inst;
-    this.offInst = inst ? inst.onDecodes((d, p) => this.heard(d, p)) : null;
+    this.offInst = inst ? inst.onDecodes((d, p, more?: boolean) => this.heard(d, p, more)) : null;
+    host.setNoSpots(this.rx, this.hound);
+    this.followFox();
+    this.aim();
   }
 
   private logged(how: 'dialog' | 'auto'): void {
@@ -573,8 +738,9 @@ export class FtQso {
     return { utc: hhmmss6(d.periodMs), snr: d.snr, dt: d.dt, freq: Math.round(d.freq), message: d.message, isStandard: await this.standard(d.message) };
   }
 
-  /** A period's decodes: through the sequencer in order (after any still in hand). */
-  private heard(ds: FtDecode[], periodMs: number): void {
+  /** A period's decodes: through the sequencer in order (after any still in hand). `more`: some of a period's (FT2's
+   *  later windows), its own lot come already or yet to come. */
+  private heard(ds: FtDecode[], periodMs: number, more = false): void {
     this.chain = this.chain.then(async () => {
       if (this.seq.freshCq && this.cqSlot !== null && this.cqSlot.press === this.seq.cqPresses && periodMs > this.cqSlot.ms) {
         this.seq.freshCq = false;
@@ -583,35 +749,68 @@ export class FtQso {
       const mine = this.txPeriods.has(periodMs);
       if (!mine) {
         const P = PERIOD_MS[this.mode];
-        this.heardHz.set(periodMs, ds.map((d) => d.freq));
-        this.heardSig.set(periodMs, ds.map((d) => ({ hz: d.freq, snr: d.snr })));
+        this.heardHz.set(periodMs, [...((this.mode === 'ft2' && this.heardHz.get(periodMs)) || []), ...ds.map((d) => d.freq)]);
+        this.heardSig.set(periodMs, [...((this.mode === 'ft2' && this.heardSig.get(periodMs)) || []), ...ds.map((d) => ({ hz: d.freq, snr: d.snr }))]);
         for (const k of this.heardSig.keys()) if (k < periodMs - 4 * P) this.heardSig.delete(k);
         for (const k of this.heardHz.keys()) if (k < periodMs - 12 * P) this.heardHz.delete(k);
         // (my cycle heard: the Tx frequency still clear in it, or moved to where it is; transmitting or not)
         if (inMyCycle(periodMs, P, this.seq.txFirst)) this.keepClear(myCycle(this.heardHz, periodMs + 2 * P, P));
       }
-      if (!mine && ds.length) {
-        const decs = await Promise.all(ds.map((d) => this.decodeOf(d)));
+      const shown = ds.filter((d) => this.shows(d));
+      if (!mine && shown.length) {
+        const decs = await Promise.all(shown.map((d) => this.decodeOf(d)));
         const dxWas = this.seq.dxCall;
         for (const [i, d] of decs.entries()) {
           const out = this.seq.onDecode(d);
-          if (this.seq.rxPane(d)) this.rxIds.add(ds[i]!.id);
+          if (this.seq.rxPane(d)) this.rxIds.add(shown[i]!.id);
           if (out.includes('cqFirst')) this.latchAt = serverNow();
           if (out.includes('waitReply')) this.wr = { until: serverNow() + 8 * PERIOD_MS[this.mode], calls: this.seq.autoCalls };
         }
-        this.dropBlocked(dxWas);
-        this.answerAnother(decs, periodMs);
+        // (the run's own choices have no part in a hound's QSO)
+        if (!this.hound) this.dropBlocked(dxWas);
+        if (!this.hound && !more) this.answerAnother(decs, periodMs);
         this.remember(decs, periodMs);
         this.see(decs, periodMs);
-        this.countMisses(decs, periodMs);
-        this.hunt(decs, periodMs);
-        this.maybeFlip(periodMs);
-      } else if (!mine) {
+        if (more) this.countCallers(decs);
+        else if (!this.hound) {
+          this.countMisses(decs, periodMs);
+          this.hunt(decs, periodMs);
+          this.maybeFlip(periodMs);
+        }
+      } else if (!mine && !this.hound && !more) {
         this.countMisses([], periodMs);
         this.maybeFlip(periodMs);
       }
       while (this.rxIds.size > 2000) this.rxIds.delete(this.rxIds.values().next().value!);
-      this.doneFor = Math.max(this.doneFor, periodMs);
+      if (!more) this.doneFor = Math.max(this.doneFor, periodMs);
+      this.after();
+      this.tick();
+    });
+  }
+
+  /** A line as the sequencer reads it. (A SuperFox's free text is the Fox's too, though it doesn't say so.) */
+  private async lineOf(d: FtDecode): Promise<Decode> {
+    if (!('sfox' in d)) return this.decodeOf(d);
+    const fox = d as FoxDecode;
+    return fox.sfox === 'text' ? { ...this.foxLine(fox), message: `CQ ${fox.fox}`, isStandard: true } : this.foxLine(fox);
+  }
+
+  private foxLine(d: FoxDecode): Decode {
+    return { utc: hhmmss6(d.periodMs), snr: d.snr, dt: d.dt, freq: d.freq, message: d.message, isStandard: d.sfox !== 'text', superFox: true };
+  }
+
+  /** A SuperFox's lines, to the hound as an ordinary Fox's are (its free text only to be read). */
+  private heardFox(ds: FoxDecode[], periodMs: number): void {
+    ftfiles.heardBeside(this.inst, periodMs);
+    this.chain = this.chain.then(() => {
+      if (!this.hound || this.txPeriods.has(periodMs)) return;
+      const decs = ds.map((d) => this.foxLine(d));
+      for (const [i, d] of decs.entries()) {
+        if (d.isStandard) this.seq.onDecode(d);
+        if (this.seq.rxPane(d)) this.rxIds.add(ds[i]!.id);
+      }
+      this.remember(decs.filter((d) => d.isStandard), periodMs);
+      this.see(decs.filter((d) => d.isStandard), periodMs);
       this.after();
       this.tick();
     });
@@ -645,7 +844,7 @@ export class FtQso {
       .map((d) => ({ d, w: d.message.trim().toUpperCase().replace(/[<>]/g, '').split(/\s+/) }))
       .filter((x) => x.w.length >= 2 && me.includes(x.w[0]!) && !me.includes(x.w[1]!) && baseCallsign(x.w[1]!) !== s.baseCall);
     if (toMe.some((x) => baseCallsign(x.w[1]!) === dx)) return;
-    const others = toMe.filter((x) => !x.w.includes('73') && !x.w.includes('RR73') && !x.w.includes('RRR') && x.d.isStandard && /^[A-Z0-9/]{3,}$/.test(x.w[1]!));
+    const others = toMe.filter((x) => !x.w.includes('73') && !x.w.includes('RR73') && !x.w.includes('RRR') && x.d.isStandard && /^[A-Z0-9/]{3,}$/.test(x.w[1]!) && !never.isNever(x.w[1]!));
     if (!others.length) return;
     const pick = others.reduce((a, b) => (b.d.snr > a.d.snr ? b : a));
     const was = s.dxCall;
@@ -689,8 +888,8 @@ export class FtQso {
    * would. Best by `huntBy` (candidates.ts: my report of it, or what PSK Reporter says of it hearing me; less 4 dB
    * for each station seen calling it lately: a pile-up is a poor bet), after the operator's priority (with 'hears me
    * first', one hearing me before any that doesn't say, then the priority). Not: one worked on this band and mode, one I
-   * called lately that didn't answer, a CQ to somewhere else (CQ DX from my own continent too), below -18 dB, outside
-   * the chosen countries and continents, or not new enough by `huntNeed`, or ignored. Not straight after the
+   * called lately that didn't answer, a CQ to somewhere else (CQ DX from my own continent too), below HUNT_SNR, outside
+   * the chosen countries and continents, or not new enough by `huntNeed`, or ignored, or on the never-answer list. Not straight after the
    * operator's CQ. The station called gets `huntCalls`. (The operator timeout stops it all: see tick.) */
   private hunt(decs: Decode[], periodMs: number): void {
     const s = this.seq;
@@ -716,7 +915,7 @@ export class FtQso {
     const queued = s.s.answerOthers && s.s.respondCQ !== 'CQ: None' && [...latest.values()]
       .filter((r) => toMe(r.w) && r.d.isStandard && away(r.w[1]!) && wanted(r.w[1]!, ''))
       .filter((r) => !me.includes(r.w[1]!) && baseCallsign(r.w[1]!) !== s.baseCall && baseCallsign(r.w[1]!) !== baseCallsign(s.myCall) && baseCallsign(r.w[1]!) !== baseCallsign(s.dxCall) && this.mem.mayCall(band, baseCallsign(r.w[1]!), wait))
-      .filter((r) => !this.workedHere(r.w[1]!))
+      .filter((r) => !this.workedHere(r.w[1]!) && !never.isNever(r.w[1]!))
       .sort((a, b) => b.d.snr - a.d.snr)[0];
     if (queued) {
       this.mem.initiated(band, baseCallsign(queued.w[1]!));
@@ -734,14 +933,14 @@ export class FtQso {
     for (const d of decs) {
       const w = words(d.message);
       const c = cqOf(w) ?? (s.s.huntWho === 'free' ? finishing(w, me) : null);
-      if (!c || !d.isStandard || d.snr < -18) continue;
+      if (!c || !d.isStandard || d.snr < HUNT_SNR[this.mode]) continue;
       const call = baseCallsign(c.call);
       if (me.includes(c.call) || call === s.baseCall || !away(c.call)) continue;
       const cont = cty.lookup(c.call)?.continent ?? '';
       if (c.to && !(c.to === 'DX' ? cont !== myCont || !myCont : c.to === myCont)) continue;
       if (!this.mem.mayCall(band, call, wait)) continue;
       if (this.workedHere(c.call)) continue;
-      if (!wanted(c.call, c.grid) || cand.isIgnored(c.call)) continue;
+      if (!wanted(c.call, c.grid) || cand.isIgnored(c.call) || never.isNever(c.call)) continue;
       const pile = new Set(this.recent.filter((r) => r.w[0] === c.call && r.w[1] && !me.includes(r.w[1])).map((r) => r.w[1])).size;
       const ev = cand.evidence(c.call, band, MODE_NAME[this.mode], now);
       const score = cand.huntScore(d.snr, ev, pile, s.s.huntBy);
@@ -766,11 +965,16 @@ export class FtQso {
     // it's clean, else the least interference)
     const heard = [...this.heardSig.values()].flat();
     const W = SIGNAL_HZ[this.mode];
-    s.txFreq = !this.settings.clearTx || s.s.holdTxFreq || interference(heard, W, was) < 0.1 ? was : quietestTxFreq(heard, W, was, 0);
+    s.txFreq = !this.settings.clearTx || s.s.holdTxFreq || interference(heard, W, was) < 0.1 ? was : quietestTxFreq(heard, W, was, 0, 10, ...this.clearIn());
     this.prio = ++turnedTo;
     const top = priority.find((p) => best.news.has(p));
     const hears = (top ? `, ${cand.NEW_TEXT[top]}` : '') + (best.ev.kind === 'hears' ? ` (hears me${best.ev.snr === null ? '' : ` ${best.ev.snr > 0 ? '+' : ''}${best.ev.snr} dB`})` : '');
     this.note = best.cq ? `Nobody calling: answering ${best.call}'s CQ${hears}` : `Nobody calling: calling ${best.call}, finishing its QSO${hears}`;
+  }
+
+  /** Where a clear Tx frequency is looked for, Hz. */
+  private clearIn(): [number, number] {
+    return isFst4(this.mode) ? FST4_HZ : [LO_HZ, HI_HZ];
   }
 
   /** Nobody answering (2 CQs in a row, or a station given up on): the Tx moved, with Clear Tx for CQ on and Hold Tx
@@ -778,7 +982,7 @@ export class FtQso {
   private retune(why: string): void {
     const s = this.seq;
     if (!this.settings.clearTx || s.s.holdTxFreq) return;
-    const f = quietestTxFreq([...this.heardSig.values()].flat(), SIGNAL_HZ[this.mode], s.txFreq);
+    const f = quietestTxFreq([...this.heardSig.values()].flat(), SIGNAL_HZ[this.mode], s.txFreq, 100, 10, ...this.clearIn());
     this.cqMisses = 0;
     if (f === s.txFreq) return;
     this.note = `Tx ${s.txFreq} → ${f} Hz: ${why}, to the quietest spot`;
@@ -786,16 +990,22 @@ export class FtQso {
     if (this.cur) s.restart = true;
   }
 
+  /** Somebody calling me: my CQs are answered. */
+  private countCallers(decs: Decode[]): boolean {
+    const me = [this.seq.myCall, this.seq.baseCall].filter(Boolean);
+    if (!decs.some((d) => me.includes(words(d.message)[0]!))) return false;
+    this.cqMisses = 0;
+    this.unanswered = 0;
+    return true;
+  }
+
   /** A period of the other cycle heard: nobody calling me after my CQ counted, 2 in a row a retune. */
   private countMisses(decs: Decode[], periodMs: number): void {
     const s = this.seq;
     const P = PERIOD_MS[this.mode];
     if (inMyCycle(periodMs, P, s.txFirst)) return;
-    const me = [s.myCall, s.baseCall].filter(Boolean);
-    if (decs.some((d) => me.includes(words(d.message)[0]!))) {
-      this.cqMisses = 0;
-      this.unanswered = 0;
-    } else if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0) {
+    if (this.countCallers(decs)) return;
+    if (s.auto && this.cqSlots.has(periodMs - P) && s.ntx === 6 && s.qsoProgress === 0) {
       this.unanswered += 1;
       if (++this.cqMisses >= 2) {
         this.retune('no answer to my CQ');
@@ -809,7 +1019,7 @@ export class FtQso {
   private keepClear(cycles: number[][]): void {
     const s = this.seq;
     if (!this.settings.clearTx || s.s.holdTxFreq || s.ntx !== 6) return;
-    const f = pickTxFreq(cycles, SIGNAL_HZ[this.mode], s.txFreq);
+    const f = pickTxFreq(cycles, SIGNAL_HZ[this.mode], s.txFreq, ...this.clearIn());
     if (f === s.txFreq) return;
     this.note = `Tx ${s.txFreq} → ${f} Hz: clear in my cycle`;
     s.txFreq = f;
@@ -849,7 +1059,9 @@ export class FtQso {
       s.halted = false;
       this.stop(true);
     }
-    if (s.restart && this.cur) {
+    // (an FT2 over is changed only while nothing of its message has gone)
+    const fixed = this.mode === 'ft2' && !!this.cur && serverNow() > this.cur.slotMs + LATE_MS.ft2;
+    if (s.restart && this.cur && !fixed) {
       const text = s.txStart(false);
       if (!text) this.stop(true);
       else if (text !== this.cur.text || s.txFreq !== this.cur.audioHz) {
@@ -902,20 +1114,29 @@ export class FtQso {
     }
     if (this.running) s.idleMinutes = 0;
     else if (s.guiTick()) {
-      this.note = `Tx watchdog: no operator action for ${s.s.watchdogMin} min, Enable Tx is off`;
+      this.note = `Tx watchdog: no operator action for ${s.watchdog} min, Enable Tx is off`;
       this.stop(true);
       s.watchdogTripped = false;
+      this.doggedAt = Date.now();
       moved = true;
     }
     // (the operator timeout: nobody at the page for so long, Enable Tx off; a QSO in hand finished first, not for ever)
     if (s.auto) {
       const late = Date.now() - s.touchedAt - s.s.operatorMin * 60_000;
-      if (late > 0 && (s.qsoProgress === 0 || !s.dxCall || late > RUN_GRACE_MS)) {
+      if (late > 0 && (s.qsoProgress === 0 || !s.dxCall || late > graceMs(this.mode))) {
         s.autoTxMode(false);
         if (this.cur && this.cur.state === 'queued') this.stop(false);
         this.note = `No operator action for ${s.s.operatorMin} min: Enable Tx is off`;
         moved = true;
       }
+    }
+    // (a hound calling: only so long without the operator)
+    const until = this.houndUntil;
+    if (until !== null && Date.now() >= until) {
+      s.autoTxMode(false);
+      if (this.cur && this.cur.state === 'queued') this.stop(false);
+      this.note = `Hound: called for ${CALL_LIMIT_MS / 60_000} min, Enable Tx is off. Press it to go on calling`;
+      moved = true;
     }
     if (s.selected && now - this.latchAt > LATCH_MS) s.release();
     if (this.wr && now > this.wr.until) {
@@ -967,8 +1188,9 @@ export class FtQso {
     if (this.note.startsWith('Holding: ')) this.note = '';
     // (the same message to a station, unanswered, as many times as allowed, or HARD_CAP overs to it whatever they
     // said: stop, or back to CQ, as set)
-    const next = s.tx[s.ntx] ?? '';
-    const lim = this.callLimit(S);
+    // (a hound calls for as long as it's let: a pile-up takes many calls. Its limit is houndUntil's.)
+    const next = this.hound ? '' : (s.tx[s.ntx] ?? '');
+    const lim = this.hound ? { n: 0, extended: false } : this.callLimit(S);
     const n = next && !/^CQ\b/.test(next) ? this.repeats(next) : 0;
     const capped = !!s.dxCall && !!next && !/^CQ\b/.test(next) && this.mem.oversTo(this.band(), baseCallsign(s.dxCall)) >= HARD_CAP;
     // (2 calls to a station unanswered, more to come: perhaps it can't hear me for what's on my frequency at its end:
@@ -1013,6 +1235,7 @@ export class FtQso {
     }
     const text = s.txStart(true);
     if (!text) {
+      if (this.hound) this.note = 'Hound: double-click the Fox to call it';
       this.after();
       return;
     }
@@ -1081,7 +1304,7 @@ export class FtQso {
     const priority = cand.priorityOf(s.s.huntPriority);
     const allWorked = cand.workedOn(band);
     const worth = (call: string) => {
-      if (!this.mem.mayCall(band, call, wait) || this.workedHere(call) || cand.isIgnored(call)) return 0;
+      if (!this.mem.mayCall(band, call, wait) || this.workedHere(call) || cand.isIgnored(call) || never.isNever(call)) return 0;
       if (!cand.placeOk(call, s.s.huntCountries, s.s.huntContinents)) return 0;
       if (s.s.huntNeed !== 'any' && !cand.needPasses(cand.needOf(call, '', worked), s.s.huntNeed)) return 0;
       // (one new by the priority: worth twice)
@@ -1188,6 +1411,8 @@ export class FtQso {
   private txState(st: DataTxState): void {
     const c = this.cur;
     if (!c || c.id !== st.id) return;
+    // (a change to an FT2 over the server has just gone past: it goes on as it was)
+    if (this.mode === 'ft2' && st.state === DataState.REFUSED && /^too late to change/.test(st.reason)) return;
     if (st.sent) c.sent = st.sent;
     // (taken by the server: the one it replaced lets go)
     if (c.replacing && (st.state === DataState.QUEUED || st.state === DataState.ARMED || st.state === DataState.ON_AIR)) {

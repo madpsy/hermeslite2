@@ -11,6 +11,7 @@ import { skimmer } from '../engine/skim/skimmer';
 import { MODES as SKIM_MODES } from '../engine/skim/modes';
 import * as Wt from '../engine/watch';
 import { useStore } from '../store';
+import * as spotsctl from './spotsctl';
 import * as wc from './watchctl';
 
 const BANDS = [...STRIP, '2m'];
@@ -31,8 +32,10 @@ function useRunning(): Wt.Running {
     if (sk.state === 'running') for (const b of sk.settings.bands) for (const m of b.modes) modes.add(SKIM_MODES.find((x) => x.id === m)?.name ?? '');
     for (const [, i] of host.ftInstances()) modes.add(MODE_NAME[i.mode]);
     if (host.wsprInstances().length) modes.add('WSPR');
+    if (host.fst4wInstances().length) modes.add('FST4W');
     for (const [rx, i] of host.textInstances()) modes.add(host.cwInstance(rx) === i ? 'CW' : 'RTTY');
-    return { modes, spots: !!(spotCfg.cluster || spotCfg.rbn || spotCfg.pota) };
+    if (host.pskInstances().length) modes.add('PSK');
+    return { modes, spots: !!(spotCfg.cluster || spotCfg.rbn || spotCfg.pota || spotsctl.sourceOn(spotCfg, 'sota') || spotCfg.wwff) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick, spotCfg]);
 }
@@ -60,7 +63,7 @@ export function Watching() {
           </button>
         </div>
         <p className="dim notif-note">
-          Told when a station from an entity you want is decoded here (the skimmer, an FT8, FT4, WSPR, CW or RTTY decoder) calling CQ. Hearing now: {heardNow.length ? `${heardNow.join(', ')}${run.spots ? ', and spots' : ''}` : run.spots ? 'spots only' : 'nothing'}. Nothing is sent: the notification tunes, or opens the decoder.
+          Told when a station from an entity you want is decoded here (the skimmer, an FT8, FT4, FT2, FST4, WSPR, FST4W, CW, RTTY or PSK decoder) calling CQ. Hearing now: {heardNow.length ? `${heardNow.join(', ')}${run.spots ? ', and spots' : ''}` : run.spots ? 'spots only' : 'nothing'}. Nothing is sent: the notification tunes, or opens the decoder.
         </p>
         {c.wanted.length === 0 && <p className="picker-empty">Nothing wanted yet: add entities, or “any I still need”; or ★ a spot or a DXpedition.</p>}
         {c.wanted.map((w) => (
@@ -68,7 +71,7 @@ export function Watching() {
         ))}
         <label className="notif-row">
           <input type="checkbox" checked={c.wantedSpots} onChange={(e) => put({ wantedSpots: e.target.checked })} />
-          Spots count too (cluster, RBN, POTA: someone else heard it, so it may not be heard here)
+          Spots count too (cluster, RBN, POTA, WWFF: someone else heard it, so it may not be heard here)
         </label>
       </section>
       <section>

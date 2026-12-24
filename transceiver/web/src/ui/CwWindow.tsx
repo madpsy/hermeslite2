@@ -25,6 +25,8 @@ import * as txctl from './txctl';
 import { RxTuning } from './PopoutBar';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import { CwMemories } from './CwMemories';
+import { TurnLamp, useTurn } from './CwTurn';
+import { useStation } from '../engine/station';
 import * as M from '../engine/cwmem';
 import { NumberBox } from './controls';
 import * as decwin from './decwin';
@@ -173,7 +175,7 @@ export function CwWindow({ rx }: { rx: number }) {
         onCall={(c) => M.setCall(c)}
         onCallShift={(c) => setMsg((m) => (m && !m.endsWith(' ') ? `${m} ` : m) + `${c} `)}
       />
-      <CwSend rx={rx} L={L} heardWpm={st.wpm} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
+      <CwSend rx={rx} L={L} inst={inst} heardWpm={st.wpm} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
     </div>
     </MarkCtx.Provider>
   );
@@ -451,6 +453,7 @@ function SentLine({ l }: { l: CwLine }) {
 function CwSend({
   rx,
   L,
+  inst,
   heardWpm,
   msg,
   setMsg,
@@ -458,6 +461,7 @@ function CwSend({
 }: {
   rx: number;
   L: string;
+  inst: CwInstance | undefined;
   heardWpm: number;
   msg: string;
   setMsg: (m: string) => void;
@@ -482,6 +486,11 @@ function CwSend({
   const cw = isCw(receivers[rx]?.params?.mode);
   const heard = Math.round(heardWpm);
   const at = match && heard > 0 ? heard : wpm;
+  const [lamp, setLamp] = useState(() => P.get('cwTurn'));
+  const station = useStation();
+  const bookCall = LB.useLog((s) => LB.activeBook(s)?.station_call ?? '');
+  const their = useSyncExternalStore(M.subscribeCall, () => M.getCall());
+  const { turn, cue, key: lampKey } = useTurn(inst, lamp && cw, { me: station.call || bookCall, their, split: !here });
 
   /** Text to the transmitter (at the speed heard, if matching): whether it went. */
   const sendText = (t: string): boolean => {
@@ -511,8 +520,9 @@ function CwSend({
       )}
       {/* The message memories and their call box (the Transmit panel's too: the same ones; a call clicked above fills
           the box) */}
-      <CwMemories active={here && cw} can={here && cw} onSend={(t) => void sendText(t)} onStop={stop} win={win} />
+      <CwMemories active={here && cw} can={here && cw} onSend={(t) => void sendText(t)} onStop={stop} win={win} cue={cue} />
       <div className="cw-send-row">
+        {lamp && cw && <TurnLamp turn={turn} lampKey={lampKey} />}
         <input
           className="cw-send-input"
           value={msg}
@@ -561,6 +571,17 @@ function CwSend({
             }}
           />
           Match{match ? (heard > 0 ? ` ${heard}` : ' (none heard)') : ''}
+        </label>
+        <label className="dec-check" title="A lamp that says whose turn it is, from what the decoder reads, and marks the message that fits. It never sends">
+          <input
+            type="checkbox"
+            checked={lamp}
+            onChange={(e) => {
+              setLamp(e.target.checked);
+              P.put('cwTurn', e.target.checked);
+            }}
+          />
+          Turn
         </label>
       </div>
     </div>

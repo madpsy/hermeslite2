@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIG_DEFAULTS } from './sigscan';
 import { Mode } from '../wire/gen/control_pb';
-import { age, argbCss, bandsIn, fromFreedv, FREEDV_TX_ARGB, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES } from './spots';
+import { age, argbCss, bandsIn, fromFreedv, FREEDV_TX_ARGB, fromPota, fromPsk, fromWire, hit, layout, merge, prune, remove, replaceSource, spotTitle, tuneFor, type Spot, CLUSTER, loadCfg, saveCfg, RBN, WORKED_COLOURS, startupLines, enqueue, dequeue, appendLines, cleanCommand, dxCommand, SOURCES, fromSota, fromWwff, refOf, refsNamed, labelOf } from './spots';
+import { FILTER_DEFAULTS } from './spotfilter';
 
 const sp = (call: string, hz: number, t = 1000, source: Spot['source'] = 'cluster'): Spot => ({
   source,
@@ -137,7 +138,7 @@ describe('a spot’s tooltip', () => {
 });
 
 describe('the DX cluster by default', () => {
-  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, voice: true, sig: SIG_DEFAULTS };
+  const base = { pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: 10, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, voice: true, sig: SIG_DEFAULTS, sota: false, wwff: false, split: true, filter: FILTER_DEFAULTS };
   const kept = new Map<string, string>();
   beforeEach(() => {
     kept.clear();
@@ -227,4 +228,88 @@ describe('EiBi', () => {
     expect(eibiRanges([{ center: 6e6, span: 500e3 }, { center: 19.2e6, span: 38.4e6 }], 9_412_345)).toBe('5750000-6250000,9380000-9440000');
     expect(eibiRanges([], null)).toBe('');
   });
+});
+
+// Two of the feeds' real answers, cut to a few spots and to what's read of them.
+const SOTA_REAL = [
+  { timeStamp: '2026-12-24T13:03:22.883451Z', activatorCallsign: '9A/S50TD', callsign: 'S50TD', comments: '[sotl.as]', frequency: 144.28, mode: 'SSB', summitCode: '9A/PH-029', summitName: 'Žbevnica', type: 'NORMAL' },
+  { timeStamp: '2026-12-24T12:56:33.043505Z', activatorCallsign: '9A/S50TD', callsign: 'S50TD', comments: '[sotl.as]', frequency: 144.305, mode: 'SSB', summitCode: '9A/PH-029', summitName: 'Žbevnica', type: 'NORMAL' },
+  { timeStamp: '2026-12-24T12:55:42.063452Z', activatorCallsign: 'IK6BAK/P', callsign: 'IK6BAK', comments: 'Tnx chasers', frequency: null, mode: '', summitCode: 'I/UM-022', summitName: 'Monte Cucco', type: 'QRT' },
+  { timeStamp: '2026-12-24T12:45:03.020903Z', activatorCallsign: 'IK6BAK/P', callsign: 'RBNHOLE', comments: '[RBNHole] at IT9GSF 23 WPM 10 dB SNR', frequency: 10.1317, mode: 'CW', summitCode: 'I/UM-022', summitName: 'Monte Cucco', type: null },
+  { timeStamp: '2026-12-24T12:41:32.518210Z', activatorCallsign: 'EB2GKK/P', callsign: 'EB2GKK', comments: 'Backing hr agn [sotl.as]', frequency: 145.525, mode: 'FM', summitCode: 'EA2/VI-040', summitName: 'Arrola', type: 'NORMAL' },
+  { timeStamp: '2026-12-24T12:05:55.702114Z', activatorCallsign: 'IU3GKJ/P', callsign: 'IU3GKJ', comments: 'ALSO POTA IT-1574', frequency: 14.235, mode: 'SSB', summitCode: 'I/VE-235', summitName: 'Monte Venda', type: 'NORMAL' },
+];
+const WWFF_REAL = [
+  { id: 178609, activator: 'DL3LJ', frequency_khz: 7016, mode: 'CW', reference: 'DLFF-0413', reference_name: 'Schwansener See', remarks: 'Re-spotted via RBN', spotter: 'PE5TT', spot_time: 1798117115 },
+  { activator: 'KB3WAV', frequency_khz: 7188, mode: 'SSB', reference: 'KFF-5534', reference_name: 'Lake Erie Bluffs', remarks: 'Qrt', spotter: 'KB3WAV', spot_time: 1798115956 },
+  { activator: 'KB3WAV', frequency_khz: 7188, mode: 'SSB', reference: 'KFF-5534', reference_name: 'Lake Erie Bluffs', remarks: '', spotter: 'KB3WAV', spot_time: 1798115000 },
+  { activator: 'HB9CBR/P', frequency_khz: 21056, mode: 'CW', reference: 'HBFF-0606', reference_name: 'Chasseral', remarks: 'also SOTA HB/FR-036', spotter: 'HB9CBR', spot_time: 1798116000 },
+  { activator: 'JF1AWC/1', frequency_khz: 21074, mode: 'FT8', reference: 'JAFF-0196', reference_name: 'Oku-Musashi', remarks: 'Re-spot from web', spotter: 'JF1AWC', spot_time: 1798093221 },
+];
+
+describe('SOTA’s and WWFF’s spots', () => {
+  const now = Date.parse('2026-12-24T13:04:00Z');
+  it('SOTA: each call’s newest, in Hz, its summit; none for one gone QRT, nor an old one', () => {
+    const s = fromSota(SOTA_REAL, now + 120_000);
+    expect(s.map((x) => [x.call, x.hz, x.mode, x.ref])).toEqual([
+      ['9A/S50TD', 144_280_000, 'SSB', '9A/PH-029'],
+      ['EB2GKK/P', 145_525_000, 'FM', 'EA2/VI-040'],
+    ]);
+    expect(s[0]).toMatchObject({ source: 'sota', spotter: 'S50TD', comment: '9A/PH-029 · Žbevnica · [sotl.as]', timeMs: Date.parse('2026-12-24T13:03:22.883Z') });
+    // (earlier: the one gone QRT was still on, and the other's park is known beside its summit)
+    const was = fromSota(SOTA_REAL.slice(3), Date.parse('2026-12-24T12:30:00Z'));
+    expect(was.map((x) => x.call)).toEqual(['IK6BAK/P', 'EB2GKK/P', 'IU3GKJ/P']);
+    expect(refOf(was[2]!, 'pota')).toBe('IT-1574');
+    expect(refOf(was[2]!, 'sota')).toBe('I/VE-235');
+  });
+  it('WWFF: each call’s newest of the last hour, its area; none for one gone QRT', () => {
+    const s = fromWwff(WWFF_REAL, now);
+    expect(s.map((x) => [x.call, x.hz, x.mode, x.ref])).toEqual([
+      ['DL3LJ', 7_016_000, 'CW', 'DLFF-0413'],
+      ['HB9CBR/P', 21_056_000, 'CW', 'HBFF-0606'],
+    ]);
+    expect(refOf(s[1]!, 'sota')).toBe('HB/FR-036');
+    expect(refOf(s[1]!, 'wwff')).toBe('HBFF-0606');
+    expect(refOf(s[1]!, 'pota')).toBe('');
+  });
+  it('nothing from an empty, malformed or foreign answer', () => {
+    for (const read of [fromSota, fromWwff])
+      for (const bad of [[], {}, null, 'x', 5, [null], [{}], [[1]], [{ activator: 'DL3LJ', activatorCallsign: 'DL3LJ' }]]) expect(read(bad, now)).toEqual([]);
+    expect(fromWwff([{ ...WWFF_REAL[0], frequency_khz: 'x' }, { ...WWFF_REAL[0], reference: '<b>' }, { ...WWFF_REAL[0], spot_time: null }, { ...WWFF_REAL[0], activator: 'A B' }], now)).toEqual([]);
+    expect(fromSota([{ ...SOTA_REAL[0], frequency: null }, { ...SOTA_REAL[0], timeStamp: 'soon' }], now)).toEqual([]);
+  });
+  it('the split a comment says, in every feed and from the cluster', () => {
+    expect(fromWwff([{ ...WWFF_REAL[0], remarks: 'UP 2' }], now)[0]!.splitHz).toBe(7_018_000);
+    expect(fromSota([{ ...SOTA_REAL[0], comments: 'QSX 144.290' }], now)[0]!.splitHz).toBe(144_290_000);
+    expect(fromPota([{ activator: 'K1ABC', frequency: '14040', mode: 'CW', reference: 'US-0001', spotTime: '2026-12-24T13:01:51', spotter: 'K2ABC', comments: 'up 1', name: 'Up 5 Park' }], now)[0]!.splitHz).toBe(14_041_000);
+    const w = (comment: string, mode = 'CW') => fromWire({ source: 'cluster', call: '3Y0K', hz: 14_023_000n, mode, comment, spotter: 'G4XYZ', timeMs: BigInt(now), argb: 0 } as never, now)!;
+    expect(w('UP 2').splitHz).toBe(14_025_000);
+    expect('splitHz' in w('TNX UP LATE')).toBe(false);
+    expect('splitHz' in w('UP 2', 'FT8')).toBe(false);
+  });
+  it('a split on its label and in its tooltip', () => {
+    const s = { source: 'cluster', call: '3Y0K', hz: 14_023_000, mode: 'CW', comment: 'UP 2', spotter: '', timeMs: 0, expiresMs: 1, argb: 0, splitHz: 14_025_000 } as Spot;
+    expect(labelOf(s)).toBe('3Y0K UP 2');
+    expect(labelOf({ ...s, splitHz: undefined })).toBe('3Y0K');
+    expect(spotTitle(s)).toContain('\nListens on 14025.0 kHz (UP 2)\nClick: tune to it in CWU, and set split to transmit where it listens');
+    expect(spotTitle(s, false)).toMatch(/Click: tune to it in CWU$/);
+  });
+});
+
+describe('references named in a comment', () => {
+  it.each([
+    ['also SOTA HB/FR-036', { sota: 'HB/FR-036' }],
+    ['SOTA G/LD-001 cq', { sota: 'G/LD-001' }],
+    ['w7a/mn-105', { sota: 'W7A/MN-105' }],
+    ['DLFF-0413 / G/LD-001', { wwff: 'DLFF-0413', sota: 'G/LD-001' }],
+    ['ALSO POTA IT-1574', { pota: 'IT-1574' }],
+    ['POTA US-0001', { pota: 'US-0001' }],
+    ['VEFF-0871 POTA CA-6594', { wwff: 'VEFF-0871', pota: 'CA-6594' }],
+    // (tiles, castles and bunkers number theirs as parks do)
+    ['TOTA OKR-1702', {}],
+    ['US-0001', {}],
+    ['NA-029', {}],
+    ['599 5/9 tnx', {}],
+    ['', {}],
+  ])('%s', (c, want) => expect(refsNamed(c)).toEqual(want));
 });

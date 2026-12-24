@@ -61,9 +61,9 @@ export function current(h: InHand, myCall: string, myGrid: string, decodes: FtDe
   };
 }
 
-const FT = /^(FT8|FT4|JTTY|RTTY)$/;
+const FT = /^(FT8|FT4|FT2|FST4|JTTY|RTTY|Q?PSK\d+)$/;
 
-/** The logged FT8, FT4, JTTY and RTTY QSOs (newest first) begun in the last `spanMs`, as QSOs: their SNR the report sent. */
+/** The logged FT8, FT4, FST4, JTTY, RTTY and PSK QSOs (newest first) begun in the last `spanMs`, as QSOs: their SNR the report sent. */
 export function logged(rows: { id: number; fields: LF.Fields }[], myCall: string, myGrid: string, nowMs: number, spanMs: number): Qso[] {
   const out: Qso[] = [];
   for (const r of rows) {

@@ -1067,6 +1067,7 @@ mod tests {
             Verdict::Now(Outcome::Retry(m)) => format!("retry: {m}"),
             Verdict::Now(Outcome::Reject(m)) => format!("reject: {m}"),
             Verdict::Now(Outcome::Hold(m)) => format!("hold: {m}"),
+            Verdict::Now(Outcome::Unsure(m)) => format!("unsure: {m}"),
         }
     }
 

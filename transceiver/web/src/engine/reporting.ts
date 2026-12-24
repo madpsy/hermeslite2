@@ -1,15 +1,16 @@
-// Spots to PSK Reporter (FT8, FT4, WSPR) and WSPRnet (WSPR), and decodes to the session's WSJT-X UDP listener: the
+// Spots to PSK Reporter (FT8, FT4, FST4, WSPR, FST4W) and WSPRnet (WSPR, FST4W), and decodes to the session's WSJT-X UDP listener: the
 // server sends them, for the session's station, as the session's settings say. The decoders run here, so the page hands the server each cycle it decoded (every
 // decode, as decoded: the server chooses what is reported, and never the station's own calls) and keeps it until the
 // server has taken it: a cycle not taken (the connection dropped) is sent again when the page is back. The server
 // takes a cycle once, however many pages send it.
 
 import { useSyncExternalStore } from 'react';
+import type { Fst4wPeriod } from './decoders/spec';
 
 export interface Settings {
-  /** Spots to PSK Reporter (FT8, FT4 and WSPR). */
+  /** Spots to PSK Reporter (FT8, FT4, FST4, WSPR and FST4W). */
   psk: boolean;
-  /** WSPR spots to WSPRnet. */
+  /** WSPR and FST4W spots to WSPRnet. */
   wsprnet: boolean;
   /** This station on FreeDV Reporter's list while it receives RADE (off: the list only looked at). */
   freedv: boolean;
@@ -67,17 +68,18 @@ export function useSettings(): Settings {
 /** A decoder's cycle, as the server takes it (DigiSpots). */
 export interface Cycle {
   /** JTTY: a cycle is one message ended complete, its start the cycle's (WSJT-X spots no other). */
-  mode: 'FT8' | 'FT4' | 'WSPR' | 'JTTY';
+  mode: 'FT8' | 'FT4' | 'FT2' | 'FST4' | `FST4W-${Fst4wPeriod}` | 'WSPR' | 'JTTY';
   receiverId: number;
   /** The dial it was decoded on, Hz. */
   dialHz: number;
   /** Its start, ms since 1970. */
   periodMs: number;
-  /** FT8 and FT4: each decode's SNR, time offset (s), audio frequency (Hz), message and whether the decoder was unsure. */
-  ft: { snr: number; dt: number; freq: number; message: string; lowConfidence: boolean }[];
+  /** FT8, FT4, FT2, FST4 and FST4W: each decode's SNR, time offset (s), audio frequency (Hz), message, whether the decoder was unsure, and
+   *  its a-priori type (0, or none given: none). */
+  ft: { snr: number; dt: number; freq: number; message: string; lowConfidence: boolean; ap?: number }[];
   /** WSPR: each decode's ALL_WSPR.TXT line. */
   wspr: string[];
-  /** The decoder's own choice (its window's checkboxes): its spots to PSK Reporter, and (WSPR) to WSPRnet. The
+  /** The decoder's own choice (its window's checkboxes): its spots to PSK Reporter, and (WSPR, FST4W) to WSPRnet. The
    *  session's settings still decide first, here and on the server. */
   psk: boolean;
   wsprnet: boolean;

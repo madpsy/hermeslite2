@@ -11,7 +11,9 @@ import * as W3 from './wf3d';
 import { forget, sizeOf } from './elsize';
 import type { Segment } from './bandplan';
 import { notchAt, type NotchItem } from './notches';
-import { argbCss, hit, layout, spotTitle, type Placed, type Spot } from './spots';
+import { labelOf as bookmarkLabel, layoutMarks, marksAt, type Mark, type PlacedMark } from './bookmarks';
+import { HOLD_MS } from './press';
+import { argbCss, hit, labelOf, layout, spotTitle, type Placed, type Spot } from './spots';
 import { tipHz, tipLevel, tipPlace } from './pantip';
 import { hitLabel, layersFor, layoutSlot, slotRows, type FtCall, type Placed as FtPlaced } from './ftcalls';
 
@@ -105,6 +107,35 @@ export function rxHitAt(x: number, f0: number, hzpp: number, rxs: RxMark[], slop
   }
   return best;
 }
+
+/** What's at a point of the pane, for its menu. */
+export interface PanAt {
+  /** The frequency there, on the pane's (a transverter's: its IF), and Hz a pixel. */
+  hz: number;
+  hzpp: number;
+  /** Where, in its window; and the window's document. */
+  x: number;
+  y: number;
+  doc: Document;
+  touch: boolean;
+  /** The bookmarks whose marker it is, the nearest first; the spot whose label. */
+  marks: Mark[];
+  spot: Spot | null;
+  /** Inside the selected receiver's passband: it, and the notch there, if any. */
+  passband: { id: number; notch: number | null } | null;
+}
+
+/** The bookmarks' markers as last drawn: on the trace, or (the waterfall alone) on the waterfall. */
+interface MarkRow {
+  placed: PlacedMark[];
+  over: 'trace' | 'wf';
+  foot: number;
+  rowTop: (row: number) => number;
+}
+const MARK_ROW = 15;
+/** A finger held no further than this from where it went down is a hold (px). */
+const HOLD_SLOP = 8;
+const MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
 /** A receiver's tag as last drawn on the spectrum (CSS px). */
 export interface TagBox {
@@ -269,6 +300,8 @@ export class Panadapter {
   /** A mark on a spot's label (a colour: a bar down its left edge), or null: voice heard on that station. */
   spotMark: (s: Spot) => string | null = () => null;
   onSpot: (s: Spot) => void = () => {};
+  /** What a spot's tooltip says. */
+  spotTitle: (s: Spot) => string = spotTitle;
   private placed: Placed[] = [];
   /** The receivers' tags as last drawn on the spectrum: a click on one is that receiver. */
   private tags: TagBox[] = [];
@@ -276,7 +309,17 @@ export class Panadapter {
   onGrab: (g: Grab, hz: number) => void = () => {};
   /** Whether the transmitter's edges can be dragged (its mode has edges to set). */
   txEdges = false;
-  /** Notches: place one (right-click or shift-click in the selected passband), remove one (double-click or
+  /** The bookmarks marked (by frequency), and a click on one's marker. */
+  marks: readonly Mark[] = [];
+  onMark: (m: Mark) => void = () => {};
+  /** A right-click, or a finger held: the menu for what's under it. */
+  onMenu: (at: PanAt) => void = () => {};
+  private marked: MarkRow | null = null;
+  /** A finger (or pen) down on a label: what it does if it's let go there (a drag pans, held it's the menu). */
+  private tapped: (() => void) | null = null;
+  private hold: ReturnType<typeof setTimeout> | null = null;
+  private heldAt = -Infinity;
+  /** Notches: place one (shift-click in the selected passband, or its right-click menu), remove one (double-click or
    * double-tap), make one wider or narrower (the wheel over it: +1 wider). */
   onNotchAdd: (id: number, hz: number) => void = () => {};
   onNotchRemove: (id: number, index: number) => void = () => {};
@@ -408,6 +451,7 @@ export class Panadapter {
 
   destroy(): void {
     this.win.cancelAnimationFrame(this.raf);
+    this.unhold();
     this.wf.destroy();
     for (const c of this.sized()) forget(c);
   }
@@ -565,14 +609,58 @@ export class Panadapter {
   };
 
   private context = (e: MouseEvent) => {
+    e.preventDefault();
+    // (a finger held: some browsers send this besides, before or after the hold is counted here)
+    if (performance.now() - this.heldAt > 1000) this.menu(e, (e as PointerEvent).pointerType === 'touch' || this.hold !== null);
+  };
+
+  /** The menu for what's at a point: anything the press had begun (a drag, a passband grabbed, a tap) isn't done. */
+  private menu(e: MouseEvent, touch: boolean): void {
+    this.letGo();
     const x = this.fx(e);
     if (x === null) return;
     const hz = this.hzAt(x);
+    const spot = e.target === this.traceCanvas ? hit(this.placed, e.offsetX, e.offsetY, this.markTop, SPOT_ROW) : null;
     const sel = this.selectedAt(hz);
-    if (!sel) return;
-    e.preventDefault();
-    if (!this.notchUnder(x)) this.onNotchAdd(sel.id, hz);
-  };
+    this.onMenu({
+      hz,
+      hzpp: this.disp()[1],
+      x: e.clientX,
+      y: e.clientY,
+      doc: this.wfCanvas.ownerDocument,
+      touch,
+      marks: spot ? [] : this.marksUnder(e.target, x, e.offsetX, e.offsetY, touch),
+      spot: spot ? (this.spotOrig.get(spot) ?? spot) : null,
+      passband: sel && !this.overview ? { id: sel.id, notch: this.notchUnder(x)?.index ?? null } : null,
+    });
+  }
+
+  private unhold(): void {
+    if (this.hold !== null) clearTimeout(this.hold);
+    this.hold = null;
+  }
+
+  /** Nothing pressed, dragged or grabbed any more (the view where a drag of a few pixels found it). */
+  private letGo(): void {
+    this.unhold();
+    if (this.drag && this.downAt) this.setGeometry({ center: this.drag.center, span: this.geom.span });
+    this.pointers.clear();
+    this.tapped = null;
+    this.grab = null;
+    this.grabDown = null;
+    this.drag = null;
+    this.downAt = null;
+    this.pinch = null;
+  }
+
+  /** The bookmarks' markers at a point of a canvas, the nearest first (`x`: the frequency's, `px`, `y`: the pointer's). */
+  private marksUnder(el: EventTarget | null, x: number, px: number, y: number, touch: boolean): Mark[] {
+    const r = this.marked;
+    if (!r || el !== (r.over === 'trace' ? this.traceCanvas : this.wfCanvas)) return [];
+    const far = touch ? 10 : 0;
+    // (on the row itself, along the 3D view's front edge, a pixel is a pixel)
+    return marksAt(r.placed, r.over === 'wf' ? px : x, y, r.rowTop, MARK_ROW, r.foot - 8 - far, r.foot + 2 + far, touch ? 14 : 5);
+  }
 
   private wheel = (e: WheelEvent) => {
     e.preventDefault();
@@ -609,26 +697,34 @@ export class Panadapter {
     this.setGeometry({ center, span });
   };
 
+  /** What a click on the label at a point does (an FT call's on the waterfall, answered; a spot's or a bookmark's,
+   * tuned to), or null: there's none. */
+  private labelAt(e: PointerEvent): (() => void) | null {
+    if (this.pointers.size > 0) return null;
+    const c = e.target === this.wfCanvas ? hitLabel(this.ftPlaced, e.offsetX, e.offsetY) : null;
+    if (c) return () => this.onFtCall(c);
+    const s = e.target === this.traceCanvas ? hit(this.placed, e.offsetX, e.offsetY, this.markTop, SPOT_ROW) : null;
+    if (s) return () => this.onSpot(this.spotOrig.get(s) ?? s);
+    const m = this.marksUnder(e.target, this.fx(e) ?? -1, e.offsetX, e.offsetY, e.pointerType !== 'mouse')[0];
+    // (a receiver's tag by it goes first: it's that receiver)
+    return m && (e.target !== this.traceCanvas || tagAt(this.tags, e.offsetX, e.offsetY) === null) ? () => this.onMark(m) : null;
+  }
+
   private down = (e: PointerEvent) => {
-    if (e.button !== 0) return;
-    // An FT call's label on the waterfall: answer it.
-    if (e.target === this.wfCanvas && this.ftPlaced.length && this.pointers.size === 0) {
-      const c = hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
-      if (c) {
-        this.onFtCall(c);
-        return;
-      }
-    }
-    // A spot's label: tune to it.
-    if (e.target === this.traceCanvas && this.placed.length && this.pointers.size === 0) {
-      const s = hit(this.placed, e.offsetX, e.offsetY, this.markTop, SPOT_ROW);
-      if (s) {
-        this.onSpot(this.spotOrig.get(s) ?? s);
-        return;
-      }
-    }
+    // (a Mac's ctrl-click is its right-click: the menu's, which follows)
+    if (e.button !== 0 || (e.ctrlKey && MAC)) return;
+    const label = this.labelAt(e);
+    const mouse = e.pointerType === 'mouse';
+    if (label && mouse) return label();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, e.offsetX);
+    this.tapped = label;
+    this.unhold();
+    if (!mouse && this.pointers.size === 1)
+      this.hold = setTimeout(() => {
+        this.heldAt = performance.now();
+        this.menu(e, true);
+      }, HOLD_MS);
     if (this.pointers.size === 2) {
       // A second finger: a pinch, not a drag or a tap.
       const [[i1, x1], [i2, x2]] = [...this.pointers.entries()] as [[number, number], [number, number]];
@@ -652,7 +748,7 @@ export class Panadapter {
       }
     }
     const [f0, hzpp] = this.disp();
-    const g = this.overview || x === null ? null : grabAt(x, f0, hzpp, this.rxs, this.tx, e.pointerType === 'touch' ? 14 : 6, this.txEdges);
+    const g = this.overview || x === null || label ? null : grabAt(x, f0, hzpp, this.rxs, this.tx, e.pointerType === 'touch' ? 14 : 6, this.txEdges);
     if (g) {
       this.grab = g;
       this.grabDown = { x: e.clientX, y: e.clientY };
@@ -670,6 +766,8 @@ export class Panadapter {
     this.cursorOn = { el: e.target as HTMLElement, y: e.offsetY, touch: e.pointerType === 'touch' };
     this.dirty = true;
     if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, e.offsetX);
+    const from = this.downAt ?? this.grabDown;
+    if (this.hold !== null && (!from || Math.hypot(e.clientX - from.x, e.clientY - from.y) >= HOLD_SLOP)) this.unhold();
     if (this.pinch) {
       const p = this.pinch;
       const a = this.pointers.get(p.ids[0]);
@@ -692,8 +790,8 @@ export class Panadapter {
       const [f0, hzpp] = this.disp();
       const g = x === null ? null : grabAt(x, f0, hzpp, this.rxs, this.tx, 6, this.txEdges);
       const call = e.target === this.wfCanvas && hitLabel(this.ftPlaced, e.offsetX, e.offsetY);
-      // (a spot's label: a click tunes to it, said by the hand and the tooltip)
-      const spot = this.spotUnder();
+      // (a spot's label, or a bookmark's: a click tunes to it, said by the hand and the tooltip)
+      const spot = this.spotUnder() ?? this.markUnder();
       const el = e.target as HTMLElement;
       el.style.cursor = call || spot ? 'pointer' : !g ? '' : g.kind === 'rxBody' || g.kind === 'notch' ? 'grab' : 'ew-resize';
     }
@@ -705,6 +803,9 @@ export class Panadapter {
 
   private up = (e: PointerEvent) => {
     this.pointers.delete(e.pointerId);
+    this.unhold();
+    const label = this.tapped;
+    this.tapped = null;
     // A tap on a notch (it didn't move): two within 400 ms remove it (touch has no double-click).
     const g = this.grab;
     if (g?.kind === 'notch' && this.grabDown && e.pointerType !== 'mouse') {
@@ -723,14 +824,16 @@ export class Panadapter {
       if (this.pointers.size === 0) this.pinch = null;
       return;
     }
-    if (this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) < 4 && this.drag) {
+    // (a finger on a label may move a little more: it's a small thing to hit)
+    if (this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) < (label ? HOLD_SLOP : 4) && this.drag) {
       // A click: put the view back where the press found it; then on another receiver, select it, else tune (beside
       // the 3D view's surface: nothing).
       this.setGeometry({ center: this.drag.center, span: this.geom.span });
       const [f0, hzpp] = this.disp();
-      const x = this.fx(e);
+      const x = label ? null : this.fx(e);
+      if (label && e.type === 'pointerup') label();
       // (its tag: that receiver, the selected one's included: a click on a label isn't a frequency)
-      const tag = e.target === this.traceCanvas ? tagAt(this.tags, e.offsetX, e.offsetY) : null;
+      const tag = e.target === this.traceCanvas && !label ? tagAt(this.tags, e.offsetX, e.offsetY) : null;
       const other = tag ?? (x === null ? null : rxHitAt(x, f0, hzpp, this.rxs, e.pointerType === 'touch' ? 10 : 4));
       if (other !== null) this.onSelect(other);
       else if (x !== null) this.onClick(this.hzAt(x));
@@ -814,6 +917,13 @@ export class Panadapter {
     return hit(this.placed, this.cursorX, c.y, this.markTop, SPOT_ROW);
   }
 
+  /** The bookmark whose marker the pointer is on, if any. */
+  private markUnder(): Mark | null {
+    const c = this.cursorOn;
+    if (this.cursorX === null || !c) return null;
+    return this.marksUnder(c.el, this.cursorX, this.cursorPx ?? this.cursorX, c.y, false)[0] ?? null;
+  }
+
   /** The tooltip at the pointer. Drawn with every frame the view is (each new line, each pan or zoom), so its level
    * and frequency are the present ones with the pointer still. */
   private drawTip(hzpp: number): void {
@@ -825,7 +935,10 @@ export class Panadapter {
     if (hide) return;
     const hz = this.hzAt(this.cursorX!);
     const spot = this.drag || this.grab ? null : this.spotUnder();
-    const text = `${tipHz(hz + this.offsetAt(hz), hzpp)}\n${tipLevel(this.dbAt(hz))}${spot ? `\n${spotTitle(this.spotOrig.get(spot) ?? spot)}` : ''}`;
+    // (a bookmark's: every one there, where they're on one another)
+    const marks = this.drag || this.grab || spot ? [] : this.marksUnder(c!.el, this.cursorX!, this.cursorPx!, c!.y, c!.touch).slice(0, 4);
+    const said = spot ? `\n${this.spotTitle(this.spotOrig.get(spot) ?? spot)}` : marks.map((m) => `\n${m.title}`).join('');
+    const text = `${tipHz(hz + this.offsetAt(hz), hzpp)}\n${tipLevel(this.dbAt(hz))}${said}`;
     if (tip.textContent !== text) tip.textContent = text;
     const box = tip.offsetParent as HTMLElement | null;
     if (!box) return;
@@ -929,6 +1042,14 @@ export class Panadapter {
       }
     }
     this.drawSpots(ctx, f0, hzpp, w, h);
+    if (this.marked?.over === 'trace') this.marked = null;
+    if (this.marks.length && h > 40) {
+      // (over the receivers' tags at the foot, in the room the spots leave; the overview has its flags: ticks alone)
+      const foot = h - 19;
+      const spotFoot = this.placed.reduce((y, p) => Math.max(y, this.markTop + (p.row + 1) * SPOT_ROW), this.markTop);
+      const rows = this.overview ? 0 : Math.max(0, Math.min(3, Math.floor((h * 0.3) / MARK_ROW), Math.floor((foot - 6 - spotFoot) / MARK_ROW)));
+      this.drawMarks(ctx, f0, hzpp, w, 'trace', foot, rows, -1, [0, h]);
+    }
     if (this.cursorX !== null) {
       ctx.strokeStyle = this.colors.text;
       ctx.setLineDash([2, 3]);
@@ -940,7 +1061,7 @@ export class Panadapter {
     }
   }
 
-  /** Spots: a label (the call) in the first free row from the top, a tick from it down to the spot's frequency's
+  /** Spots: a label (the call, and its split) in the first free row from the top, a tick from it down to the spot's frequency's
    * place on the row's foot. Rows: as many as a third of the spectrum's height holds (at least one). */
   private drawSpots(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, h: number): void {
     if (!this.spots.length) {
@@ -958,7 +1079,7 @@ export class Panadapter {
       this.spotOrig.set(c, s);
       here.push(c);
     }
-    this.placed = layout(here, f0, hzpp, w, rows, (s) => this.callWidth(ctx, s.call) + 8);
+    this.placed = layout(here, f0, hzpp, w, rows, (s) => this.callWidth(ctx, labelOf(this.spotOrig.get(s) ?? s)) + 8);
     const now = Date.now();
     ctx.textBaseline = 'middle';
     const cols: Record<string, string> = {};
@@ -982,9 +1103,80 @@ export class Panadapter {
         ctx.fillRect(p.x + 1, y + 1, 2, SPOT_ROW - 5);
       }
       ctx.fillStyle = col;
-      ctx.fillText(s.call, p.x + 4, y + (SPOT_ROW - 3) / 2 + 0.5);
+      ctx.fillText(labelOf(this.spotOrig.get(s) ?? s), p.x + 4, y + (SPOT_ROW - 3) / 2 + 0.5);
     }
     ctx.globalAlpha = 1;
+  }
+
+  /** The bookmarks' markers: a tick at each one's frequency along a line at `foot`, a label over it (`dir` −1; under
+   * it 1) in up to `rows` rows, those with no room for one a tick alone; the one under the pointer with its filter's
+   * width shaded over `span` (y). */
+  private drawMarks(ctx: CanvasRenderingContext2D, f0: number, hzpp: number, w: number, over: 'trace' | 'wf', foot: number, rows: number, dir: 1 | -1, span: [number, number]): void {
+    ctx.font = `600 10px "IBM Plex Sans", system-ui, sans-serif`;
+    ctx.textBaseline = 'middle';
+    const rowTop = (r: number) => (dir < 0 ? foot - 6 - (r + 1) * MARK_ROW : foot + 6 + r * MARK_ROW);
+    const placed = layoutMarks(this.marks, f0, hzpp, w, rows, (m) => this.markWidth(ctx, m.name));
+    this.marked = { placed, over, foot, rowTop };
+    const under = this.drag || this.grab ? null : this.markUnder();
+    const on = under && placed.find((p) => p.mark === under);
+    if (on?.mark.band) this.markBand(ctx, on.mark, f0, hzpp, span);
+    // (the one pointed at last, over the rest)
+    for (const p of on ? [...placed.filter((q) => q !== on), on] : placed) {
+      const x = Math.round(p.at);
+      ctx.fillStyle = p.mark.colour;
+      ctx.globalAlpha = p === on ? 1 : 0.9;
+      // the tick: a small flag on the line, and a stalk to its label
+      ctx.beginPath();
+      ctx.moveTo(x - 4, foot + 5 * dir);
+      ctx.lineTo(x + 4, foot + 5 * dir);
+      ctx.lineTo(x, foot);
+      ctx.closePath();
+      ctx.fill();
+      if (!p.label) continue;
+      const y = rowTop(p.label.row);
+      const [a, b] = dir < 0 ? [y + MARK_ROW - 2, foot - 5] : [foot + 5, y];
+      ctx.fillRect(x - 0.5, a, 1, Math.max(0, b - a));
+      ctx.fillStyle = p === on ? '#1d2329' : 'rgba(10,12,14,0.82)';
+      ctx.fillRect(p.label.x, y, p.label.w, MARK_ROW - 2);
+      ctx.strokeStyle = p.mark.colour;
+      ctx.strokeRect(Math.round(p.label.x) + 0.5, y + 0.5, Math.round(p.label.w) - 1, MARK_ROW - 3);
+      // (the ribbon: a bookmark's, not a spot's, whatever its colour)
+      const rx = Math.round(p.label.x) + 4;
+      ctx.fillStyle = p.mark.colour;
+      ctx.beginPath();
+      ctx.moveTo(rx, y + 3);
+      ctx.lineTo(rx + 5, y + 3);
+      ctx.lineTo(rx + 5, y + 10);
+      ctx.lineTo(rx + 2.5, y + 7.5);
+      ctx.lineTo(rx, y + 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#e6e9ec';
+      ctx.fillText(bookmarkLabel(p.mark.name), rx + 8, y + (MARK_ROW - 2) / 2 + 0.5);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** A bookmark's filter: its width shaded in its colour, its edges dashed. */
+  private markBand(ctx: CanvasRenderingContext2D, m: Mark, f0: number, hzpp: number, [y0, y1]: [number, number]): void {
+    if (!m.band) return;
+    const [a, b] = m.band.map((hz) => (hz - f0) / hzpp + 0.5) as [number, number];
+    ctx.fillStyle = m.colour;
+    ctx.globalAlpha = 0.18;
+    ctx.fillRect(a, y0, Math.max(1, b - a), y1 - y0);
+    ctx.globalAlpha = 0.9;
+    for (const x of [a, b]) for (let y = y0; y < y1; y += 6) ctx.fillRect(Math.round(x), y, 1, 3);
+    ctx.globalAlpha = 1;
+  }
+
+  private markWidths = new Map<string, number>();
+  private markWidth(ctx: CanvasRenderingContext2D, name: string): number {
+    let v = this.markWidths.get(name);
+    if (v === undefined) {
+      if (this.markWidths.size > 5000) this.markWidths.clear();
+      this.markWidths.set(name, (v = Math.ceil(ctx.measureText(bookmarkLabel(name)).width) + 16));
+    }
+    return v;
   }
 
   /** A line (first pixel at `lf0`, `lhzpp` apart) as a path across the display: each display pixel its line pixels'
@@ -1181,6 +1373,10 @@ export class Panadapter {
     const { surf, ruler, heat: h } = W3.wfSplit(this.wfView, all);
     if (surf > 0) this.surfaceMarks(ctx, f0, hzpp, w, surf);
     this.ftPlaced = [];
+    // (the waterfall alone: the bookmarks' markers on it, along the 3D view's front edge or down from the heat map's top)
+    const alone = this.marks.length > 0 && sizeOf(this.traceCanvas).h < 2;
+    if (!alone && this.marked?.over === 'wf') this.marked = null;
+    if (alone && surf > 0) this.drawMarks(ctx, f0, hzpp, w, 'wf', surf - 1, 2, -1, [0, all]);
     if (ruler > 0) {
       // The frequency scale where the surface's front edge (as wide as the scale) meets the heat map, or at its foot.
       ctx.save();
@@ -1206,6 +1402,10 @@ export class Panadapter {
     }
     this.drawHeatMarks(ctx, f0, hzpp, w, h);
     ctx.restore();
+    if (alone && surf <= 0) this.drawMarks(ctx, f0, hzpp, w, 'wf', 1, 2, 1, [0, all]);
+    // (a marker over the spectrum pointed at: its filter down the waterfall too)
+    const on = this.marked?.over === 'trace' && !this.drag && !this.grab ? this.markUnder() : null;
+    if (on) this.markBand(ctx, on, f0, hzpp, [top, all]);
     if (top > 0) for (const p of this.ftPlaced) p.y += top;
   }
 

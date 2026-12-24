@@ -140,6 +140,9 @@ message ClientMessage {
     SpectrogramGet spectrogram_get = 171;
     SpectrogramLive spectrogram_live = 172;
     SpectrogramClear spectrogram_clear = 173;
+    // A page's FT8/FT4 QSO as it stands, and its decodes cleared (/ws/rx): for the session's WSJT-X UDP listener
+    DigiState digi_state = 180;
+    DigiCleared digi_cleared = 181;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -230,7 +233,10 @@ message ServerMessage {
     // The radio's spectrogram: a view asked for, or a new row (live); what it holds, sent at a clear and when asked.
     SpectrogramImage spectrogram_image = 163;
     SpectrogramState spectrogram_state = 164;
+    // What a program listening to the session's WSJT-X UDP messages asked for
+    DigiRequest digi_request = 180;
     PsState ps_state = 200;
+    BookmarksVersion bookmarks_version = 240;
   }
   reserved 24, 139;
 }
@@ -782,13 +788,13 @@ message RadioInfo {
 message RadioAntennaSet { uint32 radio_id = 1; string antenna = 2; }
 
 // One of a page's decoders' cycles, all it decoded (none too): the server reports them to PSK Reporter (FT8, FT4,
-// WSPR) and WSPRnet (WSPR) for the session's station, and sends them to its WSJT-X UDP listener, if the session's
+// FST4, WSPR, FST4W) and WSPRnet (WSPR, FST4W) for the session's station, and sends them to its WSJT-X UDP listener, if the session's
 // settings say so. Acked.
 message DigiSpots {
-  string mode = 1;              // "FT8", "FT4", "WSPR" or "JTTY" (a JTTY cycle: one message ended complete, period_ms its start)
+  string mode = 1;              // "FT8", "FT4", "FST4", "WSPR", "FST4W-120" (-300, -900, -1800: its period, s) or "JTTY" (a JTTY cycle: one message ended complete, period_ms its start)
   double dial_hz = 2;           // the dial it was heard on
   int64 period_ms = 3;          // the cycle's start, ms since 1970 (UTC)
-  repeated FtHeard ft = 4;      // FT8 and FT4: each decode
+  repeated FtHeard ft = 4;      // FT8, FT4, FST4 and FST4W: each decode
   repeated string wspr = 5;     // WSPR: each decode as wsprd's ALL_WSPR.TXT line
   uint32 receiver_id = 6;       // the receiver it was decoded from
   bool no_psk = 7;              // the decoder's own choice: none of it to PSK Reporter (the session's settings still decide first)
@@ -801,7 +807,65 @@ message FtHeard {
   string message = 3;
   float dt = 4;                 // its time offset, s
   bool low_confidence = 5;      // the decoder unsure of it
+  uint32 ap = 6;                // its a-priori type, as the decoder gives it (0: none)
 }
+
+// An FT8, FT4 or FST4 decoder's QSO on a page, as WSJT-X's Status message has it: sent whenever any of it changes, whether
+// or not the session has a WSJT-X UDP listener (it may be switched on later). `gone`: the decoder was taken off.
+message DigiState {
+  uint32 receiver_id = 1;
+  string mode = 2;              // "FT8", "FT4" or "FST4"
+  double dial_hz = 3;
+  string dx_call = 4;
+  string dx_grid = 5;
+  string report = 6;            // the report to send, as shown ("-12")
+  bool tx_on = 7;               // Enable Tx
+  bool transmitting = 8;
+  bool decoding = 9;
+  uint32 rx_hz = 10;            // the audio frequencies, Hz above the dial
+  uint32 tx_hz = 11;
+  string my_call = 12;
+  string my_grid = 13;
+  bool watchdog = 14;           // the Tx watchdog stopped it
+  uint32 activity = 15;         // WSJT-X's special operating activity (0 none .. 7 Hound, 8 ARRL Digi)
+  string tx_message = 16;       // the last message sent, or being sent
+  double touched_ms = 17;       // when the operator last turned to this decoder: only compared with the page's own
+  bool gone = 18;
+  uint32 period_s = 19;         // FST4's period, s; 0: the mode has only one
+}
+// The decodes of a receiver's decoder cleared on the page.
+message DigiCleared { uint32 receiver_id = 1; }
+
+// A request from the program the session's WSJT-X UDP messages go to, checked by the server (its address, the id, the
+// session's switch). Those that start or change a QSO go to one page; halt, clear, highlights and locator to all.
+message DigiRequest {
+  oneof what {
+    DigiReply reply = 1;
+    DigiHalt halt = 2;
+    DigiFreeText free_text = 3;
+    uint32 clear = 4;           // 0 Band Activity, 1 Rx Frequency, 2 both
+    DigiHighlights highlights = 5;
+    string locator = 6;         // in place of the station's, not kept ("": the station's again)
+  }
+  bool may_transmit = 7;        // the session lets requests transmit
+}
+// A decode answered, as a double-click on it.
+message DigiReply {
+  uint32 receiver_id = 1;
+  string mode = 2;
+  double dial_hz = 3;
+  int64 period_ms = 4;
+  FtHeard heard = 5;
+  uint32 modifiers = 6;         // the keys held: 2 Shift, 4 Ctrl, 8 Alt, 16 Meta
+}
+message DigiHalt { bool auto_only = 1; }  // Enable Tx off, the over on the air finished; else cut at once
+message DigiFreeText { string text = 1; bool send = 2; }
+message DigiHighlights {
+  bool reset = 1;               // every one before these forgotten
+  repeated DigiHighlight calls = 2;
+}
+// A callsign marked in the decodes ("#rrggbb"; both "": not marked). `last`: in the last period only.
+message DigiHighlight { string call = 1; string background = 2; string foreground = 3; bool last = 4; }
 
 // A radio's linear amplifier: on (with its gain, dB, 0.1–30) or off (the gain kept for next time).
 message RadioAmpSet { uint32 radio_id = 1; bool on = 2; float gain_db = 3; float rated_w = 4; }  // rated_w: its max power (W, 10–2000; 0: the default)
@@ -1014,7 +1078,11 @@ message HpsdrSet { bool on = 1; }
 // The HPSDR server (Protocol 1, one radio at a time on the server's port) as it concerns this session's radio.
 // The logbooks' version (the station's: server/src/logbook.rs): sent as the connection opens and at each change of
 // any logbook on any page, for the page to read them again (GET /api/log/books, /api/log/index).
-message LogVersion { uint64 version = 1; }
+// With it the version of the country file the server has ('' none): another than the page's, read again.
+message LogVersion { uint64 version = 1; string cty = 2; }
+// The bookmarks' version (the station's: server/src/bookmarks.rs): sent as the connection opens and at each change of
+// any of them on any page, for the page to read them again (GET /api/bookmarks).
+message BookmarksVersion { uint64 version = 1; }
 
 message HpsdrStatus {
   bool available = 1;                    // the server has an HPSDR port
@@ -1845,7 +1913,7 @@ message TxStatus {
   float out_dbfs = 26;
   float mic_rx_dbfs = 27;                // as received by the server, before the gain
   uint32 lease_ms = 28;                  // the lease the server enforces
-  uint32 timeout_s = 29;                 // this over's time-out (tune has its own), s
+  uint32 timeout_s = 29;                 // this over's time-out (tune has its own), or the next one's, s
   uint32 cw_pending = 30;                // CW text characters still to send
   bool monitor = 31;                     // processed TX audio is being sent (0x22)
   bool rehearse = 32;                    // the chain runs on the mic without keying
@@ -1908,7 +1976,7 @@ message TxStatus {
 
 // An encoder the server has: the browser's controls come from this, not from knowing each mode.
 message EncoderInfo {
-  string id = 1;                         // "ft8", "ft4": what DataTx names
+  string id = 1;                         // "ft8", "ft4", "fst4-60", "fst4w-120": what DataTx names
   string name = 2;                       // "FT8"
   enum Shape {
     SLOTTED = 0;                         // one whole message at a UTC slot (FT8, FT4)

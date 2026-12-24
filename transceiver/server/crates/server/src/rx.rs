@@ -1822,6 +1822,7 @@ async fn session(
     app.links.gone(client);
     app.ctldevs.gone(client);
     app.notifier.detach(client);
+    app.reporting.udp.detach(client);
     r
 }
 
@@ -1902,6 +1903,9 @@ async fn run(
     // (the logbooks' version: now, and at each change)
     let mut log_version = app.log.subscribe();
     log_version.mark_changed();
+    // (the bookmarks', the same)
+    let mut marks_version = app.bookmarks.subscribe();
+    marks_version.mark_changed();
     // (this computer's figures, each second: to its operators)
     let mut host_now = app.host.subscribe();
     // (the rotator: now, once signed in or not, and at each change)
@@ -2009,6 +2013,10 @@ async fn run(
                         here.runs(saved_id.as_deref().unwrap_or(""), saved.as_ref().map_or("", |s| s.name.as_str()));
                         let (nrx, history) = app.notifier.attach(client, &crate::notify::Notifier::key(saved_id.as_deref(), &name), full);
                         notes = Some(nrx);
+                        // (what its session's WSJT-X UDP program asks, to the pages that may transmit; by the same way)
+                        if full && let (Some(id), Some(tx)) = (&saved_id, app.notifier.sender(client)) {
+                            app.reporting.udp.attach(client, id, tx);
+                        }
                         ws.send(msg(0, S::NotifyHistory(history))).await?;
                         ub_saved.mark_unchanged();
                         ws.send(msg(0, S::UbersdrInstances(app.remotes.instances()))).await?;
@@ -2248,6 +2256,8 @@ async fn run(
                         Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
                         Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
                     },
+                    Some(C::DigiState(s)) => app.reporting.udp.state(client, s),
+                    Some(C::DigiCleared(c)) => app.reporting.udp.cleared(client, c.receiver_id),
                     Some(C::DigiSpots(d)) => {
                         // A decoder's cycle: the server reports it for the session's station, as its settings say
                         // (the radio's antenna with it); a page that may only listen reports nothing as the station.
@@ -3116,7 +3126,13 @@ async fn run(
             r = log_version.changed() => {
                 if r.is_ok() {
                     let version = *log_version.borrow_and_update();
-                    ws.send(msg(0, S::LogVersion(pb::LogVersion { version }))).await?;
+                    ws.send(msg(0, S::LogVersion(pb::LogVersion { version, cty: app.country.used().version }))).await?;
+                }
+            }
+            r = marks_version.changed() => {
+                if r.is_ok() {
+                    let version = *marks_version.borrow_and_update();
+                    ws.send(msg(0, S::BookmarksVersion(pb::BookmarksVersion { version }))).await?;
                 }
             }
             _ = hpsdr_radio.changed() => {

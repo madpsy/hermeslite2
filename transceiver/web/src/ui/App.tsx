@@ -10,6 +10,7 @@ import * as wide from '../engine/wide';
 import { Latency, PING_MS } from '../engine/latency';
 import { useWindows } from '../engine/windows';
 import { QrzNeed, QrzWindow } from './Qrz';
+import { ScoreHost } from './Contest';
 import { LogWindow } from './Logbook';
 import * as LB from '../engine/logbook';
 import * as cty from '../engine/cty';
@@ -25,16 +26,22 @@ import * as XV from '../engine/xvtr';
 import * as xvtrctl from './xvtrctl';
 import * as catctl from './catctl';
 import * as spotsctl from './spotsctl';
+import * as bmctl from './bmctl';
+import { BookmarkDialogs, BookmarksPanel } from './Bookmarks';
+import { openPanMenu, PanMenuHost } from './PanMenu';
 import * as SG from '../engine/sigscan';
 import { VoiceScanPanel } from './VoiceScan';
 import { SpectrogramPanel } from './Spectrogram';
 import * as sgctl from './sgctl';
 import * as spotsE from '../engine/spots';
+import * as vfoctl from './vfoctl';
+import * as actctl from './actctl';
 import { SpotsDialog } from './Spots';
 import * as recctl from './recctl';
 import { PropagationDialog, PropagationPanel } from './Propagation';
 import { DxpedDialog, DxpedPanel } from './Dxpeditions';
 import { NetBanner, NetsDialog } from './Nets';
+import { OpeningsHost } from './Openings';
 import { RotatorHost } from './Rotator';
 import { UbersdrDialog } from './Ubersdr';
 import { AddRxDialog } from './AddRx';
@@ -115,6 +122,7 @@ import { TranscriptsDialog } from './Transcripts';
 import type { SttSpec } from '../engine/transcribe/spec';
 import * as ftcalls from '../engine/ftcalls';
 import { QSO_WIN, QsoWindow } from './FtQsos';
+import { NeededPanel } from './Needed';
 import { RUN_WIN, RunWindow } from './RunWindow';
 import { WSPR_WIN, WsprMapWindow } from './WsprMap';
 import { SKIM_WIN, SkimMapWindow } from './SkimMap';
@@ -131,11 +139,14 @@ import { KeysDialog, Shortcuts } from './Keys';
 import type { ActionContext } from './actions';
 import * as radiomac from '../engine/radiomac';
 import { kv } from '../engine/kv';
+import * as ftfiles from '../engine/ftfiles';
 import * as steal from '../engine/steal';
 import * as hostaudio from '../engine/hostaudio';
 import * as rxheard from '../engine/rxheard';
 import * as rxtap from '../engine/rxtap';
 import * as reporting from '../engine/reporting';
+import * as digilink from '../engine/digilink';
+import * as wsprtx from '../engine/wsprtx';
 
 const macKey = station.macKey;
 /** CAT: the meters (S-meter, power, SWR) told the server at most this often; everything else at once. */
@@ -168,6 +179,8 @@ interface Ctl {
   createView: (key: number) => void;
   click: (key: number, hz: number) => void;
   syncMarks: (pan: Panadapter) => void;
+  /** The receiver a click there would tune, or null (one is made). */
+  rxFor: (key: number, hz: number) => number | null;
   /** Another receiver for a pane showing `view`: tuned as the selected one if that's in it, else in the middle of it;
    * selected when it comes. */
   anotherRx: (view: Geometry) => void;
@@ -304,6 +317,14 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     // (a station's spot with voice found on it carries the voice mark, rather than a Voice spot beside it)
     let voiced = new Set<object>();
     pan.spotMark = (s) => (voiced.has(s) ? useStore.getState().spotCfg.sig.colours.voice : null);
+    pan.spotTitle = (s) => spotsE.spotTitle(s, useStore.getState().spotCfg.split);
+    // Bookmarks: marked over the spectrum, a click tunes to one; a right-click (or a finger held) opens the pane's menu.
+    pan.onMark = (m) => bmctl.recallId(m.id, ctlRef.current?.rxFor(spec.key, m.hz) ?? null);
+    pan.onMenu = (at) => openPanMenu({ ...at, hz: Math.max(0, Math.min(T.F_MAX, at.hz)), rx: ctlRef.current?.rxFor(spec.key, at.hz) ?? null });
+    const offMarks = bmctl.watchMarks((marks) => {
+      pan.marks = marks;
+      pan.invalidate();
+    });
     pan.offsetAt = xvtrctl.offsetAt;
     pan.spotAt = xvtrctl.spotAt;
     // The overview: the other panes' spans shaded, receivers as flags.
@@ -325,9 +346,11 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     const showSpots = () => {
       const st = useStore.getState();
       // (the radio's signal scan with the spots: Voice spots and QRM markers)
-      const marks = SG.toSpots(st.scan, st.spotCfg.voice, st.spotCfg.sig, st.bandPlan, st.spots, Date.now());
-      voiced = SG.voiceOnSpots(st.scan, st.spotCfg.voice, st.spotCfg.sig, st.bandPlan, st.spots);
-      pan.spots = st.spotCfg.labels && !overview ? (marks.length ? [...st.spots, ...marks] : st.spots) : [];
+      // (those the filters leave, as the list has them)
+      const spots = spotsctl.shown();
+      const marks = SG.toSpots(st.scan, st.spotCfg.voice, st.spotCfg.sig, st.bandPlan, spots, Date.now());
+      voiced = SG.voiceOnSpots(st.scan, st.spotCfg.voice, st.spotCfg.sig, st.bandPlan, spots);
+      pan.spots = st.spotCfg.labels && !overview ? (marks.length ? [...spots, ...marks] : spots) : [];
       pan.invalidate();
     };
     showSpots();
@@ -335,8 +358,8 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
       if (s.spots !== prev.spots || s.spotCfg !== prev.spotCfg || s.scan !== prev.scan || s.bandPlan !== prev.bandPlan) showSpots();
     });
     // (the worked colours follow the logbook, and the country table once it's in)
-    const offLogSpots = LB.onChange(() => pan.invalidate());
-    const offCtySpots = cty.onReady(() => pan.invalidate());
+    const offLogSpots = LB.useLog.subscribe((l, was) => (l.lookup !== was.lookup || l.books !== was.books) && showSpots());
+    const offCtySpots = cty.onReady(showSpots);
     // FT decodes: their senders labelled on the waterfall in their slots; a click answers one (its decoder's
     // double-click: the other cycle, Enable Tx on), the decoder's window brought forward to follow the QSO.
     pan.onFtCall = (c) => {
@@ -383,6 +406,7 @@ function Pane({ spec, focused, many, overview = false, popped = false }: { spec:
     return () => {
       ro.disconnect();
       unsubSpots();
+      offMarks();
       offLogSpots();
       offCtySpots();
       unwatchFt();
@@ -662,8 +686,11 @@ useStore.subscribe((s, p) => {
 useStore.subscribe((s, p) => {
   if (s.decoders === p.decoders) return;
   decoders.sync(s.decoders, (rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params));
-  // (a WSPR decoder's transmitting runs beside it, window or not: band hopping goes on with the window closed)
-  for (const [rx, d] of Object.entries(s.decoders)) if (d.kind === 'wspr') decwin.wsprDriver(Number(rx));
+  // (a WSPR or FST4W decoder's transmitting runs beside it, window or not: band hopping goes on with the window closed)
+  for (const [rx, d] of Object.entries(s.decoders)) {
+    if (d.kind === 'wspr') decwin.wsprDriver(Number(rx));
+    if (d.kind === 'fst4w') decwin.fst4wDriver(Number(rx));
+  }
 });
 
 // The transcriptions running, the same way; and their receivers' dials (a retune starts the transcript afresh).
@@ -705,6 +732,9 @@ function reside(rade: number[]): void {
     s.send({ case: 'receiverUpdate', value: { receiverId: id, params: { lowHz: q.lowHz, highHz: q.highHz } } } as never);
   }
 }
+
+ftfiles.setSession(() => kv.session?.id ?? null);
+
 raderuns.useRade.subscribe((n, o) => {
   if (n.version === o.version && n.side === o.side) return;
   const st = useStore.getState();
@@ -1116,14 +1146,18 @@ export function App() {
     const offSources = useStore.subscribe((s, p) => {
       if (s.selectedRx !== p.selectedRx || s.receivers !== p.receivers || s.layout.focus !== p.layout.focus) syncSources();
     });
-    const createRx = (hz: number) => {
+    const createRx = (hz: number, params: object = {}) => {
       const mode = defaultMode(hz);
       const [lowHz, highHz] = passbandFor(mode, defaultWidth(mode));
       selectNew = true;
       sock.send({
         case: 'receiverCreate',
-        value: { clientRef: 1n, params: { freqMhz: BigInt(Math.round(hz * 1000)), mode, lowHz, highHz }, audio: codecSub(useStore.getState().codec) },
+        value: { clientRef: 1n, params: { freqMhz: BigInt(Math.round(hz * 1000)), mode, lowHz, highHz, ...params }, audio: codecSub(useStore.getState().codec) },
       } as never);
+    };
+    bmctl.make.fn = (hz, params) => {
+      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
+      createRx(hz, params);
     };
     const anotherRx = (view: Geometry) => {
       void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
@@ -1133,12 +1167,11 @@ export function App() {
       selectNew = true;
       sock.send({ case: 'receiverCreate', value: { clientRef: 1n, params: V.sameAs(p as V.Tuning), audio: codecSub(st.codec) } } as never);
     };
-    const click = (key: number, hz: number) => {
-      // The first click also starts audio (browsers need a gesture).
-      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
+    /** The receiver a click in a pane is for (null: none, one is made), and whether the pane is its own window's. */
+    const clicked = (key: number, hz: number): { id: number | null; mine: boolean } => {
       const st = useStore.getState();
       const rt = paneRts.get(key);
-      if (!rt) return;
+      if (!rt) return { id: null, mine: false };
       const list = Object.values(st.receivers)
         .filter((r) => ownsRx(key, r.receiverId))
         .map((r) => ({ id: r.receiverId, freq: Number(r.params?.freqMhz ?? 0n) / 1000 }));
@@ -1153,11 +1186,19 @@ export function App() {
       const mine = own !== null && st.receivers[own] ? own : null;
       const onBox = () => (st.selectedRx !== null && ownsRx(key, st.selectedRx) ? st.selectedRx : src);
       const id = mine ?? panes.receiverForClick(list, st.selectedRx, rt.pan.geom, hz) ?? (boxSrc ? onBox() : st.bound === null ? st.selectedRx : null);
+      return { id: id !== null && st.receivers[id] ? id : null, mine: mine !== null };
+    };
+    const click = (key: number, hz: number) => {
+      // The first click also starts audio (browsers need a gesture).
+      void audio.start().then(() => set({ audioOn: true }), (e: Error) => notify(audioProblem(e)));
+      const st = useStore.getState();
+      if (!paneRts.has(key)) return;
+      const { id, mine } = clicked(key, hz);
       const r = id !== null ? st.receivers[id] : undefined;
       // To the nearest step of the receiver's mode (a new one's: the mode it will have).
       const m = r?.params?.mode ?? defaultMode(hz);
       const f = T.snap(hz, T.stepFor(st.steps, m));
-      if (mine !== null && mine !== st.selectedRx) set({ selectedRx: mine });
+      if (mine && id !== st.selectedRx) set({ selectedRx: id });
       else if (r && r.receiverId !== st.selectedRx) {
         // Not the active receiver (the active one isn't in this pane): the first click makes it active; the next
         // tunes it.
@@ -1237,6 +1278,7 @@ export function App() {
             saveSession(msg.value.session);
             // (decoded cycles the server hasn't taken: again)
             reporting.connected();
+            digilink.connected();
             autoTake = true;
             macs.clear();
             // (the receivers on UberSDR instances, KiwiSDR (Offload) boxes and USB SDRs there were, back)
@@ -1358,6 +1400,11 @@ export function App() {
               set({ txRx: msg.value.receiverId, mix: { ...useStore.getState().mix, [msg.value.receiverId]: { ...mixer.STRIP, mute: true } } });
               notify('Split: transmitting on B (muted: L·R hears A left and B right)');
             }
+            // (made for a spot's split: the same, or let go again if it isn't wanted any more)
+            if (fresh && msg.value.clientRef === vfoctl.SPOT_REF) {
+              set({ mix: { ...useStore.getState().mix, [msg.value.receiverId]: { ...mixer.STRIP, mute: true } } });
+              vfoctl.madeForSpot(msg.value.receiverId);
+            }
             const strip = fresh ? pendingStrips.get(msg.value.clientRef) : undefined;
             if (strip) {
               pendingStrips.delete(msg.value.clientRef);
@@ -1469,6 +1516,9 @@ export function App() {
           case 'notifyRead':
             notifyctl.fromServer(msg as never);
             break;
+          case 'digiRequest':
+            digilink.request(msg.value);
+            break;
           case 'hostStats':
             hoststats.push(msg.value);
             break;
@@ -1501,8 +1551,12 @@ export function App() {
           case 'ctlInput':
             ctlctl.serverInput(msg.value.device, msg.value.data);
             break;
+          case 'bookmarksVersion':
+            bmctl.seen(Number(msg.value.version));
+            break;
           case 'logVersion':
             LB.seen(Number(msg.value.version));
+            cty.serverHas(msg.value.cty);
             break;
           case 'hpsdrStatus': {
             const h = msg.value;
@@ -1656,7 +1710,17 @@ export function App() {
           } as never)
         : null,
     );
-    ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks, anotherRx, syncSources };
+    // (the FT8 and FT4 QSOs to the server, for the session's WSJT-X UDP listener; and what that asks)
+    const offDigi = digilink.attach({
+      send: (m) => sock.open && useStore.getState().access === 'full' && (sock.send(m as never), true),
+      driver: decwin.ftQsoOf,
+      dialHz: (rx) => vfo.rxHz(useStore.getState().receivers[rx]?.params),
+      me: () => LB.myStation(loadStation()),
+      say: (t) => notify(t),
+      haltOthers: (now) => wsprtx.all().forEach((w) => (now ? w.halt() : w.enableTx(false))),
+    });
+    const offDigiOp = windows.onOperator(digilink.operated);
+    ctlRef.current = { sock, audio, panes: paneRts, createView, click, syncMarks, anotherRx, rxFor: (key, hz) => clicked(key, hz).id, syncSources };
     set({ rxAudio: audio });
     audio.watch = useStore.getState().selectedRx;
     for (const [key, pan] of early) {
@@ -1740,6 +1804,8 @@ export function App() {
     mq.addEventListener('change', pauseHidden);
     return () => {
       mq.removeEventListener('change', pauseHidden);
+      offDigi();
+      offDigiOp();
       offUberActive();
       offUberKept();
       offKiwiKept();
@@ -1870,6 +1936,7 @@ export function App() {
 
   // Spots: the sources followed while the page runs; the cluster and RBN asked for again after a reconnect.
   useEffect(() => spotsctl.run(), []);
+  useEffect(() => actctl.run(), []);
   useEffect(() => notifyctl.start(), []);
   useEffect(() => watchctl.start(), []);
   useEffect(() => qsonotify.start(), []);
@@ -2010,8 +2077,14 @@ export function App() {
       <InPanel id="dxped">
         <DxpedPanel />
       </InPanel>
+      <InPanel id="needed">
+        <NeededPanel />
+      </InPanel>
       <InPanel id="voicescan">
         <VoiceScanPanel />
+      </InPanel>
+      <InPanel id="bookmarks">
+        <BookmarksPanel />
       </InPanel>
       <InPanel id="spectrogram">
         <SpectrogramPanel />
@@ -2074,12 +2147,15 @@ export function App() {
         <RadioPicker />
         <BandPlanEditor />
         <KeysDialog />
+        <BookmarkDialogs />
+        <PanMenuHost />
         <SpotsDialog />
         <PropagationDialog />
         <DxpedDialog />
         <NetsDialog />
         <NetBanner />
         <RotatorHost />
+        <OpeningsHost />
         <UbersdrDialog />
         <KiwiHost />
         <UsbHost />
@@ -2142,6 +2218,7 @@ export function App() {
       <InWindow id={Q.WIN} title="Lookup · hl2trx">
         <QrzWindow />
       </InWindow>
+      <ScoreHost at="top" />
       <InWindow id={LB.WIN} title="Log · hl2trx">
         <LogWindow />
       </InWindow>

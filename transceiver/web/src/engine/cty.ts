@@ -1,7 +1,8 @@
 // Callsigns to their DXCC entity (country), from cty.dat (AD1C's country files, www.country-files.com) and a map of
 // its entity names to ISO 3166-1 country codes (for the flags). For every decoder and anything else with a call:
-// `lookup(call)`. The files are fetched once, on first use; until they're in, lookup gives null and `onReady`
-// listeners are told when it can answer.
+// `lookup(call)`. The table is the server's (the one built in, or a newer one it fetched: server/src/ctyfile.rs), got
+// on first use, and again when the server has another; until it's in, lookup gives null and `onReady` listeners are
+// told when it can answer, and at each new one.
 
 export interface Entity {
   /** cty.dat's name for it ("England", "Asiatic Russia"). */
@@ -45,6 +46,9 @@ export const CONTINENTS: Record<string, string> = {
 
 let db: Db | null = null;
 let loading: Promise<void> | null = null;
+/** The version the server says it has ('': it hasn't said), and that of the table here. */
+let theirs = '';
+let mine = '';
 const ready = new Set<() => void>();
 
 /** Parse cty.dat (with the ISO map, by entity name). */
@@ -149,22 +153,36 @@ export function find(d: Db, call: string): Entity | null {
   return null;
 }
 
+async function table(path: string): Promise<string> {
+  const r = await fetch(path);
+  const t = r.ok ? await r.text() : '';
+  // (a path the server doesn't have gives the page itself: not a table)
+  if (!t || t.trimStart().startsWith('<')) throw new Error('no cty.dat');
+  return t;
+}
+
+/** The server says which version it has: another than the one here is read again (the old one answers until then). */
+export function serverHas(version: string): void {
+  if (!version || version === theirs) return;
+  theirs = version;
+  if (!db || mine === version) return;
+  loading = null;
+  void load();
+}
+
 function load(): Promise<void> {
   loading ??= (async () => {
     try {
       const [t, m] = await Promise.all([
-        // (a path the server doesn't have gives the page itself: not a table)
-        fetch('cty/cty.dat').then(async (r) => {
-          const t = r.ok ? await r.text() : '';
-          if (!t || t.trimStart().startsWith('<')) throw new Error('no cty.dat');
-          return t;
-        }),
+        table('/api/cty/file').catch(() => table('cty/cty.dat')),
         fetch('cty/cty_iso2_map.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
       ]);
       db = parse(t, m as Record<string, string | null>);
+      mine = /=VER(\d{8})/.exec(t)?.[1] ?? '';
       for (const f of ready) f();
     } catch {
-      loading = null; // (tried again on the next lookup)
+      loading = null; // (tried again on the next lookup, or the server's next word of it)
+      theirs = '';
     }
   })();
   return loading;
@@ -193,13 +211,11 @@ export function continentsOf(name: string): string[] {
   return [...(db?.continents.get(name) ?? [])];
 }
 
-/** Called once the table is in (at once if it already is); gives a function that stops it. */
+/** Called once the table is in (at once if it already is), and at each new one; gives a function that stops it. */
 export function onReady(f: () => void): () => void {
+  ready.add(f);
   if (db) f();
-  else {
-    ready.add(f);
-    void load();
-  }
+  else void load();
   return () => ready.delete(f);
 }
 

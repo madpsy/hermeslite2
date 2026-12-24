@@ -5,7 +5,9 @@
 // decode: a click on one answers it, as a double-click on its decode does.
 
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { FtInstance, FtState } from '../engine/decoders/ft';
+import type { FtState } from '../engine/decoders/ft';
+import type { FtLike } from '../engine/decoders/host';
+import { SIGNAL_HZ } from '../engine/ftclear';
 import * as ftcalls from '../engine/ftcalls';
 import * as ftfilter from '../engine/ftfilter';
 import { modsOf } from '../engine/ftseq';
@@ -13,13 +15,11 @@ import { useStation } from '../engine/station';
 import * as D from '../engine/decoders/spec';
 import { grabbed } from '../engine/digi';
 import type { FtQso } from '../engine/ftqso';
-import { FtWfLines, TOP_HZ } from '../engine/ftwf';
+import { ftLines, TOP_HZ } from '../engine/ftwf';
 import { useLut } from './Colours';
 import { useWaterfall } from './wfcanvas';
 
 const HEIGHT = 96;
-/** The signal's width, Hz (8 tones of 6.25 Hz; 4 of 20.8). */
-const WIDTH_HZ: Record<D.FtMode, number> = { ft8: 50, ft4: 83.3 };
 const TICKS = [500, 1000, 1500, 2000, 2500, 3000];
 
 type Target = 'rx' | 'tx' | 'both';
@@ -31,8 +31,8 @@ export function useCallsShown(where: ftcalls.Where): boolean {
   return useSyncExternalStore(ftcalls.onShown, () => ftcalls.shownOn(where));
 }
 
-export function FtWaterfall({ rx, inst, q, mode, tap }: { rx: number; inst: FtInstance | undefined; q: FtQso; mode: D.FtMode; /** For a finger: what a tap sets (a drag from by a marker moves that one), and no calls over it (too small to touch). */ tap?: 'rx' | 'tx' }) {
-  const lines = useMemo(() => () => new FtWfLines(D.PERIOD_MS[mode]), [mode]);
+export function FtWaterfall({ rx, inst, q, mode, tap }: { rx: number; inst: FtLike | undefined; q: FtQso; mode: D.FtMode; /** For a finger: what a tap sets (a drag from by a marker moves that one), and no calls over it (too small to touch). */ tap?: 'rx' | 'tx' }) {
+  const lines = useMemo(() => () => ftLines(D.PERIOD_MS[mode]), [mode]);
   const { wrapRef, cvRef, width } = useWaterfall(inst, lines, HEIGHT, useLut());
   const st = useSyncExternalStore(inst?.subscribe ?? noSub, inst?.get ?? noState);
   const shown = useCallsShown('wf') && !tap;
@@ -50,7 +50,7 @@ export function FtWaterfall({ rx, inst, q, mode, tap }: { rx: number; inst: FtIn
   const touch = useRef<{ x: number; on: 'rx' | 'tx' | null; moved: boolean } | null>(null);
 
   const s = q.seq;
-  const bw = WIDTH_HZ[mode];
+  const bw = SIGNAL_HZ[mode];
   const hzAt = (clientX: number) => {
     const r = wrapRef.current!.getBoundingClientRect();
     return Math.max(0, Math.min(TOP_HZ, ((clientX - r.left) / r.width) * TOP_HZ));
@@ -62,7 +62,7 @@ export function FtWaterfall({ rx, inst, q, mode, tap }: { rx: number; inst: FtIn
   };
   const pct = (hz: number) => `${(hz / TOP_HZ) * 100}%`;
   const marker = (hz: number, cls: string, label: string) => (
-    <div className={`ftwf-mark ${cls}`} style={{ left: pct(hz), width: pct(bw) }} title={`${label} ${hz} Hz`} />
+    <div className={`ftwf-mark ${cls}`} style={{ left: pct(hz), width: `max(2px, ${pct(bw)})` }} title={`${label} ${hz} Hz`} />
   );
 
   return (

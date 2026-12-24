@@ -42,6 +42,10 @@ export type ActionId =
   | 'anf'
   | 'notch.carrier'
   | 'sql'
+  | 'bm.add'
+  | 'bm.next'
+  | 'bm.prev'
+  | 'bm.open'
   | 'side.left'
   | 'side.right'
   | 'help';
@@ -74,6 +78,10 @@ export const ACTIONS: Action[] = [
   { id: 'rit.toggle', label: 'RIT on/off', group: 'Tuning', key: 'r' },
   { id: 'rit.clear', label: 'Clear RIT', group: 'Tuning', key: 'Shift+R' },
   { id: 'cw.zero', label: 'Zero beat: tune onto the CW signal', group: 'Tuning', key: 'z' },
+  { id: 'bm.add', label: 'Bookmark this: the receiver’s frequency, mode and filter', group: 'Tuning', key: 'Shift+B' },
+  { id: 'bm.next', label: 'Next bookmark up', group: 'Tuning', key: 'Shift+PageUp' },
+  { id: 'bm.prev', label: 'Next bookmark down', group: 'Tuning', key: 'Shift+PageDown' },
+  { id: 'bm.open', label: 'All the bookmarks', group: 'Tuning', key: 'Shift+K' },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(rx),
   { id: 'vfo.new', label: 'Make VFO B', group: 'Receivers', key: 'v' },
   { id: 'vfo.swap', label: 'Swap A and B', group: 'Receivers', key: 'x' },
@@ -176,8 +184,10 @@ export function load(): Keymap {
       const k = v[a.id];
       if (typeof k === 'string') map[a.id] = k ? normalise(k) : '';
     }
-    const seen = new Set<string>();
-    for (const a of ACTIONS) {
+    // (an action newer than what's kept doesn't take a key the operator has given to another, or to an entry)
+    const seen = new Set<string>(loadExtra().map((x) => x.key));
+    const set = (a: Action) => typeof v[a.id] === 'string';
+    for (const a of [...ACTIONS.filter(set), ...ACTIONS.filter((x) => !set(x))]) {
       if (!map[a.id]) continue;
       if (seen.has(map[a.id])) map[a.id] = '';
       else seen.add(map[a.id]);

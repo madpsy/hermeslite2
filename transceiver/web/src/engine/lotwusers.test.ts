@@ -37,4 +37,15 @@ describe("LoTW's users", () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(asked.length).toBe(1);
   });
+
+  it('the server without a list: not known, rather than not a user; asked again after a while', async () => {
+    let n = 0;
+    vi.stubGlobal('fetch', async () => (n++, new Response(JSON.stringify({ users: {}, info: { count: 0 } }), { status: 200 })));
+    LU.want('W1NEW');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(LU.useLotwUsers.getState().users.W1NEW).toBeUndefined();
+    LU.want('W1NEW');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(n).toBe(1);
+  });
 });

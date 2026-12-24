@@ -128,7 +128,7 @@ export function widthText(hz: number): string {
  * a second label beside it. */
 export const SAME_STATION_HZ = 1500;
 /** Spots that name a station a Voice spot can stand for (not broadcasters, nor the marks themselves). */
-const NAMED = new Set(['cluster', 'rbn', 'pota', 'psk', 'tci', 'freedv']);
+const NAMED = new Set(['cluster', 'rbn', 'pota', 'sota', 'wwff', 'psk', 'tci', 'freedv']);
 
 /** The marks as labels to draw: Voice spots (each with its S-meter reading) unless a spot of a named station is
  * near it, and QRM markers. `spots`: the spots drawn, for that. */
@@ -184,7 +184,7 @@ export function markColour(s: Spot, c: SigCfg): string | null {
 }
 
 /** Modes smart filtering leaves alone: CW and digital spots are confirmed by decoders, not by voice. */
-const NOT_VOICE = ['CW', 'FT', 'JS8', 'PSK', 'RTTY', 'WSPR'];
+const NOT_VOICE = ['CW', 'FT', 'FST4', 'JS8', 'PSK', 'RTTY', 'WSPR'];
 /** A spot confirmed once stays bright for this long after (s). */
 export const CONFIRM_GRACE_MS = 120_000;
 

@@ -44,6 +44,12 @@ const ICONS: Record<string, ReactNode> = {
       <path className="f" d="M8.7 4h6.6L12 10.5z"/>
     </>
   ),
+  // bookmark ribbon
+  bookmarks: (
+    <>
+      <path d="M6.5 3h11v18L12 16.5 6.5 21z"/>
+    </>
+  ),
   // passband curve
   rxfilter: (
     <>
@@ -75,6 +81,14 @@ const ICONS: Record<string, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="4"/>
       <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>
+    </>
+  ),
+  // a ring with a gap, and what fills it
+  needed: (
+    <>
+      <path d="M20 9.5A8.5 8.5 0 1 1 14.5 4"/>
+      <circle cx="18.2" cy="5.3" r="2.3"/>
+      <path d="M8.5 12.5l2.6 2.6 4.6-5.2"/>
     </>
   ),
   // palm on an island
@@ -212,6 +226,12 @@ const ICONS: Record<string, ReactNode> = {
   rotator: (
     <>
       <path d="M4.5 9.5h15M6 5v9M11 6v7M15 6.7v5.6M18.5 7.3v4.4M5 18.5c4 3 10 3 14 0M19.5 21.5v-3.3h-3.3"/>
+    </>
+  ),
+  // up to the layer and down again
+  openings: (
+    <>
+      <path d="M2.5 6.5C8 3 16 3 21.5 6.5M4 20 12 7.5 20 20M2.5 20h19"/>
     </>
   ),
   // two aerials into one

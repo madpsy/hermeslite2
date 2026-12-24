@@ -8,28 +8,24 @@
 // the main window (engine/decoders/rtty.ts), so it goes on with this window closed.
 
 import { entitle } from '../engine/windows';
-import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { create } from '@bufbuild/protobuf';
-import { notify, useRadioName, useStore } from '../store';
+import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
-import * as vfoctl from './vfoctl';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import * as D from '../engine/decoders/spec';
-import type { RttyInstance, RttyLine, RttyState } from '../engine/decoders/rtty';
-import * as P from '../engine/prefs';
+import type { RttyInstance, RttyState } from '../engine/decoders/rtty';
 import * as M from '../engine/cwmem';
 import { RxTuning } from './PopoutBar';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as cty from '../engine/cty';
 import * as tunectl from './tunectl';
-import { MarkCtx, Words } from './CwWindow';
+import { MarkCtx } from './CwWindow';
 import * as LF from '../engine/logfields';
-import { CwMemories } from './CwMemories';
-import { FtWfLines, PLAIN, floorBandOf } from '../engine/ftwf';
-import { useLut } from './Colours';
-import { useWaterfall } from './wfcanvas';
+import { RttyAutoRow } from './RttyAuto';
+import { Conversation, SendBar, TextWaterfall, khz } from './TextMode';
 import { passband } from './cwpass';
 import { openQsos } from './FtQsos';
 import { Toggle } from './controls';
@@ -37,17 +33,10 @@ import { Toggle } from './controls';
 const NONE: RttyState = { status: 'loading', lines: [], rx: { state: 0, hiHz: 0, snrDb: 0, reverse: false, quality: 0, afcHz: 0 }, tx: 'idle' };
 const noSub = () => () => {};
 const noGet = () => NONE;
-const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
-const khz = (hz: number) => (hz / 1e3).toFixed(2);
 
-/** Under this ('0'..'9'), a character is shown as uncertain. */
-const SURE = '1';
 const LO_HZ = 300;
 const HI_HZ = 2700;
-const WF_HEIGHT = 110;
 const TICKS = [500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500];
-/** A line typed longer than this is broken at a space (the other end's screen, and a teleprinter's 72 columns). */
-const WRAP = 68;
 
 function useInstance(rx: number): RttyInstance | undefined {
   const [, tick] = useState(0);
@@ -99,6 +88,7 @@ export function RttyWindow({ rx }: { rx: number }) {
 
   const rxs = st.rx;
   const hi = rxs.hiHz > 0 ? rxs.hiHz : o.markHz;
+  const tones = inst?.txTones();
   let status: string;
   if (st.status === 'error') status = `The receiver failed: ${st.error ?? 'unknown'}${/fetch|404|wasm/i.test(st.error ?? '') ? ' (this build has no RTTY receiver: npm run build-rtty)' : ''}`;
   else if (st.status === 'loading') status = 'Loading the RTTY receiver…';
@@ -194,329 +184,49 @@ export function RttyWindow({ rx }: { rx: number }) {
         <Toggle on={o.usos} label="USOS" title="Unshift on space: back to letters after a space (as most amateur software sends)" onChange={(v) => set({ usos: v })} />
         <Toggle on={o.afc} label="AFC" title="Follow a drifting station; unlocked, look for the tones near where they're set" onChange={(v) => set({ afc: v })} />
       </div>
-      <RttyWaterfall inst={inst} hi={hi} shift={o.shift} set={o.markHz} pass={passband(p, 0)} onPick={(hz) => void pick(hz)} />
-      <RttyText
+      <TextWaterfall
+        inst={inst}
+        lo={LO_HZ}
+        hi={HI_HZ}
+        ticks={TICKS}
+        pass={passband(p, 0)}
+        title="Click a signal: the receiver's tones to it"
+        onPick={(hz) => void pick(hz)}
+        marks={(pct) => (
+          <>
+            <div className="rttywf-pair" style={{ left: pct(hi - o.shift), width: `${(o.shift / (HI_HZ - LO_HZ)) * 100}%` }} />
+            <div className="ftwf-mark rttywf-tone" style={{ left: pct(hi - o.shift), width: '2px' }} title={`${Math.round(hi - o.shift)} Hz`} />
+            <div className="ftwf-mark rttywf-tone" style={{ left: pct(hi), width: '2px' }} title={`${Math.round(hi)} Hz`} />
+            {Math.abs(hi - o.markHz) >= 2 && <div className="ftwf-mark rttywf-set" style={{ left: pct(o.markHz), width: '1px' }} title={`Set: ${Math.round(o.markHz)} Hz (the AFC has moved it)`} />}
+          </>
+        )}
+      />
+      <Conversation
         st={st}
+        hint="Text appears here as it is read: click a signal in the waterfall to tune to it."
         onClear={() => inst?.clear()}
         onCall={(c) => M.setCall(c, M.RTTY_BOOK)}
         onCallShift={(c) => setMsg((m) => (m && !m.endsWith(' ') ? `${m} ` : m) + `${c} `)}
       />
-      <RttySend rx={rx} L={L} inst={inst} st={st} usb={usb} msg={msg} setMsg={setMsg} win={rootRef.current?.ownerDocument.defaultView ?? null} />
+      <SendBar
+        rx={rx}
+        L={L}
+        inst={inst}
+        st={st}
+        usb={usb}
+        msg={msg}
+        setMsg={setMsg}
+        win={rootRef.current?.ownerDocument.defaultView ?? null}
+        book={M.RTTY_BOOK}
+        level="rttyLevel"
+        hold="rttyHold"
+        holdTitle="Keep the over going (diddles) when what was typed has gone, until End"
+        sendsAt={tones ? `Sends mark ${tones.markHz} Hz, space ${tones.reverse ? tones.markHz + o.shift : tones.markHz - o.shift} Hz` : undefined}
+        capitals
+      >
+        {(can) => <RttyAutoRow rx={rx} inst={inst} can={can} />}
+      </SendBar>
     </div>
     </MarkCtx.Provider>
-  );
-}
-
-/** The noise floor's band: the receiver's passband while it's narrower than the view. */
-const floorBand = (pass: [number, number] | null) => floorBandOf(pass, LO_HZ, HI_HZ);
-
-function RttyWaterfall({ inst, hi, shift, set, pass, onPick }: { inst: RttyInstance | undefined; hi: number; shift: number; set: number; pass: [number, number] | null; onPick: (hz: number) => void }) {
-  const maker = useRef<FtWfLines | null>(null);
-  const passKey = pass ? `${pass[0]}:${pass[1]}` : '';
-  const lines = useMemo(
-    () => () => {
-      const l = new FtWfLines(60_000, 480, { n: 2048, loHz: LO_HZ, hiHz: HI_HZ }, PLAIN);
-      maker.current = l;
-      l.setFloorBand(floorBand(pass));
-      return l;
-    },
-    // (made once; the floor's band follows the filter below)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
-  useEffect(() => {
-    maker.current?.setFloorBand(floorBand(pass));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [passKey]);
-  const { wrapRef, cvRef } = useWaterfall(inst, lines, WF_HEIGHT, useLut());
-  const [hover, setHover] = useState<number | null>(null);
-  const hzAt = (clientX: number) => {
-    const b = wrapRef.current!.getBoundingClientRect();
-    return LO_HZ + Math.max(0, Math.min(1, (clientX - b.left) / b.width)) * (HI_HZ - LO_HZ);
-  };
-  const pct = (hz: number) => `${((hz - LO_HZ) / (HI_HZ - LO_HZ)) * 100}%`;
-  return (
-    <div
-      className="ftwf rttywf"
-      ref={wrapRef}
-      title="Click a signal: the receiver's tones to it"
-      onPointerDown={(e) => {
-        if (e.button === 0) onPick(Math.round(hzAt(e.clientX)));
-      }}
-      onPointerMove={(e) => setHover(Math.round(hzAt(e.clientX)))}
-      onPointerLeave={() => setHover(null)}
-    >
-      <div className="ftwf-scale">
-        {TICKS.map((t) => (
-          <span key={t} style={{ left: pct(t) }}>
-            {t}
-          </span>
-        ))}
-        {hover !== null && (
-          <span className="ftwf-hover" style={{ left: pct(hover) }}>
-            {hover}
-          </span>
-        )}
-      </div>
-      <div className="ftwf-body" style={{ height: WF_HEIGHT }}>
-        <canvas ref={cvRef} />
-        <div className="rttywf-pair" style={{ left: pct(hi - shift), width: `${(shift / (HI_HZ - LO_HZ)) * 100}%` }} />
-        <div className="ftwf-mark rttywf-tone" style={{ left: pct(hi - shift), width: '2px' }} title={`${Math.round(hi - shift)} Hz`} />
-        <div className="ftwf-mark rttywf-tone" style={{ left: pct(hi), width: '2px' }} title={`${Math.round(hi)} Hz`} />
-        {Math.abs(hi - set) >= 2 && <div className="ftwf-mark rttywf-set" style={{ left: pct(set), width: '1px' }} title={`Set: ${Math.round(set)} Hz (the AFC has moved it)`} />}
-      </div>
-    </div>
-  );
-}
-
-/** A read line's text, its own lines kept. */
-function ReadText({ text, sure, onCall, onCallShift }: { text: string; sure: string; onCall?: (c: string) => void; onCallShift?: (c: string) => void }) {
-  const out: ReactElement[] = [];
-  let at = 0;
-  for (const [i, l] of text.split('\n').entries()) {
-    if (i > 0) out.push(<br key={`b${i}`} />);
-    out.push(<Words key={i} text={l} sure={sure.slice(at, at + l.length).replace(/./g, (d) => (d < SURE ? '0' : '9'))} onCall={onCall} onCallShift={onCallShift} />);
-    at += l.length + 1;
-  }
-  return <>{out}</>;
-}
-
-function RttyText({ st, onClear, onCall, onCallShift }: { st: RttyState; onClear: () => void; onCall: (call: string) => void; onCallShift: (call: string) => void }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [follow, setFollow] = useState(true);
-  const [copied, setCopied] = useState(false);
-  useLayoutEffect(() => {
-    const b = box.current;
-    if (b && follow) b.scrollTop = b.scrollHeight;
-  }, [st.lines, follow]);
-  const shown = st.lines.filter((l) => l.text);
-  const empty = shown.length === 0;
-  const live = st.status === 'ready';
-  const copy = () => {
-    const text = shown.map((l) => `${hhmm(l.atMs)} ${khz(l.freqHz)} ${l.tx ? 'TX ' : ''}${l.text.replace(/\n/g, '\n    ')}`).join('\n');
-    const nav = box.current?.ownerDocument.defaultView?.navigator ?? navigator;
-    void nav.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
-    });
-  };
-  const lastRead = (() => {
-    for (let i = st.lines.length - 1; i >= 0; i--) if (!st.lines[i]!.tx) return i;
-    return -1;
-  })();
-  return (
-    <>
-      <div className="dec-tools">
-        <span className="dec-count">
-          {shown.length} over{shown.length === 1 ? '' : 's'}
-        </span>
-        {!follow && (
-          <button className="btn" onClick={() => setFollow(true)}>
-            Newest
-          </button>
-        )}
-        <button className="btn" onClick={copy} disabled={empty} title="The conversation, an over a paragraph (UTC, kHz)">
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-        <button className="btn" onClick={onClear} disabled={empty}>
-          Clear
-        </button>
-      </div>
-      <div
-        className="dec-panes cw-lines rtty-lines"
-        ref={box}
-        aria-live="polite"
-        onScroll={(e) => {
-          const b = e.currentTarget;
-          setFollow(b.scrollHeight - b.scrollTop - b.clientHeight < 24);
-        }}
-      >
-        {st.lines.map((l: RttyLine, i) => {
-          if (l.tx) return <SentLine key={`${l.atMs}:${i}`} l={l} />;
-          const reading = i === lastRead && i === st.lines.length - 1;
-          if (!l.text && !reading) return null;
-          return (
-            <div key={`${l.atMs}:${i}`} className={`cw-line ${reading && live ? 'live' : ''}`}>
-              <span className="cw-at">{hhmm(l.atMs)}</span>
-              <span className="cw-freq">{khz(l.freqHz)}</span>
-              <span className="cw-text rtty-text">
-                <ReadText text={l.text} sure={l.sure} onCall={onCall} onCallShift={onCallShift} />
-                {reading && live && <span className="cw-caret" aria-hidden="true" />}
-              </span>
-            </div>
-          );
-        })}
-        {empty && st.status !== 'error' && <p className="cw-hint">{st.status === 'loading' ? 'Loading the receiver.' : 'Text appears here as it is read: click a signal in the waterfall to tune to it.'}</p>}
-      </div>
-    </>
-  );
-}
-
-/** A line we sent: what has gone out, then what's still to go (faint). */
-function SentLine({ l }: { l: RttyLine }) {
-  const n = l.tx!.sent;
-  return (
-    <div className="cw-line cw-tx">
-      <span className="cw-at">{hhmm(l.atMs)}</span>
-      <span className="cw-freq">TX</span>
-      <span className="cw-text rtty-text">
-        {l.text.slice(0, n)}
-        {n < l.text.length && <span className="cw-queued">{l.text.slice(n)}</span>}
-        {l.tx!.stopped && <span className="cw-stopped"> (stopped)</span>}
-      </span>
-    </div>
-  );
-}
-
-/** Text broken at spaces into lines no longer than WRAP, `col` characters already on the current one. */
-export function wrapLines(text: string, col: number): string {
-  let out = '';
-  let c = col;
-  for (const w of text.split(/(\n| )/)) {
-    if (w === '\n') {
-      out += w;
-      c = 0;
-    } else if (w === ' ') {
-      if (c > 0) {
-        out += ' ';
-        c++;
-      }
-    } else if (w) {
-      if (c > 0 && c + w.length > WRAP) {
-        out = out.replace(/ $/, '') + '\n';
-        c = 0;
-      }
-      out += w;
-      c += w.length;
-    }
-  }
-  return out;
-}
-
-/** The message bar: Enter sends the line typed (on the over on the air, or starting one); the memories; End, Halt,
- * Hold; the level. Sending needs the transmitter on this receiver, in USB. */
-function RttySend({
-  rx,
-  L,
-  inst,
-  st,
-  usb,
-  msg,
-  setMsg,
-  win,
-}: {
-  rx: number;
-  L: string;
-  inst: RttyInstance | undefined;
-  st: RttyState;
-  usb: boolean;
-  msg: string;
-  setMsg: (m: string) => void;
-  win: Window | null;
-}) {
-  const receivers = useStore((s) => s.receivers);
-  const selectedRx = useStore((s) => s.selectedRx);
-  const txRx = useStore((s) => s.txRx);
-  const [level, setLevel] = useState(() => P.get('rttyLevel'));
-  const [hold, setHold] = useState(() => P.get('rttyHold'));
-  useEffect(() => {
-    if (inst) inst.hold = hold;
-  }, [inst, hold]);
-  const ids = Object.keys(receivers).map(Number);
-  const txId = V.txReceiver(ids, selectedRx, txRx);
-  const here = txId === rx;
-  const can = here && usb && !!inst;
-  const onAir = st.tx !== 'idle';
-
-  // (where the other end's line is: what we've sent since our last newline)
-  const col = () => {
-    const last = st.lines.at(-1);
-    if (!last?.tx || last.tx.done) return 0;
-    return last.text.length - (last.text.lastIndexOf('\n') + 1);
-  };
-  const send = (text: string) => {
-    if (!inst || !text) return;
-    const why = inst.send(wrapLines(text, col()));
-    if (why) notify(`Not sent: ${why}`);
-  };
-  const sendTyped = () => {
-    const t = msg.replace(/\s+/g, ' ').trim();
-    if (!t) return;
-    send(`${t}\n`);
-    setMsg('');
-  };
-  const makeTx = () => vfoctl.transmitOn(rx);
-
-  const tL = txId !== null ? V.letter(ids, txId) : '';
-  const tones = inst?.txTones();
-  return (
-    <div className="cw-send">
-      {!here && (
-        <div className="cw-send-note">
-          <span>{txId === null ? 'No receiver transmits.' : `The transmitter is on ${tL}.`}</span>
-          <button className="btn" onClick={makeTx} title={`Transmit on ${L}, so what you type here goes out on its frequency`}>
-            Transmit on {L}
-          </button>
-        </div>
-      )}
-      {st.txError && <div className="dec-warn rtty-txerr">Not sent: {st.txError}</div>}
-      <CwMemories active={can} can={can} onSend={send} onStop={() => inst?.halt()} book={M.RTTY_BOOK} win={win} />
-      <div className="cw-send-row">
-        <input
-          className="cw-send-input"
-          value={msg}
-          disabled={!can}
-          placeholder={!here ? `Transmit on ${L} to send` : !usb ? `Set ${L} to USB to send` : onAir ? 'More: Enter adds it to this over' : 'Message: Enter sends it, Esc stops'}
-          spellCheck={false}
-          autoCapitalize="characters"
-          onChange={(e) => setMsg(e.target.value.toUpperCase())}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              sendTyped();
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              inst?.halt();
-            }
-          }}
-        />
-        <button className="btn" disabled={!can || !msg.trim()} onClick={sendTyped}>
-          Send
-        </button>
-        <button className="btn" disabled={!onAir || st.tx === 'ending'} onClick={() => inst?.end()} title="End the over: what's still to go goes, then off">
-          End
-        </button>
-        <button className={`btn ${onAir ? 'rtty-halt' : ''}`} disabled={!onAir} onClick={() => inst?.halt()} title="Stop now: what's still to go is dropped (Esc)">
-          Halt
-        </button>
-        <Toggle
-          on={hold}
-          label="Hold"
-          title="Keep the over going (diddles) when what was typed has gone, until End"
-          onChange={(v) => {
-            setHold(v);
-            P.put('rttyHold', v);
-          }}
-        />
-        <label className="cw-send-wpm" title="The level, from the transmitter's drive (dB)">
-          <input
-            type="range"
-            min={-30}
-            max={0}
-            step={1}
-            value={level}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setLevel(v);
-              P.put('rttyLevel', v);
-            }}
-          />
-          {level} dB
-        </label>
-        <span className={`rtty-txstate ${onAir ? 'on' : ''}`} title={tones ? `Sends mark ${tones.markHz} Hz, space ${tones.reverse ? tones.markHz + (inst?.opts.shift ?? 170) : tones.markHz - (inst?.opts.shift ?? 170)} Hz` : undefined}>
-          {st.tx === 'starting' ? 'keying…' : st.tx === 'on' ? 'ON AIR' : st.tx === 'ending' ? 'ending…' : ''}
-        </span>
-      </div>
-    </div>
   );
 }

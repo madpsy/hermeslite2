@@ -13,7 +13,7 @@ describe('the Digital view’s receiver', () => {
 
 describe('its modes and bands', () => {
   it('offers every decoder there is', () => {
-    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'ft4', 'ft8', 'jtty', 'rtty', 'sstv', 'wspr']);
+    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'fst4', 'fst4w', 'ft2', 'ft4', 'ft8', 'jtty', 'psk', 'rtty', 'sstv', 'wspr']);
     for (const m of G.MODES) expect(D.modeOf(D.specFor(m.id))).toBe(m.id);
     expect(G.isMode('ft8')).toBe(true);
     expect(G.isMode('gone')).toBe(false);
@@ -22,8 +22,11 @@ describe('its modes and bands', () => {
     expect(G.dials('ft8').find((d) => d.hz === 14.074e6)).toEqual({ hz: 14.074e6, band: '20 m', mhz: '14.074' });
     expect(G.dials('ft8').find((d) => d.hz === 18.1e6)?.mhz).toBe('18.1');
     expect(G.dials('wspr').find((d) => d.band === '20 m')?.mhz).toBe('14.0956');
+    expect(G.dials('fst4').map((d) => `${d.band} ${d.mhz}`)).toEqual(['2200 m 0.136', '630 m 0.4742', '160 m 1.839']);
+    expect(G.dials('fst4w').map((d) => d.mhz)).toEqual(['0.136', '0.4742', '1.8368', '3.5686', '7.0386', '10.1387', '14.0956', '18.1046', '21.0946', '24.9246', '28.1246']);
     expect(G.dials('jtty').at(-1)?.band).toBe('2 m');
     expect(G.dials('cw')).toEqual([]);
+    expect(G.dials('psk').find((d) => d.band === '20 m')?.mhz).toBe('14.07');
     for (const m of G.MODES) for (const d of G.dials(m.id)) expect(d.band, `${m.id} ${d.hz}`).toMatch(/^\d+ m$/);
   });
   it('knows when a receiver is on one', () => {
@@ -32,10 +35,13 @@ describe('its modes and bands', () => {
     expect(G.onDial('rtty', 14.08e6)).toBeNull();
   });
   it('counts the slot down', () => {
-    expect(G.slot('ft8', 15_000 * 100 + 5_000)).toEqual({ frac: 1 / 3, left: 10 });
-    expect(G.slot('ft4', 7_500 * 9)?.left).toBe(8);
-    expect(G.slot('wspr', 120_000 * 3 + 60_000)).toEqual({ frac: 0.5, left: 60 });
-    expect(G.slot('cw', 1)).toBeNull();
+    const slot = (m: D.AnyMode, now: number) => G.slot(D.specFor(m, { fst4: 300, fst4w: 1800 }), now);
+    expect(slot('ft8', 15_000 * 100 + 5_000)).toEqual({ frac: 1 / 3, left: 10 });
+    expect(slot('ft4', 7_500 * 9)?.left).toBe(8);
+    expect(slot('wspr', 120_000 * 3 + 60_000)).toEqual({ frac: 0.5, left: 60 });
+    expect(slot('fst4', 300_000 * 7 + 60_000)).toEqual({ frac: 0.2, left: 240 });
+    expect(slot('fst4w', 1_800_000 * 2 + 900_000)).toEqual({ frac: 0.5, left: 900 });
+    expect(slot('cw', 1)).toBeNull();
   });
 });
 

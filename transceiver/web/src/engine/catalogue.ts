@@ -83,7 +83,7 @@ const AGCS: Choice[] = [
 export const TUNING_STEPS = [1, 10, 50, 100, 500, 1000, 2500, 5000, 9000, 10000, 12500, 25000];
 /** The bands a 'band' entry offers before the page's plan is known (the page's own plan replaces them). */
 export const LAYERS = 4;
-export const DECODERS: Choice[] = ['FT8', 'FT4', 'WSPR', 'CW', 'RTTY', 'JTTY', 'SSTV'].map((m) => ({ v: m.toLowerCase(), label: m }));
+export const DECODERS: Choice[] = ['FT8', 'FT4', 'FT2', 'FST4', 'WSPR', 'FST4W', 'CW', 'RTTY', 'PSK', 'JTTY', 'SSTV'].map((m) => ({ v: m.toLowerCase(), label: m === 'PSK' ? 'PSK31' : m }));
 export const CW_MEMORIES = 8;
 export const VOICE_SLOTS = 6;
 
@@ -104,6 +104,10 @@ export const FUNCTIONS: Fn[] = [
   { id: 'band', label: 'Band', cat: 'Tuning', choices: 'dynamic', rx: true, words: 'band stack register' },
   { id: 'band.up', label: 'Next band up', cat: 'Tuning', press: true },
   { id: 'band.down', label: 'Next band down', cat: 'Tuning', press: true },
+  { id: 'bm.add', label: 'Bookmark the receiver as it is', cat: 'Tuning', press: true, words: 'memory favourite' },
+  { id: 'bm.next', label: 'Next bookmark up', cat: 'Tuning', press: true, words: 'memory' },
+  { id: 'bm.prev', label: 'Next bookmark down', cat: 'Tuning', press: true, words: 'memory' },
+  { id: 'bm.open', label: 'All the bookmarks (the table)', cat: 'Tuning', press: true, words: 'memory manage' },
   { id: 'rx.rit', label: 'RIT offset (turns RIT on)', cat: 'Tuning', param: P(-9990, 9990, 10, 'Hz', { fine: 1 }), rx: true, words: 'clarifier' },
   { id: 'rit.toggle', label: 'RIT on/off', cat: 'Tuning', toggle: true, rx: true },
   { id: 'rit.clear', label: 'Clear RIT', cat: 'Tuning', press: true, rx: true },
@@ -200,10 +204,10 @@ export const FUNCTIONS: Fn[] = [
   ...DECODERS.map((d): Fn => ({ id: `dec.${d.v}`, label: `Decode ${d.label} (or show its window)`, cat: 'Digital', press: true, rx: true })),
   { id: 'dec.show', label: "The decoder's window", cat: 'Digital', press: true, rx: true },
   { id: 'dec.stop', label: 'Stop the decoder', cat: 'Digital', press: true, rx: true },
-  { id: 'ft.enable', label: 'FT8/FT4: Enable Tx on/off', cat: 'Digital', toggle: true, tx: true, rx: true },
-  { id: 'ft.run', label: 'FT8/FT4: start the run', cat: 'Digital', press: true, tx: true, rx: true },
-  { id: 'ft.stop', label: 'FT8/FT4: stop the run (the over finishes)', cat: 'Digital', press: true, rx: true },
-  { id: 'ft.halt', label: 'FT8/FT4: halt Tx now', cat: 'Digital', press: true, rx: true },
+  { id: 'ft.enable', label: 'FT8, FT4, FT2, FST4: Enable Tx on/off', cat: 'Digital', toggle: true, tx: true, rx: true },
+  { id: 'ft.run', label: 'FT8, FT4, FT2, FST4: start the run', cat: 'Digital', press: true, tx: true, rx: true },
+  { id: 'ft.stop', label: 'FT8, FT4, FT2, FST4: stop the run (the over finishes)', cat: 'Digital', press: true, rx: true },
+  { id: 'ft.halt', label: 'FT8, FT4, FT2, FST4: halt Tx now', cat: 'Digital', press: true, rx: true },
   // Logging & spots
   { id: 'log.open', label: 'The logbook', cat: 'Logging & spots', press: true },
   { id: 'spot.next', label: 'Tune to the next spot up', cat: 'Logging & spots', press: true, rx: true },
@@ -223,6 +227,7 @@ export const FUNCTIONS: Fn[] = [
   { id: 'win.controllers', label: 'The Controllers window', cat: 'Windows & panels', toggle: true },
   { id: 'win.spots', label: 'The spots window', cat: 'Windows & panels', toggle: true },
   { id: 'win.prop', label: 'The propagation window', cat: 'Windows & panels', toggle: true },
+  { id: 'win.openings', label: 'The openings window (which bands are open, and when)', cat: 'Windows & panels', toggle: true },
   { id: 'win.rec', label: 'The recordings window', cat: 'Windows & panels', toggle: true },
   { id: 'win.station', label: 'The station window', cat: 'Windows & panels', toggle: true },
   { id: 'win.bandplan', label: 'The band plan', cat: 'Windows & panels', toggle: true },

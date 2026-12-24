@@ -96,6 +96,7 @@ export const PANELS: PanelDef[] = [
   { id: 'rxdsp', title: 'Receiver DSP', home: 'left' },
   { id: 'rxaudio', title: 'Receive audio', home: 'left' },
   { id: 'tuning', title: 'Tuning', home: 'left' },
+  { id: 'bookmarks', title: 'Bookmarks', home: 'left' },
   { id: 'rxfilter', title: 'RX filters', home: 'left' },
   { id: 'skimmer', title: 'Skimmer', home: 'left' },
   // (what the radio's signal scan hears: voice in what its DDCs cover)
@@ -104,6 +105,8 @@ export const PANELS: PanelDef[] = [
   { id: 'spectrogram', title: 'Spectrogram', home: 'left' },
   { id: 'prop', title: 'Propagation', home: 'left' },
   { id: 'dxped', title: 'DXpeditions', home: 'left' },
+  // (what the logbook still needs, with somebody on the air now to fill it)
+  { id: 'needed', title: 'Needed', home: 'left' },
   { id: 'rxtone', title: 'Receive EQ and AGC', home: 'left', startHidden: true },
   { id: 'key', title: 'Keying', home: 'right' },
   { id: 'drive', title: 'Drive', home: 'right' },
@@ -124,6 +127,8 @@ export const PANELS: PanelDef[] = [
   // (opened when a receiver is switched into RADE)
   { id: 'rade', title: 'RADE', home: { w: 620, h: 460 }, startHidden: true },
   { id: 'rotator', title: 'Rotator', home: { w: 1000, h: 660 }, startHidden: true },
+  // (which bands are open, when and to where; the beacons)
+  { id: 'openings', title: 'Openings', home: { w: 900, h: 760 }, startHidden: true },
   // (a receiver's diversity: two radios on one clock; narrow in a side, more of it with room)
   { id: 'diversity', title: 'Diversity', home: { w: 1040, h: 780 }, startHidden: true },
   // (receivers on KiwiSDR (Offload) boxes: found, saved, checked by address)

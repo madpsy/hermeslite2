@@ -25,6 +25,8 @@ export interface TxCtl {
   /** The microphone's stream while it's on (null: off). */
   micStream(): MediaStream | null;
   powerW(): number;
+  /** The longest over there may be now, s (NaN: not known). */
+  overS(): number;
   swr(): number;
   /** The drive now: the digital level (dB, ≤ 0) and the radio's 4-bit drive (0–15); null: not known yet. */
   drive(): { driveDb: number; drive4: number } | null;

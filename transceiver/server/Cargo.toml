@@ -29,3 +29,7 @@ opt-level = 3
 # (the SSTV receiver's tests decode minutes of audio)
 [profile.dev.package.sstv]
 opt-level = 3
+
+# (the SuperFox decoder's too, against noise)
+[profile.dev.package.sfox]
+opt-level = 3

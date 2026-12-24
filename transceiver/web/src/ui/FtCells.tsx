@@ -6,8 +6,11 @@ import * as cty from '../engine/cty';
 import * as grids from '../engine/grids';
 import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
-import { senderOf } from '../engine/ftseq';
+import { baseCallsign, senderOf } from '../engine/ftseq';
 import * as LU from '../engine/lotwusers';
+import * as never from '../engine/never';
+import { openLookup } from './Qrz';
+import type { MenuItem } from './RowMenu';
 
 /** The sender's distance and bearing (blank: no locator heard from it, or none set for this station). */
 export function PathCells({ message }: { message: string }) {
@@ -44,11 +47,52 @@ export function PathCells({ message }: { message: string }) {
 export function FtMark({ message, at }: { message: string; at: { band: string; mode: string } }) {
   const { call } = senderOf(message);
   const m = LB.useMark(call ?? '', at.band, at.mode);
-  return m ? (
-    <span className={`wk wk-${m}`} title={`${call}: ${LF.MARK_TITLE[m]}`}>
-      {LF.MARK_LABEL[m]}
+  return (
+    <>
+      {m && (
+        <span className={`wk wk-${m}`} title={`${call}: ${LF.MARK_TITLE[m]}`}>
+          {LF.MARK_LABEL[m]}
+        </span>
+      )}
+      {call && <NeverMark call={call} />}
+    </>
+  );
+}
+
+/** "NEVER": on the never-answer list. */
+function NeverMark({ call }: { call: string }) {
+  const n = never.matchIn(never.useNever((s) => s.list), call);
+  return n ? (
+    <span className="wk wk-other" title={`${n.p} is on your never-answer list: the run doesn't call or answer it (a double-click does)`}>
+      NEVER
     </span>
   ) : null;
+}
+
+/** The never-answer choice for a call: onto the list, or off it (the entry it matches: its own, or a prefix's). */
+export function neverItem(call: string): MenuItem {
+  const n = never.matchIn(never.useNever.getState().list, call);
+  const base = baseCallsign(call);
+  return n
+    ? { text: `Allow ${n.p} again`, title: 'Off the never-answer list: the run may call and answer it', run: () => never.remove([n.p]) }
+    : { text: `Never answer ${base}`, title: 'The run never calls or answers it, until you allow it again here. A double-click on it still works', run: () => void never.add(base) };
+}
+
+/** A station's menu (right-click, or hold a finger on it), wherever its call is. */
+export function stationMenu(call: string, answer?: () => void): MenuItem[] {
+  if (!call || call === '...') return [];
+  return [...(answer ? [{ text: `Answer ${call}`, run: answer }] : []), { text: `Look up ${call}`, run: () => openLookup(call) }, neverItem(call)];
+}
+
+/** The never-answer choice as a button (a phone's station card). */
+export function NeverButton({ call }: { call: string }) {
+  never.useNever((s) => s.list);
+  const x = neverItem(call);
+  return (
+    <button type="button" className="btn" title={x.title} onClick={x.run}>
+      {x.text}
+    </button>
+  );
 }
 
 /** Whether the sender hears me, as PSK Reporter says: "⇄ −12" (it spotted me lately, at that), "✗" (it reports, and

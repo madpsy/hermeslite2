@@ -1,7 +1,7 @@
 //! Spots for the panadapter from sources a browser can't reach itself: a DX cluster and the Reverse Beacon Network
 //! (telnet, followed while a page asks, one connection shared by the pages asking for the same; signed-in pages send
 //! them commands and post spots) and PSKReporter (its query API has no cross-origin access: fetched here, at most every five
-//! minutes a band, as it asks). POTA's API is open to pages, so the browser asks it directly.
+//! minutes a band, as it asks). The activators' lists are `feeds.rs`'s.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,8 +57,10 @@ pub fn parse_dx(line: &str, now_ms: i64, source: &str) -> Option<pb::Spot> {
 
 /// A mode a spot's comment names.
 fn mode_in(comment: &str) -> Option<&'static str> {
-    const MODES: [&str; 15] =
-        ["CW", "SSB", "USB", "LSB", "AM", "FM", "FT8", "FT4", "JTTY", "RTTY", "PSK31", "PSK", "JS8", "SSTV", "OLIVIA"];
+    const MODES: [&str; 18] = [
+        "CW", "SSB", "USB", "LSB", "AM", "FM", "FT8", "FT4", "FT2", "FST4", "FST4W", "JTTY", "RTTY", "PSK31", "PSK",
+        "JS8", "SSTV", "OLIVIA",
+    ];
     comment
         .split(|c: char| !c.is_ascii_alphanumeric())
         .find_map(|w| MODES.iter().find(|m| w.eq_ignore_ascii_case(m)).copied())
@@ -502,6 +504,7 @@ mod tests {
         assert_eq!(mode_in("tnx jtty qso"), Some("JTTY"));
         assert_eq!(mode_in("RTTY contest"), Some("RTTY"));
         assert_eq!(mode_in("ft8 -10"), Some("FT8"));
+        assert_eq!(mode_in("FST4-60 weak"), Some("FST4"));
         assert_eq!(mode_in("tnx qso 73"), None);
     }
 

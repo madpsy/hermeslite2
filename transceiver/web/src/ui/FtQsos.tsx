@@ -69,7 +69,7 @@ const spanText = (m: number) => (m < 60 ? `${m} min` : m < 1440 ? `${m / 60} h` 
 const WHOSE_TEXT: [Whose, string, string][] = [
   ['all', 'Everyone’s', 'Every QSO heard going on'],
   ['now', 'Mine now', 'Only my QSO in hand: the call I’m calling or working'],
-  ['before', 'My earlier', 'Only my QSOs logged earlier (FT8 and FT4, the active logbook’s)'],
+  ['before', 'My earlier', 'Only my QSOs logged earlier (FT8, FT4, FT2 and FST4, the active logbook’s)'],
   ['both', 'All mine', 'My QSO in hand and those logged earlier'],
 ];
 
@@ -83,7 +83,7 @@ function useQrzGrids(calls: string[]): number {
   const account = Q.useQrz((s) => s.account);
   const key = calls.join(' ');
   useEffect(() => {
-    if (!Q.ready(account)) return;
+    if (!Q.signedIn(account)) return;
     let live = true;
     for (const c of calls) {
       if (qrzAsked.has(c) || !LF.lookupable(c)) continue;
@@ -155,11 +155,13 @@ const STAGE_TITLE: Record<Stage, string> = {
 };
 const hhmmss = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
-/** A decoder the window can follow: an FT decoder, or a JTTY or RTTY one (in FT's shape, engine/jttyqsos.ts and
- * engine/rttyqsos.ts). */
+/** A decoder the window can follow: an FT decoder, or a JTTY, RTTY or PSK one (in FT's shape,
+ * engine/jttyqsos.ts, engine/rttyqsos.ts and engine/pskband.ts). */
 interface Dec {
-  kind: 'ft' | 'jtty' | 'rtty';
+  kind: 'ft' | 'jtty' | 'rtty' | 'psk';
   decodes: () => FtDecode[];
+  /** How long back a CQ is still answered, ms. */
+  cqMs: number;
   subscribe: (fn: () => void) => () => void;
 }
 
@@ -181,12 +183,13 @@ function rttyDecodes(i: RttyInstance): FtDecode[] {
   return d;
 }
 
-/** The page's decoders the window can follow, by receiver: FT's, then JTTY's, then RTTY's. */
+/** The page's decoders the window can follow, by receiver: FT's, then JTTY's, RTTY's and PSK's. */
 function allDecoders(): [number, Dec][] {
   return [
-    ...host.ftInstances().map(([r, i]): [number, Dec] => [r, { kind: 'ft', decodes: () => i.get().decodes, subscribe: i.subscribe }]),
-    ...host.jttyInstances().map(([r, i]): [number, Dec] => [r, { kind: 'jtty', decodes: () => jttyDecodes(i), subscribe: i.subscribe }]),
-    ...host.rttyInstances().map(([r, i]): [number, Dec] => [r, { kind: 'rtty', decodes: () => rttyDecodes(i), subscribe: i.subscribe }]),
+    ...host.ftInstances().map(([r, i]): [number, Dec] => [r, { kind: 'ft', cqMs: Math.max(W.CQ_ANSWER_MS, D.recentMs(i.mode)), decodes: () => i.get().decodes, subscribe: i.subscribe }]),
+    ...host.jttyInstances().map(([r, i]): [number, Dec] => [r, { kind: 'jtty', cqMs: W.CQ_ANSWER_MS, decodes: () => jttyDecodes(i), subscribe: i.subscribe }]),
+    ...host.rttyInstances().map(([r, i]): [number, Dec] => [r, { kind: 'rtty', cqMs: W.CQ_ANSWER_MS, decodes: () => rttyDecodes(i), subscribe: i.subscribe }]),
+    ...host.pskInstances().map(([r, i]): [number, Dec] => [r, { kind: 'psk', cqMs: W.CQ_ANSWER_MS, decodes: () => i.get().overs as FtDecode[], subscribe: i.subscribe }]),
   ];
 }
 
@@ -303,7 +306,7 @@ export function QsoWindow() {
       .filter((q) => !picked || LF.bandOf(q.dialHz) === picked);
     // (logged: the band chosen, else one decoder's band and mode, followed; any FT QSO, all)
     const sp = rx === null ? undefined : decoderList[rx];
-    const mode = (sp?.kind === 'ft' ? (sp.opts.mode as string) : sp?.kind === 'jtty' ? 'JTTY' : sp?.kind === 'rtty' ? 'RTTY' : '').toUpperCase();
+    const mode = (sp?.kind === 'ft' ? D.MODE_NAME[sp.opts.mode] : sp?.kind === 'jtty' ? 'JTTY' : sp?.kind === 'rtty' ? 'RTTY' : sp?.kind === 'psk' ? D.PSK_NAME[sp.opts.mode] : '').toUpperCase();
     const before = logged(logRows, me.call, me.locator, t, span * 60_000).filter((q) => (!band || LF.bandOf(q.dialHz) === band) && (!mode || q.mode === mode));
     return { now: nowQ, before };
   }, [inHand, decodes, logRows, me.call, me.locator, now, span, rx, picked, decoderList, band]);
@@ -354,11 +357,11 @@ export function QsoWindow() {
     if (isSkim(src)) return null;
     let best: { rx: number; d: FtDecode } | null = null;
     for (const [r, inst] of followed(src)) {
-      // (a JTTY or RTTY CQ isn't answered from here: its own window's Tx box does)
+      // (a JTTY, RTTY or PSK CQ isn't answered from here: its own window does)
       if (inst.kind !== 'ft') continue;
       const rr = receivers[r];
       if (band && (!rr || LF.bandOf(vfo.rxHz(rr.params)) !== band)) continue;
-      const d = W.cqNow(inst.decodes(), call, t, W.CQ_ANSWER_MS, (m) => senderOf(m).call);
+      const d = W.cqNow(inst.decodes(), call, t, inst.cqMs, (m) => senderOf(m).call);
       if (d && (!best || d.periodMs > best.d.periodMs)) best = { rx: r, d };
     }
     return best;
@@ -407,11 +410,11 @@ export function QsoWindow() {
   const decoders = allDecoders();
   const putView = (v: 'table' | 'map' | 'heard' | 'worked' | 'hearing') => (P.put('ftQsoView', v), setView(v));
   const putWModes = (v: W.WorkedModes) => (P.put('ftWorkedModes', v), setWModes(v));
-  // (following a JTTY decoder, JTTY's QSOs and spots count; an RTTY one, RTTY's; an FT one, FT's: "any" is left as
+  // (following a JTTY decoder, JTTY's QSOs and spots count; an RTTY one, RTTY's; a PSK one, PSK's; an FT one, FT's: "any" is left as
   // chosen)
   const followedKind = rx === null ? undefined : decoderList[rx]?.kind;
   useEffect(() => {
-    if ((followedKind === 'ft' || followedKind === 'jtty' || followedKind === 'rtty') && wModes !== 'any' && wModes !== followedKind) putWModes(followedKind);
+    if ((followedKind === 'ft' || followedKind === 'jtty' || followedKind === 'rtty' || followedKind === 'psk') && wModes !== 'any' && wModes !== followedKind) putWModes(followedKind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followedKind]);
   const putWCq = (v: boolean) => (P.put('ftWorkedCq', v), setWCq(v));
@@ -489,9 +492,10 @@ export function QsoWindow() {
           <label className="ftq-field" title={view === 'hearing' ? 'Which modes’ spots of me count' : 'Which of the logbook’s QSOs count as worked'}>
             Count
             <select value={wModes} onChange={(e) => putWModes(e.target.value as W.WorkedModes)}>
-              <option value="ft">FT8 + FT4</option>
+              <option value="ft">FT8, FT4, FT2, FST4</option>
               <option value="jtty">JTTY</option>
               <option value="rtty">RTTY</option>
+              <option value="psk">PSK31, PSK63</option>
               <option value="any">Any mode</option>
             </select>
           </label>
@@ -561,7 +565,7 @@ export function QsoWindow() {
         <span className="ftq-count">{view === 'hearing' ? `${hear?.hearers.length ?? 0} hearing ${me.call || 'me'}` : view === 'worked' ? `${needed.length} new of ${bandHeard.length} ${wCq ? 'calling CQ' : 'heard'}` : view === 'heard' ? `${heard.length} stations heard` : `${shown.length} QSO${shown.length === 1 ? '' : 's'}`}</span>
       </div>
       {view !== 'hearing' && isSkim(src) && !skimmer().settings.on && <p className="dim ftq-empty">The skimmer is off (its panel turns it on): these are what it heard before.</p>}
-      {view !== 'hearing' && !isSkim(src) && decoders.length === 0 && <p className="dim ftq-empty">No FT8, FT4, JTTY or RTTY decoder is running: start one from a receiver’s Decode menu.</p>}
+      {view !== 'hearing' && !isSkim(src) && decoders.length === 0 && <p className="dim ftq-empty">No FT8, FT4, FT2, FST4, JTTY, RTTY or PSK decoder is running: start one from a receiver’s Decode menu.</p>}
       {view === 'hearing' ? (
         me.call ? (
           <HearingMap

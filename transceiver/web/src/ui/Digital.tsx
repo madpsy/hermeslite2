@@ -1,12 +1,13 @@
 // A phone's digital modes: over the whole page but for the row of groups, one tap from the pad. With nothing decoding,
-// a mode and then a band start it. With a decoder running: its mode, band and slot at the top; then FT8 and FT4 as a
-// phone has them (FtPhone.tsx), or the mode's own window (the one a desktop browser shows), its settings folded away
+// a mode and then a band start it. With a decoder running: its mode, band and slot at the top; then FT8, FT4 and
+// FST4 as a phone has them (FtPhone.tsx), or the mode's own window (the one a desktop browser shows), its settings folded away
 // behind ⋯. The decoder runs on whatever is shown.
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { pageAwake } from '../engine/awake';
 import * as G from '../engine/digi';
 import * as D from '../engine/decoders/spec';
+import { minutes } from '../engine/fst4wtx';
 import { DIGITAL } from '../engine/phone';
 import * as P from '../engine/prefs';
 import { serverNow } from '../engine/clock';
@@ -167,10 +168,13 @@ export function DigiHead({ rx, spec, more, onMore, tune }: { rx: number; spec: D
   const dials = G.dials(mode);
   const at = G.onDial(mode, hz);
   const d = dials.find((x) => x.hz === at);
+  // (only stations on the same period are heard)
+  const period = spec.kind === 'fst4w' ? minutes(spec.opts.period) : spec.kind === 'ft' && D.isFst4(spec.opts.mode) ? `${D.fst4Period(spec.opts.mode)} s` : '';
   return (
     <header className="digi-head">
       <button type="button" className="digi-mode" aria-label={`${D.label(spec)}: change or stop`} onClick={() => useDigi.setState({ pick: true })}>
-        {D.label(spec)} <i aria-hidden="true">▾</i>
+        {D.label(spec)}
+        {period && <small> {period}</small>} <i aria-hidden="true">▾</i>
       </button>
       {spec.kind === 'cw' || spec.kind === 'rtty' ? (
         <FrequencyDisplay id={rx} hz={hz} />
@@ -183,7 +187,7 @@ export function DigiHead({ rx, spec, more, onMore, tune }: { rx: number; spec: D
           onChange={(v) => Number(v) && tune(Number(v))}
         />
       )}
-      <Slot mode={mode} />
+      <Slot spec={spec} />
       <button type="button" className={`digi-more ${more ? 'on' : ''}`} aria-expanded={more} aria-label="Settings and more" onClick={onMore}>
         ⋯
       </button>
@@ -192,13 +196,13 @@ export function DigiHead({ rx, spec, more, onMore, tune }: { rx: number; spec: D
 }
 
 /** The seconds left of the slot, over how far through it is. */
-function Slot({ mode }: { mode: D.AnyMode }) {
+function Slot({ spec }: { spec: D.DecoderSpec }) {
   const [now, setNow] = useState(() => serverNow());
   useEffect(() => {
     const t = window.setInterval(() => setNow(serverNow()), 250);
     return () => window.clearInterval(t);
   }, []);
-  const s = G.slot(mode, now);
+  const s = G.slot(spec, now);
   if (!s) return null;
   return (
     <span className="digi-slot" role="timer" aria-label="The period">
@@ -226,7 +230,7 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
   );
 }
 
-/** Every mode but FT8 and FT4: its window, as it is, what isn't wanted all the time put away till ⋯. */
+/** Every mode but FT8, FT4 and FST4: its window, as it is, what isn't wanted all the time put away till ⋯. */
 function Other({ rx, spec }: { rx: number; spec: D.DecoderSpec }) {
   const [more, setMore] = useState(false);
   const tune = (hz: number) => (spec.kind === 'sstv' ? decwin.tuneToSstv(rx, hz) : spec.kind === 'jtty' ? decwin.tuneToJtty(rx, hz) : decwin.tuneToDial(rx, hz));

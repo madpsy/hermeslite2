@@ -1,0 +1,13 @@
+[package]
+name = "psk"
+description = "PSK31, PSK63 and QPSK31: the encoder (Varicode, shaped phase keying fed as text arrives; the server's), the receiver (rx) and the watch over a whole passband (band), both built to WebAssembly for the browser by pskwasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+rtty = { path = "../rtty" }

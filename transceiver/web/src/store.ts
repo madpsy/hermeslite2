@@ -170,6 +170,8 @@ export interface Store {
   netsOpen: boolean;
   /** The rotator's window open. */
   rotatorOpen: boolean;
+  /** The openings window open. */
+  openingsOpen: boolean;
   /** The UberSDR window open (receivers on UberSDR instances: saved, on the network, the public list). */
   ubersdrOpen: boolean;
   /** The saved UberSDR instances (everyone's on this server), and those found when the window looked. */
@@ -230,6 +232,8 @@ export interface Store {
   /** A recording running (since when, Unix ms; with the operator's transmissions), the recordings dialog open. */
   recording: { since: number; withTx: boolean } | null;
   recOpen: boolean;
+  /** A recording to play as the dialog opens, from `fromS` (the log's ▶ on a QSO). */
+  recPlay: { id: number; fromS: number } | null;
   /** The saved transcripts' dialog open. */
   transcriptsOpen: boolean;
   /** Bumped when the recordings change (the list reads again). */
@@ -324,6 +328,7 @@ export const useStore = create<Store>((set) => ({
   propOpen: false,
   netsOpen: false,
   rotatorOpen: false,
+  openingsOpen: false,
   ubersdrOpen: false,
   ubersdrInstances: [],
   ubersdrFound: null,
@@ -358,6 +363,7 @@ export const useStore = create<Store>((set) => ({
   stationOpen: false,
   recording: null,
   recOpen: false,
+  recPlay: null,
   transcriptsOpen: false,
   recListVersion: 0,
   ocNow: null,

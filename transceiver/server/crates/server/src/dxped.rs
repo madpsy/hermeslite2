@@ -233,9 +233,9 @@ static ALSO: LazyLock<Regex> = LazyLock::new(|| re(r"\bas ([A-Z0-9]+(?:/[A-Z0-9]
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| re(r"\b[A-Z0-9]+(?:/[A-Z0-9]+)*\b"));
 static DIGITAL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:digital|digi|data)\b"));
 /// Matched in capitals only: every announcement says "By <call> fm <place>" ("from"), which isn't FM.
-const MODES: [&str; 20] = [
-    "CW", "SSB", "USB", "LSB", "FM", "AM", "RTTY", "FT8", "FT4", "JS8", "PSK31", "PSK", "SSTV", "JT65", "MSK144",
-    "Q65", "FST4W", "FST4", "WSPR", "EME",
+const MODES: [&str; 21] = [
+    "CW", "SSB", "USB", "LSB", "FM", "AM", "RTTY", "FT8", "FT4", "FT2", "JS8", "PSK31", "PSK", "SSTV", "JT65",
+    "MSK144", "Q65", "FST4W", "FST4", "WSPR", "EME",
 ];
 static MODE_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| MODES.iter().map(|m| re(&format!(r"\b{m}\b"))).collect());
 

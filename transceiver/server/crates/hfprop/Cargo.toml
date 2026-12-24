@@ -1,0 +1,10 @@
+[package]
+name = "hfprop"
+description = "HF circuit prediction: Recommendation ITU-R P.533's method with P.372's noise, from the published texts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

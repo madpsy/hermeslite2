@@ -27,6 +27,12 @@ export class CwSpeed {
   /** The key-down's highest level: one that only just crossed the threshold is noise, not an element. */
   private top = 0;
   private marks: number[] = [];
+  /** Audio taken (ms), and where in it the last dit or dah ended; NaN: none yet. */
+  private t = 0;
+  private lastAt = NaN;
+  private maybeAt = -Infinity;
+  /** The dit, ms (0: not known), as the speed was last worked out. */
+  private dit = 0;
   private readonly per: number;
   private readonly a: number;
 
@@ -41,11 +47,16 @@ export class CwSpeed {
     this.down = false;
     this.ms = 0;
     this.marks = [];
+    this.lastAt = NaN;
+    this.dit = 0;
   }
 
   /** Audio at the rate, the note heard at `pitch` Hz. */
   push(x: Float32Array, pitch: number): void {
-    if (!(pitch > 0)) return;
+    if (!(pitch > 0)) {
+      this.t += (x.length * 1000) / this.rate;
+      return;
+    }
     const w = (2 * Math.PI * pitch) / this.rate;
     const a = this.a;
     for (let k = 0; k < x.length; k++) {
@@ -68,6 +79,7 @@ export class CwSpeed {
   /** One millisecond's level: the floor follows the quiet slowly up and quickly down, the peak the reverse; keyed
    * (with hysteresis) above the middle, when the note stands well clear of the floor. */
   private level(m: number): void {
+    this.t++;
     this.floor = this.floor === 0 ? m : m < this.floor ? this.floor + (m - this.floor) * 0.05 : this.floor + (m - this.floor) * 0.0005;
     this.peak = m > this.peak ? this.peak + (m - this.peak) * 0.3 : this.peak + (m - this.peak) * 0.0005;
     const clear = this.peak > this.floor * 3;
@@ -79,7 +91,15 @@ export class CwSpeed {
     }
     if (this.down && !down) {
       const strong = this.top >= this.floor + (this.peak - this.floor) * 0.8;
-      if (strong && this.ms >= SHORTEST_MS && this.ms <= LONGEST_MS) this.marks = [...this.marks.slice(-(KEEP - 1)), this.ms];
+      if (strong && this.ms >= SHORTEST_MS && this.ms <= LONGEST_MS) {
+        this.marks = [...this.marks.slice(-(KEEP - 1)), this.ms];
+        // (at the speed known, shorter than half a dit is static)
+        if (this.dit > 0 && this.ms >= this.dit * 0.6 && this.ms <= this.dit * 4.5) {
+          // (and a lone one after a silence: keying comes in runs)
+          if (this.t - this.maybeAt < this.dit * 15) this.lastAt = this.t;
+          this.maybeAt = this.t;
+        }
+      }
       this.ms = 0;
       this.top = 0;
     }
@@ -88,7 +108,22 @@ export class CwSpeed {
 
   /** The speed, WPM: 0 until there are enough key-downs, dits and dahs both. */
   wpm(): number {
-    return speedOf(this.marks);
+    const w = speedOf(this.marks);
+    const known = this.dit > 0;
+    if (w > 0) this.dit = 1200 / w;
+    if (!known && w > 0) this.lastAt = this.t;
+    return w;
+  }
+
+  /** The dit, ms (0: not known). */
+  ditMs(): number {
+    return this.dit;
+  }
+
+  /** How long since the last dit or dah, ms; NaN: not told (no speed yet, so static can't be told from keying). */
+  quietMs(): number {
+    if (!(this.dit > 0)) return NaN;
+    return this.t - this.lastAt;
   }
 }
 

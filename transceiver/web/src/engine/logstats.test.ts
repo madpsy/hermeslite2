@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Entity } from './cty';
+import { awards } from './awards';
 import * as S from './logstats';
 
 const ent = (name: string, continent: string, cq: number, lat: number, lon: number, iso2 = ''): Entity => ({ name, iso2, prefix: '', continent, cq, itu: 0, lat, lon, utc: 0, wae: false });
@@ -57,6 +58,9 @@ describe('the logbook read for counting', () => {
   it('WPX prefixes', () => {
     const p = (c: string) => S.wpxPrefix(c);
     expect(['K1ABC', 'DL3MIB', 'OH80AG', '2E0XYZ', 'M9PSY', 'RAEM', '3DA0RU'].map(p)).toEqual(['K1', 'DL3', 'OH80', '2E0', 'M9', 'RA0', '3DA0']);
+    // (the CQ WPX rules' own examples, and the letters they say are no prefix)
+    expect(['PA/N8BJQ', 'XEFTJW', 'LY1000A', 'HG19A', 'N8BJQ/E', 'N8BJQ/J', 'N8BJQ/MM'].map(p)).toEqual(['PA0', 'XE0', 'LY1000', 'HG19', 'N8', 'N8', 'N8']);
+    expect(p('M/K1ABC')).toBe('M0');
     expect(['K1ABC/4', 'DL/K1ABC', 'VP2E/K1ABC', 'K1ABC/P', 'G4ABC/QRP', 'PA/G4ABC/P'].map(p)).toEqual(['K4', 'DL0', 'VP2E', 'K1', 'G4', 'PA0']);
   });
 
@@ -188,10 +192,23 @@ describe('counts', () => {
       lookup,
       '',
     );
-    const a = Object.fromEntries(S.awards(more).map((x) => [x.id, [x.worked, x.confirmed, x.of]]));
-    expect(a).toEqual({ dxcc: [2, 2, 340], waz: [2, 2, 40], wac: [2, 2, 6], was: [2, 1, 50], grids: [0, 0, 0], wpx: [3, 2, 0] });
+    const a = Object.fromEntries(awards(more).map((x) => [x.id, [x.worked, x.confirmed, x.of]]));
+    expect(a).toEqual({
+      dxcc: [2, 2, 340],
+      challenge: [2, 2, 1000],
+      '5bdxcc': [2, 2, 500],
+      waz: [2, 2, 40],
+      '5bwaz': [2, 2, 200],
+      wac: [2, 2, 6],
+      ituz: [0, 0, 70],
+      wae: [1, 1, 73],
+      was: [2, 1, 50],
+      '5bwas': [2, 1, 250],
+      grids: [0, 0, 0],
+      wpx: [3, 2, 0],
+    });
     // (no US states worked: no WAS)
-    expect(S.awards(qs).map((x) => x.id)).toEqual(['dxcc', 'waz', 'wac', 'grids', 'wpx']);
+    expect(awards(qs).map((x) => x.id)).toEqual(['dxcc', 'challenge', '5bdxcc', 'waz', '5bwaz', 'wac', 'ituz', 'wae', 'grids', 'wpx']);
   });
 
   it('the period shown, the band and mode', () => {

@@ -66,7 +66,7 @@ describe('dock layout', () => {
     expect(l.sides.top.panels).toEqual(['vfo', 'mode']);
     expect(l.sides.left.panels.slice(0, 3)).toEqual(['meter', 'rxdsp', 'rxaudio']);
     expect(l.sides.right.panels.slice(0, 3)).toEqual(['key', 'drive', 'profile']);
-    expect(l.floats.map((f) => f.id).sort()).toEqual(['diversity', 'kiwi', 'ps', 'rade', 'rotator', 'txaudio', 'usb']);
+    expect(l.floats.map((f) => f.id).sort()).toEqual(['diversity', 'kiwi', 'openings', 'ps', 'rade', 'rotator', 'txaudio', 'usb']);
     expect(visible(l, 'vfo')).toBe(true);
     expect(visible(l, 'txaudio')).toBe(false);
     expect(places(l)).toEqual(ALL);

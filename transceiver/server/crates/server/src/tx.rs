@@ -1803,6 +1803,7 @@ async fn run_inner(
                         if let Some(b) = bound.as_ref()
                             && let Some(r) = data.update(&b.engine, u)
                         {
+                            crate::ftfiles::on_air(app, user.as_deref(), &r);
                             ws.send(msg(req, S::DataTxState(r))).await?;
                         }
                     }
@@ -1861,6 +1862,7 @@ async fn run_inner(
             }
             Some(ev) = data.rx.recv() => {
                 if let Some(st) = data.event(ev) {
+                    crate::ftfiles::on_air(app, user.as_deref(), &st);
                     ws.send(msg(0, S::DataTxState(st))).await?;
                 }
             }

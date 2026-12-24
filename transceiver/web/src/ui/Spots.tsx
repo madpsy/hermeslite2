@@ -1,6 +1,6 @@
 // Spots: where they come from (each switched on here), the clusters' consoles (commands, startup commands, posting a
-// spot), the labels' colours by what the logbook has worked, and the list of those near what the receivers see,
-// click to tune.
+// spot), the labels' colours by what the logbook has worked, the filters (the labels follow them too), and the list of
+// those near what the receivers see, click to tune.
 
 import * as P from '../engine/prefs';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -13,21 +13,133 @@ import * as tune from './tunectl';
 import * as LB from '../engine/logbook';
 import * as W from '../engine/worked';
 import * as SG from '../engine/sigscan';
+import * as F from '../engine/spotfilter';
+import { splitText } from '../engine/spotsplit';
 import * as cty from '../engine/cty';
 import * as rot from './rotctl';
 import { WantStar } from './Watching';
+import { markOf } from './needctl';
 import { useFdv } from './fdvctl';
+import { openFor } from './openctl';
 
 const STATE_TEXT: Record<string, string> = { connecting: 'Connecting…', connected: 'Connected', closed: 'Closed', off: 'Off' };
 
 export function SpotsButton() {
-  const n = useStore((s) => s.spots.length);
+  const all = useStore((s) => s.spots.length);
+  const n = spotsctl.useShown().length;
+  const filter = useStore((s) => s.spotCfg.filter);
   const set = useStore((s) => s.set);
+  const some = F.filtering(filter);
+  const big = (x: number) => (x > 999 ? '999+' : x);
   return (
-    <button className="btn spots-btn" title="Spots: DX cluster, RBN, POTA, PSKReporter, programs" aria-label={`Spots (${n})`} onClick={() => set({ spotsOpen: true })}>
-      Spots{n > 0 && <span className="spots-n">{n > 999 ? '999+' : n}</span>}
+    <button
+      className={`btn spots-btn ${some ? 'filtering' : ''}`}
+      title={some ? `${n} of ${all} spots shown, in the list and on the spectrum: ${F.filterText(filter)}. Click: the filters, and Show all` : 'Spots: DX cluster, RBN, POTA, SOTA, WWFF, PSKReporter, programs'}
+      aria-label={some ? `Spots (${n} of ${all} shown: filtered)` : `Spots (${all})`}
+      onClick={() => set({ spotsOpen: true })}
+    >
+      Spots{(all > 0 || some) && <span className="spots-n">{some ? `${big(n)} of ${big(all)}` : big(all)}</span>}
     </button>
   );
+}
+
+/** On the phone's More button, which has the Spots button inside it: spots are being hidden. */
+export function FilteredDot() {
+  const on = useStore((s) => F.filtering(s.spotCfg.filter));
+  return on ? <span className="spots-hid">filter</span> : null;
+}
+
+/** The filters: chips, each one click, what each hides beside it, how many are hidden in all and Show all. */
+function FilterRow({ spots }: { spots: S.Spot[] }) {
+  const f = useStore((s) => s.spotCfg.filter);
+  const log = LB.useLog((l) => l.version);
+  const book = LB.useLog((l) => LB.activeBook(l));
+  const [more, setMore] = useState(false);
+  const on = F.filtering(f);
+  const now = on ? f : F.FILTER_DEFAULTS;
+  const by = useMemo(
+    () => (on ? spotsctl.hiddenBy(spots, f) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [spots, f, on, log, book],
+  );
+  const hidden = spots.length - spotsctl.passing(spots).length;
+  const me = spotsctl.myContinent();
+  const chip = (key: string, label: string, sel: boolean, title: string, p: Partial<F.SpotFilter>, off = false) => (
+    <button key={key} type="button" className={`btn ${sel ? 'on' : ''}`} aria-pressed={sel} disabled={off} title={title} onClick={() => spotsctl.setFilter(p)}>
+      {sel ? '✓ ' : ''}
+      {label}
+    </button>
+  );
+  const hides = (r: F.Rule, sel: boolean) => (sel && by ? <span className="spots-state">hides {by[r]}</span> : null);
+  const wantsBook = 'Wants a logbook: open one in the Log window';
+  const extra = F.anyChosen({ ...now, needed: false, modes: [], worked: '', de: me && now.de.length === 1 && now.de[0] === me ? [] : now.de });
+  const open = more || extra;
+  return (
+    <section className={`spots-filter ${on ? 'on' : ''}`} aria-label="Filters">
+      <div className="spots-row">
+        <span className="spots-lab">Show only</span>
+        {chip('needed', 'Needed', now.needed, book ? 'Countries you haven’t worked, or not on the band, or not in the mode there (by the logbook in use)' : wantsBook, { needed: !now.needed }, !book && !now.needed)}
+        {hides('needed', now.needed)}
+        {chip('worked', 'Not worked yet', now.worked === 'band', book ? 'Stations not in your logbook on that band (park and summit activators: not today)' : wantsBook, { worked: now.worked === 'band' ? '' : 'band' }, !book && !now.worked)}
+        {hides('worked', now.worked === 'band')}
+        {F.GROUPS.map((g) => chip(g, F.GROUP_NAME[g], now.modes.includes(g), `${F.GROUP_NAME[g]} spots (one naming no mode goes by the band plan)`, { modes: F.toggled(now.modes, g) }))}
+        {hides('modes', now.modes.length > 0)}
+        {me && chip('de-me', `Heard in ${me}`, now.de.includes(me), `Spotted by stations in your own continent (${me}), so more likely to be heard here`, { de: F.toggled(now.de, me) })}
+        {me && !open && hides('de', now.de.length > 0)}
+        {!extra && (
+          <button type="button" className={`btn ${more ? 'on' : ''}`} aria-expanded={more} onClick={() => setMore(!more)}>
+            More filters
+          </button>
+        )}
+      </div>
+      {open && (
+        <>
+          <div className="spots-row" role="group" aria-label="Bands">
+            <span className="spots-lab">Bands</span>
+            {F.FILTER_BANDS.map((b) => chip(b, b.replace('m', ' m'), now.bands.includes(b), `Spots on ${b.replace('m', ' m')}`, { bands: F.toggled(now.bands, b) }))}
+            {hides('bands', now.bands.length > 0)}
+          </div>
+          <div className="spots-row" role="group" aria-label="Stations in">
+            <span className="spots-lab">Stations in</span>
+            {F.CONTS.map((c) => chip(c, c, now.conts.includes(c), `Stations in ${F.CONT_NAME[c]}`, { conts: F.toggled(now.conts, c) }))}
+            {hides('conts', now.conts.length > 0)}
+          </div>
+          <div className="spots-row" role="group" aria-label="Heard in">
+            <span className="spots-lab">Heard in</span>
+            {F.CONTS.map((c) => chip(c, c, now.de.includes(c), `Spotted by stations in ${F.CONT_NAME[c]}`, { de: F.toggled(now.de, c) }))}
+            {hides('de', now.de.length > 0)}
+          </div>
+          <div className="spots-row" role="group" aria-label="Not worked">
+            <span className="spots-lab">Not worked</span>
+            {chip('wb', 'On the band', now.worked === 'band', 'Stations not in your logbook on that band', { worked: now.worked === 'band' ? '' : 'band' }, !book && !now.worked)}
+            {chip('wm', 'On the band in the mode', now.worked === 'mode', 'Stations not in your logbook on that band in that kind of mode (CW, phone or data)', { worked: now.worked === 'mode' ? '' : 'mode' }, !book && !now.worked)}
+            {hides('worked', now.worked === 'mode')}
+          </div>
+        </>
+      )}
+      <div className="spots-row spots-hidden" role="status">
+        {on ? (
+          <>
+            <b>{hidden === 0 ? 'No spots hidden now' : `${hidden} of ${spots.length} spots hidden`}</b>
+            <span className="spots-state">here and on the spectrum</span>
+            <button type="button" className="btn" title="Every spot shown again (Filter again brings these choices back)" onClick={() => spotsctl.filterOn(false)}>
+              Show all
+            </button>
+          </>
+        ) : F.anyChosen(f) ? (
+          <button type="button" className="btn" title={F.filterText({ ...f, on: true })} onClick={() => spotsctl.filterOn(true)}>
+            Filter again: {F.filterText({ ...f, on: true })}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** What the station would fill of what the Needed panel looks for ("NEW", "40m"), why in its tooltip. */
+function NeedMark({ s }: { s: S.Spot }) {
+  const m = S.SOURCES.includes(s.source) && s.source !== 'eibi' ? markOf(s) : null;
+  return m && <span className="spots-need" title={m.text}>{m.badge}</span>;
 }
 
 export function SpotsDialog() {
@@ -39,7 +151,8 @@ export function SpotsDialog() {
 function Dialog() {
   const set = useStore((s) => s.set);
   const cfg = useStore((s) => s.spotCfg);
-  const spots = useStore((s) => s.spots);
+  const every = useStore((s) => s.spots);
+  const spots = spotsctl.useShown();
   const cluster = useStore((s) => s.clusterStatus);
   const rbn = useStore((s) => s.rbnStatus);
   const full = useStore((s) => s.access) === 'full';
@@ -106,7 +219,7 @@ function Dialog() {
       <section className="picker spots" role="dialog" aria-label="Spots">
         <header>
           <h2>Spots</h2>
-          <span className="dim">{spots.length} in all</span>
+          <span className="dim">{every.length} in all</span>
           <button className="btn" aria-label="Close" onClick={() => set({ spotsOpen: false })}>
             ✕
           </button>
@@ -156,6 +269,8 @@ function Dialog() {
             </div>
             <div className="spots-row">
               <Toggle on={cfg.pota} label="POTA" title="Parks on the Air activators (asked every 2 minutes)" onChange={(v) => spotsctl.setCfg({ pota: v })} />
+              <Toggle on={cfg.sota} label="SOTA" title="Summits on the Air activators (asked every 3 minutes)" onChange={(v) => spotsctl.setCfg({ sota: v })} />
+              <Toggle on={cfg.wwff} label="WWFF" title="World Wide Flora and Fauna activators, in nature reserves (asked every 2 minutes)" onChange={(v) => spotsctl.setCfg({ wwff: v })} />
               <Toggle on={cfg.psk} label="PSKReporter" title="Stations heard by others on the bands in view, the last 10 minutes (asked every 5 minutes a band)" onChange={(v) => spotsctl.setCfg({ psk: v })} />
               <Toggle
                 on={cfg.freedv}
@@ -165,7 +280,8 @@ function Dialog() {
               />
               <Toggle on={cfg.tci} label="Programs" title="Spots from programs through TCI (skimmers, loggers)" onChange={(v) => spotsctl.setCfg({ tci: v })} />
               <Toggle on={cfg.labels} label="Labels" title="Spot labels on the panadapters (click one to tune)" onChange={(v) => spotsctl.setCfg({ labels: v })} />
-              {(['pota', 'psk'] as const).map((k) => cfg[k] && err[k] ? <span key={k} className="spots-state closed">{S.SOURCE_NAME[k]}: {err[k]}</span> : null)}
+              <Toggle on={cfg.split} label="Split from spots" title="A click on a spot whose station listens elsewhere (UP 2, QSX 7205) sets split: another receiver transmits where it listens. Off: only tuned" onChange={(v) => spotsctl.setCfg({ split: v })} />
+              {(['pota', 'sota', 'wwff', 'psk'] as const).map((k) => spotsctl.sourceOn(cfg, k) && err[k] ? <span key={k} className="spots-state closed">{err[k]!.includes(S.SOURCE_NAME[k]) ? '' : `${S.SOURCE_NAME[k]}: `}{err[k]}</span> : null)}
               {cfg.freedv && fdv && !fdv.connected && <span className="spots-state closed">FreeDV Reporter: {fdv.error || 'connecting…'}</span>}
             </div>
             <EibiRow full={full} />
@@ -173,6 +289,7 @@ function Dialog() {
             <SignalRows />
           </section>
           <Console full={full} />
+          <FilterRow spots={every} />
           <div className="spots-row spots-scope" role="radiogroup" aria-label="Which spots">
             <button className={`btn ${scope === 'band' ? 'on' : ''}`} role="radio" aria-checked={scope === 'band'} onClick={() => setScope('band')}>
               Bands in view ({scope === 'band' ? shown.length : '…'})
@@ -180,20 +297,22 @@ function Dialog() {
             <button className={`btn ${scope === 'all' ? 'on' : ''}`} role="radio" aria-checked={scope === 'all'} onClick={() => setScope('all')}>
               All ({spots.length})
             </button>
-            <button className="btn" disabled={!spots.length} onClick={() => useStore.setState({ spots: [] })} title="Clear the list (the sources fill it again)">
+            <button className="btn" disabled={!every.length} onClick={() => useStore.setState({ spots: [] })} title="Clear the list (the sources fill it again)">
               Clear
             </button>
           </div>
           {shown.length === 0 ? (
-            <p className="picker-empty">{spots.length ? 'None on these bands.' : 'No spots yet: switch a source on.'}</p>
+            <p className="picker-empty">{spots.length ? 'None on these bands.' : every.length ? 'Every spot is hidden by the filters: Show all, above.' : 'No spots yet: switch a source on.'}</p>
           ) : (
             <ul className="spots-list" aria-label="Spots, by frequency">
               {shown.slice(0, 500).map((s) => (
                 <li key={S.key(s)}>
-                  <button className="spots-item" title={`${s.comment}${s.spotter ? ` (de ${s.spotter})` : ''}${worked(s) ? `\n${W.SPOT_WORKED_NAME[worked(s)!]}` : ''}`} onClick={() => spotsctl.tuneTo(s)}>
+                  <button className="spots-item" title={`${s.comment}${s.splitHz ? `\nListens on ${(s.splitHz / 1e3).toFixed(1)} kHz${cfg.split ? ': click to tune and set split' : ''}` : ''}${s.spotter ? ` (de ${s.spotter})` : ''}${worked(s) ? `\n${W.SPOT_WORKED_NAME[worked(s)!]}` : ''}`} onClick={() => spotsctl.tuneTo(s)}>
                     <span className="spots-f">{(s.hz / 1000).toFixed(1)}</span>
                     <span className="spots-c" style={worked(s) ? { color: cfg.workedColours[worked(s)!] } : undefined}>
                       {s.call}
+                      {s.splitHz && <span className="spots-up">{splitText(s.hz, s.splitHz)}</span>}
+                      <NeedMark s={s} />
                     </span>
                     <span className="spots-m">{s.mode}</span>
                     <span className={`spots-s src-${s.source}`}>{s.source === 'cluster' ? 'DX' : s.source === 'psk' ? 'PSK' : s.source.toUpperCase()}</span>
@@ -201,6 +320,11 @@ function Dialog() {
                     <span className="spots-t">{s.comment}</span>
                   </button>
                   {S.SOURCES.includes(s.source) && s.source !== 'eibi' && <WantStar call={s.call} />}
+                  {S.SOURCES.includes(s.source) && s.source !== 'eibi' && cty.lookup(s.call) && (
+                    <button className="btn spots-when" title={`Which bands are open to ${s.call}, and when`} aria-label={`When to work ${s.call}`} onClick={() => (set({ spotsOpen: false }), openFor(s.call))}>
+                      When?
+                    </button>
+                  )}
                   {canRot && S.SOURCES.includes(s.source) && s.source !== 'eibi' && <PointSpot call={s.call} />}
                 </li>
               ))}

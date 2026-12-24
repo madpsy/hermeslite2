@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoRecorder, duration, extension, fileName, idleS, pickMime, size } from './recorder';
+import { autoRecorder, duration, extension, fileName, forQso, idleS, pickMime, size, type Rec } from './recorder';
 
 describe('recorder', () => {
   it('records in what the browser can', () => {
@@ -15,6 +15,26 @@ describe('recorder', () => {
   it('says how long and how big', () => {
     expect([duration(42_000), duration(723_000), duration(3_723_000)]).toEqual(['0:42', '12:03', '1:02:03']);
     expect([size(500), size(48_000), size(12_345_678)]).toEqual(['1 kB', '48 kB', '12.3 MB']);
+  });
+});
+
+describe('a QSO’s recording', () => {
+  const T = 1_800_000_000_000;
+  const rec = (id: number, startedMs: number, durationMs: number, ...q: [string, number, number][]): Rec => ({ id, startedMs, durationMs, mime: '', label: '', size: 1, ...(q.length ? { qsos: q.map(([call, qsoMs, atMs]) => ({ call, qsoMs, atMs })) } : {}) });
+  it('found by its call and time, and played from a little before it was logged', () => {
+    const recs = [rec(1, T, 600_000), rec(2, T, 600_000, ['K1ABC', T + 300_000, T + 330_000], ['N1XX', T + 400_000, T + 400_000])];
+    expect(forQso(recs, { call: 'K1ABC', atMs: T + 300_000 })).toEqual({ rec: recs[1], fromS: 240 });
+    expect(forQso(recs, { call: 'N1XX', atMs: T + 400_000 })?.fromS).toBe(310);
+    // (another day's QSO with them; one not recorded)
+    expect(forQso(recs, { call: 'K1ABC', atMs: T + 86_400_000 })).toBeNull();
+    expect(forQso(recs, { call: 'W9XYZ', atMs: T + 300_000 })).toBeNull();
+    expect(forQso([], { call: 'K1ABC', atMs: NaN })).toBeNull();
+  });
+  it('never from outside the recording', () => {
+    const at = (qsoMs: number, atMs: number) => forQso([rec(1, T, 60_000, ['K1ABC', qsoMs, atMs])], { call: 'K1ABC', atMs: qsoMs })?.fromS;
+    expect(at(T + 5000, T + 5000)).toBe(0);
+    expect(at(T - 3_600_000, T + 30_000)).toBe(0);
+    expect(at(T + 900_000, T + 900_000)).toBe(50);
   });
 });
 

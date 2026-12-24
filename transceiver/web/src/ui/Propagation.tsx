@@ -5,11 +5,12 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import * as SW from '../engine/solar';
+import { openOpenings } from './openctl';
 
 export function PropagationButton() {
   const set = useStore((s) => s.set);
   return (
-    <button className="btn" title="Propagation: solar flux, K and A indices, the 3-day forecast, band conditions" aria-label="Propagation" onClick={() => set({ propOpen: true })}>
+    <button className="btn" title="Propagation: which bands are open and when, solar flux, K and A indices, the 3-day forecast, band conditions" aria-label="Propagation" onClick={() => set({ propOpen: true })}>
       ☀
     </button>
   );
@@ -84,9 +85,14 @@ export function PropagationPanel() {
           Kp today {f ? cell(f.maxKp[0]!.toFixed(1), SW.kLevel(f.maxKp[0]!)) : '—'}
           {b?.signalNoise ? <> · noise {cell(b.signalNoise, SW.noiseLevel(b.signalNoise))}</> : null}
         </span>
-        <button className="btn" title="The 3-day forecast, VHF, the solar wind and more" onClick={() => set({ propOpen: true })}>
-          More…
-        </button>
+        <span className="prop-acts">
+          <button className="btn" title="Which bands are open now, to where, and when the others open; the beacons" onClick={() => openOpenings()}>
+            Openings…
+          </button>
+          <button className="btn" title="The 3-day forecast, VHF, the solar wind and more" onClick={() => set({ propOpen: true })}>
+            More…
+          </button>
+        </span>
       </div>
     </section>
   );
@@ -110,6 +116,9 @@ function Dialog() {
         <header>
           <h2>Propagation</h2>
           <span className="dim">{solar ? `fetched ${new Date(solar.fetchedMs).toISOString().slice(11, 16)} UTC` : err ? '' : 'asking…'}</span>
+          <button className="btn primary" title="Which bands are open now, to where, and when the others open; the beacons" onClick={() => openOpenings()}>
+            Openings…
+          </button>
           <button className="btn" aria-label="Close" onClick={() => set({ propOpen: false })}>
             ✕
           </button>

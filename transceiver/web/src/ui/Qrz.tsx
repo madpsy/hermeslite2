@@ -1,6 +1,6 @@
-// QRZ.com lookups: the Lookup button (the top bar), the note when no account is set, the lookup window (its own
-// window, drawn by the main window as the decoders' are), and the account's part of the Radios window. Everything
-// comes from the server (engine/qrz.ts): the page never asks QRZ.com itself.
+// Callsign lookups: the Lookup button (the top bar), the note when nothing is set to ask, the lookup window (its own
+// window, drawn by the main window as the decoders' are), and the sources' part of the Radios window. Everything
+// comes from the server (engine/qrz.ts): the page never asks QRZ.com or the others itself.
 
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
@@ -14,6 +14,7 @@ import { useLeaflet } from './leafmap';
 import { useStation } from '../engine/station';
 import * as cty from '../engine/cty';
 import * as rot from './rotctl';
+import { showPlace } from './openctl';
 
 /** The lookup window opened (or brought forward), with `call` looked up; without an account, the note saying how
  * to set one. */
@@ -35,7 +36,7 @@ export function LookupButton() {
   return (
     <button
       className={`btn lookup-btn ${ok ? '' : 'dim'}`}
-      title={ok ? 'Look up a call on QRZ.com (its own window; while it’s open, a call clicked anywhere is looked up too)' : 'QRZ.com lookups: set your QRZ.com account first (in Radios)'}
+      title={ok ? 'Look up a call (its own window; while it’s open, a call clicked anywhere is looked up too)' : 'Callsign lookup: set where first (in Radios)'}
       onClick={() => openLookup()}
     >
       Lookup
@@ -43,10 +44,21 @@ export function LookupButton() {
   );
 }
 
-/** The note: lookups need the account, set in Radios. */
+/** Radios opened at where calls are looked up. */
+function openSources(): void {
+  Q.useQrz.setState({ need: false });
+  useStore.getState().set({ pickerOpen: true });
+  // (drawn first: then in view, at its first box)
+  setTimeout(() => {
+    const el = document.getElementById('lookups');
+    el?.scrollIntoView?.({ block: 'start' });
+    el?.querySelector('input')?.focus();
+  }, 50);
+}
+
+/** The note: every source is off, or wants an account. */
 export function QrzNeed() {
   const need = Q.useQrz((s) => s.need);
-  const set = useStore((s) => s.set);
   useEffect(() => {
     if (!need) return;
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && Q.useQrz.setState({ need: false });
@@ -57,24 +69,21 @@ export function QrzNeed() {
   const close = () => Q.useQrz.setState({ need: false });
   return (
     <div className="picker-wrap" onClick={(e) => e.target === e.currentTarget && close()}>
-      <section className="picker qrz-need" role="dialog" aria-label="QRZ.com lookups">
+      <section className="picker qrz-need" role="dialog" aria-label="Callsign lookup">
         <header>
-          <h2>QRZ.com lookups</h2>
+          <h2>Callsign lookup</h2>
         </header>
         <div className="picker-section">
           <p>
-            Lookups use your QRZ.com account: set its user name and password in Radios, under QRZ.com. The server keeps them, and the password is never shown again. An XML data subscription on QRZ.com gives the whole
-            record; without one, part of it.
+            There is nowhere to look calls up yet: switch callook.info on (US calls), or give your QRZ.com or HamQTH account. The server keeps it, and the password is never shown again.
           </p>
           <div className="picker-line">
             <button
               className="btn primary"
-              onClick={() => {
-                close();
-                set({ pickerOpen: true });
-              }}
+              autoFocus
+              onClick={openSources}
             >
-              Open Radios
+              Set it up
             </button>
             <button className="btn" onClick={close}>
               Cancel
@@ -107,6 +116,7 @@ export function QrzWindow() {
   const [map, setMap] = useState(() => P.get('qrzMap'));
   const f = current?.state === 'found' ? current.found : undefined;
   const r = f?.record ?? {};
+  const source = f?.source ?? 'qrz';
   const there = f ? Q.whereIs(r) : null;
   const call = r.call ?? current?.call ?? '';
   const l = f ? Q.layout(r, station.locator) : null;
@@ -134,23 +144,36 @@ export function QrzWindow() {
         <button className="btn primary" type="submit" disabled={!typed.trim()}>
           Look up
         </button>
-        <button className="btn" type="button" disabled={!current || current.state === 'loading'} title="Ask QRZ.com again (not what the server kept)" onClick={() => go(true)}>
+        <button className="btn" type="button" disabled={!current || current.state === 'loading'} title="Ask again (not what the server kept)" onClick={() => go(true)}>
           Refresh
         </button>
       </form>
       {!current && <p className="dim qrz-empty">Type a call, or click one in a decoder or the spots while this window is open.</p>}
       {current?.state === 'loading' && <p className="dim qrz-empty">Looking up {current.call}…</p>}
-      {current?.state === 'none' && <p className="qrz-empty">QRZ.com has no {current.call}.</p>}
-      {current?.state === 'error' && <p className="dec-warn qrz-empty">{current.error}</p>}
+      {current?.state === 'none' && (
+        <p className="qrz-empty">
+          {(current.asked ?? ['QRZ.com']).join(' and ')} {(current.asked?.length ?? 1) > 1 ? 'have' : 'has'} no {current.call}.
+        </p>
+      )}
+      {current?.state === 'error' && (
+        <p className="dec-warn qrz-empty">
+          {current.error}{' '}
+          {/Radios/.test(current.error ?? '') && (
+            <button className="btn" type="button" onClick={openSources}>
+              Set it up
+            </button>
+          )}
+        </p>
+      )}
       {f && l && (
         <article className="qrz-card">
           <div className="qrz-head">
             {f.image && (
               <button type="button" className="qrz-photo-btn" title="Click: a larger view" onClick={() => setBig(true)}>
-                <img className="qrz-photo" src={Q.imageUrl(call, f.at_ms)} alt={`${call}’s picture on QRZ.com`} />
+                <img className="qrz-photo" src={Q.imageUrl(call, f.at_ms, source)} alt={`${call}’s picture`} />
               </button>
             )}
-            {f.image && big && <PhotoModal src={Q.imageUrl(call, f.at_ms)} call={call} onClose={() => setBig(false)} />}
+            {f.image && big && <PhotoModal src={Q.imageUrl(call, f.at_ms, source)} call={call} onClose={() => setBig(false)} />}
             <div>
               <h1>
                 {e && <span className="flag">{cty.flag(e.iso2)}</span>} {call}
@@ -164,6 +187,11 @@ export function QrzWindow() {
             </div>
           </div>
           {f.note && <p className="dec-warn">{f.note}</p>}
+          {there && (
+            <button type="button" className="btn qrz-rot" title={`Which bands are open to ${call} now, and when the others open`} onClick={() => showPlace({ label: call, where: there, source: 'QRZ.com', flag: e?.iso2 })}>
+              When to work them
+            </button>
+          )}
           {there && <PointRotator at={there} what={call} />}
           <dl className="qrz-rows">
             {l.rows.map((x) => (
@@ -182,9 +210,9 @@ export function QrzWindow() {
             ))}
           </dl>
           <p className="dim qrz-foot">
-            Looked up {Q.age(f.at_ms)} ·{' '}
-            <a href={`https://www.qrz.com/db/${encodeURIComponent(call)}`} target="_blank" rel="noreferrer noopener">
-              {call} on qrz.com
+            {source === 'hamqth' ? 'Data provided by HamQTH.com' : `From ${Q.SOURCES[source].name}`}, {Q.age(f.at_ms)} ·{' '}
+            <a href={Q.SOURCES[source].page(call)} target="_blank" rel="noreferrer noopener">
+              {call} on {Q.SOURCES[source].name}
             </a>
           </p>
         </article>
@@ -218,19 +246,75 @@ export function QrzWindow() {
   );
 }
 
-/** The account, in Radios: the user name, a password (never shown again once kept), Save, Test, Remove. */
-export function QrzAccount() {
+/** Where calls are looked up, in Radios: each source in the order they're asked, asked or not, with its account. */
+export function Lookups() {
   const account = Q.useQrz((s) => s.account);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => void Q.loadAccount(), []);
+  if (!account?.sources) return null; // (not for those who may only listen)
+  const list = account.sources;
+  const save = async (next: Q.Source[]) => {
+    const e = await Q.saveOrder(next);
+    setErr(e && `Not saved: ${e}`);
+  };
+  const move = (i: number, by: number) => {
+    const next = [...list];
+    [next[i], next[i + by]] = [next[i + by]!, next[i]!];
+    void save(next);
+  };
+  return (
+    <section className="picker-section" id="lookups">
+      <h3>Callsign lookup</h3>
+      <p>Names, places and locators for the Lookup button and the log. Asked from the top; the next is asked when one hasn’t the call.</p>
+      <ol className="lookups">
+        {list.map((s, i) => (
+          <li key={s.key}>
+            <div className="picker-line">
+              <label className="dec-check">
+                <input type="checkbox" checked={s.on} onChange={(ev) => void save(list.map((x) => (x.key === s.key ? { ...x, on: ev.target.checked } : x)))} />
+                <b>{Q.SOURCES[s.key].name}</b>
+              </label>
+              <span className={s.on && s.able ? 'ok-text' : 'dim'}>{!s.on ? 'not asked' : s.key === 'callook' ? 'on' : s.able ? `account ${s.user}` : 'needs an account'}</span>
+              <span className="lookups-move">
+                <button className="btn" disabled={i === 0} aria-label={`Ask ${Q.SOURCES[s.key].name} earlier`} title="Earlier" onClick={() => move(i, -1)}>
+                  ↑
+                </button>
+                <button className="btn" disabled={i === list.length - 1} aria-label={`Ask ${Q.SOURCES[s.key].name} later`} title="Later" onClick={() => move(i, 1)}>
+                  ↓
+                </button>
+              </span>
+            </div>
+            <p>
+              {Q.SOURCES[s.key].about}
+              {s.key === 'hamqth' && !s.user && (
+                <>
+                  {' '}
+                  <a href="https://www.hamqth.com/" target="_blank" rel="noreferrer noopener">
+                    Make one at hamqth.com
+                  </a>
+                </>
+              )}
+            </p>
+            {s.key !== 'callook' && s.on && <SourceAccount s={s} />}
+          </li>
+        ))}
+      </ol>
+      {err && <p className="dec-warn">{err}</p>}
+    </section>
+  );
+}
+
+/** A source's account: the user name, a password (never shown again once kept), Save, Test, Remove. */
+function SourceAccount({ s }: { s: Q.Source }) {
   const [user, setUser] = useState<string | null>(null);
   const [pw, setPw] = useState('');
   const [show, setShow] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => void Q.loadAccount(), []);
-  if (!account) return null; // (not for those who may only listen)
-  const u = user ?? account.user;
+  const name = Q.SOURCES[s.key].name;
+  const u = user ?? s.user;
   const save = async (nu: string, np: string) => {
-    const e = await Q.saveAccount(nu, np);
+    const e = await Q.saveAccount(nu, np, s.key);
     setResult(e ? { ok: false, text: `Not saved: ${e}` } : nu ? { ok: true, text: 'Saved' } : { ok: true, text: 'Removed' });
     if (!e) {
       setUser(null);
@@ -240,16 +324,14 @@ export function QrzAccount() {
   const test = async () => {
     setBusy(true);
     setResult(null);
-    const t = await Q.testAccount(u.trim(), pw);
+    const t = await Q.testAccount(u.trim(), pw, s.key);
     setBusy(false);
-    setResult(t.ok ? { ok: true, text: `Signed in: ${Q.subscription(t.sub_exp) || 'OK'}${t.count ? ` · ${t.count} lookups today` : ''}` } : { ok: false, text: `Not signed in: ${t.error ?? 'no reason given'}` });
+    const more = [Q.subscription(t.sub_exp), t.count && `${t.count} lookups today`].filter(Boolean).join(' · ');
+    setResult(t.ok ? { ok: true, text: `Signed in${more ? `: ${more}` : ''}` } : { ok: false, text: `Not signed in: ${t.error ?? 'no reason given'}` });
   };
+  const key = s.key === 'hamqth' ? ' or API key' : '';
   return (
-    <section className="picker-section">
-      <h3>
-        QRZ.com <span className={Q.ready(account) ? 'ok-text' : 'dim'}>{Q.ready(account) ? `account ${account.user}` : 'no account'}</span>
-      </h3>
-      <p>For lookups (the Lookup button, top right). Kept by the server for every session; the password is never sent back to a page. An XML data subscription gives whole records.</p>
+    <>
       <form
         className="picker-line"
         onSubmit={(ev) => {
@@ -257,32 +339,36 @@ export function QrzAccount() {
           if (u.trim()) void save(u.trim(), pw);
         }}
       >
-        <input value={u} placeholder="QRZ.com user name" aria-label="QRZ.com user name" autoComplete="off" spellCheck={false} onChange={(ev) => setUser(ev.target.value)} />
+        <input value={u} placeholder={s.key === 'hamqth' ? 'Callsign' : 'User name'} aria-label={`${name} user name`} autoComplete="off" spellCheck={false} onChange={(ev) => setUser(ev.target.value)} />
         <input
           type={show ? 'text' : 'password'}
           value={pw}
           autoComplete="new-password"
-          placeholder={account.passwordSet && u.trim().toLowerCase() === account.user.toLowerCase() ? 'Password kept (type to change)' : 'Password'}
-          aria-label="QRZ.com password"
+          placeholder={s.passwordSet && u.trim().toLowerCase() === s.user.toLowerCase() ? 'Password kept (type to change)' : s.key === 'hamqth' ? 'Password or key' : 'Password'}
+          aria-label={`${name} password${key}`}
           onChange={(ev) => setPw(ev.target.value)}
         />
         <button className="btn" type="button" onClick={() => setShow(!show)} aria-pressed={show}>
           {show ? 'Hide' : 'Show'}
         </button>
-        <button className="btn primary" type="submit" disabled={!u.trim() || (u.trim() === account.user && !pw)}>
+        <button className="btn primary" type="submit" disabled={!u.trim() || (u.trim() === s.user && !pw)}>
           Save
         </button>
-        <button className="btn" type="button" disabled={busy || !u.trim() || (!pw && !account.passwordSet)} title="Sign in to QRZ.com with these (what's typed, else what's kept), keeping nothing" onClick={() => void test()}>
+        <button className="btn" type="button" disabled={busy || !u.trim() || (!pw && !s.passwordSet)} title={`Sign in to ${name} with these (what’s typed, else what’s kept), keeping nothing`} onClick={() => void test()}>
           {busy ? 'Testing…' : 'Test'}
         </button>
-        {account.user && (
-          <button className="btn" type="button" title="Forget the account (and what was looked up with it)" onClick={() => void save('', '')}>
+        {s.user && (
+          <button className="btn" type="button" title="Forget the account" onClick={() => void save('', '')}>
             Remove
           </button>
         )}
       </form>
-      {result && <p className={result.ok ? 'ok-text' : 'dec-warn'}>{result.text}</p>}
-    </section>
+      {result && (
+        <p className={result.ok ? 'ok-text' : 'dec-warn'} role="status">
+          {result.text}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -342,7 +428,7 @@ function PhotoModal({ src, call, onClose }: { src: string; call: string; onClose
   return (
     <div ref={box} className="qrz-modal" role="dialog" aria-modal="true" aria-label={`${call}’s picture`} tabIndex={-1} onClick={(e) => e.target === e.currentTarget && onClose()}>
       <figure>
-        <img src={src} alt={`${call}’s picture on QRZ.com`} />
+        <img src={src} alt={`${call}’s picture`} />
         <figcaption>{call}</figcaption>
         <button type="button" className="qrz-modal-x" aria-label="Close" title="Close (Esc)" onClick={onClose}>
           ×

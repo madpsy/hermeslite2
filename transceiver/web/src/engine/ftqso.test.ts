@@ -37,8 +37,10 @@ vi.mock('./datatx', () => ({
 }));
 
 let heard: ((d: FtDecode[], p: number) => void) | null = null;
+const quiet = new Set<number>();
 vi.mock('./decoders/host', () => ({
   instance: () => ({ onDecodes: (f: (d: FtDecode[], p: number) => void) => ((heard = f), () => {}) }),
+  setNoSpots: (rx: number, on: boolean) => void (on ? quiet.add(rx) : quiet.delete(rx)),
   onChange: () => () => {},
 }));
 
@@ -1042,6 +1044,137 @@ describe('a QSO on the clock', () => {
     F.drop(1);
   });
 
+  describe('the never-answer list', () => {
+    const NEVER = 'F5XYZ';
+    beforeEach(async () => {
+      const N = await import('./never');
+      N.add(NEVER);
+      onTestFinished(() => N.remove([NEVER]));
+    });
+
+    for (const respond of ['CQ: First', 'CQ: Max Dist', 'CQ: Max dB', 'CQ: Min dB'] as const)
+      it(`${respond}: calling me alone, my CQ goes on; with another, the other is answered`, async () => {
+        const F = await import('./ftqso');
+        const snr = respond === 'CQ: Min dB' ? -20 : 5;
+        let q = await cqThen(F, (t) => [dec(t, 'W9XYZ F5XYZ JN18', snr, 900)], (q) => q.act((s) => (s.s.respondCQ = respond)));
+        expect(final(1).text).toBe('CQ W9XYZ EN37');
+        expect(q.seq.dxCall).toBe('');
+        F.drop(1);
+        started.length = 0;
+        vi.setSystemTime(T0);
+        for (const first of [true, false]) {
+          q = await cqThen(F, (t) => {
+            const a = dec(t, 'W9XYZ F5XYZ JN18', snr, 900);
+            const b = dec(t, 'W9XYZ K1ABC FN42', -10, 1200);
+            return first ? [a, b] : [b, a];
+          }, (q) => q.act((s) => (s.s.respondCQ = respond)));
+          expect(final(1).text).toBe('K1ABC W9XYZ -10');
+          F.drop(1);
+          started.length = 0;
+          vi.setSystemTime(T0);
+        }
+      });
+
+    it('the hunt: its CQ, or its RR73 to another, not answered', async () => {
+      const F = await import('./ftqso');
+      for (const msg of ['CQ F5XYZ JN18', 'K0ZZ F5XYZ RR73', 'CQ F5XYZ/P JN18']) {
+        await cqThen(F, (t) => [dec(t, msg, 8, 900)], (q) => q.act((s) => ((s.s.huntWho = 'free'), (s.s.skipHome = false), (s.s.huntBy = 'signal'))));
+        expect(final(1).text, msg).toBe('CQ W9XYZ EN37');
+        F.drop(1);
+        started.length = 0;
+        vi.setSystemTime(T0);
+      }
+      // (the same without the list: answered)
+      (await import('./never')).remove([NEVER]);
+      await cqThen(F, (t) => [dec(t, 'CQ F5XYZ JN18', 8, 900)], (q) => q.act((s) => (s.s.skipHome = false)));
+      expect(final(1).text).toBe('F5XYZ W9XYZ EN37');
+      F.drop(1);
+    });
+
+    // (K1ABC in hand: it answered my CQ, my report to it went)
+    const working = async (F: typeof import('./ftqso')) => {
+      const q = await cqThen(F, (t) => [dec(t, 'W9XYZ K1ABC FN42', -7)], (q) => q.act((s) => (s.s.respondCQ = 'CQ: Max dB')));
+      started[1]!.on({ id: started[1]!.id, state: 2 });
+      await at(58_000);
+      started[1]!.on({ id: started[1]!.id, state: 3 });
+      await at(74_450);
+      return q;
+    };
+
+    it('the DX gone quiet: not answered instead of it', async () => {
+      const F = await import('./ftqso');
+      const q = await working(F);
+      heard!([dec(T0 + 60_000, 'W9XYZ F5XYZ JN18', 5, 900)], T0 + 60_000);
+      await at(76_000);
+      expect(final(2).text).toBe('K1ABC W9XYZ -07');
+      expect(q.seq.dxCall).toBe('K1ABC');
+      F.drop(1);
+    });
+
+    it('calling while I was busy: not in the queue for after', async () => {
+      const F = await import('./ftqso');
+      const q = await working(F);
+      q.act((s) => ((s.s.skip73 = true), (s.s.hunt = true), (s.s.skipHome = false), (s.s.logOnRrr = true)));
+      heard!([dec(T0 + 60_000, 'W9XYZ K1ABC R-08', -8), dec(T0 + 60_000, 'W9XYZ F5XYZ JN18', 5, 900)], T0 + 60_000);
+      await at(76_000);
+      started[2]!.on({ id: started[2]!.id, state: 2 });
+      await at(88_000);
+      started[2]!.on({ id: started[2]!.id, state: 3 });
+      await at(104_450);
+      heard!([dec(T0 + 90_000, 'W9XYZ K1ABC 73', -8)], T0 + 90_000);
+      await at(106_000);
+      expect(final(2).text).toBe('K1ABC W9XYZ RR73');
+      expect(final(3).text).toBe('CQ W9XYZ EN37');
+      F.drop(1);
+    });
+
+    it('a double-click on it works, to the QSO’s end; then it is passed over again', async () => {
+      const F = await import('./ftqso');
+      const LB = await import('./logbook');
+      const logged: string[] = [];
+      const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
+      onTestFinished(() => (spy.mockRestore(), F.drop(1)));
+      const q = F.of(1, 'ft8', { dialHz: () => 14_074_000, source: () => 'FT8 on A' });
+      q.act((s) => ((s.s.respondCQ = 'CQ: Max dB'), (s.s.skip73 = true)));
+      const over = async (k: number, slot: number) => {
+        await at(slot + 1_200);
+        started[k]!.on({ id: started[k]!.id, state: 2 });
+        await at(slot + 13_000);
+        started[k]!.on({ id: started[k]!.id, state: 3 });
+      };
+      await at(14_500);
+      const cq = dec(T0, 'CQ F5XYZ JN18', -7);
+      heard!([cq], T0);
+      await q.doubleClick(cq, []);
+      await over(0, 15_000);
+      await at(44_450);
+      heard!([dec(T0 + 30_000, 'W9XYZ F5XYZ -12', -11)], T0 + 30_000);
+      await over(1, 45_000);
+      await at(74_450);
+      heard!([dec(T0 + 60_000, 'W9XYZ F5XYZ RR73', -10)], T0 + 60_000);
+      await over(2, 75_000);
+      expect([0, 1, 2].map((i) => final(i).text)).toEqual(['F5XYZ W9XYZ EN37', 'F5XYZ W9XYZ R-11', 'CQ W9XYZ EN37']);
+      expect(logged).toEqual(['F5XYZ']);
+      // calling me afresh: not answered
+      await at(104_450);
+      heard!([dec(T0 + 90_000, 'W9XYZ F5XYZ JN18', -10)], T0 + 90_000);
+      await at(106_200);
+      expect(final(3).text).toBe('CQ W9XYZ EN37');
+    });
+
+    it('put on the list with its QSO going on: that QSO is finished', async () => {
+      const F = await import('./ftqso');
+      const N = await import('./never');
+      await working(F);
+      N.add('K1ABC');
+      onTestFinished(() => N.remove(['K1ABC']));
+      heard!([dec(T0 + 60_000, 'W9XYZ K1ABC R-08', -8)], T0 + 60_000);
+      await at(76_000);
+      expect(final(2).text).toBe('K1ABC W9XYZ RR73');
+      F.drop(1);
+    });
+  });
+
   it('odd/even smart: CQs unanswered, the run tries the other cycle', async () => {
     const F = await import('./ftqso');
     const q = await cqThen(F, () => [], (q) => q.act((s) => ((s.s.flip = 'smart'), (s.s.flipAfter = 2), (s.s.hunt = false))));
@@ -1595,6 +1728,7 @@ describe('a run on a simulated band, every combination of settings', () => {
     dialog: boolean;
     /** How likely a station copies my message (else it sends its last again, or nothing). */
     copy: number;
+    respond: 'CQ: First' | 'CQ: Max Dist' | 'CQ: Max dB' | 'CQ: Min dB';
   }
   const axes = {
     rrr: [false, true],
@@ -1609,13 +1743,14 @@ describe('a run on a simulated band, every combination of settings', () => {
     flip: ['off', 'smart', 'every'] as const,
     dialog: [false, true],
     copy: [0.5, 0.85],
+    respond: ['CQ: First', 'CQ: Max Dist', 'CQ: Max dB', 'CQ: Min dB'] as const,
   };
   // (every value of each setting with every value of each other one at least once: pairwise, by a seeded pick;
   // and the settings this run was stopped with on the air)
   let seed = 12345;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const pickOf = <T,>(a: readonly T[]) => a[Math.floor(rnd() * a.length)]!;
-  const combos: Combo[] = [{ rrr: true, skip73: false, watchdog: 2, maxCalls: 3, hunt: true, huntWho: 'cq', huntBy: 'hears', operatorMin: 30, huntCalls: 2, flip: 'smart', dialog: false, copy: 0.6 }];
+  const combos: Combo[] = [{ rrr: true, skip73: false, watchdog: 2, maxCalls: 3, hunt: true, huntWho: 'cq', huntBy: 'hears', operatorMin: 30, huntCalls: 2, flip: 'smart', dialog: false, copy: 0.6, respond: 'CQ: Max dB' }];
   const keys = Object.keys(axes) as (keyof typeof axes)[];
   const pairs = new Set<string>();
   for (const a of keys) for (const b of keys) if (a < b) for (const x of axes[a]) for (const y of axes[b]) pairs.add(`${a}=${x}|${b}=${y}`);
@@ -1646,7 +1781,10 @@ describe('a run on a simulated band, every combination of settings', () => {
       const LB = await import('./logbook');
       const logged: string[] = [];
       const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f.CALL!), true));
-      onTestFinished(() => (spy.mockRestore(), F.drop(1)));
+      // (stations never to be answered, that call me, call CQ and finish QSOs, the strongest and the farthest)
+      const N = await import('./never');
+      N.add('PY*');
+      onTestFinished(() => (spy.mockRestore(), F.drop(1), N.remove(['PY*'])));
       const q = F.of(1, 'ft8', { dialHz: () => 7_074_000, source: () => 'FT8 on A' });
       q.act((s) => {
         s.s.autoLog = !c.dialog;
@@ -1661,6 +1799,7 @@ describe('a run on a simulated band, every combination of settings', () => {
         s.s.flip = c.flip;
         s.s.flipAfter = 2;
         s.s.operatorMin = c.operatorMin;
+        s.s.respondCQ = c.respond;
         if (c.rrr === s.sendRR73) s.toggleTx4();
       });
       let r = 1000 + ci * 7 + band * 7919;
@@ -1733,7 +1872,15 @@ describe('a run on a simulated band, every combination of settings', () => {
             } else if (last.has(to) && roll() < 0.5) decs.push(last.get(to)!);
           }
         }
-        heard!(decs.map((t, i) => dec(slot, t, -12, 600 + 400 * i)), slot);
+        const never: string[] = [];
+        if (roll() < 0.5) never.push(`W9XYZ PY${n % 10}ZZ GG66`);
+        if (roll() < 0.2) never.push(`W9XYZ PY${n % 10}YY -03`);
+        if (roll() < 0.5) never.push(`CQ PY${n % 10}XX GG66`);
+        if (roll() < 0.3) never.push(`K0ZZ PY${n % 10}WW RR73`);
+        const early = roll() < 0.5;
+        const own = decs.map((t, i) => dec(slot, t, -12, 600 + 400 * i));
+        const theirs = never.map((t, i) => dec(slot, t, c.respond === 'CQ: Min dB' ? -17 : 5, 700 + 400 * i));
+        heard!(early ? [...theirs, ...own] : [...own, ...theirs], slot);
         if (!q.seq.auto) offs.push(`${(p / 60_000).toFixed(2)} min: ${q.note}`);
         // (the log dialog answered as it asks)
         while (q.logAsk) q.logAnswer(q.logAsk);
@@ -1743,6 +1890,8 @@ describe('a run on a simulated band, every combination of settings', () => {
       const sent = started.flatMap((x, i) => (cancels.some((k) => k.id === x.id) ? [] : [{ slot: x.a.slotMs! - T0, text: final(i).text }]));
       // the run went on by itself
       expect(offs).toEqual([]);
+      // nobody on the never-answer list sent anything
+      expect(sent.filter((s) => /^PY/.test(s.text))).toEqual([]);
       // never two periods running, and no stall: the next over 2 periods on (3 after moving cycle; 4 when a station
       // answered in the other cycle moves it back at once)
       for (let i = 1; i < sent.length; i++) {
@@ -1837,5 +1986,126 @@ describe('several decoders, one transmitter', () => {
     expect(started.length).toBe(1);
     expect(b.note).toMatch(/^Holding: FT8 on A/);
     expect(b.seq.auto).toBe(true);
+  });
+});
+
+describe('Hound, on the clock', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    mem.clear();
+    mem.set('hl2trx.station', JSON.stringify({ call: 'W9XYZ', locator: 'EN37ab' }));
+    started.length = 0;
+    updates.length = 0;
+    cancels.length = 0;
+    quiet.clear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  /** Hound on, the Fox (KH7Z, on 500 Hz) double-clicked at :14.5. */
+  async function calling() {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_095_000, source: () => 'FT8 on A' });
+    onTestFinished(() => F.drop(1));
+    q.act((s) => s.setSpecOp('HOUND'));
+    q.seq.randomHz = () => 2222;
+    q.setTxFreq(700);
+    await at(14_500);
+    const cq = dec(T0, 'CQ KH7Z', -7, 500);
+    heard!([cq], T0);
+    await q.doubleClick(cq, []);
+    return { F, q };
+  }
+  /** Slot i's over, from its start to its end. */
+  async function over(i: number, slot: number) {
+    await at(slot + 1_200);
+    started[i]!.on({ id: started[i]!.id, state: 2 });
+    await at(slot + 13_000);
+    started[i]!.on({ id: started[i]!.id, state: 3 });
+  }
+
+  it('calls above 1000 Hz past every give-up limit, answers the report on the Fox\'s frequency, repeats 300 Hz off, logs on RR73', async () => {
+    const { q } = await calling();
+    const LB = await import('./logbook');
+    const logged: Record<string, string>[] = [];
+    const spy = vi.spyOn(LB, 'logQso').mockImplementation(async (f) => (logged.push(f), true));
+    onTestFinished(() => spy.mockRestore());
+    // six calls, the Fox working others: the run would have given up after 3 (5 for DX)
+    for (let i = 0; i < 6; i++) {
+      const slot = 15_000 + 30_000 * i;
+      await over(i, slot);
+      expect(final(i)).toMatchObject({ slotMs: T0 + slot, text: 'KH7Z W9XYZ EN37', audioHz: 2222 });
+      await at(slot + 29_450);
+      if (i < 5) heard!([dec(T0 + slot + 15_000, 'G4ABC RR73; K1ABC <KH7Z> -12', -8, 500), dec(T0 + slot + 15_000, 'W9XYZ G4XYZ IO91', 3, 1800)], T0 + slot + 15_000);
+    }
+    // its report to me, on another of its signals, in with my next call asked for already: changed to R + report there
+    heard!([dec(T0 + 180_000, 'G4ABC RR73; W9XYZ <KH7Z> -15', -6, 560)], T0 + 180_000);
+    await over(6, 195_000);
+    expect(final(6)).toMatchObject({ slotMs: T0 + 195_000, text: 'KH7Z W9XYZ R-06', audioHz: 560 });
+    // nothing back: the same 300 Hz up
+    await at(224_450);
+    heard!([dec(T0 + 210_000, 'K1ABC KH7Z -10', -6, 500)], T0 + 210_000);
+    await over(7, 225_000);
+    expect(final(7)).toMatchObject({ text: 'KH7Z W9XYZ R-06', audioHz: 860 });
+    expect(logged).toEqual([]);
+    // its RR73 to me, with another's report: logged, and nothing more sent
+    await at(254_450);
+    heard!([dec(T0 + 240_000, 'W9XYZ RR73; K1ABC <KH7Z> -11', -7, 500)], T0 + 240_000);
+    await at(320_000);
+    expect(q.seq.auto).toBe(false);
+    expect(started.filter((x) => (x.a.slotMs ?? 0) > T0 + 225_000 && !cancels.some((c) => c.id === x.id))).toEqual([]);
+    expect(logged.map((x) => [x.CALL, x.RST_SENT, x.RST_RCVD])).toEqual([['KH7Z', '-06', '-15']]);
+  });
+
+  it('stops calling after 5 minutes, and goes on when Enable Tx is pressed', async () => {
+    const { q } = await calling();
+    for (let i = 0; i < 10; i++) await over(i, 15_000 + 30_000 * i);
+    await at(330_000);
+    expect(q.seq.auto).toBe(false);
+    expect(q.note).toContain('called for 5 min');
+    expect(started.filter((x) => !cancels.some((c) => c.id === x.id))).toHaveLength(10);
+    q.enableTx(true);
+    await at(345_000);
+    expect(final(started.length - 1).text).toBe('KH7Z W9XYZ EN37');
+    expect(q.houndUntil).toBe(T0 + 630_000);
+  });
+
+  it('never calls CQ, nor starts a run; a station in the odd periods is no Fox', async () => {
+    const F = await import('./ftqso');
+    const q = F.of(1, 'ft8', { dialHz: () => 14_095_000, source: () => 'FT8 on A' });
+    onTestFinished(() => F.drop(1));
+    q.act((s) => s.setSpecOp('HOUND'));
+    q.act((s) => s.backToCq());
+    q.startRun();
+    expect(q.seq.auto).toBe(false);
+    q.enableTx(true);
+    await at(60_000);
+    expect(started).toEqual([]);
+    expect(q.note).toBe('Hound: double-click the Fox to call it');
+    await q.doubleClick(dec(T0 + 15_000, 'CQ KH7Z', -7, 500), []);
+    expect(q.note).toContain(':00 and :30');
+    expect(q.seq.dxCall).toBe('');
+  });
+
+  it('heeds the Fox\'s part of the passband and spots nothing, only while it\'s on; kept over a reload; FT4 is not Hound', async () => {
+    const F = await import('./ftqso');
+    const env = { dialHz: () => 14_095_000, source: () => 'FT8 on A' };
+    let q = F.of(1, 'ft8', env);
+    const now = () => [q.shows({ freq: 1000 }), q.shows({ freq: 1001 }), quiet.has(1)];
+    expect(now()).toEqual([true, true, false]);
+    q.act((s) => s.setSpecOp('HOUND'));
+    expect(now()).toEqual([true, false, true]);
+    q.act((s) => (s.s.houndRxAll = true));
+    expect(now()).toEqual([true, true, true]);
+    F.drop(1);
+    expect(quiet.has(1)).toBe(false);
+    q = F.of(1, 'ft8', env);
+    expect([q.hound, q.seq.ntx, ...now()]).toEqual([true, 1, true, true, true]);
+    q.setMode('ft4');
+    expect([q.hound, ...now()]).toEqual([false, true, true, false]);
+    q.setMode('ft8');
+    q.act((s) => s.setSpecOp('NONE'));
+    expect([q.hound, ...now()]).toEqual([false, true, true, false]);
+    F.drop(1);
   });
 });

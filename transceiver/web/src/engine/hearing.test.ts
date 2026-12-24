@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RETRY_FIRST, RETRY_MAX, nextWait, pauseFor, apply, byBand, byDistance, isMine, bySignal, chosenSpots, hearers, kmStepText, overTime, pointOf, sectors, snrBinText, spotOf, useHearing, type Spot } from './hearing';
+import { RETRY_FIRST, RETRY_MAX, nextWait, pauseFor, apply, byBand, byDistance, isMine, bySignal, chosenSpots, hearers, kmStepText, modeIn, overTime, pointOf, sectors, snrBinText, spotOf, useHearing, type Spot } from './hearing';
 
 // (as the feed and the query API sent them, 2026-12-15)
 const LIVE = {
@@ -44,6 +44,7 @@ describe('spots of me', () => {
   it("names a JTTY spot's mode JTTY, counted as JTTY, not FT", () => {
     const s = spotOf({ ...LIVE, f: 7_079_500, md: 'jtty' }, 5)!;
     expect(s.mode).toBe('JTTY');
+    expect(['PSK31', 'PSK63', 'QPSK31', 'PSK', 'RTTY', 'FT8', 'JTTY'].filter((m) => modeIn(m, 'psk'))).toEqual(['PSK31', 'PSK63', 'QPSK31', 'PSK']);
     expect(chosenSpots([s], { band: '', modes: 'jtty', sinceMs: 0 })).toHaveLength(1);
     expect(chosenSpots([s], { band: '', modes: 'ft', sinceMs: 0 })).toHaveLength(0);
     expect(chosenSpots([s], { band: '', modes: 'any', sinceMs: 0 })).toHaveLength(1);

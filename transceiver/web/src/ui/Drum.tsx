@@ -30,7 +30,7 @@ function Glow({ id }: { id: number }) {
 
 /** The spots and the voices heard, as the panes show them. */
 function useMarks(): Spot[] {
-  const spots = useStore((s) => s.spots);
+  const spots = spotsctl.useShown();
   const cfg = useStore((s) => s.spotCfg);
   const scan = useStore((s) => s.scan);
   const plan = useStore((s) => s.bandPlan);

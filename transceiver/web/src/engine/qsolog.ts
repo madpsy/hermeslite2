@@ -97,6 +97,8 @@ export function add(q: Qso): Promise<boolean> {
 }
 
 const BANDS: [number, number, string][] = [
+  [135.7e3, 137.8e3, '2190m'],
+  [472e3, 479e3, '630m'],
   [1.8e6, 2e6, '160m'],
   [3.5e6, 4e6, '80m'],
   [5.06e6, 5.45e6, '60m'],

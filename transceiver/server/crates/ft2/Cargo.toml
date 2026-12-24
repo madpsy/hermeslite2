@@ -1,0 +1,11 @@
+[package]
+name = "ft2"
+description = "FT2 encoder: FT4's messages, code and tones in half the time, as Decodium has it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ft = { path = "../ft" }

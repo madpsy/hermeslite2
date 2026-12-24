@@ -6,6 +6,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { MAX_CALLS, type FtQso } from '../engine/ftqso';
 import { openRun } from './RunWindow';
+import { MODE_NAME } from '../engine/decoders/spec';
 import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
 import * as LB from '../engine/logbook';
 import { openLog } from './Logbook';
@@ -19,6 +20,7 @@ const SPECOPS: [SpecOp, string][] = [
   ['RTTY', 'ARRL RTTY Roundup'],
   ['WW_DIGI', 'WW Digi contest'],
   ['ARRL_DIGI', 'ARRL Digi contest'],
+  ['HOUND', 'Hound (DXpedition)'],
 ];
 
 export const PROGRESS: Record<string, string> = {
@@ -50,10 +52,17 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
     return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d;
   };
 
+  const hound = s.hound;
+  const left = q.houndUntil;
+  // A SuperFox heard in the last minute, or why none can be.
+  const fox = hound ? q.fox?.get() : undefined;
+  const superFox = fox?.last && fox.last.periodMs > Date.now() - 65_000 ? fox.last : null;
+
   let status: string;
   if (onAir) status = `Transmitting ${cur!.sent || cur!.text}`;
   else if (cur) status = `Next: ${cur.text}`;
   else if (s.auto) status = `Tx enabled, ${PROGRESS[s.progress]}${s.dxCall ? ` with ${s.dxCall}` : ''}: ${s.txFirst ? 'even/1st' : 'odd/2nd'} periods`;
+  else if (hound) status = s.dxCall ? `Hound: Enable Tx to call ${s.dxCall}` : 'Hound: double-click the Fox to call it';
   else status = s.dxCall ? `${s.dxCall}: Enable Tx to ${PROGRESS[s.progress]}` : 'Double-click a decode to answer it, or Enable Tx to call CQ';
 
   return (
@@ -71,8 +80,24 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
         <button className={`btn ftx-halt ${onAir ? 'live' : ''}`} title="Halt Tx: stop now, Enable Tx off (Alt+H; Escape also drops the QSO)" onClick={() => q.act((x) => x.haltTx())}>
           Halt Tx
         </button>
+        {q.mode === 'ft8' && (
+          <button
+            className={`btn ${hound ? 'on' : ''}`}
+            aria-pressed={hound}
+            title="Hound: work a DXpedition running WSJT-X's Fox or SuperFox. Double-click the Fox: it's called, its report answered, and its RR73 logs the QSO. An ordinary Fox is called above 1000 Hz and answered on its own frequency; for a SuperFox your Tx frequency stays where you set it. DXpeditions on ordinary FT8, or several signals at once from MSHV, are often worked without it"
+            onClick={() => q.act((x) => x.setSpecOp(hound ? 'NONE' : 'HOUND'))}
+          >
+            Hound
+          </button>
+        )}
+        {hound && (
+          <label className="dec-check" title="List every decode. Off: only those up to 1000 Hz, where a Fox answers">
+            <input type="checkbox" checked={set.houndRxAll} onChange={(e) => q.act((x) => (x.s.houndRxAll = e.target.checked))} />
+            Rx all
+          </label>
+        )}
         <label className="dec-check" title="Transmit in the even (first) periods: :00 and :30 for FT8 (Ctrl+E / Shift+E). A double-click sets it from the decode">
-          <input type="checkbox" checked={s.txFirst} onChange={(e) => q.act((x) => (x.txFirst = e.target.checked))} />
+          <input type="checkbox" disabled={hound} checked={s.txFirst} onChange={(e) => q.act((x) => (x.txFirst = e.target.checked))} />
           Tx even/1st
         </label>
         <label className="dec-check" title="Keep the Tx frequency when answering (Shift or Ctrl with the double-click moves it anyway)">
@@ -120,7 +145,7 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
         <button className="btn" title="Clear the DX call: the QSO dropped, back to CQ (F4)" onClick={() => q.act((x) => x.clearDx())}>
           Clear
         </button>
-        <button className="btn" title="Call CQ: the QSO dropped, CQ selected and Enable Tx on, from my next period" onClick={() => q.act((x) => x.backToCq())}>
+        <button className="btn" disabled={hound} title="Call CQ: the QSO dropped, CQ selected and Enable Tx on, from my next period" onClick={() => q.act((x) => x.backToCq())}>
           CQ
         </button>
         <label className="ftx-field ftx-rpt" title="The report sent: set from each decode worked">
@@ -161,7 +186,7 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
           const live = sel && !!cur;
           return (
             <div key={n} className={`ftx-msg ${sel ? 'sel' : ''} ${live && onAir ? 'live' : ''}`}>
-              <input type="radio" name={`ftx-${q.rx}`} aria-label={`Select Tx${n}`} title={`Next: Tx${n} (the QSO's step isn't changed)`} checked={sel} onChange={() => q.act((x) => x.setTxMsg(n))} />
+              <input type="radio" name={`ftx-${q.rx}`} aria-label={`Select Tx${n}`} title={`Next: Tx${n} (the QSO's step isn't changed)`} disabled={hound && n !== 1 && n !== 3} checked={sel} onChange={() => q.act((x) => x.setTxMsg(n))} />
               <input
                 className="ftx-text"
                 aria-label={`Tx${n}`}
@@ -169,7 +194,7 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
                 value={s.tx[n]}
                 onChange={(e) => q.act((x) => (x.tx[n] = e.target.value.toUpperCase()))}
               />
-              <button className="btn" title={`Tx ${n}: this message next, and the QSO at this step${n === 6 ? ' (CQ)' : ''}`} onClick={() => q.act((x) => (n === 6 ? x.callCq() : x.txButton(n)))}>
+              <button className="btn" disabled={hound && n !== 1 && n !== 3} title={`Tx ${n}: this message next, and the QSO at this step${n === 6 ? ' (CQ)' : ''}`} onClick={() => q.act((x) => (n === 6 ? x.callCq() : x.txButton(n)))}>
                 Tx {n}
               </button>
               {n === 1 && (
@@ -190,8 +215,8 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
                 </label>
               )}
               {n === 4 && (
-                <label className="dec-check" title={q.mode === 'ft4' ? 'FT4 always sends RR73' : 'RR73 in place of RRR (Alt+R / Ctrl+R): it ends the QSO as a 73 does'}>
-                  <input type="checkbox" disabled={q.mode === 'ft4'} checked={s.sendRR73} onChange={() => q.act((x) => x.toggleTx4())} />
+                <label className="dec-check" title={q.mode === 'ft4' || q.mode === 'ft2' ? `${MODE_NAME[q.mode]} always sends RR73` : 'RR73 in place of RRR (Alt+R / Ctrl+R): it ends the QSO as a 73 does'}>
+                  <input type="checkbox" disabled={q.mode === 'ft4' || q.mode === 'ft2'} checked={s.sendRR73} onChange={() => q.act((x) => x.toggleTx4())} />
                   RR73
                 </label>
               )}
@@ -201,6 +226,13 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
       </div>
       <div className={`ftx-status ${onAir ? 'live' : ''}`} role="status">
         <span>{status}</span>
+        {left !== null && <span title="A hound's calling stops then: press Enable Tx again, or double-click the Fox, to go on">calling until {new Date(left).toISOString().slice(11, 19)}</span>}
+        {superFox && (
+          <span title="A SuperFox: one wide signal with messages to up to nine stations at once. Its digital signature isn't checked">
+            SuperFox {superFox.fox}, {superFox.snr} dB
+          </span>
+        )}
+        {fox?.error && <span className="dec-err">SuperFox can’t be decoded ({fox.error}); an ordinary Fox still can</span>}
         {q.note && <span className="dec-err">{q.note}</span>}
         <LogLink />
       </div>
@@ -279,13 +311,9 @@ function Options({ q }: { q: FtQso }) {
       <label className="dec-check" title="A special operating activity: its CQ and exchanges">
         Activity
         <select value={set.specOp} onChange={(e) => q.act((x) => {
-          x.s.specOp = e.target.value as SpecOp;
-          x.tx1Enabled = x.s.tx1Enabled;
-          if (['NA_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(x.s.specOp)) x.tx1Enabled = false;
-          if (x.s.specOp === 'EU_VHF' || x.elideTx1NotAllowed()) x.tx1Enabled = true;
-          x.genStdMsgs(String(x.rpt));
+          x.setSpecOp(e.target.value as SpecOp);
         })}>
-          {SPECOPS.map(([v, l]) => (
+          {SPECOPS.filter(([v]) => v !== 'HOUND' || q.mode === 'ft8').map(([v, l]) => (
             <option key={v} value={v}>
               {l}
             </option>

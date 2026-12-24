@@ -35,11 +35,18 @@ in.
   panel is a tap or two away, under Receive, Transmit, Activity and Station; tap a panel's name to make it taller. On
   its side, the controls go beside the spectrum.
 - **Digital modes on a phone:** a Digital tab, made for fingers and with no pop-ups (phones block them): pick FT8,
-  FT4, WSPR, CW, RTTY, JTTY or SSTV and a band. In FT8 and FT4, tap a station, then Answer; CQ, Enable Tx and Halt are
+  FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY or SSTV and a band. In FT8, FT4, FT2 and FST4, tap a station, then Answer; CQ, Enable Tx and Halt are
   always under the thumb, and the list can be all the decodes, the CQs (with any station calling you, in red), the
   QSO, who's free to work, or who hears you (PSK Reporter). The screen stays on while a decoder is shown. The log,
   lookups, maps, run and transcriptions open as screens over the page, and the phone's Back closes them. On its side,
   what's heard and what's sent are side by side.
+- **Never answer** (right-click a station in the FT8 list, or hold it): your run, CQ answering and hunting leave it
+  alone until you allow it again. Prefixes work too (Run, Never). A double-click still answers it.
+- **Keep files** (the FT8 window, off until turned on): decodes in WSJT-X's ALL.TXT format, a file a month, and each
+  period's audio as a WAV that WSJT-X opens, up to a size you choose.
+- **WSJT-X UDP** (your callsign in the top bar): decodes, the QSO going on and each QSO logged go to GridTracker,
+  JTAlert or a logger as WSJT-X sends them. If you allow it, that program can choose stations, stop transmitting and
+  mark callsigns; letting it transmit is a separate switch. Both are off to begin with.
 - **Quiet digital modes:** a receiver is muted while it decodes (but not CW), and its sound comes back when the decoder
   is stopped, unless it was muted before. Its Mute button brings it back sooner; the decoder hears it all the same.
 - **A radio's MAC address** (Radios window, MAC address): Hermes-Lite 2s often ship from the factory with the same one,
@@ -77,9 +84,38 @@ in.
   and a Display test) are drawn in the window too; both are driven as open-source programs drive them but haven't been
   tried on real units here, and the TM-2's transmit segments (TX, DRV, W, MW, XIT) have never been seen lit. On the
   server computer their PTT, and MIDI controls bound to PTT, key in the server.
-- **Decode and transmit digital modes:** FT8 and FT4, WSPR, CW, RTTY and SSTV, decoded in the browser (WebAssembly),
-  each in its own window from the Decode menu; FT8/FT4 and WSPR sent on their schedules (WSPR with band hopping), CW and
+- **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY and SSTV, decoded in the browser (WebAssembly),
+  each in its own window from the Decode menu; FT8/FT4/FT2/FST4, WSPR and FST4W sent on their schedules (WSPR with band hopping), CW and
   RTTY typed as you go or from memories.
+- **FT2:** FT4 at twice the speed, compatible with Decodium: 3.75 s periods, a QSO in about 20 s, 167 Hz wide, down to about
+  -14 dB. Its decoder and signal are Decodium's (GPL v3), in a module of its own. Stations that start their overs up to 0.7 s
+  into a period, as Decodium's do, are heard and answered; its own go out on the period, whole even when an answer comes a little
+  late. Logged as MFSK with the submode FT2. On a slow computer or phone it goes to a lower depth when its decodes would come too
+  late to answer, and says so.
+- **FST4 and FST4W:** for the weakest signals and the low bands. FST4 is worked as FT8 is, in the same window, in periods of 15 s
+  to 5 minutes: 60 s hears down to about -28 dB, 5 minutes to -35. FST4W is a beacon as WSPR's, in periods of 2 to 30 minutes, with
+  its spots to WSPRnet and PSK Reporter. 15 and 30 minutes need a longer Tx time-out than the usual 10, and its window says so. On
+  2200 m and 630 m they're receive only. FST4 is logged as MFSK with the submode FST4.
+- **FT8 Hound:** for DXpeditions running WSJT-X's Fox or SuperFox. Press Hound in the FT8 window, double-click the Fox and
+  it's called (for 5 minutes, then Enable Tx again), its report answered, and its RR73 stops and logs the QSO, all as WSJT-X
+  does. The same button does for both kinds. An ordinary Fox is called above 1000 Hz, answered on its own frequency, with
+  repeats 300 Hz away. A SuperFox (one wide signal at 750 to 2260 Hz, to up to nine stations at once) is decoded beside the
+  ordinary FT8 while Hound is on, its call and strength shown by the message boxes, and your Tx frequency stays where you
+  set it. Its digital signature isn't checked. Only decodes in the Fox's part of the passband are listed unless Rx all is on, and
+  nothing but the SuperFox is spotted to PSK Reporter meanwhile.
+- **CW turn lamp:** for copying CW with the decoder. Beside the message box in the CW window, it says whose turn it is from
+  what was read: who's sending, Your turn (they've stopped, and ended with K, KN, BK, a "?", a CQ or your report), Hold
+  (the over was for someone else), 73. The message that fits is marked on its button. It comes under a second after they
+  stop, and it never sends. Turn hides it.
+- **RTTY QSOs worked for you:** Run CQ in the RTTY window calls CQ, takes the first caller, swaps exchanges, asks again for
+  what it didn't read, sends TU, logs the QSO and goes on to the next; Answer does the same with a CQ just read (or a call
+  you click). The messages are your RTTY memories. Nothing is sent until one of the two is pressed, and it stops at Stop,
+  Esc, when you send something yourself or retune, or after ten CQs without an answer. A QSO the other station never
+  confirmed isn't logged unless you say so.
+- **PSK31, PSK63 and QPSK31** (Decode menu, PSK31): every signal in the passband is listed with its text, callsigns
+  and CQs marked; click one, there or on the waterfall, to read and answer it on its frequency. Keys 1 to 8 send the
+  usual messages. Keep the level low enough that the transmitter does not cut the peaks: the window says so if it
+  does.
 - **SSTV:** the 35 analog modes (Robot, Scottie, Martin, PD, Wraase, Pasokon, B/W, FAX480, MMSSTV's narrow modes),
   received by the header or from the sync pulses, the picture line by line, a callsign sent after it (FSK ID) attached
   to it, and every picture kept on the server. A picture to send is made in the page at the mode's size: cropped to its
@@ -169,12 +205,58 @@ in.
   no signal marked near them (CW and digital spots left alone), after a delay for the markers to fill.
 - **Maps with day and night:** every map shades the night side, softly across the greyline, again each minute
   (Day/night on any map switches it for all).
+- **Bookmarks:** right-click the spectrum or waterfall (on a touch screen, hold a finger on it) and press Enter to
+  keep the receiver as it is: its frequency, mode and filter. On a spot's label, it keeps the spot. Shift+B does it
+  too. They're kept on the server, shared by every page and marked on the spectrum: click one to tune to it,
+  right-click it to edit, hide or delete it. One can also set the CW pitch, AGC, squelch, noise reduction, notch,
+  step, RIT, split and a decoder; what it doesn't set is left alone. The Bookmarks panel searches and steps through
+  them (Shift+PageUp and PageDown); Manage… (Shift+K) changes several at once, and imports and exports JSON and CSV. A
+  bookmark never transmits.
+- **Needed** (a panel): stations on the air now that would fill a gap in your logbook (countries, CQ zones, US states,
+  squares), the likeliest first, with why. Click one to tune to it. The Spots list marks them too.
+- **Split spots:** a spot saying "UP 2", "DN 1.5" or "QSX 7205" shows its split. Click it to listen there and transmit
+  where the station listens; Undo split puts everything back. A split of your own is never changed.
+- **SOTA and WWFF spots:** activators on summits and in nature areas, beside POTA's. The reference goes into the QSO you
+  log.
+- **Spot filters:** only stations you need or haven't worked, by mode, band, and continent of the station or the spotter.
+  The list and the spectrum always agree, and the Spots button says how many are shown.
+- **Activating:** Log, Activate…, then your POTA, SOTA or WWFF reference(s). Each QSO carries them, progress to a valid
+  activation is shown, and each reference has its own ADIF. For a park, Spot me… puts you on POTA's spots after showing
+  you the text.
+- **Many QSOs at once** (Log): choose QSOs in the list and change a field, move, copy, export or delete them. You see
+  what will change first, and can undo it for 30 days (Changes…).
+- **Log filters** (Log, Filter…): by band, mode, country, zone, date, grid, confirmation, upload or any ADIF field,
+  combined, and saved by name.
+- **Duplicates** (Log, Duplicates…): shown side by side and merged into one, keeping confirmations and what has been
+  uploaded.
+- **ADIF copies** (Log, Logbooks…): each logbook written to a folder on the server after changes and daily, with dated
+  copies kept. Off until switched on.
+- **Solar figures:** SFI, A and K are put on each new QSO when current figures are known.
+- **Awards** (Log, Analytics): what to confirm next, by which service, and why a QSO isn't confirmed yet.
+- **Contests** (Log, Contests…): this week's contests, from the WA7BNM Contest Calendar, and a logbook set up for one.
+  For the main CQ and ARRL contests, IARU HF and WW Digi the score is counted as you log, and each call shows as a
+  dupe, a new multiplier or a plain QSO. Drop an N1MM Logger+ call history file on the Log window to have exchanges
+  suggested.
+- **Other loggers** (Log, Uploads…): each QSO sent on to Cloudlog, Wavelog, HRDLog.net, N3FJP, DXKeeper, programs that
+  take N1MM+ broadcasts, or any that takes ADIF over UDP or TCP. Test says what it found. A QSO that may have arrived
+  is never sent again by itself.
+- **Callsign lookup** (Radios): QRZ.com, HamQTH and callook.info (US calls, no account), in the order you choose.
+- **Country file** (Radios): cty.dat checked for a newer one each week or when asked, read through before it's used,
+  with the built-in one to go back to.
+- **Openings** (☀, then Openings…): which bands should be open now, when the others open, and to where, for a call,
+  locator or country, by FT8, CW or SSB with your power and antenna. Worked out on the server by Recommendation ITU-R
+  P.533: a monthly median, so half the days are better and half worse. It knows nothing of sporadic E, and only warns
+  of today's disturbances. Its map shows how far each band reaches and the skip zone; measured MUF (prop.kc2g.com,
+  from GIRO's ionosondes), the aurora and D-layer blackouts (NOAA SWPC) can be laid over it, fetched by the server
+  only while someone is looking. Its beacons are the NCDXF/IARU ones: which is on each of the five frequencies now and
+  next, how far and on what bearing, and Listen tunes to it.
 - **Propagation** (☀ in the top bar): the K and A indices, solar flux, sunspots and X-ray flares, NOAA's 3-day
   forecast (Kp by period, blackout and radiation storm chances) and the HF bands' conditions by day and night, fetched
   by the server every half hour at most.
 - **Recording:** what the speaker plays, with your transmissions if you like, kept on the server. Record when I
   transmit (Recordings…, off unless chosen) starts one as you key and stops it when nothing has been keyed for 2
-  minutes, or the time you set (10 s to an hour).
+  minutes, or the time you set (10 s to an hour); Keep only QSOs drops those no QSO was logged in. A recording shows the
+  calls logged during it (or within 5 minutes after), each a button that plays from that QSO.
 - **The server computer at a glance:** its processor, memory, network, load and disk in the bottom bar, amber or red near
   a limit, and graphs of each over 5 minutes, an hour or a day on hovering (Linux, macOS and Windows).
 - **Transverters and calibration:** a transverter is a band on the band row: the dial, spots, memories and CAT read

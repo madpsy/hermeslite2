@@ -13,7 +13,9 @@ import * as N from '../engine/notify';
 import type { NoteIn } from '../engine/notify';
 import * as P from '../engine/prefs';
 import * as Wt from '../engine/watch';
-import { CAT, ftSeen, raisedHere, raiseHere, Watcher, type Env, type Seen } from './watchctl';
+import { saveStation } from '../engine/station';
+import type { PskInstance, PskSignal } from '../engine/decoders/psk';
+import { CAT, ftSeen, pskLines, raisedHere, raiseHere, Watcher, type Env, type Seen } from './watchctl';
 
 const ENT: Record<string, { name: string; continent: string; iso2: string }> = {
   '3D2': { name: 'Fiji', continent: 'OC', iso2: 'FJ' },
@@ -301,5 +303,22 @@ describe('band openings', () => {
     w.checkOpenings();
     expect(posted[0]).toMatchObject({ category: CAT.opening, title: '6m open to Europe: 8 stations in 10 min' });
     expect(posted[0]!.actions?.[0]?.args).toEqual({ hz: 50_313_000, mode: 'FT8' });
+  });
+});
+
+describe('a PSK passband', () => {
+  it('each signal’s CQ, and its call to me, once, in its mode', () => {
+    saveStation({ call: 'M9ZZZ', locator: 'IO93' });
+    const heard: string[] = [];
+    const w = { heard: (h: Seen) => heard.push(`cq ${h.call} ${h.mode} ${h.at}`), calledMe: (h: Seen) => heard.push(`me ${h.call} ${h.mode} ${h.at}`) } as unknown as Watcher;
+    let signals: PskSignal[] = [];
+    const inst = { get: () => ({ signals }) } as unknown as PskInstance;
+    const sig = (id: number, text: string, textMs: number, mode: PskSignal['mode'] = 'psk31') => ({ id, text, textMs, mode, firstMs: 1 }) as PskSignal;
+    signals = [sig(1, 'CQ CQ de K1ABC K1ABC k\n', 5), sig(2, 'CQ CQ de DL7ABC DL7ABC k\n', 6, 'psk63'), sig(3, '', 0)];
+    pskLines(w, 1, inst);
+    pskLines(w, 1, inst);
+    signals = [sig(1, 'CQ CQ de K1ABC K1ABC k\nM9ZZZ de K1ABC K1ABC k\n', 9), signals[1]!];
+    pskLines(w, 1, inst);
+    expect(heard).toEqual(['cq K1ABC PSK31 5', 'cq DL7ABC PSK63 6', 'me K1ABC PSK31 9']);
   });
 });

@@ -73,6 +73,7 @@ const SUBMODES: Record<string, string> = {
   USB: 'SSB',
   LSB: 'SSB',
   FT4: 'MFSK',
+  FT2: 'MFSK',
   FST4: 'MFSK',
   FST4W: 'MFSK',
   JS8: 'MFSK',
@@ -104,11 +105,13 @@ export const MODES = [
   'RTTY',
   'FT8',
   'FT4',
+  'FT2',
   'AM',
   'FM',
   'SSB',
   'PSK31',
   'PSK63',
+  'QPSK31',
   'JS8',
   'Q65',
   'FST4',
@@ -138,7 +141,7 @@ export function modeOf(f: Fields): string {
 }
 
 const PHONE = new Set(['SSB', 'USB', 'LSB', 'AM', 'FM', 'SAM', 'DIGITALVOICE', 'FREEDV', 'DMR', 'DSTAR', 'C4FM', 'M17']);
-const DB_REPORTS = /^(FT8|FT4|FST4|FST4W|JT65|JT9|JT4|Q65|MSK144|JS8|WSPR|MFSK)$/;
+const DB_REPORTS = /^(FT8|FT4|FT2|FST4|FST4W|JT65|JT9|JT4|Q65|MSK144|JS8|WSPR|MFSK)$/;
 
 /** A contest's mode group: CW, phone or data (dupes "per mode" are per group, as contest rules count them). */
 export function modeGroup(mode: string): 'CW' | 'PH' | 'DG' {
@@ -241,6 +244,11 @@ export interface Index {
   grid: string[];
   /** 1: confirmed (a QSL or LoTW received), 0 not; missing from an older server: none confirmed. */
   conf?: number[];
+  /** Their US state or province as logged ('' none), and CQ zone (0 none); missing from an older server. */
+  state?: string[];
+  cqz?: number[];
+  /** The exchange received, as logged. */
+  exch?: string[];
 }
 
 export const EMPTY_INDEX: Index = { version: 0, id: [], book: [], call: [], at: [], band: [], mode: [], grid: [] };
@@ -521,9 +529,9 @@ export function bandCounts(idx: Index, book: number): [string, number][] {
   return [...n.entries()].sort((a, b) => (order.indexOf(a[0]) + 1 || 99) - (order.indexOf(b[0]) + 1 || 99));
 }
 
-/** How a decoded call stands against the logbook: a dupe by its rule; worked on this band and mode (group) in it;
+/** How a decoded call stands against the logbook: a dupe by its rule; a new multiplier in its contest (logbook.ts says); worked on this band and mode (group) in it;
  * worked in it on another band or mode; worked only in another logbook; or null (new). */
-export type Mark = 'dupe' | 'b4' | 'book' | 'other' | null;
+export type Mark = 'dupe' | 'b4' | 'mult' | 'book' | 'other' | null;
 
 export function markOf(worked: readonly Worked[], book: number, band: string, mode: string, rule: DupeRule): Mark {
   if (!worked.length) return null;
@@ -533,10 +541,11 @@ export function markOf(worked: readonly Worked[], book: number, band: string, mo
   return here.length ? 'book' : 'other';
 }
 
-export const MARK_LABEL: Record<Exclude<Mark, null>, string> = { dupe: 'DUPE', b4: 'B4', book: 'W', other: 'w' };
+export const MARK_LABEL: Record<Exclude<Mark, null>, string> = { dupe: 'DUPE', b4: 'B4', mult: 'MULT', book: 'W', other: 'w' };
 export const MARK_TITLE: Record<Exclude<Mark, null>, string> = {
   dupe: 'a dupe in this logbook',
   b4: 'worked before on this band and mode, in this logbook',
+  mult: 'a new multiplier in this contest',
   book: 'worked in this logbook, on another band or mode',
   other: 'worked, in another logbook',
 };

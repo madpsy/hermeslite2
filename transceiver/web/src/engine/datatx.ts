@@ -46,7 +46,7 @@ export function attach(s: Send | null): void {
   send = s;
   if (!s) {
     // (the socket went: the server stopped whatever was on the air; nothing more will be heard of them)
-    for (const [id, f] of listeners) f({ id, state: St.CANCELLED, reason: 'the connection to the server went' } as DataTxState);
+    for (const [id, f] of listeners) f({ id, state: St.CANCELLED, sent: '', sentChars: 0, pending: 0, reason: 'the connection to the server went' } as DataTxState);
     listeners.clear();
     for (const f of checks.values()) f({ id: 0, ok: false, sent: '', kind: '', error: 'not connected' } as DataTxChecked);
     checks.clear();
@@ -72,6 +72,23 @@ export function ready(): boolean {
 export function onChange(f: () => void): () => void {
   changes.add(f);
   return () => changes.delete(f);
+}
+
+/** How far the transmitter is cutting the peaks of what's on the air, dB (0: not at all): its ALC, a clipper, a
+ * compressor. FT8 and RTTY don't mind; PSK's amplitude moves, and must go out as it was made. */
+let limiting = 0;
+const drives = new Set<() => void>();
+export function setDrive(s: { keyed: boolean; alcDb: number; clipDb: number; compressorDb: number }): void {
+  const db = s.keyed ? Math.max(0, -s.alcDb, s.clipDb, -s.compressorDb) : 0;
+  const now = Number.isFinite(db) ? Math.round(db * 10) / 10 : 0;
+  if (now === limiting) return;
+  limiting = now;
+  for (const f of drives) f();
+}
+export const limitingDb = (): number => limiting;
+export function onDrive(f: () => void): () => void {
+  drives.add(f);
+  return () => void drives.delete(f);
 }
 
 /** From the server: one of this page's transmissions changed. */

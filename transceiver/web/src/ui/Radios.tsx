@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { TopClock } from './Clock';
-import { QrzAccount } from './Qrz';
+import { CountryFile } from './CountryFile';
+import { Lookups } from './Qrz';
 import { BackupRestore } from './Backup';
 import { Gateware, STANDING } from './Gateware';
 import { MacAddress } from './MacAddress';
@@ -1523,7 +1524,8 @@ export function RadioPicker() {
               </section>
             )}
             {(auth === 'local' || auth === 'listen') && <RemoteAccess listen={auth === 'listen'} />}
-            <QrzAccount />
+            <Lookups />
+            <CountryFile />
             <BackupRestore />
           </div>
         )}

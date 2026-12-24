@@ -18,6 +18,7 @@ import * as P from '../engine/prefs';
 import { useStation } from '../engine/station';
 import { gridBounds } from '../engine/worked';
 import { useLeaflet } from './leafmap';
+import { NextToConfirm, Progress } from './LogAwards';
 import {
   Calendar,
   Card,
@@ -29,7 +30,6 @@ import {
   Heat,
   Legend,
   Line,
-  Meter,
   OTHER,
   Rose,
   SERIES,
@@ -55,13 +55,13 @@ const TABS: { id: Tab; label: string; title: string }[] = [
   { id: 'where', label: 'Where', title: 'The squares on a map, the directions and distances, the countries' },
   { id: 'signals', label: 'Signals', title: 'The reports: how they heard me, how I heard them' },
   { id: 'stations', label: 'Stations', title: 'Who: the stations worked most, new ones, the logbook’s firsts' },
-  { id: 'awards', label: 'Awards', title: 'Progress towards DXCC, WAZ, WAC, WAS, squares and WPX: worked and confirmed' },
+  { id: 'awards', label: 'Awards', title: 'What to have confirmed next, and progress towards DXCC, WAZ, WAE, WAS and more: worked and confirmed' },
   { id: 'contest', label: 'Contest', title: 'How fast: rates, operating time and breaks, the hour-by-hour sheet, each band’s QSOs and multipliers' },
 ];
 
 /** The logbooks' QSOs read (the latest kept, while the logbook hasn't changed). */
 const cache = new Map<number, { key: string; rows: LB.QsoRow[] }>();
-const keyOf = (b: LB.Book) => `${b.count}|${b.last_ms}`;
+const keyOf = (b: LB.Book, version: number) => `${b.count}|${b.last_ms}|${version}`;
 
 async function readAll(book: number, progress: (n: number) => void): Promise<LB.QsoRow[]> {
   const out: LB.QsoRow[] = [];
@@ -88,11 +88,13 @@ const day = (t: number) => {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 };
 
-export function LogStats({ book }: { book: LB.Book }) {
+export function LogStats({ book, onUploads }: { book: LB.Book; onUploads: () => void }) {
   useStore((s) => s.theme); // (the charts' scale goes the other way on a light page)
   const station = useStation();
   const ctyN = useBump(cty.onReady);
-  const [rows, setRows] = useState<LB.QsoRow[] | null>(() => (cache.get(book.id)?.key === keyOf(book) ? cache.get(book.id)!.rows : null));
+  // (every change counts: a confirmation, an edit)
+  const version = LB.useLog((s) => s.version);
+  const [rows, setRows] = useState<LB.QsoRow[] | null>(() => (cache.get(book.id)?.key === keyOf(book, version) ? cache.get(book.id)!.rows : null));
   const [loaded, setLoaded] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   // (a contest's logbook opens on its own page: Contest, unless another was picked for one)
@@ -108,7 +110,7 @@ export function LogStats({ book }: { book: LB.Book }) {
   const [mode, setMode] = useState('');
   const [custom, setCustom] = useState({ from: '', to: '' });
   const [reload, setReload] = useState(0);
-  const key = keyOf(book);
+  const key = keyOf(book, version);
   const scroller = useRef<HTMLDivElement>(null);
   // (another page starts at its top)
   useEffect(() => void scroller.current?.scrollTo({ top: 0 }), [tab]);
@@ -314,7 +316,7 @@ export function LogStats({ book }: { book: LB.Book }) {
               {tab === 'where' && <Where qs={qs} myGrid={myGrid} />}
               {tab === 'signals' && <Signals qs={qs} />}
               {tab === 'stations' && <Stations qs={qs} step={step} t0={t0} t1={t1} />}
-              {tab === 'awards' && <Awards qs={qs} />}
+              {tab === 'awards' && <Awards book={book} all={all} qs={qs} rows={rows} onUploads={onUploads} />}
               {tab === 'contest' && <Contest qs={qs} t0={t0} t1={t1} bandColour={bandColour} />}
             </div>
           )}
@@ -742,27 +744,14 @@ function Stations({ qs, step, t0, t1 }: { qs: S.Q[]; step: S.Step; t0: number; t
 // ---------------------------------------------------------------------------------------------------------------
 // Awards
 
-function Awards({ qs }: { qs: S.Q[] }) {
-  const aw = useMemo(() => S.awards(qs), [qs]);
+function Awards({ book, all, qs, rows, onUploads }: { book: LB.Book; all: S.Q[]; qs: S.Q[]; rows: LB.QsoRow[]; onUploads: () => void }) {
   const slots = useMemo(() => S.dxccSlots(qs), [qs]);
-  const anyConf = qs.some((q) => q.confirmed);
   const zones = new Map(S.countBy(qs, (q) => (q.cq >= 1 && q.cq <= 40 ? q.cq : 0)));
   const zmax = Math.max(1, ...zones.values());
   return (
     <>
-      <Card
-        title="Progress"
-        note={anyConf ? 'Worked (the bar), and confirmed by a QSL card or LoTW (the darker part), as the QSOs record it.' : 'Worked. Confirmations show here when the QSOs record them (a QSL card or LoTW, as an imported log has).'}
-        wide
-        png={false}
-        table={{ head: ['Award', 'What', 'Worked', 'Confirmed', 'Of'], rows: aw.map((a) => [a.name, a.what, a.worked, a.confirmed, a.of || '']), num: [2, 3, 4] }}
-      >
-        <div className="ls-meters">
-          {aw.map((a) => (
-            <Meter key={a.id} {...a} showConfirmed={anyConf} />
-          ))}
-        </div>
-      </Card>
+      <NextToConfirm book={book} all={all} qs={qs} rows={rows} onUploads={onUploads} onEdit={LB.edit} />
+      <Progress qs={qs} />
       <References qs={qs} />
       <Card title="CQ zones" png={false} note="The 40 zones: worked ones by their QSOs, the rest empty." table={{ head: ['Zone', 'QSOs'], rows: Array.from({ length: 40 }, (_, i) => [i + 1, zones.get(i + 1) ?? 0]), num: [0, 1] }}>
         <div className="ls-zones">

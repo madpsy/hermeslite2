@@ -6,7 +6,8 @@ import { RadioChip } from './Radios';
 import { useTopFit } from './topfit';
 import { useStation } from '../engine/station';
 import { useEffect, useRef, useState } from 'react';
-import { SpotsButton } from './Spots';
+import { ScoreChip } from './Contest';
+import { FilteredDot, SpotsButton } from './Spots';
 import { PropagationButton } from './Propagation';
 import { NetsButton } from './Nets';
 import { RotatorButton } from './Rotator';
@@ -50,11 +51,13 @@ function PhoneTools({ onRecall }: { onRecall: (m: Monitor) => void }) {
   return (
     <>
       <LogButton />
+      <ScoreChip at="top" short />
       <SpotsButton />
       <NotifyButton />
       <div className="top-more" ref={ref}>
         <button className={`btn ${open ? 'on' : ''}`} aria-label="More" aria-expanded={open} title="Layouts, lookup, spots, propagation, nets, rotator, colours and more" onClick={() => setOpen(!open)}>
           ☰
+          <FilteredDot />
         </button>
         <div className={`top-tools ${open ? 'open' : ''}`} onClick={(e) => !(e.target as Element).closest('.monitors') && (e.target as Element).closest('button') && setOpen(false)}>
           <SpotsButton />
@@ -169,6 +172,7 @@ export function TopBar({
           <Monitors onRecall={onRecall} />
           <LookupButton />
           <LogButton />
+          <ScoreChip at="top" />
           <SpotsButton />
           <PropagationButton />
           <NetsButton />

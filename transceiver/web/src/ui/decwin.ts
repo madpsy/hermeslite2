@@ -4,6 +4,7 @@
 
 import * as ftqso from '../engine/ftqso';
 import * as wsprtx from '../engine/wsprtx';
+import * as fst4wtx from '../engine/fst4wtx';
 import { create } from '@bufbuild/protobuf';
 import { notify, useStore } from '../store';
 import * as windows from '../engine/windows';
@@ -24,9 +25,22 @@ import { loadStation } from '../engine/station';
 import type { MacroSet } from '../engine/jtty';
 
 // What an RTTY decoder sends as: "RTTY on B", at the level its window sets.
+host.setDxInHand((rx) => {
+  const q = ftqso.existing(rx)?.seq;
+  return { call: q?.dxCall ?? '', grid: q?.dxGrid ?? '' };
+});
 host.setRttyEnv((rx) => ({
   source: () => `RTTY on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`,
   levelDb: () => P.get('rttyLevel'),
+}));
+
+// What a PSK decoder sends as: "PSK31 on B", at the level its window sets.
+host.setPskEnv((rx) => ({
+  source: () => {
+    const s = useStore.getState().decoders[rx];
+    return `${s ? D.label(s) : 'PSK'} on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`;
+  },
+  levelDb: () => P.get('pskLevel'),
 }));
 
 // What an SSTV decoder sends as: "SSTV on B", at the level its window sets, our callsign after the picture, on the
@@ -90,6 +104,29 @@ export function update(rx: number, f: (s: D.DecoderSpec) => D.DecoderSpec): void
   if (n.lossless !== s.lossless) resubscribe(rx);
 }
 
+/** An FT window's mode, as it names them; FST4 with the period last chosen. */
+export function setFtMode(rx: number, m: 'ft8' | 'ft4' | 'ft2' | 'fst4'): void {
+  const mode: D.FtMode = m === 'fst4' ? `fst4-${P.get('fst4Period')}` : m;
+  update(rx, (s) => (s.kind === 'ft' ? { ...s, opts: { ...s.opts, mode } } : s));
+}
+
+/** An FST4 or FST4W decoder's period, s (kept for the next one). */
+export function setPeriod(rx: number, seconds: number): void {
+  const f = D.FST4_PERIODS.find((p) => p === seconds);
+  const w = D.FST4W_PERIODS.find((p) => p === seconds);
+  update(rx, (s) => {
+    if (s.kind === 'ft' && D.isFst4(s.opts.mode) && f) {
+      P.put('fst4Period', f);
+      return { ...s, opts: { ...s.opts, mode: `fst4-${f}` } };
+    }
+    if (s.kind === 'fst4w' && w) {
+      P.put('fst4wPeriod', w);
+      return { ...s, opts: { ...s.opts, period: w } };
+    }
+    return s;
+  });
+}
+
 /** The receiver's audio as its decoder wants it (or the global choice, without one). */
 export function resubscribe(rx: number): void {
   const st = useStore.getState();
@@ -138,7 +175,7 @@ export function attach(rx: number, mode: D.AnyMode, dialHz?: number): void {
     windows.close(winId(rx));
     if (D.modeOf(had) !== mode) stopTx(rx);
   }
-  const spec = D.specFor(mode);
+  const spec = D.specFor(mode, { fst4: P.get('fst4Period'), fst4w: P.get('fst4wPeriod') });
   const q = decmute.started(mode, had, muteOf(rx));
   setMute(rx, q.mute);
   put(rx, { ...spec, ...(had?.win ? { win: had.win } : {}), ...(q.muted ? { muted: true as const } : {}) });
@@ -169,10 +206,29 @@ export function wsprDriver(rx: number): wsprtx.WsprTx {
   });
 }
 
+/** The receiver's FST4W transmitting, the same way. */
+export function fst4wDriver(rx: number): fst4wtx.Fst4wTx {
+  return fst4wtx.of(rx, {
+    dialHz: () => vfo.rxHz(useStore.getState().receivers[rx]?.params),
+    period: () => {
+      const s = useStore.getState().decoders[rx];
+      return s?.kind === 'fst4w' ? s.opts.period : 120;
+    },
+    source: () => `FST4W on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`,
+    powerW: () => txctl.get()?.powerW() ?? NaN,
+    driveDb: () => {
+      const d = txctl.get()?.drive();
+      return d ? d.driveDb + wsprtx.DRIVE4_DB * (d.drive4 - 15) : NaN;
+    },
+    overS: () => txctl.get()?.overS() ?? NaN,
+  });
+}
+
 /** The receiver's transmit drivers stopped (whichever kind it had). */
 function stopTx(rx: number): void {
   ftqso.drop(rx);
   wsprtx.drop(rx);
+  fst4wtx.drop(rx);
 }
 
 let presence = false;

@@ -574,6 +574,11 @@ export function drop(rx: number): void {
   live.delete(rx);
 }
 
+/** Every receiver's WSPR transmitting made so far. */
+export function all(): WsprTx[] {
+  return [...live.values()];
+}
+
 export function existing(rx: number): WsprTx | undefined {
   return live.get(rx);
 }

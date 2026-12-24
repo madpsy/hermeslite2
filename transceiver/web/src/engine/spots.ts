@@ -1,19 +1,23 @@
-// Spots: stations others have spotted (a DX cluster, the Reverse Beacon Network's skimmers, POTA, PSKReporter), a
-// program has (TCI), or FreeDV Reporter lists, for the panadapter
-// and the spot list. Pure logic here: keeping them, their ages, where their labels go, what tuning to one sets.
+// Spots: stations others have spotted (a DX cluster, the Reverse Beacon Network's skimmers, POTA, SOTA, WWFF,
+// PSKReporter), a program has (TCI), or FreeDV Reporter lists, for the panadapter and the spot list. Pure logic here: keeping them, their ages, where their labels go, what tuning to one sets.
 
 import { Mode } from '../wire/gen/control_pb';
 import { SPOT_WORKED, type SpotWorked } from './worked';
 import { cleanSig, SIG_DEFAULTS, type SigCfg } from './sigscan';
+import { cleanFilter, FILTER_DEFAULTS, type SpotFilter } from './spotfilter';
+import { splitOf, splitText } from './spotsplit';
+import type { Prog } from './refdir';
 
 /** (voice and qrm: the radio's signal scan, drawn as labels like spots; never in the list: the Voice scan panel lists
  * them) */
-export type Source = 'cluster' | 'rbn' | 'pota' | 'psk' | 'tci' | 'eibi' | 'freedv' | 'voice' | 'qrm';
-export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'psk', 'tci', 'eibi', 'freedv'];
+export type Source = 'cluster' | 'rbn' | 'pota' | 'sota' | 'wwff' | 'psk' | 'tci' | 'eibi' | 'freedv' | 'voice' | 'qrm';
+export const SOURCES: Source[] = ['cluster', 'rbn', 'pota', 'sota', 'wwff', 'psk', 'tci', 'eibi', 'freedv'];
 export const SOURCE_NAME: Record<Source, string> = {
   cluster: 'DX cluster',
   rbn: 'RBN',
   pota: 'POTA',
+  sota: 'SOTA',
+  wwff: 'WWFF',
   psk: 'PSKReporter',
   tci: 'Programs (TCI)',
   eibi: 'EiBi broadcasts',
@@ -39,8 +43,12 @@ export interface Spot {
   argb: number;
   /** PSKReporter: the best SNR heard (dB). */
   snr?: number;
-  /** POTA: the park. */
+  /** POTA, SOTA, WWFF: the park, summit or area. */
   ref?: string;
+  /** References its comment names, by programme ("also SOTA HB/FR-036"). */
+  also?: Partial<Record<Prog, string>>;
+  /** Where the station listens (Hz), when the comment says it works split. */
+  splitHz?: number;
 }
 
 /** The spot settings, kept in this browser. */
@@ -49,6 +57,8 @@ export interface SpotCfg {
   /** The cluster, host:port. */
   host: string;
   pota: boolean;
+  sota: boolean;
+  wwff: boolean;
   psk: boolean;
   /** Programs' spots (TCI). */
   tci: boolean;
@@ -74,6 +84,10 @@ export interface SpotCfg {
   voice: boolean;
   /** The scan's other settings: QRM markers, what voice is shown, smart spot filtering. */
   sig: SigCfg;
+  /** A click on a spot whose station listens elsewhere ("UP 2") sets split. */
+  split: boolean;
+  /** Which spots the list and the labels leave out (engine/spotfilter.ts). */
+  filter: SpotFilter;
 }
 
 const CFG_KEY = 'hl2trx.spots';
@@ -83,7 +97,7 @@ export const RBN = 'telnet.reversebeacon.net:7000';
 export const RBN_RATE = 10;
 /** The worked colours unless others are chosen: bright red, orange, gold, dim grey. */
 export const WORKED_COLOURS: Record<SpotWorked, string> = { dxcc: '#ff3030', band: '#ff8c00', mode: '#ffd700', worked: '#606060' };
-const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, voice: true, sig: SIG_DEFAULTS };
+export const CFG_DEFAULTS: SpotCfg = { cluster: true, host: CLUSTER, pota: false, sota: false, wwff: false, psk: false, tci: true, labels: true, rbn: false, rbnHost: RBN, rbnRate: RBN_RATE, clusterStartup: '', rbnStartup: '', worked: false, workedColours: WORKED_COLOURS, eibi: false, freedv: false, voice: true, sig: SIG_DEFAULTS, split: true, filter: FILTER_DEFAULTS };
 
 const colour = (v: unknown, def: string) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : def);
 const startup = (v: unknown) => (typeof v === 'string' ? v.slice(0, 2000) : '');
@@ -100,6 +114,8 @@ export function loadCfg(): SpotCfg {
       cluster: !!c.cluster,
       host: String(c.host).slice(0, 260),
       pota: !!c.pota,
+      sota: !!c.sota,
+      wwff: !!c.wwff,
       psk: !!c.psk,
       tci: !!c.tci,
       labels: !!c.labels,
@@ -114,6 +130,8 @@ export function loadCfg(): SpotCfg {
       freedv: !!c.freedv,
       voice: c.voice !== false,
       sig: cleanSig(c.sig),
+      split: c.split !== false,
+      filter: cleanFilter(c.filter),
     };
   } catch {
     return { ...CFG_DEFAULTS };
@@ -138,7 +156,7 @@ export function saveCfg(c: SpotCfg): void {
 }
 
 /** How long a spot stays without news of it (POTA says for itself). */
-export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, voice: 300_000, qrm: 60_000 };
+export const LIFETIME_MS: Record<Source, number> = { cluster: 30 * 60_000, rbn: 30 * 60_000, pota: 30 * 60_000, sota: 60 * 60_000, wwff: 60 * 60_000, psk: 15 * 60_000, tci: 60 * 60_000, eibi: 60 * 60_000, freedv: 24 * 3600_000, voice: 300_000, qrm: 60_000 };
 const MAX_SPOTS = 3000;
 
 /** (a broadcaster is on several frequencies at once: each is a spot of its own) */
@@ -204,6 +222,30 @@ export function eibiRanges(panes: { center: number; span: number }[], rx: number
     .join(',');
 }
 
+/** References named in a comment: a summit ("HB/FR-036") and a WWFF area ("DLFF-0413") by their shape, a park only
+ * where the comment says POTA ("POTA US-0001": other programmes number theirs the same way). The first of each. */
+export function refsNamed(comment: string): Partial<Record<Prog, string>> {
+  const t = comment.toUpperCase();
+  const out: Partial<Record<Prog, string>> = {};
+  const sota = /(?<![A-Z0-9/-])[A-Z0-9]{1,3}\/[A-Z]{2}-\d{3}(?![A-Z0-9-])/.exec(t)?.[0];
+  const wwff = /(?<![A-Z0-9/-])[A-Z0-9]{1,3}FF-\d{4}(?![A-Z0-9-])/.exec(t)?.[0];
+  const pota = /\bPOTA\b/.test(t) ? [...t.matchAll(/(?<![A-Z0-9/-])[A-Z0-9]{1,4}-\d{4,5}(?![A-Z0-9-])/g)].map((m) => m[0]).find((r) => !/FF-/.test(r)) : undefined;
+  if (sota) out.sota = sota;
+  if (wwff) out.wwff = wwff;
+  if (pota) out.pota = pota;
+  return out;
+}
+
+/** What a comment says besides: the split, and the references it names. */
+function said(comment: string, hz: number, mode: string): Pick<Spot, 'also' | 'splitHz'> {
+  const splitHz = splitOf(comment, hz, mode);
+  const also = refsNamed(comment);
+  return { ...(splitHz !== null ? { splitHz } : {}), ...(Object.keys(also).length ? { also } : {}) };
+}
+
+/** The reference a spot gives in a programme: its own feed's, or one its comment names. */
+export const refOf = (s: Pick<Spot, 'source' | 'ref' | 'also'>, prog: Prog): string => ((s.source === prog ? s.ref : undefined) ?? s.also?.[prog] ?? '').toUpperCase();
+
 /** POTA's activator spots. */
 export function fromPota(json: unknown, now: number): Spot[] {
   if (!Array.isArray(json)) return [];
@@ -228,9 +270,66 @@ export function fromPota(json: unknown, now: number): Spot[] {
       expiresMs: now + (expire > 0 ? expire * 1000 : LIFETIME_MS.pota),
       argb: 0,
       ref,
+      ...said(String(j.comments ?? ''), Math.round(khz * 1000), String(j.mode ?? '')),
     });
   }
   return out;
+}
+
+const ACTIVATOR = /^[A-Z0-9/]{3,20}$/;
+const QRT = /\bQRT\b/i;
+
+/** Each call's newest spot, and none for one whose newest says it has closed down (these feeds keep every spot). */
+function stillOn(spots: { spot: Spot; off: boolean }[], now: number): Spot[] {
+  const by = new Map<string, { spot: Spot; off: boolean }>();
+  for (const x of spots) {
+    const was = by.get(x.spot.call);
+    if (!was || x.spot.timeMs > was.spot.timeMs) by.set(x.spot.call, x);
+  }
+  return [...by.values()].filter((x) => !x.off && x.spot.hz > 0 && x.spot.expiresMs > now).map((x) => x.spot);
+}
+
+/** An activator's spot from SOTA or WWFF, or null: not a call, a reference or a time. */
+function activator(source: 'sota' | 'wwff', a: { call: unknown; ref: unknown; name: unknown; hz: number; mode: unknown; words: unknown; by: unknown; t: number }): Spot | null {
+  const call = String(a.call ?? '').toUpperCase();
+  const ref = String(a.ref ?? '').toUpperCase();
+  const shape = source === 'sota' ? /^[A-Z0-9]{1,8}\/[A-Z0-9]{2}-\d{3}$/ : /^[A-Z0-9]{1,4}FF-\d{4}$/;
+  if (!ACTIVATOR.test(call) || !shape.test(ref) || !(a.t > 0)) return null;
+  const hz = Number.isFinite(a.hz) ? Math.round(a.hz) : 0;
+  const mode = String(a.mode ?? '').toUpperCase();
+  const words = String(a.words ?? '');
+  const comment = [ref, String(a.name ?? ''), words].filter(Boolean).join(' · ');
+  return { source, call, hz, mode, comment, spotter: String(a.by ?? '').toUpperCase(), timeMs: a.t, expiresMs: a.t + LIFETIME_MS[source], argb: 0, ref, ...said(words, hz, mode) };
+}
+
+/** SOTA's spots: the frequency in MHz, a call spotted many times over, its going QRT a spot too (with no frequency). */
+export function fromSota(json: unknown, now: number): Spot[] {
+  if (!Array.isArray(json)) return [];
+  const out: { spot: Spot; off: boolean }[] = [];
+  for (const j of json as Record<string, unknown>[]) {
+    if (!j) continue;
+    const spot = activator('sota', { call: j.activatorCallsign, ref: j.summitCode, name: j.summitName, hz: Number(j.frequency) * 1e6, mode: j.mode, words: j.comments, by: j.callsign, t: Date.parse(String(j.timeStamp ?? '')) });
+    if (spot) out.push({ spot, off: String(j.type ?? '').toUpperCase() === 'QRT' || QRT.test(String(j.comments ?? '')) });
+  }
+  return stillOn(out, now);
+}
+
+/** SOTA's answer when it has retired the address asked: a list of one row that says so, and no spots. */
+export function sotaRetired(json: unknown): boolean {
+  const rows = Array.isArray(json) ? (json as (Record<string, unknown> | null)[]) : [];
+  return rows.some((r) => /^deprecated$/i.test(String(r?.activatorCallsign ?? '').trim()) || /^deprecated$/i.test(String(r?.summitCode ?? '').trim()) || /\bdeprecated\b/i.test(String(r?.comments ?? '')));
+}
+
+/** WWFF's spots (spots.wwff.co: the last day's). */
+export function fromWwff(json: unknown, now: number): Spot[] {
+  if (!Array.isArray(json)) return [];
+  const out: { spot: Spot; off: boolean }[] = [];
+  for (const j of json as Record<string, unknown>[]) {
+    if (!j) continue;
+    const spot = activator('wwff', { call: j.activator, ref: j.reference, name: j.reference_name, hz: Number(j.frequency_khz) * 1000, mode: j.mode, words: j.remarks, by: j.spotter, t: Number(j.spot_time) * 1000 });
+    if (spot) out.push({ spot, off: QRT.test(String(j.remarks ?? '')) });
+  }
+  return stillOn(out, now);
 }
 
 /** The server's PSKReporter answer (each sender heard on the band, once). */
@@ -295,7 +394,7 @@ export function fromWire(w: { source: string; call: string; hz: bigint | number;
   const source = (SOURCES as string[]).includes(w.source) ? (w.source as Source) : null;
   if (!source) return null;
   const t = Number(w.timeMs) || now;
-  return { source, call: w.call, hz: Number(w.hz), mode: w.mode, comment: w.comment, spotter: w.spotter, timeMs: t, expiresMs: Math.max(now, t) + LIFETIME_MS[source], argb: w.argb };
+  return { source, call: w.call, hz: Number(w.hz), mode: w.mode, comment: w.comment, spotter: w.spotter, timeMs: t, expiresMs: Math.max(now, t) + LIFETIME_MS[source], argb: w.argb, ...said(w.comment, Number(w.hz), w.mode) };
 }
 
 /** The bands PSKReporter is asked about (the server's names) and their edges. */
@@ -332,19 +431,21 @@ export function tuneFor(s: Pick<Spot, 'hz' | 'mode'>): { mode: Mode | null; data
   if (m === 'FM') return { mode: Mode.FM, data: false };
   // FreeDV's digital voice (its programs report FREEDV; only RADE is received here)
   if (m === 'FREEDV' || m.startsWith('RADE') || m === 'FDV') return { mode: Mode.RADE, data: false };
-  if (['FT8', 'FT4', 'JTTY', 'JS8', 'RTTY', 'PSK', 'PSK31', 'OLIVIA', 'SSTV', 'DATA', 'DIGI', 'JT65', 'JT9', 'WSPR', 'MFSK', 'VARAC'].includes(m)) return { mode: Mode.USB, data: true };
+  if (['FT8', 'FT4', 'FT2', 'FST4', 'FST4W', 'JTTY', 'JS8', 'RTTY', 'PSK', 'PSK31', 'OLIVIA', 'SSTV', 'DATA', 'DIGI', 'JT65', 'JT9', 'WSPR', 'MFSK', 'VARAC'].includes(m)) return { mode: Mode.USB, data: true };
   return { mode: null, data: false };
 }
 
-/** A spot's tooltip: who, where, the mode it says, who spotted it and their words, and what a click does. */
-export function spotTitle(s: Spot): string {
+/** A spot's tooltip: who, where, the mode it says, who spotted it and their words, where it listens, and what a click
+ * does (`split`: it sets split when the station works split). */
+export function spotTitle(s: Spot, split = true): string {
   const t = tuneFor(s);
   const mode = t.mode === null ? '' : t.data ? ' in USB, data' : ` in ${Mode[t.mode]}`;
   const by = s.spotter ? ` (${s.spotter})` : '';
   return [
     `${s.call} · ${(s.hz / 1e3).toFixed(1)} kHz · ${s.mode || 'no mode given'}`,
     `${SOURCE_NAME[s.source]}${by}${s.comment ? `: ${s.comment}` : ''}`,
-    `Click: tune to it${mode || ' (the mode stays as it is)'}`,
+    ...(s.splitHz ? [`Listens on ${(s.splitHz / 1e3).toFixed(1)} kHz (${splitText(s.hz, s.splitHz)})`] : []),
+    `Click: tune to it${mode || ' (the mode stays as it is)'}${s.splitHz && split ? ', and set split to transmit where it listens' : ''}`,
   ].join('\n');
 }
 
@@ -357,6 +458,9 @@ export interface Placed {
   row: number;
   w: number;
 }
+
+/** What a spot's label says: the call, and the split if it works split ("3Y0K UP 5"). */
+export const labelOf = (s: Pick<Spot, 'call' | 'hz' | 'splitHz'>): string => (s.splitHz ? `${s.call} ${splitText(s.hz, s.splitHz)}` : s.call);
 
 /** Labels for the spots in view, newest placed first, each in the first of `rows` rows it fits without touching
  * another (2 px apart); those that fit nowhere are left out (the list has them). */

@@ -1,4 +1,4 @@
-// FT8 and FT4 on a phone: the waterfall, the decodes as rows for a finger, and what's transmitted at the foot, in reach
+// FT8, FT4, FT2 and FST4 on a phone: the waterfall, the decodes as rows for a finger, and what's transmitted at the foot, in reach
 // of a thumb. A tap on a decode only shows its station, with Answer beside it: a finger scrolling the list can't put it
 // on the air. CQ, Enable Tx and Halt stay where they are. Everything else the desktop's window has (DecoderWindow.tsx)
 // is in the two sheets: ⋯ for the decoder's, Tx… for the messages and the sequencing (the same controls, FtTx.tsx).
@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import * as cty from '../engine/cty';
 import * as D from '../engine/decoders/spec';
 import type { FtDecode, FtState } from '../engine/decoders/ft';
+import { withFox } from '../engine/decoders/sfox';
 import * as G from '../engine/digi';
 import * as ftfilter from '../engine/ftfilter';
 import type { FtQso, TxLine } from '../engine/ftqso';
@@ -18,16 +19,17 @@ import { fromStation } from '../engine/maidenhead';
 import { NO_PACE, paceText } from '../engine/pace';
 import * as P from '../engine/prefs';
 import { useStation } from '../engine/station';
+import * as digilink from '../engine/digilink';
+import { Marked } from './Marked';
 import * as vfo from '../engine/vfo';
 import { useStore } from '../store';
 import { Mode } from '../wire/gen/control_pb';
 import type * as cand from '../engine/candidates';
-import { LIST_MS } from '../engine/candidates';
 import { useCandidates } from './Candidates';
 import { hhmmss, useInstance } from './DecoderWindow';
 import * as decwin from './decwin';
 import { DigiHead, Drawer } from './Digital';
-import { agoText, FtMark, HearsMark, LotwMark, RowHears } from './FtCells';
+import { agoText, FtMark, HearsMark, LotwMark, NeverButton, RowHears, stationMenu } from './FtCells';
 import { openQsos } from './FtQsos';
 import { FtTx, LogDialog, PROGRESS, useDataReady } from './FtTx';
 import { FtWaterfall } from './FtWaterfall';
@@ -35,6 +37,8 @@ import { openLog } from './Logbook';
 import { PlaceFilters } from './PlaceFilters';
 import { openLookup } from './Qrz';
 import { ReportChecks } from './ReportChecks';
+import { FtFiles } from './FtFiles';
+import { useRowMenu } from './RowMenu';
 import { openRun } from './RunWindow';
 
 const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
@@ -61,7 +65,7 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
   useSyncExternalStore(q?.subscribe ?? noSub, q?.getVersion ?? (() => 0));
   const [list, setList] = useState<G.FtList>(() => P.get('digiList'));
   const [picked, setPicked] = useState<FtDecode | null>(null);
-  const [sheet, setSheet] = useState<'more' | 'tx' | null>(null);
+  const [sheet, setSheet] = useState<'more' | 'tx' | 'files' | null>(null);
   const [tap, setTap] = useState<'rx' | 'tx'>('rx');
   const [ctyIn, setCtyIn] = useState(false);
   useEffect(() => {
@@ -76,18 +80,22 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
   }, []);
 
   const band = LF.bandOf(dial);
+  // (Hound: a SuperFox's messages too, from the decoder beside)
+  const foxDecodes = q?.fox?.get().decodes;
+  const decodes = useMemo(() => withFox(st.decodes, foxDecodes), [st.decodes, foxDecodes]);
   const rows = useMemo(
     () =>
-      st.decodes.filter((d) =>
+      decodes.filter((d) =>
+        (!q || q.shows(d)) &&
         ftfilter.passes(flt, d.message, () => {
           const c = senderOf(d.message).call;
           return c ? cty.lookup(c) : null;
         }, me),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [st.decodes, flt, ctyIn, me],
+    [decodes, flt, ctyIn, me, q?.hound, q?.seq.s.houndRxAll],
   );
-  const cands = useCandidates(st.decodes, band, name, me, q, now, (call) => ftfilter.placePasses(flt, cty.lookup(call)));
+  const cands = useCandidates(st.decodes, band, name, me, q, now, (call) => ftfilter.placePasses(flt, cty.lookup(call)), D.recentMs(mode));
   // Who hears me on this band, by PSK Reporter (my own reports left out), the newest first.
   const spots = H.useHearing((s) => s.spots);
   const myCall = H.useHearing((s) => s.call);
@@ -150,14 +158,14 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
         ))}
       </div>
       {list === 'who' ? (
-        <WhoList c={cands} at={at} picked={picked} onPick={setPicked} />
+        <WhoList minutes={D.recentMs(mode) / 60_000} c={cands} at={at} picked={picked} onPick={setPicked} />
       ) : list === 'hears' ? (
         <HearsList
           list={hearers}
           band={band}
           now={now}
           feed={cands.feed}
-          heard={G.latestBy(st.decodes, now - LIST_MS)}
+          heard={G.latestBy(st.decodes, now - D.recentMs(mode))}
           picked={picked}
           onPick={setPicked}
           onMap={() => {
@@ -166,7 +174,7 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
           }}
         />
       ) : (
-        <Decodes rows={rows} sent={q?.txLines ?? []} list={list} mine={q?.rxIds ?? new Set()} st={st} me={me} dx={dx} at={at} evFor={cands.evFor} picked={picked} onPick={setPicked} filtered={rows.length < st.decodes.length} />
+        <Decodes rows={rows} sent={q?.txLines ?? []} list={list} mine={q?.rxIds ?? new Set()} st={st} me={me} dx={dx} at={at} evFor={cands.evFor} picked={picked} onPick={setPicked} filtered={rows.length < decodes.length} />
       )}
       {picked && <Station d={picked} at={at} ev={cands.evFor(senderOf(picked.message).call ?? '')} q={q} onClose={() => setPicked(null)} />}
       {q && <TxDock q={q} onMore={() => setSheet('tx')} />}
@@ -180,10 +188,15 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
           <FtTx q={q} log={false} />
         </Drawer>
       )}
+      {sheet === 'files' && (
+        <Drawer title="Keep files" onClose={() => setSheet(null)}>
+          <FtFiles />
+        </Drawer>
+      )}
       {sheet === 'more' && (
         <Drawer title={`${name} settings`} onClose={() => setSheet(null)}>
           <div className="digi-acts">
-            {([['QSOs & map', () => openQsos(rx)], ['Run', () => openRun(rx)], ['Log', openLog], ['Clear the list', () => inst?.clear()]] as const).map(([t, f]) => (
+            {([['QSOs & map', () => openQsos(rx)], ['Run', () => openRun(rx)], ['Log', openLog], ['Keep files', () => setSheet('files')], ['Clear the list', () => digilink.clear(rx, inst)]] as const).map(([t, f]) => (
               <button
                 key={t}
                 type="button"
@@ -197,6 +210,18 @@ export function FtPhone({ rx, spec }: { rx: number; spec: D.FtSpec }) {
               </button>
             ))}
           </div>
+          {D.isFst4(mode) && (
+            <div className="digi-set">
+              <span>Period, seconds</span>
+              <div className="seg" role="radiogroup" aria-label="Period, seconds">
+                {D.FST4_PERIODS.map((p) => (
+                  <button key={p} type="button" role="radio" aria-checked={D.fst4Period(mode) === p} className={D.fst4Period(mode) === p ? 'on' : ''} onClick={() => decwin.setPeriod(rx, p)}>
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="digi-set">
             <span>Decoding depth</span>
             <div className="seg" role="radiogroup" aria-label="Decoding depth">
@@ -270,6 +295,7 @@ function Decodes({
   onPick: (d: FtDecode | null) => void;
   filtered: boolean;
 }) {
+  const rowMenu = useRowMenu();
   const cycles = G.cycles(rows, sent, list, mine, ROWS, me);
   const box = useRef<HTMLDivElement>(null);
   const height = useRef(0);
@@ -308,10 +334,10 @@ function Decodes({
             {c.heard.map((d) => {
               const call = senderOf(d.message).call;
               return (
-                <button key={d.id} type="button" className={`ftp-row ${G.kindOf(d.message, me, dx)} ${picked?.id === d.id ? 'picked' : ''}`} onClick={() => onPick(picked?.id === d.id ? null : d)}>
+                <button key={d.id} type="button" className={`ftp-row ${G.kindOf(d.message, me, dx)} ${picked?.id === d.id ? 'picked' : ''}`} onClick={() => onPick(picked?.id === d.id ? null : d)} {...rowMenu.on(call, () => stationMenu(call))}>
                   <span className="ftp-db">{d.snr}</span>
                   <span className="ftp-msg">
-                    {d.message}
+                    <Marked d={d} />
                     {d.lowConfidence ? ' ?' : ''}
                   </span>
                   <FtMark message={d.message} at={at} />
@@ -322,6 +348,7 @@ function Decodes({
             })}
           </section>
         ))}
+        {rowMenu.menu}
         {!cycles.length && (
           <p className="ftp-none">
             {st.status === 'loading'
@@ -350,12 +377,12 @@ function Decodes({
 const DOING: Record<cand.Doing, string> = { me: 'calls me', cq: 'CQ', free: 'free', busy: 'in a QSO' };
 
 /** Who to call: heard lately, not worked here, the likeliest first. */
-function WhoList({ c, at, picked, onPick }: { c: ReturnType<typeof useCandidates>; at: At; picked: FtDecode | null; onPick: (d: FtDecode | null) => void }) {
+function WhoList({ c, at, minutes, picked, onPick }: { c: ReturnType<typeof useCandidates>; at: At; minutes: number; picked: FtDecode | null; onPick: (d: FtDecode | null) => void }) {
   return (
     <div className="ftp-listbox">
       <div className="ftp-list">
         <p className="ftp-note">
-          Heard in the last 2 minutes, not worked on {at.band}
+          Heard in the last {minutes} minutes, not worked on {at.band}
           {c.feed === 'off' ? '. Set your callsign to see who hears you.' : ''}
         </p>
         {c.list.map((x) => (
@@ -460,6 +487,7 @@ function Station({ d, at, ev, q, onClose }: { d: FtDecode; at: At; ev: cand.Evid
           Look up
         </button>
       )}
+      {q && call && <NeverButton call={call} />}
       {q && call && (
         <button
           type="button"

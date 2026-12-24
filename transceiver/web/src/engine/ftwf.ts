@@ -169,6 +169,23 @@ export class FtWfLines {
   }
 }
 
+/** An FT window's lines for a period (ms): FT8's to half a minute; for FST4's longer ones slower and finer, as their
+ * tones are longer and closer, so that a period is in view. */
+export function ftLines(periodMs: number): FtWfLines {
+  if (periodMs < 60_000) return new FtWfLines(periodMs);
+  const n = periodMs > 120_000 ? 16384 : 8192;
+  // (a hundred lines a period, or thereabouts, each from all of its audio)
+  const every = Math.max(1, Math.round(periodMs / 60_000));
+  return new FtWfLines(periodMs, 6000, { ...FT_RANGE, n }, { avg: every + 1, every });
+}
+
+/** FST4W's window's lines, `loHz` to `hiHz`: WSPR's for two minutes; slower and finer for the longer periods, in
+ * steps the narrower signals need (1.5 Hz bins at 5 minutes and under, 0.7 Hz over). */
+export function beaconLines(periodMs: number, loHz: number, hiHz: number): FtWfLines {
+  const every = Math.max(1, Math.round(periodMs / 120_000));
+  return new FtWfLines(periodMs, 6000, { n: periodMs > 300_000 ? 16384 : 8192, loHz, hiHz }, { avg: Math.max(3, every), every });
+}
+
 /** A line as `width` RGBA pixels (its range's low edge at the left, the high one at the right), coloured by `lut`
  * (256 RGBA) from FLOOR_DB over the floor (black: the noise) to the line's range over that; a period's first line as
  * a grey rule. */

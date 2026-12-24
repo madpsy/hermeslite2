@@ -1,0 +1,39 @@
+maps.bin, and the figures and tables written into this crate's sources
+======================================================================
+
+The numbers are the published ones of the CCIR and the ITU's Radiocommunication Sector; pack.py made maps.bin from the
+files named here, changing nothing but the form (numbers as 32-bit floats, the decile factors in hundredths).
+
+foF2 (the CCIR's coefficients, Oslo 1966), M(3000)F2, and Recommendation ITU-R P.372's atmospheric noise
+    from the coefficient files (fof2CCIR.asc, coeff01.asc to coeff12.asc) of the ITSHFBC/VOACAP distribution, whose
+    notice says:
+
+        The software contained within was developed by an agency of the U.S. Government. NTIA/ITS has no objection to
+        the use of this software for any purpose since it is not subject to copyright protection in the U.S.
+
+        No warranty, expressed or implied, is made by NTIA/ITS or the U.S. Government as to the accuracy, suitability
+        and functioning of the program and related material, nor shall the fact of distribution constitute any
+        endorsement by the U.S. Government.
+
+    The files of the ITU's own program (below) have the same numbers, to their last printed digit or so.
+
+foF2's decile factors (Recommendation ITU-R P.1239, Tables 2 and 3) from "P1239-3 Decile Factors.txt", and the numeric
+form of Recommendation ITU-R P.533's Figures 1 to 3 (src/absorb.rs), from ITU-R Study Group 3's reference software,
+https://github.com/ITU-R-Study-Group-3/ITU-R-HF, whose notice says:
+
+        The ITURHFProp, P533 and P372 software has been developed collaboratively by participants in ITU-R Study
+        Group 3. It may be used by implementers in their implementation of the Recommendation as well as in revisions
+        of the specific original Recommendation and in other ITU Recommendations, free from any copyright assertions.
+
+        The software is provided "as is" WITH NO WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, THE
+        WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT OF INTELLECTUAL PROPERTY
+        RIGHTS.
+
+        The ITU shall not be held liable in any event for any damages whatsoever (including, without limitation,
+        damages for loss of profits, business interruption, loss of information, or any other pecuniary loss) arising
+        out of or related to use of the software.
+
+tests/reference.txt is that software's output for the circuits it lists.
+
+The method is this crate's own implementation of Recommendations ITU-R P.533-14, P.1239-4, P.1240-2, P.372 and P.842-5.
+Nothing here is endorsed by the ITU or the U.S. Government.

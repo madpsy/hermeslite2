@@ -5,7 +5,7 @@
 
 use super::cty::CtyDat;
 
-/// A WSPR spot. (The skimmer's modes are WSPR-2, WSPR-15 and FST4W; the pages decode WSPR-2 alone.)
+/// A WSPR spot. (WSPR-2's, or FST4W's: `super::fst4w`.)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spot {
     /// YYMMDD and HHMM (UTC), the period's start.
@@ -25,6 +25,8 @@ pub struct Spot {
     /// SNR to 0.1 dB where the decoder gives it (WSPR's: the whole dB).
     pub snr_db: f64,
     pub hard_errors: i32,
+    /// Its mode's code at wsprnet, if not WSPR-2's.
+    pub wsprnet_mode: Option<i32>,
 }
 
 /// WSPR-2's code in a MEPT line's last field (WSJT-X's encode_mode()).
@@ -49,7 +51,7 @@ fn integer(s: &str) -> Option<i32> {
 }
 
 /// A call as the decoders print it: a resolved hash's brackets off; nothing for an unresolved one.
-fn call_of(w: &str) -> Option<String> {
+pub(super) fn call_of(w: &str) -> Option<String> {
     if w.contains("<...>") {
         return None;
     }
@@ -143,9 +145,10 @@ pub fn for_pskreporter(s: &Spot, cty: Option<&CtyDat>) -> bool {
 /// The line wsprnet.org's MEPT upload takes: "%6s %4s %5.2f %3d %5.2f %12.7f %-14s %-6s %2d %2d %4d" (date time
 /// sync snr dt freq call grid dbm drift mode).
 pub fn mept_line(s: &Spot) -> String {
+    let mode = s.wsprnet_mode.unwrap_or(WSPRNET_MODE_W2);
     format!(
         "{:>6} {:>4} {:5.2} {:3} {:5.2} {:12.7} {:<14} {:<6} {:2} {:2} {:4}",
-        s.date, s.time, s.sync, s.snr, s.dt, s.freq_mhz, s.call, s.grid, s.dbm, s.drift, WSPRNET_MODE_W2
+        s.date, s.time, s.sync, s.snr, s.dt, s.freq_mhz, s.call, s.grid, s.dbm, s.drift, mode
     )
 }
 

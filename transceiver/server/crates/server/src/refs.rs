@@ -181,7 +181,11 @@ pub fn due(i: &Info, now_ms: i64) -> bool {
 fn download(prog: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
-        .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
+        .user_agent(if prog == "sota" {
+            crate::feeds::SOTA_AGENT
+        } else {
+            concat!("hl2trx/", env!("CARGO_PKG_VERSION"))
+        })
         .build()
         .into();
     let host = url(prog).split('/').nth(2).unwrap_or("").to_string();

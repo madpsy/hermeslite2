@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONTINENTS, continentsOf, countryPart, entities, find, flag, parse, setTable } from './cty';
 import text from '../../public/cty/cty.dat?raw';
 import iso2 from '../../public/cty/cty_iso2_map.json';
@@ -46,5 +46,41 @@ describe('cty.dat', () => {
     setTable(parse('Testland:  05:  08:  AS:  40.00:  -50.00:  -3.0:  TT:\n    TT,TT9{EU};\n'));
     expect(continentsOf('Testland').sort()).toEqual(['AS', 'EU']);
     setTable(null);
+  });
+});
+
+describe('the server has another table', () => {
+  const file = (v: string, name: string) => `${name}:  05:  08:  EU:  40.00:  -50.00:  -3.0:  TT:\n    TT,=VER${v};\n`;
+  it('is read again, once for each version, the old one answering until it is in', async () => {
+    vi.resetModules();
+    const C = await import('./cty');
+    let now = file('20260915', 'Oldland');
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (u: string) => {
+      asked.push(u);
+      return { ok: true, text: async () => now, json: async () => ({}) };
+    });
+    let told = 0;
+    const off = C.onReady(() => told++);
+    await vi.waitFor(() => expect(told).toBe(1));
+    expect(asked[0]).toBe('/api/cty/file');
+    expect(C.lookup('TT1A')?.name).toBe('Oldland');
+    const n = asked.length;
+    C.serverHas('20260915');
+    C.serverHas('');
+    expect(asked.length).toBe(n);
+    now = file('20261221', 'Newland');
+    C.serverHas('20261221');
+    C.serverHas('20261221');
+    expect(C.lookup('TT1A')?.name).toBe('Oldland');
+    await vi.waitFor(() => expect(told).toBe(2));
+    expect(C.lookup('TT1A')?.name).toBe('Newland');
+    expect(asked.filter((u) => u === '/api/cty/file')).toHaveLength(2);
+    // the server's gone (an error page): the page's own copy
+    off();
+    vi.stubGlobal('fetch', async (u: string) => (u.startsWith('/api') ? { ok: true, text: async () => '<html>' } : { ok: true, text: async () => file('20270101', 'Ownland'), json: async () => ({}) }));
+    C.serverHas('20270101');
+    await vi.waitFor(() => expect(C.lookup('TT1A')?.name).toBe('Ownland'));
+    vi.unstubAllGlobals();
   });
 });

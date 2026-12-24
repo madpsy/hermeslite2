@@ -3,21 +3,29 @@
 //! M1: one radio, given on the command line, bound to every client; the receive socket with spectrum views.
 
 mod access;
+mod activation;
+mod adifcopy;
 mod amp;
 mod audio;
 mod backup;
+mod bookmarks;
 mod browser;
 mod cabrillo;
 mod cat;
+mod contests;
 mod ctldev;
+mod ctyfile;
 mod data;
 mod diversity;
 mod dxped;
 mod eibi;
 mod encoders;
 mod eq;
+mod feeds;
 mod fetch;
 mod firmware;
+mod fst4tx;
+mod ftfiles;
 mod hearing;
 mod host;
 mod hostaudio;
@@ -28,11 +36,13 @@ mod kenwood;
 mod kiwis;
 mod links;
 mod logbook;
+mod lookup;
 mod lotwusers;
 mod macs;
 mod mdns;
 mod mqtt;
 mod notify;
+mod prop;
 mod qrz;
 mod radiorx;
 mod redirect;
@@ -201,9 +211,13 @@ pub struct App {
     /// The HPSDR server (one radio at a time).
     pub hpsdr: Arc<hpsdr::Hpsdr>,
     pub psk: spots::Psk,
+    /// The activators' spot lists (POTA, SOTA, WWFF).
+    pub feeds: feeds::Feeds,
     pub clusters: Arc<spots::Clusters>,
     /// Space weather for the propagation window (fetched while pages ask).
     pub solar: solar::Cache,
+    /// Band openings: the prediction's answers kept, and its map's layers.
+    pub prop: Arc<prop::Prop>,
     pub eibi: Arc<eibi::Cache>,
     /// The antenna rotator (rotctld).
     pub rotator: Arc<rotator::Rotator>,
@@ -224,8 +238,10 @@ pub struct App {
     /// MQTT station automation.
     pub mqtt: Arc<mqtt::Mqtt>,
     /// QRZ.com lookups (the server's one account).
-    pub qrz: Arc<qrz::Qrz>,
+    pub lookup: Arc<lookup::Lookup>,
+    pub country: ctyfile::Country,
     pub log: Arc<logbook::Log>,
+    pub bookmarks: bookmarks::Bookmarks,
     pub uploads: Arc<upload::Uploads>,
     /// Gateware updates (one at a time).
     pub firmware: firmware::Firmware,
@@ -234,6 +250,8 @@ pub struct App {
     pub host_audio: Arc<hostaudio::HostAudio>,
     /// Spots to PSK Reporter and WSPRnet, from the pages' decoders.
     pub reporting: Arc<report::Reporting>,
+    /// The FT decoders' ALL.TXT and periods' audio, kept in files.
+    pub ftfiles: ftfiles::FtFiles,
     /// The pages' speech models (downloaded on first use).
     pub whisper: Arc<whisper::Whisper>,
     /// This computer's own figures (processor, memory, network, load, disks).
@@ -393,12 +411,15 @@ async fn main() -> anyhow_free::Result {
     };
     let links = links::Links::new(bases, station.db().clone(), stopping.clone());
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
-    let qrz = Arc::new(qrz::Qrz::new(station.db().clone()));
+    let lookup = Arc::new(lookup::Lookup::new(station.db().clone()));
     let log = Arc::new(logbook::Log::new(station.db().clone()));
+    let bookmarks = bookmarks::Bookmarks::new(station.db().clone());
     // (WSPRnet's spool beside the database: what waits survives a restart)
     let spool = station.db().dir().unwrap_or_else(std::env::temp_dir).join("wsprnet");
     let cty = web::asset(args.web.as_deref(), "cty/cty.dat").map(|b| String::from_utf8_lossy(&b).into_owned());
-    let reporting = Arc::new(report::Reporting::new(spool, cty.as_deref()));
+    let country = ctyfile::Country::new(station.db().clone(), cty.as_deref());
+    station.db().set_countries(station::cty::Countries::parse(&country.used().text));
+    let reporting = Arc::new(report::Reporting::new(spool, Some(&country.used().text)));
     reporting.start();
     let whisper =
         Arc::new(whisper::Whisper::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("whisper")));
@@ -436,8 +457,10 @@ async fn main() -> anyhow_free::Result {
         ctldevs,
         hpsdr,
         psk: spots::Psk::default(),
+        feeds: feeds::Feeds::default(),
         clusters: Arc::default(),
         solar: solar::Cache::default(),
+        prop: Arc::default(),
         eibi: Arc::default(),
         rotator: rotator::Rotator::start(station.db().clone()),
         remotes: remotes::Ubersdr::new(station.db().clone()),
@@ -453,13 +476,16 @@ async fn main() -> anyhow_free::Result {
         so2r: so2r::So2r::new(station.db().clone(), engine::so2r::board(), base_port("OTRSP", &args.otrsp)),
         mqtt: mqtt::Mqtt::new(station.db().clone()),
         notifier: notify::Notifier::new(),
-        qrz,
+        lookup,
+        country,
         log,
+        bookmarks,
         uploads: Arc::default(),
         firmware: Default::default(),
         macs: Default::default(),
         host_audio: Arc::default(),
         reporting,
+        ftfiles: ftfiles::FtFiles::new(station.db().dir().unwrap_or_else(std::env::temp_dir).join("decodes")),
         whisper,
         host,
         tunnel,
@@ -470,13 +496,18 @@ async fn main() -> anyhow_free::Result {
     macs::follow(&app);
     scp::start(app.clone());
     lotwusers::start(app.clone());
+    ctyfile::start(app.clone());
     refs::start(app.clone());
     dxped::start(app.clone());
     app.mqtt.start(app.station.clone(), app.links.clone());
     app.so2r.start(app.station.clone());
     notify::builtin(&app.notifier);
+    sessions::hook_udp(&app);
     upload::start(app.clone());
     upload::confirm::start(app.clone());
+    adifcopy::start(app.clone());
+    logbook::start(app.clone());
+    solar::start(app.clone());
     // (the sessions' WSJT-X UDP broadcasters kept as their settings say: started, changed, stopped, whatever changed
     // them, a session removed too)
     {
@@ -515,7 +546,12 @@ async fn main() -> anyhow_free::Result {
             post(firmware::api::flash_file).layer(axum::extract::DefaultBodyLimit::max(2 << 20)),
         )
         .route("/api/spots/pskreporter", get(pskreporter))
+        .route("/api/spots/activators", get(activators))
+        .route("/api/spots/me", post(spot_me))
         .route("/api/solar", get(solar::solar))
+        .route("/api/prop/path", get(prop::path_api))
+        .route("/api/prop/reach", get(prop::reach_api))
+        .route("/api/prop/layer/{name}", get(prop::layer_api))
         .route("/api/dxpeditions", get(dxped::list))
         .route("/api/eibi", get(eibi::get))
         .route("/api/eibi/refresh", post(eibi::refresh))
@@ -544,14 +580,33 @@ async fn main() -> anyhow_free::Result {
                 .delete(transcripts::delete)
                 .layer(axum::extract::DefaultBodyLimit::max(transcripts::MAX_BYTES)),
         )
+        .route(
+            "/api/bookmarks",
+            get(bookmarks::list)
+                .post(bookmarks::add)
+                .patch(bookmarks::patch)
+                .layer(axum::extract::DefaultBodyLimit::max(bookmarks::MAX_BYTES)),
+        )
+        .route("/api/bookmarks/delete", post(bookmarks::delete))
+        .route("/api/bookmarks/group", post(bookmarks::group))
+        .route("/api/bookmarks/used", post(bookmarks::used))
         .route("/api/sweeps", get(sweep::api::list))
         .route("/api/sweeps/{id}", get(sweep::api::get).patch(sweep::api::name).delete(sweep::api::delete))
         .route("/api/qrz", get(qrz::api::get).put(qrz::api::put))
+        .route("/api/qrz/order", axum::routing::put(qrz::api::order))
         .route("/api/qrz/test", post(qrz::api::test))
         .route("/api/qrz/lookup", get(qrz::api::lookup))
         .route("/api/qrz/image", get(qrz::api::image))
         .route("/api/log/books", get(logbook::api::books).post(logbook::api::book_create))
         .route("/api/log/books/{id}", axum::routing::put(logbook::api::book_update).delete(logbook::api::book_delete))
+        .route(
+            "/api/log/books/{id}/history",
+            get(contests::api::history)
+                .put(contests::api::history_put)
+                .delete(contests::api::history_delete)
+                .layer(axum::extract::DefaultBodyLimit::max(contests::MAX_HISTORY)),
+        )
+        .route("/api/contests", get(contests::api::calendar))
         .route("/api/log/qsos", get(logbook::api::qsos).post(logbook::api::qso_add))
         .route("/api/log/qsos/{id}", axum::routing::put(logbook::api::qso_update).delete(logbook::api::qso_delete))
         .route("/api/log/index", get(logbook::api::index))
@@ -563,6 +618,9 @@ async fn main() -> anyhow_free::Result {
                 .layer(axum::extract::DefaultBodyLimit::max(16 << 20)),
         )
         .route("/api/log/scp/fetch", post(scp::api::fetch))
+        .route("/api/cty", get(ctyfile::api::get).put(ctyfile::api::put).delete(ctyfile::api::delete))
+        .route("/api/cty/file", get(ctyfile::api::file))
+        .route("/api/cty/fetch", post(ctyfile::api::fetch))
         .route("/api/lotw-users", post(lotwusers::api::of))
         .route("/api/lotw-users/fetch", post(lotwusers::api::fetch))
         .route("/api/refs", get(refs::api::state))
@@ -585,7 +643,17 @@ async fn main() -> anyhow_free::Result {
         .route("/api/log/uploads/seen", post(upload::api::seen))
         .route("/api/log/confirm", get(upload::confirm::api::get))
         .route("/api/log/confirm/{service}", post(upload::confirm::api::now))
-        .route("/api/log/export", get(logbook::api::export))
+        .route("/api/log/activation", get(activation::export))
+        .route("/api/log/export", get(logbook::api::export).post(logbook::api::export_chosen))
+        .route("/api/log/batch", post(logbook::api::batch))
+        .route("/api/log/history", get(logbook::api::history))
+        .route("/api/log/undo", post(logbook::api::undo))
+        .route("/api/log/deleted", get(logbook::api::deleted))
+        .route("/api/log/restore", post(logbook::api::restore))
+        .route("/api/log/duplicates", get(logbook::api::duplicates))
+        .route("/api/log/unmatched", get(logbook::api::unmatched))
+        .route("/api/log/copies", get(adifcopy::api::get).put(adifcopy::api::put))
+        .route("/api/log/copies/now", post(adifcopy::api::now))
         .route("/api/log/cabrillo", get(cabrillo::export))
         .route("/api/log/cabrillo/contests", get(cabrillo::contests))
         .route("/api/log/import", post(logbook::api::import).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
@@ -595,6 +663,15 @@ async fn main() -> anyhow_free::Result {
         .route("/api/sessions/{id}/station", axum::routing::put(sessions::set_station))
         .route("/api/sessions/{id}/reporting", get(sessions::reporting))
         .route("/api/sessions/{id}/wsjtx-udp", get(sessions::get_udp).put(sessions::set_udp))
+        .route("/api/sessions/{id}/ft-files", get(ftfiles::api::get))
+        .route("/api/sessions/{id}/ft-files/all/{name}", get(ftfiles::api::text))
+        .route(
+            "/api/sessions/{id}/ft-files/wav",
+            post(ftfiles::api::put_sound)
+                .delete(ftfiles::api::clear)
+                .layer(axum::extract::DefaultBodyLimit::max(ftfiles::api::MAX_WAV)),
+        )
+        .route("/api/sessions/{id}/ft-files/wav/{dial}/{name}", get(ftfiles::api::sound))
         .route("/api/sessions/{id}/blobs/{store}", get(sessions::blobs))
         .route(
             "/api/sessions/{id}/blobs/{store}/{key}",
@@ -886,6 +963,31 @@ async fn pskreporter(
         return StatusCode::FORBIDDEN.into_response();
     }
     spots::pskreporter(State(app), q).await
+}
+
+async fn activators(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    q: axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if app.access.level(peer, &h) < access::Level::Listen {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    feeds::activators(&app.feeds, &q).await
+}
+
+/// The operator spotted on POTA: only for those who may operate, from this server's own page.
+async fn spot_me(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    axum::Json(s): axum::Json<feeds::SelfSpot>,
+) -> Response {
+    if app.access.level(peer, &h) < access::Level::Full || !access::same_origin(&h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    feeds::spot_me(s).await
 }
 
 /// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing), or 429 after too many wrong

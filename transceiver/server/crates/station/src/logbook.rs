@@ -9,7 +9,8 @@
 
 use crate::adif::{self, Fields};
 use crate::db::{Db, now_ms};
-use crate::upload;
+use crate::logfilter::Filter;
+use crate::{logedit, upload};
 use rusqlite::{OptionalExtension, params};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -55,6 +56,11 @@ pub struct IndexRow {
     pub grid: String,
     /// Confirmed: a paper QSL or LoTW received (QSL_RCVD or LOTW_QSL_RCVD Y or V).
     pub confirmed: bool,
+    /// Their US state or province as logged (STATE), in capitals, or ''; and their CQ zone (CQZ), 0 none.
+    pub state: String,
+    pub cqz: u8,
+    /// The exchange received as logged (SRX_STRING, else the serial SRX), ''.
+    pub exch: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
@@ -91,7 +97,7 @@ pub fn station_ok(b: &Logbook, f: &Fields) -> Result<(), String> {
 }
 
 /// A QSO row's columns, as `Db::row` reads them.
-const ROW_COLS: &str = "id, book, fields, created_ms, updated_ms";
+pub(crate) const ROW_COLS: &str = "id, book, fields, created_ms, updated_ms";
 
 /// A QSO saved on another page since this one read it.
 pub const CONFLICT: &str = "changed on another page since you opened it: look again and redo your change";
@@ -101,7 +107,7 @@ const MAX_VALUE: usize = 4000;
 const MAX_NOTES: usize = 65_536;
 
 /// A field's name as ADIF has it (capitals, digits, underscores; an application's APP_X_Y too).
-fn name_ok(n: &str) -> bool {
+pub(crate) fn name_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
@@ -191,6 +197,9 @@ fn unique(e: rusqlite::Error, name: &str) -> String {
     if e.to_string().contains("UNIQUE") { format!("there is already a logbook called {name}") } else { e.to_string() }
 }
 
+/// Some of a logbook's QSOs, and where the next ones start (`qsos_part`).
+pub type Part = (Vec<Fields>, Option<(i64, i64)>);
+
 impl Db {
     // The logbooks.
 
@@ -203,31 +212,45 @@ impl Db {
     }
 
     fn books_where(&self, filter: &str, id: Option<i64>) -> Vec<Logbook> {
-        let c = self.c.lock();
-        let r = (|| {
-            let mut s = c.prepare(&format!(
-                "SELECT b.id, b.name, b.station_call, b.operator, b.my_grid, b.contest, b.settings, b.created_ms,
-                        (SELECT COUNT(*) FROM qso_log q WHERE q.book = b.id), (SELECT COALESCE(MAX(start_ms), 0) FROM qso_log q WHERE q.book = b.id)
-                 FROM logbooks b {filter} ORDER BY b.name COLLATE NOCASE"
-            ))?;
-            let p: Vec<i64> = id.into_iter().collect();
-            s.query_map(rusqlite::params_from_iter(p), |r| {
-                Ok(Logbook {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    station_call: r.get(2)?,
-                    operator: r.get(3)?,
-                    my_grid: r.get(4)?,
-                    contest: r.get(5)?,
-                    settings: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
-                    created_ms: r.get(7)?,
-                    count: r.get(8)?,
-                    last_ms: r.get(9)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        })();
-        Self::report("reading the logbooks", r).unwrap_or_default()
+        Self::report("reading the logbooks", Self::books_read(&self.c.lock(), filter, id, true)).unwrap_or_default()
+    }
+
+    /// Every logbook, read on a connection already in use; how many QSOs each has isn't counted.
+    pub(crate) fn books_on(c: &rusqlite::Connection) -> rusqlite::Result<Vec<Logbook>> {
+        Self::books_read(c, "", None, false)
+    }
+
+    fn books_read(
+        c: &rusqlite::Connection,
+        filter: &str,
+        id: Option<i64>,
+        count: bool,
+    ) -> rusqlite::Result<Vec<Logbook>> {
+        let count = if count {
+            "(SELECT COUNT(*) FROM qso_log q WHERE q.book = b.id), (SELECT COALESCE(MAX(start_ms), 0) FROM qso_log q WHERE q.book = b.id)"
+        } else {
+            "0, 0"
+        };
+        let mut s = c.prepare_cached(&format!(
+            "SELECT b.id, b.name, b.station_call, b.operator, b.my_grid, b.contest, b.settings, b.created_ms, {count}
+             FROM logbooks b {filter} ORDER BY b.name COLLATE NOCASE"
+        ))?;
+        let p: Vec<i64> = id.into_iter().collect();
+        s.query_map(rusqlite::params_from_iter(p), |r| {
+            Ok(Logbook {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                station_call: r.get(2)?,
+                operator: r.get(3)?,
+                my_grid: r.get(4)?,
+                contest: r.get(5)?,
+                settings: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                created_ms: r.get(7)?,
+                count: r.get(8)?,
+                last_ms: r.get(9)?,
+            })
+        })?
+        .collect()
     }
 
     pub fn logbook_create(&self, b: &Logbook) -> Result<i64, String> {
@@ -313,7 +336,8 @@ impl Db {
 
     /// A QSO's fields replaced (all of them: what's left out goes), or it moved to another book. `expect`: its
     /// `updated_ms` as the page read it: if it has changed since (another page saved it), nothing is written
-    /// (CONFLICT), so no one's edit is lost. Read and written under one lock.
+    /// (CONFLICT), so no one's edit is lost. Read and written under one lock. `kept`: with what it was, to undo it
+    /// (`logedit`; not what the page fills in by itself): the change's number.
     pub fn qso_update(
         &self,
         id: i64,
@@ -321,8 +345,19 @@ impl Db {
         fields: &Fields,
         expect: Option<i64>,
     ) -> Result<QsoRow, String> {
-        let mut f = clean(fields)?;
-        let q = adif::qso(&f)?;
+        self.qso_update_kept(id, book, fields, expect, true).map(|(r, _)| r)
+    }
+
+    pub fn qso_update_kept(
+        &self,
+        id: i64,
+        book: Option<i64>,
+        fields: &Fields,
+        expect: Option<i64>,
+        kept: bool,
+    ) -> Result<(QsoRow, Option<i64>), String> {
+        let f = clean(fields)?;
+        adif::qso(&f)?;
         // (into the logbook it's in, or moved to: its callsign)
         let into = match book {
             Some(b) => Some(self.logbook(b).ok_or("no such logbook")?),
@@ -333,34 +368,25 @@ impl Db {
         }
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
-        let (old, sync) = t
-            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| {
-                Ok((Self::row(r)?, r.get::<_, String>(5)?))
-            })
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or("no such QSO (deleted on another page?)")?;
-        if expect.is_some_and(|e| e != old.updated_ms) {
+        let old = logedit::stored(&t, id)?.ok_or("no such QSO (deleted on another page?)")?;
+        if expect.is_some_and(|e| e != old.row.updated_ms) {
             return Err(CONFLICT.into());
         }
-        // (the uploader's fields as it set them, whatever the page's copy says)
-        f.retain(|k, _| !upload::owned(k));
-        for (k, v) in old.fields.iter().filter(|(k, _)| upload::owned(k)) {
-            f.insert(k.clone(), v.clone());
-        }
-        let mut sync: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&sync).unwrap_or_default();
-        let book = book.unwrap_or(old.book);
-        // (each save a later revision, two in one ms too)
-        let now = now_ms().max(old.updated_ms + 1);
-        upload::on_update(&t, book, id, &old.fields, &mut f, &mut sync, now, true).map_err(|e| e.to_string())?;
-        t.execute(
-            "UPDATE qso_log SET book = ?2, call = ?3, start_ms = ?4, end_ms = ?5, freq_hz = ?6, band = ?7, mode = ?8, fields = ?9, updated_ms = ?10, sync = ?11 WHERE id = ?1",
-            params![id, book, q.call, q.start_ms, q.end_ms, q.freq_hz, q.band, q.mode, serde_json::to_string(&f).unwrap_or_default(), now, serde_json::Value::Object(sync.clone()).to_string()],
-        )
-        .map_err(|e| if e.to_string().contains("FOREIGN KEY") { "no such logbook".to_string() } else { e.to_string() })?;
+        let book = book.unwrap_or(old.row.book);
+        let services = upload::services_in(&t, book).map_err(|e| e.to_string())?;
+        let (mut row, sync, _) = logedit::write_edit(&t, &services, &old, book, f, true)?;
+        let what = logedit::edited(&old.row.fields, &row.fields);
+        let batch = if kept && (!what.is_empty() || book != old.row.book) {
+            let b = logedit::batch_new(&t, book, "edit", &format!("{}: {what}", logedit::name_of(&old.row.fields)))?;
+            logedit::keep_edit(&t, b, &old, &row, None)?;
+            logedit::batch_count(&t, b)?;
+            Some(b)
+        } else {
+            None
+        };
         t.commit().map_err(|e| e.to_string())?;
-        let up = Db::uploads_of(&c, &[id], &[sync]).pop().unwrap_or_default();
-        Ok(QsoRow { id, book, fields: f, created_ms: old.created_ms, updated_ms: now, up })
+        row.up = Db::uploads_of(&c, &[id], &[sync]).pop().unwrap_or_default();
+        Ok((row, batch))
     }
 
     /// Other QSOs in a book sent the same serial (STX): their calls (a warning: it went out on the air already).
@@ -375,24 +401,22 @@ impl Db {
         Self::report("checking a serial", r).unwrap_or_default()
     }
 
-    /// A QSO deleted: and from the services it was sent to that delete (`upload`), in one transaction.
-    pub fn qso_delete(&self, id: i64) -> Result<(), String> {
+    /// A QSO deleted: and from the services it was sent to that delete (`upload`), in one transaction. Kept a month
+    /// among the deleted ones (`logedit`): the change's number, to undo it.
+    pub fn qso_delete(&self, id: i64) -> Result<i64, String> {
         let mut c = self.c.lock();
         let t = c.transaction().map_err(|e| e.to_string())?;
-        let (old, sync) = t
-            .query_row(&format!("SELECT {ROW_COLS}, sync FROM qso_log WHERE id = ?1"), [id], |r| {
-                Ok((Self::row(r)?, r.get::<_, String>(5)?))
-            })
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or("no such QSO")?;
-        let sync: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&sync).unwrap_or_default();
-        upload::on_delete(&t, old.book, &old.fields, &sync, now_ms()).map_err(|e| e.to_string())?;
-        t.execute("DELETE FROM qso_log WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
-        t.commit().map_err(|e| e.to_string())
+        let old = logedit::stored(&t, id)?.ok_or("no such QSO")?;
+        let services = upload::services_in(&t, old.row.book).map_err(|e| e.to_string())?;
+        let b =
+            logedit::batch_new(&t, old.row.book, "delete", &format!("{} deleted", logedit::name_of(&old.row.fields)))?;
+        logedit::write_delete(&t, &services, &old, b, now_ms())?;
+        logedit::batch_count(&t, b)?;
+        t.commit().map_err(|e| e.to_string())?;
+        Ok(b)
     }
 
-    fn row(r: &rusqlite::Row) -> rusqlite::Result<QsoRow> {
+    pub(crate) fn row(r: &rusqlite::Row) -> rusqlite::Result<QsoRow> {
         let f: String = r.get(2)?;
         Ok(QsoRow {
             id: r.get(0)?,
@@ -435,23 +459,79 @@ impl Db {
     /// A book's QSOs, latest first: those matching `search` (in the call, or any field: a name, a note, an
     /// exchange), at most `limit`, from before `before_ms` (0: from now) for the next page.
     pub fn qsos(&self, book: i64, search: &str, limit: usize, before: Option<(i64, i64)>) -> Vec<QsoRow> {
-        let c = self.c.lock();
-        let like = format!("%{}%", search.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        self.qsos_where(book, search, &Filter::default(), limit, before).unwrap_or_default()
+    }
+
+    /// The same, and matching a filter by field.
+    pub fn qsos_where(
+        &self,
+        book: i64,
+        search: &str,
+        filter: &Filter,
+        limit: usize,
+        before: Option<(i64, i64)>,
+    ) -> Result<Vec<QsoRow>, String> {
+        let (wh, mut p) = filter.sql(book, search)?;
         let (bt, bid) = before.unwrap_or((i64::MAX, i64::MAX));
+        p.extend([bt.into(), bid.into(), (limit.clamp(1, 5000) as i64).into()]);
+        let (n1, n2, n3) = (p.len() - 2, p.len() - 1, p.len());
+        let c = self.c.lock();
         let r = (|| {
-            let mut s = c.prepare(
-                "SELECT id, book, fields, created_ms, updated_ms, sync FROM qso_log
-                 WHERE book = ?1 AND (?2 = '%%' OR call LIKE ?2 ESCAPE '\\' OR fields LIKE ?2 ESCAPE '\\')
-                   AND (start_ms < ?3 OR (start_ms = ?3 AND id < ?4))
-                 ORDER BY start_ms DESC, id DESC LIMIT ?5",
-            )?;
-            s.query_map(params![book, like, bt, bid, limit.clamp(1, 5000) as i64], |r| {
-                Ok((Self::row(r)?, r.get::<_, String>(5)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            let mut s = c.prepare(&format!(
+                "SELECT {ROW_COLS}, sync FROM qso_log WHERE {wh}
+                   AND (start_ms < ?{n1} OR (start_ms = ?{n1} AND id < ?{n2}))
+                 ORDER BY start_ms DESC, id DESC LIMIT ?{n3}"
+            ))?;
+            s.query_map(rusqlite::params_from_iter(p), |r| Ok((Self::row(r)?, r.get::<_, String>(5)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
         })();
-        let rows = Self::report("reading QSOs", r).unwrap_or_default();
-        Self::with_uploads(&c, rows)
+        let rows = r.map_err(|e| format!("the filter couldn't be used: {e}"))?;
+        Ok(Self::with_uploads(&c, rows))
+    }
+
+    /// How many QSOs of a book match.
+    pub fn qsos_count(&self, book: i64, search: &str, filter: &Filter) -> Result<i64, String> {
+        let (wh, p) = filter.sql(book, search)?;
+        let c = self.c.lock();
+        c.query_row(&format!("SELECT COUNT(*) FROM qso_log WHERE {wh}"), rusqlite::params_from_iter(p), |r| r.get(0))
+            .map_err(|e| format!("the filter couldn't be used: {e}"))
+    }
+
+    /// Each logbook with its name and a sign of what's in it, which differs once any of its QSOs does.
+    pub fn log_signs(&self) -> Result<Vec<(i64, String, String)>, String> {
+        let c = self.c.lock();
+        let mut s = c
+            .prepare(
+                "SELECT b.id, b.name, COUNT(q.id) || '.' || COALESCE(MAX(q.id), 0) || '.' || COALESCE(SUM(q.updated_ms % 1000000007), 0)
+                        || '.' || COALESCE(SUM(LENGTH(q.fields)), 0)
+                 FROM logbooks b LEFT JOIN qso_log q ON q.book = b.id GROUP BY b.id ORDER BY b.id",
+            )
+            .map_err(|e| e.to_string())?;
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Some of a book's QSOs as their fields, oldest first, for a file written a part at a time: those after `after`
+    /// (a start and id), at most `limit`; and where the next part starts.
+    pub fn qsos_part(&self, book: i64, after: Option<(i64, i64)>, limit: usize) -> Result<Part, String> {
+        let (at, id) = after.unwrap_or((i64::MIN, i64::MIN));
+        let c = self.c.lock();
+        let rows = (|| {
+            let mut s = c.prepare_cached(
+                "SELECT start_ms, id, fields FROM qso_log WHERE book = ?1 AND (start_ms > ?2 OR (start_ms = ?2 AND id > ?3)) ORDER BY start_ms, id LIMIT ?4",
+            )?;
+            s.query_map(params![book, at, id, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, i64, String)>>>()
+        })()
+        .map_err(|e| e.to_string())?;
+        let next = rows.last().map(|r| (r.0, r.1));
+        let recs = rows
+            .into_iter()
+            .map(|(_, _, j)| serde_json::from_str(&j).map_err(|e| format!("a QSO couldn't be read: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((recs, next))
     }
 
     /// Every QSO of a book, oldest first, as its fields: for an export.
@@ -474,7 +554,9 @@ impl Db {
         let r = (|| {
             let mut s = c.prepare(
                 "SELECT id, book, call, start_ms, band, mode, COALESCE(json_extract(fields, '$.GRIDSQUARE'), ''), \
-                 UPPER(COALESCE(json_extract(fields, '$.QSL_RCVD'), '')) IN ('Y', 'V') OR UPPER(COALESCE(json_extract(fields, '$.LOTW_QSL_RCVD'), '')) IN ('Y', 'V') \
+                 UPPER(COALESCE(json_extract(fields, '$.QSL_RCVD'), '')) IN ('Y', 'V') OR UPPER(COALESCE(json_extract(fields, '$.LOTW_QSL_RCVD'), '')) IN ('Y', 'V'), \
+                 UPPER(TRIM(COALESCE(json_extract(fields, '$.STATE'), ''))), CAST(COALESCE(json_extract(fields, '$.CQZ'), 0) AS INTEGER), \
+                 COALESCE(json_extract(fields, '$.SRX_STRING'), json_extract(fields, '$.SRX'), '') \
                  FROM qso_log ORDER BY start_ms, id",
             )?;
             s.query_map([], |r| {
@@ -492,6 +574,9 @@ impl Db {
                     mode: r.get(5)?,
                     grid,
                     confirmed: r.get(7)?,
+                    state: r.get(8)?,
+                    cqz: u8::try_from(r.get::<_, i64>(9)?).ok().filter(|z| *z <= 40).unwrap_or(0),
+                    exch: r.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -783,6 +868,10 @@ mod tests {
                     ("NAME", if i == 2 { "Bob_100%" } else { "" }),
                     ("GRIDSQUARE", if i == 1 { "JO31" } else { "" }),
                     ("QSL_RCVD", qsl),
+                    ("STATE", if i == 2 { " ma" } else { "" }),
+                    ("CQZ", ["14", "14", "5", "99"][i]),
+                    ("SRX_STRING", ["599 14", "", "", ""][i]),
+                    ("SRX", ["7", "42", "", ""][i]),
                     ("LOTW_QSL_RCVD", lotw),
                 ]),
             )
@@ -810,6 +899,12 @@ mod tests {
             [false, true, true, false],
             "a QSL or LoTW received (Y or V, either case)"
         );
+        assert_eq!(
+            idx.iter().map(|r| (r.state.as_str(), r.cqz)).collect::<Vec<_>>(),
+            [("", 14), ("", 14), ("MA", 5), ("", 0)],
+            "their state and CQ zone (one there isn't: none)"
+        );
+        assert_eq!(idx.iter().map(|r| r.exch.as_str()).collect::<Vec<_>>(), ["599 14", "42", "", ""]);
     }
 
     #[test]

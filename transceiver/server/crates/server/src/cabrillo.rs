@@ -23,7 +23,7 @@ fn file_part(s: &str) -> String {
 }
 
 /// A day as YYYYMMDD (YYYY-MM-DD taken too): None if it isn't one.
-fn day(s: &str) -> Option<String> {
+pub(crate) fn day(s: &str) -> Option<String> {
     let d: String = s.trim().replace('-', "");
     (d.len() == 8 && station::adif::when(&d, "0000").is_some()).then_some(d)
 }

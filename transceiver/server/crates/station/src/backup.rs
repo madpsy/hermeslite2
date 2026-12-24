@@ -26,6 +26,7 @@ pub struct Summary {
     pub qsos: i64,
     pub sessions: i64,
     pub radios: i64,
+    pub bookmarks: i64,
     pub bytes: usize,
 }
 
@@ -86,6 +87,8 @@ pub fn check(bytes: &[u8]) -> Result<Summary, String> {
             qsos: count("qso_log"),
             sessions: count("sessions"),
             radios: if has("radios") { count("radios") } else { 0 },
+            // (none in a backup made before there were any)
+            bookmarks: if has("bookmarks") { count("bookmarks") } else { 0 },
             bytes: bytes.len(),
         })
     })();
@@ -190,7 +193,7 @@ pub fn apply_staged(db_path: &Path, now_ms: i64) -> Result<Option<PathBuf>, Stri
 }
 
 /// Whether a file of the data folder goes in a backup: not the database (it goes as itself) or its journal, not
-/// downloads made again on demand (speech models), not a restore's stage or what one kept, nor a passing copy.
+/// downloads made again on demand (speech models), nor the logbooks' ADIF copies (they're in the database), not a restore's stage or what one kept, nor a passing copy.
 pub fn backed_up(rel: &Path, db_name: &str) -> bool {
     let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
     let name = rel.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -201,6 +204,7 @@ pub fn backed_up(rel: &Path, db_name: &str) -> bool {
         return false;
     }
     !(first == "whisper"
+        || first == "adif-copies"
         || first == STAGE
         || first.starts_with(KEPT_PREFIX)
         || name.starts_with(".snapshot-")

@@ -47,7 +47,7 @@ function NotchList({ id, p, remote, caps }: { id: number; p: ReceiverParams | un
           Not on {caps.on}: {caps.by} demodulates, and notches act ahead of that.
         </p>
       ) : (
-        s.list.length === 0 && <p className="dim">None. Right-click or shift-click in the passband on the spectrum, or add one here.</p>
+        s.list.length === 0 && <p className="dim">None. In the passband on the spectrum, shift-click, or right-click (on a touch screen, hold a finger) and Notch here; or add one here.</p>
       )}
       {s.list.map((n, i) => (
         <div className="notchrow" key={i}>

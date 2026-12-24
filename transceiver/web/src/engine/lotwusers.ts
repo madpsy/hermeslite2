@@ -13,6 +13,8 @@ const pending = new Set<string>();
 /** When each call found not to be a user was asked: asked again after a while (the list may have been fetched). */
 const noneAt = new Map<string, number>();
 const NONE_MS = 10 * 60_000;
+/** When the server was found to have no list at all: nobody is said not to be a user by it. */
+let noListAt = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let since = Date.now();
 const FORGET_MS = 6 * 3_600_000;
@@ -25,6 +27,7 @@ export function want(call: string): void {
     since = Date.now();
     useLotwUsers.setState({ users: {} });
   }
+  if (Date.now() - noListAt < NONE_MS) return;
   const had = useLotwUsers.getState().users[c];
   if (pending.has(c) || typeof had === 'number' || (had === null && Date.now() - (noneAt.get(c) ?? 0) < NONE_MS)) return;
   pending.add(c);
@@ -39,7 +42,11 @@ async function flush(): Promise<void> {
   try {
     const r = await fetch('/api/lotw-users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ calls }) });
     if (!r.ok) return;
-    const j = (await r.json()) as { users: Record<string, number> };
+    const j = (await r.json()) as { users: Record<string, number>; info?: { count: number } };
+    if (j.info?.count === 0) {
+      noListAt = Date.now();
+      return;
+    }
     const users = { ...useLotwUsers.getState().users };
     for (const c of calls) {
       users[c] = j.users[c] ?? null;

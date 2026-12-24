@@ -61,6 +61,7 @@ const SUBMODES: &[(&str, &str)] = &[
     ("USB", "SSB"),
     ("LSB", "SSB"),
     ("FT4", "MFSK"),
+    ("FT2", "MFSK"),
     ("FST4", "MFSK"),
     ("FST4W", "MFSK"),
     ("JS8", "MFSK"),
@@ -507,26 +508,27 @@ pub fn user_fields(records: &[Fields]) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// Records as an ADI file: a header (the version, when made, by what, the user-defined fields the records have),
-/// then each record on its line.
-pub fn write_adi(records: &[Fields], now_ms: i64, program_version: &str) -> String {
+/// An ADI file's header: the version, when made, by what, the user-defined fields its records have.
+pub fn adi_header(user: &[String], now_ms: i64, program_version: &str) -> String {
     let (d, t) = date_time(now_ms);
     let mut out = format!("Exported by hl2trx {program_version}\n");
     adi_field(&mut out, "ADIF_VER", ADIF_VER);
     adi_field(&mut out, "CREATED_TIMESTAMP", &format!("{d} {t}"));
     adi_field(&mut out, "PROGRAMID", "hl2trx");
     adi_field(&mut out, "PROGRAMVERSION", program_version);
-    for (i, n) in user_fields(records).iter().enumerate() {
+    for (i, n) in user.iter().enumerate() {
         out.push_str(&format!("<USERDEF{}:{}:S>{n} ", i + 1, n.len()));
     }
     out.push_str("<EOH>\n");
+    out
+}
+
+/// Records as an ADI file: a header, then each record on its line.
+pub fn write_adi(records: &[Fields], now_ms: i64, program_version: &str) -> String {
+    let mut out = adi_header(&user_fields(records), now_ms, program_version);
     for r in records {
-        for (k, v) in ordered(r) {
-            if adi_allowed(k) && !v.is_empty() {
-                adi_field(&mut out, k, v);
-            }
-        }
-        out.push_str("<EOR>\n");
+        out.push_str(&write_record(r));
+        out.push('\n');
     }
     out
 }
@@ -747,6 +749,8 @@ mod tests {
             ["20m", "40m", "2m", ""]
         );
         assert_eq!(mode_fields("FT4"), ("MFSK".into(), "FT4".into()));
+        assert_eq!(mode_fields("FT2"), ("MFSK".into(), "FT2".into()));
+        assert_eq!(mode_shown(&f(&[("MODE", "MFSK"), ("SUBMODE", "FT2")])), "FT2");
         assert_eq!(mode_fields("ft8"), ("FT8".into(), String::new()));
         assert_eq!(mode_fields("USB"), ("SSB".into(), "USB".into()));
         assert_eq!(mode_fields("CW"), ("CW".into(), String::new()));

@@ -23,7 +23,31 @@ export function cleanLocator(s: string): string {
   return m[1]!.toUpperCase() + (m[2] ? m[2].slice(0, 2).toLowerCase() + m[2].slice(2) : '');
 }
 
+/** A locator given for now by the program the session's WSJT-X UDP messages go to (a station on the move), and the
+ *  station's own that it stands in for; never kept. */
+let moved: { to: string; own: string } | null = null;
+
+/** The program's locator ('' none): over the logbook's own too. */
+export function movedTo(): string {
+  return moved && keptStation().locator === moved.own ? moved.to : '';
+}
+
+/** Another locator for now ('': the station's own again). */
+export function move(locator: string): void {
+  const to = cleanLocator(locator);
+  moved = to ? { to, own: keptStation().locator } : null;
+  cached = null;
+  for (const f of listeners) f();
+}
+
+/** The station as it goes out: with the program's locator, if it gave one. */
 export function loadStation(): Station {
+  const s = keptStation();
+  return { ...s, locator: movedTo() || s.locator };
+}
+
+/** The station as kept (the editor's). */
+export function keptStation(): Station {
   try {
     const j = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Station> | null;
     return { call: cleanCall(String(j?.call ?? '')), locator: cleanLocator(String(j?.locator ?? '')) };
@@ -61,7 +85,7 @@ function snapshot(): Station {
 
 /** The station, kept current. */
 export function useStation(): Station {
-  return useSyncExternalStore(onStation, snapshot);
+  return useSyncExternalStore(onStation, snapshot, snapshot);
 }
 
 /** A call that can go in a standard FT8/FT4 message (as WSJT-X's standard calls: a prefix of 1–3 with a digit, a

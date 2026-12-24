@@ -1,14 +1,15 @@
-// FT8/FT4 QSO sequencing as WSJT-X does it (3.0.2, widgets/mainwindow.cpp): the standard messages (genStdMsgs),
+// FT8/FT4 (and FT2, as FT4) QSO sequencing as WSJT-X does it (3.0.2, widgets/mainwindow.cpp): the standard messages (genStdMsgs),
 // what a double-click on a decode selects (processMessage), what a decode does to a QSO in progress
 // (auto_sequence and the per-line part of readFromStdout), what happens as a transmission starts (guiUpdate),
 // logging, the watchdog, the Tx4 RRR/RR73 choice and the keys. Its quirks are kept on purpose (an operator used to
-// WSJT-X gets what they expect): see the notes at each. Fox/Hound, MSK144, Q65 and the JT modes are left out;
-// the contest activities are kept only as far as their messages.
+// WSJT-X gets what they expect): see the notes at each. Fox, MSK144, Q65 and the JT modes are left out;
+// the contest activities are kept only as far as their messages. Hound is 3.3.0's (the classic Fox and Hound: see fthound.ts).
 //
 // Text is matched the way WSJT-X matches it: on its decoder's line ("hhmmss snr  dt freq ~  message"), built here
 // from a decode (decodeLine), so its fixed columns (the message from column 24, `.mid(22)`) mean the same.
 
 import { path } from './maidenhead';
+import * as H from './fthound';
 
 export type Progress = 'CALLING' | 'REPLYING' | 'REPORT' | 'ROGER_REPORT' | 'ROGERS' | 'SIGNOFF';
 const PROG: Progress[] = ['CALLING', 'REPLYING', 'REPORT', 'ROGER_REPORT', 'ROGERS', 'SIGNOFF'];
@@ -17,7 +18,7 @@ const REPLYING = 1;
 const REPORT = 2;
 const ROGER_REPORT = 3;
 const ROGERS = 4;
-const SIGNOFF = 5;
+export const SIGNOFF = 5;
 const PROG_OF_TX = [CALLING, REPLYING, REPORT, ROGER_REPORT, ROGERS, SIGNOFF, CALLING];
 
 export type Respond = 'CQ: None' | 'CQ: First' | 'CQ: Max Dist' | 'CQ: Max dB' | 'CQ: Min dB';
@@ -26,7 +27,9 @@ export type SpecOp = 'NONE' | 'NA_VHF' | 'EU_VHF' | 'FIELD_DAY' | 'RTTY' | 'WW_D
 
 /** WSJT-X's settings that change the flow (their defaults are WSJT-X's with FT8 selected). */
 export interface SeqSettings {
-  mode: 'FT8' | 'FT4';
+  mode: 'FT8' | 'FT4' | 'FT2' | 'FST4';
+  /** FST4's period, s (FT8's, FT4's and FT2's are their own). */
+  trS?: number;
   /** Auto Seq. */
   autoSeq: boolean;
   respondCQ: Respond;
@@ -111,7 +114,7 @@ export interface SeqSettings {
   specOp: SpecOp;
   /** Tx1 used (false: skip Tx1, answer a CQ with a report). */
   tx1Enabled: boolean;
-  /** Tx4 sends RR73 (else RRR); FT4 always RR73. */
+  /** Tx4 sends RR73 (else RRR); FT4 and FT2 always RR73. */
   sendRR73: boolean;
   alternateBindings: boolean;
   /** Tx even/1st frozen (right-click): a double-click on a decode in my own slot is refused. undefined: not frozen. */
@@ -120,6 +123,10 @@ export interface SeqSettings {
   rttyExchange?: string;
   serial?: number;
   myGrid6?: string;
+  /** Hound: the whole passband decoded (false: only up to 1000 Hz, where a Fox answers). */
+  houndRxAll: boolean;
+  /** Hold Tx Freq as it was before Hound (which sets it), put back on leaving. */
+  houndHoldWas: boolean;
 }
 
 export const DEFAULT_SETTINGS: SeqSettings = {
@@ -166,6 +173,8 @@ export const DEFAULT_SETTINGS: SeqSettings = {
   tx1Enabled: true,
   sendRR73: false,
   alternateBindings: false,
+  houndRxAll: false,
+  houndHoldWas: false,
 };
 
 /** A decode, as the decoder gives it. */
@@ -181,6 +190,8 @@ export interface Decode {
   isStandard: boolean;
   /** An echo of this station's own transmission (WSJT-X's "Tx" lines). */
   isTxLine?: boolean;
+  /** From a SuperFox (Hound). */
+  superFox?: boolean;
 }
 
 export type Mod = 'shift' | 'ctrl' | 'alt';
@@ -279,8 +290,8 @@ const words = (s: string) => s.split(' ').filter((x) => x);
 const noBrackets = (s: string) => s.replace(/[<>]/g, '');
 
 /** The decoder's line for a decode (lib/decoder.f90: i6.6,i4,f5.1,i5,' ~ ',1x,a37,1x,a2), padded or as clicked. */
-export function decodeLine(d: Decode, mode: 'FT8' | 'FT4', padded: boolean): string {
-  const ch = mode === 'FT8' ? '~' : '+';
+export function decodeLine(d: Decode, mode: SeqSettings['mode'], padded: boolean): string {
+  const ch = mode === 'FT8' ? '~' : mode === 'FT4' || mode === 'FT2' ? '+' : '`';
   if (d.isTxLine) return `${d.utc}  Tx      ${String(d.freq).padStart(4)} ${ch}  ${d.message}`;
   const head = d.utc.padStart(6, '0') + String(d.snr).padStart(4) + d.dt.toFixed(1).padStart(5) + String(d.freq).padStart(5);
   const line = `${head} ${ch}  ${padded ? d.message.padEnd(37) : d.message}`;
@@ -473,19 +484,25 @@ export class FtSeq {
   cqType: string;
   /** Hears each logged (or to-be-logged) QSO. */
   onLog: ((q: QsoLog) => void) | null = null;
+  /** Where the QSO with the Fox stands (Hound). */
+  houndState: H.State = H.NEW;
+  /** When Enable Tx was last set (Hound's calls stop CALL_LIMIT_MS after it), ms. */
+  autoSetAt = 0;
+  /** A calling frequency for a hound (the tests' own). */
+  randomHz: () => number = H.callingHz;
   private pendingLog = false;
   private logAfter = false;
 
   constructor(settings: Partial<SeqSettings> = {}, state: Partial<SeqState> = {}) {
     this.s = { ...DEFAULT_SETTINGS, ...settings };
-    this.TR = this.s.mode === 'FT8' ? 15 : 7.5;
+    this.TR = this.s.mode === 'FT8' ? 15 : this.s.mode === 'FT4' ? 7.5 : this.s.mode === 'FT2' ? 3.75 : (this.s.trS ?? 60);
     this.myCall = state.myCall ?? 'W9XYZ';
     this.myGrid = state.myGrid ?? 'EN37';
     this.baseCall = baseCallsign(this.myCall);
     this.dxCall = state.dxCall ?? '';
     this.dxGrid = state.dxGrid ?? '';
     this.qsoProgress = PROG.indexOf(state.qsoProgress ?? 'CALLING');
-    this.ntx = state.ntx ?? 6;
+    this.ntx = state.ntx ?? (this.hound ? 1 : 6);
     this.auto = state.txEnabled ?? false;
     this.txFirst = state.txFirst ?? false;
     this.txFreq = state.txFreq ?? 1500;
@@ -500,7 +517,7 @@ export class FtSeq {
     this.rptRcvd = state.rptRcvd ?? '';
     this.idleMinutes = state.idleMinutes ?? 0;
     this.msgSent0 = state.msgSent0 ?? '';
-    this.sendRR73 = this.s.sendRR73 || this.s.mode === 'FT4';
+    this.sendRR73 = this.s.sendRR73 || this.alwaysRR73;
     this.tx1Enabled = this.s.tx1Enabled;
     const spec = this.s.specOp;
     // (guiUpdate 8239-8249)
@@ -521,9 +538,35 @@ export class FtSeq {
 
   // ------------------------------------------------------------------------------------------------ utilities
 
+  /** Working a DXpedition's Fox as a hound (FT8 only). */
+  get hound(): boolean {
+    return this.s.specOp === 'HOUND' && this.s.mode === 'FT8';
+  }
+
+  /** The activity chosen. Hound: Tx1 (the QSO in hand dropped), my overs in the odd periods (a Fox has the even ones),
+   *  Hold Tx Freq on (as it was again on leaving). Enable Tx goes off either way. */
+  setSpecOp(op: SpecOp): void {
+    const was = this.hound;
+    this.s.specOp = op;
+    if (this.hound !== was) {
+      if (this.auto) this.autoTxMode(false);
+      if (this.hound) {
+        this.s.houndHoldWas = this.s.holdTxFreq;
+        this.s.holdTxFreq = true;
+        this.s.txFirstFrozen = undefined;
+        this.txFirst = false;
+      } else this.s.holdTxFreq = this.s.houndHoldWas;
+    }
+    this.tx1Enabled = this.s.tx1Enabled;
+    if (['NA_VHF', 'FIELD_DAY', 'RTTY', 'WW_DIGI', 'ARRL_DIGI'].includes(op)) this.tx1Enabled = false;
+    if (op === 'EU_VHF' || this.elideTx1NotAllowed()) this.tx1Enabled = true;
+    if (this.hound !== was) this.clearDx();
+    else this.genStdMsgs(String(this.rpt));
+  }
+
   /** A compound call of mine that can't skip Tx1 (Q12: /P counts, though the messages treat it as standard). */
   elideTx1NotAllowed(): boolean {
-    return is77bitNonstandard(this.myCall) || (this.myCall !== this.baseCall && !shortList(this.myCall));
+    return this.hound || is77bitNonstandard(this.myCall) || (this.myCall !== this.baseCall && !shortList(this.myCall));
   }
 
   /** Typing a DX call (on_dxCallEntry_textChanged): the grid goes; the messages aren't made again. */
@@ -539,6 +582,8 @@ export class FtSeq {
   /** A call's locator as heard before ('' none): CQ: Max Dist for a caller whose answer carries none. (WSJT-X
    * scores such a caller 1 km; this uses what was heard from it earlier, when anything was.) */
   gridOf: (call: string) => string = () => '';
+  /** Stations never answered unless the operator turns to them (never.ts; the driver sets it). */
+  never: (call: string) => boolean = () => false;
   // CQ: Max Dist / Max dB / Min dB: the best caller's score so far (reset when Enable Tx goes off and when the DX
   // call is cleared: 3796, 9818)
   private maxDPoints = 0;
@@ -556,13 +601,14 @@ export class FtSeq {
   /** Enable Tx on or off (on_autoButton_clicked). */
   autoTxMode(on: boolean): void {
     this.autoCalls += 1;
+    this.autoSetAt = Date.now();
     if (on) this.auto = true;
     else {
       this.auto = false;
       this.callingCQ = false;
       this.resetPoints();
     }
-    if (on && this.s.autoSeq && this.s.respondCQ !== 'CQ: None' && this.qsoProgress === CALLING) {
+    if (on && !this.hound && this.s.autoSeq && this.s.respondCQ !== 'CQ: None' && this.qsoProgress === CALLING) {
       this.autoReply = false;
       this.callingCQ = true;
     }
@@ -605,7 +651,7 @@ export class FtSeq {
    * 73 not copied) is still answered. A QSO logged as it signs off (their 73 to my RRR: Tx6 selected, the progress
    * left at SIGNOFF, as WSJT-X leaves it) is over too: back to calling. */
   private resumeCq(): void {
-    if (this.s.afterQso !== 'cq' || !this.s.autoSeq || this.auto || this.ntx !== 6) return;
+    if (this.hound || this.s.afterQso !== 'cq' || !this.s.autoSeq || this.auto || this.ntx !== 6) return;
     if (this.qsoProgress === SIGNOFF) this.qsoProgress = CALLING;
     if (this.qsoProgress === CALLING) this.autoTxMode(true);
   }
@@ -618,6 +664,8 @@ export class FtSeq {
 
   /** Back to calling CQ, at once: the QSO dropped, Tx6 selected, Enable Tx on. */
   backToCq(): void {
+    // (a hound never calls CQ)
+    if (this.hound) return this.clearDx();
     this.clearDx();
     this.setTxMsg(6);
     this.autoTxMode(true);
@@ -629,6 +677,7 @@ export class FtSeq {
   /** Tx 6 (not quite WSJT-X's, which keeps the DX): CQ next, the QSO dropped so its station's next message doesn't
    * take Tx back to it; Enable Tx left as it is. */
   callCq(): void {
+    if (this.hound) return this.clearDx();
     const on = this.auto;
     this.qsoProgress = CALLING;
     this.clearDx();
@@ -657,7 +706,8 @@ export class FtSeq {
     this.rptSent = '';
     this.rptRcvd = '';
     this.genStdMsgs('');
-    this.ntx = 6;
+    this.ntx = this.hound ? 1 : 6;
+    this.houndState = H.NEW;
     this.qsoProgress = CALLING;
   }
 
@@ -824,6 +874,8 @@ export class FtSeq {
       this.tx[5] = t5;
       this.lastCallsign = hisBase;
     }
+    // (a hound with a compound call: its whole call sent, the Fox's not)
+    if (this.hound && my !== this.baseCall) this.tx[1] = 'DE ' + my;
     for (let i = 1; i <= 5; i++) this.tx[i] = this.tx[i]!.toUpperCase();
   }
 
@@ -838,19 +890,33 @@ export class FtSeq {
     }
   }
 
+  /** FT4, and FT2 as FT4: RR73 whatever's set, and quick to forget a double-click. */
+  private get alwaysRR73(): boolean {
+    return this.s.mode === 'FT4' || this.s.mode === 'FT2';
+  }
+
+  /** 0 for a decode's time in an even period. FT2's periods start on quarters of a second, their times cut to whole
+   *  ones (:03, :07, :11): the nearest period's number. */
+  private nmod(t: number): number {
+    return this.s.mode === 'FT2' ? Math.round(t / this.TR) % 2 : t % (2 * this.TR);
+  }
+
   // ------------------------------------------------------------------------------------------------ doubleClickOnCall 8831
 
-  /** A double-click on a decode: null, or 'refused' (Tx even/1st frozen to the other slot). */
+  /** A double-click on a decode: null, 'refused' (Tx even/1st frozen to the other slot), or 'notFox' (Hound: a Fox
+   *  sends in the even periods, :00 and :30). */
   doubleClick(d: Decode, mods: Mod[] = []): string | null {
     const line = decodeLine(d, this.s.mode, false);
     const dt = new DecodedText(line.trim().slice(0, 61).replaceAll('TU; ', ''), d.isStandard);
+    if (this.hound && !dt.isTx() && dt.timeInSeconds() % 30 !== 0) return 'notFox';
     if (this.s.txFirstFrozen !== undefined) {
-      const nmod = dt.timeInSeconds() % (this.TR === 15 ? 30 : 15);
+      const nmod = this.nmod(dt.timeInSeconds());
       const frozen = this.s.txFirstFrozen;
       if ((nmod !== 0 && !frozen) || (nmod === 0 && frozen)) return 'refused';
     }
     this.doubleClicked = true;
     this.processMessage(dt, mods);
+    if (this.hound && !d.isTxLine) this.houndState = { ...this.houndState, superFox: d.superFox };
     if (mods.length === 1 && mods[0] === 'alt') {
       this.doubleClicked = false;
       if (this.auto) this.autoTxMode(false);
@@ -872,7 +938,7 @@ export class FtSeq {
       if ((ctrl || shift) && !this.s.holdTxFreq) this.txFreq = frequency;
       return 'ret:isTX';
     }
-    const nmod = msg.timeInSeconds() % (this.TR === 15 ? 30 : 15);
+    const nmod = this.nmod(msg.timeInSeconds());
     this.txFirst = nmod !== 0;
     const mw = msg.messageWords();
     if (mw.length < 3) return 'ret:words<3';
@@ -1070,7 +1136,7 @@ export class FtSeq {
     this.setRpt(qint(msg.reportStr()));
     this.genStdMsgs(String(this.rpt));
     if (this.transmitting) this.restart = true;
-    if (!(autoSeq && !this.doubleClicked && this.s.mode !== 'FT4')) {
+    if (!(autoSeq && !this.doubleClicked && !this.alwaysRR73)) {
       if (this.s.quickCall && this.doubleClicked) this.autoTxMode(true);
       this.doubleClicked = false;
     }
@@ -1152,6 +1218,8 @@ export class FtSeq {
     if (!this.auto && this.sentFirst73) this.sentFirst73 = false;
     const d0 = new DecodedText(line, d.isStandard);
     const dd = new DecodedText(line.replaceAll('TU; ', ''), d.isStandard);
+    if (this.neverTo(d.message)) return ['never'];
+    if (this.hound) return [this.houndDecode(d, d0)];
     const text = noBrackets(dd.string);
     const out: string[] = [];
     // Wait & Reply 6433: the DX calls me while Enable Tx is off
@@ -1230,7 +1298,50 @@ export class FtSeq {
     return out;
   }
 
-  /** Whether a decode goes in the Rx Frequency pane (bDisplayRight 7268-7344, FT8/FT4 without Fox/Hound): within
+  /** A message to me from a station on the never-answer list, which nothing here is to take up: not in the QSO the
+   *  operator has with it (to its end: its roger or 73 again, my last not copied, included). */
+  private neverTo(message: string): boolean {
+    const { call } = senderOf(message);
+    if (!call || !this.never(call)) return false;
+    const w = message.trim().toUpperCase().replace(/[<>]/g, '').replace(/^.*; /, '').split(/\s+/);
+    if (baseCallsign(w[0]!) !== this.baseCall && w[0] !== 'DE') return false;
+    const mine = !!this.dxCall && baseCallsign(this.dxCall) === baseCallsign(call);
+    return !(mine && (!this.callingCQ || /^(R[+-]\d\d|RRR|RR73|73)$/.test(w.at(-1)!)));
+  }
+
+  /** Hound: a decode from the Fox (nothing else moves a hound's QSO). */
+  private houndDecode(d: Decode, dt: DecodedText): string {
+    if (d.isTxLine) return 'ignored';
+    const k = H.react(d.message, { myCall: this.myCall, fox: this.dxCall, hasTx3: !!this.tx[3]!.trim() }, baseCallsign);
+    if (!k) return 'ignored';
+    this.houndState = { ...this.houndState, superFox: d.superFox };
+    if (k.done) {
+      this.haltTx();
+      this.logQso();
+    }
+    if (k.report !== null) {
+      this.rptRcvd = k.report;
+      this.rptSent = dt.reportStr();
+      this.houndState = { ...this.houndState, reply: 'pending', foxHz: d.freq };
+      this.ntx = 3;
+      this.qsoProgress = ROGER_REPORT;
+      this.setRpt(dt.snr());
+      this.rxFreq = d.freq;
+      if (!d.superFox) this.txFreq = d.freq;
+      // (logged, or stopped, in this very message: it's the next QSO's report)
+      this.halted = false;
+      if (!this.auto) this.autoTxMode(true);
+      if (this.transmitting) this.restart = true;
+      return 'houndReply';
+    }
+    if (k.other && dt.timeInSeconds() % 30 !== 15) {
+      this.processMessage(dt);
+      return 'houndOther';
+    }
+    return k.done ? 'houndDone' : 'ignored';
+  }
+
+  /** Whether a decode goes in the Rx Frequency pane (bDisplayRight 7268-7344, FT8/FT4 without Fox): within
    * 10 Hz of the Rx frequency, addressed to me (its first word my call, exactly: 7276-7286), or "my-call DX-call". */
   rxPane(d: Decode): boolean {
     const m = d.message.replace(/[<>]/g, '');
@@ -1251,6 +1362,13 @@ export class FtSeq {
    * and the watchdog don't move). */
   txStart(edge = true): string {
     this.restart = false;
+    if (this.hound) {
+      const p = H.txStart(this.houndState, { edge, auto: this.auto, ntx: this.ntx, txHz: this.txFreq });
+      this.houndState = p.next;
+      if (p.hz === 'random') this.txFreq = this.randomHz();
+      else if (p.hz !== null) this.txFreq = p.hz;
+      if (this.ntx !== 3) this.ntx = 1;
+    }
     const txmsg = this.tx[this.ntx]!.trim();
     if (!txmsg) {
       this.haltTx();
@@ -1311,18 +1429,25 @@ export class FtSeq {
     return msgsent;
   }
 
-  /** Double-click on Tx4: RRR ⇄ RR73 (FT4: always RR73). */
+  /** Double-click on Tx4: RRR ⇄ RR73 (FT4 and FT2: always RR73). */
   toggleTx4(): void {
     const compound = this.myCall !== this.baseCall;
     this.sendRR73 = !((compound && !shortList(this.myCall)) || this.sendRR73);
-    if (this.s.mode === 'FT4') this.sendRR73 = true;
+    if (this.alwaysRR73) this.sendRR73 = true;
     this.genStdMsgs(String(this.rpt));
+  }
+
+  /** The Tx watchdog, minutes (0: off): as set, but in FST4 at least four of my overs (six minutes are hardly one of
+   *  its longer ones). */
+  get watchdog(): number {
+    const set = this.s.watchdogMin;
+    return set && this.s.mode === 'FST4' ? Math.max(set, Math.ceil((8 * this.TR) / 60)) : set;
   }
 
   /** Each UTC minute: the watchdog counts while Enable Tx is on. */
   minuteTick(): void {
-    if (this.s.watchdogMin) {
-      if (this.idleMinutes < this.s.watchdogMin) this.idleMinutes += 1;
+    if (this.watchdog) {
+      if (this.idleMinutes < this.watchdog) this.idleMinutes += 1;
       if (!this.auto) this.idleMinutes = 0;
     } else this.idleMinutes = 0;
   }
@@ -1338,7 +1463,7 @@ export class FtSeq {
 
   /** The watchdog's check: true when it trips (Enable Tx off, the transmission cut). */
   guiTick(): boolean {
-    if ((this.transmitting || this.auto) && this.s.watchdogMin && this.idleMinutes >= this.s.watchdogMin) {
+    if ((this.transmitting || this.auto) && this.watchdog && this.idleMinutes >= this.watchdog) {
       this.watchdogTripped = true;
       if (this.auto) this.autoTxMode(false);
       return true;

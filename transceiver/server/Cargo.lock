@@ -958,6 +958,7 @@ dependencies = [
  "criterion",
  "inputnr",
  "num-complex",
+ "psk",
  "realfft",
  "rustfft",
 ]
@@ -1172,8 +1173,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
+name = "fst4"
+version = "0.19.0"
+
+[[package]]
 name = "ft"
 version = "0.19.0"
+
+[[package]]
+name = "ft2"
+version = "0.19.0"
+dependencies = [
+ "ft",
+]
 
 [[package]]
 name = "futures-channel"
@@ -1576,6 +1588,10 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "hfprop"
+version = "0.19.0"
 
 [[package]]
 name = "hidapi"
@@ -3125,6 +3141,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "psk"
+version = "0.19.0"
+dependencies = [
+ "rtty",
+]
+
+[[package]]
+name = "pskwasm"
+version = "0.19.0"
+dependencies = [
+ "psk",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3647,9 +3677,12 @@ dependencies = [
  "dsp",
  "engine",
  "flate2",
+ "fst4",
  "ft",
+ "ft2",
  "futures-util",
  "getrandom 0.3.4",
+ "hfprop",
  "hidapi",
  "hl2",
  "iana-time-zone",
@@ -3663,6 +3696,7 @@ dependencies = [
  "num-complex",
  "opus",
  "parking_lot",
+ "psk",
  "rcgen",
  "regex",
  "rpassword",
@@ -3690,6 +3724,13 @@ dependencies = [
  "wire",
  "wspr",
  "x509-parser",
+]
+
+[[package]]
+name = "sfox"
+version = "0.19.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

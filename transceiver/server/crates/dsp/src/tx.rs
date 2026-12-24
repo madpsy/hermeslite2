@@ -2494,6 +2494,53 @@ mod tests {
         }
     }
 
+    /// PSK (a moving envelope), at the level its encoder's waveform is sent: the ALC never acts, nothing's clamped, and
+    /// what goes out is what came in, its dips to nothing and its peaks (a linear chain: third order more than 50 dB
+    /// down while it idles).
+    #[test]
+    fn a_psk_signal_goes_out_linearly() {
+        let n = 48_000 * 8;
+        for (hz, idle) in [(1_000.0f64, true), (1_500.0, false)] {
+            let mut tx = psk::Tx::new(psk::Settings { mode: psk::Mode::Psk31, reverse: false }, hz, 48_000);
+            if !idle {
+                tx.push("CQ CQ CQ de M0ABC M0ABC the quick brown fox");
+            }
+            let mut x = vec![0f32; n];
+            assert_eq!(tx.fill(&mut x), n);
+            for v in &mut x {
+                *v *= undb(-6.0);
+            }
+            let (z, ms) = run(TxParams::data(TxMode::DigU), &x);
+            let alc = ms.iter().map(|m| m.alc_db).fold(0f32, f32::min);
+            assert!(alc > -0.05, "ALC {alc:.2}");
+            assert_eq!(ms.iter().map(|m| m.clamps).sum::<u32>(), 0);
+            let pk = z[z.len() / 2..].iter().map(|v| v.norm()).fold(0f32, f32::max);
+            assert!(db(pk) > -2.0 && db(pk) < -1.0, "{:.2}", db(pk));
+            // (and what goes out reads, as it was sent)
+            let set = psk::rx::RxSettings {
+                mode: psk::Mode::Psk31,
+                hz,
+                sense: psk::rx::Sense::Auto,
+                afc: true,
+                squelch: psk::rx::Squelch::Normal,
+            };
+            let mut rx = psk::rx::Rx::new(set, 48_000);
+            rx.process(&z.iter().map(|v| v.re).collect::<Vec<_>>());
+            let text: String = rx
+                .take_events()
+                .into_iter()
+                .filter_map(|e| if let psk::rx::Event::Char(c, _) = e { Some(c) } else { None })
+                .collect();
+            assert!(if idle { text.is_empty() } else { text.starts_with("CQ CQ CQ de M0ABC") }, "{text:?}");
+            if idle {
+                // (whole periods of the reversals)
+                let mid = &z[z.len() - 30 * 3_072..];
+                let (a, b) = (power_at(mid, hz as f32 + 15.625), power_at(mid, hz as f32 + 46.875));
+                assert!(a - b > 50.0, "{a:.1} against {b:.1}");
+            }
+        }
+    }
+
     /// Data: a single tone at −6 dBFS comes out clean (no ALC action) near the ceiling.
     #[test]
     fn data_level() {

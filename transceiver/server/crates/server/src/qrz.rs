@@ -22,7 +22,7 @@ const CACHE: &str = "qrz";
 const DAY_MS: i64 = 86_400_000;
 /// A record kept this long; a call not found, `NOT_FOUND_MS`.
 pub const CACHE_MS: i64 = 7 * DAY_MS;
-const NOT_FOUND_MS: i64 = DAY_MS;
+pub const NOT_FOUND_MS: i64 = DAY_MS;
 /// A picture this big at most.
 const IMAGE_MAX: u64 = 2 << 20;
 
@@ -40,9 +40,12 @@ pub struct Account {
 /// A record: QRZ's fields as it names them ("call", "fname", "grid", "lat"…), only those it gave.
 pub type Record = BTreeMap<String, String>;
 
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Found {
     pub record: Record,
+    /// Where it's from (`lookup::SOURCES`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// What QRZ said besides (a free account gets part of a record: "A subscription is required…").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
@@ -101,21 +104,8 @@ impl Qrz {
 
     /// The account set: an empty password keeps the one kept (for the same user); an empty user removes it.
     pub fn set_account(&self, user: &str, password: &str) {
-        let user = user.trim();
         let mut a = self.account.lock();
-        let next = if user.is_empty() {
-            None
-        } else {
-            let keep = a
-                .as_ref()
-                .filter(|o| o.user.eq_ignore_ascii_case(user))
-                .map(|o| o.password.clone())
-                .unwrap_or_default();
-            Some(Account {
-                user: user.to_string(),
-                password: if password.is_empty() { keep } else { password.to_string() },
-            })
-        };
+        let next = next_account(a.as_ref(), user, password);
         self.db.set_setting(SETTING, next.as_ref().and_then(|a| serde_json::to_string(a).ok()).as_deref());
         let changed = a.as_ref() != next.as_ref();
         *a = next;
@@ -282,13 +272,21 @@ impl Qrz {
                 *self.session.lock() = Some((k.clone(), Instant::now()));
             }
             return match section(&body, "Callsign") {
-                Some(record) => Ok(Some(Found { record, note: err, image: String::new(), at_ms: station::now_ms() })),
+                Some(record) => Ok(Some(Found { record, note: err, at_ms: station::now_ms(), ..Default::default() })),
                 None if lower.starts_with("not found") => Ok(None),
                 None if !err.is_empty() => Err(format!("QRZ.com: {}", redact(&err, &[&key]))),
                 None => Err("QRZ.com gave no record".into()),
             };
         }
     }
+}
+
+/// An account as typed over the one kept: an empty password keeps its own (for the same user), an empty user is none.
+pub fn next_account(kept: Option<&Account>, user: &str, password: &str) -> Option<Account> {
+    let user = user.trim();
+    let same = kept.filter(|o| o.user.eq_ignore_ascii_case(user)).map(|o| o.password.clone()).unwrap_or_default();
+    let password = if password.is_empty() { same } else { password.to_string() };
+    (!user.is_empty()).then(|| Account { user: user.to_string(), password })
 }
 
 /// A picture's address on QRZ's own hosts (https, qrz.com or under it): the only ones fetched.
@@ -301,7 +299,7 @@ pub fn qrz_host(url: &str) -> bool {
 }
 
 /// The real picture fetch: an image, 2 MB at most.
-fn http_image() -> FetchImage {
+pub fn http_image() -> FetchImage {
     Arc::new(|url: &str| {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
@@ -458,12 +456,14 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// The pages' part: `/api/qrz` (the account: GET what it is, PUT a new one), `/api/qrz/test` (POST: try a login),
-/// `/api/qrz/lookup?call=X[&fresh=1]`, `/api/qrz/image?call=X`. All for those who may operate (this machine, or
+/// The pages' part, of every source (`lookup`): `/api/qrz` (GET: the sources in their order, each with its account;
+/// PUT[?source=]: an account), `/api/qrz/order` (PUT: the order, and which are asked), `/api/qrz/test[?source=]` (POST:
+/// try a login), `/api/qrz/lookup?call=X[&fresh=1]`, `/api/qrz/image?call=X[&from=]`. All for those who may operate (this machine, or
 /// signed in): lookups spend the account's; changes only from this server's own page.
 pub mod api {
     use crate::App;
     use crate::access::{self, Level};
+    use crate::lookup::{self, Answer};
     use axum::Json;
     use axum::extract::{ConnectInfo, Query, State};
     use axum::http::{HeaderMap, StatusCode, header};
@@ -474,10 +474,7 @@ pub mod api {
 
     fn may(app: &App, peer: SocketAddr, h: &HeaderMap, change: bool) -> Result<(), Response> {
         if app.access.level(peer, h) < Level::Full {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "sign in to use QRZ.com lookups" })),
-            )
+            return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "sign in to look calls up" })))
                 .into_response());
         }
         if change && !access::same_origin(h) {
@@ -498,6 +495,31 @@ pub mod api {
         password: String,
     }
 
+    fn accounts(app: &App) -> Response {
+        let (user, password_set) = app.lookup.qrz.account();
+        Json(serde_json::json!({ "user": user, "password_set": password_set, "sources": app.lookup.sources() }))
+            .into_response()
+    }
+
+    /// The source meant: QRZ.com unless it says.
+    fn source(q: &HashMap<String, String>) -> Result<String, Response> {
+        let s = q.get("source").map_or("qrz", String::as_str);
+        if lookup::SOURCES.contains(&s) { Ok(s.into()) } else { Err(err(StatusCode::BAD_REQUEST, "no such source")) }
+    }
+
+    pub async fn order(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(o): Json<Vec<lookup::Place>>,
+    ) -> Response {
+        if let Err(r) = may(&app, peer, &h, true) {
+            return r;
+        }
+        app.lookup.set_order(o);
+        accounts(&app)
+    }
+
     pub async fn get(
         State(app): State<Arc<App>>,
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -506,37 +528,53 @@ pub mod api {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
-        let (user, password_set) = app.qrz.account();
-        Json(serde_json::json!({ "user": user, "password_set": password_set })).into_response()
+        accounts(&app)
     }
 
     pub async fn put(
         State(app): State<Arc<App>>,
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
         h: HeaderMap,
+        Query(q): Query<HashMap<String, String>>,
         Json(a): Json<AccountIn>,
     ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
+        let source = match source(&q) {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
         if a.user.len() > 64 || a.password.len() > 128 {
             return err(StatusCode::BAD_REQUEST, "too long");
         }
-        app.qrz.set_account(&a.user, &a.password);
-        let (user, password_set) = app.qrz.account();
-        Json(serde_json::json!({ "user": user, "password_set": password_set })).into_response()
+        app.lookup.set_account(&source, &a.user, &a.password);
+        accounts(&app)
     }
 
     pub async fn test(
         State(app): State<Arc<App>>,
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
         h: HeaderMap,
+        Query(q): Query<HashMap<String, String>>,
         Json(a): Json<AccountIn>,
     ) -> Response {
         if let Err(r) = may(&app, peer, &h, true) {
             return r;
         }
-        let q = app.qrz.clone();
+        let source = match source(&q) {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        if source != "qrz" {
+            let l = app.lookup.clone();
+            return match tokio::task::spawn_blocking(move || l.test(&source, &a.user, &a.password)).await {
+                Ok(Ok(_)) => Json(serde_json::json!({ "ok": true })).into_response(),
+                Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e })).into_response(),
+                Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "the test failed"),
+            };
+        }
+        let q = app.lookup.qrz.clone();
         match tokio::task::spawn_blocking(move || q.test(&a.user, &a.password)).await {
             Ok(Ok(l)) => {
                 Json(serde_json::json!({ "ok": true, "sub_exp": l.sub_exp, "count": l.count })).into_response()
@@ -557,10 +595,10 @@ pub mod api {
         }
         let call = q.get("call").cloned().unwrap_or_default();
         let fresh = q.get("fresh").is_some_and(|v| v == "1");
-        let z = app.qrz.clone();
+        let z = app.lookup.clone();
         match tokio::task::spawn_blocking(move || z.lookup(&call, fresh)).await {
-            Ok(Ok(Some(f))) => Json(serde_json::json!({ "found": true, "result": f })).into_response(),
-            Ok(Ok(None)) => Json(serde_json::json!({ "found": false })).into_response(),
+            Ok(Ok(Answer::Found(f))) => Json(serde_json::json!({ "found": true, "result": f })).into_response(),
+            Ok(Ok(Answer::None(asked))) => Json(serde_json::json!({ "found": false, "asked": asked })).into_response(),
             Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e),
             Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "the lookup failed"),
         }
@@ -575,7 +613,8 @@ pub mod api {
         if let Err(r) = may(&app, peer, &h, false) {
             return r;
         }
-        match app.qrz.image(q.get("call").map(String::as_str).unwrap_or("")) {
+        let get = |k: &str| q.get(k).map_or("", String::as_str);
+        match app.lookup.image(get("from"), get("call")) {
             Some((d, t)) => ([(header::CONTENT_TYPE, t), (header::CACHE_CONTROL, "private, max-age=86400".into())], d)
                 .into_response(),
             None => StatusCode::NOT_FOUND.into_response(),

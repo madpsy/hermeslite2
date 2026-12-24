@@ -22,7 +22,7 @@ export const bandRank = (b: string): number => {
 };
 
 /** cty.dat's WAE-only entities: the DXCC entity each is part of (for DXCC counts). */
-const WAE_PARENT: Record<string, string> = {
+export const WAE_PARENT: Record<string, string> = {
   'Vienna Intl Ctr': 'Austria',
   'Shetland Islands': 'Scotland',
   'African Italy': 'Italy',
@@ -30,6 +30,8 @@ const WAE_PARENT: Record<string, string> = {
   'Bear Island': 'Svalbard',
   'European Turkey': 'Asiatic Turkey',
 };
+/** The DXCC entity one of cty.dat's is, or is part of. */
+export const dxccOf = (name: string): string => WAE_PARENT[name] ?? name;
 /** The DXCC list's current entities (ARRL, 2026). */
 export const DXCC_TOTAL = 340;
 
@@ -77,6 +79,15 @@ export interface Q {
   refs: Refs;
   /** Confirmed by each, Y only (QSL_RCVD, LOTW_QSL_RCVD, EQSL_QSL_RCVD): what a reference's award counts. */
   confBy: { paper: boolean; lotw: boolean; eqsl: boolean };
+  /** Its country on the Worked All Europe list (cty.dat's own, so Sicily and Shetland are theirs), '' outside it. */
+  wae: string;
+  /** A Japanese station's prefecture, 01 to 47 (STATE, or the first of its city's or county's number), '' none. */
+  pref: string;
+  /** A QSL card received (Y or V), and matched on Club Log. */
+  card: boolean;
+  clublog: boolean;
+  /** Made through a satellite. */
+  sat: boolean;
 }
 
 /** The programmes a QSO's references are in. */
@@ -115,12 +126,13 @@ export function refsOf(f: LF.Fields, my: boolean): Refs {
   // (a SIG's: "TYPE: INFO", each type its own table; no SIG, none; an empty SIG_INFO a reference of its own)
   const sig = (f[`${m}SIG`] ?? '').trim().toUpperCase();
   const info = (f[`${m}SIG_INFO`] ?? '').trim().toUpperCase();
-  if (sig) put('sig', [`${sig}: ${info}`]);
+  // (POTA's, SOTA's and WWFF's own, given both ways: in their own tables already)
+  if (sig && !r[sig.toLowerCase() as Programme]) put('sig', [`${sig}: ${info}`]);
   return r;
 }
 
-const DB_MODES = /^(FT8|FT4|FST4|FST4W|JT65|JT9|JT4|Q65|MSK144|JS8|WSPR|MFSK)$/;
-const SUFFIXES = new Set(['P', 'M', 'MM', 'AM', 'QRP', 'A', 'B', 'LH', 'R', 'T']);
+const DB_MODES = /^(FT8|FT4|FT2|FST4|FST4W|JT65|JT9|JT4|Q65|MSK144|JS8|WSPR|MFSK)$/;
+const SUFFIXES = new Set(['P', 'M', 'MM', 'AM', 'QRP', 'A', 'B', 'E', 'J', 'LH', 'R', 'T']);
 
 /** The call without anything but the station's own part (portable suffixes, another country's prefix kept apart). */
 export function baseCall(call: string): string {
@@ -137,7 +149,9 @@ export function wpxPrefix(call: string): string {
     .toUpperCase()
     .replace(/[<>]/g, '')
     .split('/')
-    .filter((p) => p && !SUFFIXES.has(p));
+    .filter(Boolean)
+    // (before the call it's a country's: M/K1ABC is M0)
+    .filter((p, i) => i === 0 || !SUFFIXES.has(p));
   if (!parts.length) return '';
   const main = [...parts].sort((a, b) => b.length - a.length)[0]!;
   const others = parts.filter((p) => p !== main);
@@ -165,6 +179,13 @@ export function report(s: string | undefined, db: boolean): number {
   return /^[1-5][1-9]\d?/.test(t) ? Number(t[1]) : NaN;
 }
 
+/** A station in Japan's prefecture (ADIF's number for it). */
+function prefecture(country: string, f: LF.Fields): string {
+  if (country !== 'Japan' && country !== 'Ogasawara' && country !== 'Minami Torishima') return '';
+  const n = /^(\d{1,2})$/.exec((f.STATE ?? '').trim())?.[1]?.padStart(2, '0') ?? /^(\d{2})\d{2,4}\D?$/.exec((f.CNTY ?? '').trim())?.[1] ?? '';
+  return n >= '01' && n <= '47' ? n : '';
+}
+
 export interface Row {
   id: number;
   fields: LF.Fields;
@@ -183,7 +204,7 @@ export function read(rows: readonly Row[], lookup: (call: string) => Entity | nu
     const mode = LF.modeOf(f);
     const band = (f.BAND ?? '').toLowerCase() || LF.bandOf(num(f.FREQ) * 1e6);
     const e = lookup(call);
-    const dxcc = e ? (WAE_PARENT[e.name] ?? e.name) : (f.COUNTRY ?? '').trim();
+    const dxcc = e ? dxccOf(e.name) : (f.COUNTRY ?? '').trim();
     const square = MH.isLocator((f.GRIDSQUARE ?? '').trim().slice(0, 4)) ? (f.GRIDSQUARE ?? '').trim().slice(0, 4).toUpperCase() : '';
     const from = MH.toLatLon((f.MY_GRIDSQUARE ?? '').trim() || myGrid);
     const at = MH.toLatLon((f.GRIDSQUARE ?? '').trim());
@@ -210,7 +231,12 @@ export function read(rows: readonly Row[], lookup: (call: string) => Entity | nu
       rcvd: report(f.RST_RCVD, db),
       db,
       prefix: wpxPrefix(call),
-      state: (f.STATE ?? '').trim().toUpperCase(),
+      state: (f.STATE ?? f.VE_PROV ?? '').trim().toUpperCase(),
+      wae: e?.continent === 'EU' ? e.name : '',
+      pref: prefecture(e?.name ?? '', f),
+      card: /^[YV]$/i.test(f.QSL_RCVD ?? ''),
+      clublog: /^[YV]$/i.test(f.APP_HL2TRX_CLUBLOG_MATCH ?? ''),
+      sat: /^SAT$/i.test((f.PROP_MODE ?? '').trim()),
       name: (f.NAME ?? '').trim(),
       firstCall: false,
       firstDxcc: false,
@@ -812,54 +838,6 @@ export function dxccSlots(qs: readonly Q[]): { bands: string[]; rows: { dxcc: st
   for (const r of rows) r.slots = r.on.filter((n) => n > 0).length;
   rows.sort((a, b) => b.slots - a.slots || a.dxcc.localeCompare(b.dxcc));
   return { bands, rows, slots: rows.reduce((s, r) => s + r.slots, 0) };
-}
-
-/** The US states worked (STATE of QSOs with the United States, Alaska and Hawaii). */
-export function usStates(qs: readonly Q[]): Set<string> {
-  const us = new Set(['United States', 'Alaska', 'Hawaii']);
-  return new Set(qs.filter((q) => us.has(q.dxcc) && /^[A-Z]{2}$/.test(q.state)).map((q) => q.state));
-}
-
-export interface Award {
-  id: string;
-  name: string;
-  /** What counts, said plainly. */
-  what: string;
-  worked: number;
-  confirmed: number;
-  /** Out of (0: no total). */
-  of: number;
-}
-
-/** Award progress, worked and confirmed: DXCC, WAZ, WAC, WAS (with US QSOs), squares, WPX prefixes. */
-export function awards(qs: readonly Q[]): Award[] {
-  const two = <K>(key: (q: Q) => K | null): [number, number] => {
-    const w = new Set<K>();
-    const c = new Set<K>();
-    for (const q of qs) {
-      const k = key(q);
-      if (k === null) continue;
-      w.add(k);
-      if (q.confirmed) c.add(k);
-    }
-    return [w.size, c.size];
-  };
-  const US = new Set(['United States', 'Alaska', 'Hawaii']);
-  const [dw, dc] = two((q) => q.dxcc || null);
-  const [zw, zc] = two((q) => (q.cq >= 1 && q.cq <= 40 ? q.cq : null));
-  const [cw, cc] = two((q) => (q.cont && q.cont !== 'AN' ? q.cont : null));
-  const [sw, sc] = two((q) => (US.has(q.dxcc) && /^[A-Z]{2}$/.test(q.state) ? q.state : null));
-  const [gw, gc] = two((q) => q.square || null);
-  const [pw, pc] = two((q) => q.prefix || null);
-  const out: Award[] = [
-    { id: 'dxcc', name: 'DXCC', what: 'DXCC entities (countries)', worked: dw, confirmed: dc, of: DXCC_TOTAL },
-    { id: 'waz', name: 'WAZ', what: 'CQ zones', worked: zw, confirmed: zc, of: 40 },
-    { id: 'wac', name: 'WAC', what: 'Continents', worked: cw, confirmed: cc, of: 6 },
-  ];
-  if (sw) out.push({ id: 'was', name: 'WAS', what: 'US states', worked: sw, confirmed: sc, of: 50 });
-  out.push({ id: 'grids', name: 'Squares', what: '4-character grid squares', worked: gw, confirmed: gc, of: 0 });
-  out.push({ id: 'wpx', name: 'WPX', what: 'Call prefixes', worked: pw, confirmed: pc, of: 0 });
-  return out;
 }
 
 /** A reference worked: its QSOs, the bands, the first, whether one is confirmed. */

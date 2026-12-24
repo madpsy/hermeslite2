@@ -1,4 +1,4 @@
-// A decoder's own window (FT8 / FT4; WSPR's is WsprWindow.tsx), drawn by the main window into its pop-up: the receiver it decodes and what it
+// A decoder's own window (FT8 / FT4 / FT2 / FST4; WSPR's is WsprWindow.tsx, FST4W's Fst4wWindow.tsx), drawn by the main window into its pop-up: the receiver it decodes and what it
 // should be set to, the quick-tune dials, the period's progress, and the decodes. Its keys go to the main window
 // (Space is the PTT there too). Closing it leaves the decoder running; Stop takes it off the receiver.
 
@@ -13,8 +13,12 @@ import * as host from '../engine/decoders/host';
 import * as D from '../engine/decoders/spec';
 import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
-import type { FtDecode, FtInstance, FtState } from '../engine/decoders/ft';
+import type { FtDecode, FtState } from '../engine/decoders/ft';
+import { withFox } from '../engine/decoders/sfox';
+import type { Ft2State } from '../engine/decoders/ft2';
 import { useStation } from '../engine/station';
+import * as digilink from '../engine/digilink';
+import { Marked } from './Marked';
 import { Mode } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as ftqso from '../engine/ftqso';
@@ -30,13 +34,17 @@ import * as ftfilter from '../engine/ftfilter';
 import { PlaceFilters } from './PlaceFilters';
 import type * as cand from '../engine/candidates';
 import { CandidatesPopup, useCandidates } from './Candidates';
-import { FtMark, PathCells, RowHears, RowLotw } from './FtCells';
+import { FtMark, PathCells, stationMenu, RowHears, RowLotw } from './FtCells';
 import { openQsos } from './FtQsos';
+import { FtFilesDialog } from './FtFiles';
+import { useRowMenu } from './RowMenu';
 import { openRun } from './RunWindow';
 import { ReportChecks } from './ReportChecks';
 import { WsprWindow } from './WsprWindow';
+import { Fst4wWindow } from './Fst4wWindow';
 import { CwWindow } from './CwWindow';
 import { RttyWindow } from './RttyWindow';
+import { PskWindow } from './PskWindow';
 import { SstvWindow } from './SstvWindow';
 import { JttyWindow } from './JttyWindow';
 
@@ -52,7 +60,7 @@ const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: nu
 const noSub = () => () => {};
 const noGet = () => NONE;
 
-export function useInstance(rx: number): FtInstance | undefined {
+export function useInstance(rx: number): host.FtLike | undefined {
   const [, tick] = useState(0);
   useEffect(() => host.onChange(() => tick((n) => n + 1)), []);
   return host.instance(rx);
@@ -64,7 +72,7 @@ const ROWS = 1000;
 
 export function DecoderWindow({ rx }: { rx: number }) {
   const kind = useStore((s) => s.decoders[rx]?.kind);
-  return kind === 'wspr' ? <WsprWindow rx={rx} /> : kind === 'cw' ? <CwWindow rx={rx} /> : kind === 'rtty' ? <RttyWindow rx={rx} /> : kind === 'sstv' ? <SstvWindow rx={rx} /> : kind === 'jtty' ? <JttyWindow rx={rx} /> : <FtWindow rx={rx} />;
+  return kind === 'wspr' ? <WsprWindow rx={rx} /> : kind === 'fst4w' ? <Fst4wWindow rx={rx} /> : kind === 'cw' ? <CwWindow rx={rx} /> : kind === 'rtty' ? <RttyWindow rx={rx} /> : kind === 'sstv' ? <SstvWindow rx={rx} /> : kind === 'jtty' ? <JttyWindow rx={rx} /> : kind === 'psk' ? <PskWindow rx={rx} /> : <FtWindow rx={rx} />;
 }
 
 function FtWindow({ rx }: { rx: number }) {
@@ -121,6 +129,7 @@ function FtWindow({ rx }: { rx: number }) {
     const down = (e: KeyboardEvent) => {
       q.seq.touched();
       const t = e.target as HTMLElement | null;
+      if (t?.closest?.('[role="menu"]')) return;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA') && e.code !== 'Escape' && !e.altKey) return;
       const n = keyName(e);
       if (n && q.key(n)) {
@@ -136,21 +145,27 @@ function FtWindow({ rx }: { rx: number }) {
       doc.removeEventListener('pointerdown', press, true);
     };
   }, [q]);
+  // (Hound: a SuperFox's messages too, from the decoder beside)
+  const foxDecodes = q?.fox?.get().decodes;
+  const decodes = useMemo(() => withFox(st.decodes, foxDecodes), [st.decodes, foxDecodes]);
   const rows = useMemo(() => {
-    const out = st.decodes.filter((d) =>
+    const out = decodes.filter((d) =>
+      (!q || q.shows(d)) &&
       ftfilter.passes(flt, d.message, () => {
         const c = senderOf(d.message).call;
         return c ? cty.lookup(c) : null;
       }, me),
     );
     return out.length > ROWS ? out.slice(out.length - ROWS) : out;
-  }, [st.decodes, flt, ctyIn, me]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decodes, flt, ctyIn, me, q?.hound, q?.seq.s.houndRxAll]);
 
   // Who hears me (PSK Reporter, followed while a decoder runs): each row's badge, and the candidates.
   const band = LF.bandOf(dial);
   const [candOpen, setCandOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
   // (the window's countries and continents narrow them too)
-  const cands = useCandidates(st.decodes, band, name, me, q, now, (call) => ftfilter.placePasses(flt, cty.lookup(call)));
+  const cands = useCandidates(st.decodes, band, name, me, q, now, (call) => ftfilter.placePasses(flt, cty.lookup(call)), D.recentMs(mode));
   const evFor = cands.evFor;
   const nReady = cands.ready;
   const feed = cands.feed;
@@ -167,11 +182,12 @@ function FtWindow({ rx }: { rx: number }) {
   if (p?.nr?.enabled) warn.push('NR on');
   const onDial = D.onDial(mode, dial);
   const P = D.PERIOD_MS[mode];
-  const slow = paceText(st.pace, name, P, spec?.opts.depth ?? 1);
+  const reduced = (st as Partial<Ft2State>).reduced ?? null;
+  const slow = reduced !== null ? `${name} at depth ${reduced} for now: at depth ${spec.opts.depth} its decodes came too late to answer.` : paceText(st.pace, name, P, spec?.opts.depth ?? 1);
   const frac = ((now % P) + P) % P / P;
 
   let status: string;
-  if (st.status === 'error') status = `The decoder failed: ${st.error ?? 'unknown'}${/fetch|import|404|load/i.test(st.error ?? '') ? ' (this build has no FT decoder: npm run fetch-ft)' : ''}`;
+  if (st.status === 'error') status = `The decoder failed: ${st.error ?? 'unknown'}${/fetch|import|404|load/i.test(st.error ?? '') ? ` (this build has no FT decoder: npm run ${mode === 'ft2' ? 'build-ft2' : D.isFst4(mode) ? 'build-fst4' : 'fetch-ft'})` : ''}`;
   else if (st.status === 'loading') status = 'Loading the decoder…';
   else if (st.decoding !== null) status = `Decoding ${hhmmss(st.decoding)}…`;
   else if (st.last) status = `${hhmmss(st.last.periodMs)}: ${st.last.count} decode${st.last.count === 1 ? '' : 's'} in ${(st.last.ms / 1000).toFixed(1)} s`;
@@ -193,10 +209,21 @@ function FtWindow({ rx }: { rx: number }) {
             TX {q.cur.sent || q.cur.text}
           </span>
         )}
-        <select aria-label="Mode" value={mode} onChange={(e) => decwin.update(rx, (s) => (s.kind === 'ft' ? { ...s, opts: { ...s.opts, mode: e.target.value as D.FtMode } } : s))}>
+        <select aria-label="Mode" value={D.modeOf(spec)} onChange={(e) => decwin.setFtMode(rx, e.target.value as 'ft8' | 'ft4' | 'ft2' | 'fst4')}>
           <option value="ft8">FT8</option>
           <option value="ft4">FT4</option>
+          <option value="ft2">FT2</option>
+          <option value="fst4">FST4</option>
         </select>
+        {D.isFst4(mode) && (
+          <select aria-label="Period" title="How long each transmission's period is: both stations need the same. Longer reaches weaker signals: each doubling, about 3 dB" value={D.fst4Period(mode)} onChange={(e) => decwin.setPeriod(rx, Number(e.target.value))}>
+            {D.FST4_PERIODS.map((p) => (
+              <option key={p} value={p}>
+                {p} s
+              </option>
+            ))}
+          </select>
+        )}
         <select
           aria-label="Dial"
           title="Tune to a band's usual dial (USB, set for the decoder)"
@@ -210,7 +237,7 @@ function FtWindow({ rx }: { rx: number }) {
           {onDial === null && <option value="">Band…</option>}
           {D.DIALS[mode].map((hz) => (
             <option key={hz} value={hz}>
-              {D.bandOf(hz)} {(hz / 1e6).toFixed(4).replace(/0+$/, '')}
+              {D.bandName(hz)} {(hz / 1e6).toFixed(4).replace(/0+$/, '')}
             </option>
           ))}
         </select>
@@ -231,6 +258,9 @@ function FtWindow({ rx }: { rx: number }) {
         <ReportChecks rx={rx} spec={spec} />
         <button className="btn" title="The QSOs heard going on (a table or a map), and the stations heard (on a map): their own window" onClick={() => openQsos(rx)}>
           QSOs &amp; map
+        </button>
+        <button className={`btn ${filesOpen ? 'on' : ''}`} aria-expanded={filesOpen} title="Keep the decodes in ALL.TXT and the periods' audio as WAVs, on the server's disk" onClick={() => setFilesOpen(!filesOpen)}>
+          Keep files
         </button>
         {spec.kind === 'ft' && (
           <button className={`btn dec-run-btn ${q?.seq.auto ? 'running' : ''}`} title="The Run window: start and stop the automatic run, what it's doing, its numbers, the candidates and its settings" onClick={() => openRun(rx)}>
@@ -286,24 +316,25 @@ function FtWindow({ rx }: { rx: number }) {
             title={
               feed === 'off'
                 ? 'Candidates: who to call. No callsign set, so PSK Reporter can’t say who hears me'
-                : `Candidates: stations heard in the last 2 minutes, not worked on ${band}, ranked by whether they can hear me (PSK Reporter) and are free. ${nReady} calling CQ or free that hear me`
+                : `Candidates: stations heard in the last ${D.recentMs(mode) / 60_000} minutes, not worked on ${band}, ranked by whether they can hear me (PSK Reporter) and are free. ${nReady} calling CQ or free that hear me`
             }
             onClick={() => setCandOpen(!candOpen)}
           >
             <span className="hm-g">⇄</span> {nReady}
           </button>
         )}
-        <span className="dec-count">{rows.length < st.decodes.length ? `${rows.length} of ${st.decodes.length}` : st.decodes.length} decodes</span>
-        <button className="btn" onClick={() => inst?.clear()}>
+        <span className="dec-count">{rows.length < decodes.length ? `${rows.length} of ${decodes.length}` : decodes.length} decodes</span>
+        <button className="btn" onClick={() => digilink.clear(rx, inst)}>
           Clear
         </button>
       </div>
       <div className={`dec-panes ${q ? 'split' : ''}`}>
         <DecList label="Band Activity" rows={newestFirst(merge(rows, txl))} q={q} me={me} wide at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} evFor={evFor} />
-        {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} evFor={evFor} />}
+        {q && <DecList label="Rx Frequency" rows={newestFirst(merge(rxRows, txl.filter((t) => t.periodMs >= (q?.rxFrom ?? 0))))} q={q} me={me} wide={false} at={{ band: LF.bandOf(dial), mode: name }} picked={picked} onPick={setPicked} evFor={evFor} />}
         {q && candOpen && <CandidatesPopup c={cands} q={q} at={{ band, mode: name }} now={now} onClose={() => setCandOpen(false)} />}
       </div>
       {q && <FtTx q={q} />}
+      {filesOpen && <FtFilesDialog onClose={() => setFilesOpen(false)} />}
     </div>
   );
 }
@@ -357,6 +388,7 @@ function DecList({ label, rows, q, me, wide, at, picked, onPick, evFor }: { labe
 
   let lastPeriod = NaN;
   let band = false;
+  const rowMenu = useRowMenu();
   return (
     <div className={`dec-pane ${wide ? 'wide' : 'rxf'}`}>
       <div className="dec-pane-h">{label}</div>
@@ -431,7 +463,8 @@ function DecList({ label, rows, q, me, wide, at, picked, onPick, evFor }: { labe
                     onPick({ id: d.id, n: picked?.id === d.id ? picked.n + 1 : 1 });
                     void q?.doubleClick(d, modsOf(e));
                   }}
-                  title={`Double-click: answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx)${qrz.windowOpen() ? '. Click: look up the sender' : ''}`}
+                  {...rowMenu.on(senderOf(d.message).call, () => stationMenu(senderOf(d.message).call, q ? () => void q.doubleClick(d, []) : undefined))}
+                  title={`Double-click: answer (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx). Right-click: more${qrz.windowOpen() ? '. Click: look up the sender' : ''}`}
                 >
                   <td>{hhmmss(d.periodMs)}</td>
                   <td className="num">{d.snr}</td>
@@ -442,7 +475,7 @@ function DecList({ label, rows, q, me, wide, at, picked, onPick, evFor }: { labe
                     <FtMark message={d.message} at={at} />
                     <RowLotw message={d.message} />
                     <RowHears message={d.message} evFor={evFor} />
-                    {d.message}
+                    <Marked d={d} />
                     {d.lowConfidence ? ' ?' : ''}
                     {d.ap ? <span className="dec-ap"> a{d.ap}</span> : null}
                   </td>
@@ -452,6 +485,7 @@ function DecList({ label, rows, q, me, wide, at, picked, onPick, evFor }: { labe
           </tbody>
         </table>
       </div>
+      {rowMenu.menu}
       {!follow && (
         <button className="btn dec-newest" onClick={() => setFollow(true)}>
           ↑ Newest

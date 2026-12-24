@@ -5,15 +5,15 @@
 
 import type { FtDecode } from './decoders/ft';
 import type { WsprDecode } from './decoders/wspr';
+import { PERIOD_MS, recentMs, type FtMode } from './decoders/spec';
 import { extractCallsignLocator, stepsOf, type Kind } from './ftmsg';
 
 export type Stage = 'calling' | 'report' | 'roger' | 'ending' | 'done';
 export const STAGES: Stage[] = ['calling', 'report', 'roger', 'ending', 'done'];
 const STAGE_OF: Record<Kind, Stage | null> = { cq: null, grid: 'calling', other: 'calling', report: 'report', roger: 'roger', rrr: 'ending', rr73: 'ending', '73': 'done' };
-/** A QSO done and quiet this long, and the same two again: a new one. */
-const AGAIN_MS = 2 * 60_000;
-/** How far before the span a QSO's start is looked for (a QSO going on in the span started before it). */
-const LEAD_MS = 5 * 60_000;
+/** How far before the span a QSO's start is looked for (a QSO going on in the span started before it): five minutes,
+ * or a QSO's dozen periods. */
+const leadMs = (m: FtMode) => Math.max(5 * 60_000, 12 * PERIOD_MS[m]);
 
 export interface Qso {
   key: string;
@@ -38,7 +38,7 @@ export interface Qso {
   gridB?: string;
   /** One of one's own: in hand now (the sequencer's), or earlier (logged). */
   mine?: 'now' | 'before';
-  /** Its mode as logged (FT8, FT4), for one's own logged. */
+  /** Its mode as logged (FT8, FT4, FST4), for one's own logged. */
   mode?: string;
 }
 
@@ -71,7 +71,7 @@ export function track(decodes: readonly FtDecode[], nowMs: number, spanMs: numbe
   const all: Qso[] = [];
   const heard = new Map<string, Heard>();
   for (const d of decodes) {
-    if (d.periodMs < from - LEAD_MS) continue;
+    if (d.periodMs < from - leadMs(d.mode)) continue;
     const t = d.periodMs;
     const [sender, grid] = extractCallsignLocator(d.message);
     if (sender && t >= from) {
@@ -91,7 +91,8 @@ export function track(decodes: readonly FtDecode[], nowMs: number, spanMs: numbe
       const pair = [s.from, s.to].sort();
       const key = `${bandKey(d.dialHz)}|${pair[0]}|${pair[1]}`;
       let q = open.get(key);
-      if (q && q.stage === 'done' && t - q.lastMs > AGAIN_MS) q = undefined;
+      // (done and quiet a while, and the same two again: a new one)
+      if (q && q.stage === 'done' && t - q.lastMs > recentMs(d.mode)) q = undefined;
       if (!q) {
         q = { key: `${key}|${t}`, dialHz: d.dialHz, a: s.from, b: s.to, heardA: false, heardB: false, firstMs: t, lastMs: t, stage: 'calling', last: '', freq: d.freq, snr: d.snr, count: 0 };
         open.set(key, q);

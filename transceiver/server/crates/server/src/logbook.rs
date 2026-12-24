@@ -5,8 +5,11 @@
 //! `/api/log/books` (GET, POST), `/api/log/books/{id}` (PUT, DELETE ?confirm=its name), `/api/log/qsos` (GET
 //! ?book=&q=&limit=&before=&before_id=, POST {book, fields}), `/api/log/qsos/{id}` (PUT {book?, fields}, DELETE),
 //! `/api/log/index` (every QSO briefly), `/api/log/export?book=&format=adi|adx`, `/api/log/import?book=` (the file
-//! as the body). All for those who may operate; changes only from this
-//! server's own page.
+//! as the body). Many QSOs at once (`station::logedit`): `/api/log/batch` (POST {of, act, stamp?, dry}),
+//! `/api/log/export` (POST {of, format}), `/api/log/duplicates?book=&minutes=`; what was changed and deleted:
+//! `/api/log/history`, `/api/log/undo` (POST {batch}), `/api/log/deleted?q=`, `/api/log/restore` (POST {ids, into?});
+//! `/api/log/unmatched` (confirmations that fit no QSO). All for those who may operate; changes only from this server's
+//! own page.
 
 use station::Db;
 use std::sync::Arc;
@@ -15,6 +18,8 @@ use tokio::sync::watch;
 pub struct Log {
     pub db: Arc<Db>,
     version: watch::Sender<u64>,
+    /// Its ADIF copies.
+    pub copies: crate::adifcopy::Copies,
 }
 
 impl Log {
@@ -25,7 +30,7 @@ impl Log {
         {
             tracing::error!("logbook: making the first: {e}");
         }
-        Log { db, version: watch::channel(station::now_ms() as u64).0 }
+        Log { db, version: watch::channel(station::now_ms() as u64).0, copies: Default::default() }
     }
 
     pub fn changed(&self) {
@@ -39,6 +44,23 @@ impl Log {
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
     }
+
+    /// Whether any page is connected.
+    pub fn watched(&self) -> bool {
+        self.version.receiver_count() > 0
+    }
+}
+
+/// What was changed or deleted over a month ago forgotten: at the start, and every few hours.
+pub fn start(app: Arc<crate::App>) {
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(std::time::Duration::from_secs(4 * 3600));
+        while !*app.stopping.borrow() {
+            t.tick().await;
+            let a = app.clone();
+            let _ = tokio::task::spawn_blocking(move || a.log.db.log_forget_old(station::now_ms())).await;
+        }
+    });
 }
 
 pub mod api {
@@ -50,6 +72,8 @@ pub mod api {
     use axum::response::{IntoResponse, Response};
     use station::adif::{self, Fields};
     use station::logbook::Logbook;
+    use station::logedit::{self, Action, Select};
+    use station::logfilter::Filter;
     use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -88,7 +112,7 @@ pub mod api {
         h: HeaderMap,
     ) -> Response {
         guard!(app, peer, h, false);
-        Json(serde_json::json!({ "books": app.log.db.logbooks(), "version": app.log.version(), "scp": crate::scp::info(&app.log.db), "uploads": app.log.db.log_upload_problems() })).into_response()
+        Json(serde_json::json!({ "books": app.log.db.logbooks(), "version": app.log.version(), "scp": crate::scp::info(&app.log.db), "uploads": app.log.db.log_upload_problems(), "copies_error": app.log.copies.error().map(|e| e.0) })).into_response()
     }
 
     pub async fn book_create(
@@ -138,6 +162,7 @@ pub mod api {
         match app.log.db.logbook_delete(id, q.get("confirm").map(String::as_str).unwrap_or("")) {
             Ok(n) => {
                 tracing::info!("logbook {id} deleted with its {n} QSOs");
+                crate::contests::forget(&app.log.db, id);
                 app.log.changed();
                 Json(serde_json::json!({ "deleted": n })).into_response()
             }
@@ -156,8 +181,35 @@ pub mod api {
         let Some(book) = num("book") else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
         let before = num("before").map(|t| (t, num("before_id").unwrap_or(i64::MAX)));
         let limit = num("limit").unwrap_or(200).clamp(1, 5000) as usize;
-        let rows = app.log.db.qsos(book, q.get("q").map(String::as_str).unwrap_or(""), limit, before);
-        Json(serde_json::json!({ "qsos": rows })).into_response()
+        // (f: a filter by field, as JSON)
+        let filter: Filter = match q.get("f").filter(|f| !f.is_empty()).map(|f| serde_json::from_str(f)) {
+            None => Filter::default(),
+            Some(Ok(f)) => f,
+            Some(Err(_)) => return err(StatusCode::BAD_REQUEST, "the filter can't be read"),
+        };
+        let search = q.get("q").cloned().unwrap_or_default();
+        let db = app.log.db.clone();
+        work(move || {
+            let rows = db.qsos_where(book, &search, &filter, limit, before)?;
+            // (how many match, with the first page)
+            let total = match before {
+                None if rows.len() < limit => Some(rows.len() as i64),
+                None => Some(db.qsos_count(book, &search, &filter)?),
+                Some(_) => None,
+            };
+            Ok(serde_json::json!({ "qsos": rows, "total": total }))
+        })
+        .await
+    }
+
+    /// Work on the database that may take a while, off the network's threads: its answer, or its refusal.
+    async fn work(f: impl FnOnce() -> Result<serde_json::Value, String> + Send + 'static) -> Response {
+        match tokio::task::spawn_blocking(f).await {
+            Ok(Ok(v)) => Json(v).into_response(),
+            Ok(Err(e)) if e == logedit::MOVED_ON => err(StatusCode::CONFLICT, e),
+            Ok(Err(e)) => bad(e),
+            Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "that failed"),
+        }
     }
 
     #[derive(serde::Deserialize)]
@@ -169,6 +221,12 @@ pub mod api {
         /// (a new QSO) the services the session logging it doesn't upload its QSOs to.
         #[serde(default)]
         uploads_off: Vec<String>,
+        /// (a new QSO) the session logging it: its WSJT-X UDP listener is told.
+        #[serde(default)]
+        session: String,
+        /// (an edit) made by the page itself (a name looked up): not among the changes to undo.
+        #[serde(default)]
+        auto: bool,
     }
 
     /// A serial sent to another QSO in the book too: a warning to show (it went out already: logged all the same).
@@ -186,10 +244,19 @@ pub mod api {
     ) -> Response {
         guard!(app, peer, h, true);
         let Some(book) = q.book else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
-        match app.log.db.qso_add_from(book, &q.fields, &q.uploads_off) {
+        // (the sun's figures of its time, unless it has its own)
+        let mut fields = q.fields;
+        let started = adif::qso(&fields).map(|x| x.start_ms).unwrap_or(0);
+        for (k, v) in app.solar.figures(started).into_iter().flatten() {
+            fields.entry(k.into()).or_insert(v);
+        }
+        match app.log.db.qso_add_from(book, &fields, &q.uploads_off) {
             Ok(r) => {
                 tracing::info!("logged {} in logbook {book}", r.fields.get("CALL").map(String::as_str).unwrap_or(""));
                 app.log.changed();
+                if !q.session.is_empty() {
+                    app.reporting.udp.logged(&q.session, &r.fields);
+                }
                 Json(serde_json::json!({ "qso": r, "warning": serial_warning(&app, &r) })).into_response()
             }
             Err(e) => bad(e),
@@ -204,10 +271,11 @@ pub mod api {
         Json(q): Json<QsoIn>,
     ) -> Response {
         guard!(app, peer, h, true);
-        match app.log.db.qso_update(id, q.book, &q.fields, q.if_updated) {
-            Ok(r) => {
+        match app.log.db.qso_update_kept(id, q.book, &q.fields, q.if_updated, !q.auto) {
+            Ok((r, batch)) => {
                 app.log.changed();
-                Json(serde_json::json!({ "qso": r, "warning": serial_warning(&app, &r) })).into_response()
+                Json(serde_json::json!({ "qso": r, "warning": serial_warning(&app, &r), "batch": batch }))
+                    .into_response()
             }
             Err(e) if e == station::logbook::CONFLICT => err(StatusCode::CONFLICT, e),
             Err(e) => bad(e),
@@ -222,12 +290,139 @@ pub mod api {
     ) -> Response {
         guard!(app, peer, h, true);
         match app.log.db.qso_delete(id) {
-            Ok(()) => {
+            Ok(batch) => {
                 app.log.changed();
-                Json(serde_json::json!({ "ok": true })).into_response()
+                Json(serde_json::json!({ "ok": true, "batch": batch })).into_response()
             }
             Err(e) => bad(e),
         }
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct BatchIn {
+        of: Select,
+        act: Action,
+        /// The stamp it was tried with.
+        stamp: Option<String>,
+        /// Only tried: what it would do.
+        #[serde(default)]
+        dry: bool,
+    }
+
+    /// The most QSOs one batch takes.
+    const MANY: usize = 200_000;
+
+    pub async fn batch(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(b): Json<BatchIn>,
+    ) -> Response {
+        guard!(app, peer, h, true);
+        if !b.dry && b.stamp.is_none() {
+            return err(StatusCode::BAD_REQUEST, "look at what it will do first");
+        }
+        if matches!(&b.of, Select::Ids { ids } if ids.len() > MANY) {
+            return err(StatusCode::BAD_REQUEST, "too many QSOs at once");
+        }
+        work(move || {
+            let r = app.log.db.log_batch(&b.of, &b.act, b.stamp.as_deref(), b.dry)?;
+            if r.batch.is_some() {
+                tracing::info!("logbook: {}", r.what);
+                app.log.changed();
+                app.uploads.wake();
+            }
+            serde_json::to_value(r).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn history(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
+        guard!(app, peer, h, false);
+        Json(serde_json::json!({ "changes": app.log.db.log_history(200) })).into_response()
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct UndoIn {
+        batch: i64,
+    }
+
+    pub async fn undo(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(u): Json<UndoIn>,
+    ) -> Response {
+        guard!(app, peer, h, true);
+        work(move || {
+            let r = app.log.db.log_undo(u.batch)?;
+            app.log.changed();
+            serde_json::to_value(r).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn deleted(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
+        guard!(app, peer, h, false);
+        let (rows, n) = app.log.db.log_trash(q.get("q").map(String::as_str).unwrap_or(""), 500);
+        Json(serde_json::json!({ "qsos": rows, "total": n, "kept_ms": logedit::KEEP_MS })).into_response()
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct RestoreIn {
+        ids: Vec<i64>,
+        into: Option<i64>,
+    }
+
+    pub async fn restore(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(r): Json<RestoreIn>,
+    ) -> Response {
+        guard!(app, peer, h, true);
+        work(move || {
+            let r = app.log.db.log_restore(&r.ids, r.into)?;
+            app.log.changed();
+            serde_json::to_value(r).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn duplicates(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Query(q): Q,
+    ) -> Response {
+        guard!(app, peer, h, false);
+        let num = |k: &str| q.get(k).and_then(|v| v.parse::<i64>().ok());
+        let Some(book) = num("book") else { return err(StatusCode::BAD_REQUEST, "which logbook?") };
+        let minutes = num("minutes").unwrap_or(5);
+        work(move || {
+            let (groups, n) = app.log.db.log_duplicates(book, minutes, 200)?;
+            Ok(serde_json::json!({ "groups": groups, "total": n }))
+        })
+        .await
+    }
+
+    /// The confirmations that came for a call in the log and fitted none of its QSOs.
+    pub async fn unmatched(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+    ) -> Response {
+        guard!(app, peer, h, false);
+        Json(serde_json::json!({ "unmatched": app.log.db.log_unmatched() })).into_response()
     }
 
     /// Every QSO in every book, column by column (smaller than a list of objects): what the pages look calls up in.
@@ -248,6 +443,9 @@ pub mod api {
             "band": rows.iter().map(|r| r.band.as_str()).collect::<Vec<_>>(),
             "mode": rows.iter().map(|r| r.mode.as_str()).collect::<Vec<_>>(),
             "grid": rows.iter().map(|r| r.grid.as_str()).collect::<Vec<_>>(),
+            "state": rows.iter().map(|r| r.state.as_str()).collect::<Vec<_>>(),
+            "cqz": rows.iter().map(|r| r.cqz).collect::<Vec<_>>(),
+            "exch": rows.iter().map(|r| r.exch.as_str()).collect::<Vec<_>>(),
             "conf": rows.iter().map(|r| u8::from(r.confirmed)).collect::<Vec<_>>(),
         }))
         .into_response()
@@ -269,13 +467,44 @@ pub mod api {
         let Some(book) = q.get("book").and_then(|v| v.parse::<i64>().ok()).and_then(|id| app.log.db.logbook(id)) else {
             return err(StatusCode::NOT_FOUND, "no such logbook");
         };
-        let recs = app.log.db.qsos_all(book.id);
+        let adx = q.get("format").is_some_and(|f| f.eq_ignore_ascii_case("adx"));
+        file(&app.log.db.qsos_all(book.id), &file_part(&book.name), adx)
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct ExportIn {
+        of: Select,
+        #[serde(default)]
+        format: String,
+    }
+
+    /// The QSOs chosen, as a file.
+    pub async fn export_chosen(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        Json(x): Json<ExportIn>,
+    ) -> Response {
+        guard!(app, peer, h, true);
+        let adx = x.format.eq_ignore_ascii_case("adx");
+        match tokio::task::spawn_blocking(move || {
+            app.log.db.log_chosen(&x.of).map(|recs| file(&recs, &format!("{}-QSOs", recs.len()), adx))
+        })
+        .await
+        {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => bad(e),
+            Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "the export failed"),
+        }
+    }
+
+    /// QSOs as a file to save.
+    fn file(recs: &[Fields], name: &str, adx: bool) -> Response {
         let now = station::now_ms();
         let version = env!("CARGO_PKG_VERSION");
-        let adx = q.get("format").is_some_and(|f| f.eq_ignore_ascii_case("adx"));
-        let body = if adx { adif::write_adx(&recs, now, version) } else { adif::write_adi(&recs, now, version) };
+        let body = if adx { adif::write_adx(recs, now, version) } else { adif::write_adi(recs, now, version) };
         let (d, _) = adif::date_time(now);
-        let name = format!("{}-{d}.{}", file_part(&book.name), if adx { "adx" } else { "adi" });
+        let name = format!("{name}-{d}.{}", if adx { "adx" } else { "adi" });
         (
             [
                 (

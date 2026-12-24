@@ -543,6 +543,7 @@ function TransmitPanelInner() {
       },
       micStream: () => (tx.current?.mic.running ? tx.current.mic.mediaStream : null),
       powerW: () => live.current.status?.fwdW ?? NaN,
+      overS: () => (live.current.status && !live.current.tune ? live.current.status.timeoutS || NaN : NaN),
       drive: () => {
         const s = live.current.status?.settings;
         return s && s.driveDb !== undefined ? { driveDb: s.driveDb, drive4: s.drive4 ?? 15 } : null;
@@ -634,6 +635,7 @@ function TransmitPanelInner() {
       onCtlSidetone: (down, delayMs) => toneFn.current(down, performance.now() + delayMs),
       onStatus: (s, req) => {
         datatx.setEncoders(s.encoders);
+        datatx.setDrive(s);
         // (the restore's reply: from here on, what the server reports is what's kept)
         if (restoreReq.current && req >= restoreReq.current) restoreReq.current = 0;
         setStatus(s);

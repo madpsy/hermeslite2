@@ -4,7 +4,7 @@ const asked: string[] = [];
 let account: { user: string; passwordSet: boolean } | null = { user: 'me', passwordSet: true };
 vi.mock('./qrz', () => ({
   useQrz: { getState: () => ({ account }) },
-  ready: (a: typeof account) => !!a?.user && !!a?.passwordSet,
+  signedIn: (a: typeof account) => !!a?.user && !!a?.passwordSet,
   loadAccount: async () => {},
   record: async (call: string) => {
     asked.push(call);

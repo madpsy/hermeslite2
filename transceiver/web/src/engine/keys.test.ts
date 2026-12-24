@@ -56,14 +56,24 @@ describe('keys', () => {
     expect(map.nr).toBe('b');
     expect(map.nb).toBe('');
     expect(K.bind(map, 'nr', 'Space').map.nr).toBe('b');
-    ({ map } = K.bind(map, 'nb', 'shift+b'));
-    expect(map.nb).toBe('Shift+B');
+    ({ map } = K.bind(map, 'nb', 'shift+j'));
+    expect(map.nb).toBe('Shift+J');
     K.save(map);
-    expect(JSON.parse(localStorage.getItem('hl2trx.keys')!)).toEqual({ nr: 'b', nb: 'Shift+B' });
+    expect(JSON.parse(localStorage.getItem('hl2trx.keys')!)).toEqual({ nr: 'b', nb: 'Shift+J' });
     const back = K.load();
     expect(back.nr).toBe('b');
-    expect(back.nb).toBe('Shift+B');
+    expect(back.nb).toBe('Shift+J');
     expect(back.sql).toBe('q');
+  });
+
+  it('a new action’s default never takes a key the operator had given to another, or to an entry', () => {
+    localStorage.setItem('hl2trx.keys', JSON.stringify({ nb: 'Shift+B' }));
+    localStorage.setItem('hl2trx.keys.extra', JSON.stringify([{ key: 'Shift+K', fn: 'mute', map: { m: 'toggle' } }]));
+    const m = K.load();
+    expect([m.nb, m['bm.add'], m['bm.open']]).toEqual(['Shift+B', '', '']);
+    expect(K.loadExtra().map((x) => x.key)).toEqual(['Shift+K']);
+    expect(m['bm.next']).toBe('Shift+PageUp');
+    localStorage.setItem('hl2trx.keys.extra', '[]');
   });
 
   it('a stored clash keeps the first and frees the other', () => {

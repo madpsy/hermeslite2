@@ -22,13 +22,13 @@ export interface Group {
 
 /** By what the operator is doing, not by what a panel is made of. Every panel is in one of them (phone.test.ts). */
 export const GROUPS: Group[] = [
-  { id: 'receive', title: 'Receive', panels: ['rxdsp', 'rxaudio', 'mode', 'vfo', 'tuning', 'rxtone', 'rxfilter', 'meter', 'diversity'] },
+  { id: 'receive', title: 'Receive', panels: ['rxdsp', 'rxaudio', 'mode', 'vfo', 'tuning', 'bookmarks', 'rxtone', 'rxfilter', 'meter', 'diversity'] },
   {
     id: 'transmit',
     title: 'Transmit',
     panels: ['drive', 'key', 'profile', 'txaudio', 'cw', 'vk', 'vox', 'txfreq', 'txopts', 'ps', 'txmeters', 'txstatus', 'txspec', 'txlog'],
   },
-  { id: 'activity', title: 'Activity', panels: ['skimmer', 'voicescan', 'spectrogram', 'prop', 'dxped', 'rade'] },
+  { id: 'activity', title: 'Activity', panels: ['skimmer', 'voicescan', 'spectrogram', 'prop', 'openings', 'dxped', 'needed', 'rade'] },
   { id: 'station', title: 'Station', panels: [STATUS, 'acom', 'rotator', 'kiwi', 'usb'] },
 ];
 

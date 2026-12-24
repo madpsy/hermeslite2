@@ -1,5 +1,5 @@
-//! The uploader: sends each logbook's QSOs to the services it is set to (QRZ.com's logbook, Club Log, eQSL, LoTW),
-//! from the work `station::upload` keeps in the database (queued there with each QSO logged, edited or deleted).
+//! The uploader: sends each logbook's QSOs to the services it is set to (QRZ.com's logbook, Club Log, eQSL, LoTW)
+//! and to the operator's other loggers (`loggers`), from the work `station::upload` keeps in the database (queued there with each QSO logged, edited or deleted).
 //! One task, every few seconds (and at once when the settings change): what's due, service by service; a failure
 //! tried again later and later and then given up, a service whose account is refused stopped (`services`).
 //!
@@ -7,12 +7,13 @@
 //! passwords), which the server keeps and doesn't give back, only whether each is set; a secret left empty when the
 //! settings are saved is kept as it was.
 //!
-//! `/api/log/uploads?book=` (GET: the four services' settings, counts and failures; PUT ?service=: one's settings),
+//! `/api/log/uploads?book=` (GET: every service's settings, counts and failures; PUT ?service=: one's settings),
 //! `/api/log/uploads/test` (POST ?book=&service=, the settings as typed: tried without saving), `/retry`
 //! (?book=&service=[&job=]), `/queue` (?book=&service=: what hasn't been sent, sent), `/drop` (?book=&service=&job=),
 //! `/mark` and `/seen` (?qso=&service=: a QSO marked sent by hand; its "changed" mark cleared).
 
 pub mod confirm;
+pub mod loggers;
 pub mod lotw;
 pub mod services;
 
@@ -35,6 +36,8 @@ pub enum Outcome {
     /// The service refused the account (or the settings are wrong for every QSO): nothing more sent to it until
     /// the settings are saved, or it's retried.
     Hold(String),
+    /// It may have arrived, or not, and nothing will say which: given up, and never sent again by itself.
+    Unsure(String),
 }
 
 #[derive(Default)]
@@ -120,6 +123,10 @@ fn account_spec(service: &str) -> (&'static [&'static str], &'static [&'static s
         "eqsl" => (&["user", "qth_nickname"], &["password"]),
         // (its callsign certificates kept apart: lotw_certs)
         "lotw" => (&["web_user"], &["web_password"]),
+        "cloudlog" | "wavelog" => (&["url", "station_id"], &["api_key"]),
+        "hrdlog" => (&[], &["code"]),
+        "n1mm" | "n3fjp" | "dxkeeper" => (&["host", "port"], &[]),
+        "adif" => (&["host", "port", "proto"], &[]),
         _ => (&[], &[]),
     }
 }
@@ -195,7 +202,7 @@ pub fn merge_account(
     let mut out = Map::new();
     for k in public {
         if let Some(v) = given.get(*k).or_else(|| kept.get(*k)).filter(|v| !v.is_null()) {
-            out.insert(k.to_string(), Value::String(text_ok(k, v)?));
+            out.insert(k.to_string(), Value::String(loggers::check(service, k, &text_ok(k, v)?)?));
         }
     }
     let clear: Vec<&str> = given
@@ -231,7 +238,7 @@ fn callsign_ok(c: &str) -> Result<String, String> {
 /// What a service needs before it can be switched on (None: it has it).
 fn missing(service: &str, s: &Service) -> Option<&'static str> {
     if s.account.is_none() {
-        return Some("choose an account for it (or make one)");
+        return Some(if loggers::is(service) { "set it up first" } else { "choose an account for it (or make one)" });
     }
     let has = |k: &str| !s.text(k).is_empty();
     match service {
@@ -241,7 +248,7 @@ fn missing(service: &str, s: &Service) -> Option<&'static str> {
             Some("the Club Log account needs an API key (Club Log gives one to each program: ask its helpdesk)")
         }
         "eqsl" if !has("user") || !has("password") => Some("the eQSL account needs its user and password"),
-        _ => None,
+        _ => loggers::missing(service, s),
     }
 }
 
@@ -339,6 +346,7 @@ fn pass(app: &App) -> bool {
         changed |= match service.as_str() {
             "lotw" => lotw::pass(app, &s, &jobs),
             "clublog" => clublog_pass(app, &s, &jobs),
+            l if loggers::is(l) => loggers::pass(db, &s, &jobs, &|| stopping(app)),
             _ => {
                 for j in jobs.iter().take(30) {
                     if stopping(app) {
@@ -414,6 +422,7 @@ fn clone_outcome(o: &Outcome) -> Outcome {
         Outcome::Retry(m) => Outcome::Retry(m.clone()),
         Outcome::Reject(m) => Outcome::Reject(m.clone()),
         Outcome::Hold(m) => Outcome::Hold(m.clone()),
+        Outcome::Unsure(m) => Outcome::Unsure(m.clone()),
     }
 }
 
@@ -425,7 +434,10 @@ fn what(j: &Job) -> String {
 
 /// A try's outcome kept: true if the service was stopped.
 fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
-    let db = &app.log.db;
+    settle(&app.log.db, s, j, o)
+}
+
+fn settle(db: &station::Db, s: &Service, j: &Job, o: Outcome) -> bool {
     let secrets = secrets_of(s);
     let r = |m: &str| services::redact(m, &secrets);
     match o {
@@ -440,8 +452,9 @@ fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
         }
         Outcome::Retry(m) => {
             let tries = j.tries + 1;
-            // (LoTW's kept trying however long it's down, as the reference tries at every run: an hour apart)
-            let give_up = tries >= upload::GIVE_UP && s.service != "lotw";
+            // (LoTW's kept trying however long it's down, as the reference tries at every run: an hour apart; and so
+            // is a program on the operator's own computer, which may not be started for days)
+            let give_up = tries >= upload::GIVE_UP && s.service != "lotw" && !upload::one_way(&s.service);
             tracing::warn!(
                 "uploads: {}: {}: {}{}",
                 s.service,
@@ -449,7 +462,7 @@ fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
                 r(&m),
                 if give_up { " (given up)" } else { "" }
             );
-            db.log_job_failed(j, &r(&m), give_up, station::now_ms() + upload::backoff_ms(tries));
+            db.log_job_failed(j, &r(&m), give_up, station::now_ms() + loggers::again_ms(&s.service, tries));
             false
         }
         Outcome::Reject(m) => {
@@ -457,7 +470,16 @@ fn apply(app: &App, s: &Service, j: &Job, o: Outcome) -> bool {
             db.log_job_failed(j, &r(&m), true, 0);
             false
         }
+        Outcome::Unsure(m) => {
+            tracing::warn!("uploads: {}: {}: {}", s.service, what(j), r(&m));
+            db.log_job_unsure(j, &r(&m));
+            false
+        }
         Outcome::Hold(m) => {
+            if upload::one_way(&s.service) {
+                // (begun, but known not to have arrived: it waits, to go when the logger's put right)
+                db.log_job_failed(j, &r(&m), false, station::now_ms());
+            }
             tracing::warn!(
                 "uploads: {} account {} ({}) stopped: {}",
                 s.service,
@@ -565,7 +587,10 @@ pub mod api {
         };
         let services: Map<String, Value> =
             upload::SERVICES.iter().map(|s| (s.to_string(), view(&app, book, s))).collect();
-        Json(json!({ "services": services, "accounts": accounts(&app) })).into_response()
+        // (where the page is: likely where the operator's other loggers run)
+        let from = crate::visitors::client_ip(peer, &h);
+        let here = if crate::visitors::private(from) { from.to_string() } else { String::new() };
+        Json(json!({ "services": services, "accounts": accounts(&app), "here": here })).into_response()
     }
 
     /// A logbook's settings for a service: on or off, the account (none given while switching on: the one of the
@@ -661,7 +686,13 @@ pub mod api {
         };
         let empty = Map::new();
         let config = merge_account(&service, kept.map(|a| &a.config).unwrap_or(&empty), given)?;
-        Ok((service, callsign_ok(&call)?, label, config))
+        // (a logger's the operator's own, for whatever callsign the logbook is: only HRDLog.net has users)
+        let call = if call.trim().is_empty() && loggers::is(&service) && service != "hrdlog" {
+            String::new()
+        } else {
+            callsign_ok(&call)?
+        };
+        Ok((service, call, label, config))
     }
 
     pub async fn account_create(
@@ -750,7 +781,12 @@ pub mod api {
         let (service, call, label, config) =
             tri!(account_from(kept.as_ref(), &given).map_err(|e| err(StatusCode::BAD_REQUEST, e)));
         {
-            let gap = Duration::from_secs(if service == "clublog" { 15 } else { 5 });
+            let gap = Duration::from_secs(match service.as_str() {
+                "clublog" => 15,
+                // (a logger of the operator's own: tried again as soon as its port is put right)
+                l if upload::one_way(l) => 1,
+                _ => 5,
+            });
             let mut t = app.uploads.tested.lock().unwrap_or_else(|e| e.into_inner());
             let k = (kept.as_ref().map(|a| a.id).unwrap_or(0), service.clone());
             if t.get(&k).is_some_and(|at| at.elapsed() < gap) {
@@ -777,15 +813,15 @@ pub mod api {
         let secrets = secrets_of(&s);
         let s2 = s.clone();
         let certs = kept.as_ref().map(|a| app.log.db.lotw_certs(a.id)).unwrap_or_default();
-        let r = tokio::task::spawn_blocking(move || match s2.service.as_str() {
-            "qrz" => services::qrz_test(&s2, &call),
-            "clublog" => services::clublog_test(&s2, &call),
-            "eqsl" => services::eqsl_test(&s2),
-            "lotw" => services::lotw_test(&s2, &certs),
-            _ => Err("no such service".into()),
+        let (r, locations) = tokio::task::spawn_blocking(move || match s2.service.as_str() {
+            "qrz" => (services::qrz_test(&s2, &call), vec![]),
+            "clublog" => (services::clublog_test(&s2, &call), vec![]),
+            "eqsl" => (services::eqsl_test(&s2), vec![]),
+            "lotw" => (services::lotw_test(&s2, &certs), vec![]),
+            _ => loggers::test(&s2, &call),
         })
         .await
-        .unwrap_or_else(|_| Err("the test failed".into()));
+        .unwrap_or_else(|_| (Err("the test failed".into()), vec![]));
         // (the account as kept, working: if it was stopped, it starts again)
         if r.is_ok()
             && unchanged
@@ -804,7 +840,7 @@ pub mod api {
             kept.as_ref().map(|a| a.id),
             if ok { "ok" } else { "failed" }
         );
-        Json(json!({ "ok": ok, "message": message })).into_response()
+        Json(json!({ "ok": ok, "message": message, "locations": locations })).into_response()
     }
 
     /// A callsign certificate added to a LoTW account: the .p12 (base64, as `data`) read with its password, if it

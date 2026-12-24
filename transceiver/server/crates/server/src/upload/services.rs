@@ -42,7 +42,12 @@ pub struct Answer {
 }
 
 fn agent(secs: u64) -> ureq::Agent {
+    agent_with(secs, 10)
+}
+
+fn agent_with(secs: u64, redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .max_redirects(redirects)
         .timeout_global(Some(Duration::from_secs(secs)))
         .http_status_as_error(false)
         .user_agent(concat!("hl2trx/", env!("CARGO_PKG_VERSION")))
@@ -74,8 +79,20 @@ fn read(who: &str, r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> 
     Ok(Answer { status, body: String::from_utf8_lossy(&body).into_owned() })
 }
 
-fn post_form(who: &str, url: &str, form: &[(&str, &str)]) -> Result<Answer, String> {
+pub(super) fn post_form(who: &str, url: &str, form: &[(&str, &str)]) -> Result<Answer, String> {
     read(who, agent(30).post(url).send_form(form.iter().copied()))
+}
+
+/// JSON sent to one of the operator's own servers. A redirect isn't followed (a POST would lose its body on the
+/// way): it's an answer.
+pub(super) fn post_json(who: &str, url: &str, body: &Value) -> Result<Answer, String> {
+    let r = agent_with(30, 0).post(url).header("Content-Type", "application/json").send(body.to_string());
+    read(who, r)
+}
+
+/// A page got, a redirect not followed.
+pub(super) fn get_plain(who: &str, url: &str) -> Result<Answer, String> {
+    read(who, agent_with(20, 0).get(url).call())
 }
 
 fn get(who: &str, url: &str, query: &[(&str, &str)]) -> Result<Answer, String> {
@@ -821,6 +838,7 @@ mod tests {
             Outcome::Retry(_) => "retry",
             Outcome::Reject(_) => "reject",
             Outcome::Hold(_) => "hold",
+            Outcome::Unsure(_) => "unsure",
         }
     }
 

@@ -61,4 +61,27 @@ describe('CW speed from the keying', () => {
     s.push(x, 600);
     expect(s.wpm()).toBe(0);
   });
+
+  it('how long since the last dit or dah: not told until the speed is known; static in the silence isn’t keying', () => {
+    const s = new CwSpeed(12000);
+    s.push(new Float32Array(12000), 600);
+    expect(s.quietMs()).toBeNaN();
+    const x = cw('CQ TEST DE M0ABC M0ABC K', 20, 600, 0.03);
+    for (let o = 0; o < x.length; o += 1200) {
+      s.push(x.subarray(o, o + 1200), 600);
+      s.wpm();
+    }
+    // (the last gap: seven dits, less the edges)
+    expect(s.ditMs()).toBeGreaterThan(50);
+    expect(s.quietMs()).toBeGreaterThan(250);
+    expect(s.quietMs()).toBeLessThan(550);
+    const at = s.quietMs();
+    s.push(cw('', 20, 600, 0.03).subarray(0, 12000), 600);
+    expect(s.quietMs()).toBeGreaterThan(at + 900);
+    // (the note no longer told: the time still goes by)
+    s.push(new Float32Array(12000), 0);
+    expect(s.quietMs()).toBeGreaterThan(at + 1900);
+    s.reset();
+    expect(s.quietMs()).toBeNaN();
+  });
 });

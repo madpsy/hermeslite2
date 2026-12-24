@@ -1,5 +1,5 @@
 // A receiver's Decode button (its strip in the main window, and its own window's bar): with no decoder, a menu
-// (FT8, FT4, WSPR or JTTY where it is, or on a band's usual dial: USB, set for it; CW or RTTY where it is); with one, its name, lit:
+// (FT8, FT4, FT2, FST4, WSPR, FST4W, PSK31 or JTTY where it is, or on a band's usual dial: USB, set for it; CW or RTTY where it is); with one, its name, lit:
 // its window, and beside it ▾, the same menu: another decoder in its place, or Stop.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -65,7 +65,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
           </button>
         </span>
       ) : (
-        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, WSPR, CW, RTTY, JTTY, SSTV`} onClick={() => setMenu(!menu)}>
+        <button className={`btn ${menu ? 'on' : ''}`} aria-expanded={menu} aria-haspopup="menu" title={`Decode ${which}: FT8, FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY, SSTV`} onClick={() => setMenu(!menu)}>
           Decode{letter ? ` ${letter}` : ''}
         </button>
       )}
@@ -76,7 +76,7 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
               {D.label(spec)} is decoding {which}. Another one here takes its place; to run both, decode on another receiver (click the spectrum to make one).
             </p>
           )}
-          {(['ft8', 'ft4'] as const).map((m) => (
+          {(['ft8', 'ft4', 'ft2'] as const).map((m) => (
             <div key={m} className="dec-menu-row">
               <button className={on(m)} role="menuitem" title={`Decode ${D.MODE_NAME[m]} where this receiver is`} onClick={() => go(m)}>
                 {D.MODE_NAME[m]} here
@@ -89,6 +89,16 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
             </div>
           ))}
           <div className="dec-menu-row">
+            <button className={on('fst4')} role="menuitem" title="Decode FST4 (weaker signals than FT8, in periods of 15 s to 5 minutes) where this receiver is" onClick={() => go('fst4')}>
+              FST4 here
+            </button>
+            {D.DIALS['fst4-60'].map((hz) => (
+              <button key={hz} className="btn dec-band" role="menuitem" title={`FST4 on ${(hz / 1e6).toFixed(4).replace(/0+$/, '')} MHz, USB`} onClick={() => go('fst4', hz)}>
+                {D.bandName(hz).replace(' m', '')}
+              </button>
+            ))}
+          </div>
+          <div className="dec-menu-row">
             <button className={on('wspr')} role="menuitem" title="Decode WSPR where this receiver is" onClick={() => go('wspr')}>
               WSPR here
             </button>
@@ -99,12 +109,32 @@ export function DecodeButton({ rx, letter }: { rx: number; letter?: string }) {
             ))}
           </div>
           <div className="dec-menu-row">
+            <button className={on('fst4w')} role="menuitem" title="Decode FST4W (beacons as WSPR's, weaker still, in periods of 2 to 30 minutes) where this receiver is" onClick={() => go('fst4w')}>
+              FST4W here
+            </button>
+            {D.FST4W_DIALS.map((hz) => (
+              <button key={hz} className="btn dec-band" role="menuitem" title={`FST4W on ${(hz / 1e6).toFixed(4).replace(/0+$/, '')} MHz, USB`} onClick={() => go('fst4w', hz)}>
+                {D.bandName(hz).replace(' m', '')}
+              </button>
+            ))}
+          </div>
+          <div className="dec-menu-row">
             <button className={on('cw')} role="menuitem" title="Read CW where this receiver is (in CW, a station on frequency is heard at the pitch)" onClick={() => go('cw')}>
               CW here
             </button>
             <button className={on('rtty')} role="menuitem" title="Read and send RTTY where this receiver is (45.45 baud, 170 Hz shift; USB, the mark the higher tone)" onClick={() => go('rtty')}>
               RTTY here
             </button>
+          </div>
+          <div className="dec-menu-row">
+            <button className={on('psk')} role="menuitem" title="Read and send PSK31, PSK63 and QPSK31 where this receiver is: every signal in the passband listed with its text" onClick={() => go('psk')}>
+              PSK31 here
+            </button>
+            {D.PSK_DIALS.map((hz) => (
+              <button key={hz} className="btn dec-band" role="menuitem" title={`PSK31 on ${(hz / 1e6).toFixed(3)} MHz, USB`} onClick={() => go('psk', hz)}>
+                {D.pskDialName(hz)}
+              </button>
+            ))}
           </div>
           <div className="dec-menu-row">
             <button className={on('jtty')} role="menuitem" title="Read and send JTTY (WSJT-X's keyboard mode) where this receiver is" onClick={() => go('jtty')}>

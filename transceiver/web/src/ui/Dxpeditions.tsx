@@ -18,6 +18,7 @@ import { LotwMark } from './FtCells';
 import { openLookup, QrzMap } from './Qrz';
 import { WantStar } from './Watching';
 import { useLeaflet } from './leafmap';
+import { showPlace } from './openctl';
 
 /** Rows before "Show more", and how many each adds: a side panel is narrow, and a row is two lines. */
 const PAGE = 5;
@@ -301,8 +302,20 @@ function Dialog({ open }: { open: Open }) {
           <span className="grow" />
           {e && p?.known && <WantStar entity={p.country} />}
           {e && (
-            <button className="btn" disabled={e.prefixOnly} title={e.prefixOnly ? 'No call to look up yet' : `Look ${e.call} up on QRZ.com`} onClick={() => openLookup(e.call)}>
+            <button className="btn" disabled={e.prefixOnly} title={e.prefixOnly ? 'No call to look up yet' : `Look ${e.call} up`} onClick={() => openLookup(e.call)}>
               Look up
+            </button>
+          )}
+          {e && p?.at && (
+            <button
+              className="btn"
+              title={`Which bands are open to ${p.country || 'them'} now, and when the others open`}
+              onClick={() => {
+                show(null);
+                showPlace({ label: e.prefixOnly ? p.country : e.call, where: p.at!, source: D.placedBy(e, p).replace(/^from /, ''), flag: p.iso2 });
+              }}
+            >
+              When?
             </button>
           )}
           {open.kind !== 'list' && (

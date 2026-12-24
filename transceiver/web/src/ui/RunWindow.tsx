@@ -5,6 +5,7 @@ import { CallFlag } from './CallFlag';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import * as cand from '../engine/candidates';
+import * as never from '../engine/never';
 import * as cty from '../engine/cty';
 import * as H from '../engine/hearing';
 import * as LF from '../engine/logfields';
@@ -65,7 +66,7 @@ export function RunWindow() {
   if (rx === null || !q) {
     return (
       <div className="run run-empty">
-        <p>No FT8 or FT4 decoder is running. Start one (Decode menu), then open this window from it, or press ▶ Run in its toolbar.</p>
+        <p>No FT8, FT4, FT2 or FST4 decoder is running. Start one (Decode menu), then open this window from it, or press ▶ Run in its toolbar.</p>
       </div>
     );
   }
@@ -79,7 +80,7 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
     const t = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(t);
   }, []);
-  const [tab, setTab] = useState<'cands' | 'settings' | 'ignored'>('cands');
+  const [tab, setTab] = useState<'cands' | 'settings' | 'ignored' | 'never'>('cands');
   const [hearsOnly, setHearsOnly] = useState(false);
   const r = useStore((s) => s.receivers[rx]);
   const dial = r ? vfo.rxHz(r.params) : 0;
@@ -87,8 +88,9 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
   const mode = D.MODE_NAME[q.mode];
   const me = useStation().call;
   const st = useFtState(rx);
-  const c = useCandidates(st.decodes, band, mode, me, q, now);
+  const c = useCandidates(st.decodes, band, mode, me, q, now, undefined, D.recentMs(q.mode));
   const spots = H.useHearing((x) => x.spots);
+  const neverN = never.useNever((x) => x.list).length;
   const ignoredN = Object.keys(cand.useIgnore((x) => x.ignored)).length;
   const s = q.seq;
   const run = q.run;
@@ -244,6 +246,9 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
             <button role="tab" aria-selected={tab === 'ignored'} className={`btn ${tab === 'ignored' ? 'on' : ''}`} onClick={() => setTab('ignored')}>
               Ignored ({ignoredN})
             </button>
+            <button role="tab" aria-selected={tab === 'never'} className={`btn ${tab === 'never' ? 'on' : ''}`} title="Callsigns and prefixes the run never calls or answers" onClick={() => setTab('never')}>
+              Never ({neverN})
+            </button>
           </div>
           {tab === 'cands' && (
             <div className="run-pane">
@@ -264,6 +269,7 @@ function Run({ rx, q, fts, letter }: { rx: number; q: FtQso; fts: number[]; lett
           )}
           {tab === 'settings' && <RunSettings q={q} />}
           {tab === 'ignored' && <IgnoreList forMin={s.s.ignoreForMin} />}
+          {tab === 'never' && <NeverList />}
         </section>
       </div>
     </div>
@@ -303,7 +309,7 @@ function RunSettings({ q }: { q: FtQso }) {
   return (
     <div className="run-pane run-settings">
       <h3>Safety</h3>
-      <Row name="Away stop" help="Enable Tx off this long after your last key or click in any window of the page, however many QSOs; a QSO in hand finished first (3 min at most). Never off.">
+      <Row name="Away stop" help="Enable Tx off this long after your last key or click in any window of the page, however many QSOs; a QSO in hand finished first (3 min at most; FST4: 6 periods). Never off.">
         {pick(set.operatorMin, OPERATOR_MIN.map((n) => [n, n < 60 ? `${n} min` : `${n / 60} h`]), (v) => q.act((x) => (x.s.operatorMin = v)), 'Away stop')}
       </Row>
       <Row name="Watchdog" help="Operating by hand: Enable Tx off after this long with the same message going out (it starts again with each new one). 0: off. A run started here isn't stopped by it: Away stop is its limit.">
@@ -346,8 +352,8 @@ function RunSettings({ q }: { q: FtQso }) {
       <Row name="Try again after" help="A station that didn't answer isn't called again for this long.">
         {pick(set.huntAgainMin, HUNT_AGAIN_MIN.map((n) => [n, `${n} min`]), (v) => q.act((x) => (x.s.huntAgainMin = v)), 'Try again after')}
       </Row>
-      <Row name="Squares" help="Stations heard without a locator looked up on QRZ.com (through the server, each once, with a QRZ account set).">
-        {flag(set.qrzGrids, (v) => q.act((x) => (x.s.qrzGrids = v)), 'Squares from QRZ')}
+      <Row name="Squares" help="Stations heard without a locator looked up (through the server, each once, with a QRZ.com or HamQTH account set).">
+        {flag(set.qrzGrids, (v) => q.act((x) => (x.s.qrzGrids = v)), 'Squares looked up')}
       </Row>
 
       <h3>Odd and even</h3>
@@ -453,6 +459,58 @@ function IgnoreList({ forMin }: { forMin: number }) {
         </tbody>
       </table>
       {!calls.length && <div className="dec-cand-none">Nobody ignored</div>}
+    </div>
+  );
+}
+
+/** The never-answer list (never.ts): calls and prefixes typed here, or added from a decode. */
+function NeverList() {
+  const list = never.useNever((s) => s.list);
+  const [typed, setTyped] = useState('');
+  const [bad, setBad] = useState<string[]>([]);
+  return (
+    <div className="run-pane run-ign">
+      <div className="run-panebar">
+        <span>Never called or answered by the run, until you take them off. A double-click on one still works</span>
+      </div>
+      <form
+        className="run-panebar"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const b = never.add(typed);
+          setBad(b);
+          setTyped(b.join(' '));
+        }}
+      >
+        <input type="text" autoCapitalize="characters" spellCheck={false} aria-label="Calls or prefixes to never answer" placeholder="K1ABC or UA9" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        <button className="btn" disabled={!typed.trim()} title="A whole callsign (it with any /P or prefix too), or a prefix: UA9 is every call starting with it">
+          Add
+        </button>
+        <span role="alert">{bad.length > 0 && `Not a callsign or prefix: ${bad.join(' ')}`}</span>
+      </form>
+      <table className="cand-table">
+        <thead>
+          <tr>
+            <th>Call or prefix</th>
+            <th>Since (UTC)</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {[...list].reverse().map((n) => (
+            <tr key={n.p}>
+              <td className="dec-cand-call">{n.p}</td>
+              <td>{n.at ? new Date(n.at).toISOString().slice(0, 16).replace('T', ' ') : ''}</td>
+              <td>
+                <button className="btn" onClick={() => never.remove([n.p])}>
+                  Remove
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!list.length && <div className="dec-cand-none">Nobody yet. Type a call or a prefix, or right-click a decode (hold a finger on it)</div>}
     </div>
   );
 }

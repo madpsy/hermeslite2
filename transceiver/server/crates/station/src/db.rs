@@ -7,6 +7,7 @@
 //! - `sessions` and `session_kv`: the saved sessions: each one everything a page remembers (its layout, receivers,
 //!   profiles, memories, ...), chosen when a page loads. The browser keeps nothing.
 //! - `transcripts`: what speech-to-text wrote, saved from its window (transcripts.rs).
+//! - `bookmarks`: named frequencies, shared by every session (bookmarks.rs).
 //! - `visits` and `blocks`: who has used the pages, and the addresses kept out (visits.rs).
 //! - `blobs`: a session's larger things (voice keyer messages, recordings).
 
@@ -28,6 +29,8 @@ pub fn default_path() -> Option<PathBuf> {
 pub struct Db {
     pub(crate) c: Mutex<Connection>,
     path: Option<PathBuf>,
+    /// The country file, for the logbook's filters (`logfilter`).
+    countries: crate::logfilter::Table,
     /// Made by this open (nothing was there): the old config file is imported into it.
     pub fresh: bool,
 }
@@ -84,10 +87,11 @@ impl Db {
                 Err(e) => tracing::error!("state: the restore couldn't be put in place: {e}"),
             }
             let fresh = !p.exists();
-            match Connection::open(p).map_err(|e| e.to_string()).and_then(|c| Self::init(&c).map(|_| c)) {
+            let countries = crate::logfilter::Table::default();
+            match Connection::open(p).map_err(|e| e.to_string()).and_then(|c| Self::init(&c, &countries).map(|_| c)) {
                 Ok(c) => {
                     tracing::info!("state: {}", p.display());
-                    return Db { c: Mutex::new(c), path: path.clone(), fresh };
+                    return Db { c: Mutex::new(c), path: path.clone(), countries, fresh };
                 }
                 Err(e) => tracing::error!("state: {}: {e}; nothing will be kept this run", p.display()),
             }
@@ -98,14 +102,22 @@ impl Db {
     /// In memory (tests; or when the file can't be opened).
     pub fn memory() -> Db {
         let c = Connection::open_in_memory().expect("an in-memory database");
-        Self::init(&c).expect("the schema");
-        Db { c: Mutex::new(c), path: None, fresh: true }
+        let countries = crate::logfilter::Table::default();
+        Self::init(&c, &countries).expect("the schema");
+        Db { c: Mutex::new(c), path: None, countries, fresh: true }
     }
 
-    fn init(c: &Connection) -> Result<(), String> {
+    /// The country file the logbook's filters look calls up in, from now on.
+    pub fn set_countries(&self, t: crate::cty::Countries) {
+        *self.countries.write() = std::sync::Arc::new(t);
+    }
+
+    fn init(c: &Connection, countries: &crate::logfilter::Table) -> Result<(), String> {
+        crate::logfilter::functions(c, countries).map_err(|e| e.to_string())?;
         c.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -32000; -- KiB, as much as is used: a change to a whole log goes round and round in 2 MB
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS radios (mac TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -178,7 +190,9 @@ impl Db {
         // (columns added since: to a database made before them)
         Self::add_column(c, "qso_log", "sync", "TEXT NOT NULL DEFAULT '{}'")?;
         Self::visits_schema(c).map_err(|e| e.to_string())?;
+        Self::bookmarks_schema(c).map_err(|e| e.to_string())?;
         Self::confirm_schema(c).map_err(|e| e.to_string())?;
+        Self::logedit_schema(c).map_err(|e| e.to_string())?;
         crate::upload::migrate_accounts(c).map_err(|e| e.to_string())
     }
 

@@ -42,7 +42,7 @@ export function addAt(id: number, hz: number): boolean {
 export function addAtCarrier(id: number): boolean {
   const c = useStore.getState().carrier[id];
   if (!c) {
-    notify('No steady carrier in the passband to notch (place one on the spectrum: right-click, or shift-click)');
+    notify('No steady carrier in the passband to notch (place one on the spectrum: shift-click, or right-click and Notch here)');
     return false;
   }
   return addAt(id, c.hz);

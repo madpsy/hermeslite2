@@ -15,9 +15,13 @@ export function current(ids: readonly number[], chosen: number | null, active: n
 export const MODES: { id: D.AnyMode; name: string; about: string }[] = [
   { id: 'ft8', name: 'FT8', about: 'Weak signals' },
   { id: 'ft4', name: 'FT4', about: 'FT8, twice as fast' },
+  { id: 'ft2', name: 'FT2', about: 'FT4, twice as fast' },
+  { id: 'fst4', name: 'FST4', about: 'Slow and deep' },
   { id: 'wspr', name: 'WSPR', about: 'Beacons' },
+  { id: 'fst4w', name: 'FST4W', about: 'Slower beacons' },
   { id: 'cw', name: 'CW', about: 'Morse, read' },
   { id: 'rtty', name: 'RTTY', about: 'Keyboard' },
+  { id: 'psk', name: 'PSK31', about: 'Keyboard' },
   { id: 'jtty', name: 'JTTY', about: 'Keyboard' },
   { id: 'sstv', name: 'SSTV', about: 'Pictures' },
 ];
@@ -27,17 +31,17 @@ const trim = (hz: number, digits: number) => (hz / 1e6).toFixed(digits).replace(
 
 /** A mode's usual frequencies, Hz, each with its band and its MHz; none for a mode that has no fixed place. */
 export function dials(mode: D.AnyMode): { hz: number; band: string; mhz: string }[] {
-  const list = mode === 'ft8' || mode === 'ft4' ? D.DIALS[mode] : mode === 'wspr' ? D.WSPR_DIALS : mode === 'jtty' ? D.JTTY_DIALS : mode === 'sstv' ? D.SSTV_DIALS.map((d) => d.hz) : [];
-  const band = (hz: number) => (hz >= 144e6 ? '2 m' : hz >= 50e6 ? '6 m' : D.bandOf(hz));
+  const list = mode === 'ft8' || mode === 'ft4' || mode === 'ft2' ? D.DIALS[mode] : mode === 'fst4' ? D.DIALS['fst4-60'] : mode === 'wspr' ? D.WSPR_DIALS : mode === 'fst4w' ? D.FST4W_DIALS : mode === 'jtty' ? D.JTTY_DIALS : mode === 'psk' ? D.PSK_DIALS : mode === 'sstv' ? D.SSTV_DIALS.map((d) => d.hz) : [];
+  const band = (hz: number) => (hz >= 144e6 ? '2 m' : hz >= 50e6 ? '6 m' : D.bandName(hz));
   return list.map((hz) => ({ hz, band: band(hz), mhz: trim(hz, 4) }));
 }
 
 /** The dial a receiver is on for a mode (within 500 Hz), if it's one of the mode's. */
 export const onDial = (mode: D.AnyMode, hz: number): number | null => dials(mode).find((d) => Math.abs(d.hz - hz) <= 500)?.hz ?? null;
 
-/** The slot now, for a mode with slots: how far through (0 to 1) and the whole seconds left; null without. */
-export function slot(mode: D.AnyMode, nowMs: number): { frac: number; left: number } | null {
-  const p = mode === 'ft8' || mode === 'ft4' ? D.PERIOD_MS[mode] : mode === 'wspr' ? D.WSPR_PERIOD_MS : 0;
+/** The slot now, for a decoder with slots: how far through (0 to 1) and the whole seconds left; null without. */
+export function slot(s: D.DecoderSpec, nowMs: number): { frac: number; left: number } | null {
+  const p = s.kind === 'ft' ? D.PERIOD_MS[s.opts.mode] : s.kind === 'wspr' ? D.WSPR_PERIOD_MS : s.kind === 'fst4w' ? s.opts.period * 1000 : 0;
   if (!p) return null;
   const into = ((nowMs % p) + p) % p;
   return { frac: into / p, left: Math.ceil((p - into) / 1000) };
@@ -104,7 +108,7 @@ export function kindOf(message: string, me: string, dx: string): 'me' | 'dx' | '
  * says the same of its own receiver. Else by the decoder it opens (`rx` in its window's id, "d3"). */
 export function noticeOf(actions: readonly { run?: string; args?: unknown }[], shown: { rx: number; mode: string; hz: number }): boolean {
   const args = (run: string) => actions.find((a) => a.run === run)?.args as { id?: unknown; hz?: unknown; mode?: unknown } | undefined;
-  if (['FT8', 'FT4', 'WSPR'].includes(shown.mode)) {
+  if (['FT8', 'FT4', 'FT2', 'FST4', 'WSPR', 'FST4W'].includes(shown.mode)) {
     const t = args('tune');
     return t?.mode === shown.mode && typeof t.hz === 'number' && Math.abs(t.hz - shown.hz) < 50;
   }

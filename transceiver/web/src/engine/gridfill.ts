@@ -1,6 +1,6 @@
-// Locators from QRZ.com for stations heard without one (a CQ without a grid, a station only heard in reports): so the
+// Locators looked up for stations heard without one (a CQ without a grid, a station only heard in reports): so the
 // candidates and the hunt know their square (new on the band or not) and their distance. Through the server's lookup
-// (its records kept a week: QRZ is asked once a call), only with a QRZ account set, one call at a time, each call
+// (its records kept a week: a call is asked for once), only with an account at a lookup service, one call at a time, each call
 // once a page, at most PER_HOUR an hour. What's found goes in grids.ts, as if heard.
 
 import * as grids from './grids';
@@ -38,7 +38,7 @@ async function run(): Promise<void> {
       accountAsked = true;
       await Q.loadAccount();
     }
-    if (!Q.ready(Q.useQrz.getState().account)) {
+    if (!Q.signedIn(Q.useQrz.getState().account)) {
       queue.length = 0;
       return;
     }

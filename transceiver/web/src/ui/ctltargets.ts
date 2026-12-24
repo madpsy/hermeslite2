@@ -34,6 +34,7 @@ import * as txctl from './txctl';
 import * as vfoctl from './vfoctl';
 import * as xvtrctl from './xvtrctl';
 import * as D from '../engine/dock';
+import { closeOpenings, openOpenings } from './openctl';
 import { edit, useDock } from './Dock';
 
 let ctx: ActionContext | null = null;
@@ -140,11 +141,11 @@ function nextBy<T>(list: T[], hzOf: (x: T) => number, rx: number | null, dir: nu
   return dir > 0 ? s.find((x) => hzOf(x) > at + 5) : [...s].reverse().find((x) => hzOf(x) < at - 5);
 }
 
-const decoderMode: Record<string, string> = { ft8: 'ft8', ft4: 'ft4', wspr: 'wspr', cw: 'cw', rtty: 'rtty', jtty: 'jtty', sstv: 'sstv' };
+const decoderMode: Record<string, string> = { ft8: 'ft8', ft4: 'ft4', ft2: 'ft2', fst4: 'fst4', wspr: 'wspr', fst4w: 'fst4w', cw: 'cw', rtty: 'rtty', psk: 'psk', jtty: 'jtty', sstv: 'sstv' };
 const ftOf = (c: Ctx) => (c.rx !== null ? decwin.ftQsoOf(c.rx) : null);
 function ftNeed(c: Ctx) {
   const q = ftOf(c);
-  if (!q) notify('No FT8/FT4 decoder on that receiver');
+  if (!q) notify('No FT8, FT4, FT2 or FST4 decoder on that receiver');
   return q;
 }
 
@@ -207,6 +208,10 @@ export const HANDLERS: Record<string, H> = {
   },
   'band.up': action('band.up'),
   'band.down': action('band.down'),
+  'bm.add': action('bm.add'),
+  'bm.next': action('bm.next'),
+  'bm.prev': action('bm.prev'),
+  'bm.open': action('bm.open'),
   'rx.rit': {
     get: (c) => pOf(c)?.rit?.hz ?? 0,
     set: (v, c) => update(c.rx, { rit: { on: true, hz: Math.round(v) } as never }),
@@ -540,6 +545,10 @@ export const HANDLERS: Record<string, H> = {
   'win.controllers': W('ctlOpen'),
   'win.spots': W('spotsOpen'),
   'win.prop': W('propOpen'),
+  'win.openings': {
+    on: () => st().openingsOpen || (useDock.getState().docked && D.up(useDock.getState().layout, 'openings')),
+    setOn: (on) => (on ? openOpenings() : closeOpenings()),
+  },
   'win.rec': W('recOpen'),
   'win.station': W('stationOpen'),
   'win.bandplan': W('bandPlanOpen'),
@@ -568,7 +577,7 @@ function isStereo(): boolean {
 }
 
 function spotTo(c: Ctx, dir: number): void {
-  const s = nextBy(st().spots, (x) => xvtrctl.toIf(x.hz), c.rx, dir);
+  const s = nextBy(spotsctl.shown(), (x) => xvtrctl.toIf(x.hz), c.rx, dir);
   if (s) spotsctl.tuneTo(s);
   else notify(`No spot ${dir > 0 ? 'above' : 'below'}`);
 }

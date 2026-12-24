@@ -80,6 +80,9 @@ describe('the wanted list', () => {
     expect(W.matchWanted(heard(), [want()], ctx({ slot: { worked: 'mode', confirmed: 'dxcc' } }))).toMatchObject({ level: 'warn', news: 'mode' });
   });
   it('another entity, band, mode, or no CQ: no', () => {
+    // (PSK: any of its modes)
+    for (const mode of ['PSK31', 'PSK63', 'QPSK31']) expect(W.matchWanted(heard({ mode }), [want({ modes: ['PSK'] })], ctx())).not.toBeNull();
+    expect(W.matchWanted(heard(), [want({ modes: ['PSK'] })], ctx())).toBeNull();
     expect(W.matchWanted(heard(), [want({ entities: ['Tonga'] })], ctx())).toBeNull();
     expect(W.matchWanted(heard(), [want({ bands: ['40m', '15m'] })], ctx())).toBeNull();
     expect(W.matchWanted(heard(), [want({ bands: ['20m'] })], ctx())).not.toBeNull();
@@ -137,7 +140,7 @@ describe('the wanted list', () => {
     expect(W.matchWanted(heard(), [a, b], ctx())?.entry.id).toBe('b');
   });
   it('a saved list cleaned', () => {
-    const l = W.cleanWanted([{ id: 'x', entities: ['Fiji', 'Fiji', 3], bands: ['20m', 'bogus'], modes: ['FT8', 'PSK'], trigger: 'heard', heardMe: 'nearby', need: 'confirmed', minSnr: -99, note: 'n' }, { id: 'empty' }, null, 'x']);
+    const l = W.cleanWanted([{ id: 'x', entities: ['Fiji', 'Fiji', 3], bands: ['20m', 'bogus'], modes: ['FT8', 'NOSUCH'], trigger: 'heard', heardMe: 'nearby', need: 'confirmed', minSnr: -99, note: 'n' }, { id: 'empty' }, null, 'x']);
     expect(l).toEqual([{ ...W.newWanted('x'), entities: ['Fiji'], bands: ['20m'], modes: ['FT8'], trigger: 'heard', heardMe: 'nearby', need: 'confirmed', minSnr: -40, note: 'n' }, W.newWanted('empty')]);
     expect(W.matchWanted(heard(), [W.newWanted('empty')], ctx())).toBeNull(); // (one naming none matches nothing)
     expect(W.cleanWanted('nonsense')).toEqual([]);

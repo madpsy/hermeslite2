@@ -23,9 +23,13 @@ dsp = { path = "../dsp" }
 hl2 = { path = "../hl2" }
 station = { path = "../station" }
 ft = { path = "../ft" }
+ft2 = { path = "../ft2" }
+hfprop = { path = "../hfprop" }
 wspr = { path = "../wspr" }
+fst4 = { path = "../fst4" }
 jtty = { path = "../jtty" }
 rtty = { path = "../rtty" }
+psk = { path = "../psk" }
 sstv = { path = "../sstv" }
 # (SSTV: the picture a page sends, in the formats a browser offers)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }

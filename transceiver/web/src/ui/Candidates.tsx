@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { NO_PACE } from '../engine/pace';
 import * as cand from '../engine/candidates';
+import * as never from '../engine/never';
 import * as gridfill from '../engine/gridfill';
 import * as grids from '../engine/grids';
 import * as H from '../engine/hearing';
@@ -13,7 +14,8 @@ import * as qrz from '../engine/qrz';
 import type { FtDecode, FtState } from '../engine/decoders/ft';
 import type * as ftqso from '../engine/ftqso';
 import { baseCallsign, modsOf, senderOf } from '../engine/ftseq';
-import { agoText, FtMark, HearsMark, LotwMark, PathCells } from './FtCells';
+import { agoText, FtMark, HearsMark, LotwMark, PathCells, stationMenu } from './FtCells';
+import { useRowMenu } from './RowMenu';
 
 const NONE: FtState = { status: 'loading', decodes: [], last: null, decoding: null, pace: NO_PACE, stamped: false };
 const noSub = () => () => {};
@@ -39,13 +41,14 @@ export interface Candidates {
 }
 
 /** The candidates in `decodes` (oldest first) on `band` in `mode` ("FT8"): not worked there, passing `place` (a
- * window's countries); ranked by the hunt's priority (`q`'s). The stations in it are asked about at PSK Reporter
+ * window's countries), heard in the last `listMs`; ranked by the hunt's priority (`q`'s). The stations in it are asked about at PSK Reporter
  * (whether they report) and, if set, their locators looked up. */
-export function useCandidates(decodes: readonly FtDecode[], band: string, mode: string, me: string, q: ftqso.FtQso | null, now: number, place: (call: string) => boolean = () => true): Candidates {
+export function useCandidates(decodes: readonly FtDecode[], band: string, mode: string, me: string, q: ftqso.FtQso | null, now: number, place: (call: string) => boolean = () => true, listMs = cand.LIST_MS): Candidates {
   const spots = H.useHearing((x) => x.spots);
   const info = H.useHearing((x) => x.info);
   const feed = H.useHearing((x) => x.status);
   const ignored = cand.useIgnore((x) => x.ignored);
+  const neverList = never.useNever((x) => x.list);
   const evFor = (call: string) => cand.evidenceOf(call, band, mode, Date.now(), spots, cand.reporterIn(call, info), cand.oversOn(band, mode));
   const mine = me ? [me, baseCallsign(me)] : [];
   const worked = cand.workedOn(band);
@@ -53,7 +56,7 @@ export function useCandidates(decodes: readonly FtDecode[], band: string, mode: 
   const newsFor = (call: string, message: string) => cand.newsOf(call, senderOf(message).grid, worked);
   const list = cand.candidatesOf(
     decodes,
-    now - cand.LIST_MS,
+    now - listMs,
     mine,
     evFor,
     (call) => {
@@ -63,11 +66,11 @@ export function useCandidates(decodes: readonly FtDecode[], band: string, mode: 
     (call, message) => cand.tierOf(newsFor(call, message), prio),
     (q?.seq.s.huntBy ?? 'hears') === 'hears',
   );
-  const ready = list.filter((c) => cand.ready(c) && !(baseCallsign(c.call) in ignored)).length;
+  const ready = list.filter((c) => cand.ready(c) && !(baseCallsign(c.call) in ignored) && !never.matchIn(neverList, c.call)).length;
   const n = decodes.length;
   const qrzGrids = !!q?.seq.s.qrzGrids;
   useEffect(() => {
-    const since = Date.now() - cand.LIST_MS;
+    const since = Date.now() - listMs;
     const calls = new Set<string>();
     for (let i = decodes.length - 1; i >= 0 && decodes[i]!.periodMs >= since; i--) {
       const x = cand.doingOf(decodes[i]!.message, mine);
@@ -89,6 +92,7 @@ const NEW_SHORT: Record<cand.New, string> = { cont: 'CONT', dxcc: 'DXCC', grid: 
 
 /** The candidates as a table: double-click answers (as in the decoder's lists), a click looks the call up. */
 export function CandidateTable({ c, q, at, now, hearsOnly }: { c: Candidates; q: ftqso.FtQso; at: { band: string; mode: string }; now: number; hearsOnly: boolean }) {
+  const rowMenu = useRowMenu();
   const rows = hearsOnly ? c.list.filter((x) => x.ev.kind === 'hears') : c.list;
   return (
     <>
@@ -115,6 +119,7 @@ export function CandidateTable({ c, q, at, now, hearsOnly }: { c: Candidates; q:
               <tr
                 key={x.call}
                 className={`dc-${x.doing} ev-${x.ev.kind} ${ign ? 'ign' : ''}`}
+                {...rowMenu.on(x.call, () => stationMenu(x.call, () => void q.doubleClick(x.d, [])))}
                 title={`Double-click: answer ${x.call} (Shift: Tx frequency too, Ctrl: both, Alt: without Enable Tx). Heard ${agoText(Math.max(0, now - x.d.periodMs))} ago: ${x.d.message}`}
                 onClick={() => qrz.clicked(x.call)}
                 onDoubleClick={(e) => {
@@ -154,6 +159,7 @@ export function CandidateTable({ c, q, at, now, hearsOnly }: { c: Candidates; q:
           })}
         </tbody>
       </table>
+      {rowMenu.menu}
       {!rows.length && <div className="dec-cand-none">{hearsOnly ? 'Nobody heard lately has reported hearing me.' : 'Nobody heard lately who isn’t worked here.'}</div>}
     </>
   );

@@ -1,13 +1,25 @@
-// QRZ.com lookups, from the server (server/src/qrz.rs: it holds the account, asks QRZ, keeps records and pictures a
-// week). The page never asks QRZ itself. Here: the account as the server describes it (the user name, whether a
-// password is kept: never the password), the lookup window's state, and a record laid out for showing.
+// Callsign lookups, from the server (server/src/lookup.rs: it holds the accounts, asks QRZ.com, HamQTH and
+// callook.info in the operator's order until one has the call, and keeps records and pictures a week). The page never
+// asks them itself. Here: the sources as the server describes them (each one's user name, whether a password is kept:
+// never the password), the lookup window's state, and a record laid out for showing.
 
 import { create } from 'zustand';
 import * as MH from './maidenhead';
 import * as windows from './windows';
 
+export type SourceKey = 'qrz' | 'hamqth' | 'callook';
+
+/** Each source: its name, a call's page on it, and what it is. */
+export const SOURCES: Record<SourceKey, { name: string; page: (call: string) => string; about: string }> = {
+  qrz: { name: 'QRZ.com', page: (c) => `https://www.qrz.com/db/${encodeURIComponent(c)}`, about: 'Worldwide, with an account. An XML data subscription gives whole records.' },
+  hamqth: { name: 'HamQTH', page: (c) => `https://www.hamqth.com/${encodeURIComponent(c)}`, about: 'Worldwide, with a free account.' },
+  callook: { name: 'callook.info', page: (c) => `https://callook.info/${encodeURIComponent(c)}`, about: 'US calls, from the FCC. No account needed.' },
+};
+
 export interface Found {
   record: Record<string, string>;
+  /** Which source it's from. */
+  source?: SourceKey;
   /** What QRZ said besides (a free account: part of the record). */
   note?: string;
   /** The picture's type, if the server keeps one. */
@@ -21,17 +33,43 @@ export interface Entry {
   state: 'loading' | 'found' | 'none' | 'error';
   found?: Found;
   error?: string;
+  /** None has it: those asked. */
+  asked?: string[];
+}
+
+export interface Source {
+  key: SourceKey;
+  /** Asked (when it can be). */
+  on: boolean;
+  user: string;
+  passwordSet: boolean;
+  /** It has what it needs: an account, if it wants one. */
+  able: boolean;
 }
 
 export interface Account {
   user: string;
   passwordSet: boolean;
+  /** Every source, in the order they're asked. */
+  sources?: Source[];
 }
 
+interface AccountSaid {
+  user: string;
+  password_set: boolean;
+  sources?: { key: SourceKey; on: boolean; user: string; password_set: boolean; able: boolean }[];
+}
+
+const read = (j: AccountSaid): Account => ({
+  user: j.user,
+  passwordSet: j.password_set,
+  sources: (j.sources ?? []).filter((s) => s.key in SOURCES).map(({ password_set, ...s }) => ({ ...s, passwordSet: password_set })),
+});
+
 interface QrzState {
-  /** The account (null: not known, or this page may not use lookups). */
+  /** The accounts and the order (null: not known, or this page may not use lookups). */
   account: Account | null;
-  /** The "set your QRZ.com account" note is showing. */
+  /** The note saying lookups have nowhere to ask is showing. */
   need: boolean;
   current: Entry | null;
   /** Calls looked up this visit, newest first. */
@@ -40,31 +78,42 @@ interface QrzState {
 
 export const useQrz = create<QrzState>(() => ({ account: null, need: false, current: null, history: [] }));
 
-/** Lookups can be made: an account with a password. */
-export const ready = (a: Account | null): boolean => !!a?.user && a.passwordSet;
+const usable = (a: Account | null, ok: (s: Source) => boolean): boolean =>
+  !!a && (a.sources ? a.sources.some((s) => s.on && s.able && ok(s)) : !!a.user && a.passwordSet);
+
+/** Lookups can be made: some source can be asked. */
+export const ready = (a: Account | null): boolean => usable(a, () => true);
+
+/** Lookups can be made with an account of the operator's own: for those the page makes by itself, many of them, which
+ * a service that asks for no account isn't to be sent. */
+export const signedIn = (a: Account | null): boolean => usable(a, (s) => s.key !== 'callook');
 
 export async function loadAccount(): Promise<void> {
   try {
     const r = await fetch('/api/qrz', { cache: 'no-store' });
-    const j = r.ok ? ((await r.json()) as { user: string; password_set: boolean }) : null;
-    useQrz.setState({ account: j ? { user: j.user, passwordSet: j.password_set } : null });
+    const j = r.ok ? ((await r.json()) as AccountSaid) : null;
+    useQrz.setState({ account: j ? read(j) : null });
   } catch {
     useQrz.setState({ account: null });
   }
 }
 
-/** The account saved: an empty password keeps the kept one (same user); an empty user removes the account. */
-export async function saveAccount(user: string, password: string): Promise<string | null> {
+async function put(path: string, body: unknown): Promise<string | null> {
   try {
-    const r = await fetch('/api/qrz', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user, password }) });
+    const r = await fetch(path, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok) return `the server said ${r.status}`;
-    const j = (await r.json()) as { user: string; password_set: boolean };
-    useQrz.setState({ account: { user: j.user, passwordSet: j.password_set } });
+    useQrz.setState({ account: read((await r.json()) as AccountSaid) });
     return null;
   } catch {
     return 'the server can’t be reached';
   }
 }
+
+/** A source's account saved: an empty password keeps the kept one (same user); an empty user removes the account. */
+export const saveAccount = (user: string, password: string, source: SourceKey = 'qrz') => put(`/api/qrz?source=${source}`, { user, password });
+
+/** The order the sources are asked in, and which of them are. */
+export const saveOrder = (sources: Source[]) => put('/api/qrz/order', sources.map(({ key, on }) => ({ key, on })));
 
 export interface TestResult {
   ok: boolean;
@@ -74,9 +123,9 @@ export interface TestResult {
 }
 
 /** A login tried (typed values, or the kept ones where empty). */
-export async function testAccount(user: string, password: string): Promise<TestResult> {
+export async function testAccount(user: string, password: string, source: SourceKey = 'qrz'): Promise<TestResult> {
   try {
-    const r = await fetch('/api/qrz/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user, password }) });
+    const r = await fetch(`/api/qrz/test?source=${source}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user, password }) });
     if (!r.ok) return { ok: false, error: `the server said ${r.status}` };
     return (await r.json()) as TestResult;
   } catch {
@@ -102,12 +151,12 @@ export async function lookup(raw: string, fresh = false): Promise<void> {
   let e: Entry;
   try {
     const r = await fetch(`/api/qrz/lookup?call=${encodeURIComponent(call)}${fresh ? '&fresh=1' : ''}`, { cache: 'no-store' });
-    const j = (await r.json().catch(() => ({}))) as { found?: boolean; result?: Found; error?: string };
+    const j = (await r.json().catch(() => ({}))) as { found?: boolean; result?: Found; error?: string; asked?: string[] };
     e = !r.ok
       ? { call, state: 'error', error: j.error ?? `the server said ${r.status}` }
       : j.found && j.result
         ? { call, state: 'found', found: j.result }
-        : { call, state: 'none' };
+        : { call, state: 'none', ...(j.asked?.length ? { asked: j.asked } : {}) };
   } catch {
     e = { call, state: 'error', error: 'the server can’t be reached' };
   }
@@ -136,7 +185,7 @@ export function clicked(call: string): void {
   if (windowOpen() && call.trim()) void lookup(call);
 }
 
-export const imageUrl = (call: string, atMs: number): string => `/api/qrz/image?call=${encodeURIComponent(call)}&t=${atMs}`;
+export const imageUrl = (call: string, atMs: number, source: SourceKey = 'qrz'): string => `/api/qrz/image?call=${encodeURIComponent(call)}&from=${source}&t=${atMs}`;
 
 export interface Row {
   label: string;

@@ -278,6 +278,13 @@ export function chatter(text: string): void {
   useNotify.setState({ toasts: putToast(s.toasts, n) });
 }
 
+/** Something just done, with a button to undo it: a passing toast as `chatter`'s, one at a time for each `id` (the next
+ *  replaces it). */
+export function done(id: string, title: string, body: string, actions: Action[], timeoutMs = 12_000): void {
+  const n: Note = { id, category: 'chatter', level: 'info', title, body, time: Date.now(), actions, timeoutMs, count: 1, read: true, chatter: true };
+  useNotify.setState((s) => ({ toasts: putToast(s.toasts, n) }));
+}
+
 // ---- placement
 
 /** The edges toasts keep clear of (px from the top and from the bottom of the window): the top bar and the update

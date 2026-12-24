@@ -217,7 +217,7 @@ function lastTx(s: FreedvStation): string {
   return Number.isFinite(t) ? hhmm(t) : '';
 }
 
-/** A callsign with its flag: a click looks it up when lookups are set up (a QRZ.com account), plain text otherwise. */
+/** A callsign with its flag: a click looks it up when lookups are set up (Radios, Callsign lookup), plain text otherwise. */
 function Call({ call }: { call: string }) {
   const ok = Q.ready(Q.useQrz((s) => s.account));
   const c = call.toUpperCase();
@@ -225,7 +225,7 @@ function Call({ call }: { call: string }) {
     <>
       <CallFlag call={c} />
       {ok ? (
-        <button className="rade-lookup" title={`Look ${c} up on QRZ.com`} onClick={() => openLookup(c)}>
+        <button className="rade-lookup" title={`Look ${c} up`} onClick={() => openLookup(c)}>
           {c}
         </button>
       ) : (

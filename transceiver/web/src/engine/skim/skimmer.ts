@@ -7,7 +7,7 @@ import { create } from '@bufbuild/protobuf';
 import { SkimBandSchema, SkimChanSchema, SkimSetSchema, type SkimBandState, type SkimSet, type SkimState } from '../../wire/gen/control_pb';
 import { newId, type FtDecode } from '../decoders/ft';
 import { depthOpts, newId as newWsprId, type WsprDecode } from '../decoders/wspr';
-import { SEARCH, type FtMode } from '../decoders/spec';
+import { SEARCH } from '../decoders/spec';
 import { senderOf } from '../ftseq';
 import * as grids from '../grids';
 import * as reporting from '../reporting';
@@ -318,7 +318,7 @@ export class Skimmer {
     if (m.type === 'cycle') {
       this.timing.took(mode, m.periodMs, m.done - m.at);
       const dialHz = dialOf(band, mode)!;
-      const snrs = 'ft' in m.found ? this.ftCycle(band, mode as FtMode, dialHz, m.periodMs, m.found.ft) : this.wsprCycle(band, dialHz, m.periodMs, m.found.wspr);
+      const snrs = 'ft' in m.found ? this.ftCycle(band, mode as 'ft8' | 'ft4', dialHz, m.periodMs, m.found.ft) : this.wsprCycle(band, dialHz, m.periodMs, m.found.wspr);
       this.figures = F.decoded(this.figures, band, mode, m.periodMs, snrs);
       this.version++;
       for (const f of this.decodeSubs) f();
@@ -326,7 +326,7 @@ export class Skimmer {
     this.changed();
   }
 
-  private ftCycle(band: string, mode: FtMode, dialHz: number, periodMs: number, raw: Extract<Extract<FromCore, { type: 'cycle' }>['found'], { ft: unknown }>['ft']): number[] {
+  private ftCycle(band: string, mode: 'ft8' | 'ft4', dialHz: number, periodMs: number, raw: Extract<Extract<FromCore, { type: 'cycle' }>['found'], { ft: unknown }>['ft']): number[] {
     const found: FtDecode[] = [];
     for (const d of raw) {
       const x0: FtDecode = { id: newId(), periodMs, mode, dialHz, ...d };
