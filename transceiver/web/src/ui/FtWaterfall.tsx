@@ -131,6 +131,7 @@ export function FtWaterfall({ rx, inst, q, mode, tap }: { rx: number; inst: FtLi
       <div className="ftwf-body">
         <canvas ref={cvRef} />
         {marker(s.rxFreq, 'ftwf-rx', 'Rx')}
+        {q.lowestTx > 100 && <div className="ftwf-fox" style={{ width: pct(q.lowestTx) }} />}
         {marker(s.txFreq, 'ftwf-tx', 'Tx')}
         {labels.map((p) => (
           <button

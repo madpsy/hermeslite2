@@ -8,6 +8,8 @@
 
 /** Enable Tx goes off this long after it was last set, while still calling. */
 export const CALL_LIMIT_MS = 300_000;
+/** Calls to an ordinary Fox go from here up, Hz: what's below is the Fox's, and its hounds' answers. */
+export const CALLS_FROM_HZ = 1000;
 /** The highest frequency decoded, unless the whole passband is asked for. */
 export const FOX_TOP_HZ = 1000;
 
@@ -16,7 +18,7 @@ export interface State {
   reply: 'none' | 'pending' | 'sent';
   /** The frequency the Fox's report came on. */
   foxHz: number;
-  /** It's a SuperFox: the Tx frequency is left alone. */
+  /** It's a SuperFox: the Tx frequency is left alone. Undefined: not known yet (nothing of its answered or chosen). */
   superFox?: boolean;
 }
 export const NEW: State = { reply: 'none', foxHz: 0 };

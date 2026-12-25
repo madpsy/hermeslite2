@@ -2201,6 +2201,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .ftwf-body { position: relative; height: 96px; overflow: hidden; }
 .ftwf-body canvas { display: block; width: 100%; height: 96px; }
 .ftwf-mark { position: absolute; top: 0; bottom: 0; pointer-events: none; border-left: 2px solid; border-right: 2px solid; }
+/* (Hound: the Fox's part, where no call goes) */
+.ftwf-fox { position: absolute; left: 0; top: 50%; bottom: 0; box-sizing: border-box; pointer-events: none; border-right: 1px dashed var(--tx); background: repeating-linear-gradient(135deg, rgba(242, 85, 90, 0.16) 0 4px, transparent 4px 9px); }
 .ftwf-rx { border-color: var(--ok); background: rgba(76, 184, 96, 0.12); }
 .ftwf-tx { border-color: var(--tx); background: rgba(242, 85, 90, 0.14); top: 50%; }
 .ftwf-call { position: absolute; box-sizing: border-box; padding: 0 0 0 4px; border: 0; border-radius: 2px; font: 600 10px/12px var(--mono); text-align: left; white-space: nowrap; overflow: hidden; cursor: pointer; background: rgba(10, 14, 18, 0.78); color: var(--text-1); }

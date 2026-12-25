@@ -10,6 +10,7 @@ import { MODE_NAME } from '../engine/decoders/spec';
 import { RESPOND, type Respond, type SpecOp } from '../engine/ftseq';
 import * as LB from '../engine/logbook';
 import { openLog } from './Logbook';
+import { NumberBox } from './controls';
 import * as datatx from '../engine/datatx';
 
 const SPECOPS: [SpecOp, string][] = [
@@ -116,9 +117,9 @@ export function FtTx({ q, log = true }: { q: FtQso; log?: boolean }) {
           Clear Tx for CQ
         </label>
         <span className="ftx-freqs">
-          <label title="Tx audio frequency, Hz above the dial">
+          <label title={`Tx audio frequency, Hz above the dial${q.lowestTx > 100 ? '. Hound: calls to a Fox go from 1000 Hz up; its report is answered on its own frequency. A SuperFox, once heard, can be called anywhere' : ''}`}>
             Tx
-            <input type="number" min={100} max={3200} step={10} value={s.txFreq} onChange={(e) => q.setTxFreq(num(e.target.value, 100, 3200, s.txFreq))} />
+            <NumberBox min={q.lowestTx} max={3200} step={10} value={s.txFreq} onChange={(f) => q.setTxFreq(f)} />
           </label>
           <button className="btn" title="Tx ← Rx" onClick={() => q.setTxFreq(s.rxFreq)}>
             ←

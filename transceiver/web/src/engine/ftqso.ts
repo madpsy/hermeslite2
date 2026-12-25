@@ -25,7 +25,7 @@ import { SfoxDecoder, type FoxDecode } from './decoders/sfox';
 import { fst4Period, isFst4, MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
 import { bandOf } from './logfields';
 import { HARD_CAP, RunMemory } from './ftrun';
-import { CALL_LIMIT_MS, FOX_TOP_HZ } from './fthound';
+import { CALL_LIMIT_MS, CALLS_FROM_HZ, FOX_TOP_HZ } from './fthound';
 import * as cty from './cty';
 import { path as gridPath } from './maidenhead';
 import * as Q from './qrz';
@@ -40,6 +40,7 @@ const HUNT_SNR: Record<FtMode, number> = { ft8: -18, ft4: -18, ft2: -11, 'fst4-1
  *  1400–1600, and inside 2200 m's 2.1 kHz. */
 const FST4_HZ: [number, number] = [600, 1400];
 
+const NOT_BELOW = `Hound: calls to a Fox go above ${CALLS_FROM_HZ} Hz`;
 /** Calls to a station unanswered after which the Tx moves to the quietest spot for the rest (Clear Tx on). */
 export const MOVE_AFTER_CALLS = 2;
 /** The choices for how many times a message goes to a station unanswered (0: no limit). */
@@ -316,6 +317,7 @@ export class FtQso {
       offB();
     };
     this.hook();
+    this.offTheFox();
   }
 
   // ------------------------------------------------------------------------------------------------ for the window
@@ -457,10 +459,38 @@ export class FtQso {
     return this.seq.auto ? this.seq.touchedAt + this.seq.s.operatorMin * 60_000 : null;
   }
 
+  /** A SuperFox heard lately: the one being called, or with nobody chosen yet, any. */
+  private superFoxHeard(): boolean {
+    const last = this.fox?.get().last;
+    if (!last || last.periodMs < serverNow() - CALL_LIMIT_MS) return false;
+    const dx = this.seq.dxCall;
+    return !dx || baseCallsign(last.fox.replace(/[<>]/g, '')) === baseCallsign(dx);
+  }
+
+  /** The lowest Tx frequency, Hz. A hound calls an ordinary Fox from 1000 Hz up (WSJT-X sees to it only as a call
+   *  starts, so that one moved while it's on the air, or about to be, goes out on the Fox). Not its answer to the Fox's
+   *  report, which goes on the Fox's own frequency, nor a SuperFox's hounds, who call anywhere. */
+  get lowestTx(): number {
+    const s = this.seq;
+    return !s.hound || s.answeringFox || (s.superFox ?? this.superFoxHeard()) ? 100 : CALLS_FROM_HZ;
+  }
+
+  /** A Tx frequency below where a hound may call, moved to somewhere it may: Hound just pressed, or on as the page opens;
+   *  a QSO over, that ended on the Fox's frequency; a Fox double-clicked with Shift. */
+  private offTheFox(): void {
+    const s = this.seq;
+    if (s.txFreq >= this.lowestTx) return;
+    s.txFreq = s.randomHz();
+    if (this.cur && s.auto) s.restart = true;
+  }
+
   /** The Tx frequency (a transmission in progress moves with it). */
   setTxFreq(f: number): void {
     this.act((s) => {
-      s.txFreq = Math.max(100, Math.min(3200, Math.round(f)));
+      const lowest = this.lowestTx;
+      s.txFreq = Math.max(lowest, Math.min(3200, Math.round(f)));
+      if (f < lowest && lowest === CALLS_FROM_HZ) this.note = NOT_BELOW;
+      else if (this.note === NOT_BELOW) this.note = '';
       if (!s.transmitting) return;
       // (a marker dragged gives a move each pointer event: the over on the air moved at most every MOVE_MS, the
       // last place it's dragged to always sent)
@@ -632,6 +662,7 @@ export class FtQso {
       lastCallsign: s.lastCallsign,
     });
     this.doneFor = -Infinity;
+    this.offTheFox();
     this.changed();
   }
 
@@ -974,7 +1005,7 @@ export class FtQso {
 
   /** Where a clear Tx frequency is looked for, Hz. */
   private clearIn(): [number, number] {
-    return isFst4(this.mode) ? FST4_HZ : [LO_HZ, HI_HZ];
+    return isFst4(this.mode) ? FST4_HZ : [Math.max(LO_HZ, this.lowestTx), HI_HZ];
   }
 
   /** Nobody answering (2 CQs in a row, or a station given up on): the Tx moved, with Clear Tx for CQ on and Hold Tx
@@ -1059,6 +1090,7 @@ export class FtQso {
       s.halted = false;
       this.stop(true);
     }
+    this.offTheFox();
     // (an FT2 over is changed only while nothing of its message has gone)
     const fixed = this.mode === 'ft2' && !!this.cur && serverNow() > this.cur.slotMs + LATE_MS.ft2;
     if (s.restart && this.cur && !fixed) {
@@ -1233,6 +1265,8 @@ export class FtQso {
         return;
       }
     }
+    // (a SuperFox's call typed in, not double-clicked)
+    if (this.hound && s.dxCall && s.superFox === undefined && this.superFoxHeard()) s.isSuperFox();
     const text = s.txStart(true);
     if (!text) {
       if (this.hound) this.note = 'Hound: double-click the Fox to call it';

@@ -53,6 +53,7 @@ export function NumberBox({
   value,
   min,
   max,
+  step = 1,
   onChange,
   className,
   disabled,
@@ -62,6 +63,7 @@ export function NumberBox({
   value: number;
   min: number;
   max: number;
+  step?: number;
   onChange: (v: number) => void;
   className?: string;
   disabled?: boolean;
@@ -82,7 +84,7 @@ export function NumberBox({
       inputMode="numeric"
       min={min}
       max={max}
-      step={1}
+      step={step}
       value={text ?? value}
       disabled={disabled}
       title={title}

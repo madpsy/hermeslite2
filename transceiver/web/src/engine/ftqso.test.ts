@@ -2007,9 +2007,9 @@ describe('Hound, on the clock', () => {
     const F = await import('./ftqso');
     const q = F.of(1, 'ft8', { dialHz: () => 14_095_000, source: () => 'FT8 on A' });
     onTestFinished(() => F.drop(1));
-    q.act((s) => s.setSpecOp('HOUND'));
-    q.seq.randomHz = () => 2222;
     q.setTxFreq(700);
+    q.seq.randomHz = () => 2222;
+    q.act((s) => s.setSpecOp('HOUND'));
     await at(14_500);
     const cq = dec(T0, 'CQ KH7Z', -7, 500);
     heard!([cq], T0);
@@ -2055,6 +2055,54 @@ describe('Hound, on the clock', () => {
     expect(q.seq.auto).toBe(false);
     expect(started.filter((x) => (x.a.slotMs ?? 0) > T0 + 225_000 && !cancels.some((c) => c.id === x.id))).toEqual([]);
     expect(logged.map((x) => [x.CALL, x.RST_SENT, x.RST_RCVD])).toEqual([['KH7Z', '-06', '-15']]);
+  });
+
+  it('no call to a Fox goes below 1000 Hz: not set so, dragged so on the air, nor kept from before', async () => {
+    const F = await import('./ftqso');
+    const env = { dialHz: () => 14_095_000, source: () => 'FT8 on A' };
+    const { q } = await calling();
+    expect([q.lowestTx, q.seq.txFreq]).toEqual([1000, 2222]);
+    // set below: 1000, and why; set above: as asked, the note gone
+    q.setTxFreq(400);
+    expect([q.seq.txFreq, q.note]).toEqual([1000, 'Hound: calls to a Fox go above 1000 Hz']);
+    q.setTxFreq(1700);
+    expect([q.seq.txFreq, q.note]).toEqual([1700, '']);
+    // dragged down with the call on the air
+    await at(16_200);
+    started[0]!.on({ id: started[0]!.id, state: 2 });
+    for (const f of [1200, 900, 600, 300]) {
+      q.setTxFreq(f);
+      await at(Date.now() - T0 + 600);
+    }
+    expect(q.seq.txFreq).toBe(1000);
+    expect(updates.flatMap((u) => u.audioHz ?? []).every((f) => f >= 1000)).toBe(true);
+    await at(28_000);
+    started[0]!.on({ id: started[0]!.id, state: 3 });
+    // answering its report: on its frequency, moved as I like, and back above when the QSO is over
+    await at(44_450);
+    heard!([dec(T0 + 30_000, 'W9XYZ KH7Z -15', -6, 560)], T0 + 30_000);
+    await at(44_700);
+    expect([q.seq.ntx, q.seq.txFreq, q.lowestTx]).toEqual([3, 560, 100]);
+    q.setTxFreq(520);
+    expect(q.seq.txFreq).toBe(520);
+    q.setTxFreq(560);
+    await over(1, 45_000);
+    expect(final(1)).toMatchObject({ text: 'KH7Z W9XYZ R-06', audioHz: 560 });
+    await at(74_450);
+    heard!([dec(T0 + 60_000, 'W9XYZ KH7Z RR73', -6, 560)], T0 + 60_000);
+    await at(74_700);
+    expect([q.seq.auto, q.lowestTx, q.seq.txFreq]).toEqual([false, 1000, 2222]);
+    // Hound off: anywhere again. Kept from before, with Hound on as the page opens
+    q.act((s) => s.setSpecOp('NONE'));
+    q.setTxFreq(400);
+    expect(q.seq.txFreq).toBe(400);
+    F.drop(1);
+    const kept = Object.fromEntries([...mem].filter(([, v]) => v.includes('"txFreq":400')));
+    expect(Object.keys(kept)).toHaveLength(1);
+    for (const [k, v] of Object.entries(kept)) mem.set(k, v.replace('"specOp":"NONE"', '"specOp":"HOUND"'));
+    const again = F.of(1, 'ft8', env);
+    expect(again.hound).toBe(true);
+    expect(again.seq.txFreq).toBeGreaterThanOrEqual(1000);
   });
 
   it('stops calling after 5 minutes, and goes on when Enable Tx is pressed', async () => {

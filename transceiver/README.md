@@ -101,10 +101,10 @@ in.
   2200 m and 630 m they're receive only. FST4 is logged as MFSK with the submode FST4.
 - **FT8 Hound:** for DXpeditions running WSJT-X's Fox or SuperFox. Press Hound in the FT8 window, double-click the Fox and
   it's called (for 5 minutes, then Enable Tx again), its report answered, and its RR73 stops and logs the QSO, all as WSJT-X
-  does. The same button does for both kinds. An ordinary Fox is called above 1000 Hz, answered on its own frequency, with
-  repeats 300 Hz away. A SuperFox (one wide signal at 750 to 2260 Hz, to up to nine stations at once) is decoded beside the
+  does. The same button does for both kinds. An ordinary Fox is called from 1000 Hz up (the Tx frequency can't be set
+  lower, and what's below is hatched on the waterfall), answered on its own frequency, with repeats 300 Hz away. A SuperFox (one wide signal at 750 to 2260 Hz, to up to nine stations at once) is decoded beside the
   ordinary FT8 while Hound is on, its call and strength shown by the message boxes, and your Tx frequency stays where you
-  set it. Its digital signature isn't checked. Only decodes in the Fox's part of the passband are listed unless Rx all is on, and
+  set it, anywhere in the passband once it has been heard. Its digital signature isn't checked. Only decodes in the Fox's part of the passband are listed unless Rx all is on, and
   nothing but the SuperFox is spotted to PSK Reporter meanwhile.
 - **CW turn lamp:** for copying CW with the decoder. Beside the message box in the CW window, it says whose turn it is from
   what was read: who's sending, Your turn (they've stopped, and ended with K, KN, BK, a "?", a CQ or your report), Hold

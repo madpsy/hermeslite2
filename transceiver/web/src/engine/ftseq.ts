@@ -618,6 +618,18 @@ export class FtSeq {
     if (this.s.autoSeq) this.autoTxMode(false);
   }
 
+  /** Whether the Fox being called is a SuperFox; undefined: not known yet. */
+  get superFox(): boolean | undefined {
+    return this.houndState.superFox;
+  }
+  /** The Fox's report to me is being answered. */
+  get answeringFox(): boolean {
+    return this.ntx === 3 && this.houndState.reply !== 'none';
+  }
+  isSuperFox(): void {
+    this.houndState = { ...this.houndState, superFox: true };
+  }
+
   /** Halt Tx: Enable Tx off and the transmission cut (the caller cuts it when `halted` turns true). */
   haltTx(): void {
     if (this.auto) this.autoTxMode(false);
@@ -916,7 +928,7 @@ export class FtSeq {
     }
     this.doubleClicked = true;
     this.processMessage(dt, mods);
-    if (this.hound && !d.isTxLine) this.houndState = { ...this.houndState, superFox: d.superFox };
+    if (this.hound && !d.isTxLine) this.houndState = { ...this.houndState, superFox: !!d.superFox };
     if (mods.length === 1 && mods[0] === 'alt') {
       this.doubleClicked = false;
       if (this.auto) this.autoTxMode(false);
@@ -1314,10 +1326,11 @@ export class FtSeq {
     if (d.isTxLine) return 'ignored';
     const k = H.react(d.message, { myCall: this.myCall, fox: this.dxCall, hasTx3: !!this.tx[3]!.trim() }, baseCallsign);
     if (!k) return 'ignored';
-    this.houndState = { ...this.houndState, superFox: d.superFox };
+    this.houndState = { ...this.houndState, superFox: !!d.superFox };
     if (k.done) {
       this.haltTx();
       this.logQso();
+      this.houndState = { ...this.houndState, reply: 'none' };
     }
     if (k.report !== null) {
       this.rptRcvd = k.report;

@@ -168,8 +168,11 @@ describe('Hound on a SuperFox', () => {
     expect(lines(q)).toEqual(['CQ KH7Z BL01']);
     expect(line(q, 'CQ KH7Z BL01')).toMatchObject({ periodMs: T0, freq: 762, dialHz: dial, mode: 'ft8' });
     expect(q.shows(line(q, 'CQ KH7Z BL01'))).toBe(true);
+    // (not below 1000 Hz until a SuperFox was heard: from then on anywhere, and it stays there)
+    expect(q.seq.txFreq).toBe(1000);
+    q.setTxFreq(700);
+    expect(q.seq.txFreq).toBe(700);
     await q.doubleClick(line(q, 'CQ KH7Z BL01'), []);
-    // (my Tx frequency isn't touched, though it's below 1000 Hz: a SuperFox's hounds may call anywhere)
     await over(0, 15_000);
     expect(final(0)).toEqual({ slot: 15_000, text: 'KH7Z W9XYZ EN37', audioHz: 700, encoder: 'ft8' });
     // two others answered at once, then nine
@@ -237,6 +240,21 @@ describe('Hound on a SuperFox', () => {
     await q.doubleClick(line(q, 'QRT AT 1800Z. TNX ALL'), []);
     expect(q.seq.dxCall).toBe('KH7Z');
     expect(q.seq.auto).toBe(true);
+  });
+
+  it('its call typed in: known for a SuperFox’s once it has been heard, and my frequency stays', async () => {
+    const { q } = hound();
+    q.act((s) => (s.setDxCall('KH7Z'), s.genStdMsgs('-10')));
+    expect(q.lowestTx).toBe(1000);
+    await air(0, 'cq');
+    q.setTxFreq(700);
+    q.enableTx(true);
+    await over(0, 15_000);
+    expect(final(0)).toMatchObject({ text: 'KH7Z W9XYZ EN37', audioHz: 700 });
+    expect(q.seq.superFox).toBe(true);
+    // another station's isn't
+    q.act((s) => (s.haltTx(), s.clearDx(), s.setDxCall('K1ABC')));
+    expect([q.lowestTx, q.seq.txFreq >= 1000]).toEqual([1000, true]);
   });
 
   it('its line chosen in another program is answered as here: my frequency stays', async () => {
