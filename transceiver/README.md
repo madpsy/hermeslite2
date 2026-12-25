@@ -714,8 +714,13 @@ and so on, as for CAT and TCI.
   and band plan of the browser that has the radio. Frames waiting for one modem go in one transmission, up to the
   transmit time-out, then in another.
 - **When:** by carrier sense with the slot time and persistence set in the decoder, and never while the radio is
-  transmitting anything else. A frame that has waited five minutes is dropped. What a program sends to set TXDELAY,
-  persistence and so on is ignored: the page's settings hold. Its frames, and why any was dropped, show in the decoder.
+  transmitting anything else. A frame that has waited five minutes is dropped. The programs' frames, and why any was
+  dropped, show in the decoder.
+- **What they may set:** TXDELAY, persistence, slot time, TXtail and full duplex (commands 1 to 5), as the KISS paper
+  asks. While that program is connected and programs may transmit, they hold in place of the decoder's for all that goes
+  out on that port, and show under **KISS TNC**; then the decoder's are back. Full duplex means it doesn't wait for a
+  clear channel. SetHardware and "exit KISS" are ignored. Frames may have up to 2,048 bytes (1,023 of data with IL2P,
+  less with ARDOP and BPSK FEC).
 - **ACKMODE** (command 12) is answered to the program that sent the frame, once the transmission it went in is over.
 - When another user takes the radio the programs are disconnected, and connect again to its new user's decoders.
 

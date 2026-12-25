@@ -2195,12 +2195,9 @@ async fn run(
                         let air: Arc<dyn crate::packet::Air> = Arc::new(crate::packet::RadioAir { radio: b.engine.clone(), specs: app.links.specs.clone() });
                         let can = !b.receive_only && b.engine.radio.can_transmit();
                         let name = user.clone().unwrap_or_default();
-                        match crate::packet::ModemSet::from_pb(&m) {
-                            Ok(set) => match l.packet.modem(client, m.receiver_id, &name, set, &air, can, &packet_tx) {
-                                Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
-                                Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
-                            },
-                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        match l.packet.modem(client, &m, &name, &air, can, &packet_tx, std::time::Instant::now()) {
+                            Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
                         }
                     }
                     Some(C::PacketHeard(h)) => {

@@ -1585,6 +1585,7 @@ export function App() {
           }
           case 'kissStatus':
             set({ kiss: packet.kissOf(msg.value) });
+            packet.ports(msg.value.ports);
             break;
           case 'packetTx':
             packet.received(msg.value);
@@ -1837,13 +1838,13 @@ export function App() {
     };
   }, []);
 
-  // Packet's messages, while this browser may use the radio (packet decoders tell the server their modems again).
-  const mayPacket = useStore((s) => s.connected && s.access === 'full');
+  // Packet's messages, with each radio (packet decoders tell the server their modems again).
+  const packetOn = useStore(packet.radioOf);
   useEffect(() => {
-    if (!mayPacket) return;
+    if (packetOn === null) return;
     packet.attach((m) => ctlRef.current?.sock.send(m as never) ?? 0);
     return () => packet.attach(null);
-  }, [mayPacket]);
+  }, [packetOn]);
 
   useEffect(() => {
     const c = ctlRef.current;

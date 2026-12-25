@@ -15,11 +15,19 @@ pub(super) const SIDE: usize = 24;
 pub(super) const CUT_HZ: f64 = 6_000.0;
 pub(super) const BETA: f64 = 8.0;
 
-/// The 12 kHz modems' level, −0.45 dB. Their samples reach full scale, and between them the wave goes over it, by up to
-/// a quarter of a dB: the modulator would clip that in FM. ARDOP packet's wide modes, many carriers cut at full scale,
-/// go over by up to 1.2 dB: −1.4 dB for all of its modes, so that they're alike.
+/// The 12 kHz modems' level. Their samples reach full scale, and between them the wave goes over it, more with some
+/// data, and some centres, than others: the modulator would clip that in FM. So each is as far under as its worst needs
+/// (of 400 frames): −0.45 to −1.1 dB, and −1.4 for ARDOP packet's wide modes, many carriers cut at full scale (all of
+/// its modes, so that they're alike).
 fn level(m: Modem) -> f32 {
-    if m == Modem::Ardop { 0.85 } else { 0.95 }
+    match m {
+        Modem::Ardop => 0.85,
+        Modem::Bpsk2400 => 0.88,
+        Modem::Afsk600 => 0.9,
+        Modem::Afsk300 | Modem::Afsk2400 | Modem::Qpsk4800 | Modem::V26b2400 => 0.92,
+        Modem::Qpsk3600 | Modem::Psk8_4800 => 0.93,
+        _ => 0.95,
+    }
 }
 
 /// The frames' words kept for the TX log, characters.

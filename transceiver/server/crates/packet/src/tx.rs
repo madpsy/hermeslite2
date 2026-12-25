@@ -90,6 +90,9 @@ impl Transmitter {
             return Err(format!("too long for this modem ({} bytes, it takes {most})", frame.len()));
         }
         match &mut self.kind {
+            Kind::Psk(m) if m.framing == Framing::Il2p && il2p::encode(frame, true, false).is_none() => {
+                return Err(format!("IL2P can't carry this frame of {} bytes", frame.len()));
+            }
             Kind::Psk(m) => m.queue.push_back(frame.to_vec()),
             Kind::Own(o) => o.push(frame)?,
         }

@@ -113,6 +113,19 @@ describe('the server is told of the modem', () => {
     expect(of('packetModem').at(-1)!.levelDb).toBe(-3);
   });
 
+  it('again when the server no longer has it on its port', () => {
+    const i = make({ port: 2 });
+    play(i, 1000);
+    link.ports([0, 2]);
+    play(i, 300);
+    expect(of('packetModem').length).toBe(1);
+    // (refused, the port another's till that one went)
+    link.ports([0]);
+    play(i, 300);
+    expect(of('packetModem').length).toBe(2);
+    expect(of('packetModem')[1]).toEqual(of('packetModem')[0]);
+  });
+
   it('again on a new connection', () => {
     make();
     link.attach(null);
@@ -165,6 +178,17 @@ describe('the channel', () => {
     expect(p.told.filter((t) => t[0] === 'audio').at(-1)![1]).toBe(1);
   });
 
+  it('is in use after a change of sideband too', () => {
+    const i = make();
+    play(i, 1000);
+    status(false);
+    emission = 0;
+    play(i, 20);
+    expect([busy().at(-1), i.get().held]).toEqual([true, 'listening']);
+    play(i, LISTEN_MS);
+    expect(busy().at(-1)).toBe(false);
+  });
+
   it('is in use while the radio transmits, and for a moment after', () => {
     const i = make();
     play(i, 1000);
@@ -200,7 +224,7 @@ describe('the channel', () => {
     // (its modem still told: the port stays its own)
     expect(of('packetModem').at(-1)!.on).toBe(true);
     emission = 0;
-    play(i, 100);
+    play(i, LISTEN_MS + 40);
     expect(busy().at(-1)).toBe(false);
     audio = { rate: 48000, pcm: true };
     i.setSpec(spec({ modem: 'ruh9600' }));
@@ -327,6 +351,20 @@ describe('what’s sent', () => {
     // (one already told of as gone: no more lines)
     server({ seq: 7, id: 1, state: Tx.SENT });
     expect(i.get().lines.length).toBe(2);
+  });
+  it('one refused at once is listed too, with why; the last word on one already gone adds none', async () => {
+    const i = make();
+    server({ seq: 3, id: 1, state: Tx.DROPPED, reason: 'this radio is receive only', frame: Uint8Array.of(1, 2) });
+    server({ seq: 4, state: Tx.DROPPED, reason: 'programs may not transmit (KISS transmit is off)', frame: Uint8Array.of(3), program: '10.0.0.5:5123' });
+    server({ seq: 3, id: 1, state: Tx.DROPPED });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(i.get().lines).toMatchObject([
+      { hex: '0102', parts: { from: 'M9ZZZ' }, tx: { state: 'dropped', reason: 'this radio is receive only', program: '' } },
+      { hex: '03', tx: { state: 'dropped', reason: expect.stringContaining('KISS transmit is off'), program: '10.0.0.5:5123' } },
+    ]);
+    // (never on the air: the same from another station is heard as any)
+    heard(frame('0102'));
+    expect(i.get().lines.length).toBe(3);
   });
   it('Halt; another receiver’s frames aren’t ours', () => {
     const i = make();

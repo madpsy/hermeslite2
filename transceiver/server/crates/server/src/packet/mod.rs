@@ -232,6 +232,28 @@ pub struct Program {
     pub reply: mpsc::Sender<Arc<Vec<u8>>>,
 }
 
+/// What programs have set on a KISS port, by command (`packet::kiss::TXDELAY` to `FULL_DUPLEX`): by which connection,
+/// and its byte. The latest holds, for all the modem sends, until that program goes.
+type Asked = [Option<(u64, u8)>; 5];
+
+fn asked(a: &Asked, command: u8) -> Option<u32> {
+    a[command as usize - 1].map(|(_, v)| v as u32)
+}
+
+impl ModemSet {
+    /// With what programs have set in place of the page's.
+    fn with(&self, a: &Asked) -> ModemSet {
+        use packet::kiss::{PERSISTENCE, SLOT_TIME, TXDELAY, TXTAIL};
+        let mut s = self.clone();
+        let ms = |command| asked(a, command).map(|v| v * 10);
+        s.tx.txdelay_ms = ms(TXDELAY).map_or(s.tx.txdelay_ms, |v| v as u16);
+        s.tx.txtail_ms = ms(TXTAIL).map_or(s.tx.txtail_ms, |v| v as u16);
+        s.slot_ms = ms(SLOT_TIME).unwrap_or(s.slot_ms);
+        s.persist = asked(a, PERSISTENCE).unwrap_or(s.persist);
+        s
+    }
+}
+
 #[derive(Clone)]
 struct From {
     program: Program,
@@ -264,7 +286,11 @@ struct Modem {
     client: u64,
     receiver: u32,
     user: String,
+    /// As its page set it, and as it's used: with what programs have set.
+    page: ModemSet,
     set: ModemSet,
+    /// A program has set full duplex: it doesn't wait for a clear channel.
+    full_duplex: bool,
     air: Arc<dyn Air>,
     can_transmit: bool,
     reports: Reports,
@@ -282,6 +308,18 @@ impl Modem {
         self.client == client && self.receiver == receiver
     }
 
+    /// Its settings made again, from its page's and what programs have `asked`.
+    fn settle(&mut self, asked: &[Asked; 4]) {
+        let a = &asked[self.page.port as usize & 3];
+        let set = self.page.with(a);
+        self.full_duplex = self::asked(a, packet::kiss::FULL_DUPLEX).is_some_and(|v| v != 0);
+        self.access.set(set.slot_ms, set.persist);
+        if self.set.tx != set.tx {
+            self.waiting.iter_mut().for_each(|f| f.secs = None);
+        }
+        self.set = set;
+    }
+
     /// Whether a modulator is to be made for it.
     fn wants_ready(&self) -> bool {
         !self.waiting.is_empty() && self.ready.as_ref().is_none_or(|o| *o.settings() != self.set.tx)
@@ -293,13 +331,18 @@ impl Modem {
     }
 
     fn report(&self, f: &Frame, state: State, reason: &str, at: Instant, waiting: usize) {
+        self.say(f, state, reason, at, waiting, state == State::Queued);
+    }
+
+    fn say(&self, f: &Frame, state: State, reason: &str, at: Instant, waiting: usize, fresh: bool) {
         let _ = self.reports.try_send(pb::PacketTx {
             receiver_id: self.receiver,
             id: f.id,
             seq: f.seq,
             state: state as i32,
             reason: reason.into(),
-            frame: if state == State::Queued { f.data.clone() } else { Vec::new() },
+            // (the first word on it)
+            frame: if fresh { f.data.clone() } else { Vec::new() },
             utc_ns: crate::data::utc_of(at),
             program: f.from.as_ref().map(|p| p.program.addr.to_string()).unwrap_or_default(),
             waiting: waiting as u32,
@@ -334,6 +377,18 @@ struct Over {
 struct Inner {
     modems: Vec<Modem>,
     over: Option<Over>,
+    /// What programs have set, by KISS port.
+    asked: [Asked; 4],
+    /// Programs may transmit: what they set counts only then.
+    programs: bool,
+}
+
+impl Inner {
+    fn settle(&mut self) {
+        let none = Default::default();
+        let asked = if self.programs { &self.asked } else { &none };
+        self.modems.iter_mut().for_each(|m| m.settle(asked));
+    }
 }
 
 /// One radio's packet: its modems and its KISS port.
@@ -374,50 +429,72 @@ impl Packet {
 
     /// One whose tasks aren't started (the tests run them).
     pub fn idle(addr: Option<SocketAddr>, mac: &str, db: Arc<station::Db>) -> Arc<Packet> {
+        let kiss = kiss::Kiss::new(addr, mac, db);
+        let programs = kiss.transmit();
         Arc::new(Packet {
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner { programs, ..Default::default() }),
             seq: AtomicU32::new(1),
             wake: Notify::new(),
             draw: Box::new(random),
             measuring: AtomicBool::new(false),
-            kiss: kiss::Kiss::new(addr, mac, db),
+            kiss,
         })
     }
 
     // From the pages.
 
-    /// A page's modem, as it now is. Its KISS port has one modem: another's is refused.
+    /// A page's modem, as it now is. Its KISS port has one modem: another's is refused. Whatever is refused, nothing
+    /// goes out any more as the modem was: what the page says of the channel is of where it is now.
     #[allow(clippy::too_many_arguments)]
     pub fn modem(
         &self,
         client: u64,
-        receiver: u32,
+        m: &pb::PacketModem,
         user: &str,
-        set: ModemSet,
         air: &Arc<dyn Air>,
         can_transmit: bool,
         reports: &Reports,
+        now: Instant,
     ) -> Result<(), String> {
+        let receiver = m.receiver_id;
+        let mut set = match ModemSet::from_pb(m) {
+            Ok(s) => s,
+            Err(e) => {
+                self.remove(|m| m.is(client, receiver), &e);
+                return Err(e);
+            }
+        };
+        // (a page that went without a word, its connection not yet known to be gone: it could send nothing anyway)
+        self.remove(
+            |m| {
+                m.set.port == set.port
+                    && m.client != client
+                    && m.busy.is_some_and(|b| now.saturating_duration_since(b.1) >= access::STALE)
+            },
+            "its page went",
+        );
+        let mut taken = None;
         {
             let mut g = self.inner.lock();
-            if let Some(m) = g.modems.iter().find(|m| m.set.port == set.port && !m.is(client, receiver)) {
-                let of = if m.set.source.is_empty() { "another modem" } else { &m.set.source };
-                return Err(format!("KISS port {} is {of}'s: choose another", set.port));
+            let other = g.modems.iter().find(|m| m.set.port == set.port && !m.is(client, receiver));
+            let mine = g.modems.iter().find(|m| m.is(client, receiver)).map(|m| m.set.port);
+            if let Some(o) = other {
+                let of = if o.set.source.is_empty() { "another modem" } else { &o.set.source };
+                let e = format!("KISS port {} is {of}'s: choose another", set.port);
+                // (one that's on keeps the port it has)
+                set.port = mine.ok_or_else(|| e.clone())?;
+                taken = Some(e);
             }
             match g.modems.iter_mut().find(|m| m.is(client, receiver)) {
-                Some(m) => {
-                    m.access.set(set.slot_ms, set.persist);
-                    if m.set.tx != set.tx {
-                        m.waiting.iter_mut().for_each(|f| f.secs = None);
-                    }
-                    (m.set, m.air, m.can_transmit) = (set, air.clone(), can_transmit);
-                }
+                Some(m) => (m.page, m.air, m.can_transmit) = (set, air.clone(), can_transmit),
                 None => g.modems.push(Modem {
                     client,
                     receiver,
                     user: user.to_string(),
                     access: Access::new(set.slot_ms, set.persist),
+                    page: set.clone(),
                     set,
+                    full_duplex: false,
                     air: air.clone(),
                     can_transmit,
                     reports: reports.clone(),
@@ -427,10 +504,11 @@ impl Packet {
                     said: HashSet::new(),
                 }),
             }
+            g.settle();
             self.tell_ports(&g);
         }
         self.wake.notify_one();
-        Ok(())
+        taken.map_or(Ok(()), Err)
     }
 
     /// The decoder was closed: its port is free, what it had waiting is dropped, what it has on the air stopped.
@@ -480,8 +558,13 @@ impl Packet {
             m.can_transmit = yes;
             m.said.retain(|s| s.1 != Why::ReceiveOnly);
         }
-        if !yes {
-            self.drop_waiting(&mut g, |m| m.client == client, |_| true, RECEIVE_ONLY);
+        if yes {
+            return;
+        }
+        self.drop_waiting(&mut g, |m| m.client == client, |_| true, RECEIVE_ONLY);
+        if let Some(o) = g.over.as_mut().filter(|o| o.client == client) {
+            o.stopped = Some(RECEIVE_ONLY.into());
+            o.air.stop(o.id);
         }
     }
 
@@ -498,7 +581,7 @@ impl Packet {
     pub fn busy(&self, client: u64, receiver: u32, busy: bool, now: Instant) {
         if let Some(m) = self.inner.lock().modems.iter_mut().find(|m| m.is(client, receiver)) {
             m.busy = Some((busy, now));
-            if busy {
+            if busy && !m.full_duplex {
                 // (however short: it may be clear again before it's next looked at)
                 m.access.in_use();
             }
@@ -537,7 +620,7 @@ impl Packet {
     /// `f` among those waiting, or dropped.
     fn queue(&self, m: &mut Modem, f: Frame, refused: Option<&str>, now: Instant) {
         if let Some(r) = refused {
-            m.report(&f, State::Dropped, r, now, m.waiting.len());
+            m.say(&f, State::Dropped, r, now, m.waiting.len(), true);
             return;
         }
         m.report(&f, State::Queued, "", now, m.waiting.len() + 1);
@@ -574,8 +657,9 @@ impl Packet {
         if data.is_empty() || data.len() > MAX_FRAME {
             return;
         }
-        let transmit = self.kiss.transmit();
         let mut g = self.inner.lock();
+        // (asked with the lock held: switched off meanwhile, `programs` would have been and gone)
+        let transmit = self.kiss.transmit();
         let Some(m) = g.modems.iter_mut().find(|m| m.set.port == port) else {
             tracing::debug!("KISS: {} sent a frame for port {port}, which has no modem", from.addr);
             return;
@@ -599,9 +683,42 @@ impl Packet {
         self.queue(m, f, why.map(|w| w.1), now);
     }
 
-    /// A program has gone. What it has waiting still goes out (one that only sends a beacon connects, sends and goes).
+    /// A program has set one of the transmitter's settings (`packet::kiss::TXDELAY` to `FULL_DUPLEX`) on `port`.
+    fn ask(&self, from: &Program, port: u8, command: u8, value: u8) {
+        let mut g = self.inner.lock();
+        let was = g.asked[port as usize][command as usize - 1].replace((from.conn, value));
+        if was.is_some_and(|w| w.1 == value) {
+            return;
+        }
+        tracing::info!("KISS: {} set command {command} on port {port} to {value}", from.addr);
+        g.settle();
+        self.tell_timing(&g);
+    }
+
+    fn tell_timing(&self, g: &Inner) {
+        use packet::kiss::{FULL_DUPLEX, PERSISTENCE, SLOT_TIME, TXDELAY, TXTAIL};
+        let all = g.asked.iter().enumerate().filter(|(_, a)| g.programs && a.iter().any(Option::is_some));
+        let timing = all
+            .map(|(port, a)| pb::KissTiming {
+                port: port as u32,
+                txdelay_ms: asked(a, TXDELAY).map(|v| v * 10),
+                persist: asked(a, PERSISTENCE),
+                slottime_ms: asked(a, SLOT_TIME).map(|v| v * 10),
+                txtail_ms: asked(a, TXTAIL).map(|v| v * 10),
+                full_duplex: asked(a, FULL_DUPLEX).map(|v| v != 0),
+            })
+            .collect();
+        self.kiss.update(|s| s.timing = timing);
+    }
+
+    /// A program has gone, and what it had set with it. What it has waiting still goes out (one that only sends a beacon
+    /// connects, sends and goes).
     fn forget(&self, conn: u64) {
-        self.inner.lock().modems.iter_mut().for_each(|m| m.said.retain(|s| s.0 != conn));
+        let mut g = self.inner.lock();
+        g.modems.iter_mut().for_each(|m| m.said.retain(|s| s.0 != conn));
+        g.asked.iter_mut().flatten().for_each(|a| *a = a.filter(|a| a.0 != conn));
+        g.settle();
+        self.tell_timing(&g);
     }
 
     /// The programs' switches changed: what they have waiting goes if they may no longer transmit, and what of theirs
@@ -609,6 +726,9 @@ impl Packet {
     fn programs(&self, may: bool) {
         let mut g = self.inner.lock();
         g.modems.iter_mut().for_each(|m| m.said.retain(|s| s.1 != Why::Off));
+        g.programs = may;
+        g.settle();
+        self.tell_timing(&g);
         if may {
             return;
         }
@@ -675,14 +795,16 @@ impl Packet {
                 m.said.retain(|s| s.1 != Why::Full);
             }
         }
-        let Inner { modems, over } = i;
+        let Inner { modems, over, .. } = i;
         for m in modems.iter_mut() {
             if over.is_some() || m.air.busy().is_some() {
                 m.access.hold();
                 continue;
             }
             // (nothing said of the channel for a while: the page is asleep or its link is down; nothing sent blind)
-            let in_use = m.busy.is_none_or(|(b, at)| b || now.saturating_duration_since(at) >= access::STALE);
+            // (full duplex: whether it's in use is no matter, but the page must still be there)
+            let in_use =
+                m.busy.is_none_or(|(b, at)| b && !m.full_duplex || now.saturating_duration_since(at) >= access::STALE);
             if m.access.step(now, in_use, &mut || (self.draw)()) && !m.waiting.is_empty() && m.can_transmit {
                 *over = Self::begin(m, now);
             }
@@ -768,7 +890,7 @@ impl Packet {
 
     /// The transmission in hand: its changes, what of it is on the air, and what joins it.
     fn follow(&self, i: &mut Inner, now: Instant) {
-        let Inner { modems, over } = i;
+        let Inner { modems, over, .. } = i;
         let Some(o) = over else { return };
         let mut m = modems.iter_mut().find(|m| m.is(o.client, o.receiver));
         let mut end = None;
@@ -836,7 +958,7 @@ impl Packet {
             return;
         }
         let Some(m) = m else { return };
-        if state == DataState::Done || never && wait.contains(&reason.as_str()) {
+        if o.stopped.is_none() && (state == DataState::Done || never && wait.contains(&reason.as_str())) {
             // Not got to (something else had the transmitter first, or they came as it ended): first in the next.
             for mut f in left.into_iter().rev() {
                 f.on_air = false;

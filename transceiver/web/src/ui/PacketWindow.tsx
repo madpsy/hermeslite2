@@ -373,6 +373,7 @@ export function KissPanel({ port, onPort }: { port: number; onPort: (port: numbe
   const put = (on: boolean, transmit: boolean) => send({ case: 'kissSet', value: { on, transmit } } as never);
   const where = kissWhere(k.address, globalThis.location?.hostname ?? '');
   const fault = k.on && !k.listening && k.error;
+  const theirs = packet.setByPrograms(k.timing, port);
   return (
     <div className="pkt-kissbox" role="group" aria-label="KISS TNC">
       <div className="pkt-kissrow">
@@ -421,6 +422,13 @@ export function KissPanel({ port, onPort }: { port: number; onPort: (port: numbe
         </label>
         <span className="dim">Programs hear and send only while a packet decoder is running in a page; its window may be closed.</span>
       </div>
+      {theirs && (
+        <div className="pkt-kissrow">
+          <span className="warn-text" title="For all this decoder sends, while that program is connected; then its own settings, under More, are back">
+            Set by a program: {theirs}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

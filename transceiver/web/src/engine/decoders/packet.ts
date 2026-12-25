@@ -96,6 +96,7 @@ export class PacketInstance {
   private readonly key = `packet${++keys}`;
   private dec = new Decimate4();
   private dial: number;
+  private side: number | null;
   private gen = 0;
   private st: PacketState;
   private stopped = false;
@@ -126,6 +127,7 @@ export class PacketInstance {
   ) {
     this.spec = spec;
     this.dial = dialNow();
+    this.side = env.emission();
     this.st = { status: 'loading', lines: [], stations: [], busy: false, held: 'listening', waiting: 0, onAir: false, points: NO_POINTS };
     pool.open(this.key, spec.opts, (m) => this.take(m));
     const poolChanged = () => {
@@ -145,8 +147,14 @@ export class PacketInstance {
         this.toldBusy = null;
         if (link.linked()) return this.tell();
         // (what the server had of ours went with the connection)
-        for (const seq of [...this.going.keys()]) this.over(seq, 'dropped', 'the connection to the server went');
+        for (const seq of [...this.going.keys()]) this.over(seq, 'dropped', 'the radio, or the connection to the server, went');
         this.put({ waiting: 0, onAir: false });
+      }),
+    );
+    // (refused, its port another's till now, or forgotten: told again)
+    this.offs.push(
+      link.onPorts((p) => {
+        if (!p.includes(this.spec.opts.port)) this.toldModem = '';
       }),
     );
     // (while no audio comes, too)
@@ -161,8 +169,11 @@ export class PacketInstance {
   feed(data: Float32Array, channels: number, utcMs: number, discontinuity: boolean): void {
     if (this.stopped) return;
     const d = this.dialNow();
-    if (Math.abs(d - this.dial) > SAME_HZ) this.afresh();
+    const e = this.env.emission();
+    // (the other sideband is another place, too)
+    if (Math.abs(d - this.dial) > SAME_HZ || e !== this.side) this.afresh();
     this.dial = d;
+    this.side = e;
     if (discontinuity) this.dec.reset();
     const x = mono(data, channels);
     const at = Number.isFinite(utcMs) ? utcMs : this.now() - x.length / 48;
@@ -307,12 +318,16 @@ export class PacketInstance {
 
   private sent(t: PacketTx): void {
     if (this.stopped) return;
-    if (t.state === Tx.QUEUED && !this.going.has(t.seq)) {
+    // (its first word has the frame in it: waiting, or refused at once)
+    const refused = t.state === Tx.DROPPED && t.frame.length > 0;
+    if ((t.state === Tx.QUEUED || refused) && !this.going.has(t.seq)) {
       const hex = link.toHex(t.frame);
       const id = ++lineIds;
-      this.going.set(t.seq, id);
-      this.ours.set(hex, this.now());
-      this.add([{ id, atMs: Number(t.utcNs / 1_000_000n) || this.now(), freqHz: this.dial, hex, parts: null, text: '', how: '', tx: { state: 'queued', reason: '', program: t.program } }]);
+      if (!refused) {
+        this.going.set(t.seq, id);
+        this.ours.set(hex, this.now());
+      }
+      this.add([{ id, atMs: Number(t.utcNs / 1_000_000n) || this.now(), freqHz: this.dial, hex, parts: null, text: '', how: '', tx: { state: refused ? 'dropped' : 'queued', reason: t.reason, program: t.program } }]);
       void pool.describe(this.key, hex).then((w) => {
         if (w && !this.stopped) this.change(id, { parts: w.parts, text: w.text });
       });

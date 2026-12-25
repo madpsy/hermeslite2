@@ -21,6 +21,15 @@ describe('how a frame was got, in a word', () => {
   });
 });
 
+describe('whether there’s a radio to say it to', () => {
+  it('only the one the session has, and only signed in', () => {
+    const of = (connected: boolean, access: string, bound: number | null) => K.radioOf({ connected, access, bound });
+    expect(of(true, 'full', null)).toBeNull();
+    expect([of(true, 'full', 0), of(true, 'full', 3)]).toEqual([0, 3]);
+    expect([of(true, 'listen', 3), of(false, 'full', 3)]).toEqual([null, null]);
+  });
+});
+
 describe('a frame to read', () => {
   it('bytes and hex', () => {
     expect(K.toHex(Uint8Array.of(0, 10, 255))).toBe('000aff');

@@ -3,7 +3,7 @@
 // every frame on its way out (the page's and the programs'); the radio's KISS TNC. The server waits for a clear
 // channel, makes the signal and keys; decoders/packet.ts is the decoder's side.
 
-import type { KissStatus, PacketTx } from '../wire/gen/control_pb';
+import type { KissStatus, KissTiming, PacketTx } from '../wire/gen/control_pb';
 import { PacketTx_State as Tx } from '../wire/gen/control_pb';
 
 export { Tx as PacketTxState };
@@ -12,6 +12,10 @@ type Send = (m: unknown) => number;
 let send: Send | null = null;
 const links = new Set<() => void>();
 const listeners = new Map<number, (t: PacketTx) => void>();
+
+/** The radio packet has: the session's, while this browser may use it (null: none, and nothing said to the server). A
+ * decoder may be there before it, on a receiver that needs no radio; and the server forgets the modems with each. */
+export const radioOf = (s: { connected: boolean; access: string; bound: number | null }): number | null => (s.connected && s.access === 'full' ? s.bound : null);
 
 /** The page's connection (null: none). */
 export function attach(s: Send | null): void {
@@ -23,6 +27,16 @@ export const linked = (): boolean => !!send;
 export function onLink(f: () => void): () => void {
   links.add(f);
   return () => void links.delete(f);
+}
+
+/** The KISS ports the server has modems on, at each change of its TNC's state. */
+const portly = new Set<(ports: number[]) => void>();
+export function onPorts(f: (ports: number[]) => void): () => void {
+  portly.add(f);
+  return () => void portly.delete(f);
+}
+export function ports(p: number[]): void {
+  for (const f of [...portly]) f(p);
 }
 
 /** A receiver's modem as it stands (the server's PacketModem, less the receiver). */
@@ -91,6 +105,8 @@ export interface Kiss {
   clients: string[];
   transmit: boolean;
   ports: number[];
+  /** What programs have set, by port, in place of the decoders' own. */
+  timing: KissTiming[];
 }
 export const kissOf = (k: KissStatus): Kiss => ({
   available: k.available,
@@ -102,7 +118,23 @@ export const kissOf = (k: KissStatus): Kiss => ({
   clients: [...k.clients],
   transmit: k.transmit,
   ports: [...k.ports],
+  timing: [...k.timing],
 });
+
+/** What programs have set on a port, in words ('': nothing). */
+export function setByPrograms(timing: KissTiming[], port: number): string {
+  const t = timing.find((x) => x.port === port);
+  if (!t) return '';
+  return [
+    t.txdelayMs !== undefined && `TXDELAY ${t.txdelayMs} ms`,
+    t.txtailMs !== undefined && `TXTAIL ${t.txtailMs} ms`,
+    t.slottimeMs !== undefined && `slot time ${t.slottimeMs} ms`,
+    t.persist !== undefined && `persistence ${t.persist}`,
+    t.fullDuplex && 'full duplex (it doesn’t wait for a clear channel)',
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
 
 export const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 export const toBytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (x) => parseInt(x, 16));

@@ -12,7 +12,8 @@ vi.mock('./decwin', () => ({ packetNeeds: () => s.needs, packetCall: () => s.cal
 vi.mock('./vfoctl', () => ({}));
 vi.mock('./TextMode', () => ({ TextWaterfall: () => null, khz: (hz: number) => (hz / 1e3).toFixed(2) }));
 vi.mock('./PopoutBar', () => ({ RxTuning: () => null }));
-import { Mode } from '../wire/gen/control_pb';
+import { create } from '@bufbuild/protobuf';
+import { KissTimingSchema, Mode } from '../wire/gen/control_pb';
 import { PACKET_DEFAULT, PACKET_MORE, packetModem, type PacketOpts } from '../engine/decoders/packetopts';
 import type { PacketLine, PacketState } from '../engine/decoders/packet';
 import { asText, Channel, Heard, KissPanel, kissWhere, More, PacketWindow, receiverSays, Row, shows } from './PacketWindow';
@@ -117,7 +118,7 @@ describe('the receiver wrong for the modem', () => {
 });
 
 describe('the KISS TNC’s switches', () => {
-  const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, ports: [], ...ch });
+  const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, ports: [], timing: [], ...ch });
   let sent: unknown[];
   beforeEach(() => {
     sent = [];
@@ -150,6 +151,15 @@ describe('the KISS TNC’s switches', () => {
     press('KISS TNC on');
     press('Programs may transmit');
     expect(sent).toEqual([{ case: 'kissSet', value: { on: false, transmit: true } }, { case: 'kissSet', value: { on: true, transmit: false } }]);
+  });
+  it('what a program has set on this decoder’s port: said', () => {
+    const t = (port: number, x: object) => create(KissTimingSchema, { port, ...x });
+    s.store.kiss = kiss({ on: true, listening: true, timing: [t(1, { txdelayMs: 10 })] });
+    expect(panel()).not.toContain('Set by a program');
+    s.store.kiss = kiss({ on: true, listening: true, timing: [t(0, { txdelayMs: 0, persist: 63, slottimeMs: 100, fullDuplex: false })] });
+    expect(panel()).toContain('Set by a program: TXDELAY 0 ms, slot time 100 ms, persistence 63|');
+    s.store.kiss = kiss({ on: true, listening: true, timing: [t(0, { txtailMs: 30, fullDuplex: true })] });
+    expect(panel()).toContain('TXTAIL 30 ms, full duplex (it doesn’t wait for a clear channel)');
   });
   it('one that couldn’t open, one there isn’t, one that isn’t ours to switch: said', () => {
     s.store.kiss = kiss({ on: true, error: 'the port is in use' });

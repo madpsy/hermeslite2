@@ -11,7 +11,7 @@ vi.mock('./HostStats', () => ({}));
 import type { Kiss } from '../engine/packet';
 import { KissSwitch } from './StatusBar';
 
-const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, ports: [], ...ch });
+const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, ports: [], timing: [], ...ch });
 let sent: unknown[];
 beforeEach(() => {
   sent = [];

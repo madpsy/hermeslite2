@@ -30,9 +30,10 @@ pub fn with_fcs(frame: &[u8]) -> Vec<u8> {
     [frame, &fcs(frame).to_le_bytes()].concat()
 }
 
-/// The shortest frame there is (two addresses and a control byte), and the longest carried, without their FCS.
+/// The shortest frame there is (two addresses and a control byte), and the longest carried, without their FCS. (KISS
+/// asks for at least 1024 bytes. IL2P, ARDOP and the 4×100 Bd modem take less, by their own formats.)
 pub const MIN_FRAME: usize = 15;
-pub const MAX_FRAME: usize = 1023;
+pub const MAX_FRAME: usize = 2048;
 
 /// Where a frame's (without its FCS) addresses end: 14 to 70, in steps of 7. None: it has no proper ones.
 fn addresses(frame: &[u8]) -> Option<usize> {
@@ -42,8 +43,8 @@ fn addresses(frame: &[u8]) -> Option<usize> {
 }
 
 /// Whether a frame (without its FCS) is an AX.25 one: long enough, with proper addresses, and a protocol in use when it
-/// says which. The original marks others as "NON-AX25", or keeps them from its programs. (It also takes a frame whose
-/// addresses don't end for one.)
+/// says which. The original marks others as "NON-AX25", and gives them to its KISS programs all the same, as KISS
+/// says to. (It also takes a frame whose addresses don't end for one.)
 pub fn valid(frame: &[u8]) -> bool {
     const PIDS: [u8; 10] = [0, 6, 7, 8, 0xc4, 0xcc, 0xcd, 0xce, 0xcf, 0xf0];
     frame.len() >= MIN_FRAME

@@ -2136,7 +2136,7 @@ message PacketTx {
   }
   State state = 4;
   string reason = 5;
-  bytes frame = 6;                       // (with QUEUED only)
+  bytes frame = 6;                       // (the first time it's told of: QUEUED, or DROPPED at once)
   int64 utc_ns = 7;
   string program = 8;                    // the program that sent it, by address; empty: the page
   uint32 waiting = 9;                    // frames the modem has waiting now
@@ -2155,6 +2155,16 @@ message KissStatus {
   repeated string clients = 7;           // the programs connected, by address
   bool transmit = 8;
   repeated uint32 ports = 9;             // the KISS ports with a modem on now
+  repeated KissTiming timing = 10;       // what programs have set, in use in place of the page's
+}
+// A KISS port's settings of the transmitter that a program has set (KISS commands 1 to 5), while it's connected.
+message KissTiming {
+  uint32 port = 1;
+  optional uint32 txdelay_ms = 2;
+  optional uint32 persist = 3;           // 0–255, as given
+  optional uint32 slottime_ms = 4;
+  optional uint32 txtail_ms = 5;
+  optional bool full_duplex = 6;         // on: it doesn't wait for a clear channel
 }
 
 // The HL2 I/O board: version, firmware, its input pins, its tuner's state and fault code (0: none).

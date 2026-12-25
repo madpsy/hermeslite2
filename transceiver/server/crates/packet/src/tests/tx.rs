@@ -1,6 +1,6 @@
 use super::{CALL, Gen, hashes, unhex};
 use crate::tx::{Settings, Transmitter};
-use crate::{Fx25, Il2p, Modem};
+use crate::{Fx25, Il2p, Modem, ax25};
 
 const VECTORS: &str = include_str!("../../tests/data/tx.txt");
 
@@ -213,7 +213,7 @@ fn joining() {
 fn refuses() {
     for modem in Modem::ALL {
         let mut t = Transmitter::new(Settings::new(modem));
-        assert!(t.push(&[]).is_err() && t.push(&[0; 14]).is_err() && t.push(&[0; 1024]).is_err());
+        assert!(t.push(&[]).is_err() && t.push(&[0; 14]).is_err() && t.push(&[0; ax25::MAX_FRAME + 1]).is_err());
         assert_eq!(t.fill(&mut [0.0; 100]), 0);
     }
     assert!(Transmitter::new(Settings::new(Modem::Mpsk400)).push(&[0; 503]).is_err());

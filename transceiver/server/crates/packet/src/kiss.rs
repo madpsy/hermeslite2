@@ -10,7 +10,14 @@ pub const TFESC: u8 = 0xdd;
 
 /// The low nibble of a KISS frame's first byte.
 pub const DATA: u8 = 0;
-/// A data frame with two bytes to be sent back once it has been on the air.
+/// The transmitter's settings, one byte each: TXDELAY, slot time and TXtail in 10 ms, persistence 0 to 255, and full
+/// duplex, on for any but 0.
+pub const TXDELAY: u8 = 1;
+pub const PERSISTENCE: u8 = 2;
+pub const SLOT_TIME: u8 = 3;
+pub const TXTAIL: u8 = 4;
+pub const FULL_DUPLEX: u8 = 5;
+/// A data frame with two bytes to be sent back once it has been on the air (G8BPQ's addition).
 pub const ACKMODE: u8 = 12;
 
 /// The longest there is: the command, the two bytes of ACKMODE and a frame.
@@ -51,6 +58,9 @@ pub struct Decoder {
     frame: Vec<u8>,
     escaped: bool,
     too_long: bool,
+    /// An escape of what is never escaped: that byte kept, as the original does.
+    #[cfg(test)]
+    pub as_original: bool,
 }
 
 impl Decoder {
@@ -73,8 +83,12 @@ impl Decoder {
                 }
                 (true, TFEND) => FEND,
                 (true, TFESC) => FESC,
-                // (an escape of anything else: that, as the original takes it)
-                (_, b) => b,
+                // An escape of anything else is an error: left out, and the frame goes on (the paper: "no action is
+                // taken and frame assembly continues").
+                #[cfg(test)]
+                (true, b) if self.as_original => b,
+                (true, _) => continue,
+                (false, b) => b,
             };
             if self.frame.len() < MAX {
                 self.frame.push(b);

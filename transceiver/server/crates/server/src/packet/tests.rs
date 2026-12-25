@@ -134,7 +134,7 @@ impl Bench {
     }
 
     fn modem(&self, client: u64, m: pb::PacketModem) -> Result<(), String> {
-        self.p.modem(client, m.receiver_id, "Anna", ModemSet::from_pb(&m)?, &self.air(), true, &self.to)
+        self.p.modem(client, &m, "Anna", &self.air(), true, &self.to, self.t)
     }
 
     fn send(&self, receiver_id: u32, id: u32, frame: &[u8]) {
@@ -159,7 +159,9 @@ impl Bench {
         std::iter::from_fn(|| self.rx.try_recv().ok())
             .map(|r| {
                 let id = if r.id > 0 { r.id as i64 } else { -(r.seq as i64) };
-                assert_eq!(r.frame.is_empty(), r.state != State::Queued as i32);
+                // (what a report is of, when it's the first of its frame)
+                assert!(!r.frame.is_empty() || !matches!(r.state(), State::Queued));
+                assert!(r.frame.is_empty() || matches!(r.state(), State::Queued | State::Dropped));
                 assert!(r.utc_ns > 0);
                 (id, r.state(), r.reason, r.waiting)
             })
@@ -556,9 +558,7 @@ fn cancelled_closed_or_let_go_nothing_goes_on() {
                 RECEIVE_ONLY
             }
         };
-        if way < 3 {
-            assert_eq!(*b.air.stopped.lock(), [b.air.id()], "{why}");
-        }
+        assert_eq!(*b.air.stopped.lock(), [b.air.id()], "{why}");
         b.air.tell(DataState::Cancelled, "asked");
         b.run(20, false, &[3]);
         let r = b.reports();
@@ -566,7 +566,7 @@ fn cancelled_closed_or_let_go_nothing_goes_on() {
         ids.sort_unstable();
         assert_eq!(ids, [1, 2], "each said once: {r:?}");
         assert!(r.iter().all(|r| r.1 == Dropped), "{r:?}");
-        assert!(way == 3 || r.iter().all(|r| r.2 == why), "{r:?}");
+        assert!(r.iter().all(|r| r.2 == why), "{r:?}");
         b.run(2_000, false, &[3]);
         assert_eq!(b.air.count(), 1);
         if way == 3 {
@@ -693,8 +693,15 @@ fn each_modem_goes_through_the_chain_whole() {
         for ardop in if m == packet::Modem::Ardop { (0..13).collect() } else { vec![0] } {
             let hz = m.fixed_hz().unwrap_or(1_700.0);
             let set = packet::tx::Settings { ardop_mode: ardop, hz, ..packet::tx::Settings::new(m) };
-            // (ARDOP packet's narrowest modes carry 202 bytes)
-            let f = frame(if m == packet::Modem::Ardop { 200 } else { 300 });
+            // (the same bytes every time, whatever ran before: how far the wave goes over depends on them. ARDOP packet's
+            // narrowest modes carry 202)
+            let mut k = 1u32;
+            let f: Vec<u8> = std::iter::repeat_with(|| {
+                k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (k >> 16) as u8
+            })
+            .take(if m == packet::Modem::Ardop { 200 } else { 300 })
+            .collect();
             let emission = if m.fm_only() { Emission::Fm { deviation_hz: 2_400.0 } } else { Emission::Usb };
             let plan = stream::plan(&set, emission);
             let mut o = Outgoing::new(set);
@@ -966,13 +973,14 @@ async fn an_acknowledgement_goes_to_the_program_that_asked_once_its_sent() {
 }
 
 #[tokio::test]
-async fn what_isnt_data_does_nothing() {
+async fn what_isnt_for_us_does_nothing() {
     let mut n = Net::new(true).await;
     let mut a = n.program().await;
-    // The settings a program sends, exit KISS, ports past 3, a port with no modem, empty frames, ACKMODE too short.
-    for (port, command, data) in
-        [(0, 1, &[50][..]), (0, 2, &[63]), (0, 3, &[10]), (0, 4, &[1]), (0, 5, &[1]), (0, 6, &[1, 2, 3]), (15, 15, &[])]
-    {
+    // Settings without a value or past port 3, SetHardware, commands there aren't, exit KISS, ports past 3, a port with
+    // no modem, empty frames, ACKMODE too short.
+    let settings = (1..=5).flat_map(|c| [(0, c, &[][..]), (4, c, &[9])]);
+    let others = (6..=11).chain(13..=15).map(|c| (0, c, &[1, 2, 3][..]));
+    for (port, command, data) in settings.chain(others).chain([(15, 15, &[][..])]) {
         a.write_all(&packet::kiss::encode(port, command, data)).await.unwrap();
     }
     a.write_all(&[0xc0, 0xff, 0xc0]).await.unwrap();
@@ -988,6 +996,139 @@ async fn what_isnt_data_does_nothing() {
     let r = n.reports(1).await;
     assert_eq!((r.len(), &r[0].frame), (1, &vec![9; 9]));
     quiet(&mut a).await;
+    assert_eq!(n.b.p.kiss.watch().borrow().timing, []);
+}
+
+/// The paper's commands 1 to 5: what a program sets is used, in place of the page's, on its port, till it goes.
+#[tokio::test]
+async fn a_program_sets_the_timing() {
+    let n = Net::new(true).await;
+    n.b.modem(PAGE, message(4, 2, "afsk300")).unwrap();
+    let page = |k: usize| n.b.p.inner.lock().modems[k].page.clone();
+    let used = |k: usize| {
+        let g = n.b.p.inner.lock();
+        let m = &g.modems[k];
+        (m.set.tx.txdelay_ms, m.set.persist, m.set.slot_ms, m.set.tx.txtail_ms, m.full_duplex)
+    };
+    let was = (100, 128, 100, 20, false);
+    let (mut a, mut b) = (n.program().await, n.program().await);
+    let all: Vec<u8> =
+        [(1, 50), (2, 63), (3, 12), (4, 3), (5, 1)].iter().flat_map(|&(c, v)| [0xc0, c, v, 0xc0]).collect();
+    a.write_all(&all).await.unwrap();
+    n.until(|s| s.timing.first().is_some_and(|t| t.full_duplex.is_some())).await;
+    assert_eq!((used(0), used(1)), ((500, 63, 120, 30, true), was));
+    let told = pb::KissTiming {
+        port: 0,
+        txdelay_ms: Some(500),
+        persist: Some(63),
+        slottime_ms: Some(120),
+        txtail_ms: Some(30),
+        full_duplex: Some(true),
+    };
+    assert_eq!(n.b.p.kiss.watch().borrow().timing, [told.clone()]);
+    // The page's settings changed meanwhile: kept, for when the program has gone; what a program hasn't set, used.
+    let mut m = message(3, 0, "afsk1200");
+    (m.txdelay_ms, m.audio_hz) = (300, 1_500.0);
+    n.b.modem(PAGE, m).unwrap();
+    assert_eq!((used(0).0, page(0).tx.txdelay_ms), (500, 300));
+    assert_eq!(n.b.p.inner.lock().modems[0].set.tx.hz, 1_500.0);
+    // Another program's, on another port, and on the first's: the latest. The longest there are, and none at all.
+    b.write_all(&[0xc0, 0x21, 255, 0xc0, 0x24, 0, 0xc0, 0x05, 0, 0xc0, 0x01, 0, 0xc0]).await.unwrap();
+    n.until(|s| s.timing.len() == 2 && s.timing[0].txdelay_ms == Some(0)).await;
+    assert_eq!((used(0), used(1)), ((0, 63, 120, 30, false), (2_550, 128, 100, 0, false)));
+    // Programs may only listen: the page's again, and nothing said to be set. Then they may, and what they set is back.
+    n.b.p.set_kiss(true, false).unwrap();
+    assert_eq!((used(0), used(1)), ((300, 128, 100, 20, false), was));
+    assert_eq!(n.b.p.kiss.watch().borrow().timing, []);
+    n.b.p.set_kiss(true, true).unwrap();
+    assert_eq!(used(1).0, 2_550);
+    // A decoder that comes on a port later has what was set for it.
+    b.write_all(&[0xc0, 0x33, 5, 0xc0]).await.unwrap();
+    n.until(|s| s.timing.len() == 3).await;
+    n.b.modem(PAGE, message(5, 3, "bpsk300")).unwrap();
+    assert_eq!(used(2), (100, 128, 50, 20, false));
+    // They go, and what each had set with it.
+    drop(b);
+    n.until(|s| s.programs == 1).await;
+    assert_eq!((used(0), used(1), used(2)), ((300, 63, 120, 30, false), was, was));
+    drop(a);
+    n.until(|s| s.programs == 0).await;
+    assert_eq!(used(0), (300, 128, 100, 20, false));
+    assert_eq!(n.b.p.kiss.watch().borrow().timing, []);
+}
+
+/// ...and the transmission is so: its delay and tail, the wait before it, and full duplex's none.
+#[tokio::test]
+async fn what_a_program_sets_is_on_the_air() {
+    let mut n = Net::new(true).await;
+    let mut a = n.program().await;
+    let f = frame(40);
+    let data = packet::kiss::encode(0, 0, &f);
+    // How long until it's sent for, ms, and how long it is, s.
+    async fn over(n: &mut Net, a: &mut TcpStream, data: &[u8], busy: bool) -> (Option<u64>, f64) {
+        n.b.run(100, true, &[3]);
+        n.b.reports();
+        a.write_all(data).await.unwrap();
+        n.reports(1).await;
+        let count = n.b.air.count();
+        for t in 0..400 {
+            n.b.run(10, busy, &[3]);
+            if n.b.air.count() > count {
+                n.b.air.tell(DataState::OnAir, "");
+                let secs = n.b.air.pull(100.0);
+                n.b.air.tell(DataState::Done, "data sent");
+                n.b.run(20, true, &[3]);
+                return (Some(t * 10), secs);
+            }
+        }
+        n.b.p.cancel(PAGE, 3);
+        (None, 0.0)
+    }
+    let set = |c: u8, v: u8| [0xc0, c, v, 0xc0];
+    let (wait, secs) = over(&mut n, &mut a, &data, false).await;
+    a.write_all(&[set(1, 60), set(4, 22)].concat()).await.unwrap();
+    n.until(|s| s.timing.first().is_some_and(|t| t.txtail_ms.is_some())).await;
+    let (_, longer) = over(&mut n, &mut a, &data, false).await;
+    // (500 ms more before it and 200 after; the modem sends whole blocks of 43 ms)
+    assert!((longer - secs - 0.7).abs() < 0.09, "{secs} s, then {longer}");
+    a.write_all(&set(3, 100)).await.unwrap();
+    n.until(|s| s.timing[0].slottime_ms == Some(1_000)).await;
+    let (slow, _) = over(&mut n, &mut a, &data, false).await;
+    assert!(slow.unwrap() >= wait.unwrap() + 850, "{wait:?}, then {slow:?}");
+    // On a channel in use, only with full duplex; and even so not when nothing's known of it (the page is gone).
+    assert_eq!(over(&mut n, &mut a, &data, true).await.0, None);
+    a.write_all(&[set(5, 1), set(3, 10)].concat()).await.unwrap();
+    n.until(|s| s.timing[0].slottime_ms == Some(100)).await;
+    assert!(over(&mut n, &mut a, &data, true).await.0.is_some_and(|t| t < 400));
+    a.write_all(&data).await.unwrap();
+    n.reports(1).await;
+    n.b.t += access::STALE;
+    let count = n.b.air.count();
+    n.b.run(3_000, true, &[]);
+    assert_eq!(n.b.air.count(), count);
+}
+
+/// What comes before the first FEND is no frame, however it's cut, and sets nothing, though it would read as a setting.
+#[tokio::test]
+async fn before_the_first_fend() {
+    let mut n = Net::new(true).await;
+    let f = frame(50);
+    let wire = packet::kiss::encode(0, 0, &f);
+    for cut in [0, 1, 20, wire.len() - 2] {
+        let mut a = n.program().await;
+        a.write_all(&wire[1..1 + cut]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // (and another, whole, in the same piece)
+        a.write_all(&[&wire[1 + cut..], &wire].concat()).await.unwrap();
+        let r = n.reports(1).await;
+        assert!(r.len() == 1 && r[0].frame == f, "{cut}: {r:?}");
+        drop(a);
+        n.until(|s| s.programs == 0).await;
+    }
+    let mut a = n.program().await;
+    a.write_all(&[&b"\x03\r\nKISS ON\r"[..], &wire].concat()).await.unwrap();
+    assert_eq!(n.reports(1).await[0].frame, f);
+    assert_eq!(n.b.p.kiss.watch().borrow().timing, []);
 }
 
 /// Junk of every kind, a lot of it: nothing breaks, the memory's bounded, and the port goes on.
@@ -1292,7 +1433,7 @@ impl Whole {
 
     fn modem(&self, m: pb::PacketModem) -> ModemSet {
         let s = ModemSet::from_pb(&m).unwrap();
-        self.p.modem(PAGE, m.receiver_id, "Anna", s.clone(), &self.air, true, &self.to).unwrap();
+        self.p.modem(PAGE, &m, "Anna", &self.air, true, &self.to, Instant::now()).unwrap();
         self.p.busy(PAGE, m.receiver_id, false, Instant::now());
         s
     }
@@ -1487,4 +1628,123 @@ fn ardops_filter_is_where_its_signal_is() {
         let p = stream::plan(&ModemSet::from_pb(&m(mode)).unwrap().tx, Emission::Usb);
         assert_eq!((p.low_hz, p.high_hz), (low, high));
     }
+}
+
+/// Whatever the data and the centre, no modem's wave goes over full scale between its samples.
+#[test]
+fn no_modem_goes_over_full_scale() {
+    std::thread::scope(|t| {
+        for m in packet::Modem::ALL {
+            t.spawn(move || {
+                for k in 0..16 {
+                    let hz = m.fixed_hz().unwrap_or([1_700.0, 1_500.0, 1_000.0, 2_200.0][k % 4]);
+                    let set = packet::tx::Settings { hz, ardop_mode: k as u8 % 13, ..packet::tx::Settings::new(m) };
+                    let mut o = Outgoing::new(set);
+                    o.push(&frame(200), 1.0).unwrap();
+                    let mut b = [0f32; 4_800];
+                    let mut n = b.len();
+                    while n == b.len() {
+                        n = o.fill(&mut b);
+                        let top = b[..n].iter().fold(0f32, |a, v| a.max(v.abs()));
+                        assert!(top <= 1.0, "{m:?} at {hz} Hz: {top}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_refused_change_still_moves_the_frequency() {
+    let mut b = Bench::new();
+    b.modem(PAGE, message(3, 0, "afsk1200")).unwrap();
+    b.modem(PAGE, message(4, 1, "afsk1200")).unwrap();
+    b.run(100, true, &[3, 4]);
+    b.send(3, 1, &frame(20));
+    // Another's port chosen, and then the dial moved: the port stays, all else is as the page has it (what the page says
+    // of the channel is of there).
+    let moved = pb::PacketModem { dial_mhz: 7_050_000_000, ..message(3, 1, "afsk1200") };
+    assert!(b.modem(PAGE, moved).unwrap_err().contains("choose another"));
+    assert_eq!(b.p.kiss.watch().borrow().ports, [0, 1]);
+    b.run(400, false, &[3]);
+    assert_eq!(b.air.count(), 1);
+    assert_eq!(b.air.asked.lock()[0].req.freq_hz, 7.05e6);
+}
+
+#[test]
+fn a_modem_that_cant_be_is_no_longer_what_it_was() {
+    let mut b = Bench::new();
+    b.modem(PAGE, message(3, 0, "afsk1200")).unwrap();
+    b.run(100, true, &[3]);
+    b.send(3, 1, &frame(20));
+    let e = b.modem(PAGE, message(3, 0, "ruh9600")).unwrap_err();
+    assert_eq!(e, "G3RUH 9600 is sent in FM only");
+    b.run(1_000, false, &[3]);
+    assert_eq!(b.air.count(), 0);
+    assert_eq!(b.reports()[1], (1, Dropped, e, 0));
+    assert!(b.p.kiss.watch().borrow().ports.is_empty() && b.p.idle_now());
+    b.modem(PAGE, message(3, 0, "afsk1200")).unwrap();
+    assert_eq!(b.p.kiss.watch().borrow().ports, [0]);
+}
+
+#[test]
+fn a_page_that_went_without_a_word_leaves_its_port() {
+    let mut b = Bench::new();
+    b.modem(PAGE, message(3, 0, "afsk1200")).unwrap();
+    // (just there, nothing said yet; and lately heard from: still its own)
+    b.t += access::STALE;
+    assert!(b.modem(2, message(3, 0, "afsk1200")).is_err());
+    b.run(100, false, &[3]);
+    b.t += access::STALE / 2;
+    assert!(b.modem(2, message(3, 0, "afsk1200")).is_err());
+    b.t += access::STALE;
+    b.modem(2, message(3, 0, "afsk1200")).unwrap();
+    assert_eq!(b.p.inner.lock().modems.iter().map(|m| m.client).collect::<Vec<_>>(), [2]);
+}
+
+#[test]
+fn stopped_as_it_ends_nothing_of_it_waits_for_another() {
+    let mut b = Bench::new();
+    b.modem(PAGE, message(3, 0, "afsk1200")).unwrap();
+    b.send(3, 1, &frame(60));
+    b.run(400, false, &[3]);
+    b.air.tell(DataState::OnAir, "");
+    b.run(20, false, &[3]);
+    b.states();
+    // Cancelled just as the transmitter is done with it.
+    b.p.cancel(PAGE, 3);
+    b.air.tell(DataState::Done, "data sent");
+    b.run(1_000, false, &[3]);
+    assert_eq!(b.reports(), [(1, Dropped, CANCELLED.into(), 0)]);
+    assert_eq!(b.air.count(), 1);
+}
+
+#[test]
+fn no_frame_of_a_programs_once_kiss_is_off() {
+    let mut b = Bench::new();
+    b.modem(PAGE, message(3, 0, "afsk1200")).unwrap();
+    // (switched off with "programs may transmit" left on; one still connected says one thing more)
+    b.p.kiss.update(|s| (s.on, s.transmit) = (false, true));
+    let (reply, _r) = mpsc::channel(8);
+    b.p.program(&Program { conn: 1, addr: free_port(), reply }, 0, frame(20), None, b.t);
+    assert_eq!(b.reports().into_iter().map(|r| (r.1, r.2)).collect::<Vec<_>>(), [(Dropped, PROGRAMS_OFF.into())]);
+    b.run(1_000, false, &[3]);
+    assert_eq!(b.air.count(), 0);
+}
+
+/// What comes before a program's first FEND is no frame, whether it comes with the FEND or ahead of it.
+#[tokio::test]
+async fn whats_before_the_first_fend_is_no_frame() {
+    let mut n = Net::new(true).await;
+    // (NUL: port 0, data, were it one)
+    let head = b"\0restart the TNC in KISS mode\r";
+    let body = packet::kiss::encode(0, 0, &[7; 20]);
+    let mut a = n.program().await;
+    a.write_all(&[&head[..], &body].concat()).await.unwrap();
+    let mut b = n.program().await;
+    b.write_all(head).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    b.write_all(&body).await.unwrap();
+    let r = n.reports(2).await;
+    assert_eq!(r.iter().map(|r| r.frame.clone()).collect::<Vec<_>>(), [vec![7; 20], vec![7; 20]]);
 }

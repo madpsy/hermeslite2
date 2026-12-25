@@ -3,6 +3,7 @@
 use super::bank::{Bank, Detector};
 use super::bits::How;
 use super::*;
+use crate::ax25;
 use crate::tests::Gen;
 use crate::tx::{self, Transmitter};
 use std::collections::HashSet;
@@ -222,6 +223,41 @@ fn all_modems_in_any_pieces() {
             x = &x[n..];
         }
         assert_eq!(rx.take(), whole, "{modem:?}");
+    }
+}
+
+/// KISS asks for packets of 1024 bytes and more: sent and read whole by those whose format takes them (with FX.25 set
+/// too: such a frame goes without), refused in words by those whose doesn't.
+#[test]
+fn long_frames() {
+    let frame = Gen::new(9).frame(ax25::MAX_FRAME + 1);
+    for modem in Modem::ALL.iter().copied().filter(|m| !["ardop", "mpsk400"].contains(&m.id())) {
+        for (fx25, n) in [(Fx25::Off, ax25::MAX_FRAME), (Fx25::Both, 1100)] {
+            let mut t = tx::Settings::new(modem);
+            t.fx25 = fx25;
+            let mut tx = Transmitter::new(t);
+            assert!(tx.push(&frame).unwrap_err().contains("too long"), "{modem:?}");
+            // (the 4800 Bd 8PSK and QPSK lose some frames, short ones too, to their own filters, as the original's do:
+            // more than one tried)
+            let sent: Vec<_> = (0..4).map(|k| Gen::new(20 + k).frame(n)).collect();
+            sent.iter().for_each(|f| tx.push(f).unwrap());
+            let mut x = vec![0.0; 4 * modem.rate() as usize + 40 * n * modem.rate() as usize / 100];
+            let k = tx.fill(&mut x[1000..]);
+            x.truncate(1000 + k + 4000);
+            x.iter_mut().for_each(|x| *x *= 0.25);
+            let mut s = Settings::new(modem);
+            s.fx25 = fx25;
+            let heard = heard(s, &x);
+            let got = sent.iter().filter(|f| heard.iter().any(|h| h.data == **f)).count();
+            let most = if [Modem::Psk8_4800, Modem::Qpsk4800].contains(&modem) { 1 } else { 4 };
+            assert!(got >= most, "{modem:?} {n}: {got}");
+        }
+        // IL2P's length has ten bits.
+        let mut t = tx::Settings::new(modem);
+        t.il2p = Il2p::Both;
+        let mut tx = Transmitter::new(t);
+        assert!(tx.push(&frame[..1100]).unwrap_err().contains("IL2P can't carry"), "{modem:?}");
+        tx.push(&frame[..1000]).unwrap();
     }
 }
 

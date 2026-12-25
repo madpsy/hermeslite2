@@ -1,9 +1,11 @@
 //! The KISS port: a radio's packet as a KISS TNC on the network (TCP), for terminal programs, APRS clients and nodes.
 //! Every program is sent every frame heard; a program's own go out by the modem on the port its frames name.
 //!
-//! What a program sends besides data (0) and data to be acknowledged (ACKMODE, 12) is taken and does nothing, as in the
-//! original: the TXDELAY, persistence, slot time and the rest a program sets are the page's to choose, and "exit KISS"
-//! (0xFF) leaves nothing to exit to. So are frames for ports past 3.
+//! As the paper has it (Chepponis & Karn, 1987): data (0), TXDELAY, persistence, slot time, TXtail and full duplex (1 to
+//! 5), and besides them data to be acknowledged (ACKMODE, 12). What a program sets holds in place of the page's while
+//! it's connected and programs may transmit. (The original takes the settings and does nothing with them; the paper
+//! says a TNC must have them.) SetHardware (6), "exit KISS" (0xFF: there's nothing to exit to), commands there aren't
+//! and ports past 3 are ignored, as it says to.
 //!
 //! Each program has a queue of its own, so one that doesn't read, or whose computer has gone, never holds the others
 //! up: when its queue is full it's disconnected.
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use packet::kiss::{ACKMODE, DATA, FULL_DUPLEX, TXDELAY};
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -94,9 +97,10 @@ impl Kiss {
         });
     }
 
-    /// Whether programs may transmit.
+    /// Whether programs may transmit: both switches.
     pub fn transmit(&self) -> bool {
-        self.status.borrow().transmit
+        let s = self.status.borrow();
+        s.on && s.transmit
     }
 
     /// `user`'s session has the radio now: another's programs are disconnected.
@@ -261,6 +265,9 @@ async fn connection(
     mut holder: watch::Receiver<u64>,
 ) -> &'static str {
     let _ = sock.set_nodelay(true);
+    // (one whose computer went without a word: found out, and what it had set goes with it)
+    let alive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(60)).with_interval(Duration::from_secs(10));
+    let _ = socket2::SockRef::from(&sock).set_tcp_keepalive(&alive);
     let (mut r, mut w) = sock.into_split();
     // (reading goes on while a write waits: a program that sends without reading isn't held up by its own echo)
     let writing = async {
@@ -282,6 +289,7 @@ async fn connection(
                 Ok(0) | Err(_) => return "gone",
                 Ok(n) => n,
             };
+            let mut from = 0;
             // A web page can't open a raw connection, but it can send an HTTP request here, and what's in its body
             // would be frames to transmit: a connection that starts as HTTP is dropped.
             if let Some(h) = &mut head {
@@ -293,12 +301,14 @@ async fn connection(
                 if h.len() > MAX_HEAD {
                     return "not KISS";
                 }
-                if k.is_some() {
-                    head = None;
+                if let Some(k) = k {
+                    // (what came before it is no frame: the paper has a FEND in front of each. The original takes
+                    // it for one, and text that puts a TNC in KISS could go out)
+                    (head, from) = (None, k);
                 }
             }
             if head.is_none() {
-                for f in d.push(&buf[..n]) {
+                for f in d.push(&buf[from..n]) {
                     frame(p, me, f);
                 }
             }
@@ -319,11 +329,12 @@ fn frame(p: &Packet, me: &Program, f: packet::kiss::Frame) {
         return;
     }
     match f.command {
-        packet::kiss::DATA => p.program(me, f.port, f.data, None, Instant::now()),
+        DATA => p.program(me, f.port, f.data, None, Instant::now()),
         // (one too short to hold its two bytes and a frame is nothing to send, nor to acknowledge)
-        packet::kiss::ACKMODE if f.data.len() > 2 => {
+        ACKMODE if f.data.len() > 2 => {
             p.program(me, f.port, f.data[2..].to_vec(), Some([f.data[0], f.data[1]]), Instant::now())
         }
+        TXDELAY..=FULL_DUPLEX if !f.data.is_empty() => p.ask(me, f.port, f.command, f.data[0]),
         _ => {}
     }
 }

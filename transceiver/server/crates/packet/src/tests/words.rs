@@ -42,7 +42,9 @@ fn kiss_in() {
             s.extend(f);
             s.push(0xc0);
         }
+        // (its broken escapes read as the original reads them)
         let mut d = kiss::Decoder::default();
+        d.as_original = true;
         let (mut frames, mut at) = (Vec::new(), 0);
         while at < s.len() {
             let most = if g.below(4) != 0 { 5 } else { 700 };
@@ -87,13 +89,59 @@ fn kiss_out() {
     assert_eq!(Some(g.hash), hashes(VECTORS, "kissout").next().map(|v| v.2));
 }
 
+/// The paper's own words (Chepponis & Karn, 1987, parts 2 to 4), one by one.
+#[test]
+fn kiss_by_the_paper() {
+    let frame = |port, command, data: &[u8]| kiss::Frame { port, command, data: data.to_vec() };
+    let read = |b: &[u8]| kiss::Decoder::default().push(b);
+    // FEND, the type (port, command), the data with FEND and FESC transposed, FEND.
+    for (port, data, wire) in [
+        (0, &b"TEST"[..], &[0xc0, 0x00, 0x54, 0x45, 0x53, 0x54, 0xc0][..]),
+        (5, b"Hello", &[0xc0, 0x50, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0xc0]),
+        (0, &[0xc0, 0xdb], &[0xc0, 0x00, 0xdb, 0xdc, 0xdb, 0xdd, 0xc0]),
+        // "a TFEND or TFESC received while not in escaped mode is treated as an ordinary data character"
+        (1, &[0xdc, 0xdd], &[0xc0, 0x10, 0xdc, 0xdd, 0xc0]),
+    ] {
+        assert_eq!(kiss::encode(port, kiss::DATA, data), wire);
+        assert_eq!(read(wire), [frame(port, 0, data)]);
+    }
+    // The commands: TXDELAY 500 ms, P 63, a slot of 100 ms, TXtail 10 ms, full duplex; and "exit KISS", 0xFF.
+    for (command, b) in
+        [(kiss::TXDELAY, 50), (kiss::PERSISTENCE, 63), (kiss::SLOT_TIME, 10), (kiss::TXTAIL, 1), (kiss::FULL_DUPLEX, 1)]
+    {
+        assert_eq!(read(&[0xc0, 0x20 | command, b, 0xc0]), [frame(2, command, &[b])]);
+    }
+    assert_eq!([1, 2, 3, 4, 5], [kiss::TXDELAY, kiss::PERSISTENCE, kiss::SLOT_TIME, kiss::TXTAIL, kiss::FULL_DUPLEX]);
+    assert_eq!(read(&[0xc0, 0xff, 0xc0]), [frame(15, 15, &[])]);
+    // "Two FEND characters in a row should not be interpreted as delimiting an empty frame"; one between two is both's.
+    assert_eq!(read(&[0xc0, 0xc0, 0xc0]), []);
+    assert_eq!(read(&[0xc0, 0, 1, 0xc0, 0, 2, 0xc0, 0xc0, 0, 3, 0xc0]), [1, 2, 3].map(|b| frame(0, 0, &[b])));
+    // "Receipt of any character other than TFESC or TFEND while in escaped mode is an error; no action is taken and
+    // frame assembly continues"
+    assert_eq!(read(&[0xc0, 0, 1, 0xdb, 0x41, 2, 0xc0]), [frame(0, 0, &[1, 2])]);
+    assert_eq!(read(&[0xc0, 0, 1, 0xdb, 0xdb, 0xdc, 2, 0xc0]), [frame(0, 0, &[1, 0xdc, 2])]);
+    // "Any intact frame will always be received properly regardless of the starting state of the receiver or corruption
+    // of the preceding frame"
+    let mut g = Gen::new(7);
+    for _ in 0..2_000 {
+        let mut d = kiss::Decoder::default();
+        let n = g.below(40);
+        d.push(&g.frame(n));
+        let n = 1 + g.below(60);
+        let data = g.frame(n);
+        assert_eq!(d.push(&kiss::encode(3, 0, &data)).last(), Some(&frame(3, 0, &data)));
+    }
+    // "Individual packets at least 1024 bytes long should be allowed": of data, whatever is in front of it.
+    const { assert!(ax25::MAX_FRAME >= 1024 + 10 * 7 + 2) };
+}
+
 /// The longest frame, every byte escaped, on every port (12's command is a FEND itself), in single bytes; one longer is
 /// dropped, and what follows it isn't.
 #[test]
 fn kiss_limits() {
     let mut d = kiss::Decoder::default();
     for port in 0..16 {
-        for (command, n) in [(kiss::DATA, 1023), (kiss::ACKMODE, 1025), (1, 1), (15, 0)] {
+        for (command, n) in [(kiss::DATA, ax25::MAX_FRAME), (kiss::ACKMODE, 2 + ax25::MAX_FRAME), (1, 1), (15, 0)] {
             let f = kiss::Frame { port, command, data: vec![0xc0; n] };
             let out = kiss::encode(port, command, &f.data);
             assert_eq!(out.iter().flat_map(|&b| d.push(&[b])).collect::<Vec<_>>(), [f]);
