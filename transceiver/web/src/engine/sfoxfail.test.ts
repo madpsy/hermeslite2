@@ -13,7 +13,8 @@ vi.hoisted(() => {
 });
 vi.mock('leaflet', () => ({ default: { Layer: class {} } }));
 vi.mock('react', async (real) => ({ ...(await real<object>()), useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
-vi.mock('./datatx', async (real) => ({ ...(await real<object>()), ready: () => true, onChange: () => () => {} }));
+// (a start is taken too: just before a slot of mine one is asked for at once)
+vi.mock('./datatx', async (real) => ({ ...(await real<object>()), ready: () => true, start: () => 1, onChange: () => () => {} }));
 let heard: ((d: FtDecode[], p: number) => void) | null = null;
 const inst = { onDecodes: (f: typeof heard) => ((heard = f), () => {}) };
 vi.mock('./decoders/host', async (real) => ({ ...(await real<object>()), instance: () => inst, setNoSpots: () => {}, onChange: () => () => {} }));
