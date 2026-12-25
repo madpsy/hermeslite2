@@ -26,6 +26,11 @@ describe('cty.dat', () => {
     expect(find(db, '<DL1ABC>')?.name).toBe('Fed. Rep. of Germany');
   });
 
+  it('has every country’s code, and the right Korea’s', () => {
+    expect(db.entities.filter((e) => !(e.name in iso2)).map((e) => e.name)).toEqual([]);
+    expect(['HL5ABC', 'P5ABC', 'D44AB'].map((c) => find(db, c)?.iso2)).toEqual(['KR', 'KP', 'CV']);
+  });
+
   it('draws a country code as a flag', () => {
     expect(flag('gb')).toBe('\u{1F1EC}\u{1F1E7}');
     expect(flag('')).toBe('');
