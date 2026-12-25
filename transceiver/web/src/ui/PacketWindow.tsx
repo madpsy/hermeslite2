@@ -88,6 +88,7 @@ export function PacketWindow({ rx }: { rx: number }) {
   // (what each extra pair of receivers listens to, too)
   const reach = span && o.pairs ? o.pairs * o.pairHz : 0;
   const onDial = K.onPacketDial(dial)?.hz ?? null;
+  const setup = K.onPacketSetup(o);
   const keyed = st.onAir;
   const lit = !!kiss?.on && kiss.listening;
   const status =
@@ -176,6 +177,17 @@ export function PacketWindow({ rx }: { rx: number }) {
       </div>
       {kissOpen && <KissPanel through={sends ? 'this decoder' : who} />}
       <div className="txrow rtty-opts pkt-opts">
+        <label className="txn" title={`The modem and its error correction together, as HF stations have them, on the frequency you're on. ${setup ? `${setup.name}: ${setup.what}` : 'Now: settings of your own'}`}>
+          HF setup
+          <select aria-label="HF setup" value={setup?.id ?? ''} disabled={keyed} onChange={(e) => decwin.setPacketSetup(rx, e.target.value)}>
+            {!setup && <option value="">Your own</option>}
+            {K.PACKET_SETUPS.map((x) => (
+              <option key={x.id} value={x.id} title={x.what}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="txn" title="The modem: the same as the other stations'. On HF it's AFSK 300 nearly everywhere; on VHF FM, AFSK 1200 or G3RUH 9600">
           Modem
           <select aria-label="Modem" value={o.modem} disabled={keyed} onChange={(e) => decwin.setPacketModem(rx, e.target.value as K.PacketModemId)}>

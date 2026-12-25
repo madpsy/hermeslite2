@@ -92,7 +92,8 @@ in.
   8PSK 900 and 4800; BPSK FEC 4×100; ARDOP packet in its 13 data modes; and G3RUH 4800 and 9600 on FM, which need audio
   at 48 kHz (about 770 kb/s, lossless). FX.25 is read and sent with the AFSK, BPSK and G3RUH ones; IL2P, with or
   without its CRC, with all but ARDOP and BPSK FEC. The Decode menu has the HF frequencies in use, each with its
-  sideband and settings. Any number of receivers can decode packet at once, each with its own modem. One of them, marked
+  sideband and settings; on a frequency of your own, **HF setup** in the window sets the modem and its error correction
+  together, as HF stations' TNCs have them. Any number of receivers can decode packet at once, each with its own modem. One of them, marked
   **TX** in its window, transmits, with its modem on its frequency (whichever receiver voice transmits on), and is the
   KISS TNC for other programs ([below](#programs-packet-radio-kiss)). The first one opened has TX; press TX in another's
   window to move it. When the one with TX is closed, no other takes it until you press TX there. A frame waits for the

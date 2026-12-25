@@ -244,6 +244,15 @@ export function setPacketModem(rx: number, modem: K.PacketModemId): void {
   if (packetNeeds(rx) || (K.packetModem(modem).on === 'hf' && useStore.getState().receivers[rx]?.params?.mode === Mode.FM)) fixPacket(rx);
 }
 
+/** One of the setups for HF: its modem and error correction, on SSB, where the receiver is. */
+export function setPacketSetup(rx: number, id: string): void {
+  const s = useStore.getState().decoders[rx];
+  const to = K.PACKET_SETUPS.find((x) => x.id === id);
+  if (s?.kind !== 'packet' || !to) return;
+  setPacket(rx, K.withModem({ ...s.opts, ...to.set }, to.set.modem));
+  if (packetNeeds(rx) || useStore.getState().receivers[rx]?.params?.mode === Mode.FM) fixPacket(rx);
+}
+
 /** The receiver to a packet dial: its sideband, and the modem that's used there. */
 export function tuneToPacket(rx: number, hz: number): void {
   const d = K.PACKET_DIALS.find((x) => x.hz === hz) ?? K.onPacketDial(hz);

@@ -131,6 +131,26 @@ describe('started from the menu', () => {
 });
 
 describe('its modem', () => {
+  it('a setup for HF: the modem and its corrections, the frequency, sideband and centre as they were', () => {
+    const a = rx(14.09e6);
+    decwin.attach(a, 'packet');
+    decwin.fixPacket(a);
+    decwin.setPacket(a, { hz: 1500, level: -3 });
+    set(a);
+    decwin.setPacketSetup(a, 'bpsk300');
+    expect(opts(a)).toEqual({ ...K.PACKET_DEFAULT, modem: 'bpsk300', hz: 1500, level: -3, il2p: 'both', il2pCrc: true });
+    expect(set(a)).toBeUndefined();
+    decwin.setPacketSetup(a, 'std');
+    expect(opts(a)).toEqual({ ...K.PACKET_DEFAULT, hz: 1500, level: -3 });
+    // Off FM, whichever it is; no such setup: nothing.
+    decwin.setPacketModem(a, 'ruh9600');
+    expect(set(a)?.mode).toBe(Mode.FM);
+    decwin.setPacketSetup(a, 'nothing');
+    expect(opts(a).modem).toBe('ruh9600');
+    decwin.setPacketSetup(a, 'qpsk2400');
+    expect(set(a)).toMatchObject({ mode: Mode.USB, lowHz: 100, highHz: 3300 });
+    expect(opts(a).modem).toBe('v26a2400');
+  });
   it('a G3RUH one: FM, a wide filter, 48 kHz audio; back to an HF one: SSB and 12 kHz', () => {
     const a = rx(29.25e6);
     decwin.attach(a, 'packet');

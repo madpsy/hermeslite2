@@ -192,6 +192,28 @@ export function withModem(o: PacketOpts, modem: PacketModemId): PacketOpts {
   return s && (s[0] < 100 || s[1] > 3400) ? { ...n, hz: PACKET_DEFAULT.hz } : n;
 }
 
+/** A modem and its error correction as they go together on HF, for a frequency of one's own: nothing's retuned. */
+export interface PacketSetup {
+  id: string;
+  name: string;
+  /** What it's for, for its tooltip. */
+  what: string;
+  set: Pick<PacketOpts, 'modem' | 'fx25' | 'il2p' | 'il2pCrc'>;
+}
+const IL2PC = { fx25: 'receive', il2p: 'both', il2pCrc: true } as const;
+/** Those that packet stations' TNCs have for HF (looked up in December 2026): the usual one, and the ones in IL2P with
+ * its CRC. AX.25 is read in all of them. (Their 600 bps QPSK isn't here: nothing says that QPSK V.26A 600 is the same.) */
+export const PACKET_SETUPS: PacketSetup[] = [
+  { id: 'std', name: 'Standard: AFSK 300', what: 'what nearly every station on HF has', set: { modem: 'afsk300', fx25: 'receive', il2p: 'off', il2pCrc: false } },
+  { id: 'afsk300', name: 'AFSK 300 IL2P', what: 'Europe’s network on 40 m: the usual signal, errors corrected', set: { modem: 'afsk300', ...IL2PC } },
+  { id: 'bpsk300', name: 'BPSK 300 IL2P', what: 'the best for weak signals, as wide as the usual one. TNCs have its tone at 1500 Hz', set: { modem: 'bpsk300', ...IL2PC } },
+  { id: 'bpsk1200', name: 'BPSK 1200 IL2P', what: 'faster, 2.4 kHz wide: a good path, where the band has room. TNCs have its tone at 1500 Hz', set: { modem: 'bpsk1200', ...IL2PC } },
+  { id: 'qpsk2400', name: 'QPSK 2400 IL2P', what: 'fastest, 2.4 kHz wide: a strong, steady signal, and both stations on the same sideband. TNCs have its tone at 1500 Hz', set: { modem: 'v26a2400', ...IL2PC } },
+];
+/** The setup these settings are, if any. */
+export const onPacketSetup = (o: PacketOpts): PacketSetup | null =>
+  PACKET_SETUPS.find(({ set: s }) => s.modem === o.modem && s.fx25 === o.fx25 && s.il2p === o.il2p && (s.il2p === 'off' || s.il2pCrc === o.il2pCrc)) ?? null;
+
 /** A dial packet is on: its sideband, and what it's set to there. */
 export interface PacketDial {
   hz: number;

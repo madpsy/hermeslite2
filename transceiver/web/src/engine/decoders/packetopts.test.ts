@@ -72,6 +72,26 @@ describe('the modems', () => {
   });
 });
 
+describe('the setups for HF', () => {
+  it('each a modem and corrections it has, known again when set', () => {
+    for (const x of K.PACKET_SETUPS) {
+      const o = K.withModem({ ...K.PACKET_DEFAULT, ...x.set }, x.set.modem);
+      expect(K.cleanPacket(o)).toEqual(o);
+      expect(K.onPacketSetup(o)).toBe(x);
+      expect(K.packetFm(o.modem)).toBe(false);
+      expect(x.set.il2p === 'off' || K.packetIl2p(o.modem)).toBe(true);
+      expect(K.onPacketSetup({ ...o, level: -3, hz: 1500, txdelay: 400 })).toBe(x);
+      expect(K.onPacketSetup({ ...o, il2p: 'only' })).toBeNull();
+    }
+    expect(K.onPacketSetup(K.PACKET_DEFAULT)?.id).toBe('std');
+    expect(K.onPacketSetup({ ...K.PACKET_DEFAULT, il2pCrc: true })?.id).toBe('std');
+    expect(K.onPacketSetup({ ...K.PACKET_DEFAULT, il2p: 'both' })).toBeNull();
+    expect(K.onPacketSetup({ ...K.PACKET_DEFAULT, modem: 'ruh9600' })).toBeNull();
+    // (Europe's dial is one of them)
+    expect(K.onPacketSetup({ ...K.PACKET_DEFAULT, ...K.PACKET_DIALS[1]!.set })?.id).toBe('afsk300');
+  });
+});
+
 describe('the dials', () => {
   it('put the signals where the networks are', () => {
     // (what a receiver hears: the dial, and the centre on its side)
