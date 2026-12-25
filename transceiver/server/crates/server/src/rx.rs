@@ -1864,10 +1864,12 @@ fn cat_bind(
     // (another user's programs go: they connected to that one's)
     l.packet.kiss.held_by(user);
     let mut k = l.packet.kiss.watch();
+    // (let go of before `status` takes packet's lock)
+    let kiss = k.borrow_and_update().clone();
     let out = vec![
         S::TciStatus(t.borrow_and_update().clone()),
         S::CatStatus(crate::links::Links::status(l, *i.borrow_and_update(), client)),
-        S::KissStatus(k.borrow_and_update().clone()),
+        S::KissStatus(l.packet.status(client, kiss)),
         S::HpsdrStatus(app.hpsdr.status(Some(&l.mac))),
     ];
     *tci_w = Some(t);
@@ -3235,7 +3237,10 @@ async fn run(
             }
             r = async { kiss_w.as_mut().unwrap().changed().await }, if kiss_w.is_some() => {
                 if r.is_ok() {
-                    let st = kiss_w.as_mut().unwrap().borrow_and_update().clone();
+                    let mut st = kiss_w.as_mut().unwrap().borrow_and_update().clone();
+                    if let Some(l) = &cat_link {
+                        st = l.packet.status(client, st);
+                    }
                     ws.send(msg(0, S::KissStatus(st))).await?;
                 } else {
                     kiss_w = None;

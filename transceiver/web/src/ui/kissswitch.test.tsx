@@ -11,7 +11,7 @@ vi.mock('./HostStats', () => ({}));
 import type { Kiss } from '../engine/packet';
 import { KissSwitch } from './StatusBar';
 
-const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, ports: [], timing: [], ...ch });
+const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, modem: '', receiverId: null, timing: null, ...ch });
 let sent: unknown[];
 beforeEach(() => {
   sent = [];
@@ -30,15 +30,15 @@ describe('KISS in the status bar', () => {
     press();
     expect(sent).toEqual([{ case: 'kissSet', value: { on: true, transmit: false } }]);
     // (nothing to hear with yet: said)
-    expect(s.said.join()).toContain('until a packet decoder runs');
+    expect(s.said.join()).toContain('until a packet decoder is set to transmit');
   });
   it('on: lit, with the programs on it, and off again by a press', () => {
-    s.store.kiss = kiss({ on: true, listening: true, programs: 2, clients: ['192.0.2.9:50123', '192.0.2.10:50124'], ports: [0] });
+    s.store.kiss = kiss({ on: true, listening: true, programs: 2, clients: ['192.0.2.9:50123', '192.0.2.10:50124'], modem: 'Packet on B', receiverId: 2 });
     expect(words()).toBe('|KISS|8100|2|');
     expect(html()).toMatch(/class="btn kissbtn on linked/);
     expect(html()).toContain('192.0.2.9:50123, 192.0.2.10:50124');
     expect(html()).toContain('Programs only listen.');
-    expect(html()).not.toContain('No packet decoder is running');
+    expect(html()).toContain('through Packet on B.');
     press();
     expect(sent).toEqual([{ case: 'kissSet', value: { on: false, transmit: false } }]);
     expect(s.said).toEqual([]);
@@ -54,10 +54,10 @@ describe('KISS in the status bar', () => {
     press();
     expect(sent).toEqual([{ case: 'kissSet', value: { on: false, transmit: true } }, { case: 'kissSet', value: { on: true, transmit: true } }]);
   });
-  it('no packet decoder running: said, as programs then hear nothing', () => {
+  it('no packet decoder transmitting: said, as programs then hear nothing', () => {
     s.store.kiss = kiss({ on: true, listening: true });
-    expect(html()).toContain('No packet decoder is running');
-    s.store.kiss = kiss({ ports: [0] });
+    expect(html()).toContain('No packet decoder is set to transmit');
+    s.store.kiss = kiss({ modem: 'Packet on A' });
     press();
     expect(s.said).toEqual([]);
   });

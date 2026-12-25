@@ -118,17 +118,17 @@ describe('the receiver wrong for the modem', () => {
 });
 
 describe('the KISS TNC’s switches', () => {
-  const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, ports: [], timing: [], ...ch });
+  const kiss = (ch: Partial<Kiss> = {}): Kiss => ({ available: true, on: false, listening: false, address: '0.0.0.0:8100', programs: 0, error: '', clients: [], transmit: false, modem: '', receiverId: null, timing: null, ...ch });
   let sent: unknown[];
   beforeEach(() => {
     sent = [];
     s.store = { kiss: kiss(), access: 'full', send: (m: unknown) => sent.push(m) };
   });
-  const panel = () => plain(renderToStaticMarkup(<KissPanel port={0} onPort={() => {}} />));
+  const panel = (through = 'this decoder') => plain(renderToStaticMarkup(<KissPanel through={through} />));
   /** (its elements, as it makes them: useState needs it drawn) */
   const press = (label: string) => {
     let got: ReactNode;
-    const Probe = () => ((got = KissPanel({ port: 0, onPort: () => {} })), null);
+    const Probe = () => ((got = KissPanel({ through: 'this decoder' })), null);
     renderToStaticMarkup(<Probe />);
     const t = elements(got).find((e) => (e.props as { label?: string }).label === label)!;
     (t.props as unknown as { onChange: (v: boolean) => void; on: boolean }).onChange(!(t.props as unknown as { on: boolean }).on);
@@ -152,13 +152,18 @@ describe('the KISS TNC’s switches', () => {
     press('Programs may transmit');
     expect(sent).toEqual([{ case: 'kissSet', value: { on: false, transmit: true } }, { case: 'kissSet', value: { on: true, transmit: false } }]);
   });
-  it('what a program has set on this decoder’s port: said', () => {
-    const t = (port: number, x: object) => create(KissTimingSchema, { port, ...x });
-    s.store.kiss = kiss({ on: true, listening: true, timing: [t(1, { txdelayMs: 10 })] });
+  it('whose decoder it goes through, or that there is none', () => {
+    expect(panel()).toContain('Programs hear and send through this decoder, on KISS port 0.');
+    expect(panel('Packet on B')).toContain('through Packet on B,');
+    expect(panel('')).toContain('No packet decoder is set to TX');
+  });
+  it('what a program has set: said', () => {
+    const t = (x: object) => create(KissTimingSchema, x);
+    s.store.kiss = kiss({ on: true, listening: true });
     expect(panel()).not.toContain('Set by a program');
-    s.store.kiss = kiss({ on: true, listening: true, timing: [t(0, { txdelayMs: 0, persist: 63, slottimeMs: 100, fullDuplex: false })] });
+    s.store.kiss = kiss({ on: true, listening: true, timing: t({ txdelayMs: 0, persist: 63, slottimeMs: 100, fullDuplex: false }) });
     expect(panel()).toContain('Set by a program: TXDELAY 0 ms, slot time 100 ms, persistence 63|');
-    s.store.kiss = kiss({ on: true, listening: true, timing: [t(0, { txtailMs: 30, fullDuplex: true })] });
+    s.store.kiss = kiss({ on: true, listening: true, timing: t({ txtailMs: 30, fullDuplex: true }) });
     expect(panel()).toContain('TXTAIL 30 ms, full duplex (it doesn’t wait for a clear channel)');
   });
   it('one that couldn’t open, one there isn’t, one that isn’t ours to switch: said', () => {
@@ -211,12 +216,10 @@ describe('the window', () => {
     const now = { ...st, ...ps };
     s.inst = { subscribe: () => () => {}, get: () => now, problem: () => '' };
     s.store = {
-      decoders: { 1: { kind: 'packet', opts: { ...PACKET_DEFAULT, ...o }, lossless: true } },
+      decoders: { 1: { kind: 'packet', opts: { ...PACKET_DEFAULT, ...o }, lossless: true, tx: true } },
       receivers: { 1: { receiverId: 1, params: { freqMhz: 10_147_600_000n, mode: Mode.USB, lowHz: 100, highHz: 3300 } } },
       streams: {},
       kiss: null,
-      selectedRx: 1,
-      txRx: null,
       access: 'full',
       send: () => {},
       ...store,
@@ -247,7 +250,26 @@ describe('the window', () => {
     expect(open()).toContain('Set your callsign first');
     s.call = 'M9ZZZ';
     expect(sendBox(open({}, {}, { access: 'listen' }))).toContain('disabled');
-    expect(open({}, {}, { receivers: { 1: { receiverId: 1, params: {} }, 2: { receiverId: 2, params: {} } }, selectedRx: 2 })).toContain('>Transmit on A<');
+  });
+  it('one decoder transmits: the others say which, and may be made it', () => {
+    const dec = (tx?: true) => ({ kind: 'packet', opts: PACKET_DEFAULT, lossless: true, ...(tx ? { tx } : {}) });
+    const two = { 1: { receiverId: 1, params: {} }, 2: { receiverId: 2, params: {} } };
+    const lit = (h: string) => /class="btn pkt-tx ([^"]*)" aria-pressed="(\w+)"/.exec(h)!.slice(1);
+    const on = { available: true, on: true, listening: true, address: 'x:1', programs: 0, error: '', clients: [], transmit: false, timing: null };
+    expect(lit(open())).toEqual(['on', 'true']);
+    // Another of this page's.
+    const other = open({}, {}, { receivers: two, decoders: { 1: dec(), 2: dec(true) }, kiss: { ...on, modem: 'Packet on B', receiverId: 2 } });
+    expect(lit(other)).toEqual(['', 'false']);
+    expect(plain(other)).toContain('This one only receives: packet is sent from Packet on B.|Send from A|');
+    expect(sendBox(other)).toContain('disabled');
+    // Another page's, though it's this page's choice too.
+    const away = open({}, {}, { kiss: { ...on, modem: 'Packet on C', receiverId: null } });
+    expect(lit(away)).toEqual(['', 'false']);
+    expect(plain(away)).toContain('packet is sent from Packet on C, in another page.|Send from A|');
+    // None at all.
+    expect(plain(open({}, {}, { decoders: { 1: dec() } }))).toContain('no packet decoder transmits.|Send from A|');
+    // (whichever receiver the voice transmitter is on is no matter)
+    expect(sendBox(open({}, {}, { receivers: two, selectedRx: 2 }))).not.toContain('disabled');
   });
   it('waiting and on the air: Halt can be pressed, the modem can’t be changed under it', () => {
     expect(open()).toMatch(/disabled=""[^>]*>Halt/);
@@ -271,6 +293,6 @@ describe('the window', () => {
   });
   it('the KISS TNC’s state is in sight', () => {
     expect(plain(open())).toContain('KISS TNC off');
-    expect(plain(open({}, {}, { kiss: { available: true, on: true, listening: true, address: 'x:1', programs: 2, error: '', clients: [], transmit: false, ports: [0] } }))).toMatch(/KISS TNC on\|2\|/);
+    expect(plain(open({}, {}, { kiss: { available: true, on: true, listening: true, address: 'x:1', programs: 2, error: '', clients: [], transmit: false, modem: 'Packet on A', receiverId: 1, timing: null } }))).toMatch(/KISS TNC on\|2\|/);
   });
 });

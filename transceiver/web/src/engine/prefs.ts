@@ -60,7 +60,7 @@ export type AddRxKind = 'radio' | 'hl2' | 'ubersdr' | 'kiwi' | 'usb';
 /** What packet's list shows: every frame, only those with text (I and UI), or only those from and to us. */
 export type PacketList = 'all' | 'text' | 'me';
 /** (every field away from its default, for the tests) */
-const PACKET_SAMPLE: PacketOpts = { modem: 'bpsk300', hz: 2150, pairs: 2, pairHz: 50, emphasis: 'all', bitRecovery: true, fx25: 'both', il2p: 'only', il2pCrc: true, il2pKeep: true, dcd: 60, txdelay: 400, txtail: 20, slottime: 200, persist: 63, port: 2, ardopMode: 4, hiTone: 3, level: -6 };
+const PACKET_SAMPLE: PacketOpts = { modem: 'bpsk300', hz: 2150, pairs: 2, pairHz: 50, emphasis: 'all', bitRecovery: true, fx25: 'both', il2p: 'only', il2pCrc: true, il2pKeep: true, dcd: 60, txdelay: 400, txtail: 20, slottime: 200, persist: 63, ardopMode: 4, hiTone: 3, level: -6 };
 
 /** Where a QSO can be sent (engine/uploads.ts). */
 const UPLOAD_SERVICES = ['qrz', 'clublog', 'eqsl', 'lotw', 'cloudlog', 'wavelog', 'hrdlog', 'n1mm', 'n3fjp', 'dxkeeper', 'adif'];

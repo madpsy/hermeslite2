@@ -7,7 +7,7 @@ import { ReceiverParamsSchema } from '../../wire/gen/control_pb';
 
 describe('packet’s settings', () => {
   it('begin as the TNC’s always have', () => {
-    expect(K.PACKET_DEFAULT).toEqual({ modem: 'afsk300', hz: 1700, pairs: 0, pairHz: 30, emphasis: 'none', bitRecovery: false, fx25: 'receive', il2p: 'off', il2pCrc: false, il2pKeep: false, dcd: 40, txdelay: 250, txtail: 50, slottime: 100, persist: 128, port: 0, ardopMode: 0, hiTone: 0, level: 0 });
+    expect(K.PACKET_DEFAULT).toEqual({ modem: 'afsk300', hz: 1700, pairs: 0, pairHz: 30, emphasis: 'none', bitRecovery: false, fx25: 'receive', il2p: 'off', il2pCrc: false, il2pKeep: false, dcd: 40, txdelay: 250, txtail: 50, slottime: 100, persist: 128, ardopMode: 0, hiTone: 0, level: 0 });
     expect(D.specFor('packet')).toEqual({ kind: 'packet', opts: K.PACKET_DEFAULT, lossless: true });
     expect(D.label(D.specFor('packet'))).toBe('Packet');
   });
@@ -16,11 +16,11 @@ describe('packet’s settings', () => {
     expect(K.cleanPacket(null)).toEqual(K.PACKET_DEFAULT);
     expect(K.cleanPacket({ modem: 'afsk9', hz: 'x', pairs: Infinity, pairHz: NaN, emphasis: 6, bitRecovery: 1, fx25: 'on', il2p: null, il2pCrc: 'yes', dcd: {}, port: '1' })).toEqual(K.PACKET_DEFAULT);
     // (out of range: to its edge; not whole: rounded)
-    expect(K.cleanPacket({ hz: 9999, pairs: 99, dcd: 0, persist: 0, port: 7, ardopMode: 40, level: 6, slottime: 0, txdelay: 250.4 })).toMatchObject({ hz: 3300, pairs: 8, dcd: 1, persist: 1, port: 3, ardopMode: 12, level: 0, slottime: 10, txdelay: 250 });
+    expect(K.cleanPacket({ hz: 9999, pairs: 99, dcd: 0, persist: 0, ardopMode: 40, level: 6, slottime: 0, txdelay: 250.4 })).toMatchObject({ hz: 3300, pairs: 8, dcd: 1, persist: 1, ardopMode: 12, level: 0, slottime: 10, txdelay: 250 });
     for (const m of K.PACKET_MODEMS) expect(K.cleanPacket({ modem: m.id }).modem).toBe(m.id);
   });
   it('come back whole with the station kept', () => {
-    const opts: K.PacketOpts = { modem: 'bpsk300', hz: 2150, pairs: 2, pairHz: 50, emphasis: 'all', bitRecovery: true, fx25: 'both', il2p: 'only', il2pCrc: true, il2pKeep: true, dcd: 60, txdelay: 400, txtail: 20, slottime: 200, persist: 63, port: 2, ardopMode: 4, hiTone: 3, level: -6 };
+    const opts: K.PacketOpts = { modem: 'bpsk300', hz: 2150, pairs: 2, pairHz: 50, emphasis: 'all', bitRecovery: true, fx25: 'both', il2p: 'only', il2pCrc: true, il2pKeep: true, dcd: 60, txdelay: 400, txtail: 20, slottime: 200, persist: 63, ardopMode: 4, hiTone: 3, level: -6 };
     for (const [k, v] of Object.entries(opts)) expect(v, k).not.toEqual(K.PACKET_DEFAULT[k as keyof K.PacketOpts]);
     const spec: D.PacketSpec = { kind: 'packet', opts, lossless: false, shown: true, win: { x: 1, y: 2, w: 600, h: 500 }, muted: true };
     const mem = new Map<string, string>();

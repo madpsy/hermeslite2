@@ -501,6 +501,9 @@ pub struct DataReq {
     pub stream: Option<Stream>,
     /// Its signal's envelope, as its encoder declares it: how near full scale it goes out.
     pub envelope: Envelope,
+    /// The radio's drive (0–15) and the digital drive (dB) for it, on a band the transmitter isn't set for; None: as
+    /// they're set, and as they change while it goes.
+    pub drive: Option<(u8, f32)>,
 }
 
 /// How a data transmission's audio goes on its carrier.
@@ -1607,7 +1610,9 @@ impl State {
             // (done above: the operator's)
             TxCmd::ExtStop => {}
             TxCmd::Spec(s) if self.data_keyed() => {
-                let live = TxSpec { drive_db: s.drive_db, drive4: s.drive4, ..self.spec.clone() };
+                let own = self.data.as_ref().and_then(|d| d.req.drive);
+                let (drive4, drive_db) = own.unwrap_or((s.drive4, s.drive_db));
+                let live = TxSpec { drive_db, drive4, ..self.spec.clone() };
                 if let Some(d) = &mut self.data {
                     d.saved = Some(s);
                 }
@@ -4199,7 +4204,17 @@ impl State {
         let at = d.req.at;
         let saved = self.spec.clone();
         let params = data_params(&d.req);
-        let spec = TxSpec { freq_hz: d.req.freq_hz, params, cw: false, test: None, rade: false, ..saved.clone() };
+        let (drive4, drive_db) = d.req.drive.unwrap_or((saved.drive4, saved.drive_db));
+        let spec = TxSpec {
+            freq_hz: d.req.freq_hz,
+            params,
+            drive4,
+            drive_db,
+            cw: false,
+            test: None,
+            rade: false,
+            ..saved.clone()
+        };
         d.saved = Some(saved);
         self.spec = spec;
         self.chain.configure(self.spec.chain_params());
@@ -7434,6 +7449,36 @@ mod tests {
             text: String::new(),
             stream: None,
             envelope: Envelope::Constant,
+            drive: None,
+        }
+    }
+
+    /// Sent on another band than the transmitter's: with the drive given for it, whatever happens to the transmitter's
+    /// meanwhile. Without one: the transmitter's, as it's moved.
+    #[test]
+    fn a_data_transmission_with_a_drive_of_its_own() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        let (otx, mut overs) = tokio::sync::mpsc::unbounded_channel();
+        f.tx.overs.lock().push(otx);
+        let set = |(drive4, drive_db)| TxSpec { freq_hz: 7.1e6, drive4, drive_db, ..TxSpec::default() };
+        f.tx.cmd.send(TxCmd::Spec(set((5, -9.0)))).unwrap();
+        // (the drive given, where the transmitter's is moved to while it's on the air, and the most it went out with)
+        for (id, drive, to, most) in [
+            (1, Some((3, -12.0)), (8, -6.0), (3, -12.0)),
+            (2, None, (9, -5.0), (9, -5.0)),
+            (3, Some((11, -2.0)), (9, -5.0), (11, -2.0)),
+        ] {
+            let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
+            f.tx.cmd.send(TxCmd::Data(DataReq { drive, ..data_req(id, tone(1.0), at) })).unwrap();
+            wait_for(&mut ev, id, DataState::OnAir, 1.5);
+            f.tx.cmd.send(TxCmd::Spec(set(to))).unwrap();
+            wait_for(&mut ev, id, DataState::Done, 3.0);
+            std::thread::sleep(Duration::from_millis(200));
+            let o = overs.try_recv().expect("logged");
+            assert_eq!((o.freq_hz, o.drive4, o.drive_db), (14.074e6, most.0, most.1), "{id}");
         }
     }
 
@@ -7571,7 +7616,9 @@ mod tests {
                     .collect()
             };
             // (half a second of it, from the middle)
-            let z = &z[z.len() / 2 - 12_000..z.len() / 2 + 12_000];
+            // (and a sample more for FM: the differences between them are whole turns of its tones)
+            let more = &z[z.len() / 2 - 12_000..=z.len() / 2 + 12_000];
+            let z = &more[..24_000];
             let db = |v: f64| 20.0 * v.max(1e-9).log10();
             let level = |hz: f64| db(at_hz(z, hz).norm());
             match emission {
@@ -7580,7 +7627,7 @@ mod tests {
                     // the outermost sidebands go)
                     let (lo, hi) = z.iter().fold((9f32, 0f32), |(a, b), v| (a.min(v.norm()), b.max(v.norm())));
                     assert!((db(lo as f64) + 6.5).abs() < 0.4 && (db(hi as f64) + 6.5).abs() < 0.2, "{lo} {hi}");
-                    let a = discriminate(z, 3_000.0);
+                    let a = discriminate(more, 3_000.0);
                     let (one, two) = (2.0 * at_hz(&a, 1_200.0).norm(), 2.0 * at_hz(&a, 2_200.0).norm());
                     assert!((one - 0.6).abs() < 0.005 && (two - 0.3).abs() < 0.005, "FM's audio {one:.4} {two:.4}");
                     let p: f64 = a.iter().map(|v| (v.re as f64).powi(2)).sum::<f64>() / a.len() as f64;

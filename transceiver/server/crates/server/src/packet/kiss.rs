@@ -1,11 +1,12 @@
 //! The KISS port: a radio's packet as a KISS TNC on the network (TCP), for terminal programs, APRS clients and nodes.
-//! Every program is sent every frame heard; a program's own go out by the modem on the port its frames name.
+//! It's the packet decoder that transmits, on port 0, the only one: every program is sent every frame that one hears, and
+//! a program's own go out by its modem.
 //!
 //! As the paper has it (Chepponis & Karn, 1987): data (0), TXDELAY, persistence, slot time, TXtail and full duplex (1 to
 //! 5), and besides them data to be acknowledged (ACKMODE, 12). What a program sets holds in place of the page's while
 //! it's connected and programs may transmit. (The original takes the settings and does nothing with them; the paper
 //! says a TNC must have them.) SetHardware (6), "exit KISS" (0xFF: there's nothing to exit to), commands there aren't
-//! and ports past 3 are ignored, as it says to.
+//! and other ports are ignored, as it says to.
 //!
 //! Each program has a queue of its own, so one that doesn't read, or whose computer has gone, never holds the others
 //! up: when its queue is full it's disconnected.
@@ -95,6 +96,11 @@ impl Kiss {
             f(s);
             *s != old
         });
+    }
+
+    /// What `Packet::status` says besides has changed.
+    pub fn changed(&self) {
+        self.status.send_modify(|_| {});
     }
 
     /// Whether programs may transmit: both switches.
@@ -325,16 +331,16 @@ async fn connection(
 
 /// A KISS frame from a program.
 fn frame(p: &Packet, me: &Program, f: packet::kiss::Frame) {
-    if f.port > 3 {
+    if f.port != 0 {
         return;
     }
     match f.command {
-        DATA => p.program(me, f.port, f.data, None, Instant::now()),
+        DATA => p.program(me, f.data, None, Instant::now()),
         // (one too short to hold its two bytes and a frame is nothing to send, nor to acknowledge)
         ACKMODE if f.data.len() > 2 => {
-            p.program(me, f.port, f.data[2..].to_vec(), Some([f.data[0], f.data[1]]), Instant::now())
+            p.program(me, f.data[2..].to_vec(), Some([f.data[0], f.data[1]]), Instant::now())
         }
-        TXDELAY..=FULL_DUPLEX if !f.data.is_empty() => p.ask(me, f.port, f.command, f.data[0]),
+        TXDELAY..=FULL_DUPLEX if !f.data.is_empty() => p.ask(me, f.command, f.data[0]),
         _ => {}
     }
 }

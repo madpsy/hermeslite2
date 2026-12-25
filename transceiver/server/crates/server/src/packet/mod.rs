@@ -1,10 +1,11 @@
 //! AX.25 packet, the server's side: a radio's KISS TNC, whose receivers are the pages' decoders.
 //!
-//! A page's decoder registers its modem (`PacketModem`) under a KISS port, tells what it hears (`PacketHeard`) and
-//! whether its channel is in use (`PacketBusy`). Programs on the KISS port (`kiss.rs`) are sent every frame heard, and
-//! send theirs; the page sends its own (`PacketSend`). Each modem's frames wait here for the channel (`access.rs`), then
-//! go out together in one transmission (`stream.rs`), an engine data transmission like any other mode's: its band plan,
-//! protections, time-out and log. One transmission at a time a radio, and none while anything else has its transmitter.
+//! Any number of decoders may run in the pages, each with a modem of its own; one of them, the one chosen there,
+//! transmits, and is the KISS TNC. That one registers its modem here (`PacketModem`), tells what it hears
+//! (`PacketHeard`) and whether its channel is in use (`PacketBusy`). Programs on the KISS port (`kiss.rs`) are sent
+//! every frame it hears, and send theirs; the page sends its own (`PacketSend`). The frames wait here for the channel
+//! (`access.rs`), then go out together in one transmission (`stream.rs`), an engine data transmission like any other
+//! mode's: its band plan, protections, time-out and log. None while anything else has the transmitter.
 //!
 //! Frames that come while a modem transmits join its transmission, up to the transmitter's time-out: a queue too long
 //! for one is sent in several, each waiting for the channel, never cut within a frame. (The original's ARDOP does so;
@@ -149,11 +150,12 @@ impl Air for RadioAir {
 /// A modem as its page set it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModemSet {
-    pub port: u8,
     pub tx: packet::tx::Settings,
     pub freq_hz: f64,
     pub emission: Emission,
     pub level_db: f32,
+    /// Its band's drive (`DataReq::drive`), where the transmitter is set for another.
+    pub drive: Option<(u8, f32)>,
     pub slot_ms: u32,
     pub persist: u32,
     pub source: String,
@@ -162,9 +164,6 @@ pub struct ModemSet {
 impl ModemSet {
     /// From the page's message, everything within what the transmitter takes; why it can't be.
     pub fn from_pb(m: &pb::PacketModem) -> Result<ModemSet, String> {
-        if m.port > 3 {
-            return Err(format!("KISS port {} isn't one of 0 to 3", m.port));
-        }
         let modem = packet::Modem::by_id(&m.modem).ok_or_else(|| format!("no packet modem \"{}\"", m.modem))?;
         let emission = match pb::packet_modem::Emission::try_from(m.emission) {
             Ok(pb::packet_modem::Emission::Usb) => Emission::Usb,
@@ -180,7 +179,6 @@ impl ModemSet {
         }
         let within = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         Ok(ModemSet {
-            port: m.port as u8,
             tx: packet::tx::Settings {
                 modem,
                 hz: match modem.fixed_hz() {
@@ -209,6 +207,7 @@ impl ModemSet {
             freq_hz: m.dial_mhz as f64 / 1e3,
             emission,
             level_db: within(m.level_db, -40.0, 0.0),
+            drive: m.drive4.zip(m.drive_db).map(|(d, db)| (d.min(15) as u8, within(db, -40.0, 0.0))),
             slot_ms: m.slottime_ms.min(10_000),
             persist: m.persist.clamp(1, 255),
             source: m.source.chars().take(40).collect(),
@@ -220,7 +219,11 @@ impl ModemSet {
     /// Whether a frame goes out just the same as set so (one that comes after the dial moved mustn't go out where it
     /// was).
     fn same_signal(&self, o: &ModemSet) -> bool {
-        self.tx == o.tx && self.freq_hz == o.freq_hz && self.emission == o.emission && self.level_db == o.level_db
+        self.tx == o.tx
+            && self.freq_hz == o.freq_hz
+            && self.emission == o.emission
+            && self.level_db == o.level_db
+            && self.drive == o.drive
     }
 }
 
@@ -232,8 +235,8 @@ pub struct Program {
     pub reply: mpsc::Sender<Arc<Vec<u8>>>,
 }
 
-/// What programs have set on a KISS port, by command (`packet::kiss::TXDELAY` to `FULL_DUPLEX`): by which connection,
-/// and its byte. The latest holds, for all the modem sends, until that program goes.
+/// What programs have set, by command (`packet::kiss::TXDELAY` to `FULL_DUPLEX`): by which connection, and its byte.
+/// The latest holds, for all that's sent, until that program goes.
 type Asked = [Option<(u64, u8)>; 5];
 
 fn asked(a: &Asked, command: u8) -> Option<u32> {
@@ -257,8 +260,8 @@ impl ModemSet {
 #[derive(Clone)]
 struct From {
     program: Program,
-    /// ACKMODE: the bytes to send back, with the port they came for.
-    ack: Option<(u8, [u8; 2])>,
+    /// ACKMODE: the bytes to send back.
+    ack: Option<[u8; 2]>,
 }
 
 /// A frame on its way out.
@@ -309,8 +312,7 @@ impl Modem {
     }
 
     /// Its settings made again, from its page's and what programs have `asked`.
-    fn settle(&mut self, asked: &[Asked; 4]) {
-        let a = &asked[self.page.port as usize & 3];
+    fn settle(&mut self, a: &Asked) {
         let set = self.page.with(a);
         self.full_duplex = self::asked(a, packet::kiss::FULL_DUPLEX).is_some_and(|v| v != 0);
         self.access.set(set.slot_ms, set.persist);
@@ -328,6 +330,15 @@ impl Modem {
     /// Whether `measure` has something to do for it.
     fn wants_measure(&self) -> bool {
         self.wants_ready() || self.waiting.iter().any(|f| f.secs.is_none())
+    }
+
+    /// Drop the frames waiting that `what` says.
+    fn drop_waiting(&mut self, what: impl Fn(&Frame) -> bool, why: &str) {
+        let now = Instant::now();
+        let (out, keep): (VecDeque<Frame>, VecDeque<Frame>) =
+            std::mem::take(&mut self.waiting).into_iter().partition(&what);
+        self.waiting = keep;
+        out.iter().for_each(|f| self.report(f, State::Dropped, why, now, self.waiting.len()));
     }
 
     fn report(&self, f: &Frame, state: State, reason: &str, at: Instant, waiting: usize) {
@@ -375,10 +386,11 @@ struct Over {
 
 #[derive(Default)]
 struct Inner {
-    modems: Vec<Modem>,
+    /// The one that transmits, if one does.
+    modem: Option<Modem>,
     over: Option<Over>,
-    /// What programs have set, by KISS port.
-    asked: [Asked; 4],
+    /// What programs have set.
+    asked: Asked,
     /// Programs may transmit: what they set counts only then.
     programs: bool,
 }
@@ -387,11 +399,18 @@ impl Inner {
     fn settle(&mut self) {
         let none = Default::default();
         let asked = if self.programs { &self.asked } else { &none };
-        self.modems.iter_mut().for_each(|m| m.settle(asked));
+        if let Some(m) = &mut self.modem {
+            m.settle(asked);
+        }
+    }
+
+    /// The modem, if it's this one's.
+    fn of(&mut self, client: u64, receiver: u32) -> Option<&mut Modem> {
+        self.modem.as_mut().filter(|m| m.is(client, receiver))
     }
 }
 
-/// One radio's packet: its modems and its KISS port.
+/// One radio's packet: the modem that transmits, and the KISS port.
 pub struct Packet {
     inner: Mutex<Inner>,
     seq: AtomicU32,
@@ -443,8 +462,9 @@ impl Packet {
 
     // From the pages.
 
-    /// A page's modem, as it now is. Its KISS port has one modem: another's is refused. Whatever is refused, nothing
-    /// goes out any more as the modem was: what the page says of the channel is of where it is now.
+    /// The modem that transmits, as its page has it now. One a radio: a page has another of its decoders in its place
+    /// by saying so; another page's goes only when it's chosen there (`take`), or its page has gone quiet. Whatever is
+    /// refused, nothing goes out any more as the modem was: what the page says of the channel is of where it is now.
     #[allow(clippy::too_many_arguments)]
     pub fn modem(
         &self,
@@ -457,63 +477,69 @@ impl Packet {
         now: Instant,
     ) -> Result<(), String> {
         let receiver = m.receiver_id;
-        let mut set = match ModemSet::from_pb(m) {
+        let set = match ModemSet::from_pb(m) {
             Ok(s) => s,
             Err(e) => {
                 self.remove(|m| m.is(client, receiver), &e);
                 return Err(e);
             }
         };
-        // (a page that went without a word, its connection not yet known to be gone: it could send nothing anyway)
-        self.remove(
-            |m| {
-                m.set.port == set.port
-                    && m.client != client
-                    && m.busy.is_some_and(|b| now.saturating_duration_since(b.1) >= access::STALE)
-            },
-            "its page went",
-        );
-        let mut taken = None;
+        if let Some(o) = self.inner.lock().modem.as_ref().filter(|o| o.client != client) {
+            // (one that went without a word, its connection not yet known to be gone: it could send nothing anyway)
+            let quiet = o.busy.is_some_and(|b| now.saturating_duration_since(b.1) >= access::STALE);
+            if !m.take && !quiet {
+                return Err(format!("{} transmits, in another page", name(&o.page.source)));
+            }
+        }
+        self.remove(|m| !m.is(client, receiver), &format!("{} transmits now", name(&set.source)));
         {
             let mut g = self.inner.lock();
-            let other = g.modems.iter().find(|m| m.set.port == set.port && !m.is(client, receiver));
-            let mine = g.modems.iter().find(|m| m.is(client, receiver)).map(|m| m.set.port);
-            if let Some(o) = other {
-                let of = if o.set.source.is_empty() { "another modem" } else { &o.set.source };
-                let e = format!("KISS port {} is {of}'s: choose another", set.port);
-                // (one that's on keeps the port it has)
-                set.port = mine.ok_or_else(|| e.clone())?;
-                taken = Some(e);
-            }
-            match g.modems.iter_mut().find(|m| m.is(client, receiver)) {
-                Some(m) => (m.page, m.air, m.can_transmit) = (set, air.clone(), can_transmit),
-                None => g.modems.push(Modem {
-                    client,
-                    receiver,
-                    user: user.to_string(),
-                    access: Access::new(set.slot_ms, set.persist),
-                    page: set.clone(),
-                    set,
-                    full_duplex: false,
-                    air: air.clone(),
-                    can_transmit,
-                    reports: reports.clone(),
-                    busy: None,
-                    waiting: VecDeque::new(),
-                    ready: None,
-                    said: HashSet::new(),
-                }),
+            match &mut g.modem {
+                Some(m) => {
+                    let renamed = m.page.source != set.source;
+                    (m.page, m.air, m.can_transmit) = (set, air.clone(), can_transmit);
+                    if renamed {
+                        self.kiss.changed();
+                    }
+                }
+                None => {
+                    tracing::info!("packet: {} transmits", name(&set.source));
+                    g.modem = Some(Modem {
+                        client,
+                        receiver,
+                        user: user.to_string(),
+                        access: Access::new(set.slot_ms, set.persist),
+                        page: set.clone(),
+                        set,
+                        full_duplex: false,
+                        air: air.clone(),
+                        can_transmit,
+                        reports: reports.clone(),
+                        busy: None,
+                        waiting: VecDeque::new(),
+                        ready: None,
+                        said: HashSet::new(),
+                    });
+                    self.kiss.changed();
+                }
             }
             g.settle();
-            self.tell_ports(&g);
         }
         self.wake.notify_one();
-        taken.map_or(Ok(()), Err)
+        Ok(())
     }
 
-    /// The decoder was closed: its port is free, what it had waiting is dropped, what it has on the air stopped.
+    /// The KISS port's state with whose modem it has, for `client`.
+    pub fn status(&self, client: u64, mut s: pb::KissStatus) -> pb::KissStatus {
+        let g = self.inner.lock();
+        s.modem = g.modem.as_ref().map(|m| name(&m.page.source).to_string()).unwrap_or_default();
+        s.receiver_id = g.modem.as_ref().filter(|m| m.client == client).map(|m| m.receiver);
+        s
+    }
+
+    /// The decoder was closed, or no longer transmits: what it had waiting is dropped, what it has on the air stopped.
     pub fn modem_off(&self, client: u64, receiver: u32) {
-        self.remove(|m| m.is(client, receiver), "the decoder was closed");
+        self.remove(|m| m.is(client, receiver), "the decoder was closed, or no longer transmits");
     }
 
     /// The page went, or its session let the radio go or lost it.
@@ -524,45 +550,31 @@ impl Packet {
     fn remove(&self, which: impl Fn(&Modem) -> bool, why: &str) {
         let now = Instant::now();
         let mut g = self.inner.lock();
-        for m in g.modems.iter().filter(|m| which(m)) {
-            for (k, f) in m.waiting.iter().enumerate() {
-                m.report(f, State::Dropped, why, now, m.waiting.len() - k - 1);
-            }
+        let Some(m) = g.modem.take_if(|m| which(m)) else { return };
+        for (k, f) in m.waiting.iter().enumerate() {
+            m.report(f, State::Dropped, why, now, m.waiting.len() - k - 1);
         }
-        let i = &mut *g;
-        if let Some(o) = &mut i.over
-            && i.modems.iter().any(|m| m.is(o.client, o.receiver) && which(m))
-        {
-            // (its frames' end is said now: once the modem is gone there's no one to tell)
+        if let Some(o) = g.over.as_mut().filter(|o| m.is(o.client, o.receiver)) {
+            // (its frames' end is said now: there's no one to tell later)
             let left: Vec<Frame> = o.frames.drain(o.sent..).collect();
-            if let Some(m) = i.modems.iter().find(|m| m.is(o.client, o.receiver)) {
-                left.iter().for_each(|f| m.report(f, State::Dropped, why, now, 0));
-            }
+            left.iter().for_each(|f| m.report(f, State::Dropped, why, now, 0));
             o.stopped = Some(why.into());
             o.air.stop(o.id);
         }
-        g.modems.retain(|m| !which(m));
-        self.tell_ports(&g);
+        self.kiss.changed();
     }
 
-    fn tell_ports(&self, g: &Inner) {
-        let mut p: Vec<u32> = g.modems.iter().map(|m| m.set.port as u32).collect();
-        p.sort_unstable();
-        self.kiss.update(|s| s.ports = p);
-    }
-
-    /// Whether the radio may transmit, for a page's modems (marked receive only, or cleared, since).
+    /// Whether the radio may transmit, for a page's modem (marked receive only, or cleared, since).
     pub fn can_transmit(&self, client: u64, yes: bool) {
         let mut g = self.inner.lock();
-        for m in g.modems.iter_mut().filter(|m| m.client == client) {
-            m.can_transmit = yes;
-            m.said.retain(|s| s.1 != Why::ReceiveOnly);
-        }
+        let Some(m) = g.modem.as_mut().filter(|m| m.client == client) else { return };
+        m.can_transmit = yes;
+        m.said.retain(|s| s.1 != Why::ReceiveOnly);
         if yes {
             return;
         }
-        self.drop_waiting(&mut g, |m| m.client == client, |_| true, RECEIVE_ONLY);
-        if let Some(o) = g.over.as_mut().filter(|o| o.client == client) {
+        m.drop_waiting(|_| true, RECEIVE_ONLY);
+        if let Some(o) = &mut g.over {
             o.stopped = Some(RECEIVE_ONLY.into());
             o.air.stop(o.id);
         }
@@ -570,16 +582,17 @@ impl Packet {
 
     /// Frames a page's decoder heard: to every program.
     pub fn heard(&self, client: u64, h: &pb::PacketHeard) {
-        let port = self.inner.lock().modems.iter().find(|m| m.is(client, h.receiver_id)).map(|m| m.set.port);
-        let Some(port) = port else { return };
+        if self.inner.lock().of(client, h.receiver_id).is_none() {
+            return;
+        }
         for f in h.frames.iter().filter(|f| !f.data.is_empty() && f.data.len() <= MAX_FRAME) {
-            self.kiss.to_all(packet::kiss::encode(port, packet::kiss::DATA, &f.data));
+            self.kiss.to_all(packet::kiss::encode(0, packet::kiss::DATA, &f.data));
         }
     }
 
     /// Whether a page's decoder's channel is in use.
     pub fn busy(&self, client: u64, receiver: u32, busy: bool, now: Instant) {
-        if let Some(m) = self.inner.lock().modems.iter_mut().find(|m| m.is(client, receiver)) {
+        if let Some(m) = self.inner.lock().of(client, receiver) {
             m.busy = Some((busy, now));
             if busy && !m.full_duplex {
                 // (however short: it may be clear again before it's next looked at)
@@ -591,11 +604,7 @@ impl Packet {
     /// The page's own frame, `id` its number for it: said if it can't be (its modem isn't on here).
     pub fn send(&self, client: u64, s: pb::PacketSend, now: Instant) -> Result<(), String> {
         let mut g = self.inner.lock();
-        let m = g
-            .modems
-            .iter_mut()
-            .find(|m| m.is(client, s.receiver_id))
-            .ok_or("the decoder's modem isn't on at the server")?;
+        let m = g.of(client, s.receiver_id).ok_or("another decoder transmits")?;
         let refused = if s.id == 0 {
             return Err("a frame needs a number".into());
         } else if s.frame.is_empty() || s.frame.len() > MAX_FRAME {
@@ -630,38 +639,26 @@ impl Packet {
     /// What a modem has waiting is dropped, and its transmission stopped.
     pub fn cancel(&self, client: u64, receiver: u32) {
         let mut g = self.inner.lock();
-        self.drop_waiting(&mut g, |m| m.is(client, receiver), |_| true, CANCELLED);
-        if let Some(o) = &mut g.over
-            && (o.client, o.receiver) == (client, receiver)
-        {
+        let Some(m) = g.of(client, receiver) else { return };
+        m.drop_waiting(|_| true, CANCELLED);
+        if let Some(o) = &mut g.over {
             o.stopped = Some(CANCELLED.into());
             o.air.stop(o.id);
         }
     }
 
-    /// Drop what waits of `which` modems' frames that `what` says.
-    fn drop_waiting(&self, g: &mut Inner, which: impl Fn(&Modem) -> bool, what: impl Fn(&Frame) -> bool, why: &str) {
-        let now = Instant::now();
-        for m in g.modems.iter_mut().filter(|m| which(m)) {
-            let (out, keep): (VecDeque<Frame>, VecDeque<Frame>) =
-                std::mem::take(&mut m.waiting).into_iter().partition(&what);
-            m.waiting = keep;
-            out.iter().for_each(|f| m.report(f, State::Dropped, why, now, m.waiting.len()));
-        }
-    }
-
     // From the programs.
 
-    /// A program's data frame for the modem on `port` (`ack`: ACKMODE's two bytes, sent back once it has been sent).
-    fn program(&self, from: &Program, port: u8, data: Vec<u8>, ack: Option<[u8; 2]>, now: Instant) {
+    /// A program's data frame (`ack`: ACKMODE's two bytes, sent back once it has been sent).
+    fn program(&self, from: &Program, data: Vec<u8>, ack: Option<[u8; 2]>, now: Instant) {
         if data.is_empty() || data.len() > MAX_FRAME {
             return;
         }
         let mut g = self.inner.lock();
         // (asked with the lock held: switched off meanwhile, `programs` would have been and gone)
         let transmit = self.kiss.transmit();
-        let Some(m) = g.modems.iter_mut().find(|m| m.set.port == port) else {
-            tracing::debug!("KISS: {} sent a frame for port {port}, which has no modem", from.addr);
+        let Some(m) = &mut g.modem else {
+            tracing::debug!("KISS: {} sent a frame, and no decoder transmits", from.addr);
             return;
         };
         let why = if !transmit {
@@ -678,36 +675,33 @@ impl Packet {
         {
             return;
         }
-        let from = From { program: from.clone(), ack: ack.map(|a| (port, a)) };
+        let from = From { program: from.clone(), ack };
         let f = self.frame(0, data, Some(from), now);
         self.queue(m, f, why.map(|w| w.1), now);
     }
 
-    /// A program has set one of the transmitter's settings (`packet::kiss::TXDELAY` to `FULL_DUPLEX`) on `port`.
-    fn ask(&self, from: &Program, port: u8, command: u8, value: u8) {
+    /// A program has set one of the transmitter's settings (`packet::kiss::TXDELAY` to `FULL_DUPLEX`).
+    fn ask(&self, from: &Program, command: u8, value: u8) {
         let mut g = self.inner.lock();
-        let was = g.asked[port as usize][command as usize - 1].replace((from.conn, value));
+        let was = g.asked[command as usize - 1].replace((from.conn, value));
         if was.is_some_and(|w| w.1 == value) {
             return;
         }
-        tracing::info!("KISS: {} set command {command} on port {port} to {value}", from.addr);
+        tracing::info!("KISS: {} set command {command} to {value}", from.addr);
         g.settle();
         self.tell_timing(&g);
     }
 
     fn tell_timing(&self, g: &Inner) {
         use packet::kiss::{FULL_DUPLEX, PERSISTENCE, SLOT_TIME, TXDELAY, TXTAIL};
-        let all = g.asked.iter().enumerate().filter(|(_, a)| g.programs && a.iter().any(Option::is_some));
-        let timing = all
-            .map(|(port, a)| pb::KissTiming {
-                port: port as u32,
-                txdelay_ms: asked(a, TXDELAY).map(|v| v * 10),
-                persist: asked(a, PERSISTENCE),
-                slottime_ms: asked(a, SLOT_TIME).map(|v| v * 10),
-                txtail_ms: asked(a, TXTAIL).map(|v| v * 10),
-                full_duplex: asked(a, FULL_DUPLEX).map(|v| v != 0),
-            })
-            .collect();
+        let a = &g.asked;
+        let timing = (g.programs && a.iter().any(Option::is_some)).then(|| pb::KissTiming {
+            txdelay_ms: asked(a, TXDELAY).map(|v| v * 10),
+            persist: asked(a, PERSISTENCE),
+            slottime_ms: asked(a, SLOT_TIME).map(|v| v * 10),
+            txtail_ms: asked(a, TXTAIL).map(|v| v * 10),
+            full_duplex: asked(a, FULL_DUPLEX).map(|v| v != 0),
+        });
         self.kiss.update(|s| s.timing = timing);
     }
 
@@ -715,8 +709,10 @@ impl Packet {
     /// connects, sends and goes).
     fn forget(&self, conn: u64) {
         let mut g = self.inner.lock();
-        g.modems.iter_mut().for_each(|m| m.said.retain(|s| s.0 != conn));
-        g.asked.iter_mut().flatten().for_each(|a| *a = a.filter(|a| a.0 != conn));
+        if let Some(m) = &mut g.modem {
+            m.said.retain(|s| s.0 != conn);
+        }
+        g.asked.iter_mut().for_each(|a| *a = a.filter(|a| a.0 != conn));
         g.settle();
         self.tell_timing(&g);
     }
@@ -725,14 +721,18 @@ impl Packet {
     /// is on the air stops.
     fn programs(&self, may: bool) {
         let mut g = self.inner.lock();
-        g.modems.iter_mut().for_each(|m| m.said.retain(|s| s.1 != Why::Off));
+        if let Some(m) = &mut g.modem {
+            m.said.retain(|s| s.1 != Why::Off);
+        }
         g.programs = may;
         g.settle();
         self.tell_timing(&g);
         if may {
             return;
         }
-        self.drop_waiting(&mut g, |_| true, |f| f.from.is_some(), PROGRAMS_OFF);
+        if let Some(m) = &mut g.modem {
+            m.drop_waiting(|f| f.from.is_some(), PROGRAMS_OFF);
+        }
         if let Some(o) = &mut g.over
             && o.frames[o.sent..].iter().any(|f| f.from.is_some())
         {
@@ -743,18 +743,18 @@ impl Packet {
 
     // The channel and the transmissions.
 
-    /// What takes too long to do with the lock held: a modulator for the next transmission of each modem with frames
+    /// What takes too long to do with the lock held: a modulator for the next transmission, if there are frames
     /// waiting, and how long each frame takes to send. One at a time: false when there was nothing to do.
     fn measure(&self) -> bool {
-        let new = self.inner.lock().modems.iter().find(|m| m.wants_ready()).map(|m| (m.client, m.receiver, m.set.tx));
-        if let Some((client, receiver, set)) = new {
+        let new = self.inner.lock().modem.as_ref().filter(|m| m.wants_ready()).map(|m| m.set.tx);
+        if let Some(set) = new {
             let out = Outgoing::new(set);
-            if let Some(m) = self.inner.lock().modems.iter_mut().find(|m| m.is(client, receiver)) {
+            if let Some(m) = &mut self.inner.lock().modem {
                 m.ready = Some(out);
             }
             return true;
         }
-        let found = self.inner.lock().modems.iter().find_map(|m| {
+        let found = self.inner.lock().modem.as_ref().and_then(|m| {
             m.waiting.iter().find(|f| f.secs.is_none()).map(|f| (f.seq, m.set.tx, f.data.clone(), m.air.clone()))
         });
         let Some((seq, set, data, air)) = found else { return false };
@@ -766,8 +766,8 @@ impl Packet {
             Err(too_long(s, limit))
         });
         let mut g = self.inner.lock();
-        for m in g.modems.iter_mut().filter(|m| m.set.tx == set) {
-            let Some(k) = m.waiting.iter().position(|f| f.seq == seq) else { continue };
+        let Some(m) = g.modem.as_mut().filter(|m| m.set.tx == set) else { return true };
+        if let Some(k) = m.waiting.iter().position(|f| f.seq == seq) {
             match &secs {
                 Ok(s) => m.waiting[k].secs = Some(*s),
                 Err(e) => {
@@ -779,35 +779,30 @@ impl Packet {
         true
     }
 
-    /// Time has come to `now`: what the transmission has done, and whether a modem may start one.
+    /// Time has come to `now`: what the transmission has done, and whether another may start.
     fn step(&self, now: Instant) {
         let mut g = self.inner.lock();
         let i = &mut *g;
         self.follow(i, now);
-        for m in i.modems.iter_mut() {
-            while m.waiting.front().is_some_and(|f| now.saturating_duration_since(f.since) >= MAX_WAIT) {
-                let f = m.waiting.pop_front().unwrap();
-                let why = m.air.busy().unwrap_or_else(|| "the channel in use".into());
-                let s = MAX_WAIT.as_secs() / 60;
-                m.report(&f, State::Dropped, &format!("waited {s} minutes ({why})"), now, m.waiting.len());
-            }
-            if m.waiting.len() < MAX_WAITING / 2 {
-                m.said.retain(|s| s.1 != Why::Full);
-            }
+        let Some(m) = &mut i.modem else { return };
+        while m.waiting.front().is_some_and(|f| now.saturating_duration_since(f.since) >= MAX_WAIT) {
+            let f = m.waiting.pop_front().unwrap();
+            let why = m.air.busy().unwrap_or_else(|| "the channel in use".into());
+            let s = MAX_WAIT.as_secs() / 60;
+            m.report(&f, State::Dropped, &format!("waited {s} minutes ({why})"), now, m.waiting.len());
         }
-        let Inner { modems, over, .. } = i;
-        for m in modems.iter_mut() {
-            if over.is_some() || m.air.busy().is_some() {
-                m.access.hold();
-                continue;
-            }
-            // (nothing said of the channel for a while: the page is asleep or its link is down; nothing sent blind)
-            // (full duplex: whether it's in use is no matter, but the page must still be there)
-            let in_use =
-                m.busy.is_none_or(|(b, at)| b && !m.full_duplex || now.saturating_duration_since(at) >= access::STALE);
-            if m.access.step(now, in_use, &mut || (self.draw)()) && !m.waiting.is_empty() && m.can_transmit {
-                *over = Self::begin(m, now);
-            }
+        if m.waiting.len() < MAX_WAITING / 2 {
+            m.said.retain(|s| s.1 != Why::Full);
+        }
+        if i.over.is_some() || m.air.busy().is_some() {
+            return m.access.hold();
+        }
+        // (nothing said of the channel for a while: the page is asleep or its link is down; nothing sent blind)
+        // (full duplex: whether it's in use is no matter, but the page must still be there)
+        let in_use =
+            m.busy.is_none_or(|(b, at)| b && !m.full_duplex || now.saturating_duration_since(at) >= access::STALE);
+        if m.access.step(now, in_use, &mut || (self.draw)()) && !m.waiting.is_empty() && m.can_transmit {
+            i.over = Self::begin(m, now);
         }
     }
 
@@ -835,11 +830,12 @@ impl Packet {
             low_hz: plan.low_hz,
             high_hz: plan.high_hz,
             level_db: m.set.level_db,
-            label: if m.set.source.is_empty() { "Packet".into() } else { m.set.source.clone() },
+            label: name(&m.set.source).into(),
             mode: "Packet".into(),
             text: String::new(),
             stream: Some(Stream(pull)),
             envelope: plan.envelope,
+            drive: m.set.drive,
         };
         match m.air.send(&m.user, req) {
             Ok(events) => Some(Over {
@@ -890,9 +886,9 @@ impl Packet {
 
     /// The transmission in hand: its changes, what of it is on the air, and what joins it.
     fn follow(&self, i: &mut Inner, now: Instant) {
-        let Inner { modems, over, .. } = i;
+        let Inner { modem, over, .. } = i;
         let Some(o) = over else { return };
-        let mut m = modems.iter_mut().find(|m| m.is(o.client, o.receiver));
+        let mut m = modem.as_mut().filter(|m| m.is(o.client, o.receiver));
         let mut end = None;
         loop {
             match o.events.try_recv() {
@@ -950,8 +946,8 @@ impl Packet {
         // Its acknowledgements, now that the channel is free for the answer (as the original sends them; there, not
         // after an ARDOP or a G3RUH transmission: an oversight, its own comment says they should be).
         for f in &o.frames {
-            if let Some(From { program, ack: Some((port, bytes)) }) = &f.from {
-                let _ = program.reply.try_send(Arc::new(packet::kiss::encode(*port, packet::kiss::ACKMODE, bytes)));
+            if let Some(From { program, ack: Some(bytes) }) = &f.from {
+                let _ = program.reply.try_send(Arc::new(packet::kiss::encode(0, packet::kiss::ACKMODE, bytes)));
             }
         }
         if left.is_empty() {
@@ -994,8 +990,13 @@ impl Packet {
 
     fn idle_now(&self) -> bool {
         let g = self.inner.lock();
-        g.modems.is_empty() && g.over.is_none()
+        g.modem.is_none() && g.over.is_none()
     }
+}
+
+/// A decoder's name, as its page has it.
+fn name(source: &str) -> &str {
+    if source.is_empty() { "Packet" } else { source }
 }
 
 fn too_long(secs: f64, limit_s: f64) -> String {
@@ -1021,7 +1022,7 @@ async fn run(p: std::sync::Weak<Packet>, mut stopping: watch::Receiver<bool>) {
         }
         me.step(Instant::now());
         // (on a thread of its own: it makes the frames' whole signals)
-        let todo = me.inner.lock().modems.iter().any(Modem::wants_measure);
+        let todo = me.inner.lock().modem.as_ref().is_some_and(Modem::wants_measure);
         if todo && !me.measuring.swap(true, Ordering::AcqRel) {
             let me = me.clone();
             tokio::task::spawn_blocking(move || {

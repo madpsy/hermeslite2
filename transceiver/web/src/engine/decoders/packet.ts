@@ -1,7 +1,8 @@
 // A receiver's packet decoder: its audio read by the packet receiver (packetpool.ts, WebAssembly in a worker); the frames
-// heard, and those sent by its modem (this page's and the KISS programs'), in one list, and the stations heard. For
-// the server (engine/packet.ts) it keeps its modem as it stands, what it hears, and whether the channel is in use:
-// that, a frame waits for. It's said to be in use whenever this decoder can't vouch that it's clear: nothing heard
+// heard, and those sent by its modem (this page's and the KISS programs'), in one list, and the stations heard. One of
+// the page's packet decoders transmits (`PacketEnv.tx`): for the server (engine/packet.ts) that one keeps its modem as
+// it stands, what it hears (which goes to the KISS programs), and whether the channel is in use: that, a frame waits
+// for. The others say nothing to it. It's said to be in use whenever this decoder can't vouch that it's clear: nothing heard
 // yet at this frequency, transmitting (the receiver is muted, or hears ourselves), no audio, or a mode packet can't
 // be sent in.
 
@@ -66,6 +67,10 @@ export interface PacketEnv {
   audio: () => { rate: number; pcm: boolean } | null;
   /** The station's callsign, as a frame has it. */
   call: () => string;
+  /** This is the packet decoder that transmits. */
+  tx: () => boolean;
+  /** The drive for a dial, Hz, on a band the transmitter isn't set for (null: as it's set). */
+  drive: (hz: number) => { drive4: number; driveDb: number } | null;
 }
 export const FM = 2;
 
@@ -112,6 +117,9 @@ export class PacketInstance {
   private toldAt = -Infinity;
   private toldModem = '';
   private modemAt = -Infinity;
+  /** The server has our modem, or has been given it; chosen just now, and it's to be taken from another page's. */
+  private told = false;
+  private taking = false;
   /** The frames on their way (by the server's number): their lines; what they were, to know our own by. */
   private going = new Map<number, number>();
   private ours = new Map<string, number>();
@@ -142,19 +150,18 @@ export class PacketInstance {
     this.offs.push(pool.onPoolState(poolChanged), link.listen(rx, (t) => this.sent(t)));
     this.offs.push(
       link.onLink(() => {
-        this.toldModem = '';
+        this.forgotten();
         this.modemAt = -Infinity;
-        this.toldBusy = null;
         if (link.linked()) return this.tell();
         // (what the server had of ours went with the connection)
         for (const seq of [...this.going.keys()]) this.over(seq, 'dropped', 'the radio, or the connection to the server, went');
         this.put({ waiting: 0, onAir: false });
       }),
     );
-    // (refused, its port another's till now, or forgotten: told again)
+    // (forgotten by the server, or another page's till now: told again)
     this.offs.push(
-      link.onPorts((p) => {
-        if (!p.includes(this.spec.opts.port)) this.toldModem = '';
+      link.onHolder(() => {
+        if (link.heldBy().receiverId !== rx) this.forgotten();
       }),
     );
     // (while no audio comes, too)
@@ -214,7 +221,7 @@ export class PacketInstance {
     // (our own, heard by a receiver that isn't muted while we send: a digipeater's copy of it isn't the same frame)
     const frames = m.frames.filter((f) => !this.ours.has(f.hex));
     if (!frames.length) return;
-    link.heard(this.rx, frames);
+    if (this.told) link.heard(this.rx, frames);
     for (const f of frames) this.station(f);
     this.add(frames.map((f) => ({ id: ++lineIds, atMs: f.utcMs, freqHz: this.dial, hex: f.hex, parts: f.parts, text: f.text, how: f.how })));
     this.put({ stations: [...this.stations.values()].sort((a, b) => b.lastMs - a.lastMs) });
@@ -257,13 +264,22 @@ export class PacketInstance {
     const held = this.held();
     if (held !== this.st.held || this.dcd !== this.st.busy) this.put({ held, busy: this.dcd });
     if (!link.linked()) return;
+    if (!this.env.tx()) {
+      if (this.told) link.modem(this.rx, null);
+      this.forgotten();
+      return;
+    }
+    // (another page's transmits: it does till that one lets go, or this one is chosen)
+    if (link.elsewhere(link.heldBy()) !== null && !this.taking) return;
     if (now - this.modemAt >= MODEM_MS) {
       const m = this.modem();
       const s = JSON.stringify(m, (_, v: unknown) => (typeof v === 'bigint' ? String(v) : v));
       if (s !== this.toldModem) {
         this.toldModem = s;
         this.modemAt = now;
-        link.modem(this.rx, m);
+        link.modem(this.rx, m, this.taking);
+        this.told = true;
+        this.taking = false;
       }
     }
     const busy = held !== '' || this.dcd;
@@ -274,10 +290,23 @@ export class PacketInstance {
     }
   }
 
+  private forgotten(): void {
+    this.toldModem = '';
+    this.toldBusy = null;
+    this.told = false;
+  }
+
+  /** Chosen to transmit, by a hand on the page: from another page's decoder too. */
+  chosen(): void {
+    this.taking = true;
+    this.forgotten();
+    this.modemAt = -Infinity;
+    this.tell();
+  }
+
   private modem(): link.Modem {
     const o = this.spec.opts;
     return {
-      port: o.port,
       modem: o.modem,
       audioHz: packetMid(o),
       dialMhz: BigInt(Math.round(this.dialNow() * 1000)),
@@ -293,6 +322,7 @@ export class PacketInstance {
       ardopMode: o.ardopMode,
       hiToneDb: o.hiTone,
       source: this.env.source(),
+      ...this.env.drive(this.dialNow()),
     };
   }
 
@@ -302,6 +332,7 @@ export class PacketInstance {
   async send(to: string, via: string, text: string): Promise<string | null> {
     const from = this.env.call();
     if (!from) return 'set your callsign first (Station)';
+    if (!this.env.tx()) return 'another decoder transmits';
     const f = await pool.ui(this.key, from, to, via, text);
     if ('error' in f) return f.error;
     if (this.stopped) return 'the decoder was stopped';
@@ -382,8 +413,8 @@ export class PacketInstance {
 
   stop(): void {
     if (this.stopped) return;
-    // (its port is free, what it had waiting dropped)
-    link.modem(this.rx, null);
+    // (what it had waiting is dropped)
+    if (this.told) link.modem(this.rx, null);
     this.stopped = true;
     for (const f of this.offs) f();
     this.subs.clear();

@@ -1,6 +1,6 @@
 // A packet decoder's window (rendered into its pop-out by App): AX.25. The top as the keyboard modes' (the receiver's
 // letter and frequency, packet's dials, Lossless, Stop; a warning, with Fix, when the receiver isn't set as the modem
-// needs); whether the channel is in use; the modem, its centre, FX.25 and IL2P, the rest behind More, and the KISS
+// needs), and TX: one packet decoder of them all transmits, and is the KISS TNC; whether the channel is in use; the modem, its centre, FX.25 and IL2P, the rest behind More, and the KISS
 // TNC's switches behind KISS. The waterfall, the modem's signal marked on it (a click moves it), and a PSK modem's
 // symbols beside it. The frames, heard and sent, in one list, one opened by a click (what the monitor says of it, its
 // bytes), and beside it the stations heard. Under them a text frame to send. The receivers run in the main window
@@ -14,6 +14,7 @@ import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import * as K from '../engine/decoders/packetopts';
 import { defaultTo, type PacketInstance, type PacketLine, type PacketState, type Station } from '../engine/decoders/packet';
+import { packetTx } from '../engine/decoders/spec';
 import * as packet from '../engine/packet';
 import * as datatx from '../engine/datatx';
 import * as P from '../engine/prefs';
@@ -22,7 +23,6 @@ import { useStation } from '../engine/station';
 import { Mode } from '../wire/gen/control_pb';
 import { RxTuning } from './PopoutBar';
 import * as decwin from './decwin';
-import * as vfoctl from './vfoctl';
 import { TextWaterfall, khz } from './TextMode';
 import { passband } from './cwpass';
 import { NumberBox, Toggle } from './controls';
@@ -50,6 +50,8 @@ export function PacketWindow({ rx }: { rx: number }) {
   const spec = spec0?.kind === 'packet' ? spec0 : undefined;
   const receivers = useStore((s) => s.receivers);
   const kiss = useStore((s) => s.kiss);
+  const access = useStore((s) => s.access);
+  const chosen = useStore((s) => packetTx(s.decoders));
   // (its audio changing is a reason to look again at what's wrong)
   useStore((s) => s.streams[rx]);
   const r = receivers[rx];
@@ -73,6 +75,10 @@ export function PacketWindow({ rx }: { rx: number }) {
   if (!spec) return <div className="decwin" ref={rootRef} />;
   const o = spec.opts;
   const m = K.packetModem(o.modem);
+  // Who transmits: this one, another of the page's, another page's ('': none).
+  const away = chosen === rx ? packet.elsewhere(kiss) : null;
+  const sends = chosen === rx && away === null;
+  const who = away !== null ? `${away}, in another page` : chosen !== null ? `Packet on ${V.letter(Object.keys(receivers).map(Number), chosen)}` : (packet.elsewhere(kiss) ?? '');
   const fm = K.packetFm(o.modem);
   const set = (ch: Partial<K.PacketOpts>) => decwin.setPacket(rx, ch);
   const needs = decwin.packetNeeds(rx);
@@ -97,6 +103,20 @@ export function PacketWindow({ rx }: { rx: number }) {
         <span className="popbar-id on" title={`Decoding receiver ${L}`}>
           {L}
         </span>
+        <button
+          className={`btn pkt-tx ${sends ? 'on' : ''}`}
+          aria-pressed={sends}
+          aria-label="Transmits"
+          disabled={access !== 'full' || keyed}
+          title={
+            sends
+              ? `Packet is sent from ${L}, with this decoder’s modem, and KISS programs hear and send through it. Press to leave it only receiving`
+              : `Send packet from ${L}, with this decoder’s modem, and connect the KISS TNC to it. One decoder does at a time${who ? ` (now ${who})` : ''}; the others go on receiving`
+          }
+          onClick={() => decwin.setPacketTx(rx, !sends)}
+        >
+          TX
+        </button>
         <RxTuning rx={rx} />
         <select
           aria-label="Dial"
@@ -147,14 +167,14 @@ export function PacketWindow({ rx }: { rx: number }) {
         <button
           className={`btn pkt-kiss ${lit ? 'on' : ''} ${kissOpen ? 'open' : ''}`}
           aria-expanded={kissOpen}
-          title="The KISS TNC: other packet programs (mailboxes, APRS maps, terminals) hear and send through this modem, over the network"
+          title={`The KISS TNC: other packet programs (mailboxes, APRS maps, terminals) hear and send over the network, through ${sends ? 'this decoder' : who || 'the decoder set to TX (none is)'}`}
           onClick={() => setKissOpen(!kissOpen)}
         >
           KISS TNC {lit ? 'on' : 'off'}
           {lit && kiss.programs > 0 ? <span className="tci-n">{kiss.programs}</span> : null} {kissOpen ? '▴' : '▾'}
         </button>
       </div>
-      {kissOpen && <KissPanel port={o.port} onPort={(port) => set({ port })} />}
+      {kissOpen && <KissPanel through={sends ? 'this decoder' : who} />}
       <div className="txrow rtty-opts pkt-opts">
         <label className="txn" title="The modem: the same as the other stations'. On HF it's AFSK 300 nearly everywhere; on VHF FM, AFSK 1200 or G3RUH 9600">
           Modem
@@ -217,7 +237,7 @@ export function PacketWindow({ rx }: { rx: number }) {
         {m.kind === 'psk' && <Symbols points={st.points} />}
       </div>
       <Frames st={st} dial={dial} fm={fm} onClear={() => inst?.clear()} onTo={putTo} />
-      <Send rx={rx} L={L} inst={inst} st={st} o={o} set={set} to={to} putTo={putTo} dial={dial} blocked={wrong} psk={m.kind === 'psk'} />
+      <Send L={L} sends={sends} who={who} onTx={() => decwin.setPacketTx(rx, true)} inst={inst} st={st} o={o} set={set} to={to} putTo={putTo} dial={dial} blocked={wrong} psk={m.kind === 'psk'} />
     </div>
   );
 }
@@ -358,8 +378,9 @@ export function kissWhere(address: string, host: string): string {
   return `${at}:${m[2]}`;
 }
 
-/** The radio's KISS TNC: on or off, where programs connect, and whether they may transmit. */
-export function KissPanel({ port, onPort }: { port: number; onPort: (port: number) => void }) {
+/** The radio's KISS TNC: on or off, where programs connect, whether they may transmit, and the decoder it goes
+ * `through` ('': none). */
+export function KissPanel({ through }: { through: string }) {
   const k = useStore((s) => s.kiss);
   const send = useStore((s) => s.send);
   const access = useStore((s) => s.access);
@@ -373,7 +394,7 @@ export function KissPanel({ port, onPort }: { port: number; onPort: (port: numbe
   const put = (on: boolean, transmit: boolean) => send({ case: 'kissSet', value: { on, transmit } } as never);
   const where = kissWhere(k.address, globalThis.location?.hostname ?? '');
   const fault = k.on && !k.listening && k.error;
-  const theirs = packet.setByPrograms(k.timing, port);
+  const theirs = packet.setByPrograms(k.timing);
   return (
     <div className="pkt-kissbox" role="group" aria-label="KISS TNC">
       <div className="pkt-kissrow">
@@ -410,21 +431,15 @@ export function KissPanel({ port, onPort }: { port: number; onPort: (port: numbe
         </span>
       </div>
       <div className="pkt-kissrow">
-        <label className="txn" title="Which of the TNC’s ports this decoder is: a program picks between several packet decoders by it. With one, 0">
-          This decoder is port
-          <select aria-label="KISS port" value={port} onChange={(e) => onPort(Number(e.target.value))}>
-            {[0, 1, 2, 3].map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="dim">Programs hear and send only while a packet decoder is running in a page; its window may be closed.</span>
+        <span className={through ? 'dim' : 'warn-text'}>
+          {through
+            ? `Programs hear and send through ${through}, on KISS port 0. Its window may be closed; the page must stay open.`
+            : 'No packet decoder is set to TX: programs hear and send nothing until one is.'}
+        </span>
       </div>
       {theirs && (
         <div className="pkt-kissrow">
-          <span className="warn-text" title="For all this decoder sends, while that program is connected; then its own settings, under More, are back">
+          <span className="warn-text" title="For all that packet sends, while that program is connected; then the decoder’s own settings, under More, are back">
             Set by a program: {theirs}
           </span>
         </div>
@@ -664,8 +679,10 @@ const APRS_TYPES = /^[!=/@>:;)`'?<{}$#*_T]/;
 
 /** A text frame to send: whom to, through what, what it says. It waits for a clear channel. */
 function Send({
-  rx,
   L,
+  sends,
+  who,
+  onTx,
   inst,
   st,
   o,
@@ -676,8 +693,11 @@ function Send({
   blocked,
   psk,
 }: {
-  rx: number;
   L: string;
+  /** This is the decoder that transmits; else who is ('': none), and to make it this one. */
+  sends: boolean;
+  who: string;
+  onTx: () => void;
   inst: PacketInstance | undefined;
   st: PacketState;
   o: K.PacketOpts;
@@ -689,9 +709,6 @@ function Send({
   blocked: string;
   psk: boolean;
 }) {
-  const receivers = useStore((s) => s.receivers);
-  const selectedRx = useStore((s) => s.selectedRx);
-  const txRx = useStore((s) => s.txRx);
   const access = useStore((s) => s.access);
   const [via, setVia] = useState(() => P.get('packetVia'));
   const [ssid, setSsid] = useState(() => P.get('packetSsid'));
@@ -699,10 +716,7 @@ function Send({
   const station = useStation().call;
   const call = decwin.packetCall();
   const cut = useLimited(st.onAir);
-  const ids = Object.keys(receivers).map(Number);
-  const txId = V.txReceiver(ids, selectedRx, txRx);
-  const here = txId === rx;
-  const can = here && !blocked && !!call && access === 'full' && st.status === 'ready';
+  const can = sends && !blocked && !!call && access === 'full' && st.status === 'ready';
   const goes = to.trim() || defaultTo(dial);
   const aprs = goes.toUpperCase().startsWith('APRS') || (!to.trim() && defaultTo(dial) === 'APRS');
   const pending = st.waiting > 0 || st.onAir;
@@ -723,11 +737,11 @@ function Send({
     <div className="cw-send pkt-send">
       {access !== 'full' ? (
         <div className="cw-send-note">Sign in to send.</div>
-      ) : !here ? (
+      ) : !sends ? (
         <div className="cw-send-note">
-          <span>{txId === null ? 'No receiver transmits.' : `The transmitter is on ${V.letter(ids, txId)}.`}</span>
-          <button className="btn" onClick={() => vfoctl.transmitOn(rx)} title={`Transmit on ${L}, so frames (and the KISS TNC's programs') go out on its frequency`}>
-            Transmit on {L}
+          <span>{who ? `This one only receives: packet is sent from ${who}.` : 'This one only receives: no packet decoder transmits.'}</span>
+          <button className="btn" onClick={onTx} title={`Send from ${L}, with this decoder’s modem, and connect the KISS TNC to it`}>
+            Send from {L}
           </button>
         </div>
       ) : !call ? (
@@ -803,7 +817,7 @@ function Send({
           value={msg}
           disabled={!can}
           aria-label="Text to send"
-          placeholder={access !== 'full' ? 'Sign in to send' : !here ? `Transmit on ${L} to send` : blocked ? `Set ${L} for this modem to send` : !call ? 'Your callsign is needed to send' : 'Text: Enter sends it to all who hear, when the channel is clear'}
+          placeholder={access !== 'full' ? 'Sign in to send' : !sends ? 'Only receiving' : blocked ? `Set ${L} for this modem to send` : !call ? 'Your callsign is needed to send' : 'Text: Enter sends it to all who hear, when the channel is clear'}
           spellCheck={false}
           onChange={(e) => setMsg(e.target.value)}
           onKeyDown={(e) => {

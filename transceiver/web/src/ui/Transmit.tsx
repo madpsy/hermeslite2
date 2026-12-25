@@ -473,8 +473,9 @@ function TransmitPanelInner() {
     setWpm: () => {},
   });
   // (a controller's handles, the latest through a ref)
-  const ctlLive = useRef<{ setDrive: (p: { driveDb: number }) => void; paddle: (p: Paddle, down: boolean, mode: KeyerMode) => void; lights: () => ReturnType<txctl.TxCtl['lights']> }>({
+  const ctlLive = useRef<{ setDrive: (p: { driveDb: number }) => void; driveFor: txctl.TxCtl['driveFor']; paddle: (p: Paddle, down: boolean, mode: KeyerMode) => void; lights: () => ReturnType<txctl.TxCtl['lights']> }>({
     setDrive: () => {},
+    driveFor: () => null,
     paddle: () => {},
     lights: () => ({ vox: false, cw: false, tuning: false, amp: false, fault: false }),
   });
@@ -554,6 +555,7 @@ function TransmitPanelInner() {
       cwOn: () => (liveCw.current.cw ? liveCw.current.txId : null),
       cwWpm: () => liveCw.current.wpm,
       setCwWpm: (w) => liveCw.current.setWpm(w),
+      driveFor: (hz) => ctlLive.current.driveFor(hz),
       setDriveDb: (db) => ctlLive.current.setDrive({ driveDb: db }),
       paddle: (p, down, mode) => ctlLive.current.paddle(p, down, mode),
       paddleStop: () => ctlKeyer.current?.stop(),
@@ -1751,6 +1753,10 @@ function TransmitPanelInner() {
   };
   ctlLive.current = {
     setDrive,
+    driveFor: (hz) => {
+      const band = DB.bandKey(hz, xvtr);
+      return band === bandNow ? null : (DB.recall(bandsNow(), band) ?? null);
+    },
     paddle: ctlPaddle,
     lights: () => {
       const a = status?.amp?.state;

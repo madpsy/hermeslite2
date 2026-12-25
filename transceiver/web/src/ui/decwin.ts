@@ -117,6 +117,8 @@ host.setPacketEnv((rx) => ({
     return s ? { rate: s.sampleRate, pcm: s.codec === Codec.PCM_S16LE } : null;
   },
   call: packetCall,
+  tx: () => D.packetTx(useStore.getState().decoders) === rx,
+  drive: (hz) => txctl.get()?.driveFor(hz) ?? null,
 }));
 
 /** Our callsign on packet: the station's, without a /P or the like (a frame has no room for it), and the SSID. */
@@ -218,6 +220,21 @@ export function setPacket(rx: number, ch: Partial<K.PacketOpts>): void {
   });
 }
 
+/** The packet decoder that transmits, and that the KISS TNC is: this one (from whichever it was, in another page too), or
+ * not this one any more. */
+export function setPacketTx(rx: number, on: boolean): void {
+  const st = useStore.getState();
+  const mine = host.packetInstance(rx);
+  if (mine?.get().onAir || Object.keys(st.decoders).some((id) => host.packetInstance(Number(id))?.get().onAir)) return notify('Not while packet is on the air');
+  const flag = (s: D.DecoderSpec, tx: boolean): D.DecoderSpec => {
+    if (s.kind !== 'packet' || !!s.tx === tx) return s;
+    const { tx: _, ...rest } = s;
+    return tx ? { ...rest, tx: true } : rest;
+  };
+  st.set({ decoders: Object.fromEntries(Object.entries(st.decoders).map(([id, s]) => [id, flag(s, on ? Number(id) === rx : Number(id) === rx ? false : s.kind === 'packet' && !!s.tx)])) });
+  if (on) mine?.chosen();
+}
+
 /** Another modem, the receiver set for it: FM and its wide filter for the G3RUH ones; off FM for the ones that are
  * only used on HF. */
 export function setPacketModem(rx: number, modem: K.PacketModemId): void {
@@ -271,11 +288,12 @@ export function fixPacket(rx: number): void {
   } as never);
 }
 
-/** A new packet decoder's settings: as the last one was left, on a KISS port none of the others has. */
-function packetStart(rx: number): K.PacketOpts {
-  const opts = P.get('packet');
-  const taken = new Set(Object.entries(useStore.getState().decoders).flatMap(([id, s]) => (Number(id) !== rx && s.kind === 'packet' ? [s.opts.port] : [])));
-  return { ...opts, port: [opts.port, 0, 1, 2, 3].find((p) => !taken.has(p)) ?? opts.port };
+/** A new packet decoder: set as the last one was left; the only one there is transmits. (With others there, none of
+ * them transmitting: that's for the operator to say.) */
+function packetStart(rx: number): D.PacketSpec {
+  const others = Object.entries(useStore.getState().decoders).some(([id, s]) => Number(id) !== rx && s.kind === 'packet');
+  const had = useStore.getState().decoders[rx];
+  return { ...D.packetSpec(P.get('packet')), ...(!others || (had?.kind === 'packet' && had.tx) ? { tx: true as const } : {}) };
 }
 
 /** What the decoder wants of the receiver: USB, the whole search range, no NR. */
@@ -303,7 +321,7 @@ export function attach(rx: number, mode: D.AnyMode, dialHz?: number): void {
     windows.close(winId(rx));
     if (D.modeOf(had) !== mode) stopTx(rx);
   }
-  const spec = mode === 'packet' ? D.packetSpec(packetStart(rx)) : D.specFor(mode, { fst4: P.get('fst4Period'), fst4w: P.get('fst4wPeriod') });
+  const spec = mode === 'packet' ? packetStart(rx) : D.specFor(mode, { fst4: P.get('fst4Period'), fst4w: P.get('fst4wPeriod') });
   const q = decmute.started(mode, had, muteOf(rx));
   setMute(rx, q.mute);
   put(rx, { ...spec, ...(had?.win ? { win: had.win } : {}), ...(q.muted ? { muted: true as const } : {}) });

@@ -111,7 +111,7 @@ describe('the packet worker', () => {
     expect(m.calls).toEqual([['new', 16, 1500, 2, 40, 3, 1, 0, 3, 1, 55]]);
     const o = opts({ modem: 'qpsk600', hz: 1500, pairs: 2, pairHz: 40, emphasis: 'all', bitRecovery: true, fx25: 'off', il2p: 'only', il2pCrc: true, dcd: 55 });
     // (the TNC's own settings: not the receiver's)
-    to({ type: 'set', key: 'a', gen: 1, opts: { ...o, txdelay: 500, persist: 63, level: -6, port: 2 } });
+    to({ type: 'set', key: 'a', gen: 1, opts: { ...o, txdelay: 500, persist: 63, level: -6 } });
     expect(m.calls.length).toBe(1);
     to({ type: 'set', key: 'a', gen: 1, opts: { ...o, hz: 1510 } });
     expect(m.calls.at(-1)).toEqual(['new', 16, 1510, 2, 40, 3, 1, 0, 3, 1, 55]);

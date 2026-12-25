@@ -30,6 +30,9 @@ export interface TxCtl {
   swr(): number;
   /** The drive now: the digital level (dB, ≤ 0) and the radio's 4-bit drive (0–15); null: not known yet. */
   drive(): { driveDb: number; drive4: number } | null;
+  /** The drive kept for the band `hz` is on, while drive is kept by band and the transmitter is set for another; null:
+   * as it's set. */
+  driveFor(hz: number): { driveDb: number; drive4: number } | null;
   /** CW text to send at `wpm` (0: the set speed): null if given to the transmitter, else why not. */
   cwSend(text: string, wpm: number): string | null;
   /** Stop sending: what's queued is dropped. */

@@ -446,6 +446,7 @@ impl DataSession {
             text: String::new(),
             stream: Some(Stream(dyn_stream)),
             envelope,
+            drive: None,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -525,6 +526,7 @@ impl DataSession {
             // (4-GFSK, continuous phase within each segment, each segment ramped at its ends: a constant envelope but
             // for those ramps, as FT8's)
             envelope: Envelope::Constant,
+            drive: None,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -595,6 +597,7 @@ impl DataSession {
             text: r.sent.clone(),
             stream: None,
             envelope: r.envelope,
+            drive: None,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -714,6 +717,7 @@ impl DataSession {
             text: r.sent.clone(),
             stream,
             envelope: r.envelope,
+            drive: None,
         }));
         self.held = Some(Held {
             client_id: id,
@@ -804,6 +808,7 @@ impl DataSession {
             text: r.sent.clone(),
             stream: None,
             envelope: r.envelope,
+            drive: None,
         }));
         h.sent = r.sent;
         h.audio_hz = audio_hz;

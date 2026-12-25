@@ -2086,12 +2086,13 @@ message DataTxState {
 // channel as a TNC does (slot time and persistence, by the page's PacketBusy). A KISS TNC on the network (TCP) joins the
 // two for other programs: what the pages hear goes to every program, what a program sends goes out.
 
-// A receiver's packet decoder, sent when it opens and at every change; `on` false as it closes (its port is free, what
-// it had queued is dropped). A page's going drops its modems.
+// The packet decoder that transmits, one a radio: what the KISS TNC is too (it hears what this one hears, and what
+// programs send goes out by its modem). Sent when it's chosen and at every change; `on` false when it no longer is, or
+// closes (what it had queued is dropped), as when its page goes. The other decoders aren't the server's business.
 message PacketModem {
   uint32 receiver_id = 1;
   bool on = 2;
-  uint32 port = 3;                       // its KISS port, 0–3 (one modem each: another's taken is refused, in an Error)
+  bool take = 3;                         // chosen just now: taken from another page's, if one has it (without: an Error)
   string modem = 4;                      // packet::Modem's id ("afsk300")
   float audio_hz = 5;                    // the signal's middle
   int64 dial_mhz = 6;                    // the carrier, millihertz
@@ -2108,6 +2109,8 @@ message PacketModem {
   uint32 ardop_mode = 16;                // ARDOP packet's data mode, 0–12
   uint32 hi_tone_db = 17;                // AFSK: the high tone raised, dB
   string source = 18;                    // "Packet on B": for TxStatus and the log
+  optional uint32 drive4 = 19;           // its band's drive and level, where the page keeps them by band and the
+  optional float drive_db = 20;          // transmitter is set for another; else as the transmitter has them
 }
 
 // AX.25 frames a decoder heard, without their FCS.
@@ -2154,12 +2157,12 @@ message KissStatus {
   string error = 6;
   repeated string clients = 7;           // the programs connected, by address
   bool transmit = 8;
-  repeated uint32 ports = 9;             // the KISS ports with a modem on now
-  repeated KissTiming timing = 10;       // what programs have set, in use in place of the page's
+  string modem = 9;                      // the packet decoder it's for, by its PacketModem's source; empty: none
+  optional uint32 receiver_id = 10;      // ...if it's this page's: its receiver
+  KissTiming timing = 11;                // what programs have set, in use in place of the page's
 }
-// A KISS port's settings of the transmitter that a program has set (KISS commands 1 to 5), while it's connected.
+// The transmitter's settings that programs have set (KISS commands 1 to 5), while they're connected.
 message KissTiming {
-  uint32 port = 1;
   optional uint32 txdelay_ms = 2;
   optional uint32 persist = 3;           // 0–255, as given
   optional uint32 slottime_ms = 4;

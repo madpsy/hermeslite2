@@ -256,7 +256,7 @@ export function KissSwitch() {
       ? 'KISS: the server was started without it (--kiss off).'
       : 'KISS: take a radio first (each radio has its own KISS port).'
     : `KISS TNC ${k.on ? 'on' : 'off'}: ${k.address}${lit ? ` (${programs})` : ''}${fault ? `: ${k.error}` : ''}.${lit ? connectedNote(k.clients) : ''}${tx} That is switched in a packet decoder's window (Decode menu, Packet), under KISS TNC.${
-        k.on && !k.ports.length ? ' No packet decoder is running: programs hear and send nothing until one is.' : ''
+        k.on ? (k.modem ? ` Programs hear and send through ${k.modem}.` : ' No packet decoder is set to transmit: programs hear and send nothing until one is.') : ''
       } ${cat ? radioNote(cat.slot) : ''} Packet programs (APRS maps, terminals, mailboxes) connect to it as KISS over TCP. ${k.on ? 'Turning it off disconnects them.' : 'For every browser on this radio.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
   return (
     <button
@@ -267,7 +267,7 @@ export function KissSwitch() {
       title={title}
       onClick={() => {
         send({ case: 'kissSet', value: { on: !k.on, transmit: k.transmit } } as never);
-        if (!k.on && !k.ports.length) notify('KISS is on. Programs hear nothing until a packet decoder runs: tune a receiver to packet, then Decode, Packet');
+        if (!k.on && !k.modem) notify('KISS is on. Programs hear nothing until a packet decoder is set to transmit: tune a receiver to packet, then Decode, Packet (the first has TX; with others running, press TX in one’s window)');
       }}
     >
       KISS{port ? <span className="btn-port">{port}</span> : null}

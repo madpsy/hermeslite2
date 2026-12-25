@@ -92,8 +92,11 @@ in.
   8PSK 900 and 4800; BPSK FEC 4×100; ARDOP packet in its 13 data modes; and G3RUH 4800 and 9600 on FM, which need audio
   at 48 kHz (about 770 kb/s, lossless). FX.25 is read and sent with the AFSK, BPSK and G3RUH ones; IL2P, with or
   without its CRC, with all but ARDOP and BPSK FEC. The Decode menu has the HF frequencies in use, each with its
-  sideband and settings. A frame waits for the channel to be clear, and other programs can use the modems as a
-  KISS TNC ([below](#programs-packet-radio-kiss)). Under More: extra receivers beside the main one for stations off
+  sideband and settings. Any number of receivers can decode packet at once, each with its own modem. One of them, marked
+  **TX** in its window, transmits, with its modem on its frequency (whichever receiver voice transmits on), and is the
+  KISS TNC for other programs ([below](#programs-packet-radio-kiss)). The first one opened has TX; press TX in another's
+  window to move it. When the one with TX is closed, no other takes it until you press TX there. A frame waits for the
+  channel to be clear. Under More: extra receivers beside the main one for stations off
   frequency, pre-emphasis, and bit recovery (which reads more frames, now and then a wrong one). None of it has been
   tried on the air yet.
 - **Skimmer:** FT8, FT4, FT2, JS8 and WSPR on several bands at once, beside whatever the receivers are doing, decoded in the
@@ -706,23 +709,24 @@ port is open while that switch is on, whoever uses the radio; it's kept for each
 button shows how many programs are connected, and **TX** when they may transmit. A second radio's port is 10 up (8110),
 and so on, as for CAT and TCI.
 
-- **What they hear:** every frame the page's packet decoders hear, each on the KISS port (0 to 3) chosen in its decoder.
-  The decoders run in the page: with none open, programs hear nothing. Up to eight programs at once, each gets
-  everything.
-- **What they send:** nothing, until **Programs only listen**, in a Packet decoder, is switched to **Programs may transmit** as well. Then a data frame for port 0 to 3 goes out as
-  that decoder is set: its modem, frequency, sideband (or FM), level and TXDELAY, with the transmitter settings, limits
-  and band plan of the browser that has the radio. Frames waiting for one modem go in one transmission, up to the
-  transmit time-out, then in another.
+- **What they hear:** every frame heard by the packet decoder marked **TX**, on KISS port 0. The other decoders' frames
+  are only in their windows. The decoders run in the page: with none open, or none marked TX, programs hear nothing. Up
+  to eight programs at once, each gets everything.
+- **What they send:** nothing, until **Programs only listen**, in a Packet decoder, is switched to **Programs may
+  transmit** as well. Then a data frame for port 0 (the only one) goes out as the decoder marked TX is set: its modem,
+  frequency, sideband (or FM), level and TXDELAY, with the transmitter settings, limits and band plan of the browser that
+  has the radio (its band's drive, where drive is kept by band). Frames waiting go in one transmission, up to the
+  transmit time-out, then in another. Pressing TX in another decoder's window drops what was waiting.
 - **When:** by carrier sense with the slot time and persistence set in the decoder, and never while the radio is
   transmitting anything else. A frame that has waited five minutes is dropped. The programs' frames, and why any was
-  dropped, show in the decoder.
+  dropped, show in that decoder.
 - **What they may set:** TXDELAY, persistence, slot time, TXtail and full duplex (commands 1 to 5), as the KISS paper
-  asks. While that program is connected and programs may transmit, they hold in place of the decoder's for all that goes
-  out on that port, and show under **KISS TNC**; then the decoder's are back. Full duplex means it doesn't wait for a
+  asks. While that program is connected and programs may transmit, they hold in place of the decoder's for all that
+  packet sends, and show under **KISS TNC**; then the decoder's are back. Full duplex means it doesn't wait for a
   clear channel. SetHardware and "exit KISS" are ignored. Frames may have up to 2,048 bytes (1,023 of data with IL2P,
   less with ARDOP and BPSK FEC).
 - **ACKMODE** (command 12) is answered to the program that sent the frame, once the transmission it went in is over.
-- When another user takes the radio the programs are disconnected, and connect again to its new user's decoders.
+- When another user takes the radio the programs are disconnected, and connect again to its new user's decoder.
 
 `--kiss` sets the address, or `off`. It has no sign-in: whoever reaches the port can transmit once that is switched on,
 so on a network that isn't yours keep it to the server's computer (`--kiss 127.0.0.1:8100`).

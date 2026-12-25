@@ -1,7 +1,8 @@
 // AX.25 packet between this page and the server (control.proto's "AX.25 packet and its KISS TNC", on /ws/rx): each
-// packet decoder's modem, what it hears, whether its channel is in use, and its own frames to send; what becomes of
-// every frame on its way out (the page's and the programs'); the radio's KISS TNC. The server waits for a clear
-// channel, makes the signal and keys; decoders/packet.ts is the decoder's side.
+// modem of the packet decoder that transmits (one a radio, and the KISS TNC's: decwin.ts's setPacketTx), what it hears,
+// whether its channel is in use, and its own frames to send; what becomes of every frame on its way out (the page's and
+// the programs'); the radio's KISS TNC. The server waits for a clear channel, makes the signal and keys;
+// decoders/packet.ts is the decoder's side.
 
 import type { KissStatus, KissTiming, PacketTx } from '../wire/gen/control_pb';
 import { PacketTx_State as Tx } from '../wire/gen/control_pb';
@@ -29,19 +30,28 @@ export function onLink(f: () => void): () => void {
   return () => void links.delete(f);
 }
 
-/** The KISS ports the server has modems on, at each change of its TNC's state. */
-const portly = new Set<(ports: number[]) => void>();
-export function onPorts(f: (ports: number[]) => void): () => void {
-  portly.add(f);
-  return () => void portly.delete(f);
+/** Whose modem the server has: the decoder's name ('': none's) and, if it's this page's, its receiver. */
+export interface Holder {
+  modem: string;
+  receiverId: number | null;
 }
-export function ports(p: number[]): void {
-  for (const f of [...portly]) f(p);
+let holder: Holder = { modem: '', receiverId: null };
+const holders = new Set<() => void>();
+export function onHolder(f: () => void): () => void {
+  holders.add(f);
+  return () => void holders.delete(f);
 }
+/** The server's word on it, with each of its TNC's states. */
+export function held(h: Holder): void {
+  holder = { modem: h.modem, receiverId: h.receiverId };
+  for (const f of [...holders]) f();
+}
+export const heldBy = (): Holder => holder;
+/** It's another page's decoder that transmits: its name (null: it isn't). */
+export const elsewhere = (h: Holder | null | undefined): string | null => (h && h.modem && h.receiverId === null ? h.modem : null);
 
 /** A receiver's modem as it stands (the server's PacketModem, less the receiver). */
 export interface Modem {
-  port: number;
   modem: string;
   audioHz: number;
   dialMhz: bigint;
@@ -57,9 +67,13 @@ export interface Modem {
   ardopMode: number;
   hiToneDb: number;
   source: string;
+  /** Its band's, where the transmitter is set for another. */
+  drive4?: number;
+  driveDb?: number;
 }
-export function modem(rx: number, m: Modem | null): void {
-  send?.({ case: 'packetModem', value: { receiverId: rx, on: !!m, ...m } });
+/** The modem that transmits (null: it no longer does); `take`: chosen just now, so from another page's if need be. */
+export function modem(rx: number, m: Modem | null, take = false): void {
+  send?.({ case: 'packetModem', value: { receiverId: rx, on: !!m, ...m, ...(take ? { take } : {}) } });
 }
 
 export function heard(rx: number, frames: { hex: string; how: string; utcMs: number }[]): void {
@@ -95,7 +109,7 @@ export function received(t: PacketTx): void {
 }
 
 /** The radio's KISS TNC, as the page keeps it. */
-export interface Kiss {
+export interface Kiss extends Holder {
   available: boolean;
   on: boolean;
   listening: boolean;
@@ -104,9 +118,8 @@ export interface Kiss {
   error: string;
   clients: string[];
   transmit: boolean;
-  ports: number[];
-  /** What programs have set, by port, in place of the decoders' own. */
-  timing: KissTiming[];
+  /** What programs have set, in place of the decoder's own (null: nothing). */
+  timing: KissTiming | null;
 }
 export const kissOf = (k: KissStatus): Kiss => ({
   available: k.available,
@@ -117,13 +130,13 @@ export const kissOf = (k: KissStatus): Kiss => ({
   error: k.error,
   clients: [...k.clients],
   transmit: k.transmit,
-  ports: [...k.ports],
-  timing: [...k.timing],
+  modem: k.modem,
+  receiverId: k.receiverId ?? null,
+  timing: k.timing ?? null,
 });
 
-/** What programs have set on a port, in words ('': nothing). */
-export function setByPrograms(timing: KissTiming[], port: number): string {
-  const t = timing.find((x) => x.port === port);
+/** What programs have set, in words ('': nothing). */
+export function setByPrograms(t: KissTiming | null): string {
   if (!t) return '';
   return [
     t.txdelayMs !== undefined && `TXDELAY ${t.txdelayMs} ms`,

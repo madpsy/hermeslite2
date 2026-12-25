@@ -1374,7 +1374,7 @@ export function App() {
                 ...(back.selected ? { selectedRx: msg.value.receiverId } : {}),
                 ...(back.tx ? { txRx: msg.value.receiverId } : {}),
                 ...(back.locked ? { locked: { ...cur.locked, [msg.value.receiverId]: true as const } } : {}),
-                ...(back.decoder ? { decoders: { ...cur.decoders, [msg.value.receiverId]: back.decoder } } : {}),
+                ...(back.decoder ? { decoders: { ...cur.decoders, [msg.value.receiverId]: DS.besides(back.decoder, cur.decoders) } } : {}),
                 ...(back.stt ? { transcribe: { ...cur.transcribe, [msg.value.receiverId]: back.stt } } : {}),
               });
               // Its decoder runs again at once; its window, if it was open and the browser allows a window now.
@@ -1585,7 +1585,7 @@ export function App() {
           }
           case 'kissStatus':
             set({ kiss: packet.kissOf(msg.value) });
-            packet.ports(msg.value.ports);
+            packet.held(packet.kissOf(msg.value));
             break;
           case 'packetTx':
             packet.received(msg.value);

@@ -17,6 +17,7 @@ import { create } from '@bufbuild/protobuf';
 import { useStore } from '../store';
 import * as P from '../engine/prefs';
 import * as K from '../engine/decoders/packetopts';
+import * as D from '../engine/decoders/spec';
 import type { PacketSpec } from '../engine/decoders/spec';
 import { Codec, KiwiDemod, Mode, ReceiverParamsSchema, ReceiverStateSchema, type ReceiverParams } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
@@ -87,19 +88,45 @@ describe('started from the menu', () => {
     decwin.attach(narrow, 'packet');
     expect(set(narrow)).toMatchObject({ mode: Mode.LSB, lowHz: -3300, highHz: -100, nr: { enabled: false } });
   });
-  it('as the last one was left, each on a KISS port of its own', () => {
+  it('as the last one was left; the first transmits, those after it only once chosen', () => {
+    const who = () => Object.entries(st().decoders).filter(([, s]) => s.kind === 'packet' && s.tx).map(([id]) => Number(id));
     const a = rx(14.105e6);
     decwin.attach(a, 'packet');
     decwin.setPacket(a, { modem: 'bpsk300', hz: 1500 });
     const b = rx(14.105e6);
     decwin.attach(b, 'packet');
-    expect(opts(b)).toEqual({ ...K.PACKET_DEFAULT, modem: 'bpsk300', hz: 1500, port: 1 });
-    expect(P.get('packet').port).toBe(0);
-    // (started again: the port it can have back)
-    decwin.detach(a);
+    expect(opts(b)).toEqual({ ...K.PACKET_DEFAULT, modem: 'bpsk300', hz: 1500 });
+    expect(who()).toEqual([a]);
+    // (each with a modem of its own)
+    decwin.setPacketModem(b, 'afsk1200');
+    expect([opts(a).modem, opts(b).modem]).toEqual(['bpsk300', 'afsk1200']);
+    decwin.setPacketTx(b, true);
+    expect(who()).toEqual([b]);
+    // (its settings changed: still it; started again: still it)
+    decwin.setPacket(b, { level: -3 });
+    decwin.attach(b, 'packet');
+    expect(who()).toEqual([b]);
+    // It goes: no other in its place, nor one that's opened since, as that would move the transmitter unasked.
+    decwin.detach(b);
+    expect(who()).toEqual([]);
     const c = rx(14.105e6);
     decwin.attach(c, 'packet');
-    expect(opts(c).port).toBe(0);
+    expect(who()).toEqual([]);
+    decwin.setPacketTx(c, true);
+    decwin.setPacketTx(c, false);
+    expect(who()).toEqual([]);
+    // The last ones gone: the first again.
+    decwin.detach(a);
+    decwin.detach(c);
+    decwin.attach(a, 'packet');
+    expect(who()).toEqual([a]);
+  });
+  it('kept with its receiver; coming back beside one that transmits, it doesn’t', () => {
+    const s = D.clean({ kind: 'packet', opts: {}, tx: true })!;
+    expect(s).toMatchObject({ kind: 'packet', tx: true });
+    expect(D.clean({ kind: 'packet', opts: {} })).not.toHaveProperty('tx');
+    expect(D.besides(s, {})).toBe(s);
+    expect(D.besides(s, { 4: s })).not.toHaveProperty('tx');
   });
 });
 

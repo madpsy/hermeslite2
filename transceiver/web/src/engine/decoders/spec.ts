@@ -137,8 +137,9 @@ export interface Js8Opts {
   txHz: number;
 }
 export type Js8Spec = Common & { kind: 'js8'; opts: Js8Opts };
-/** AX.25 packet: its modem and its TNC's settings (packetopts.ts). */
-export type PacketSpec = Common & { kind: 'packet'; opts: PacketOpts };
+/** AX.25 packet: its modem and its TNC's settings (packetopts.ts); and that it's the packet decoder that transmits (one
+ * at a time: `packetTx`). */
+export type PacketSpec = Common & { kind: 'packet'; opts: PacketOpts; tx?: true };
 export type DecoderSpec = FtSpec | WsprSpec | Fst4wSpec | CwSpec | RttySpec | SstvSpec | JttySpec | PskSpec | Js8Spec | PacketSpec;
 
 export interface KindInfo {
@@ -388,6 +389,19 @@ export function cleanJs8(v: unknown): Js8Opts {
   return { speed, listen: SPEED_IDS.filter((s) => s === speed || listen.includes(s)), txHz: hz };
 }
 
+/** The receiver whose packet decoder transmits (null: none). */
+export function packetTx(decoders: Record<number, DecoderSpec>): number | null {
+  const e = Object.entries(decoders).find(([, s]) => s.kind === 'packet' && s.tx);
+  return e ? Number(e[0]) : null;
+}
+
+/** A decoder coming back beside those there: one packet decoder transmits, so not this one if another already does. */
+export function besides(s: DecoderSpec, there: Record<number, DecoderSpec>): DecoderSpec {
+  if (s.kind !== 'packet' || !s.tx || packetTx(there) === null) return s;
+  const { tx: _, ...rest } = s;
+  return rest;
+}
+
 export function packetSpec(opts: PacketOpts = PACKET_DEFAULT): PacketSpec {
   return { kind: 'packet', opts: { ...opts }, lossless: true };
 }
@@ -436,7 +450,7 @@ export function clean(v: unknown): DecoderSpec | null {
   if (s.kind === 'jtty') return { kind: 'jtty', opts: cleanJtty(s.opts), ...rest };
   if (s.kind === 'psk') return { kind: 'psk', opts: cleanPsk(s.opts), ...rest };
   if (s.kind === 'js8') return { kind: 'js8', opts: cleanJs8(s.opts), ...rest };
-  if (s.kind === 'packet') return { kind: 'packet', opts: cleanPacket(s.opts), ...rest };
+  if (s.kind === 'packet') return { kind: 'packet', opts: cleanPacket(s.opts), ...rest, ...((s as { tx?: unknown }).tx === true ? { tx: true as const } : {}) };
   const mode: FtMode = o.mode === 'ft4' || o.mode === 'ft2' || isFst4(String(o.mode)) ? (o.mode as FtMode) : 'ft8';
   return { kind: 'ft', opts: { mode, depth }, ...rest };
 }

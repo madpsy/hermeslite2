@@ -28,7 +28,9 @@ let emission: number | null;
 let keyed: boolean;
 let audio: { rate: number; pcm: boolean } | null;
 let call: string;
-const env: PacketEnv = { source: () => 'Packet on A', emission: () => emission, keyed: () => keyed, audio: () => audio, call: () => call };
+let tx: boolean;
+let drive: { drive4: number; driveDb: number } | null;
+const env: PacketEnv = { source: () => 'Packet on A', emission: () => emission, keyed: () => keyed, audio: () => audio, call: () => call, tx: () => tx, drive: () => drive };
 
 /** The server: what it's sent, in order, and its word on a frame. */
 type Sent = { case: string; value: Record<string, unknown> };
@@ -67,6 +69,9 @@ beforeEach(() => {
   keyed = false;
   audio = { rate: 12000, pcm: true };
   call = 'M9ZZZ-1';
+  tx = true;
+  drive = null;
+  link.held({ modem: '', receiverId: null });
   sent = [];
   link.attach((m) => sent.push(m as Sent));
 });
@@ -78,9 +83,9 @@ afterEach(() => {
 
 describe('the server is told of the modem', () => {
   it('at opening, whole; off at closing', () => {
-    const i = make({ modem: 'bpsk300', hz: 2150, port: 2, il2p: 'both', il2pCrc: true, fx25: 'both', level: -6, txdelay: 400, txtail: 20, slottime: 200, persist: 63, ardopMode: 4, hiTone: 3 });
+    const i = make({ modem: 'bpsk300', hz: 2150, il2p: 'both', il2pCrc: true, fx25: 'both', level: -6, txdelay: 400, txtail: 20, slottime: 200, persist: 63, ardopMode: 4, hiTone: 3 });
     expect(of('packetModem')).toEqual([
-      { receiverId: 1, on: true, port: 2, modem: 'bpsk300', audioHz: 2150, dialMhz: 14_105_000_000n, emission: 1, levelDb: -6, txdelayMs: 400, txtailMs: 20, slottimeMs: 200, persist: 63, fx25: 2, il2p: 2, il2pCrc: true, ardopMode: 4, hiToneDb: 3, source: 'Packet on A' },
+      { receiverId: 1, on: true, modem: 'bpsk300', audioHz: 2150, dialMhz: 14_105_000_000n, emission: 1, levelDb: -6, txdelayMs: 400, txtailMs: 20, slottimeMs: 200, persist: 63, fx25: 2, il2p: 2, il2pCrc: true, ardopMode: 4, hiToneDb: 3, source: 'Packet on A' },
     ]);
     i.stop();
     expect(of('packetModem').at(-1)).toEqual({ receiverId: 1, on: false });
@@ -113,17 +118,75 @@ describe('the server is told of the modem', () => {
     expect(of('packetModem').at(-1)!.levelDb).toBe(-3);
   });
 
-  it('again when the server no longer has it on its port', () => {
-    const i = make({ port: 2 });
+  it('again when the server no longer has it', () => {
+    const i = make();
+    link.held({ modem: 'Packet on A', receiverId: 1 });
     play(i, 1000);
-    link.ports([0, 2]);
-    play(i, 300);
     expect(of('packetModem').length).toBe(1);
-    // (refused, the port another's till that one went)
-    link.ports([0]);
+    link.held({ modem: '', receiverId: null });
     play(i, 300);
     expect(of('packetModem').length).toBe(2);
     expect(of('packetModem')[1]).toEqual(of('packetModem')[0]);
+  });
+
+  it('only by the decoder that transmits: the others say nothing, and hear all the same', async () => {
+    tx = false;
+    const i = make();
+    play(i, 1000);
+    vi.advanceTimersByTime(3000);
+    heard(frame('0102'));
+    expect(sent).toEqual([]);
+    expect(i.get().lines.length).toBe(1);
+    expect(i.get().held).toBe('');
+    expect(await i.send('CQ', '', 'x')).toBe('another decoder transmits');
+    // Chosen: its modem, its channel, and from now on what it hears.
+    tx = true;
+    i.chosen();
+    expect(sent.map((m) => m.case)).toEqual(['packetModem', 'packetBusy']);
+    expect(of('packetModem')[0]).toMatchObject({ on: true, take: true });
+    heard(frame('0103'));
+    expect(of('packetHeard').length).toBe(1);
+    // (chosen once: a change after it takes nothing from anyone)
+    i.setSpec(spec({ level: -3 }));
+    play(i, 300);
+    expect(of('packetModem').at(-1)).not.toHaveProperty('take');
+    // No longer: said once.
+    tx = false;
+    sent = [];
+    play(i, 1000);
+    expect(sent.map((m) => [m.case, m.value.on])).toEqual([['packetModem', false]]);
+    i.stop();
+    expect(sent.length).toBe(1);
+  });
+
+  it('while another page’s transmits: not until that one lets go, or this one is chosen', () => {
+    link.held({ modem: 'Packet on B', receiverId: null });
+    const i = make();
+    play(i, 1000);
+    heard(frame('0102'));
+    expect(sent).toEqual([]);
+    i.chosen();
+    expect(of('packetModem')).toMatchObject([{ take: true }]);
+    link.held({ modem: 'Packet on A', receiverId: 1 });
+    // Taken back there.
+    link.held({ modem: 'Packet on B', receiverId: null });
+    sent = [];
+    dial += 5000;
+    play(i, 1000);
+    expect(sent).toEqual([]);
+    link.held({ modem: '', receiverId: null });
+    play(i, 300);
+    expect(of('packetModem').length).toBe(1);
+    expect(of('packetModem')[0]).not.toHaveProperty('take');
+  });
+
+  it('with its band’s drive, where the transmitter is set for another', () => {
+    drive = { drive4: 9, driveDb: -3.5 };
+    const i = make();
+    expect(of('packetModem')[0]).toMatchObject({ drive4: 9, driveDb: -3.5 });
+    drive = null;
+    play(i, 300);
+    expect(of('packetModem').at(-1)).not.toHaveProperty('drive4');
   });
 
   it('again on a new connection', () => {
@@ -221,7 +284,7 @@ describe('the channel', () => {
     const i = make();
     play(i, 1000);
     expect([busy().at(-1), i.get().held]).toEqual([true, 'mode']);
-    // (its modem still told: the port stays its own)
+    // (its modem still told: it's the one that transmits)
     expect(of('packetModem').at(-1)!.on).toBe(true);
     emission = 0;
     play(i, LISTEN_MS + 40);
@@ -257,7 +320,7 @@ describe('the audio', () => {
   it('the TNC’s settings don’t disturb what’s being received', () => {
     const i = make();
     play(i, 1000);
-    i.setSpec(spec({ txdelay: 500, port: 1, level: -3 }));
+    i.setSpec(spec({ txdelay: 500, level: -3 }));
     play(i, 40);
     expect(busy().at(-1)).toBe(false);
     expect(p.told.filter((t) => t[0] === 'audio').at(-1)![1]).toBe(0);

@@ -861,7 +861,7 @@ span.txst-name { line-height: 20px; }
   .digi-win :is(.pkt-opts, .pkt-more, .pkt-kissbox) :is(.btn, select, .pkt-num.pkt-num) { height: 44px; font-size: 16px; }
   .digi-win .pkt-more .dec-check, .digi-win .pkt-more .txn { min-height: 44px; }
   .digi-win .pkt-more .dec-check input { width: 22px; height: 22px; }
-  .digi-win .pkt-kiss { height: 44px; }
+  .digi-win :is(.pkt-kiss, .pkt-tx) { height: 44px; }
   .digi-win .pkt-kissrow > .btn { font-size: 14px; }
   .digi-win .pkt-sym { display: none; }
   .digi-win .pkt-panes { flex-direction: column; min-height: 120px; }
@@ -2535,6 +2535,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .pkt-chan.s1 { color: var(--fault-text); background: var(--warn); border-color: var(--warn); }
 .pkt-wait { color: var(--warn); }
 .pkt-kiss { margin-left: auto; }
+/* The packet decoder that transmits. */
+.btn.pkt-tx.on { color: var(--tx); border-color: var(--tx); }
 .pkt-opts, .pkt-more, .pkt-kissbox { font: 400 12px/18px var(--sans); color: var(--text-2); }
 .pkt-opts { display: flex; align-items: center; gap: 6px 12px; border-bottom: 1px solid var(--line-1); }
 .pkt-num.pkt-num { width: 8ch; height: 26px; box-sizing: border-box; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; }

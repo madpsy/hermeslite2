@@ -93,8 +93,6 @@ export interface PacketOpts {
   slottime: number;
   /** 1–255: how readily it sends at each clear slot. */
   persist: number;
-  /** Its port to KISS programs. */
-  port: number;
   /** ARDOP packet's data mode (ARDOP_MODES). */
   ardopMode: number;
   /** AFSK: the high tone sent louder than the low one, dB. */
@@ -119,7 +117,6 @@ export const PACKET_DEFAULT: PacketOpts = {
   txtail: 50,
   slottime: 100,
   persist: 128,
-  port: 0,
   ardopMode: 0,
   hiTone: 0,
   level: 0,
@@ -138,13 +135,12 @@ export const PACKET_RANGE = {
   txtail: [0, 1000],
   slottime: [10, 2000],
   persist: [1, 255],
-  port: [0, 3],
   ardopMode: [0, ARDOP_MODES.length - 1],
   hiTone: [0, 12],
   level: [-30, 0],
 } as const satisfies Partial<Record<keyof PacketOpts, readonly [number, number]>>;
 
-/** Modem and place, IL2P and FX.25, port and level: out in the window. The rest is behind More. */
+/** Modem and place, IL2P and FX.25, and level: out in the window. The rest is behind More. */
 export const PACKET_MORE = ['pairs', 'pairHz', 'emphasis', 'bitRecovery', 'il2pKeep', 'dcd', 'txdelay', 'txtail', 'slottime', 'persist', 'hiTone'] as const satisfies readonly (keyof PacketOpts)[];
 
 /** Packet options as kept, made sane. */
@@ -174,7 +170,6 @@ export function cleanPacket(v: unknown): PacketOpts {
     txtail: num('txtail'),
     slottime: num('slottime'),
     persist: num('persist'),
-    port: num('port'),
     ardopMode: num('ardopMode'),
     hiTone: num('hiTone'),
     level: num('level'),
