@@ -99,13 +99,15 @@ in.
   to 5 minutes: 60 s hears down to about -28 dB, 5 minutes to -35. FST4W is a beacon as WSPR's, in periods of 2 to 30 minutes, with
   its spots to WSPRnet and PSK Reporter. 15 and 30 minutes need a longer Tx time-out than the usual 10, and its window says so. On
   2200 m and 630 m they're receive only. FST4 is logged as MFSK with the submode FST4.
-- **FT8 Hound:** for DXpeditions running WSJT-X's Fox or SuperFox. Press Hound in the FT8 window, double-click the Fox and
-  it's called (for 5 minutes, then Enable Tx again), its report answered, and its RR73 stops and logs the QSO, all as WSJT-X
-  does. The same button does for both kinds. An ordinary Fox is called from 1000 Hz up (the Tx frequency can't be set
-  lower, and what's below is hatched on the waterfall), answered on its own frequency, with repeats 300 Hz away. A SuperFox (one wide signal at 750 to 2260 Hz, to up to nine stations at once) is decoded beside the
-  ordinary FT8 while Hound is on, its call and strength shown by the message boxes, and your Tx frequency stays where you
-  set it, anywhere in the passband once it has been heard. Its digital signature isn't checked. Only decodes in the Fox's part of the passband are listed unless Rx all is on, and
-  nothing but the SuperFox is spotted to PSK Reporter meanwhile.
+- **FT8 Hound:** for DXpeditions running WSJT-X's Fox or SuperFox. Press Hound in the FT8 window, double-click the Fox
+  and it's called (for 5 minutes, then Enable Tx again), its report answered, and its RR73 stops and logs the QSO, all
+  as WSJT-X does. The same button does for both kinds. An ordinary Fox is called from 1000 Hz up (the Tx frequency can't
+  be set lower: one that is goes to a clear spot above; what's below is hatched on the waterfall), answered on its own
+  frequency, with repeats 300 Hz away. A SuperFox (one wide signal at 750 to 2260 Hz, to up to nine stations at once) is
+  decoded beside the ordinary FT8 while Hound is on, its call and strength shown by the message boxes, and your Tx
+  frequency stays where you set it, anywhere in the passband once it has been heard. Its digital signature isn't
+  checked. Only decodes in the Fox's part of the passband are listed unless Rx all is on, and nothing but the SuperFox
+  is spotted to PSK Reporter meanwhile.
 - **CW turn lamp:** for copying CW with the decoder. Beside the message box in the CW window, it says whose turn it is from
   what was read: who's sending, Your turn (they've stopped, and ended with K, KN, BK, a "?", a CQ or your report), Hold
   (the over was for someone else), 73. The message that fits is marked on its button. It comes under a second after they

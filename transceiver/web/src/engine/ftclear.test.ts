@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearTxFreq, inMyCycle, isClear, myCycle, pickTxFreq } from './ftclear';
+import { clearSpot, clearTxFreq, inMyCycle, isClear, myCycle, pickTxFreq } from './ftclear';
 
 describe('a clear Tx frequency for CQ', () => {
   it('stays put when clear', () => {
@@ -88,5 +88,26 @@ describe('the quietest Tx frequency, by interference', () => {
     expect(f).toBeLessThan(2120);
     expect(quietestTxFreq([], 50, 1350)).not.toBe(1350);
     expect(Math.abs(quietestTxFreq([], 50, 1350) - 1350)).toBeGreaterThanOrEqual(100);
+  });
+});
+
+describe('a clear spot, one of many', () => {
+  const any = () => 1000 + Math.floor(Math.random() * 1999);
+  it('clear of all that was heard, in range; not always the same', () => {
+    const got = new Set<number>();
+    for (let i = 0; i < 200; i++) {
+      const f = clearSpot([[1100, 1500], [2000, 700]], 50, any, 1000)!;
+      expect(f >= 1000 && f <= 2650).toBe(true);
+      expect(isClear([1100, 1500, 2000], 50, f, 1000)).toBe(true);
+      got.add(f);
+    }
+    expect(got.size).toBeGreaterThan(50);
+  });
+  it('with nothing clear of all, clear of the newest; else none', () => {
+    const wall = Array.from({ length: 40 }, (_, i) => 1000 + 45 * i);
+    const f = clearSpot([[1200], wall], 50, any, 1000)!;
+    expect(isClear([1200], 50, f, 1000)).toBe(true);
+    expect(clearSpot([wall], 50, any, 1000)).toBeNull();
+    expect(clearSpot([], 50, any, 1000)).not.toBeNull();
   });
 });

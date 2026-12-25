@@ -2105,6 +2105,25 @@ describe('Hound, on the clock', () => {
     expect(again.seq.txFreq).toBeGreaterThanOrEqual(1000);
   });
 
+  it('Hound pressed with the Tx below 1000 Hz: moved to a spot clear of who was heard in my periods', async () => {
+    const F = await import('./ftqso');
+    const busy = [1050, 1300, 1550, 1800, 2050, 2300, 2550];
+    for (let i = 0; i < 20; i++) {
+      const slot = 60_000 * i;
+      await at(slot + 14_450);
+      const q = F.of(1, 'ft8', { dialHz: () => 14_095_000, source: () => 'FT8 on A' });
+      q.setTxFreq(700);
+      await at(slot + 29_450);
+      heard!(busy.map((f, k) => dec(T0 + slot + 15_000, `KH7Z K${k}ABC FN20`, -5, f)), T0 + slot + 15_000);
+      await at(slot + 30_000);
+      q.act((s) => s.setSpecOp('HOUND'));
+      expect(q.seq.txFreq).toBeGreaterThanOrEqual(1000);
+      expect(busy.filter((b) => Math.abs(b - q.seq.txFreq) < 60)).toEqual([]);
+      q.act((s) => s.setSpecOp('NONE'));
+      F.drop(1);
+    }
+  });
+
   it('stops calling after 5 minutes, and goes on when Enable Tx is pressed', async () => {
     const { q } = await calling();
     for (let i = 0; i < 10; i++) await over(i, 15_000 + 30_000 * i);

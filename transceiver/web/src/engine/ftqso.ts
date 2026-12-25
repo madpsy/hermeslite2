@@ -13,7 +13,7 @@
 // an over asked for up to `LATE_MS` into the slot goes out whole, a little late, as Decodium's do, and from then on it's
 // left as it is (a later decode changes the next one). Decodes of the same period may come in a second and third lot.
 
-import { HI_HZ, inMyCycle, interference, LO_HZ, myCycle, pickTxFreq, quietestTxFreq, SIGNAL_HZ, type Heard } from './ftclear';
+import { clearSpot, HI_HZ, inMyCycle, interference, LO_HZ, myCycle, pickTxFreq, quietestTxFreq, SIGNAL_HZ, type Heard } from './ftclear';
 import { baseCallsign, DEFAULT_SETTINGS, FtSeq, looksStandard, SIGNOFF, type Decode, type Mod, type Progress, type SeqSettings, type SeqState } from './ftseq';
 import * as datatx from './datatx';
 import { DataState } from './datatx';
@@ -25,7 +25,7 @@ import { SfoxDecoder, type FoxDecode } from './decoders/sfox';
 import { fst4Period, isFst4, MODE_NAME, PERIOD_MS, type FtMode } from './decoders/spec';
 import { bandOf } from './logfields';
 import { HARD_CAP, RunMemory } from './ftrun';
-import { CALL_LIMIT_MS, CALLS_FROM_HZ, FOX_TOP_HZ } from './fthound';
+import { callingHz, CALL_LIMIT_MS, CALLS_FROM_HZ, FOX_TOP_HZ } from './fthound';
 import * as cty from './cty';
 import { path as gridPath } from './maidenhead';
 import * as Q from './qrz';
@@ -689,6 +689,7 @@ export class FtQso {
     seq.myLocator = me.locator;
     seq.gridOf = grids.gridOf;
     seq.never = never.isNever;
+    seq.randomHz = () => this.houndSpot();
     seq.genStdMsgs(String(seq.rpt));
     seq.onLog = (q) => this.logged(q.how);
     return seq;
@@ -1019,6 +1020,13 @@ export class FtQso {
     this.note = `Tx ${s.txFreq} → ${f} Hz: ${why}, to the quietest spot`;
     s.txFreq = f;
     if (this.cur) s.restart = true;
+  }
+
+  /** Somewhere for a hound to call from: clear of who was heard in my cycle, up to 3 minutes back. */
+  private houndSpot(): number {
+    const P = PERIOD_MS[this.mode];
+    const mine = [...this.heardHz].filter(([p]) => inMyCycle(p, P, this.seq.txFirst)).sort((a, b) => b[0] - a[0]);
+    return clearSpot(mine.map(([, h]) => h), SIGNAL_HZ[this.mode], callingHz, CALLS_FROM_HZ) ?? callingHz();
   }
 
   /** Somebody calling me: my CQs are answered. */

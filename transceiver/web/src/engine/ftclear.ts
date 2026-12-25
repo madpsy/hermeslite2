@@ -37,6 +37,17 @@ export function widestGap(heard: readonly number[], width: number, lo = LO_HZ, h
   return best ? Math.round((best[0] + best[1]) / 2 - width / 2) : null;
 }
 
+/** Somewhere `cand` gives (one of many: hounds who hear the same shouldn't all go to the same gap) that's clear of all of
+ *  `cycles` (newest first), or of the newest alone; null: nowhere found. */
+export function clearSpot(cycles: readonly (readonly number[])[], width: number, cand: () => number, lo: number, hi = HI_HZ): number | null {
+  for (const heard of [cycles.flat(), cycles[0] ?? []])
+    for (let i = 0; i < 200; i++) {
+      const f = cand();
+      if (isClear(heard, width, f, lo, hi)) return f;
+    }
+  return null;
+}
+
 /** The Tx frequency (its lowest tone, Hz) clear of `heard` (the lowest tones of the signals heard in my cycle),
  *  each `width` Hz wide: `cur` if it's clear, else the middle of the widest gap; `cur` if there's none. */
 export function clearTxFreq(heard: readonly number[], width: number, cur: number, lo = LO_HZ, hi = HI_HZ): number {
