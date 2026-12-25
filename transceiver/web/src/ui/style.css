@@ -1418,6 +1418,14 @@ span.txst-name { line-height: 20px; }
 }
 .update-bar > span { flex: 1; }
 
+/* a newer hl2trx (Version.tsx): in the sessions list and the Radios window */
+.new-version { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px 14px; background: var(--bg-2); border-bottom: 1px solid var(--line-1); box-shadow: inset 3px 0 0 var(--accent); }
+.sessions-card > .new-version { padding: 14px 24px 16px; }
+.new-version-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font: 400 12px/18px var(--sans); color: var(--text-3); }
+.new-version-head b { font: 600 14px/20px var(--sans); color: var(--text-1); }
+.new-version p { margin: 0; font-size: 12px; line-height: 17px; color: var(--text-2); }
+.new-version p.warn-text { color: var(--warn); }
+
 /* notches */
 .notches { display: inline-flex; align-items: center; gap: 4px; }
 .notch-add { min-width: 28px; font-weight: 600; }
@@ -1492,7 +1500,6 @@ span.txst-name { line-height: 20px; }
 .confirm-body { padding: 12px 16px; font-size: 13px; line-height: 18px; color: var(--text-2); }
 .confirm-body p { margin: 0; }
 .confirm-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line-1); background: var(--bg-0); }
-.picker-version { margin: 0; padding: 6px 14px; border-top: 1px solid var(--line-1); font-size: 11px; text-align: right; }
 .fw-list { display: grid; gap: 4px; }
 .fw-opt { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 6px 8px; border: 1px solid var(--line-1); border-radius: 6px; cursor: pointer; }
 .fw-opt.on { border-color: var(--accent); background: var(--bg-2); }
@@ -2853,14 +2860,14 @@ canvas.sstv-canvas { width: 100%; height: 100%; object-fit: contain; }
 .log-up-loggers > .log-f select { width: 18em; max-width: 100%; }
 .log-up-to { white-space: nowrap; }
 @media (max-width: 640px) {
-  :is(.lookups, .country-file, .log-up, .log-up-loggers) :is(.btn, select, input:not([type='checkbox'])) { min-height: 44px; box-sizing: border-box; }
+  :is(.lookups, .country-file, .version-line, .log-up, .log-up-loggers) :is(.btn, select, input:not([type='checkbox'])) { min-height: 44px; box-sizing: border-box; }
   .lookups-move .btn { min-width: 44px; }
   .log-up-failed tr { display: flex; flex-wrap: wrap; align-items: baseline; border-top: 1px solid var(--line-1); padding: 4px 0; }
   .log-up-failed tr > td { border: 0; }
   .log-up-failed .log-up-err, .log-up-failed .log-books-acts-td { flex: 1 1 100%; width: auto; max-width: none; }
   .log-up-failed .log-books-acts { justify-content: flex-start; }
-  :is(.lookups, .country-file, .log-up, .log-up-loggers) .dec-check { min-height: 44px; gap: 8px; font-size: 13px; }
-  :is(.lookups, .country-file, .log-up, .log-up-loggers) .dec-check input { width: 20px; height: 20px; }
+  :is(.lookups, .country-file, .version-line, .log-up, .log-up-loggers) .dec-check { min-height: 44px; gap: 8px; font-size: 13px; }
+  :is(.lookups, .country-file, .version-line, .log-up, .log-up-loggers) .dec-check input { width: 20px; height: 20px; }
 }
 .qrzwin { display: flex; flex-direction: column; gap: 10px; min-height: 100vh; padding: 12px 14px; background: var(--bg-0); color: var(--text-1); font: 400 13px/18px var(--sans); box-sizing: border-box; }
 .qrz-bar { display: flex; gap: 6px; }

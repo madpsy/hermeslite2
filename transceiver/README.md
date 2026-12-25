@@ -306,6 +306,12 @@ Then open `https://` and the computer's address with `:8443`.
 **The program on its own**, to run from a terminal with nothing installed: `hl2trx-macos-universal.zip`,
 `hl2trx-windows-x86_64.zip` or `hl2trx-linux-*.tar.gz`. Unpack it and run `hl2trx` in it (Run it, below).
 
+**A newer version:** the server asks GitHub once a day whether there's one, and says so in the list of sessions, in the
+Radios window and in its icon's menu, with the download or the line that updates that computer. It installs nothing by
+itself, since an update restarts the server. **Not now** puts it off until the next version. At the end of the Radios
+window are the server's own version, **Check now**, and **Every day**, which turns the daily look off. Devices signed in
+by a one-time link aren't told.
+
 **The desktop app, "hl2trx client"** (optional), opens the server's pages in windows of their own instead of a browser,
 on macOS, Windows or Linux: see [`desktop/`](desktop/README.md). It finds the servers on the network, needs no
 certificate installed, remembers the password, and has a push-to-talk key that works from other programs.
@@ -332,6 +338,7 @@ page in the browser; opened again, it opens the page. Its icon is in the menu ba
 perhaps behind the arrow there: a click opens the page, a right-click the menu). In its menu:
 
 - **Open in browser**, and whether the server is running.
+- **Update available**, only when there's a newer hl2trx (below): offers its download.
 - **Let other computers use it:** serves the page on `https://` port 8443 too (Remote access, below), making a password
   if there's none, and shows the address and the password (**Address and password…** shows them again).
 - **Sign in a phone…:** opens the page with a one-time link and its QR code (Remote access, below), letting other

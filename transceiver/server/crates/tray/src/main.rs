@@ -13,6 +13,7 @@ mod conf;
 mod login;
 #[cfg(any(target_os = "macos", windows))]
 mod menu;
+mod newer;
 #[cfg(windows)]
 mod once;
 mod run;

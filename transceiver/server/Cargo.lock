@@ -4414,6 +4414,7 @@ dependencies = [
  "dirs",
  "png",
  "rfd",
+ "serde_json",
  "tao",
  "tray-icon",
  "windows-sys 0.61.2",

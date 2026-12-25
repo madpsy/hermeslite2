@@ -2,10 +2,12 @@
 
 use crate::conf::{self, Files};
 use crate::login;
+use crate::newer::{self, Newer};
 use crate::run::{self, Ask, Plan, State};
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -23,6 +25,8 @@ enum Msg {
     /// Other computers were let in: the address and password, or why there's none; and whether to say them (not on the
     /// way to a phone's QR code).
     Address(Result<Address, String>, bool),
+    /// Whether there's a newer hl2trx.
+    Newer(Option<Newer>),
     Quit,
     /// The server has stopped, and so may this.
     Gone,
@@ -56,6 +60,12 @@ struct App {
     server: Sender<Ask>,
     proxy: EventLoopProxy<Msg>,
     items: Items,
+    /// The menu, and in it, only while there's a newer hl2trx, the item that says so.
+    menu: Menu,
+    update: MenuItem,
+    newer: Option<Newer>,
+    /// Where the server's page is, for the thread that asks it.
+    page: Arc<Mutex<String>>,
     tray: Option<TrayIcon>,
 }
 
@@ -113,6 +123,7 @@ impl App {
             log: self.files.log(),
             page: conf::page_socket(&self.options),
         };
+        *self.page.lock().expect("the page") = plan.page.clone();
         self.now(State::Starting);
         let _ = self.server.send(Ask::Start(plan));
     }
@@ -258,6 +269,43 @@ impl App {
         }
     }
 
+    /// There's a newer hl2trx, or no longer: the item put in the menu, under the server's state, or taken out.
+    fn found(&mut self, n: Option<Newer>) {
+        if n.is_some() != self.newer.is_some() {
+            let r = if n.is_some() { self.menu.insert(&self.update, 2) } else { self.menu.remove(&self.update) };
+            if r.is_err() {
+                return;
+            }
+        }
+        if let Some(n) = &n {
+            self.update.set_text(format!("Update available: {}…", n.version));
+        }
+        self.newer = n;
+    }
+
+    /// The newer one offered: downloaded by the browser, installed by the user.
+    fn offer(&self) {
+        let Some(n) = &self.newer else { return };
+        let how = if cfg!(windows) {
+            "Download it and run it: it stops this one and takes its place."
+        } else {
+            "Download it, quit hl2trx server from this menu, drag the new one into Applications, and open it."
+        };
+        let text = format!(
+            "This is {}. {how}\n\nNot while you're transmitting: the server stops. The settings and logbooks stay.",
+            env!("CARGO_PKG_VERSION")
+        );
+        let get = "Download";
+        let r = MessageDialog::new()
+            .set_title(format!("hl2trx {} is available", n.version))
+            .set_description(&text)
+            .set_buttons(MessageButtons::OkCancelCustom(get.into(), "Not now".into()))
+            .show();
+        if r == MessageDialogResult::Ok || r == MessageDialogResult::Custom(get.into()) {
+            self.tried(open_page(&n.get));
+        }
+    }
+
     fn chosen(&mut self, id: &str) {
         match id {
             "open" => self.open(),
@@ -269,6 +317,7 @@ impl App {
                 }
                 if on { self.address(true, true) } else { self.start() }
             }
+            "update" => self.offer(),
             "phone" => self.phone(),
             "address" => self.address(false, true),
             "login" => {
@@ -397,6 +446,24 @@ pub fn run(at_login: bool) -> ! {
             let _ = p.send_event(Msg::Server(s));
         })
     };
+    let page = Arc::new(Mutex::new(String::new()));
+    {
+        let (page, p) = (page.clone(), proxy.clone());
+        std::thread::spawn(move || {
+            let mut said = None;
+            loop {
+                std::thread::sleep(newer::EVERY);
+                let at = page.lock().expect("the page").clone();
+                // (a server that doesn't say, stopped or starting, changes nothing)
+                if let Some(n) = newer::ask(&at).filter(|n| *n != said) {
+                    said.clone_from(&n);
+                    if p.send_event(Msg::Newer(n)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
     let mut app = App {
         program: exe.with_file_name(format!("hl2trx{}", std::env::consts::EXE_SUFFIX)),
         files,
@@ -409,16 +476,19 @@ pub fn run(at_login: bool) -> ! {
         server,
         proxy,
         items,
+        menu,
+        update: item("update", ""),
+        newer: None,
+        page,
         tray: None,
     };
-    let mut menu = Some(menu);
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(tao::event::StartCause::Init) => {
                 // (made once the loop runs: macOS shows no icon made before)
                 let t = TrayIconBuilder::new()
-                    .with_menu(Box::new(menu.take().expect("once")))
+                    .with_menu(Box::new(app.menu.clone()))
                     .with_menu_on_left_click(cfg!(target_os = "macos"))
                     .with_tooltip(NAME);
                 #[cfg(target_os = "macos")]
@@ -445,6 +515,7 @@ pub fn run(at_login: bool) -> ! {
                     (app.open_when_up, app.phone_when_up) = (false, false);
                     say(MessageLevel::Error, NAME, &format!("The password can't be had: {e}"));
                 }
+                Msg::Newer(n) => app.found(n),
                 Msg::Quit => app.quit(),
                 Msg::Gone => *flow = ControlFlow::Exit,
             },

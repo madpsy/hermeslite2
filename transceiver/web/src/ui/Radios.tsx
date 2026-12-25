@@ -15,6 +15,7 @@ import * as H from '../engine/hl2rx';
 import * as hl2ctl from './hl2ctl';
 import { SET_PASSWORD } from './access';
 import { Invite } from './Invite';
+import { NewVersion, VersionLine } from './Version';
 import { PasswordField } from './PasswordField';
 import { passwordProblem } from '../engine/password';
 import * as cal from '../engine/calib';
@@ -1490,6 +1491,7 @@ export function RadioPicker() {
             </button>
           )}
         </header>
+        {trusted && <NewVersion />}
         {taken && bound === null && (
           <p className="picker-taken" role="status">
             {taken.radio} was taken by session {taken.by}. It isn’t taken back by itself
@@ -1534,34 +1536,11 @@ export function RadioPicker() {
             <Lookups />
             <CountryFile />
             {trusted && <BackupRestore />}
+            {trusted && <VersionLine />}
           </div>
         )}
-        {access === 'full' && <AppVersion />}
       </section>
     </div>
-  );
-}
-
-/** hl2trx's own version against the newest release's. */
-function AppVersion() {
-  const l = useRelease();
-  if (!l) return null;
-  const newest = l.release?.app;
-  const st = newest ? FW.standing(l.app, newest) : null;
-  return (
-    <p className="picker-version dim">
-      hl2trx {l.app}
-      {st === 'behind' && l.release && (
-        <>
-          {' · '}
-          <a className="fw-standing behind" href={l.release.url} target="_blank" rel="noreferrer">
-            {newest} available
-          </a>
-        </>
-      )}
-      {st === 'current' && ' · up to date'}
-      {st === 'ahead' && ` · newer than the release (${newest})`}
-    </p>
   );
 }
 

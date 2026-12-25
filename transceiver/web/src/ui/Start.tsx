@@ -13,6 +13,7 @@ import { AccessLog } from './AccessLog';
 import { InstallButton } from './InstallHelp';
 import { Internet } from './Internet';
 import { Invite } from './Invite';
+import { NewVersion } from './Version';
 import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
 
@@ -456,6 +457,7 @@ function Sessions({ full, trusted, onStart }: { full: boolean; trusted: boolean;
           </div>
           <p>Choose a session. Each one keeps everything the page remembers on the server: its layout, receivers, profiles and memories. Open the same one in another browser and it looks the same, on the same radio.</p>
         </header>
+        {trusted && <NewVersion />}
         {list && list.length > 0 && (
           <ul className="sessions-list">
             {list.map((s) => (

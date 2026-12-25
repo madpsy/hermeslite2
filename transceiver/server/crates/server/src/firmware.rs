@@ -34,6 +34,9 @@ pub struct Release {
     pub images: Vec<Image>,
     /// hl2trx's version in this release (the tag without its "v": the release script keeps them the same).
     pub app: String,
+    /// All its files' names (`updates`).
+    #[serde(skip)]
+    pub files: Vec<String>,
 }
 
 /// The release's manifest of gateware versions.
@@ -88,10 +91,8 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
     if !tag_ok(&tag) {
         return Err("GitHub's newest release has no usable tag".into());
     }
-    let mut images: Vec<Image> = v["assets"]
-        .as_array()
-        .map(|a| a.as_slice())
-        .unwrap_or_default()
+    let assets = v["assets"].as_array().map(|a| a.as_slice()).unwrap_or_default();
+    let mut images: Vec<Image> = assets
         .iter()
         .filter_map(|a| {
             let name = a["name"].as_str()?;
@@ -112,6 +113,7 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
         url: v["html_url"].as_str().unwrap_or_default().into(),
         images,
         app,
+        files: assets.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect(),
     })
 }
 

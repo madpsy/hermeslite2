@@ -67,6 +67,7 @@ mod transcripts;
 mod tunnel;
 mod tx;
 mod txlog;
+mod updates;
 mod upload;
 mod usbsdrs;
 mod visitors;
@@ -246,6 +247,7 @@ pub struct App {
     pub uploads: Arc<upload::Uploads>,
     /// Gateware updates (one at a time).
     pub firmware: firmware::Firmware,
+    pub updates: updates::Updates,
     pub macs: macs::Macs,
     /// The server computer's own audio devices in use (receivers played on them, a microphone taken from one).
     pub host_audio: Arc<hostaudio::HostAudio>,
@@ -484,6 +486,7 @@ async fn main() -> anyhow_free::Result {
         bookmarks,
         uploads: Arc::default(),
         firmware: Default::default(),
+        updates: updates::Updates::new(station.db().clone()),
         macs: Default::default(),
         host_audio: Arc::default(),
         reporting,
@@ -499,6 +502,7 @@ async fn main() -> anyhow_free::Result {
     scp::start(app.clone());
     lotwusers::start(app.clone());
     ctyfile::start(app.clone());
+    updates::start(app.clone());
     refs::start(app.clone());
     dxped::start(app.clone());
     app.mqtt.start(app.station.clone(), app.links.clone());
@@ -539,6 +543,8 @@ async fn main() -> anyhow_free::Result {
         .route("/api/serial", get(serial_ports))
         .route("/api/serial/test", post(serial_test))
         .route("/api/amps", get(amps))
+        .route("/api/version", get(updates::api::get).put(updates::api::put))
+        .route("/api/version/check", post(updates::api::check))
         .route("/api/firmware", get(firmware::api::get))
         .route("/api/firmware/job", get(firmware::api::job))
         .route("/api/firmware/flash", post(firmware::api::flash))
