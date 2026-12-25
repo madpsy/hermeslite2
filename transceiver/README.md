@@ -225,7 +225,9 @@ in.
   them (Shift+PageUp and PageDown); Manage… (Shift+K) changes several at once, and imports and exports JSON and CSV. A
   bookmark never transmits.
 - **Needed** (a panel): stations on the air now that would fill a gap in your logbook (countries, CQ zones, US states,
-  squares), the likeliest first, with why. Click one to tune to it. The Spots list marks them too.
+  squares): the likeliest five, with why. All… opens a window with every one, by band or by a call or country, and the
+  settings: not worked or not confirmed, at all, on the band or in the mode, and which modes. Click one to tune to it.
+  The Spots list marks them too.
 - **Split spots:** a spot saying "UP 2", "DN 1.5" or "QSX 7205" shows its split. Click it to listen there and transmit
   where the station listens; Undo split puts everything back. A split of your own is never changed.
 - **SOTA and WWFF spots:** activators on summits and in nature areas, beside POTA's. The reference goes into the QSO you

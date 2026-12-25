@@ -214,3 +214,22 @@ it('a kept choice made sane', () => {
   expect(N.cleanCfg({ what: 'moon', modes: [] })).toEqual(N.DEFAULT_CFG);
   expect(N.cleanCfg({ what: 'grid', per: 'any', until: 'confirmed', modes: ['DATA', 'x'] })).toEqual({ what: 'grid', per: 'any', until: 'confirmed', modes: ['DATA'] });
 });
+
+describe('the list, narrowed', () => {
+  const r = run([['JA1AA', '20m', 'CW']], { spots: [spot('JA1AA', 7_010_000), spot('DL1AA', 14_010_000), spot('DL2BB', 7_020_000), spot('M0ABC', 14_074_000, 'FT8')] });
+  const calls = (band: string, words: string) => N.narrow(r.needs, 'dxcc', band, words).map((n) => n.stations.map((s) => s.call).sort().join('+')).sort();
+  it('by band: only the stations on it', () => {
+    expect(N.bandsOf(r.needs, ['80m', '40m', '20m', '10m'])).toEqual(['40m', '20m']);
+    expect([calls('', ''), calls('40m', ''), calls('20m', ''), calls('10m', '')]).toEqual([['DL1AA+DL2BB', 'JA1AA', 'M0ABC'], ['DL2BB', 'JA1AA'], ['DL1AA', 'M0ABC'], []]);
+  });
+  it('by words: a call, a country, a mode; with the band too', () => {
+    expect([calls('', ' dl2 '), calls('', 'japan'), calls('', 'ft8'), calls('20m', 'germany'), calls('40m', 'england')]).toEqual([['DL2BB'], ['JA1AA'], ['M0ABC'], ['DL1AA'], []]);
+  });
+  it('what was found is left as it was', () => {
+    N.narrow(r.needs, 'dxcc', '40m', '');
+    expect(calls('', '')).toEqual(['DL1AA+DL2BB', 'JA1AA', 'M0ABC']);
+  });
+  it('the settings, in words', () => {
+    expect([N.cfgText(cfg()), N.cfgText(cfg({ per: 'any', until: 'confirmed' })), N.cfgText(cfg({ per: 'slot', modes: ['CW', 'PHONE'] }))]).toEqual(['not worked on the band', 'not confirmed', 'not worked on the band in the mode, CW and Phone']);
+  });
+});

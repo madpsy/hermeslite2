@@ -341,6 +341,32 @@ export function neededNow(t: Table, cfg: NeededCfg, x: Inputs, L: Lookups, now: 
   return { needs: out, unknown: [...unknown], stations: by.size };
 }
 
+/** The settings in a few words ("not worked on the band, CW and Phone"). */
+export function cfgText(c: NeededCfg): string {
+  const where: Record<Per, string> = { any: '', band: ' on the band', mode: ' in the mode', slot: ' on the band in the mode' };
+  const modes = c.modes.length < DEFAULT_CFG.modes.length ? `, ${c.modes.map((m) => GROUP_NAME[m]).join(' and ')}` : '';
+  return `not ${c.until}${where[c.per]}${modes}`;
+}
+
+/** The bands with somebody needed on them, in `order`. */
+export const bandsOf = (needs: readonly Need[], order: readonly string[]): string[] => {
+  const has = new Set(needs.flatMap((n) => n.stations.map((s) => bandOf(s.hz))));
+  return order.filter((b) => has.has(b));
+};
+
+/** Those on the band ('' any) that the words are found in: a call, the country (zone, state, square), or the mode. */
+export function narrow(needs: readonly Need[], what: What, band: string, words: string): Need[] {
+  const w = words.trim().toLowerCase();
+  if (!band && !w) return [...needs];
+  const out: Need[] = [];
+  for (const n of needs) {
+    const named = valueName(what, n.value).toLowerCase().includes(w);
+    const stations = n.stations.filter((s) => (!band || bandOf(s.hz) === band) && (named || s.call.toLowerCase().includes(w) || s.mode.toLowerCase() === w));
+    if (stations.length) out.push({ ...n, stations });
+  }
+  return out;
+}
+
 /** The order kept while the operator is on the list: what was there where it was, what's new after it. */
 export function steady(was: readonly string[], now: readonly Need[]): Need[] {
   const at = new Map(was.map((k, i) => [k, i]));

@@ -122,7 +122,7 @@ import { TranscriptsDialog } from './Transcripts';
 import type { SttSpec } from '../engine/transcribe/spec';
 import * as ftcalls from '../engine/ftcalls';
 import { QSO_WIN, QsoWindow } from './FtQsos';
-import { NeededPanel } from './Needed';
+import { NeededDialog, NeededPanel } from './Needed';
 import { RUN_WIN, RunWindow } from './RunWindow';
 import { WSPR_WIN, WsprMapWindow } from './WsprMap';
 import { SKIM_WIN, SkimMapWindow } from './SkimMap';
@@ -2152,6 +2152,7 @@ export function App() {
         <SpotsDialog />
         <PropagationDialog />
         <DxpedDialog />
+        <NeededDialog />
         <NetsDialog />
         <NetBanner />
         <RotatorHost />

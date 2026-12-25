@@ -3068,27 +3068,61 @@ sup.wk { vertical-align: super; margin: 0 2px; }
 .wk.wk-book { color: var(--warn); border: 1px solid var(--warn); }
 .wk.wk-other { color: var(--text-3); border: 1px solid var(--line-2); }
 /* The Needed panel */
-.need { display: flex; flex-direction: column; gap: 6px; }
-.need-set { display: flex; flex-wrap: wrap; gap: 4px; }
-.need-set select { max-width: 100%; }
-.need-modes { display: inline-flex; gap: 2px; }
+.need { display: flex; flex-direction: column; gap: 4px; }
+.need-set { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.need-set select { height: 26px; max-width: 100%; padding: 0 4px; font: 500 12px/16px var(--sans); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; }
+.need > .need-set { flex-wrap: nowrap; align-items: center; }
+.need-sum { flex: 1; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font: 500 12px/20px var(--sans); color: var(--accent); background: none; border: 0; cursor: pointer; }
+.need-btns { display: inline-flex; flex-wrap: wrap; gap: 2px; }
 .need-note { margin: 0; font: 400 12px/17px var(--sans); }
-.need-item { border-bottom: 1px solid var(--line-1); }
-.need-row { display: flex; flex-direction: column; gap: 1px; width: 100%; padding: 5px 6px; text-align: left; font: 400 12px/16px var(--sans); color: var(--text-1); background: none; border: 0; cursor: pointer; -webkit-touch-callout: none; user-select: none; }
+.need-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+/* A station: its call, where, and what for; under them why and the evidence, a line of it (all of it in its tooltip) */
+.need-row { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 1px 6px; align-items: baseline; width: 100%; padding: 4px 6px; text-align: left; font: 400 12px/16px var(--sans); color: var(--text-1); background: none; border: 0; cursor: pointer; -webkit-touch-callout: none; user-select: none; }
+.need > .need-list > .need-row, .need-item { border-bottom: 1px solid var(--line-1); }
 .need-row:hover { background: var(--bg-2); }
-.need-row.more { padding-left: 16px; }
 .need-row.tuned { box-shadow: inset 2px 0 0 var(--accent); }
-.need-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .need-call { font: 700 13px/17px var(--mono); }
-.need-at { flex: 1; color: var(--text-2); font: 500 11px/16px var(--mono); }
-.need-what { flex: none; }
+.need-call em { margin-left: 3px; font: 400 10px/12px var(--sans); color: var(--text-3); }
+.need-at { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font: 500 11px/16px var(--mono); }
+.need-text { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 15px; }
 .need-why { color: var(--text-2); }
-.need-ev { color: var(--text-3); font-size: 11px; line-height: 15px; }
-.need-more { padding: 2px 6px 5px; color: var(--accent); background: none; border: 0; font: 500 11px/15px var(--sans); cursor: pointer; }
+.need-why + .need-ev::before { content: ' · '; }
+.need-ev { color: var(--text-3); }
+.need-all .need-item { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
+.need-all .need-row.more { grid-column: 1 / -1; }
+.need-more { padding: 0 16px; color: var(--accent); background: none; border: 0; font: 500 12px/16px var(--sans); cursor: pointer; }
+/* The window: as tall whatever it lists, so that it doesn't jump about as stations come and go */
+.picker.need-all { width: min(900px, calc(100% - 32px)); height: min(720px, calc(100vh - 96px)); display: flex; flex-direction: column; overflow: hidden; }
+.need-all > .need-set { flex: none; padding: 8px 16px 0; }
+.need-all > .need-find { padding-bottom: 8px; border-bottom: 1px solid var(--line-1); }
+.need-all input[type='search'] { width: 160px; height: 26px; padding: 0 8px; box-sizing: border-box; font: 500 13px/18px var(--sans); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); }
+.need-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.need-body > .need-note, .need-body > .btn { margin: 8px 16px; }
+.need-all .need-row { grid-template-columns: 110px 130px 100px minmax(0, 1fr); padding: 6px 16px; }
+.need-all .need-row.more { padding-left: 32px; grid-template-columns: 94px 130px 100px minmax(0, 1fr); }
+.need-all .need-text { grid-column: auto; display: flex; flex-direction: column; white-space: normal; font-size: 12px; line-height: 16px; }
+.need-all .need-why + .need-ev::before { content: none; }
 .wk.need-new { color: var(--ok-ink); background: var(--ok); }
 .wk.need-band, .wk.need-mode, .wk.need-slot { color: var(--ok); border: 1px solid var(--ok); }
 .wk.need-confirm { color: var(--warn); border: 1px solid var(--warn); }
-@media (pointer: coarse) { .need-row { min-height: 52px; } .need-more, .need-set select, .need-set .btn { min-height: 44px; } }
+@media (max-width: 700px) {
+  .need-all .need-row, .need-all .need-row.more { grid-template-columns: max-content minmax(0, 1fr) max-content; }
+  .need-all .need-text { grid-column: 1 / -1; }
+  .need-all .need-item { display: block; }
+  /* (the settings a few lines at most: the list has the rest) */
+  .need-all .need-set select { flex: 1 1 auto; }
+  .need-all .need-find { flex-direction: column; }
+  .need-all input[type='search'] { width: 100%; }
+  .need-find .need-btns { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .need-find .btn { flex: none; }
+  .need-more { padding: 2px 16px 5px; }
+}
+@media (pointer: coarse) {
+  .need-row { min-height: 48px; align-content: center; }
+  .need-more, .need-sum, .need-set select, .need-set .btn, .need-foot .btn, .need-body > .btn { min-height: 44px; }
+  /* (16 px: iOS zooms the page into any smaller field) */
+  .need-all input[type='search'] { height: 44px; font-size: 16px; }
+}
 /* "Keep files": the FT decodes' and audio's files on the server */
 .picker.ftfiles-dlg { width: min(520px, calc(100% - 32px)); }
 .ftfiles { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; font: 500 13px/18px var(--sans); }
