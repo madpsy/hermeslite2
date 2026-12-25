@@ -109,6 +109,11 @@ pub fn page(options: &[String]) -> String {
     format!("http://{host}:{port}/")
 }
 
+/// The same, with a one-time link for a phone made as it opens.
+pub fn phone_page(options: &[String]) -> String {
+    page(options) + "?connect"
+}
+
 pub fn page_socket(options: &[String]) -> String {
     let (host, port) = listen(options);
     format!("{host}:{port}")
@@ -207,6 +212,7 @@ mod tests {
         assert_eq!(page(&[]), "http://127.0.0.1:8073/");
         assert_eq!(page(&w("--listen 0.0.0.0:80")), "http://127.0.0.1:80/");
         assert_eq!(page(&w("--listen=[::1]:9000")), "http://[::1]:9000/");
+        assert_eq!(phone_page(&[]), "http://127.0.0.1:8073/?connect");
         assert_eq!(page_socket(&w("--listen 192.168.1.5:9")), "192.168.1.5:9");
         assert_eq!(https_port(&[], false), None);
         assert_eq!(https_port(&[], true), Some(8443));

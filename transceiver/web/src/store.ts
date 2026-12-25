@@ -68,6 +68,8 @@ export interface Store {
   /** What this client may do (from the server), and how it got in. */
   access: 'full' | 'listen' | 'none';
   auth: 'local' | 'token' | 'listen' | 'closed';
+  /** May decide who gets in: not signed in by a one-time link. */
+  trusted: boolean;
   /** The saved session this page runs (everything it remembers is kept there, on the server), and a failure to save
    * to it, if the last save failed. */
   savedSession: { id: string; name: string } | null;
@@ -280,6 +282,7 @@ export const useStore = create<Store>((set) => ({
   rxAudio: null,
   access: 'full',
   auth: 'local',
+  trusted: false,
   savedSession: null,
   savedError: null,
   windows: null,

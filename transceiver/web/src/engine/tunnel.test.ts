@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ask, every, says, turn, type TunnelStatus } from './tunnel';
 
-const at = (p: Partial<TunnelStatus>): TunnelStatus => ({ on: true, state: 'up', url: null, note: null, retry_s: null, received: 0, total: 0, via: false, password: true, local: true, ...p });
+const at = (p: Partial<TunnelStatus>): TunnelStatus => ({ on: true, state: 'up', url: null, note: null, retry_s: null, received: 0, total: 0, via: false, password: true, trusted: true, local: true, ...p });
 
 describe('the internet link, in words', () => {
   it('says what it is doing', () => {

@@ -14,6 +14,7 @@ import { SourceMark } from './SourceLogo';
 import * as H from '../engine/hl2rx';
 import * as hl2ctl from './hl2ctl';
 import { SET_PASSWORD } from './access';
+import { Invite } from './Invite';
 import { PasswordField } from './PasswordField';
 import { passwordProblem } from '../engine/password';
 import * as cal from '../engine/calib';
@@ -1448,6 +1449,7 @@ export function RadioPicker() {
   const set = useStore((s) => s.set);
   const auth = useStore((s) => s.auth);
   const access = useStore((s) => s.access);
+  const trusted = useStore((s) => s.trusted);
   // (listening through an UberSDR receiver, a KiwiSDR (Offload) or a USB SDR with no radio: the list only when asked for)
   const remote = useStore((s) => Object.values(s.receivers).some((r) => offRadio(r)));
   const closable = bound !== null || remote;
@@ -1524,9 +1526,14 @@ export function RadioPicker() {
               </section>
             )}
             {(auth === 'local' || auth === 'listen') && <RemoteAccess listen={auth === 'listen'} />}
+            {trusted && (
+              <div className="picker-section">
+                <Invite />
+              </div>
+            )}
             <Lookups />
             <CountryFile />
-            <BackupRestore />
+            {trusted && <BackupRestore />}
           </div>
         )}
         {access === 'full' && <AppVersion />}

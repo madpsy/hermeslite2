@@ -11,6 +11,16 @@ export interface Connected {
   /** By the internet link. */
   tunnel: boolean;
   since_ms: number;
+  /** The connection's own number. */
+  id: number;
+  /** On the server's own computer. */
+  local: boolean;
+  /** This browser. */
+  you: boolean;
+  /** Signed in by a one-time link. */
+  link: boolean;
+  /** Signed in, and somebody else: they can be signed out. */
+  can_kick: boolean;
 }
 
 export interface Visit {

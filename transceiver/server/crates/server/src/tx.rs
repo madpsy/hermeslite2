@@ -94,8 +94,9 @@ pub async fn upgrade(
     }
     let who = crate::visitors::Visitor::of(peer, &headers);
     let local = crate::access::is_local(peer, &headers);
+    let by = app.access.sign_ins(&headers);
     ws.protocols([wire::SUBPROTOCOL_TX]).on_upgrade(move |s| async move {
-        let here = app.visitors.open(who, true, local, generation);
+        let here = app.visitors.open(who, true, local, generation, Some((by, &app.access)));
         if let Err(e) = session(s, app, &here).await {
             tracing::debug!("tx session ended: {e}");
         }

@@ -18,6 +18,8 @@ export interface TunnelStatus {
   /** The password set is weaker than the rule: the link won't turn on with it. */
   weak?: boolean;
   local: boolean;
+  /** It may turn it on and off (not one signed in by a one-time link). */
+  trusted: boolean;
 }
 
 /** What it's doing, in a few words ("" when there's nothing to say: off, or the link speaks for itself). */

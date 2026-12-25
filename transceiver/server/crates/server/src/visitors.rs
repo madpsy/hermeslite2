@@ -9,7 +9,7 @@
 //! An IPv6 address stands for its /64 network: a home has all of one, and its devices change address within it.
 
 use crate::App;
-use crate::access::{self, Level};
+use crate::access::{self, Access, Level};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
@@ -44,6 +44,8 @@ pub enum Off {
     Blocked,
     /// The password changed: it signs in again.
     SignedOut,
+    /// Its sign-in was ended.
+    Ended,
 }
 
 /// Put on a request by the port that only the tunnel uses: its `access::TUNNEL` header is the server's own.
@@ -138,11 +140,18 @@ struct Live {
     full: bool,
     /// From this computer (the operator, who changes the password: not signed out by it).
     local: bool,
+    /// What it's signed in by (`Access::sign_ins`), if by a cookie.
+    by: Vec<String>,
     off: watch::Sender<Option<Off>>,
 }
 
 /// Someone connected to a session now.
 pub struct Connected {
+    /// The connection's.
+    pub id: u64,
+    /// From this computer; else what it's signed in by, if it is.
+    pub local: bool,
+    pub by: Vec<String>,
     pub session_id: String,
     pub who: Visitor,
     pub since_ms: i64,
@@ -257,17 +266,30 @@ impl Visitors {
 
     /// A connection opened: until what's returned is dropped. `generation`: [`generation`](Self::generation) before
     /// its sign-in was looked at (a password changed since then signs it out).
-    pub fn open(self: &Arc<Self>, who: Visitor, full: bool, local: bool, generation: u64) -> Here {
+    /// `by`: the sign-ins it came with, and where they're looked up (still holding?).
+    pub fn open(
+        self: &Arc<Self>,
+        who: Visitor,
+        full: bool,
+        local: bool,
+        generation: u64,
+        by: Option<(Vec<String>, &Access)>,
+    ) -> Here {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let ip = who.ip;
         let (off, rx) = watch::channel(None);
         {
             let mut live = self.live.lock();
-            live.insert(id, Live { who, session: None, row: 0, full, local, off: off.clone() });
+            let key = by.as_ref().map(|(k, _)| k.clone()).unwrap_or_default();
+            live.insert(id, Live { who, session: None, row: 0, full, local, by: key, off: off.clone() });
             // (a password changed between its request and now: signed in with the old one, or none)
             if !local && self.signed_out.load(Ordering::SeqCst) != generation {
                 let _ = off.send(Some(Off::SignedOut));
             }
+        }
+        // (its sign-in ended between: here first, then look, as below)
+        if by.is_some_and(|(k, a)| !k.is_empty() && !k.iter().any(|k| a.holds(k))) && !local {
+            let _ = off.send(Some(Off::Ended));
         }
         // (blocked between its request and now: a block closes what's here, so here first, then look)
         if self.blocked(ip) {
@@ -283,6 +305,24 @@ impl Visitors {
         let n = live.values().filter(|l| !l.local).map(|l| l.off.send(Some(Off::SignedOut))).count();
         tracing::info!("access: the password changed: {n} connection(s) from elsewhere closed, to sign in again");
         n
+    }
+
+    /// What the connection `id` is signed in by; nothing: it has gone, is this computer's, or hasn't signed in.
+    fn signed_by(&self, id: u64) -> Vec<String> {
+        self.live.lock().get(&id).filter(|l| !l.local).map(|l| l.by.clone()).unwrap_or_default()
+    }
+
+    /// A browser signed in again: what's open by its old sign-ins is by the new one from now.
+    pub fn renewed(&self, old: &[String], new: Vec<String>) {
+        for l in self.live.lock().values_mut().filter(|l| l.by.iter().any(|k| old.contains(k))) {
+            l.by = new.clone();
+        }
+    }
+
+    /// A sign-in ended (`Access::end`): its connections close. How many.
+    pub fn end(&self, by: &str) -> usize {
+        let live = self.live.lock();
+        live.values().filter(|l| !l.local && l.by.iter().any(|k| k == by)).map(|l| l.off.send(Some(Off::Ended))).count()
     }
 
     /// The page on connection `id` runs this session: its row in the log.
@@ -333,9 +373,12 @@ impl Visitors {
     pub fn connected(&self) -> Vec<Connected> {
         let live = self.live.lock();
         let mut v: Vec<_> = live
-            .values()
-            .filter_map(|l| {
+            .iter()
+            .filter_map(|(n, l)| {
                 l.session.as_ref().map(|(id, since)| Connected {
+                    id: *n,
+                    local: l.local,
+                    by: l.by.clone(),
                     session_id: id.clone(),
                     who: l.who.clone(),
                     since_ms: *since,
@@ -447,6 +490,7 @@ impl Here {
     pub fn closed(&self) -> axum::extract::ws::Message {
         let reason = match *self.off.borrow() {
             Some(Off::SignedOut) => "the password changed: sign in again",
+            Some(Off::Ended) => "signed out: sign in again",
             _ => "this address is blocked",
         };
         axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
@@ -519,6 +563,9 @@ pub fn wait(s: u64) -> Response {
     (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, s.to_string())], "too many wrong passwords").into_response()
 }
 
+/// To a sign-in by a one-time link (`Access::trusted`).
+pub const UNTRUSTED: &str = "only the server’s own computer, or a device signed in with the password, can do that";
+
 pub mod api {
     use super::*;
     use axum::Json;
@@ -526,6 +573,10 @@ pub mod api {
 
     fn refused() -> Response {
         (StatusCode::FORBIDDEN, Json(json!({ "error": "sign in to see who uses this server" }))).into_response()
+    }
+
+    fn untrusted() -> Response {
+        (StatusCode::FORBIDDEN, Json(json!({ "error": super::UNTRUSTED }))).into_response()
     }
 
     fn answer(app: &App, you: IpAddr) -> Response {
@@ -578,6 +629,31 @@ pub mod api {
         answer(&app, Visitor::of(peer, &h).ip)
     }
 
+    /// `DELETE /api/connected/{id}`: who has that connection (`sessions::list`) signed out, on every page of theirs at
+    /// once; they come back only by signing in again (the password, or a new one-time link).
+    pub async fn kick(
+        State(app): State<Arc<App>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        h: HeaderMap,
+        axum::extract::Path(id): axum::extract::Path<u64>,
+    ) -> Response {
+        if !app.access.trusted(peer, &h) {
+            return untrusted();
+        }
+        let conflict = |e: &str| (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response();
+        let by = app.visitors.signed_by(id);
+        if by.is_empty() {
+            return conflict("they’ve gone, or never signed in");
+        }
+        if app.access.sign_ins(&h).iter().any(|k| by.contains(k)) {
+            return conflict("that’s you: sign out instead");
+        }
+        by.iter().for_each(|k| app.access.end(k));
+        let n: usize = by.iter().map(|k| app.visitors.end(k)).sum();
+        tracing::info!("access: a visitor signed out by the operator ({n} connection(s) closed)");
+        StatusCode::NO_CONTENT.into_response()
+    }
+
     #[derive(serde::Deserialize)]
     pub struct Put {
         ip: IpAddr,
@@ -591,8 +667,8 @@ pub mod api {
         h: HeaderMap,
         Json(p): Json<Put>,
     ) -> Response {
-        if app.access.level(peer, &h) < Level::Full {
-            return refused();
+        if !app.access.trusted(peer, &h) {
+            return untrusted();
         }
         let you = Visitor::of(peer, &h).ip;
         if !p.blocked {
@@ -734,9 +810,9 @@ mod tests {
         let v = new();
         let g = v.generation();
         let (net, inet, here) = (
-            v.open(who("192.168.9.20"), true, false, g),
-            v.open(who("203.0.113.9"), true, false, g),
-            v.open(who("127.0.0.1"), true, true, g),
+            v.open(who("192.168.9.20"), true, false, g, None),
+            v.open(who("203.0.113.9"), true, false, g, None),
+            v.open(who("127.0.0.1"), true, true, g, None),
         );
         let (a, b, c) = (net.shut(), inet.shut(), here.shut());
         // One whose sign-in was looked at before the change, opened after it.
@@ -751,12 +827,31 @@ mod tests {
             m => panic!("{m:?}"),
         };
         assert_eq!(reason(&net), (CLOSED_BLOCKED, "the password changed: sign in again".into()));
-        assert!(v.open(who("192.168.9.21"), true, false, late).is_shut());
-        assert!(!v.open(who("127.0.0.1"), true, true, late).is_shut());
+        assert!(v.open(who("192.168.9.21"), true, false, late, None).is_shut());
+        assert!(!v.open(who("127.0.0.1"), true, true, late, None).is_shut());
         // Signed in since: it stays.
-        assert!(!v.open(who("192.168.9.21"), true, false, v.generation()).is_shut());
+        assert!(!v.open(who("192.168.9.21"), true, false, v.generation(), None).is_shut());
+        // Its sign-in ended: every connection by it, and one that was on its way in; no other's.
+        let a = Access::new(Some("s3cret".into()), false);
+        let cookie = |id: &str| hm(&[("cookie", &format!("{}={id}", access::COOKIE))]);
+        let [one, two] = [0, 1].map(|_| a.sign_ins(&cookie(&a.login("s3cret").unwrap())).remove(0));
+        let open =
+            |k: &String, local| v.open(who("192.168.9.21"), true, local, v.generation(), Some((vec![k.clone()], &a)));
+        let (rx, tx, other, here) = (open(&one, false), open(&one, false), open(&two, false), open(&one, true));
+        assert!([&rx, &tx, &other, &here].iter().all(|h| !h.is_shut()));
+        assert_eq!((v.signed_by(rx.id), v.signed_by(here.id)), (vec![one.clone()], vec![]));
+        a.end(&one);
+        assert_eq!(v.end(&one), 2);
+        assert_eq!([&rx, &tx, &other, &here].map(|h| h.is_shut()), [true, true, false, false]);
+        assert_eq!(reason(&tx), (CLOSED_BLOCKED, "signed out: sign in again".into()));
+        assert!(open(&one, false).is_shut() && !open(&two, false).is_shut());
+        // Signed in again meanwhile: what's open is by the new one, and goes with it.
+        let three = a.sign_ins(&cookie(&a.login("s3cret").unwrap())).remove(0);
+        v.renewed(std::slice::from_ref(&two), vec![three.clone()]);
+        assert_eq!((v.end(&two), other.is_shut()), (0, false));
+        assert_eq!((v.end(&three), other.is_shut()), (1, true));
         // A block says so.
-        let d = v.open(who("203.0.113.10"), true, false, v.generation());
+        let d = v.open(who("203.0.113.10"), true, false, v.generation(), None);
         v.block("203.0.113.10".parse().unwrap()).unwrap();
         assert_eq!(reason(&d), (CLOSED_BLOCKED, "this address is blocked".into()));
     }
@@ -764,13 +859,14 @@ mod tests {
     #[tokio::test]
     async fn a_block_closes_what_is_open_and_lasts() {
         let v = new();
-        let (a, b) = (v.open(who("203.0.113.9"), true, false, 0), v.open(who("192.168.9.20"), true, false, 0));
+        let (a, b) =
+            (v.open(who("203.0.113.9"), true, false, 0, None), v.open(who("192.168.9.20"), true, false, 0, None));
         let (cut, stays) = (a.shut(), b.shut());
         assert_eq!(v.block("203.0.113.9".parse().unwrap()), Ok(1));
         tokio::time::timeout(Duration::from_secs(1), cut).await.expect("closed");
         assert!(tokio::time::timeout(Duration::from_millis(50), stays).await.is_err());
         // One that was on its way in meanwhile.
-        tokio::time::timeout(Duration::from_secs(1), v.open(who("203.0.113.9"), true, false, 0).shut())
+        tokio::time::timeout(Duration::from_secs(1), v.open(who("203.0.113.9"), true, false, 0, None).shut())
             .await
             .expect("closed");
         // The server started again.
@@ -790,22 +886,22 @@ mod tests {
         v.signed_in(&who("203.0.113.9"));
         assert_eq!(rows(), [row(SIGN_IN, "", 1)]);
         // The session it opens is the same visit, and so is coming back to it.
-        let a = v.open(who("203.0.113.9"), true, false, 0);
+        let a = v.open(who("203.0.113.9"), true, false, 0, None);
         assert!(v.connected().is_empty());
         a.runs("s1", "Home");
         assert_eq!(rows(), [row(SESSION, "Home", 1)]);
         drop(a);
-        let a = v.open(who("203.0.113.9"), true, false, 0);
+        let a = v.open(who("203.0.113.9"), true, false, 0, None);
         a.runs("s1", "Home");
         assert_eq!(rows(), [row(SESSION, "Home", 2)]);
         // (having signed in again on the way, too)
         drop(a);
         v.signed_in(&who("203.0.113.9"));
-        let a = v.open(who("203.0.113.9"), true, false, 0);
+        let a = v.open(who("203.0.113.9"), true, false, 0, None);
         a.runs("s1", "Home");
         assert_eq!(rows(), [row(SESSION, "Home", 3)]);
         // A second page beside it is another.
-        let b = v.open(who("203.0.113.9"), true, false, 0);
+        let b = v.open(who("203.0.113.9"), true, false, 0, None);
         b.runs("s1", "Home");
         assert_eq!(rows().len(), 2);
         assert_eq!(v.connected().iter().map(|c| c.session_id.as_str()).collect::<Vec<_>>(), ["s1", "s1"]);

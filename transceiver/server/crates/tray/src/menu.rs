@@ -20,8 +20,9 @@ enum Msg {
     /// The icon clicked (Windows), or the app opened again.
     Open,
     Server(State),
-    /// Other computers were let in: the address and password, or why there's none.
-    Address(Result<Address, String>),
+    /// Other computers were let in: the address and password, or why there's none; and whether to say them (not on the
+    /// way to a phone's QR code).
+    Address(Result<Address, String>, bool),
     Quit,
     /// The server has stopped, and so may this.
     Gone,
@@ -36,6 +37,7 @@ struct Items {
     status: MenuItem,
     open: MenuItem,
     others: CheckMenuItem,
+    phone: MenuItem,
     address: MenuItem,
     login: CheckMenuItem,
 }
@@ -47,8 +49,9 @@ struct App {
     db: Option<PathBuf>,
     options: Vec<String>,
     state: State,
-    /// The page to be opened once the server's up.
+    /// The page to be opened once the server's up, and whether to sign in a phone from it.
     open_when_up: bool,
+    phone_when_up: bool,
     quitting: bool,
     server: Sender<Ask>,
     proxy: EventLoopProxy<Msg>,
@@ -131,16 +134,55 @@ impl App {
         match &self.state {
             State::Running if self.open_when_up => {
                 self.open_when_up = false;
-                self.open();
+                if std::mem::take(&mut self.phone_when_up) { self.open_for_a_phone() } else { self.open() }
             }
             State::Failed(why) => {
                 let why =
                     format!("{why}\n\nThe whole log, and the options it's started with, are in the menu of its icon.");
-                self.open_when_up = false;
+                (self.open_when_up, self.phone_when_up) = (false, false);
                 say(MessageLevel::Error, "The hl2trx server isn't running", &why);
             }
             _ => {}
         }
+    }
+
+    /// The page, with a one-time link and its QR code for a phone.
+    fn open_for_a_phone(&mut self) {
+        self.tried(open_page(&conf::phone_page(&self.options)));
+    }
+
+    /// A phone signed in by a QR code: other computers let in first, if they aren't.
+    fn phone(&mut self) {
+        if conf::https_port(&self.options, self.files.others()).is_some() {
+            if self.state == State::Running {
+                return self.open_for_a_phone();
+            }
+            (self.open_when_up, self.phone_when_up) = (true, true);
+            if !matches!(self.state, State::Starting) {
+                self.start();
+            }
+            return;
+        }
+        let mut text = String::from(
+            "The server is only open to this computer. To sign in a phone, let other computers and phones on your network use it: they sign in with a password, or a QR code that works once.",
+        );
+        if cfg!(windows) {
+            text += "\n\nIf Windows asks whether networks may reach hl2trx.exe, choose Allow: they can't connect otherwise.";
+        }
+        let r = MessageDialog::new()
+            .set_title("Sign in a phone")
+            .set_description(&text)
+            .set_buttons(MessageButtons::OkCancelCustom("Let them".into(), "Cancel".into()))
+            .show();
+        if r != MessageDialogResult::Ok && r != MessageDialogResult::Custom("Let them".into()) {
+            return;
+        }
+        if let Err(e) = self.files.set_others(true) {
+            return say(MessageLevel::Error, NAME, &e.to_string());
+        }
+        self.items.others.set_checked(true);
+        (self.open_when_up, self.phone_when_up) = (true, true);
+        self.address(true, false);
     }
 
     fn open(&mut self) {
@@ -161,8 +203,8 @@ impl App {
     }
 
     /// The address and password for other computers, found on another thread; a password made first if there's none.
-    /// `restart`: the server is started with the menu's new choice.
-    fn address(&mut self, restart: bool) {
+    /// `restart`: the server is started with the menu's new choice. `tell`: they're shown.
+    fn address(&mut self, restart: bool, tell: bool) {
         let (program, ask) = (self.program.clone(), conf::password_arguments(&self.options, self.db.as_deref()));
         let (server, proxy) = (self.server.clone(), self.proxy.clone());
         let port = conf::https_port(&self.options, self.files.others()).unwrap_or(conf::HTTPS_PORT);
@@ -183,6 +225,7 @@ impl App {
             let host = run::lan_address().map_or("this-computer".into(), |a| a.to_string());
             let _ = proxy.send_event(Msg::Address(
                 password.map(|password| Address { page: format!("https://{host}:{port}"), password }),
+                tell,
             ));
         });
     }
@@ -224,9 +267,10 @@ impl App {
                     self.items.others.set_checked(!on);
                     return say(MessageLevel::Error, NAME, &e.to_string());
                 }
-                if on { self.address(true) } else { self.start() }
+                if on { self.address(true, true) } else { self.start() }
             }
-            "address" => self.address(false),
+            "phone" => self.phone(),
+            "address" => self.address(false, true),
             "login" => {
                 let on = self.items.login.is_checked();
                 if let Err(e) = login::set(on) {
@@ -310,6 +354,7 @@ pub fn run(at_login: bool) -> ! {
         status: MenuItem::with_id("status", "", false, None),
         open: item("open", "Open in browser"),
         others: CheckMenuItem::with_id("others", "Let other computers use it", true, files.others(), None),
+        phone: item("phone", "Sign in a phone…"),
         address: item("address", "Address and password…"),
         login: CheckMenuItem::with_id("login", "Start when I sign in", true, login::is_on(), None),
     };
@@ -319,6 +364,7 @@ pub fn run(at_login: bool) -> ! {
         &items.status,
         &line(),
         &items.others,
+        &items.phone,
         &items.address,
         &line(),
         &items.login,
@@ -358,6 +404,7 @@ pub fn run(at_login: bool) -> ! {
         options: Vec::new(),
         state: State::Stopped,
         open_when_up: !at_login,
+        phone_when_up: false,
         quitting: false,
         server,
         proxy,
@@ -389,8 +436,15 @@ pub fn run(at_login: bool) -> ! {
                 Msg::Open => app.open(),
                 Msg::Server(s) if !app.quitting => app.now(s),
                 Msg::Server(_) => {}
-                Msg::Address(Ok(a)) => app.show_address(a),
-                Msg::Address(Err(e)) => say(MessageLevel::Error, NAME, &format!("The password can't be had: {e}")),
+                Msg::Address(Ok(a), tell) => {
+                    if tell {
+                        app.show_address(a);
+                    }
+                }
+                Msg::Address(Err(e), _) => {
+                    (app.open_when_up, app.phone_when_up) = (false, false);
+                    say(MessageLevel::Error, NAME, &format!("The password can't be had: {e}"));
+                }
                 Msg::Quit => app.quit(),
                 Msg::Gone => *flow = ControlFlow::Exit,
             },

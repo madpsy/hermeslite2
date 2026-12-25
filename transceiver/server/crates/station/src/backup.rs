@@ -44,6 +44,7 @@ impl Db {
                 for t in DOWNLOADED {
                     let _ = c.execute(&format!("DELETE FROM {t}"), []);
                 }
+                c.execute("DELETE FROM settings WHERE key = ?1", [crate::SIGN_INS]).map_err(|e| e.to_string())?;
                 c.execute_batch("VACUUM").map_err(|e| e.to_string())?;
             }
             std::fs::read(&tmp).map_err(|e| e.to_string())

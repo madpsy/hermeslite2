@@ -3,13 +3,21 @@
 //! private network's clients may listen only, and the internet's get nothing.
 //!
 //! A browser signs in once (`POST /api/login`) and gets an HttpOnly session cookie; other clients send
-//! `Authorization: Bearer <token>`. Every WebSocket upgrade also checks that a browser's `Origin` is this server's own
+//! `Authorization: Bearer <token>`. A one-time link (`invite.rs`) signs one in without the password. Sign-ins are kept in
+//! the database, so that a restart signs nobody out, as a hash of the cookie and the password together: worth nothing
+//! by itself, nor with another password. One given by a link may use the radios as any other, but not decide who gets in
+//! (`Access::trusted`): else whoever had it could stay for good. Every WebSocket upgrade also checks that a browser's `Origin` is this server's own
 //! page: WebSockets ignore CORS, so without the check any web page the operator opens could key the radio.
 
+use crate::visitors::Visitor;
+use aws_lc_rs::pbkdf2;
 use axum::http::{HeaderMap, header};
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
+use station::db::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,6 +27,13 @@ pub const COOKIE: &str = "hl2trx_session";
 /// both, and lets http replace none that https set).
 const SECURE_COOKIE: &str = "__Host-hl2trx_session";
 const SESSION_LIFE: Duration = Duration::from_secs(30 * 24 * 3600);
+/// The sign-ins kept, at most: past it, the one soonest to run out goes.
+const MOST: usize = 500;
+
+/// How long a one-time link works, how long it's remembered who used it, and how many there are at most.
+const INVITE_LIFE: Duration = Duration::from_secs(60 * 60);
+const INVITE_KEPT: Duration = Duration::from_secs(3 * 60 * 60);
+const INVITES: usize = 16;
 
 /// On every request that came through the Cloudflare tunnel (`tunnel::mark`: put there by the server, on a port only the
 /// tunnel uses, and taken off any that brings its own elsewhere: `visitors::guard`).
@@ -127,17 +142,95 @@ pub enum Level {
     Full,
 }
 
-/// A browser signed in: until when, and the addresses it has been used from.
+/// A browser signed in: until when (ms), the addresses it has been used from, and whether by a one-time link.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SignIn {
-    until: Instant,
+    until: i64,
     from: HashSet<IpAddr>,
+    #[serde(default)]
+    link: bool,
+}
+
+/// A one-time link: its code's hash, when it was made, and whose it became (and the sign-in it gave).
+struct Invite {
+    id: String,
+    code: [u8; 32],
+    /// By both clocks: one stops while the computer sleeps, the other may be set.
+    made: Instant,
+    made_ms: i64,
+    used: Option<(Visitor, String)>,
+}
+
+impl Invite {
+    fn left(&self) -> Option<Duration> {
+        let slept = Duration::from_millis((now_ms() - self.made_ms).max(0) as u64);
+        INVITE_LIFE.checked_sub(self.made.elapsed().max(slept)).filter(|l| !l.is_zero())
+    }
+}
+
+/// The sign-ins as they're kept: with a mark of the password they're of (so that another given on the command line ends
+/// them for good, as one set in the page does).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    mark: String,
+    list: HashMap<String, SignIn>,
+}
+
+/// A password's mark: slow to try passwords against.
+fn mark(token: &str, salt: &str) -> String {
+    let mut out = [0u8; 32];
+    let n = std::num::NonZeroU32::new(200_000).expect("not 0");
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, n, salt.as_bytes(), token.as_bytes(), &mut out);
+    format!("{salt}.{}", out.iter().map(|x| format!("{x:02x}")).collect::<String>())
+}
+
+/// One just made. The code is known only to who asked for it.
+pub struct NewInvite {
+    pub id: String,
+    pub code: String,
+    pub life: Duration,
+}
+
+pub enum InviteState {
+    Waiting { left: Duration },
+    Used { who: Visitor },
+}
+
+/// Random letters and digits, as in a password made here: 5.8 bits each.
+fn random_text(n: usize) -> Option<String> {
+    let mut out = String::with_capacity(n);
+    while out.len() < n {
+        let mut b = [0u8; 32];
+        getrandom::fill(&mut b).ok()?;
+        // (those past the last whole round of the alphabet are left out: every character as likely)
+        let whole = 256 - 256 % ALPHABET.len();
+        let left = n - out.len();
+        out.extend(
+            b.iter()
+                .filter(|x| (**x as usize) < whole)
+                .map(|x| ALPHABET[*x as usize % ALPHABET.len()] as char)
+                .take(left),
+        );
+    }
+    Some(out)
+}
+
+/// What a sign-in is kept as: its cookie and the password together, hashed.
+fn key(id: &str, token: &str) -> String {
+    let d = Sha256::new().chain_update(id).chain_update([0]).chain_update(token).finalize();
+    d.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 pub struct Access {
     token: Mutex<Option<String>>,
     /// Given on the command line (or in the environment): not changed from the pages.
     fixed: bool,
+    /// By `key`.
     sessions: Mutex<HashMap<String, SignIn>>,
+    invites: Mutex<Vec<Invite>>,
+    /// Where the sign-ins are kept, and the password's mark (made when first needed).
+    db: Option<Arc<station::Db>>,
+    mark: Mutex<Option<String>>,
 }
 
 impl Access {
@@ -146,6 +239,41 @@ impl Access {
             token: Mutex::new(token.filter(|t| !t.trim().is_empty())),
             fixed,
             sessions: Mutex::new(HashMap::new()),
+            invites: Mutex::default(),
+            db: None,
+            mark: Mutex::default(),
+        }
+    }
+
+    /// The sign-ins kept in `db`, from now on and from before.
+    pub fn kept_in(mut self, db: Arc<station::Db>) -> Access {
+        let was = db.setting(station::SIGN_INS);
+        let token = self.token.lock().clone();
+        if let (Some(k), Some(t)) = (was.as_deref().and_then(|v| serde_json::from_str::<Kept>(v).ok()), token)
+            && let Some((salt, _)) = k.mark.split_once('.')
+            && eq_ct(mark(&t, salt).as_bytes(), k.mark.as_bytes())
+        {
+            self.sessions = Mutex::new(k.list);
+            self.mark = Mutex::new(Some(k.mark));
+        } else if was.is_some() {
+            db.set_setting(station::SIGN_INS, None);
+        }
+        self.db = Some(db);
+        self
+    }
+
+    fn keep(&self, s: &HashMap<String, SignIn>) {
+        if let Some(db) = &self.db {
+            let v = (!s.is_empty())
+                .then(|| {
+                    let mut m = self.mark.lock();
+                    if m.is_none() {
+                        *m = Some(mark(self.token.lock().as_deref()?, &random_text(22)?));
+                    }
+                    serde_json::to_string(&Kept { mark: m.clone()?, list: s.clone() }).ok()
+                })
+                .flatten();
+            db.set_setting(station::SIGN_INS, v.as_deref());
         }
     }
 
@@ -168,8 +296,14 @@ impl Access {
         if self.fixed {
             return Err("the password was set when the server was started (--token or HL2TRX_TOKEN): change it there");
         }
+        // (the links first, held: none is used between)
+        let mut links = self.invites.lock();
+        links.clear();
         *self.token.lock() = token.filter(|t| !t.trim().is_empty());
-        self.sessions.lock().clear();
+        let mut s = self.sessions.lock();
+        s.clear();
+        *self.mark.lock() = None;
+        self.keep(&s);
         Ok(())
     }
 
@@ -192,17 +326,68 @@ impl Access {
         if bearer(h).is_some() {
             return self.bearer_right(h);
         }
+        let keys = self.keys(h);
         let mut s = self.sessions.lock();
-        let now = Instant::now();
+        let (now, had) = (now_ms(), s.len());
         s.retain(|_, i| i.until > now);
-        let Some(id) = [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)).find(|id| s.contains_key(*id))
-        else {
-            return false;
-        };
-        if let Some(i) = s.get_mut(id).filter(|i| i.from.len() < 64) {
-            i.from.insert(crate::visitors::net(crate::visitors::Visitor::of(peer, h).ip));
+        let mut changed = s.len() != had;
+        let i = keys.iter().find(|k| s.contains_key(*k)).and_then(|k| s.get_mut(k));
+        let found = i.is_some();
+        if let Some(i) = i.filter(|i| i.from.len() < 64) {
+            changed |= i.from.insert(crate::visitors::net(Visitor::of(peer, h).ip));
         }
-        true
+        if changed {
+            self.keep(&s);
+        }
+        found
+    }
+
+    /// What the cookies of a request would be kept as.
+    fn keys(&self, h: &HeaderMap) -> Vec<String> {
+        let t = self.token.lock().clone();
+        let of =
+            |t: String| [SECURE_COOKIE, COOKIE].iter().filter_map(|c| cookie(h, c)).map(|id| key(id, &t)).collect();
+        t.map(of).unwrap_or_default()
+    }
+
+    /// The sign-ins a request is of: one, or one over http and another over https (none: this computer's, or by the
+    /// password itself).
+    pub fn sign_ins(&self, h: &HeaderMap) -> Vec<String> {
+        let keys = self.keys(h);
+        let s = self.sessions.lock();
+        keys.into_iter().filter(|k| s.contains_key(k)).collect()
+    }
+
+    /// May decide who gets in (one-time links, signing others out, blocking an address) and take a backup, which has the
+    /// password in it: this computer, and whoever signed in with the password. Not a sign-in by a one-time link: it
+    /// could make itself another, to come back by. And asked by our own page, not another site's open in the browser.
+    pub fn trusted(&self, peer: SocketAddr, h: &HeaderMap) -> bool {
+        same_origin(h)
+            && self.level(peer, h) == Level::Full
+            && (is_local(peer, h) || bearer(h).is_some() || self.sign_ins(h).iter().any(|k| !self.by_link(k)))
+    }
+
+    /// What a cookie's sign-in is kept as.
+    pub fn kept_as(&self, id: &str) -> Option<String> {
+        self.token.lock().as_deref().map(|t| key(id, t))
+    }
+
+    /// It was given by a one-time link.
+    pub fn by_link(&self, key: &str) -> bool {
+        self.sessions.lock().get(key).is_some_and(|i| i.link)
+    }
+
+    /// A sign-in ended: whoever has it signs in again, with the password or a new one-time link.
+    pub fn end(&self, key: &str) {
+        let mut s = self.sessions.lock();
+        if s.remove(key).is_some() {
+            self.keep(&s);
+        }
+    }
+
+    /// Still signed in.
+    pub fn holds(&self, key: &str) -> bool {
+        self.sessions.lock().contains_key(key)
     }
 
     /// The password sent with the request is right.
@@ -215,8 +400,10 @@ impl Access {
 
     /// Every sign-in used from this address (`visitors::net`) ends, but the one `h` is of.
     pub fn forget(&self, net: IpAddr, h: &HeaderMap) {
-        let own = [SECURE_COOKIE, COOKIE].map(|c| cookie(h, c));
-        self.sessions.lock().retain(|id, i| !i.from.contains(&net) || own.contains(&Some(id.as_str())));
+        let own = self.keys(h);
+        let mut s = self.sessions.lock();
+        s.retain(|k, i| !i.from.contains(&net) || own.contains(k));
+        self.keep(&s);
     }
 
     /// A sign-in: a new session id when the token is right.
@@ -225,17 +412,95 @@ impl Access {
         if !eq_ct(token.trim().as_bytes(), t.as_bytes()) {
             return None;
         }
+        self.new_session(&t, false).map(|(id, _)| id)
+    }
+
+    /// A new sign-in: its cookie, and what it's kept as.
+    fn new_session(&self, token: &str, link: bool) -> Option<(String, String)> {
         let mut b = [0u8; 32];
         getrandom::fill(&mut b).ok()?;
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        self.sessions.lock().insert(id.clone(), SignIn { until: Instant::now() + SESSION_LIFE, from: HashSet::new() });
-        Some(id)
+        let k = key(&id, token);
+        let mut s = self.sessions.lock();
+        if s.len() >= MOST
+            && let Some(first) = s.iter().min_by_key(|(_, i)| i.until).map(|(k, _)| k.clone())
+        {
+            s.remove(&first);
+        }
+        s.insert(k.clone(), SignIn { until: now_ms() + SESSION_LIFE.as_millis() as i64, from: HashSet::new(), link });
+        self.keep(&s);
+        Some((id, k))
     }
 
     pub fn logout(&self, h: &HeaderMap) {
-        for id in [SECURE_COOKIE, COOKIE].into_iter().filter_map(|c| cookie(h, c)) {
-            self.sessions.lock().remove(id);
+        let own = self.keys(h);
+        let mut s = self.sessions.lock();
+        let had = s.len();
+        s.retain(|k, _| !own.contains(k));
+        if s.len() != had {
+            self.keep(&s);
         }
+    }
+
+    /// A new one-time link's code (None: no password, so nobody signs in).
+    pub fn make_invite(&self) -> Option<NewInvite> {
+        if !self.has_token() {
+            return None;
+        }
+        let (id, code) = (random_text(12)?, random_text(22)?);
+        let mut v = self.invites.lock();
+        v.retain(|i| i.made.elapsed() < INVITE_KEPT);
+        if v.len() >= INVITES {
+            v.remove(0);
+        }
+        v.push(Invite {
+            id: id.clone(),
+            code: Sha256::digest(&code).into(),
+            made: Instant::now(),
+            made_ms: now_ms(),
+            used: None,
+        });
+        Some(NewInvite { id, code, life: INVITE_LIFE })
+    }
+
+    /// A one-time link used: a sign-in, the first time and while it lasts. `trusted`: the browser had signed in with the
+    /// password already (it's no less for it).
+    pub fn redeem(&self, code: &str, who: &Visitor, trusted: bool) -> Option<String> {
+        if code.len() > 64 {
+            return None;
+        }
+        let hash: [u8; 32] = Sha256::digest(code.trim()).into();
+        // (held throughout: of two at once, one gets it. The password is read under it: one changed since has taken
+        // the link away, or takes the sign-in away after)
+        let mut v = self.invites.lock();
+        let i = v.iter_mut().find(|i| eq_ct(&i.code, &hash))?;
+        if i.used.is_some() {
+            return None;
+        }
+        i.left()?;
+        let token = self.token.lock().clone()?;
+        let (id, k) = self.new_session(&token, !trusted)?;
+        i.used = Some((who.clone(), k));
+        Some(id)
+    }
+
+    /// How a link is (None: run out, given up, or never was).
+    pub fn invite(&self, id: &str) -> Option<InviteState> {
+        let v = self.invites.lock();
+        let i = v.iter().find(|i| i.id == id)?;
+        match &i.used {
+            Some((who, _)) => Some(InviteState::Used { who: who.clone() }),
+            None => i.left().map(|left| InviteState::Waiting { left }),
+        }
+    }
+
+    /// A link given up; or used, its sign-in ended: which that was.
+    pub fn end_invite(&self, id: &str) -> Option<String> {
+        let mut v = self.invites.lock();
+        let at = v.iter().position(|i| i.id == id)?;
+        let (_, k) = v.remove(at).used?;
+        self.end(&k);
+        Some(k)
     }
 
     /// The cookie a sign-in gives, over https or not.
@@ -435,6 +700,141 @@ mod tests {
                 Level::Full
             );
         }
+    }
+
+    fn who(ip: &str) -> Visitor {
+        Visitor { ip: ip.parse().unwrap(), tunnel: false, country: String::new(), agent: "a phone".into() }
+    }
+    fn by(id: &str) -> HeaderMap {
+        hm(&[("cookie", &format!("{SECURE_COOKIE}={id}"))])
+    }
+
+    /// A one-time link signs in one device, once, for as long as it lasts; the password isn't in it.
+    #[test]
+    fn a_one_time_link_works_once() {
+        let a = Access::new(Some("s3cret".into()), false);
+        let peer = REMOTE.parse().unwrap();
+        let i = a.make_invite().unwrap();
+        assert_eq!((i.code.len(), i.id.len()), (22, 12));
+        assert!(i.code.bytes().all(|b| ALPHABET.contains(&b)) && i.code != a.make_invite().unwrap().code);
+        assert!(matches!(a.invite(&i.id), Some(InviteState::Waiting { left }) if left > Duration::from_secs(3590)));
+        // neither its name, a wrong code nor nothing at all
+        for bad in [i.id.as_str(), "", "s3cret", &i.code[1..]] {
+            assert!(a.redeem(bad, &who("192.168.9.20"), false).is_none(), "{bad}");
+        }
+        let id = a.redeem(&i.code, &who("192.168.9.20"), false).unwrap();
+        assert_eq!(a.level(peer, &by(&id)), Level::Full);
+        assert!(a.redeem(&i.code, &who("192.168.9.21"), false).is_none(), "used");
+        assert!(matches!(a.invite(&i.id), Some(InviteState::Used { who }) if who.agent == "a phone"));
+        // it may use the radios, not decide who gets in; one with the password may, by a link too
+        let with_pw = a.login("s3cret").unwrap();
+        assert!(!a.trusted(peer, &by(&id)) && a.trusted(peer, &by(&with_pw)));
+        assert!(a.trusted(LOCAL.parse().unwrap(), &hm(&[])) && !a.trusted(peer, &hm(&[])));
+        assert!(a.trusted(peer, &hm(&[("authorization", "Bearer s3cret")])));
+        // nor another site's page, open on the server's own computer
+        let site = |o: &str| hm(&[("host", "127.0.0.1:8073"), ("origin", o)]);
+        assert!(a.trusted(LOCAL.parse().unwrap(), &site("http://127.0.0.1:8073")));
+        assert!(!a.trusted(LOCAL.parse().unwrap(), &site("https://evil.example")));
+        let again = a.redeem(&a.make_invite().unwrap().code, &who("192.168.9.20"), true).unwrap();
+        assert!(a.trusted(peer, &by(&again)));
+        // the code is no password, nor the password a code
+        assert!(a.login(&i.code).is_none());
+        // not mine: signed out
+        let k = a.sign_ins(&by(&id)).remove(0);
+        assert!(a.holds(&k) && a.by_link(&k));
+        let pw = a.sign_ins(&by(&a.login("s3cret").unwrap())).remove(0);
+        assert!(a.holds(&pw) && !a.by_link(&pw));
+        assert_eq!(a.end_invite(&i.id), Some(k.clone()));
+        assert!(!a.holds(&k) && a.invite(&i.id).is_none());
+        assert_eq!(a.level(peer, &by(&id)), Level::None);
+    }
+
+    #[test]
+    fn a_one_time_link_runs_out_is_given_up_and_goes_with_the_password() {
+        let a = Access::new(Some("s3cret".into()), false);
+        let i = a.make_invite().unwrap();
+        let late = |by: Duration, slept: i64| {
+            let mut v = a.invites.lock();
+            let i = v.last_mut().unwrap();
+            i.made = Instant::now().checked_sub(by).unwrap();
+            i.made_ms = now_ms() - by.as_millis() as i64 - slept;
+        };
+        late(Duration::from_secs(3590), 0);
+        assert!(matches!(a.invite(&i.id), Some(InviteState::Waiting { left }) if left <= Duration::from_secs(10)));
+        // (its hour goes by while the computer sleeps, too)
+        for (by, slept) in [(INVITE_LIFE, 0), (Duration::from_secs(60), INVITE_LIFE.as_millis() as i64)] {
+            late(by, slept);
+            assert!(a.invite(&i.id).is_none() && a.redeem(&i.code, &who("192.168.9.20"), false).is_none(), "too late");
+        }
+        assert_eq!(a.end_invite(&i.id), None);
+        assert!(a.redeem(&i.code, &who("192.168.9.20"), false).is_none(), "given up");
+        let i = a.make_invite().unwrap();
+        a.set_token(Some("another".into())).unwrap();
+        assert!(a.redeem(&i.code, &who("192.168.9.20"), false).is_none(), "the password changed");
+        // no more than so many: the first made goes
+        let first = a.make_invite().unwrap();
+        for _ in 0..INVITES {
+            a.make_invite().unwrap();
+        }
+        assert!(a.redeem(&first.code, &who("192.168.9.20"), false).is_none());
+        a.set_token(None).unwrap();
+        assert!(a.make_invite().is_none(), "no password: nobody signs in");
+    }
+
+    /// Two devices at the same moment: one of them.
+    #[test]
+    fn a_one_time_link_isnt_shared() {
+        let a = Access::new(Some("s3cret".into()), false);
+        for _ in 0..50 {
+            let i = a.make_invite().unwrap();
+            let n: usize = std::thread::scope(|s| {
+                let t: Vec<_> = (0..4)
+                    .map(|_| s.spawn(|| a.redeem(&i.code, &who("192.168.9.20"), false).is_some() as usize))
+                    .collect();
+                t.into_iter().map(|t| t.join().unwrap()).sum()
+            });
+            assert_eq!(n, 1);
+        }
+    }
+
+    /// Kept over a restart, unless the password is another by then; neither it nor the cookies are in what's kept.
+    #[test]
+    fn sign_ins_outlive_a_restart() {
+        let db = Arc::new(station::Db::memory());
+        let peer = REMOTE.parse().unwrap();
+        let start = |pw: &str| Access::new(Some(pw.into()), false).kept_in(db.clone());
+        let a = start("s3cret");
+        let (id, out) = (a.login("s3cret").unwrap(), a.login("s3cret").unwrap());
+        let i = a.make_invite().unwrap();
+        let phone = a.redeem(&i.code, &who("192.168.9.20"), false).unwrap();
+        a.logout(&by(&out));
+        let text = db.setting(station::SIGN_INS).unwrap();
+        for secret in ["s3cret", &id, &phone, &i.code] {
+            assert!(!text.contains(secret));
+        }
+        let b = start("s3cret");
+        assert_eq!([&id, &phone, &out].map(|id| b.level(peer, &by(id))), [Level::Full, Level::Full, Level::None]);
+        assert!(b.redeem(&i.code, &who("192.168.9.20"), false).is_none(), "the links aren't kept");
+        assert_eq!(start("changed").level(peer, &by(&id)), Level::None);
+        // (an address it was used from is kept with it: blocked after a restart, it goes)
+        b.forget("192.168.9.20".parse().unwrap(), &hm(&[]));
+        assert_eq!(start("s3cret").level(peer, &by(&id)), Level::None);
+        b.set_token(Some("changed".into())).unwrap();
+        assert_eq!(db.setting(station::SIGN_INS), None);
+        // back to an old password from the command line: those signed in by it stay out
+        let c = start("changed");
+        let id = c.login("changed").unwrap();
+        assert_eq!(start("changed").level(peer, &by(&id)), Level::Full);
+        start("other");
+        assert_eq!(start("changed").level(peer, &by(&id)), Level::None);
+        // one that has run out goes
+        let old = SignIn { until: 5, from: HashSet::new(), link: false };
+        let k = Kept { mark: mark("s3cret", "salt"), list: HashMap::from([(key("x", "s3cret"), old)]) };
+        db.set_setting(station::SIGN_INS, Some(&serde_json::to_string(&k).unwrap()));
+        assert_eq!(start("s3cret").level(peer, &by("x")), Level::None);
+        // (what can't be read is as nothing)
+        db.set_setting(station::SIGN_INS, Some("?"));
+        assert!(start("s3cret").login("s3cret").is_some());
     }
 
     /// A blocked address takes the sign-ins used from it along, but never the one who blocked it.

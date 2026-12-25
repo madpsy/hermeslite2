@@ -256,8 +256,11 @@ pub mod api {
     use std::sync::Arc;
 
     fn may(app: &App, peer: SocketAddr, h: &HeaderMap) -> Result<(), Response> {
-        if app.access.level(peer, h) < crate::access::Level::Full {
-            return Err(err(StatusCode::FORBIDDEN, "sign in to back up or restore"));
+        if !app.access.trusted(peer, h) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "a backup has the server’s password in it: only the server’s own computer, or a device signed in with the password, can take or restore one",
+            ));
         }
         if !crate::access::same_origin(h) {
             return Err(StatusCode::FORBIDDEN.into_response());

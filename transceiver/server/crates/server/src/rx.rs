@@ -33,10 +33,11 @@ pub async fn upgrade(
     let full = app.access.level(peer, &headers) == crate::access::Level::Full;
     let local = full && crate::access::is_local(peer, &headers);
     let who = crate::visitors::Visitor::of(peer, &headers);
+    let by = app.access.sign_ins(&headers);
     // (a page in the log: where from, and its browser)
     let tag = format!("{} {}", who.ip, browser(&who.agent));
     ws.protocols([wire::SUBPROTOCOL_RX]).on_upgrade(move |s| async move {
-        let here = app.visitors.open(who, full, local, generation);
+        let here = app.visitors.open(who, full, local, generation, Some((by, &app.access)));
         if let Err(e) = session(s, app, &here, full, local, tag).await {
             tracing::debug!("rx session ended: {e}");
         }

@@ -4,13 +4,15 @@
 //
 // This module must not import the store or anything that reads settings: those start only after a session is loaded.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Saved } from '../engine/kv';
 import { cleanCall, cleanLocator } from '../engine/station';
 import { address, browser, tooMany, where, type Connected } from '../engine/visitors';
+import * as invite from '../engine/invite';
 import { AccessLog } from './AccessLog';
 import { InstallButton } from './InstallHelp';
 import { Internet } from './Internet';
+import { Invite } from './Invite';
 import { ReportingFields, UdpFields } from './SessionFields';
 import { cleanUdp, sameUdp, saveUdp, type UdpConfig } from '../engine/wsjtxudp';
 
@@ -20,6 +22,8 @@ export interface Info {
   auth: 'local' | 'token' | 'listen' | 'closed';
   /** What it may do now. */
   access: 'full' | 'listen' | 'none';
+  /** May decide who gets in (one-time links, blocking, backups): not a sign-in by a one-time link. */
+  trusted?: boolean;
   /** The fingerprint of the server's certificate authority, when this page's certificate comes from it. */
   ca?: string | null;
 }
@@ -104,16 +108,52 @@ const ago = (ms: number): string => {
   return new Date(ms).toLocaleDateString();
 };
 
+/** The one-time link this page was opened by, if it was (taken out of the address as the page loads). */
+const arrived = typeof location === 'undefined' ? null : invite.take(location, history);
+/** Opened from the server's icon, to sign in a phone ("?connect"): the sessions list, with a one-time link made. */
+const connect = (() => {
+  if (typeof location === 'undefined') return false;
+  const u = new URL(location.href);
+  if (!u.searchParams.has('connect')) return false;
+  u.searchParams.delete('connect');
+  history.replaceState(null, '', u);
+  return true;
+})();
+
 /** Signs in if it must, then lists the saved sessions; `onStart` once one is chosen and loaded. */
 export function Start({ onStart }: { onStart: (s: Saved, data: Record<string, string>, info: Info) => void }) {
   const [info, setInfo] = useState<Info | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [link, setLink] = useState(arrived);
+  const [spent, setSpent] = useState(false);
   const ask = () =>
     fetch('/api/info', { cache: 'no-store' })
       .then((r) => r.json() as Promise<Info>)
       .then(setInfo)
       .catch((e: unknown) => setFailed(String(e)));
-  useEffect(() => void ask(), []);
+  const enter = (code: string) =>
+    invite
+      .use(code)
+      .then((r) => {
+        setLink(null);
+        setSpent(r !== 'in');
+        return ask();
+      })
+      .catch((e: unknown) => setFailed(String(e)));
+  const begun = useRef(false);
+  useEffect(() => {
+    if (begun.current) return;
+    begun.current = true;
+    // (a QR code, scanned: signed in at once, and by it even if it was already)
+    void (link && !link.ask ? enter(link.code) : ask());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // (a one-time link opened in a tab that has this page: only what's after the # changes, and nothing loads)
+  useEffect(() => {
+    const f = () => invite.codeIn(location.hash) && location.reload();
+    window.addEventListener('hashchange', f);
+    return () => window.removeEventListener('hashchange', f);
+  }, []);
   if (failed)
     return (
       <div className="failed">
@@ -126,8 +166,9 @@ export function Start({ onStart }: { onStart: (s: Saved, data: Record<string, st
     );
   if (!info) return null;
   if (info.access === 'none' && info.auth === 'closed') return <Closed />;
-  if (info.access === 'none') return <SignIn ca={info.ca ?? null} onIn={() => void ask()} />;
-  return <Sessions full={info.access === 'full'} onStart={(s, d) => onStart(s, d, info)} />;
+  if (info.access !== 'full' && link) return <ByLink onIn={() => enter(link.code)} />;
+  if (info.access === 'none') return <SignIn ca={info.ca ?? null} spent={spent} onIn={() => void ask()} />;
+  return <Sessions full={info.access === 'full'} trusted={!!info.trusted} onStart={(s, d) => onStart(s, d, info)} />;
 }
 
 /** From the internet, to a server with no password: nothing to sign in with, and nothing open without one. */
@@ -145,7 +186,29 @@ function Closed() {
   );
 }
 
-function SignIn({ ca, onIn }: { ca: string | null; onIn: () => void }) {
+/** Opened by a one-time link: asked first, as what carried the link (a mail's or a chat's scanner) may open it too. */
+export function ByLink({ onIn }: { onIn: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="signin">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setBusy(true);
+          void onIn();
+        }}
+      >
+        <h1>Sign in to hl2trx</h1>
+        <p>This one-time link signs in this device, without the password. It works once, and this browser then stays signed in for 30 days.</p>
+        <button className="btn on" type="submit" autoFocus disabled={busy}>
+          {busy ? 'Signing in…' : 'Sign in on this device'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function SignIn({ ca, spent, onIn }: { ca: string | null; /** Opened by a one-time link that no longer works. */ spent?: boolean; onIn: () => void }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -166,8 +229,15 @@ function SignIn({ ca, onIn }: { ca: string | null; onIn: () => void }) {
         }}
       >
         <h1>Sign in</h1>
-        <p>You are connecting from another computer. Enter the password set on the server’s own computer (in its page there: click the radio’s name at the top left, then Remote access).</p>
-        <input type="password" autoComplete="current-password" autoFocus aria-label="Password" value={token} onChange={(e) => setToken(e.target.value)} />
+        {spent && (
+          <p className="warn-text" role="alert">
+            That one-time link has been used, or has run out. Ask for a new one, or sign in with the password.
+          </p>
+        )}
+        <p>You are connecting from another computer. Enter the password set on the server’s own computer (in its page there: click the radio’s name at the top left, then Remote access). This browser then stays signed in for 30 days.</p>
+        {/* (a name for a password manager to keep it under) */}
+        <input type="text" name="username" autoComplete="username" value="hl2trx" readOnly hidden />
+        <input type="password" name="password" autoComplete="current-password" autoFocus aria-label="Password" value={token} onChange={(e) => setToken(e.target.value)} />
         {error && (
           <p className="warn-text" role="alert">
             {error}
@@ -182,7 +252,31 @@ function SignIn({ ca, onIn }: { ca: string | null; onIn: () => void }) {
   );
 }
 
-function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: Record<string, string>) => void }) {
+/** Who's on a session now, and signing one out (a second click does it). */
+export function Users({ of, kicking, onKick }: { of: Connected[]; kicking: number | null; onKick: (id: number) => void }) {
+  return (
+    <ul className="sessions-users" aria-label="Using it now">
+      {of.map((c) => (
+        <li key={c.id} title={`Connected since ${new Date(c.since_ms).toLocaleString()}\n${c.agent}`}>
+          <span className="sessions-who">
+            <b>{address(c.ip)}</b> {[where(c), browser(c.agent), c.link && 'one-time link', c.you && 'you'].filter(Boolean).join(' · ')}
+          </span>
+          {c.can_kick && (
+            <button
+              className={`btn ${kicking === c.id ? 'warn' : ''}`}
+              title="Disconnect them at once, and sign them out: they need the password, or a new one-time link, to come back"
+              onClick={() => onKick(c.id)}
+            >
+              {kicking === c.id ? 'Click to kick' : 'Kick'}
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Sessions({ full, trusted, onStart }: { full: boolean; trusted: boolean; onStart: (s: Saved, data: Record<string, string>) => void }) {
   const [list, setList] = useState<Listed[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -206,6 +300,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
     udpError?: string;
   } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [kicking, setKicking] = useState<number | null>(null);
   const [log, setLog] = useState(false);
 
   const refresh = () =>
@@ -237,7 +332,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
   useEffect(() => {
     // (the session in the address: carry on with it, without asking)
     const s = new URL(location.href).searchParams.get('s');
-    if (s) void open(s);
+    if (s && !connect) void open(s);
     else void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -314,6 +409,22 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
       setError((e as Error).message);
     }
   };
+
+  const kick = async (id: number) => {
+    setKicking(null);
+    setError(null);
+    try {
+      await api(`/api/connected/${id}`, { method: 'DELETE' });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    void refresh();
+  };
+  useEffect(() => {
+    if (kicking === null) return;
+    const t = window.setTimeout(() => setKicking(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [kicking]);
 
   useEffect(() => {
     if (!deleting) return;
@@ -398,11 +509,6 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
                           s.connected?.length ? 'open now' : `used ${ago(s.used_ms)}`
                         )}
                       </span>
-                      {s.connected?.map((c, i) => (
-                        <span key={i} className="sessions-who" title={`Connected since ${new Date(c.since_ms).toLocaleString()}\n${c.agent}`}>
-                          <b>{address(c.ip)}</b> {[where(c), browser(c.agent)].filter(Boolean).join(' · ')}
-                        </span>
-                      ))}
                     </button>
                     <span className="sessions-tools">
                       <button
@@ -437,6 +543,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
                         {deleting === s.id ? 'Click to remove' : 'Remove'}
                       </button>
                     </span>
+                    {!!s.connected?.length && <Users of={s.connected} kicking={kicking} onKick={(id) => (kicking === id ? void kick(id) : setKicking(id))} />}
                   </>
                 )}
               </li>
@@ -470,6 +577,7 @@ function Sessions({ full, onStart }: { full: boolean; onStart: (s: Saved, data: 
             {error}
           </p>
         )}
+        {trusted && <Invite start={connect} />}
         <Internet />
       </div>
     </div>

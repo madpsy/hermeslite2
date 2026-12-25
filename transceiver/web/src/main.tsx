@@ -103,7 +103,7 @@ async function start(s: Saved, data: Record<string, string>, info: Info): Promis
   // (a reset to defaults asked for: before anything reads a setting)
   reset.apply(kv);
   const [{ App }, { useStore }] = await Promise.all([import('./ui/App'), import('./store')]);
-  useStore.getState().set({ access: info.access, auth: info.auth, savedSession: s });
+  useStore.getState().set({ access: info.access, auth: info.auth, trusted: !!info.trusted, savedSession: s });
   // (its colours, before anything is drawn in them)
   theme.show(useStore.getState().theme, [document]);
   kv.onError = (e) => useStore.getState().set({ savedError: e });

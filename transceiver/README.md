@@ -334,6 +334,8 @@ perhaps behind the arrow there: a click opens the page, a right-click the menu).
 - **Open in browser**, and whether the server is running.
 - **Let other computers use it:** serves the page on `https://` port 8443 too (Remote access, below), making a password
   if there's none, and shows the address and the password (**Address and password…** shows them again).
+- **Sign in a phone…:** opens the page with a one-time link and its QR code (Remote access, below), letting other
+  computers in first if they aren't.
 - **Start when I sign in:** without opening the page.
 - **Options…:** a text file with the server's options (those in Run it, above). **Restart** starts it again with them.
 - **Log…**, and **Quit hl2trx server**, which lets the radio go and stops the server.
@@ -599,8 +601,8 @@ sudo systemctl stop hl2trx && sudo -u hl2trx /opt/hl2trx/hl2trx --db /var/lib/hl
 ```
 
 Without a password, other computers on your own network (private addresses) may listen but never transmit, and none
-from the internet may connect at all. Signing in gives the browser a session cookie for 30 days (until the server
-restarts, or the password changes); "Sign out" is in the status bar. After five wrong passwords from an internet
+from the internet may connect at all. Signing in gives the browser a session cookie for 30 days (until the password
+changes; a restart of the server signs nobody out); "Sign out" is in the status bar. After five wrong passwords from an internet
 address, it can't sign in for five minutes.
 
 Beyond your own network: the internet link (below), a VPN, your router forwarding the https port to the server (forward
@@ -610,6 +612,23 @@ same computer must say whom it forwards** with `X-Forwarded-For`: Caddy, Traefik
 by a loopback name and is taken for the operator, with no password. Where that can't be made sure of, start the server
 with `--no-local-trust`: nobody is the operator then, this computer included, and everyone signs in (the password is
 then given with `--token` or `HL2TRX_TOKEN`, since it's set from a page on this computer otherwise).
+
+### One-time links
+
+**One-time link**, on the list of sessions (**Sign in another device**) and in the Radios window, signs in a phone or
+another computer without the password: scan the QR code with the phone's camera, or **Copy** the link and open it on the
+other device. Each works once, within an hour, and stops working when **New link** or **Cancel** is pressed or the password
+changes. The page says which device used it, and **Not mine: sign it out** does that at once.
+
+- The device is then signed in for 30 days, or until it's signed out: it can use the radios and transmit. The password
+  isn't in the link, and what decides who gets in stays with this computer and those signed in with the password: a
+  device signed in by a link can't make links, kick anyone, block an address, turn the internet link on or off, or take
+  a backup (it has the password in it).
+- A device on this network gets the server's address there (it has to be served to other computers: `--https`, above);
+  with the internet link on, choose **Internet** for one anywhere else.
+- The QR code signs in as soon as it's scanned. The copied link asks first, with a button, so that a mail or chat
+  program that opens links to look at them doesn't use it up. Until it's used, whoever has the link can use it: send
+  it as you would a password.
 
 ### From the internet
 
@@ -632,7 +651,10 @@ link or the server starts.
 
 ### Who's connected
 
-Each session in the list shows who is on it now, by address and browser. **Access log**, at the top of that list, has the
+Each session in the list shows who is on it now, by address and browser (the whole of what the browser calls itself is in
+its tooltip), and whether they came by a one-time link. **Kick** (then again, to confirm) disconnects them at once, a
+transmission of theirs included, and signs that browser out: to come back it needs the password, or a new one-time link.
+Somebody who knows the password can sign in again, so change that to keep them out. **Access log**, at the top of that list, has the
 visits of the last 90 days (a row a visit, not a request), sign-ins and wrong passwords included, to pages with full
 access. From there an address can be blocked: it's disconnected at once (a transmission of its ends) and gets nothing
 from the server until it's unblocked. This computer and private networks can't be blocked, nor can the address you're

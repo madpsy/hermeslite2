@@ -311,6 +311,8 @@ pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<So
     let db = app.station.db().clone();
     // (who's on each, to those with full access)
     let here = if app.access.level(peer, &h) == Level::Full { app.visitors.connected() } else { vec![] };
+    let (local, own) = (crate::access::is_local(peer, &h), app.access.sign_ins(&h));
+    let trusted = app.access.trusted(peer, &h);
     let list: Vec<_> = db
         .sessions()
         .iter()
@@ -319,7 +321,14 @@ pub async fn list(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<So
             v["connected"] = here
                 .iter()
                 .filter(|c| c.session_id == s.id)
-                .map(|c| serde_json::json!({ "ip": c.who.ip.to_string(), "country": c.who.country, "agent": c.who.agent, "tunnel": c.who.tunnel, "since_ms": c.since_ms }))
+                .map(|c| serde_json::json!({ "ip": c.who.ip.to_string(), "country": c.who.country, "agent": c.who.agent, "tunnel": c.who.tunnel, "since_ms": c.since_ms,
+                    "id": c.id,
+                    "local": c.local,
+                    // (the one asking; whether they came by a one-time link; whether they can be signed out)
+                    "you": if c.local { local } else { c.by.iter().any(|k| own.contains(k)) },
+                    "link": c.by.iter().any(|k| app.access.by_link(k)),
+                    "can_kick": trusted && !c.local && !c.by.is_empty() && !c.by.iter().any(|k| own.contains(k)),
+                }))
                 .collect();
             v
         })

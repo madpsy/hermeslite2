@@ -797,6 +797,8 @@ pub mod api {
         // (one weaker than the rule: the link won't turn on with it)
         v["weak"] = app.access.weak().into();
         v["local"] = access::is_local(peer, h).into();
+        // (not one signed in by a one-time link: it may not turn it on or off)
+        v["trusted"] = app.access.trusted(peer, h).into();
         ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
     }
 
@@ -830,26 +832,19 @@ pub mod api {
         h: HeaderMap,
         Json(p): Json<Put>,
     ) -> Response {
-        if app.access.level(peer, &h) < Level::Full || !access::same_origin(&h) {
+        if !access::same_origin(&h) {
             return no(StatusCode::FORBIDDEN, "sign in to change the internet link");
+        }
+        if !app.access.trusted(peer, &h) {
+            return no(StatusCode::FORBIDDEN, crate::visitors::UNTRUSTED);
         }
         if p.on && !app.access.has_token() {
             let Some(pw) = p.password.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
                 return no(StatusCode::CONFLICT, "set a password first: anyone with the link could use the radios");
             };
-            if !access::is_local(peer, &h) {
-                return no(StatusCode::FORBIDDEN, "the remote-access password is set from the server's own machine");
+            if let Err((code, e)) = crate::first_password(&app, peer, &h, pw) {
+                return no(code, &e);
             }
-            if let Some(e) = access::password_problem(&pw) {
-                return no(StatusCode::BAD_REQUEST, &format!("the password needs {e}"));
-            }
-            if let Err(e) = app.access.set_token(Some(pw.clone())) {
-                return no(StatusCode::CONFLICT, e);
-            }
-            app.station.set_access_token(Some(pw));
-            tracing::info!("remote access: password set");
-            // (a private network's pages, listening without one, sign in now)
-            app.visitors.sign_out();
         } else if p.on && app.access.weak() {
             // (one from before the rule, or given on the command line: fine on a private network, not the internet)
             return no(

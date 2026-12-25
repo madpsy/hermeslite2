@@ -31,6 +31,7 @@ mod host;
 mod hostaudio;
 mod hostclock;
 mod hpsdr;
+mod invite;
 mod iqrx;
 mod kenwood;
 mod kiwis;
@@ -378,7 +379,7 @@ async fn main() -> anyhow_free::Result {
         );
     }
     access::set_local_trust(!args.no_local_trust);
-    let access = access::Access::new(given.or_else(|| station.access_token()), fixed);
+    let access = access::Access::new(given.or_else(|| station.access_token()), fixed).kept_in(station.db().clone());
     if args.no_local_trust {
         if access.has_token() {
             tracing::info!("--no-local-trust: everyone signs in, on this computer too");
@@ -395,6 +396,7 @@ async fn main() -> anyhow_free::Result {
     if let Some(a) = https {
         let _ = HTTPS_PORT.set(a.port());
     }
+    invite::listens(args.listen, https);
     if !args.listen.ip().is_loopback() || https.is_some_and(|a| !a.ip().is_loopback()) {
         if access.has_token() {
             tracing::info!("remote access: other computers sign in with the password");
@@ -685,6 +687,9 @@ async fn main() -> anyhow_free::Result {
             "/api/restore",
             post(backup::api::restore).layer(axum::extract::DefaultBodyLimit::max(backup::MAX_BACKUP)),
         )
+        .route("/api/connected/{id}", axum::routing::delete(visitors::api::kick))
+        .route("/api/invite", post(invite::make))
+        .route("/api/invite/{id}", get(invite::get).delete(invite::end))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout));
     let router = match &args.web {
@@ -939,6 +944,8 @@ async fn info(
         // The remote-access password, to this machine's pages (they set it): whether one is set, whether it was
         // given on the command line (then not changed from the pages), and whether it's weaker than the rule asks.
         "password": if access::is_local(peer, &h) { serde_json::json!({ "set": app.access.has_token(), "fixed": app.access.fixed(), "weak": app.access.weak() }) } else { serde_json::Value::Null },
+        // May decide who gets in: not one signed in by a one-time link.
+        "trusted": app.access.trusted(peer, &h),
         "access": match level { access::Level::Full => "full", access::Level::Listen => "listen", access::Level::None => "none" },
         "setup": { "users_exist": false, "radio_configured": true },
         "tls": secure.is_some(),
@@ -990,8 +997,25 @@ async fn spot_me(
     feeds::spot_me(s).await
 }
 
+/// The first remote-access password, set by a page on this computer that needs there to be one.
+fn first_password(app: &App, peer: SocketAddr, h: &HeaderMap, pw: String) -> Result<(), (StatusCode, String)> {
+    if !access::is_local(peer, h) {
+        return Err((StatusCode::FORBIDDEN, "the remote-access password is set from the server's own machine".into()));
+    }
+    if let Some(e) = access::password_problem(&pw) {
+        return Err((StatusCode::BAD_REQUEST, format!("the password needs {e}")));
+    }
+    app.access.set_token(Some(pw.clone())).map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+    app.station.set_access_token(Some(pw));
+    tracing::info!("remote access: password set");
+    // (a private network's pages, listening without one, sign in now)
+    app.visitors.sign_out();
+    Ok(())
+}
+
 /// A sign-in with the token: a session cookie, or 401 (after a pause, against guessing), or 429 after too many wrong
-/// ones from an address, with how long it waits (`Retry-After`, s).
+/// ones from an address, with how long it waits (`Retry-After`, s). Or with a one-time link's code: a cookie, or 410
+/// (used, or run out). Those aren't counted: they can't be guessed, and an old link opened again isn't an attack.
 async fn login(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1005,11 +1029,20 @@ async fn login(
     if !app.access.has_token() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let token = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v.get("token")?.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let sent = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+    let text = |k: &str| sent.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let who = visitors::Visitor::of(peer, &h);
+    if let Some(code) = text("code") {
+        let trusted = app.access.sign_ins(&h).iter().any(|k| !app.access.by_link(k));
+        let Some(id) = app.access.redeem(&code, &who, trusted) else {
+            return StatusCode::GONE.into_response();
+        };
+        instead(&app, &h, &id);
+        app.visitors.signed_in(&who);
+        let cookie = access::Access::session_cookie(&id, secure.is_some());
+        return ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response();
+    }
+    let token = text("token").unwrap_or_default();
     let mut id = None;
     let tried = visitors::attempt(&app, &who, || {
         id = app.access.login(&token);
@@ -1019,6 +1052,7 @@ async fn login(
     match (tried, id) {
         (visitors::Tried::Wait(s), _) => visitors::wait(s),
         (_, Some(id)) => {
+            instead(&app, &h, &id);
             app.visitors.signed_in(&who);
             ([(header::SET_COOKIE, access::Access::session_cookie(&id, secure.is_some()))], StatusCode::NO_CONTENT)
                 .into_response()
@@ -1027,12 +1061,26 @@ async fn login(
     }
 }
 
+/// A browser signed in again: by this one, `id`, instead of what it had.
+fn instead(app: &App, h: &HeaderMap, id: &str) {
+    let old = app.access.sign_ins(h);
+    if !old.is_empty() {
+        app.visitors.renewed(&old, app.access.kept_as(id).into_iter().collect());
+        app.access.logout(h);
+    }
+}
+
 async fn logout(
     State(app): State<Arc<App>>,
     secure: Option<axum::Extension<access::Secure>>,
     h: HeaderMap,
 ) -> Response {
+    let own = app.access.sign_ins(&h);
     app.access.logout(&h);
+    // (its other windows too)
+    for k in &own {
+        app.visitors.end(k);
+    }
     ([(header::SET_COOKIE, access::Access::no_cookie(secure.is_some()))], StatusCode::NO_CONTENT).into_response()
 }
 

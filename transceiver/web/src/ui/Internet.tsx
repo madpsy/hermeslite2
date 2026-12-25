@@ -81,7 +81,7 @@ export function Internet() {
         <span className="sessions-net-t">
           Internet link {st.state === 'up' && <span className="sessions-dot" aria-hidden />}
         </span>
-        {!leaving && !(needs && st.local) && (
+        {!leaving && st.trusted && !(needs && st.local) && (
           <button className={`btn ${st.on ? '' : 'on'}`} disabled={busy || needs || weak} onClick={() => (st.on && st.via ? setLeaving(true) : void set(!st.on))}>
             {st.on ? 'Turn off' : 'Turn on'}
           </button>
