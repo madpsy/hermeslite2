@@ -6,6 +6,7 @@
 
 import { cleanWin, type WinGeom } from '../panes';
 import { isSpeed, SPEED_IDS, type Speed } from '../js8';
+import { cleanPacket, packetRate, PACKET_DEFAULT, type PacketOpts } from './packetopts';
 
 /** FST4's periods here, seconds (WSJT-X has 900 and 1800 too: a QSO of hours). */
 export const FST4_PERIODS = [15, 30, 60, 120, 300] as const;
@@ -136,7 +137,9 @@ export interface Js8Opts {
   txHz: number;
 }
 export type Js8Spec = Common & { kind: 'js8'; opts: Js8Opts };
-export type DecoderSpec = FtSpec | WsprSpec | Fst4wSpec | CwSpec | RttySpec | SstvSpec | JttySpec | PskSpec | Js8Spec;
+/** AX.25 packet: its modem and its TNC's settings (packetopts.ts). */
+export type PacketSpec = Common & { kind: 'packet'; opts: PacketOpts };
+export type DecoderSpec = FtSpec | WsprSpec | Fst4wSpec | CwSpec | RttySpec | SstvSpec | JttySpec | PskSpec | Js8Spec | PacketSpec;
 
 export interface KindInfo {
   name: string;
@@ -156,7 +159,11 @@ export const KINDS: Record<DecoderSpec['kind'], KindInfo> = {
   jtty: { name: 'JTTY', rate: 12000, tx: { slots: false, live: true } },
   psk: { name: 'PSK31', rate: 12000, tx: { slots: false, live: true } },
   js8: { name: 'JS8', rate: 12000, tx: { slots: true, live: false } },
+  // (the G3RUH modems: 48 kHz, rateOf)
+  packet: { name: 'Packet', rate: 12000, tx: { slots: false, live: false } },
 };
+/** The audio a decoder wants, Hz. */
+const rateOf = (s: DecoderSpec): number => (s.kind === 'packet' ? packetRate(s.opts.modem) : KINDS[s.kind].rate);
 
 /** The modes (ids) SSTV may be sent or forced in: the analog ones the sstv crate has. */
 export const SSTV_MODES = [
@@ -381,8 +388,12 @@ export function cleanJs8(v: unknown): Js8Opts {
   return { speed, listen: SPEED_IDS.filter((s) => s === speed || listen.includes(s)), txHz: hz };
 }
 
+export function packetSpec(opts: PacketOpts = PACKET_DEFAULT): PacketSpec {
+  return { kind: 'packet', opts: { ...opts }, lossless: true };
+}
+
 /** A decoder's mode as the menus name it (which of FST4's periods, or of PSK's modes, is its own window's choice). */
-export type AnyMode = 'ft8' | 'ft4' | 'ft2' | 'fst4' | 'fst4w' | 'wspr' | 'cw' | 'rtty' | 'sstv' | 'jtty' | 'psk' | 'js8';
+export type AnyMode = 'ft8' | 'ft4' | 'ft2' | 'fst4' | 'fst4w' | 'wspr' | 'cw' | 'rtty' | 'sstv' | 'jtty' | 'psk' | 'js8' | 'packet';
 
 export function modeOf(s: DecoderSpec): AnyMode {
   return s.kind !== 'ft' ? s.kind : isFst4(s.opts.mode) ? 'fst4' : s.opts.mode;
@@ -392,17 +403,17 @@ export function modeOf(s: DecoderSpec): AnyMode {
 export function specFor(m: AnyMode, periods: { fst4: Fst4Period; fst4w: Fst4wPeriod } = { fst4: 60, fst4w: 120 }): DecoderSpec {
   if (m === 'fst4') return ftSpec(`fst4-${periods.fst4}`);
   if (m === 'fst4w') return fst4wSpec(periods.fst4w);
-  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : m === 'sstv' ? sstvSpec() : m === 'jtty' ? jttySpec() : m === 'psk' ? pskSpec() : m === 'js8' ? js8Spec() : ftSpec(m);
+  return m === 'wspr' ? wsprSpec() : m === 'cw' ? cwSpec() : m === 'rtty' ? rttySpec() : m === 'sstv' ? sstvSpec() : m === 'jtty' ? jttySpec() : m === 'psk' ? pskSpec() : m === 'js8' ? js8Spec() : m === 'packet' ? packetSpec() : ftSpec(m);
 }
 
-/** What a decoder's name is on a button: FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, SSTV, JTTY, PSK31 (PSK63, QPSK31), JS8. */
+/** What a decoder's name is on a button: FT8, FT4, FST4, WSPR, FST4W, CW, RTTY, SSTV, JTTY, PSK31 (PSK63, QPSK31), JS8, Packet. */
 export function label(s: DecoderSpec): string {
-  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'fst4w' ? 'FST4W' : s.kind === 'rtty' ? 'RTTY' : s.kind === 'sstv' ? 'SSTV' : s.kind === 'jtty' ? 'JTTY' : s.kind === 'psk' ? PSK_NAME[s.opts.mode] : s.kind === 'js8' ? 'JS8' : 'CW';
+  return s.kind === 'ft' ? MODE_NAME[s.opts.mode] : s.kind === 'wspr' ? 'WSPR' : s.kind === 'fst4w' ? 'FST4W' : s.kind === 'rtty' ? 'RTTY' : s.kind === 'sstv' ? 'SSTV' : s.kind === 'jtty' ? 'JTTY' : s.kind === 'psk' ? PSK_NAME[s.opts.mode] : s.kind === 'js8' ? 'JS8' : s.kind === 'packet' ? 'Packet' : 'CW';
 }
 
 export function clean(v: unknown): DecoderSpec | null {
   const s = v as Partial<Common & { kind: string; opts: unknown }> | null;
-  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'fst4w' && s.kind !== 'cw' && s.kind !== 'rtty' && s.kind !== 'sstv' && s.kind !== 'jtty' && s.kind !== 'psk' && s.kind !== 'js8')) return null;
+  if (!s || typeof s !== 'object' || (s.kind !== 'ft' && s.kind !== 'wspr' && s.kind !== 'fst4w' && s.kind !== 'cw' && s.kind !== 'rtty' && s.kind !== 'sstv' && s.kind !== 'jtty' && s.kind !== 'psk' && s.kind !== 'js8' && s.kind !== 'packet')) return null;
   const o = (s.opts ?? {}) as Partial<FtOpts>;
   const depth = Number.isInteger(o.depth) ? Math.max(1, Math.min(3, o.depth as number)) : 3;
   const win = cleanWin(s.win);
@@ -425,15 +436,17 @@ export function clean(v: unknown): DecoderSpec | null {
   if (s.kind === 'jtty') return { kind: 'jtty', opts: cleanJtty(s.opts), ...rest };
   if (s.kind === 'psk') return { kind: 'psk', opts: cleanPsk(s.opts), ...rest };
   if (s.kind === 'js8') return { kind: 'js8', opts: cleanJs8(s.opts), ...rest };
+  if (s.kind === 'packet') return { kind: 'packet', opts: cleanPacket(s.opts), ...rest };
   const mode: FtMode = o.mode === 'ft4' || o.mode === 'ft2' || isFst4(String(o.mode)) ? (o.mode as FtMode) : 'ft8';
   return { kind: 'ft', opts: { mode, depth }, ...rest };
 }
 
 /** The audio a receiver is subscribed with: the global choice, or PCM at the decoder's rate when it wants it
- * lossless and the global choice is lossy (a higher PCM rate is kept). */
+ * lossless and the global choice is lossy (a higher PCM rate is kept). The G3RUH modems read nothing but 48 kHz PCM. */
 export function codecFor(global: string, spec: DecoderSpec | undefined): string {
+  if (spec && rateOf(spec) > 12000) return `pcm${rateOf(spec) / 1000}`;
   if (!spec?.lossless || global !== 'opus') return global;
-  return `pcm${KINDS[spec.kind].rate / 1000}`;
+  return `pcm${rateOf(spec) / 1000}`;
 }
 
 /** The dial of this mode the frequency is on (within 500 Hz), if any. */

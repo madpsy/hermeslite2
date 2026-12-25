@@ -6,7 +6,7 @@ const on = (m: AnyMode, muted = false): DecoderSpec => ({ ...specFor(m), ...(mut
 
 describe('a receiver muted while it decodes', () => {
   it('every digital mode mutes it and gives the sound back; CW is listened to', () => {
-    for (const m of ['ft8', 'ft4', 'wspr', 'rtty', 'sstv', 'jtty', 'js8'] as const) {
+    for (const m of ['ft8', 'ft4', 'wspr', 'rtty', 'sstv', 'jtty', 'js8', 'packet'] as const) {
       expect(started(m, undefined, false), m).toEqual({ mute: true, muted: true });
       expect(stopped(on(m, true), true), m).toBe(false);
     }

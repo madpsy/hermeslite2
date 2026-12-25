@@ -2,6 +2,7 @@
 // for a finger (ui/Digital.tsx, ui/FtPhone.tsx).
 
 import * as D from './decoders/spec';
+import { PACKET_DIALS } from './decoders/packetopts';
 import { toMe } from './ftfilter';
 import { baseCallsign, senderOf } from './ftseq';
 import { SPEEDS, type Speed } from './js8';
@@ -26,16 +27,21 @@ export const MODES: { id: D.AnyMode; name: string; about: string }[] = [
   { id: 'jtty', name: 'JTTY', about: 'Keyboard' },
   { id: 'js8', name: 'JS8', about: 'Weak-signal chat' },
   { id: 'sstv', name: 'SSTV', about: 'Pictures' },
+  { id: 'packet', name: 'Packet', about: 'AX.25 and APRS' },
 ];
 export const isMode = (v: unknown): v is D.AnyMode => MODES.some((m) => m.id === v);
 
 const trim = (hz: number, digits: number) => (hz / 1e6).toFixed(digits).replace(/0+$/, '').replace(/\.$/, '.0');
 
+/** A packet dial's band, with who's there where that's not all the same ("40 m EU", "30 m APRS"). */
+const packetBand = (hz: number): string => (PACKET_DIALS.find((d) => d.hz === hz)?.name ?? '').replace(/^\d+/, '$& m');
+
 /** A mode's usual frequencies, Hz, each with its band and its MHz; none for a mode that has no fixed place. */
 export function dials(mode: D.AnyMode): { hz: number; band: string; mhz: string }[] {
-  const list = mode === 'ft8' || mode === 'ft4' || mode === 'ft2' ? D.DIALS[mode] : mode === 'fst4' ? D.DIALS['fst4-60'] : mode === 'wspr' ? D.WSPR_DIALS : mode === 'fst4w' ? D.FST4W_DIALS : mode === 'jtty' ? D.JTTY_DIALS : mode === 'psk' ? D.PSK_DIALS : mode === 'js8' ? D.JS8_DIALS : mode === 'sstv' ? D.SSTV_DIALS.map((d) => d.hz) : [];
+  const list = mode === 'ft8' || mode === 'ft4' || mode === 'ft2' ? D.DIALS[mode] : mode === 'fst4' ? D.DIALS['fst4-60'] : mode === 'wspr' ? D.WSPR_DIALS : mode === 'fst4w' ? D.FST4W_DIALS : mode === 'jtty' ? D.JTTY_DIALS : mode === 'psk' ? D.PSK_DIALS : mode === 'js8' ? D.JS8_DIALS : mode === 'sstv' ? D.SSTV_DIALS.map((d) => d.hz) : mode === 'packet' ? PACKET_DIALS.map((d) => d.hz) : [];
   const band = (hz: number) => (hz >= 144e6 ? '2 m' : hz >= 50e6 ? '6 m' : D.bandName(hz));
-  return list.map((hz) => ({ hz, band: band(hz), mhz: trim(hz, 4) }));
+  // (packet's: two on 40 m, for who's there)
+  return list.map((hz) => ({ hz, band: mode === 'packet' ? packetBand(hz) : band(hz), mhz: trim(hz, mode === 'packet' ? 5 : 4) }));
 }
 
 /** The dial a receiver is on for a mode (within 500 Hz), if it's one of the mode's. */

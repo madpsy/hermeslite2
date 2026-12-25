@@ -143,6 +143,14 @@ message ClientMessage {
     // A page's FT8/FT4 QSO as it stands, and its decodes cleared (/ws/rx): for the session's WSJT-X UDP listener
     DigiState digi_state = 180;
     DigiCleared digi_cleared = 181;
+    // AX.25 packet (/ws/rx): a page's packet decoder as it stands (what its frames are sent with), the frames it heard,
+    // whether its channel is in use, a frame of the page's own to send; and the radio's KISS TNC turned on or off.
+    PacketModem packet_modem = 182;
+    PacketHeard packet_heard = 183;
+    PacketBusy packet_busy = 184;
+    PacketSend packet_send = 185;
+    PacketCancel packet_cancel = 186;
+    KissSet kiss_set = 187;
     PsControl ps_control = 200;
   }
   reserved 36 to 39;
@@ -235,6 +243,9 @@ message ServerMessage {
     SpectrogramState spectrogram_state = 164;
     // What a program listening to the session's WSJT-X UDP messages asked for
     DigiRequest digi_request = 180;
+    // AX.25 packet: the radio's KISS TNC, and each frame on its way out (the page's own and the programs').
+    KissStatus kiss_status = 182;
+    PacketTx packet_tx = 183;
     PsState ps_state = 200;
     BookmarksVersion bookmarks_version = 240;
   }
@@ -2068,6 +2079,82 @@ message DataTxState {
   string rejected = 14;                  // JTTY: why the last append wasn't sent (it goes on); empty: it was, or was only spaces
   uint32 frames_sent = 15;               // JTTY: frames on the air
   uint32 frames = 16;                    // JTTY: frames taken
+}
+
+// ---- AX.25 packet and its KISS TNC ----
+// The page's packet decoder (WebAssembly) receives; the server's encoder (crates/packet) transmits, waiting for a clear
+// channel as a TNC does (slot time and persistence, by the page's PacketBusy). A KISS TNC on the network (TCP) joins the
+// two for other programs: what the pages hear goes to every program, what a program sends goes out.
+
+// A receiver's packet decoder, sent when it opens and at every change; `on` false as it closes (its port is free, what
+// it had queued is dropped). A page's going drops its modems.
+message PacketModem {
+  uint32 receiver_id = 1;
+  bool on = 2;
+  uint32 port = 3;                       // its KISS port, 0–3 (one modem each: another's taken is refused, in an Error)
+  string modem = 4;                      // packet::Modem's id ("afsk300")
+  float audio_hz = 5;                    // the signal's middle
+  int64 dial_mhz = 6;                    // the carrier, millihertz
+  enum Emission { USB = 0; LSB = 1; FM = 2; }
+  Emission emission = 7;
+  float level_db = 8;                    // ≤ 0, from the transmitter's drive
+  uint32 txdelay_ms = 9;
+  uint32 txtail_ms = 10;
+  uint32 slottime_ms = 11;
+  uint32 persist = 12;                   // 1–255: how readily it sends at each clear slot
+  uint32 fx25 = 13;                      // 0 off, 1 received, 2 sent too
+  uint32 il2p = 14;                      // 0 off, 1 received, 2 sent too, 3 nothing else
+  bool il2p_crc = 15;
+  uint32 ardop_mode = 16;                // ARDOP packet's data mode, 0–12
+  uint32 hi_tone_db = 17;                // AFSK: the high tone raised, dB
+  string source = 18;                    // "Packet on B": for TxStatus and the log
+}
+
+// AX.25 frames a decoder heard, without their FCS.
+message PacketHeard { uint32 receiver_id = 1; repeated PacketFrame frames = 2; }
+message PacketFrame { bytes data = 1; string how = 2; int64 utc_ns = 3; }
+
+// Whether a decoder's channel is in use: at each change, and once a second. None for three seconds: taken as in use
+// (nothing is sent blind).
+message PacketBusy { uint32 receiver_id = 1; bool busy = 2; }
+
+// A frame (without its FCS) of the page's own, by its modem; `id` the page's, nonzero.
+message PacketSend { uint32 receiver_id = 1; uint32 id = 2; bytes frame = 3; }
+// What the modem has waiting is dropped, and what's on the air stopped.
+message PacketCancel { uint32 receiver_id = 1; }
+
+// A frame on its way out, at each change (to the page whose modem it is).
+message PacketTx {
+  uint32 receiver_id = 1;
+  uint32 id = 2;                         // PacketSend's; 0: a program's
+  uint32 seq = 3;                        // the server's number for it: the same at each of its changes
+  enum State {
+    QUEUED = 0;                          // waiting for the channel
+    ON_AIR = 1;
+    SENT = 2;
+    DROPPED = 3;                         // never sent, or cut off (reason)
+  }
+  State state = 4;
+  string reason = 5;
+  bytes frame = 6;                       // (with QUEUED only)
+  int64 utc_ns = 7;
+  string program = 8;                    // the program that sent it, by address; empty: the page
+  uint32 waiting = 9;                    // frames the modem has waiting now
+}
+
+// The radio's KISS TNC: on (its port open), and whether programs may transmit through it (off until chosen: a program
+// that connects can then key the transmitter).
+message KissSet { bool on = 1; bool transmit = 2; }
+message KissStatus {
+  bool available = 1;                    // the server has a KISS port, and this session a radio
+  bool on = 2;
+  bool listening = 3;
+  string address = 4;
+  uint32 programs = 5;
+  string error = 6;
+  repeated string clients = 7;           // the programs connected, by address
+  bool transmit = 8;
+  repeated uint32 ports = 9;             // the KISS ports with a modem on now
 }
 
 // The HL2 I/O board: version, firmware, its input pins, its tuner's state and fault code (0: none).

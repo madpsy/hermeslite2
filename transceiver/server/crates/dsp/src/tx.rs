@@ -425,6 +425,10 @@ pub struct TxParams {
     /// just under full scale (`CE_HEADROOM`, the ALC's ceiling at `CE_CEILING`) rather than 1.5 dB down: the
     /// radio's full power. Not for anything whose envelope moves (voice, a two-tone test, PSK).
     pub constant_envelope: bool,
+    /// The input's DC block (a 20 Hz high-pass). Off only for a data signal sent through FM: a modem that keys the
+    /// carrier's frequency straight from its bits (9600 baud's scrambled ones) has its spectrum down to nearly nothing,
+    /// and the block's phase below 100 Hz would sway its eye.
+    pub dc_block: bool,
 }
 
 /// The deepest clipping a voice profile has in AM and FM, dB, and FM's highest audio in one.
@@ -557,6 +561,7 @@ impl TxParams {
             cfc: crate::cfc::CfcSpec::default(),
             peak_leveller: true,
             constant_envelope: false,
+            dc_block: true,
         }
     }
 
@@ -1296,7 +1301,7 @@ impl TxChain {
         // 0, 2: DC block, mic gain.
         let mut peak = 0f32;
         for (a, &x) in self.audio.iter_mut().zip(mic) {
-            *a = self.dc.run(x) * mic_g;
+            *a = if p.dc_block { self.dc.run(x) } else { x } * mic_g;
             peak = peak.max(a.abs());
         }
         // 2: "match my voice" hears the microphone as it comes, before anything shapes it.

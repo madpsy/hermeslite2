@@ -7,6 +7,7 @@
 
 import { FT_LISTS, isMode, type FtList } from './digi';
 import { FST4_PERIODS, FST4W_PERIODS, type AnyMode, type Fst4Period, type Fst4wPeriod } from './decoders/spec';
+import { cleanPacket, PACKET_DEFAULT, type PacketOpts } from './decoders/packetopts';
 import { CLOCKS, type ClockShown } from './clock';
 import { clampOffset } from './vfo';
 import { cleanVox, VOX_DEFAULTS, voxKept, type VoxKept } from './vox';
@@ -55,6 +56,11 @@ interface SttKept {
 
 /** Where a new receiver listens, as last chosen in the new receiver window. */
 export type AddRxKind = 'radio' | 'hl2' | 'ubersdr' | 'kiwi' | 'usb';
+
+/** What packet's list shows: every frame, only those with text (I and UI), or only those from and to us. */
+export type PacketList = 'all' | 'text' | 'me';
+/** (every field away from its default, for the tests) */
+const PACKET_SAMPLE: PacketOpts = { modem: 'bpsk300', hz: 2150, pairs: 2, pairHz: 50, emphasis: 'all', bitRecovery: true, fx25: 'both', il2p: 'only', il2pCrc: true, il2pKeep: true, dcd: 60, txdelay: 400, txtail: 20, slottime: 200, persist: 63, port: 2, ardopMode: 4, hiTone: 3, level: -6 };
 
 /** Where a QSO can be sent (engine/uploads.ts). */
 const UPLOAD_SERVICES = ['qrz', 'clublog', 'eqsl', 'lotw', 'cloudlog', 'wavelog', 'hrdlog', 'n1mm', 'n3fjp', 'dxkeeper', 'adif'];
@@ -325,6 +331,13 @@ export const PREFS = {
   js8Level: p('hl2trx.js8Level', 0, num(-30, 0), -6),
   js8Info: p('hl2trx.js8Info', '', str, 'HL2 5W DIPOLE'),
   js8Status: p('hl2trx.js8Status', '', str, 'IN THE SHACK'),
+  // Packet's window: its settings, for the next one; our SSID; where frames go ('': CQ, or APRS on its dial) and via
+  // what; the list's filter
+  packet: p<PacketOpts>('hl2trx.packet', PACKET_DEFAULT, (v) => (v && typeof v === 'object' && !Array.isArray(v) ? cleanPacket(v) : undefined), PACKET_SAMPLE),
+  packetSsid: p('hl2trx.packetSsid', 0, num(0, 15), 7),
+  packetTo: p('hl2trx.packetTo', '', str, 'BEACON'),
+  packetVia: p('hl2trx.packetVia', '', str, 'WIDE1-1'),
+  packetList: p<PacketList>('hl2trx.packetList', 'all', oneOf<PacketList>('all', 'text', 'me'), 'text'),
   js8Memories: p<Js8Memory[]>('hl2trx.js8Memories', JS8_MEMORIES, cleanJs8Memories, [{ label: 'Hi', text: 'HI {CALL}' }]),
   // (structures: the sample sets every field away from its default, so each one is tested)
   // (VOX's settings are kept, never that it's on: it's turned on by hand each time)

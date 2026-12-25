@@ -2883,6 +2883,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "packet"
+version = "0.20.0"
+
+[[package]]
+name = "packetwasm"
+version = "0.20.0"
+dependencies = [
+ "packet",
+]
+
+[[package]]
 name = "pango"
 version = "0.22.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3701,8 +3712,10 @@ dependencies = [
  "mdns-sd",
  "midir",
  "mime_guess",
+ "nr",
  "num-complex",
  "opus",
+ "packet",
  "parking_lot",
  "psk",
  "rcgen",

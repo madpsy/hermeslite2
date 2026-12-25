@@ -1827,9 +1827,9 @@ async fn session(
     r
 }
 
-/// The session's radio for CAT and TCI (None: it holds none): the browser joins that radio's (leaving the one it
+/// The session's radio for CAT, TCI and KISS (None: it holds none): the browser joins that radio's (leaving the one it
 /// had), its CAT state as last said passed on (a browser with CAT on serves its new radio's), and what the page is
-/// to be told (the radio's ports and TCI).
+/// to be told (the radio's ports, TCI and KISS).
 #[allow(clippy::too_many_arguments)]
 fn cat_bind(
     app: &App,
@@ -1841,15 +1841,18 @@ fn cat_bind(
     link: &mut Option<Arc<crate::links::Link>>,
     tci_w: &mut Option<tokio::sync::watch::Receiver<pb::TciStatus>>,
     info_w: &mut Option<tokio::sync::watch::Receiver<crate::cat::CatInfo>>,
+    kiss_w: &mut Option<tokio::sync::watch::Receiver<pb::KissStatus>>,
 ) -> Vec<S> {
     let mac = engine.map(|e| station::mac_string(&e.radio.mac));
     *link = app.links.bind(client, mac.as_deref().map(|m| (m, engine.cloned())));
     let Some(l) = link.as_ref() else {
         *tci_w = None;
         *info_w = None;
+        *kiss_w = None;
         return vec![
             S::TciStatus(pb::TciStatus::default()),
             S::CatStatus(pb::CatStatus::default()),
+            S::KissStatus(pb::KissStatus::default()),
             S::HpsdrStatus(app.hpsdr.status(None)),
         ];
     };
@@ -1858,13 +1861,18 @@ fn cat_bind(
     }
     let mut t = l.tci.watch();
     let mut i = l.hub.info();
+    // (another user's programs go: they connected to that one's)
+    l.packet.kiss.held_by(user);
+    let mut k = l.packet.kiss.watch();
     let out = vec![
         S::TciStatus(t.borrow_and_update().clone()),
         S::CatStatus(crate::links::Links::status(l, *i.borrow_and_update(), client)),
+        S::KissStatus(k.borrow_and_update().clone()),
         S::HpsdrStatus(app.hpsdr.status(Some(&l.mac))),
     ];
     *tci_w = Some(t);
     *info_w = Some(i);
+    *kiss_w = Some(k);
     out
 }
 
@@ -1923,6 +1931,9 @@ async fn run(
     let mut notes: Option<tokio::sync::mpsc::UnboundedReceiver<S>> = None;
     let mut cat_link: Option<Arc<crate::links::Link>> = None;
     let mut tci_w: Option<tokio::sync::watch::Receiver<pb::TciStatus>> = None;
+    // ...its KISS port, and what becomes of this page's modems' frames.
+    let mut kiss_w: Option<tokio::sync::watch::Receiver<pb::KissStatus>> = None;
+    let (packet_tx, mut packet_rx) = tokio::sync::mpsc::channel::<pb::PacketTx>(crate::packet::REPORTS);
     // (FreeDV Reporter: this page's place on its session's connection, and the list, while it wants them)
     let mut freedv: Option<crate::report::freedv::Page> = None;
     let mut freedv_w: Option<tokio::sync::watch::Receiver<Arc<crate::report::freedv::Snapshot>>> = None;
@@ -2006,7 +2017,7 @@ async fn run(
                             send_radio_state(ws, &b).await?;
                             *bound = Some(b);
                         }
-                        for m in cat_bind(app, client, &name, bound.as_ref().map(|b| &b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                        for m in cat_bind(app, client, &name, bound.as_ref().map(|b| &b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w, &mut kiss_w) {
                             ws.send(msg(0, m)).await?;
                         }
                         app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
@@ -2155,6 +2166,69 @@ async fn run(
                         Some(Err(e)) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
                         None => ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first: each radio has its own TCI")).await?,
                     },
+                    Some(C::KissSet(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to switch KISS")).await?;
+                    }
+                    Some(C::KissSet(k)) => match cat_link.as_ref().map(|l| l.packet.set_kiss(k.on, k.transmit)) {
+                        Some(Ok(())) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                        Some(Err(e)) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                        None => ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first: each radio has its own KISS port")).await?,
+                    },
+                    // (a page that may only listen: its decoders are its own, never what programs or the air get)
+                    Some(C::PacketModem(_) | C::PacketSend(_) | C::PacketCancel(_)) if !full => {
+                        ws.send(error(req, pb::ErrorCode::PermissionDenied, "sign in to use packet with programs or to transmit it")).await?;
+                    }
+                    Some(C::PacketModem(m)) => {
+                        let Some((l, b)) = cat_link.as_ref().zip(bound.as_ref()) else {
+                            if m.on {
+                                ws.send(error(req, pb::ErrorCode::NotBound, "take a radio first")).await?;
+                            } else {
+                                ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                            }
+                            continue;
+                        };
+                        if !m.on {
+                            l.packet.modem_off(client, m.receiver_id);
+                            ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                            continue;
+                        }
+                        let air: Arc<dyn crate::packet::Air> = Arc::new(crate::packet::RadioAir { radio: b.engine.clone(), specs: app.links.specs.clone() });
+                        let can = !b.receive_only && b.engine.radio.can_transmit();
+                        let name = user.clone().unwrap_or_default();
+                        match crate::packet::ModemSet::from_pb(&m) {
+                            Ok(set) => match l.packet.modem(client, m.receiver_id, &name, set, &air, can, &packet_tx) {
+                                Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                                Err(e) => ws.send(error(req, pb::ErrorCode::Conflict, e)).await?,
+                            },
+                            Err(e) => ws.send(error(req, pb::ErrorCode::InvalidArgument, e)).await?,
+                        }
+                    }
+                    Some(C::PacketHeard(h)) => {
+                        if let Some(l) = cat_link.as_ref() {
+                            l.packet.heard(client, &h);
+                        }
+                    }
+                    Some(C::PacketBusy(b)) => {
+                        if let Some(l) = cat_link.as_ref() {
+                            l.packet.busy(client, b.receiver_id, b.busy, std::time::Instant::now());
+                        }
+                    }
+                    Some(C::PacketSend(s)) => {
+                        let r = match cat_link.as_ref() {
+                            Some(l) => l.packet.send(client, s, std::time::Instant::now()),
+                            None => Err("take a radio first".to_string()),
+                        };
+                        match r {
+                            Ok(()) => ws.send(msg(req, S::Ack(pb::Ack {}))).await?,
+                            Err(e) => ws.send(error(req, pb::ErrorCode::NotFound, e)).await?,
+                        }
+                    }
+                    Some(C::PacketCancel(c)) => {
+                        if let Some(l) = cat_link.as_ref() {
+                            l.packet.cancel(client, c.receiver_id);
+                        }
+                        ws.send(msg(req, S::Ack(pb::Ack {}))).await?;
+                    }
                     Some(C::AccessTokenSet(_)) if !local => {
                         ws.send(error(req, pb::ErrorCode::PermissionDenied, "the remote-access password is set from the server's own machine")).await?;
                     }
@@ -2319,7 +2393,7 @@ async fn run(
                         }
                         // (none: the views drawing UberSDR receivers go too, as the page makes its views again)
                         unbind(bound, views, rxs);
-                        for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                        for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w, &mut kiss_w) {
                             ws.send(msg(0, m)).await?;
                         }
                         app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
@@ -2332,7 +2406,7 @@ async fn run(
                                 let b = Bound { radio: radio_id, receive_only: Bound::receive_only(app, radio_id), engine, skim: None, scan: None, spec: None };
                                 ws.send(msg(req, S::RadioBound(pb::RadioBound { radio_id, bind_epoch }))).await?;
                                 send_radio_state(ws, &b).await?;
-                                for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                                for m in cat_bind(app, client, &name, Some(&b.engine), &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w, &mut kiss_w) {
                                     ws.send(msg(0, m)).await?;
                                 }
                                 app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
@@ -3162,6 +3236,17 @@ async fn run(
                     tci_w = None;
                 }
             }
+            r = async { kiss_w.as_mut().unwrap().changed().await }, if kiss_w.is_some() => {
+                if r.is_ok() {
+                    let st = kiss_w.as_mut().unwrap().borrow_and_update().clone();
+                    ws.send(msg(0, S::KissStatus(st))).await?;
+                } else {
+                    kiss_w = None;
+                }
+            }
+            Some(p) = packet_rx.recv() => {
+                ws.send(msg(0, S::PacketTx(p))).await?;
+            }
             r = async { info_w.as_mut().unwrap().changed().await }, if info_w.is_some() => {
                 match (r, cat_link.as_ref()) {
                     (Ok(()), Some(l)) => {
@@ -3354,7 +3439,7 @@ async fn run(
                         if let Some(b) = bound.as_ref().filter(|b| !app.station.holds(&name, b.radio, &b.engine)) {
                             let why = app.station.why_unbound(&name, b.radio).unwrap_or(UnbindReason::RadioLost);
                             unbind(bound, views, rxs);
-                            for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                            for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w, &mut kiss_w) {
                                 ws.send(msg(0, m)).await?;
                             }
                             app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);
@@ -3365,6 +3450,9 @@ async fn run(
                             let ro = Bound::receive_only(app, b.radio);
                             if ro != b.receive_only {
                                 b.receive_only = ro;
+                                if let Some(l) = cat_link.as_ref() {
+                                    l.packet.can_transmit(client, !ro && b.engine.radio.can_transmit());
+                                }
                                 ws.send(msg(0, radio_status(b.radio, &b.engine, ro))).await?;
                             }
                         }
@@ -3373,7 +3461,7 @@ async fn run(
                     Ok(StationEvent::Unbound { radio, user: u, reason }) => {
                         if u == name && bound.as_ref().is_some_and(|b| b.radio == radio) {
                             unbind(bound, views, rxs);
-                            for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w) {
+                            for m in cat_bind(app, client, &name, None, &last_cat, &cat_tx, &mut cat_link, &mut tci_w, &mut info_w, &mut kiss_w) {
                                 ws.send(msg(0, m)).await?;
                             }
                             app.ctldevs.page(client, cat_link.as_ref().map(|l| l.mac.as_str()), &name, full, &ctl_tx);

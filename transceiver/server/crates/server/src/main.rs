@@ -43,6 +43,7 @@ mod macs;
 mod mdns;
 mod mqtt;
 mod notify;
+mod packet;
 mod prop;
 mod qrz;
 mod radiorx;
@@ -176,6 +177,12 @@ struct Args {
     /// (the TCI button).
     #[arg(long, default_value = "0.0.0.0:40001")]
     tci: String,
+    /// The KISS TNC port (TCP), where packet programs (APRS clients, terminals, nodes) have a radio's AX.25 packet
+    /// decoders as a KISS TNC's; "off" for none (the pages then can't switch it on). Each radio has its own, as CAT's.
+    /// On the network too, with no sign-in: 127.0.0.1:8100 keeps it to this computer. It listens only while switched on
+    /// from the pages, and programs transmit through it only if a switch of its own there says so.
+    #[arg(long, default_value = "0.0.0.0:8100")]
+    kiss: String,
     /// The HPSDR (openHPSDR Protocol 1) port, where programs that drive an HL2 find a radio here (one radio at a
     /// time, switched on from its pages: the HPSDR button); "off" for none. Programs find radios by broadcast, so it
     /// listens on the network: no sign-in is possible in the protocol, so a program on the network may use the
@@ -206,7 +213,7 @@ pub struct App {
     /// Becomes true when the server is stopping: sessions close.
     pub stopping: tokio::sync::watch::Receiver<bool>,
     pub access: access::Access,
-    /// Each radio's CAT and TCI.
+    /// Each radio's CAT, TCI and packet.
     pub links: Arc<links::Links>,
     /// Hardware controllers plugged into this computer.
     pub ctldevs: Arc<ctldev::CtlDevs>,
@@ -412,6 +419,7 @@ async fn main() -> anyhow_free::Result {
         rigctld: base_port("CAT (rigctld)", &args.cat),
         kenwood: base_port("CAT (Kenwood)", &args.cat_kenwood),
         tci: base_port("TCI", &args.tci),
+        kiss: base_port("KISS", &args.kiss),
     };
     let links = links::Links::new(bases, station.db().clone(), stopping.clone());
     let hpsdr = hpsdr::Hpsdr::start(base_port("HPSDR", &args.hpsdr), links.clone(), station.clone(), stopping.clone());
@@ -1141,12 +1149,12 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
 
-    /// The ports given to CAT and TCI for a station's first radios, and a rotator's rotctld on the same computer.
+    /// The ports given to CAT, TCI and KISS for a station's first radios, and a rotator's rotctld on the same computer.
     #[test]
     fn the_programs_ports_are_apart_from_each_other_and_from_rotctlds() {
         let a = Args::parse_from(["hl2trx"]);
         let port = |s: &str| s.parse::<std::net::SocketAddr>().unwrap().port();
-        let mut all: Vec<u16> = [&a.cat, &a.cat_kenwood, &a.tci]
+        let mut all: Vec<u16> = [&a.cat, &a.cat_kenwood, &a.tci, &a.kiss]
             .iter()
             .flat_map(|s| (0..10).map(move |slot| port(s) + 10 * slot))
             .collect();

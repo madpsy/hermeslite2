@@ -234,7 +234,7 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
 /** Every mode but FT8, FT4 and FST4: its window, as it is, what isn't wanted all the time put away till ⋯. */
 function Other({ rx, spec }: { rx: number; spec: D.DecoderSpec }) {
   const [more, setMore] = useState(false);
-  const tune = (hz: number) => (spec.kind === 'sstv' ? decwin.tuneToSstv(rx, hz) : spec.kind === 'jtty' ? decwin.tuneToJtty(rx, hz) : decwin.tuneToDial(rx, hz));
+  const tune = (hz: number) => (spec.kind === 'sstv' ? decwin.tuneToSstv(rx, hz) : spec.kind === 'jtty' ? decwin.tuneToJtty(rx, hz) : spec.kind === 'packet' ? decwin.tuneToPacket(rx, hz) : decwin.tuneToDial(rx, hz));
   return (
     <>
       <DigiHead rx={rx} spec={spec} more={more} onMore={() => setMore(!more)} tune={tune} />

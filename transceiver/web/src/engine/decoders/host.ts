@@ -14,6 +14,7 @@ import type { TextEnv } from './keyboard';
 import { SstvInstance, type SstvEnv } from './sstv';
 import { JttyInstance, type JttyEnv } from './jtty';
 import { Js8Instance, type Js8Env } from './js8';
+import { PacketInstance, type PacketEnv } from './packet';
 import { isFst4, MODE_NAME, type DecoderSpec } from './spec';
 import * as reporting from '../reporting';
 import * as ftfiles from '../ftfiles';
@@ -45,7 +46,7 @@ const engineOf = (s: DecoderSpec): string => (s.kind !== 'ft' ? s.kind : isFst4(
 
 interface Live {
   spec: DecoderSpec;
-  inst: FtLike | Fst4wInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance | PskInstance | Js8Instance;
+  inst: FtLike | Fst4wInstance | WsprInstance | CwInstance | RttyInstance | SstvInstance | JttyInstance | PskInstance | Js8Instance | PacketInstance;
   off: () => void;
 }
 
@@ -168,6 +169,18 @@ export function setJs8Env(f: (rx: number) => Js8Env): void {
   js8Env = f;
 }
 
+/** The receiver's packet decoder, if it has one. */
+export function packetInstance(rx: number): PacketInstance | undefined {
+  const i = live.get(rx)?.inst;
+  return i instanceof PacketInstance ? i : undefined;
+}
+
+/** What a packet decoder is on, and sends as: the page's, given by App. */
+let packetEnv: ((rx: number) => PacketEnv) | null = null;
+export function setPacketEnv(f: (rx: number) => PacketEnv): void {
+  packetEnv = f;
+}
+
 /** The receiver's SSTV decoder, if it has one. */
 export function sstvInstance(rx: number): SstvInstance | undefined {
   const i = live.get(rx)?.inst;
@@ -229,6 +242,7 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
         else if (l.inst instanceof JttyInstance && spec.kind === 'jtty') l.inst.setSpec(spec);
         else if (l.inst instanceof PskInstance && spec.kind === 'psk') l.inst.setSpec(spec);
         else if (l.inst instanceof Js8Instance && spec.kind === 'js8') l.inst.setSpec(spec);
+        else if (l.inst instanceof PacketInstance && spec.kind === 'packet') l.inst.setSpec(spec);
         l.spec = spec;
       }
       continue;
@@ -248,6 +262,8 @@ export function sync(specs: Record<number, DecoderSpec>, dial: (rx: number) => n
                   ? new PskInstance(rx, spec, () => dial(rx), pskEnv(rx))
                   : spec.kind === 'js8'
                   ? new Js8Instance(rx, spec, () => dial(rx), js8Env!(rx), () => choice(rx).psk)
+                  : spec.kind === 'packet'
+                  ? new PacketInstance(rx, spec, () => dial(rx), packetEnv!(rx))
                   : spec.kind === 'fst4w'
                     ? new Fst4wInstance(rx, spec, () => dial(rx))
                     : engineOf(spec) === 'fst4'

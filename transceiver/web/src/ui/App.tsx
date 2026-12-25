@@ -145,6 +145,7 @@ import * as hostaudio from '../engine/hostaudio';
 import * as rxheard from '../engine/rxheard';
 import * as rxtap from '../engine/rxtap';
 import * as reporting from '../engine/reporting';
+import * as packet from '../engine/packet';
 import * as digilink from '../engine/digilink';
 import * as wsprtx from '../engine/wsprtx';
 
@@ -1582,6 +1583,12 @@ export function App() {
             set({ tci: { available: t.available, on: t.on, listening: t.listening, address: t.address, programs: t.programs, error: t.error, clients: [...t.clients] } });
             break;
           }
+          case 'kissStatus':
+            set({ kiss: packet.kissOf(msg.value) });
+            break;
+          case 'packetTx':
+            packet.received(msg.value);
+            break;
           case 'catStatus': {
             const c = msg.value;
             set({ cat: { rigctld: c.rigctld, kenwood: c.kenwood, slot: c.slot, serving: c.serving, served: c.served, programs: c.programs, clients: [...c.clients] } });
@@ -1829,6 +1836,14 @@ export function App() {
       tune.follow.fn = null;
     };
   }, []);
+
+  // Packet's messages, while this browser may use the radio (packet decoders tell the server their modems again).
+  const mayPacket = useStore((s) => s.connected && s.access === 'full');
+  useEffect(() => {
+    if (!mayPacket) return;
+    packet.attach((m) => ctlRef.current?.sock.send(m as never) ?? 0);
+    return () => packet.attach(null);
+  }, [mayPacket]);
 
   useEffect(() => {
     const c = ctlRef.current;

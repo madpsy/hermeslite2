@@ -14,6 +14,9 @@ mod bank;
 mod clock;
 pub mod cw;
 pub mod estop;
+/// (for other crates' tests)
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 pub mod feed;
 #[cfg(test)]
 mod golden;

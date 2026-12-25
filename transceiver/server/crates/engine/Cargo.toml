@@ -31,6 +31,10 @@ serde_json = "1"
 # (an ACOM amplifier's serial port; without libudev: Linux lists ports from /sys, and cross-builds need no udev)
 serialport = { version = "4", default-features = false }
 
+[features]
+# (a pretend radio for other crates' tests: fake.rs)
+fake = []
+
 [dev-dependencies]
 # (the signal scan's accuracy run: real FT8 and RTTY among what isn't voice)
 ft = { path = "../ft" }

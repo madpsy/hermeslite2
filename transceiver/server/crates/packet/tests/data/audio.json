@@ -1,0 +1,19 @@
+[
+  {"modem": 0, "pairs": 1, "emphasis": 3, "samples": 14336, "at": 13312, "hex": "a88aa6a86c40e29c70868298986103f0ff53576dffc4ff4d763a4e23"},
+  {"modem": 1, "fx25": 1, "samples": 9728, "at": 5120, "hex": "a88aa6a86c40ea9c64868298986d03f0ff9dff4056ffffa484544b5f"},
+  {"modem": 2, "samples": 8192, "at": 7168, "hex": "a88aa6a86c40e29c64868298986303f052518bffff4d9c7576ff6941"},
+  {"modem": 3, "samples": 4096, "at": 3072, "hex": "a88aa6a86040fc9c70868298986903f0ff577d47ff33ffff85ffffff"},
+  {"modem": 4, "pairs": 1, "samples": 5120, "at": 4608, "hex": "a88aa6a86240e09c62868298986703f06a35ff74ff66a3e0ff7b59ff"},
+  {"modem": 5, "il2p": 2, "crc": 1, "samples": 10752, "at": 10240, "hex": "a88aa6a87240f49c70868298986503f0ffffddff610377837843ff70"},
+  {"modem": 6, "samples": 14848, "at": 13824, "hex": "a88aa6a87240ec9c6a868298986f03f0ff38ff2b702e4eceffffff9f"},
+  {"modem": 7, "samples": 6656, "at": 4096, "hex": "a88aa6a86440e49c6c868298987d03f072ffffffffc0412effff9c0f"},
+  {"modem": 8, "samples": 3584, "at": 2560, "hex": "a88aa6a86c40e29c68868298986f03f03a16ffff70ff5dffd649ff64"},
+  {"modem": 9, "samples": 3584, "at": 2560, "hex": "a88aa6a86640e69c60868298986303f0ff162dff5aff6affffffffff"},
+  {"modem": 10, "samples": 4096, "at": 3072, "hex": "a88aa6a86e40f49c72868298986303f07e8cffffffff3bff642bffff"},
+  {"modem": 11, "samples": 25600, "at": 24064, "hex": "a88aa6a86840e49c66868298986503f04ea45e3d65ffff54ffffff7a"},
+  {"modem": 12, "samples": 4096, "at": 3072, "hex": "a88aa6a86440f49c68868298987503f024ffff59dfff45ff70ffff44"},
+  {"modem": 13, "samples": 3584, "at": 2560, "hex": "a88aa6a86240f89c6a868298986303f0ffff24ffff9dffffffffde5b"},
+  {"modem": 14, "il2p": 1, "samples": 4608, "at": 3584, "hex": "a88aa6a86e40f89c6c868298987f03f04c45575a38ffff63ff485f74"},
+  {"modem": 16, "samples": 8704, "at": 7680, "hex": "a88aa6a87240fe9c62868298986703f0f2725461602bf8144037ffa7"},
+  {"modem": 17, "samples": 6656, "at": 6144, "hex": "a88aa6a86e40f89c60868298986503f0784afaffa77fff8c798c3eff"}
+]

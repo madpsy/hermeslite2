@@ -479,12 +479,16 @@ pub struct DataReq {
     pub audio: Arc<Vec<f32>>,
     /// When sample 0 belongs on the air.
     pub at: Instant,
-    /// The carrier (USB), Hz, for this transmission only: the transmitter's own comes back after.
+    /// The carrier, Hz, for this transmission only: the transmitter's own comes back after.
     pub freq_hz: f64,
-    /// The audio passband it needs (Hz above the carrier): the chain's filter, and the band-plan check.
+    /// How its audio goes on that carrier.
+    pub emission: Emission,
+    /// The audio passband it needs (Hz of audio: above the carrier in USB, under it in LSB): the chain's filter, and
+    /// the band-plan check. (FM: only the top counts, the audio passes from 0.)
     pub low_hz: f32,
     pub high_hz: f32,
-    /// Its level, dB from full drive (≤ 0), on top of the drive.
+    /// Its level, dB from full drive (≤ 0), on top of the drive. (The transmitter's power, in FM too: the deviation is
+    /// the audio's, whatever the level.)
     pub level_db: f32,
     /// What it is, for every page's status and the log ("FT8 on B").
     pub label: String,
@@ -499,13 +503,56 @@ pub struct DataReq {
     pub envelope: Envelope,
 }
 
+/// How a data transmission's audio goes on its carrier.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Emission {
+    /// Audio at f Hz goes out at the carrier + f: what digital modes use on every band.
+    #[default]
+    Usb,
+    /// ...at the carrier − f: the spectrum mirrored (HF packet's custom).
+    Lsb,
+    /// The audio on an FM carrier, this deviation (Hz) at the waveform's peak: as it's made, flat (no pre-emphasis, no
+    /// CTCSS tone, nothing that bends it).
+    Fm { deviation_hz: f32 },
+}
+
 /// The chain for a data transmission: the data settings with its passband, as near full scale as its envelope allows
 /// (see `Envelope`). One that moves goes as a data mode (DigU, the same sideband): in USB the chain takes it for voice,
 /// and its peak leveller brings it back up to the ALC whatever level it was sent at.
 fn data_params(req: &DataReq) -> TxParams {
+    use dsp::tx::TxMode;
     let constant = req.envelope == Envelope::Constant;
-    let mode = if constant { dsp::tx::TxMode::Usb } else { dsp::tx::TxMode::DigU };
-    TxParams { low_hz: req.low_hz, high_hz: req.high_hz, constant_envelope: constant, ..TxParams::data(mode) }
+    let p = |mode| TxParams {
+        low_hz: req.low_hz,
+        high_hz: req.high_hz,
+        constant_envelope: constant,
+        ..TxParams::data(mode)
+    };
+    match (req.emission, constant) {
+        (Emission::Usb, true) => p(TxMode::Usb),
+        (Emission::Usb, false) => p(TxMode::DigU),
+        (Emission::Lsb, true) => p(TxMode::Lsb),
+        (Emission::Lsb, false) => p(TxMode::DigL),
+        // (FM: the carrier's envelope never moves, whatever the audio's does)
+        (Emission::Fm { deviation_hz }, _) => TxParams {
+            constant_envelope: true,
+            fm_deviation_hz: deviation_hz,
+            fm_preemphasis: false,
+            fm_ctcss_hz: 0.0,
+            dc_block: false,
+            ..p(TxMode::Fm)
+        },
+    }
+}
+
+/// A data transmission's audio into the chain, and its I/Q out of it: the gains that give its level. A sideband's level
+/// is its audio's; an FM carrier's power is its own, and the audio stays at full deviation.
+fn data_gains(req: &DataReq) -> (f32, f32) {
+    let g = |db: f32| 10f32.powf(db / 20.0);
+    match req.emission {
+        Emission::Usb | Emission::Lsb => (g(req.level_db.min(0.0) - 6.0), 1.0),
+        Emission::Fm { .. } => (g(-6.0), g(req.level_db.min(0.0))),
+    }
 }
 
 /// A data signal's envelope. Every encoder declares its own (no default), since it decides how near full scale the
@@ -578,6 +625,13 @@ pub struct DataStatus {
 
 /// Keyed this long before a data transmission's first sample is due on the air.
 pub const DATA_LEAD: Duration = Duration::from_millis(250);
+
+/// Why a data transmission never started that could be asked for again: something else had the transmitter.
+pub const DATA_BUSY: &str = "the transmitter is busy (PTT, tune, CW, the tuner or an SWR sweep)";
+pub const DATA_OTHER: &str = "another data transmission is on the air";
+pub const DATA_REPLACED: &str = "replaced";
+/// ...or stopped it, on the air or before.
+pub const DATA_OPERATOR: &str = "the operator (PTT, tune or the key)";
 
 /// How a data transmission's over ends when all of it went out.
 const DATA_SENT: &str = "data sent";
@@ -1505,7 +1559,7 @@ impl State {
                 | TxCmd::ExtStop
         );
         if operator && self.data.is_some() {
-            self.data_cancel(0, true, "the operator (PTT, tune or the key)");
+            self.data_cancel(0, true, DATA_OPERATOR);
         }
         if self.latched_swr && operator && !matches!(c, TxCmd::ExtStop) {
             tracing::info!("{}: acknowledged by the operator's press", self.latched.as_deref().unwrap_or("SWR trip"));
@@ -2934,6 +2988,13 @@ impl State {
             self.chain.voice_match_mic(false);
         }
         let mut m = self.chain.process(block, &mut out);
+        // (a data transmission through FM: its level is the carrier's)
+        if self.data_keyed()
+            && let Some((_, g)) = self.data.as_ref().map(|d| data_gains(&d.req)).filter(|g| g.1 < 1.0)
+        {
+            out.iter_mut().for_each(|z| *z *= g);
+            (m.out_dbfs, m.out_pow) = (m.out_dbfs + 20.0 * g.log10(), m.out_pow * g * g);
+        }
         // (RADE: the microphone's meters are its front's, before the encoder)
         if let Some(f) = front {
             (m.mic_dbfs, m.nr_db, m.nr_voice, m.eq_dbfs, m.leveller_db) =
@@ -4066,10 +4127,10 @@ impl State {
                 let st = self.data_status("").unwrap();
                 self.data_emit(st);
             }
-            Some(d) if d.state != DataState::Queued => refuse(self, &r, "another data transmission is on the air"),
+            Some(d) if d.state != DataState::Queued => refuse(self, &r, DATA_OTHER),
             _ => {
                 if self.data.is_some() {
-                    self.data_finish(DataState::Cancelled, "replaced".into());
+                    self.data_finish(DataState::Cancelled, DATA_REPLACED.into());
                 }
                 self.data = Some(DataRun {
                     req: r,
@@ -4130,13 +4191,10 @@ impl State {
             return;
         }
         if !matches!(self.phase, Phase::Idle) || self.atu.is_some() || self.sweep.is_some() {
-            return self.data_finish(
-                DataState::Refused,
-                "the transmitter is busy (PTT, tune, CW, the tuner or an SWR sweep)".into(),
-            );
+            return self.data_finish(DataState::Refused, DATA_BUSY.into());
         }
         let Some(d) = &mut self.data else { return };
-        // The transmission's own spec: its carrier, USB, the data chain with its passband; the transmitter's back
+        // The transmission's own spec: its carrier and emission, the data chain with its passband; the transmitter's back
         // after it.
         let at = d.req.at;
         let saved = self.spec.clone();
@@ -4196,7 +4254,7 @@ impl State {
             return;
         }
         let d = self.data.as_ref().unwrap();
-        let amp = 10f32.powf((d.req.level_db.min(0.0) - 6.0) / 20.0);
+        let (amp, _) = data_gains(&d.req);
         if let Some(s) = d.req.stream.clone() {
             return self.stream_feed(&s, amp);
         }
@@ -7367,6 +7425,7 @@ mod tests {
             audio,
             at,
             freq_hz: 14.074e6,
+            emission: Emission::Usb,
             low_hz: 100.0,
             high_hz: 3_000.0,
             level_db: -6.0,
@@ -7441,6 +7500,208 @@ mod tests {
         }
         let (pk, _) = peak(Envelope::Constant, 0.0);
         assert!((pk + 0.5).abs() < 0.2, "{pk:.2} dBFS");
+    }
+
+    /// The amplitude and phase of `z` at `hz` (48 kHz).
+    fn at_hz(z: &[Complex32], hz: f64) -> num_complex::Complex64 {
+        let w = -std::f64::consts::TAU * hz / 48_000.0;
+        z.iter()
+            .enumerate()
+            .map(|(i, v)| {
+                num_complex::Complex64::new(v.re as f64, v.im as f64)
+                    * num_complex::Complex64::from_polar(1.0, w * i as f64)
+            })
+            .sum::<num_complex::Complex64>()
+            / z.len() as f64
+    }
+
+    /// What an FM receiver hears (1 = `deviation` Hz).
+    fn discriminate(z: &[Complex32], deviation: f64) -> Vec<Complex32> {
+        let k = std::f64::consts::TAU * deviation / 48_000.0;
+        z.windows(2).map(|w| Complex32::new(((w[1] * w[0].conj()).arg() as f64 / k) as f32, 0.0)).collect()
+    }
+
+    /// Each emission on the air as an ordinary receiver has it: the upper sideband's audio above the carrier, the
+    /// lower's mirrored under it, FM's at its deviation, flat; and the level, the transmitter's power in all three.
+    #[test]
+    fn a_data_transmission_goes_out_in_each_emission() {
+        let _ports = FAKE_PORTS.lock();
+        let (data, _cmd) = fake_ports();
+        let f = fake(data);
+        let mut ev = events(&f);
+        f.tx.cmd.send(TxCmd::Config(TxConfig::default())).unwrap();
+        let before = TxSpec { freq_hz: 14.2e6, ..TxSpec::default() };
+        f.tx.cmd.send(TxCmd::Spec(before)).unwrap();
+        // (1200 baud's tones, the second 6 dB down)
+        let audio: Arc<Vec<f32>> = Arc::new(
+            (0..48_000)
+                .map(|i| {
+                    let t = i as f64 / 48_000.0 * std::f64::consts::TAU;
+                    ((t * 1_200.0).sin() * 0.6 + (t * 2_200.0).sin() * 0.3) as f32
+                })
+                .collect(),
+        );
+        for (id, emission) in
+            [(1, Emission::Usb), (2, Emission::Lsb), (3, Emission::Fm { deviation_hz: 3_000.0 })].into_iter()
+        {
+            let at = Instant::now() + DATA_LEAD + Duration::from_millis(50);
+            // (FM's filter is its deviation and the audio's top either side: some room over the tones keeps the outer
+            // sidebands, which bend the audio when they go)
+            let high_hz = if matches!(emission, Emission::Fm { .. }) { 5_000.0 } else { 3_000.0 };
+            let req = DataReq {
+                emission,
+                envelope: Envelope::Varying,
+                freq_hz: 14.1e6,
+                low_hz: 300.0,
+                high_hz,
+                ..data_req(id, audio.clone(), at)
+            };
+            f.tx.cmd.send(TxCmd::Data(req)).unwrap();
+            wait_for(&mut ev, id, DataState::OnAir, 2.0);
+            let on = f.tx.status.lock().on_air.clone().unwrap();
+            assert_eq!((on.freq_hz, on.low_hz, on.high_hz), (14.1e6, 300.0, high_hz));
+            wait_for(&mut ev, id, DataState::Done, 3.0);
+            let z: Vec<Complex32> = {
+                let g = f.dgrams.lock();
+                let b = g.last().unwrap().burst;
+                g.iter()
+                    .filter(|d| d.burst == b)
+                    // (the radio's own way round: the spectrum as on the air is its conjugate)
+                    .flat_map(|d| d.iq.iter().map(|&(i, q)| Complex32::new(i as f32, -(q as f32)) / 32_767.0))
+                    .collect()
+            };
+            // (half a second of it, from the middle)
+            let z = &z[z.len() / 2 - 12_000..z.len() / 2 + 12_000];
+            let db = |v: f64| 20.0 * v.max(1e-9).log10();
+            let level = |hz: f64| db(at_hz(z, hz).norm());
+            match emission {
+                Emission::Fm { .. } => {
+                    // (the power: a steady carrier 6 dB under full, its 0.5 dB of headroom besides; a little ripple as
+                    // the outermost sidebands go)
+                    let (lo, hi) = z.iter().fold((9f32, 0f32), |(a, b), v| (a.min(v.norm()), b.max(v.norm())));
+                    assert!((db(lo as f64) + 6.5).abs() < 0.4 && (db(hi as f64) + 6.5).abs() < 0.2, "{lo} {hi}");
+                    let a = discriminate(z, 3_000.0);
+                    let (one, two) = (2.0 * at_hz(&a, 1_200.0).norm(), 2.0 * at_hz(&a, 2_200.0).norm());
+                    assert!((one - 0.6).abs() < 0.005 && (two - 0.3).abs() < 0.005, "FM's audio {one:.4} {two:.4}");
+                    let p: f64 = a.iter().map(|v| (v.re as f64).powi(2)).sum::<f64>() / a.len() as f64;
+                    let rest = p - one * one / 2.0 - two * two / 2.0;
+                    assert!(
+                        10.0 * (rest.max(1e-12) / p).log10() < -40.0,
+                        "distortion {:.1} dB",
+                        10.0 * (rest / p).log10()
+                    );
+                }
+                _ => {
+                    let side = if emission == Emission::Lsb { -1.0 } else { 1.0 };
+                    // (0.6 at −6 dB, 1.5 dB of headroom)
+                    assert!(
+                        (level(side * 1_200.0) - (db(0.6) - 7.5)).abs() < 0.1,
+                        "{emission:?} {}",
+                        level(side * 1_200.0)
+                    );
+                    assert!(
+                        (level(side * 2_200.0) - (db(0.3) - 7.5)).abs() < 0.1,
+                        "{emission:?} {}",
+                        level(side * 2_200.0)
+                    );
+                    for hz in [1_200.0, 2_200.0] {
+                        let image = level(-side * hz) - level(side * 1_200.0);
+                        assert!(image < -65.0, "{emission:?}: the other sideband at {image:.1} dB");
+                    }
+                }
+            }
+            // ...and the transmitter's own mode and frequency back after it.
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(f.tx.status.lock().freq_hz, 14.2e6);
+        }
+        // Each is held to the band by where it goes: LSB at the bottom edge, USB at the top one, and FM either side.
+        let limit = |id: u32, emission: Emission, freq_hz: f64| {
+            let at = Instant::now() + DATA_LEAD;
+            DataReq { emission, freq_hz, low_hz: 300.0, high_hz: 2_700.0, ..data_req(id, audio.clone(), at) }
+        };
+        let fm = Emission::Fm { deviation_hz: 3_000.0 };
+        for (id, emission, hz) in
+            [(10, Emission::Lsb, 14.002e6), (11, Emission::Usb, 14.349e6), (12, fm, 14.005e6), (13, fm, 14.345e6)]
+        {
+            f.tx.cmd.send(TxCmd::Data(limit(id, emission, hz))).unwrap();
+            let e = wait_for(&mut ev, id, DataState::Refused, 1.0);
+            assert!(e.last().unwrap().reason.contains("outside the bands"), "{e:?}");
+        }
+        for (id, emission, hz) in [(20, Emission::Usb, 14.002e6), (21, Emission::Lsb, 14.349e6), (22, fm, 14.006e6)] {
+            f.tx.cmd.send(TxCmd::Data(limit(id, emission, hz))).unwrap();
+            wait_for(&mut ev, id, DataState::OnAir, 1.0);
+            f.tx.cmd.send(TxCmd::DataCancel { id, now: true }).unwrap();
+            wait_for(&mut ev, id, DataState::Cancelled, 1.0);
+        }
+        let _ = f.tx.cmd.send(TxCmd::Stop);
+    }
+
+    /// 9600 baud's audio through FM: flat in level and phase from almost nothing to 7 kHz, so its eye is as it was made.
+    #[test]
+    fn fm_passes_a_9600_baud_modems_audio_as_it_is() {
+        let dev = 2_400.0;
+        let req = DataReq {
+            emission: Emission::Fm { deviation_hz: dev as f32 },
+            high_hz: 8_000.0,
+            level_db: 0.0,
+            ..data_req(1, tone(0.1), Instant::now())
+        };
+        let run = |x: &[f32]| {
+            let mut c = TxChain::new(data_params(&req));
+            let (amp, out) = data_gains(&req);
+            assert_eq!(out, 1.0);
+            let mut z = Vec::new();
+            for b in x.chunks_exact(dsp::tx::BLOCK) {
+                let x: Vec<f32> = b.iter().map(|v| v * amp).collect();
+                let m = c.process(&x, &mut z);
+                // (the outermost sidebands of a 7 kHz tone at 2.2 kHz of deviation fall outside the last filter: a
+                // ripple in the envelope, which an FM receiver doesn't hear)
+                assert!(m.alc_db > -0.6, "the ALC took {:.3} dB", m.alc_db);
+            }
+            (discriminate(&z, dev), c.delay())
+        };
+        for hz in [3.0, 10.0, 50.0, 300.0, 1_000.0, 2_400.0, 4_800.0, 6_000.0, 7_000.0] {
+            // (the top of its spectrum is weak: loud there, its second sidebands would fall outside the last filter)
+            let amp = if hz > 5_000.0 { 0.2 } else { 0.9 };
+            let x: Vec<f32> =
+                (0..96_000).map(|i| (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin() as f32 * amp).collect();
+            let (a, d) = run(&x);
+            // (whole cycles of each, one second)
+            let from = 40_000;
+            let x: Vec<Complex32> = x.iter().map(|&v| Complex32::new(v, 0.0)).collect();
+            let g = at_hz(&a[from..from + 48_000], hz) / at_hz(&x[from - d..from - d + 48_000], hz);
+            let db = 20.0 * g.norm().log10();
+            assert!(db.abs() < 0.1, "{hz} Hz: {db:.3} dB");
+            // Phase: a delay, the same at every frequency (`delay()`'s, to a few samples), to half a degree.
+            let late = -g.arg() / (std::f64::consts::TAU * hz) * 48_000.0;
+            assert!((late + 3.0).abs() * hz * 360.0 / 48_000.0 < 0.5, "{hz} Hz: {late:.3} samples off");
+            println!("{hz} Hz: {db:+.4} dB, {late:+.3} samples");
+        }
+        // A scrambled bit stream at 9600 baud (every byte value of a frame): what comes out is what went in, delayed.
+        let mut lfsr = 0x1ffffu32;
+        let bits: Vec<f32> = (0..9_600)
+            .map(|_| {
+                let b = (lfsr ^ (lfsr >> 5)) & 1;
+                lfsr = lfsr >> 1 | b << 16;
+                if b == 1 { 0.8 } else { -0.8 }
+            })
+            .collect();
+        // (raised-cosine shaped by a 5-sample-a-bit mean twice: its spectrum gone by the chain's edge)
+        let x: Vec<f32> = (0..48_000).map(|i| bits[i / 5]).collect();
+        let smooth = |x: &[f32]| -> Vec<f32> {
+            (0..x.len()).map(|i| (0..5).map(|k| x[i.saturating_sub(k)]).sum::<f32>() / 5.0).collect()
+        };
+        let x = smooth(&smooth(&smooth(&x)));
+        let (a, d) = run(&x);
+        let d = d - 3;
+        let (mut e, mut p) = (0f64, 0f64);
+        for i in 20_000..40_000 {
+            e += (a[i].re as f64 - x[i - d] as f64).powi(2);
+            p += (x[i - d] as f64).powi(2);
+        }
+        let err = 10.0 * (e / p).log10();
+        println!("what's bent: {err:.1} dB");
+        assert!(err < -30.0, "what's bent: {err:.1} dB");
     }
 
     #[test]

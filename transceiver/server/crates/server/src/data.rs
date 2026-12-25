@@ -13,7 +13,7 @@
 use crate::encoders::{Encoders, RATE};
 use crate::fst4tx;
 use engine::Engine;
-use engine::tx::{DATA_LEAD, DataReq, DataState, DataStatus, DataStream, Envelope, Stream, TxCmd};
+use engine::tx::{DATA_LEAD, DataReq, DataState, DataStatus, DataStream, Emission, Envelope, Stream, TxCmd};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,6 +23,11 @@ use wire::pb;
 
 /// The transmitter's ids for data transmissions: unique across sessions (the client's own are only its own).
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// A number for a data transmission, no other's on this server.
+pub fn next_id() -> u32 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// UTC now, ns since the epoch.
 pub fn utc_now_ns() -> i64 {
@@ -432,6 +437,7 @@ impl DataSession {
             audio: Arc::new(Vec::new()),
             at,
             freq_hz: m.dial_mhz as f64 / 1e3,
+            emission: Emission::Usb,
             low_hz,
             high_hz,
             level_db,
@@ -508,6 +514,7 @@ impl DataSession {
             audio: Arc::new(Vec::new()),
             at,
             freq_hz: m.dial_mhz as f64 / 1e3,
+            emission: Emission::Usb,
             low_hz,
             high_hz,
             level_db,
@@ -579,6 +586,7 @@ impl DataSession {
             audio: Arc::new(r.audio),
             at,
             freq_hz: carrier_hz,
+            emission: Emission::Usb,
             low_hz: r.low_hz,
             high_hz: r.high_hz,
             level_db,
@@ -697,6 +705,7 @@ impl DataSession {
             audio: Arc::new(r.audio),
             at,
             freq_hz: m.dial_mhz as f64 / 1e3,
+            emission: Emission::Usb,
             low_hz: r.low_hz,
             high_hz: r.high_hz,
             level_db,
@@ -786,6 +795,7 @@ impl DataSession {
             audio: Arc::new(r.audio),
             at: h.at,
             freq_hz: h.dial_mhz as f64 / 1e3,
+            emission: Emission::Usb,
             low_hz: r.low_hz,
             high_hz: r.high_hz,
             level_db: h.level_db,

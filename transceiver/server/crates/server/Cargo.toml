@@ -32,6 +32,9 @@ jtty = { path = "../jtty" }
 rtty = { path = "../rtty" }
 psk = { path = "../psk" }
 sstv = { path = "../sstv" }
+packet = { path = "../packet" }
+# (packet's audio raised to the transmitter's rate)
+nr = { path = "../nr" }
 # (SSTV: the picture a page sends, in the formats a browser offers)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 axum = { version = "0.8", features = ["ws"] }
@@ -85,6 +88,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 airspyhf = { path = "../airspyhf", features = ["fake"] }
+engine = { path = "../engine", features = ["fake"] }
 sdrplay = { path = "../sdrplay", features = ["fake"] }
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.28"

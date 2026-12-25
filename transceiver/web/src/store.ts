@@ -22,6 +22,7 @@ import type * as nets from './engine/nets';
 import * as vol from './engine/volume';
 import { chatter } from './engine/notify';
 import type { OthrView } from './engine/othr';
+import type { Kiss } from './engine/packet';
 import type { AudioStreamState, CtlDevice, ReceiverState, ClientMessage, DdcWindows, DivPair, RadioInfo, RadioStatus, MqttState, RotatorState, So2rState, RxGainState, SignalScan, UbersdrFound, UbersdrInstance, ViewState, Welcome, KiwiBox, KiwiFound, UsbCheck, UsbDevice } from './wire/gen/control_pb';
 
 export interface Store {
@@ -136,6 +137,8 @@ export interface Store {
   /** The session's radio's TCI port (null until told; not available while it holds no radio): each radio has
    * its own, switched on from the TCI button. */
   tci: { available: boolean; on: boolean; listening: boolean; address: string; programs: number; error: string; clients: string[] } | null;
+  /** The session's radio's KISS TNC (null until told), switched on from a packet window. */
+  kiss: Kiss | null;
   /** The HPSDR server as it concerns this session's radio (one radio at a time). */
   hpsdr: {
     available: boolean;
@@ -320,6 +323,7 @@ export const useStore = create<Store>((set) => ({
   rbnStatus: { state: 'off', text: '' },
   clusterLines: { cluster: [], rbn: [] },
   tci: null,
+  kiss: null,
   hpsdr: null,
   cat: null,
   pops: {},

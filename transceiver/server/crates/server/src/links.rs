@@ -1,14 +1,15 @@
-//! Each radio's CAT and TCI: its own rigctld, Kenwood and TCI ports, served only by a browser whose session holds
-//! that radio. A program on one radio's ports can never reach another radio: with sessions on different radios at
+//! Each radio's CAT, TCI and KISS TNC: its own rigctld, Kenwood, TCI and KISS ports, served only by a browser whose
+//! session holds that radio. A program on one radio's ports can never reach another radio: with sessions on different radios at
 //! once, each radio's programs follow their own.
 //!
 //! Ports are numbered by the radio's slot: the first radio has the server's (`--cat`, `--cat-kenwood`, `--tci`,
-//! 4532, 4531 and 40001 unless set), each further radio the same plus 10 a slot (the second 4542, 4541, 40011). A
-//! radio's slot is given the first time a session takes it and kept (the database), so its ports never change. The
-//! ports open as before: CAT while a browser serves the radio's CAT, TCI while it is switched on (each radio's own
-//! switch).
+//! `--kiss`, 4532, 4531, 40001 and 8100 unless set), each further radio the same plus 10 a slot (the second 4542, 4541,
+//! 40011, 8110). A radio's slot is given the first time a session takes it and kept (the database), so its ports never
+//! change. The ports open as before: CAT while a browser serves the radio's CAT, TCI and KISS while they're switched on
+//! (each radio's own switches).
 
 use crate::cat::{self, CatHub, TxRoutes};
+use crate::packet::{Packet, Specs};
 use crate::tci::Tci;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +30,7 @@ pub struct Bases {
     pub rigctld: Option<SocketAddr>,
     pub kenwood: Option<SocketAddr>,
     pub tci: Option<SocketAddr>,
+    pub kiss: Option<SocketAddr>,
 }
 
 impl Bases {
@@ -40,12 +42,14 @@ impl Bases {
     }
 }
 
-/// One radio's CAT and TCI.
+/// One radio's CAT, TCI and packet.
 pub struct Link {
     pub mac: String,
     pub slot: u32,
     pub hub: Arc<CatHub>,
     pub tci: Arc<Tci>,
+    /// Its packet modems and KISS port.
+    pub packet: Arc<Packet>,
     pub rigctld: Option<SocketAddr>,
     pub kenwood: Option<SocketAddr>,
 }
@@ -58,6 +62,8 @@ pub struct Links {
     links: Mutex<HashMap<String, Arc<Link>>>,
     /// Each browser's radio (its MAC), while its session holds one.
     clients: Mutex<HashMap<u64, String>>,
+    /// Each session's transmitter settings, for packet's transmissions.
+    pub specs: Specs,
     /// Whether ports are opened (off in tests of the routing alone).
     listen: bool,
 }
@@ -71,6 +77,7 @@ impl Links {
             routes: TxRoutes::default(),
             links: Mutex::default(),
             clients: Mutex::default(),
+            specs: Specs::default(),
             listen: true,
         })
     }
@@ -81,6 +88,7 @@ impl Links {
             rigctld: Some("127.0.0.1:4532".parse().unwrap()),
             kenwood: Some("127.0.0.1:4531".parse().unwrap()),
             tci: Some("127.0.0.1:40001".parse().unwrap()),
+            kiss: Some("127.0.0.1:8100".parse().unwrap()),
         };
         Arc::new(Links {
             bases: b,
@@ -89,6 +97,7 @@ impl Links {
             routes: TxRoutes::default(),
             links: Mutex::default(),
             clients: Mutex::default(),
+            specs: Specs::default(),
             listen: false,
         })
     }
@@ -133,13 +142,20 @@ impl Links {
         } else {
             Tci::idle(tci_addr, self.db.clone())
         };
+        let kiss = Bases::at(self.bases.kiss, slot);
+        let packet = if self.listen {
+            Packet::start(kiss, mac, self.db.clone(), self.stopping.clone())
+        } else {
+            Packet::idle(kiss, mac, self.db.clone())
+        };
         tracing::info!(
-            "radio {mac}: CAT on {} (rigctld) and {} (Kenwood), TCI on {}, while its browser serves them",
+            "radio {mac}: CAT on {} (rigctld) and {} (Kenwood), TCI on {}, KISS on {}, while its browser serves them",
             rigctld.map_or("off".into(), |a| a.to_string()),
             kenwood.map_or("off".into(), |a| a.to_string()),
-            tci_addr.map_or("off".into(), |a| format!("ws://{a}"))
+            tci_addr.map_or("off".into(), |a| format!("ws://{a}")),
+            kiss.map_or("off".into(), |a| a.to_string())
         );
-        let l = Arc::new(Link { mac: mac.to_string(), slot, hub, tci, rigctld, kenwood });
+        let l = Arc::new(Link { mac: mac.to_string(), slot, hub, tci, packet, rigctld, kenwood });
         m.insert(mac.to_string(), l.clone());
         l
     }
@@ -149,11 +165,13 @@ impl Links {
         let mut m = self.links.lock();
         let Some(l) = m.remove(from) else { return };
         l.tci.kept_as(format!("tci.on:{to}"));
+        l.packet.kiss.mac_moved(to);
         let l = Link {
             mac: to.to_string(),
             slot: l.slot,
             hub: l.hub.clone(),
             tci: l.tci.clone(),
+            packet: l.packet.clone(),
             rigctld: l.rigctld,
             kenwood: l.kenwood,
         };
@@ -174,6 +192,7 @@ impl Links {
             && let Some(l) = self.links.lock().get(&w).cloned()
         {
             l.hub.gone(client);
+            l.packet.gone(client);
         }
         let (mac, engine) = radio?;
         let l = self.radio(mac);
@@ -209,6 +228,7 @@ impl Links {
             && let Some(l) = self.links.lock().get(&mac).cloned()
         {
             l.hub.gone(client);
+            l.packet.gone(client);
         }
     }
 

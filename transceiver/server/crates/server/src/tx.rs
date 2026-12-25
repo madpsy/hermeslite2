@@ -1458,6 +1458,7 @@ async fn run(
     };
     if let Some(u) = routed {
         app.links.tx_audio_unroute(&u, &tci_tx);
+        app.links.specs.gone(client);
         app.ctldevs.unroute(&u, &dev_tx);
     }
     r
@@ -1588,6 +1589,7 @@ async fn run_inner(
                         if station.call.is_empty() {
                             spec.call = crate::sessions::station_of(app, &crate::txlog::key(app, &u)).0;
                         }
+                        app.links.specs.set(&u, client, &spec);
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                             data.listen(&b.engine);
@@ -1627,6 +1629,9 @@ async fn run_inner(
                     }
                     Some(C::TxSettings(s)) => {
                         apply(&mut spec, &s);
+                        if let Some(u) = user.as_deref() {
+                            app.links.specs.set(u, client, &spec);
+                        }
                         if let Some(b) = bound.as_ref() {
                             let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                         }
@@ -1676,6 +1681,9 @@ async fn run_inner(
                         // (RADE sends it at the end of each over)
                         if spec.call != station.call && !station.call.is_empty() {
                             spec.call = station.call.clone();
+                            if let Some(u) = user.as_deref() {
+                                app.links.specs.set(u, client, &spec);
+                            }
                             if let Some(b) = bound.as_ref() {
                                 let _ = b.engine.tx.cmd.send(TxCmd::Own { by: client, spec: spec.clone(), keying: false });
                             }

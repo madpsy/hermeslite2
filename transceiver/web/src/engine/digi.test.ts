@@ -13,7 +13,7 @@ describe('the Digital view’s receiver', () => {
 
 describe('its modes and bands', () => {
   it('offers every decoder there is', () => {
-    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'fst4', 'fst4w', 'ft2', 'ft4', 'ft8', 'js8', 'jtty', 'psk', 'rtty', 'sstv', 'wspr']);
+    expect(G.MODES.map((m) => m.id).sort()).toEqual(['cw', 'fst4', 'fst4w', 'ft2', 'ft4', 'ft8', 'js8', 'jtty', 'packet', 'psk', 'rtty', 'sstv', 'wspr']);
     for (const m of G.MODES) expect(D.modeOf(D.specFor(m.id))).toBe(m.id);
     expect(G.isMode('ft8')).toBe(true);
     expect(G.isMode('gone')).toBe(false);
@@ -27,7 +27,8 @@ describe('its modes and bands', () => {
     expect(G.dials('jtty').at(-1)?.band).toBe('2 m');
     expect(G.dials('cw')).toEqual([]);
     expect(G.dials('psk').find((d) => d.band === '20 m')?.mhz).toBe('14.07');
-    for (const m of G.MODES) for (const d of G.dials(m.id)) expect(d.band, `${m.id} ${d.hz}`).toMatch(/^\d+ m$/);
+    expect(G.dials('packet').map((d) => `${d.band} ${d.mhz}`)).toEqual(['80 m 3.5911', '40 m EU 7.04945', '40 m US 7.104', '30 m APRS 10.1476', '20 m 14.105']);
+    for (const m of G.MODES) for (const d of G.dials(m.id)) expect(d.band, `${m.id} ${d.hz}`).toMatch(m.id === 'packet' ? /^\d+ m( [A-Z]+)?$/ : /^\d+ m$/);
   });
   it('knows when a receiver is on one', () => {
     expect(G.onDial('ft8', 14.0742e6)).toBe(14.074e6);

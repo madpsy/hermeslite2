@@ -475,7 +475,7 @@ export function recall(b: B.Bookmark, rx: number | null = useStore.getState().se
 }
 
 /** The decoders one may start, and what each is called. */
-export const DECODERS: Record<DS.AnyMode, string> = { ft8: 'FT8', ft4: 'FT4', ft2: 'FT2', fst4: 'FST4', wspr: 'WSPR', fst4w: 'FST4W', cw: 'CW', rtty: 'RTTY', jtty: 'JTTY', psk: 'PSK31', js8: 'JS8', sstv: 'SSTV' };
+export const DECODERS: Record<DS.AnyMode, string> = { ft8: 'FT8', ft4: 'FT4', ft2: 'FT2', fst4: 'FST4', wspr: 'WSPR', fst4w: 'FST4W', cw: 'CW', rtty: 'RTTY', jtty: 'JTTY', psk: 'PSK31', js8: 'JS8', sstv: 'SSTV', packet: 'Packet' };
 
 /** The transmitter `offset` Hz from the receiver, on the other VFO (made if there's none); 0: split off. */
 function splitTo(rx: number, hz: number, offset: number, mode: Partial<ReceiverParams>): void {

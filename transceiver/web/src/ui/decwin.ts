@@ -13,8 +13,11 @@ import { strip } from '../engine/mixer';
 import * as tune from './tunectl';
 import { showDigital } from './digictl';
 import * as D from '../engine/decoders/spec';
+import * as K from '../engine/decoders/packetopts';
+import * as C from '../engine/rxcaps';
+import { baseCallsign } from '../engine/ftseq';
 import { codecSub } from './Receiver';
-import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
+import { Codec, Mode, PacketModem_Emission, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import * as txctl from './txctl';
 import * as vfo from '../engine/vfo';
 import * as V from '../engine/vfos';
@@ -101,6 +104,28 @@ host.setJs8Env((rx) => {
   };
 });
 
+// What a packet decoder is on, and sends as: "Packet on B"; our callsign as a frame has it (no /P), with the SSID set.
+host.setPacketEnv((rx) => ({
+  source: () => `Packet on ${V.letter(Object.keys(useStore.getState().receivers).map(Number), rx)}`,
+  emission: () => {
+    const m = useStore.getState().receivers[rx]?.params?.mode;
+    return m === Mode.USB ? PacketModem_Emission.USB : m === Mode.LSB ? PacketModem_Emission.LSB : m === Mode.FM ? PacketModem_Emission.FM : null;
+  },
+  keyed: () => !!useStore.getState().tx?.keyed,
+  audio: () => {
+    const s = useStore.getState().streams[rx];
+    return s ? { rate: s.sampleRate, pcm: s.codec === Codec.PCM_S16LE } : null;
+  },
+  call: packetCall,
+}));
+
+/** Our callsign on packet: the station's, without a /P or the like (a frame has no room for it), and the SSID. */
+export function packetCall(): string {
+  const call = baseCallsign(LB.myStation(loadStation()).call.trim());
+  const ssid = P.get('packetSsid');
+  return call && ssid ? `${call}-${ssid}` : call;
+}
+
 /** The JTTY macro set in use (the first, Run, if the one named has gone). */
 export function jttySet(): MacroSet {
   const sets = P.get('jttyMacroSets');
@@ -130,7 +155,8 @@ export function update(rx: number, f: (s: D.DecoderSpec) => D.DecoderSpec): void
   if (!s) return;
   const n = f(s);
   put(rx, n);
-  if (n.lossless !== s.lossless) resubscribe(rx);
+  const { codec } = useStore.getState();
+  if (D.codecFor(codec, n) !== D.codecFor(codec, s)) resubscribe(rx);
 }
 
 /** An FT window's mode, as it names them; FST4 with the period last chosen. */
@@ -179,6 +205,79 @@ export function tuneToSstv(rx: number, hz: number): void {
   tune.jump(rx, hz, lsb ? { mode: Mode.LSB, lowHz: -3000, highHz: -100 } : { mode: Mode.USB, lowHz: 100, highHz: 3000 });
 }
 
+// (packet's sideband there, and the passband that holds every modem's signal)
+const packetSide = (lsb: boolean) => (lsb ? { mode: Mode.LSB, lowHz: -3300, highHz: -100 } : { mode: Mode.USB, lowHz: 100, highHz: 3300 });
+
+/** A packet decoder's settings, kept for the next one too. */
+export function setPacket(rx: number, ch: Partial<K.PacketOpts>): void {
+  update(rx, (s) => {
+    if (s.kind !== 'packet') return s;
+    const opts = K.cleanPacket({ ...s.opts, ...ch });
+    P.put('packet', opts);
+    return { ...s, opts };
+  });
+}
+
+/** Another modem, the receiver set for it: FM and its wide filter for the G3RUH ones; off FM for the ones that are
+ * only used on HF. */
+export function setPacketModem(rx: number, modem: K.PacketModemId): void {
+  const s = useStore.getState().decoders[rx];
+  if (s?.kind !== 'packet') return;
+  setPacket(rx, K.withModem(s.opts, modem));
+  if (packetNeeds(rx) || (K.packetModem(modem).on === 'hf' && useStore.getState().receivers[rx]?.params?.mode === Mode.FM)) fixPacket(rx);
+}
+
+/** The receiver to a packet dial: its sideband, and the modem that's used there. */
+export function tuneToPacket(rx: number, hz: number): void {
+  const d = K.PACKET_DIALS.find((x) => x.hz === hz) ?? K.onPacketDial(hz);
+  if (d) setPacket(rx, d.set);
+  tune.jump(rx, hz, packetSide(!!d?.lsb));
+}
+
+/** What's wrong with the receiver for its packet modem ('': nothing); `cant`: it can't be put right on this receiver. */
+export function packetNeeds(rx: number): '' | 'mode' | 'width' | 'cant' {
+  const st = useStore.getState();
+  const s = st.decoders[rx];
+  const r = st.receivers[rx];
+  if (s?.kind !== 'packet' || !r?.params) return '';
+  const { mode, lowHz, highHz } = r.params;
+  if (K.packetFm(s.opts.modem)) {
+    const half = K.packetFmHalf(s.opts.modem);
+    const c = C.capsOf(r);
+    // (an instance's or a box's demodulator: its audio stops short of what 9600 Bd needs, or is made for speech)
+    if (c.elsewhere) return 'cant';
+    if (mode !== Mode.FM) return 'mode';
+    return (highHz ?? 0) - (lowHz ?? 0) < 2 * half - 1 ? 'width' : '';
+  }
+  if (mode === Mode.FM) return '';
+  if (mode !== Mode.USB && mode !== Mode.LSB) return 'mode';
+  const [lo, hi] = K.packetSpan(s.opts)!;
+  const pass = mode === Mode.LSB ? [-(highHz ?? 0), -(lowHz ?? 0)] : [lowHz ?? 0, highHz ?? 0];
+  // (its edges may be cut a little: the signal's own filter is no sharper)
+  return pass[0]! > lo + 100 || pass[1]! < hi - 100 ? 'width' : '';
+}
+
+/** The receiver as its packet modem wants it, its sideband kept; no NR. */
+export function fixPacket(rx: number): void {
+  const st = useStore.getState();
+  const s = st.decoders[rx];
+  const p = st.receivers[rx]?.params;
+  if (s?.kind !== 'packet' || !p) return;
+  const half = K.packetFmHalf(s.opts.modem);
+  const side = K.packetFm(s.opts.modem) ? { mode: Mode.FM, lowHz: -half, highHz: half } : packetSide(p.mode === Mode.LSB || (p.mode !== Mode.USB && !!K.onPacketDial(vfo.rxHz(p))?.lsb));
+  st.send({
+    case: 'receiverUpdate',
+    value: { receiverId: rx, params: create(ReceiverParamsSchema, { ...side, ...(p.nr?.enabled ? { nr: { enabled: false, strength: p.nr.strength, model: p.nr.model } } : {}) }) },
+  } as never);
+}
+
+/** A new packet decoder's settings: as the last one was left, on a KISS port none of the others has. */
+function packetStart(rx: number): K.PacketOpts {
+  const opts = P.get('packet');
+  const taken = new Set(Object.entries(useStore.getState().decoders).flatMap(([id, s]) => (Number(id) !== rx && s.kind === 'packet' ? [s.opts.port] : [])));
+  return { ...opts, port: [opts.port, 0, 1, 2, 3].find((p) => !taken.has(p)) ?? opts.port };
+}
+
 /** What the decoder wants of the receiver: USB, the whole search range, no NR. */
 export function fixReceiver(rx: number): void {
   const st = useStore.getState();
@@ -204,12 +303,15 @@ export function attach(rx: number, mode: D.AnyMode, dialHz?: number): void {
     windows.close(winId(rx));
     if (D.modeOf(had) !== mode) stopTx(rx);
   }
-  const spec = D.specFor(mode, { fst4: P.get('fst4Period'), fst4w: P.get('fst4wPeriod') });
+  const spec = mode === 'packet' ? D.packetSpec(packetStart(rx)) : D.specFor(mode, { fst4: P.get('fst4Period'), fst4w: P.get('fst4wPeriod') });
   const q = decmute.started(mode, had, muteOf(rx));
   setMute(rx, q.mute);
   put(rx, { ...spec, ...(had?.win ? { win: had.win } : {}), ...(q.muted ? { muted: true as const } : {}) });
   resubscribe(rx);
-  if (dialHz !== undefined && mode === 'sstv') tuneToSstv(rx, dialHz);
+  if (mode === 'packet') {
+    if (dialHz !== undefined) tuneToPacket(rx, dialHz);
+    else if (packetNeeds(rx)) fixPacket(rx);
+  } else if (dialHz !== undefined && mode === 'sstv') tuneToSstv(rx, dialHz);
   else if (dialHz !== undefined) tuneToDial(rx, dialHz);
   if (!show(rx)) notify(`${D.label(spec)} is decoding; the browser didn't open its window (allow pop-ups for this page, or click its button again)`);
 }

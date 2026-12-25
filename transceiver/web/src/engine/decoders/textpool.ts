@@ -1,6 +1,6 @@
 // A keyboard mode's receivers in a worker of their own, one for the page: made with the first decoder of its mode (its
 // WebAssembly from public/, carried by the build), then a receiver by each decoder's key: its audio in, what it read
-// out. What RTTY's (rttypool.ts) and PSK's (pskpool.ts) share.
+// out. What RTTY's (rttypool.ts), PSK's (pskpool.ts) and packet's (packetpool.ts) share.
 
 export type PoolState = { state: 'idle' } | { state: 'loading' } | { state: 'ready' } | { state: 'error'; error?: string };
 
@@ -65,10 +65,11 @@ export class TextPool<O, M extends { type: string; key: string }> {
     else this.worker?.postMessage({ type: 'set', key, opts, ...more });
   };
 
-  audio = (key: string, gen: number, x: Float32Array): void => {
+  /** Samples (`more`: what else goes with them). */
+  audio = (key: string, gen: number, x: Float32Array, more: Record<string, unknown> = {}): void => {
     if (!this.worker || this.state.state !== 'ready') return;
     const copy = x.slice();
-    this.worker.postMessage({ type: 'audio', key, gen, x: copy }, [copy.buffer]);
+    this.worker.postMessage({ type: 'audio', key, gen, x: copy, ...more }, [copy.buffer]);
   };
 
   /** Asked of a receiver (`m`), its answer the message of type 'found' to it: null if none comes in two seconds. */

@@ -23,7 +23,8 @@ function cargo() {
   return null;
 }
 
-export function buildWasm(name) {
+/** `simd`: with WebAssembly's 128-bit vectors (every browser has them since 2023). */
+export function buildWasm(name, { simd = false } = {}) {
   const c = cargo();
   if (!c) {
     console.error(`build-${name}: cargo is needed to build the ${name.toUpperCase()} receiver (https://rustup.rs)`);
@@ -32,7 +33,7 @@ export function buildWasm(name) {
   execFileSync(c, ['build', '--release', '--target', 'wasm32-unknown-unknown', '-p', `${name}wasm`], {
     cwd: server,
     stdio: ['ignore', 'inherit', 'inherit'],
-    env: { ...process.env, CARGO_PROFILE_RELEASE_DEBUG: 'false', CARGO_PROFILE_RELEASE_STRIP: 'symbols' },
+    env: { ...process.env, CARGO_PROFILE_RELEASE_DEBUG: 'false', CARGO_PROFILE_RELEASE_STRIP: 'symbols', ...(simd && { CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: '-C target-feature=+simd128' }) },
   });
   const built = join(server, 'target', 'wasm32-unknown-unknown', 'release', `${name}wasm.wasm`);
   if (!existsSync(built)) {

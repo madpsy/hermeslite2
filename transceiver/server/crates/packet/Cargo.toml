@@ -1,0 +1,10 @@
+[package]
+name = "packet"
+description = "AX.25 packet: twenty modems (AFSK, BPSK, QPSK, 8PSK, 4-carrier MPSK, G3RUH, ARDOP packet), FX.25 and IL2P, both ways, and KISS framing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

@@ -141,7 +141,7 @@ function nextBy<T>(list: T[], hzOf: (x: T) => number, rx: number | null, dir: nu
   return dir > 0 ? s.find((x) => hzOf(x) > at + 5) : [...s].reverse().find((x) => hzOf(x) < at - 5);
 }
 
-const decoderMode: Record<string, string> = { ft8: 'ft8', ft4: 'ft4', ft2: 'ft2', fst4: 'fst4', wspr: 'wspr', fst4w: 'fst4w', cw: 'cw', rtty: 'rtty', psk: 'psk', jtty: 'jtty', js8: 'js8', sstv: 'sstv' };
+const decoderMode: Record<string, string> = { ft8: 'ft8', ft4: 'ft4', ft2: 'ft2', fst4: 'fst4', wspr: 'wspr', fst4w: 'fst4w', cw: 'cw', rtty: 'rtty', psk: 'psk', jtty: 'jtty', js8: 'js8', sstv: 'sstv', packet: 'packet' };
 const ftOf = (c: Ctx) => (c.rx !== null ? decwin.ftQsoOf(c.rx) : null);
 function ftNeed(c: Ctx) {
   const q = ftOf(c);

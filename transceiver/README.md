@@ -35,7 +35,7 @@ in.
   panel is a tap or two away, under Receive, Transmit, Activity and Station; tap a panel's name to make it taller. On
   its side, the controls go beside the spectrum.
 - **Digital modes on a phone:** a Digital tab, made for fingers and with no pop-ups (phones block them): pick FT8,
-  FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY, JS8 or SSTV and a band. In FT8, FT4, FT2 and FST4, tap a station, then Answer; CQ, Enable Tx and Halt are
+  FT4, FT2, FST4, WSPR, FST4W, CW, RTTY, PSK31, JTTY, JS8, SSTV or packet and a band. In FT8, FT4, FT2 and FST4, tap a station, then Answer; CQ, Enable Tx and Halt are
   always under the thumb, and the list can be all the decodes, the CQs (with any station calling you, in red), the
   QSO, who's free to work, or who hears you (PSK Reporter). The screen stays on while a decoder is shown. The log,
   lookups, maps, run and transcriptions open as screens over the page, and the phone's Back closes them. On its side,
@@ -84,9 +84,18 @@ in.
   and a Display test) are drawn in the window too; both are driven as open-source programs drive them but haven't been
   tried on real units here, and the TM-2's transmit segments (TX, DRV, W, MW, XIT) have never been seen lit. On the
   server computer their PTT, and MIDI controls bound to PTT, key in the server.
-- **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY, JS8 and SSTV, decoded in the browser (WebAssembly),
+- **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY, JS8, SSTV and packet, decoded in the browser (WebAssembly),
   each in its own window from the Decode menu; FT8/FT4/FT2/FST4, WSPR and FST4W sent on their schedules (WSPR with band hopping), CW and
   RTTY typed as you go or from memories.
+- **Packet** (AX.25: APRS, keyboards, mailboxes): 20 modems, each decoded in the browser and sent by the server. AFSK
+  300 (used nearly everywhere on HF), 600, 1200 and 2400; BPSK 300 to 2400; QPSK 600 to 4800 (V.26A and B among them);
+  8PSK 900 and 4800; BPSK FEC 4×100; ARDOP packet in its 13 data modes; and G3RUH 4800 and 9600 on FM, which need audio
+  at 48 kHz (about 770 kb/s, lossless). FX.25 is read and sent with the AFSK, BPSK and G3RUH ones; IL2P, with or
+  without its CRC, with all but ARDOP and BPSK FEC. The Decode menu has the HF frequencies in use, each with its
+  sideband and settings. A frame waits for the channel to be clear, and other programs can use the modems as a
+  KISS TNC ([below](#programs-packet-radio-kiss)). Under More: extra receivers beside the main one for stations off
+  frequency, pre-emphasis, and bit recovery (which reads more frames, now and then a wrong one). None of it has been
+  tried on the air yet.
 - **Skimmer:** FT8, FT4, FT2, JS8 and WSPR on several bands at once, beside whatever the receivers are doing, decoded in the
   browser from the DDCs nothing else needs. Its panel ticks the modes by band (JS8 on 40 and 20 m at first, FT2 on 20, 15 and 10 m)
   and shows what each has heard; the stations go on its map, the contacts in the QSOs window, and the spots to PSK Reporter and WSPRnet.
@@ -666,8 +675,8 @@ visits of the last 90 days (a row a visit, not a request), sign-ins and wrong pa
 access. From there an address can be blocked: it's disconnected at once (a transmission of its ends) and gets nothing
 from the server until it's unblocked. This computer and private networks can't be blocked, nor can the address you're
 connected from. Five wrong passwords block an address from signing in for five minutes; pages already signed in there
-carry on. An IPv6 address counts as its whole /64 network. The CAT, TCI and HPSDR ports have no sign-in and aren't
-covered.
+carry on. An IPv6 address counts as its whole /64 network. The CAT, TCI, KISS and HPSDR ports have no sign-in and
+aren't covered.
 
 ## Programs: CAT and TCI
 
@@ -688,6 +697,29 @@ virtual audio cable) as the transmit audio.
 `--cat`, `--cat-kenwood` and `--tci` set the addresses, or `off`: none has a sign-in, so on a network that isn't
 yours keep them to the server's computer (`--cat 127.0.0.1:4532 --cat-kenwood 127.0.0.1:4531 --tci 127.0.0.1:40001`).
 HPSDR (`--hpsdr`, port 1024) is the same.
+
+## Programs: packet radio (KISS)
+
+Packet programs (APRS clients, terminals, BBS and node software) use hl2trx as a KISS TNC over TCP, port 8100 on every
+interface. In the browser that has the radio, open a Packet decoder, press **KISS TNC** and turn it on. The port is
+open while that switch is on, whoever uses the radio; it's kept for each radio, off until you turn it on. A second
+radio's port is 10 up (8110), and so on, as for CAT and TCI.
+
+- **What they hear:** every frame the page's packet decoders hear, each on the KISS port (0 to 3) chosen in its decoder.
+  The decoders run in the page: with none open, programs hear nothing. Up to eight programs at once, each gets
+  everything.
+- **What they send:** nothing, until **Programs only listen** is switched to **Programs may transmit** as well. Then a data frame for port 0 to 3 goes out as
+  that decoder is set: its modem, frequency, sideband (or FM), level and TXDELAY, with the transmitter settings, limits
+  and band plan of the browser that has the radio. Frames waiting for one modem go in one transmission, up to the
+  transmit time-out, then in another.
+- **When:** by carrier sense with the slot time and persistence set in the decoder, and never while the radio is
+  transmitting anything else. A frame that has waited five minutes is dropped. What a program sends to set TXDELAY,
+  persistence and so on is ignored: the page's settings hold. Its frames, and why any was dropped, show in the decoder.
+- **ACKMODE** (command 12) is answered to the program that sent the frame, once the transmission it went in is over.
+- When another user takes the radio the programs are disconnected, and connect again to its new user's decoders.
+
+`--kiss` sets the address, or `off`. It has no sign-in: whoever reaches the port can transmit once that is switched on,
+so on a network that isn't yours keep it to the server's computer (`--kiss 127.0.0.1:8100`).
 
 ## Build
 

@@ -850,7 +850,31 @@ span.txst-name { line-height: 20px; }
   .digi-win.more > .decwin { overflow-y: auto; }
   .digi-win.more > .decwin > * { flex: none; }
   .digi-win.more :is(.dec-panes, .jtty-panes, .sstv-main) { min-height: 160px; max-height: 50%; }
-  .digi-win:not(.more):is(.cw, .rtty, .psk) .dec-tools { display: none; }
+  .digi-win:not(.more):is(.cw, .rtty, .psk, .packet) .dec-tools { display: none; }
+  .digi-win .pkt-opts, .digi-win .pkt-more { gap: 10px; }
+  .digi-win.packet:not(.more) :is(.pkt-more, .pkt-from) { display: none; }
+  .digi-win :is(.pkt-opts, .pkt-more, .pkt-kissbox) :is(.btn, select, .pkt-num.pkt-num) { height: 44px; font-size: 16px; }
+  .digi-win .pkt-more .dec-check, .digi-win .pkt-more .txn { min-height: 44px; }
+  .digi-win .pkt-more .dec-check input { width: 22px; height: 22px; }
+  .digi-win .pkt-kiss { height: 44px; }
+  .digi-win .pkt-kissrow > .btn { font-size: 14px; }
+  .digi-win .pkt-sym { display: none; }
+  .digi-win .pkt-panes { flex-direction: column; min-height: 120px; }
+  .digi-win .pkt-frames { flex: 1 1 0; }
+  .digi-win .pkt-row { min-height: 48px; align-content: center; font-size: 14px; }
+  .digi-win .pkt-who { min-width: 0; }
+  .digi-win .pkt-text { flex-basis: 100%; font-size: 15px; }
+  .digi-win .pkt-heard { flex: none; display: flex; overflow: auto hidden; border-left: 0; border-top: 1px solid var(--line-2); scrollbar-width: none; overscroll-behavior-x: contain; }
+  .digi-win .pkt-heard > :is(.dec-pane-h, .cw-hint) { display: none; }
+  .digi-win .pkt-st { flex: none; width: auto; height: 44px; font-size: 14px; border-bottom: 0; border-right: 1px solid var(--line-1); }
+  .digi-win .pkt-acts .btn { height: 44px; }
+  .digi-win .pkt-send .rtty-txstate:empty { display: none; }
+  .digi-win .pkt-addrs { flex-wrap: nowrap; gap: 8px; }
+  .digi-win.more .pkt-addrs { flex-wrap: wrap; }
+  .digi-win .pkt-f { flex: 1 1 0; min-width: 0; }
+  .digi-win .pkt-from { flex: 1 1 100%; }
+  .digi-win .pkt-f :is(input, select) { flex: 1 1 0; width: 0; min-width: 0; height: 44px; font-size: 16px; }
+  .digi-win .pkt-f select { flex: 0 0 72px; }
   /* (what was read: the most of the room, in a size to be read) */
   .digi-win .cw-lines { flex: 1 1 0; min-height: 88px; font-size: 16px; line-height: 24px; padding: 4px 10px; }
   .digi-win .cw-send { padding: 6px 8px; }
@@ -931,7 +955,7 @@ span.txst-name { line-height: 20px; }
   .digi-win .ftx { padding: 8px; }
 
   /* (the keyboard up: what was read, and what's typed) */
-  .digi.typing :is(.digi-turn, .ftwf, .psk-sigs, .digi-rxs, .cwmem, .cw-status, .jtty-keys, .sstv-gallery, .ftp-dock, .dec-warn) { display: none; }
+  .digi.typing :is(.digi-turn, .ftwf, .psk-sigs, .pkt-wf, .pkt-heard, .pkt-kissbox, .digi-rxs, .cwmem, .cw-status, .jtty-keys, .sstv-gallery, .ftp-dock, .dec-warn) { display: none; }
   .digi.typing:has(.cwmem :focus) .cwmem { display: flex; }
   .digi.typing .digi-drawer { max-height: 100%; }
   .app .update-bar { left: 8px; right: 8px; transform: none; max-width: none; }
@@ -1090,7 +1114,7 @@ span.txst-name { line-height: 20px; }
   .digi-win > .decwin { position: relative; box-sizing: border-box; padding-right: 46%; }
   .digi-win > .decwin > :is(.cw-send, .jtty-send, .sstv-send, .ftx) { position: absolute; top: 0; right: 0; bottom: 0; width: 46%; box-sizing: border-box; overflow-y: auto; border-left: 1px solid var(--line-1); border-top: 0; }
   .digi-win .cw-lines { min-height: 0; }
-  .digi-win:is(.cw, .rtty, .psk) .ftwf { max-height: 66px; overflow: hidden; }
+  .digi-win:is(.cw, .rtty, .psk, .packet) .ftwf { max-height: 66px; overflow: hidden; }
   .sheet .pad-head > :is(.freq, .freq-edit) { font-size: 20px; }
   .sheet .txpanel > .txptt > :is(.btn, .ptt, .locktime), .sheet .txpanel > .txptt .ptt { height: 44px; min-height: 44px; }
   .sheet-tabs button { height: 38px; }
@@ -2495,6 +2519,78 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .rtty-txstate.on { color: var(--tx); }
 .rtty-txerr { margin: 0; }
 .cw-send-wpm input[type='range'] { width: 90px; padding: 0; border: none; background: none; }
+/* Packet's window: the frames, a row each, one opened at a time; the stations heard beside them */
+.pkt .ftwf-body canvas { height: 100%; }
+/* (everything opened in a low window: it scrolls, rather than each part being squeezed) */
+.pkt { overflow-y: auto; }
+.pkt > * { flex: none; }
+.pkt > .pkt-panes { flex: 1 1 0; min-height: 140px; }
+.pkt-chan { min-width: 14ch; text-align: center; }
+.pkt-chan.tx { color: #fff; background: var(--tx); border-color: var(--tx); }
+.pkt-chan.s1 { color: var(--fault-text); background: var(--warn); border-color: var(--warn); }
+.pkt-wait { color: var(--warn); }
+.pkt-kiss { margin-left: auto; }
+.pkt-opts, .pkt-more, .pkt-kissbox { font: 400 12px/18px var(--sans); color: var(--text-2); }
+.pkt-opts { display: flex; align-items: center; gap: 6px 12px; border-bottom: 1px solid var(--line-1); }
+.pkt-num.pkt-num { width: 8ch; height: 26px; box-sizing: border-box; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; }
+.pkt-more { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 6px 8px; background: var(--bg-1); border-bottom: 1px solid var(--line-1); }
+.pkt-more fieldset { flex: 1 1 380px; min-width: 0; margin: 0; padding: 4px 8px 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; border: 1px solid var(--line-1); border-radius: 2px; }
+.pkt-more legend { padding: 0 4px; font: 600 11px/16px var(--cond); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-3); }
+.pkt-more select, .pkt-kissbox select { height: 26px; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; }
+.pkt-kissbox { display: flex; flex-direction: column; gap: 8px; padding: 8px; background: var(--bg-1); border-bottom: 1px solid var(--line-1); }
+.pkt-kissbox p { margin: 0; }
+.pkt-kissrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.pkt-kissrow > .btn[aria-pressed] { min-width: 22ch; }
+.pkt-kissrow > span { min-width: 0; overflow-wrap: anywhere; }
+.pkt-kissrow b { color: var(--text-1); font-weight: 600; }
+.pkt-kissrow .dim { color: var(--text-3); }
+.pkt-addr { font-family: var(--mono); user-select: all; }
+.pkt-linked { color: var(--ok); }
+.pkt-wf { flex: none; display: flex; border-bottom: 1px solid var(--line-1); }
+.pkt-wf > .ftwf { flex: 1 1 0; min-width: 0; border-bottom: 0; }
+.pkt-sym { flex: none; box-sizing: border-box; width: 124px; height: 124px; border-left: 1px solid var(--line-1); background: var(--bg-0); color: var(--accent); }
+.pkt-band { position: absolute; top: 0; bottom: 0; background: rgba(166, 111, 214, 0.16); border-left: 1px solid var(--seg-digi); border-right: 1px solid var(--seg-digi); box-sizing: border-box; }
+.pkt-reach { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-left: 1px dashed var(--seg-digi); border-right: 1px dashed var(--seg-digi); pointer-events: none; opacity: 0.6; }
+.pkt-lists { display: inline-flex; gap: 2px; }
+.pkt-frames { flex: 1 1 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line-1); }
+.pkt-frames .cw-hint { padding: 0 10px; max-width: 70ch; }
+.pkt-line { border-bottom: 1px solid var(--line-1); }
+.pkt-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; width: 100%; box-sizing: border-box; padding: 4px 10px 4px 7px; border: 0; border-left: 3px solid transparent; background: none; color: var(--text-2); font: 500 13px/19px var(--mono); text-align: left; cursor: pointer; }
+.pkt-row:hover, .pkt-line.open .pkt-row { background: var(--bg-2); }
+.pkt-row:focus-visible, .pkt-st:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.pkt-at { flex: none; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.pkt-who { min-width: 22ch; overflow-wrap: anywhere; }
+.pkt-who b { color: var(--accent); font-weight: 600; }
+.pkt-via, .pkt-type { color: var(--text-3); font-size: 12px; }
+.pkt-tag { flex: none; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 2px; font: 500 10px/14px var(--mono); color: var(--text-2); }
+.pkt-text { flex: 1 1 30ch; min-width: 0; color: var(--text-1); overflow-wrap: anywhere; }
+.pkt-line.tome .pkt-row { border-left-color: var(--ok); background: rgba(76, 184, 96, 0.1); }
+.pkt-line.tx .pkt-row { border-left-color: var(--tx); }
+.pkt-line.tx.dropped .pkt-text { color: var(--text-3); text-decoration: line-through; }
+.pkt-state { font: 600 11px/16px var(--mono); color: var(--text-2); }
+.pkt-state.queued, .pkt-state.dropped { color: var(--warn); }
+.pkt-state.on { color: var(--tx); }
+.pkt-state.sent { color: var(--ok); }
+.pkt-open { padding: 6px 10px 8px; background: var(--bg-1); }
+.pkt-open pre { margin: 0 0 6px; font: 400 12px/17px var(--mono); color: var(--text-1); }
+.pkt-full { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pkt-open .pkt-hex { color: var(--text-2); overflow-x: auto; }
+.pkt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font: 400 12px/18px var(--sans); }
+.pkt-acts .dim { color: var(--text-3); }
+.pkt-heard { flex: 0 0 190px; min-width: 0; overflow-y: auto; border-left: 1px solid var(--line-2); }
+.pkt-heard .dec-pane-h { position: sticky; top: 0; }
+.pkt-heard .cw-hint { padding: 0 8px; }
+.pkt-st { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; height: 25px; padding: 0 8px; border: 0; border-bottom: 1px solid var(--line-1); background: none; color: var(--text-2); font: 500 12px/16px var(--mono); text-align: left; cursor: pointer; }
+.pkt-st:hover { background: var(--bg-2); }
+.pkt-st b { color: var(--accent); font-weight: 600; }
+.pkt-n { margin-left: auto; font-variant-numeric: tabular-nums; }
+.pkt-addrs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.pkt-f { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font: 400 12px/18px var(--sans); }
+.pkt-f b { font: 600 13px/18px var(--mono); color: var(--text-1); }
+.pkt-f input, .pkt-f select { height: 26px; box-sizing: border-box; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; }
+.pkt-f input { width: 14ch; text-transform: uppercase; }
+.pkt-f input::placeholder { color: var(--text-3); text-transform: none; }
+.pkt .cw-send-input { text-transform: none; }
 /* JTTY's window: WSJT-X's two panes, the Tx box with its locked and sent text, the macro keys */
 .jtty-opts .txn { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 12px; }
 .jtty-opts input[type='number'] { width: 9.5ch; height: 26px; box-sizing: border-box; font: 500 12px/16px var(--mono); color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 4px; }
