@@ -39,6 +39,8 @@
   --spot-freedv: #4dd6b8;
   /* What TCI programs use: their DDCs, the TCI button lit. */
   --tci: #b07ce8;
+  /* The KISS TNC's button lit. */
+  --kiss: #7fa2ff;
   /* What HPSDR programs use: their slices' DDCs, the HPSDR button lit. */
   --hpsdr: #e86fb0;
   /* A spectrum pane's DDC (the wideband spectrum's zoomed in, or another pane's), with no receiver in it. */
@@ -199,9 +201,12 @@ body {
 .cell.s3.skim.pshared { background: linear-gradient(90deg, var(--pane) 50%, var(--skim) 50%); }
 .cell.s3.hpsdr { background: var(--hpsdr); border-color: var(--hpsdr); }
 .cell.s3.hpsdr.shared { background: linear-gradient(90deg, var(--accent) 50%, var(--hpsdr) 50%); border-color: var(--hpsdr); }
+.btn.kissbtn.on { color: var(--kiss); border-color: var(--kiss); }
+/* Programs may key the transmitter through it. */
+.kiss-tx { margin-left: 4px; font: 600 10px/1 var(--mono); color: var(--warn); }
 .btn.hpsdrbtn.on { color: var(--hpsdr); border-color: var(--hpsdr); }
 .btn.hpsdrbtn.on.tx { color: var(--tx); border-color: var(--tx); }
-/* A program connected to CAT, TCI or HPSDR: the button breathes, a soft glow in its own colour. */
+/* A program connected to CAT, TCI, KISS or HPSDR: the button breathes, a soft glow in its own colour. */
 .btn.linked { animation: link-pulse 2.6s ease-in-out infinite; }
 @keyframes link-pulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }
@@ -211,7 +216,7 @@ body {
   .btn.linked { animation: none; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent); }
 }
 .tci-n { margin-left: 4px; font: 600 10px/1 var(--mono); }
-/* A CAT/TCI button's port: inline, small, at line-height 1 (the button keeps its height). */
+/* A CAT/TCI/KISS button's port: inline, small, at line-height 1 (the button keeps its height). */
 .btn-port { margin-left: 4px; font: 500 10px/1 var(--mono); opacity: 0.7; letter-spacing: 0; }
 
 .lamp {

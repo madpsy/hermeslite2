@@ -701,14 +701,15 @@ HPSDR (`--hpsdr`, port 1024) is the same.
 ## Programs: packet radio (KISS)
 
 Packet programs (APRS clients, terminals, BBS and node software) use hl2trx as a KISS TNC over TCP, port 8100 on every
-interface. In the browser that has the radio, open a Packet decoder, press **KISS TNC** and turn it on. The port is
-open while that switch is on, whoever uses the radio; it's kept for each radio, off until you turn it on. A second
-radio's port is 10 up (8110), and so on, as for CAT and TCI.
+interface. In the browser that has the radio, press **KISS** in the status bar (or **KISS TNC** in a Packet decoder). The
+port is open while that switch is on, whoever uses the radio; it's kept for each radio, off until you turn it on. The
+button shows how many programs are connected, and **TX** when they may transmit. A second radio's port is 10 up (8110),
+and so on, as for CAT and TCI.
 
 - **What they hear:** every frame the page's packet decoders hear, each on the KISS port (0 to 3) chosen in its decoder.
   The decoders run in the page: with none open, programs hear nothing. Up to eight programs at once, each gets
   everything.
-- **What they send:** nothing, until **Programs only listen** is switched to **Programs may transmit** as well. Then a data frame for port 0 to 3 goes out as
+- **What they send:** nothing, until **Programs only listen**, in a Packet decoder, is switched to **Programs may transmit** as well. Then a data frame for port 0 to 3 goes out as
   that decoder is set: its modem, frequency, sideband (or FM), level and TXDELAY, with the transmitter settings, limits
   and band plan of the browser that has the radio. Frames waiting for one modem go in one transmission, up to the
   transmit time-out, then in another.

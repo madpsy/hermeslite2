@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { signOut, switchSession } from './SignIn';
 import { refsText } from '../engine/clock';
 import { fmtMs } from '../engine/latency';
-import { useStore } from '../store';
+import { notify, useStore } from '../store';
 import { GainControl, OverloadLamp, gainRadioOf } from './Gain';
 import { LinkLoss } from '../engine/linkloss';
 import { DevicesButton } from './Devices';
@@ -77,6 +77,7 @@ export function StatusBar() {
       </label>
       <CatSwitch />
       <TciSwitch />
+      <KissSwitch />
       <HpsdrSwitch />
       <DevicesButton />
       <RecButton />
@@ -226,6 +227,52 @@ function TciSwitch() {
     >
       TCI{port ? <span className="btn-port">{port}</span> : null}
       {lit && t.programs > 0 ? <span className="tci-n">{t.programs}</span> : null}
+    </button>
+  );
+}
+
+/** The KISS TNC: the session's radio's port, on or off for that radio (off disconnects the programs on it). Whether
+ * programs may transmit is a switch of its own, in a packet decoder's window: kept as it is here, and shown. */
+export function KissSwitch() {
+  const k = useStore((x) => x.kiss);
+  const cat = useStore((x) => x.cat);
+  const send = useStore((x) => x.send);
+  const access = useStore((x) => x.access);
+  if (!k) return null;
+  const held = !!cat && (!!cat.rigctld || !!cat.kenwood || k.available);
+  const fault = k.on && !k.listening && !!k.error;
+  const lit = k.on && k.listening;
+  const port = portOf(k.address);
+  const programs = k.programs === 1 ? '1 program connected' : `${k.programs} programs connected`;
+  const tx = k.on
+    ? k.transmit
+      ? ' Programs may transmit: any that connects can key this radio by itself.'
+      : ' Programs only listen.'
+    : k.transmit
+      ? ' Programs were left allowed to transmit, and will be once it is on.'
+      : ' Programs will only listen.';
+  const title = !k.available
+    ? held
+      ? 'KISS: the server was started without it (--kiss off).'
+      : 'KISS: take a radio first (each radio has its own KISS port).'
+    : `KISS TNC ${k.on ? 'on' : 'off'}: ${k.address}${lit ? ` (${programs})` : ''}${fault ? `: ${k.error}` : ''}.${lit ? connectedNote(k.clients) : ''}${tx} That is switched in a packet decoder's window (Decode menu, Packet), under KISS TNC.${
+        k.on && !k.ports.length ? ' No packet decoder is running: programs hear and send nothing until one is.' : ''
+      } ${cat ? radioNote(cat.slot) : ''} Packet programs (APRS maps, terminals, mailboxes) connect to it as KISS over TCP. ${k.on ? 'Turning it off disconnects them.' : 'For every browser on this radio.'}${access !== 'full' ? ' Sign in to switch it.' : ''}`;
+  return (
+    <button
+      className={`btn kissbtn ${lit ? 'on' : ''} ${lit && k.programs > 0 ? 'linked' : ''} ${fault ? 'warn-text' : ''}`}
+      aria-pressed={k.on}
+      aria-label={`KISS TNC${port ? ` port ${port}` : ''}${k.on && k.transmit ? ', programs may transmit' : ''}`}
+      disabled={!k.available || access !== 'full'}
+      title={title}
+      onClick={() => {
+        send({ case: 'kissSet', value: { on: !k.on, transmit: k.transmit } } as never);
+        if (!k.on && !k.ports.length) notify('KISS is on. Programs hear nothing until a packet decoder runs: tune a receiver to packet, then Decode, Packet');
+      }}
+    >
+      KISS{port ? <span className="btn-port">{port}</span> : null}
+      {k.on && k.transmit ? <span className="kiss-tx">TX</span> : null}
+      {lit && k.programs > 0 ? <span className="tci-n">{k.programs}</span> : null}
     </button>
   );
 }
