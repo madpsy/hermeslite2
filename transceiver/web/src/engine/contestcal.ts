@@ -62,6 +62,8 @@ const IDS: [RegExp, string][] = [
   [/^World Wide Digi DX Contest$/, 'WW-DIGI'],
   [/^North American QSO Party, (CW|SSB|RTTY)$/, 'NAQP-$1'],
   [/^RSGB IOTA Contest$/, 'RSGB-IOTA'],
+  [/^RSGB AFS Contest, (CW|SSB)$/, 'RSGB-AFS-$1'],
+  [/^RSGB AFS Contest, Data(?:modes)?$/, 'RSGB-AFS-DATA'],
   [/^WAE DX Contest, /, 'WAEDC'],
   [/^Scandinavian Activity Contest, (CW|SSB)$/, 'SAC-$1'],
   [/^Russian DX Contest$/, 'RDXC'],

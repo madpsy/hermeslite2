@@ -416,6 +416,22 @@ export const RULES: readonly Rules[] = [
     sends: (me) => ({ exch: pad2(me.itu), hint: 'your ITU zone' }),
   },
   { ids: ['WW-DIGI'], name: 'World Wide Digi DX', source: 'https://ww-digi.com/rules.htm', bands: HF, modes: { text: 'FT8 and FT4', ok: (m) => m === 'FT8' || m === 'FT4' }, dupe: 'band', kinds: [{ id: 'field', label: 'Fields' }], per: 'band', judge: wwDigi, sends: myGrid },
+  ...(['CW', 'SSB', 'DATA'] as const).map(
+    (m): Rules => ({
+      ids: [`RSGB-AFS-${m}`],
+      name: `RSGB AFS, ${m === 'DATA' ? 'datamodes' : m}`,
+      source: 'https://www.rsgbcc.org/hf/rules/2027/rafs.shtml',
+      bands: ['80m', '40m'],
+      modes: m === 'CW' ? CW : m === 'SSB' ? SSB : { text: 'PSK63 and RTTY', ok: (x) => x === 'PSK63' || x === 'RTTY' },
+      dupe: 'band-each',
+      kinds: [],
+      per: 'once',
+      pointsOnly: true,
+      judge: () => ({ points: 1, mults: [] }),
+      sends: serial,
+      ...(m === 'DATA' ? { notes: ['A station counts once on PSK63 and once on RTTY on each band. The Cabrillo log gives PSK63 as PS and RTTY as RY, as the RSGB asks.'] } : {}),
+    }),
+  ),
 ];
 
 const byId = new Map(RULES.flatMap((r) => r.ids.map((i) => [i, r] as const)));

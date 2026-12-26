@@ -29,6 +29,7 @@ it('names to CONTEST_IDs: every contest with rules here can be got to', () => {
     'CQ-WPX-RTTY': 'CQ WW RTTY WPX Contest', 'CQ-160-CW': 'CQ 160-Meter Contest, CW', 'CQ-160-SSB': 'CQ 160-Meter Contest, SSB', 'ARRL-DX-CW': 'ARRL Inter. DX Contest, CW', 'ARRL-DX-SSB': 'ARRL Inter. DX Contest, SSB',
     'ARRL-10': 'ARRL 10-Meter Contest', 'ARRL-160': 'ARRL 160-Meter Contest', 'ARRL-RTTY': 'ARRL RTTY Roundup', 'ARRL-SS-CW': 'ARRL Sweepstakes Contest, CW', 'ARRL-SS-SSB': 'ARRL Sweepstakes Contest, SSB',
     'ARRL-DIGI': 'ARRL Inter. Digital Contest', 'IARU-HF': 'IARU HF World Championship', 'WW-DIGI': 'World Wide Digi DX Contest',
+    'RSGB-AFS-CW': 'RSGB AFS Contest, CW', 'RSGB-AFS-SSB': 'RSGB AFS Contest, SSB', 'RSGB-AFS-DATA': 'RSGB AFS Contest, Data',
   } as Record<string, string>;
   for (const id of C.RULES.flatMap((r) => r.ids)) expect(K.idOf(names[id]!)).toEqual({ id, known: true });
   // (a name like one of them, but another contest's, isn't taken for it)

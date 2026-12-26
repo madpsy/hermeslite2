@@ -113,6 +113,8 @@ const CONTEST_IDS = [
   'RSGB-80M-CC',
   'RSGB-80M-AUT',
   'RSGB-AFS-CW',
+  'RSGB-AFS-SSB',
+  'RSGB-AFS-DATA',
   'RSGB-FT4',
   'RSGB-HQP',
   'WAEDC',
@@ -1098,7 +1100,7 @@ function Books({ make, onClose }: { make: LB.BookIn | null; onClose: () => void 
               </label>
             </div>
             <div className="log-fields">
-              <label className="log-f" title="ADIF's CONTEST_ID, put on each QSO">
+              <label className="log-f" title="ADIF's CONTEST_ID, put on each QSO. It also says which contest's rules are followed for dupes, the score and the Cabrillo log: pick it from the list if it's there, and start an RSGB contest's with RSGB">
                 <span className="st-l">Contest</span>
                 <input value={form.b.contest} size={14} list="log-contests" placeholder="(none)" onChange={(e) => setB({ contest: e.target.value.toUpperCase() })} />
                 <datalist id="log-contests">
@@ -1222,11 +1224,19 @@ function Books({ make, onClose }: { make: LB.BookIn | null; onClose: () => void 
 }
 
 /** What a contest's rules here say to send, by the station (a click puts it in), and whether its score is counted. */
-function ContestHint({ b, use }: { b: LB.BookIn; use: (exch: string) => void }) {
+export function ContestHint({ b, use }: { b: LB.BookIn; use: (exch: string) => void }) {
   const session = useStation();
   if (!b.contest) return null;
   const r = C.rulesOf(b.contest);
-  if (!r) return <p className="dim log-hint">{b.contest}: its rules aren’t in this program, so its QSOs are counted but its score isn’t.</p>;
+  if (!r)
+    return (
+      <p className="dim log-hint">
+        {b.contest}: its rules aren’t in this program, so its QSOs are counted but its score isn’t.{' '}
+        {LF.isRsgb(b.contest)
+          ? 'As an RSGB contest (by its name), it starts with each data mode counted for dupes (PSK63 and RTTY each once), and PSK as PS in its Cabrillo log; both can be changed.'
+          : 'If it’s one of the RSGB’s, start its name with RSGB: dupes and the Cabrillo log then follow the RSGB’s rules.'}
+      </p>
+    );
   const call = b.station_call || session.call;
   const s = r.sends(C.meOf(call, b.my_grid || session.locator, '', cty.lookup));
   const now = ((b.settings.exch as string | undefined) ?? '').trim();

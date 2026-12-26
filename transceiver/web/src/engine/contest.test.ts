@@ -29,7 +29,7 @@ const K = me('K1XYZ', 'MA', 'FN42');
 it('every contest’s rules: an id each, a source at its sponsor’s, HF bands', () => {
   const ids = C.RULES.flatMap((r) => r.ids);
   expect(new Set(ids).size).toBe(ids.length);
-  for (const r of C.RULES) expect(r.source).toMatch(/^https:\/\/(www\.cqww|www\.cqwpx|www\.cqwpxrtty|www\.cqwwrtty|www\.cq160|contests\.arrl|ww-digi)\./);
+  for (const r of C.RULES) expect(r.source).toMatch(/^https:\/\/(www\.cqww|www\.cqwpx|www\.cqwpxrtty|www\.cqwwrtty|www\.cq160|contests\.arrl|ww-digi|www\.rsgbcc)\./);
   // any other: no score, not a guess
   for (const x of ['', 'JIDX-CW', 'ARRL-FD', 'NAQP-CW', 'CQ-WW', 'constructor']) expect(C.rulesOf(x)).toBeNull();
   expect(C.rulesOf(' cq-ww-cw ')?.name).toBe('CQ World Wide DX, CW');
@@ -212,6 +212,20 @@ it('IARU HF: 1, 3 and 5; HQ stations and officials', () => {
   const s = run('IARU-HF', G, [q('DL1ABC', '28'), q('DL1ABC', '28', '20m', 'SSB'), q('DL2ABC', '28', '40m'), q('DA0HQ', 'DARC'), q('F5ABC', '')]);
   // each band's zones and societies, not each mode's
   expect([s.points, s.mults, s.unsure.length]).toEqual([10, 3, 1]);
+});
+
+it('RSGB AFS: a point a QSO, no multipliers; datamodes: a station once on PSK63 and once on RTTY a band', () => {
+  const s = run('RSGB-AFS-DATA', M, [
+    q('G4ABC', '001', '80m', 'RTTY'), q('G4ABC', '002', '80m', 'PSK63'), q('G4ABC', '003', '40m', 'RTTY'), // three
+    q('G4ABC', '004', '80m', 'RTTY'), // a dupe
+    q('G4XYZ', '005', '80m', 'PSK31'), q('G4XYZ', '006', '20m', 'RTTY'), q('G4XYZ', '007', '80m', 'CW'), // not in it
+    q('DL1ABC', '', '40m', 'PSK63'), // (none sent: it counts)
+  ]);
+  expect([s.qsos, s.dupes, s.points, s.mults, s.total, s.none.length, s.unsure.length]).toEqual([4, 1, 4, 0, 4, 3, 0]);
+  const cw = run('RSGB-AFS-CW', M, [q('G4ABC', '1', '80m', 'CW'), q('G4ABC', '2', '40m', 'CW'), q('G4ABC', '3', '40m', 'CW'), q('G4ABC', '4', '80m', 'SSB')]);
+  expect([cw.total, cw.dupes, cw.none.length]).toEqual([2, 1, 1]);
+  expect(run('RSGB-AFS-SSB', M, [q('G4ABC', '1', '80m', 'LSB')]).total).toBe(1);
+  expect(C.rulesOf('RSGB-AFS-DATA')!.sends(M).exch).toBe('#');
 });
 
 describe('the digital ones, by distance', () => {

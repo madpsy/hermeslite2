@@ -263,8 +263,8 @@ in.
 - **Solar figures:** SFI, A and K are put on each new QSO when current figures are known.
 - **Awards** (Log, Analytics): what to confirm next, by which service, and why a QSO isn't confirmed yet.
 - **Contests** (Log, Contests…): this week's contests, from the WA7BNM Contest Calendar, and a logbook set up for one.
-  For the main CQ and ARRL contests, IARU HF and WW Digi the score is counted as you log, and each call shows as a
-  dupe, a new multiplier or a plain QSO. Drop an N1MM Logger+ call history file on the Log window to have exchanges
+  For the main CQ and ARRL contests, IARU HF, WW Digi and the RSGB's AFS the score is counted as you log, and each call
+  shows as a dupe, a new multiplier or a plain QSO. Drop an N1MM Logger+ call history file on the Log window to have exchanges
   suggested. What makes a dupe is the logbook's own choice (Log, Logbooks…, Edit): once a band on CW, phone and data,
   the same with each data mode counted (PSK63 and RTTY each once, as the RSGB's datamodes contests have it), once a band,
   or once only; and how far back, for a logbook kept for a series. Its Cabrillo log gives PSK as DG or, for the RSGB, PS.
