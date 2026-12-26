@@ -4,7 +4,8 @@
 # hl2tool_arm64: what UberSDR's installer fetches),
 # the transceiver (hl2trx, its web client inside) for macOS, Linux x86_64 and arm64 and Windows x86_64, as archives and
 # as installers (hl2trx server: a disk image for macOS, a setup program for Windows, .deb for Linux), its desktop
-# app (hl2trx client: disk images for macOS, an installer for Windows, .deb and AppImage for Linux), the gateware
+# app (hl2trx client: disk images for macOS, an installer for Windows, .deb and AppImage for Linux), the packet TNC
+# without a browser (hl2trx-packet: archives for macOS, Linux x86_64 and arm64 and Windows x86_64), the gateware
 # images in firmware/, and SHA256SUMS.
 #
 #   scripts/release.sh VERSION [--linux-host HOST] [--notes FILE] [--dry-run]
@@ -23,6 +24,7 @@
 #      in, signed, notarised and checked), Linux and Windows in Docker on HOST. It has its own version, in
 #      transceiver/desktop/package.json, which must be raised when that folder has changed since the last release; when
 #      it hasn't, the last release's files are published again;
+#      hl2trx-packet with packet-client/package.sh, likewise, with the release's version;
 #   3. tags HEAD vVERSION, pushes the tag and creates the release "vVERSION" with the assets, marked latest (the
 #      assets are gathered on HOST and uploaded from there: what HOST built never comes back, and only what this
 #      Mac built goes there, once);
@@ -50,7 +52,7 @@ while [ $# -gt 0 ]; do
         --linux-host) LINUX_HOST=${2:?--linux-host needs a host}; shift 2 ;;
         --notes) NOTES=${2:?--notes needs a file}; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown option $1" ;;
         *) [ -z "$VERSION" ] || die "one version only"; VERSION=${1#v}; shift ;;
     esac
@@ -128,6 +130,9 @@ ssh -o ConnectTimeout=15 "$LINUX_HOST" "docker info >/dev/null 2>&1" || die "no 
 for c in cargo npm zip; do command -v $c >/dev/null || die "$c not found (the transceiver's build)"; done
 TRX_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' transceiver/server/Cargo.toml | head -1)
 [ "$TRX_VERSION" = "$VERSION" ] || die "the transceiver is $TRX_VERSION (transceiver/server/Cargo.toml): make it $VERSION"
+# (hl2trx-packet builds with the transceiver's crates: its Cargo.lock has their version)
+(cd packet-client && cargo metadata --locked --format-version 1 >/dev/null 2>&1) ||
+    die "packet-client/Cargo.lock isn't up to date: run cargo check in packet-client/, and commit it"
 
 # The desktop app has a version of its own, raised only when it changes: people who have it are told of a newer one. One
 # that hasn't changed since the last release is published again, the same files.
@@ -267,13 +272,24 @@ else
         rm sums SHA256SUMS && mv * ../$RA/ && cd .. && rmdir $RA.client" ||
         die "couldn't get the desktop app of $PREV_TAG on $LINUX_HOST"
 fi
+say "hl2trx-packet: macOS here, Linux and Windows on $LINUX_HOST"
+PKT=$WORK/src/packet-client
+BUILD_HOST=$LINUX_HOST PACKAGE_KEEP_REMOTE=1 "$PKT/package.sh" --version "$VERSION" linux windows > "$WORK/packet-linux.log" 2>&1 & packet_job=$!
+PACKAGE_MACOS_SIGN=1 "$PKT/package.sh" --version "$VERSION" macos > "$WORK/packet-macos.log" 2>&1 ||
+    { tail -30 "$WORK/packet-macos.log" >&2; die "hl2trx-packet for macOS couldn't be built"; }
+wait $packet_job || { tail -30 "$WORK/packet-linux.log" >&2; die "hl2trx-packet for Linux and Windows couldn't be built"; }
+archs=$(lipo -archs "$PKT/dist/hl2trx-packet-macos-universal/hl2trx-packet")
+[[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || die "hl2trx-packet is not universal: $archs"
+cp "$PKT/dist/hl2trx-packet-macos-universal.zip" "$OUT/"
+remote "cd hl2trx-packet-build/packet-client/dist && cp hl2trx-packet-linux-{x86_64,arm64}.tar.gz hl2trx-packet-windows-x86_64.zip ~/$RA/ &&
+    cd && rm -rf hl2trx-packet-build/packet-client/dist" || die "couldn't gather hl2trx-packet on $LINUX_HOST"
 # What will be published, unpacked as a user would: signed, and notarised as Apple says
 mkdir -p "$WORK/check"
-unzip -q "$OUT/hl2trx-macos-universal.zip" -d "$WORK/check" && tar -xzf "$OUT/hermeslite2-macos-universal.tar.gz" -C "$WORK/check" ||
+unzip -q "$OUT/hl2trx-macos-universal.zip" -d "$WORK/check" && unzip -q "$OUT/hl2trx-packet-macos-universal.zip" -d "$WORK/check" && tar -xzf "$OUT/hermeslite2-macos-universal.tar.gz" -C "$WORK/check" ||
     die "a macOS archive doesn't unpack"
 scripts/macos-sign.sh --verify "$WORK/check/hl2trx-$VERSION-macos-universal/hl2trx" \
     "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2tool" "$WORK/check/hermeslite2-$VERSION-macos-universal/hl2relay" \
-    "$OUT/hl2tool_macos" >&2 || die "a macOS program to be published isn't notarised"
+    "$WORK/check/hl2trx-packet-macos-universal/hl2trx-packet" "$OUT/hl2tool_macos" >&2 || die "a macOS program to be published isn't notarised"
 
 # ---------------------------------------------------------------------------------------------------- gateware
 cp firmware/*.rbf firmware/gateware.json "$OUT/"
@@ -306,6 +322,9 @@ PREV=$(git tag --list 'v*' --sort=-v:refname | head -1)
     echo "| \`hl2trx-client-windows-x86_64.exe\` | hl2trx client for Windows x86_64 (10 or later): its installer |"
     echo "| \`hl2trx-client-linux-x86_64.deb\`, \`hl2trx-client-linux-arm64.deb\` | hl2trx client for Debian, Ubuntu and Raspberry Pi OS (64-bit) |"
     echo "| \`hl2trx-client-linux-x86_64.AppImage\`, \`hl2trx-client-linux-arm64.AppImage\` | hl2trx client for other Linux systems |"
+    echo "| \`hl2trx-packet-macos-universal.zip\` | \`hl2trx-packet\`, a packet TNC on an hl2trx server without a browser, for macOS 11+ (Apple silicon and Intel); see [packet-client/README.md](https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/blob/$TAG/packet-client/README.md) |"
+    echo "| \`hl2trx-packet-linux-x86_64.tar.gz\`, \`hl2trx-packet-linux-arm64.tar.gz\` | \`hl2trx-packet\` for Linux x86_64 and arm64, with its service (glibc 2.34+: Ubuntu 22.04, Debian 12, Raspberry Pi OS bookworm or later) |"
+    echo "| \`hl2trx-packet-windows-x86_64.zip\` | \`hl2trx-packet\` for Windows x86_64 (10 or later) |"
     for f in firmware/*.rbf; do
         b=$(basename "$f")
         case "$b" in

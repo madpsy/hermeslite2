@@ -1,0 +1,21 @@
+[Unit]
+Description=hl2trx-packet: a headless packet TNC on an hl2trx server
+Documentation=https://github.com/madpsy/hermeslite2/tree/main/packet-client
+Wants=network-online.target
+After=network-online.target hl2trx.service
+
+[Service]
+ExecStart=/usr/local/bin/hl2trx-packet --config ${CREDENTIALS_DIRECTORY}/options
+LoadCredential=options:/etc/hl2trx-packet.conf
+DynamicUser=yes
+Restart=always
+RestartSec=30
+# (what's asked of it is wrong: trying again won't help)
+RestartPreventExitStatus=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
