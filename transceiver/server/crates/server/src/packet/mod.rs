@@ -812,6 +812,7 @@ impl Packet {
         // (not measured yet, or no modulator: a moment; it goes at the next chance)
         m.waiting.front()?.secs?;
         let mut out = m.ready.take_if(|o| *o.settings() == m.set.tx)?;
+        out.sent_on(m.set.emission);
         let mut frames = Vec::new();
         Self::join(m, &mut out, &mut frames, limit_s, now);
         if frames.is_empty() {

@@ -15,7 +15,7 @@ pub(super) const SIDE: usize = 24;
 pub(super) const CUT_HZ: f64 = 6_000.0;
 pub(super) const BETA: f64 = 8.0;
 
-/// The 12 kHz modems' level. Their samples reach full scale, and between them the wave goes over it, more with some
+/// The 12 kHz modems' level on FM. Their samples reach full scale, and between them the wave goes over it, more with some
 /// data, and some centres, than others: the modulator would clip that in FM. So each is as far under as its worst needs
 /// (of 400 frames): −0.45 to −1.1 dB, and −1.4 for ARDOP packet's wide modes, many carriers cut at full scale (all of
 /// its modes, so that they're alike).
@@ -27,6 +27,38 @@ fn level(m: Modem) -> f32 {
         Modem::Afsk300 | Modem::Afsk2400 | Modem::Qpsk4800 | Modem::V26b2400 => 0.92,
         Modem::Qpsk3600 | Modem::Psk8_4800 => 0.93,
         _ => 0.95,
+    }
+}
+
+/// The same on a sideband, where it's the envelope's peaks that count, not the wave's own: the worst of each modem's
+/// (of 400 frames, through the transmitter's filter) at −0.2 dBFS, just under the ALC, as loud as it can go with nothing
+/// cut. Most frames' highest is up to 1 dB less.
+fn sideband_level(s: &Settings) -> f32 {
+    match s.modem {
+        Modem::Ardop => match s.ardop_mode {
+            0..=1 | 4 => 1.03,
+            2 => 1.01,
+            3 => 0.99,
+            5 => 0.94,
+            // (many carriers, cut at full scale by the modem)
+            6 | 7 => 0.82,
+            8 | 10 | 12 => 0.84,
+            11 => 0.83,
+            _ => 0.81,
+        },
+        Modem::Bpsk300 | Modem::Mpsk400 | Modem::Psk8_900 => 1.02,
+        Modem::Bpsk600 | Modem::Qpsk600 => 1.01,
+        Modem::Bpsk1200 => 0.99,
+        Modem::Afsk1200 => 0.98,
+        Modem::Afsk300 => 0.97,
+        Modem::V26b2400 => 0.96,
+        Modem::Afsk600 | Modem::V26a2400 => 0.95,
+        Modem::Qpsk2400 => 0.93,
+        Modem::Bpsk2400 | Modem::Qpsk4800 => 0.9,
+        Modem::Afsk2400 | Modem::Qpsk3600 => 0.84,
+        Modem::Psk8_4800 => 0.82,
+        // (FM only)
+        Modem::Ruh4800 | Modem::Ruh9600 => 1.0,
     }
 }
 
@@ -79,7 +111,7 @@ pub fn plan(s: &Settings, emission: Emission) -> Plan {
     let w = width(s);
     // (measured through the chain, in the tests: every one's envelope moves, the tone modems' too. Those are of constant
     // amplitude as they're made, but the original's band-pass, a little wider than the shift, leaves ripple on them)
-    let envelope = Envelope::Varying;
+    let envelope = Envelope::Peaked;
     if matches!(emission, Emission::Fm { .. }) {
         let top = if s.modem.fm_only() { w } else { (s.hz + w / 2.0 + EDGE_HZ).max(FM_TOP_HZ) };
         return Plan { low_hz: 0.0, high_hz: top, envelope };
@@ -115,6 +147,8 @@ pub fn shared_s(s: &Settings) -> f64 {
 /// A transmission as the transmitter pulls it.
 pub struct Outgoing {
     set: Settings,
+    /// The 12 kHz modems' level.
+    level: f32,
     tx: Transmitter,
     up: Option<nr::Resampler>,
     /// 48 kHz samples made and not taken yet.
@@ -135,6 +169,7 @@ impl Outgoing {
         let up = 48_000 / set.modem.rate() as usize;
         Outgoing {
             set,
+            level: level(set.modem),
             tx: Transmitter::new(set),
             up: (up > 1).then(|| nr::Resampler::new(up, 1, SIDE, 48_000.0 / up as f64, CUT_HZ, BETA)),
             out: Vec::new(),
@@ -149,6 +184,14 @@ impl Outgoing {
 
     pub fn settings(&self) -> &Settings {
         &self.set
+    }
+
+    /// As loud as it can be sent this way (before any of it is made): made for FM, a sideband takes more.
+    pub fn sent_on(&mut self, emission: Emission) {
+        self.level = match emission {
+            Emission::Fm { .. } => level(self.set.modem),
+            Emission::Usb | Emission::Lsb => sideband_level(&self.set),
+        };
     }
 
     /// A frame to go in it, `secs` long alone.
@@ -191,8 +234,7 @@ impl Outgoing {
         let was = self.out.len();
         match &mut self.up {
             Some(u) => {
-                let level = level(self.set.modem);
-                b[..n].iter_mut().for_each(|v| *v *= level);
+                b[..n].iter_mut().for_each(|v| *v *= self.level);
                 u.process(&b[..n], &mut self.out);
                 if n < b.len() {
                     // (what's in the interpolator)

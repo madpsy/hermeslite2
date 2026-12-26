@@ -528,7 +528,7 @@ fn data_params(req: &DataReq) -> TxParams {
     let p = |mode| TxParams {
         low_hz: req.low_hz,
         high_hz: req.high_hz,
-        constant_envelope: constant,
+        constant_envelope: req.envelope != Envelope::Varying,
         ..TxParams::data(mode)
     };
     match (req.emission, constant) {
@@ -571,9 +571,12 @@ pub enum Envelope {
     /// modes, several signals at once. Its peaks need the headroom, or the ALC would cut them (distortion,
     /// splatter): it goes out as voice does, peaks at −1.5 dBFS.
     Varying,
+    /// The amplitude moves, but its encoder has measured how high it goes and sends its envelope's peaks at full scale,
+    /// so it needs no more headroom than a constant one: they go out as high as FT8 does (packet).
+    Peaked,
 }
 
-/// A streamed transmission's waveform (48 kHz, peak 1), made as it goes.
+/// A streamed transmission's waveform (48 kHz, its envelope's peak 1), made as it goes.
 pub trait DataStream: Send {
     /// Up to `out.len()` samples; fewer: the stream has ended (after them).
     fn fill(&mut self, out: &mut [f32]) -> usize;
@@ -1457,12 +1460,48 @@ pub(crate) fn start(
     Ok((Tx { cmd: ctx, status, notify, monitor, data_events, overs, monitor_sent, pd, sweeps, config, so2r, jack }, t))
 }
 
+/// The transmit loop's stalls while keyed: a turn's work and the wait for the next, together over `STALL_LOG`.
+struct Stalls {
+    /// When the last turn ended, and how long its work took.
+    ended: Instant,
+    work: Duration,
+    /// This over's.
+    count: u32,
+}
+
+impl Stalls {
+    fn new(now: Instant) -> Stalls {
+        Stalls { ended: now, work: Duration::ZERO, count: 0 }
+    }
+
+    /// A turn begins: the stall before it and how much of that was waiting, if it's one to log (an over's first 20, then
+    /// every 100th).
+    fn begin(&mut self, now: Instant, idle: bool) -> Option<(Duration, Duration)> {
+        if idle {
+            self.count = 0;
+            return None;
+        }
+        let waited = now.duration_since(self.ended);
+        let gap = waited + self.work;
+        if gap < STALL_LOG {
+            return None;
+        }
+        self.count += 1;
+        (self.count <= 20 || self.count.is_multiple_of(100)).then_some((gap, waited))
+    }
+
+    /// It ends. `prepared`: it keyed a data transmission. Its work is then the chain's setting and its first 100 ms made,
+    /// well before any of it is due: no stall.
+    fn end(&mut self, began: Instant, now: Instant, prepared: bool) {
+        self.ended = now;
+        self.work = if prepared { Duration::ZERO } else { now.duration_since(began) };
+    }
+}
+
 impl State {
     fn run(&mut self, cmds: Receiver<TxCmd>, hls: Receiver<Hls1>) {
         let mut next_status = Instant::now();
-        // (stalls while keyed: how long the last turn's work took, and the wait for this one; logged at most 20
-        // times, then every 100th)
-        let (mut turn_end, mut work, mut stalls) = (Instant::now(), Duration::ZERO, 0u32);
+        let mut stalls = Stalls::new(Instant::now());
         loop {
             crossbeam_channel::select! {
                 recv(cmds) -> c => match c {
@@ -1473,17 +1512,15 @@ impl State {
                 default(Duration::from_millis(1)) => {}
             }
             let now = Instant::now();
-            let gap = now.duration_since(turn_end) + work;
-            if gap >= STALL_LOG && !matches!(self.phase, Phase::Idle) {
-                stalls += 1;
-                if stalls <= 20 || stalls % 100 == 0 {
-                    tracing::warn!(
-                        "transmit loop stalled {:.1} ms while keyed (work {:.1} ms, waiting {:.1} ms; stall {stalls})",
-                        gap.as_secs_f64() * 1e3,
-                        work.as_secs_f64() * 1e3,
-                        now.duration_since(turn_end).as_secs_f64() * 1e3
-                    );
-                }
+            let idle = matches!(self.phase, Phase::Idle);
+            if let Some((gap, waited)) = stalls.begin(now, idle) {
+                tracing::warn!(
+                    "transmit loop stalled {:.1} ms while keyed (work {:.1} ms, waiting {:.1} ms; stall {} of this over)",
+                    gap.as_secs_f64() * 1e3,
+                    (gap - waited).as_secs_f64() * 1e3,
+                    waited.as_secs_f64() * 1e3,
+                    stalls.count
+                );
             }
             self.generate(now);
             self.data_step(now);
@@ -1509,8 +1546,7 @@ impl State {
                 self.write_io();
                 self.publish(now);
             }
-            turn_end = Instant::now();
-            work = turn_end.duration_since(now);
+            stalls.end(now, Instant::now(), idle && self.data_keyed());
         }
         if !matches!(self.phase, Phase::Idle) {
             self.cut("server stopping");
@@ -7522,6 +7558,33 @@ mod tests {
             .find_map(|d| d.loud.iter().position(|&l| l).map(|k| d.at + Duration::from_secs_f64(k as f64 / 48_000.0)))
     }
 
+    /// A stall is told of, but not a data transmission's preparation; each over has its own count.
+    #[test]
+    fn stalls_are_counted_an_over_at_a_time() {
+        let ms = Duration::from_millis;
+        let mut t = Instant::now();
+        let mut s = Stalls::new(t);
+        // A turn that works `work` ms, `wait` ms after the last: whether what came before it was logged.
+        let mut turn = |wait: u64, work: u64, idle: bool, prepared: bool| {
+            t += ms(wait);
+            let said = s.begin(t, idle);
+            s.end(t, t + ms(work), prepared);
+            t += ms(work);
+            said
+        };
+        assert_eq!(turn(50, 15, true, true), None, "idle");
+        assert_eq!(turn(1, 0, false, false), None, "its preparation");
+        assert_eq!(turn(13, 0, false, false), Some((ms(13), ms(13))), "late for its turn");
+        assert_eq!(turn(1, 14, false, false), None);
+        assert_eq!(turn(1, 0, false, false), Some((ms(15), ms(1))), "slow work");
+        // (a wait just after the preparation is still a stall)
+        turn(1, 15, true, true);
+        assert_eq!(turn(20, 0, false, false), Some((ms(20), ms(20))));
+        assert_eq!((2..=300).filter(|_| turn(20, 0, false, false).is_some()).count(), 19 + 3);
+        turn(1, 0, true, false);
+        assert!(turn(20, 0, false, false).is_some(), "the next over's first");
+    }
+
     /// What moves in amplitude goes out as it was made, at the level it was sent: nothing brings it up to the ALC.
     #[test]
     fn a_varying_envelope_goes_out_at_its_level() {
@@ -7532,9 +7595,11 @@ mod tests {
             let mut c = TxChain::new(p);
             let (mut z, mut alc) = (Vec::new(), 0f32);
             let amp = 10f32.powf((level_db - 6.0) / 20.0);
-            for b in req.audio.chunks_exact(dsp::tx::BLOCK) {
-                let x: Vec<f32> = b.iter().map(|v| v * amp).collect();
-                alc = alc.min(c.process(&x, &mut z).alc_db);
+            // (a start without an edge, as an encoder's is: the band-pass goes over at one)
+            let rise = |i: usize| 0.5 - 0.5 * (std::f32::consts::PI * (i as f32 / 960.0).min(1.0)).cos();
+            let audio: Vec<f32> = req.audio.iter().enumerate().map(|(i, v)| v * amp * rise(i)).collect();
+            for x in audio.chunks_exact(dsp::tx::BLOCK) {
+                alc = alc.min(c.process(x, &mut z).alc_db);
             }
             let pk = z[z.len() / 2..].iter().map(|v| v.norm()).fold(0f32, f32::max);
             (20.0 * pk.log10(), alc)
@@ -7545,6 +7610,11 @@ mod tests {
         }
         let (pk, _) = peak(Envelope::Constant, 0.0);
         assert!((pk + 0.5).abs() < 0.2, "{pk:.2} dBFS");
+        // Its peaks known: as high as a constant envelope's, and still at the level it's sent.
+        for (level, out) in [(0.0, -0.5), (-3.0, -3.5), (-10.0, -10.5)] {
+            let (pk, alc) = peak(Envelope::Peaked, level);
+            assert!((pk - out).abs() < 0.15 && alc > -0.02, "{level} dB: {pk:.2} dBFS, ALC {alc:.2}");
+        }
     }
 
     /// The amplitude and phase of `z` at `hz` (48 kHz).

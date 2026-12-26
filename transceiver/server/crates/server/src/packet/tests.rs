@@ -726,6 +726,7 @@ fn each_modem_goes_through_the_chain_whole() {
             let emission = if m.fm_only() { Emission::Fm { deviation_hz: 2_400.0 } } else { Emission::Usb };
             let plan = stream::plan(&set, emission);
             let mut o = Outgoing::new(set);
+            o.sent_on(emission);
             let secs = stream::seconds(&set, &f).unwrap();
             for _ in 0..2 {
                 o.push(&f, secs).unwrap();
@@ -746,7 +747,9 @@ fn each_modem_goes_through_the_chain_whole() {
             let peak = x.iter().fold(0f32, |a, v| a.max(v.abs()));
             let mean = (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
             println!("{:<18} peak {peak:.3}, crest {:.1} dB", m.name(), 20.0 * (peak / mean).log10());
-            assert!(peak <= 1.0, "{m:?} {ardop}: peak {peak}");
+            // (FM's modulator would clip it over 1; a sideband's filter comes before anything that would)
+            let most = if matches!(emission, Emission::Fm { .. }) { 1.0 } else { 1.04 };
+            assert!(peak <= most, "{m:?} {ardop}: peak {peak}");
             // Set as the engine sets it for this envelope.
             if matches!(emission, Emission::Fm { .. }) {
                 continue;
@@ -754,6 +757,7 @@ fn each_modem_goes_through_the_chain_whole() {
             let p = dsp::tx::TxParams {
                 low_hz: plan.low_hz,
                 high_hz: plan.high_hz,
+                constant_envelope: true,
                 ..dsp::tx::TxParams::data(dsp::tx::TxMode::DigU)
             };
             let mut c = dsp::tx::TxChain::new(p);
@@ -771,7 +775,7 @@ fn each_modem_goes_through_the_chain_whole() {
             let crest = 20.0 * (mid.iter().map(|v| v.norm()).fold(0f32, f32::max) / mean).log10();
             println!("{:<18} out {:.2} dBFS, envelope {crest:.1} dB, ALC {alc:.2} dB", m.name(), 20.0 * out.log10());
             assert!(clamps == 0 && alc > -0.1, "{m:?}: ALC {alc} dB, {clamps} clamps");
-            assert!(plan.envelope == engine::tx::Envelope::Varying && crest > 0.5, "{m:?}: envelope {crest} dB");
+            assert!(plan.envelope == engine::tx::Envelope::Peaked && crest > 0.5, "{m:?}: envelope {crest} dB");
         }
     }
 }
@@ -1663,6 +1667,77 @@ fn no_modem_goes_over_full_scale() {
                         let top = b[..n].iter().fold(0f32, |a, v| a.max(v.abs()));
                         assert!(top <= 1.0, "{m:?} at {hz} Hz: {top}");
                     }
+                }
+            });
+        }
+    });
+}
+
+/// How high a modem's envelope goes on a sideband, out of the transmitter's chain, and the most its ALC took, dB: of
+/// `frames` frames of many lengths, each at one of four centres, their highest in order.
+fn heights(m: packet::Modem, ardop_mode: u8, frames: usize) -> (Vec<f32>, f32) {
+    let (mut all, mut alc) = (Vec::new(), 0f32);
+    let new = packet::tx::Settings::new(m);
+    // (a wide one's band has to be on its own side of the carrier, and within the audio)
+    let wide = stream::plan(&new, Emission::Usb).high_hz - new.hz > 900.0;
+    let at = if wide { [1_700.0, 1_500.0, 1_600.0, 1_800.0] } else { [1_700.0, 1_500.0, 850.0, 2_200.0] };
+    for k in 0..frames {
+        let hz = m.fixed_hz().unwrap_or(at[k % 4]);
+        let set = packet::tx::Settings { hz, ardop_mode, txdelay_ms: 50, ..new };
+        let plan = stream::plan(&set, Emission::Usb);
+        assert_eq!(plan.envelope, engine::tx::Envelope::Peaked);
+        let mut o = Outgoing::new(set);
+        o.sent_on(Emission::Usb);
+        let mut r = k as u32 * 7_919 + 1;
+        let f = std::iter::repeat_with(|| {
+            r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (r >> 16) as u8
+        });
+        o.push(&f.take(20 + k * 37 % 180).collect::<Vec<_>>(), 1.0).unwrap();
+        // (as the engine sets it for this envelope)
+        let mut c = dsp::tx::TxChain::new(dsp::tx::TxParams {
+            low_hz: plan.low_hz,
+            high_hz: plan.high_hz,
+            constant_envelope: true,
+            ..dsp::tx::TxParams::data(dsp::tx::TxMode::DigU)
+        });
+        let (mut z, mut b, mut n, mut after, mut top) = (Vec::new(), [0f32; 960], 960, 0, 0f32);
+        while after < 10 {
+            b.fill(0.0);
+            if n == b.len() {
+                n = o.fill(&mut b);
+            } else {
+                after += 1;
+            }
+            b.iter_mut().for_each(|v| *v *= 0.501);
+            z.clear();
+            alc = alc.min(c.process(&b, &mut z).alc_db);
+            top = z.iter().map(|v| v.norm()).fold(top, f32::max);
+        }
+        all.push(20.0 * top.log10());
+    }
+    all.sort_by(f32::total_cmp);
+    (all, alc)
+}
+
+/// On a sideband every modem goes out as loud as it can, as FT8 does (its peaks at −0.5 dBFS): nothing for the ALC to cut.
+#[test]
+fn each_modem_is_as_loud_as_it_can_be() {
+    // (the levels were set from 400)
+    const FRAMES: usize = 40;
+    let ardop = |m| if m == packet::Modem::Ardop { 13 } else { 1 };
+    let sideband = packet::Modem::ALL.into_iter().filter(|m| !m.fm_only());
+    let jobs: Vec<_> = sideband.flat_map(|m| (0..ardop(m)).map(move |a| (m, a))).collect();
+    let next = AtomicU64::new(0);
+    std::thread::scope(|t| {
+        for _ in 0..8 {
+            t.spawn(|| {
+                while let Some(&(m, a)) = jobs.get(next.fetch_add(1, Ordering::Relaxed) as usize) {
+                    let (all, alc) = heights(m, a, FRAMES);
+                    let (mid, top) = (all[FRAMES / 2], all[FRAMES - 1]);
+                    println!("{:<18} {a:>2}: most {mid:.2} dBFS, the highest {top:.2}, ALC {alc:.2} dB", m.name());
+                    assert!(top < -0.1 && alc > -0.02, "{m:?} {a}: {top} dBFS, ALC {alc} dB");
+                    assert!(mid > -1.3 && top > -0.8, "{m:?} {a}: {mid} and {top} dBFS");
                 }
             });
         }
