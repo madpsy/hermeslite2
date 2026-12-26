@@ -711,8 +711,9 @@ button shows how many programs are connected, and **TX** when they may transmit.
 and so on, as for CAT and TCI.
 
 - **What they hear:** every frame heard by the packet decoder marked **TX**, on KISS port 0. The other decoders' frames
-  are only in their windows. The decoders run in the page: with none open, or none marked TX, programs hear nothing. Up
-  to eight programs at once, each gets everything.
+  are only in their windows. The decoders run in the page: with none open, or none marked TX, programs hear nothing.
+  [`hl2trx-packet`](../packet-client/README.md) decodes without a browser. Up to eight programs at once, each gets
+  everything.
 - **What they send:** nothing, until **Programs only listen**, in a Packet decoder, is switched to **Programs may
   transmit** as well. Then a data frame for port 0 (the only one) goes out as the decoder marked TX is set: its modem,
   frequency, sideband (or FM), level and TXDELAY, with the transmitter settings, limits and band plan of the browser that
