@@ -2530,7 +2530,8 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .pkt { overflow-y: auto; }
 .pkt > * { flex: none; }
 .pkt > .pkt-panes { flex: 1 1 0; min-height: 140px; }
-.pkt-chan { min-width: 14ch; text-align: center; }
+/* (as wide as its longest word, "channel in use", padding and border on top: it never changes width) */
+.pkt-chan { box-sizing: content-box; width: 14ch; text-align: center; white-space: nowrap; }
 .pkt-chan.tx { color: #fff; background: var(--tx); border-color: var(--tx); }
 .pkt-chan.s1 { color: var(--fault-text); background: var(--warn); border-color: var(--warn); }
 .pkt-wait { color: var(--warn); }
