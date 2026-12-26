@@ -265,7 +265,9 @@ in.
 - **Contests** (Log, Contests…): this week's contests, from the WA7BNM Contest Calendar, and a logbook set up for one.
   For the main CQ and ARRL contests, IARU HF and WW Digi the score is counted as you log, and each call shows as a
   dupe, a new multiplier or a plain QSO. Drop an N1MM Logger+ call history file on the Log window to have exchanges
-  suggested.
+  suggested. What makes a dupe is the logbook's own choice (Log, Logbooks…, Edit): once a band on CW, phone and data,
+  the same with each data mode counted (PSK63 and RTTY each once, as the RSGB's datamodes contests have it), once a band,
+  or once only; and how far back, for a logbook kept for a series. Its Cabrillo log gives PSK as DG or, for the RSGB, PS.
 - **Other loggers** (Log, Uploads…): each QSO sent on to Cloudlog, Wavelog, HRDLog.net, N3FJP, DXKeeper, programs that
   take N1MM+ broadcasts, or any that takes ADIF over UDP or TCP. Test says what it found. A QSO that may have arrived
   is never sent again by itself.

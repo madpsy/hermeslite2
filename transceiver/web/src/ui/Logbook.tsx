@@ -110,6 +110,11 @@ const CONTEST_IDS = [
   'NAQP-SSB',
   'NAQP-RTTY',
   'RSGB-IOTA',
+  'RSGB-80M-CC',
+  'RSGB-80M-AUT',
+  'RSGB-AFS-CW',
+  'RSGB-FT4',
+  'RSGB-HQP',
   'WAEDC',
   'SAC-CW',
   'SAC-SSB',
@@ -130,6 +135,7 @@ export function LogWindow() {
   const radioMode = useStore((s) => LB.tuned(s).mode);
   const contest = LB.isContest(book);
   const rule = LB.dupeRule(book);
+  const dupeH = LB.dupesIn(book).hours;
   const refs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
   const [booksOpen, setBooksOpen] = useState<{ make?: LB.BookIn } | null>(null);
   // (a file dropped on the window, or null to choose one)
@@ -169,7 +175,7 @@ export function LogWindow() {
   // (activating: the programme's rule, against this activation's QSOs)
   const act = useAct((s) => s.a);
   const actDupe = act.on && !d.editing;
-  const dupe = !book ? null : actDupe ? (call ? Act.dupe(worked, book.id, act, band, mode, nowMs, d.f.POTA_REF) : null) : LF.dupeOf(worked, d.editing?.book ?? book.id, band, mode, rule, d.editing?.id ?? null);
+  const dupe = !book ? null : actDupe ? (call ? Act.dupe(worked, book.id, act, band, mode, nowMs, d.f.POTA_REF) : null) : LF.dupeOf(worked, d.editing?.book ?? book.id, band, mode, LB.dupesIn(st.books.find((b) => b.id === d.editing?.book) ?? book, (d.when.trim() && LF.typedTime(d.when, nowMs)) || nowMs), d.editing?.id ?? null);
   const check = useMemo(() => LF.partialBoth(st.lookup.calls, st.scp, call), [st.lookup, st.scp, call]);
   const n1 = useMemo(() => LF.nPlusOneBoth(st.lookup.calls, st.scp, call), [st.lookup, st.scp, call]);
   const bookName = (id: number) => st.books.find((b) => b.id === id)?.name ?? '?';
@@ -403,7 +409,7 @@ export function LogWindow() {
           <span className="st-v">
             {book.count} QSO{book.count === 1 ? '' : 's'}
             {book.station_call ? ` as ${book.station_call}` : ''}
-            {rule !== 'none' ? ` · dupes ${LF.DUPE_RULES.find((r) => r.id === rule)!.label.toLowerCase()}` : ''}
+            {rule !== 'none' ? ` · dupes ${LF.DUPE_RULES.find((r) => r.id === rule)?.said ?? ''}${dupeH ? `, within ${LF.DUPE_HOURS.find((x) => x.h === dupeH)?.label ?? `${dupeH} h`}` : ''}` : ''}
             {ex ? ` · sending ${ex}` : ''}
           </span>
         )}
@@ -1101,7 +1107,7 @@ function Books({ make, onClose }: { make: LB.BookIn | null; onClose: () => void 
                   ))}
                 </datalist>
               </label>
-              <label className="log-f" title="When a call is a dupe (in contests, mode means CW, phone or data)">
+              <label className="log-f" title="When a call is a dupe. “Each data mode”: once on RTTY, once on PSK (any speed), once on FT8 and so on, as in the RSGB’s datamodes contests">
                 <span className="st-l">Dupes</span>
                 <select value={LB.dupeRule(form.b)} onChange={(e) => setS({ dupe: e.target.value as LF.DupeRule })}>
                   {LF.DUPE_RULES.map((r) => (
@@ -1111,6 +1117,18 @@ function Books({ make, onClose }: { make: LB.BookIn | null; onClose: () => void 
                   ))}
                 </select>
               </label>
+              {LB.dupeRule(form.b) !== 'none' && (
+                <label className="log-f" title="How far back a QSO makes a dupe: for a logbook kept for a contest held every month or year, so that last time’s QSOs aren’t dupes of this one’s">
+                  <span className="st-l">Dupes within</span>
+                  <select value={LB.dupesIn(form.b).hours} onChange={(e) => setS({ dupe_h: Number(e.target.value) })}>
+                    {LF.DUPE_HOURS.map((r) => (
+                      <option key={r.h} value={r.h}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="log-f" title="The exchange sent, filled into each QSO: # is the serial (001, 002, …), as in “#” for a serial, “14” for a zone, “M9PSY IO75” …">
                 <span className="st-l">Exchange sent</span>
                 <input value={(s.exch as string) ?? ''} size={12} placeholder="# (serial), 14, …" onChange={(e) => setS({ exch: e.target.value.toUpperCase() })} />

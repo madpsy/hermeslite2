@@ -3,7 +3,8 @@
 //! contest's QSOs between two dates, oldest first, and the end.
 //!
 //! A QSO's frequency is given in kHz below 30 MHz, else as the band's Cabrillo name (50, 70, 144 ... 241G, LIGHT);
-//! its mode as one of CW, PH, FM, RY or DG (every digital mode). The exchange is the RST, then the serial number
+//! its mode as one of CW, PH, FM, RY or DG (every digital mode), PSK's as another code where the contest's sponsor asks
+//! for one (the RSGB's: PS, PK or PM). The exchange is the RST, then the serial number
 //! (STX/SRX, three digits at least) and the rest of the exchange (STX_STRING/SRX_STRING) as logged, each side's
 //! placeholder given when the other side has one, so the columns line up.
 
@@ -148,13 +149,20 @@ pub fn freq_text(hz: Option<u64>) -> String {
     BANDS.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&khz)).map_or_else(|| khz.to_string(), |b| b.2.to_string())
 }
 
-/// ADIF's mode as one of Cabrillo's five: CW, PH (phone), FM, RY (RTTY), DG (the rest: the digital modes).
-pub fn mode_text(mode: &str) -> &'static str {
+/// PSK's code as asked for: PS, PK or PM, else Cabrillo 3.0's for every digital mode.
+pub fn psk_code(asked: &str) -> &'static str {
+    ["PS", "PK", "PM"].into_iter().find(|c| c.eq_ignore_ascii_case(asked.trim())).unwrap_or("DG")
+}
+
+/// ADIF's mode as one of Cabrillo's five: CW, PH (phone), FM, RY (RTTY), DG (the rest: the digital modes); PSK (of any
+/// speed) as `psk`.
+pub fn mode_text(mode: &str, psk: &'static str) -> &'static str {
     match mode {
         "CW" => "CW",
         "SSB" | "AM" | "LSB" | "USB" | "PH" => "PH",
         "FM" => "FM",
         "RTTY" | "RY" => "RY",
+        m if m.contains("PSK") => psk,
         _ => "DG",
     }
 }
@@ -215,8 +223,8 @@ fn given<'a>(f: &'a Fields, k: &str) -> Option<&'a str> {
     f.get(k).map(String::as_str).filter(|v| !v.is_empty())
 }
 
-/// A QSO's line: `station` is the callsign it was made as (the log's).
-pub fn qso_line(f: &Fields, station: &str) -> String {
+/// A QSO's line: `station` is the callsign it was made as (the log's), `psk` PSK's mode code (`psk_code`).
+pub fn qso_line(f: &Fields, station: &str, psk: &'static str) -> String {
     let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
     let freq = freq_text(given(f, "FREQ").and_then(freq_hz));
     let date = get("QSO_DATE");
@@ -224,7 +232,7 @@ pub fn qso_line(f: &Fields, station: &str) -> String {
         if date.len() == 8 { format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]) } else { date.to_string() };
     let time: String = get("TIME_ON").chars().take(4).collect();
     let mut s =
-        format!("QSO: {freq:>6} {} {date} {time} {station:<13} {:>3} ", mode_text(get("MODE")), get("RST_SENT"));
+        format!("QSO: {freq:>6} {} {date} {time} {station:<13} {:>3} ", mode_text(get("MODE"), psk), get("RST_SENT"));
     let stx = given(f, "STX");
     let stx_string = after_serial(get("STX_STRING"), stx);
     if let Some(n) = stx {
@@ -288,10 +296,10 @@ pub fn contest_qsos(db: &Db, book: i64, contest: &str, from: Option<&str>, to: O
 }
 
 /// The whole log.
-pub fn log(h: &Header, qsos: &[Fields], station: &str) -> String {
+pub fn log(h: &Header, qsos: &[Fields], station: &str, psk: &'static str) -> String {
     let mut s = header(h);
     for q in qsos {
-        s.push_str(&qso_line(q, station));
+        s.push_str(&qso_line(q, station, psk));
     }
     s.push_str(FOOTER);
     s
@@ -354,7 +362,7 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         assert_eq!(
-            qso_line(&f, "M9PSY"),
+            qso_line(&f, "M9PSY", "DG"),
             "QSO:  14012 CW 2026-12-16 1200 M9PSY         599 005    G4ABC         599 017    0\n"
         );
     }
@@ -382,6 +390,37 @@ mod tests {
         assert_eq!(freq_text(Some(300_000_000_000)), "LIGHT");
         assert_eq!(freq_text(Some(999)), "");
         assert_eq!(freq_text(None), "");
+    }
+
+    #[test]
+    fn psk_as_the_sponsor_asks() {
+        assert_eq!(["PS", "pk", " PM ", "DG", "", "XX"].map(psk_code), ["PS", "PK", "PM", "DG", "DG", "DG"]);
+        // (ADIF's PSK63 is PSK with a submode; other logs' may be the mode itself)
+        for (mode, dg, ps) in [
+            ("PSK", "DG", "PS"),
+            ("PSK63", "DG", "PS"),
+            ("QPSK31", "DG", "PS"),
+            ("RTTY", "RY", "RY"),
+            ("FT8", "DG", "DG"),
+        ] {
+            assert_eq!((mode_text(mode, "DG"), mode_text(mode, "PS")), (dg, ps), "{mode}");
+        }
+        let q = f(&[
+            ("CALL", "G4ODV"),
+            ("QSO_DATE", "20150211"),
+            ("TIME_ON", "2057"),
+            ("FREQ", "3.581"),
+            ("MODE", "PSK"),
+            ("SUBMODE", "PSK63"),
+            ("RST_SENT", "599"),
+            ("RST_RCVD", "599"),
+            ("STX", "6"),
+            ("SRX", "34"),
+        ]);
+        assert!(
+            log(&Header::default(), &[q], "M6QRV", "PS")
+                .contains("\r\nQSO:   3581 PS 2015-02-11 2057 M6QRV         599 006    G4ODV         599 034    0\n")
+        );
     }
 
     #[test]
@@ -417,7 +456,7 @@ mod tests {
             ("SRX", "123"),
         ]);
         assert_eq!(
-            qso_line(&q, "M9PSY"),
+            qso_line(&q, "M9PSY", "DG"),
             "QSO:  14025 CW 2026-12-10 1015 M9PSY         599 005    G4ABC         579 123    0\n"
         );
         let q = f(&[
@@ -429,7 +468,7 @@ mod tests {
             ("STX_STRING", "IO86"),
         ]);
         assert_eq!(
-            qso_line(&q, "M9PSY"),
+            qso_line(&q, "M9PSY", "DG"),
             "QSO:   7200 PH 2026-12-10 1200 M9PSY             IO86 K1ABC             ?      0\n"
         );
         let h = Header {
@@ -438,7 +477,7 @@ mod tests {
             created_by: "hl2trx".into(),
             ..Default::default()
         };
-        let l = log(&h, &[q], "M9PSY");
+        let l = log(&h, &[q], "M9PSY", "DG");
         assert!(
             l.starts_with("START-OF-LOG: 3.0\r\nCONTEST: CQ-WW-CW\r\nCALLSIGN: M9PSY\r\nCATEGORY-OPERATOR: \r\n"),
             "{l}"

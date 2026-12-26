@@ -44,6 +44,8 @@ export interface Book {
 /** A logbook's own settings (any more go here: the server keeps them as they are). */
 export interface BookSettings {
   dupe?: LF.DupeRule;
+  /** How far back a QSO makes a dupe, hours (none, 0: the whole logbook). */
+  dupe_h?: number;
   /** The exchange sent ("#": the serial). */
   exch?: string;
   [k: string]: unknown;
@@ -156,8 +158,12 @@ export function setActive(id: number): void {
 export const settingsOf = (b: Book | null): BookSettings => (b?.settings && typeof b.settings === 'object' ? b.settings : {});
 /** The references a logbook puts on its QSOs (this station's own). */
 const myRefsOf = (b: Book | null): Record<string, string> => (settingsOf(b).my_refs as Record<string, string> | undefined) ?? {};
-/** When a call is a dupe in it: as chosen, else as its contest's rules say, else once a band and mode in a contest. */
-export const dupeRule = (b: Pick<Book, 'contest' | 'settings'> | null): LF.DupeRule => ((b?.settings as BookSettings | undefined)?.dupe as LF.DupeRule) ?? (b?.contest ? (C.rulesOf(b.contest)?.dupe ?? 'band-mode') : 'none');
+/** When a call is a dupe in it: as chosen, else as its contest's rules say (the RSGB's: once on each data mode), else
+ * once a band and mode in a contest. */
+export const dupeRule = (b: Pick<Book, 'contest' | 'settings'> | null): LF.DupeRule =>
+  settingsOf(b as Book | null).dupe ?? (b?.contest ? (C.rulesOf(b.contest)?.dupe ?? (LF.isRsgb(b.contest) ? 'band-each' : 'band-mode')) : 'none');
+/** ... and how far back, from `at`. */
+export const dupesIn = (b: Pick<Book, 'contest' | 'settings'> | null, at = Date.now()): LF.Dupes => ({ rule: dupeRule(b), hours: Number(settingsOf(b as Book | null).dupe_h) || 0, at });
 /** A contest logbook: the exchange fields shown. */
 export const isContest = (b: Book | null): boolean => !!b?.contest || !!settingsOf(b).exch;
 
@@ -265,7 +271,7 @@ function markIn(s: LogState, call: string, band: string, mode: string): LF.Mark 
     if (Act.dupe(worked, b.id, a, band, mode, Date.now())) return 'dupe';
     return Act.inThis(worked, b.id, a, Date.now()).length ? 'book' : null;
   }
-  const m = LF.markOf(worked, b.id, band, mode, dupeRule(b));
+  const m = LF.markOf(worked, b.id, band, mode, dupesIn(b));
   return m !== 'dupe' && m !== 'b4' && b.contest && band && multHook?.(b, call, band, mode, s) ? 'mult' : m;
 }
 
@@ -751,7 +757,7 @@ export async function logFromKeyer(p: { call: string; mode: string; rstSent: str
   if (b) {
     const worked = LF.workedOf(st.lookup, r.fields.CALL ?? '');
     const a = Act.current();
-    const dupe = a.on ? Act.dupe(worked, b.id, a, r.fields.BAND ?? '', p.mode, Date.now(), potaRefOf(useStore.getState().spots, r.fields.CALL ?? '', Date.now())) : LF.dupeOf(worked, b.id, r.fields.BAND ?? '', p.mode, dupeRule(b));
+    const dupe = a.on ? Act.dupe(worked, b.id, a, r.fields.BAND ?? '', p.mode, Date.now(), potaRefOf(useStore.getState().spots, r.fields.CALL ?? '', Date.now())) : LF.dupeOf(worked, b.id, r.fields.BAND ?? '', p.mode, dupesIn(b));
     if (dupe) notify(`${r.fields.CALL} is a dupe (${dupe.band} ${dupe.mode}): logged all the same`);
   }
   const ok = await logQso(r.fields);

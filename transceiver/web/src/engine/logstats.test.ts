@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Entity } from './cty';
 import { awards } from './awards';
+import type * as LF from './logfields';
 import * as S from './logstats';
 
 const ent = (name: string, continent: string, cq: number, lat: number, lon: number, iso2 = ''): Entity => ({ name, iso2, prefix: '', continent, cq, itu: 0, lat, lon, utc: 0, wae: false });
@@ -53,6 +54,14 @@ describe('the logbook read for counting', () => {
     expect(qs.map((q) => q.firstCall)).toEqual([true, true, false, false, true]);
     expect(qs.map((q) => q.firstDxcc)).toEqual([true, true, false, false, true]);
     expect([dl2.dupe, dl40.dupe]).toEqual([true, false]);
+  });
+
+  it('dupes by the logbook’s rule and time', () => {
+    const rows = [row('2026-12-01T10:00:00Z', 'DL1ABC', '80m', 'RTTY'), row('2026-12-01T10:30:00Z', 'DL1ABC', '80m', 'PSK63'), row('2026-12-01T11:00:00Z', 'DL1ABC', '80m', 'RTTY'), row('2026-12-08T11:00:00Z', 'DL1ABC', '80m', 'PSK31')];
+    const d = (...a: [] | [{ rule: LF.DupeRule; hours: number }]) => S.read(rows, lookup, '', ...a).map((q) => q.dupe);
+    expect(d()).toEqual([false, true, true, true]);
+    expect(d({ rule: 'band-each', hours: 0 })).toEqual([false, false, true, true]);
+    expect(d({ rule: 'band-each', hours: 12 })).toEqual([false, false, true, false]);
   });
 
   it('WPX prefixes', () => {

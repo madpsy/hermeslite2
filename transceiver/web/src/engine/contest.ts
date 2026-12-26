@@ -477,7 +477,7 @@ export interface Score {
 }
 
 const dupeKey = (rule: LF.DupeRule, c: Pick<Contact, 'call' | 'band' | 'mode'>) =>
-  rule === 'once' ? c.call : rule === 'band' ? `${c.call}|${c.band}` : `${c.call}|${c.band}|${LF.modeGroup(c.mode)}`;
+  `${c.call}|${LF.dupeSlot(rule, c.band, c.mode)}`;
 const slotOf = (r: Rules, c: Pick<Contact, 'band' | 'mode'>, m: Mult) => `${r.per === 'band' ? c.band : r.per === 'mode' ? LF.modeGroup(c.mode) : ''}|${m.kind}|${m.key}`;
 const lineName = (r: Rules, c: Contact) => (r.per === 'mode' ? (LF.modeGroup(c.mode) === 'CW' ? 'CW' : 'Phone') : c.band);
 

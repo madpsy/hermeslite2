@@ -136,6 +136,9 @@ describe('what working it would be', () => {
   });
   it('dupes by the contest’s rule unless chosen: once a band in CQ WW whatever the mode, once in the Sweepstakes', () => {
     expect([LB.dupeRule(book()), LB.dupeRule(book({ contest: 'ARRL-SS-CW' })), LB.dupeRule(book({ contest: 'JIDX-CW' })), LB.dupeRule(book({ contest: '' })), LB.dupeRule(book({ settings: { dupe: 'none' } })), LB.dupeRule(null)]).toEqual(['band', 'once', 'band-mode', 'none', 'none', 'none']);
+    // (the RSGB's: PSK63 and RTTY each once)
+    expect(['RSGB-80M-CC', 'RSGB-AFS-CONTEST-DATA', 'JIDX-CW'].map((contest) => LB.dupeRule(book({ contest })))).toEqual(['band-each', 'band-each', 'band-mode']);
+    expect(LB.dupesIn(book({ contest: 'RSGB-80M-CC', settings: { dupe: 'once', dupe_h: 12 } }), 5)).toEqual({ rule: 'once', hours: 12, at: 5 });
   });
 });
 

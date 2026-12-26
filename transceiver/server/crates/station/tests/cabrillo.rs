@@ -43,7 +43,7 @@ fn qso_lines() {
             assert!(want.starts_with("QSO:    24G "), "{want}");
             want = want.replacen("QSO:    24G ", "QSO:   241G ", 1);
         }
-        assert_eq!(cabrillo::qso_line(&f, &s("station_callsign").unwrap()), want, "{q}");
+        assert_eq!(cabrillo::qso_line(&f, &s("station_callsign").unwrap(), "DG"), want, "{q}");
         n += 1;
     }
     assert_eq!(n, 3000);

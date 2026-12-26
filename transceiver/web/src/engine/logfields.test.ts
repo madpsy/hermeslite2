@@ -16,6 +16,8 @@ function index(rows: [number, number, string, number, string, string][]): LF.Ind
   };
 }
 
+const by = (rule: LF.DupeRule, hours = 0, at = 0): LF.Dupes => ({ rule, hours, at });
+
 describe('recall as a call is typed', () => {
   it('check partial: anywhere in the call, exact first, then those starting with it; ? for any character', () => {
     expect(LF.partial(CALLS, 'g')).toEqual([]);
@@ -47,15 +49,15 @@ describe('recall as a call is typed', () => {
     );
     const w = LF.workedOf(lu, 'g4abc');
     expect(w.map((x) => x.id)).toEqual([2, 3, 1]);
-    expect(LF.dupeOf(w, 10, '20m', 'CW', 'none')).toBeNull();
-    expect(LF.dupeOf(w, 10, '20m', 'CW', 'band-mode')?.id).toBe(1);
-    expect(LF.dupeOf(w, 10, '20m', 'RTTY', 'band-mode')).toBeNull();
-    expect(LF.dupeOf(w, 10, '40m', 'LSB', 'band-mode')?.id).toBe(2);
-    expect(LF.dupeOf(w, 10, '20m', 'RTTY', 'band')?.id).toBe(1);
-    expect(LF.dupeOf(w, 10, '15m', 'CW', 'once')).not.toBeNull();
-    expect(LF.dupeOf(w, 30, '20m', 'CW', 'once')).toBeNull();
+    expect(LF.dupeOf(w, 10, '20m', 'CW', by('none'))).toBeNull();
+    expect(LF.dupeOf(w, 10, '20m', 'CW', by('band-mode'))?.id).toBe(1);
+    expect(LF.dupeOf(w, 10, '20m', 'RTTY', by('band-mode'))).toBeNull();
+    expect(LF.dupeOf(w, 10, '40m', 'LSB', by('band-mode'))?.id).toBe(2);
+    expect(LF.dupeOf(w, 10, '20m', 'RTTY', by('band'))?.id).toBe(1);
+    expect(LF.dupeOf(w, 10, '15m', 'CW', by('once'))).not.toBeNull();
+    expect(LF.dupeOf(w, 30, '20m', 'CW', by('once'))).toBeNull();
     // the QSO being edited isn't its own dupe
-    expect(LF.dupeOf(w, 10, '20m', 'CW', 'band-mode', 1)).toBeNull();
+    expect(LF.dupeOf(w, 10, '20m', 'CW', by('band-mode'), 1)).toBeNull();
     expect(LF.nextSerial(lu.idx, 10)).toBe(4);
     expect(LF.exchangeSent('599 #', 7)).toBe('599 007');
     expect(LF.exchangeSent('14', 7)).toBe('14');
@@ -194,6 +196,28 @@ describe('a contest logbook at a glance', () => {
   });
 });
 
+describe('dupes with the data modes apart, and within a time', () => {
+  it('a mode’s kind: PSK of any speed one, the rest by their names', () => {
+    expect(['PSK63', 'PSK31', 'QPSK31', 'PSK', 'RTTY', 'FT8', 'FT4', 'cw', 'USB', 'MFSK16', 'OLIVIA 8/250', 'JT65B', 'FST4W'].map(LF.modeKind)).toEqual(['PSK', 'PSK', 'PSK', 'PSK', 'RTTY', 'FT8', 'FT4', 'CW', 'PH', 'MFSK', 'OLIVIA', 'JT65', 'FST4W']);
+  });
+  const w = LF.workedOf(LF.lookupOf(index([[1, 10, 'G4ABC', 1000, '80m', 'RTTY']])), 'G4ABC');
+  it('once on RTTY and once on PSK63 a band', () => {
+    expect(LF.dupeOf(w, 10, '80m', 'PSK63', by('band-mode'))?.id).toBe(1);
+    expect(LF.dupeOf(w, 10, '80m', 'PSK63', by('band-each'))).toBeNull();
+    expect(LF.dupeOf(w, 10, '80m', 'RTTY', by('band-each'))?.id).toBe(1);
+    expect(LF.dupeOf(w, 10, '40m', 'RTTY', by('band-each'))).toBeNull();
+    expect(LF.markOf(w, 10, '80m', 'PSK63', by('band-each'))).toBe('book');
+    expect(LF.markOf(w, 10, '80m', 'RTTY', by('band-each'))).toBe('dupe');
+  });
+  it('only within the hours chosen, either way of the QSO’s time; then worked before', () => {
+    const h = 3_600_000;
+    expect(LF.dupeOf(w, 10, '80m', 'RTTY', by('band', 3, 1000 + 3 * h))?.id).toBe(1);
+    expect(LF.dupeOf(w, 10, '80m', 'RTTY', by('band', 3, 1001 + 3 * h))).toBeNull();
+    expect(LF.dupeOf(w, 10, '80m', 'RTTY', by('band', 3, 1000 - 4 * h))).toBeNull();
+    expect(LF.markOf(w, 10, '80m', 'RTTY', by('band', 3, 1000 + 9 * h))).toBe('b4');
+  });
+});
+
 describe('decoded calls against the logbook, and Super Check Partial', () => {
   it('marks: dupe, worked before on the band and mode, in the logbook, elsewhere', () => {
     const lu = LF.lookupOf(
@@ -203,12 +227,12 @@ describe('decoded calls against the logbook, and Super Check Partial', () => {
       ]),
     );
     const w = (c: string) => LF.workedOf(lu, c);
-    expect(LF.markOf(w('G4ABC'), 10, '20m', 'FT4', 'band-mode')).toBe('dupe');
-    expect(LF.markOf(w('G4ABC'), 10, '20m', 'FT4', 'none')).toBe('b4');
-    expect(LF.markOf(w('G4ABC'), 10, '40m', 'FT8', 'none')).toBe('book');
-    expect(LF.markOf(w('G4ABC'), 10, '20m', 'CW', 'none')).toBe('book');
-    expect(LF.markOf(w('K1ABC'), 10, '20m', 'CW', 'band-mode')).toBe('other');
-    expect(LF.markOf(w('W1AW'), 10, '20m', 'CW', 'band-mode')).toBeNull();
+    expect(LF.markOf(w('G4ABC'), 10, '20m', 'FT4', by('band-mode'))).toBe('dupe');
+    expect(LF.markOf(w('G4ABC'), 10, '20m', 'FT4', by('none'))).toBe('b4');
+    expect(LF.markOf(w('G4ABC'), 10, '40m', 'FT8', by('none'))).toBe('book');
+    expect(LF.markOf(w('G4ABC'), 10, '20m', 'CW', by('none'))).toBe('book');
+    expect(LF.markOf(w('K1ABC'), 10, '20m', 'CW', by('band-mode'))).toBe('other');
+    expect(LF.markOf(w('W1AW'), 10, '20m', 'CW', by('band-mode'))).toBeNull();
   });
 
   it("check partial and N+1: the logs' calls first, then the list's not in them", () => {

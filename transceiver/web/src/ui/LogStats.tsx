@@ -136,7 +136,8 @@ export function LogStats({ book, onUploads }: { book: LB.Book; onUploads: () => 
 
   const myGrid = book.my_grid || station.locator;
   // (the whole logbook, oldest first: its firsts and dupes counted through all of it)
-  const all = useMemo(() => (rows ? S.read(rows, cty.lookup, myGrid) : []), [rows, myGrid, ctyN]);
+  const { rule, hours } = LB.dupesIn(book);
+  const all = useMemo(() => (rows ? S.read(rows, cty.lookup, myGrid, { rule, hours }) : []), [rows, myGrid, ctyN, rule, hours]);
   const now = Date.now();
   const [from, to] = useMemo(() => S.periodSpan(period, all, Math.floor(now / 60_000) * 60_000, custom), [period, all, custom, Math.floor(now / 60_000)]);
   const filter = { fromMs: from, toMs: to, band, mode };
@@ -845,7 +846,7 @@ function Contest({ qs, t0, t1, bandColour }: { qs: S.Q[]; t0: number; t1: number
   return (
     <>
       <div className="ls-tiles wide">
-        <Tile label="QSOs" value={fmt(qs.length)} sub={`${fmt(k.dupes)} dupes`} title="Dupes: a station worked again on the same band and kind of mode" />
+        <Tile label="QSOs" value={fmt(qs.length)} sub={`${fmt(k.dupes)} dupes`} title="Dupes: a station worked again, by this logbook’s rule for dupes (one without: on the same band and kind of mode)" />
         <Tile label="On time" value={hm(on.onMs)} sub={`of ${hm(span)}; ${gap} min+ off`} title="Operating time as contests count it: the time between QSOs, less the gaps of the break length or more" />
         <Tile label="Rate on time" value={on.onMs ? `${((qs.length / on.onMs) * 3_600_000).toFixed(1)}` : '—'} sub={`/h · ${span ? ((qs.length / span) * 3_600_000).toFixed(1) : '—'}/h over all`} />
         <Tile label="Best 10 min" value={fmt(b10.n)} sub={b10.n ? `${b10.n * 6}/h · ${utc(b10.from).slice(5)}` : ''} />

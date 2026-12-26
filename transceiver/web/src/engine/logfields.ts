@@ -149,6 +149,15 @@ export function modeGroup(mode: string): 'CW' | 'PH' | 'DG' {
   return m === 'CW' ? 'CW' : PHONE.has(m) ? 'PH' : 'DG';
 }
 
+/** A mode with its data modes told apart, as contests do that count a station once on PSK63 and once on RTTY: CW, PH, or
+ *  the data mode's own name, a family's speeds and submodes being one (PSK31, PSK63 and QPSK31 are PSK). */
+export function modeKind(mode: string): string {
+  const g = modeGroup(mode);
+  if (g !== 'DG') return g;
+  const m = mode.trim().toUpperCase();
+  return m.includes('PSK') ? 'PSK' : (/^(MFSK|OLIVIA|CONTESTIA|DOMINO|THOR|HELL|JT65|JT4|JT9|Q65|FST4W?)(?=[^A-Z]|[A-Z]$|$)/.exec(m)?.[1] ?? m);
+}
+
 /** The report an empty Snt or Rcv gives: 59 in phone, 599 in CW and data, none where reports are dB (FT8...). */
 export function defaultRst(mode: string): string {
   const m = mode.toUpperCase();
@@ -334,20 +343,49 @@ export function workedOf(lu: Lookup, call: string): Worked[] {
   return rows.map((i) => ({ id: lu.idx.id[i]!, book: lu.idx.book[i]!, at: lu.idx.at[i]!, band: lu.idx.band[i]!, mode: lu.idx.mode[i]! })).sort((a, b) => b.at - a.at);
 }
 
-/** How a logbook counts dupes: not at all (worked before is only shown), once a band and mode (group), once a band,
- * once in all. */
-export type DupeRule = 'none' | 'band-mode' | 'band' | 'once';
-export const DUPE_RULES: { id: DupeRule; label: string }[] = [
-  { id: 'none', label: 'No dupes (everyday)' },
-  { id: 'band-mode', label: 'Once a band and mode' },
-  { id: 'band', label: 'Once a band' },
-  { id: 'once', label: 'Once only' },
+/** How a logbook counts dupes: not at all (worked before is only shown), once a band and mode (group), once a band and
+ * mode with the data modes apart, once a band, once in all. `said`: in the log window's line. */
+export type DupeRule = 'none' | 'band-mode' | 'band-each' | 'band' | 'once';
+export const DUPE_RULES: { id: DupeRule; label: string; said: string }[] = [
+  { id: 'none', label: 'No dupes (everyday)', said: '' },
+  { id: 'band-mode', label: 'Once a band on CW, phone, data', said: 'once a band on CW, phone and data' },
+  { id: 'band-each', label: 'Once a band on CW, phone, each data mode', said: 'once a band on CW, phone and each data mode' },
+  { id: 'band', label: 'Once a band, any mode', said: 'once a band' },
+  { id: 'once', label: 'Once only', said: 'once only' },
 ];
 
-/** The QSO that makes this one a dupe in its logbook (its id), or null. `except`: the QSO being edited. */
-export function dupeOf(worked: readonly Worked[], book: number, band: string, mode: string, rule: DupeRule, except: number | null = null): Worked | null {
-  if (rule === 'none') return null;
-  return worked.find((w) => w.book === book && w.id !== except && (rule === 'once' || (w.band === band && (rule === 'band' || modeGroup(w.mode) === modeGroup(mode))))) ?? null;
+/** How far back a QSO makes a dupe, in hours (0: the whole logbook), for a logbook kept for a contest that comes again. */
+export const DUPE_HOURS: { h: number; label: string }[] = [
+  { h: 0, label: 'The whole logbook' },
+  { h: 1, label: '1 hour' },
+  { h: 3, label: '3 hours' },
+  { h: 12, label: '12 hours' },
+  { h: 24, label: '24 hours' },
+  { h: 48, label: '2 days' },
+  { h: 120, label: '5 days' },
+];
+
+/** One of the RSGB's contests: its datamodes events count a station on PSK63 and on RTTY, and want PSK's own code in the
+ *  Cabrillo log (rsgbcc.org's rules). */
+export const isRsgb = (contest: string): boolean => /^RSGB\b/i.test(contest.trim());
+
+/** What two QSOs with a station have in common to be dupes by a rule. */
+export function dupeSlot(rule: DupeRule, band: string, mode: string): string {
+  return rule === 'once' ? '' : rule === 'band' ? band : `${band}|${rule === 'band-each' ? modeKind(mode) : modeGroup(mode)}`;
+}
+
+/** A logbook's rule, and how far back it looks (hours; 0 the whole logbook) from `at`. */
+export interface Dupes {
+  rule: DupeRule;
+  hours: number;
+  at: number;
+}
+
+/** The QSO that makes this one a dupe in its logbook, or null. `except`: the QSO being edited. */
+export function dupeOf(worked: readonly Worked[], book: number, band: string, mode: string, d: Dupes, except: number | null = null): Worked | null {
+  if (d.rule === 'none') return null;
+  const slot = dupeSlot(d.rule, band, mode);
+  return worked.find((w) => w.book === book && w.id !== except && dupeSlot(d.rule, w.band, w.mode) === slot && (!d.hours || Math.abs(d.at - w.at) <= d.hours * 3_600_000)) ?? null;
 }
 
 /** A logbook's next serial: one more than its QSOs. */
@@ -533,11 +571,12 @@ export function bandCounts(idx: Index, book: number): [string, number][] {
  * worked in it on another band or mode; worked only in another logbook; or null (new). */
 export type Mark = 'dupe' | 'b4' | 'mult' | 'book' | 'other' | null;
 
-export function markOf(worked: readonly Worked[], book: number, band: string, mode: string, rule: DupeRule): Mark {
+export function markOf(worked: readonly Worked[], book: number, band: string, mode: string, d: Dupes): Mark {
   if (!worked.length) return null;
-  if (dupeOf(worked, book, band, mode, rule)) return 'dupe';
+  if (dupeOf(worked, book, band, mode, d)) return 'dupe';
   const here = worked.filter((w) => w.book === book);
-  if (here.some((w) => w.band === band && modeGroup(w.mode) === modeGroup(mode))) return 'b4';
+  const same = d.rule === 'band-each' ? modeKind : modeGroup;
+  if (here.some((w) => w.band === band && same(w.mode) === same(mode))) return 'b4';
   return here.length ? 'book' : 'other';
 }
 

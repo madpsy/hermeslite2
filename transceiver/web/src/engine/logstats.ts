@@ -71,7 +71,7 @@ export interface Q {
   firstCont: boolean;
   firstZone: boolean;
   firstSquare: boolean;
-  /** Worked already on this band and mode group in the logbook (a contest's dupe). */
+  /** Worked already, by the logbook's rule for dupes. */
   dupe: boolean;
   /** Confirmed: a QSL card or LoTW (QSL_RCVD, LOTW_QSL_RCVD Y or V), as an imported log has it. */
   confirmed: boolean;
@@ -192,8 +192,9 @@ export interface Row {
 }
 
 /** The QSOs as counted, oldest first: the call's country from cty.dat (`lookup`), the distance from `myGrid` (the
- *  QSO's own MY_GRIDSQUARE first). The firsts and dupes run through the whole logbook. */
-export function read(rows: readonly Row[], lookup: (call: string) => Entity | null, myGrid: string): Q[] {
+ *  QSO's own MY_GRIDSQUARE first). The firsts and dupes run through the whole logbook; `dupes`: its rule (none: once a
+ *  band and mode, to have a figure) and how far back, in hours (0: all of it). */
+export function read(rows: readonly Row[], lookup: (call: string) => Entity | null, myGrid: string, dupes: { rule: LF.DupeRule; hours: number } = { rule: 'none', hours: 0 }): Q[] {
   const out: Q[] = [];
   for (const r of rows) {
     const f = r.fields;
@@ -250,7 +251,8 @@ export function read(rows: readonly Row[], lookup: (call: string) => Entity | nu
     });
   }
   out.sort((a, b) => a.t - b.t || a.id - b.id);
-  const seen = { call: new Set<string>(), dxcc: new Set<string>(), cont: new Set<string>(), zone: new Set<number>(), square: new Set<string>(), slot: new Set<string>() };
+  const seen = { call: new Set<string>(), dxcc: new Set<string>(), cont: new Set<string>(), zone: new Set<number>(), square: new Set<string>(), slot: new Map<string, number>() };
+  const rule = dupes.rule === 'none' ? 'band-mode' : dupes.rule;
   for (const q of out) {
     const base = baseCall(q.call);
     q.firstCall = !seen.call.has(base);
@@ -263,9 +265,10 @@ export function read(rows: readonly Row[], lookup: (call: string) => Entity | nu
     if (q.cq > 0) seen.zone.add(q.cq);
     q.firstSquare = !!q.square && !seen.square.has(q.square);
     if (q.square) seen.square.add(q.square);
-    const slot = `${base}|${q.band}|${q.group}`;
-    q.dupe = seen.slot.has(slot);
-    seen.slot.add(slot);
+    const slot = `${base}|${LF.dupeSlot(rule, q.band, q.mode)}`;
+    const was = seen.slot.get(slot);
+    q.dupe = was !== undefined && (!dupes.hours || q.t - was <= dupes.hours * 3_600_000);
+    seen.slot.set(slot, q.t);
   }
   return out;
 }

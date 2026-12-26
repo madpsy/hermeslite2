@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import * as LB from "../engine/logbook";
+import { isRsgb } from "../engine/logfields";
 
 type Choice = {
   key: string;
@@ -119,6 +120,11 @@ const CHOICES: Choice[] = [
   },
 ];
 
+/** PSK's mode code in the QSO lines (sent as `psk`): Cabrillo 3.0 has one for all data modes, some sponsors want PSK's. */
+const PSK: [string, string][] = opts(["DG", "DG (Cabrillo 3.0)"], ["PS", "PS (RSGB)"], "PK", "PM");
+/** The one for a contest: as chosen, else as its sponsor asks. */
+export const pskOf = (head: LB.CabrilloSettings, contest: string): string => head.psk || (isRsgb(contest) ? "PS" : "DG");
+
 type Text = {
   key: string;
   label: string;
@@ -171,6 +177,7 @@ function initial(book: LB.Book, books: LB.Book[]): LB.CabrilloSettings {
   const out: LB.CabrilloSettings = {};
   for (const c of CHOICES) out[c.key] = own[c.key] ?? c.options[0]?.[0] ?? "";
   for (const t of TEXTS) out[t.key] = own[t.key] ?? "";
+  if (own.psk) out.psk = own.psk;
   if (!TEXTS.some((t) => t.personal && own[t.key])) {
     const other = books
       .map((b) => (LB.settingsOf(b).cabrillo ?? {}) as LB.CabrilloSettings)
@@ -341,6 +348,19 @@ export function CabrilloPanel({
                 </select>
               </label>
             ))}
+            <label
+              className="log-f"
+              title="The mode code of PSK31, PSK63 and QPSK31 QSOs. Cabrillo 3.0 has DG for every data mode but RTTY (RY); the RSGB’s contests want PS, PK or PM for PSK63"
+            >
+              <span className="st-l">PSK as</span>
+              <select value={pskOf(head, contest)} onChange={(e) => set("psk", e.target.value)}>
+                {PSK.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="picker-line log-cabrillo-grid">
             {TEXTS.map((t) => (
@@ -368,7 +388,7 @@ export function CabrilloPanel({
         {contest && (
           <a
             className="btn primary"
-            href={LB.cabrilloUrl(book.id, contest, fromDay, toDay, head)}
+            href={LB.cabrilloUrl(book.id, contest, fromDay, toDay, { ...head, psk: pskOf(head, contest) })}
             download
             onClick={keep}
             title="Download the contest's QSOs as a Cabrillo log (.cbr); these choices are kept with the logbook"

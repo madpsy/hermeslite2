@@ -2,7 +2,7 @@
 //! download, with the categories and details the page gives.
 //!
 //! `/api/log/cabrillo/contests?book=` (GET: each contest logged, with the days it has QSOs on), `/api/log/cabrillo
-//! ?book=&contest=[&from=YYYYMMDD][&to=YYYYMMDD][&category_mode=...]` (GET: the .cbr file).
+//! ?book=&contest=[&from=YYYYMMDD][&to=YYYYMMDD][&category_mode=...][&psk=PS]` (GET: the .cbr file).
 
 use crate::App;
 use crate::logbook::api::{err, may};
@@ -73,7 +73,7 @@ pub async fn export(
     // (the header's details as given: each field of `Header` by its name)
     let given: Map<String, Value> = q
         .iter()
-        .filter(|(k, _)| !matches!(k.as_str(), "book" | "from" | "to" | "created_by"))
+        .filter(|(k, _)| !matches!(k.as_str(), "book" | "from" | "to" | "created_by" | "psk"))
         .map(|(k, v)| (k.clone(), Value::String(v.trim().to_string())))
         .collect();
     let mut head: Header = serde_json::from_value(Value::Object(given)).unwrap_or_default();
@@ -100,7 +100,7 @@ pub async fn export(
             .unwrap_or_default();
     }
     head.created_by = format!("hl2trx {}", env!("CARGO_PKG_VERSION"));
-    let body = cabrillo::log(&head, &qsos, &station);
+    let body = cabrillo::log(&head, &qsos, &station, cabrillo::psk_code(q.get("psk").map_or("", |v| v)));
     let now = station::now_ms();
     let (d, t) = station::adif::date_time(now);
     let name = format!("{}-{}-{d}-{}.cbr", file_part(&station), file_part(&head.contest), &t[..4]);
