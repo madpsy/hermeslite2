@@ -28,6 +28,18 @@ describe('reading an RTTY over', () => {
     expect(s('M0ABC 5NN 14 MA 14 MA')).toBe('>M0ABC 599 14 MA');
     expect(s('M0ABC TOO QWE QWE')).toBe('>M0ABC 599 123');
     expect(s('M0ABC 599 NR 7 7')).toBe('>M0ABC 599 7');
+    // (a serial with a report's figures; the report sent again)
+    expect(s('M0ABC 599 449 449')).toBe('>M0ABC 599 449');
+    expect(s('M0ABC 599 589')).toBe('>M0ABC 599 589');
+    expect(s('M0ABC 599 599 599')).toBe('>M0ABC 599 599');
+    expect(s('M0ABC 599 599')).toBe('>M0ABC 599');
+    expect(s('M0ABC 599 599 012 012')).toBe('>M0ABC 599 012');
+    expect(s('M0ABC 599 449 599 449')).toBe('>M0ABC 599 449');
+    expect(s('M0ABC 599 K1ABC')).toBe('K1ABC>M0ABC 599');
+    // (its first characters missed)
+    expect(s('LAOO 1091')).toBe('> 599 1091');
+    expect(s('OO 231 231')).toBe('> 599 231');
+    expect(s('59 009')).toBe('> 599 009');
     expect(s('M0ABC UR 589 589 K')).toBe('>M0ABC 589');
     //                 123 doubtful, 128 sure
     expect(s('599 123 128', '9999992999999'.slice(0, 11))).toBe('> 599 128');

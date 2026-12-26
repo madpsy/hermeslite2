@@ -231,11 +231,14 @@ export class CwOver {
   private keyed = false;
   /** What was being read as we stopped sending: of before it, so not of their answer. */
   private skip = '';
+  /** Characters let go of so far, ahead of `text`. */
+  private gone = 0;
 
   constructor(private readonly now: () => number) {}
 
   /** A retune, or the text cleared: what was heard is of another station. */
   reset(): void {
+    this.gone += this.text.length;
     this.text = this.sure = this.pend = this.pendSure = this.skip = '';
     this.grewAt = this.keyAt = -Infinity;
     this.our = null;
@@ -266,14 +269,24 @@ export class CwOver {
     const next = (this.text + settled + pending).trim();
     if (next !== was) {
       if (wordsOf(settled + pending, sure + pendingSure).length) {
-        if (now - this.grewAt > NEW_OVER_MS && this.text && !this.pend.trim()) this.text = this.sure = '';
+        if (now - this.grewAt > NEW_OVER_MS && this.text && !this.pend.trim()) {
+          this.gone += this.text.length;
+          this.text = this.sure = '';
+        }
         this.grewAt = now;
       }
     }
+    this.gone += Math.max(0, this.text.length + settled.length - KEEP_CHARS);
     this.text = (this.text + settled).slice(-KEEP_CHARS);
     this.sure = (this.sure + sure.padEnd(settled.length, '9')).slice(-KEEP_CHARS);
     this.pend = pending;
     this.pendSure = pendingSure;
+  }
+
+  /** What's heard since we last sent (or a long silence): settled, and what may still change; `from` counts on, so that
+   * what was seen already can be told. */
+  heard(): { text: string; sure: string; pending: string; pendingSure: string; from: number } {
+    return { text: this.text, sure: this.sure, pending: this.pend, pendingSure: this.pendSure, from: this.gone };
   }
 
   /** The keying at the note heard: how long since its last dit or dah, ms (NaN: not told), and the dit's length. */
@@ -311,6 +324,7 @@ export class CwOver {
   private begin(): void {
     if (this.sending()) return;
     this.skip = this.pend;
+    this.gone += this.text.length;
     this.text = this.sure = this.pend = this.pendSure = '';
     this.grewAt = this.keyAt = -Infinity;
   }

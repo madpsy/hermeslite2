@@ -756,3 +756,28 @@ fn a_station_that_stops_goes_after_a_while_and_a_reset_forgets_them() {
     band.reset();
     assert!(band.signals().is_empty() && band.take().iter().any(|(_, h)| *h == Heard::Gone));
 }
+
+/// Overs with noise between them, as a contest's come: each read, not taken half a symbol rate off its frequency (as
+/// likely a place as its own while it idles, but every bit the other way there).
+#[test]
+fn overs_after_noise_are_read() {
+    for mode in Mode::ALL {
+        const N: u64 = 80;
+        let said = "TU OH5VT TEST ";
+        let mut missed = Vec::new();
+        for n in 0..N {
+            let mut x = Vec::new();
+            for _ in 0..4 {
+                x.extend(with_silence(sent(mode, false, 1000.0, said, 12000), 1.0 + (n % 13) as f64 * 0.9, 1.5));
+            }
+            let p = power(&sent(mode, false, 1000.0, said, 12000));
+            noisy(&mut x, p, 20.0, n + 1);
+            let (got, rx) = read(set(mode, 1000.0), &x);
+            let times = got.matches("OH5VT").count();
+            if times < 4 {
+                missed.push((n, times, rx.hz(), got));
+            }
+        }
+        assert!(missed.is_empty(), "{mode:?}: {} of {N}: {:?}", missed.len(), &missed[..missed.len().min(4)]);
+    }
+}

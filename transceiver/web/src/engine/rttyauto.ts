@@ -324,8 +324,9 @@ export function pageEnv(dialHz: () => number, keepOn: () => boolean): Env {
     text(kind, call) {
       const mem = M.load(M.RTTY_BOOK);
       const t = rttyMemory(mem.list, kind);
-      if (/\{NR\}/i.test(t) && held?.call !== call) held = { call, nr: bookSerial() || mem.nr };
-      const e = M.expand(t, { myCall: me(), myLoc: loadStation().locator || (book()?.my_grid ?? ''), heardRst: mem.rst || '599', call, rst: mem.rst || '599', nr: held?.nr ?? mem.nr, cut: mem.cut, lines: true });
+      const exch = LB.settingsOf(book()).exch ?? '';
+      if (M.usesSerial(t, exch) && held?.call !== call) held = { call, nr: bookSerial() || mem.nr };
+      const e = M.expand(t, { myCall: me(), myLoc: loadStation().locator || (book()?.my_grid ?? ''), heardRst: mem.rst || '599', call, rst: mem.rst || '599', nr: held?.nr ?? mem.nr, exch, cut: mem.cut, lines: true });
       if (e.missing.length) return { why: `the message “${t}” needs ${e.missing.map((x) => `{${x}}`).join(', ')}` };
       return { text: e.text };
     },

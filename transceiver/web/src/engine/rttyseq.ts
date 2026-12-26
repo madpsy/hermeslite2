@@ -41,7 +41,7 @@ export interface Over {
 }
 
 /** Under this a character may be wrong. */
-const DOUBT = '6';
+export const DOUBT = '6';
 const NOT_EXCHANGE = new Set(['DE', 'K', 'KN', 'BK', 'SK', 'TU', 'TNX', 'TKS', 'QSL', 'R', 'RR', 'UR', 'RST', 'IS', 'NR', 'AGN', 'PSE', 'CQ', 'TEST', 'QRZ', '73', 'GL', 'HW', 'CPY', 'NAME', 'OP', 'QTH', 'CONFIRM', 'ES', 'FER', 'CALL', 'EE', 'LOC', 'GM', 'GA', 'GE', 'DR', 'OM', 'THE']);
 const OK = new Set(['TU', 'QSL', 'R', 'RR', 'RRR', 'CFM', '73', 'SK', 'TNX', 'TKS', 'QRZ']);
 
@@ -118,14 +118,20 @@ export function readOver(text: string, sure: string, me: string): Over {
   let at = -1;
   let lost = false;
   f.forEach((w, i) => {
+    if (at >= 0) return;
     const r = report(w);
-    if (r && at < 0) [rst, at, lost] = [r.rst, i, r.shiftLost];
+    if (r) [rst, at, lost] = [r.rst, i, r.shiftLost];
+    // (its start missed, before a number: "OO 231", "LAOO 1091", figures sent as letters; "59 009")
+    else if (/^([A-Z]{0,3}OO|59)$/.test(w) && /^\d{1,4}$/.test(f[i + 1] ?? '')) [rst, at] = ['599', i];
   });
-  const from1 = at < 0 ? 0 : at + 1;
   // (what follows the report up to a call or a word that isn't part of it; each part sent twice, the surest copy)
   const parts: W[][] = [];
+  // (the report sent again, "589 589"; three of it: a serial with its figures. "599 449 449": a serial too)
+  const same = f.filter((w) => report(w)?.rst === rst).length;
+  const repeated = (i: number) => report(f[i]!)?.rst === rst && (same !== 3 || parts.length > 0 || f.slice(i + 1).some((w) => /\d/.test(w) && report(w)?.rst !== rst && !callLike(w)));
+  const from1 = at < 0 ? 0 : at + 1;
   for (let i = from1; at >= 0 && i < f.length; i++) {
-    if (report(f[i]!)) continue;
+    if (repeated(i)) continue;
     if (NOT_EXCHANGE.has(f[i]!) && f[i] !== 'NR') {
       if (parts.length) break;
       if (f[i] === 'NAME' || f[i] === 'OP' || f[i] === 'QTH') break;

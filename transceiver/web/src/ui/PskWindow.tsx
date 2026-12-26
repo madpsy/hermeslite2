@@ -18,6 +18,7 @@ import { RX0, type PskInstance, type PskSignal, type PskState } from '../engine/
 import * as B from '../engine/pskband';
 import * as datatx from '../engine/datatx';
 import * as M from '../engine/cwmem';
+import * as PS from '../engine/pskset';
 import * as LB from '../engine/logbook';
 import * as LF from '../engine/logfields';
 import * as cty from '../engine/cty';
@@ -27,6 +28,7 @@ import { Mode } from '../wire/gen/control_pb';
 import * as decwin from './decwin';
 import * as tunectl from './tunectl';
 import { MarkCtx } from './CwWindow';
+import { FillRow, dialNow } from './FillRow';
 import { Conversation, SendBar, TextWaterfall, khz } from './TextMode';
 import { passband } from './cwpass';
 import { openQsos } from './FtQsos';
@@ -78,6 +80,7 @@ export function PskWindow({ rx }: { rx: number }) {
     return () => void stop();
   }, []);
   const limited = useLimited(st.tx !== 'idle');
+  const msgs = PS.usePskSet();
   const bookCall = LB.useLog((b) => LB.activeBook(b)?.station_call ?? '');
   const me = useStation().call || bookCall;
 
@@ -283,7 +286,7 @@ export function PskWindow({ rx }: { rx: number }) {
           msg={msg}
           setMsg={setMsg}
           win={rootRef.current?.ownerDocument.defaultView ?? null}
-          book={M.PSK_BOOK}
+          book={PS.bookOf(msgs)}
           logAs={mode}
           level="pskLevel"
           hold="pskHold"
@@ -291,7 +294,31 @@ export function PskWindow({ rx }: { rx: number }) {
           sendsAt={tx ? `Sends ${mode} at ${Math.round(tx.hz)} Hz in the audio${tx.reverse ? ', reversed' : ''}` : undefined}
           capitals={false}
           cut={limited > LIMIT_DB ? limited : 0}
-        />
+        >
+          {(can) => (
+            <>
+              <FillRow inst={inst} book={PS.bookOf(msgs)} hz={() => dialNow(rx)() + o.hz} sameHz={15} keyed={() => inst?.get().tx !== 'idle'} can={can} />
+              <div className="txrow">
+                <span className="st-l">Messages</span>
+                <div className="seg" role="radiogroup" aria-label="Messages">
+                  {(['chat', 'contest'] as const).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      role="radio"
+                      aria-checked={msgs === k}
+                      className={`btn ${msgs === k ? 'on' : ''}`}
+                      title={`${k === 'chat' ? 'Messages for a chat: names, stations, 73' : 'Messages for a contest: CQ TEST, the exchange, TU'}. A contest’s logbook brings the contest’s; each set is edited by itself`}
+                      onClick={() => PS.pickSet(LB.activeBook(LB.useLog.getState()), k)}
+                    >
+                      {k === 'chat' ? 'Chat' : 'Contest'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </SendBar>
       </div>
     </MarkCtx.Provider>
   );

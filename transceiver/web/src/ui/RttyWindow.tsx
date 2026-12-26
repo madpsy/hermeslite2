@@ -8,14 +8,14 @@
 // the main window (engine/decoders/rtty.ts), so it goes on with this window closed.
 
 import { entitle } from '../engine/windows';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { create } from '@bufbuild/protobuf';
 import { useRadioName, useStore } from '../store';
 import * as V from '../engine/vfos';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
 import * as D from '../engine/decoders/spec';
-import type { RttyInstance, RttyState } from '../engine/decoders/rtty';
+import { SAME_HZ, type RttyInstance, type RttyState } from '../engine/decoders/rtty';
 import * as M from '../engine/cwmem';
 import { RxTuning } from './PopoutBar';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
@@ -25,6 +25,8 @@ import * as tunectl from './tunectl';
 import { MarkCtx } from './CwWindow';
 import * as LF from '../engine/logfields';
 import { RttyAutoRow } from './RttyAuto';
+import { FillRow, dialNow } from './FillRow';
+import { rttySure } from '../engine/autofill';
 import { Conversation, SendBar, TextWaterfall, khz } from './TextMode';
 import { passband } from './cwpass';
 import { openQsos } from './FtQsos';
@@ -54,6 +56,9 @@ export function RttyWindow({ rx }: { rx: number }) {
   const rootRef = useRef<HTMLDivElement>(null);
   // (the message box here: a Shift+clicked call goes into it)
   const [msg, setMsg] = useState('');
+  /** Working QSOs by itself (its own filling in and logging). */
+  const [busy, setBusy] = useState(false);
+  const source = useMemo(() => inst && { get: inst.get, sure: rttySure }, [inst]);
   const [, setNow] = useState(0);
   useEffect(() => {
     const stop = cty.onReady(() => setNow(Date.now()));
@@ -224,7 +229,12 @@ export function RttyWindow({ rx }: { rx: number }) {
         sendsAt={tones ? `Sends mark ${tones.markHz} Hz, space ${tones.reverse ? tones.markHz + o.shift : tones.markHz - o.shift} Hz` : undefined}
         capitals
       >
-        {(can) => <RttyAutoRow rx={rx} inst={inst} can={can} />}
+        {(can) => (
+          <>
+            <RttyAutoRow rx={rx} inst={inst} can={can} onBusy={setBusy} />
+            <FillRow inst={source} book={M.RTTY_BOOK} hz={() => dialNow(rx)() + (inst?.opts.markHz ?? 0)} sameHz={SAME_HZ} keyed={() => inst?.get().tx !== 'idle'} can={can && !busy} />
+          </>
+        )}
       </SendBar>
     </div>
     </MarkCtx.Provider>

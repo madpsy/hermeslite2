@@ -185,6 +185,10 @@ export const PREFS = {
   openLayers: p<LayerId[]>('hl2trx.openLayers', [], cleanLayers, ['muf']),
   qrzWin: p('hl2trx.qrzWin', null as WinGeom | null, (v) => (v === null ? null : cleanWin(v)), { x: 100, y: 80, w: 560, h: 760 }),
   logEsm: p('hl2trx.logEsm', false, bool, true),
+  /** The log entry filled in from what CW, RTTY and PSK read (engine/autofill.ts), and which side of a QSO we're on:
+   *  calling CQ, or answering those who do (ESM's too). */
+  logFill: p('hl2trx.logFill', false, bool, true),
+  logSide: p('hl2trx.logSide', 'run' as 'run' | 'answer', oneOf('run', 'answer'), 'answer'),
   /** The log entry: a park's, summit's or area's name and locator into QTH and Grid as its reference is entered. */
   logRefFill: p('hl2trx.logRefFill', false, bool, true),
   dxpedAll: p('hl2trx.dxpedAll', false, bool, true),

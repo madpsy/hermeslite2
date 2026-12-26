@@ -47,6 +47,15 @@ describe('what it sends and logs', () => {
     expect(text(e, 'exch', 'N1XX')).toBe('N1XX 599 002 002 N1XX');
   });
 
+  it('a contest with no serial: the logbook’s exchange, and no serial logged', async () => {
+    h.book = { id: 7, exch: '14' };
+    const e = pageEnv(() => 0, () => true);
+    expect(text(e, 'exch')).toBe('K1ABC 599 14 14 K1ABC');
+    await e.log('K1ABC', GOT);
+    expect((h.logged.at(-1) as { serial: number | null }).serial).toBe(null);
+    expect(M.load(M.RTTY_BOOK).nr).toBe(1);
+  });
+
   it('a contest’s serial is the logbook’s; the next caller gets the next one though the server hasn’t answered', async () => {
     h.book = { id: 7, exch: '599 #' };
     h.count = 41;

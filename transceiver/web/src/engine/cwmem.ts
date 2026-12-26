@@ -3,6 +3,7 @@
 //   {MYLOC}   the station's locator
 //   {AUTORST} the report worked out from what the transmitting receiver heard (engine/report.ts), cut as {RST} is
 //   {RST}     the report (599 by default) {NR}    the serial number, three digits at least
+//   {EXCH}    the exchange as the logbook sends it: its serial (as {NR}), a zone, a state; no logbook's, the serial
 //   {INC}     the serial goes up by one once the message is sent (sends nothing)
 // Cut numbers (an option): 0 sent as T and 9 as N in the report and serial (599 → 5NN, 001 → TT1).
 // Prosigns as for typed text: <AR>, <SK>, <BT>, <BK>.
@@ -10,6 +11,7 @@
 // PSK's (PSK_BOOK) too, in small letters as well as capitals, for a chat rather than a contest:
 //   {NAME}    the other operator's name, when the log entry has it (else nothing)
 //   {MYNAME} {MYQTH} {MYRIG}  ours, set in the messages' editor
+// and a second set for contests (PSK_CONTEST_BOOK), RTTY's messages to start with (engine/pskset.ts says which is used).
 
 import { normalise, RESERVED } from './keys';
 
@@ -47,11 +49,11 @@ const k = (i: number) => String(i + 1);
 // repeat, and the check that a frequency is free.
 export const DEFAULT_MEMORIES: Memory[] = [
   { label: 'CQ', text: 'CQ TEST {MYCALL} {MYCALL} TEST' },
-  { label: 'Exch', text: '{CALL} {RST} {NR}' },
+  { label: 'Exch', text: '{CALL} {RST} {EXCH}' },
   { label: 'TU', text: 'TU {MYCALL} {INC}' },
   { label: 'My call', text: '{MYCALL}' },
   { label: 'His call', text: '{CALL}' },
-  { label: 'Repeat', text: '{RST} {NR} {RST} {NR}' },
+  { label: 'Repeat', text: '{RST} {EXCH} {RST} {EXCH}' },
   { label: 'AGN?', text: 'AGN?' },
   { label: 'QRL?', text: 'QRL?' },
 ].map((m, i) => ({ ...m, key: k(i) }));
@@ -60,11 +62,11 @@ export const DEFAULT_MEMORIES: Memory[] = [
 // leaves the other), the report in full (599: no cut numbers on RTTY), the serial moving on with TU.
 export const RTTY_MEMORIES: Memory[] = [
   { label: 'CQ', text: 'CQ TEST {MYCALL} {MYCALL} CQ{NL}' },
-  { label: 'Exch', text: '{CALL} {RST} {NR} {NR} {CALL}{NL}' },
+  { label: 'Exch', text: '{CALL} {RST} {EXCH} {EXCH} {CALL}{NL}' },
   { label: 'TU', text: 'TU {MYCALL} TEST {INC}{NL}' },
   { label: 'My call', text: '{MYCALL} {MYCALL}{NL}' },
-  { label: 'S&P exch', text: '{CALL} TU {RST} {NR} {NR} {MYCALL}{NL}' },
-  { label: 'Repeat', text: '{RST} {NR} {NR} {RST} {NR} {NR}{NL}' },
+  { label: 'S&P exch', text: '{CALL} TU {RST} {EXCH} {EXCH} {MYCALL}{NL}' },
+  { label: 'Repeat', text: '{RST} {EXCH} {EXCH} {RST} {EXCH} {EXCH}{NL}' },
   { label: 'AGN?', text: 'AGN AGN{NL}' },
   { label: 'QRL?', text: 'QRL?{NL}' },
 ].map((m, i) => ({ ...m, key: k(i) }));
@@ -91,12 +93,17 @@ export interface Book {
   lines: boolean;
   /** Cut numbers to start with (CW's contest messages: 5NN). */
   cut: boolean;
+  /** Another book it's a set of: one call box and one sender for both. */
+  of?: string;
   /** Small letters too, and {NAME} and what's said of oneself (PSK). */
   chat?: true;
 }
 export const CW_BOOK: Book = { key: 'hl2trx.cwMemories', mode: 'CW', defaults: DEFAULT_MEMORIES, lines: false, cut: true };
 export const RTTY_BOOK: Book = { key: 'hl2trx.rttyMemories', mode: 'RTTY', defaults: RTTY_MEMORIES, lines: true, cut: false };
 export const PSK_BOOK: Book = { key: 'hl2trx.pskMemories', mode: 'PSK31', defaults: PSK_MEMORIES, lines: true, cut: false, chat: true };
+export const PSK_CONTEST_BOOK: Book = { key: 'hl2trx.pskContestMemories', of: PSK_BOOK.key, mode: 'PSK31', defaults: RTTY_MEMORIES, lines: true, cut: false };
+/** What its call box and its sender go by. */
+export const ownerOf = (b: Book): string => b.of ?? b.key;
 export const BOOKS: readonly Book[] = [CW_BOOK, RTTY_BOOK, PSK_BOOK];
 
 export function empty(book: Book = CW_BOOK): CwMemories {
@@ -111,13 +118,22 @@ export interface Expanded {
   missing: string[];
 }
 
+/** The exchange as sent: a logbook's ("#" the serial; its report left out, {RST} sends that), none the serial. */
+function exchange(template: string, nr: string, cutIt: boolean): string {
+  const t = template.trim().toUpperCase().replace(/^5[1-9N]{1,2}\s+(?=\S)/, '') || '#';
+  // (cut as the report and serial are: numbers only, never a locator's or a state's)
+  return t.replace(/\S+/g, (w) => (w === '#' || !cutIt || !/^\d+$/.test(w) ? w : cut(w))).replace(/#/g, nr);
+}
+/** A message with the serial number in it, itself or in the logbook's exchange. */
+export const usesSerial = (text: string, exch = ''): boolean => /\{NR\}/i.test(text) || (/\{EXCH\}/i.test(text) && (!exch.trim() || exch.includes('#')));
+
 function cut(s: string): string {
   return s.replace(/0/g, 'T').replace(/9/g, 'N');
 }
 
 export function expand(
   text: string,
-  ctx: { myCall: string; myLoc?: string; call: string; rst: string; nr: number; cut: boolean; lines?: boolean; heardRst?: string; name?: string; about?: About },
+  ctx: { myCall: string; myLoc?: string; call: string; rst: string; nr: number; /** The logbook's exchange sent, as it has it. */ exch?: string; cut: boolean; lines?: boolean; heardRst?: string; name?: string; about?: About },
 ): Expanded {
   const missing: string[] = [];
   let inc = false;
@@ -141,9 +157,11 @@ export function expand(
         const r = ctx.heardRst ?? '';
         return need(ctx.cut ? cut(r) : r);
       }
-      case 'NR': {
+      case 'NR':
+      case 'EXCH': {
         const s = String(Math.max(0, Math.floor(ctx.nr))).padStart(3, '0');
-        return ctx.cut ? cut(s) : s;
+        const nr = ctx.cut ? cut(s) : s;
+        return n === 'NR' ? nr : exchange(ctx.exch ?? '', nr, ctx.cut);
       }
       case 'INC':
         inc = true;
@@ -201,7 +219,8 @@ export function clamp(j: unknown, book: Book = CW_BOOK): CwMemories {
     if (key) keys.add(key);
     return {
       label: typeof m?.label === 'string' ? m.label.slice(0, 12) : d.list[i]!.label,
-      text: typeof m?.text === 'string' ? m.text.slice(0, book.lines ? 400 : 200) : d.list[i]!.text,
+      // (a default kept from before {EXCH}: the serial alone, which it still is where the logbook's exchange is that)
+      text: typeof m?.text === 'string' && m.text !== d.list[i]!.text.replace(/\{EXCH\}/g, '{NR}') ? m.text.slice(0, book.lines ? 400 : 200) : d.list[i]!.text,
       key,
     };
   });
@@ -276,11 +295,11 @@ export const recording = { on: false };
 const calls = new Map<string, string>();
 const callSubs = new Set<() => void>();
 export function getCall(book: Book = CW_BOOK): string {
-  return calls.get(book.key) ?? '';
+  return calls.get(ownerOf(book)) ?? '';
 }
 export function setCall(c: string, book: Book = CW_BOOK): void {
   if (getCall(book) === c) return;
-  calls.set(book.key, c);
+  calls.set(ownerOf(book), c);
   for (const f of callSubs) f();
 }
 export function subscribeCall(f: () => void): () => void {

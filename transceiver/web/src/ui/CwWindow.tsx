@@ -19,12 +19,13 @@ import * as V from '../engine/vfos';
 import * as vfoctl from './vfoctl';
 import * as vfo from '../engine/vfo';
 import * as host from '../engine/decoders/host';
-import { BEHIND_MS, lineEnd, type CwInstance, type CwLine, type CwState } from '../engine/decoders/cw';
+import { BEHIND_MS, SAME_HZ, lineEnd, type CwInstance, type CwLine, type CwState } from '../engine/decoders/cw';
 import * as P from '../engine/prefs';
 import * as txctl from './txctl';
 import { RxTuning } from './PopoutBar';
 import { Mode, ReceiverParamsSchema } from '../wire/gen/control_pb';
 import { CwMemories } from './CwMemories';
+import { FillRow, dialNow } from './FillRow';
 import { TurnLamp, useTurn } from './CwTurn';
 import { useStation } from '../engine/station';
 import * as M from '../engine/cwmem';
@@ -490,6 +491,7 @@ function CwSend({
   const station = useStation();
   const bookCall = LB.useLog((s) => LB.activeBook(s)?.station_call ?? '');
   const their = useSyncExternalStore(M.subscribeCall, () => M.getCall());
+  const source = useMemo(() => inst && { get: inst.get, cw: inst.over }, [inst]);
   const { turn, cue, key: lampKey } = useTurn(inst, lamp && cw, { me: station.call || bookCall, their, split: !here });
 
   /** Text to the transmitter (at the speed heard, if matching): whether it went. */
@@ -520,6 +522,7 @@ function CwSend({
       )}
       {/* The message memories and their call box (the Transmit panel's too: the same ones; a call clicked above fills
           the box) */}
+      <FillRow inst={source} book={M.CW_BOOK} hz={dialNow(rx)} sameHz={SAME_HZ} keyed={() => useStore.getState().tx?.keyed ?? false} can={here && cw} />
       <CwMemories active={here && cw} can={here && cw} onSend={(t) => void sendText(t)} onStop={stop} win={win} cue={cue} />
       <div className="cw-send-row">
         {lamp && cw && <TurnLamp turn={turn} lampKey={lampKey} />}

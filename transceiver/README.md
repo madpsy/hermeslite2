@@ -86,7 +86,7 @@ in.
   server computer their PTT, and MIDI controls bound to PTT, key in the server.
 - **Decode and transmit digital modes:** FT8, FT4, FT2 and FST4, WSPR and FST4W, CW, RTTY, PSK31, JTTY, JS8, SSTV and packet, decoded in the browser (WebAssembly),
   each in its own window from the Decode menu; FT8/FT4/FT2/FST4, WSPR and FST4W sent on their schedules (WSPR with band hopping), CW and
-  RTTY typed as you go or from memories.
+  RTTY typed as you go or from memories. PSK has two sets of memories, a chat's and a contest's.
 - **Packet** (AX.25: APRS, keyboards, mailboxes): 20 modems, each decoded in the browser and sent by the server. AFSK
   300 (used nearly everywhere on HF), 600, 1200 and 2400; BPSK 300 to 2400; QPSK 600 to 4800 (V.26A and B among them);
   8PSK 900 and 4800; BPSK FEC 4×100; ARDOP packet in its 13 data modes; and G3RUH 4800 and 9600 on FM, which need audio
@@ -130,6 +130,11 @@ in.
   you click). The messages are your RTTY memories. Nothing is sent until one of the two is pressed, and it stops at Stop,
   Esc, when you send something yourself or retune, or after ten CQs without an answer. A QSO the other station never
   confirmed isn't logged unless you say so.
+- **CW, RTTY and PSK QSOs logged without typing:** tick Fill in the log in the decoder's window and say whether you're
+  calling CQ or answering. The call of who answers you (or of who calls CQ), then the report and exchange they send
+  you, go into the log's entry as they're read. Others heard are listed beside it, a click to work one instead. What you
+  type stays, and nothing is sent or logged by itself: with ESM ticked in the Log, Enter sends the next message and
+  logs. `{EXCH}` in a message is the exchange the logbook sends: its serial (`#`), a zone, a state.
 - **JS8:** conversations in plain text, down to about −20 dB (Slow −22, Fast −16, JS8 40 −13). Decode, then a band beside
   JS8, and the window lists who's heard and shows what everybody is sending as it comes in, all speeds at once. Click a
   station, type and press Enter: how long it will take is shown before it goes, and Halt (or Esc) stops it at once. CQ, Heartbeat,

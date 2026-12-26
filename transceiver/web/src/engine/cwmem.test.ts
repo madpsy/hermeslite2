@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claim, clamp, cleanRst, empty, expand, getCall, save, setCall, setKey, slotForKey, SLOTS, subscribe, subscribeCall, typesText, CW_BOOK, PSK_BOOK, RTTY_BOOK } from './cwmem';
+import { claim, clamp, cleanRst, empty, expand, getCall, save, setCall, setKey, slotForKey, SLOTS, subscribe, subscribeCall, typesText, usesSerial, ownerOf, CW_BOOK, PSK_BOOK, PSK_CONTEST_BOOK, RTTY_BOOK } from './cwmem';
 import { cleanCall, cleanLocator } from './station';
 
 const ctx = { myCall: 'M9PSY', call: 'G4ABC', rst: '599', nr: 7, cut: false };
@@ -120,6 +120,36 @@ describe('the report heard', () => {
     expect(expand('{AUTORST}', { ...c, heardRst: '' }).missing).toEqual(['AUTORST']);
     expect(expand('{autorst}', { ...c, heardRst: undefined }).missing).toEqual(['AUTORST']);
   });
+});
+
+describe('{EXCH}: the exchange as the logbook sends it', () => {
+  const x = (exch: string | undefined, cut = false, nr = 9) => expand('{RST} {EXCH}', { myCall: 'M9PSY', call: '', rst: '599', nr, exch, cut }).text;
+  it('the serial, a zone, a state, a locator; a report in it not twice', () => {
+    expect([x(undefined), x(''), x('#'), x('599 #'), x('14'), x('599 14'), x('# io86'), x('IO90')]).toEqual(['599 009', '599 009', '599 009', '599 009', '599 14', '599 14', '599 009 IO86', '599 IO90']);
+    // (59 alone is a zone, not a report)
+    expect(x('59')).toBe('599 59');
+  });
+  it('cut numbers: the serial and numbers, nothing with a letter in it', () => {
+    expect([x('#', true), x('05', true), x('IO90', true), x('# IO90', true)]).toEqual(['5NN TTN', '5NN T5', '5NN IO90', '5NN TTN IO90']);
+  });
+  it('whether a serial is in it', () => {
+    expect([usesSerial('{NR}', '14'), usesSerial('{exch}', '14'), usesSerial('{EXCH}', '599 #'), usesSerial('{EXCH}'), usesSerial('TU')]).toEqual([true, false, true, true, false]);
+  });
+  it('a default kept from before it becomes the new one; anything edited stays', () => {
+    const kept = clamp({ list: [{}, { text: '{CALL} {RST} {NR} {NR} {CALL}{NL}' }, { text: 'TU {NR}' }] }, RTTY_BOOK);
+    expect(kept.list[1]!.text).toBe('{CALL} {RST} {EXCH} {EXCH} {CALL}{NL}');
+    expect(kept.list[2]!.text).toBe('TU {NR}');
+  });
+});
+
+it('PSK’s contest messages: RTTY’s, a set of their own, with the chat’s call box', () => {
+  const d = empty(PSK_CONTEST_BOOK);
+  expect(expand(d.list[1]!.text, { myCall: 'M9PSY', call: 'G4ABC', rst: d.rst, nr: 3, exch: '#', cut: d.cut, lines: true }).text).toBe('G4ABC 599 003 003 G4ABC\n');
+  expect(PSK_CONTEST_BOOK.key).not.toBe(PSK_BOOK.key);
+  expect(ownerOf(PSK_CONTEST_BOOK)).toBe(PSK_BOOK.key);
+  setCall('G4XYZ', PSK_CONTEST_BOOK);
+  expect(getCall(PSK_BOOK)).toBe('G4XYZ');
+  setCall('', PSK_BOOK);
 });
 
 describe('RTTY contest messages', () => {

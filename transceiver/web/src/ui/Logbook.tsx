@@ -10,6 +10,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { notify, useStore } from '../store';
 import * as LB from '../engine/logbook';
+import { esmSlot } from '../engine/autofill';
+import { SideSwitch, useLogPref } from './FillRow';
 import { UploadsDialog } from './Uploads';
 import { ADIF_NAMES } from './adifnames';
 import { WhyNot } from './LogAwards';
@@ -28,6 +30,7 @@ import * as MH from '../engine/maidenhead';
 import { useStation } from '../engine/station';
 import * as windows from '../engine/windows';
 import * as M from '../engine/cwmem';
+import { bookOf, usePskSet } from '../engine/pskset';
 import { CabrilloPanel } from './Cabrillo';
 import { LotwMark } from './FtCells';
 import { CallFlag } from './CallFlag';
@@ -232,9 +235,11 @@ export function LogWindow() {
   };
 
   // The CW, RTTY or PSK window's memories, sent from here (as a contest logger's F-keys): the one for the entry's mode.
-  const keyerBook = mode === 'CW' ? M.CW_BOOK : mode === 'RTTY' ? M.RTTY_BOOK : /^Q?PSK\d+$/.test(mode) ? M.PSK_BOOK : null;
-  const keyer = keyerBook ? M.keyerFor(keyerBook.key) : undefined;
-  const esm = P.get('logEsm');
+  const pskMsgs = usePskSet();
+  const keyerBook = mode === 'CW' ? M.CW_BOOK : mode === 'RTTY' ? M.RTTY_BOOK : /^Q?PSK\d+$/.test(mode) ? bookOf(pskMsgs) : null;
+  const keyer = keyerBook ? M.keyerFor(M.ownerOf(keyerBook)) : undefined;
+  const [esm, setEsm] = useLogPref('logEsm');
+  const [side] = useLogPref('logSide');
   const fkey = (i: number): boolean => {
     if (!keyerBook) {
       LB.useLog.setState({
@@ -312,15 +317,22 @@ export function LogWindow() {
     } else if (e.key === 'Enter' && (!area || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (k === 'CALL') callDone(call);
-      // ESM (Enter Sends Message, running): no call, CQ (F1); in the call, the exchange (F2) and on to theirs; in
-      // the exchange, TU (F3) and logged
-      if (esm && keyer && !d.editing) {
-        if (k === 'CALL' && !call) return void fkey(0);
-        if (k === 'CALL') {
-          if (fkey(1)) go(contest ? 'SRX_STRING' : 'RST_RCVD');
+      // ESM (Enter Sends Message). Calling CQ: no call, CQ (F1); in the call, the exchange (F2) and on to theirs; in
+      // the exchange, TU (F3) and logged. Answering: in the call, ours (F4), again while they've sent no exchange; in
+      // the exchange, ours (F5) and logged.
+      if (esm && keyer && keyerBook && !d.editing) {
+        const say = (step: 'cq' | 'call' | 'exch') => {
+          const i = esmSlot(M.load(keyerBook).list, side, step);
+          if (i >= 0) return fkey(i);
+          LB.useLog.setState({ status: { text: step === 'cq' ? 'Answering: their call first' : `No message sends your ${step === 'call' ? 'call' : 'exchange'}`, bad: true } });
+          return false;
+        };
+        if (k === 'CALL' || (side === 'answer' && contest && !theirs.trim())) {
+          if (!call) say('cq');
+          else if (say('call')) go(contest ? 'SRX_STRING' : 'RST_RCVD');
           return;
         }
-        if (call && fkey(2)) void log();
+        if (call && say('exch')) void log();
         return;
       }
       void log();
@@ -592,11 +604,16 @@ export function LogWindow() {
               ))}
             <label
               className="dec-check"
-              title="Enter Sends Message (running): Enter with no call sends CQ (F1); in the call, the exchange (F2) and goes on to theirs; in their exchange, TU (F3) and logs. Memories 1–3 as CQ, exchange, TU"
+              title={
+                side === 'run'
+                  ? 'Enter Sends Message: Enter with no call sends CQ (F1); in the call, the exchange (F2) and goes on to theirs; in their exchange, TU (F3) and logs. Memories 1–3 as CQ, exchange, TU'
+                  : 'Enter Sends Message: Enter in the call sends yours, and again until their exchange is in; in their exchange, sends yours and logs'
+              }
             >
-              <input type="checkbox" checked={esm} onChange={(e) => (P.put('logEsm', e.target.checked), LB.useLog.setState({}))} />
+              <input type="checkbox" checked={esm} onChange={(e) => setEsm(e.target.checked)} />
               ESM
             </label>
+            {esm && <SideSwitch />}
             {!keyer && <span className="dim">Open the {mode} decoder (Decode menu) to send from here</span>}
           </div>
         )}

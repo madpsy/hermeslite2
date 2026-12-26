@@ -4,6 +4,7 @@ import * as LB from '../engine/logbook';
 import * as P from '../engine/prefs';
 import * as LF from '../engine/logfields';
 import * as M from '../engine/cwmem';
+import { receivedBy, setReceived, useReceived } from '../engine/autofill';
 import * as K from '../engine/keys';
 import * as report from '../engine/report';
 import * as V from '../engine/vfos';
@@ -53,8 +54,10 @@ export function CwMemories({
   const [editing, setEditing] = useState(false);
   // Logging here (the Log button logs, no log window): the report and exchange received
   const [direct, setDirect] = useState(() => P.get('keyerLogDirect'));
-  const [rcv, setRcv] = useState('');
-  const [srx, setSrx] = useState('');
+  const rcv = useReceived((s) => receivedBy(s, M.ownerOf(book)).RST_RCVD);
+  const srx = useReceived((s) => receivedBy(s, M.ownerOf(book)).SRX_STRING);
+  const setRcv = (v: string) => setReceived(M.ownerOf(book), { RST_RCVD: v });
+  const setSrx = (v: string) => setReceived(M.ownerOf(book), { SRX_STRING: v });
   const contestBook = LB.useLog((s) => LB.isContest(LB.activeBook(s)));
   const bookName = LB.useLog((s) => LB.activeBook(s)?.name ?? 'the logbook');
   /** The memory whose key is being set (waiting for a press), or null. */
@@ -84,12 +87,13 @@ export function CwMemories({
     const b = LB.activeBook(s);
     return b && (LB.settingsOf(b).exch ?? '').includes('#') ? LF.nextSerial(s.lookup.idx, b.id) : 0;
   });
+  const bookExch = LB.useLog((s) => LB.settingsOf(LB.activeBook(s)).exch ?? '');
   /** The other operator's name, as the log entry has it (typed, or looked up). */
   const name = LB.useLog((s) => (call && (s.draft.f.CALL ?? '').trim().toUpperCase() === call ? (s.draft.f.NAME ?? '').trim().split(/\s+/)[0]! : ''));
-  /** The serial last sent ({NR} in a message): the one a QSO is logged with, though {INC} has moved it on since. */
+  /** The serial last sent ({NR} or {EXCH} in a message): the one a QSO is logged with, though {INC} has moved it on since. */
   const sentNr = useRef<number | null>(null);
   const nr = bookSerial || mem.nr;
-  const ctx = { myCall: me.call, myLoc: me.locator, heardRst: heard?.rst ?? '', call, rst: mem.rst, nr, cut: mem.cut, lines: book.lines, name, about: mem.about };
+  const ctx = { myCall: me.call, myLoc: me.locator, heardRst: heard?.rst ?? '', call, rst: mem.rst, nr, exch: bookExch, cut: mem.cut, lines: book.lines, name, about: mem.about };
 
   const send = (i: number): boolean => {
     const m = mem.list[i];
@@ -111,7 +115,7 @@ export function CwMemories({
     }
     if (!can || !e.text) return false;
     onSend(book.lines ? e.text : e.text + ' ');
-    if (/\{NR\}/i.test(m.text)) sentNr.current = nr;
+    if (M.usesSerial(m.text, bookExch)) sentNr.current = nr;
     // (a logbook's serial moves on as QSOs are logged)
     if (e.inc && !bookSerial) update({ nr: mem.nr + 1 });
     return true;
@@ -135,7 +139,7 @@ export function CwMemories({
   const listRef = useRef(mem.list);
   listRef.current = mem.list;
   // offered to the log window: F1–F8 send these memories, Esc stops
-  useEffect(() => M.offerKeyer(book.key, { send: (i) => sendRef.current(i), stop: () => stopRef.current() }), [book.key]);
+  useEffect(() => M.offerKeyer(M.ownerOf(book), { send: (i) => sendRef.current(i), stop: () => stopRef.current() }), [book]);
 
   // A memory's key sends it, Esc stops, anywhere on the page while in CW (before the page's own shortcuts: a digit
   // here is a memory's, not a receiver's). Not while a dialog is open or a key is being set; a key that types is left
@@ -295,8 +299,8 @@ export function CwMemories({
             <button className="btn" title="The session's station (in the top bar): click to change" onClick={() => useStore.getState().set({ stationOpen: true })}>
               My call {station.call || '(not set)'}, locator {station.locator || '(not set)'}
             </button>
-            <span className="st-v">
-              {book.chat ? <>Macros: {'{MYCALL} {MYLOC} {MYNAME} {MYQTH} {MYRIG} {CALL} {NAME} {RST} {AUTORST} {NR} {INC} {NL}'} (a new line)</> : book.lines ? <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {NR} {INC} {NL}'} (a new line)</> : <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {NR} {INC}'}; prosigns {'<AR> <SK> <BT> <BK>'}</>}
+            <span className="st-v" title="{EXCH}: the exchange sent, as the logbook has it (Logbooks…, Edit): its serial, a zone, a state. {NR}: the serial alone. {INC}: the serial moves on once sent">
+              {book.chat ? <>Macros: {'{MYCALL} {MYLOC} {MYNAME} {MYQTH} {MYRIG} {CALL} {NAME} {RST} {AUTORST} {NR} {EXCH} {INC} {NL}'} (a new line)</> : book.lines ? <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {EXCH} {NR} {INC} {NL}'} (a new line)</> : <>Macros: {'{MYCALL} {MYLOC} {CALL} {RST} {AUTORST} {EXCH} {NR} {INC}'}; prosigns {'<AR> <SK> <BT> <BK>'}</>}
             </span>
           </div>
           {mem.about && (

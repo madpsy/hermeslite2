@@ -297,7 +297,7 @@ impl Band {
             if beat < 25.0 || best.is_some_and(|b| b.0 >= beat) {
                 continue;
             }
-            if let Some(c) = carrier(&z, false, 0.5) {
+            if let Some(c) = carrier(&z, false, 0.5, false) {
                 // (a signal squared has a line half the speed either side of its middle too: whichever's strongest
                 // seen from there is the middle)
                 let hz = hz + c.offset * baud;
@@ -305,12 +305,12 @@ impl Band {
                     .into_iter()
                     .filter_map(|d| {
                         let at = hz + d * baud;
-                        carrier(&mixed(at), false, 0.1).map(|c| (c.strength, at + c.offset * baud))
+                        carrier(&mixed(at), false, 0.1, false).map(|c| (c.strength, at + c.offset * baud))
                     })
                     .max_by(|a, b| a.0.total_cmp(&b.0));
                 best = middle.map(|m| (beat, mode, m.1)).or(best);
             } else if mode == Mode::Psk31
-                && let Some(c) = carrier(&z, true, 0.13)
+                && let Some(c) = carrier(&z, true, 0.13, false)
             {
                 best = Some((beat, Mode::Qpsk31, hz + c.offset * baud));
             }

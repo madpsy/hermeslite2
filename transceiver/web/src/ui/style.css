@@ -2458,6 +2458,9 @@ label.btn.disabled { opacity: 0.4; pointer-events: none; }
 .rttyauto-say { flex: 1 1 auto; min-width: 0; color: var(--text-2); font: 400 12px/18px var(--sans); overflow-wrap: anywhere; }
 .rttyauto-say.on { color: var(--text-1); font-weight: 500; }
 .rttyauto-logged { color: var(--ok); }
+.fillrow-calls { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 30px; color: var(--text-2); font: 400 12px/18px var(--sans); }
+.fillrow-calls .btn { font-family: var(--mono); }
+.fillrow-calls .doubt { color: var(--text-3); }
 .cwturn { flex: 0 0 auto; width: 22ch; box-sizing: border-box; height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; overflow: hidden; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg-2); color: var(--text-2); font: 500 12px/18px var(--sans); white-space: nowrap; }
 .cwturn-text { overflow: hidden; text-overflow: ellipsis; }
 .cwturn-mark { flex: none; width: 14px; text-align: center; }

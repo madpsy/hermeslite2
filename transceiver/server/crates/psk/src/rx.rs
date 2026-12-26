@@ -576,7 +576,9 @@ impl Rx {
             return;
         }
         let x = &self.line.all()[LOOK - self.filled..];
-        let Some(found) = carrier(x, self.set.mode.qpsk(), self.reach() / self.set.mode.baud()) else { return };
+        let Some(found) = carrier(x, self.set.mode.qpsk(), self.reach() / self.set.mode.baud(), true) else { return };
+        // (a signal's line has a weaker one half a symbol rate either side of it, its keying's: having strayed that way in
+        // the noise, only that one is within reach, and read there every bit is the other way round)
         let off = found.offset * self.set.mode.baud();
         let hz = self.front.hz() + off;
         let least = if self.set.mode.qpsk() { 0.3 } else { 0.6 };
@@ -648,8 +650,9 @@ pub struct Carrier {
 }
 
 /// The carrier under PSK, by the line its square (QPSK: its fourth power) has, within `reach` symbol rates of 0;
-/// None: nothing certain. `x`: 16 samples a symbol, at most 1024 of them.
-pub fn carrier(x: &[C], qpsk: bool, reach: f64) -> Option<Carrier> {
+/// None: nothing certain. `x`: 16 samples a symbol, at most 1024 of them. `beyond`: a line that is only the keying's of a
+/// stronger one out of reach gives that one.
+pub fn carrier(x: &[C], qpsk: bool, reach: f64, beyond: bool) -> Option<Carrier> {
     const N: usize = 4096;
     let smooth = smoothing();
     let mut p = vec![C::default(); N];
@@ -668,7 +671,15 @@ pub fn carrier(x: &[C], qpsk: bool, reach: f64) -> Option<Carrier> {
     let per = SPS as f64 / N as f64;
     let span = (times * reach / per).round() as i32;
     let at = |k: i32| p[k.rem_euclid(N as i32) as usize].norm() as f64;
-    let best = (-span..=span).max_by(|&a, &b| at(a).total_cmp(&at(b)))?;
+    let near = (-span..=span).max_by(|&a, &b| at(a).total_cmp(&at(b)))?;
+    let keying = (1.0 / per).round() as i32;
+    let best = if beyond {
+        [near, near - keying, near + keying]
+            .into_iter()
+            .max_by(|&a, &b| (at(a) * if a == near { 1.5 } else { 1.0 }).total_cmp(&at(b)))?
+    } else {
+        near
+    };
     // (between the bins, by the peak's neighbours)
     let (a, b, c) = (at(best - 1).sqrt(), at(best).sqrt(), at(best + 1).sqrt());
     let fine = if a + c < 2.0 * b { 0.5 * (a - c) / (a - 2.0 * b + c) } else { 0.0 };

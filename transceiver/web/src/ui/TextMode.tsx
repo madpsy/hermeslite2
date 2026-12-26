@@ -347,7 +347,7 @@ export function SendBar({
         </div>
       )}
       {children?.(can)}
-      <CwMemories active={can} can={can} onSend={send} onStop={() => inst?.halt()} book={book} logAs={logAs} win={win} />
+      <CwMemories key={book.key} active={can} can={can} onSend={send} onStop={() => inst?.halt()} book={book} logAs={logAs} win={win} />
       <div className="cw-send-row">
         <input
           className="cw-send-input"

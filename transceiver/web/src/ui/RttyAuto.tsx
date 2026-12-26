@@ -33,7 +33,7 @@ export function doing(s: AutoState): string {
   }
 }
 
-export function RttyAutoRow({ rx, inst, can }: { rx: number; inst: RttyInstance | undefined; can: boolean }) {
+export function RttyAutoRow({ rx, inst, can, onBusy }: { rx: number; inst: RttyInstance | undefined; can: boolean; /** Working QSOs by itself, or not. */ onBusy?: (b: boolean) => void }) {
   const [auto, setAuto] = useState<Auto | null>(null);
   const [keepOn, setKeepOn] = useState(() => P.get('rttyKeepOn'));
   useEffect(() => {
@@ -46,6 +46,8 @@ export function RttyAutoRow({ rx, inst, can }: { rx: number; inst: RttyInstance 
     };
   }, [inst, rx]);
   const s = useSyncExternalStore(auto?.subscribe ?? none, auto?.get ?? noState);
+  const busy = !!s && s.phase !== 'idle';
+  useEffect(() => onBusy?.(busy), [busy, onBusy]);
   // (the transmitter moved to another receiver, or out of USB)
   useEffect(() => {
     if (!can) auto?.stop('stopped: not transmitting here');
