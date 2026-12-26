@@ -1,6 +1,6 @@
 use crate::band::{Band, Heard};
 use crate::dsp::{C, fft};
-use crate::rx::{Event, Rx, RxSettings, Sense, Squelch};
+use crate::rx::{Event, Rx, RxSettings, Sense, Squelch, carrier};
 use crate::text::{Reader, byte_of, sendable};
 use crate::*;
 use std::collections::BTreeMap;
@@ -779,5 +779,24 @@ fn overs_after_noise_are_read() {
             }
         }
         assert!(missed.is_empty(), "{mode:?}: {} of {N}: {:?}", missed.len(), &missed[..missed.len().min(4)]);
+    }
+}
+
+/// An idling signal heard half a symbol rate off, where the receiver may stray in noise: its carrier is found, not its
+/// keying's line, which stands where the receiver is.
+#[test]
+fn an_idling_carrier_is_found_from_half_a_rate_off() {
+    for (n, from) in [-0.5, 0.0, 0.5].into_iter().cycle().take(300).enumerate() {
+        let mut g = Noise(n as u64 * 7919 + 1);
+        let (phase, start) = (g.uniform(), g.uniform());
+        let x: Vec<C> = (0..1024)
+            .map(|i| {
+                let t = i as f64 / 16.0;
+                let v = C::turn(2.0 * PI * (from * t + phase)) * (PI * (t + start)).cos() as f32;
+                C { re: v.re + 0.3 * g.gauss() as f32, im: v.im + 0.3 * g.gauss() as f32 }
+            })
+            .collect();
+        let found = carrier(&x, false, 0.38, true).expect("a carrier").offset;
+        assert!((found - from).abs() < 0.02, "{n}: {found}, not {from}");
     }
 }

@@ -8,6 +8,7 @@
 use crate::db::Db;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The staged restore's folder, beside the database.
 pub const STAGE: &str = "restore";
@@ -30,11 +31,17 @@ pub struct Summary {
     pub bytes: usize,
 }
 
+/// A passing file's own name: no other's, though made in the same millisecond.
+fn passing() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}-{}", std::process::id(), crate::db::now_ms(), N.fetch_add(1, Ordering::Relaxed))
+}
+
 impl Db {
     /// The database as it is now, consistent (its own copy made under its lock: writes wait for it).
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
         let dir = self.dir().unwrap_or_else(std::env::temp_dir);
-        let tmp = dir.join(format!(".snapshot-{}-{}.db", std::process::id(), crate::db::now_ms()));
+        let tmp = dir.join(format!(".snapshot-{}.db", passing()));
         let _ = std::fs::remove_file(&tmp);
         let r = (|| {
             self.c.lock().execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]).map_err(|e| e.to_string())?;
@@ -59,7 +66,7 @@ pub fn check(bytes: &[u8]) -> Result<Summary, String> {
     if !bytes.starts_with(b"SQLite format 3\0") {
         return Err("it holds no database".into());
     }
-    let tmp = std::env::temp_dir().join(format!(".hl2trx-check-{}-{}.db", std::process::id(), crate::db::now_ms()));
+    let tmp = std::env::temp_dir().join(format!(".hl2trx-check-{}.db", passing()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("couldn't be checked: {e}"))?;
     let r = (|| {
         let c = Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
@@ -242,6 +249,24 @@ mod tests {
         assert!(check(b"SQLite format 3\0garbage").is_err());
         assert!(check(b"not one").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checks_at_the_same_moment_dont_mix() {
+        let of = |books: i64| {
+            let db = Db::memory();
+            for n in 0..books {
+                let b = crate::logbook::Logbook { name: format!("L{n}"), ..Default::default() };
+                db.logbook_create(&b).unwrap();
+            }
+            db.snapshot().unwrap()
+        };
+        std::thread::scope(|s| {
+            for books in 0..4 {
+                let bytes = of(books);
+                s.spawn(move || (0..50).for_each(|_| assert_eq!(check(&bytes).unwrap().logbooks, books)));
+            }
+        });
     }
 
     #[test]

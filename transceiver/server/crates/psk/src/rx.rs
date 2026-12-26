@@ -649,6 +649,20 @@ pub struct Carrier {
     pub strength: f64,
 }
 
+/// How strong a line BPSK's square has at twice `offset` (in symbol rates), heard with that in the middle of a filter half
+/// a symbol long.
+fn line_at(x: &[C], offset: f64) -> f64 {
+    const LEN: usize = SPS / 2 + 1;
+    let hann: [f32; LEN] = std::array::from_fn(|i| (1.0 - (2.0 * PI * (i as f64 + 0.5) / LEN as f64).cos()) as f32);
+    let step = -2.0 * PI * offset / SPS as f64;
+    let mixed: Vec<C> = x.iter().enumerate().map(|(i, &v)| v * C::turn(step * i as f64)).collect();
+    let sum = mixed.windows(LEN).fold(C::default(), |s, w| {
+        let y = dot(&hann, w);
+        s + y * y
+    });
+    sum.norm() as f64
+}
+
 /// The carrier under PSK, by the line its square (QPSK: its fourth power) has, within `reach` symbol rates of 0;
 /// None: nothing certain. `x`: 16 samples a symbol, at most 1024 of them. `beyond`: a line that is only the keying's of a
 /// stronger one out of reach gives that one.
@@ -673,12 +687,17 @@ pub fn carrier(x: &[C], qpsk: bool, reach: f64, beyond: bool) -> Option<Carrier>
     let at = |k: i32| p[k.rem_euclid(N as i32) as usize].norm() as f64;
     let near = (-span..=span).max_by(|&a, &b| at(a).total_cmp(&at(b)))?;
     let keying = (1.0 / per).round() as i32;
-    let best = if beyond {
+    let best = if !beyond {
+        near
+    } else if qpsk {
         [near, near - keying, near + keying]
             .into_iter()
             .max_by(|&a, &b| (at(a) * if a == near { 1.5 } else { 1.0 }).total_cmp(&at(b)))?
     } else {
-        near
+        // (each as if tuned there: the filter takes from a line off its middle, and idling, the keying's then looks as
+        // strong as the carrier's own)
+        let seen = [near, near - keying, near + keying].map(|k| (k, line_at(x, k as f64 * per / times)));
+        seen.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?.0
     };
     // (between the bins, by the peak's neighbours)
     let (a, b, c) = (at(best - 1).sqrt(), at(best).sqrt(), at(best + 1).sqrt());
