@@ -1894,6 +1894,9 @@ pub fn store_access_token(db: Arc<Db>, legacy: Option<PathBuf>, token: Option<St
 /// signed out since).
 pub const SIGN_INS: &str = "access.signins";
 
+/// The setting with the passes UberSDR receivers gave for their human check, by session (left out of backups too).
+pub const HUMAN_PASSES: &str = "ubersdr.passes";
+
 /// The remote-access password kept in `db`, if one is (read only: a running server's database may be read).
 pub fn stored_access_token(db: &Db) -> Option<String> {
     db.setting(config::TOKEN).filter(|t| !t.trim().is_empty())

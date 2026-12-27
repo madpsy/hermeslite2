@@ -1987,6 +1987,9 @@ async fn run(
                         // finds its radio.
                         let saved = Some(h.profile.as_str()).filter(|p| !p.is_empty()).and_then(|p| app.station.db().session(p));
                         saved_id = saved.as_ref().map(|s| s.id.clone());
+                        if let Some(s) = &saved_id {
+                            ubctl.set_passes(app.remotes.passes(s));
+                        }
                         let (session, name, resumed) = match &saved {
                             Some(s) => session_named(&h.session, &s.name),
                             None => session_for(&h.session),

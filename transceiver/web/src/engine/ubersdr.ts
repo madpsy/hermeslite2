@@ -24,6 +24,8 @@ export interface Row {
   /** The session length (s; 0 unlimited). */
   sessionS: number;
   passwordOnly: boolean;
+  /** A person does a quick check in their browser first. */
+  humanCheck: boolean;
   gps: boolean;
   gpsdo: boolean;
   /** The list's SNR: the mean FT8 SNR over the HF bands, while fresh (dB; NaN not known). */
@@ -80,6 +82,7 @@ export function fromPublic(p: UbersdrPublic, from: { lat: number; lon: number } 
     max: p.maxClients,
     sessionS: p.maxSessionTimeS,
     passwordOnly: p.passwordOnly,
+    humanCheck: p.humanCheck,
     gps: p.gps,
     gpsdo: p.gpsdo,
     snrDb: p.snrDb ?? NaN,
@@ -108,6 +111,7 @@ export function fromDescription(key: string, url: string, d: UbersdrDescription 
     max: d?.maxClients ?? 0,
     sessionS: d?.maxSessionTimeS ?? 0,
     passwordOnly: !!d?.passwordOnly,
+    humanCheck: !!d?.humanCheck,
     gps: !!d?.gps,
     gpsdo: false,
     snrDb: NaN,
@@ -257,6 +261,11 @@ export function idleWarning(st: UbersdrRxState | undefined, now: number, warnS =
   return left <= warnS ? Math.max(0, Math.ceil(left)) : null;
 }
 
+/** Where a receiver's human check is done (null: none is wanted, or that's no web address). */
+export function checkUrl(st: UbersdrRxState): string | null {
+  return st.phase === Phase.CHECK && /^https?:\/\//i.test(st.checkUrl) ? st.checkUrl : null;
+}
+
 /** The receiver's state in a few words, for its badge. */
 export function phaseText(st: UbersdrRxState, now: number): string {
   switch (st.phase) {
@@ -269,6 +278,8 @@ export function phaseText(st: UbersdrRxState, now: number): string {
     }
     case Phase.ENDED:
       return st.message || 'ended';
+    case Phase.CHECK:
+      return st.message;
     default: {
       const e = nextEnd(st);
       const parts = [st.iq ? 'I/Q' : 'live'];

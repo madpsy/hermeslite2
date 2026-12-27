@@ -468,6 +468,7 @@ function Public({ full, onPassword }: { full: boolean; onPassword: (url: string)
                         {r.gpsdo ? <span className="ub-chip">GPSDO</span> : r.gps && <span className="ub-chip">GPS</span>}
                         {r.iq48 && <span className="ub-chip" title="Its 48 kHz I/Q is open to all">I/Q 48</span>}
                         {r.passwordOnly && <span className="ub-chip warn">password</span>}
+                        {r.humanCheck && <span className="ub-chip" title="It asks you to do a quick check in your browser before you listen, to show you’re a person. The receiver’s badge has the link.">human check</span>}
                         {s && <span className="ub-chip">saved</span>}
                       </div>
                       {r.bands.length > 0 && (
@@ -683,6 +684,7 @@ function ByAddress({ full, initial }: { full: boolean; initial: string }) {
           {res!.password === 'accepted' && <p className="ok-text">Password accepted: no time limits.</p>}
           {res!.password === 'rejected' && <p className="warn-text">The receiver says that password is wrong.</p>}
           {d.passwordOnly && !pw && <p className="warn-text">This receiver takes only its password’s holders.</p>}
+          {d.humanCheck && !d.passwordOnly && !pw && <p className="dim">It wants a quick human check first: once you listen, its badge has the link.</p>}
           {plain && pw && <p className="warn-text">Plain http: the password crosses the internet unencrypted between this server and the receiver.</p>}
           <label className="rot-row">
             Name here
@@ -733,7 +735,8 @@ export function UbersdrBadge({ r, update }: { r: ReceiverState; update: (p: Part
   const p = r.params;
   const d: UbersdrDescription | undefined = st.description;
   const where = [d?.callsign, d?.location].filter(Boolean).join(', ');
-  const cls = st.phase === Phase.LIVE ? (soon || idle !== null ? 'warn' : 'ok') : st.phase === Phase.ENDED ? 'bad' : 'wait';
+  const check = U.checkUrl(st);
+  const cls = st.phase === Phase.CHECK ? 'warn' : st.phase === Phase.LIVE ? (soon || idle !== null ? 'warn' : 'ok') : st.phase === Phase.ENDED ? 'bad' : 'wait';
   return (
     <span ref={box} className={`ub-badge ub-${cls}`} role="status" aria-label={`UberSDR receiver ${st.label}`}>
       <button className="ub-name" title={`UberSDR: ${st.label}${where ? ` (${where})` : ''}\n${st.url}${d?.antenna ? `\nAntenna: ${d.antenna}` : ''}\nClick for its settings`} onClick={() => setOpts(!opts)}>
@@ -742,6 +745,11 @@ export function UbersdrBadge({ r, update }: { r: ReceiverState; update: (p: Part
       <span className="ub-state" title={U.phaseText(st, now)}>
         {U.phaseText(st, now)}
       </span>
+      {check && (
+        <a className="btn primary" href={check} target="_blank" rel="noopener noreferrer" title="Opens the receiver’s own page in a new tab. Do its check there, and this receiver connects by itself; it isn’t asked again until the pass runs out (a day, unless the receiver’s owner chose otherwise).">
+          Do the check
+        </a>
+      )}
       {st.phase === Phase.ENDED && (
         <button className="btn primary" title="Connect again: a new session, the same receiver (its tuning, decoders and mix kept)" onClick={() => uberctl.resume(r.receiverId)}>
           Resume

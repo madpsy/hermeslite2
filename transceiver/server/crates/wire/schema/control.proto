@@ -2598,6 +2598,7 @@ message UbersdrDescription {
   string default_mode = 16;
   string version = 17;
   repeated string public_iq_modes = 18;
+  bool human_check = 19;                 // a person does a quick check in their browser first
 }
 
 // A saved instance (shared by everyone on this server). Its password never leaves the server: only whether one is set.
@@ -2674,6 +2675,7 @@ message UbersdrPublic {
   optional double bearing_deg = 28;      // session's locator instead when it has one)
   uint32 last_report_s = 29;
   repeated UbersdrBand bands = 30;       // band conditions, as the list reports them (while fresh; not 2200 or 630 m)
+  bool human_check = 31;                 // (as it last reported)
 }
 message UbersdrBand { string band = 1; string quality = 2; }
 
@@ -2684,6 +2686,7 @@ message UbersdrRxState {
     LIVE = 1;
     RETRYING = 2;                        // the network failed: trying again (`message` says why, `retry_ms` when)
     ENDED = 3;                           // stopped: refused, its time up, closed by the instance (`message`)
+    CHECK = 4;                           // it wants a human check: done at `check_url`, then it connects by itself
   }
   uint32 instance_id = 1;
   string label = 2;
@@ -2701,6 +2704,8 @@ message UbersdrRxState {
   uint32 session_timeout_s = 12;
   int64 idle_ends_ms = 13;
   int64 daily_ends_ms = 14;
+  string check_url = 15;                 // the receiver's own page for the check, to open in a browser
+  int64 check_ends_ms = 16;              // how long that can be done
 }
 
 // FreeDV Reporter (qso.freedv.org), through the server: one connection per session, as FreeDV's program connects

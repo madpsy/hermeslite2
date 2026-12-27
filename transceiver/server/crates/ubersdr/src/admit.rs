@@ -1,5 +1,5 @@
 use crate::describe::{count, strings, text};
-use crate::{Error, http};
+use crate::{Error, HumanChallenge, http};
 use serde_json::Value;
 
 /// The server's answer to `/connection`: the place it has given this session and on what terms.
@@ -44,17 +44,30 @@ fn uuid_v4(mut b: [u8; 16]) -> String {
 /// `Error::Refused` with the server's reason; a wrong password as `Error::BadPassword`. The server allows ten of
 /// these a minute from one address.
 pub fn admit(base: &str, session_id: &str, password: Option<&str>) -> Result<Admission, Error> {
+    admit_with_pass(base, session_id, password, None)
+}
+
+/// The same with the pass from a human check done before, for a receiver that wants one (without: `Error::HumanCheck`).
+pub fn admit_with_pass(
+    base: &str,
+    session_id: &str,
+    password: Option<&str>,
+    pass: Option<&str>,
+) -> Result<Admission, Error> {
     let (status, body) =
-        http::post_json(&format!("{base}/connection"), &admit_request(session_id, password), http::TIMEOUT)?;
+        http::post_json(&format!("{base}/connection"), &admit_request(session_id, password, pass), http::TIMEOUT)?;
     admission_from_response(status, &body)
 }
 
-/// The request body: the session and, when there is one, the password.
-pub(crate) fn admit_request(session_id: &str, password: Option<&str>) -> String {
+/// The request body: the session and, when there are any, the password and the human check's pass.
+pub(crate) fn admit_request(session_id: &str, password: Option<&str>, pass: Option<&str>) -> String {
     let mut o = serde_json::Map::new();
     o.insert("user_session_id".into(), session_id.into());
     if let Some(p) = password.filter(|p| !p.is_empty()) {
         o.insert("password".into(), p.into());
+    }
+    if let Some(p) = pass.filter(|p| !p.is_empty()) {
+        o.insert("human_pass".into(), p.into());
     }
     Value::Object(o).to_string()
 }
@@ -75,6 +88,9 @@ pub fn admission_from_response(status: u16, body: &str) -> Result<Admission, Err
     let reason = text(&v["reason"]);
     if reason == BAD_PASSWORD {
         return Err(Error::BadPassword);
+    }
+    if let Some(c) = HumanChallenge::in_refusal(&v) {
+        return Err(Error::HumanCheck(c));
     }
     let allowed = v["allowed"].as_bool().unwrap_or(false);
     if status != 200 || !allowed {
@@ -126,9 +142,16 @@ mod tests {
     #[test]
     fn request_bodies() {
         let id = "0e8d6e2a-3c39-4f43-9d3e-2b0f1c7e9a11";
-        assert_eq!(admit_request(id, None), format!(r#"{{"user_session_id":"{id}"}}"#));
-        assert_eq!(admit_request(id, Some("")), format!(r#"{{"user_session_id":"{id}"}}"#));
-        assert_eq!(admit_request(id, Some("s\"cret")), format!(r#"{{"password":"s\"cret","user_session_id":"{id}"}}"#));
+        assert_eq!(admit_request(id, None, None), format!(r#"{{"user_session_id":"{id}"}}"#));
+        assert_eq!(admit_request(id, Some(""), None), format!(r#"{{"user_session_id":"{id}"}}"#));
+        assert_eq!(
+            admit_request(id, Some("s\"cret"), None),
+            format!(r#"{{"password":"s\"cret","user_session_id":"{id}"}}"#)
+        );
+        assert_eq!(
+            admit_request(id, None, Some("p4ss")),
+            format!(r#"{{"human_pass":"p4ss","user_session_id":"{id}"}}"#)
+        );
     }
 
     #[test]

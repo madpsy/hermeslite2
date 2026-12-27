@@ -15,6 +15,7 @@ mod admit;
 mod describe;
 mod error;
 mod http;
+mod human;
 mod pcm;
 mod registry;
 mod spectrum;
@@ -22,9 +23,10 @@ mod stream;
 mod v4;
 
 pub use address::candidates;
-pub use admit::{Admission, admission_from_response, admit, new_session_id};
+pub use admit::{Admission, admission_from_response, admit, admit_with_pass, new_session_id};
 pub use describe::{Description, describe, parse_description, probe};
 pub use error::Error;
+pub use human::{HumanAnswer, HumanChallenge};
 pub use pcm::{Packet, decode_pcm_zstd};
 pub use registry::{PublicInstance, REGISTRY, band_quality, distance_bearing, parse_public, public_instances};
 pub use spectrum::{

@@ -59,6 +59,8 @@ pub struct PublicInstance {
     pub version: String,
     /// Only users with the password may listen, when the list says.
     pub password_only: bool,
+    /// As it last reported: a person has to do a check first.
+    pub human_check: bool,
     pub gps: bool,
     pub gpsdo: bool,
     /// The receiver's measured frequency error in Hz, when it has a frequency reference.
@@ -149,6 +151,7 @@ fn instance(i: &Value) -> Option<PublicInstance> {
         is_daylight: i["is_daylight"].as_bool().unwrap_or(false),
         version: text(&i["version"]),
         password_only: i["bypassed_users_only"].as_bool().or_else(|| i["password_only"].as_bool()).unwrap_or(false),
+        human_check: i["human_check"].as_bool().unwrap_or(false),
         gps: i["gps_enabled"].as_bool().unwrap_or(false),
         gpsdo: i["gpsdo_enabled"].as_bool().unwrap_or(false),
         freq_ref_offset_hz: num(&i["freq_ref_offset"]),
@@ -380,6 +383,7 @@ mod tests {
                 is_daylight: true,
                 version: "0.1.70".into(),
                 password_only: false,
+                human_check: false,
                 gps: true,
                 gpsdo: true,
                 freq_ref_offset_hz: Some(1.06),

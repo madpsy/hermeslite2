@@ -48,8 +48,34 @@ struct Local {
     searching: bool,
 }
 
+/// A pass from an instance's human check: good until then.
+#[derive(Clone, Serialize, Deserialize)]
+struct HumanPass {
+    pass: String,
+    until_ms: i64,
+}
+/// By saved session, then by the instance's address.
+type HumanPasses = BTreeMap<String, BTreeMap<String, HumanPass>>;
+
+/// A saved session's passes: the person who did the check has theirs, nobody else's.
+struct SessionPasses {
+    all: Arc<Ubersdr>,
+    session: String,
+}
+
+impl engine::remote::Passes for SessionPasses {
+    fn get(&self, base: &str) -> Option<String> {
+        self.all.pass(&self.session, base, now_ms())
+    }
+    fn keep(&self, base: &str, pass: &str, expires_in_s: u32) {
+        self.all.keep_pass(&self.session, base, pass, now_ms() + expires_in_s as i64 * 1000);
+    }
+}
+
 pub struct Ubersdr {
     db: Arc<station::Db>,
+    /// Never sent to a page.
+    passes: Mutex<HumanPasses>,
     saved: Mutex<Vec<Saved>>,
     /// Bumped at each change of the saved list (sessions send it again).
     saved_v: watch::Sender<u64>,
@@ -83,6 +109,7 @@ pub fn description_pb(d: &ubersdr::Description) -> pb::UbersdrDescription {
         default_mode: d.default_mode.clone(),
         version: d.version.clone(),
         public_iq_modes: d.public_iq_modes.clone(),
+        human_check: d.human_check,
     }
 }
 
@@ -114,6 +141,7 @@ fn public_pb(p: &ubersdr::PublicInstance) -> pb::UbersdrPublic {
         max_hz: p.max_hz,
         daylight: p.is_daylight,
         password_only: p.password_only,
+        human_check: p.human_check,
         version: p.version.clone(),
         dsp: p.dsp_enabled,
         cw_skimmer: p.cw_skimmer,
@@ -145,14 +173,39 @@ fn clean_label(s: &str) -> String {
 impl Ubersdr {
     pub fn new(db: Arc<station::Db>) -> Arc<Self> {
         let saved: Vec<Saved> = db.setting(SETTING).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        let passes: HumanPasses =
+            db.setting(station::HUMAN_PASSES).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         Arc::new(Ubersdr {
             db,
+            passes: Mutex::new(passes),
             saved: Mutex::new(saved),
             saved_v: watch::channel(0).0,
             public: Mutex::default(),
             local: Mutex::default(),
             found_v: watch::channel(0).0,
         })
+    }
+
+    /// Where a saved session's receivers keep their passes.
+    pub fn passes(self: &Arc<Self>, session: &str) -> Arc<dyn engine::remote::Passes> {
+        Arc::new(SessionPasses { all: self.clone(), session: session.to_string() })
+    }
+
+    fn pass(&self, session: &str, base: &str, now: i64) -> Option<String> {
+        let all = self.passes.lock();
+        all.get(session)?.get(base).filter(|p| p.until_ms > now).map(|p| p.pass.clone())
+    }
+
+    fn keep_pass(&self, session: &str, base: &str, pass: &str, until_ms: i64) {
+        let mut all = self.passes.lock();
+        all.entry(session.to_string()).or_default().insert(base.to_string(), HumanPass { pass: pass.into(), until_ms });
+        // (those run out, and those of sessions deleted since, go)
+        let now = now_ms();
+        all.retain(|s, m| {
+            m.retain(|_, p| p.until_ms > now);
+            !m.is_empty() && self.db.session(s).is_some()
+        });
+        self.db.set_setting(station::HUMAN_PASSES, Some(&serde_json::to_string(&*all).unwrap_or_default()));
     }
 
     pub fn subscribe_saved(&self) -> watch::Receiver<u64> {
@@ -501,6 +554,7 @@ pub fn rx_state(r: &engine::remote::UbersdrRx) -> pb::UbersdrRxState {
             Phase::Live => pb::ubersdr_rx_state::Phase::Live,
             Phase::Retrying => pb::ubersdr_rx_state::Phase::Retrying,
             Phase::Ended => pb::ubersdr_rx_state::Phase::Ended,
+            Phase::Check => pb::ubersdr_rx_state::Phase::Check,
         } as i32,
         message: s.message,
         description: s.description.as_ref().map(description_pb),
@@ -512,12 +566,15 @@ pub fn rx_state(r: &engine::remote::UbersdrRx) -> pb::UbersdrRxState {
         session_timeout_s: s.session_timeout_s,
         idle_ends_ms: s.idle_ends_ms,
         daily_ends_ms: s.daily_ends_ms,
+        check_url: s.check_url,
+        check_ends_ms: s.check_ends_ms,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::remote::Passes as _;
 
     #[test]
     fn saved_list_keeps_passwords_from_pages() {
@@ -541,6 +598,31 @@ mod tests {
         let u2 = Ubersdr::new(db);
         assert_eq!(u2.target(3).unwrap().password.as_deref(), Some("secret"));
         assert!(u2.delete(3) && !u2.delete(3) && u2.instances().instances.is_empty());
+    }
+
+    #[test]
+    fn a_human_checks_pass_is_its_own_sessions_until_it_runs_out() {
+        const A: &str = "https://sdr.example";
+        let db = Arc::new(station::Db::memory());
+        let (me, you) = (
+            db.create_session("Me", &BTreeMap::new()).unwrap().id,
+            db.create_session("You", &BTreeMap::new()).unwrap().id,
+        );
+        let u = Ubersdr::new(db.clone());
+        u.passes(&me).keep(A, "p4ss", 3600);
+        assert_eq!(u.passes(&me).get(A).as_deref(), Some("p4ss"));
+        assert_eq!(u.passes(&you).get(A), None, "another person does their own");
+        assert_eq!(u.passes(&me).get("https://other.example"), None);
+        assert_eq!(u.pass(&me, A, now_ms() + 3_700_000), None);
+        // back on a restart; in no backup
+        assert_eq!(Ubersdr::new(db.clone()).passes(&me).get(A).as_deref(), Some("p4ss"));
+        assert!(!db.snapshot().unwrap().windows(4).any(|w| w == b"p4ss"));
+        // gone once it has run out, or with its session
+        u.passes(&you).keep(A, "0ld", 0);
+        assert!(!db.setting(station::HUMAN_PASSES).unwrap().contains("0ld"));
+        db.delete_session(&me).unwrap();
+        u.passes(&you).keep(A, "new", 60);
+        assert!(!db.setting(station::HUMAN_PASSES).unwrap().contains("p4ss"));
     }
 
     #[test]

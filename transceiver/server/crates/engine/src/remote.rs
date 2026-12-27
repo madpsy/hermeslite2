@@ -34,6 +34,8 @@ pub enum Phase {
     Retrying,
     /// Refused, kicked, its time up: stopped until the operator asks again.
     Ended,
+    /// It wants a human check: waiting for someone to do it at `check_url`.
+    Check,
 }
 
 /// A receiver's connection now, for its page.
@@ -54,19 +56,51 @@ pub struct UbersdrStatus {
     pub session_timeout_s: u32,
     pub idle_ends_ms: i64,
     pub daily_ends_ms: i64,
+    /// Where its human check is done, in a browser, and until when.
+    pub check_url: String,
+    pub check_ends_ms: i64,
+}
+
+/// The passes instances gave a person for doing their human check, by the instance's address.
+pub trait Passes: Send + Sync {
+    fn get(&self, base: &str) -> Option<String>;
+    fn keep(&self, base: &str, pass: &str, expires_in_s: u32);
 }
 
 /// What a session's UberSDR receivers share with it: whether this station is transmitting (their mute), and when
 /// its operator last did anything (keepalives only while someone is there, as the instance's own page does).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct UbersdrCtl {
     pub keyed: AtomicBool,
     pub active_ms: AtomicI64,
+    /// Where the session's passes are kept (none set: here, for as long as this lasts).
+    passes: Mutex<Option<Arc<dyn Passes>>>,
+    held: Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl UbersdrCtl {
     pub fn touch(&self) {
         self.active_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    pub fn set_passes(&self, p: Arc<dyn Passes>) {
+        *self.passes.lock() = Some(p);
+    }
+
+    fn pass(&self, base: &str) -> Option<String> {
+        match self.passes.lock().clone() {
+            Some(p) => p.get(base),
+            None => self.held.lock().get(base).cloned(),
+        }
+    }
+
+    fn keep_pass(&self, base: &str, pass: &str, expires_in_s: u32) {
+        match self.passes.lock().clone() {
+            Some(p) => p.keep(base, pass, expires_in_s),
+            None => {
+                self.held.lock().insert(base.to_string(), pass.to_string());
+            }
+        }
     }
 }
 
@@ -162,6 +196,21 @@ enum End {
     Net(String),
     /// Connect again at once (a setting that needs a new connection: Opus or not).
     Again,
+    /// A person has to do the instance's check first (and the pass it wouldn't take, if one was sent).
+    Check(ubersdr::HumanChallenge, Option<String>),
+}
+
+/// How often the instance is asked whether its check has been done.
+const CHECK_POLL: Duration = Duration::from_secs(2);
+/// Times in a row it may say the check isn't needed and then ask for it.
+const CHECK_TURNS: u32 = 3;
+
+/// How waiting for a check ended.
+enum Checked {
+    /// There's a pass (or no need of one): connect.
+    Go,
+    Stop,
+    Over(String),
 }
 
 /// Network faults in a row before it gives up, and the waits between tries (s).
@@ -199,18 +248,34 @@ fn run(
     let mut chain = Chain::new(sink.clone());
     let mut views: Views = Vec::new();
     let mut faults = 0usize;
+    let mut turns = 0u32;
+    // (the last session's id, where there's a human check: the instance lets it back in though its pass has run out)
+    let mut id: Option<String> = None;
     loop {
         set_status(&st, &sink, |s| {
             s.phase = Phase::Connecting;
             s.message.clear();
+            s.check_url.clear();
+            s.check_ends_ms = 0;
         });
-        let end = session(&target, &mut spec, &mut keep, &mut views, &mut chain, &ctl, &st, &rx, &sink);
+        let end = session(&target, &mut id, &mut spec, &mut keep, &mut views, &mut chain, &ctl, &st, &rx, &sink);
         // (a stream that went live: a fault after it is a new one, counted from the start)
         if st.lock().phase == Phase::Live {
             faults = 0;
+            turns = 0;
         }
         let m = match end {
             End::Stop => return,
+            End::Check(..) if turns >= CHECK_TURNS => "it keeps asking for its human check; try again later".into(),
+            End::Check(c, tried) => {
+                turns += 1;
+                id = None;
+                match wait_check(&target, c, tried, &ctl, &st, &rx, &sink, &mut spec, &mut keep, &mut views) {
+                    Checked::Go => continue,
+                    Checked::Stop => return,
+                    Checked::Over(m) => m,
+                }
+            }
             End::Net(m) if faults < RETRY_WAITS.len() => {
                 let wait = Duration::from_secs(RETRY_WAITS[faults]);
                 faults += 1;
@@ -249,7 +314,7 @@ fn run(
         if !wait_resume(&rx, &mut spec, &mut keep, &mut views) {
             return;
         }
-        faults = 0;
+        (faults, turns, id) = (0, 0, None);
     }
 }
 
@@ -303,6 +368,71 @@ fn wait_resume(rx: &Rx<Cmd>, spec: &mut ReceiverSpec, keep: &mut RemoteSettings,
             }
             Ok(Cmd::Resume) => return true,
             Ok(Cmd::Stop) | Err(_) => return false,
+        }
+    }
+}
+
+/// The instance wants its check done: the link shown, and the instance asked now and then, until someone has done it (here,
+/// or for another of the session's receivers on the same instance).
+#[allow(clippy::too_many_arguments)]
+fn wait_check(
+    target: &UbersdrTarget,
+    c: ubersdr::HumanChallenge,
+    tried: Option<String>,
+    ctl: &UbersdrCtl,
+    st: &Mutex<UbersdrStatus>,
+    rx: &Rx<Cmd>,
+    sink: &AudioSink,
+    spec: &mut ReceiverSpec,
+    keep: &mut RemoteSettings,
+    views: &mut Views,
+) -> Checked {
+    let base = target.url.trim_end_matches('/');
+    let life = Duration::from_secs(c.expires_in_s as u64);
+    let ends = Instant::now() + life;
+    tracing::info!("UberSDR receiver on {base}: waiting for its human check");
+    set_status(st, sink, |s| {
+        s.phase = Phase::Check;
+        s.message = if tried.is_some() {
+            "wants its human check again: the last one has run out, or covers no more receivers".into()
+        } else {
+            "wants a quick human check first".into()
+        };
+        s.check_url = c.page_url(base);
+        s.check_ends_ms = now_ms() + life.as_millis() as i64;
+        s.latency_ms = 0;
+    });
+    let late = || Checked::Over("the human check wasn't done in time: connect again for a new link".into());
+    let mut next = Instant::now() + CHECK_POLL;
+    loop {
+        match rx.recv_deadline(next) {
+            Ok(Cmd::Spec(s, k)) => (*spec, *keep) = (*s, k),
+            Ok(Cmd::View(k, v)) => {
+                view_change(views, k, v);
+            }
+            Ok(Cmd::Resume) => next = Instant::now(),
+            Ok(Cmd::Stop) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return Checked::Stop,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                let have = ctl.pass(base);
+                if have.is_some() && have != tried {
+                    return Checked::Go;
+                }
+                match c.ask(base) {
+                    Ok(ubersdr::HumanAnswer::Pass { pass, expires_in_s }) => {
+                        ctl.keep_pass(base, &pass, expires_in_s);
+                        return Checked::Go;
+                    }
+                    Ok(ubersdr::HumanAnswer::NotNeeded) => return Checked::Go,
+                    Ok(ubersdr::HumanAnswer::Expired) => return late(),
+                    Err(e @ ubersdr::Error::Refused { .. }) => return Checked::Over(e.to_string()),
+                    // (not yet; or the network, which may come back)
+                    Ok(ubersdr::HumanAnswer::Pending) | Err(_) => {}
+                }
+                if Instant::now() >= ends {
+                    return late();
+                }
+                next = Instant::now() + CHECK_POLL;
+            }
         }
     }
 }
@@ -369,6 +499,7 @@ pub fn agc_of(spec: &ReceiverSpec) -> ubersdr::Agc {
 #[allow(clippy::too_many_arguments)]
 fn session(
     target: &UbersdrTarget,
+    last_id: &mut Option<String>,
     spec: &mut ReceiverSpec,
     keep: &mut RemoteSettings,
     views: &mut Views,
@@ -394,9 +525,11 @@ fn session(
             "this receiver accepts only its password's holders: set its password in the UberSDR window".into(),
         );
     }
-    let id = ubersdr::new_session_id();
-    let adm = match ubersdr::admit(&base, &id, target.password.as_deref()) {
+    let id = last_id.take().unwrap_or_else(ubersdr::new_session_id);
+    let pass = ctl.pass(&base);
+    let adm = match ubersdr::admit_with_pass(&base, &id, target.password.as_deref(), pass.as_deref()) {
         Ok(a) => a,
+        Err(ubersdr::Error::HumanCheck(c)) => return End::Check(c, pass),
         Err(ubersdr::Error::Http(m)) => return End::Net(m),
         Err(e) => return End::Final(e.to_string()),
     };
@@ -406,6 +539,9 @@ fn session(
         } else {
             adm.reason
         });
+    }
+    if desc.human_check {
+        *last_id = Some(id.clone());
     }
     let iq48 = adm.bypassed
         || adm.allowed_iq_modes.iter().any(|m| m == "iq48")
@@ -1517,6 +1653,206 @@ fn spectrum_loop(
                     continue 'connect;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicU32;
+
+    const SECRET: &str = "c2VjcmV0c2VjcmV0c2VjcmV0";
+    const PASS: &str = "cGFzc3Bhc3NwYXNzcGFzc3Bhc3M";
+
+    /// An instance with the check on, as far as `/connection`: with a good pass it says it's full, which ends it.
+    #[derive(Default)]
+    struct Fake {
+        done: AtomicBool,
+        /// What it says of a check once it's done (default: the pass).
+        gone: AtomicBool,
+        /// It lets everyone in, and drops the audio socket at once; says it has no check.
+        drops: AtomicBool,
+        unchecked: AtomicBool,
+        asked: AtomicU32,
+        bodies: Mutex<Vec<String>>,
+    }
+
+    fn fake() -> (Arc<Fake>, String) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let f = Arc::new(Fake::default());
+        let me = f.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut b = Vec::new();
+                let mut part = [0u8; 4096];
+                let (head, body) = loop {
+                    let n = s.read(&mut part).unwrap_or(0);
+                    b.extend_from_slice(&part[..n]);
+                    let t = String::from_utf8_lossy(&b).to_string();
+                    if let Some((h, r)) = t.split_once("\r\n\r\n") {
+                        let len = h
+                            .to_lowercase()
+                            .split("content-length: ")
+                            .nth(1)
+                            .map_or(0, |v| v.split("\r\n").next().unwrap().trim().parse::<usize>().unwrap());
+                        if r.len() >= len {
+                            break (h.to_string(), r.to_string());
+                        }
+                    }
+                    if n == 0 {
+                        break (t, String::new());
+                    }
+                };
+                let challenge = format!(
+                    r#"{{"allowed":false,"reason":"Please use a web browser","code":"human_check_required","human_challenge":{{"secret":"{SECRET}","challenge":"Y2hhbGxlbmdlY2hhbGxlbmdl","expires_in":3600}}}}"#
+                );
+                if head.contains("/ws?") {
+                    continue;
+                }
+                let (code, out) = if head.contains("/api/description") && me.unchecked.load(Ordering::Relaxed) {
+                    (200, r#"{"receiver":{"name":"X"},"default_frequency":7100000,"default_mode":"lsb"}"#.to_string())
+                } else if head.contains("/api/description") {
+                    (200, r#"{"receiver":{"name":"X"},"default_frequency":7100000,"default_mode":"lsb","human_check":true}"#.to_string())
+                } else if head.contains("/api/human/verify") {
+                    assert!(body.contains(SECRET));
+                    if me.gone.load(Ordering::Relaxed) {
+                        (410, r#"{"error":"expired"}"#.into())
+                    } else if me.done.load(Ordering::Relaxed) {
+                        (200, format!(r#"{{"pass":"{PASS}","expires_in":86400}}"#))
+                    } else {
+                        (202, r#"{"pending":true}"#.into())
+                    }
+                } else {
+                    me.asked.fetch_add(1, Ordering::Relaxed);
+                    me.bodies.lock().push(body.clone());
+                    if me.drops.load(Ordering::Relaxed) {
+                        (200, r#"{"allowed":true}"#.into())
+                    } else if body.contains(PASS) {
+                        (503, r#"{"allowed":false,"reason":"Maximum unique users reached (20 of 20)"}"#.into())
+                    } else {
+                        (403, challenge)
+                    }
+                };
+                let _ =
+                    write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+            }
+        });
+        (f, base)
+    }
+
+    fn spec(freq_hz: f64, mode: Mode, rate: u32) -> ReceiverSpec {
+        let (low_hz, high_hz) = mode.default_passband();
+        ReceiverSpec {
+            freq_hz,
+            mode,
+            low_hz,
+            high_hz,
+            cw_pitch_hz: 600.0,
+            agc: AgcSpeed::Off,
+            agc_tuning: Default::default(),
+            eq_on: false,
+            eq_graphic: false,
+            eq: vec![],
+            gain_db: 0.0,
+            rate,
+            nr: None,
+            raw: false,
+            squelch: None,
+            squelch_hang_s: 0.5,
+            nb: None,
+            notches: vec![],
+            anf: false,
+            apf: None,
+            sam_sideband: 0,
+            binaural: false,
+            ctcss_hz: 0.0,
+            adaptive: None,
+            diversity: None,
+            othr: None,
+        }
+    }
+
+    fn start(base: &str, ctl: &Arc<UbersdrCtl>) -> UbersdrRx {
+        let target = UbersdrTarget { instance_id: 0, label: "X".into(), url: base.into(), password: None };
+        let sink = AudioSink::new(Arc::new(tokio::sync::Notify::new()));
+        UbersdrRx::start(target, spec(7.1e6, Mode::Lsb, 12_000), RemoteSettings::default(), sink, ctl.clone())
+    }
+
+    fn until(rx: &UbersdrRx, phase: Phase) -> UbersdrStatus {
+        let end = Instant::now() + Duration::from_secs(12);
+        loop {
+            let s = rx.status.lock().clone();
+            if s.phase == phase {
+                return s;
+            }
+            assert!(Instant::now() < end, "still {s:?}, not {phase:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_check_is_waited_for_and_its_pass_used_by_all_the_sessions_receivers() {
+        let (f, base) = fake();
+        let ctl = Arc::new(UbersdrCtl::default());
+        let (a, b) = (start(&base, &ctl), start(&base, &ctl));
+        for r in [&a, &b] {
+            let s = until(r, Phase::Check);
+            assert_eq!(s.check_url, format!("{base}/human?c=Y2hhbGxlbmdlY2hhbGxlbmdl"));
+            assert!(s.check_ends_ms > now_ms() + 3_500_000 && !format!("{s:?}").contains(SECRET));
+        }
+        // (nobody there yet: it isn't asked for a place again meanwhile, each such ask being counted there)
+        std::thread::sleep(Duration::from_millis(4500));
+        assert_eq!(f.asked.load(Ordering::Relaxed), 2);
+        f.done.store(true, Ordering::Relaxed);
+        for r in [&a, &b] {
+            let s = until(r, Phase::Ended);
+            assert_eq!(s.message, "the receiver is full (20 of 20 users)", "let past the check");
+            assert!(s.check_url.is_empty());
+        }
+        // Another later: with the pass from the start.
+        let c = start(&base, &ctl);
+        until(&c, Phase::Ended);
+        assert!(f.bodies.lock().last().unwrap().contains(PASS));
+        assert_eq!(f.asked.load(Ordering::Relaxed), 5);
+        // Another session: its own check.
+        let d = start(&base, &Arc::new(UbersdrCtl::default()));
+        until(&d, Phase::Check);
+    }
+
+    #[test]
+    fn a_check_not_done_in_time_ends_it_and_resume_gives_another() {
+        let (f, base) = fake();
+        let rx = start(&base, &Arc::new(UbersdrCtl::default()));
+        until(&rx, Phase::Check);
+        f.gone.store(true, Ordering::Relaxed);
+        assert!(until(&rx, Phase::Ended).message.contains("wasn't done in time"));
+        rx.resume();
+        until(&rx, Phase::Check);
+    }
+
+    /// Its place there kept over a dropped connection (its pass may have run out meanwhile); a new one each time where
+    /// there's no check, as before.
+    #[test]
+    fn a_dropped_connection_comes_back_as_the_same_listener_where_theres_a_check() {
+        for checked in [true, false] {
+            let (f, base) = fake();
+            f.drops.store(true, Ordering::Relaxed);
+            f.unchecked.store(!checked, Ordering::Relaxed);
+            let rx = start(&base, &Arc::new(UbersdrCtl::default()));
+            until(&rx, Phase::Retrying);
+            rx.resume();
+            let end = Instant::now() + Duration::from_secs(10);
+            while f.asked.load(Ordering::Relaxed) < 2 {
+                assert!(Instant::now() < end, "it didn't come back");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let b = f.bodies.lock();
+            assert_eq!(b[0] == b[1], checked, "{b:?}");
         }
     }
 }

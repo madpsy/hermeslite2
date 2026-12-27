@@ -1,3 +1,4 @@
+use crate::HumanChallenge;
 use std::fmt;
 
 /// What went wrong, in a form a user can be shown (`Display` gives plain words).
@@ -12,6 +13,8 @@ pub enum Error {
     Refused { status: u16, reason: String },
     /// The password was wrong.
     BadPassword,
+    /// The receiver wants a person to do its human check first.
+    HumanCheck(HumanChallenge),
     /// The audio socket closed. UberSDR closes without a word when a session is kicked or runs out of time, so the
     /// reason is often empty.
     Closed(String),
@@ -29,6 +32,7 @@ impl fmt::Display for Error {
             Error::NotUberSdr(m) => write!(f, "not an UberSDR receiver ({m})"),
             Error::Refused { status, reason } => f.write_str(&refusal_words(*status, reason)),
             Error::BadPassword => f.write_str("password rejected"),
+            Error::HumanCheck(_) => f.write_str("this receiver wants a quick human check first"),
             Error::Closed(r) if r.is_empty() => f.write_str("the receiver closed the connection"),
             Error::Closed(r) => write!(f, "the receiver closed the connection ({r})"),
             Error::Protocol(m) => write!(f, "unexpected data from the receiver: {m}"),

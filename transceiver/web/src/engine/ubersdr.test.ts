@@ -77,6 +77,10 @@ describe('a receiver’s state', () => {
     expect(U.phaseText(st({ bypassed: true, iq: true }), 0)).toBe('I/Q · no limits');
     expect(U.phaseText(st({ phase: Phase.RETRYING, message: 'connection reset', retryMs: 7000n }), 2000)).toBe('trying again in 5 s: connection reset');
     expect(U.phaseText(st({ phase: Phase.ENDED, message: 'its session time ran out (60 min a session)' }), 0)).toBe('its session time ran out (60 min a session)');
+    expect(U.phaseText(st({ phase: Phase.CHECK, message: 'wants a quick human check first' }), 0)).toBe('wants a quick human check first');
+    expect(U.checkUrl(st({ phase: Phase.CHECK, checkUrl: 'https://sdr.example/human?c=x' }))).toBe('https://sdr.example/human?c=x');
+    expect(U.checkUrl(st({ phase: Phase.CHECK, checkUrl: 'javascript:alert(1)' }))).toBeNull();
+    expect(U.checkUrl(st({ checkUrl: 'https://sdr.example/human?c=x' }))).toBeNull();
   });
 
   it('warns before the idle limit', () => {

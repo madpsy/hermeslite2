@@ -506,6 +506,12 @@ session or the day, and a prompt before the instance lets an idle listener go. A
 session that ended has a Resume button, which connects again with the same tuning, decoders and mix. Receivers on
 instances come back with the session.
 
+Some instances ask for a human check first (the lists mark them). The badge then has a **Do the check** link, to the
+instance's own page in a new tab: do its check there and the receiver connects by itself. The instance gives a pass,
+good for a day unless its owner chose otherwise, so you aren't asked each time. The pass is the session's own (another
+session does its own check), covers four receivers at once, and is kept by the server, never sent to a page or put in a
+backup.
+
 ## KiwiSDR (Offload) receivers
 
 A receiver can also be a KiwiSDR running [kiwi-offload](https://github.com/madpsy/kiwi-offload), which replaces the

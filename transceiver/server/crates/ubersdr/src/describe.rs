@@ -29,6 +29,8 @@ pub struct Description {
     pub version: String,
     /// The IQ modes open to anyone: "iq" (12 kHz, always) and the wide ones the operator has made public.
     pub public_iq_modes: Vec<String>,
+    /// A person has to do a check in their browser first (`HumanChallenge`).
+    pub human_check: bool,
 }
 
 /// The tuning range a server that does not report one covers.
@@ -107,6 +109,7 @@ pub fn parse_description(json: &str) -> Result<Description, Error> {
         default_mode: text(&v["default_mode"]),
         version: text(&v["version"]),
         public_iq_modes: iq,
+        human_check: v["human_check"].as_bool().unwrap_or(false),
     })
 }
 
@@ -198,8 +201,14 @@ mod tests {
                 default_mode: "lsb".into(),
                 version: "0.1.70".into(),
                 public_iq_modes: vec!["iq".into(), "iq48".into(), "iq96".into()],
+                human_check: false,
             }
         );
+        let d = parse_description(
+            r#"{"receiver":{"name":"X"},"default_frequency":7100000,"default_mode":"lsb","human_check":true}"#,
+        )
+        .unwrap();
+        assert!(d.human_check);
     }
 
     #[test]
