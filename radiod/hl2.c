@@ -75,7 +75,8 @@ static int const DEFAULT_LNA = 20;            // dB
 
 #define RING_SLOTS 32768                      // power of 2: ~0.38 s of datagrams at 12 bits
 #define SLOT_BYTES 1472
-#define BATCH 64
+#define BATCH 128                             // datagrams a read, at most
+#define COLLECT_US 300                        // between reads: ~26 datagrams arrive at 12 bits
 #define RATE_POINTS 600                       // per-second clock observations kept (10 minutes)
 
 static char const *Hl2_keys[] = {
@@ -1220,6 +1221,10 @@ static void *rx_thread(void *arg){
       sdr->ring_ns[k] = ns;
     }
     atomic_store_explicit(&sdr->ring_head,head + got,memory_order_release);
+    // Let some datagrams collect: without this it wakes for every few, tens of thousands of times a second. The kernel
+    // stamps each as it arrives, so their times stay right. After a full read, straight on.
+    if(got < BATCH)
+      usleep(COLLECT_US);
   }
   return NULL;
 }
